@@ -2,17 +2,21 @@
 // Cmd+Shift+T: terminals on this computer that are running with no pane, the ones
 // park-pane (Cmd+W) put away, plus any sub-agent nobody gave a pane. Enter or a
 // click keeps it again as a tab in the shown space and focuses it; Esc leaves.
-// There is deliberately no "end" here: bring it back and exit it, so ending a
-// session stays a thing you do inside it.
+// FORK(parked-end): End on the selected or hovered row (or Backspace) ends it with
+// terminal.kill, which also ends its sub-agents. The first press arms it and a second
+// within 3 s ends it, since ending loses what runs there. A shell (not an agent) shows
+// the time left before the parked-end mod ends it, read from its shared clocks.
 // Only this computer's terminals are listed (a remote address is "<machine>/<id>",
 // as the changes and files mods read it). terminal.keep refuses a space on another
 // machine, so with a remote space shown, Enter shows a space on this computer first.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, notify, theme, panes, spaces, focused, terminals, home, checking } from "herdr";
+import { run, props, closeOverlay, notify, theme, panes, spaces, focused, terminals, home, checking, shared, layoutOptions } from "herdr";
 
 const ICONS = "mods/workspace-chrome";
+const ARMED_MS = 3000;
+const HOUR = 3_600_000;
 const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
 const local = (id) => !String(id).includes("/");
 
@@ -57,14 +61,68 @@ const kbd = (t, key) =>
   div().px(6).h(18).flex().items_center().rounded(5).border_1().border_color(t.border).bg(t.raised)
     .text_size(10.5).text_color(t.muted).child(key);
 
+// parked-end's limit (ms) from the layout option, or null when off. Its own copy of
+// parked-end's `limitMs` (pinned equal by scripts/fork-mods.test.ts).
+function limitMs(options) {
+  const hours = Number(options?.parked_auto_end);
+  return Number.isFinite(hours) && hours > 0 ? hours * HOUR : null;
+}
+
+// "ends in 3h 40m" for a terminal parked-end keeps a clock for, else null.
+function endsIn(clock, limit, now) {
+  if (!limit || !clock || typeof clock.at !== "number") return null;
+  const left = Math.max(0, limit - (now - clock.at));
+  const m = Math.ceil(left / 60_000);
+  if (m < 1) return "ends soon";
+  const h = Math.floor(m / 60);
+  return h ? `ends in ${h}h ${m % 60}m` : `ends in ${m}m`;
+}
+
+// "4 h", "1 day", "2 days" for the footer.
+function span(limit) {
+  const h = limit / HOUR;
+  if (h === 24) return "1 day";
+  return h % 24 === 0 ? `${h / 24} days` : `${h} h`;
+}
+
 const hint = (t, key, what) => h_flex().gap(6).items_center().child(kbd(t, key)).child(div().text_size(11).text_color(t.dim).child(what));
 
 export default class Parked extends View {
   init(_props, cx) {
     this.at = 0;
+    this.hovered = null;
+    this.armed = null; // { id, gen }: End pressed once on this terminal
+    this.gen = 0;
     this.handle = cx.focus_handle();
     this.handle.focus();
-    if (!checking()) cx.timer.after(200, () => this.handle.focus()); // none left pending after herdr-app check
+    if (!checking()) {
+      cx.timer.after(200, () => this.handle.focus()); // none left pending after herdr-app check
+      cx.timer.every(30_000, (cx) => cx.notify()); // the time left counts down
+    }
+  }
+
+  // First press arms End on this row; a second within ARMED_MS ends the terminal.
+  end(row, cx) {
+    if (!row) return;
+    if (this.armed?.id === row.id) {
+      this.armed = null;
+      // A refused kill is reported by the app ("terminal.kill failed").
+      run("terminal.kill", { terminal: row.id });
+      cx.notify();
+      return;
+    }
+    const gen = ++this.gen;
+    this.armed = { id: row.id, gen };
+    cx.timer.after(ARMED_MS, (cx) => {
+      if (this.armed?.gen !== gen) return;
+      this.armed = null;
+      cx.notify();
+    });
+    cx.notify();
+  }
+
+  disarm() {
+    this.armed = null;
   }
 
   dismiss() {
@@ -84,9 +142,27 @@ export default class Parked extends View {
     const t = theme();
     const rows = parked();
     this.at = Math.max(0, Math.min(this.at, rows.length - 1));
+    if (this.armed && !rows.some((r) => r.id === this.armed.id)) this.armed = null;
+    const limit = limitMs(layoutOptions());
+    const clocks = shared("parked-end.since") ?? {};
+    const now = Date.now();
+
+    const endButton = (r) => {
+      const armed = this.armed?.id === r.id;
+      return div()
+        .id(`pk-end-${r.id}`)
+        .px(10).h(24).flex_none().flex().items_center().rounded(6).border_1()
+        .text_size(12).cursor_pointer()
+        .when(armed, (el) => el.border_color(t.blocked).text_color(t.blocked))
+        .when(!armed, (el) => el.border_color(t.input).text_color(t.muted).hover((st) => st.text_color(t.foreground)))
+        .on_click((_e, cx) => { cx.stop_propagation(); this.end(r, cx); })
+        .child(armed ? `End ${r.label}? Click again` : "End");
+    };
 
     const row = (r, i) => {
       const on = i === this.at;
+      const showEnd = on || this.hovered === i || this.armed?.id === r.id;
+      const left = showEnd ? null : endsIn(clocks[r.id], limit, now);
       return h_flex()
         .id(`pk-${i}`)
         .px(10)
@@ -98,6 +174,12 @@ export default class Parked extends View {
         .cursor_pointer()
         .when(on, (el) => el.bg(t.selected))
         .when(!on, (el) => el.hover((st) => st.bg(t.hover)))
+        .on_hover((hovered, cx) => {
+          if (hovered) this.hovered = i;
+          else if (this.hovered === i) this.hovered = null;
+          if (!hovered && this.armed?.id === r.id) this.disarm();
+          cx.notify();
+        })
         .on_click(() => this.keep(r))
         .child(glyph(t, r.program))
         .child(
@@ -106,8 +188,10 @@ export default class Parked extends View {
             .child(div().truncate().text_size(11.5).text_color(t.dim).child(r.detail || r.id)),
         )
         .when(Boolean(r.status), (el) => el.child(div().size(7).flex_none().rounded_full().bg(t[r.status] ?? t.dim)))
+        .when(Boolean(left), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(left)))
+        .when(showEnd, (el) => el.child(endButton(r)))
         .child(div().w(44).flex_none().text_right().text_size(11).text_color(t.dim).child(r.id))
-        .when(on, (el) => el.child(svg(`${ICONS}/chevron-right.svg`).size(12).flex_none().text_color(t.muted)));
+        .when(on && !showEnd, (el) => el.child(svg(`${ICONS}/chevron-right.svg`).size(12).flex_none().text_color(t.muted)));
     };
 
     const empty = v_flex().flex_1().items_center().justify_center().gap(10)
@@ -126,11 +210,16 @@ export default class Parked extends View {
       .on_key_down((e, cx) => {
         const k = e.key;
         const n = Math.max(1, rows.length);
-        if (k === "escape") return this.dismiss();
+        if (k === "escape") {
+          if (this.armed) { this.disarm(); cx.stop_propagation(); cx.notify(); return; }
+          return this.dismiss();
+        }
         if (k === "enter") return this.keep(rows[this.at]);
+        if (k === "backspace" || k === "delete") { cx.stop_propagation(); return this.end(rows[this.at], cx); }
         if (k === "down") this.at = (this.at + 1) % n;
         else if (k === "up") this.at = (this.at + n - 1) % n;
         else return;
+        this.disarm();
         cx.stop_propagation();
         cx.notify();
       })
@@ -152,10 +241,11 @@ export default class Parked extends View {
       .child(div().h(1).flex_none().bg(t.border))
       .child(
         h_flex().px(18).h(38).flex_none().items_center().gap(16)
-          .child(hint(t, "↵", "bring back as a tab"))
+          .child(hint(t, "↵", "bring back"))
+          .child(hint(t, "⌫", "end"))
           .child(hint(t, "↑↓", "move"))
           .child(div().flex_1())
-          .child(div().text_size(11).text_color(t.dim).child("end one by exiting it")),
+          .when(Boolean(limit), (el) => el.child(div().text_size(11).text_color(t.dim).child(`shells end after ${limit ? span(limit) : ""} parked`))),
       );
   }
 }
