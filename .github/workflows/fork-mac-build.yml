@@ -229,21 +229,20 @@ jobs:
           done < <(find "$APP" -type f -print0)
           [[ ${#machos[@]} -eq 1 && ${machos[0]} == "$APP/Contents/MacOS/$exe" ]] ||
             { echo "::error::expected one Mach-O, Contents/MacOS/$exe; got ${#machos[@]}: ${machos[*]}"; exit 1; }
-      # Info.plist and executable name are sealed by the signature, so Astrolabe's
-      # permanent identity (com.artificermade.astrolabe, Astrolabe) goes in before
-      # signing; daily-update then installs it unchanged as ~/Applications/Astrolabe.app.
+      # Info.plist is sealed by the signature, so Astrolabe's identity (bundle
+      # id com.artificermade.astrolabe, name Astrolabe) goes in before signing;
+      # daily-update then installs it unchanged as ~/Applications/Astrolabe.app.
+      # The executable keeps upstream's name, Contents/MacOS/Herdr: the in-app
+      # updater (src/update.rs) looks for it there.
       - name: Set the everyday Astrolabe identity
         run: |
           set -euo pipefail
-          exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")
-          if [[ $exe != "Astrolabe" ]]; then
-            mv "$APP/Contents/MacOS/$exe" "$APP/Contents/MacOS/Astrolabe"
-            /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable Astrolabe" "$APP/Contents/Info.plist"
-          fi
-          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $DAILY_ID" "$APP/Contents/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleName Astrolabe" "$APP/Contents/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Astrolabe" "$APP/Contents/Info.plist" 2>/dev/null \
-            || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Astrolabe" "$APP/Contents/Info.plist"
+          plist="$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $DAILY_ID" "$plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName Astrolabe" "$plist" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleName string Astrolabe" "$plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Astrolabe" "$plist" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Astrolabe" "$plist"
       - name: Sign
         id: sign
         env:

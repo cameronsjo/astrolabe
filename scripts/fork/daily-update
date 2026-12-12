@@ -111,8 +111,7 @@ notify() { osascript -e 'on run argv' -e 'display notification (item 1 of argv) 
 # Without lsof or ps the answer is unknown, and unknown must never read as
 # "not running": refuse.
 running() {
-  local exe="$1/Contents/MacOS/Astrolabe"
-  [ -e "$exe" ] || exe="$1/Contents/MacOS/Herdr"
+  local exe="$1/Contents/MacOS/Herdr"
   command -v lsof >/dev/null && command -v ps >/dev/null || { echo "daily-update: lsof or ps not found; cannot tell whether the app runs" >&2; exit 2; }
   [ -n "$(lsof -t -a -d txt -- "$exe" 2>/dev/null || true)" ] && return 0
   ps -axo comm= | awk -v exe="$exe" '$0 == exe { found = 1 } END { exit !found }'
