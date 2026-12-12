@@ -43,8 +43,9 @@
 # from the release they took into ~/.local/bin, only while no relay runs
 # (update_relay; FORK(astrolabe)).
 #
-# The build is the debug-profile dev bundle (scripts/browser-dev-bundle
-# --webkit), the same one `just browser-build --webkit` and browser-daily use;
+# The build is the release-profile dev bundle (scripts/browser-dev-bundle
+# --webkit --release), as fork-mac-build makes it: a debug build turns
+# debug-only checks into panics that stop the app;
 # a download lands where that build would, in the build worktree's target/.
 # A download from a signed release is already Developer ID signed, notarized
 # and stapled with the everyday bundle id, and is installed as is (when
@@ -935,7 +936,7 @@ cmd_check() {
       if [[ "$power" != *"AC Power"* && -z "${HERDR_DAILY_ANY_POWER:-}" ]]; then say "on battery: local build skipped (HERDR_DAILY_ANY_POWER=1 builds anyway)"; return 0; fi
       git -C "$build" submodule update --init --depth 1 vendor/ghostty
       say "building ${sha:0:8} here (WebKit bundle)"
-      (cd "$build" && bash scripts/browser-dev-bundle --webkit)
+      (cd "$build" && bash scripts/browser-dev-bundle --webkit --release)
     fi
     printf '%s\n' "$sha" > "$built_file"
   else
