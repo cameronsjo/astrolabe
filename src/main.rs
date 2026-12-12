@@ -177,6 +177,7 @@ fn main() {
                 .unwrap_or_else(|_| "warn,herdr_app=info,herdr_shell=info,gpui_shell=info".into()),
         )
         .init();
+    fork::crash::install(); // FORK(crash-log): every panic goes to <app home>/crash.log
     // FORK(browser): a dev-agent-access build says so at launch.
     #[cfg(all(target_os = "macos", feature = "browser-pane", debug_assertions, feature = "dev-agent-access"))]
     if browser::dev_switch() {
