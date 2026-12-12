@@ -24,6 +24,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::keys::{self, Native, Press};
 use super::{Responder, engine};
+use crate::fork::guard; // FORK(callback-guard)
 
 define_class!(
     // SAFETY: NSView has no subclassing requirements; PageContainer has no
@@ -46,16 +47,20 @@ define_class!(
         /// from inside this call would be undone as it returns).
         #[unsafe(method(becomeFirstResponder))]
         fn become_first_responder(&self) -> bool {
-            // SAFETY: a selector this class defines, sent on the main thread.
-            unsafe {
-                let _: () = msg_send![self, performSelector: sel!(herdrPassKeysToPage), withObject: std::ptr::null::<AnyObject>(), afterDelay: 0.0f64];
-            }
-            true
+            guard::run("become_first_responder", || true, || {
+                // SAFETY: a selector this class defines, sent on the main thread.
+                unsafe {
+                    let _: () = msg_send![self, performSelector: sel!(herdrPassKeysToPage), withObject: std::ptr::null::<AnyObject>(), afterDelay: 0.0f64];
+                }
+                true
+            })
         }
 
         #[unsafe(method(herdrPassKeysToPage))]
         fn pass_keys_to_page(&self) {
-            pass_to_page(self);
+            guard::quiet("pass_keys_to_page", || {
+                pass_to_page(self);
+            });
         }
     }
 );
@@ -269,32 +274,34 @@ pub fn install_monitor() {
         return;
     }
     let handler = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
-        // SAFETY: AppKit hands the monitor a live event, on the main thread.
-        let ev = unsafe { event.as_ref() };
-        if ev.r#type() != NSEventType::KeyDown {
-            pressed(ev);
-            return event.as_ptr();
-        }
-        if engine::agent_event(ev) {
-            tracing::debug!("browser: an agent's key the page didn't take stays in the page");
-            return std::ptr::null_mut();
-        }
-        match route(ev) {
-            Some(action) => {
-                match keys::native(&action) {
-                    Some(native) => {
-                        tracing::info!("browser: a page had the keyboard; {} goes to macOS", super::log_safe(&action));
-                        run_native(native);
-                    }
-                    None => {
-                        tracing::info!("browser: a page had the keyboard; {} goes to Herdr", super::log_safe(&action));
-                        crate::mods::request(crate::mods::Request::Run { name: action, args: serde_json::Value::Null });
-                    }
-                }
-                std::ptr::null_mut()
+        guard::run("key monitor", || event.as_ptr(), || {
+            // SAFETY: AppKit hands the monitor a live event, on the main thread.
+            let ev = unsafe { event.as_ref() };
+            if ev.r#type() != NSEventType::KeyDown {
+                pressed(ev);
+                return event.as_ptr();
             }
-            None => event.as_ptr(),
-        }
+            if engine::agent_event(ev) {
+                tracing::debug!("browser: an agent's key the page didn't take stays in the page");
+                return std::ptr::null_mut();
+            }
+            match route(ev) {
+                Some(action) => {
+                    match keys::native(&action) {
+                        Some(native) => {
+                            tracing::info!("browser: a page had the keyboard; {} goes to macOS", super::log_safe(&action));
+                            run_native(native);
+                        }
+                        None => {
+                            tracing::info!("browser: a page had the keyboard; {} goes to Herdr", super::log_safe(&action));
+                            crate::mods::request(crate::mods::Request::Run { name: action, args: serde_json::Value::Null });
+                        }
+                    }
+                    std::ptr::null_mut()
+                }
+                None => event.as_ptr(),
+            }
+        })
     });
     // SAFETY: the handler returns the event it was given, or null to drop it.
     let mask = NSEventMask::KeyDown | NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown;

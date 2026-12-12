@@ -72,6 +72,8 @@ mod webkit;
 mod webkit_extensions;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
 use webkit as engine;
+#[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
+mod reply;
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
 mod view;
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
