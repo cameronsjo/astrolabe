@@ -1,7 +1,7 @@
 # FORK(browser): the everyday browser build, made here instead of on
 # Cameron's Mac. Each push to master builds the WebKit dev bundle (the same
-# `scripts/browser-dev-bundle --webkit` that scripts/fork/daily-update runs
-# locally), signs and notarizes it with the fork's Developer ID, attests where
+# `scripts/browser-dev-bundle --webkit --release` that scripts/fork/daily-update
+# runs locally), signs and notarizes it with the fork's Developer ID, attests where
 # it was built, and publishes it as the prerelease `browser-<sha>`.
 # daily-update downloads it, checks the attestation and the signature, and
 # installs it as is. FORK(app-update): each build has its own version
@@ -80,8 +80,11 @@ jobs:
           set -euo pipefail
           version=$(scripts/fork/stamp-version "$GITHUB_RUN_NUMBER")
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Release profile: a debug build turns debug-only checks (objc2's message
+      # checks, integer overflow, debug_assert!) into panics, and a panic on the
+      # main thread stops the app (herdr-app#397). Tests keep those checks.
       - name: Build the WebKit bundle
-        run: scripts/browser-dev-bundle --webkit
+        run: scripts/browser-dev-bundle --webkit --release
       - name: Check the version
         env:
           WANT: ${{ steps.stamp.outputs.version }}
