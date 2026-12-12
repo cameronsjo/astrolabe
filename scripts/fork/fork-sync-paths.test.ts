@@ -36,7 +36,7 @@ afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 // The PR as the API reads it now; `eventSha` is the head the run's event named (a re-run keeps an old one).
 // A file is its name, or the files API's object (patch, previous_filename). A bare
 // name under .github/workflows/ gets a patch with one harmless added line.
-type File = string | { filename: string; patch?: string | null; previous_filename?: string };
+type File = string | { filename: string; patch?: string | null; previous_filename?: string; status?: string };
 const fileJson = (f: File) =>
   typeof f !== "string" ? f : f.startsWith(".github/workflows/") ? { filename: f, patch: "@@ -1 +1 @@\n-  timeout-minutes: 5\n+  timeout-minutes: 9" } : { filename: f };
 type Pr = { ref?: string; repo?: string | null; title?: string; auto?: boolean; files: File[]; changed?: number; eventSha?: string; rawPr?: string; prFails?: boolean };
@@ -126,7 +126,7 @@ for (const path of [".github/workflows/fork-sync-paths.yml", ".github/actions/x/
 }
 
 // scripts/fork/: only the scripts handed a signing or tracker key stay protected.
-for (const path of ["scripts/fork/mac-sign", "scripts/fork/mac-notarize", "scripts/fork/queue-linear"]) {
+for (const path of ["scripts/fork/mac-sign", "scripts/fork/mac-notarize", "scripts/fork/queue-linear", "scripts/fork/macos-entitlements.plist", "scripts/fork/app-latest"]) {
   test.skipIf(skip)(`a claude/* branch touching ${path} fails`, () => {
     const r = check({ ref: "claude/project-thread-x", files: ["defaults/mods/a/index.js", path] });
     expect(r.code).toBe(1);
@@ -140,7 +140,7 @@ for (const path of [
   "scripts/fork/sync-upstream", "scripts/fork/sync-upstream.test.ts", "scripts/fork/seams",
   "scripts/fork/fork-sync-paths.test.ts", "scripts/fork/fork-workflow-filters.test.ts", "scripts/fork/fork-mac-build-spctl.test.ts",
   "scripts/fork/daily-update", "scripts/fork/daily-update-download-only.test.ts", "scripts/fork/bootstrap-download-only",
-  "scripts/fork/macos-entitlements.plist", "scripts/fork/app-latest", "scripts/fork/app-update.test.ts", "scripts/fork/stamp-version",
+  "scripts/fork/app-update.test.ts", "scripts/fork/stamp-version",
   "scripts/fork/astrolabe-asks.test.ts", "scripts/fork/decisions.test.ts", "scripts/fork/new-mod.test.ts",
   "scripts/fork/ui-smoke", "scripts/fork/ui-smoke-fixtures/state.json", "scripts/fork/inline-fork-imports.ts",
   ".github/workflows/ci.yml", ".github/workflows/fork-mac-build.yml", ".github/workflows/x.yaml",
@@ -156,6 +156,8 @@ for (const line of [
   "+    secrets: inherit", "-          KEY: ${{ secrets.APPLE_ID }}", "+    environment: release", "+permissions:",
   "+      contents: write", "+      id-token: write", "+  pull_request_target:", "+  workflow_run:",
   "+          GH_TOKEN: ${{ github.token }}", "+          GITHUB_TOKEN: x",
+  "+      contents: 'write'", '+      contents: "write"', "+          X: ${{ SECRETS.APPLE_ID }}", "+          X: ${{ secrets['APPLE_ID'] }}",
+  "+          X: ${{ toJSON(secrets) }}", "+          X: ${{ GITHUB.TOKEN }}", "+  issue_comment:", "+  issues:", "+  discussion_comment:",
 ]) {
   test.skipIf(skip)(`a workflow change to a sensitive line fails: ${line.trim()}`, () => {
     const patch = `@@ -1,3 +1,3 @@\n   build:\n${line}\n     runs-on: x`;
@@ -174,6 +176,20 @@ test.skipIf(skip)("a workflow change with no patch to read counts", () => {
   const r = check({ ref: "claude/x", files: [{ filename: ".github/workflows/ci.yml", patch: null }] });
   expect(r.code).toBe(1);
   expect(r.log).toContain("(no diff to read)");
+});
+
+test.skipIf(skip)("a workflow renamed or copied in is read as new: its patch does not count", () => {
+  const patch = "@@ -1 +1 @@\n-  timeout-minutes: 5\n+  timeout-minutes: 9";
+  for (const status of ["renamed", "copied"]) {
+    const r = check({ ref: "claude/x", files: [{ filename: ".github/workflows/x.yml", previous_filename: "misc/x.yml", status, patch }] });
+    expect(r.code).toBe(1);
+    expect(r.log).toContain("(no diff to read)");
+  }
+});
+
+test.skipIf(skip)("a word that only contains secrets is not a secrets line", () => {
+  const patch = "@@ -1 +1 @@\n-  name: nosecretsx\n+  name: build-secretsless";
+  expect(check({ ref: "claude/x", files: [{ filename: ".github/workflows/ci.yml", patch }] }).code).toBe(0);
 });
 
 test.skipIf(skip)("a workflow renamed onto or off the guard counts", () => {
