@@ -370,10 +370,10 @@ install_bundle() {
   fi
   rm -rf "$daily.prev"
   # The pre-rename copy goes once Astrolabe.app is in place, unless it is
-  # still running: then the next check after it quits removes it.
+  # still running: then the next install (a new build) removes it.
   if [[ -d "$legacy_daily" ]]; then
     if running "$legacy_daily"; then
-      say "kept legacy $legacy_daily: it is running; the next check after it quits removes it"
+      say "kept legacy $legacy_daily: it is running; the next install removes it once it has quit"
     else
       rm -rf "$legacy_daily"
       say "retired legacy $legacy_daily after installing $daily"
