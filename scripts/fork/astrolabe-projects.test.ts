@@ -1639,3 +1639,12 @@ test("home: the sky eases from night (dusk on a light sheet) into the sheet with
   // A color the painter can't read still draws: the sheet's own color.
   expect(F.skySteps("transparent").every(([, , from, to]) => from === "transparent" && to === "transparent")).toBe(true);
 });
+
+test("every popup in the mod closes itself by its overlay id", async () => {
+  // closeOverlay throws without an id, so a bare call skips what follows it.
+  const main = await readFile(new URL("../../defaults/mods/astrolabe-projects/main.js", import.meta.url), "utf8");
+  const all = main.match(/\bcloseOverlay\(/g) ?? [];
+  const byId = main.match(/\bcloseOverlay\(props\(\)\?\.overlay\)/g) ?? [];
+  expect(all.length).toBeGreaterThan(0);
+  expect(byId.length).toBe(all.length);
+});

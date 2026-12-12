@@ -11,12 +11,15 @@
 //   astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>] and
 //   astrolabe-projects.capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model> (the Capture box), the only paths
 //   that start anything, and astrolabe-projects.open:<name> (the sidebar's row for a project
-//   with no space: opens a space in its folder, a shell only);
+//   with no space: opens a space in its folder, a shell only) and
+//   astrolabe-projects.remove:<name> (that row's right-click menu: drops it from the file);
 // - the layout block (`first-open` in the `work-main` stack) draws one pane per
 //   project and "Other…" while no space has a tab. It reads no commands;
 // - the hand-off dialog (`part: "handoff"`, opened by the palette, Linear CAM-2384)
 //   shows which projects cover an agent's folder and the exact first message, then
-//   sends handoff:. It reads no commands either.
+//   sends handoff:. It reads no commands either;
+// - the project menu (`part: "project-menu"`, the sidebar row's right-click) sends
+//   open: or remove:. It reads no commands either.
 // Everything visible acts only on a layout with the `work-main` stack and the
 // astrolabe terminal menu.
 
@@ -463,7 +466,7 @@ export default class Projects extends View {
     for (const m of orderMoves(order, wanted)) run("space.move", m);
   }
 
-  // astrolabe-projects.<command>: home, main, open:<name>, start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
+  // astrolabe-projects.<command>: home, main, open:<name>, remove:<name>, start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
   // capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model> and clip:<name>:<grant>:<shown>:<check>.
   async command(text) {
     const c = commandOf(text);
