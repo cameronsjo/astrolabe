@@ -3,9 +3,11 @@
 // A layout without the option, or "off", ends nothing.
 //
 // "Parked" is the parked list's own test (on this computer, live, no pane shows it),
-// and not the focused terminal or a shown replacement. "Idle shell": core reports a
-// foreground process and the app resolves it as the shell itself (`program.shell`), so
-// a dev server, an editor, ssh or an agent that hasn't reported yet is never ended. A
+// and not the focused terminal or a shown replacement. "Idle shell": core's foreground
+// process is the terminal's own process (same pid, so not a subshell or a script it
+// forked), the app resolves it as a shell (`program.shell`), and its arguments are only
+// flags with no `-c` or script (`bash x.sh` is a running script). So a dev server, an
+// editor, ssh, a script or an agent that hasn't reported yet is never ended. A
 // job left in the background (`cmd &`, a Ctrl-Z) behind the prompt is not seen, and
 // ends with the shell. Also left alone: anything with
 // an agent status, a sub-agent (it has a parent), a terminal with sub-agents (ending it
@@ -37,10 +39,19 @@ function limitMs(options) {
   return Number.isFinite(hours) && hours > 0 ? hours * HOUR : null;
 }
 
+// The shell itself at its prompt: core's foreground process is the terminal's own, and
+// its argv is a shell name with flags only (`-zsh`, `bash -l`), no `-c` and no script.
+function atPrompt(t) {
+  const fg = t.foreground;
+  const argv = Array.isArray(fg?.argv) ? fg.argv : [];
+  if (!argv.length || fg.pid == null || fg.pid !== t.pid) return false;
+  return argv.slice(1).every((a) => typeof a === "string" && a.startsWith("-") && (a.startsWith("--") || !a.includes("c")));
+}
+
 // Anything but an idle shell nobody pinned: never auto-ended. `parents`: ids that have sub-agents.
 function keeps(t, parents) {
   return t.status != null || Boolean(t.parent) || parents.has(idOf(t)) || Boolean(t.labels?.["herdr.pinned"])
-    || !(t.foreground?.argv?.length > 0) || t.program?.shell !== true || t.program?.agent === true;
+    || !atPrompt(t) || t.program?.shell !== true || t.program?.agent === true;
 }
 
 // The parked terminals auto-end may end: the parked list's filter, minus `keeps` and

@@ -3831,27 +3831,31 @@ test("parked-end: a parked idle shell ends once its time is up; agents, programs
   expect(limitMs({})).toBeNull();
   expect(limitMs(undefined)).toBeNull();
   const sh = { key: "shell", shell: true, agent: false };
-  const fg = { argv: ["-zsh"] };
+
   const terminals = [
-    { address: "t1", state: "live", pid: 11, status: null, program: sh, foreground: fg },
-    { address: "t2", state: "live", pid: 12, status: null, program: sh, foreground: fg },
+    { address: "t1", state: "live", pid: 11, status: null, program: sh, foreground: { pid: 11, argv: ["-zsh"] } },
+    { address: "t2", state: "live", pid: 12, status: null, program: sh, foreground: { pid: 12, argv: ["-zsh"] } },
     { address: "t3", state: "live", pid: 13, status: "idle", program: { key: "claude", shell: false, agent: true } },
-    { address: "t4", state: "live", pid: 14, parent: "t3", program: sh, foreground: fg },
-    { address: "t5", state: "live", pid: 15, labels: { "herdr.pinned": "1" }, program: sh, foreground: fg },
-    { address: "vps/t6", state: "live", pid: 16, program: sh, foreground: fg },
-    { address: "t7", state: "finished", pid: 17, program: sh, foreground: fg },
-    { address: "t8", state: "live", pid: 18, program: sh, foreground: fg },
+    { address: "t4", state: "live", pid: 14, parent: "t3", program: sh, foreground: { pid: 14, argv: ["-zsh"] } },
+    { address: "t5", state: "live", pid: 15, labels: { "herdr.pinned": "1" }, program: sh, foreground: { pid: 15, argv: ["-zsh"] } },
+    { address: "vps/t6", state: "live", pid: 16, program: sh, foreground: { pid: 16, argv: ["-zsh"] } },
+    { address: "t7", state: "finished", pid: 17, program: sh, foreground: { pid: 17, argv: ["-zsh"] } },
+    { address: "t8", state: "live", pid: 18, program: sh, foreground: { pid: 18, argv: ["-zsh"] } },
     // A dev server, an editor, an agent CLI that hasn't reported: not the shell itself.
     { address: "t9", state: "live", pid: 19, status: null, program: { key: "vite", shell: false, agent: false } },
     { address: "t10", state: "live", pid: 20, status: null },
+    // A script, a -c command, and a subshell (a fork of the shell, another pid): running, not idle.
+    { address: "t16", state: "live", pid: 26, status: null, program: sh, foreground: { pid: 26, argv: ["bash", "deploy.sh"] } },
+    { address: "t17", state: "live", pid: 27, status: null, program: sh, foreground: { pid: 27, argv: ["sh", "-c", "make; make test"] } },
+    { address: "t18", state: "live", pid: 28, status: null, program: sh, foreground: { pid: 99, argv: ["-zsh"] } },
     // Core sent no foreground process: the shell can't be told from what runs in it.
     { address: "t15", state: "live", pid: 25, status: null, program: sh },
     // A shell with a sub-agent: ending it would end the sub-agent too.
-    { address: "t11", state: "live", pid: 21, status: null, program: sh, foreground: fg },
-    { address: "t12", state: "live", pid: 22, status: "working", parent: "t11", program: sh, foreground: fg },
+    { address: "t11", state: "live", pid: 21, status: null, program: sh, foreground: { pid: 21, argv: ["-zsh"] } },
+    { address: "t12", state: "live", pid: 22, status: "working", parent: "t11", program: sh, foreground: { pid: 22, argv: ["-zsh"] } },
     // Shown as a replacement in a pane, and focused in a layout block.
-    { address: "t13", state: "live", pid: 23, status: null, program: sh, foreground: fg },
-    { address: "t14", state: "live", pid: 24, status: null, program: sh, foreground: fg },
+    { address: "t13", state: "live", pid: 23, status: null, program: sh, foreground: { pid: 23, argv: ["-zsh"] } },
+    { address: "t14", state: "live", pid: 24, status: null, program: sh, foreground: { pid: 24, argv: ["-zsh"] } },
   ];
   const panes = [{ pane: "p1", terminal: "t8" }];
   const focus = { terminal: "t14", shown: "t13" };
@@ -3863,7 +3867,7 @@ test("parked-end: a parked idle shell ends once its time is up; agents, programs
   // Only one the last look also found parked may end; the other keeps its clock.
   expect(plan(terminals, panes, first.since, 4 * H, 1000 + 4 * H, focus, new Set(["t2"]))).toEqual({ since: { t1: { at: 1000, pid: 11 } }, end: ["t2"], parked: ["t1", "t2"] });
   // A new process behind the same id (a new core reused t2) starts a fresh clock.
-  const reused = terminals.map((t) => (t.address === "t2" ? { ...t, pid: 99 } : t));
+  const reused = terminals.map((t) => (t.address === "t2" ? { ...t, pid: 99, foreground: { pid: 99, argv: ["-zsh"] } } : t));
   expect(plan(reused, panes, first.since, 4 * H, 1000 + 4 * H, focus)).toEqual({ since: { t2: { at: 1000 + 4 * H, pid: 99 } }, end: ["t1"], parked: ["t1", "t2"] });
   // Given a pane, its clock goes; parked again, it starts over.
   expect(plan(terminals, [...panes, { pane: "p2", terminal: "t1" }], first.since, 4 * H, 2000, focus).since).toEqual({ t2: { at: 1000, pid: 12 } });
@@ -3876,7 +3880,7 @@ test("parked-end: a look drops a clock before ending it, so a second window's co
   const calls: unknown[] = [];
   let live = true;
   const env = {
-    terminals: () => (live ? [{ address: "t1", state: "live", pid: 1, status: null, name: "scratch", program: { shell: true, agent: false }, foreground: { argv: ["bash"] } }] : []),
+    terminals: () => (live ? [{ address: "t1", state: "live", pid: 1, status: null, name: "scratch", program: { shell: true, agent: false }, foreground: { pid: 1, argv: ["bash"] } }] : []),
     panes: () => [],
     focused: () => null,
     notify: (n: unknown) => { calls.push(["notify", n]); },

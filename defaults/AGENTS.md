@@ -1317,8 +1317,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   detail, which reads the item with `forgectl desk status` and can Skip it on a click; it has
   no Run, and no mod may pass `desk run` to `exec` (forgectl ADR-0016)). Its block copy, the
   sidebar's Asks row, reads no commands.
-  `parked-end` (no commands) ends a parked idle shell (core reports a foreground process and
-  the app resolves it as the shell itself, so a job left in its background ends with it; no agent status, no parent, no sub-agents, not pinned, not focused or shown in
+  `parked-end` (no commands) ends a parked idle shell (core's foreground process is the
+  terminal's own, a shell with flags only, no `-c` or script; a job left in its background ends with it; no agent status, no parent, no sub-agents, not pinned, not focused or shown in
   a pane) once it has been parked for the layout option `parked_auto_end`
   (hours; the astrolabe layout offers Off, 1 h, 4 h and 1 day, default 4; a layout without
   it ends nothing), with a notice naming each one. Its clocks are shared `parked-end.since`
