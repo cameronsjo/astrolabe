@@ -18,7 +18,7 @@
 #   - its `browser-<sha>` release is published and holds app-latest.json
 #     (fork-mac-build writes it only for a Developer ID signed build);
 #   - that manifest names this release's tarball with a sha256, and its
-#     version is x.y.z-fork.NNNNNN where NNNNNN is the run number of the
+#     version is x.y.z-fork-NNNNNN where NNNNNN is the run number of the
 #     fork-mac-build run that succeeded for that commit;
 #   - the tarball matches that sha256 and its attestation says
 #     fork-mac-build.yml on master built it from that commit.
@@ -88,7 +88,7 @@ check() {
   url=$(jq -r '.targets["macos-aarch64"].url // ""' "$new")
   want=$(jq -r '.targets["macos-aarch64"].sha256 // ""' "$new")
   # sort -V below relies on this exact shape (zero-padded build number).
-  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-fork\.([0-9]{6})$ ]] || { echo "::error::$tag's version '$version' is not x.y.z-fork.NNNNNN"; return 2; }
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-fork-([0-9]{6})$ ]] || { echo "::error::$tag's version '$version' is not x.y.z-fork-NNNNNN"; return 2; }
   local build_no=$((10#${BASH_REMATCH[1]}))
   [[ $run_no =~ ^[0-9]+$ ]] && (( build_no == run_no )) ||
     { echo "::error::$tag's version $version does not carry the run number of the fork-mac-build run that built it ($run_no)"; return 2; }

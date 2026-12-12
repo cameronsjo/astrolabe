@@ -107,6 +107,7 @@ pub fn set_core(version: Option<String>, managed: Option<String>) {
 
 fn checks_app() -> Option<PathBuf> {
     root().filter(|_| option_env!("HERDR_APP_RELEASE").is_some() || std::env::var_os("HERDR_RELEASES_URL").is_some())
+        .or_else(|| root().filter(|root| crate::fork::update::enabled(Some(root.as_path())))) // FORK(app-update): the fork's installed daily build updates from the fork's feed
 }
 
 /// A release build checks the core; a source build only when pointed at a test release server.
@@ -320,6 +321,7 @@ impl Updater {
         let version = &release.version;
         // Notes are optional: a missing feed must never hold up the update.
         if !crate::update_notes::has(version)
+            && !crate::fork::update::enabled(Some(root)) // FORK(app-update): upstream has no notes for a fork version
             && let Ok(text) = curl_text(&format!("{releases}/app/{version}/changelog.md"))
             && allowed(&self.state.lock().unwrap())
         {
@@ -504,7 +506,8 @@ struct AppRelease {
 
 fn latest_app(releases: &str) -> Result<Option<AppRelease>, String> {
     let path = "app/latest.json";
-    let text = curl_text(&format!("{releases}/{path}"))?;
+    // FORK(app-update): the fork's daily build reads the fork's feed.
+    let text = curl_text(&crate::fork::update::manifest_url(root().as_deref(), format!("{releases}/{path}")))?;
     let manifest: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
     let version = manifest["version"].as_str().ok_or(format!("{path}: no version"))?;
     if !newer(version, env!("CARGO_PKG_VERSION")) {
@@ -530,6 +533,7 @@ fn unpack(url: &str, sha: &str, work: &Path) -> Result<PathBuf, String> {
     let app = work.join(PACKED);
     if cfg!(target_os = "macos") {
         // Authority is absent at -dv, even for a Developer ID release.
+        crate::fork::update::check_download(root().as_deref(), &app)?; // FORK(app-update): only the fork's team and bundle id
         let signature = Command::new("/usr/bin/codesign").arg("-dvv").arg(&app).output().map_err(|e| format!("codesign: {e}"))?;
         prepare_macos_bundle(&app, &signature)?;
     }

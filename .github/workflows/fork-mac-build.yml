@@ -67,7 +67,7 @@ jobs:
           # key shared with release.yml's `build` job, and that cache's
           # packages and objects end up in the notarized binary.
           use-cache: false
-      # This build's own version (x.y.z-fork.NNNNNN, the run number), so the
+      # This build's own version (x.y.z-fork-NNNNNN, the run number), so the
       # app's updater can tell it from the last one. Not committed.
       - name: Stamp the version
         id: stamp
@@ -349,7 +349,7 @@ jobs:
           # make: build runs every build script, so its outputs are not
           # trusted on their own (a forged high version would stall the feed).
           base=$(awk '/^\[package\]$/ { p = 1; next } /^\[/ { p = 0 } p && /^version = "/ { gsub(/^version = "|"$/, ""); print; exit }' src/Cargo.toml)
-          want="$base-fork.$(printf %06d "$GITHUB_RUN_NUMBER")"
+          want="$base-fork-$(printf %06d "$GITHUB_RUN_NUMBER")"
           [[ $VERSION == "$want" ]] || { echo "::error::build reported version '$VERSION', not $want"; exit 1; }
           if [ "$SIGNED" = true ]; then
             notes="The WebKit browser build of $GITHUB_SHA, for scripts/fork/daily-update. Developer ID signed, notarized and stapled, bundle id dev.herdr.app.browser-daily; daily-update installs it as is."

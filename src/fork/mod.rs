@@ -26,3 +26,4 @@ pub mod session_timeline_view;
 pub mod spaces;
 pub mod tokens;
 pub mod untrusted;
+pub mod update;
