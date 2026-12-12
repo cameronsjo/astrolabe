@@ -791,7 +791,7 @@ export default class Projects extends View {
         if (attempt === 0 && /changed/i.test(String(e?.message ?? e))) continue;
         return notify({ title: "Projects", body: attempt ? `projects.json changed while removing ${name}. Try again.` : `Can't write projects.json: ${clip(String(e?.message ?? e), 160)}`, level: "error" });
       }
-      await this.load();
+      // The folder watcher reloads the list.
       notify({ title: "Projects", body: `Removed ${name} from projects.json.` });
       return;
     }
@@ -819,7 +819,7 @@ export default class Projects extends View {
       .text_color(danger ? t.blocked : t.foreground)
       .hover(lift(t)).active(sink)
       .on_click(() => {
-        closeOverlay();
+        closeOverlay(props()?.overlay);
         if (name) action();
       })
       .child(label);
