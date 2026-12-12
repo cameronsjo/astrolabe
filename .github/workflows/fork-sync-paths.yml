@@ -160,9 +160,9 @@ jobs:
             # A renamed or copied workflow always counts: lines it carries over show as context.
             patch=$(jq -r 'if .status == "renamed" or .status == "copied" then "" else .patch // "" end' <<<"$entry")
             # Both names of a renamed file count: moving a protected file out is a change to it.
+            # A read loop, not mapfile: the tests run this under macOS's bash 3.2.
             names=$(jq -r '.filename, (.previous_filename // empty)' <<<"$entry")
-            mapfile -t names <<<"$names"
-            for f in "${names[@]}"; do
+            while IFS= read -r f; do
               case $f in
                 # The guard itself, agent configuration at any depth (a nested
                 # CLAUDE.md or .claude/skills loads into sessions too), the
@@ -185,7 +185,7 @@ jobs:
                 # Anything else in .github/ (composite actions, CODEOWNERS, dependabot).
                 .github/*) hit+=("$f") ;;
               esac
-            done
+            done <<<"$names"
           done <<<"$files"
           if [[ ${#hit[@]} -eq 0 ]]; then echo "merges without a person ($why), but no protected path touched"; exit 0; fi
           {
