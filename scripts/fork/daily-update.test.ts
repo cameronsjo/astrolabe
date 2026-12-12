@@ -9,7 +9,7 @@
 // fires the ERR trap for a failing `command grep` inside an `if`, which bash 5
 // does not, and that turned every check into "check failed" for five days.
 import { test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, copyFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, copyFileSync, symlinkSync, readlinkSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -180,6 +180,42 @@ test.skipIf(skip)("checkout mode holds a build that fails stapler for another re
   expect(existsSync(join(state, "installed"))).toBe(false);
   expect(readFileSync(join(state, "devid-held"), "utf8").trim()).toBe(gatedSha);
   expect(readFileSync(join(home, "notified.log"), "utf8")).toContain("did not pass its notarization check");
+});
+
+// The `herdr-app` command in ~/.local/bin: an install moves a link into the
+// pre-rename app to Astrolabe.app and leaves any other link, or none, alone.
+function cliLink(target?: string) {
+  const bin = join(home, ".local/bin");
+  mkdirSync(bin, { recursive: true });
+  const link = join(bin, "herdr-app");
+  if (target) symlinkSync(target, link);
+  return link;
+}
+
+test.skipIf(skip)("an install points a herdr-app link into the old app at Astrolabe.app", () => {
+  const daily = builtAndWaiting();
+  const link = cliLink(join(home, "Applications/Herdr Browser.app/Contents/MacOS/Herdr"));
+  const r = checkWith({ STUB_SIGN: "stapler-offline" });
+  expect(r.code).toBe(0);
+  expect(readlinkSync(link)).toBe(join(daily, "Contents/MacOS/Herdr"));
+  expect(r.out).toContain(`pointed ${link} at ${daily}`);
+});
+
+test.skipIf(skip)("an install leaves a herdr-app link to another app alone", () => {
+  builtAndWaiting();
+  const other = join(home, "Applications/Herdr.app/Contents/MacOS/Herdr");
+  const link = cliLink(other);
+  const r = checkWith({ STUB_SIGN: "stapler-offline" });
+  expect(r.code).toBe(0);
+  expect(readlinkSync(link)).toBe(other);
+  expect(r.out).not.toContain("pointed ");
+});
+
+test.skipIf(skip)("an install makes no herdr-app link where none was", () => {
+  builtAndWaiting();
+  const link = cliLink();
+  expect(checkWith({ STUB_SIGN: "stapler-offline" }).code).toBe(0);
+  expect(() => lstatSync(link)).toThrow();
 });
 
 // A new build while Astrolabe runs: lsof reports it until osascript asks it
