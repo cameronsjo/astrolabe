@@ -79,13 +79,13 @@ function runFilter(
   return { code: r.status, out: (r.stdout ?? "") + (r.stderr ?? ""), output, ghArgs };
 }
 
-test("fork-mac-build.yml moves concurrency to build, sign, and publish jobs", () => {
+test("fork-mac-build.yml: per-commit build, relay and sign groups; publish one at a time", () => {
   const beforeJobs = MAC_BUILD_YML.split("\njobs:\n")[0];
   expect(beforeJobs).not.toContain("concurrency:");
-  expect(MAC_BUILD_YML).toContain("group: fork-mac-build-compile-${{ github.ref }}\n      cancel-in-progress: true");
-  expect(MAC_BUILD_YML).toContain("group: fork-mac-build-sign-${{ github.ref }}\n      cancel-in-progress: false");
+  expect(MAC_BUILD_YML).toContain("group: fork-mac-build-compile-${{ github.sha }}\n      cancel-in-progress: false");
+  expect(MAC_BUILD_YML).toContain("group: fork-mac-build-sign-${{ github.sha }}\n      cancel-in-progress: false");
   expect(MAC_BUILD_YML).toContain("group: fork-mac-build-publish-${{ github.ref }}\n      cancel-in-progress: false");
-  expect(MAC_BUILD_YML).toContain("group: fork-mac-build-relay-${{ github.ref }}\n      cancel-in-progress: true");
+  expect(MAC_BUILD_YML).toContain("group: fork-mac-build-relay-${{ github.sha }}\n      cancel-in-progress: false");
 });
 
 test("fork-mac-build.yml releases the app when only the relay build fails", () => {

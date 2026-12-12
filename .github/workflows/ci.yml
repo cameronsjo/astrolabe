@@ -13,10 +13,11 @@ on:
 permissions:
   contents: read
 
-# A newer push cancels older runs, on a PR and on master: PRs were tested
-# before merging, so only master's newest commit needs a run.
+# A newer push cancels older runs on a PR.
+# FORK(release): on master each commit gets its own group, so every run finishes:
+# the update feed (scripts/fork/app-latest) needs a passed run on the commit it ships.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 env:
