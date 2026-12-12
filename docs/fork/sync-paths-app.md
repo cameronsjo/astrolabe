@@ -38,7 +38,7 @@ Since 2026-12-02, GitHub blocks `pull_request_target` by default in public repos
 5. **Turn it on.** Add a repository variable `SYNC_PATHS_APP_ID_V2` set to the App ID (Settings → Secrets and variables → Actions → Variables).
 6. **Check it.** Push any change to an open PR. The PR should now show two `sync-paths` checks, one from GitHub Actions and one from the App, with the same result.
 7. **Require the App's check.** In ruleset 27338965, change the required `sync-paths` check's source from GitHub Actions (or any source) to the new App. Leave `test` and `browser-webkit` as they are.
-8. **Stage a fake once.** Open a throwaway same-repo PR that adds a workflow whose job is named `sync-paths` and passes, on a `claude/*` branch that touches `scripts/fork/daily-update`. It must stay blocked: the App's check fails, and the fake Actions job doesn't count. Then open a second PR from a branch outside `claude/*` and `sync/*` at the same commit and edit its title: both must stay blocked. Then close both PRs and delete their branches.
+8. **Stage a fake once.** Open a throwaway same-repo PR that adds a workflow whose job is named `sync-paths` and passes, on a `claude/*` branch that touches `scripts/fork/mac-sign`. It must stay blocked: the App's check fails, and the fake Actions job doesn't count. Then open a second PR from a branch outside `claude/*` and `sync/*` at the same commit and edit its title: both must stay blocked. Then close both PRs and delete their branches.
 
 ## Rotating or removing it
 
