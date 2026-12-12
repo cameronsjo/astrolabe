@@ -2,10 +2,11 @@
 // Cmd+Shift+T: terminals on this computer that are running with no pane, the ones
 // park-pane (Cmd+W) put away, plus any sub-agent nobody gave a pane. Enter or a
 // click keeps it again as a tab in the shown space and focuses it; Esc leaves.
-// FORK(parked-end): End on the selected or hovered row (or Backspace) ends it with
-// terminal.kill, which also ends its sub-agents. The first press arms it and a second
-// within 3 s ends it, since ending loses what runs there. A shell (not an agent) shows
-// the time left before the parked-end mod ends it, read from its shared clocks.
+// FORK(parked-end): End on the selected row (hovering a row selects it), or Backspace,
+// ends it with terminal.kill, which also ends its sub-agents. The first press arms it
+// and a second within 3 s ends it, since ending loses what runs there; a held key's
+// repeats are ignored. An idle shell shows the time left before the parked-end mod ends
+// it, read from that mod's shared clocks.
 // Only this computer's terminals are listed (a remote address is "<machine>/<id>",
 // as the changes and files mods read it). terminal.keep refuses a space on another
 // machine, so with a remote space shown, Enter shows a space on this computer first.
@@ -90,7 +91,6 @@ const hint = (t, key, what) => h_flex().gap(6).items_center().child(kbd(t, key))
 export default class Parked extends View {
   init(_props, cx) {
     this.at = 0;
-    this.hovered = null;
     this.armed = null; // { id, gen }: End pressed once on this terminal
     this.gen = 0;
     this.handle = cx.focus_handle();
@@ -156,12 +156,12 @@ export default class Parked extends View {
         .when(armed, (el) => el.border_color(t.blocked).text_color(t.blocked))
         .when(!armed, (el) => el.border_color(t.input).text_color(t.muted).hover((st) => st.text_color(t.foreground)))
         .on_click((_e, cx) => { cx.stop_propagation(); this.end(r, cx); })
-        .child(armed ? `End ${r.label}? Click again` : "End");
+        .child(armed ? `End ${r.label}${r.status ? " and its sub-agents" : ""}? Click again` : "End");
     };
 
     const row = (r, i) => {
       const on = i === this.at;
-      const showEnd = on || this.hovered === i || this.armed?.id === r.id;
+      const showEnd = on || this.armed?.id === r.id;
       const left = showEnd ? null : endsIn(clocks[r.id], limit, now);
       return h_flex()
         .id(`pk-${i}`)
@@ -175,9 +175,8 @@ export default class Parked extends View {
         .when(on, (el) => el.bg(t.selected))
         .when(!on, (el) => el.hover((st) => st.bg(t.hover)))
         .on_hover((hovered, cx) => {
-          if (hovered) this.hovered = i;
-          else if (this.hovered === i) this.hovered = null;
-          if (!hovered && this.armed?.id === r.id) this.disarm();
+          if (hovered && this.at !== i) { this.at = i; this.disarm(); }
+          else if (!hovered && this.armed?.id === r.id) this.disarm();
           cx.notify();
         })
         .on_click(() => this.keep(r))
@@ -215,7 +214,11 @@ export default class Parked extends View {
           return this.dismiss();
         }
         if (k === "enter") return this.keep(rows[this.at]);
-        if (k === "backspace" || k === "delete") { cx.stop_propagation(); return this.end(rows[this.at], cx); }
+        if (k === "backspace" || k === "delete") {
+          cx.stop_propagation();
+          if (e.is_held) return; // a held key would arm and end in one press
+          return this.end(rows[this.at], cx);
+        }
         if (k === "down") this.at = (this.at + 1) % n;
         else if (k === "up") this.at = (this.at + n - 1) % n;
         else return;
