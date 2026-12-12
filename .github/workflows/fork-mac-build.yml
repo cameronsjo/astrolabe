@@ -48,9 +48,9 @@ jobs:
   build:
     if: github.ref == 'refs/heads/master'
     concurrency:
-      group: fork-mac-build-compile-${{ github.ref }}
-      # Master runs finish: every master commit gets its notarized release.
-      cancel-in-progress: false
+      # One group per commit: a later push never cancels this build.
+      group: fork-mac-build-compile-${{ github.sha }}
+      cancel-in-progress: true
     runs-on: macos-15
     # Release takes longer than the ~25 min debug build did; room for a cold build.
     timeout-minutes: 90
@@ -116,9 +116,9 @@ jobs:
   relay:
     if: github.ref == 'refs/heads/master'
     concurrency:
-      group: fork-mac-build-relay-${{ github.ref }}
-      # Master runs finish: every master commit gets its notarized release.
-      cancel-in-progress: false
+      # One group per commit: a later push never cancels this build.
+      group: fork-mac-build-relay-${{ github.sha }}
+      cancel-in-progress: true
     runs-on: macos-15
     timeout-minutes: 30
     outputs:

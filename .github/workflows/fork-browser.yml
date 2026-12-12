@@ -13,9 +13,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
-  # Master runs finish: app-latest and daily-update wait on this run's result.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Master: one group per commit, so no run is cancelled; app-latest and
+  # daily-update need this run passed on the commit they ship.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 env:
   RUST_TOOLCHAIN: 1.95.0

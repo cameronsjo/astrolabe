@@ -15,10 +15,11 @@ permissions:
 
 # A newer push cancels older runs, on a PR and on master: PRs were tested
 # before merging, so only master's newest commit needs a run.
+# FORK(release): on master each commit gets its own group, so every run finishes:
+# the update feed (scripts/fork/app-latest) needs a passed run on the commit it ships.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
-  # FORK(release): finish master runs, so a later merge can't cancel the CI a release waits on.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 env:
   RUST_TOOLCHAIN: 1.95.0
