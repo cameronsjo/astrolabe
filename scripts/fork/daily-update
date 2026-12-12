@@ -1144,9 +1144,10 @@ xml_escape() {
 xml_unescape() {
   printf '%s' "$1" | sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e "s/&apos;/'/g" -e 's/&amp;/\&/g'
 }
-# A proxy URL can carry user:password@; status shows it as ***@.
+# A proxy URL can carry user:password@ (including unencoded commas or slashes);
+# mask everything from `://` (or start) to the last `@` for *_PROXY URLs.
 mask_userinfo() {
-  printf '%s\n' "$1" | sed -E 's#(^|,)([A-Za-z][A-Za-z0-9+.-]*://)?[^,/]*@#\1\2***@#g'
+  printf '%s\n' "$1" | sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)?.*@#\1***@#'
 }
 # The plist's EnvironmentVariables entry for the proxy variables this shell has
 # set; nothing when none is.
@@ -1169,7 +1170,10 @@ plist_proxies() {
     name=${line#*<key>}; name=${name%%</key>*}
     case " ${proxy_vars[*]} " in *" $name "*) ;; *) continue ;; esac
     value=${line#*</key><string>}; value=${value%</string>*}
-    shown+="${shown:+; }$name=$(mask_userinfo "$(xml_unescape "$value")")"
+    case $name in
+      NO_PROXY|no_proxy) shown+="${shown:+; }$name=$(xml_unescape "$value")" ;;
+      *) shown+="${shown:+; }$name=$(mask_userinfo "$(xml_unescape "$value")")" ;;
+    esac
   done < "$plist"
   echo "${shown:-none (the agent runs with no proxy; re-run install from a shell that has it set)}"
 }
@@ -1217,7 +1221,14 @@ cmd_install() {
       printf 'install from %s at %s, with local changes\n' "$src_dir" "$head" > "$script_from"
     fi
   fi
-  cat > "$plist" <<PLIST
+  local had_proxies=''
+  if [[ -f $plist ]]; then
+    had_proxies=$(plist_proxies)
+    case $had_proxies in none*) had_proxies='' ;; esac
+  fi
+  (
+    umask 077
+    cat > "$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -1235,7 +1246,8 @@ ${proxy_env:+$proxy_env
 }</dict>
 </plist>
 PLIST
-  # It can hold a proxy's user:password, so only its owner reads it.
+  )
+  # Keep chmod 600 for plists left by older installs.
   chmod 600 "$plist"
   plutil -lint "$plist" >/dev/null
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
@@ -1247,6 +1259,7 @@ PLIST
     sleep 1
   done
   if [[ -n $carried ]]; then echo "proxy:          the agent carries $carried from this shell; re-run install after changing them"
+  elif [[ -n $had_proxies ]]; then echo "proxy:          WARNING: none set in this shell — dropped previous proxy settings ($had_proxies); re-run install from a shell with proxy vars if needed"
   else echo "proxy:          none set in this shell, so the agent gets none"; fi
   if [[ -n $download_only ]]; then
     echo "installed: $plist (download-only, a check every $(describe_interval "$interval")); log $log"
