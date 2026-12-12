@@ -197,7 +197,7 @@
     "parked_auto_end": {
       "kind": "choice",
       "label": "End parked shells after",
-      "description": "A parked shell sitting at its prompt ends after this long, with any job left in its background. Agents and programs running in it are never ended.",
+      "description": "A parked shell with nothing running in front ends after this long, with any job left in its background. Agents, scripts and programs in front are never ended.",
       "default": "4",
       "choices": [
         { "value": "off", "label": "Off" },

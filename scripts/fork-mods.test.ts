@@ -3848,6 +3848,11 @@ test("parked-end: a parked idle shell ends once its time is up; agents, programs
     { address: "t16", state: "live", pid: 26, status: null, program: sh, foreground: { pid: 26, argv: ["bash", "deploy.sh"] } },
     { address: "t17", state: "live", pid: 27, status: null, program: sh, foreground: { pid: 27, argv: ["sh", "-c", "make; make test"] } },
     { address: "t18", state: "live", pid: 28, status: null, program: sh, foreground: { pid: 99, argv: ["-zsh"] } },
+    // Interactive flags are still a prompt; a long flag carrying a command is not.
+    { address: "t19", state: "live", pid: 29, status: null, program: sh, foreground: { pid: 29, argv: ["zsh", "-i"] } },
+    { address: "t20", state: "live", pid: 30, status: null, program: sh, foreground: { pid: 30, argv: ["bash", "--login"] } },
+    { address: "t21", state: "live", pid: 31, status: null, program: sh, foreground: { pid: 31, argv: ["fish", "--command=npm run dev"] } },
+    { address: "t22", state: "live", pid: 32, status: null, program: sh, foreground: { pid: 32, argv: ["zsh", "-lic", "x"] } },
     // Core sent no foreground process: the shell can't be told from what runs in it.
     { address: "t15", state: "live", pid: 25, status: null, program: sh },
     // A shell with a sub-agent: ending it would end the sub-agent too.
@@ -3861,16 +3866,16 @@ test("parked-end: a parked idle shell ends once its time is up; agents, programs
   const focus = { terminal: "t14", shown: "t13" };
   // First look: every parked idle shell starts its clock now; nothing ends.
   const first = plan(terminals, panes, {}, 4 * H, 1000, focus);
-  expect(first).toEqual({ since: { t1: { at: 1000, pid: 11 }, t2: { at: 1000, pid: 12 } }, end: [], parked: ["t1", "t2"] });
+  expect(first).toEqual({ since: { t1: { at: 1000, pid: 11 }, t2: { at: 1000, pid: 12 }, t19: { at: 1000, pid: 29 }, t20: { at: 1000, pid: 30 } }, end: [], parked: ["t1", "t2", "t19", "t20"] });
   // Four hours on: both end, and their clocks go.
-  expect(plan(terminals, panes, first.since, 4 * H, 1000 + 4 * H, focus)).toEqual({ since: {}, end: ["t1", "t2"], parked: ["t1", "t2"] });
+  expect(plan(terminals, panes, first.since, 4 * H, 1000 + 4 * H, focus)).toEqual({ since: {}, end: ["t1", "t2", "t19", "t20"], parked: ["t1", "t2", "t19", "t20"] });
   // Only one the last look also found parked may end; the other keeps its clock.
-  expect(plan(terminals, panes, first.since, 4 * H, 1000 + 4 * H, focus, new Set(["t2"]))).toEqual({ since: { t1: { at: 1000, pid: 11 } }, end: ["t2"], parked: ["t1", "t2"] });
+  expect(plan(terminals, panes, first.since, 4 * H, 1000 + 4 * H, focus, new Set(["t2"]))).toEqual({ since: { t1: { at: 1000, pid: 11 }, t19: { at: 1000, pid: 29 }, t20: { at: 1000, pid: 30 } }, end: ["t2"], parked: ["t1", "t2", "t19", "t20"] });
   // A new process behind the same id (a new core reused t2) starts a fresh clock.
   const reused = terminals.map((t) => (t.address === "t2" ? { ...t, pid: 99, foreground: { pid: 99, argv: ["-zsh"] } } : t));
-  expect(plan(reused, panes, first.since, 4 * H, 1000 + 4 * H, focus)).toEqual({ since: { t2: { at: 1000 + 4 * H, pid: 99 } }, end: ["t1"], parked: ["t1", "t2"] });
+  expect(plan(reused, panes, first.since, 4 * H, 1000 + 4 * H, focus)).toEqual({ since: { t2: { at: 1000 + 4 * H, pid: 99 } }, end: ["t1", "t19", "t20"], parked: ["t1", "t2", "t19", "t20"] });
   // Given a pane, its clock goes; parked again, it starts over.
-  expect(plan(terminals, [...panes, { pane: "p2", terminal: "t1" }], first.since, 4 * H, 2000, focus).since).toEqual({ t2: { at: 1000, pid: 12 } });
+  expect(plan(terminals, [...panes, { pane: "p2", terminal: "t1" }], first.since, 4 * H, 2000, focus).since).toEqual({ t2: { at: 1000, pid: 12 }, t19: { at: 1000, pid: 29 }, t20: { at: 1000, pid: 30 } });
   // Off: no clocks, nothing ends.
   expect(plan(terminals, panes, first.since, null, 1000 + 9 * H)).toEqual({ since: {}, end: [], parked: [] });
 });
