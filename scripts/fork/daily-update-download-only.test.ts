@@ -84,7 +84,7 @@ beforeEach(() => {
   state = join(home, ".local/share/herdr-fork");
   self = join(state, "daily-update");
   fixtures = join(dir, "fixtures");
-  daily = join(home, "Applications/Herdr Browser.app");
+  daily = join(home, "Applications/Astrolabe.app");
   for (const d of [join(home, ".cargo/bin"), join(home, "Library/Logs"), state, join(fixtures, "assets"), join(fixtures, "attested")]) mkdirSync(d, { recursive: true });
   copyFileSync(SCRIPT, self);
   chmodSync(self, 0o755);
@@ -535,16 +535,16 @@ test.skipIf(skip)("red CI installs nothing", () => {
   expect(existsSync(daily)).toBe(false);
 });
 
-test.skipIf(skip)("while Herdr Browser runs, its app is not downloaded", () => {
+test.skipIf(skip)("while Astrolabe runs, its app is not downloaded", () => {
   const r = run(["check"], { STUB_RUNNING: "1" });
-  expect(r.out).toContain("Herdr Browser is running");
+  expect(r.out).toContain("Astrolabe is running");
   // The relay is not the app: it may still come down (see the relay tests).
   expect(read(join(home, "gh.log"))).not.toContain("-p herdr-browser-webkit.zip");
   expect(existsSync(join(state, "installed"))).toBe(false);
 });
 
 // apply in download-only mode: quit, check, reopen.
-test.skipIf(skip)("apply quits a running Herdr Browser, installs the release, and opens it again", () => {
+test.skipIf(skip)("apply quits a running Astrolabe, installs the release, and opens it again", () => {
   const r = run(["apply"], { STUB_RUNNING: "1" });
   expect(r.code).toBe(0);
   expect(notified()).toContain(`to quit -e end ignoring -e end run ${daily}`);
@@ -553,7 +553,7 @@ test.skipIf(skip)("apply quits a running Herdr Browser, installs the release, an
   expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
 });
 
-test.skipIf(skip)("apply with Herdr Browser not running installs and opens it, quitting nothing", () => {
+test.skipIf(skip)("apply with Astrolabe not running installs and opens it, quitting nothing", () => {
   const r = run(["apply"]);
   expect(r.code).toBe(0);
   expect(notified()).not.toContain("to quit");
@@ -561,7 +561,7 @@ test.skipIf(skip)("apply with Herdr Browser not running installs and opens it, q
   expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
 });
 
-test.skipIf(skip)("apply stops when Herdr Browser does not quit: nothing downloaded, nothing opened", () => {
+test.skipIf(skip)("apply stops when Astrolabe does not quit: nothing downloaded, nothing opened", () => {
   const start = Date.now();
   const r = run(["apply"], { STUB_RUNNING: "1", STUB_NO_QUIT: "1", HERDR_DAILY_QUIT_WAIT: "1" });
   // The quit request does not wait for a reply: the bounded wait is the only wait.
@@ -573,7 +573,7 @@ test.skipIf(skip)("apply stops when Herdr Browser does not quit: nothing downloa
   expect(read(join(home, "open.log"))).toBe("");
 });
 
-test.skipIf(skip)("apply with no release that would install leaves Herdr Browser running", () => {
+test.skipIf(skip)("apply with no release that would install leaves Astrolabe running", () => {
   mkdirSync(join(daily, "Contents/MacOS"), { recursive: true });
   writeFileSync(join(state, "installed"), `${OLD}\n`);
   const r = run(["apply"], { STUB_RUNNING: "1", STUB_RUNS: ".github/workflows/ci.yml failure" });

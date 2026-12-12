@@ -2,8 +2,9 @@ use std::collections::HashSet;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 
-/// The Astrolabe GUI bundle path below the account's passwd home directory.
-const ASTROLABE_GUI_EXE_SUFFIX: &str = "Applications/Astrolabe.app/Contents/MacOS/Astrolabe";
+/// The Astrolabe GUI bundle path below the account's passwd home directory. The
+/// executable keeps upstream's name, `Herdr`: the app's in-app updater looks for it.
+const ASTROLABE_GUI_EXE_SUFFIX: &str = "Applications/Astrolabe.app/Contents/MacOS/Herdr";
 /// Legacy Herdr Browser GUI bundle path kept during the Astrolabe rename transition.
 const LEGACY_GUI_EXE_SUFFIX: &str = "Applications/Herdr Browser.app/Contents/MacOS/Herdr";
 
@@ -437,7 +438,7 @@ mod tests {
 
     fn gui_policy() -> ApproverPolicy {
         ApproverPolicy::exact_for_tests(vec![
-            PathBuf::from("/Users/op/Applications/Astrolabe.app/Contents/MacOS/Astrolabe"),
+            PathBuf::from("/Users/op/Applications/Astrolabe.app/Contents/MacOS/Herdr"),
             PathBuf::from("/Users/op/Applications/Herdr Browser.app/Contents/MacOS/Herdr"),
         ])
     }
@@ -454,19 +455,16 @@ mod tests {
         let policy = gui_policy();
         let rows: &[(&str, bool)] = &[
             (
-                "/Users/op/Applications/Astrolabe.app/Contents/MacOS/Astrolabe",
+                "/Users/op/Applications/Astrolabe.app/Contents/MacOS/Herdr",
                 true,
             ),
+            ("/Applications/Astrolabe.app/Contents/MacOS/Herdr", false),
             (
-                "/Applications/Astrolabe.app/Contents/MacOS/Astrolabe",
+                "/Users/op/Applications/Astrolabe.app/Contents/MacOS/Herdr2",
                 false,
             ),
             (
-                "/Users/op/Applications/Astrolabe.app/Contents/MacOS/Astrolabe2",
-                false,
-            ),
-            (
-                "/Users/other/Applications/Astrolabe.app/Contents/MacOS/Astrolabe",
+                "/Users/other/Applications/Astrolabe.app/Contents/MacOS/Herdr",
                 false,
             ),
             (
@@ -539,7 +537,13 @@ mod tests {
     fn production_policy_is_only_the_per_user_gui_path() {
         let policy = ApproverPolicy::herdr_gui();
         let home = passwd_home_dir().expect("passwd home");
-        assert_eq!(policy.allowed_exes(), &[home.join(GUI_EXE_SUFFIX)]);
+        assert_eq!(
+            policy.allowed_exes(),
+            &[
+                home.join(ASTROLABE_GUI_EXE_SUFFIX),
+                home.join(LEGACY_GUI_EXE_SUFFIX)
+            ]
+        );
         let system = peer("/Applications/Herdr Browser.app/Contents/MacOS/Herdr");
         assert!(
             decide_approver(&system, &policy).is_err(),

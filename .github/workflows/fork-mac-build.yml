@@ -1,7 +1,7 @@
 # FORK(browser): the everyday browser build, made here instead of on
 # Cameron's Mac. Each push to master builds the WebKit dev bundle (the same
-# `scripts/browser-dev-bundle --webkit` that scripts/fork/daily-update runs
-# locally), signs and notarizes it with the fork's Developer ID, attests where
+# `scripts/browser-dev-bundle --webkit --release` that scripts/fork/daily-update
+# runs locally), signs and notarizes it with the fork's Developer ID, attests where
 # it was built, and publishes it as the prerelease `browser-<sha>`.
 # daily-update downloads it, checks the attestation and the signature, and
 # installs it as is. FORK(app-update): each build has its own version
@@ -51,7 +51,8 @@ jobs:
       group: fork-mac-build-compile-${{ github.ref }}
       cancel-in-progress: true
     runs-on: macos-15
-    timeout-minutes: 60
+    # Release takes longer than the ~25 min debug build did; room for a cold build.
+    timeout-minutes: 90
     outputs:
       version: ${{ steps.stamp.outputs.version }}
     defaults:
@@ -80,8 +81,11 @@ jobs:
           set -euo pipefail
           version=$(scripts/fork/stamp-version "$GITHUB_RUN_NUMBER")
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Release profile: a debug build turns debug-only checks (objc2's message
+      # checks, integer overflow, debug_assert!) into panics, and a panic on the
+      # main thread stops the app (herdr-app#397). Tests keep those checks.
       - name: Build the WebKit bundle
-        run: scripts/browser-dev-bundle --webkit
+        run: scripts/browser-dev-bundle --webkit --release
       - name: Check the version
         env:
           WANT: ${{ steps.stamp.outputs.version }}
@@ -192,7 +196,7 @@ jobs:
       # Whether the certificate is set, as true/false; never the value.
       HAS_CERT: ${{ secrets.APPLE_CERTIFICATE_P12 != '' }}
       REQUIRE_DEVID: ${{ vars.FORK_REQUIRE_DEVID == 'true' }}
-      DAILY_ID: dev.herdr.app.browser-daily
+      DAILY_ID: com.artificermade.astrolabe
       TEAM: 5H883FMW6H
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -229,10 +233,20 @@ jobs:
           done < <(find "$APP" -type f -print0)
           [[ ${#machos[@]} -eq 1 && ${machos[0]} == "$APP/Contents/MacOS/$exe" ]] ||
             { echo "::error::expected one Mach-O, Contents/MacOS/$exe; got ${#machos[@]}: ${machos[*]}"; exit 1; }
-      # Info.plist is sealed by the signature, so the everyday copy's bundle id
-      # goes in before signing; daily-update then installs it unchanged.
-      - name: Set the everyday bundle id
-        run: /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $DAILY_ID" "$APP/Contents/Info.plist"
+      # Info.plist is sealed by the signature, so Astrolabe's identity (bundle
+      # id com.artificermade.astrolabe, name Astrolabe) goes in before signing;
+      # daily-update then installs it unchanged as ~/Applications/Astrolabe.app.
+      # The executable keeps upstream's name, Contents/MacOS/Herdr: the in-app
+      # updater (src/update.rs) looks for it there.
+      - name: Set the everyday Astrolabe identity
+        run: |
+          set -euo pipefail
+          plist="$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $DAILY_ID" "$plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName Astrolabe" "$plist" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleName string Astrolabe" "$plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Astrolabe" "$plist" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Astrolabe" "$plist"
       - name: Sign
         id: sign
         env:
@@ -465,7 +479,7 @@ jobs:
           want="$base-fork-$(printf %06d "$GITHUB_RUN_NUMBER")"
           [[ $VERSION == "$want" ]] || { echo "::error::build reported version '$VERSION', not $want"; exit 1; }
           if [ "$SIGNED" = true ]; then
-            notes="The WebKit browser build of $GITHUB_SHA, for scripts/fork/daily-update. Developer ID signed, notarized and stapled, bundle id dev.herdr.app.browser-daily; daily-update installs it as is."
+            notes="Astrolabe WebKit build of $GITHUB_SHA, for scripts/fork/daily-update. Developer ID signed, notarized and stapled, bundle id com.artificermade.astrolabe; daily-update installs it as ~/Applications/Astrolabe.app."
           else
             notes="The WebKit browser build of $GITHUB_SHA, for scripts/fork/daily-update. Ad hoc signed; daily-update re-signs it on install."
           fi
