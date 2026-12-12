@@ -17,7 +17,8 @@ permissions:
 # before merging, so only master's newest commit needs a run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # FORK(release): finish master runs, so a later merge can't cancel the CI a release waits on.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   RUST_TOOLCHAIN: 1.95.0
