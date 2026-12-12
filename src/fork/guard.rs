@@ -74,7 +74,8 @@ mod tests {
         let root = env!("CARGO_MANIFEST_DIR");
         let mut seen = 0;
         for file in ["src/browser/webkit.rs", "src/browser/webkit_extensions.rs", "src/browser/view.rs"] {
-            let text = std::fs::read_to_string(format!("{root}/{file}")).unwrap();
+            // Windows checkouts have CRLF line endings.
+            let text = std::fs::read_to_string(format!("{root}/{file}")).unwrap().replace("\r\n", "\n");
             for (at, _) in text.match_indices("#[unsafe(method") {
                 let rest = &text[at..];
                 let name_at = rest.find("fn ").unwrap() + 3;
@@ -101,7 +102,8 @@ mod tests {
         let root = env!("CARGO_MANIFEST_DIR");
         let mut seen = 0;
         for file in ["src/browser/webkit.rs", "src/browser/webkit_extensions.rs", "src/browser/view.rs", "src/fork/hardware.rs"] {
-            let text = std::fs::read_to_string(format!("{root}/{file}")).unwrap();
+            // Windows checkouts have CRLF line endings.
+            let text = std::fs::read_to_string(format!("{root}/{file}")).unwrap().replace("\r\n", "\n");
             for (at, _) in text.match_indices("RcBlock::new(") {
                 let line = &text[at..text[at..].find('\n').map_or(text.len(), |n| at + n)];
                 if line.ends_with("{});") {
