@@ -36,6 +36,8 @@ use herdr_shell::{
     ConstructorDescriptor, MaterializeRequest, RegistryError,
 };
 use serde_json::Value;
+
+use super::tokens;
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 use super::astrolabe::{self, Decision, Shown};
@@ -695,7 +697,7 @@ impl ComponentMaterializer for Materializer {
 
 fn notice(text: &str, error: bool) -> AnyElement {
     let color = crate::settings::color(if error { "blocked" } else { "dim" });
-    frame().child(div().w_full().text_size(px(11.5)).text_color(color).child(SharedString::from(text.to_owned()))).into_any_element()
+    frame().child(div().w_full().text_size(tokens::text::META).text_color(color).child(SharedString::from(text.to_owned()))).into_any_element()
 }
 
 pub(super) fn frame() -> gpui::Div {
@@ -707,7 +709,7 @@ pub(super) fn frame() -> gpui::Div {
         .px(px(10.))
         .py(px(8.))
         .gap(px(6.))
-        .rounded(px(8.))
+        .rounded(tokens::radius::CARD)
         .bg(crate::settings::color("surface"))
         .border_1()
         .border_color(crate::settings::color("border"))
@@ -727,7 +729,7 @@ fn kind_label(kind: &str) -> &'static str {
 }
 
 pub(super) fn small(text: String) -> gpui::Div {
-    div().text_size(px(10.5)).text_color(crate::settings::color("dim")).child(SharedString::from(text))
+    div().text_size(tokens::text::META).text_color(crate::settings::color("dim")).child(SharedString::from(text))
 }
 
 /// Kind, harness, session, time left and (with `space`) the space, each
@@ -741,7 +743,7 @@ pub(super) fn header(card: &Card, space: bool) -> gpui::Div {
         .gap(px(6.))
         .child(
             div()
-                .text_size(px(10.5))
+                .text_size(tokens::text::META)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(crate::settings::color("blocked"))
                 .child(SharedString::from(format!("{} · {}", kind_label(&card.kind), visible(&card.kind, false)))),
@@ -832,7 +834,7 @@ pub(super) fn context(card: &Card) -> Option<gpui::Div> {
     // The fixed words first, so a long session id is what gets cut.
     // A hook item's session is only claimed, so it names none.
     let label_text = if card.hook.is_some() { "The agent's words (claimed):".to_owned() } else { format!("The agent's words, last from {}:", card.session_id) };
-    let label = (!card.last_lines.is_empty()).then(|| context_line(&label_text).text_size(px(10.)));
+    let label = (!card.last_lines.is_empty()).then(|| context_line(&label_text).text_size(tokens::text::META));
     let lines = card.last_lines.iter().map(|l| context_line(l).font_family(SharedString::from(crate::settings::terminal_font())));
     Some(
         div()
@@ -843,9 +845,9 @@ pub(super) fn context(card: &Card) -> Option<gpui::Div> {
             .gap(px(2.))
             .px(px(8.))
             .py(px(6.))
-            .rounded(px(6.))
+            .rounded(tokens::radius::CONTROL)
             .bg(crate::settings::color("raised"))
-            .text_size(px(11.))
+            .text_size(tokens::text::META)
             .text_color(crate::settings::color("dim"))
             .when_some(runs_in, |el, r| el.child(r))
             .when_some(label, |el, l| el.child(l))
@@ -856,7 +858,7 @@ pub(super) fn context(card: &Card) -> Option<gpui::Div> {
 pub(super) fn title(card: &Card) -> gpui::Div {
     div()
         .w_full()
-        .text_size(px(12.5))
+        .text_size(tokens::text::BODY)
         .font_weight(FontWeight::MEDIUM)
         .text_color(crate::settings::color("foreground"))
         .child(SharedString::from(visible(&card.title, false)))
@@ -889,7 +891,7 @@ pub(super) fn question(card: &Card) -> Option<&'static str> {
 pub(super) fn question_heading(text: &'static str) -> gpui::Div {
     div()
         .w_full()
-        .text_size(px(16.))
+        .text_size(tokens::text::TITLE)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(crate::settings::color("foreground"))
         .child(SharedString::from(text))
@@ -979,9 +981,9 @@ fn preview_row(p: Preview) -> gpui::Div {
                 div()
                     .flex_none()
                     .px(px(5.))
-                    .rounded(px(4.))
+                    .rounded(tokens::radius::CONTROL)
                     .bg(crate::settings::color("raised"))
-                    .text_size(px(10.))
+                    .text_size(tokens::text::META)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(crate::settings::color("blocked"))
                     .child(SharedString::from(marks)),
@@ -1003,8 +1005,8 @@ pub(super) fn button_frame(id: String, primary: bool, enabled: bool) -> Stateful
         .px(px(8.))
         .flex()
         .items_center()
-        .rounded(px(6.))
-        .text_size(px(11.5))
+        .rounded(tokens::radius::CONTROL)
+        .text_size(tokens::text::META)
         .font_weight(FontWeight::MEDIUM)
         .when(!primary, |b| b.bg(crate::settings::color("raised")).border_1().border_color(crate::settings::color("border")).text_color(crate::settings::color("foreground")))
         .when(primary, |b| b.bg(crate::settings::color("accent")).text_color(crate::settings::color("background")))
@@ -1014,7 +1016,7 @@ pub(super) fn button_frame(id: String, primary: bool, enabled: bool) -> Stateful
 
 pub(super) fn status_line(status: Option<Result<String, String>>) -> Option<gpui::Div> {
     status.map(|status| match status {
-        Ok(t) => div().w_full().text_size(px(11.)).text_color(crate::settings::color("dim")).child(SharedString::from(visible(&t, false))),
+        Ok(t) => div().w_full().text_size(tokens::text::META).text_color(crate::settings::color("dim")).child(SharedString::from(visible(&t, false))),
         Err(e) => error_lines(&e),
     })
 }
@@ -1031,7 +1033,7 @@ pub(crate) fn error_lines(text: &str) -> gpui::Div {
         .pl(px(8.))
         .border_l_2()
         .border_color(crate::settings::color("blocked"))
-        .child(div().text_size(px(11.)).text_color(crate::settings::color("blocked")).child(SharedString::from(visible(error, false))))
+        .child(div().text_size(tokens::text::META).text_color(crate::settings::color("blocked")).child(SharedString::from(visible(error, false))))
         .when_some(hint, |el, hint| {
             el.child(
                 div()
@@ -1039,7 +1041,7 @@ pub(crate) fn error_lines(text: &str) -> gpui::Div {
                     .flex_row()
                     .flex_wrap()
                     .gap(px(4.))
-                    .text_size(px(11.))
+                    .text_size(tokens::text::META)
                     .text_color(crate::settings::color("dim"))
                     .child(div().font_weight(FontWeight::MEDIUM).text_color(crate::settings::color("foreground")).child(astrolabe::HINT_PREFIX.trim_end()))
                     .child(SharedString::from(visible(hint, false))),
@@ -1083,7 +1085,7 @@ fn summary(card: Card) -> AnyElement {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(10.5))
+                        .text_size(tokens::text::META)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(crate::settings::color("blocked"))
                         .child(SharedString::from(kind_label(&card.kind))),

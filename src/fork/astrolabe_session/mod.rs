@@ -13,7 +13,8 @@ pub mod view;
 
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
-use gpui::{AnyElement, Entity, Subscription, WindowId, div, prelude::*, px};
+use gpui::{AnyElement, Entity, Subscription, WindowId, div, prelude::*};
+use crate::fork::tokens;
 use herdr_shell::{
     ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentDescriptor,
     ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor,
@@ -157,7 +158,7 @@ impl ComponentMaterializer for Materializer {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(12.))
+                .text_size(tokens::text::META)
                 .text_color(crate::settings::color("dim"))
                 .child("No Astrolabe session selected.")
                 .into_any_element());

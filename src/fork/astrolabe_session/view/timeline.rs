@@ -11,6 +11,9 @@ impl SessionView {
             return div().into_any_element();
         };
 
+        // The person's own message appears at once; what the agent adds arrives.
+        let arrives = !matches!(row, TimelineRow::User { .. }) && self.motion.is_fresh(row.row_key());
+        let arrive_id = ElementId::Name(format!("as-arrive-{}", row.row_key()).into());
         let inner: AnyElement = match row {
             TimelineRow::User { block_index, .. } => self.render_user_block(block_index, cx),
             TimelineRow::AssistantText { block_index, .. } => self.render_assistant_text(block_index, cx),
@@ -24,7 +27,12 @@ impl SessionView {
             TimelineRow::TurnEnd { block_index, .. } => self.render_turn_end(block_index),
         };
 
-        div().w_full().px(px(12.)).py(px(4.)).child(inner).into_any_element()
+        let row = div().w_full().px(px(12.)).py(px(4.)).child(inner);
+        if arrives {
+            tokens::arrive(row.relative(), arrive_id).into_any_element()
+        } else {
+            row.into_any_element()
+        }
     }
 
     pub(super) fn render_user_block(&self, block_index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -55,7 +63,7 @@ impl SessionView {
                     .rounded_bl(px(12.))
                     .rounded_br(px(4.))
                     .bg(hover)
-                    .text_size(px(13.))
+                    .text_size(tokens::text::BODY)
                     .text_color(fg)
                     .child(SharedString::from(text.clone())),
             );
@@ -136,16 +144,13 @@ impl SessionView {
             .child(
                 step_row(ElementId::Name(format!("as-think-{row_key}").into()), open, "…", label.into(), state)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.store.toggle_row(&key_owned, false, false);
-                        if ix < this.rendered_row_count {
-                            this.list_state.splice(ix..ix + 1, 1);
-                        }
+                        this.toggle_step(ix, &key_owned, false, false);
                         cx.notify();
                     }))
                     .child(step_mark(state)),
             )
             .when(open && !text.is_empty(), |d| {
-                d.child(step_body().text_size(px(11.5)).text_color(dim).child(SharedString::from(text.clone())))
+                d.child(self.step_body_for(row_key, step_body().text_size(tokens::text::META).text_color(dim).child(SharedString::from(text.clone()))))
             })
             .into_any_element()
     }
@@ -176,10 +181,7 @@ impl SessionView {
         let mut group = div().w_full().flex().flex_col().child(
             step_row(ElementId::Name(format!("as-grp-{row_key}").into()), open, "≡", label.into(), state)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.store.toggle_row(&key_owned, false, false);
-                    if ix < this.rendered_row_count {
-                        this.list_state.splice(ix..ix + 1, 1);
-                    }
+                    this.toggle_step(ix, &key_owned, false, false);
                     cx.notify();
                 }))
                 .child(step_mark(state)),
@@ -190,7 +192,7 @@ impl SessionView {
             if let Some(tidx) = preceding_thinking {
                 if let Some(BlockKind::Thinking { text, .. }) = self.store.blocks.get(tidx).map(|b| &b.kind) {
                     if !text.is_empty() {
-                        body = body.child(div().text_size(px(11.)).text_color(dim).child(SharedString::from(text.clone())));
+                        body = body.child(div().text_size(tokens::text::META).text_color(dim).child(SharedString::from(text.clone())));
                     }
                 }
             }
@@ -203,11 +205,11 @@ impl SessionView {
                         .items_center()
                         .gap(px(8.))
                         .h(px(22.))
-                        .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(11.5)).text_color(dim).child(SharedString::from(title)))
+                        .child(div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::META).text_color(dim).child(SharedString::from(title)))
                         .child(step_mark(StepState::of(node.complete, node.is_error))),
                 );
             }
-            group = group.child(body);
+            group = group.child(self.step_body_for(row_key, body));
         }
 
         group.into_any_element()
@@ -232,7 +234,7 @@ impl SessionView {
         } else {
             (format!("Approval resolved: {}", resolved.as_deref().unwrap_or("done")), dim)
         };
-        div().w_full().text_size(px(11.5)).text_color(color).child(SharedString::from(msg)).into_any_element()
+        div().w_full().text_size(tokens::text::META).text_color(color).child(SharedString::from(msg)).into_any_element()
     }
 
     /// A quiet line under a finished turn: "Done in 1m 12s", or the failure in red.
@@ -250,7 +252,7 @@ impl SessionView {
             .items_center()
             .gap(px(8.))
             .child(step_mark(if *is_error { StepState::Failed } else { StepState::Done }))
-            .child(div().text_size(px(11.)).text_color(color).child(SharedString::from(turn_end_text(*duration_ms, *is_error))))
+            .child(div().text_size(tokens::text::META).text_color(color).child(SharedString::from(turn_end_text(*duration_ms, *is_error))))
             .into_any_element()
     }
 
@@ -276,10 +278,10 @@ impl SessionView {
             .w_full()
             .px(px(8.))
             .py(px(4.))
-            .rounded(px(5.))
+            .rounded(tokens::radius::CONTROL)
             .border_1()
             .border_color(if is_err { blocked } else { border })
-            .text_size(px(11.))
+            .text_size(tokens::text::META)
             .text_color(if is_err { blocked } else { dim })
             .child(SharedString::from(text))
             .into_any_element()

@@ -29,6 +29,7 @@ use herdr_shell::{
 };
 
 use super::session_timeline::{Ask, Entry, Made, MadeKind, Reader, Timeline, transcript_from_label};
+use super::tokens;
 
 /// The constructor a mod imports from `herdr-native`.
 pub const CONSTRUCTOR: &str = "sessionTimeline";
@@ -184,7 +185,7 @@ fn with_recap(view: Entity<TimelineView>, since: Option<Since>, body: Vec<AnyEle
         .mx(px(8.))
         .mt(px(8.))
         .p(px(10.))
-        .rounded(px(9.))
+        .rounded(tokens::radius::CARD)
         .border_1()
         .border_color(crate::settings::color("border"))
         .bg(crate::settings::color("raised"))
@@ -204,7 +205,7 @@ struct RecapHead {
 impl Render for RecapHead {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (after, offset_min) = self.list.read_with(cx, |v, _| (asks_after(&v.shown, self.at), v.offset_min)).unwrap_or((0, 0));
-        let mut head = div().flex().flex_row().gap(px(8.)).text_size(px(12.)).text_color(crate::settings::color("dim")).mb(px(6.)).child(
+        let mut head = div().flex().flex_row().gap(px(8.)).text_size(tokens::text::META).text_color(crate::settings::color("dim")).mb(px(6.)).child(
             div().flex_1().min_w(px(0.)).child(SharedString::from(format!("Recap · {}", clock(self.at, offset_min)))),
         );
         if after > 0 {
@@ -339,7 +340,7 @@ impl Render for TimelineView {
         if !facts.prs.is_empty() {
             line.push((facts.prs.len().to_string(), if facts.prs.len() == 1 { " PR" } else { " PRs" }));
         }
-        let mut facts_row = div().flex().flex_row().flex_wrap().gap(px(4.)).px(px(8.)).py(px(6.)).text_size(px(12.)).text_color(dim);
+        let mut facts_row = div().flex().flex_row().flex_wrap().gap(px(4.)).px(px(8.)).py(px(6.)).text_size(tokens::text::META).text_color(dim);
         for (i, (value, word)) in line.into_iter().enumerate() {
             if i > 0 {
                 facts_row = facts_row.child("·");
@@ -352,10 +353,10 @@ impl Render for TimelineView {
         list = list.child(facts_row);
 
         if let Some(e) = &self.error {
-            list = list.child(div().px(px(8.)).py(px(4.)).text_size(px(12.)).text_color(crate::settings::color("blocked")).child(SharedString::from(format!("Can't read the transcript: {e}"))));
+            list = list.child(div().px(px(8.)).py(px(4.)).text_size(tokens::text::META).text_color(crate::settings::color("blocked")).child(SharedString::from(format!("Can't read the transcript: {e}"))));
         }
         if self.shown.entries.is_empty() && self.error.is_none() {
-            list = list.child(div().px(px(8.)).py(px(6.)).text_size(px(12.)).text_color(dim).child("Nothing asked yet."));
+            list = list.child(div().px(px(8.)).py(px(6.)).text_size(tokens::text::META).text_color(dim).child("Nothing asked yet."));
         }
         for (i, entry) in self.shown.entries.iter().enumerate() {
             list = list.child(match entry {
@@ -368,7 +369,7 @@ impl Render for TimelineView {
 }
 
 fn note_element(text: &'static str) -> AnyElement {
-    div().size_full().p(px(16.)).text_size(px(12.)).text_color(crate::settings::color("dim")).child(text).into_any_element()
+    div().size_full().p(px(16.)).text_size(tokens::text::META).text_color(crate::settings::color("dim")).child(text).into_any_element()
 }
 
 fn compaction_row(time: &str) -> AnyElement {
@@ -380,7 +381,7 @@ fn compaction_row(time: &str) -> AnyElement {
         .gap(px(8.))
         .px(px(8.))
         .py(px(4.))
-        .text_size(px(12.))
+        .text_size(tokens::text::META)
         .italic()
         .text_color(crate::settings::color("dim"))
         .child(line())
@@ -392,9 +393,9 @@ fn compaction_row(time: &str) -> AnyElement {
 fn ask_row(i: usize, ask: &Ask, time: &str) -> AnyElement {
     let dim = crate::settings::color("dim");
     let mark = if ask.from_peer {
-        div().size(px(7.)).rounded(px(999.)).border_1().border_color(dim)
+        div().size(px(7.)).rounded(tokens::radius::PILL).border_1().border_color(dim)
     } else {
-        div().size(px(7.)).rounded(px(999.)).bg(crate::settings::color("accent"))
+        div().size(px(7.)).rounded(tokens::radius::PILL).bg(crate::settings::color("accent"))
     };
     let mut body = div().flex_1().min_w(px(0.)).flex().flex_col().child(
         div()
@@ -402,12 +403,12 @@ fn ask_row(i: usize, ask: &Ask, time: &str) -> AnyElement {
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .text_size(px(13.))
+            .text_size(tokens::text::BODY)
             .text_color(if ask.from_peer { dim } else { crate::settings::color("foreground") })
             .child(SharedString::from(ask.text.clone())),
     );
     if ask.from_peer {
-        body = body.child(div().text_size(px(12.)).text_color(dim).child("From another session"));
+        body = body.child(div().text_size(tokens::text::META).text_color(dim).child("From another session"));
     }
     if !ask.made.is_empty() {
         body = body.child(div().flex().flex_row().flex_wrap().gap(px(12.)).mt(px(4.)).children(ask.made.iter().enumerate().map(|(j, m)| made_chip(i, j, m))));
@@ -420,9 +421,9 @@ fn ask_row(i: usize, ask: &Ask, time: &str) -> AnyElement {
         .gap(px(9.))
         .px(px(8.))
         .py(px(6.))
-        .rounded(px(9.))
+        .rounded(tokens::radius::CARD)
         .hover(|s| s.bg(crate::settings::color("hover")))
-        .child(div().w(px(38.)).flex_none().pt(px(1.)).text_size(px(12.)).text_color(dim).child(SharedString::from(time.to_owned())))
+        .child(div().w(px(38.)).flex_none().pt(px(1.)).text_size(tokens::text::META).text_color(dim).child(SharedString::from(time.to_owned())))
         .child(div().w(px(14.)).flex_none().flex().justify_center().pt(px(5.)).child(mark))
         .child(body)
         .into_any_element()
@@ -436,7 +437,7 @@ fn made_chip(i: usize, j: usize, m: &Made) -> AnyElement {
     let text = chip_text(word, m);
     let mut chip = div()
         .id(("timeline-made", i * 64 + j))
-        .text_size(px(12.))
+        .text_size(tokens::text::META)
         .text_color(color)
         .max_w(px(320.))
         .overflow_hidden()

@@ -44,6 +44,39 @@ pub struct BrowserBlock {
     pub chrome: Option<String>,
 }
 
+/// Borrowed view of a browser block's fields for per-frame UI paths (zero `String` allocations
+/// and no serde deserialization).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrowserRef<'a> {
+    pub browser: &'a str,
+    pub url: &'a str,
+    pub profile: Option<&'a str>,
+    pub chrome: Option<&'a str>,
+}
+
+/// Zero-allocation variant of [`block`] for hot per-frame checks.
+pub fn block_ref(content: &Content) -> Option<BrowserRef<'_>> {
+    let Content::Mod { name, props } = content else { return None };
+    if name != BROWSER_MOD {
+        return None;
+    }
+    let obj = props.as_object()?;
+    let browser = obj.get("browser")?.as_str().filter(|s| !s.is_empty())?;
+    let url = match obj.get("url") {
+        None | Some(Value::Null) => "",
+        Some(v) => v.as_str()?,
+    };
+    let profile = match obj.get("profile") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_str()?),
+    };
+    let chrome = match obj.get("chrome") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_str()?),
+    };
+    Some(BrowserRef { browser, url, profile, chrome })
+}
+
 /// The browser a block's content shows, if it is a browser block: a
 /// [`BROWSER_MOD`] mod block whose props name a browser.
 pub fn block(content: &Content) -> Option<BrowserBlock> {

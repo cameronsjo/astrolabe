@@ -146,16 +146,22 @@ pub(super) fn header_over(hover: bool, content: Option<&Content>) -> bool {
 /// agent/test-profile banner. Before the browser opens (`None`), falls back to
 /// the block's saved `chrome` and `url`, still gated by
 /// `block::is_trusted_chromeless_url`.
-pub(super) fn should_hide_chrome(b: &block::BrowserBlock, live_chromeless: Option<bool>) -> bool {
+fn should_hide_chrome_ref(chrome: Option<&str>, url: &str, live_chromeless: Option<bool>) -> bool {
     match live_chromeless {
         Some(live) => live,
-        None => block::is_chromeless_requested(b.chrome.as_deref()) && block::is_trusted_chromeless_url(&b.url),
+        None => block::is_chromeless_requested(chrome) && block::is_trusted_chromeless_url(url),
     }
+}
+
+#[cfg(test)]
+pub(super) fn should_hide_chrome(b: &block::BrowserBlock, live_chromeless: Option<bool>) -> bool {
+    should_hide_chrome_ref(b.chrome.as_deref(), &b.url, live_chromeless)
 }
 
 /// Whether an agent-profile browser block should show its agent/test-profile
 /// banner (`agent_bar`). Hidden ONLY when chromeless is active on a trusted
 /// loopback Astrolabe URL; external URLs always keep the banner.
+#[cfg(test)]
 pub(super) fn should_show_agent_bar(has_agent_state: bool, b: &block::BrowserBlock, live_chromeless: Option<bool>) -> bool {
     has_agent_state && !should_hide_chrome(b, live_chromeless)
 }
@@ -1182,8 +1188,8 @@ impl AppWindow {
     /// Whether a pane's header (the URL bar / toolbar) should be omitted
     /// because it is an approved chromeless trusted loopback Astrolabe surface.
     pub(super) fn fork_hide_pane_header(&self, content: Option<&Content>) -> bool {
-        let Some(b) = content.and_then(block::block) else { return false };
-        should_hide_chrome(&b, self.fork.browsers.is_chromeless(&b.browser))
+        let Some(b) = content.and_then(block::block_ref) else { return false };
+        should_hide_chrome_ref(b.chrome, b.url, self.fork.browsers.is_chromeless(b.browser))
     }
 
     /// The top header row height for `pane_grip`: chromeless panes use the
@@ -1200,12 +1206,12 @@ impl AppWindow {
     /// only to the screen: `address::painted_text` gives the host while a
     /// shot renders. None for a pane whose block isn't this window's browser.
     pub(super) fn fork_header_address(&self, n: &Node) -> Option<AnyElement> {
-        let b = n.content().and_then(block::block)?;
-        if !self.fork.browsers.owns(&n.id, &b.browser) {
+        let b = n.content().and_then(block::block_ref)?;
+        if !self.fork.browsers.owns(&n.id, b.browser) {
             return None;
         }
-        let url = self.fork.browsers.page_url(&b.browser).filter(|u| !u.is_empty())?;
-        let browser = b.browser;
+        let url = self.fork.browsers.page_url(b.browser).filter(|u| !u.is_empty())?;
+        let browser = b.browser.to_owned();
         Some(
             canvas(|_, _, _| {}, move |header, _, window, cx| {
                 if let Some(spot) = crate::browser::element::spot(crate::browser::element::Kind::Address, &browser, header) {
@@ -1224,8 +1230,8 @@ impl AppWindow {
     /// without overlapping the WKWebView and opens Herdr's pane context menu
     /// (Rename, Split, Zoom, Close) on right-click.
     pub(super) fn fork_chromeless_header(&self, n: &Node, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let b = n.content().and_then(block::block)?;
-        if !should_hide_chrome(&b, self.fork.browsers.is_chromeless(&b.browser)) {
+        let b = n.content().and_then(block::block_ref)?;
+        if !should_hide_chrome_ref(b.chrome, b.url, self.fork.browsers.is_chromeless(b.browser)) {
             return None;
         }
         let pane_id = n.id.clone();
@@ -1239,7 +1245,7 @@ impl AppWindow {
             .or_else(|| {
                 self.fork
                     .browsers
-                    .info(&b.browser, false)
+                    .info(b.browser, false)
                     .and_then(|i| i.get("title").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
             })
             .unwrap_or_else(|| "Astrolabe".to_owned());
@@ -1278,9 +1284,9 @@ impl AppWindow {
 
     /// A browser pane in the mods' `panes` list: its page, no terminal.
     pub(super) fn fork_pane_json(&self, p: &Node, tab: &str, focused: bool, zoomed: bool) -> Option<Value> {
-        let b = p.content().and_then(block::block)?;
-        let chromeless = should_hide_chrome(&b, self.fork.browsers.is_chromeless(&b.browser));
-        let (browser, url) = (&b.browser, &b.url);
+        let b = p.content().and_then(block::block_ref)?;
+        let chromeless = should_hide_chrome_ref(b.chrome, b.url, self.fork.browsers.is_chromeless(b.browser));
+        let (browser, url) = (b.browser, b.url);
         // A browser that isn't open: its saved url as scheme and host (codes
         // and magic links stay in the tab document only; an open one's comes
         // from `info`, which is scheme and host too).
@@ -1299,7 +1305,7 @@ impl AppWindow {
             .root
             .walk()
             .into_iter()
-            .filter_map(|n| n.content().and_then(block::block).map(|b| browser_status(self.fork.browsers.info(&b.browser, false), &b.browser, &n.id, &b.url)))
+            .filter_map(|n| n.content().and_then(block::block_ref).map(|b| browser_status(self.fork.browsers.info(b.browser, false), b.browser, &n.id, b.url)))
             .collect();
         if !browsers.is_empty() {
             tab["browsers"] = json!(browsers);
@@ -1334,12 +1340,9 @@ impl AppWindow {
         let has_agent = self.fork.browsers.agent_state(browser).is_some();
         let chromeless = n
             .content()
-            .and_then(block::block)
-            .is_some_and(|b| should_hide_chrome(&b, self.fork.browsers.is_chromeless(browser)));
-        let show_agent_bar = n
-            .content()
-            .and_then(block::block)
-            .map_or(has_agent, |b| should_show_agent_bar(has_agent, &b, self.fork.browsers.is_chromeless(browser)));
+            .and_then(block::block_ref)
+            .is_some_and(|b| should_hide_chrome_ref(b.chrome, b.url, self.fork.browsers.is_chromeless(browser)));
+        let show_agent_bar = has_agent && !chromeless;
         let find_open = self.fork.find_browser.as_deref() == Some(browser);
         let has_extensions = self.fork.browsers.has_loaded_extensions();
         let bar = if show_agent_bar {

@@ -1,11 +1,77 @@
 <!-- FORK(readme): this section is the fork's; everything from "# Herdr" down is upstream's README, unchanged. -->
-# Cameron's Herdr fork
+# Astrolabe: a Herdr fork
 
-This is a personal fork of [Herdr](https://github.com/herdrdev/herdr-app), the desktop app for terminals and coding agents. It tracks upstream closely: a weekly job pulls in upstream's changes, and everything below the line further down is upstream's own README, left as it is.
+This is a personal fork of [Herdr](https://github.com/herdrdev/herdr-app), the desktop app for terminals and coding agents. It ships on macOS as **Astrolabe** (`Astrolabe.app`, bundle ID `com.artificermade.astrolabe`, Developer ID signed and notarized on [Releases](https://github.com/cameronsjo/herdr-app/releases)), adding embedded WebKit browser panes and the Astrolabe layout for running many Claude Code (and Pi) sessions at once, plus features carried over from the archived fork of the Herdr terminal app ([cameronsjo/herdr](https://github.com/cameronsjo/herdr)). Nothing here goes back upstream.
 
-The fork adds a browser pane, features carried over from the archived fork of the Herdr terminal app ([cameronsjo/herdr](https://github.com/cameronsjo/herdr)), and a few fixes and extras. Nothing here goes back upstream.
+The fork tracks upstream closely: a weekly job merges upstream's changes in. Everything below the line further down is upstream's own README, left as it is.
 
-The install commands in upstream's README install upstream's app, not this one. To run the fork on a Mac, install upstream's Herdr first (the fork's build switches back to it when you turn it off). Then build from source as [CLAUDE.md § Building](CLAUDE.md#building) describes (the `vendor/ghostty` submodule and Zig 0.16): `just browser-build --webkit` builds the app with the browser pane, and `bash scripts/browser-daily on` makes it the everyday app ([details](docs/browser-dev.md)).
+## Install on a Mac
+
+The install commands in upstream's README install upstream's app, not this one.
+
+1. Install upstream's Herdr first. The fork's build switches back to it when you turn the fork off.
+2. Get the fork's build, one of two ways:
+   - **Download it.** Each merge to `master` publishes a signed, notarized build as a `browser-<sha>` prerelease. On a Mac with no checkout, `scripts/fork/bootstrap-download-only` sets up a small agent that verifies and installs the newest one ([details](docs/browser-dev.md#another-mac-download-only)).
+   - **Build it.** Follow [CLAUDE.md § Building](CLAUDE.md#building) (the `vendor/ghostty` submodule and Zig 0.16), run `just browser-build --webkit`, then `bash scripts/browser-daily on` to make it your everyday app ([details](docs/browser-dev.md#as-your-everyday-herdr)).
+3. Switch to the Astrolabe layout with `layout.switch` (`ctrl-shift-l` cycles layouts).
+
+The Astrolabe relay (the background service behind the Chat pane and approvals) lives in [`astrolabe/`](astrolabe/), with its own build steps in its README. Releases don't ship it yet.
+
+## Updates
+
+Today the `daily-update` agent keeps the app current. It checks for a new build, verifies where it came from, and installs it. If the app is open, it waits until the Mac has been idle for 5 minutes, then restarts it (your terminals keep running). `daily-update apply` installs right away ([details](docs/browser-dev.md#keeping-it-current-scriptsforkdaily-update)).
+
+Fork builds are moving to the app's own updater, which downloads in the background and shows a **Restart** prompt. CI already publishes the feed; the app side is not merged yet.
+
+## The Astrolabe layout
+
+- **Sidebar.** One tree of projects, tabs and agents. Its header switches between **Projects** and **State**, which groups agents by Needs you, Done, Working and Idle. Pin an agent to keep it on top.
+- **Needs you.** One inbox for approvals, questions and stuck agents. `cmd-shift-j` jumps to the oldest ask.
+- **Home.** Where the app opens: a card per project, with **New agent** to start one.
+- **Capture.** `cmd-shift-k` jots down a thought, or hands it to a new agent.
+- **Per-tab panes**, opened from chips on the tab row:
+  - **Doc.** A markdown file beside its agent, in tabs, with the session's journal first, comments that go to the agent, and copy as markdown or formatted text.
+  - **Timeline.** What the session was asked, live, with the PRs and issues it made. **Recap** asks a tool-less copy of the session for a summary.
+  - **Diff.** A PR or branch by file, with line notes sent to the agent and Merge.
+  - **Queue.** The project's tracker tasks, from a command you configure.
+  - **Cost.** Spend today and rate-limit pace, with warnings past 80% and 95%.
+- **Chat.** A native pane for relay sessions. Flip a pane between Chat and Terminal.
+
+## Status-line labels
+
+Several panes read terminal labels that your Claude Code status line sets with `hc label`. Without them, those panes show a dash or a hint.
+
+| Label | Claude Code status-line field | Used by |
+|---|---|---|
+| `transcript_path` | `transcript_path` | Timeline, Doc journal |
+| `context_pct` | `context_window.used_percentage` | Cost, pane header |
+| `cost_usd` | `cost.total_cost_usd` | Cost |
+| `limit_pct` | `rate_limits.five_hour.used_percentage` | Cost |
+| `limit_reset` | `rate_limits.five_hour.resets_at` | Cost |
+| `cache_until` | `prompt_cache.expires_at` | Agents list cache timer |
+
+A status-line script can publish them before printing its line. This one runs on the stock macOS bash:
+
+```bash
+#!/usr/bin/env bash
+json=$(cat)
+if [ -n "${HC_TERMINAL_ID:-}" ]; then
+  labels=()
+  while IFS= read -r kv; do labels+=("$kv"); done < <(jq -r '{
+      transcript_path: .transcript_path,
+      context_pct: .context_window.used_percentage,
+      cost_usd: .cost.total_cost_usd,
+      limit_pct: .rate_limits.five_hour.used_percentage,
+      limit_reset: .rate_limits.five_hour.resets_at,
+      cache_until: .prompt_cache.expires_at
+    } | to_entries[] | select(.value != null)
+      | "\(.key)=\(.value | tostring | gsub("\n"; " "))"' <<<"$json")
+  [ ${#labels[@]} -gt 0 ] && hc label "$HC_TERMINAL_ID" "${labels[@]}" >/dev/null 2>&1
+fi
+jq -r '.model.display_name' <<<"$json"
+```
+
+Only plain numbers in range count, so a missing or odd value shows a dash, never a wrong figure. The full rules are in [`defaults/AGENTS.md`](defaults/AGENTS.md).
 
 ## What the fork changes
 
@@ -52,11 +118,18 @@ The install commands in upstream's README install upstream's app, not this one. 
 ### Under the hood
 
 - **Background mods.** A mod can run with nothing on screen, which is what the folder, worktree-group, tab-name and outside-agent features above use.
-- **Release on merge.** Each change merged to `master` is built on GitHub's Mac runners, signed with the fork's Developer ID and notarized, and published as an attested prerelease. A small job on Cameron's Mac checks every 15 minutes, verifies the build came from this repo's workflow, and installs it, never quitting a running app.
+- **Release on merge.** Each change merged to `master` is built on GitHub's Mac runners, signed with the fork's Developer ID and notarized, and published as an attested prerelease. A small agent on the Mac checks every 15 minutes, verifies the build came from this repo's workflow, and installs it, never quitting a running app.
 - **Weekly upstream sync.** A scheduled Claude session reviews upstream's new code for supply-chain risk before running any of it, then merges it in. A clean sync merges itself once tests pass. One with conflicts or a workflow change waits for a person, and a security concern stops the sync and opens an issue. [How it works](docs/fork/weekly-sync.md).
 - **Extra CI** for what upstream's doesn't test: the WebKit browser build on macOS and the fork's own mods.
 
-Every difference from upstream, with the exact files it touches, is in the [fork ledger](docs/fork/CHANGES.md). The rules for keeping syncs easy are in [CLAUDE.md](CLAUDE.md).
+## Where the docs live
+
+- [`defaults/AGENTS.md`](defaults/AGENTS.md): every command, mod and label, fork ones included. Agents read it.
+- [`docs/fork/CHANGES.md`](docs/fork/CHANGES.md): the fork ledger, every difference from upstream with the files it touches.
+- [`docs/fork/`](docs/fork/): how sync, attention, approvals, auto-merge and the UI screenshots on PRs work.
+- [`docs/browser-dev.md`](docs/browser-dev.md): building, running and updating the fork's app.
+- [`astrolabe/`](astrolabe/): the relay, with its own README and AGENTS.md.
+- [CLAUDE.md](CLAUDE.md): the rules for keeping syncs easy.
 
 ---
 

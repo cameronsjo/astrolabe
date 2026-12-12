@@ -2,8 +2,11 @@ use std::collections::HashSet;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 
-/// The herdr-app GUI bundle path below a home directory or the system `/`.
-const GUI_EXE_SUFFIX: &str = "Applications/Herdr Browser.app/Contents/MacOS/Herdr";
+/// The Astrolabe GUI bundle path below the account's passwd home directory. The
+/// executable keeps upstream's name, `Herdr`: the app's in-app updater looks for it.
+const ASTROLABE_GUI_EXE_SUFFIX: &str = "Applications/Astrolabe.app/Contents/MacOS/Herdr";
+/// Legacy Herdr Browser GUI bundle path kept during the Astrolabe rename transition.
+const LEGACY_GUI_EXE_SUFFIX: &str = "Applications/Herdr Browser.app/Contents/MacOS/Herdr";
 
 /// Reads the peer PID from a connected Unix domain socket on macOS (`LOCAL_PEERPID`).
 #[cfg(target_os = "macos")]
@@ -108,14 +111,17 @@ pub struct ApproverPolicy {
 }
 
 impl ApproverPolicy {
-    /// The production policy: only the herdr-app GUI process, at the per-user install path
-    /// under the account's passwd home directory (where daily-update installs it). The
-    /// system `/Applications` copy is not accepted: nothing installs there, and that
-    /// directory is writable by the admin group. If the passwd lookup fails the list is
-    /// empty and every approval is refused.
+    /// The production policy: only the Astrolabe (or legacy Herdr Browser during rename
+    /// transition) GUI process, at the per-user install path under the account's passwd home
+    /// directory (where daily-update installs it). The system `/Applications` copy is not
+    /// accepted: nothing installs there, and that directory is writable by the admin group.
+    /// If the passwd lookup fails the list is empty and every approval is refused.
     pub fn herdr_gui() -> Self {
         let allowed_exes = match passwd_home_dir() {
-            Some(home) => vec![home.join(GUI_EXE_SUFFIX)],
+            Some(home) => vec![
+                home.join(ASTROLABE_GUI_EXE_SUFFIX),
+                home.join(LEGACY_GUI_EXE_SUFFIX),
+            ],
             None => {
                 eprintln!(
                     "[astrolabe-relay] passwd home lookup failed for uid {}; approver policy is empty, every approve/deny will be refused",
@@ -431,9 +437,10 @@ mod tests {
     }
 
     fn gui_policy() -> ApproverPolicy {
-        ApproverPolicy::exact_for_tests(vec![PathBuf::from(
-            "/Users/op/Applications/Herdr Browser.app/Contents/MacOS/Herdr",
-        )])
+        ApproverPolicy::exact_for_tests(vec![
+            PathBuf::from("/Users/op/Applications/Astrolabe.app/Contents/MacOS/Herdr"),
+            PathBuf::from("/Users/op/Applications/Herdr Browser.app/Contents/MacOS/Herdr"),
+        ])
     }
 
     fn peer(exe: &str) -> PeerIdentity {
@@ -447,6 +454,19 @@ mod tests {
     fn decide_approver_accepts_only_the_gui_exe() {
         let policy = gui_policy();
         let rows: &[(&str, bool)] = &[
+            (
+                "/Users/op/Applications/Astrolabe.app/Contents/MacOS/Herdr",
+                true,
+            ),
+            ("/Applications/Astrolabe.app/Contents/MacOS/Herdr", false),
+            (
+                "/Users/op/Applications/Astrolabe.app/Contents/MacOS/Herdr2",
+                false,
+            ),
+            (
+                "/Users/other/Applications/Astrolabe.app/Contents/MacOS/Herdr",
+                false,
+            ),
             (
                 "/Users/op/Applications/Herdr Browser.app/Contents/MacOS/Herdr",
                 true,
@@ -517,7 +537,13 @@ mod tests {
     fn production_policy_is_only_the_per_user_gui_path() {
         let policy = ApproverPolicy::herdr_gui();
         let home = passwd_home_dir().expect("passwd home");
-        assert_eq!(policy.allowed_exes(), &[home.join(GUI_EXE_SUFFIX)]);
+        assert_eq!(
+            policy.allowed_exes(),
+            &[
+                home.join(ASTROLABE_GUI_EXE_SUFFIX),
+                home.join(LEGACY_GUI_EXE_SUFFIX)
+            ]
+        );
         let system = peer("/Applications/Herdr Browser.app/Contents/MacOS/Herdr");
         assert!(
             decide_approver(&system, &policy).is_err(),

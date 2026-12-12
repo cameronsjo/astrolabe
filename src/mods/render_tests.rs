@@ -232,7 +232,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
         shared.borrow_mut().shared.insert(a.string(0)?.into(), from_host(a.value(1)?));
         Ok(HostValue::Null)
     });
-    for name in ["run", "playSound", "setAgentOrder", "setWindowTitle", "setBadge", "openOverlay", "closeOverlay", "notify", "presentUpdateNotes"] {
+    for name in ["run", "playSound", "setAgentOrder", "setWindowTitle", "setBadge", "systemNotify", "withdrawSystemNotification", "openOverlay", "closeOverlay", "notify", "presentUpdateNotes"] {
         let calls = calls.clone();
         module = module.function(name, move |a| {
             if name == "run" {
@@ -259,7 +259,9 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("knownAgents", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
+    module = module.async_function("mermaidSvg", |a| Ok(crate::fork::mermaid::svg_future(a.string(0)?.to_owned(), crate::fork::mermaid::Colors::from_host(a.get(1))))); // FORK(mermaid)
     module = module.async_function("nextCommand", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
+    module = module.async_function("nextSystemNotificationClick", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     for name in ["exec", "hc", "readTextFile", "writeTextFile", "sendFeedback"] {
         let calls = calls.clone();
@@ -689,7 +691,7 @@ fn herdr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
         (json!({"part":"agents"}), "Agents"),
         (json!({"part":"top"}), "Search"),
         (json!({"part":"foot"}), "This computer"),
-        (json!({"menu":"machines"}), "Your herd settings"),
+        (json!({"menu":"machines"}), "Manage machines"),
         (json!({"menu":"space","space":"s1"}), "Color"),
     ] {
         let mut values = fixture(true, props, updates("current", "current"));
@@ -1840,7 +1842,7 @@ fn shipped_layouts_and_keys(cx: &mut gpui::TestAppContext) {
         layouts.insert(path.file_stem().unwrap().to_str().unwrap().to_owned());
     }
     assert_eq!(layouts, crate::window::shipped_layouts().into_iter().map(str::to_owned).collect());
-    let mod_commands = ["ribbon.next", "astrolabe-needs-you.oldest-ask"]; // FORK(astrolabe): the jump key names a mod command
+    let mod_commands = ["ribbon.next", "astrolabe-needs-you.oldest-ask", "sheet-pane.focus-address"]; // FORK(astrolabe, browser): shipped keys naming mod commands
     for text in [
         include_str!("../../defaults/keys.json"),
         include_str!("../../defaults/keys.macos.json"),

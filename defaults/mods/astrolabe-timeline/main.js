@@ -18,7 +18,7 @@ import {
   agentName, blocker, configPath, fillArgv, withoutImages, parseConfig, parseRecap, readRecord, recapFiles, sessionOf, terminalOf,
   transcriptOf, utcOffsetMinutes,
 } from "./timeline.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, dim, dimMore } from "./tokens.js";
 
 // The recap command may take minutes: the model reads the whole session.
 const RECAP_TIMEOUT = 600000;
@@ -97,37 +97,37 @@ export default class Timeline extends View {
     const mine = this.running === session;
     const head = h_flex().id("timeline-head").h(44).flex_none().px(16).gap(8).items_center().border_b(1).border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_medium().child(agentName(agent, address)))
-      .when(!stop, (el) => el.child(h_flex().flex_none().gap(6).items_center().text_size(TEXT.meta).text_color(t.done)
+      .when(!stop, (el) => el.child(h_flex().flex_none().gap(8).items_center().text_size(TEXT.meta).text_color(t.done)
         .child(div().size(6).rounded(RADIUS.pill).bg(t.done)).child("Live")))
-      .when(Boolean(session), (el) => el.child(h_flex().id("timeline-recap").flex_none().h(24).px(9).items_center().rounded(RADIUS.control)
+      .when(Boolean(session), (el) => el.child(h_flex().id("timeline-recap").flex_none().h(24).px(8).items_center().rounded(RADIUS.control)
         .border_1().border_color(t.border).text_size(TEXT.meta).font_medium().text_color(t.foreground)
         .when(busy, (b) => b.opacity(0.6))
-        .when(!busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.9)).active((s) => s.opacity(0.75))
+        .when(!busy, (b) => b.cursor_pointer().hover(dim).active(dimMore)
           .on_click((_e, cx) => this.recap(cx, { transcript: path, session, folder: typeof p.folder === "string" && p.folder ? p.folder : null })))
         .child(mine ? "Recapping…" : this.record ? "Recap again" : "Recap")));
     const root = v_flex().id("astrolabe-timeline").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).child(head);
     if (stop) {
-      return root.child(v_flex().id("timeline-empty").p(16).gap(6).text_size(TEXT.meta)
+      return root.child(v_flex().id("timeline-empty").p(16).gap(8).text_size(TEXT.meta)
         .child(div().text_size(TEXT.body).font_medium().child(stop.title))
         .child(div().text_color(t.dim).child(stop.body)));
     }
     let list = sessionTimeline(path, utcOffsetMinutes());
     if (this.record) list = list.since(this.record.at).child(this.card(t, session, address));
     return root
-      .when(Boolean(this.error), (el) => el.child(div().id("timeline-error").flex_none().px(16).py(6).text_size(TEXT.meta).text_color(t.blocked).child(this.error)))
+      .when(Boolean(this.error), (el) => el.child(div().id("timeline-error").flex_none().px(16).py(8).text_size(TEXT.meta).text_color(t.blocked).child(this.error)))
       .child(div().flex_1().min_h(0).child(list));
   }
 
   // The recap card's body; Herdr draws its frame and the "Recap · HH:MM" line.
   card(t, session, agent) {
     const r = this.record;
-    return v_flex().gap(6)
+    return v_flex().gap(8)
       .child(div().text_size(TEXT.body).font_semibold().child(r.lead))
       .when(r.items.length > 0, (el) => el.child(v_flex().gap(2).text_size(TEXT.meta).children(r.items.map((i, n) =>
-        h_flex().id(`timeline-recap-item-${n}`).gap(6).items_start()
+        h_flex().id(`timeline-recap-item-${n}`).gap(8).items_start()
           .child(div().flex_none().text_color(t.dim).child("•"))
           .child(div().flex_1().min_w(0).child(i.label ? `${i.label}: ${i.text}` : i.text))))))
-      .child(div().id("timeline-recap-open").text_size(TEXT.meta).text_color(t.muted).cursor_pointer().hover((s) => s.opacity(0.8)).active((s) => s.opacity(0.65))
+      .child(div().id("timeline-recap-open").text_size(TEXT.meta).text_color(t.muted).cursor_pointer().hover(dim).active(dimMore)
         .on_click(() => this.openFull(session, agent)).child("Open full recap"));
   }
 }

@@ -16,7 +16,7 @@ import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, checking, hc, layout, machines, nextCommand, notify, panes, props, run, setShared, shared, terminals, theme } from "herdr";
 import { bannerText, commandOf, offline, resumeArgv, track } from "./trouble.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink } from "./tokens.js";
 
 const KEY = "astrolabe.trouble";
 const BANNER = "trouble-banner";
@@ -126,9 +126,9 @@ export default class AstrolabeTrouble extends View {
     const names = shared(KEY).offline;
     const button = (id, label, onClick) => div().id(id).h(28).px(12).flex().items_center().rounded(RADIUS.control)
       .border_1().border_color(t.border).text_color(t.foreground).font_medium().cursor_pointer()
-      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(onClick).child(label);
+      .hover(lift(t)).active(sink).on_click(onClick).child(label);
     return h_flex().size_full().px(16).pt(8).bg(t.background).child(
-      h_flex().w_full().h(44).px(14).gap(12).items_center().rounded(RADIUS.card).border_1().border_dashed().border_color(t.blocked)
+      h_flex().w_full().h(44).px(16).gap(12).items_center().rounded(RADIUS.card).border_1().border_dashed().border_color(t.blocked)
         .bg(t.hover).text_size(TEXT.body).text_color(t.blocked)
         .child(div().flex_none().font_semibold().child(text.title))
         .child(div().flex_1().min_w(0).truncate().child(text.body))

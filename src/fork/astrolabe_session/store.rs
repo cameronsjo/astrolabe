@@ -238,7 +238,6 @@ pub enum TimelineRow {
 }
 
 impl TimelineRow {
-    #[cfg(test)]
     pub fn row_key(&self) -> &str {
         match self {
             TimelineRow::User { row_key, .. }
@@ -517,6 +516,54 @@ impl ThreadStore {
         }
         self.push_block(BlockKind::SystemNotice { subtype: "error".into(), message, detail: None });
         self.reproject_incremental();
+    }
+
+    pub fn push_error_notice(&mut self, message: String) {
+        self.push_block(BlockKind::SystemNotice { subtype: "error".into(), message, detail: None });
+        self.reproject_incremental();
+    }
+
+    /// Removes optimistic user bubbles that were discarded by Stop or cancel-queued Interrupt,
+    /// rebuilding block index maps cleanly so no stale indices remain (herdr-app#219).
+    pub fn discard_optimistic_users(&mut self) -> bool {
+        if self.optimistic_user_index.is_empty() {
+            return false;
+        }
+        let before = self.blocks.len();
+        self.blocks.retain(|b| !matches!(&b.kind, BlockKind::User { optimistic: true, .. }));
+        self.optimistic_user_index.clear();
+        if self.blocks.len() == before {
+            return false;
+        }
+        self.msg_block_index.clear();
+        self.tool_index.clear();
+        self.approval_index.clear();
+        for (idx, b) in self.blocks.iter().enumerate() {
+            match &b.kind {
+                BlockKind::AssistantText { message_id, block_index, .. }
+                | BlockKind::Thinking { message_id, block_index, .. } => {
+                    if !message_id.is_empty() {
+                        self.msg_block_index.insert((message_id.clone(), *block_index), idx);
+                    }
+                }
+                BlockKind::ToolCall(node) => {
+                    self.tool_index.insert(node.tool_use_id.clone(), idx);
+                    if let Some(aid) = &node.approval_id {
+                        self.approval_index.insert(aid.clone(), idx);
+                    }
+                }
+                BlockKind::Approval { id, .. } => {
+                    self.approval_index.insert(id.clone(), idx);
+                }
+                _ => {}
+            }
+        }
+        self.settled_rows.clear();
+        self.settled_block_count = 0;
+        self.live_rows.clear();
+        self.timeline_dirty_from = Some(0);
+        self.reproject_incremental();
+        true
     }
 
     /// Withdraws a queued/steering message locally by `client_id`.
@@ -1978,5 +2025,30 @@ mod tests {
         });
         assert_eq!(store.last_seq, 2);
         assert!(!store.blocks.is_empty(), "reseed events at or below the old last_seq must be ingested");
+    }
+
+    #[test]
+    fn discard_optimistic_users_removes_unsent_bubbles_and_preserves_confirmed_blocks() {
+        let mut store = ThreadStore::new("cc-1");
+        store.apply_frame(SessionSocketFrame::Event {
+            event: LoggedEvent {
+                seq: 1,
+                ts_ms: 1,
+                session_id: "cc-1".into(),
+                event: RelayEvent::TurnDelta {
+                    session_id: "cc-1".into(),
+                    message_id: Some("m-1".into()),
+                    channel: "text".into(),
+                    text: "confirmed reply".into(),
+                    block_index: Some(0),
+                    parent_tool_use_id: None,
+                },
+            },
+        });
+        store.record_local_send("c-1".into(), "unsent prompt".into(), None);
+        assert_eq!(store.blocks.len(), 2);
+        assert!(store.discard_optimistic_users());
+        assert_eq!(store.blocks.len(), 1);
+        assert!(!store.discard_optimistic_users());
     }
 }

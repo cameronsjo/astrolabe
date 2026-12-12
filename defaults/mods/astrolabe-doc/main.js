@@ -8,13 +8,14 @@
 // terminal (link.js) open it.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popover } from "gpui-base";
-import { props, home, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run } from "herdr";
+import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run } from "herdr";
 import {
   outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalOf, withJournal, forReading,
+  mermaidBlocks, withDiagrams, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS,
 } from "./doc.js";
 import { toHtml } from "./html.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
 const LIMIT = 400000;
 // Formatted copy passes the HTML as one argument, in bytes; macOS allows about 1 MB for all of them.
@@ -25,6 +26,8 @@ const fromView = (text) => text.replace(/<mark>([\s\S]*?)<\/mark>/g, "==$1==")
     let name = note; try { name = decodeURIComponent(note); } catch { /* as is */ }
     return shown === name ? `[[${name}]]` : `[[${name}|${shown}]]`;
   });
+// Split waits this long after the last keystroke before drawing a changed diagram.
+const DIAGRAM_QUIET_MS = 300;
 const TRANSCRIPT_LABEL = "transcript_path"; // the Timeline pane's label (astrolabe-timeline/timeline.js)
 const ABSOLUTE = /^\//;
 const MODES = ["Read", "Edit", "Split"];
@@ -47,6 +50,8 @@ export default class Doc extends View {
     this.journal = null; // the agent's session journal, once found: the first tab, never closed
     this.menuTab = null; // the tab whose right-click menu is open
     this.copyOpen = false; // the Copy menu
+    // Mermaid drawings by colors + source (newest last, at most MAX_DIAGRAMS), and by image URL.
+    this.diagrams = new Map(); this.diagramSources = new Map(); this.drawingDiagrams = false; this.typedAt = 0;
     this.userPicked = false; // the + list was opened: a journal found later doesn't take the view
     // The left column (outline, links in) folds away; each pane remembers its own choice.
     this.railOpen = localStorage.getItem("rail") !== "closed";
@@ -147,19 +152,80 @@ export default class Doc extends View {
       } else {
         const next = text.length > LIMIT ? text.slice(0, LIMIT) + "\n\n… (file truncated)" : text;
         if (next === this.text && !this.error) return;
-        this.adopt(next); this.error = null;
+        this.adopt(next, cx); this.error = null;
         this.truncated = text.length > LIMIT;
         // An unsaved edit wins over the disk: its save meets the stale check and says so.
         if (this.editor && !this.dirty) { this.saved = next; this.editor.set_value(next); this.dirty = false; }
-        else if (this.dirty) this.preview(this.editor.value());
+        else if (this.dirty) this.preview(this.editor.value(), cx);
       }
       cx.notify();
     });
   }
 
   // The doc's text, and what Read and the outline draw from it.
-  adopt(text) { if (text !== this.text) this.selection = null; this.text = text; this.preview(text); }
-  preview(text) { ({ text: this.view, props: this.props } = forReading(withWikilinks(text))); this.heads = outline(this.view); }
+  adopt(text, cx) { if (text !== this.text) this.selection = null; this.text = text; this.preview(text, cx); }
+  preview(text, cx) {
+    this.previewed = text;
+    const read = forReading(withWikilinks(text));
+    this.props = read.props;
+    const key = this.diagramKey();
+    this.view = withDiagrams(read.text, (source) => this.diagrams.get(key + source));
+    this.heads = outline(this.view);
+    if (cx && this.mode !== "Edit" && this.wantedDiagram(read.text, key) != null) this.drawDiagrams(cx);
+  }
+
+  // The first of the doc's diagrams (at most MAX_DIAGRAMS of them) not drawn yet.
+  wantedDiagram(text, key) {
+    return [...new Set(mermaidBlocks(text))].slice(0, MAX_DIAGRAMS).find((s) => !this.diagrams.has(key + s));
+  }
+
+  // Diagrams follow the theme: a theme change draws them again at the next preview.
+  diagramKey() { this.colors = diagramColors(theme()); return JSON.stringify(this.colors) + "\n"; }
+
+  // Draws the doc's mermaid blocks one at a time, each once (by source and colors). Split
+  // waits for typing to pause; a block edited away while waiting is never drawn.
+  drawDiagrams(cx) {
+    if (this.drawingDiagrams) return;
+    this.drawingDiagrams = true;
+    cx.spawn(async (cx) => {
+      let busy = 0;
+      try {
+        for (;;) {
+          if (this.mode === "Split") while (Date.now() - this.typedAt < DIAGRAM_QUIET_MS) await cx.sleep(DIAGRAM_QUIET_MS);
+          // Follows whatever the pane shows now: another tab's text, once loaded, is drawn next.
+          if (this.previewed == null || this.mode === "Edit") return;
+          const key = this.diagramKey(), text = forReading(withWikilinks(this.previewed)).text;
+          const source = this.wantedDiagram(text, key);
+          if (source == null) return;
+          let entry;
+          try { entry = { url: svgDataUrl(await mermaidSvg(source, this.colors)) }; }
+          catch (e) {
+            const why = String(e?.message ?? e);
+            // A busy drawer (other panes drawing) is not this diagram's fault: wait and try again, a
+            // few times; a stopped one is tried again at the next change.
+            if (/waiting to be drawn/.test(why) && ++busy <= 10) { await cx.sleep(1000); continue; }
+            if (/waiting to be drawn|worker/.test(why)) return;
+            entry = { error: why };
+          }
+          busy = 0;
+          this.diagrams.set(key + source, entry);
+          if (entry.url) this.diagramSources.set(entry.url, source);
+          // Forget drawings this doc no longer shows, oldest first; the doc's own stay.
+          const shown = new Set(mermaidBlocks(text).map((s) => key + s));
+          for (const [k, old] of this.diagrams) {
+            if (this.diagrams.size <= MAX_DIAGRAMS) break;
+            if (shown.has(k)) continue;
+            this.diagrams.delete(k);
+            if (old.url) this.diagramSources.delete(old.url);
+          }
+          // The view's text changed under any highlight: its range no longer points at the same words.
+          this.selection = null;
+          this.preview(this.previewed);
+          cx.notify();
+        }
+      } finally { this.drawingDiagrams = false; }
+    });
+  }
 
   // Finds the vault (a folder up from the file holding `.obsidian`), then the notes linking here.
   locate(cx) {
@@ -232,17 +298,18 @@ export default class Doc extends View {
       this.dirty = value !== this.saved;
       if (this.mode === "Split") {
         this.selection = null;
+        this.typedAt = Date.now();
         if (cx?.timer?.after) {
           const gen = ++this.previewGen;
           if (wasDirty !== this.dirty) cx.notify();
           cx.timer.after(150, (cx) => {
             if (gen !== this.previewGen || this.mode !== "Split" || !this.editor) return;
-            this.preview(this.editor.value());
+            this.preview(this.editor.value(), cx);
             cx.notify();
           });
           return;
         }
-        this.preview(value);
+        this.preview(value, cx);
       }
       cx.notify();
     });
@@ -254,9 +321,10 @@ export default class Doc extends View {
   setMode(mode, cx) {
     if (mode === this.mode) return;
     this.selection = null;
-    if (this.dirty) { this.save(cx); this.preview(this.editor.value()); }
+    if (this.dirty) { this.save(cx); this.preview(this.editor.value(), cx); }
     this.mode = mode;
     if (mode !== "Read" && !this.editor && this.text !== null) this.editor = this.makeEditor();
+    if (mode !== "Edit" && this.previewed != null) this.preview(this.previewed, cx); // draws what Edit skipped
     cx.notify();
   }
 
@@ -276,7 +344,7 @@ export default class Doc extends View {
         const next = this.editor.value();
         try {
           await writeTextFile(file, next, this.saved);
-          this.saved = next; this.dirty = this.editor?.value() !== next; this.adopt(next); this.status = null;
+          this.saved = next; this.dirty = this.editor?.value() !== next; this.adopt(next, cx); this.status = null;
         } catch (e) {
           ok = false;
           if (file === this.file) this.status = { level: "error", text: `Not saved: the file changed on disk. Your edit is still here. (${e})` };
@@ -411,7 +479,7 @@ export default class Doc extends View {
   copySource() {
     if (this.selection?.range && this.view && this.mode !== "Edit") {
       const part = this.view.slice(this.selection.range.start, this.selection.range.end);
-      if (part.trim()) return { markdown: fromView(part), part: true };
+      if (part.trim()) return { markdown: withoutDiagrams(fromView(part), (url) => this.diagramSources.get(url)), part: true };
     }
     return { markdown: this.editor ? this.editor.value() : this.text ?? "", part: false };
   }
@@ -423,8 +491,14 @@ export default class Doc extends View {
     const { markdown, part } = this.copySource();
     const what = part ? "The highlighted part" : "The doc";
     if (how === "markdown") { cx.write_to_clipboard(markdown); this.status = { level: "info", text: `${what} is on the clipboard as markdown.` }; return; }
-    const html = toHtml(markdown);
+    // HTML and formatted copies carry the drawings (formatted only while it fits); markdown keeps
+    // the diagram text.
+    const key = this.diagramKey();
+    const drawn = (source) => { const d = this.diagrams.get(key + source); return d?.url ? d : null; };
+    const isDrawing = (url) => this.diagramSources.has(url);
+    let html = toHtml(withDiagrams(markdown.replace(/\r\n?/g, "\n"), drawn), isDrawing);
     if (how === "html") { cx.write_to_clipboard(html); this.status = { level: "info", text: `${what} is on the clipboard as HTML.` }; return; }
+    if (new TextEncoder().encode(html).length > COPY_LIMIT) html = toHtml(markdown);
     if (new TextEncoder().encode(html).length > COPY_LIMIT) { this.status = { level: "error", text: "Too long to copy as formatted text. Copy as HTML instead." }; return; }
     cx.spawn(async (cx) => {
       let ok = false, why = "";
@@ -476,14 +550,14 @@ export default class Doc extends View {
   // ---- drawing ----
 
   link(t, id, text, onClick) {
-    return div().id(id).cursor_pointer().text_color(t.muted).hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75)).on_click((_e, cx) => onClick(cx)).child(text);
+    return div().id(id).cursor_pointer().text_color(t.muted).hover(brighten(t)).active(dimMore).on_click((_e, cx) => onClick(cx)).child(text);
   }
 
   button(t, id, text, primary, enabled, onClick) {
     return h_flex().id(id).h(32).px(14).flex_none().items_center().rounded(RADIUS.control).border_1().text_size(TEXT.body).font_medium()
       .border_color(primary ? t.solid : t.border).when(primary, (el) => el.bg(t.solid)).text_color(primary ? t.solid_foreground : t.foreground)
-      .when(!enabled, (el) => el.opacity(0.45))
-      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.9)).active((s) => s.opacity(0.75)).on_click((_e, cx) => onClick(cx)))
+      .when(!enabled, (el) => el.opacity(STATE.disabled))
+      .when(enabled, (el) => el.cursor_pointer().hover(dim).active(dimMore).on_click((_e, cx) => onClick(cx)))
       .child(text);
   }
 
@@ -494,7 +568,7 @@ export default class Doc extends View {
     const name = journal ? "Journal" : file.split("/").pop();
     // The name and the close mark are siblings, so a click on the mark never also opens the tab.
     return h_flex().id(`doc-tab-${i}`).h(26).max_w(200).flex_none().pr(4).gap(2).items_center().rounded(RADIUS.control)
-      .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75)))
+      .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover(lift(t)).active(sink))
       .child(Popover.new(`doc-tab-pop-${i}`).anchor("top_left").mouse_button("right").open(this.menuTab === i)
         // A right-click opens the menu; a press outside or Escape closes it.
         .on_open_change((open, cx) => { if (open) this.menuTab = i; else if (this.menuTab === i) this.menuTab = null; cx.notify(); })
@@ -504,18 +578,18 @@ export default class Doc extends View {
           .child(div().min_w(0).truncate().child(name)))
         .content(this.tabMenu(t, file, i, journal)))
       .when(!journal, (el) => el.child(div().id(`doc-tab-close-${i}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.opacity(0.75)).on_click((_e, cx) => this.closeTab(i, cx)).child("✕")))
+        .hover(liftText(t)).active(sink).on_click((_e, cx) => this.closeTab(i, cx)).child("✕")))
       .when(journal, (el) => el.pr(6));
   }
 
   // The Copy menu in the pane's row.
   copyMenu(t) {
     const item = (id, text, how) => div().id(`doc-copy-${id}`).h(26).px(10).flex().items_center().rounded(RADIUS.control).cursor_pointer()
-      .text_color(t.foreground).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75)).on_click((_e, cx) => { this.copyOpen = false; this.copy(how, cx); cx.notify(); }).child(text);
+      .text_color(t.foreground).hover(lift(t)).active(sink).on_click((_e, cx) => { this.copyOpen = false; this.copy(how, cx); cx.notify(); }).child(text);
     return Popover.new("doc-copy-pop").anchor("top_right").open(this.copyOpen)
       .on_open_change((open, cx) => { this.copyOpen = open; cx.notify(); })
       .trigger(h_flex().id("doc-copy").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
-        .text_color(t.accent).when(this.copyOpen, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75))
+        .text_color(t.accent).when(this.copyOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
         .tooltip(this.selection ? "Copy the highlighted part" : "Copy the doc").child("Copy").child(div().text_color(t.dim).child("⌄")))
       .content(v_flex().id("doc-copy-items").w(210).mt(4).p(4).gap(1).text_size(TEXT.meta).bg(t.popover).border_1().border_color(t.border).rounded(RADIUS.card).shadow_md()
         .child(item("markdown", "Copy as markdown", "markdown"))
@@ -526,7 +600,7 @@ export default class Doc extends View {
   // A tab's right-click menu.
   tabMenu(t, file, i, journal) {
     const item = (id, text, act) => div().id(`doc-tab-menu-${i}-${id}`).h(26).px(10).flex().items_center().rounded(RADIUS.control).cursor_pointer()
-      .text_color(t.foreground).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75)).on_click((_e, cx) => { this.menuTab = null; act(cx); cx.notify(); }).child(text);
+      .text_color(t.foreground).hover(lift(t)).active(sink).on_click((_e, cx) => { this.menuTab = null; act(cx); cx.notify(); }).child(text);
     return v_flex().id(`doc-tab-menu-${i}`).w(170).mt(4).p(4).gap(1).text_size(TEXT.meta).bg(t.popover).border_1().border_color(t.border).rounded(RADIUS.card).shadow_md()
       .child(item("beside", "Open beside", () => this.openBeside(file)))
       .child(item("path", "Copy path", (cx) => cx.write_to_clipboard(file)))
@@ -542,11 +616,11 @@ export default class Doc extends View {
   header(t) {
     const where = this.where();
     const railButton = h_flex().id("doc-rail").size(24).flex_none().items_center().justify_center().rounded(RADIUS.control).cursor_pointer()
-      .when(this.railOpen, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75))
+      .when(this.railOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
       .on_click((_e, cx) => this.toggleRail(cx))
       .child(svg("mods/astrolabe-doc/rail.svg").size(14).text_color(this.railOpen ? t.foreground : t.dim));
     const add = div().id("doc-tab-add").flex_none().px(6).py(2).rounded(RADIUS.control).cursor_pointer()
-      .text_color(this.picking ? t.foreground : t.dim).when(this.picking, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75))
+      .text_color(this.picking ? t.foreground : t.dim).when(this.picking, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
       .tooltip("Open another doc").on_click((_e, cx) => this.addTab(cx)).child("+");
     return h_flex().id("doc-head").h(36).flex_none().pl(10).pr(16).gap(4).items_center().text_size(TEXT.meta).font_medium()
       .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.child(railButton))
@@ -611,16 +685,17 @@ export default class Doc extends View {
     return v_flex().id("doc-pick").flex_1().min_h(0).p(20).gap(6).text_size(TEXT.body).overflow_y_scrollbar()
       .child(div().text_color(t.dim).text_size(TEXT.meta).child(head))
       .children((rows ?? []).map((f, i) => h_flex().id(`doc-pick-${i}`).h(28).px(8).gap(8).items_center().rounded(RADIUS.control).cursor_pointer()
-        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => this.open(f, cx, "new"))
+        .hover(lift(t)).active(sink).on_click((_e, cx) => this.open(f, cx, "new"))
         .child(div().truncate().text_color(t.foreground).child(shown(f, this.pickFolder ?? this.folder)))));
   }
 
   render(_cx) {
     const t = theme();
     const root = v_flex().id("astrolabe-doc").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).child(this.header(t));
-    if (!this.file) return root.child(this.error ? div().p(16).text_color(t.dim).child(this.error) : this.picker(t));
+    const failed = () => quiet(div, t, { id: "doc-error", error: true, title: "This doc didn't open", hint: this.error });
+    if (!this.file) return root.child(this.error ? failed() : this.picker(t));
     if (this.picking) return root.child(this.picker(t));
-    if (this.text === null) return root.child(div().p(16).text_color(t.dim).child(this.error || "Loading…"));
+    if (this.text === null) return root.child(this.error ? failed() : quiet(div, t, { id: "doc-loading", title: "Loading…" }));
     const editing = this.mode !== "Read" && this.editor;
     const body = this.mode === "Edit" && editing
       ? div().id("doc-edit").flex_1().min_w(0).min_h(0).child(Editor.new(this.editor).size_full())

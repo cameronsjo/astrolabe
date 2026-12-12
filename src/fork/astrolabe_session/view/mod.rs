@@ -14,6 +14,8 @@
 //! - `tools.rs`: tool call rows and their diff and output previews.
 //! - `tabs.rs`: the Plan and Files tabs.
 //! - `composer.rs`: everything below the timeline.
+//! - `motion.rs`: new rows arriving and opened steps unfolding.
+//! - `quiet.rs`: the Chat view before its first row (empty, connecting, relay down).
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
@@ -21,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::fork::tokens;
 use gpui::{
     AnyElement, App, ClipboardEntry, Context, ElementId, Entity, FocusHandle, Focusable,
     FontWeight, FollowMode, HighlightStyle, ImageFormat, IntoElement, KeyDownEvent, ListAlignment,
@@ -50,6 +53,8 @@ use super::store::{
 mod composer;
 mod header;
 mod message_actions;
+mod motion;
+mod quiet;
 mod rows;
 mod tabs;
 mod timeline;
@@ -71,6 +76,8 @@ pub struct SessionView {
     focus_handle: FocusHandle,
     list_state: ListState,
     rendered_row_count: usize,
+    /// New rows and opened steps, for their fade-in.
+    motion: motion::ChatMotion,
     composer: Entity<TextareaState>,
     _subscriptions: Vec<Subscription>,
     /// Memoized `TextViewState` entities for completed Markdown chunks, keyed by
@@ -187,6 +194,7 @@ impl SessionView {
             focus_handle,
             list_state,
             rendered_row_count: 0,
+            motion: motion::ChatMotion::default(),
             composer,
             _subscriptions: vec![sub],
             markdown_cache: HashMap::new(),
@@ -224,6 +232,7 @@ impl SessionView {
             self.markdown_cache.clear();
             self.markdown_cache_order.clear();
             self.rendered_row_count = 0;
+            self.motion.reset();
             let new_len = self.store.timeline_len();
             self.list_state.reset(new_len);
             self.rendered_row_count = new_len;
@@ -271,8 +280,13 @@ impl SessionView {
                 let splice_start = self.rendered_row_count.saturating_sub(2);
                 let replaced = self.rendered_row_count - splice_start;
                 self.list_state.splice(splice_start..self.rendered_row_count, replaced + delta);
+                let keys: Vec<String> = (self.rendered_row_count..new_len)
+                    .filter_map(|ix| self.store.timeline_row(ix).map(|row| row.row_key().to_owned()))
+                    .collect();
+                self.motion.rows_added(self.rendered_row_count, new_len, keys);
             } else {
                 self.list_state.reset(new_len);
+                self.motion.reset();
             }
             self.rendered_row_count = new_len;
         } else if new_len > 0 {
@@ -405,10 +419,13 @@ impl SessionView {
     }
 
     fn send_interrupt(&mut self, cancel_queued: bool, cx: &mut Context<Self>) {
-        // Clear the tray either way: a cancel discards the client's unsent
-        // messages even when the Interrupt itself can't be sent.
+        // Clear the tray and any optimistic user bubbles either way: a cancel
+        // discards the client's unsent messages even when the Interrupt itself can't be sent.
         if cancel_queued {
             self.store.queued_messages.clear();
+            if self.store.discard_optimistic_users() {
+                self.sync_list_state();
+            }
         }
         if !self.client.send(SessionSocketRequest::Interrupt {
             session_id: self.store.session_id.clone(),
@@ -421,8 +438,11 @@ impl SessionView {
     }
 
     fn send_stop(&mut self, cx: &mut Context<Self>) {
-        // Stop discards the client's unsent messages either way.
+        // Stop discards the client's unsent messages and optimistic bubbles either way.
         self.store.queued_messages.clear();
+        if self.store.discard_optimistic_users() {
+            self.sync_list_state();
+        }
         if !self.client.send(SessionSocketRequest::Stop {
             session_id: self.store.session_id.clone(),
         }) {
@@ -580,6 +600,9 @@ impl Render for SessionView {
         let fg = crate::settings::color("foreground");
 
         let body: AnyElement = match self.store.active_tab {
+            SessionTab::Chat if self.store.timeline_len() == 0 => {
+                self.render_empty_chat().map_or_else(|| div().into_any_element(), |el| el.into_any_element())
+            }
             SessionTab::Chat => {
                 let weak = cx.weak_entity();
                 let timeline = list(self.list_state.clone(), move |ix, _window, cx| {
@@ -606,11 +629,11 @@ impl Render for SessionView {
                                 .right(px(14.))
                                 .px(px(10.))
                                 .py(px(5.))
-                                .rounded(px(12.))
+                                .rounded(tokens::radius::PILL)
                                 .bg(accent)
                                 .text_color(bg)
                                 .cursor_pointer()
-                                .text_size(px(11.5))
+                                .text_size(tokens::text::META)
                                 .font_weight(FontWeight::MEDIUM)
                                 .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx)))
                                 .child("↓ Jump to latest"),
@@ -718,6 +741,12 @@ fn apply_ordered_client_events(store: &mut ThreadStore, batch: Vec<ClientEvent>)
                 }
                 store.connection = ConnectionState::Error(e);
                 clear_pending_perm = true;
+            }
+            ClientEvent::Notice(msg) => {
+                if !frames.is_empty() {
+                    store.apply_frames(std::mem::take(&mut frames));
+                }
+                store.push_error_notice(msg);
             }
         }
     }

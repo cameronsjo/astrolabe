@@ -51,11 +51,11 @@ export default class AstrolabeStatus extends View {
     const netColor = net.tone === "blocked" ? t.blocked : net.tone === "accent" ? t.accent : net.tone === "muted" ? t.muted : t.dim;
 
     const label = (icon, text) =>
-      h_flex().gap(6).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
+      h_flex().gap(8).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
 
     return h_flex()
       .size_full()
-      .px(14)
+      .px(16)
       .gap(16)
       .items_center()
       .bg(t.chrome)
@@ -68,7 +68,7 @@ export default class AstrolabeStatus extends View {
       .child(
         div()
           .id("astrolabe-net-pill")
-          .px(7)
+          .px(8)
           .py(1)
           .rounded(RADIUS.control)
           // Unknown is outlined, never Off's fill (CAM-2397).
@@ -80,7 +80,7 @@ export default class AstrolabeStatus extends View {
       )
       .child(
         h_flex()
-          .gap(6)
+          .gap(8)
           .items_center()
           .child(div().size(6).rounded(RADIUS.pill).bg(t.dim))
           .child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`)

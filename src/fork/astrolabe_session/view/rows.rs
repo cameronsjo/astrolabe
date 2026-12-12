@@ -1,6 +1,6 @@
 //! FORK(astrolabe-session): Step rows shared by thinking, activity groups, and tool calls.
 //! They copy the sidebar's agent rows (`astrolabe-agents`): chevron, icon, name, and a
-//! status mark at the end (green dot done, gold ring working, red dot failed).
+//! status mark at the end (green dot done, the sidebar's spinner working, red dot failed).
 
 use super::*;
 
@@ -42,12 +42,13 @@ pub(super) fn step_row(id: ElementId, open: bool, icon: &'static str, label: Sha
         .flex_row()
         .items_center()
         .gap(px(9.))
-        .rounded(px(7.))
+        .rounded(tokens::radius::CONTROL)
         .cursor_pointer()
         .hover(|h| h.bg(hover))
-        .child(div().flex_none().w(px(12.)).text_size(px(11.)).text_color(dim).child(if open { "⌄" } else { "›" }))
-        .child(div().flex_none().w(px(14.)).text_size(px(12.)).text_color(dim).child(icon))
-        .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(12.)).text_color(label_color).child(label))
+        .active(|s| s.bg(tokens::press()))
+        .child(div().flex_none().w(px(12.)).text_size(tokens::text::META).text_color(dim).child(if open { "⌄" } else { "›" }))
+        .child(div().flex_none().w(px(14.)).text_size(tokens::text::META).text_color(dim).child(icon))
+        .child(div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::META).text_color(label_color).child(label))
 }
 
 /// The end-of-row mark, added after any trailing children.
@@ -56,12 +57,8 @@ pub(super) fn step_mark(state: StepState) -> gpui::Div {
     match state {
         StepState::Done => div().flex_none().size(size).rounded_full().bg(crate::settings::color("done")),
         StepState::Failed => div().flex_none().size(size).rounded_full().bg(crate::settings::color("blocked")),
-        StepState::Working => div()
-            .flex_none()
-            .size(px(10.))
-            .rounded_full()
-            .border_2()
-            .border_color(crate::settings::color("working")),
+        // The sidebar's spinner, so "working" looks the same in both places.
+        StepState::Working => div().flex_none().child(tokens::spinner(px(12.), crate::settings::color("working"))),
         StepState::Quiet => div().flex_none(),
     }
 }

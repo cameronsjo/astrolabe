@@ -18,8 +18,8 @@ import { props, run, openOverlay, layout, terminals, spaces, browsers } from "he
 import BrowserBar from "./browser.js";
 
 // A browser pane has no terminal. A mod pane has none either; it never shows the bar.
-export function browserBar(p) {
-  return (props() ?? p)?.terminal == null ? new BrowserBar() : null;
+export function browserBar(p, cx) {
+  return (props() ?? p)?.terminal == null ? new BrowserBar(cx) : null;
 }
 
 // A browser pane's header: the bar takes the place of the icon, name and folder.

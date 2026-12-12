@@ -7,7 +7,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
 import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
 import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blankColumns, inkColumns, untab, SETTLED } from "./review.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, lift, brighten, sink, dimMore, quiet } from "./tokens.js";
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
 const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
@@ -507,12 +507,12 @@ export default class Diff extends View {
 
   diffRow(row, t, size, i) {
     const height = rowHeight(size);
-    if (row.kind === "@") return div().id(`r${i}`).w_full().px(14).h(height).flex_none().truncate().text_color(t.dim).child(row.text);
+    if (row.kind === "@") return div().id(`r${i}`).w_full().px(16).h(height).flex_none().truncate().text_color(t.dim).child(row.text);
     const add = row.kind === "+", del = row.kind === "-";
-    return h_flex().id(`r${i}`).w_full().h(height).flex_none().gap(10).px(4)
+    return h_flex().id(`r${i}`).w_full().h(height).flex_none().gap(12).px(4)
       .when(add, (e) => e.bg(t.ansi2 + "22").text_color(t.ansi2))
       .when(del, (e) => e.bg(t.ansi1 + "22").text_color(t.ansi1).line_through())
-      .when(row.number !== undefined, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => this.startNote(row, cx)))
+      .when(row.number !== undefined, (e) => e.cursor_pointer().hover(lift(t)).active(sink).on_click((_e, cx) => this.startNote(row, cx)))
       .child(div().w(this.gutter(size)).flex_none().text_right().text_color(t.dim).child(row.number === undefined ? "" : String(row.number)))
       // No ellipsis: a cut-off tail would hide code. The row's box is sized to the widest line.
       .child(div().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().child(row.text));
@@ -520,22 +520,22 @@ export default class Diff extends View {
 
   noteCard(n, t, owner, block) {
     const where = n.side === "old" ? `removed line ${n.line}` : `line ${n.line}`;
-    return div().id(`note-${n.id}`).h(NOTE_H).flex_none().py(6).px(14).child(
-      v_flex().size_full().px(12).py(8).gap(6).rounded(RADIUS.card).border_1().border_color(t.input).bg(t.background).font_family(settings().ui_font ?? "Recursive").text_size(TEXT.body)
-        .child(h_flex().gap(6).min_w(0).child(div().flex_none().font_semibold().child(`Your note on ${where}`)).child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(n.text)))
-        .child(h_flex().gap(14)
+    return div().id(`note-${n.id}`).h(NOTE_H).flex_none().py(4).px(16).child(
+      v_flex().size_full().px(12).py(8).gap(8).rounded(RADIUS.card).border_1().border_color(t.input).bg(t.background).font_family(settings().ui_font ?? "Recursive").text_size(TEXT.body)
+        .child(h_flex().gap(8).min_w(0).child(div().flex_none().font_semibold().child(`Your note on ${where}`)).child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(n.text)))
+        .child(h_flex().gap(16)
           .child(n.sent ? div().text_color(t.dim).child(`Sent to ${agentName(owner)}`)
-            : div().id(`send-${n.id}`).text_color(block ? t.dim : t.accent).when(!block, (e) => e.cursor_pointer().hover((s) => s.text_color(t.foreground)).active((s) => s.bg("#0000001f")))
+            : div().id(`send-${n.id}`).text_color(block ? t.dim : t.accent).when(!block, (e) => e.cursor_pointer().hover(brighten(t)).active(dimMore))
               .when(Boolean(block), (e) => e.tooltip(block)).when(!block, (e) => e.on_click((_e, cx) => this.send(noteMessage(n, this.pr), [n], cx)))
               .child(owner ? `Send to ${agentName(owner)}` : "Send to the agent"))
-          .child(div().id(`drop-${n.id}`).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+          .child(div().id(`drop-${n.id}`).text_color(t.dim).cursor_pointer().hover(brighten(t)).active(dimMore)
             .on_click((_e, cx) => { this.notes = this.notes.filter((m) => m !== n); cx.notify(); }).child("Remove"))));
   }
 
   editor(t) {
     const where = this.editing.side === "old" ? `removed line ${this.editing.line}` : `line ${this.editing.line}`;
-    return div().id("note-editor").h(EDIT_H).flex_none().py(6).px(14).child(
-      v_flex().size_full().px(12).py(8).gap(6).rounded(RADIUS.card).border_1().border_color(t.accent).bg(t.background).font_family(settings().ui_font ?? "Recursive").text_size(TEXT.body)
+    return div().id("note-editor").h(EDIT_H).flex_none().py(4).px(16).child(
+      v_flex().size_full().px(12).py(8).gap(8).rounded(RADIUS.card).border_1().border_color(t.accent).bg(t.background).font_family(settings().ui_font ?? "Recursive").text_size(TEXT.body)
         .on_key_down((e, cx) => { if (e.key === "escape") { this.editing = null; this.handle.focus(); cx.stop_propagation(); cx.notify(); } })
         .child(div().font_semibold().child(`Your note on ${where}`))
         .child(div().id("note-input").h(28).px(8).flex().items_center().rounded(RADIUS.control).border_1().border_color(this.typing ? t.accent : t.input)
@@ -544,10 +544,10 @@ export default class Diff extends View {
 
   button(t, id, label, { primary = false, block = null, onClick }) {
     const on = !block;
-    return div().id(id).h(36).px(14).flex().items_center().rounded(RADIUS.control).border_1().text_size(TEXT.body).font_medium()
+    return div().id(id).h(36).px(16).flex().items_center().rounded(RADIUS.control).border_1().text_size(TEXT.body).font_medium()
       .border_color(primary && on ? t.solid : t.border)
       .when(primary && on, (e) => e.bg(t.solid).text_color(t.solid_foreground))
-      .when(!primary && on, (e) => e.text_color(t.foreground).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")))
+      .when(!primary && on, (e) => e.text_color(t.foreground).hover(lift(t)).active(sink))
       .when(!on, (e) => e.text_color(t.dim).tooltip(block))
       .when(on, (e) => e.cursor_pointer().on_click((_e, cx) => onClick(cx)))
       .child(label);
@@ -573,25 +573,25 @@ export default class Diff extends View {
           .child(div().mb(4).text_color(t.muted).child(`${this.files.length} ${this.files.length === 1 ? "file" : "files"} · +${add} -${del}`))
           .child(div().flex_1().min_h(0).relative()
             .child(v_flex().id("diff-files").absolute().inset_0().overflow_y_scroll().gap(2).children(this.files.map((f) =>
-              h_flex().id(`file-${f.path}`).px(8).py(4).gap(6).rounded(RADIUS.control).border_1().border_color("#00000000").cursor_pointer().font_family(settings().font_family ?? "JetBrains Mono")
-                .when(this.open === f.path, (e) => e.bg(t.selected).border_color(faintAccent(t)).font_medium()).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+              h_flex().id(`file-${f.path}`).px(8).py(4).gap(8).rounded(RADIUS.control).border_1().border_color("#00000000").cursor_pointer().font_family(settings().font_family ?? "JetBrains Mono")
+                .when(this.open === f.path, (e) => e.bg(t.selected).border_color(faintAccent(t)).font_medium()).hover(lift(t)).active(sink)
                 .on_click((_e, cx) => this.pick(f.path, cx)).tooltip(visible(f.path))
                 .child(div().flex_1().min_w(0).truncate().child(visible(f.path)))
                 .child(div().flex_none().text_color(t.muted).child(f.binary ? "bin" : `+${f.add} -${f.del}`)))))
             .child(Scrollbar.vertical("diff-files").absolute().inset_0()))
           .child(div().mt(8).text_color(t.muted).child("Review by"))
           .children(MODES.map((m) => div().id(`mode-${m.key}`).py(2).cursor_pointer().text_color(this.mode === m.key ? t.foreground : t.muted)
-            .when(this.mode === m.key, (e) => e.font_medium()).hover((s) => s.text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+            .when(this.mode === m.key, (e) => e.font_medium()).hover(brighten(t)).active(dimMore)
             .on_click((_e, cx) => this.setMode(m.key, cx)).child(modeLabel(m))))
           .when(this.mode === "commits" && (this.commits?.length ?? 0) > 0, (e) => e.child(h_flex().mt(4).gap(8).items_center()
-            .child(div().id("commit-prev").px(6).rounded(RADIUS.control).cursor_pointer().text_color(this.commitIndex > 0 ? t.foreground : t.dim).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => this.step(-1, cx)).child("‹"))
+            .child(div().id("commit-prev").px(8).rounded(RADIUS.control).cursor_pointer().text_color(this.commitIndex > 0 ? t.foreground : t.dim).hover(lift(t)).active(sink).on_click((_e, cx) => this.step(-1, cx)).child("‹"))
             .child(div().text_color(t.muted).child(`${this.commitIndex + 1} of ${this.commits.length}${this.commits.length >= MAX_COMMITS ? " (the newest)" : ""}`))
-            .child(div().id("commit-next").px(6).rounded(RADIUS.control).cursor_pointer().text_color(this.commitIndex < this.commits.length - 1 ? t.foreground : t.dim).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => this.step(1, cx)).child("›"))))
+            .child(div().id("commit-next").px(8).rounded(RADIUS.control).cursor_pointer().text_color(this.commitIndex < this.commits.length - 1 ? t.foreground : t.dim).hover(lift(t)).active(sink).on_click((_e, cx) => this.step(1, cx)).child("›"))))
           .when(Boolean(commit), (e) => e.child(div().text_color(t.dim).truncate().child(visible(commit.subject)))))
         .child(v_flex().flex_1().min_w(DIFF_MIN).min_h(0).h_full() // h_flex centers its children: without h_full the bar floats mid-pane
           // The open file's whole path, wrapped (gpui breaks a long word where it must): the list
           // truncates it, and its end (conftest.py, build.rs) decides what runs it.
-          .when(Boolean(this.open), (e) => e.child(div().id("diff-path").flex_none().w_full().min_w(0).px(14).pt(10).text_size(TEXT.meta).text_color(t.muted)
+          .when(Boolean(this.open), (e) => e.child(div().id("diff-path").flex_none().w_full().min_w(0).px(16).pt(12).text_size(TEXT.meta).text_color(t.muted)
             .font_family(settings().font_family ?? "JetBrains Mono").whitespace_normal().child(visible(this.open))))
           .child(div().flex_1().min_h(0).relative().pt(12).font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
             .child(div().id("diff-x").size_full().overflow_x_scrollbar()
@@ -602,9 +602,12 @@ export default class Diff extends View {
                 }, (range) => items.slice(range.start, range.end).map((it, k) =>
                   it.note ? this.noteCard(it.note, t, owner, block) : it.edit ? this.editor(t) : this.diffRow(it.row, t, size, range.start + k))).size_full())))
             .child(Scrollbar.vertical("diff-rows").viewport_from_layout().absolute().inset_0())
-            .when(!items.length, (e) => e.child(div().absolute().top(12).px(14).text_size(TEXT.meta).text_color(t.dim).font_family(settings().ui_font ?? "Recursive")
-              .child(this.loading || this.pending > 0 ? "Loading…" : this.message ?? (this.files.length ? "Select a file" : "No changes")))))
-          .child(h_flex().flex_none().flex_wrap().gap(10).px(14).py(10).items_center().border_t(1).border_color(t.border)
+            .when(!items.length, (e) => e.child(div().absolute().inset_0().flex().font_family(settings().ui_font ?? "Recursive")
+              .child(quiet(div, t, this.loading || this.pending > 0 ? { id: "diff-loading", title: "Loading…" }
+                : this.message ? { id: "diff-message", title: this.message }
+                : this.files.length ? { id: "diff-pick", title: "Pick a file", hint: "Its changes show here." }
+                : { id: "diff-none", title: "No changes" })))))
+          .child(h_flex().flex_none().flex_wrap().gap(12).px(16).py(12).items_center().border_t(1).border_color(t.border)
             .child(div().flex_1().min_w(STATUS_MIN).truncate().text_size(TEXT.meta).text_color(t.muted).child(this.status ?? (this.cut.length ? `Not all shown: ${this.cut.join("; ")}` : items.length ? this.message ?? "" : "")))
             .child(this.button(t, "ask-fix", "Ask agent to fix", { block: fixOff, onClick: (cx) => this.send(fixMessage(batch, this.pr), batch, cx, unsent.length - batch.length) }))
             .child(this.button(t, "open-github", "Open on GitHub", { block: githubUrl(this.pr?.url) ? null : "No PR for this branch", onClick: () => this.openOnGithub() }))

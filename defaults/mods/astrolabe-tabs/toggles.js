@@ -11,7 +11,7 @@ export const TOGGLES = [
   { key: "queue", label: "Queue", icon: "mods/astrolabe-queue/queue.svg", kind: "mod", mod: "astrolabe-queue", width: 70 },
   { key: "timeline", label: "Timeline", icon: "mods/astrolabe-timeline/timeline.svg", kind: "mod", mod: "astrolabe-timeline", agent: true, width: 84 }, // what the agent was asked, live
 ];
-export const ICON_WIDTH = 32;
+export const ICON_WIDTH = 30;
 
 // The person can hide any chip in the layout's options (`chip_<key>`, a switch that defaults on).
 // Only an explicit false hides one: a layout without the option shows every chip.

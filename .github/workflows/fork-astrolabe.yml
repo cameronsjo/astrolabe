@@ -86,6 +86,8 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: License notices are current
+        run: bash scripts/notices.sh --check
       - name: Test-only features are absent from release builds
         run: |
           set -euo pipefail

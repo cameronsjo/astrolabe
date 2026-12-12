@@ -795,6 +795,9 @@ impl RunCaller {
 /// calls runs its own code in the palette's frame, with this grant (the
 /// isolation follow-up; `known_gap_a_builtin_replaced_by_a_mod_borrows_the_palettes_grant`).
 pub fn mod_may_run(caller: &RunCaller, command: &str) -> Result<(), &'static str> {
+    // `run` takes the `name:value` shorthand (`session.start:claude-code`) and
+    // splits it only after this check, so compare the name before the colon.
+    let command = command.split_once(':').map_or(command, |(name, _)| name);
     if command == "browser.copy_url" {
         if caller.name == COPY_URL_MOD && caller.shipped_palette {
             return Ok(());
@@ -812,6 +815,28 @@ pub fn mod_may_run(caller: &RunCaller, command: &str) -> Result<(), &'static str
         });
     }
     Ok(())
+}
+
+/// Whether a system notification's click may run `command`. With Settings >
+/// Alerts on System, upstream runs a toast's action from the click as the
+/// person, and any mod can post a toast with any action. The click no longer
+/// passes through the toast mod's own `run()`, which [`mod_may_run`] gates, so
+/// the same gate applies here, as for a mod that is not the shipped palette.
+/// The caller has no name: this holds while `mod_may_run`'s rules key only on
+/// the shipped palette.
+pub fn notification_may_run(command: &str) -> bool {
+    let caller = RunCaller { name: String::new(), shipped_palette: false };
+    mod_may_run(&caller, command).is_ok()
+}
+
+#[cfg(test)]
+mod notification_gate_tests {
+    #[test]
+    fn a_notification_click_keeps_the_mod_run_gate() {
+        assert!(!super::notification_may_run("session.start"));
+        assert!(!super::notification_may_run("browser.copy_url"));
+        assert!(super::notification_may_run("agent.focus"));
+    }
 }
 
 /// What a refused `run("browser.copy_url")` throws, so a mod's author can tell
@@ -1233,6 +1258,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_shorthand_form_is_gated_like_the_plain_name() {
+        assert_eq!(mod_may_run(&caller("frame-palette", true), "session.start:claude-code"), Ok(()));
+        assert!(mod_may_run(&caller("my-mod", true), "session.start:claude-code").is_err());
+        assert!(mod_may_run(&caller("my-mod", false), "browser.copy_url:x").is_err());
+        assert_eq!(mod_may_run(&caller("my-mod", false), "mod.open:files"), Ok(()));
     }
 
     /// The bytes check: the shipped set, exactly. An edited byte, a file of

@@ -14,7 +14,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { approvalCard } from "herdr-native";
 import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, run, setBadge, setShared, shared, theme, watchFolder } from "herdr";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink, dim, dimMore } from "./tokens.js";
 
 const KIND_LABELS = {
   tool: "Tool",
@@ -548,9 +548,9 @@ export default class NeedsYou extends View {
       .min_w(0)
       .flex_none()
       .overflow_hidden()
-      .px(10)
+      .px(12)
       .py(8)
-      .gap(6)
+      .gap(8)
       .rounded(RADIUS.card)
       .bg(t.surface)
       .border_1()
@@ -559,12 +559,12 @@ export default class NeedsYou extends View {
         h_flex()
           .w_full()
           .min_w(0)
-          .gap(6)
+          .gap(8)
           .items_center()
           .child(
             div()
               .flex_none()
-              .px(6)
+              .px(8)
               .h(18)
               .rounded(RADIUS.control)
               .bg(t.blocked + "26")
@@ -613,7 +613,7 @@ export default class NeedsYou extends View {
                 .id(`ny-form-${item.id}`)
                 .flex_none()
                 .h(24)
-                .px(9)
+                .px(8)
                 .rounded(RADIUS.control)
                 .items_center()
                 .bg(t.accent)
@@ -621,7 +621,7 @@ export default class NeedsYou extends View {
                 .font_medium()
                 .text_color(t.accent_foreground ?? t.background)
                 .cursor_pointer()
-                .hover((s) => s.opacity(0.9)).active((s) => s.opacity(0.75))
+                .hover(dim).active(dimMore)
                 .on_click(() => void this.openSessionPane(item.sessionId))
                 .child("Open form"),
             ),
@@ -639,7 +639,7 @@ export default class NeedsYou extends View {
                 .flex_none()
                 .h(24)
                 .px(8)
-                .gap(5)
+                .gap(4)
                 .rounded(RADIUS.control)
                 .items_center()
                 .bg(t.raised)
@@ -649,7 +649,7 @@ export default class NeedsYou extends View {
                 .font_medium()
                 .text_color(t.foreground)
                 .cursor_pointer()
-                .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+                .hover(lift(t)).active(sink)
                 .on_click(() => run(focusCmd.command, focusCmd.args))
                 .child(svg("mods/workspace-chrome/terminal.svg").size(12).flex_none().text_color(t.muted))
                 .child("Jump to terminal"),
@@ -671,7 +671,7 @@ export default class NeedsYou extends View {
         .bg(t.chrome)
         .border_t(1)
         .border_color(t.border)
-        .py(10)
+        .py(12)
         .items_center()
         .child(
           div()
@@ -702,17 +702,17 @@ export default class NeedsYou extends View {
         h_flex()
           .px(16)
           .h(36)
-          .pt(10)
+          .pt(12)
           .pb(4)
           .flex_none()
           .items_center()
-          .gap(6)
+          .gap(8)
           .child(div().text_size(TEXT.meta).font_medium().text_color(t.dim).child("Needs you"))
           .when(items.length > 0, (el) =>
             el.child(
               div()
                 .flex_none()
-                .px(6)
+                .px(8)
                 .h(18)
                 .rounded(RADIUS.control)
                 .bg(t.blocked + "26")
@@ -750,8 +750,8 @@ export default class NeedsYou extends View {
             .min_h(0)
             .min_w(0)
             .px(8)
-            .pb(10)
-            .gap(6)
+            .pb(12)
+            .gap(8)
             .overflow_y_scrollbar()
             .mode("always")
             .children(items.map((item) => this.renderCard(item, t))),

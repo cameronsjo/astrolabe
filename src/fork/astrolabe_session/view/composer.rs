@@ -28,13 +28,16 @@ impl SessionView {
             .pt(px(4.))
             .pb(px(12.));
 
-        // Connection / error banner when not Live.
+        // Connection / error banner when not Live. An empty Chat tab says it in the
+        // middle of the pane instead (`quiet.rs`); Plan and Files keep the banner.
+        let empty = self.store.timeline_len() == 0 && self.store.active_tab == SessionTab::Chat;
         match &self.store.connection {
+            _ if empty => {}
             ConnectionState::Reconnecting { attempt, error } => {
                 let msg = error.as_deref().unwrap_or("reconnecting to astrolabe-relay");
                 box_el = box_el.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(tokens::text::META)
                         .text_color(dim)
                         .child(SharedString::from(format!("Reconnecting (attempt {attempt}): {msg}"))),
                 );
@@ -61,13 +64,13 @@ impl SessionView {
                     .gap(px(8.))
                     .px(px(6.))
                     .h(px(24.))
-                    .child(div().flex_none().size(px(10.)).rounded_full().border_2().border_color(working))
+                    .child(tokens::spinner(px(12.), working))
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_size(px(11.5))
+                            .text_size(tokens::text::META)
                             .text_color(working)
                             .child(SharedString::from(status_text(
                                 if waiting { "Waiting on you".into() } else { self.current_step() },
@@ -82,13 +85,14 @@ impl SessionView {
                             .h(px(20.))
                             .flex()
                             .items_center()
-                            .rounded(px(6.))
+                            .rounded(tokens::radius::CONTROL)
                             .border_1()
                             .border_color(border)
                             .cursor_pointer()
-                            .text_size(px(11.))
+                            .text_size(tokens::text::META)
                             .text_color(dim)
                             .hover(|h| h.bg(hover).text_color(blocked))
+                            .active(|s| s.bg(tokens::press()))
                             .on_click(cx.listener(|this, _, _, cx| this.send_stop(cx)))
                             .child("Stop"),
                     ),
@@ -108,15 +112,15 @@ impl SessionView {
                         .gap(px(8.))
                         .px(px(10.))
                         .py(px(5.))
-                        .rounded(px(7.))
+                        .rounded(tokens::radius::CONTROL)
                         .bg(hover)
-                        .child(div().flex_none().text_size(px(11.5)).text_color(accent).child("↳"))
+                        .child(div().flex_none().text_size(tokens::text::META).text_color(accent).child("↳"))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w(px(0.))
                                 .truncate()
-                                .text_size(px(11.5))
+                                .text_size(tokens::text::META)
                                 .text_color(dim)
                                 .child(SharedString::from(format!("{} {}", queued_lead(&q.behavior), vis(&q.text)))),
                         )
@@ -125,11 +129,12 @@ impl SessionView {
                                 .id(ElementId::Name(format!("as-withdraw-{}", q.client_id).into()))
                                 .flex_none()
                                 .px(px(6.))
-                                .rounded(px(4.))
+                                .rounded(tokens::radius::CONTROL)
                                 .cursor_pointer()
-                                .text_size(px(11.5))
+                                .text_size(tokens::text::META)
                                 .text_color(dim)
                                 .hover(|h| h.text_color(blocked))
+                                .active(|s| s.opacity(tokens::state::PRESS))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.store.withdraw_queued(&cid);
                                     this.send_interrupt(true, cx);
@@ -156,7 +161,7 @@ impl SessionView {
                 let mut popup = div()
                     .w_full()
                     .p(px(6.))
-                    .rounded(px(6.))
+                    .rounded(tokens::radius::CONTROL)
                     .bg(raised)
                     .border_1()
                     .border_color(border)
@@ -171,9 +176,10 @@ impl SessionView {
                             .id(ElementId::Name(format!("as-slash-{}", cmd.name).into()))
                             .px(px(6.))
                             .py(px(3.))
-                            .rounded(px(4.))
+                            .rounded(tokens::radius::CONTROL)
                             .cursor_pointer()
                             .hover(|h| h.bg(surface))
+                            .active(|s| s.bg(tokens::press()))
                             .flex()
                             .flex_row()
                             .gap(px(8.))
@@ -184,8 +190,8 @@ impl SessionView {
                                 this.store.composer_draft = insert.clone();
                                 cx.notify();
                             }))
-                            .child(div().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(fg).child(SharedString::from(format!("/{}", cmd.name))))
-                            .child(div().flex_1().truncate().text_size(px(11.)).text_color(dim).child(SharedString::from(desc))),
+                            .child(div().text_size(tokens::text::META).font_weight(FontWeight::MEDIUM).text_color(fg).child(SharedString::from(format!("/{}", cmd.name))))
+                            .child(div().flex_1().truncate().text_size(tokens::text::META).text_color(dim).child(SharedString::from(desc))),
                     );
                 }
                 box_el = box_el.child(popup);
@@ -203,7 +209,7 @@ impl SessionView {
                 let mut popup = div()
                     .w_full()
                     .p(px(6.))
-                    .rounded(px(6.))
+                    .rounded(tokens::radius::CONTROL)
                     .bg(raised)
                     .border_1()
                     .border_color(border)
@@ -217,9 +223,10 @@ impl SessionView {
                             .id(ElementId::Name(format!("as-mention-{i}").into()))
                             .px(px(6.))
                             .py(px(3.))
-                            .rounded(px(4.))
+                            .rounded(tokens::radius::CONTROL)
                             .cursor_pointer()
                             .hover(|h| h.bg(surface))
+                            .active(|s| s.bg(tokens::press()))
                             .flex()
                             .flex_row()
                             .items_center()
@@ -232,8 +239,8 @@ impl SessionView {
                                 this.store.composer_draft = updated;
                                 cx.notify();
                             }))
-                            .child(div().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(accent).child("@"))
-                            .child(div().flex_1().truncate().text_size(px(11.5)).text_color(fg).child(SharedString::from(path))),
+                            .child(div().text_size(tokens::text::META).font_weight(FontWeight::MEDIUM).text_color(accent).child("@"))
+                            .child(div().flex_1().truncate().text_size(tokens::text::META).text_color(fg).child(SharedString::from(path))),
                     );
                 }
                 box_el = box_el.child(popup);
@@ -255,13 +262,13 @@ impl SessionView {
                         .gap(px(5.))
                         .px(px(7.))
                         .py(px(3.))
-                        .rounded(px(5.))
+                        .rounded(tokens::radius::CONTROL)
                         .bg(raised)
                         .border_1()
                         .border_color(border)
                         .child(
                             div()
-                                .text_size(px(9.5))
+                                .text_size(tokens::text::META)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(accent)
                                 .child(kind_badge),
@@ -270,7 +277,7 @@ impl SessionView {
                             div()
                                 .max_w(px(220.))
                                 .truncate()
-                                .text_size(px(11.))
+                                .text_size(tokens::text::META)
                                 .text_color(fg)
                                 .child(SharedString::from(caption)),
                         )
@@ -279,9 +286,10 @@ impl SessionView {
                                 .id(ElementId::Name(format!("as-att-rm-{att_id}").into()))
                                 .cursor_pointer()
                                 .px(px(2.))
-                                .text_size(px(11.))
+                                .text_size(tokens::text::META)
                                 .text_color(dim)
                                 .hover(|h| h.text_color(blocked))
+                                .active(|s| s.opacity(tokens::state::PRESS))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if remove_attachment(&mut this.attachments, att_id) {
                                         cx.notify();
@@ -304,12 +312,12 @@ impl SessionView {
                         .id(ElementId::Name(format!("as-suggest-{i}").into()))
                         .px(px(8.))
                         .py(px(3.))
-                        .rounded(px(10.))
+                        .rounded(tokens::radius::PILL)
                         .bg(raised)
                         .border_1()
                         .border_color(border)
                         .cursor_pointer()
-                        .text_size(px(11.))
+                        .text_size(tokens::text::META)
                         .text_color(fg)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.composer.update(cx, |input, cx| {
@@ -342,12 +350,13 @@ impl SessionView {
                 .h(px(20.))
                 .flex()
                 .items_center()
-                .rounded(px(6.))
+                .rounded(tokens::radius::CONTROL)
                 .bg(hover)
                 .cursor_pointer()
-                .text_size(px(11.))
+                .text_size(tokens::text::META)
                 .text_color(dim)
                 .hover(|h| h.text_color(fg))
+                .active(|s| s.opacity(tokens::state::PRESS))
                 .child(div().min_w(px(0.)).truncate().child(SharedString::from(text)))
         };
 
@@ -361,7 +370,7 @@ impl SessionView {
                 .justify_center()
                 .rounded_full()
                 .cursor_pointer()
-                .text_size(px(13.))
+                .text_size(tokens::text::BODY)
                 .font_weight(FontWeight::BOLD)
         };
 
@@ -382,7 +391,7 @@ impl SessionView {
             .child(
                 // Mid-turn, a send steers the agent, so the button says so in a word.
                 round_btn("as-send-btn")
-                    .when(busy, |d| d.w_auto().px(px(10.)).text_size(px(11.5)))
+                    .when(busy, |d| d.w_auto().px(px(10.)).text_size(tokens::text::META))
                     .bg(accent)
                     .text_color(bg)
                     .on_click(cx.listener(|this, _, window, cx| this.submit_composer(None, window, cx)))
@@ -402,7 +411,7 @@ impl SessionView {
                 .px(px(12.))
                 .pt(px(10.))
                 .pb(px(8.))
-                .rounded(px(12.))
+                .rounded(tokens::radius::CARD)
                 .bg(surface)
                 .border_1()
                 .border_color(border)
@@ -534,7 +543,7 @@ impl SessionView {
             .overflow_y_scroll()
             .w(px(220.))
             .p(px(4.))
-            .rounded(px(8.))
+            .rounded(tokens::radius::CARD)
             .bg(raised)
             .border_1()
             .border_color(border)
@@ -542,7 +551,7 @@ impl SessionView {
             .flex_col()
             .gap(px(2.));
         if let Some(note) = note {
-            list = list.child(div().px(px(8.)).py(px(4.)).text_size(px(11.)).text_color(dim).child(note));
+            list = list.child(div().px(px(8.)).py(px(4.)).text_size(tokens::text::META).text_color(dim).child(note));
         }
         for (i, (value, label)) in choices.into_iter().enumerate() {
             let on = value == current;
@@ -555,9 +564,10 @@ impl SessionView {
                     .flex_row()
                     .items_center()
                     .gap(px(8.))
-                    .rounded(px(5.))
+                    .rounded(tokens::radius::CONTROL)
                     .cursor_pointer()
                     .hover(|h| h.bg(hover))
+                    .active(|s| s.bg(tokens::press()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_menu = None;
                         match menu {
@@ -567,8 +577,8 @@ impl SessionView {
                         }
                         cx.notify();
                     }))
-                    .child(div().flex_none().w(px(12.)).text_size(px(11.)).text_color(fg).child(if on { "✓" } else { "" }))
-                    .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(12.)).text_color(fg).child(SharedString::from(label))),
+                    .child(div().flex_none().w(px(12.)).text_size(tokens::text::META).text_color(fg).child(if on { "✓" } else { "" }))
+                    .child(div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::META).text_color(fg).child(SharedString::from(label))),
             );
         }
         list

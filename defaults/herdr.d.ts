@@ -24,6 +24,13 @@ export function appHome(): string;
  *  (exec and writeTextFile included), so guard process side effects. */
 export function checking(): boolean;
 
+// FORK(mermaid): a Mermaid diagram drawn natively.
+/** Draws Mermaid diagram text (up to 16 KiB, 200 lines, 8 `&` per line, 300 shapes, 80 links, 4 KiB of labels and 64 block columns) as an SVG document, one at a time, off the UI thread.
+ *  Rejects with a one-line reason when the text isn't a diagram it can draw, or styles or links it with markup a drawing can't carry (only `#id` and http(s) links pass).
+ *  `dark` picks the base palette; each color (`#rrggbb`, `#rrggbbaa` or a name) replaces
+ *  its part of it; `font` is a font family name. */
+export function mermaidSvg(source: string, colors?: { dark?: boolean; fill?: string; border?: string; line?: string; text?: string; background?: string; font?: string }): Promise<string>;
+
 /** Reads UTF-8 text (up to 1 MiB), or null if absent. Runs off the UI thread.
  *  `on`: from that machine (a space's `machine`). */
 export function readTextFile(path: string, options?: { on?: string | null }): Promise<string | null>;
@@ -412,6 +419,20 @@ export function setWindowTitle(title: string | null): null;
  *  when the text changes, not on every render. */
 export function setBadge(text: string | null): null;
 
+/** Posts a native notification (Notification Center on macOS) as Herdr. A newer one from this mod
+ *  with the same `tag` replaces the older one; another mod's tags never clash with yours. Nothing
+ *  decides for you when to post: check `window().active` yourself if it should only show while
+ *  the person is away. On macOS this requires an app bundle and notification permission. */
+export function systemNotify(notification: { tag: string; title: string; body?: string }): null;
+
+/** Takes down this mod's notification with `tag`, if it is still up. */
+export function withdrawSystemNotification(tag: string): null;
+
+/** Waits for a click on a notification this mod posted, after Herdr comes forward. A click on one
+ *  from an earlier run waits for a listening copy if the OS opens Herdr.
+ *   cx.spawn(async () => { for (;;) { const { tag } = await nextSystemNotificationClick(); ... } }); */
+export function nextSystemNotificationClick(): Promise<{ tag: string }>;
+
 /** For a floating mod: where it sits now. `vertical` on the left/right edges, horizontal on
  *  top/bottom; while dragged, where it would land. `hovered` is true while the pointer is on it
  *  (or it's dragged); a `peek` drawer is open then. Null for mods that don't float. */
@@ -537,8 +558,8 @@ export function openOverlay(spec: OverlaySpec): string;
  *  dialog or popup. A kept window closed this way stays closed. */
 export function closeOverlay(id: string): null;
 
-/** Posts a notification. Shown by the `toast` mod (replaceable), which runs `action` when clicked.
- *  Herdr posts one itself when an agent needs you or finished while you weren't looking. Returns its id. */
+/** Posts a notification using the delivery selected in Settings > Alerts. Clicking runs `action`
+ *  in the session that posted it. Returns its id. */
 export function notify(n: {
   title: string;
   body?: string;
@@ -582,10 +603,11 @@ export type HandleLink = (click: LinkClick) => "handled" | "pass" | Promise<"han
  * The exported View may implement async close(cx) for bounded final cleanup. */
 export function props(): any;
 
-/** Reads a value every mod can see (persisted). */
+/** Reads a value every mod can see (persisted). Live: a copy that read a key
+ *  (in render, a callback or a child) re-renders when that key changes. */
 export function shared(key: string): unknown;
 
-/** Sets a shared value; every mod re-renders so it can react. */
+/** Sets a shared value; the copies that read that key re-render so they can react. */
 export function setShared(key: string, value: unknown): null;
 
 /**

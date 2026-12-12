@@ -14,7 +14,7 @@ import {
   HARNESS_LABEL, HARNESS_MODE, STATES, STATE_LABEL, agentFor, agentWords, counts, fill, handOff, ordered, parseConfig, parseTasks,
   prWords, projectFrom, projectOf, stateWords, tidy,
 } from "./queue.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink, dimMore, STATE, brighten, quiet } from "./tokens.js";
 
 // Column widths. A narrow pane shrinks the State and "Hand to" columns (the buttons wrap) before the title,
 // which keeps a floor so it never squeezes to nothing.
@@ -31,7 +31,7 @@ export default class Queue extends View {
     this.project = projectOf(this.folder);
     this.rooted = false;
     this.config = null; this.error = null; this.tasks = null; this.dropped = 0;
-    this.only = null; this.busy = new Set(); this.status = null; this.reading = false;
+    this.only = null; this.busy = new Set(); this.status = null; this.reading = false; this.asked = false;
     if (checking()) return;
     this.refresh(cx);
     cx.timer.every(60000, (cx) => this.refresh(cx));
@@ -42,9 +42,12 @@ export default class Queue extends View {
   // Reads queue.json each time, so an edit shows on the next refresh.
   refresh(cx) {
     // No folder, no project: nothing to ask the tracker for, so queue.json isn't read either.
-    if (!this.folder) { this.error = "This pane has no project folder."; return; }
+    if (!this.folder) { this.error = "This pane has no project folder."; this.asked = false; return; }
     if (this.reading) return;
     this.reading = true;
+    // True once the tracker itself is asked: only its failures are worth "Try again". Stored with
+    // the result in `finally`, so a refresh in flight never relabels the error on screen.
+    let asked = false;
     cx.spawn(async (cx) => {
       try {
         const parsed = parseConfig(await readTextFile(this.path()).catch(() => null));
@@ -54,15 +57,17 @@ export default class Queue extends View {
         if (!this.project) { this.error = "This pane has no project folder."; this.tasks = null; return; }
         const argv = fill(this.config.list, { project: this.project });
         if (!argv) { this.error = `The project name "${tidy(this.project, 40)}" can't go in the tracker command.`; return; }
+        asked = true;
         const res = await exec(argv[0], argv.slice(1), { timeout: 30000 });
         if (res.code !== 0) { this.error = `The tracker command failed: ${tidy(res.stderr || res.stdout, 160) || `exit ${res.code}`}`; return; }
         const out = parseTasks(res.stdout);
         if (out.error) { this.error = out.error; return; }
         this.error = null; this.tasks = out.tasks; this.dropped = out.dropped;
       } catch (e) {
-        this.error = `The tracker command didn't start: ${tidy(e?.message ?? e, 160)}`;
+        this.error = `${asked ? "The tracker command didn't start" : "The queue setup didn't read"}: ${tidy(e?.message ?? e, 160)}`;
       } finally {
         this.reading = false;
+        this.asked = asked;
         cx.notify();
       }
     });
@@ -127,19 +132,19 @@ export default class Queue extends View {
   // ---- drawing ----
 
   link(t, id, text, onClick) {
-    return div().id(id).truncate().cursor_pointer().text_color(t.muted).hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75)).on_click((_e, cx) => onClick(cx)).child(text);
+    return div().id(id).truncate().cursor_pointer().text_color(t.muted).hover(brighten(t)).active(dimMore).on_click((_e, cx) => onClick(cx)).child(text);
   }
 
   button(t, id, text, enabled, onClick, tip) {
     return h_flex().id(id).when(Boolean(tip), (el) => el.tooltip(tip)).h(32).px(12).flex_none().items_center().rounded(RADIUS.control).border_1().border_color(t.border).text_size(TEXT.meta).font_medium()
-      .text_color(t.foreground).when(!enabled, (el) => el.opacity(0.45))
-      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => onClick(cx)))
+      .text_color(t.foreground).when(!enabled, (el) => el.opacity(STATE.disabled))
+      .when(enabled, (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click((_e, cx) => onClick(cx)))
       .child(text);
   }
 
   chip(t, state, n) {
     const on = this.only === state;
-    return div().id(`queue-chip-${state}`).flex_none().px(10).py(5).rounded(RADIUS.pill).border_1().text_size(TEXT.meta).cursor_pointer()
+    return div().id(`queue-chip-${state}`).flex_none().px(12).py(4).rounded(RADIUS.pill).border_1().text_size(TEXT.meta).cursor_pointer()
       .border_color(on ? t.accent : t.border).when(on, (el) => el.bg(t.selected)).text_color(t.foreground)
       .on_click((_e, cx) => { this.only = on ? null : state; cx.notify(); })
       .child(`${STATE_LABEL[state]} ${n}`);
@@ -155,12 +160,12 @@ export default class Queue extends View {
   }
 
   cells(t, id, task, state, hand) {
-    return h_flex().id(id).gap(12).px(14).py(10).items_center().border_b(1).border_color(t.border)
+    return h_flex().id(id).gap(12).px(16).py(12).items_center().border_b(1).border_color(t.border)
       .child(div().w(90).flex_none().font_family("monospace").text_size(TEXT.mono).child(task.id))
       .child(div().flex_1().min_w(COL.title).truncate().child(task.title))
       .child(div().w(COL.state).min_w(COL.stateMin).flex_shrink(1).truncate().when(state.tone === "need", (el) => el.text_color(t.blocked).font_semibold())
         .when(state.tone === "work", (el) => el.text_color(t.accent)).child(state.text))
-      .child(h_flex().w(COL.hand).min_w(COL.handMin).flex_shrink(1).flex_wrap().gap(6).items_center().overflow_hidden().children(hand));
+      .child(h_flex().w(COL.hand).min_w(COL.handMin).flex_shrink(1).flex_wrap().gap(8).items_center().overflow_hidden().children(hand));
   }
 
   row(t, task, all) {
@@ -183,13 +188,16 @@ export default class Queue extends View {
   }
 
   empty(t) {
-    if (this.error) return div().id("queue-error").p(16).text_color(t.blocked).child(this.error);
-    if (!this.config) {
-      return v_flex().id("queue-setup").p(16).gap(6).text_color(t.dim)
-        .child(div().child("No tracker on this Mac yet."))
-        .child(div().child(`Name the command that lists tasks in ${this.path()}: {"tracker": "Linear", "list": ["queue-linear", "list", "{project}"], "start": ["queue-linear", "start", "{id}"]}.`));
+    if (this.error) {
+      return quiet(div, t, this.asked
+        ? { id: "queue-error", error: true, title: "The tracker didn't answer", hint: this.error, action: { label: "Try again", onClick: (cx) => this.refresh(cx) } }
+        : { id: "queue-error", error: true, title: "The queue isn't set up", hint: this.error });
     }
-    return div().id("queue-loading").p(16).text_color(t.dim).child("Reading the tracker…");
+    if (!this.config) {
+      return quiet(div, t, { id: "queue-setup", title: "No tracker on this Mac yet.",
+        hint: `Name the command that lists tasks in ${this.path()}: {"tracker": "Linear", "list": ["queue-linear", "list", "{project}"], "start": ["queue-linear", "start", "{id}"]}.` });
+    }
+    return quiet(div, t, { id: "queue-loading", title: "Reading the tracker…" });
   }
 
   render(_cx) {
@@ -199,14 +207,14 @@ export default class Queue extends View {
     const all = agents();
     const rows = ordered(this.tasks, this.only);
     return root
-      .when(Boolean(this.status), (el) => el.child(div().id("queue-status").flex_none().px(16).py(6).text_size(TEXT.meta)
+      .when(Boolean(this.status), (el) => el.child(div().id("queue-status").flex_none().px(16).py(8).text_size(TEXT.meta)
         .text_color(this.status.level === "error" ? t.blocked : t.dim).child(this.status.text)))
-      .when(Boolean(this.error), (el) => el.child(div().id("queue-stale").flex_none().px(16).py(6).text_size(TEXT.meta).text_color(t.blocked).child(this.error)))
-      .child(h_flex().id("queue-cols").gap(12).px(14).py(10).border_b(1).border_color(t.border).text_size(TEXT.meta).text_color(t.dim)
+      .when(Boolean(this.error), (el) => el.child(div().id("queue-stale").flex_none().px(16).py(8).text_size(TEXT.meta).text_color(t.blocked).child(this.error)))
+      .child(h_flex().id("queue-cols").gap(12).px(16).py(12).border_b(1).border_color(t.border).text_size(TEXT.meta).text_color(t.dim)
         .child(div().w(90).flex_none().child("Task")).child(div().flex_1().min_w(COL.title).child("Title"))
         .child(div().w(COL.state).min_w(COL.stateMin).flex_shrink(1).child("State")).child(div().w(COL.hand).min_w(COL.handMin).flex_shrink(1).child("Hand to")))
       .child(v_flex().id("queue-rows").flex_1().min_h(0).overflow_y_scrollbar()
         .children(rows.length ? rows.map((task) => this.row(t, task, all)) : [div().p(16).text_color(t.dim).child(this.only ? `Nothing ${STATE_LABEL[this.only].toLowerCase()}.` : "No tasks for this project.")])
-        .when(this.dropped > 0, (el) => el.child(div().px(14).py(8).text_size(TEXT.meta).text_color(t.dim).child(`${this.dropped} task${this.dropped === 1 ? "" : "s"} skipped: no id or a state this pane doesn't show.`))));
+        .when(this.dropped > 0, (el) => el.child(div().px(16).py(8).text_size(TEXT.meta).text_color(t.dim).child(`${this.dropped} task${this.dropped === 1 ? "" : "s"} skipped: no id or a state this pane doesn't show.`))));
   }
 }

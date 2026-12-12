@@ -45,7 +45,7 @@ impl SessionView {
                             })),
                     ),
             ),
-            None => row.when_some(pending, |d, p| d.child(div().text_size(px(10.5)).text_color(dim).child(p))),
+            None => row.when_some(pending, |d, p| d.child(div().text_size(tokens::text::META).text_color(dim).child(p))),
         };
         message.group(group).child(row).into_any_element()
     }
@@ -61,10 +61,11 @@ fn action_button(id: ElementId, label: &'static str) -> gpui::Stateful<gpui::Div
         .h(px(20.))
         .flex()
         .items_center()
-        .rounded(px(5.))
+        .rounded(tokens::radius::CONTROL)
         .cursor_pointer()
-        .text_size(px(11.))
+        .text_size(tokens::text::META)
         .text_color(dim)
         .hover(|h| h.bg(hover).text_color(fg))
+        .active(|s| s.bg(tokens::press()))
         .child(label)
 }

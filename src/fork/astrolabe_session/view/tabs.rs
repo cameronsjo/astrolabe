@@ -42,14 +42,14 @@ impl SessionView {
         let mut facts_box = div()
             .w_full()
             .p(px(10.))
-            .rounded(px(8.))
+            .rounded(tokens::radius::CARD)
             .bg(surface)
             .border_1()
             .border_color(border)
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Session Facts"));
+            .child(div().text_size(tokens::text::META).font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Session Facts"));
 
         for (k, v) in facts {
             facts_box = facts_box.child(
@@ -57,7 +57,7 @@ impl SessionView {
                     .flex()
                     .flex_row()
                     .gap(px(8.))
-                    .text_size(px(11.5))
+                    .text_size(tokens::text::META)
                     .child(div().w(px(96.)).flex_none().text_color(dim).child(k))
                     .child(div().flex_1().min_w(px(0.)).truncate().text_color(fg).child(SharedString::from(v))),
             );
@@ -67,17 +67,17 @@ impl SessionView {
         let mut todo_box = div()
             .w_full()
             .p(px(10.))
-            .rounded(px(8.))
+            .rounded(tokens::radius::CARD)
             .bg(surface)
             .border_1()
             .border_color(border)
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(fg).child(SharedString::from(format!("Todos ({})", plan.todos.len()))));
+            .child(div().text_size(tokens::text::META).font_weight(FontWeight::SEMIBOLD).text_color(fg).child(SharedString::from(format!("Todos ({})", plan.todos.len()))));
 
         if plan.todos.is_empty() {
-            todo_box = todo_box.child(div().text_size(px(11.5)).text_color(dim).child("No active plan items yet."));
+            todo_box = todo_box.child(div().text_size(tokens::text::META).text_color(dim).child("No active plan items yet."));
         } else {
             for item in &plan.todos {
                 let (mark, color) = match item.status.as_str() {
@@ -91,7 +91,7 @@ impl SessionView {
                         .flex_row()
                         .items_center()
                         .gap(px(8.))
-                        .text_size(px(12.))
+                        .text_size(tokens::text::META)
                         .child(div().text_color(color).child(mark))
                         .child(div().flex_1().text_color(fg).child(SharedString::from(item.content.clone()))),
                 );
@@ -119,7 +119,7 @@ impl SessionView {
             .overflow_y_scroll();
 
         if self.store.files.entries.is_empty() {
-            return root.child(div().text_size(px(12.)).text_color(dim).child("No files read or edited in this session yet."));
+            return root.child(div().text_size(tokens::text::META).text_color(dim).child("No files read or edited in this session yet."));
         }
 
         for entry in self.store.files.entries.values() {
@@ -138,7 +138,7 @@ impl SessionView {
                 .gap(px(4.))
                 .px(px(10.))
                 .py(px(6.))
-                .rounded(px(7.))
+                .rounded(tokens::radius::CONTROL)
                 .bg(if selected { raised } else { surface })
                 .border_1()
                 .border_color(border)
@@ -159,8 +159,8 @@ impl SessionView {
                             }
                             cx.notify();
                         }))
-                        .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(12.)).text_color(fg).child(SharedString::from(entry.path.clone())))
-                        .child(div().flex_none().text_size(px(11.)).text_color(dim).child(SharedString::from(stats))),
+                        .child(div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::META).text_color(fg).child(SharedString::from(entry.path.clone())))
+                        .child(div().flex_none().text_size(tokens::text::META).text_color(dim).child(SharedString::from(stats))),
                 );
 
             if selected {

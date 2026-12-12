@@ -25,11 +25,11 @@ impl SessionView {
                 .h(px(20.))
                 .flex()
                 .items_center()
-                .rounded(px(4.))
+                .rounded(tokens::radius::CONTROL)
                 .cursor_pointer()
-                .text_size(px(11.))
+                .text_size(tokens::text::META)
                 .when(active, |d| d.bg(selected).text_color(fg))
-                .when(!active, |d| d.text_color(dim).hover(|h| h.text_color(fg)))
+                .when(!active, |d| d.text_color(dim).hover(|h| h.text_color(fg)).active(|s| s.opacity(tokens::state::PRESS)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.store.active_tab = tab;
                     cx.notify();
@@ -51,7 +51,7 @@ impl SessionView {
                     .flex()
                     .flex_row()
                     .flex_none()
-                    .rounded(px(6.))
+                    .rounded(tokens::radius::CONTROL)
                     .bg(hover)
                     .p(px(2.))
                     .gap(px(2.))
@@ -64,7 +64,7 @@ impl SessionView {
                     .flex_1()
                     .min_w(px(0.))
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(tokens::text::META)
                     .text_color(dim)
                     .child(SharedString::from(metrics_text)),
             )
@@ -76,13 +76,14 @@ impl SessionView {
                     .h(px(22.))
                     .flex()
                     .items_center()
-                    .rounded(px(6.))
+                    .rounded(tokens::radius::CONTROL)
                     .border_1()
                     .border_color(border)
                     .cursor_pointer()
-                    .text_size(px(11.))
+                    .text_size(tokens::text::META)
                     .text_color(dim)
                     .hover(|h| h.bg(hover).text_color(fg))
+                    .active(|s| s.bg(tokens::press()))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.request_terminal_handoff(cx);
                     }))

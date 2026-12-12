@@ -22,7 +22,7 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, InputState, Input } from "gpui-base";
-import { browsers, layout, run, openOverlay } from "herdr";
+import { browsers, layout, nextCommand, run, openOverlay } from "herdr";
 import { nativeView } from "herdr-native";
 
 /** Whether `text` is a hostname by the strict rule (the host's `strict_host`
@@ -131,10 +131,11 @@ export function viewportLabel(viewport) {
 
 export default class BrowserBar {
   // Created from sheet-pane's init (fork.js browserBar): state can't be made during render.
-  constructor() {
+  constructor(cx) {
     this.input = InputState.new({ placeholder: "Search or enter an address" });
     this.editing = false;
     this.opening = false; // the slot was clicked: the field is drawn and about to take the keyboard
+    this.focused = false;
     this.shown = null; // the url the field holds while nobody edits it
     this.narrow = true; // narrower than NARROW when last measured; unmeasured counts as narrow
     this.input.on("focus", (_e, cx) => {
@@ -150,6 +151,21 @@ export default class BrowserBar {
       if (this.held && this.input.value() !== this.held.text) { this.held = null; cx.notify(); }
     });
     this.held = null; // { search, text, at }: a query held back, its search url, and the address it was held on
+    if (cx && typeof cx.spawn === "function" && typeof nextCommand === "function") {
+      cx.spawn(async (cx) => {
+        for (;;) {
+          let cmd;
+          try {
+            cmd = await nextCommand();
+          } catch {
+            break;
+          }
+          if (String(cmd ?? "").split(":")[0] === "focus-address" && this.focused && this.browser) {
+            this.open(cx);
+          }
+        }
+      });
+    }
   }
 
   go() {
@@ -179,11 +195,14 @@ export default class BrowserBar {
     run("pane.focus", { pane: this.pane });
   }
 
-  // A click on the painted address: draw the field, then focus it once it is in the tree.
-  open(cx) {
+  // A click on the painted address (or cmd-l / palette focus-address): draw the field, then focus
+  // it once it is in the tree. When clicking an unfocused pane's address, select the pane first and
+  // wait briefly so pane.focus finishes before the input takes the keyboard (herdr-app#244).
+  open(cx, selectPane = false) {
     this.opening = true;
+    if (selectPane && this.pane) run("pane.focus", { pane: this.pane });
     cx.notify();
-    cx.timer.after(0, () => { if (this.opening) this.input.focus(); });
+    cx.timer.after(selectPane ? 30 : 0, () => { if (this.opening) this.input.focus(); });
   }
 
   key(e, cx) {
@@ -301,6 +320,7 @@ export default class BrowserBar {
     const b = browsers().find((x) => x.browser === p.browser);
     this.browser = p.browser;
     this.pane = p.pane;
+    this.focused = Boolean(p.focused);
     this.url = b?.url ?? p.url ?? "";
     this.follow(this.url, cx);
     const pane = p.pane;
@@ -348,7 +368,7 @@ export default class BrowserBar {
         .when(field, (el) => el.w(0).min_w(0).flex_none())
         // In the field's place: its floor, and a click that opens the field (the host, CAM-2398).
         .when(!field, (el) => el.flex_1().min_w(ADDRESS_MIN).mx(4).cursor_text()
-          .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.open(cx); }))
+          .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.open(cx, !p.focused); }))
         .child(nativeView("address", p.browser).absolute().inset_0()))
       .when(Boolean(this.held), (el) => el.child(this.heldNote(t, pane)))
       // On the astrolabe layout nothing turns (CAM-2542): loading is a still dot there.

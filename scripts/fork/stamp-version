@@ -2,7 +2,7 @@
 # FORK(app-update): gives one fork build its own app version, so the app's
 # built-in updater (src/update.rs, which compares versions) can tell fork
 # builds apart. Upstream's version 0.1.21 and build number 412 make
-# 0.1.21-fork.000412: a semver prerelease, so it sorts below upstream's own
+# 0.1.21-fork-000412: a semver prerelease, so it sorts below upstream's own
 # 0.1.21, above any earlier fork build of 0.1.21 (the number is zero-padded
 # because the updater compares prerelease tags as text), and below every
 # fork build of the next upstream version.
@@ -23,7 +23,7 @@ toml="$root/Cargo.toml" lock="$root/Cargo.lock"
 # The version line right under [package]'s name = "herdr-app".
 base=$(awk '/^\[package\]$/ { p = 1; next } /^\[/ { p = 0 } p && /^version = "/ { gsub(/^version = "|"$/, ""); print; exit }' "$toml")
 [[ $base =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "stamp-version: Cargo.toml [package] version is '$base', not a plain x.y.z" >&2; exit 2; }
-version=$(printf '%s-fork.%06d' "$base" "$((10#$n))")
+version=$(printf '%s-fork-%06d' "$base" "$((10#$n))")
 
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT

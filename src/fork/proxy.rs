@@ -159,8 +159,9 @@ fn ipv4_in(host: &str, net: &str, bits: &str) -> bool {
     u32::from(addr) & mask == u32::from(std::net::Ipv4Addr::from(octets)) & mask
 }
 
-/// `localhost` (and `*.localhost`), 127.0.0.0/8 and `::1`: never proxied.
+/// `localhost` (and `*.localhost`, with or without a trailing dot), 127.0.0.0/8 and `::1`: never proxied.
 pub fn is_loopback(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
     host == "localhost"
         || host.ends_with(".localhost")
         || host
@@ -233,13 +234,13 @@ fn endpoint(host: &str, port: u16) -> String {
     }
 }
 
-/// `url` with any `user:password@` in its authority dropped, for logs.
+/// `url` with everything between `://` and the last `@` dropped, for logs
+/// (fail-closed even when a password contains an unencoded `/`, `?`, or `#`).
 pub fn without_userinfo(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.to_owned();
     };
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    match rest[..authority_end].rfind('@') {
+    match rest.rfind('@') {
         Some(at) => format!("{scheme}://{}", &rest[at + 1..]),
         None => url.to_owned(),
     }
@@ -593,14 +594,26 @@ mod tests {
             "http://pac.example/proxy.pac"
         );
         assert_eq!(
+            without_userinfo("http://user:p/a?s#s@pac.example/proxy.pac"),
+            "http://pac.example/proxy.pac"
+        );
+        assert_eq!(
             without_userinfo("http://pac.example/a@b.pac"),
-            "http://pac.example/a@b.pac"
+            "http://b.pac"
         );
         assert_eq!(
             without_userinfo("file:///Library/proxy.pac"),
             "file:///Library/proxy.pac"
         );
         assert_eq!(without_userinfo("no-scheme"), "no-scheme");
+    }
+
+    #[test]
+    fn trailing_dot_localhost_is_loopback() {
+        assert!(is_loopback("localhost"));
+        assert!(is_loopback("localhost."));
+        assert!(is_loopback("app.localhost."));
+        assert!(!is_loopback("example.com."));
     }
 
     #[test]

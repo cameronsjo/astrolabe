@@ -6,10 +6,10 @@
 //! A notice's tag is the agent's toast id, so the next one replaces it (on
 //! macOS; Linux keeps each), and
 //! clicking it brings the window up on that agent. Called from
-//! `fork_agent_toasts.rs`; `src/window.rs` carries only the `mod` line.
+//! `fork_agent_toasts.rs`; `src/window.rs` carries the `mod` line and one line
+//! in `follow_notification_clicks` that hands agent notices to [`clicked`].
 
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The option's key.
 const OPTION: &str = "desktop_notices";
@@ -45,8 +45,28 @@ pub(super) fn agent_of(tag: &str) -> Option<&str> {
     tag.strip_prefix("agent-toast:").filter(|a| !a.is_empty())
 }
 
-/// Set once the click handler is in place (the platform keeps one per app).
-static ANSWERING: AtomicBool = AtomicBool::new(false);
+/// A click on one of these notices brings up the first window running its
+/// agent and focuses it. Upstream's `follow_notification_clicks` holds the
+/// app's one click handler (a second registration replaces the first) and
+/// calls this first; `true` means the tag was an agent notice's.
+pub(super) fn clicked(tag: &str, cx: &mut App) -> bool {
+    let Some(agent) = agent_of(tag).map(str::to_owned) else { return false };
+    for handle in cx.windows() {
+        let Some(handle) = handle.downcast::<AppWindow>() else { continue };
+        let done = handle.update(cx, |this, window, cx| {
+            if !this.live.contains_key(&agent) {
+                return false;
+            }
+            window.activate_window();
+            this.run_as("agent.focus", json!({ "terminal": agent }), true, window, cx);
+            true
+        });
+        if done.unwrap_or(false) {
+            break;
+        }
+    }
+    true
+}
 
 impl AppWindow {
     /// Posts `notification` (an agent toast's props) as the system notice of
@@ -57,25 +77,9 @@ impl AppWindow {
         if !posts(when(options.get(OPTION).and_then(Value::as_str)), window.is_window_active()) {
             return;
         }
-        if !ANSWERING.swap(true, Ordering::SeqCst) {
-            cx.on_system_notification_response(|response, cx| {
-                let Some(agent) = agent_of(&response.tag).map(str::to_owned) else { return };
-                // The first window that runs this agent brings it up.
-                for handle in cx.windows() {
-                    let Some(handle) = handle.downcast::<AppWindow>() else { continue };
-                    let done = handle.update(cx, |this, window, cx| {
-                        if !this.live.contains_key(&agent) {
-                            return false;
-                        }
-                        window.activate_window();
-                        this.run_as("agent.focus", json!({ "terminal": agent }), true, window, cx);
-                        true
-                    });
-                    if done.unwrap_or(false) {
-                        break;
-                    }
-                }
-            });
+        // With Settings > Alerts on System, upstream already posts the toast itself.
+        if self.person.notifications == crate::settings::NotificationDelivery::System {
+            return;
         }
         let text = |k: &str| notification.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
         cx.show_system_notification(gpui::SystemNotification {

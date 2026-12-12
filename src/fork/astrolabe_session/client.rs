@@ -19,6 +19,7 @@ pub enum ClientEvent {
     Frame(SessionSocketFrame),
     Reconnecting { attempt: u32, error: Option<String> },
     Error(String),
+    Notice(String),
 }
 
 #[cfg(unix)]
@@ -98,15 +99,16 @@ impl SessionClient {
         ));
 
         let reader_state = stream_state.clone();
+        let reader_ev_tx = ev_tx.clone();
         let reader_handle = std::thread::Builder::new()
             .name("astrolabe-session".into())
-            .spawn(move || run_reader_loop(session_id, sock_path, verify_peer, ev_tx, reader_state))
+            .spawn(move || run_reader_loop(session_id, sock_path, verify_peer, reader_ev_tx, reader_state))
             .ok();
 
         let writer_state = stream_state.clone();
         let writer_handle = std::thread::Builder::new()
             .name("astrolabe-session-write".into())
-            .spawn(move || run_writer_loop(cmd_rx, writer_state))
+            .spawn(move || run_writer_loop(cmd_rx, ev_tx, writer_state))
             .ok();
 
         #[cfg(test)]
@@ -262,10 +264,11 @@ fn signal_shutdown(stream_state: &Arc<(Mutex<StreamSlot>, Condvar)>) {
 #[cfg(unix)]
 fn run_writer_loop(
     cmd_rx: async_channel::Receiver<Outgoing>,
+    ev_tx: async_channel::Sender<ClientEvent>,
     stream_state: Arc<(Mutex<StreamSlot>, Condvar)>,
 ) {
     while let Ok(Outgoing { req, made_on, epoch }) = cmd_rx.recv_blocking() {
-        let running = write_one(&req, made_on, epoch, &stream_state);
+        let running = write_one(&req, made_on, epoch, &ev_tx, &stream_state);
         if made_on.is_none() {
             let mut guard = stream_state.0.lock().unwrap_or_else(|e| e.into_inner());
             if guard.offline_epoch == epoch {
@@ -285,11 +288,20 @@ fn write_one(
     req: &SessionSocketRequest,
     made_on: Option<u64>,
     epoch: u64,
+    ev_tx: &async_channel::Sender<ClientEvent>,
     stream_state: &Arc<(Mutex<StreamSlot>, Condvar)>,
 ) -> bool {
     use std::io::Write;
 
     let wait_for_reconnect = matches!(req, SessionSocketRequest::Send { .. });
+    let is_stop = matches!(req, SessionSocketRequest::Stop { .. });
+    let notify_stop_dropped = || {
+        if is_stop {
+            let _ = ev_tx.try_send(ClientEvent::Notice(
+                "Stop was not delivered because the connection dropped; try Stop again once reconnected.".into(),
+            ));
+        }
+    };
     let Ok(line) = serde_json::to_string(req) else {
         return true;
     };
@@ -312,6 +324,7 @@ fn write_one(
             }
             // A non-Send request only goes out on the connection it was made on.
             if !wait_for_reconnect && made_on != Some(guard.generation) {
+                notify_stop_dropped();
                 return true;
             }
             // A message the user stopped or cancelled while offline is dropped.
@@ -320,7 +333,10 @@ fn write_one(
             }
             match guard.stream.as_ref().and_then(|s| s.try_clone().ok()) {
                 Some(s) => (s, guard.generation),
-                None => return true, // disconnected non-Send request: drop it
+                None => {
+                    notify_stop_dropped();
+                    return true; // disconnected non-Send request: drop it
+                }
             }
         };
 
@@ -342,6 +358,7 @@ fn write_one(
             cvar.notify_all();
         }
         if !wait_for_reconnect {
+            notify_stop_dropped();
             return true;
         }
     }
@@ -970,5 +987,26 @@ mod tests {
         });
         assert_eq!(received.len(), MAX_OFFLINE_SENDS, "got {received:?}");
         assert!(received.iter().all(|l| !l.contains("before-stop") && !l.contains("after-cancel")), "got {received:?}");
+    }
+
+    #[test]
+    fn stop_dropped_on_stale_generation_emits_notice() {
+        let (ev_tx, ev_rx) = async_channel::unbounded();
+        let state = Arc::new((
+            Mutex::new(StreamSlot {
+                stream: None,
+                generation: 2,
+                shutdown: false,
+                offline_sends: 0,
+                offline_epoch: 0,
+            }),
+            Condvar::new(),
+        ));
+        let stop = SessionSocketRequest::Stop { session_id: "s-stale".into() };
+        assert!(write_one(&stop, Some(1), 0, &ev_tx, &state));
+        match ev_rx.try_recv().expect("expected notice for dropped Stop") {
+            ClientEvent::Notice(msg) => assert!(msg.contains("Stop was not delivered"), "got {msg}"),
+            other => panic!("expected ClientEvent::Notice, got {other:?}"),
+        }
     }
 }

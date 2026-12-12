@@ -2319,7 +2319,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   for (const f of ["main.js", "fork.js", "browser.js", "trouble.js", "context.js", "cost.js"]) files[f] = code(await read(f));
 
   const SOURCES = ["gpui-kit", "gpui-base", "herdr", "herdr-native", "./fork.js", "./browser.js", "./trouble.js", "./context.js", "./cost.js"];
-  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout"];
+  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout", "nextCommand"];
   const COMMANDS = [
     "pane.focus", "pane.split", "pane.zoom", "pane.close",
     "browser.navigate", "browser.back", "browser.forward", "browser.reload",
@@ -4243,10 +4243,10 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
   // The pane menu: Dismiss (a rule after it), Rename, two splits, Zoom, Flip to Chat, right-click,
   // Move to, Pin, Send back, Close (a rule before it).
   expect(drawn[0].items).toBe(11);
-  expect(drawn[0].px).toBe(11 * 31 + 2 * 9 + 10);
+  expect(drawn[0].px).toBe(11 * 31 + 2 * 9 + 8);
   // It is the tallest; the global menu has eight items and two rules.
   expect(Math.max(...drawn.map((d) => d.px))).toBe(drawn[0].px);
-  expect(drawn[3].px).toBe(8 * 31 + 2 * 9 + 10);
+  expect(drawn[3].px).toBe(8 * 31 + 2 * 9 + 8);
   // The popup draws a 1 px border (`border_1()` in src/window.rs render_overlays), so
   // its content gets height - 2.
   for (const d of drawn) expect({ tab: d.tab, fits: d.px <= height - 2 }).toEqual({ tab: d.tab, fits: true });
@@ -5570,7 +5570,7 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   expect(imports(files["html.js"])).toEqual([]);
   expect(Object.fromEntries(imports(files["link.js"]))).toEqual({ herdr: ["run"] });
   const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
-  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "props", "readTextFile", "run", "settings", "terminals", "theme", "watchFolder", "writeTextFile"]);
+  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "mermaidSvg", "props", "readTextFile", "run", "settings", "terminals", "theme", "watchFolder", "writeTextFile"]);
   const runs = Object.entries(files).flatMap(([f, s]) => [...s.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => `${f}:${m[1]}`));
   expect(runs.sort()).toEqual(["link.js:pane.split", "main.js:browser.open", "main.js:pane.split"]);
   expect(files["main.js"].match(/\bhc\(/g)?.length).toBe(1);
@@ -5629,6 +5629,39 @@ test("astrolabe-doc: Read lifts front matter into chips, titles callouts and mar
   expect(forReading("[l](http://a?x==1&y==2) ==m==").text).toBe("[l](http://a?x==1&y==2) <mark>m</mark>");
   expect(forReading("    code ==y==").text).toBe("    code ==y==");
   expect(forReading("---\r\nk: v\r\n---\r\n# T").props).toEqual([{ key: "k", value: "v" }]);
+});
+
+test("astrolabe-doc: Read swaps mermaid blocks for their drawings, and says why one didn't draw", async () => {
+  const { mermaidBlocks, withDiagrams, withoutDiagrams, svgDataUrl, diagramColors, DIAGRAM_ALT } = await docModule();
+  const doc = ["# T", "```mermaid", "flowchart TD", "  A --> B", "```", "", "````md", "```mermaid", "inside", "```", "````", "", "~~~ Mermaid", "bad", "~~~", "```mermaid", "```"].join("\n");
+  // Only top-level mermaid fences with text count; one inside another fence is its text.
+  expect(mermaidBlocks(doc)).toEqual(["flowchart TD\n  A --> B", "bad"]);
+  const url = svgDataUrl("<svg a='(1)'>x!*</svg>");
+  expect(url).toBe("data:image/svg+xml;utf8,%3Csvg%20a%3D%27%281%29%27%3Ex%21%2A%3C%2Fsvg%3E");
+  const drawn = (s) => (s === "bad" ? { error: "unknown *header*\nat line 1." } : s.startsWith("flowchart") ? { url } : null);
+  const out = withDiagrams(doc, drawn).split("\n");
+  expect(out.slice(0, 2)).toEqual(["# T", `![${DIAGRAM_ALT}](${url})`]);
+  expect(out.slice(3, 9)).toEqual(["````md", "```mermaid", "inside", "```", "````", ""]);
+  expect(out.slice(9)).toEqual(["~~~ Mermaid", "bad", "~~~", "", "*⚠ Diagram didn't draw: unknown \\*header\\*. Showing the text.*", "```mermaid", "```"]);
+  // Not drawn yet: the text stays.
+  expect(withDiagrams(doc, () => null)).toBe(doc);
+  // A copied part gets its diagram text back; an image the pane didn't draw is left as is.
+  expect(withoutDiagrams(`a\n![${DIAGRAM_ALT}](${url})\n![x](${url})`, (u) => (u === url ? "flowchart TD\n  A --> B" : null)))
+    .toBe(`a\n\`\`\`mermaid\nflowchart TD\n  A --> B\n\`\`\`\n![x](${url})`);
+  expect(diagramColors({ surface: "#1f2020", raised: "#343843", accent: "#dbbb6f", dim: "#b3ada3", foreground: "#eee" }, "Inter"))
+    .toEqual({ dark: true, fill: "#343843", border: "#dbbb6f", line: "#b3ada3", text: "#eee", background: "#1f2020", font: "Inter" });
+  expect(diagramColors({ surface: "#fafafa" }).dark).toBe(false);
+});
+
+test("astrolabe-doc: copied HTML keeps only the pane’s own diagram drawings as inline SVG images", async () => {
+  const { toHtml, inline } = await import(new URL("../defaults/mods/astrolabe-doc/html.js", import.meta.url).href);
+  const svg = "data:image/svg+xml;utf8,%3Csvg%2F%3E";
+  const mine = (u: string) => u === svg;
+  expect(toHtml(`![d](${svg})`, mine)).toBe(`<p><img src="${svg}" alt="d"></p>`);
+  // A data image the doc wrote itself, any other data address, and any data image outside a
+  // conversion that names drawings, are no image and no link: only text is kept.
+  for (const other of ["data:image/svg+xml;utf8,%3Csvg%20x%2F%3E", "data:image/png;base64,AAAA", "data:text/html,x"]) expect(toHtml(`![d](${other})`, mine)).not.toContain("data:");
+  expect(inline(`![d](${svg})`)).not.toContain("data:");
 });
 
 test("astrolabe-doc: Copy as HTML turns the doc into safe HTML", async () => {
@@ -5927,8 +5960,8 @@ test("astrolabe-queue: the pane reaches the app only through its allowed imports
   const commands = [...new Set([...main.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1]))].sort();
   expect(commands).toEqual(["browser.open", "pane.focus", "tab.new"]);
   // No key, token or fetch here: the tracker is read by the person's own command. The design
-  // tokens' import (sizes and radii, CAM-2798) is the one allowed use of the word.
-  expect(main.replace('import { TEXT, RADIUS } from "./tokens.js";', "")).not.toMatch(/\bfetch\(|api_key|token|hc\(/i);
+  // tokens' import (sizes, radii and states, CAM-2798) is the one allowed use of the word.
+  expect(main.replace(/^import \{ [\w, ]+ \} from "\.\/tokens\.js";$/m, "")).not.toMatch(/\bfetch\(|api_key|token|hc\(/i);
   // Every exec is git's rev-parse or an argv that went through fill() on the line that names it.
   const execs = [...main.matchAll(/\bexec\(([^,]+),/g)].map((m) => m[1].trim());
   expect(execs.length).toBe(4);
@@ -6091,9 +6124,20 @@ test("astrolabe motion: spinners only as the sidebar's working mark, no frames; 
     }
   }
   expect(loops).toBe(2); // the full chip and the rail's "!"
-  const { BREATHE } = await load("astrolabe-agents", ["BREATHE"], Object.fromEntries(
+  const { BREATHE, BREATHE_FOR, Agents } = await load("astrolabe-agents", ["BREATHE", "BREATHE_FOR", "Agents"], Object.fromEntries(
     ["h_flex", "v_flex", "svg", "img", "props", "theme", "run", "shared", "setShared", "terminals", "spaces", "panes", "layout", "machines", "keys", "focused", "agents", "openOverlay", "notify", "window"].map((k) => [k, () => null])));
   expect(BREATHE).toEqual({ from: 1, to: 0.6, period: 3200 });
+  // Three breaths when a chip appears, then it holds still (polish pass, item 4).
+  expect(BREATHE_FOR).toBe(9600);
+  const view = Object.assign(Object.create(Agents.prototype), { changed: {}, breaths: new Set() });
+  const now = Date.now();
+  expect(view.breathing({ address: "a", since: now - 1000 })).toBe(true);
+  expect([...view.breaths]).toEqual([now - 1000 + 9600]);
+  expect(view.breathing({ address: "b", since: now - 9601 })).toBe(false);
+  expect(view.breathing({ address: "c", since: null })).toBe(false);
+  // A second chip that started later keeps its own end, so the first still stops on time.
+  expect(view.breathing({ address: "d", since: now - 500 })).toBe(true);
+  expect([...view.breaths].sort()).toEqual([now - 1000 + 9600, now - 500 + 9600]);
 });
 
 test("astrolabe press: every hover on an astrolabe mod has a press state", async () => {

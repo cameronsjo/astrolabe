@@ -21,7 +21,7 @@ export function fontRows(t, which, def, rows, choose) {
       .py(5)
       .rounded(6)
       .cursor_pointer()
-      .hover((s) => s.bg(t.hover))
+      .hover((s) => s.bg(t.rowHover))
       .child(div().font_family(name ?? def).text_size(13.5).text_color(t.foreground).child(name ?? `Default (${def})`));
   return div()
     .h(200)

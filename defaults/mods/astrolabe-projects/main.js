@@ -25,7 +25,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, focused, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf, skySteps } from "./firstopen.js";
 import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, clipCheck, clipCommand, clipMessage, clipPath, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, remove, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
-import { TEXT, RADIUS, fade, riseSoon } from "./tokens.js";
+import { TEXT, RADIUS, fade, riseSoon, lift, brighten, sink, dimMore, dim } from "./tokens.js";
 import { LEDGER_KEY, pace, sessionToday, spentToday } from "./cost.js";
 import { cards, needsWords, stats } from "./home.js";
 
@@ -700,7 +700,7 @@ export default class Projects extends View {
         .rounded(RADIUS.card)
         .cursor_pointer()
         .when(i === this.sel, (el) => el.bg(t.selected))
-        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+        .hover(lift(t)).active(sink)
         .on_click(() => this.pick(i))
         .child(line(`Start ${HARNESSES[p.harness].label} in ${clip(p.name, 40)} · ${modeWords(p)}${model}`, t.foreground))
         .child(line(`in ${clip(start, 200)}`, t.dim, TEXT.meta));
@@ -811,7 +811,7 @@ export default class Projects extends View {
       .cursor_pointer()
       .text_size(TEXT.body)
       .text_color(danger ? t.blocked : t.foreground)
-      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+      .hover(lift(t)).active(sink)
       .on_click(() => {
         closeOverlay();
         if (name) action();
@@ -853,8 +853,8 @@ export default class Projects extends View {
     // Gold and filled when it is the row's one action (Review); else a plain text link.
     const button = (id, label, onClick, gold = false) =>
       div().id(id).flex_none().h(26).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta)
-        .when(gold, (el) => el.px(12).bg(t.accent).text_color(t.accent_foreground).font_weight(600).hover((s) => s.opacity(0.85)).active((s) => s.opacity(0.75)))
-        .when(!gold, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75)))
+        .when(gold, (el) => el.px(12).bg(t.accent).text_color(t.accent_foreground).font_weight(600).hover(dim).active(dimMore))
+        .when(!gold, (el) => el.text_color(t.muted).hover(brighten(t)).active(dimMore))
         .cursor_pointer()
         .on_click((_e, cx) => { cx.stop_propagation(); onClick(); })
         .child(label);
@@ -869,7 +869,7 @@ export default class Projects extends View {
     const row = (cardId, r) =>
       h_flex().id(`${cardId}-${r.key}`).h(30).px(8).gap(9).items_center().rounded(RADIUS.control).min_w(0)
         .when(r.needs, (el) => el.bg(t.raised))
-        .when(Boolean(r.click), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover ?? t.raised)).active((s) => s.bg("#0000001f")).on_click(() => go(r.click)))
+        .when(Boolean(r.click), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(() => go(r.click)))
         .child(mark(r.status))
         .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).text_color(t.foreground).child(r.why ? `${r.name} · ${r.why}` : r.name))
         .when(r.needs && Boolean(r.click), (el) => el.child(button(`${cardId}-${r.key}-review`, "Review", () => go(r.click), true)))
@@ -904,7 +904,7 @@ export default class Projects extends View {
     // A plain link under the cards, not a dashed placeholder card.
     // With no project listed it is the view's one action, so it reads at the body size in the text color.
     const other = div().id("home-other").self_start().px(4).text_size(poster ? TEXT.body : TEXT.meta).text_color(poster ? t.foreground : t.muted).cursor_pointer()
-      .hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75))
+      .hover(brighten(t)).active(dimMore)
       .on_click(() => void this.other())
       .child("Open another folder…");
     const cells = list.map(card);
@@ -974,7 +974,7 @@ export default class Projects extends View {
             .child(div().min_w(0).truncate().text_color(t.dim).child([clip(last.program, 40), finishedWords(last.at, now)].filter(Boolean).join(" · ")))
             .child(div().flex_1())
             .when(Boolean(last.folder), (el) =>
-              el.child(div().id("first-open-reopen").flex_none().cursor_pointer().text_color(t.accent).hover((s) => s.text_color(t.foreground)).active((s) => s.bg("#0000001f")).tooltip(`Opens a shell in ${clip(last.folder, 200)}`).on_click(() => this.reopen(last)).child("Reopen")),
+              el.child(div().id("first-open-reopen").flex_none().cursor_pointer().text_color(t.accent).hover(brighten(t)).active(dimMore).tooltip(`Opens a shell in ${clip(last.folder, 200)}`).on_click(() => this.reopen(last)).child("Reopen")),
             );
         })()
       : null;

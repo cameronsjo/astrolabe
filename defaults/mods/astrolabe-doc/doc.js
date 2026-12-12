@@ -281,3 +281,59 @@ export function forReading(markdown) {
   }
   return { text: out.join("\n"), props };
 }
+
+// Mermaid diagrams. Read shows each ```mermaid block as the drawing the app makes of it
+// (`mermaidSvg`), as an inline SVG image; a block that didn't draw keeps its text and says why.
+// Fences open and close as `forReading` and `withWikilinks` read them (a fence line of the same
+// character closes), so all three agree on which lines are code.
+export const DIAGRAM_ALT = "Mermaid diagram";
+export const MAX_DIAGRAMS = 32;
+function fences(lines, each) {
+  let open = null; // { char, start, mermaid }
+  lines.forEach((line, i) => {
+    const f = /^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)/.exec(line);
+    if (!open) {
+      if (f) open = { char: f[1][0], start: i, mermaid: f[2].toLowerCase() === "mermaid" };
+      return;
+    }
+    if (f && f[1][0] === open.char) {
+      if (open.mermaid) each(open.start, i, lines.slice(open.start + 1, i).join("\n"));
+      open = null;
+    }
+  });
+}
+export function mermaidBlocks(markdown) {
+  const found = [];
+  fences(markdown.split("\n"), (_s, _e, source) => { if (source.trim()) found.push(source); });
+  return found;
+}
+// `drawn(source)` gives `{url}` (draw it), `{error}` (keep the text, say why) or nothing (keep).
+export function withDiagrams(markdown, drawn) {
+  const lines = markdown.split("\n"), swaps = [];
+  fences(lines, (start, end, source) => {
+    const d = source.trim() ? drawn(source) : null;
+    if (d?.url) swaps.push([start, end, [`![${DIAGRAM_ALT}](${d.url})`]]);
+    else if (d?.error) swaps.push([start, end, [...lines.slice(start, end + 1), "", `*⚠ Diagram didn't draw: ${mdText(d.error)}. Showing the text.*`]]);
+  });
+  for (const [start, end, put] of swaps.reverse()) lines.splice(start, end - start + 1, ...put);
+  return lines.join("\n");
+}
+// The drawn images back to their mermaid blocks: what Copy as markdown gives for a highlighted part.
+export function withoutDiagrams(markdown, sourceOf) {
+  return markdown.replace(new RegExp(String.raw`!\[${DIAGRAM_ALT}\]\((data:image\/svg\+xml[^)\s]*)\)`, "g"),
+    (all, url) => { const s = sourceOf(url); return s == null ? all : "```mermaid\n" + s + "\n```"; });
+}
+const mdText = (s) => String(s).split("\n")[0].slice(0, 160).replace(/[\\`*_[\]<>]/g, "\\$&").replace(/\.$/, "");
+// An SVG as a data URL a markdown image can hold: `(`, `)` and the rest percent-encoded.
+export function svgDataUrl(svg) {
+  return "data:image/svg+xml;utf8," + encodeURIComponent(svg).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+}
+// The colors a diagram is drawn in, from the theme: dark when the surface is dark.
+export function diagramColors(t, font) {
+  const hex = /^#([0-9a-f]{6})/i.exec(t.surface ?? "");
+  const lum = hex ? [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16)).reduce((a, c, i) => a + c * [0.299, 0.587, 0.114][i], 0) / 255 : 1;
+  const c = { dark: lum < 0.5, fill: t.raised ?? t.surface, border: t.accent, line: t.dim, text: t.foreground, background: t.surface };
+  if (font) c.font = font;
+  for (const k of Object.keys(c)) if (c[k] == null) delete c[k];
+  return c;
+}

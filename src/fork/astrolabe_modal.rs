@@ -63,6 +63,7 @@ use gpui::{
 use gpui_base::input::{Input, InputState};
 
 use super::astrolabe::DETAIL_MAX;
+use super::tokens;
 use super::astrolabe_card::{self as card, Action, Card, Coverage, Lookup};
 use super::hardware::{self, Source};
 
@@ -579,7 +580,7 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         // Where it runs and what the agent last said (CAM-2611): display only.
         .when_some(card::context(shown), |el, b| el.child(b))
         .when_some(reason, |el, r| el.child(reason_field(&r)))
-        .when_some(blocked, |el, reason| el.child(div().w_full().text_size(px(11.)).text_color(crate::settings::color("blocked")).child(SharedString::from(reason))))
+        .when_some(blocked, |el, reason| el.child(div().w_full().text_size(tokens::text::META).text_color(crate::settings::color("blocked")).child(SharedString::from(reason))))
         // The hint keeps its line once reading is done, drawn clear, so the
         // Approve row never moves as it turns on (a move restarts its wait).
         .when(has_choice, |el| {
@@ -594,7 +595,7 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         .when(has_choice, |el| el.child(card::small(hint.unwrap_or_else(|| "\u{a0}".to_owned()))))
         .map(|el| match card::status_line(status) {
             Some(line) => el.child(line),
-            None if has_choice => el.child(div().w_full().text_size(px(11.)).child("\u{a0}")),
+            None if has_choice => el.child(div().w_full().text_size(tokens::text::META).child("\u{a0}")),
             None => el,
         })
 }
@@ -623,10 +624,10 @@ fn reason_field(state: &Entity<InputState>) -> gpui::Div {
         .flex_none()
         .px(px(8.))
         .py(px(4.))
-        .rounded(px(6.))
+        .rounded(tokens::radius::CONTROL)
         .border_1()
         .border_color(crate::settings::color("border"))
-        .text_size(px(12.))
+        .text_size(tokens::text::META)
         .child(Input::new(state))
 }
 
@@ -731,7 +732,7 @@ fn detail_box(shown: &Rc<Card>) -> impl IntoElement {
         // The one part of the panel that gives way in a short window.
         .min_h(px(0.))
         .overflow_y_scroll()
-        .rounded(px(5.))
+        .rounded(tokens::radius::CONTROL)
         .bg(crate::settings::color("raised"))
         .child(
             div()
@@ -740,7 +741,7 @@ fn detail_box(shown: &Rc<Card>) -> impl IntoElement {
                 .px(px(6.))
                 .py(px(4.))
                 .font_family(SharedString::from(crate::settings::terminal_font()))
-                .text_size(px(11.5))
+                .text_size(tokens::text::META)
                 .text_color(crate::settings::color("foreground"))
                 .child(SharedString::from(text))
                 .when_some(cut, |el, cut| el.child(div().pt(px(6.)).text_color(crate::settings::color("blocked")).child(SharedString::from(cut))))
@@ -779,7 +780,7 @@ fn early_hint(label: &str, reduce_motion: bool) -> String {
 fn approve_button(id: String, label: String, index: usize, look: Look, reduce_motion: bool) -> impl IntoElement {
     let waiting = look.enabled && !look.ready;
     let fill = (waiting && !reduce_motion && look.progress > 0.0).then(|| {
-        div().absolute().top_0().left_0().h_full().w(gpui::relative(look.progress)).rounded(px(6.)).bg(crate::settings::color("accent")).opacity(FILL_OPACITY)
+        div().absolute().top_0().left_0().h_full().w(gpui::relative(look.progress)).rounded(tokens::radius::CONTROL).bg(crate::settings::color("accent")).opacity(FILL_OPACITY)
     });
     // Every look carries the same 1 px accent border, so the box (and the
     // bounds `Arm` watches) never changes as the look does.

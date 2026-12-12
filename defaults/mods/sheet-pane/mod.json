@@ -1,1 +1,7 @@
-{ "place": "none", "title": "Sheet pane header" }
+{
+  "place": "none",
+  "title": "Sheet pane header",
+  "commands": [
+    { "command": "sheet-pane.focus-address", "title": "Browser: Focus address bar", "words": "browser address url bar location focus" }
+  ]
+}

@@ -15,6 +15,11 @@ import { shared } from "herdr";
 // Two display sizes, for brand art only: the first-open wordmark and big numbers.
 export const TEXT = Object.freeze({ title: 18, body: 13, meta: 12, mono: 12, display: 32, wordmark: 64 });
 
+// Spacing (px): padding, margins and gaps sit on a 4 px grid, plus 2 for hairline nudges (and
+// 0 or 1). Write the number itself (`.px(12)`); scripts/fork/astrolabe-tokens.test.ts fails a
+// spaced mod on any other. The steps: 2, 4, 8, 12, 16, 24, 32, 48.
+export const SPACE = Object.freeze([0, 1, 2, 4, 8, 12, 16, 24, 32, 48]);
+
 // Corner radii (px): marks (the small colored squares for projects and agents, so they stay
 // squares), controls (buttons, inputs, badges), cards (rows, panels, popups), and pills (chips,
 // counts, dots).
@@ -61,4 +66,37 @@ export function rise(el, risen, ms = MOTION.base) {
 // Fading in place, for a view that shouldn't move (it is big, or other views sit around it).
 export function fade(el, shown, ms = MOTION.base) {
   return el.opacity(shown ? 1 : 0).transition("opacity", { duration: ms, easing: "ease-out" });
+}
+
+// Interaction states: one recipe, so every control answers the hand the same way. Hover and press
+// are instant style swaps (mods can't ease a color, and instant hover is the norm). Chain them as
+// `.hover(lift(t)).active(sink)`; scripts/fork-mods.test.ts holds every hover to a press.
+//   Quiet rows and buttons lift to theme `hover` (liftText also brightens the label) and sink to
+//   PRESS while pressed.
+//   Filled (accent) buttons dim on hover and dim further while pressed; text links brighten on
+//   hover and dim while pressed.
+//   A disabled control draws at STATE.disabled, with no hover, press or click.
+export const PRESS = "#00000033";
+export const STATE = Object.freeze({ hover: 0.9, press: 0.75, disabled: 0.45 });
+export const lift = (t) => (s) => s.bg(t.hover);
+export const liftText = (t) => (s) => s.bg(t.hover).text_color(t.foreground);
+export const brighten = (t) => (s) => s.text_color(t.foreground);
+export const sink = (s) => s.bg(PRESS);
+export const dim = (s) => s.opacity(STATE.hover);
+export const dimMore = (s) => s.opacity(STATE.press);
+
+// Empty, loading and error: one quiet pattern for a pane with nothing to show yet. A centered
+// line, a dim hint under it, and at most one way forward. An error says what happened in the
+// first line, with a small `blocked` dot before it, and how it goes on in the hint. Pass the
+// mod's own `div` (tokens.js imports no UI). `action`: { label, onClick(cx) }; its id is `${id}-action`.
+export function quiet(div, t, { id, title, hint, error = false, action }) {
+  const line = div().flex().items_center().gap(8).text_size(TEXT.body).text_color(t.foreground)
+    .when(error, (el) => el.child(div().size(6).flex_none().rounded(RADIUS.pill).bg(t.blocked)))
+    .child(div().child(title));
+  return div().id(id).flex().flex_col().flex_1().min_h(0).items_center().justify_center().gap(8).p(24)
+    .child(line)
+    .when(Boolean(hint), (el) => el.child(div().max_w(420).text_size(TEXT.meta).text_color(t.dim).text_center().child(hint)))
+    .when(Boolean(action), (el) => el.child(div().id(`${id}-action`).mt(4).h(28).px(12).flex().items_center().rounded(RADIUS.control)
+      .bg(t.raised).text_size(TEXT.meta).font_medium().text_color(t.foreground).cursor_pointer()
+      .hover(lift(t)).active(sink).on_click((_e, cx) => action.onClick(cx)).child(action.label)));
 }

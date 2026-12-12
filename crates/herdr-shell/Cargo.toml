@@ -64,6 +64,8 @@ anyhow = "1"
 # Decode only bytes fetched through the document's network grant. Codec features
 # are shared with GPUI, whose image loader previously decoded these documents.
 image = { version = "0.25", default-features = false }
+# FORK(mermaid): decodes drawings the app made (src/fork_svg.rs); already in the tree via gpui-base.
+data-url = "0.3"
 schemars = "1"
 semver = "1"
 serde = { version = "1.0.219", features = ["derive"] }

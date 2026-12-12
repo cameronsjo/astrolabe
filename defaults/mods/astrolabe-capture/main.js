@@ -14,9 +14,11 @@ import { View, div } from "gpui-kit";
 import { h_flex, v_flex, TextareaState, Textarea } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, focused, home, notify, panes, props, readTextFile, run, setShared, shared, theme, window, writeTextFile } from "herdr";
 import { APPEND, DESTINATIONS, HANDOFF_KEY, NEW, agentLabel, clip, entryOf, expandHome, noteOf, settingsOf, targetOf, thoughtCheck, thoughtOf, withoutEnter } from "./capture.js";
-import { TEXT, RADIUS, rise, riseSoon } from "./tokens.js";
+import { TEXT, RADIUS, rise, riseSoon, lift, sink, brighten, dimMore } from "./tokens.js";
 
 const MONO = "JetBrains Mono";
+// Where the box hangs below the window top: a layout offset, not spacing, so it sits off the SPACE grid.
+const HANG = 150;
 // Enter is ignored this long after the box opens, so a key still held from opening files nothing.
 const ENTER_GUARD_MS = 250;
 // After filing, the box stays until Enter is let go (and quiet a moment), so a held (repeating)
@@ -195,7 +197,7 @@ export default class Capture extends View {
     const t = theme();
     const a = this.agent();
     const from = a ? agentLabel(a) : "";
-    const key = (k) => div().font_family(MONO).text_size(TEXT.mono).px(6).py(1).border_1().border_color(t.border).rounded(RADIUS.control).child(k);
+    const key = (k) => div().font_family(MONO).text_size(TEXT.mono).px(8).py(1).border_1().border_color(t.border).rounded(RADIUS.control).child(k);
     const hand = this.target();
     const chip = (d) => {
       const on = this.dest === d.id;
@@ -203,7 +205,7 @@ export default class Capture extends View {
       return div()
         .id(`capture-dest-${d.id}`)
         // A tab, not a pill: the chosen one is underlined in the text color.
-        .pb(3)
+        .pb(4)
         .border_b(2)
         .text_size(TEXT.meta)
         .border_color(on ? t.foreground : "#00000000")
@@ -213,7 +215,7 @@ export default class Capture extends View {
         .when(!off, (el) =>
           el
             .cursor_pointer()
-            .hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75))
+            .hover(brighten(t)).active(dimMore)
             .on_click((_e, cx) => {
               this.dest = d.id;
               this.problem = null;
@@ -226,7 +228,7 @@ export default class Capture extends View {
       h_flex()
         .id(id)
         .h(36)
-        .px(14)
+        .px(16)
         .gap(8)
         .items_center()
         .rounded(RADIUS.control)
@@ -236,15 +238,15 @@ export default class Capture extends View {
         .font_weight(500)
         .cursor_pointer()
         .when(primary, (el) => el.bg(t.accent).text_color(t.accent_foreground))
-        .when(!primary, (el) => el.text_color(t.foreground).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")))
+        .when(!primary, (el) => el.text_color(t.foreground).hover(lift(t)).active(sink))
         .on_click(onClick)
         .child(label)
         .child(key(k));
     const box = v_flex()
       .id("capture")
       .w(620)
-      .p(18)
-      .gap(14)
+      .p(16)
+      .gap(16)
       .rounded(RADIUS.card)
       .bg(t.popover)
       .border_1()
@@ -254,7 +256,7 @@ export default class Capture extends View {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .child(
         h_flex()
-          .gap(10)
+          .gap(12)
           .items_center()
           .child(div().text_size(TEXT.title).font_weight(600).text_color(t.foreground).child("Capture"))
           .child(div().flex_1())
@@ -265,7 +267,7 @@ export default class Capture extends View {
       .child(
         h_flex()
           .id("capture-dests")
-          .gap(6)
+          .gap(8)
           .items_center()
           .child(div().mr(4).text_size(TEXT.meta).text_color(t.dim).child("Goes to"))
           .children(DESTINATIONS.map(chip)),
@@ -274,18 +276,18 @@ export default class Capture extends View {
       .when(Boolean(this.problem), (el) => el.child(div().id("capture-problem").text_size(TEXT.meta).text_color(t.blocked).child(this.problem)))
       .child(
         h_flex()
-          .gap(10)
+          .gap(12)
           .items_center()
           .child(div().flex_1())
           .child(button("capture-cancel", "Cancel", "Esc", false, () => this.leave()))
           .child(button("capture-file", this.busy ? "Filing…" : "File it", "Enter", true, (_e, cx) => this.file(cx))),
       );
-    // The whole window (the dialog's own veil dims it), the box hanging 150 px below the top.
+    // The whole window (the dialog's own veil dims it), the box hanging HANG px below the top.
     return v_flex()
       .id("capture-veil")
       .size_full()
       .items_center()
-      .pt(150)
+      .pt(HANG)
       .on_mouse_down("left", () => this.leave())
       .on_key_up((e) => { if (e.key === "enter") this.enterUp = true; })
       .on_key_down((e, cx) => {

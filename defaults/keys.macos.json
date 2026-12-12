@@ -67,6 +67,7 @@
     "cmd--": "browser.zoom:out",
     "cmd-0": "browser.zoom:reset",
     "cmd-shift-c": "browser.copy_url",
+    "cmd-l": "sheet-pane.focus-address",
     "cmd-f": "browser.find",
     "cmd-p": "browser.print",
     "cmd-shift-m": "browser.markdown"

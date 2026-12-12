@@ -169,9 +169,9 @@ export default class Cost extends View {
 
     const linePct = line !== null && spend !== null ? (spend / line) * 100 : null;
     const spendTile = tile("cost-spend", "Spend today", money(spend),
-      h_flex().gap(6).items_center().flex_wrap().text_size(TEXT.meta).text_color(t.dim)
+      h_flex().gap(8).items_center().flex_wrap().text_size(TEXT.meta).text_color(t.dim)
         .child("Daily line $")
-        .child(Input.new(this.line).w(64).h(22).px(6).rounded(RADIUS.control).border(1).border_color(t.input).focus((s) => s.border_color(t.ring)).bg(t.background).text_color(t.foreground))
+        .child(Input.new(this.line).w(64).h(22).px(8).rounded(RADIUS.control).border(1).border_color(t.input).focus((s) => s.border_color(t.ring)).bg(t.background).text_color(t.foreground))
         .child(yesterday === null ? "" : `Yesterday ${money(yesterday)}.`),
       track("cost-spend-bar", linePct, warn(linePct)));
     const harness = limit?.terminal?.program?.name;
@@ -182,7 +182,7 @@ export default class Cost extends View {
       note(fullest ? `${fullest.name} · ${fullest.harness}` : "No harness reports context."),
       track("cost-context-bar", fullest?.context ?? null, warn(fullest?.context ?? null)));
 
-    const grid = (el) => el.px(14).py(10).gap(14).items_center().border_b(1).border_color(t.border);
+    const grid = (el) => el.px(16).py(12).gap(16).items_center().border_b(1).border_color(t.border);
     // Cells give way before the Context bar does: each may shrink to half its width, cut with an ellipsis.
     const cell = (w, child) => div().w(w).min_w(w / 2).flex_shrink(1).truncate().child(child);
     const head = grid(h_flex().id("cost-head").border_t(1).text_size(TEXT.meta).text_color(t.dim))
@@ -192,16 +192,16 @@ export default class Cost extends View {
         .when(Boolean(r.pane), (el) => el.cursor_pointer().on_click(() => run("pane.focus", { pane: r.pane })))
         .child(r.name))
       .child(cell(110, r.harness))
-      .child(h_flex().flex_1().min_w(0).gap(10).items_center()
+      .child(h_flex().flex_1().min_w(0).gap(12).items_center()
         .child(r.context === null ? div().text_color(t.dim).child(DASH) : track(`cost-ctx-${r.address}`, r.context, warn(r.context)))
         .when(r.context !== null, (el) => el.child(div().w(36).flex_none().child(percent(r.context)))))
       .child(cell(90, money(r.spend)))
       .child(cell(90, String(r.helpers)));
 
     return v_flex().id("cost-pane").size_full().bg(t.background).text_size(TEXT.body).text_color(t.foreground).overflow_y_scrollbar()
-      .child(h_flex().id("cost-tiles").flex_wrap().gap(12).p(14).child(spendTile).child(paceTile).child(contextTile))
+      .child(h_flex().id("cost-tiles").flex_wrap().gap(12).p(16).child(spendTile).child(paceTile).child(contextTile))
       .child(head)
       .children(rows.map(row))
-      .when(rows.length === 0, (el) => el.child(div().id("cost-empty").px(14).py(10).text_color(t.dim).child("No sessions running.")));
+      .when(rows.length === 0, (el) => el.child(div().id("cost-empty").px(16).py(12).text_color(t.dim).child("No sessions running.")));
   }
 }

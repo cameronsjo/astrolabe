@@ -39,6 +39,9 @@ notify = "7"
 sha2 = "0.10"
 # FORK(astrolabe): the approval card draws every format character (General_Category Cf) visibly.
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+# FORK(mermaid): the Doc pane's diagrams, drawn natively (src/fork/mermaid.rs). No CLI, no PNG.
+mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
+roxmltree = "0.21" # FORK(mermaid): checks the drawn SVG; already in the tree through usvg
 
 [features]
 # Browser panes (macOS only), engine-neutral: the block, key routing,

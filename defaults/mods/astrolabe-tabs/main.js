@@ -9,7 +9,7 @@ import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarM
 import { ICON_WIDTH, chipShown, costAction, costPane, lastTerminals, litToggles, lonePane, shownToggles, toggleAction } from "./toggles.js";
 import { agentMarks } from "./marks.js";
 import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "./cost.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, lift, liftText, sink } from "./tokens.js";
 
 
 // The cost chip's room (CAM-2386): the 8 px gap, 16 px padding, the 44 px bar, an 8 px gap and
@@ -156,7 +156,7 @@ export default class Tabs extends View {
     const hot = limit !== null && limit.pct >= PACE_WARN;
     const click = () => this.act(costAction(panes(), selected), "Cost and limits");
     return h_flex().id("cost-chip").h(28).px(8).gap(8).flex_none().items_center().rounded(RADIUS.control).text_size(TEXT.meta).font_medium()
-      .bg(open ? t.selected : t.hover).text_color(open ? t.foreground : t.muted).hover(s => s.bg(t.selected)).active((s) => s.bg("#0000001f"))
+      .bg(open ? t.selected : t.hover).text_color(open ? t.foreground : t.muted).hover(s => s.bg(t.selected)).active(sink)
       .tooltip("Cost and limits").accessibility_label(`Cost and limits: pace ${text.replace(" · ", ", spend today ")}`)
       .on_mouse_down("left", stop).on_click(click)
       .child(div().id("cost-pace").w(44).h(4).rounded(RADIUS.control).flex_none().bg(t.border)
@@ -221,7 +221,7 @@ export default class Tabs extends View {
 
     const stop = (_e, cx) => cx.stop_propagation();
     const button = (id, icon, label, action, round = false, size = round ? 22 : 28) => div().id(id).size(size).flex_none().flex().items_center().justify_center()
-      .rounded(round ? size / 2 : RADIUS.control).when(round, el => el.bg(t.raised)).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+      .rounded(round ? size / 2 : RADIUS.control).when(round, el => el.bg(t.raised)).text_color(t.muted).hover(liftText(t)).active(sink)
       .accessibility_label(label).tooltip(label).on_mouse_down("left", stop).on_click(action).child(icon);
     // A full-screen program that paints its own background (black, say) fills the sheet under the
     // active tab: the tab takes that color too, so it still reads as part of the sheet.
@@ -236,10 +236,10 @@ export default class Tabs extends View {
       const ink = c.active ? sheetInk ?? t.foreground : t.muted;
       const squeeze = c.active && narrowTab;
       const marks = agentMarks(allPanes, c.id, t);
-      const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(TEXT.meta)
+      const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 12).gap(squeeze ? 4 : 8).rounded_t(9).items_center().flex_none().text_size(TEXT.meta)
         .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
-          .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
-        .when(!programSheet, el => el.hover(s => s.bg(t.hover)).active((s) => s.bg("#0000001f")))
+          .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 16))).tooltip(name)))
+        .when(!programSheet, el => el.hover(lift(t)).active(sink))
         .text_color(ink)
         .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = c.id; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
         .on_mouse_up("left", () => {
@@ -248,13 +248,13 @@ export default class Tabs extends View {
           else { run("astrolabe-projects.main", {}); run("tab.select", { id: c.id }); } // a tab click leaves the home view (CAM-2799)
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
-        .when(marks.length > 0, el => el.child(h_flex().id(`tab-marks-${c.id}`).flex_none().gap(3).opacity(c.active ? 1 : 0.7)
+        .when(marks.length > 0, el => el.child(h_flex().id(`tab-marks-${c.id}`).flex_none().gap(4).opacity(c.active ? 1 : 0.7)
           .children(marks.map((mark, n) => div().id(`tab-sq-${c.id}-${n}`).size(7).rounded(RADIUS.mark).bg(mark.color)))))
         // No status mark on a tab (CAM-2613, as the design draws the row): the sidebar and the pane
         // headers say which agent needs you.
         .child(div().min_w(0).max_w(170).truncate().child(name));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
-        .when(c.active && !compact, el => el.px(9))
+        .when(c.active && !compact, el => el.px(8))
         // A rename on this or an earlier tab can push the active one out.
         // Any tab that appears or changes width can tip the row into overflow or out of it.
         .on_size_change((_size, cx) => {
@@ -271,11 +271,11 @@ export default class Tabs extends View {
       const on = lit.includes(toggle.key);
       const last = on && lonePane(onSheet, selected);
       const tip = last ? `${toggle.label}: the last pane in this tab; right-click the tab to close it` : toggle.label;
-      return h_flex().id(`toggle-${toggle.key}`).h(28).px(9).gap(6).flex_none().items_center().rounded(RADIUS.control)
+      return h_flex().id(`toggle-${toggle.key}`).h(28).px(8).gap(8).flex_none().items_center().rounded(RADIUS.control)
         .accessibility_label(last ? tip : on ? `${toggle.label}, open` : toggle.label).when(!toggleLabels || last, el => el.tooltip(tip))
         .text_size(TEXT.meta).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
         .when(last, el => el.opacity(0.55))
-        .when(!on, el => el.hover(s => s.bg(t.hover)).active((s) => s.bg("#0000001f"))).on_mouse_down("left", stop)
+        .when(!on, el => el.hover(lift(t)).active(sink)).on_mouse_down("left", stop)
         .when(!last, el => el.on_click(() => this.toggle(toggle, space, selected)))
         .child(svg(toggle.icon).size(14)).when(toggleLabels, el => el.child(toggle.label));
     };
@@ -292,7 +292,7 @@ export default class Tabs extends View {
       .on_scroll_wheel(e => this.wheel(e))
       .when(Boolean(sidebar?.hidden), el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .child(Button.new("restore-sidebar").size(28).flex_none().flex().items_center().justify_center().rounded(RADIUS.control).border(1).border_color("#00000000")
-          .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f")).focus(s => s.bg(t.selected).border_color(t.ring)) /* CAM-2392: the keyboard ring is gold */
+          .text_color(t.muted).hover(liftText(t)).active(sink).focus(s => s.bg(t.selected).border_color(t.ring)) /* CAM-2392: the keyboard ring is gold */
           .accessibility_label("Show sidebar").tooltip("Show sidebar").on_mouse_down("left", stop)
           .on_click(toggleSidebar).child(svg("mods/workspace-chrome/sidebar.svg").size(15)))))
       .child(div().relative().flex_initial().min_w(0).h_full()
@@ -301,8 +301,8 @@ export default class Tabs extends View {
           .children(shown.map(item)))
         .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().top(6).left(0).right(0).h(9))))
       .when(overflow, el => el.child(h_flex().id("all-tabs-slot").h(TAB_HEIGHT).self_end().flex_none().items_center().pl(4)
-        .child(h_flex().id("all-tabs").h(28).px(6).gap(2).flex_none().items_center().rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.muted)
-          .hover(s => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+        .child(h_flex().id("all-tabs").h(28).px(8).gap(2).flex_none().items_center().rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.muted)
+          .hover(liftText(t)).active(sink)
           .tooltip("Go to a tab").accessibility_label(`Go to a tab: ${shown.length} tabs`).on_mouse_down("left", stop)
           .on_click(() => openOverlay({ mod: "picker", kind: "popup", at: "top", offset: 40, width: 640, height: 0.8 }))
           .child(div().child(String(shown.length))).child(svg("mods/workspace-chrome/chevron-down.svg").size(12)))))

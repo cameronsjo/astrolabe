@@ -40,7 +40,7 @@ function programInk(theme, background) {
 }
 
 export default class Pane extends View {
-  init(p) { this.hovered = false; this.bar = browserBar(p); } // FORK(browser): the bar is state, made here, never in render
+  init(p, cx) { this.hovered = false; this.bar = browserBar(p, cx); } // FORK(browser): the bar is state, made here, never in render
 
   button(t, id, icon, command, args) {
     return div()

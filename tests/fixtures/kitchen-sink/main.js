@@ -107,6 +107,7 @@ import {
   run,
   machines,
   browsers, // FORK(browser)
+  mermaidSvg, // FORK(mermaid)
   spaces,
   agents,
   panes,
@@ -121,6 +122,9 @@ import {
   window as herdrWindow,
   setWindowTitle,
   setBadge,
+  systemNotify,
+  withdrawSystemNotification,
+  nextSystemNotificationClick,
   placement,
   theme as herdrTheme,
   themes,
@@ -450,6 +454,8 @@ export default class KitchenSink extends View {
     void herdrWindow();
     setWindowTitle("Kitchen Sink");
     setBadge("1");
+    systemNotify({ tag: "ks", title: "Kitchen Sink", body: "Loaded" });
+    withdrawSystemNotification("ks");
     void placement();
     void herdrTheme();
     void themes();
@@ -486,6 +492,7 @@ export default class KitchenSink extends View {
       await acx.sleep(1);
       await exec("echo", ["ok"], { cwd: "/fixture/project", timeout: 5000 });
       await hc(["version"]);
+      await mermaidSvg("flowchart TD\n  A --> B", { dark: true }); // FORK(mermaid)
       await readTextFile("/fixture/app/settings.json");
       await writeTextFile("/fixture/app/ks.txt", "ok", null);
       await knownAgents();
@@ -494,6 +501,7 @@ export default class KitchenSink extends View {
       await feedbackPickImages();
       await sendFeedback(preview.body, []);
       await nextCommand();
+      await nextSystemNotificationClick();
       await localStorage.flush();
       this.events.push("async-done");
       acx.notify(this.childEntity);

@@ -1,7 +1,8 @@
 // FORK(astrolabe-doc): markdown to HTML for the Doc pane's Copy menu. Pure, no dependencies, so
 // it is tested in bun. It covers what the docs here use (headings, paragraphs, lists and task
 // lists, quotes, fenced code, tables, rules, emphasis, code, links, images, ==marks==, wikilinks)
-// and escapes everything else: raw HTML in the doc comes out as text, never as markup.
+// and escapes everything else: raw HTML in the doc comes out as text, never as markup. An image
+// may be one of the pane's own drawings (a Mermaid diagram as an inline SVG); no other data image.
 
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 // Only web and mail addresses, and relative paths, become links; anything else stays text.
@@ -10,13 +11,19 @@ const URL_PART = String.raw`((?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?`;
 
 // Inline markup. Code spans, links, images and bare addresses are cut out first and put back
 // last, so the emphasis passes never reach inside a tag or an address (`__init__.py`).
+// Which data images are the pane's own drawings: set by `toHtml` for one conversion.
+let drawing = () => false;
 export function inline(text) {
   const held = [];
   const hold = (html) => `\u0000${held.push(html) - 1}\u0000`;
   let s = String(text).replace(/\u0000/g, "");
   s = s.replace(/`([^`\n]+)`/g, (_m, c) => hold(`<code>${esc(c)}</code>`));
   s = s.replace(new RegExp(String.raw`!\[([^\]\n]*)\]\(` + URL_PART + String.raw`\)`, "g"), (m, alt, url) => {
-    const u = safeUrl(url.replace(/^<|>$/g, ""));
+    const raw = url.replace(/^<|>$/g, "");
+    // An image may also be a drawing the pane made (a Mermaid diagram, `drawing(url)` says): an
+    // inline SVG, which an <img> shows without running anything in it. A data image the doc
+    // wrote itself stays text.
+    const u = /^data:/i.test(raw) ? (drawing(raw) ? raw : null) : safeUrl(raw);
     return u ? hold(`<img src="${esc(u)}" alt="${esc(alt)}">`) : m;
   });
   s = s.replace(new RegExp(String.raw`\[([^\]\n]+)\]\(` + URL_PART + String.raw`\)`, "g"), (_m, label, url) => {
@@ -52,10 +59,12 @@ const isRule = (line) => /^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line);
 const LIST = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 
 // A whole doc (or a part of one) as an HTML fragment. Front matter is left out.
-export function toHtml(markdown) {
+// `isDrawing(url)` names the data images to keep (the pane's diagrams); every other one is text.
+export function toHtml(markdown, isDrawing = () => false) {
   let lines = String(markdown ?? "").replace(/\r\n?/g, "\n").split("\n");
   if (lines[0] === "---") { const end = lines.indexOf("---", 1); if (end > 0) lines = lines.slice(end + 1); }
-  return blocks(lines).join("\n");
+  drawing = isDrawing;
+  try { return blocks(lines).join("\n"); } finally { drawing = () => false; }
 }
 
 function blocks(lines) {

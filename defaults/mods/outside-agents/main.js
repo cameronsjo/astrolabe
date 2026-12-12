@@ -136,6 +136,9 @@ export default class OutsideAgents extends View {
     this.dir = `${appHome().replace(/[\\/]+$/, "")}/${DIR}`;
     this.agents = new Map();
     this.dropped = new Map();
+    // Refused-for-room texts live in their own bounded map so a burst of >MAX_DROPPED
+    // refused ids cannot evict a real dropped entry (herdr-app#174).
+    this.refused = new Map();
     // Shared state outlives the app: keep only what is still live, so the last
     // run's rows never outlive their ttl, and a reloaded copy doesn't blink.
     const kept = shared(KEY);
@@ -248,15 +251,24 @@ export default class OutsideAgents extends View {
     for (const path of paths) {
       const id = fileId(path);
       const text = await readTextFile(path).catch(() => null);
-      if (relisting && text != null && (this.agents.get(id)?.text === text || this.dropped.get(id) === text)) continue;
+      if (relisting && text != null && (this.agents.get(id)?.text === text || this.dropped.get(id) === text || this.refused?.get(id) === text)) continue;
       const agent = parse(id, text, now);
-      if (!agent) { this.agents.delete(id); this.dropped.delete(id); continue; }
-      // Refused for room: its latest text is kept as dropped, so a relist that
-      // reads it again unchanged doesn't count it as a heartbeat.
-      if (!this.agents.has(id) && this.agents.size >= MAX * 2 && !this.makeRoom(agent, now)) { this.drop(id, text); continue; }
+      if (!agent) { this.agents.delete(id); this.dropped.delete(id); this.refused?.delete(id); continue; }
+      // Refused for room: its latest text is kept in `refused`, so a relist that
+      // reads it again unchanged doesn't count it as a heartbeat and can't evict `dropped`.
+      if (!this.agents.has(id) && this.agents.size >= MAX * 2 && !this.makeRoom(agent, now)) { this.refuse(id, text); continue; }
       this.dropped.delete(id);
+      this.refused?.delete(id);
       this.agents.set(id, { ...agent, text });
     }
+  }
+
+  // Remembers `text` of a record refused for room in its own bounded map.
+  refuse(id, text) {
+    this.refused ??= new Map();
+    this.refused.delete(id);
+    this.refused.set(id, text);
+    while (this.refused.size > MAX_DROPPED) this.refused.delete(this.refused.keys().next().value);
   }
 
   // Forgets record `id` (if held) and keeps `text` as its dropped text.

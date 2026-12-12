@@ -156,6 +156,10 @@ impl Asset for DocumentImage {
         let renderer = cx.svg_renderer();
         let timeout = cx.background_executor().timer(IMAGE_TIMEOUT);
         async move {
+            // FORK(mermaid): a drawing the app made for a mod (src/fork_svg.rs) needs no grant.
+            if let Some(bytes) = crate::fork_svg::drawing(uri.as_ref()) {
+                return decode_image(bytes, renderer);
+            }
             let capabilities = capabilities.ok_or_else(denied_image)?;
             let url = image_url(&capabilities, uri.as_ref())?;
             smol::future::race(

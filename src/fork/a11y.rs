@@ -15,6 +15,13 @@ const RECHECK: Duration = Duration::from_secs(5);
 
 thread_local! {
     static LAST_READ: Cell<Option<Instant>> = const { Cell::new(None) };
+    static CALM: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Reduce motion as last read by [`publish_reduce_motion`]: for native views
+/// that draw every frame and shouldn't ask macOS each time.
+pub fn calm() -> bool {
+    CALM.with(Cell::get)
 }
 
 /// Publishes Reduce motion for mods, at most every [`RECHECK`]. Called from
@@ -29,7 +36,9 @@ pub fn publish_reduce_motion() {
         }
     });
     if due {
-        crate::mods::set_shared(REDUCE_MOTION_KEY.into(), serde_json::Value::Bool(reduce_motion()));
+        let on = reduce_motion();
+        CALM.with(|calm| calm.set(on));
+        crate::mods::set_shared(REDUCE_MOTION_KEY.into(), serde_json::Value::Bool(on));
     }
 }
 
