@@ -18,6 +18,7 @@ pub mod hardware;
 pub mod harness_alerts;
 pub mod attention;
 pub mod bold;
+pub mod crash;
 pub mod guard;
 pub mod keys_fill;
 pub mod mermaid;

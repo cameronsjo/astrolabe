@@ -806,6 +806,10 @@ export default class Agents extends View {
           .hover(lift(t)).active(sink)
           .tooltip(`Open ${q.name}`)
           .on_click(() => run(`astrolabe-projects.open:${q.name}`, {}))
+          .on_mouse_down("right", (_e, cx) => {
+            cx.stop_propagation();
+            openOverlay({ mod: "astrolabe-projects", kind: "popup", width: 200, height: 84, props: { part: "project-menu", name: q.name } });
+          })
           .child(div().size(12).flex_none().rounded(RADIUS.mark).border(1.5).border_color(t.dim))
           .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(q.name)));
       }

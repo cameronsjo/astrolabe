@@ -284,6 +284,22 @@ export function append(text, folder, homeDir) {
   return { text: out, name };
 }
 
+// "Remove from list" (herdr-app#235): the file's new text with the entry named `name`
+// removed, or {error}. Preserves every other entry and key the person wrote.
+export function remove(text, name) {
+  if (text == null) return { error: "projects.json does not exist." };
+  const parsed = parse(text);
+  if (parsed.bad) return { error: `Fix projects.json before removing a project: ${parsed.bad.reason}.` };
+  const raw = parsed.raw;
+  const idx = raw.projects.findIndex((p) => isObject(p) && p.name === name);
+  if (idx < 0) return { error: `${name} is not in projects.json.` };
+  raw.projects.splice(idx, 1);
+  const out = canonical(raw);
+  const check = parse(out);
+  if (check.bad) return { error: `Can't remove ${name}: ${check.bad.reason}.` };
+  return { text: out, name };
+}
+
 // A short digest of everything a start grants (harness, model, mode, folder,
 // machine): the palette's command carries it, and the start refuses when the
 // file's project no longer has the same one. FNV-1a, 32 bits: it detects a

@@ -4039,8 +4039,8 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   // cleared update line.
   expect([...main.matchAll(/\bsetShared\(\s*([^,]+),/g)].map((m) => m[1].trim()).sort()).toEqual(['"fork.updated"', '"sidebar.collapsed"', '"space.colors"', "key"]);
   expect(main).toContain('const widthKey = () => JSON.stringify(["sidebar.width", shared("layout")]);');
-  // The overlays: sheet-side's space menu and the layout's pane menu on a row's right-click (CAM-2610).
-  expect([...main.matchAll(/\bopenOverlay\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['{ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }', '{ mod: name, kind: "popup", width: 220, height: 373, props: { tab: "pane", target } }']);
+  // The overlays: sheet-side's space menu, the layout's pane menu, and astrolabe-projects' remove menu on a spaceless project's right-click (CAM-2610, herdr-app#235).
+  expect([...main.matchAll(/\bopenOverlay\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['{ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }', '{ mod: "astrolabe-projects", kind: "popup", width: 200, height: 84, props: { part: "project-menu", name: q.name } }', '{ mod: name, kind: "popup", width: 220, height: 373, props: { tab: "pane", target } }']);
   // fork.js keeps exactly its imports: one native name, approvalCard, called with an id only.
   expect(imports(fork)).toEqual(['import { div } from "gpui-kit";', 'import { h_flex } from "gpui-base";', 'import { props, run, shared } from "herdr";', 'import { approvalCard } from "herdr-native";']);
   expect([...fork.matchAll(/\bapprovalCard\(([^)]*)\)/g)].map((m) => m[1])).toEqual(["m.id"]);

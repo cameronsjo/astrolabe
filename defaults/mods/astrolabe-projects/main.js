@@ -11,12 +11,15 @@
 //   astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>] and
 //   astrolabe-projects.capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model> (the Capture box), the only paths
 //   that start anything, and astrolabe-projects.open:<name> (the sidebar's row for a project
-//   with no space: opens a space in its folder, a shell only);
+//   with no space: opens a space in its folder, a shell only) and
+//   astrolabe-projects.remove:<name> (that row's right-click menu: drops it from the file);
 // - the layout block (`first-open` in the `work-main` stack) draws one pane per
 //   project and "Other…" while no space has a tab. It reads no commands;
 // - the hand-off dialog (`part: "handoff"`, opened by the palette, Linear CAM-2384)
 //   shows which projects cover an agent's folder and the exact first message, then
-//   sends handoff:. It reads no commands either.
+//   sends handoff:. It reads no commands either;
+// - the project menu (`part: "project-menu"`, the sidebar row's right-click) sends
+//   open: or remove:. It reads no commands either.
 // Everything visible acts only on a layout with the `work-main` stack and the
 // astrolabe terminal menu.
 
@@ -24,7 +27,7 @@ import { Background, PathBuilder, View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, focused, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf, skySteps } from "./firstopen.js";
-import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, clipCheck, clipCommand, clipMessage, clipPath, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
+import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, clipCheck, clipCommand, clipMessage, clipPath, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, remove, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
 import { TEXT, RADIUS, fade, riseSoon, lift, brighten, sink, dimMore, dim } from "./tokens.js";
 import { LEDGER_KEY, pace, sessionToday, spentToday } from "./cost.js";
 import { cards, needsWords, stats } from "./home.js";
@@ -87,7 +90,7 @@ function astrolabeStack(lay) {
 
 // Which copy this is: the background one (fork_mods.rs passes background: true), the
 // hand-off dialog, else a block.
-const roleOf = (p) => (p?.background === true ? "background" : p?.part === "handoff" ? "handoff" : "block");
+const roleOf = (p) => (p?.background === true ? "background" : p?.part === "handoff" ? "handoff" : p?.part === "project-menu" ? "project-menu" : "block");
 
 // What a command asks: {action: "start", name, grant}, {action: "handoff", ...handoffCommand},
 // {action: "capture", terminal, grant, check, name}, {action: "clip", name, grant, shown, check}, or null.
@@ -105,6 +108,11 @@ function commandOf(text) {
   if (s.startsWith("open:")) {
     const name = s.slice("open:".length);
     return /^[A-Za-z0-9._ -]{1,64}$/.test(name) ? { action: "open", name } : null;
+  }
+  // Sidebar menu "Remove from list" (herdr-app#235): remove the named entry from projects.json.
+  if (s.startsWith("remove:")) {
+    const name = s.slice("remove:".length);
+    return /^[A-Za-z0-9._ -]{1,64}$/.test(name) ? { action: "remove", name } : null;
   }
   if (s.startsWith("handoff:")) {
     const h = handoffCommand(s.slice("handoff:".length));
@@ -458,7 +466,7 @@ export default class Projects extends View {
     for (const m of orderMoves(order, wanted)) run("space.move", m);
   }
 
-  // astrolabe-projects.<command>: home, main, open:<name>, start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
+  // astrolabe-projects.<command>: home, main, open:<name>, remove:<name>, start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
   // capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model> and clip:<name>:<grant>:<shown>:<check>.
   async command(text) {
     const c = commandOf(text);
@@ -467,6 +475,7 @@ export default class Projects extends View {
     else if (c?.action === "capture") await this.capture(c);
     else if (c?.action === "clip") await this.clip(c);
     else if (c?.action === "open") { this.held = null; this.openNamed(c.name); }
+    else if (c?.action === "remove") await this.removeNamed(c.name);
     else if (c?.action === "home") { this.held = HOLD_NEXT; this.asked = null; }
     else if (c?.action === "main") { this.held = null; this.asked = null; }
     else if (String(text ?? "").startsWith("clip:")) {
@@ -771,12 +780,62 @@ export default class Projects extends View {
     this.open({ openable: true, machine: null, folder: last.folder, name: last.name });
   }
 
+  async removeNamed(name) {
+    // writeTextFile replaces an existing file only when given the text it read
+    // (compare-and-swap); one retry when the file changed in between.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let text = null;
+      try { text = await readTextFile(this.path); } catch {}
+      const res = remove(text, name);
+      if (res.error) return notify({ title: "Projects", body: res.error, level: "error" });
+      try {
+        await writeTextFile(this.path, res.text, text);
+      } catch (e) {
+        if (attempt === 0 && /changed/i.test(String(e?.message ?? e))) continue;
+        return notify({ title: "Projects", body: attempt ? `projects.json changed while removing ${name}. Try again.` : `Can't write projects.json: ${clip(String(e?.message ?? e), 160)}`, level: "error" });
+      }
+      // The folder watcher reloads the list.
+      notify({ title: "Projects", body: `Removed ${name} from projects.json.` });
+      return;
+    }
+  }
+
   render(_props, cx) {
     const t = theme();
     if (this.role === "background") return div();
     // The hand-off dialog fills its overlay, so rising would bare a strip: it only fades in.
     if (this.role === "handoff") return fade(this.renderHandoff(t), this.risen);
+    if (this.role === "project-menu") return this.renderProjectMenu(t);
     return this.renderHome(t);
+  }
+
+  renderProjectMenu(t) {
+    const name = String(props()?.name ?? "");
+    const row = (id, label, danger, action) => div()
+      .id(id)
+      .w_full()
+      .px(10)
+      .py(6)
+      .rounded(RADIUS.control)
+      .cursor_pointer()
+      .text_size(TEXT.body)
+      .text_color(danger ? t.blocked : t.foreground)
+      .hover(lift(t)).active(sink)
+      .on_click(() => {
+        closeOverlay(props()?.overlay);
+        if (name) action();
+      })
+      .child(label);
+    return v_flex()
+      .size_full()
+      .p(6)
+      .gap(2)
+      .bg(t.surface)
+      .rounded(RADIUS.card)
+      .border_1()
+      .border_color(t.border)
+      .child(row("proj-menu-open", `Open ${name}`, false, () => run(`astrolabe-projects.open:${name}`, {})))
+      .child(row("proj-menu-remove", "Remove from list", true, () => run(`astrolabe-projects.remove:${name}`, {})));
   }
 
   // ---- the home view (Linear CAM-2799): the day's top line, then one card per project ----
