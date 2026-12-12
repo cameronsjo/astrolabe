@@ -316,6 +316,23 @@ signature_kind() {
   if [ "$rc" -eq 1 ]; then echo "ad hoc"; else echo "Developer ID"; fi
 }
 
+# The `herdr-app` command in ~/.local/bin that pointed into the pre-rename
+# app is moved to Astrolabe.app; any other target (the stock Herdr.app, a
+# checkout's build) is left alone, and no link is made where none was.
+cli_link="$HOME/.local/bin/herdr-app"
+relink_cli() {
+  local target
+  [[ -L "$cli_link" ]] || return 0
+  # `|| true` inside: bash 3.2 runs the ERR trap for a failure in $(...).
+  target=$(readlink "$cli_link" || true)
+  [[ -n $target && $target == "$legacy_daily/"* ]] || return 0
+  if ln -sfn "$daily/Contents/MacOS/Herdr" "$cli_link"; then
+    say "pointed $cli_link at $daily (it pointed into $legacy_daily)"
+  else
+    say "could not point $cli_link at $daily; it still points into $legacy_daily"
+  fi
+}
+
 # Same steps as browser-daily on, minus quitting and opening. A genuine
 # Developer ID build (genuine_devid rc 0) is installed as is, with devid_note
 # logged when stapler could not reach Apple. One signed by the fork's Developer
@@ -380,6 +397,7 @@ install_bundle() {
       say "retired legacy $legacy_daily after installing $daily"
     fi
   fi
+  relink_cli
   printf '%s\n' "$sha" > "$installed_file" || { say "${sha:0:8}: installed, but could not record it in $installed_file"; return 1; }
   say "installed ${sha:0:8} in $daily ($now signed)"
   if [[ $was != none && $was != "$now" ]]; then
