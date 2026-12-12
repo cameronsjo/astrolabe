@@ -48,8 +48,9 @@ jobs:
   build:
     if: github.ref == 'refs/heads/master'
     concurrency:
-      group: fork-mac-build-compile-${{ github.ref }}
-      cancel-in-progress: true
+      # One group per commit: a later push never cancels or replaces this build.
+      group: fork-mac-build-compile-${{ github.sha }}
+      cancel-in-progress: false
     runs-on: macos-15
     # Release takes longer than the ~25 min debug build did; room for a cold build.
     timeout-minutes: 90
@@ -115,8 +116,9 @@ jobs:
   relay:
     if: github.ref == 'refs/heads/master'
     concurrency:
-      group: fork-mac-build-relay-${{ github.ref }}
-      cancel-in-progress: true
+      # One group per commit: a later push never cancels or replaces this build.
+      group: fork-mac-build-relay-${{ github.sha }}
+      cancel-in-progress: false
     runs-on: macos-15
     timeout-minutes: 30
     outputs:
@@ -178,7 +180,8 @@ jobs:
     needs: build
     if: github.ref == 'refs/heads/master'
     concurrency:
-      group: fork-mac-build-sign-${{ github.ref }}
+      # One group per commit: a queued sign is never replaced by a newer one.
+      group: fork-mac-build-sign-${{ github.sha }}
       cancel-in-progress: false
     runs-on: macos-15
     timeout-minutes: 80
