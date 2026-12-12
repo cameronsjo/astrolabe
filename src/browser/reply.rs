@@ -32,7 +32,9 @@ impl<F: ?Sized + 'static> Pending<F> {
             && let Some(fallback) = self.fallback.take()
         {
             tracing::warn!(target: "herdr_app::guard", "{}: {why}; WebKit got the safe default answer", self.callback);
-            fallback(&self.original);
+            // Guarded too: from `Drop` this can run inside the block's release,
+            // entered from Objective-C.
+            guard::quiet(&self.callback, || fallback(&self.original));
         }
     }
 }
