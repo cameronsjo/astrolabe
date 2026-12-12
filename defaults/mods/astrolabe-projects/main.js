@@ -778,17 +778,23 @@ export default class Projects extends View {
   }
 
   async removeNamed(name) {
-    let text = null;
-    try { text = await readTextFile(this.path); } catch {}
-    const res = remove(text, name);
-    if (res.error) return notify({ title: "Projects", body: res.error, level: "error" });
-    try {
-      await writeTextFile(this.path, res.text);
-    } catch (e) {
-      return notify({ title: "Projects", body: `Can't write projects.json: ${clip(String(e?.message ?? e), 160)}`, level: "error" });
+    // writeTextFile replaces an existing file only when given the text it read
+    // (compare-and-swap); one retry when the file changed in between.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let text = null;
+      try { text = await readTextFile(this.path); } catch {}
+      const res = remove(text, name);
+      if (res.error) return notify({ title: "Projects", body: res.error, level: "error" });
+      try {
+        await writeTextFile(this.path, res.text, text);
+      } catch (e) {
+        if (attempt === 0 && /changed/i.test(String(e?.message ?? e))) continue;
+        return notify({ title: "Projects", body: attempt ? `projects.json changed while removing ${name}. Try again.` : `Can't write projects.json: ${clip(String(e?.message ?? e), 160)}`, level: "error" });
+      }
+      await this.load();
+      notify({ title: "Projects", body: `Removed ${name} from projects.json.` });
+      return;
     }
-    await this.load();
-    notify({ title: "Projects", body: `Removed ${name} from projects.json.` });
   }
 
   render(_props, cx) {
