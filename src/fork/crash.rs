@@ -23,8 +23,13 @@ const MAX_BYTES: u64 = 512 * 1024;
 /// on every frame would otherwise fill the log.
 const QUIET: Duration = Duration::from_secs(10);
 
-/// Where and when the last entry was written, for `QUIET`.
-static LAST: Mutex<Option<(String, SystemTime)>> = Mutex::new(None);
+/// The most places `RECENT` remembers for `QUIET`.
+const RECENT_PLACES: usize = 8;
+
+/// Recently written thread and place pairs with their times, for `QUIET`. Its
+/// lock is also held while writing, so two panicking threads can't race the
+/// rotation.
+static RECENT: Mutex<Vec<(String, SystemTime)>> = Mutex::new(Vec::new());
 
 /// The crash log's path in `home`.
 pub fn path_in(home: &Path) -> PathBuf {
@@ -41,9 +46,8 @@ pub fn install() {
         let message = payload_text(info.payload());
         let thread = std::thread::current();
         let thread = thread.name().unwrap_or("unnamed").to_owned();
-        if record(&log, SystemTime::now(), &thread, &message, &place, || std::backtrace::Backtrace::force_capture().to_string()) {
-            tracing::error!(target: "herdr_app::crash", "panic on thread {thread} at {place}: {message} (written to {})", log.display());
-        }
+        // The default hook below prints the same panic to stderr, so nothing goes to tracing.
+        record(&log, SystemTime::now(), &thread, &message, &place, || std::backtrace::Backtrace::force_capture().to_string());
         previous(info);
     }));
 }
@@ -57,28 +61,42 @@ fn payload_text(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "(no message)".to_owned())
 }
 
-/// Appends one entry to `log` unless the same place was written within `QUIET`.
-/// Returns whether it wrote. `backtrace` runs only when the entry is written.
+/// Appends one entry to `log` unless the same thread panicked at the same place
+/// within `QUIET`. Returns whether it wrote. `backtrace` runs only when the entry
+/// is written.
 fn record(log: &Path, now: SystemTime, thread: &str, message: &str, place: &str, backtrace: impl FnOnce() -> String) -> bool {
-    {
-        let Ok(mut last) = LAST.lock() else { return false };
-        if let Some((was, at)) = last.as_ref()
-            && was == place
-            && now.duration_since(*at).is_ok_and(|d| d < QUIET)
-        {
-            return false;
-        }
-        *last = Some((place.to_owned(), now));
+    let mut recent = RECENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let key = format!("{thread}@{place}");
+    recent.retain(|(_, at)| now.duration_since(*at).is_ok_and(|d| d < QUIET));
+    if recent.iter().any(|(k, _)| *k == key) {
+        return false;
     }
+    if recent.len() >= RECENT_PLACES {
+        recent.remove(0);
+    }
+    recent.push((key, now));
     if fs::metadata(log).is_ok_and(|m| m.len() > MAX_BYTES) {
-        let _ = fs::rename(log, log.with_extension("log.1"));
+        let old = log.with_extension("log.1");
+        // Windows refuses to rename over an existing file.
+        let _ = fs::remove_file(&old);
+        let _ = fs::rename(log, &old);
     }
-    let text = entry(now, thread, message, place, &backtrace());
+    let text = entry(now, &escaped(thread), &escaped(message), &escaped(place), &backtrace());
     let mut open = OpenOptions::new();
     open.create(true).append(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
     open.open(log).and_then(|mut f| f.write_all(text.as_bytes())).is_ok()
+}
+
+/// `text` with control characters (but newline and tab) and hidden or
+/// direction-changing characters written as `\u{..}`, so reading the log in a
+/// terminal shows the text as it was. Nothing is cut.
+fn escaped(text: &str) -> String {
+    let hidden = |c: char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    text.chars()
+        .map(|c| if (c.is_control() && c != '\n' && c != '\t') || hidden(c) { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() })
+        .collect()
 }
 
 /// One entry: a header line, the message, then the backtrace.
@@ -137,7 +155,7 @@ mod tests {
         assert!(text.contains("\nboom\n  0: frame\n\n"), "{text}");
     }
 
-    // One test owns `LAST`, so parallel tests can't race on it.
+    // One test owns `RECENT`, so parallel tests can't race on it.
     #[test]
     fn record_appends_skips_a_repeat_and_rotates() {
         let log = temp("record");
@@ -145,11 +163,12 @@ mod tests {
         assert!(record(&log, t0, "main", "first", "a.rs:1:1", || "bt".to_owned()));
         // The same place inside QUIET is skipped, and its backtrace never taken.
         assert!(!record(&log, t0 + Duration::from_secs(1), "main", "again", "a.rs:1:1", || panic!("captured a skipped backtrace")));
-        // Another place, or the same place after QUIET, is written.
+        // Another thread at that place, another place, or the same place after QUIET, is written.
+        assert!(record(&log, t0 + Duration::from_secs(1), "worker", "other thread", "a.rs:1:1", String::new));
         assert!(record(&log, t0 + Duration::from_secs(2), "worker", "second", "b.rs:2:2", String::new));
         assert!(record(&log, t0 + Duration::from_secs(30), "worker", "third", "b.rs:2:2", String::new));
         let text = fs::read_to_string(&log).unwrap();
-        assert!(text.contains("first") && text.contains("second") && text.contains("third") && !text.contains("again"), "{text}");
+        assert!(text.contains("other thread") && text.contains("first") && text.contains("second") && text.contains("third") && !text.contains("again"), "{text}");
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&log).unwrap().permissions()) & 0o777, 0o600);
 
@@ -158,6 +177,12 @@ mod tests {
         assert!(record(&log, t0 + Duration::from_secs(60), "main", "fresh", "c.rs:3:3", String::new));
         assert!(fs::read_to_string(&log).unwrap().starts_with("=== panic"));
         assert_eq!(fs::metadata(log.with_extension("log.1")).unwrap().len(), MAX_BYTES + 1);
+    }
+
+    #[test]
+    fn escaped_shows_control_and_hidden_characters() {
+        assert_eq!(escaped("a\x1b]0;x\x07b\u{202e}c\nd\te"), "a\\u{1b}]0;x\\u{7}b\\u{202e}c\nd\te");
+        assert_eq!(escaped("plain é"), "plain é");
     }
 
     #[test]
