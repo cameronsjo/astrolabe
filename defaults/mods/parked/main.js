@@ -165,7 +165,8 @@ export default class Parked extends View {
     const row = (r, i) => {
       const on = i === this.at;
       const showEnd = on || this.armed?.id === r.id;
-      const left = showEnd ? null : endsIn(clocks[r.id], limit, now);
+      // Shown beside End too: with one row parked, that row is always selected.
+      const left = this.armed?.id === r.id ? null : endsIn(clocks[r.id], limit, now);
       return h_flex()
         .id(`pk-${i}`)
         .px(10)
