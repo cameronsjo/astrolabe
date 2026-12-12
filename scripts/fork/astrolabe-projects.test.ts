@@ -241,6 +241,22 @@ test("astrolabe-projects: add keeps refused entries, unknown keys and $schema", 
   expect(r.text.split("\n").filter((l: string) => l.startsWith("    {")).length).toBe(3);
 });
 
+test("astrolabe-projects: remove drops one named entry and keeps the rest", () => {
+  const before = { $schema: "./projects.schema.json", defaults: { mode: "plan" }, projects: [
+    { name: "lab", folder: "~/lab", worktree: true },
+    { name: "a", folder: "~/a", harness: "codex" },
+  ] };
+  const r = P.remove(file(before), "lab");
+  expect(r.error).toBeUndefined();
+  const after = JSON.parse(r.text);
+  expect(after.$schema).toBe("./projects.schema.json");
+  expect(after.defaults).toEqual({ mode: "plan" });
+  expect(after.projects).toEqual([before.projects[1]]);
+  expect(P.remove(null, "lab").error).toBe("projects.json does not exist.");
+  expect(P.remove("{nope", "lab").error).toStartWith("Fix projects.json before removing a project: not valid JSON");
+  expect(P.remove(file(before), "missing").error).toBe("missing is not in projects.json.");
+});
+
 test("astrolabe-projects: add refuses a bad file and a full file, and names an all-non-ASCII folder project", () => {
   expect(P.append("{nope", "/x", "/home/me").error).toStartWith("Fix projects.json before adding a project: not valid JSON");
   const fifty = file({ projects: Array.from({ length: 50 }, (_, i) => ({ name: `p${i}`, folder: `~/p${i}` })) });
@@ -1622,4 +1638,13 @@ test("home: the sky eases from night (dusk on a light sheet) into the sheet with
   expect(light.at(-1)![3]).toBe("#e3d4b2");
   // A color the painter can't read still draws: the sheet's own color.
   expect(F.skySteps("transparent").every(([, , from, to]) => from === "transparent" && to === "transparent")).toBe(true);
+});
+
+test("every popup in the mod closes itself by its overlay id", async () => {
+  // closeOverlay throws without an id, so a bare call skips what follows it.
+  const main = await readFile(new URL("../../defaults/mods/astrolabe-projects/main.js", import.meta.url), "utf8");
+  const all = main.match(/\bcloseOverlay\(/g) ?? [];
+  const byId = main.match(/\bcloseOverlay\(props\(\)\?\.overlay\)/g) ?? [];
+  expect(all.length).toBeGreaterThan(0);
+  expect(byId.length).toBe(all.length);
 });

@@ -1300,6 +1300,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   the focus moves or `astrolabe-projects.main` lets go; the focus it waits on is the one at the
   background copy's next look, within half a second). `astrolabe-projects.open:<name>` opens project `<name>` from the projects file (its space, or
   a new one in its folder; a shell, nothing starts): the sidebar's row for a project with no space.
+  `astrolabe-projects.remove:<name>` removes project `<name>` from the projects file (the row's
+  right-click menu); the space, folder and agents are left alone.
   `astrolabe-trouble` notices a crashed agent (it stopped reporting while working or blocked,
   its pane still there) and offline machines, and publishes them as shared `astrolabe.trouble`
   for the astrolabe layout's pane headers, sidebar and `trouble-banner` block;
