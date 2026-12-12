@@ -157,7 +157,7 @@ for (const line of [
   "+      contents: write", "+      id-token: write", "+  pull_request_target:", "+  workflow_run:",
   "+          GH_TOKEN: ${{ github.token }}", "+          GITHUB_TOKEN: x",
   "+      contents: 'write'", '+      contents: "write"', "+          X: ${{ SECRETS.APPLE_ID }}", "+          X: ${{ secrets['APPLE_ID'] }}",
-  "+          X: ${{ toJSON(secrets) }}", "+          X: ${{ GITHUB.TOKEN }}", "+  issue_comment:", "+  issues:", "+  discussion_comment:",
+  "+          X: ${{ toJSON(secrets) }}", "+          X: ${{ GITHUB.TOKEN }}", "+  issue_comment:", "+  issues:", "+on: issues", "+on: [push, issues]", "+  discussion_comment:",
 ]) {
   test.skipIf(skip)(`a workflow change to a sensitive line fails: ${line.trim()}`, () => {
     const patch = `@@ -1,3 +1,3 @@\n   build:\n${line}\n     runs-on: x`;
@@ -185,6 +185,11 @@ test.skipIf(skip)("a workflow renamed or copied in is read as new: its patch doe
     expect(r.code).toBe(1);
     expect(r.log).toContain("(no diff to read)");
   }
+});
+
+test.skipIf(skip)("an issues API URL is not an issues trigger", () => {
+  const patch = "@@ -1 +1 @@\n-  run: echo\n+  run: gh api repos/o/r/issues/1";
+  expect(check({ ref: "claude/x", files: [{ filename: ".github/workflows/ci.yml", patch }] }).code).toBe(0);
 });
 
 test.skipIf(skip)("a word that only contains secrets is not a secrets line", () => {

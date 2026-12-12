@@ -153,11 +153,11 @@ jobs:
           # A workflow line that hands out a secret, a token or write access, or
           # changes what can start a privileged run. Only added or removed lines
           # count, in any case (expression contexts ignore case).
-          sensitive='secrets([^a-z0-9_-]|$)|environment:|permissions|:[[:space:]]*["'"'"']?write|id-token|pull_request_target|workflow_run|issue_comment|issues:|discussion|github\.token|github_token'
+          sensitive='secrets([^a-z0-9_-]|$)|environment:|permissions|:[[:space:]]*["'"'"']?write|id-token|pull_request_target|workflow_run|issue_comment|(^|[^a-z0-9_./-])issues([^a-z0-9_/-]|$)|discussion|github\.token|github_token'
           hit=()
           while IFS= read -r entry; do
             [[ -n $entry ]] || continue
-            # A renamed or copied file is read as new: lines it carries over are context.
+            # A renamed or copied workflow always counts: lines it carries over show as context.
             patch=$(jq -r 'if .status == "renamed" or .status == "copied" then "" else .patch // "" end' <<<"$entry")
             # Both names of a renamed file count: moving a protected file out is a change to it.
             names=$(jq -r '.filename, (.previous_filename // empty)' <<<"$entry")
