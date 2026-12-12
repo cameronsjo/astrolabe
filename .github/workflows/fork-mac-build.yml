@@ -51,7 +51,8 @@ jobs:
       group: fork-mac-build-compile-${{ github.ref }}
       cancel-in-progress: true
     runs-on: macos-15
-    timeout-minutes: 60
+    # Release takes longer than the ~25 min debug build did; room for a cold build.
+    timeout-minutes: 90
     outputs:
       version: ${{ steps.stamp.outputs.version }}
     defaults:
