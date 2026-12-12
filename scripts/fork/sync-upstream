@@ -208,7 +208,16 @@ for owned in "${FORK_OWNED[@]+"${FORK_OWNED[@]}"}"; do
 done
 
 # Generated files: upstream's copy, regenerated after the tree is resolved.
+# Keep the fork's Cargo.lock when upstream did not change its lock (herdr-app#202)
+# so `cargo metadata` does not bump fork-only transitive dependencies unnecessarily.
 for gen in "${REGENERATED[@]}"; do
+  if [[ $gen == "Cargo.lock" ]] && git diff --quiet "$upstream_base" MERGE_HEAD -- Cargo.lock; then
+    if git cat-file -e "HEAD:Cargo.lock" 2>/dev/null; then
+      git checkout HEAD -- Cargo.lock && git add -- Cargo.lock
+      echo "==> kept the fork's Cargo.lock (upstream unchanged)"
+    fi
+    continue
+  fi
   git cat-file -e "MERGE_HEAD:$gen" 2>/dev/null || continue
   git checkout MERGE_HEAD -- "$gen" && git add -- "$gen"
 done

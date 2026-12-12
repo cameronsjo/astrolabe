@@ -2,7 +2,7 @@
 //! fork's everyday Mac build. Upstream's updater installs upstream's builds
 //! from releases.herdr.dev and only in a release build (`HERDR_APP_RELEASE`,
 //! which also turns on upstream's telemetry, so the fork never sets it).
-//! Here, an installed fork daily build (bundle id `dev.herdr.app.browser-daily`,
+//! Here, an installed fork daily build (bundle id `com.artificermade.astrolabe`,
 //! as `fork-mac-build.yml` signs it) checks the fork's own feed instead:
 //! `latest.json` on the release `app-latest`, which
 //! `.github/workflows/fork-app-latest.yml` moves only to a build that passed
@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 pub const MANIFEST_URL: &str =
     "https://github.com/cameronsjo/herdr-app/releases/download/app-latest/latest.json";
 /// The bundle id and Developer ID team of the fork's signed daily build.
-pub const DAILY_ID: &str = "dev.herdr.app.browser-daily";
+pub const DAILY_ID: &str = "com.artificermade.astrolabe";
 pub const TEAM: &str = "5H883FMW6H";
 
 /// `codesign -R` requirement: a Developer ID Application certificate from
