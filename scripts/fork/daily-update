@@ -39,6 +39,10 @@
 #                          attestation for commit <sha> (exit 0: verified)
 #   daily-update uninstall remove it
 #
+# Both modes also install the Astrolabe relay (astrolabe-relay, -ctl, -hook)
+# from the release they took into ~/.local/bin, only while no relay runs
+# (update_relay; FORK(astrolabe)).
+#
 # The build is the debug-profile dev bundle (scripts/browser-dev-bundle
 # --webkit), the same one `just browser-build --webkit` and browser-daily use;
 # a download lands where that build would, in the build worktree's target/.
@@ -371,6 +375,161 @@ install_bundle() {
   fi
 }
 
+# ---- the Astrolabe relay (FORK(astrolabe)) ----------------------------------
+# The relay's three programs ride in the same browser-<sha> release
+# (fork-mac-build.yml's relay job) as astrolabe-macos-aarch64.tar.gz.
+# update_relay installs them into ~/.local/bin, the one folder the app's peer
+# check and relay autostart trust, once that release's commit is the one
+# daily-update took. Same attestation pins as the app. It never stops a relay:
+# while astrolabe-relay runs (it exits by itself after 10 idle minutes with no
+# session), the next check installs. Each program's old copy stays as
+# <name>.prev. A release without the tarball (one from before this, or one
+# whose relay build failed) leaves the installed relay alone.
+# Always returns 0, and is called as `update_relay … || true`, so set -e and
+# the ERR trap are off in here: a relay problem never fails the app's check.
+relay_asset=astrolabe-macos-aarch64.tar.gz
+relay_bins="astrolabe-relay astrolabe-ctl astrolabe-hook"
+relay_dir="$HOME/.local/bin"
+relay_installed_file="$state_dir/relay-installed"  # release SHA now in ~/.local/bin
+relay_skipped_file="$state_dir/relay-skipped"      # "<sha> <why>": not retried
+relay_refused_file="$state_dir/relay-refused"      # "<sha>": notified once; retried
+relay_workflow=".github/workflows/fork-astrolabe.yml"
+
+# Records a release whose relay can never install (no tarball, failed relay
+# tests, wrong contents), so later checks skip it. Notified once per commit
+# when $3 is set. Anything that may pass on a later try (the network, GitHub,
+# the attestation lookup) only logs, or uses relay_refused, and is retried.
+relay_skip() {
+  local sha=$1 why=$2
+  say "${sha:0:8}: relay not installed: $why"
+  if [[ "$(state_of "$relay_skipped_file")" != "$sha "* ]]; then
+    if [[ -n ${3:-} ]]; then notify "The Astrolabe relay from ${sha:0:8} was not installed: $why; see $log"; fi
+    printf '%s %s\n' "$sha" "$why" > "$relay_skipped_file"
+  fi
+}
+
+relay_refused() {
+  local sha=$1 why=$2
+  say "${sha:0:8}: relay not installed: $why; the next check tries again"
+  if [[ "$(state_of "$relay_refused_file")" != "$sha" ]]; then
+    notify "The Astrolabe relay from ${sha:0:8} was not installed: $why; see $log"
+    printf '%s\n' "$sha" > "$relay_refused_file"
+  fi
+}
+
+update_relay() {
+  local sha=$1 dir="$state_dir/relay-download" got want b runs line assets rc=0 moved='' backed='' fresh='' m
+  [[ $sha =~ ^[0-9a-f]{40}$ ]] || return 0
+  [[ "$(state_of "$relay_installed_file")" == "$sha" ]] && return 0
+  [[ "$(state_of "$relay_skipped_file")" == "$sha "* ]] && return 0
+  pgrep -x astrolabe-relay >/dev/null 2>&1 || rc=$?
+  if [[ $rc -ne 1 ]]; then
+    say "${sha:0:8}: the relay is running (or pgrep could not tell: exit $rc); its update waits for a check after it exits"
+    return 0
+  fi
+  # The relay's own tests on that push: none ran (no relay change), or all passed.
+  runs=$(gh api "repos/$repo_url_fork/actions/runs?head_sha=$sha&event=push&branch=master&per_page=100" --jq '.workflow_runs[] | "\(.path) \(.conclusion)"' 2>/dev/null || echo gh-failed)
+  if [[ $runs == *gh-failed* ]]; then say "${sha:0:8}: the GitHub API did not answer (runs); the relay waits for the next check"; return 0; fi
+  while IFS= read -r line; do
+    case $line in
+      "$relay_workflow success" | "$relay_workflow skipped" | "$relay_workflow neutral") ;;
+      "$relay_workflow failure" | "$relay_workflow cancelled" | "$relay_workflow timed_out")
+        relay_skip "$sha" "a run of $relay_workflow failed"; return 0 ;;
+      "$relay_workflow "*) say "${sha:0:8}: $relay_workflow has not finished; the relay waits for the next check"; return 0 ;;
+    esac
+  done <<<"$runs"
+  rm -rf "$dir"
+  mkdir -p "$dir" || return 0
+  if ! gh release download "browser-$sha" -R "$repo_url_fork" -p "$relay_asset" -D "$dir" >/dev/null 2>&1; then
+    rm -rf "$dir"
+    # Only a release that answers and lacks the tarball is skipped for good.
+    assets=$(gh release view "browser-$sha" -R "$repo_url_fork" --json assets --jq '.assets[].name' 2>/dev/null || echo gh-failed)
+    case $'\n'"$assets"$'\n' in
+      *$'\n'gh-failed$'\n'* | *$'\n'"$relay_asset"$'\n'*) say "${sha:0:8}: download of $relay_asset failed; the next check tries again" ;;
+      *) relay_skip "$sha" "browser-$sha has no $relay_asset" ;;
+    esac
+    return 0
+  fi
+  if ! verify_attested "$dir/$relay_asset" "$sha"; then
+    rm -rf "$dir"
+    relay_refused "$sha" "$relay_asset did not verify against fork-mac-build.yml's attestation"
+    return 0
+  fi
+  mkdir "$dir/x" || { say "${sha:0:8}: could not create $dir/x"; rm -rf "$dir"; return 0; }
+  # Three programs and the notices in one astrolabe/ folder, as publish checked.
+  got=$(tar -tzf "$dir/$relay_asset" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ' || true)
+  want="astrolabe/ astrolabe/THIRD-PARTY-NOTICES astrolabe/astrolabe-ctl astrolabe/astrolabe-hook astrolabe/astrolabe-relay "
+  if [[ $got != "$want" ]] || ! tar -xzf "$dir/$relay_asset" -C "$dir/x"; then
+    rm -rf "$dir"
+    relay_skip "$sha" "$relay_asset does not hold the three relay programs" notify
+    return 0
+  fi
+  for b in $relay_bins; do
+    got=$(file -b "$dir/x/astrolabe/$b" 2>/dev/null || true)
+    if [[ -L "$dir/x/astrolabe/$b" || $got != *"Mach-O 64-bit executable arm64"* ]] ||
+      ! codesign --verify --strict "$dir/x/astrolabe/$b" >/dev/null 2>&1; then
+      rm -rf "$dir"
+      relay_skip "$sha" "$b in $relay_asset is not a signed arm64 program" notify
+      return 0
+    fi
+  done
+  mkdir -p "$relay_dir" || { say "${sha:0:8}: could not create $relay_dir"; rm -rf "$dir"; return 0; }
+  # The installed copy becomes <name>.prev, unless it is the same program
+  # (most commits rebuild an unchanged relay): then .prev stays the real
+  # rollback target, as install.sh keeps it. Written beside and renamed, so a
+  # signed program is never rewritten in place.
+  for b in $relay_bins; do
+    if ! install -m 0755 "$dir/x/astrolabe/$b" "$relay_dir/$b.next"; then
+      say "${sha:0:8}: could not stage the relay in $relay_dir; it is unchanged"
+      for m in $relay_bins; do rm -f "$relay_dir/$m.next" "$relay_dir/$m.prev.next"; done
+      rm -rf "$dir"; return 0
+    fi
+    xattr -c "$relay_dir/$b.next" 2>/dev/null || true
+  done
+  # Every backup is staged before any .prev changes, so a failed copy leaves
+  # the old .prev files as they were.
+  for b in $relay_bins; do
+    [[ -e "$relay_dir/$b" ]] || fresh="$fresh $b"
+    if [[ -e "$relay_dir/$b" ]] && ! cmp -s "$relay_dir/$b" "$relay_dir/$b.next"; then
+      if ! cp -p "$relay_dir/$b" "$relay_dir/$b.prev.next"; then
+        say "${sha:0:8}: could not copy the old $b aside; the relay is unchanged"
+        for m in $relay_bins; do rm -f "$relay_dir/$m.next" "$relay_dir/$m.prev.next"; done
+        rm -rf "$dir"; return 0
+      fi
+      backed="$backed $b"
+    fi
+  done
+  # A relay started in the meantime still runs its old program (a rename
+  # never changes a running file); it picks the new one up at its next start.
+  for b in $relay_bins; do
+    case " $backed " in
+      *" $b "*) mv -f "$relay_dir/$b.prev.next" "$relay_dir/$b.prev" && mv -f "$relay_dir/$b.next" "$relay_dir/$b" && { moved="$moved $b"; continue; } ;;
+      *) mv -f "$relay_dir/$b.next" "$relay_dir/$b" && { moved="$moved $b"; continue; } ;;
+    esac
+    say "${sha:0:8}: could not move $b into $relay_dir; putting the old relay back"
+    # Only what this run backed up goes back; a program that was the same
+    # stayed the same, and one that was not there before is removed.
+    for m in $moved; do
+      case " $backed " in
+        *" $m "*) cp -p "$relay_dir/$m.prev" "$relay_dir/$m.next" && mv -f "$relay_dir/$m.next" "$relay_dir/$m" || say "could not put back $relay_dir/$m" ;;
+        *) case " $fresh " in *" $m "*) rm -f "$relay_dir/$m" ;; esac ;;
+      esac
+    done
+    for m in $relay_bins; do rm -f "$relay_dir/$m.next" "$relay_dir/$m.prev.next"; done
+    notify "The Astrolabe relay from ${sha:0:8} did not install; see $log"
+    rm -rf "$dir"; return 0
+  done
+  rm -rf "$dir"
+  printf '%s\n' "$sha" > "$relay_installed_file" || say "${sha:0:8}: could not record the relay in $relay_installed_file"
+  # The same record astrolabe/scripts/install.sh keeps.
+  line="$(date -u +%Y-%m-%dT%H:%M:%SZ) release rev=$sha"
+  for b in $relay_bins; do line="$line $b=$(shasum -a 256 "$relay_dir/$b" 2>/dev/null | cut -c1-64 || true)"; done
+  (umask 077 && mkdir -p "$HOME/.local/state/astrolabe" && printf '%s\n' "$line" >> "$HOME/.local/state/astrolabe/installed") ||
+    say "could not add to $HOME/.local/state/astrolabe/installed"
+  say "installed the Astrolabe relay from browser-${sha:0:8} into $relay_dir"
+  return 0
+}
+
 # The agent's copy follows the build worktree's script (takes effect on the next run).
 # Called right after the build worktree is checked out at a commit that passed
 # ci_passed, before any download or build: a release that fails a check or a
@@ -673,9 +832,10 @@ cmd_check_download_only() {
   say "download-only check (gh token: $token_source)"
   gate_release || rc=$?
   if [[ $rc -eq 2 ]]; then exit 2; fi
-  if [[ -n $gate_installed ]]; then stage_script "$gate_sha"; return 0; fi
+  if [[ -n $gate_installed ]]; then update_relay "$gate_sha" || true; stage_script "$gate_sha"; return 0; fi
   [[ $rc -eq 0 ]] || return 0
   sha=$gate_sha tag="browser-$gate_sha"
+  update_relay "$sha" || true
   if running "$daily"; then
     say "${sha:0:8} is ready; Herdr Browser is running, so the next check installs it"
     if [[ "$(state_of "$notified_file")" != "$sha" ]]; then
@@ -770,6 +930,7 @@ cmd_check() {
   else
     say "fork/master ${sha:0:8} already built"
   fi
+  update_relay "$sha" || true
   if [[ "$(state_of "$installed_file")" == "$sha" ]]; then return 0; fi
   if running "$daily"; then
     if auto_apply_ready "$sha"; then
@@ -932,6 +1093,8 @@ cmd_status() {
   echo "built:          $(cat "$built_file" 2>/dev/null || echo none)"
   echo "installed:      $(cat "$installed_file" 2>/dev/null || echo none) ($daily)"
   if running "$daily"; then echo "Herdr Browser:  running"; else echo "Herdr Browser:  not running"; fi
+  echo "relay:          $(cat "$relay_installed_file" 2>/dev/null || echo "none from a release") ($relay_dir)"
+  if [[ -f $relay_skipped_file ]]; then echo "  skipped:      $(cat "$relay_skipped_file")"; fi
   if launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then echo "agent:          loaded ($plist)"; else echo "agent:          not loaded"; fi
   echo "interval:       $(plist_interval)"
   echo "proxy:          $(plist_proxies)"

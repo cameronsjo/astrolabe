@@ -15,3 +15,9 @@ just build
 ```
 
 The relay serves the web pages from `web/dist` beside the source it was built from (build it with `bun run build` in `web/`). Set `ASTROLABE_WEB_DIR` to serve them from elsewhere.
+
+## Release and notices
+
+Each master commit's `browser-<sha>` release carries the three programs for Apple silicon as `astrolabe-macos-aarch64.tar.gz` (built by `.github/workflows/fork-mac-build.yml`, with its own build attestation). That build has no web pages: its relay serves the web chat only when `ASTROLABE_WEB_DIR` names a built `web/dist`.
+
+`THIRD-PARTY-NOTICES` lists the licenses of every crate the workspace pulls in and ships in that tarball. After a dependency change, run `just notices` (needs `cargo install --locked cargo-about --version 0.9.3 --features cli`) and commit the file; CI fails while it is stale.
