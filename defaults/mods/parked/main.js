@@ -39,12 +39,15 @@ function showLocalSpace() {
 
 function parked() {
   const shown = new Set(panes().map((p) => p.terminal).filter(Boolean));
-  return terminals()
+  const all = terminals();
+  const parents = new Set(all.map((t) => t.parent).filter(Boolean)); // FORK(parked-end): End's warning
+  return all
     .filter((t) => idOf(t) && local(idOf(t)) && (t.state ?? "live") === "live" && !shown.has(idOf(t)))
     .map((t) => ({
       id: idOf(t),
       program: t.program ?? null,
       status: t.status ?? null,
+      kids: parents.has(idOf(t)), // FORK(parked-end)
       label: t.name || t.template || t.title || t.program?.name || idOf(t),
       detail: [t.program?.name, tilde(t.cwd), t.parent ? `under ${t.parent}` : null].filter(Boolean).join("  ·  "),
     }));
@@ -156,7 +159,7 @@ export default class Parked extends View {
         .when(armed, (el) => el.border_color(t.blocked).text_color(t.blocked))
         .when(!armed, (el) => el.border_color(t.input).text_color(t.muted).hover((st) => st.text_color(t.foreground)))
         .on_click((_e, cx) => { cx.stop_propagation(); this.end(r, cx); })
-        .child(armed ? `End ${r.label}${r.status ? " and its sub-agents" : ""}? Click again` : "End");
+        .child(armed ? `End ${r.label}${r.kids ? " and its sub-agents" : ""}? Click again` : "End");
     };
 
     const row = (r, i) => {

@@ -3815,6 +3815,10 @@ test("astrolabe-agents tree.js: parkedCount counts what the parked list shows", 
   const { parked } = await load("parked", ["parked"], env);
   expect(parkedCount(terminals, panes)).toBe(parked().length);
   expect(parkedCount(terminals, panes)).toBe(3);
+  // FORK(parked-end): End warns about sub-agents only on a row that has them.
+  expect(parked().map((r: { id: string; kids: boolean }) => [r.id, r.kids])).toEqual([["t2", false], ["t5", false], ["t6", false]]);
+  const { parked: withKid } = await load("parked", ["parked"], { ...env, panes: () => [] });
+  expect(withKid().find((r: { id: string }) => r.id === "t1").kids).toBe(true);
   expect(parkedCount([], [])).toBe(0);
 });
 
@@ -3827,39 +3831,44 @@ test("parked-end: a parked idle shell ends once its time is up; agents, programs
   expect(limitMs({})).toBeNull();
   expect(limitMs(undefined)).toBeNull();
   const sh = { key: "shell", shell: true, agent: false };
+  const fg = { argv: ["-zsh"] };
   const terminals = [
-    { address: "t1", state: "live", pid: 11, status: null, program: sh },
-    { address: "t2", state: "live", pid: 12, status: null, program: sh },
+    { address: "t1", state: "live", pid: 11, status: null, program: sh, foreground: fg },
+    { address: "t2", state: "live", pid: 12, status: null, program: sh, foreground: fg },
     { address: "t3", state: "live", pid: 13, status: "idle", program: { key: "claude", shell: false, agent: true } },
-    { address: "t4", state: "live", pid: 14, parent: "t3", program: sh },
-    { address: "t5", state: "live", pid: 15, labels: { "herdr.pinned": "1" }, program: sh },
-    { address: "vps/t6", state: "live", pid: 16, program: sh },
-    { address: "t7", state: "finished", pid: 17, program: sh },
-    { address: "t8", state: "live", pid: 18, program: sh },
+    { address: "t4", state: "live", pid: 14, parent: "t3", program: sh, foreground: fg },
+    { address: "t5", state: "live", pid: 15, labels: { "herdr.pinned": "1" }, program: sh, foreground: fg },
+    { address: "vps/t6", state: "live", pid: 16, program: sh, foreground: fg },
+    { address: "t7", state: "finished", pid: 17, program: sh, foreground: fg },
+    { address: "t8", state: "live", pid: 18, program: sh, foreground: fg },
     // A dev server, an editor, an agent CLI that hasn't reported: not the shell itself.
     { address: "t9", state: "live", pid: 19, status: null, program: { key: "vite", shell: false, agent: false } },
     { address: "t10", state: "live", pid: 20, status: null },
+    // Core sent no foreground process: the shell can't be told from what runs in it.
+    { address: "t15", state: "live", pid: 25, status: null, program: sh },
     // A shell with a sub-agent: ending it would end the sub-agent too.
-    { address: "t11", state: "live", pid: 21, status: null, program: sh },
-    { address: "t12", state: "live", pid: 22, status: "working", parent: "t11", program: sh },
+    { address: "t11", state: "live", pid: 21, status: null, program: sh, foreground: fg },
+    { address: "t12", state: "live", pid: 22, status: "working", parent: "t11", program: sh, foreground: fg },
     // Shown as a replacement in a pane, and focused in a layout block.
-    { address: "t13", state: "live", pid: 23, status: null, program: sh },
-    { address: "t14", state: "live", pid: 24, status: null, program: sh },
+    { address: "t13", state: "live", pid: 23, status: null, program: sh, foreground: fg },
+    { address: "t14", state: "live", pid: 24, status: null, program: sh, foreground: fg },
   ];
   const panes = [{ pane: "p1", terminal: "t8" }];
   const focus = { terminal: "t14", shown: "t13" };
   // First look: every parked idle shell starts its clock now; nothing ends.
   const first = plan(terminals, panes, {}, 4 * H, 1000, focus);
-  expect(first).toEqual({ since: { t1: { at: 1000, pid: 11 }, t2: { at: 1000, pid: 12 } }, end: [] });
+  expect(first).toEqual({ since: { t1: { at: 1000, pid: 11 }, t2: { at: 1000, pid: 12 } }, end: [], parked: ["t1", "t2"] });
   // Four hours on: both end, and their clocks go.
-  expect(plan(terminals, panes, first.since, 4 * H, 1000 + 4 * H, focus)).toEqual({ since: {}, end: ["t1", "t2"] });
+  expect(plan(terminals, panes, first.since, 4 * H, 1000 + 4 * H, focus)).toEqual({ since: {}, end: ["t1", "t2"], parked: ["t1", "t2"] });
+  // Only one the last look also found parked may end; the other keeps its clock.
+  expect(plan(terminals, panes, first.since, 4 * H, 1000 + 4 * H, focus, new Set(["t2"]))).toEqual({ since: { t1: { at: 1000, pid: 11 } }, end: ["t2"], parked: ["t1", "t2"] });
   // A new process behind the same id (a new core reused t2) starts a fresh clock.
   const reused = terminals.map((t) => (t.address === "t2" ? { ...t, pid: 99 } : t));
-  expect(plan(reused, panes, first.since, 4 * H, 1000 + 4 * H, focus)).toEqual({ since: { t2: { at: 1000 + 4 * H, pid: 99 } }, end: ["t1"] });
+  expect(plan(reused, panes, first.since, 4 * H, 1000 + 4 * H, focus)).toEqual({ since: { t2: { at: 1000 + 4 * H, pid: 99 } }, end: ["t1"], parked: ["t1", "t2"] });
   // Given a pane, its clock goes; parked again, it starts over.
   expect(plan(terminals, [...panes, { pane: "p2", terminal: "t1" }], first.since, 4 * H, 2000, focus).since).toEqual({ t2: { at: 1000, pid: 12 } });
   // Off: no clocks, nothing ends.
-  expect(plan(terminals, panes, first.since, null, 1000 + 9 * H)).toEqual({ since: {}, end: [] });
+  expect(plan(terminals, panes, first.since, null, 1000 + 9 * H)).toEqual({ since: {}, end: [], parked: [] });
 });
 
 test("parked-end: a look drops a clock before ending it, so a second window's copy never ends it again", async () => {
@@ -3867,7 +3876,7 @@ test("parked-end: a look drops a clock before ending it, so a second window's co
   const calls: unknown[] = [];
   let live = true;
   const env = {
-    terminals: () => (live ? [{ address: "t1", state: "live", pid: 1, status: null, name: "scratch", program: { shell: true, agent: false } }] : []),
+    terminals: () => (live ? [{ address: "t1", state: "live", pid: 1, status: null, name: "scratch", program: { shell: true, agent: false }, foreground: { argv: ["bash"] } }] : []),
     panes: () => [],
     focused: () => null,
     notify: (n: unknown) => { calls.push(["notify", n]); },
@@ -3880,6 +3889,11 @@ test("parked-end: a look drops a clock before ending it, so a second window's co
   };
   const { ParkedEnd } = await load("parked-end", ["ParkedEnd"], env);
   const a = new ParkedEnd(), b = new ParkedEnd();
+  a.init({}, { timer: { every: () => {} } });
+  b.init({}, { timer: { every: () => {} } });
+  // A copy's first look never ends anything: the clock may be from before a restart.
+  a.tick();
+  expect(calls).toEqual([]);
   a.tick();
   // A notice says who ended it, then the kill, with the clock already gone.
   expect(calls).toEqual([
@@ -3887,6 +3901,7 @@ test("parked-end: a look drops a clock before ending it, so a second window's co
     ["terminal.kill", { terminal: "t1" }, {}],
   ]);
   // The other window looks before the kill lands: no clock, so it starts one and ends nothing.
+  b.tick();
   b.tick();
   expect(calls.length).toBe(2);
   live = false;
