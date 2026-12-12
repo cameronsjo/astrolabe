@@ -23,6 +23,9 @@ const MAX_BYTES: u64 = 512 * 1024;
 /// on every frame would otherwise fill the log.
 const QUIET: Duration = Duration::from_secs(10);
 
+/// A message longer than this is cut, with a note of how much was left out.
+const MAX_MESSAGE: usize = 4096;
+
 /// The most places `RECENT` remembers for `QUIET`.
 const RECENT_PLACES: usize = 8;
 
@@ -81,7 +84,17 @@ fn record(log: &Path, now: SystemTime, thread: &str, message: &str, place: &str,
         let _ = fs::remove_file(&old);
         let _ = fs::rename(log, &old);
     }
-    let text = entry(now, &escaped(thread), &escaped(message), &escaped(place), &backtrace());
+    let text = entry(now, &escaped(thread).replace('\n', "\\n"), &escaped(&cut(message)), &escaped(place).replace('\n', "\\n"), &backtrace());
+    // A panic before the app home exists (first start) still gets its entry.
+    if let Some(home) = log.parent()
+        && !home.exists()
+    {
+        let mut dir = fs::DirBuilder::new();
+        dir.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+        let _ = dir.create(home);
+    }
     let mut open = OpenOptions::new();
     open.create(true).append(true);
     #[cfg(unix)]
@@ -89,26 +102,37 @@ fn record(log: &Path, now: SystemTime, thread: &str, message: &str, place: &str,
     open.open(log).and_then(|mut f| f.write_all(text.as_bytes())).is_ok()
 }
 
+/// `message`, cut to `MAX_MESSAGE` bytes at a character boundary.
+fn cut(message: &str) -> String {
+    if message.len() <= MAX_MESSAGE {
+        return message.to_owned();
+    }
+    let end = (0..=MAX_MESSAGE).rev().find(|&i| message.is_char_boundary(i)).unwrap_or(0);
+    format!("{} ({} more bytes)", &message[..end], message.len() - end)
+}
+
 /// `text` with control characters (but newline and tab) and hidden or
 /// direction-changing characters written as `\u{..}`, so reading the log in a
 /// terminal shows the text as it was. Nothing is cut.
 fn escaped(text: &str) -> String {
-    let hidden = |c: char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    let hidden = |c: char| matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}');
     text.chars()
         .map(|c| if (c.is_control() && c != '\n' && c != '\t') || hidden(c) { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() })
         .collect()
 }
 
-/// One entry: a header line, the message, then the backtrace.
+/// One entry: a header line, the message indented, then the backtrace.
 fn entry(now: SystemTime, thread: &str, message: &str, place: &str, backtrace: &str) -> String {
     format!(
         "=== panic {} (herdr-app {}) on thread {thread} at {place}\n\
          If this thread is \"main\" and the panic was not caught, the app stopped here.\n\
-         {message}\n\
+         \x20 {message}\n\
          {}\n\n",
         utc(now),
         env!("CARGO_PKG_VERSION"),
         backtrace.trim_end(),
+        // Message lines are indented, so no line of one can pass for a header.
+        message = message.replace('\n', "\n  "),
     )
 }
 
@@ -152,7 +176,9 @@ mod tests {
         let text = entry(UNIX_EPOCH, "main", "boom", "src/x.rs:1:2", "  0: frame\n");
         assert!(text.starts_with("=== panic 1970-01-01 00:00:00 UTC (herdr-app "), "{text}");
         assert!(text.contains("on thread main at src/x.rs:1:2\n"), "{text}");
-        assert!(text.contains("\nboom\n  0: frame\n\n"), "{text}");
+        assert!(text.contains("\n  boom\n  0: frame\n\n"), "{text}");
+        let forged = entry(UNIX_EPOCH, "main", "x\n=== panic fake", "p", "");
+        assert_eq!(forged.lines().filter(|l| l.starts_with("===")).count(), 1, "{forged}");
     }
 
     // One test owns `RECENT`, so parallel tests can't race on it.
@@ -177,6 +203,19 @@ mod tests {
         assert!(record(&log, t0 + Duration::from_secs(60), "main", "fresh", "c.rs:3:3", String::new));
         assert!(fs::read_to_string(&log).unwrap().starts_with("=== panic"));
         assert_eq!(fs::metadata(log.with_extension("log.1")).unwrap().len(), MAX_BYTES + 1);
+
+        // A missing app home is made, so a first-start panic is kept.
+        let fresh = log.parent().unwrap().join("not-yet").join("crash.log");
+        assert!(record(&fresh, t0 + Duration::from_secs(90), "main", "early", "d.rs:4:4", String::new));
+        assert!(fs::read_to_string(&fresh).unwrap().contains("early"));
+    }
+
+    #[test]
+    fn cut_keeps_short_messages_and_cuts_long_ones_on_a_char_boundary() {
+        assert_eq!(cut("short"), "short");
+        let long = "é".repeat(MAX_MESSAGE);
+        let got = cut(&long);
+        assert!(got.ends_with(&format!(" ({} more bytes)", long.len() - MAX_MESSAGE)), "{}", &got[got.len() - 30..]);
     }
 
     #[test]
