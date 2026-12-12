@@ -1760,7 +1760,7 @@ define_class!(
             challenge: &NSURLAuthenticationChallenge,
             handler: &block2::DynBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>,
         ) {
-            reply::reply2("popup_auth_challenge", handler, |h| h.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut())), |handler| {
+            reply::reply2("popup_auth_challenge", handler, |h| h.call((NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge, std::ptr::null_mut())), |handler| {
                 handle_auth_challenge(web, challenge, handler, true, &self.ivars().parent_id);
             });
         }
@@ -1993,7 +1993,7 @@ define_class!(
             challenge: &NSURLAuthenticationChallenge,
             handler: &block2::DynBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>,
         ) {
-            reply::reply2("did_receive_auth_challenge", handler, |h| h.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut())), |handler| {
+            reply::reply2("did_receive_auth_challenge", handler, |h| h.call((NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge, std::ptr::null_mut())), |handler| {
                 let Ivars { id, generation, agent_profile } = self.ivars();
                 let allow_person_ui = is_person_page(id, *generation, *agent_profile);
                 handle_auth_challenge(web, challenge, handler, allow_person_ui, id);

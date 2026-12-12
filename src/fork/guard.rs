@@ -4,9 +4,9 @@
 //!
 //! Such a function is entered straight from Objective-C or C. A panic can't
 //! unwind through those frames, so without a guard it aborts the app. The guard
-//! catches it, logs one line naming the callback, and returns the callback's
-//! safe answer. The panic hook (`fork::crash`) has already written the message
-//! and backtrace to `crash.log`, so nothing about the bug is hidden.
+//! catches it, logs one line naming the callback and the panic's message, and
+//! returns the callback's safe answer. The panic hook (`fork::crash`, when
+//! present) also writes the backtrace to `crash.log`.
 //!
 //! Catching a panic can leave that callback's own state half-updated. That is
 //! the trade: one feature may misbehave until the app restarts, instead of the
@@ -18,10 +18,16 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 pub fn run<R>(name: &str, fallback: impl FnOnce() -> R, body: impl FnOnce() -> R) -> R {
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(value) => value,
-        Err(_) => {
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
             tracing::error!(
                 target: "herdr_app::guard",
-                "{name} panicked and was stopped there; the app goes on. crash.log has the panic and its backtrace."
+                "{name} panicked and was stopped there; the app goes on: {}",
+                crate::browser::log_safe(&message)
             );
             fallback()
         }
@@ -86,6 +92,28 @@ mod tests {
             }
         }
         assert!(seen >= 67, "found only {seen} native callbacks; did the files move?");
+    }
+
+    /// Every block a fork file hands to native code starts with a guard, unless
+    /// it is empty.
+    #[test]
+    fn every_block_handed_to_native_code_is_guarded() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let mut seen = 0;
+        for file in ["src/browser/webkit.rs", "src/browser/webkit_extensions.rs", "src/browser/view.rs", "src/fork/hardware.rs"] {
+            let text = std::fs::read_to_string(format!("{root}/{file}")).unwrap();
+            for (at, _) in text.match_indices("RcBlock::new(") {
+                let line = &text[at..text[at..].find('\n').map_or(text.len(), |n| at + n)];
+                if line.ends_with("{});") {
+                    continue;
+                }
+                let body = &text[at + line.len() + 1..];
+                let first = body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap();
+                seen += 1;
+                assert!(first.starts_with("guard::"), "{file}: a block handed to native code doesn't start with a guard (src/fork/guard.rs): {line}");
+            }
+        }
+        assert!(seen >= 13, "found only {seen} blocks; did the files move?");
     }
 
     #[test]

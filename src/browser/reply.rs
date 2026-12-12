@@ -4,10 +4,10 @@
 //! stops the app.
 //!
 //! So the guarded body gets a stand-in handler that passes the first answer on
-//! and drops any later one. If the body panics before answering, the guard
-//! answers with the callback's safe default (cancel, deny, an error). A stand-in
-//! the body kept for later (a sheet's answer) still works, and a late answer
-//! after the guard's default is dropped.
+//! and drops any later one. The safe default (cancel, deny, an error) is sent
+//! when the body panics before answering, and also when the last copy of the
+//! stand-in is released unanswered: a body that kept it for a sheet whose own
+//! code then panicked, or one that forgot to answer.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -17,6 +17,32 @@ use objc2::encode::EncodeArgument;
 
 use crate::fork::guard;
 
+/// The real handler, whether it was answered, and the default to send if not.
+struct Pending<F: ?Sized + 'static> {
+    callback: String,
+    original: RcBlock<F>,
+    answered: Cell<bool>,
+    fallback: Cell<Option<Box<dyn FnOnce(&DynBlock<F>)>>>,
+}
+
+impl<F: ?Sized + 'static> Pending<F> {
+    /// Sends the default unless an answer already went.
+    fn answer_default(&self, why: &str) {
+        if !self.answered.replace(true)
+            && let Some(fallback) = self.fallback.take()
+        {
+            tracing::warn!(target: "herdr_app::guard", "{}: {why}; WebKit got the safe default answer", self.callback);
+            fallback(&self.original);
+        }
+    }
+}
+
+impl<F: ?Sized + 'static> Drop for Pending<F> {
+    fn drop(&mut self) {
+        self.answer_default("the handler was released unanswered");
+    }
+}
+
 macro_rules! once_reply {
     ($(#[$doc:meta])* $name:ident $(, $arg:ident)*) => {
         $(#[$doc])*
@@ -24,29 +50,26 @@ macro_rules! once_reply {
         pub fn $name<$($arg: EncodeArgument + 'static),*>(
             callback: &str,
             handler: &DynBlock<dyn Fn($($arg),*)>,
-            fallback: impl FnOnce(&DynBlock<dyn Fn($($arg),*)>),
+            fallback: impl FnOnce(&DynBlock<dyn Fn($($arg),*)>) + 'static,
             body: impl FnOnce(&DynBlock<dyn Fn($($arg),*)>),
         ) {
-            let original = handler.copy();
-            let answered = Rc::new(Cell::new(false));
+            let pending = Rc::new(Pending {
+                callback: callback.to_owned(),
+                original: handler.copy(),
+                answered: Cell::new(false),
+                fallback: Cell::new(Some(Box::new(fallback))),
+            });
             let once = {
-                let (answered, original) = (answered.clone(), original.clone());
+                let pending = pending.clone();
                 RcBlock::new(move |$($arg: $arg),*| {
-                    if !answered.replace(true) {
-                        original.call(($($arg,)*));
+                    if !pending.answered.replace(true) {
+                        pending.original.call(($($arg,)*));
                     }
                 })
             };
-            guard::run(
-                callback,
-                || {
-                    if !answered.replace(true) {
-                        tracing::warn!(target: "herdr_app::guard", "{callback}: WebKit got the safe default answer");
-                        fallback(&original);
-                    }
-                },
-                || body(&once),
-            );
+            guard::run(callback, || pending.answer_default("the callback panicked"), || body(&once));
+            // `pending` lives on in `once` and any copy the body kept; the last
+            // one released sends the default if nothing answered.
         }
     };
 }
@@ -122,6 +145,23 @@ mod tests {
         assert!(got.borrow().is_empty());
         kept.borrow().as_ref().unwrap().call((5,));
         assert_eq!(*got.borrow(), [5]);
+    }
+
+    #[test]
+    fn a_body_that_never_answers_gets_the_default_when_it_returns() {
+        let (handler, got) = recorder();
+        reply1("t", &handler, |h| h.call((-1,)), |_| {});
+        assert_eq!(*got.borrow(), [-1]);
+    }
+
+    #[test]
+    fn a_kept_handler_released_unanswered_gets_the_default_then() {
+        let (handler, got) = recorder();
+        let kept = std::cell::RefCell::new(None);
+        reply1("t", &handler, |h| h.call((-1,)), |h| *kept.borrow_mut() = Some(h.copy()));
+        assert!(got.borrow().is_empty(), "answered while a copy was still kept");
+        kept.borrow_mut().take();
+        assert_eq!(*got.borrow(), [-1]);
     }
 
     #[test]
