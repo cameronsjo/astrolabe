@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keeps the everyday browser build (~/Applications/Herdr Browser.app, see
+# Keeps the everyday browser build (~/Applications/Astrolabe.app, see
 # scripts/browser-daily) on the newest fork/master. GitHub Actions builds it
 # (.github/workflows/fork-mac-build.yml); this downloads it.
 #
@@ -9,7 +9,7 @@
 #                          fork-mac-build.yml on master (gh attestation verify). No
 #                          release and no build running for it, or a download that
 #                          fails a check: build it here instead, in its own worktree
-#                          (on AC power). Herdr Browser not running: install it in
+#                          (on AC power). Astrolabe not running: install it in
 #                          place. Running: once the Mac has had no keyboard or
 #                          mouse input for 5 minutes (HERDR_DAILY_IDLE seconds),
 #                          quit it, install, and open it again (terminals keep
@@ -19,7 +19,7 @@
 #                          never restarts it.
 #   daily-update apply     put the built one in use now: quits Herdr and opens
 #                          it (scripts/browser-daily on; terminals keep running);
-#                          download-only: quits Herdr Browser, runs `check`,
+#                          download-only: quits Astrolabe, runs `check`,
 #                          and opens it again
 #   daily-update status    what is built, installed, and waiting
 #   daily-update install   add the launchd agent (a check every 15 minutes, or
@@ -369,9 +369,15 @@ install_bundle() {
     return 1
   fi
   rm -rf "$daily.prev"
+  # The pre-rename copy goes once Astrolabe.app is in place, unless it is
+  # still running: then the next check after it quits removes it.
   if [[ -d "$legacy_daily" ]]; then
-    rm -rf "$legacy_daily"
-    say "retired legacy $legacy_daily after installing $daily"
+    if running "$legacy_daily"; then
+      say "kept legacy $legacy_daily: it is running; the next check after it quits removes it"
+    else
+      rm -rf "$legacy_daily"
+      say "retired legacy $legacy_daily after installing $daily"
+    fi
   fi
   printf '%s\n' "$sha" > "$installed_file" || { say "${sha:0:8}: installed, but could not record it in $installed_file"; return 1; }
   say "installed ${sha:0:8} in $daily ($now signed)"
@@ -582,7 +588,7 @@ refuse() {
   say "${sha:0:8}: refused: $why"
   key="$sha $why"
   if [[ "$(state_of "$state_dir/refused")" != "$key" ]]; then
-    notify "Herdr Browser ${sha:0:8} was not installed: $why; see $log"
+    notify "Astrolabe ${sha:0:8} was not installed: $why; see $log"
     printf '%s\n' "$key" > "$state_dir/refused"
   fi
 }
@@ -629,7 +635,7 @@ token_refused() {
 token_error() {
   say "setup error: GitHub refused the token ($1). Renew the Keychain item $gh_token_item: docs/browser-dev.md § Another Mac"
   if [[ ! -f "$state_dir/token-refused" ]]; then
-    notify "Herdr Browser updates stopped: GitHub refused the token. Renew it (docs/browser-dev.md § Another Mac); see $log"
+    notify "Astrolabe updates stopped: GitHub refused the token. Renew it (docs/browser-dev.md § Another Mac); see $log"
     printf '%s\n' "$1" > "$state_dir/token-refused"
   fi
 }
@@ -842,9 +848,9 @@ cmd_check_download_only() {
   sha=$gate_sha tag="browser-$gate_sha"
   update_relay "$sha" || true
   if running "$daily"; then
-    say "${sha:0:8} is ready; Herdr Browser is running, so the next check installs it"
+    say "${sha:0:8} is ready; Astrolabe is running, so the next check installs it"
     if [[ "$(state_of "$notified_file")" != "$sha" ]]; then
-      notify "Herdr Browser ${sha:0:8} is ready; it installs at the first check after you quit Herdr Browser, or now with: bash $self apply (quits and reopens it)"
+      notify "Astrolabe ${sha:0:8} is ready; it installs at the first check after you quit Astrolabe, or now with: bash $self apply (quits and reopens it)"
       printf '%s\n' "$sha" > "$notified_file"
     fi
     return 0
@@ -939,13 +945,13 @@ cmd_check() {
   if [[ "$(state_of "$installed_file")" == "$sha" ]]; then return 0; fi
   if running "$daily"; then
     if auto_apply_ready "$sha"; then
-      say "${sha:0:8} built; Herdr Browser is running and the Mac has been idle ${idle_secs}s, so it restarts to install it"
+      say "${sha:0:8} built; Astrolabe is running and the Mac has been idle ${idle_secs}s, so it restarts to install it"
       restart_and_install "$sha"
       return 0
     fi
-    say "${sha:0:8} built; Herdr Browser is running, so it waits ($apply_wait_why)"
+    say "${sha:0:8} built; Astrolabe is running, so it waits ($apply_wait_why)"
     if [[ "$(state_of "$notified_file")" != "$sha" ]]; then
-      local when="when you quit Herdr Browser"
+      local when="when you quit Astrolabe"
       if [[ $apply_wait_why == "in use"* ]]; then when="once the Mac is idle $(describe_interval "$idle_min")"; fi
       notify "Build ${sha:0:8} is ready. It installs $when, or now with: bash $self apply (reopens Herdr; terminals keep running)"
       printf '%s\n' "$sha" > "$notified_file"
@@ -955,7 +961,7 @@ cmd_check() {
   fi
 }
 
-# Checkout mode's unattended restart. Restarting Herdr Browser costs little
+# Checkout mode's unattended restart. Restarting Astrolabe costs little
 # (terminals and agents live in herdr-core), so a check installs a new build
 # into a running app too, once nobody has touched the keyboard or mouse for
 # idle_min seconds. An idle time it cannot read never counts as idle.
@@ -984,7 +990,7 @@ auto_apply_ready() {
     apply_wait_why="in use: idle ${idle_secs}s of the ${idle_min}s it waits for"; return 1
   fi
 }
-# Quit Herdr Browser as a person would (AppleScript, by bundle path), wait for
+# Quit Astrolabe as a person would (AppleScript, by bundle path), wait for
 # it to go, install, and open it again whatever the install did. When it does
 # not quit in time, nothing is installed and the next check tries again.
 restart_and_install() {
@@ -997,7 +1003,7 @@ restart_and_install() {
     say "the quit request failed; waiting for it to quit anyway"
   while running "$daily" && (( waited < 10#$quit_wait )); do sleep 1; waited=$((waited + 1)); done
   if running "$daily"; then
-    say "${sha:0:8}: Herdr Browser did not quit within ${quit_wait}s (a dialog may be open); the next check tries again"
+    say "${sha:0:8}: Astrolabe did not quit within ${quit_wait}s (a dialog may be open); the next check tries again"
     return 0
   fi
   # Only a quit that happened uses up this build's one restart.
@@ -1009,17 +1015,17 @@ restart_and_install() {
   if [[ -d $daily ]]; then
     open "$daily" || say "could not open $daily again; open it yourself"
   else
-    say "no Herdr Browser at $daily to open"
+    say "no Astrolabe at $daily to open"
   fi
 }
 
-# Download-only `apply`: a check installs only while Herdr Browser is not
+# Download-only `apply`: a check installs only while Astrolabe is not
 # running. First the read-only half of that check (gate_release): with
-# nothing to install, Herdr Browser is left alone. Otherwise quit it (by its
+# nothing to install, Astrolabe is left alone. Otherwise quit it (by its
 # bundle path, through AppleScript, as a person would; terminals keep running
 # in herdr-core), wait for it to go, run the check, and open it again
 # whatever the check did. Exit: the check's status; 0 with nothing to
-# install; 2 when GitHub refuses the token; 1 when Herdr Browser does not
+# install; 2 when GitHub refuses the token; 1 when Astrolabe does not
 # quit in time (nothing installed).
 quit_wait=${HERDR_DAILY_QUIT_WAIT:-30}   # seconds to wait for it to quit
 cmd_apply_download_only() {
@@ -1032,13 +1038,13 @@ cmd_apply_download_only() {
   gate_release || rc=$?
   if [[ $rc -eq 2 ]]; then exit 2; fi
   if [[ $rc -ne 0 ]]; then
-    echo "nothing to install now (see $log); Herdr Browser left as it is"
+    echo "nothing to install now (see $log); Astrolabe left as it is"
     exit 0
   fi
   rc=0
   before=$(state_of "$installed_file")
   if running "$daily"; then
-    say "apply: quitting Herdr Browser to install browser-${gate_sha:0:8}"
+    say "apply: quitting Astrolabe to install browser-${gate_sha:0:8}"
     # `ignoring application responses`: send the quit and return at once, so
     # the bounded wait below is the only wait (a reply would otherwise be
     # awaited for AppleScript's default 120 seconds, e.g. behind a dialog).
@@ -1047,8 +1053,8 @@ cmd_apply_download_only() {
       say "apply: the quit request failed; waiting for it to quit anyway"
     while running "$daily" && (( waited < 10#$quit_wait )); do sleep 1; waited=$((waited + 1)); done
     if running "$daily"; then
-      echo "daily-update: Herdr Browser did not quit within ${quit_wait}s (a dialog may be open); nothing installed" >&2
-      say "apply: Herdr Browser did not quit within ${quit_wait}s; nothing installed"
+      echo "daily-update: Astrolabe did not quit within ${quit_wait}s (a dialog may be open); nothing installed" >&2
+      say "apply: Astrolabe did not quit within ${quit_wait}s; nothing installed"
       exit 1
     fi
   fi
@@ -1066,7 +1072,7 @@ cmd_apply_download_only() {
   if [[ -d $daily ]]; then
     open "$daily" || { echo "daily-update: could not open $daily" >&2; exit 1; }
   else
-    echo "daily-update: no Herdr Browser at $daily to open" >&2
+    echo "daily-update: no Astrolabe at $daily to open" >&2
   fi
   exit "$rc"
 }
@@ -1092,12 +1098,12 @@ cmd_status() {
     if [[ -e $auto_apply_off ]]; then echo "auto-apply:     off ($auto_apply_off exists)"
     else
       local idle; idle=$(hid_idle_secs)
-      echo "auto-apply:     on: restarts Herdr Browser for a new build after $(describe_interval "$idle_min") idle (now idle ${idle:-unknown} s)"
+      echo "auto-apply:     on: restarts Astrolabe for a new build after $(describe_interval "$idle_min") idle (now idle ${idle:-unknown} s)"
     fi
   fi
   echo "built:          $(cat "$built_file" 2>/dev/null || echo none)"
   echo "installed:      $(cat "$installed_file" 2>/dev/null || echo none) ($daily)"
-  if running "$daily"; then echo "Herdr Browser:  running"; else echo "Herdr Browser:  not running"; fi
+  if running "$daily"; then echo "Astrolabe:  running"; else echo "Astrolabe:  not running"; fi
   echo "relay:          $(cat "$relay_installed_file" 2>/dev/null || echo "none from a release") ($relay_dir)"
   if [[ -f $relay_skipped_file ]]; then echo "  skipped:      $(cat "$relay_skipped_file")"; fi
   if launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then echo "agent:          loaded ($plist)"; else echo "agent:          not loaded"; fi

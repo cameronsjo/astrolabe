@@ -14,7 +14,7 @@
 #                                           --data also deletes its browsing data
 #
 # `on` copies the bundle `just browser-build [--webkit]` made to
-# ~/Applications/Herdr Browser.app first, so later dev rebuilds never remove
+# ~/Applications/Astrolabe.app first, so later dev rebuilds never remove
 # the binary your everyday app runs from. Re-run `on` to take a newer build.
 # A WebKit bundle that daily-update downloaded from a signed release keeps its
 # Developer ID signature; any other WebKit bundle gets the everyday bundle id
