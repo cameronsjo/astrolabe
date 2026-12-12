@@ -152,7 +152,7 @@ function builtAndWaiting(): string {
   writeFileSync(join(app, "herdr"), "#!/bin/sh\n");
   writeFileSync(join(state, "built"), gatedSha + "\n");
   signStubs();
-  return join(home, "Applications/Herdr Browser.app");
+  return join(home, "Applications/Astrolabe.app");
 }
 
 function checkWith(env: Record<string, string>) {

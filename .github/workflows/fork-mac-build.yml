@@ -192,7 +192,7 @@ jobs:
       # Whether the certificate is set, as true/false; never the value.
       HAS_CERT: ${{ secrets.APPLE_CERTIFICATE_P12 != '' }}
       REQUIRE_DEVID: ${{ vars.FORK_REQUIRE_DEVID == 'true' }}
-      DAILY_ID: dev.herdr.app.browser-daily
+      DAILY_ID: com.artificermade.astrolabe
       TEAM: 5H883FMW6H
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -229,10 +229,21 @@ jobs:
           done < <(find "$APP" -type f -print0)
           [[ ${#machos[@]} -eq 1 && ${machos[0]} == "$APP/Contents/MacOS/$exe" ]] ||
             { echo "::error::expected one Mach-O, Contents/MacOS/$exe; got ${#machos[@]}: ${machos[*]}"; exit 1; }
-      # Info.plist is sealed by the signature, so the everyday copy's bundle id
-      # goes in before signing; daily-update then installs it unchanged.
-      - name: Set the everyday bundle id
-        run: /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $DAILY_ID" "$APP/Contents/Info.plist"
+      # Info.plist and executable name are sealed by the signature, so Astrolabe's
+      # permanent identity (com.artificermade.astrolabe, Astrolabe) goes in before
+      # signing; daily-update then installs it unchanged as ~/Applications/Astrolabe.app.
+      - name: Set the everyday Astrolabe identity
+        run: |
+          set -euo pipefail
+          exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")
+          if [[ $exe != "Astrolabe" ]]; then
+            mv "$APP/Contents/MacOS/$exe" "$APP/Contents/MacOS/Astrolabe"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable Astrolabe" "$APP/Contents/Info.plist"
+          fi
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $DAILY_ID" "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName Astrolabe" "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Astrolabe" "$APP/Contents/Info.plist" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Astrolabe" "$APP/Contents/Info.plist"
       - name: Sign
         id: sign
         env:
@@ -465,7 +476,7 @@ jobs:
           want="$base-fork-$(printf %06d "$GITHUB_RUN_NUMBER")"
           [[ $VERSION == "$want" ]] || { echo "::error::build reported version '$VERSION', not $want"; exit 1; }
           if [ "$SIGNED" = true ]; then
-            notes="The WebKit browser build of $GITHUB_SHA, for scripts/fork/daily-update. Developer ID signed, notarized and stapled, bundle id dev.herdr.app.browser-daily; daily-update installs it as is."
+            notes="Astrolabe WebKit build of $GITHUB_SHA, for scripts/fork/daily-update. Developer ID signed, notarized and stapled, bundle id com.artificermade.astrolabe; daily-update installs it as ~/Applications/Astrolabe.app."
           else
             notes="The WebKit browser build of $GITHUB_SHA, for scripts/fork/daily-update. Ad hoc signed; daily-update re-signs it on install."
           fi

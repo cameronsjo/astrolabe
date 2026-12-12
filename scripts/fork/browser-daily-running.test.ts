@@ -16,7 +16,7 @@ const pids: number[] = [];
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "bd-running-"));
-  exe = join(home, "Applications/Herdr Browser.app/Contents/MacOS/Herdr");
+  exe = join(home, "Applications/Astrolabe.app/Contents/MacOS/Astrolabe");
   mkdirSync(join(exe, ".."), { recursive: true });
 });
 

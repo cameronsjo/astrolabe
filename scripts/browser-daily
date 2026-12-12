@@ -26,8 +26,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-daily="$HOME/Applications/Herdr Browser.app"
-daily_id=dev.herdr.app.browser-daily
+daily="$HOME/Applications/Astrolabe.app"
+daily_id=com.artificermade.astrolabe
 stock="/Applications/Herdr.app"
 # The real home and core: none of the dev runner's overrides.
 unset HERDR_APP_HOME XDG_STATE_HOME HC_SESSION HERDR_APP_ID
@@ -43,7 +43,8 @@ run() {
 # Without lsof or ps the answer is unknown, and unknown must never read as
 # "not running": refuse.
 running() {
-  local exe="$1/Contents/MacOS/Herdr"
+  local exe="$1/Contents/MacOS/Astrolabe"
+  [ -e "$exe" ] || exe="$1/Contents/MacOS/Herdr"
   command -v lsof >/dev/null && command -v ps >/dev/null || { echo "browser-daily: lsof or ps not found; cannot tell whether the app runs" >&2; exit 2; }
   [ -n "$(lsof -t -a -d txt -- "$exe" 2>/dev/null || true)" ] && return 0
   ps -axo comm= | awk -v exe="$exe" '$0 == exe { found = 1 } END { exit !found }'

@@ -85,13 +85,14 @@ build_workflow=".github/workflows/fork-mac-build.yml"
 asset=herdr-browser-webkit.zip
 state_dir="$HOME/.local/share/herdr-fork"
 built_file="$state_dir/built"          # fork/master SHA of the last good build
-installed_file="$state_dir/installed"  # SHA now in ~/Applications/Herdr Browser.app
+installed_file="$state_dir/installed"  # SHA now in ~/Applications/Astrolabe.app
 notified_file="$state_dir/notified"    # SHA last announced as waiting
 lock_dir="$state_dir/lock"
 log="$HOME/Library/Logs/herdr-fork-daily.log"
 label=dev.herdr.fork.daily-update
 plist="$HOME/Library/LaunchAgents/$label.plist"
-daily="$HOME/Applications/Herdr Browser.app"
+daily="$HOME/Applications/Astrolabe.app"
+legacy_daily="$HOME/Applications/Herdr Browser.app"
 self="$state_dir/daily-update"
 default_interval=900                   # seconds between checks; HERDR_DAILY_INTERVAL at install
 
@@ -110,7 +111,8 @@ notify() { osascript -e 'on run argv' -e 'display notification (item 1 of argv) 
 # Without lsof or ps the answer is unknown, and unknown must never read as
 # "not running": refuse.
 running() {
-  local exe="$1/Contents/MacOS/Herdr"
+  local exe="$1/Contents/MacOS/Astrolabe"
+  [ -e "$exe" ] || exe="$1/Contents/MacOS/Herdr"
   command -v lsof >/dev/null && command -v ps >/dev/null || { echo "daily-update: lsof or ps not found; cannot tell whether the app runs" >&2; exit 2; }
   [ -n "$(lsof -t -a -d txt -- "$exe" 2>/dev/null || true)" ] && return 0
   ps -axo comm= | awk -v exe="$exe" '$0 == exe { found = 1 } END { exit !found }'
@@ -268,7 +270,7 @@ fetch_release() {
 # any reason other than not reaching Apple (devid_why says which). On rc 0,
 # devid_note is set when stapler could not reach Apple, for the caller to log.
 fork_team=5H883FMW6H
-daily_id=dev.herdr.app.browser-daily
+daily_id=com.artificermade.astrolabe
 devid_why=
 devid_note=
 genuine_devid() {
@@ -368,6 +370,10 @@ install_bundle() {
     return 1
   fi
   rm -rf "$daily.prev"
+  if [[ -d "$legacy_daily" ]]; then
+    rm -rf "$legacy_daily"
+    say "retired legacy $legacy_daily after installing $daily"
+  fi
   printf '%s\n' "$sha" > "$installed_file" || { say "${sha:0:8}: installed, but could not record it in $installed_file"; return 1; }
   say "installed ${sha:0:8} in $daily ($now signed)"
   if [[ $was != none && $was != "$now" ]]; then

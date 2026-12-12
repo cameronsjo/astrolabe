@@ -84,7 +84,7 @@ beforeEach(() => {
   state = join(home, ".local/share/herdr-fork");
   self = join(state, "daily-update");
   fixtures = join(dir, "fixtures");
-  daily = join(home, "Applications/Herdr Browser.app");
+  daily = join(home, "Applications/Astrolabe.app");
   for (const d of [join(home, ".cargo/bin"), join(home, "Library/Logs"), state, join(fixtures, "assets"), join(fixtures, "attested")]) mkdirSync(d, { recursive: true });
   copyFileSync(SCRIPT, self);
   chmodSync(self, 0o755);
