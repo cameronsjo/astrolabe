@@ -525,7 +525,7 @@ export default class Doc extends View {
   // A second Doc pane beside this one, on the same doc and agent: two docs side by side.
   // The split goes beside the focused pane, which is this one after the click that asked.
   openBeside(file) {
-    run("pane.split", { direction: "right", mod: "astrolabe-doc", props: { file, agent: this.agent, folder: this.folder, on: this.on } });
+    run("pane.split", { direction: "right", mod: "astrolabe-doc", props: { file, agent: this.agent, folder: this.folder, on: this.on, untrusted: this.untrusted } });
   }
 
   // The + button: the folder's docs, newest first; a pick opens in a tab of its own.

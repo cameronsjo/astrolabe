@@ -95,7 +95,9 @@ export async function scanAll(dirs, read, last, now, seen) {
     try {
       out.set(at.dir, rowsOf(await read(at.dir, at.waiting), at, now, seen));
     } catch {
-      if (last?.has(at.dir)) out.set(at.dir, last.get(at.dir));
+      // Keep the items, but who owns the folder comes from this scan: a second terminal naming it
+      // since the last read makes it nobody's.
+      if (last?.has(at.dir)) out.set(at.dir, last.get(at.dir).map((r) => ({ ...r, terminal: at.terminal, waiting: at.waiting })));
     }
   }
   // Forget lingering items whose folder is no longer listed.
