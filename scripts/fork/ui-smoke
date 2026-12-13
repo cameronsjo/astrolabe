@@ -205,6 +205,34 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $transcript.terminal ]] && break; sleep 
 [[ -s $transcript.terminal ]] || { failed=$((failed + 1)); printf 'setup timeline-label\tfailed\t\n' >>"$out/steps.tsv"; echo "timeline: the stand-in never labeled its terminal" >&2; }
 step timeline-pane pane.split "{\"direction\":\"right\",\"mod\":\"astrolabe-timeline\",\"props\":{\"agent\":\"$(cat "$transcript.terminal" 2>/dev/null)\"}}"
 
+# The Decisions pane on a card with a lead, bullets, a folded quote and a diagram.
+slate=$beta/.claude/decisions/ui-smoke
+mkdir -p "$slate"
+python3 - "$slate/slate.json" <<'PY'
+import json, sys
+context = "\n".join([
+    "Edits only save on export today, so **closing the tab loses work**. This picks how saving works.",
+    "",
+    "- **Autosave** writes a moment after you stop typing.",
+    "- **Explicit save** waits for you to press Save.",
+    "",
+    "> Settings file, section 4: every write goes through the export queue, which batches writes and holds them until the queue drains.",
+    "",
+    "```mermaid",
+    "flowchart LR",
+    "  A[You type] --> B[Pause] --> C[Saved]",
+    "```",
+    "",
+    "**If you skip:** nothing changes.",
+])
+json.dump({"title": "Two calls before the editor ships", "mode": "continue", "decisions": [
+    {"id": "saving", "issues": ["#124"], "title": "How should saving work?", "context": context, "options": [
+        {"id": "auto", "label": "Saves as you type", "recommended": True, "pros": ["Nothing lost on close"], "cons": ["More writes"]},
+        {"id": "manual", "label": "Save button", "pros": ["You choose when"], "cons": ["Easy to forget"]}]},
+    {"id": "name", "title": "What should it be called?", "context": "A short name.", "type": "text"}]}, open(sys.argv[1], "w"))
+PY
+step decisions-pane pane.split "{\"direction\":\"right\",\"mod\":\"decisions\",\"props\":{\"dir\":\"$slate\",\"run\":\"ui-smoke\"}}"
+
 app ls >"$out/ls.json" 2>&1 || true
 app status >"$out/status.json" 2>&1 || true
 

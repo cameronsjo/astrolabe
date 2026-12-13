@@ -3,6 +3,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { Slate, parseSlate, parseDir, clean, cleanBlock, OTHER_ID } from "../../defaults/mods/decisions/slate.js";
+import { cardParts, quotePreview, mermaidBlocks, forView, openableLink, DIAGRAM_ALT } from "../../defaults/mods/decisions/card-text.js";
 
 const DIR = "/home/me/repo/.claude/decisions/2026-11-16-db";
 const SPEC = {
@@ -120,7 +121,7 @@ function field() {
     fire(ev: string, cx: any) { handlers[ev]?.({}, cx); }, node: element() };
 }
 
-async function harness(dir: unknown, files: Record<string, string | null>, opts: { holdRead?: boolean; failRead?: boolean; holdWrite?: boolean; failWrite?: boolean; store?: Map<string, string>; run?: string | null } = {}) {
+async function harness(dir: unknown, files: Record<string, string | null>, opts: { holdRead?: boolean; failRead?: boolean; holdWrite?: boolean; failWrite?: boolean; store?: Map<string, string>; run?: string | null; mermaid?: (source: string) => Promise<string> } = {}) {
   let release = () => {};
   let releaseWrite = () => {};
   const writeGate = opts.holdWrite ? new Promise<void>((r) => { releaseWrite = r; }) : Promise.resolve();
@@ -130,7 +131,11 @@ async function harness(dir: unknown, files: Record<string, string | null>, opts:
   const store = opts.store ?? new Map<string, string>();
   const fields: any[] = [];
   const pending: Promise<unknown>[] = [];
+  const ran: [string, unknown][] = [];
+  const drew: string[] = [];
   const herdr = {
+    mermaidSvg: async (source: string) => { drew.push(source); return opts.mermaid ? opts.mermaid(source) : "<svg/>"; },
+    run: (name: string, args: unknown) => { ran.push([name, args]); },
     props: () => (dir === undefined ? { pane: "p1" } : { dir, ...(opts.run === null ? {} : { run: opts.run ?? "run-1" }) }),
     readTextFile: async (p: string) => { reads.push(p); await gate; if (opts.failRead) throw new Error("read failed"); return files[p] ?? null; },
     writeTextFile: async (p: string, text: string, expected: string | null) => {
@@ -149,12 +154,15 @@ async function harness(dir: unknown, files: Record<string, string | null>, opts:
     InputState: { new: () => { const f = field(); fields.push(f); return f; } },
     TextareaState: { new: () => { const f = field(); fields.push(f); return f; } },
     Input: { new: (f: any) => f.node }, Textarea: { new: (f: any) => f.node },
+    // A Markdown view: its text is its only child, so textOf reads what it would draw.
+    TextView: { markdown: (id: string, text: string) => element().id(id).child(text) },
   };
   const slate = await import("../../defaults/mods/decisions/slate.js");
+  const cardText = await import("../../defaults/mods/decisions/card-text.js");
   const localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) };
-  const scope = { ...herdr, ...gpui, ...slate, localStorage };
+  const scope = { ...herdr, ...gpui, ...slate, ...cardText, localStorage };
   const Decisions = new Function(...Object.keys(scope), `${source}\nreturn Decisions;`)(...Object.values(scope));
-  const cx: any = { timer: { after: (ms: number, fn: Function) => setTimeout(fn, 0) }, focus_handle: () => ({ focus() {} }), spawn: (fn: Function) => { pending.push(fn(cx)); }, notify() {}, stop_propagation() {} };
+  const cx: any = { timer: { after: (ms: number, fn: Function) => setTimeout(fn, 0) }, focus_handle: () => ({ focus() {} }), spawn: (fn: Function) => { pending.push(fn(cx)); }, sleep: async () => {}, notify() {}, stop_propagation() {} };
   const view = new Decisions();
   view.init({}, cx);
   await new Promise((r) => setTimeout(r, 0)); // the slate read; the focus loop never ends
@@ -165,7 +173,8 @@ async function harness(dir: unknown, files: Record<string, string | null>, opts:
     await n.click({}, cx);
   };
   const press = (key: string) => draw().key?.({ key, modifiers: {} }, cx);
-  return { view, cx, draw, click, press, reads, writes, store, fields, files, release: () => release(), releaseWrite: () => releaseWrite() };
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); };
+  return { view, cx, draw, click, press, reads, writes, store, fields, files, ran, drew, settle, release: () => release(), releaseWrite: () => releaseWrite() };
 }
 
 const files = () => ({ [`${DIR}/slate.json`]: JSON.stringify(SPEC), [`${DIR}/response.json`]: null as string | null });
@@ -398,4 +407,82 @@ test("every color the pane draws is one the host accepts, with a skipped card an
   expect(find(h.draw(), "set-aside")).toBeDefined(); // the review page's quiet button
   expect(colorsSeen).toContain("#00000000");
   for (const c of colorsSeen) expect(c).toMatch(HEX_COLOR);
+});
+
+// --- card text: Markdown, lead, folded quotes, diagrams ---
+
+test("cardParts takes a lead, folds quotes, and never splits a fence", () => {
+  const text = "Claude can **push unattended**.\n\n- one\n- two\n\n> The rule says this.\n> And this.\n\n```\n> not a quote\n```";
+  const parts = cardParts(text);
+  expect(parts.map((p) => p.kind)).toEqual(["lead", "md", "quote", "md"]);
+  expect(parts[0].text).toBe("Claude can **push unattended**.");
+  expect(parts[2].text).toBe("The rule says this.\nAnd this.");
+  expect(parts[3].text).toContain("> not a quote");
+});
+
+test("a one-paragraph card has no lead, and a list never leads", () => {
+  expect(cardParts("Just one paragraph.").map((p) => p.kind)).toEqual(["md"]);
+  expect(cardParts("- a\n- b\n\nmore").map((p) => p.kind)).toEqual(["md"]);
+  expect(cardParts("Lead.\n\nmore", { lead: false }).map((p) => p.kind)).toEqual(["md"]);
+});
+
+test("quotePreview is one short line without markup", () => {
+  expect(quotePreview("**Never** a standing grant:\na ready flip")).toBe("Never a standing grant: a ready flip");
+  expect([...quotePreview("x".repeat(200))].length).toBe(90);
+});
+
+test("forView shows an author's image as words and keeps code as written", () => {
+  const out = forView("see ![x](https://example.com/t.png) and `![y](z)`\n\n```\n![k](u)\n```");
+  expect(out).toContain("see \\![x](https://example.com/t.png)");
+  expect(out).toContain("`![y](z)`");
+  expect(out).toContain("\n![k](u)\n");
+});
+
+test("forView swaps a drawn diagram in, and says why one didn't draw", () => {
+  const text = "a\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n```mermaid\nbad\n```";
+  expect(mermaidBlocks(text)).toEqual(["flowchart LR\n  A --> B", "bad"]);
+  const out = forView(text, (src) => (src === "bad" ? { error: "Parse error\nat line 1" } : { url: "data:image/svg+xml;utf8,X" }));
+  expect(out).toContain(`![${DIAGRAM_ALT}](data:image/svg+xml;utf8,X)`);
+  expect(out).not.toContain("A --> B");
+  expect(out).toContain("```mermaid\nbad\n```");
+  expect(out).toContain("Diagram didn't draw: Parse error");
+  // Not drawn yet: the block stays code.
+  expect(forView(text)).toContain("A --> B");
+});
+
+test("only http(s) links open", () => {
+  expect(openableLink("https://github.com/x")).toBe("https://github.com/x");
+  for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "herdr://x", "not a url"]) expect(openableLink(bad)).toBeNull();
+});
+
+test("the pane draws a card's lead, folds its quote, and draws its diagram", async () => {
+  const spec = structuredClone(SPEC);
+  spec.decisions[0].context = "We need **one store**.\n\n> Quoted policy, word for word, and long.\n\n```mermaid\nflowchart LR\n  A --> B\n```";
+  const f = files();
+  f[`${DIR}/slate.json`] = JSON.stringify(spec);
+  const h = await harness(DIR, f, { mermaid: async () => "<svg>drawn</svg>" });
+  await h.settle();
+  expect(h.drew).toEqual(["flowchart LR\n  A --> B"]);
+  const shown = textOf(h.draw());
+  expect(shown).toContain("We need **one store**.");
+  expect(shown).toContain("Quoted policy, word for word, and long.");
+  expect(shown).toContain("Show");
+  expect(shown).toContain(`![${DIAGRAM_ALT}](data:image/svg+xml;utf8,`);
+  // Opening the quote shows it in full; the fold row then says Hide.
+  await h.click("ctx-db-1-fold");
+  expect(textOf(h.draw())).toContain("Hide");
+  await h.click("ctx-db-1-fold");
+  expect(textOf(h.draw())).toContain("Show");
+});
+
+test("a diagram that fails to draw keeps its text", async () => {
+  const spec = structuredClone(SPEC);
+  spec.decisions[0].context = "Lead.\n\n```mermaid\nnonsense\n```";
+  const f = files();
+  f[`${DIR}/slate.json`] = JSON.stringify(spec);
+  const h = await harness(DIR, f, { mermaid: async () => { throw new Error("Parse error"); } });
+  await h.settle();
+  const shown = textOf(h.draw());
+  expect(shown).toContain("nonsense");
+  expect(shown).toContain("Diagram didn't draw: Parse error");
 });

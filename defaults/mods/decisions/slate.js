@@ -39,7 +39,7 @@ export const SLATE_MAX = {
   frames: 6,
   title: 200,
   intro: 1200,
-  context: 2000,
+  context: 6000, // Markdown, and room for a diagram or two
   label: 160,
   point: 240,
   points: 20,
