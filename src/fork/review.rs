@@ -300,8 +300,11 @@ fn absolute(s: &str) -> Option<PathBuf> {
     // Checked as text, so the shared cases pass on Windows too
     // (`Path::is_absolute` says no to `/tmp/x` there). `\` counts as a
     // separator for `..` because Windows reads it as one.
+    let rest = s.strip_prefix('/')?;
+    // A second separator up front is a network share on Windows.
+    let share = rest.starts_with(['/', '\\']);
     let dotdot = s.split(['/', '\\']).any(|c| c == "..");
-    (s.starts_with('/') && !dotdot).then(|| PathBuf::from(s))
+    (!share && !dotdot).then(|| PathBuf::from(s))
 }
 
 #[cfg(test)]
@@ -311,7 +314,7 @@ mod tests {
     use std::path::Path;
 
     /// How many shared cases there are, so one can't stop running unnoticed.
-    const CASES: usize = 51;
+    const CASES: usize = 52;
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/review-items/cases")

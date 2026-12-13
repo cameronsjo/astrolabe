@@ -32,7 +32,7 @@ Each item is one folder inside it, named by the item's `id`. The app follows the
 | `kind` | string | `plan`, `slate`, `findings`, `risk`, `handoff` |
 | `run` | string | `[A-Za-z0-9_-]`, 1 to 64; a fresh nonce for each item |
 | `title` | string | 1 to 200 characters, not blank, none of them hidden (below); shown trimmed |
-| `file` | string | absolute path starting with `/`, validated as text; no `..` segment, split on `/` or `\`; none hidden, at most 4096 bytes |
+| `file` | string | absolute path starting with `/`, validated as text; no `..` segment, split on `/` or `\`; no second separator right after the first (a network share on Windows); none hidden, at most 4096 bytes |
 | `sha` | string | SHA-256 of `file` when raised, lowercase hex |
 | `urgency` | string | `blocking`, `soon`, `fyi` |
 | `raised_ms` | int | ms since the Unix epoch |
