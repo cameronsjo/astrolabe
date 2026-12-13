@@ -56,6 +56,25 @@ pub fn manifest_url(root: Option<&Path>, upstream: String) -> String {
     }
 }
 
+/// Where a release's notes (`changelog.md`) are: beside the fork's tarball
+/// when [`enabled`] (`fork-mac-build.yml` uploads it there,
+/// `scripts/fork/release-notes` writes it), else upstream's URL. `None` for a
+/// fork release URL of another shape: no notes then, never upstream's.
+pub fn notes_url(root: Option<&Path>, release_url: &str, upstream: String) -> Option<String> {
+    if !enabled(root) {
+        return Some(upstream);
+    }
+    fork_notes_url(release_url)
+}
+
+fn fork_notes_url(release_url: &str) -> Option<String> {
+    let prefix = MANIFEST_URL.strip_suffix("app-latest/latest.json")?;
+    let (dir, file) = release_url.strip_prefix(prefix)?.split_once('/')?;
+    let sha = dir.strip_prefix("browser-")?;
+    (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) && file == "herdr-browser-webkit.tar.gz")
+        .then(|| format!("{prefix}{dir}/changelog.md"))
+}
+
 fn bundle_id(root: &Path) -> Option<String> {
     let out = std::process::Command::new("/usr/libexec/PlistBuddy")
         .args(["-c", "Print :CFBundleIdentifier"])
@@ -190,5 +209,32 @@ mod tests {
         // No bundle (a source build, Linux, tests): upstream's URL, no check.
         assert_eq!(manifest_url(None, "u".into()), "u");
         assert!(check_download(None, Path::new("/nonexistent")).is_ok());
+        assert_eq!(notes_url(None, "x", "u".into()).as_deref(), Some("u"));
+    }
+
+    #[test]
+    fn notes_sit_beside_the_fork_tarball() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let base = "https://github.com/cameronsjo/herdr-app/releases/download";
+        assert_eq!(
+            fork_notes_url(&format!("{base}/browser-{sha}/herdr-browser-webkit.tar.gz")),
+            Some(format!("{base}/browser-{sha}/changelog.md"))
+        );
+        for bad in [
+            format!("https://example.com/browser-{sha}/herdr-browser-webkit.tar.gz"),
+            format!("{base}/browser-{sha}/other.tar.gz"),
+            format!("{base}/browser-{sha}/x/herdr-browser-webkit.tar.gz"),
+            format!("{base}/browser-xyz/herdr-browser-webkit.tar.gz"),
+            format!("{base}/app-latest/herdr-browser-webkit.tar.gz"),
+        ] {
+            assert_eq!(fork_notes_url(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_mac_build_uploads_the_notes_it_names() {
+        let yml = include_str!("../../.github/workflows/fork-mac-build.yml");
+        assert!(yml.contains("scripts/fork/release-notes \"$want\" \"$GITHUB_SHA\" > dist/changelog.md"));
+        assert!(yml.contains("files+=(dist/changelog.md)"));
     }
 }

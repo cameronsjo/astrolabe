@@ -504,6 +504,14 @@ jobs:
             cat dist/app-latest.json
             files+=(dist/app-latest.json)
             notes="$notes $want; herdr-browser-webkit.tar.gz and app-latest.json are for the app's built-in updater."
+            # The notes the app's What's new shows for this build. Optional:
+            # a failure here never holds up the build.
+            if REPO=$GITHUB_REPOSITORY scripts/fork/release-notes "$want" "$GITHUB_SHA" > dist/changelog.md; then
+              files+=(dist/changelog.md)
+              notes="$notes changelog.md: this build's release notes, for the app's What's new."
+            else
+              echo "::warning::no changelog.md: scripts/fork/release-notes failed"
+            fi
           fi
           if [ -n "${CORE_VERSION:-}" ]; then
             files+=(dist/herdr-core-macos-aarch64.tar.gz dist/herdr-core-macos-aarch64.tar.gz.sha256
