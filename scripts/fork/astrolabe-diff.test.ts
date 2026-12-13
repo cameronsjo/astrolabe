@@ -312,10 +312,12 @@ test("astrolabe-diff: a nested repo's agent gets no note, against real git", asy
       git(dir, ["add", "a.ts"]); git(dir, ["commit", "-q", "-m", "base"]);
     }
     mkdirSync(join(root, "src"));
-    const panes = [{ pane: "p1", branch: "auth-fix", cwd: join(root, "src") }, { pane: "p9", branch: "auth-fix", cwd: nested }];
+    // Folders as git spells them (forward slashes on Windows), as the pane's own root is.
+    const top = git(root, ["rev-parse", "--show-toplevel"]).stdout.trim();
+    const panes = [{ pane: "p1", branch: "auth-fix", cwd: `${top}/src` }, { pane: "p9", branch: "auth-fix", cwd: `${top}/vendor/lib` }];
     const p = await pane({ agents: [agent("t1", "p1", "tabB", "idle"), agent("t9", "p9", "tabA", "idle")], panes, tab: "tabA",
       exec: (cmd, args, opts) => cmd === "git" ? git(opts.cwd, args) : undefined });
-    showing(p.view); p.view.pr = null; p.view.root = root;
+    showing(p.view); p.view.pr = null; p.view.root = top;
     const note: any = { id: 1, path: "a.ts", line: 1, side: "new", text: "x", sent: false, target: p.view.targetKey() };
     p.view.send(review.noteMessage(note, null), [note], p.cx);
     await p.settle();
