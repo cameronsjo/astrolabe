@@ -678,7 +678,7 @@ export default class Asks extends View {
       .child(words)
       .when(Boolean(chip), (el) => el.child(div().flex_none().px(8).rounded(RADIUS.pill).border_1().border_color(t.border).text_size(TEXT.meta).text_color(t.muted).child(chip)))
       .when(r.state === "open" || r.state === "superseded", (el) => el.child(this.reviewVerbEl(t, r)))
-      .when(done && canClear(r), (el) => el.child(this.reviewClear(t, r)));
+      .when(canClear(r), (el) => el.child(this.reviewClear(t, r)));
   }
 
   // Opens the item: a handoff resumes (an answer); anything else opens its file in the Doc pane

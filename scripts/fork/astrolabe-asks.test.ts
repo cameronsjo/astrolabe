@@ -556,12 +556,13 @@ test("review items: closed and refused rows go, a delivered one lingers as Sent,
 test("review items: a folder that can't be read keeps its last rows; a folder gone is forgotten", async () => {
   const seen = new Map([["/gone\nx", 1]]);
   const good = { rows: [{ id: "a", state: "open", kind: "plan", ask: "approval", urgency: "soon", title: "A", raisedMs: 1 }] };
-  const dirs = [{ dir: "/ok", terminal: "t1", waiting: true }, { dir: "/bad", terminal: "t2", waiting: true }];
-  const last = new Map([["/bad", [{ key: "/bad\nold" }]]]);
+  // Since the last read a second terminal named /bad, so it has no owner now.
+  const dirs = [{ dir: "/ok", terminal: "t1", waiting: true }, { dir: "/bad", terminal: null, waiting: false }];
+  const last = new Map([["/bad", [{ key: "/bad\nold", terminal: "t2", waiting: true }]]]);
   const read = async (dir: string) => { if (dir === "/bad") throw new Error("no"); return good; };
   const out = await RV.scanAll(dirs, read, last, 5, seen);
   expect(out.get("/ok")?.map((r: any) => r.id)).toEqual(["a"]);
-  expect(out.get("/bad")).toEqual([{ key: "/bad\nold" }]);
+  expect(out.get("/bad")).toEqual([{ key: "/bad\nold", terminal: null, waiting: false }]);
   expect(seen.has("/gone\nx")).toBe(false);
 });
 
@@ -641,6 +642,8 @@ test("review items: the panel never hides what can time out behind a tab, and op
   const doc = await readFile(here("mods/astrolabe-doc/main.js"), "utf8");
   expect(doc).toContain('read.text.replace(/!(?=\\[)/g, "!\\u2060")');
   expect(doc).toContain("if (this.untrusted) view = view.raw_html(false);");
+  // Open beside keeps it untrusted.
+  expect(doc).toContain("on: this.on, untrusted: this.untrusted } });");
 });
 
 test("review items: what can time out unseen counts under every tab, so a tab's count is what it shows", () => {

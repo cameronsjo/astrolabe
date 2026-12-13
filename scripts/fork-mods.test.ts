@@ -5843,7 +5843,7 @@ test("astrolabe-doc: show() opens the next doc in Read, in a tab, and drops the 
   // Open beside splits a second Doc pane on the same doc and agent.
   Object.assign(view, { agent: "t9", folder: "/r", on: null });
   view.openBeside("/r/a.md");
-  expect(ran).toEqual([{ command: "pane.split", args: { direction: "right", mod: "astrolabe-doc", props: { file: "/r/a.md", agent: "t9", folder: "/r", on: null } } }]);
+  expect(ran).toEqual([{ command: "pane.split", args: { direction: "right", mod: "astrolabe-doc", props: { file: "/r/a.md", agent: "t9", folder: "/r", on: null, untrusted: false } } }]);
   // The rail folds away and stays folded for this pane; a new view reads the same choice.
   expect(view.railOpen).toBe(true);
   view.toggleRail(cx);
