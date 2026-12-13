@@ -99,6 +99,20 @@ test("astrolabe-diff: the owner is an agent on the branch in this repo and machi
   expect(review.ownerAgent(agents, panes, "auth-fix", "tabB", null, null)).toBeNull();
 });
 
+// CAM-2644: a nested repo under the compared repo's folder, on a branch of the same name, is other work.
+test("astrolabe-diff: the owner's folder must have this repo's git root, not a nested repo's", () => {
+  const panes = [{ pane: "p1", branch: "auth-fix", cwd: "/repo/src" }, { pane: "p9", branch: "auth-fix", cwd: "/repo/vendor/lib" }];
+  const agents = [agent("t1", "p1", "tabB", "idle"), agent("t9", "p9", "tabA", "idle")];
+  const roots: Record<string, string | null> = { "/repo/src": "/repo", "/repo/vendor/lib": "/repo/vendor/lib" };
+  expect(review.ownerFolders(agents, panes, "auth-fix", "/repo", null)).toEqual(["/repo/src", "/repo/vendor/lib"]);
+  // The nested repo's agent is in this tab, so it won by tab before the root counted.
+  expect(review.ownerAgent(agents, panes, "auth-fix", "tabA", "/repo", null, (cwd: string) => roots[cwd])?.address).toBe("t1");
+  expect(review.ownerAgent(agents.slice(1), panes, "auth-fix", "tabA", "/repo", null, (cwd: string) => roots[cwd])).toBeNull();
+  // A root that couldn't be read never counts; one not read yet does (render's provisional name).
+  expect(review.ownerAgent(agents, panes, "auth-fix", "tabB", "/repo", null, () => null)).toBeNull();
+  expect(review.ownerAgent(agents, panes, "auth-fix", "tabA", "/repo", null)?.address).toBe("t9");
+});
+
 test("astrolabe-diff: a note goes only to an agent at its prompt, never one asking a question", () => {
   expect(review.sendBlock(null)).toMatch(/No agent/);
   expect(review.sendBlock(agent("t1", "p1", "a", "blocked"))).toMatch(/waiting on you/);
@@ -183,7 +197,7 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   for (const word of ["approve", "astrolabe-needs-you", "herdr-native", "send_key", "\"approval\""]) expect(`${word}: ${main.toLowerCase().includes(word.toLowerCase())}`).toBe(`${word}: false`);
 });
 
-type Scene = { agents?: any[]; panes?: any[]; tab?: string; props?: any; exec?: (cmd: string, args: string[]) => any };
+type Scene = { agents?: any[]; panes?: any[]; tab?: string; props?: any; exec?: (cmd: string, args: string[], opts?: any) => any };
 
 // main.js with stand-ins: every element is a no-op chain; exec, hc and run record their calls.
 async function pane(scene: Scene) {
@@ -196,7 +210,7 @@ async function pane(scene: Scene) {
     View: class {}, div: el, v_flex: el, h_flex: el, Input: { new: el }, Scrollbar: { vertical: el }, v_virtual_list: el,
     InputState: { new: () => ({ on() {}, set_value() {}, value: () => "", focus() {} }) },
     agents: () => scene.agents ?? [], panes: () => scene.panes ?? [], focused: () => ({ tab: scene.tab ?? "tabA", pane: null }),
-    exec: async (cmd: string, args: string[]) => { calls.exec.push([cmd, ...args]); return (scene.exec?.(cmd, args)) ?? { code: 0, stdout: "", stderr: "" }; },
+    exec: async (cmd: string, args: string[], opts?: any) => { calls.exec.push([cmd, ...args]); return (scene.exec?.(cmd, args, opts)) ?? { code: 0, stdout: "", stderr: "" }; },
     hc: async (args: string[]) => { calls.hc.push(args); return { code: 0, stdout: "", stderr: "" }; },
     run: (c: string, a: any) => { calls.run.push([c, a]); return null; },
     shared: (k: string) => sharedState[k] ?? null, setShared: (k: string, v: unknown) => { sharedState[k] = v; return null; },
@@ -220,11 +234,17 @@ function showing(view: any, p = pr()) {
   });
 }
 
+// git rev-parse --show-toplevel answered by folder; anything else falls through to the default.
+const topLevel = (roots: Record<string, string>) => (cmd: string, args: string[], opts?: any) =>
+  cmd === "git" && args.slice(-2).join(" ") === "rev-parse --show-toplevel"
+    ? (opts?.cwd in roots ? { code: 0, stdout: roots[opts.cwd] + "\n", stderr: "" } : { code: 128, stdout: "", stderr: "fatal: not a git repository" })
+    : undefined;
+
 test("astrolabe-diff: Send goes to the idle owner, as fixed words, and never to a blocked one", async () => {
   const panes = [{ pane: "p1", branch: "auth-fix", cwd: "/repo" }];
   const note = { id: 1, path: "src/a.ts", line: 92, side: "new", text: "What if the refresh throws?", sent: false };
 
-  const blocked = await pane({ agents: [agent("t1", "p1", "tabA", "blocked")], panes });
+  const blocked = await pane({ agents: [agent("t1", "p1", "tabA", "blocked")], panes, exec: topLevel({ "/repo": "/repo" }) });
   showing(blocked.view); blocked.view.pr = null;
   (note as any).target = blocked.view.targetKey();
   blocked.view.send(review.noteMessage(note, null), [note], blocked.cx);
@@ -233,13 +253,96 @@ test("astrolabe-diff: Send goes to the idle owner, as fixed words, and never to 
   expect(note.sent).toBe(false);
   expect(blocked.view.status).toMatch(/waiting on you/);
 
-  const idle = await pane({ agents: [agent("t1", "p1", "tabA", "idle")], panes });
+  const idle = await pane({ agents: [agent("t1", "p1", "tabA", "idle")], panes, exec: topLevel({ "/repo": "/repo" }) });
   showing(idle.view); idle.view.pr = null;
   (note as any).target = idle.view.targetKey();
   idle.view.send(review.noteMessage(note, null), [note], idle.cx);
   await idle.settle();
   expect(idle.calls.hc).toEqual([["send", "t1", "Review note, src/a.ts line 92: What if the refresh throws?"]]);
   expect(note.sent).toBe(true);
+});
+
+test("astrolabe-diff: Send skips an agent in a nested repo on the same branch name; the real owner gets the note", async () => {
+  const panes = [{ pane: "p1", branch: "auth-fix", cwd: "/repo/src" }, { pane: "p9", branch: "auth-fix", cwd: "/repo/vendor/lib" }];
+  const roots = { "/repo/src": "/repo", "/repo/vendor/lib": "/repo/vendor/lib" };
+  const mk = () => ({ id: 1, path: "src/a.ts", line: 3, side: "new", text: "Check this", sent: false } as any);
+
+  // The nested repo's agent sits in the focused tab; the real owner is in another.
+  const p = await pane({ agents: [agent("t1", "p1", "tabB", "idle"), agent("t9", "p9", "tabA", "idle")], panes, tab: "tabA", exec: topLevel(roots) });
+  showing(p.view); p.view.pr = null;
+  const note = mk(); note.target = p.view.targetKey();
+  p.view.send(review.noteMessage(note, null), [note], p.cx);
+  await p.settle();
+  expect(p.calls.hc).toEqual([["send", "t1", "Review note, src/a.ts line 3: Check this"]]);
+  expect(note.sent).toBe(true);
+  // Each root is read in that folder with READ: the folder's git config is an agent's to write.
+  const reads = p.calls.exec.filter((c: any[]) => c.slice(-2).join(" ") === "rev-parse --show-toplevel");
+  expect(reads.length).toBe(2);
+  for (const c of reads) expect(c).toEqual(expect.arrayContaining(["--no-replace-objects", "core.fsmonitor=false", "protocol.allow=never", "credential.helper="]));
+  // Render now names the real owner, from the roots Send read, with no git call of its own.
+  expect(p.view.owner()?.address).toBe("t1");
+
+  // With only the nested repo's agent on that branch name, no note goes anywhere.
+  const q = await pane({ agents: [agent("t9", "p9", "tabA", "idle")], panes, tab: "tabA", exec: topLevel(roots) });
+  showing(q.view); q.view.pr = null;
+  const other = mk(); other.target = q.view.targetKey();
+  q.view.send(review.noteMessage(other, null), [other], q.cx);
+  await q.settle();
+  expect(q.calls.hc).toEqual([]);
+  expect(other.sent).toBe(false);
+  expect(q.view.status).toMatch(/No agent here has this branch checked out/);
+});
+
+test("astrolabe-diff: a busy nested repo's agent in this tab doesn't keep Send off for the idle owner", async () => {
+  const panes = [{ pane: "p1", branch: "auth-fix", cwd: "/repo/src" }, { pane: "p9", branch: "auth-fix", cwd: "/repo/vendor/lib" }];
+  const roots = { "/repo/src": "/repo", "/repo/vendor/lib": "/repo/vendor/lib" };
+  for (const status of ["working", "blocked"]) {
+    const p = await pane({ agents: [agent("t1", "p1", "tabB", "idle"), agent("t9", "p9", "tabA", status)], panes, tab: "tabA", exec: topLevel(roots) });
+    showing(p.view); p.view.pr = null;
+    // Before any root is read, Send is on and names no agent: the click decides.
+    expect(p.view.sendGate()).toEqual({ owner: null, block: null });
+    const note: any = { id: 1, path: "src/a.ts", line: 3, side: "new", text: "Check this", sent: false, target: p.view.targetKey() };
+    p.view.send(review.noteMessage(note, null), [note], p.cx);
+    await p.settle();
+    expect(p.calls.hc).toEqual([["send", "t1", "Review note, src/a.ts line 3: Check this"]]);
+    // With the roots read, the gate names the real owner.
+    expect(p.view.sendGate().owner?.address).toBe("t1");
+    expect(p.view.sendGate().block).toBeNull();
+  }
+});
+
+test("astrolabe-diff: a nested repo's agent gets no note, against real git", async () => {
+  const { mkdtempSync, writeFileSync, mkdirSync, rmSync, realpathSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "astrolabe-diff-nest-")));
+  const nested = join(root, "vendor", "lib");
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: join(root, "no-global"), GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  const git = (cwd: string, args: string[]) => {
+    const r = Bun.spawnSync(["git", ...args], { cwd, env });
+    return { code: r.exitCode, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+  };
+  try {
+    for (const dir of [root, nested]) {
+      mkdirSync(dir, { recursive: true });
+      git(dir, ["init", "-q", "-b", "auth-fix"]);
+      writeFileSync(join(dir, "a.ts"), "one\n");
+      git(dir, ["add", "a.ts"]); git(dir, ["commit", "-q", "-m", "base"]);
+    }
+    mkdirSync(join(root, "src"));
+    // Folders as git spells them (forward slashes on Windows), as the pane's own root is.
+    const top = git(root, ["rev-parse", "--show-toplevel"]).stdout.trim();
+    const panes = [{ pane: "p1", branch: "auth-fix", cwd: `${top}/src` }, { pane: "p9", branch: "auth-fix", cwd: `${top}/vendor/lib` }];
+    const p = await pane({ agents: [agent("t1", "p1", "tabB", "idle"), agent("t9", "p9", "tabA", "idle")], panes, tab: "tabA",
+      exec: (cmd, args, opts) => cmd === "git" ? git(opts.cwd, args) : undefined });
+    showing(p.view); p.view.pr = null; p.view.root = top;
+    const note: any = { id: 1, path: "a.ts", line: 1, side: "new", text: "x", sent: false, target: p.view.targetKey() };
+    p.view.send(review.noteMessage(note, null), [note], p.cx);
+    await p.settle();
+    expect(p.calls.hc.map((c: any[]) => c[1])).toEqual(["t1"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("astrolabe-diff: a note written on other work is never sent, nor offered in the batch", async () => {
