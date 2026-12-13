@@ -52,7 +52,7 @@ A folder is raised once: `item.json` is never rewritten. To ask again, the sessi
   "choice": "approve_notes", "notes": [{ "quote": "three times", "text": "Once." }] }
 ```
 
-`choice` is one of `approve`, `approve_notes`, `feedback` (plans, findings, risk) or `answer` (a slate, whose picks go in `slate` with the Decisions pane's response shape). The session checks `choice` before it acts; the folder rules above check only `run` and `sha`.
+`choice` is one of `approve`, `approve_notes`, `feedback` (plans, findings, risk), `answer` (a slate, whose picks go in `slate` with the Decisions pane's response shape) or `resume` (a handoff: pick the work up; to drop it, close the item instead). The session checks `choice` before it acts; the folder rules above check only `run` and `sha`.
 
 - `response.json` and `closed.json` are created once and never replaced, as the Decisions pane does today. The app writes a temporary file with an unpredictable name, created with `O_EXCL | O_NOFOLLOW` in the item folder, then links it into place and removes the temporary name; on any failure it removes the temporary file. It opens the item folder once (`O_DIRECTORY | O_NOFOLLOW`) and does the create, link and remove relative to that handle, so the folder can't be swapped for a symlink in between. A half-written answer never appears, and a planted symlink is never written through.
 - An answer counts only when its `run` and `sha` match the item. An answer given on an older version of the file never approves a newer one.
