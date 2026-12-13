@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "run": "r_8f2c",
+  "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "choice": "approve_notes",
+  "notes": [
+    {
+      "quote": "three times",
+      "text": "Once."
+    }
+  ]
+}

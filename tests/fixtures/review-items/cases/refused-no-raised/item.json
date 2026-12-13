@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "id": "retry-plan",
+  "kind": "plan",
+  "run": "r_8f2c",
+  "title": "Retry the token refresh",
+  "file": "/work/app/docs/plans/retry.md",
+  "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "urgency": "blocking",
+  "expires_ms": 9000,
+  "cwd": "/work/app"
+}

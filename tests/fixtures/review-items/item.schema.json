@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "review-item.v1",
+  "title": "Review item (item.json), contract v1",
+  "description": "See docs/fork/review-items.md. Three rules this schema can't state: `id` equals the item's folder name, `expires_ms` is greater than `raised_ms`, and a title holds no tag characters (U+E0000 to U+E007F). The cases in cases/ cover them.",
+  "type": "object",
+  "required": [
+    "v",
+    "id",
+    "kind",
+    "run",
+    "title",
+    "file",
+    "sha",
+    "urgency",
+    "raised_ms"
+  ],
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]{1,64}$"
+    },
+    "kind": {
+      "enum": [
+        "plan",
+        "slate",
+        "findings",
+        "risk",
+        "handoff"
+      ]
+    },
+    "run": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^(?![\\s\\S]*[\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\ufeff])[\\s\\S]*\\S"
+    },
+    "file": {
+      "type": "string",
+      "pattern": "^/(?!([\\s\\S]*/)?\\.\\.(/|$))",
+      "maxLength": 4096
+    },
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "urgency": {
+      "enum": [
+        "blocking",
+        "soon",
+        "fyi"
+      ]
+    },
+    "raised_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "expires_ms": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "cwd": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^/(?!([\\s\\S]*/)?\\.\\.(/|$))",
+      "maxLength": 4096
+    }
+  }
+}
