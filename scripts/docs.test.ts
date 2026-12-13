@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { checkExample, checkMarkdown, commandPage, type Reference } from "./docs";
+import { readFileSync } from "node:fs";
+import { checkExample, checkMarkdown, cheatSheet, commandPage, endsTerminals, firstSentence, SHEET_CAP, type Reference } from "./docs";
 
 const ref: Reference = {
   help: "Usage:\n  herdr-app status\n  herdr-app ls\n  herdr-app do <command> [args]\n  herdr-app commands\n  herdr-app --skill\n  herdr-app --version\n",
@@ -50,3 +51,50 @@ test("command reference comes from the catalog", () => {
   expect(checkMarkdown("docs/commands.md", page, ref)).toEqual([]);
 });
 
+
+// FORK(cheatsheet): the short sheet agents read instead of AGENTS.md (CAM-3026).
+describe("cheat sheet", () => {
+  const commands = [
+    { name: "pane.split", about: "Split a pane (default: the focused one). More text.", args: [{ name: "direction", required: true }, { name: "pane", required: false }] },
+    { name: "tab.close", about: "Close a tab and end its terminals.", args: [] },
+    { name: "terminal.kill", about: "End a terminal and its sub-agents. Spare branches.", args: [{ name: "terminal", required: true }] },
+    { name: "tab.move", about: "Move a tab.", args: [] },
+  ];
+
+  test("one line per action with required args starred and the first sentence", () => {
+    const sheet = cheatSheet(commands);
+    expect(sheet).toContain("pane.split direction* pane - Split a pane (default: the focused one)\n");
+    expect(sheet).toContain("tab.move - Move a tab\n");
+  });
+
+  test("marks only the actions that end terminals", () => {
+    expect(commands.filter(endsTerminals).map(c => c.name)).toEqual(["tab.close", "terminal.kill"]);
+    const lines = cheatSheet(commands).split("\n");
+    expect(lines.filter(l => l.endsWith("**ENDS TERMINALS**")).map(l => l.split(" ")[0])).toEqual(["tab.close", "terminal.kill"]);
+  });
+
+  test("first sentence ignores stops inside brackets and backticks, and shortens long ones", () => {
+    expect(firstSentence("Do (a. b) then `c. d`. Next.")).toBe("Do (a. b) then `c. d`");
+    expect(firstSentence("word ".repeat(40), 50).length).toBeLessThanOrEqual(50);
+  });
+
+  // The shipped file against the command table in docs/commands.md, which docs-check keeps equal to the binary's table.
+  const shipped = readFileSync("defaults/COMMANDS.md", "utf8");
+  const names = [...readFileSync("docs/commands.md", "utf8").matchAll(/^## `([^`]+)`$/gm)].map(m => m[1]);
+
+  test("the shipped sheet names every command", () => {
+    expect(names.length).toBeGreaterThan(100);
+    const lines = new Set(shipped.split("\n").map(l => l.split(" ")[0]));
+    expect(names.filter(n => !lines.has(n))).toEqual([]);
+  });
+
+  test("the shipped sheet marks the commands that close or kill", () => {
+    for (const name of ["tab.close", "space.close", "pane.close", "terminal.kill"]) {
+      expect(shipped.split("\n").find(l => l.startsWith(name + " "))).toEndWith("**ENDS TERMINALS**");
+    }
+  });
+
+  test("the shipped sheet stays under the size cap", () => {
+    expect(Buffer.byteLength(shipped)).toBeLessThanOrEqual(SHEET_CAP);
+  });
+});

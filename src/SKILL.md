@@ -14,6 +14,8 @@ herdr-app status      # current layout, focus, overlays, zoom and file/mod error
 herdr-app commands    # available commands, arguments and descriptions
 ```
 
+For everyday control of tabs, panes, spaces and terminals, read `~/.config/herdr-app/COMMANDS.md` (or `$HERDR_APP_HOME/COMMANDS.md`): one line per action with its arguments, about 2k tokens. The actions that kill terminals are marked. You do not need AGENTS.md for this. <!-- FORK(cheatsheet) -->
+
 `ls` and `status` talk to the running window, not a new app. `commands`
 prints the built-in command list even without an open window. Do not launch bare
 `herdr-app` to inspect it: that opens or raises the window. Do not stop,
@@ -161,7 +163,8 @@ always follows the sub-agent tree. Both walks stop at children with a pane or a
 
 ## Customize layouts, keys, or mods
 
-First read `~/.config/herdr-app/AGENTS.md` (or `$HERDR_APP_HOME/AGENTS.md` if
+<!-- FORK(cheatsheet): AGENTS.md is for writing mods, layouts, keys and settings only; window control reads COMMANDS.md. -->
+To write one of these, first read `~/.config/herdr-app/AGENTS.md` (or `$HERDR_APP_HOME/AGENTS.md` if
 set). It is the installed guide to settings, layouts, commands and mods.
 Read the generated `.d.ts` files beside it for full API details; do not edit
 those files or the generated guide. The app rewrites them on start.

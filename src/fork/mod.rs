@@ -18,6 +18,7 @@ pub mod hardware;
 pub mod harness_alerts;
 pub mod attention;
 pub mod bold;
+pub mod commands_sheet; // FORK(cheatsheet)
 pub mod crash;
 pub mod frame_names;
 pub mod guard;
