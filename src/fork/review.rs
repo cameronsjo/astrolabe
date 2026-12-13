@@ -247,7 +247,7 @@ pub fn state(
     State::Open
 }
 
-fn is_id(s: &str) -> bool {
+pub(super) fn is_id(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -293,7 +293,7 @@ fn hidden(c: char) -> bool {
 }
 
 /// An absolute path with no `..` and no [`hidden`] characters.
-fn absolute(s: &str) -> Option<PathBuf> {
+pub(super) fn absolute(s: &str) -> Option<PathBuf> {
     if s.len() > PATH_BYTES || s.chars().any(hidden) {
         return None;
     }

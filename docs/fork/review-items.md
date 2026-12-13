@@ -83,6 +83,8 @@ Labels and folders are written by other processes, so a reader:
 - reads at most 64 KiB of `item.json` or an answer file, and 1 MiB of `file`;
 - lists at most 64 items per `review_dir`.
 
+`src/fork/review_folder.rs` is the app's reader. It lists only folders named like an id and stops after 1024 entries. A `response.json` or `closed.json` that is there but can't be read (a FIFO, a symlink, too big, not UTF-8) counts as there and not this item's, so the item is `stuck`; an unreadable `delivered.json` counts as absent. A `file` that isn't a regular file or is longer than 1 MiB counts as gone, so the item is `superseded`. Paths in v1 are Unix paths. A Windows path (`C:\...`) is refused; a `/...` path on Windows resolves against the current drive. A later version names a Windows form.
+
 ## Changing the contract
 
 Bump `v`, add cases, and change the writer in the same week. A case is a folder in `cases/` with `item.json`, any answer files, and `case.json`:

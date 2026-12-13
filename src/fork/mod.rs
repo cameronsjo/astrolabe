@@ -27,6 +27,8 @@ pub mod proxy;
 // Not wired yet: the review-item follower and panes use it next (docs/fork/review-items.md).
 #[allow(dead_code)]
 pub mod review;
+#[allow(dead_code)]
+pub mod review_folder;
 pub mod session_timeline;
 pub mod session_timeline_view;
 pub mod spaces;
