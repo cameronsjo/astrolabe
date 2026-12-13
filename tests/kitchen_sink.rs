@@ -368,6 +368,9 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("exec", json!({ "code": 0, "stdout": "ok\n", "stderr": "" })),
         ("hc", json!({ "code": 0, "stdout": "0.1.22\n", "stderr": "" })),
         ("mermaidSvg", json!("<svg/>")), // FORK(mermaid): the fork-only call in defaults/herdr.d.ts
+        ("reviewItems", json!({ "rows": [], "more": false })), // FORK(review-items)
+        ("reviewFile", json!({ "text": "# Plan\n", "sha": "0" })), // FORK(review-items)
+        ("reviewAnswer", Value::Null), // FORK(review-items)
         ("readTextFile", json!("{}")),
         ("writeTextFile", Value::Null),
         ("knownAgents", json!([])),
