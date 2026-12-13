@@ -13,7 +13,7 @@
 //! refuses what doesn't fit the contract instead of guessing, and every
 //! string it keeps is display text, never markup or a command.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::Value;
 
@@ -297,14 +297,16 @@ fn absolute(s: &str) -> Option<PathBuf> {
     if s.len() > PATH_BYTES || s.chars().any(hidden) {
         return None;
     }
-    let p = Path::new(s);
-    (p.is_absolute() && !p.components().any(|c| c == Component::ParentDir)).then(|| p.to_path_buf())
+    // Checked as text, the same on every platform, so the shared cases pass
+    // on Windows too. `Path::is_absolute` says no to `/tmp/x` there.
+    (s.starts_with('/') && !s.split('/').any(|c| c == "..")).then(|| PathBuf::from(s))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::Path;
 
     /// How many shared cases there are, so one can't stop running unnoticed.
     const CASES: usize = 50;
