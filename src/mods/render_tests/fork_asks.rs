@@ -17,16 +17,17 @@ const ROWS: &str = "setShared('astrolabe.asks', { at: 1, failure: null, \
 // The relay's file read, with nothing waiting (CAM-2541): only then may Asks say all clear.
 const NO_RELAY: &str = "setShared('astrolabe.state', { pendingCount: 0, unreadable: false, needsYou: [], forms: [] });";
 
-/// The panel: the count, the chips that have rows (no Factory 0), a row per ask with Open where
+/// The panel: the count, the tabs that have rows (the three questions: a PR and held launches are
+/// Approval, a staged script is Hands; no Taste 0), a row per ask with Open where
 /// there is somewhere to go, and one quiet line per source that could not be read.
 #[gpui::test]
 fn the_panel_lists_the_asks_with_chips_and_notes(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, ROWS, astrolabe_layout);
-    for want in ["Needs you", "3 things", "All 3", "PRs 1", "Scripts 1", "Pull request", "#212 review is clean", "o/r · from auth-fix", "Review diff", "rotate-token.sh", "Read and run", "asks-open-00000000000000d4", "Scripts are not listed: the desk could not be read."] {
+    for want in ["Needs you", "3 things", "All 3", "Approval 2", "Hands 1", "Pull request", "#212 review is clean", "o/r · from auth-fix", "Review diff", "rotate-token.sh", "Read and run", "asks-open-00000000000000d4", "Scripts are not listed: the desk could not be read."] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
-    assert!(!tree.contains("Factory 0") && !tree.contains("Factory orders"), "nothing unbuilt is drawn: {tree}");
+    assert!(!tree.contains("Taste 0") && !tree.contains("Factory orders"), "a tab with no rows isn't drawn: {tree}");
     // Every row has a verb (CAM-2797): held launches open the desk.
     assert!(tree.contains("asks-open-00000000000003f2") && tree.contains("Open the desk"), "{tree}");
     assert!(!tree.contains("Nothing is waiting on you."), "{tree}");

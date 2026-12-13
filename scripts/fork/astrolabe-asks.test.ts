@@ -5,6 +5,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as R from "../../defaults/mods/astrolabe-asks/rows.js";
+import * as RV from "../../defaults/mods/astrolabe-needs-you/reviews.js";
 import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const here = (p: string) => new URL(`../../defaults/${p}`, import.meta.url);
@@ -70,9 +71,11 @@ test("astrolabe-asks: forgectl's answer parses to rows, one per key, and anythin
   expect(R.parseAttention("")).toBeNull();
 });
 
-test("astrolabe-asks: every chip counts the rows it shows, and the button's count is All's", () => {
+test("astrolabe-asks: every tab counts the rows it shows, and the button's count is All's", () => {
   const rows = R.asksFrom(R.parseAttention(answer([pr(1), pr(2), desk(3), desk(4), desk(5), { key: key(6), kind: "ask", text: "x" }]))!.raw);
-  expect(R.chipCounts(rows)).toEqual({ all: 6, pr: 2, factory: 0, script: 3 });
+  // The tabs are the three questions: a PR is a yes or no, a staged script needs the person's
+  // hands, a desk question is a judgment call.
+  expect(R.chipCounts(rows)).toEqual({ all: 6, approval: 2, taste: 1, hands: 3 });
   for (const c of R.CHIPS) expect(R.filterRows(rows, c.id).length).toBe(R.chipCounts(rows)[c.id]);
   // Buttons name the outcome, never a bare "Open" (CAM-2797), and every row has one.
   expect(R.rowVerb({ open: { kind: "script" } })).toBe("Read and run");
@@ -88,16 +91,16 @@ test("astrolabe-asks: every chip counts the rows it shows, and the button's coun
   expect(R.deskTab([{ id: "l1", machine: null }, { id: "l2", machine: null, active: true }])?.space).toBe("l2");
   expect(R.deskTab([{ id: "r", machine: "box", active: true }])).toBeNull();
   expect(R.deskTab(null)).toBeNull();
-  // All counts the relay's approvals and forms too, so it matches the heading.
-  expect(R.chipCounts([{ group: "script" }], 1)).toEqual({ all: 2, pr: 0, factory: 0, script: 1 });
-  // Drawn chips: All and the ones with rows; Factory 0 is left out.
-  expect(R.chipsShown(R.chipCounts(rows)).map((c) => `${c.label} ${c.n}`)).toEqual(["All 6", "PRs 2", "Scripts 3"]);
-  // No chips when none would narrow the list: one script and nothing else, or nothing at all.
-  expect(R.chipsShown({ all: 1, pr: 0, factory: 0, script: 1 })).toEqual([]);
-  expect(R.chipsShown({ all: 0, pr: 0, factory: 0, script: 0 })).toEqual([]);
-  // One chip still narrows when other rows (an ask, a held drain) list under All only.
-  expect(R.chipsShown({ all: 2, pr: 0, factory: 0, script: 1 }).map((c) => c.id)).toEqual(["all", "script"]);
-  expect(R.CHIPS.map((c) => c.label)).toEqual(["All", "PRs", "Factory", "Scripts"]);
+  // A row with no question (the relay's unreadable-file line) lists under every tab.
+  expect(R.chipCounts([{ ask: "hands" }, {}])).toEqual({ all: 2, approval: 1, taste: 1, hands: 2 });
+  // Drawn tabs: All and the ones with rows.
+  expect(R.chipsShown(R.chipCounts(rows)).map((c) => `${c.label} ${c.n}`)).toEqual(["All 6", "Approval 2", "Taste 1", "Hands 3"]);
+  // No tabs when none would narrow the list: one script and nothing else, or nothing at all.
+  expect(R.chipsShown({ all: 1, approval: 0, taste: 0, hands: 1 })).toEqual([]);
+  expect(R.chipsShown({ all: 0, approval: 0, taste: 0, hands: 0 })).toEqual([]);
+  expect(R.CHIPS.map((c) => c.label)).toEqual(["All", "Approval", "Taste", "Hands"]);
+  // Each question keeps its Linear label's color.
+  expect(R.CHIPS.map((c) => c.color ?? null)).toEqual([null, "#EB5757", "#BB87FC", "#F2994A"]);
   expect(R.moreLine(rows.slice(R.FIRST_ROWS))).toBe("1 more: 1 other");
   expect(R.moreLine(rows.slice(1))).toBe("5 more: 1 PR, 3 scripts, 1 other");
   expect(R.moreLine([])).toBe("");
@@ -266,9 +269,14 @@ test("astrolabe-asks: an approval is drawn only as the native card, named by id,
   const rows = await readFile(here("mods/astrolabe-asks/rows.js"), "utf8");
   expect(src).toContain("approvalCard(a.id)");
   expect(src.match(/approvalCard\(/g)?.length).toBe(1);
-  for (const word of ["astrolabeResolve", "option_label", "astrolabe-ctl", "operator.sock", "\"approve\"", "\"deny\""]) {
+  for (const word of ["astrolabeResolve", "option_label", "astrolabe-ctl", "operator.sock", "\"deny\""]) {
     expect(`${word}: ${src.includes(word) || rows.includes(word)}`).toBe(`${word}: false`);
   }
+  // FORK(review-items): "approve" appears once, as a review item's answer, written by reviewAnswer
+  // into the session's own folder (docs/fork/review-items.md). Never a relay approval.
+  expect(rows.includes("\"approve\"")).toBe(false);
+  expect(src.match(/"approve"/g)?.length).toBe(1);
+  expect(src).toContain('this.answerReview(r, "response", { choice: "approve" }, cx)');
   // A form's Open is the needs-you copy's command, which checks the session against its own read.
   expect(src).toContain("run(`astrolabe-needs-you.form:${f.session}`)");
 });
@@ -449,7 +457,7 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
   const published: Record<string, any> = {};
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
     agents: () => herdrAgents, layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? { raw, count: R.asksFrom(raw).length } : undefined),
-    setShared: (k: string, v: unknown) => { published[k] = v; }, setBadge: () => null, notify: () => null, props: () => ({ background: true }),
+    setShared: (k: string, v: unknown) => { published[k] = v; }, setBadge: () => null, notify: () => null, props: () => ({ background: true }), openCount: RV.openCount,
   });
   const c = new NeedsYou();
   c.role = "background";
@@ -462,6 +470,17 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
   // Two approvals, one form, two waiting agents, three forgectl rows.
   expect(n).toBe(8);
   expect(R.waitingRows(state, []).map((r) => r.open)).toEqual([{ kind: "pane", pane: "p1" }, { kind: "pane", terminal: "t4" }]);
+  // FORK(review-items): the review items waiting on the person count once, on both sides.
+  const reviews = [
+    { key: "/r\na", dir: "/r", terminal: "t1", waiting: true, id: "a", state: "open", kind: "plan", ask: "approval", urgency: "blocking", title: "A", file: "/r/a.md", raisedMs: 1, expiresMs: null },
+    { key: "/r\nb", dir: "/r", terminal: "t1", waiting: true, id: "b", state: "answered", kind: "slate", ask: "taste", urgency: "soon", title: "B", file: "/r/b.md", raisedMs: 2, expiresMs: null },
+  ];
+  c.reviews = reviews;
+  c.published = null;
+  c.publish();
+  expect(published["astrolabe.state"].pendingCount).toBe(R.inboxCount(R.relayAsks(state), R.waitingRows(state, []), R.asksFrom(raw), R.reviewRows({ rows: reviews })));
+  expect(published["astrolabe.state"].pendingCount).toBe(9);
+  c.reviews = [];
   // Off the astrolabe layout the needs-you pane is the list, with no forgectl rows in it.
   tree.children = [];
   c.published = null;
@@ -475,7 +494,7 @@ test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait,
   let tree: any = { id: "root", children: [{ id: "asks-dock", content: { mod: "astrolabe-asks" } }] };
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
     agents: () => [], layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? { count: 2 } : undefined),
-    run: (c: string, a: unknown) => runs.push([c, a]), notify: (n: unknown) => toasts.push(n),
+    run: (c: string, a: unknown) => runs.push([c, a]), notify: (n: unknown) => toasts.push(n), openCount: RV.openCount,
   });
   const c = new NeedsYou();
   c.raw = "{}";
@@ -487,4 +506,154 @@ test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait,
   c.jumpToOldest({ timer: { after() {} } });
   expect(runs.length).toBe(1);
   expect(toasts).toEqual([{ title: "Needs you", body: "Nothing needs you.", level: "info" }]);
+});
+
+// FORK(review-items): review items a session raised (docs/fork/review-items.md). The background
+// needs-you copy reads every folder a live terminal's `review_dir` label names; the panel lists
+// them under the three questions and answers them only through reviewAnswer.
+test("review items: one folder per review_dir label on this computer, absolute paths only", () => {
+  const list = [
+    { address: "t1", state: "live", labels: { review_dir: "/work/a/review" } },
+    { address: "t2", state: "exited", labels: { review_dir: "/work/b/review" } },
+    // Another machine's terminal: its files aren't here.
+    { address: "vps/t3", state: "live", labels: { review_dir: "/work/c/review" } },
+    { address: "t4", state: "live", labels: { review_dir: "relative/review" } },
+    { address: "t5", state: "live", labels: {} },
+    // Two terminals name one folder: the live one decides that the session waits.
+    { address: "t6", state: "exited", labels: { review_dir: "/work/d" } },
+    { address: "t7", state: "live", labels: { review_dir: "/work/d" } },
+    null,
+  ];
+  expect(RV.reviewDirs(list)).toEqual([
+    { dir: "/work/a/review", terminal: "t1", waiting: true },
+    { dir: "/work/b/review", terminal: "t2", waiting: false },
+    { dir: "/work/d", terminal: "t7", waiting: true },
+  ]);
+  const many = Array.from({ length: 40 }, (_, i) => ({ address: `t${i}`, state: "live", labels: { review_dir: `/r/${String(i).padStart(2, "0")}` } }));
+  expect(RV.reviewDirs(many).length).toBe(RV.MAX_DIRS);
+  expect(RV.reviewDirs(undefined)).toEqual([]);
+});
+
+test("review items: closed and refused rows go, a delivered one lingers as Sent, waiting ones sort first", () => {
+  const at = { dir: "/r", terminal: "t1", waiting: true };
+  const scan = { rows: [
+    { folder: "a", id: "a", state: "open", kind: "plan", ask: "approval", urgency: "soon", title: "A", file: "/r/a.md", raisedMs: 300 },
+    { folder: "b", id: "b", state: "open", kind: "risk", ask: "approval", urgency: "blocking", title: "B", raisedMs: 400 },
+    { folder: "c", id: "c", state: "closed", kind: "plan", title: "C" },
+    { folder: "d", state: "refused", why: "item.json is not a JSON object" },
+    { folder: "e", id: "e", state: "delivered", kind: "slate", ask: "taste", title: "E", raisedMs: 100 },
+    { folder: "f", id: "f", state: "superseded", kind: "plan", ask: "approval", title: "F", raisedMs: 200 },
+    { folder: "g", id: "g", state: "open", kind: "nope", title: "G" },
+  ] };
+  const seen = new Map();
+  const rows = RV.sortRows(RV.rowsOf(scan, at, 1000, seen));
+  expect(rows.map((r) => `${r.id}:${r.state}`)).toEqual(["b:open", "a:open", "f:superseded", "e:delivered"]);
+  expect(RV.openCount(rows)).toBe(2);
+  // Five minutes after it was first seen delivered, it drops out.
+  expect(RV.rowsOf(scan, at, 1000 + RV.SENT_LINGER_MS + 1, seen).map((r) => r.id)).toEqual(["a", "b", "f"]);
+});
+
+test("review items: a folder that can't be read keeps its last rows; a folder gone is forgotten", async () => {
+  const seen = new Map([["/gone\nx", 1]]);
+  const good = { rows: [{ id: "a", state: "open", kind: "plan", ask: "approval", urgency: "soon", title: "A", raisedMs: 1 }] };
+  const dirs = [{ dir: "/ok", terminal: "t1", waiting: true }, { dir: "/bad", terminal: "t2", waiting: true }];
+  const last = new Map([["/bad", [{ key: "/bad\nold" }]]]);
+  const read = async (dir: string) => { if (dir === "/bad") throw new Error("no"); return good; };
+  const out = await RV.scanAll(dirs, read, last, 5, seen);
+  expect(out.get("/ok")?.map((r: any) => r.id)).toEqual(["a"]);
+  expect(out.get("/bad")).toEqual([{ key: "/bad\nold" }]);
+  expect(seen.has("/gone\nx")).toBe(false);
+});
+
+test("review items: panel rows are cleaned and checked, since any mod can write shared state", () => {
+  const now = 10 * 60000;
+  const rows = R.reviewRows({ rows: [
+    { dir: "/r", id: "retry-plan", terminal: "t1", waiting: true, state: "open", kind: "plan", ask: "approval", urgency: "blocking", title: "Retry the token‮ refresh", file: "/r/plan.md", raisedMs: now - 2 * 60000 },
+    { dir: "/r", id: "calls", terminal: "t1", waiting: true, state: "open", kind: "slate", ask: "nope", urgency: "soon", title: "3 calls", file: "/r/../etc/x", raisedMs: now - 5 * 60000 },
+    { dir: "/r", id: "old", terminal: "t1", waiting: true, state: "superseded", kind: "plan", ask: "approval", title: "Split the parser", file: "/r/p.md", raisedMs: now },
+    { dir: "/r", id: "sent", terminal: "t1", waiting: true, state: "answered", kind: "plan", ask: "approval", title: "Add the retry flag", file: "/r/q.md", raisedMs: now },
+    // Malformed: relative folder, bad id, unknown kind, unknown state, a duplicate.
+    { dir: "r", id: "x", state: "open", kind: "plan" },
+    { dir: "/r", id: "Bad_Id", state: "open", kind: "plan" },
+    { dir: "/r", id: "y", state: "open", kind: "memo" },
+    { dir: "/r", id: "z", state: "closed", kind: "plan" },
+    { dir: "/r", id: "retry-plan", state: "open", kind: "plan" },
+  ] }, new Map([["t1", "login fix"]]), now);
+  expect(rows.map((r) => [r.label, r.title, r.ask, r.state, r.blocking, r.detail])).toEqual([
+    ["Plan", "Retry the token refresh", "approval", "open", true, "login fix · the session waits for this · 2 min"],
+    ["Questions", "3 calls", "taste", "open", false, "login fix · 5 min"],
+    ["Plan", "Split the parser", "approval", "superseded", false, "login fix · it changed after it was raised · an old answer won't count · just now"],
+    ["Plan", "Add the retry flag", "approval", "answered", false, "login fix · sent · the session gets it on its next turn · just now"],
+  ]);
+  // A file path with `..` is dropped: the row's verb is drawn quiet.
+  expect(rows[1].review.file).toBeNull();
+  expect(R.openReviews(rows).length).toBe(2);
+  expect(R.changedReviews(rows).map((r) => R.REVIEW_CHIPS[r.state])).toEqual(["Changed", "Sent"]);
+  expect(rows.map((r) => R.reviewVerb(r))).toEqual(["Review plan", "Review", "Review plan", "Review plan"]);
+  // Approve is a fast path on a waiting plan or risk call; Clear never on an answered one.
+  expect(rows.map((r) => [R.canApprove(r), R.canClear(r)])).toEqual([[true, true], [false, true], [false, true], [false, false]]);
+  expect(R.reviewRows(undefined)).toEqual([]);
+  // Waiting review items count in the one inbox count; changed ones don't.
+  expect(R.inboxCount(R.relayAsks(undefined), [], [], rows)).toBe(2);
+});
+
+test("review items: waiting agents and relay items take a question too", () => {
+  const rows = R.waitingRows({ waitingAgents: [{ pane: "p1", reason: "permission" }, { pane: "p2", reason: "question" }, { pane: "p3", reason: "auth" }, { pane: "p4", reason: "attention", attention: "x" }] }, []);
+  expect(rows.map((r) => r.ask)).toEqual(["approval", "taste", "hands", "taste"]);
+  expect(R.filterRows(rows, "approval").map((r) => r.open.pane)).toEqual(["p1"]);
+});
+
+test("review items: keys can't collide, a shared folder names no agent, a stuck row has no Clear", () => {
+  // `/a-b` + `c` and `/a` + `b-c` are two items.
+  const rows = R.reviewRows({ rows: [
+    { dir: "/a-b", id: "c", state: "open", kind: "plan" },
+    { dir: "/a", id: "b-c", state: "open", kind: "plan" },
+    { dir: "/a", id: "s", state: "stuck", kind: "plan" },
+    { dir: "/a", id: "r", state: "open", kind: "risk" },
+    // A Windows share or a backslash `..` is not a file to open.
+    { dir: "/a", id: "w", state: "open", kind: "plan", file: "/\\host\\share\\x.md" },
+    { dir: "/a", id: "x", state: "open", kind: "plan", file: "/a\\..\\..\\x.md" },
+  ] });
+  expect(rows.map((r) => r.key)).toEqual(["review:c@/a-b", "review:b-c@/a", "review:s@/a", "review:r@/a", "review:w@/a", "review:x@/a"]);
+  expect(R.canClear(rows[2])).toBe(false);
+  // Approve is a plan's fast path only: a risk call is read first.
+  expect(R.canApprove(rows[3])).toBe(false);
+  expect([rows[4].review.file, rows[5].review.file]).toEqual([null, null]);
+  // What this panel just answered shows as Sent; what it cleared is gone, before the next read.
+  const after = R.reviewRows({ rows: [{ dir: "/a", id: "b-c", state: "open", kind: "plan" }, { dir: "/a", id: "r", state: "open", kind: "risk" }] }, new Map(), Date.now(), new Set(["review:b-c@/a"]), new Set(["review:r@/a"]));
+  expect(after.map((r) => [r.key, r.state])).toEqual([["review:b-c@/a", "answered"]]);
+  // A hidden character the reader refuses is cleaned out of a forged title too.
+  expect(R.reviewRows({ rows: [{ dir: "/a", id: "t", state: "open", kind: "plan", title: "A\u180b\u2800B" }] })[0].title).toBe("A B");
+  // Two live terminals name one folder: neither gets the Doc pane's notes.
+  expect(RV.reviewDirs([
+    { address: "t1", state: "live", labels: { review_dir: "/d" } },
+    { address: "t2", state: "live", labels: { review_dir: "/d" } },
+  ])).toEqual([{ dir: "/d", terminal: null, waiting: true }]);
+});
+
+test("review items: the panel never hides what can time out behind a tab, and opens files untrusted", async () => {
+  const src = await readFile(here("mods/astrolabe-asks/main.js"), "utf8");
+  // Relay approvals and blocking cards aren't filtered by the tab.
+  expect(src).toContain("for (const a of relay.approvals) out.push(");
+  expect(src).toContain(".children(open.filter((r) => r.blocking).map((r) => this.reviewCard(t, r)))");
+  // A review file opens in the Doc pane with images and raw HTML off.
+  expect(src).toContain("untrusted: true");
+  const doc = await readFile(here("mods/astrolabe-doc/main.js"), "utf8");
+  expect(doc).toContain('read.text.replace(/!(?=\\[)/g, "!\\u2060")');
+  expect(doc).toContain("if (this.untrusted) view = view.raw_html(false);");
+});
+
+test("review items: what can time out unseen counts under every tab, so a tab's count is what it shows", () => {
+  const relay = R.relayAsks({ needsYou: [{ id: "apr_1" }], forms: [{ id: "frm_1", sessionId: "s1" }] });
+  const open = R.reviewRows({ rows: [
+    { dir: "/r", id: "a", state: "open", kind: "plan", ask: "approval", urgency: "blocking" },
+    { dir: "/r", id: "b", state: "open", kind: "slate", ask: "taste", urgency: "soon" },
+    { dir: "/r", id: "c", state: "open", kind: "handoff", ask: "hands", urgency: "fyi" },
+  ] });
+  expect(R.alwaysListed(relay, open)).toBe(3);
+  const always = Array.from({ length: R.alwaysListed(relay, open) }, () => ({}));
+  const counts = R.chipCounts([...always, ...open.filter((r) => !r.blocking)]);
+  // The approval, the form and the blocking plan show under every tab, plus that tab's own rows.
+  expect(counts).toEqual({ all: 5, approval: 3, taste: 4, hands: 4 });
+  expect(R.inboxCount(relay, [], [], open)).toBe(counts.all);
 });

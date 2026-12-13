@@ -161,3 +161,13 @@ test.skipIf(skip)("refuses bad input and fails on a GitHub error", () => {
   // No compare answer: the API "fails".
   expect(run().code).toBe(1);
 });
+
+// What's new's name for a fork build (defaults/frame/whatsnew/fork.js).
+test("What's new names a fork build by its number and keeps upstream's", async () => {
+  const { versionLabel, APP_NAME } = await import("../../defaults/frame/whatsnew/fork.js");
+  expect(APP_NAME).toBe("Astrolabe");
+  expect(versionLabel("0.1.21-fork-000412")).toEqual({ name: "Astrolabe build 412", base: "on Herdr 0.1.21" });
+  expect(versionLabel("0.1.21-fork-000007")).toEqual({ name: "Astrolabe build 7", base: "on Herdr 0.1.21" });
+  expect(versionLabel("0.1.21")).toEqual({ name: "Herdr 0.1.21", base: "" });
+  expect(versionLabel("0.1.21-fork-12")).toEqual({ name: "Herdr 0.1.21-fork-12", base: "" });
+});
