@@ -86,6 +86,16 @@ Labels and folders are written by other processes, so a reader:
 
 Mods read a folder with `reviewItems(dir, waiting)`, draw an item's file with `reviewFile(dir, id)` (text and hash from one read), and answer with `reviewAnswer(dir, id, "response" | "closed", fields, { waiting, sha })` (`src/fork/review_host.rs`). An answer needs the hash the pane drew; the app adds `v`, `run`, `sha` and the time. The writer links the answer into place, so the item folder must be on a file system with hard links. `src/fork/review_folder.rs` is the app's reader. It lists only folders named like an id and stops after 1024 entries. A `response.json` or `closed.json` that is there but can't be read (a FIFO, a symlink, too big, not UTF-8) counts as there and not this item's, so the item is `stuck`; an unreadable `delivered.json` counts as absent. A `file` that isn't a regular file or is longer than 1 MiB counts as gone, so the item is `superseded`. Paths in v1 are Unix paths. A Windows path (`C:\...`) is refused; a `/...` path on Windows resolves against the current drive. A later version names a Windows form.
 
+## In Needs you
+
+On the astrolabe layout, the Asks panel (titled Needs you) lists review items with everything else that waits on the person. The background `astrolabe-needs-you` copy reads every folder a terminal's `review_dir` label names, every 4 s, and publishes the rows as shared `astrolabe.reviews` (`defaults/mods/astrolabe-needs-you/reviews.js`). It reads only labels on this computer's terminals, at most 16 folders. A folder whose terminal is no longer live is read with `waiting` false, so its items show as ended.
+
+- The panel's tabs are the three questions: All, Approval, Taste, Hands. Every row answers one: a review item by its `ask`, a relay approval and a permission prompt are Approval, a form and a question are Taste, a staged script, a sign-in and an error are Hands, a PR and held launches are Approval.
+- A `blocking` item that is `open` is a card above the list. Its verb opens `file` in the Doc pane beside the session's agent. A plan or a risk call also gets Approve, which reads the file once more and answers `{ "choice": "approve" }` bound to that hash: if the file changed since it was raised, the app refuses.
+- Other open items are rows. A handoff's verb is Resume (`{ "choice": "resume" }`); every other kind opens its file in the Doc pane.
+- Under "Changed since you looked": `answered` and `delivered` rows say Sent (a delivered one for 5 minutes), `superseded` says Changed and opens the new version, `expired`, `orphaned` and `stuck` say why. Each has Clear, which writes `closed.json`, except Sent ones.
+- Open items count once, in the same count as the Dock badge and the sidebar's Needs you row. The main layout's Needs you pane doesn't list review items yet, so they count only on a layout with the Asks panel.
+
 ## Changing the contract
 
 Bump `v`, add cases, and change the writer in the same week. A case is a folder in `cases/` with `item.json`, any answer files, and `case.json`:

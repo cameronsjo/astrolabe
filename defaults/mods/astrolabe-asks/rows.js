@@ -17,13 +17,20 @@ const KINDS = {
   drain: "other",
 };
 
-// The filter chips, in order. A chip's count is how many rows it shows.
+// The filter tabs, in order: Cameron's three questions (12-13), each with its Linear label's color.
+// approval: a yes or no on something risky or hard to undo; taste: a judgment call; hands: only
+// the person can physically do it. Every row answers one (`ask`). A tab's count is how many rows it shows.
 export const CHIPS = [
   { id: "all", label: "All" },
-  { id: "pr", label: "PRs" },
-  { id: "factory", label: "Factory" },
-  { id: "script", label: "Scripts" },
+  { id: "approval", label: "Approval", color: "#EB5757" },
+  { id: "taste", label: "Taste", color: "#BB87FC" },
+  { id: "hands", label: "Hands", color: "#F2994A" },
 ];
+export const ASK_IDS = new Set(["approval", "taste", "hands"]);
+
+// Which question each forgectl kind asks: a PR to merge or held launches to release are a yes or
+// no; a staged script is run by the person in a terminal; a desk question is a judgment call.
+const KIND_ASKS = { pr: "approval", desk: "hands", ask: "taste", drain: "approval" };
 
 // How many rows show before the "N more" row.
 export const FIRST_ROWS = 5;
@@ -115,7 +122,7 @@ export function toAsk(row) {
   const group = KINDS[row.kind];
   if (!group || !KEY.test(String(row.key ?? ""))) return null;
   const at = Date.parse(row.at ?? "");
-  const base = { key: row.key, kind: row.kind, group, at: Number.isFinite(at) ? at : null };
+  const base = { key: row.key, kind: row.kind, group, ask: KIND_ASKS[row.kind], at: Number.isFinite(at) ? at : null };
   if (row.kind === "pr") {
     const pr = prTarget(row.tag);
     if (!pr) return null;
@@ -183,18 +190,18 @@ export function complete(data) {
   return READ.has(s.desk) && READ.has(s.sweep) && (READ.has(s.asks) || s.asks === "remote");
 }
 
-// The rows a chip shows.
+// The rows a tab shows: All, or the rows asking that question. A row with no `ask` (the relay's
+// unreadable-file line) lists under every tab.
 export function filterRows(rows, chip) {
   const list = Array.isArray(rows) ? rows : [];
-  return chip === "all" || !chip ? list : list.filter((r) => r.group === chip);
+  return chip === "all" || !chip ? list : list.filter((r) => !ASK_IDS.has(r?.ask) || r.ask === chip);
 }
 
-// Each chip's count, as { all, pr, factory, script }. `extra`: the relay's approvals and forms,
-// which every chip view lists above the rows, so All counts them and matches the heading.
-export function chipCounts(rows, extra = 0) {
+// Each tab's count, as { all, approval, taste, hands }, over every row the panel lists that is
+// waiting on the person, so All matches the heading's count.
+export function chipCounts(rows) {
   const out = {};
   for (const c of CHIPS) out[c.id] = filterRows(rows, c.id).length;
-  out.all += Math.max(0, Number(extra) || 0);
   return out;
 }
 
@@ -492,6 +499,8 @@ export function relayCount(relay) {
 // A terminal address as agents() gives one ("t1", "vps/t4"), for an agent with no pane.
 const ADDRESS = /^[A-Za-z0-9_][A-Za-z0-9_./:-]{0,127}$/;
 const REASON_LABELS = { permission: "Permission", question: "Question", auth: "Sign in", error: "Error" };
+// A permission prompt is a yes or no; a sign-in or an error needs the person at the keyboard.
+const REASON_ASKS = { permission: "approval", question: "taste", auth: "hands", error: "hands" };
 export function waitingRows(state, spaceList = [], now = Date.now()) {
   const list = Array.isArray(state?.waitingAgents) ? state.waitingAgents : [];
   const names = new Map((Array.isArray(spaceList) ? spaceList : []).filter((s) => typeof s?.id === "string").map((s) => [s.id, clean(s.name, 40)]));
@@ -506,7 +515,7 @@ export function waitingRows(state, spaceList = [], now = Date.now()) {
     const at = Number.isFinite(o.since) && o.since > 0 && o.since <= now ? o.since : null;
     const where = [clean(o.name, 40) || "agent", names.get(o.space) || "", at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
     const open = pane ? { kind: "pane", pane } : address ? { kind: "pane", terminal: address } : null;
-    rows.push({ key: `agent-${rows.length}-${pane ?? address ?? "x"}`, kind: "agent", group: "agent", reason, label: REASON_LABELS[reason] ?? "Question", title: askedFor({ reason, attention: o.attention }), detail: where, at, open });
+    rows.push({ key: `agent-${rows.length}-${pane ?? address ?? "x"}`, kind: "agent", group: "agent", ask: REASON_ASKS[reason] ?? "taste", reason, label: REASON_LABELS[reason] ?? "Question", title: askedFor({ reason, attention: o.attention }), detail: where, at, open });
   }
   return rows;
 }
@@ -523,8 +532,8 @@ export function ageLabel(ms) {
 // The one count (CAM-2797): every approval, form, waiting agent and forgectl row the inbox
 // lists, plus one for a relay file that won't parse (something may be waiting in it). The
 // needs-you copy's pendingCount is the same sum, so every surface shows this number.
-export function inboxCount(relay, waiting, rows) {
-  return relayCount(relay) + (Array.isArray(waiting) ? waiting.length : 0) + (Array.isArray(rows) ? rows.length : 0);
+export function inboxCount(relay, waiting, rows, reviews = []) {
+  return relayCount(relay) + (Array.isArray(waiting) ? waiting.length : 0) + (Array.isArray(rows) ? rows.length : 0) + openReviews(reviews).length;
 }
 
 // The heading's words after "Needs you": "4 things · oldest 12 min". Only rows with a time
@@ -534,3 +543,61 @@ export function inboxLine(n, timed, now = Date.now()) {
   const ats = (Array.isArray(timed) ? timed : []).map((r) => r?.at).filter((at) => Number.isFinite(at) && at <= now);
   return ats.length > 0 ? `${count} · oldest ${ageLabel(now - Math.min(...ats))}` : count;
 }
+
+// ── Review items (docs/fork/review-items.md) ─────────────────────────────────
+// The items sessions raised in their `review_dir` folders, as the background needs-you copy read
+// them (shared "astrolabe.reviews"). Any mod can write shared state: every field is checked and
+// cleaned here. The pane answers through reviewAnswer, which checks the folder again itself.
+// → [{ key, kind: "review", ask, label, title, detail, at, state, blocking, review: { dir, id, terminal, waiting, kind, file } }]
+const REVIEW_KINDS = { plan: "Plan", slate: "Questions", findings: "Findings", risk: "Risk", handoff: "Handoff" };
+const REVIEW_STATES = new Set(["open", "answered", "delivered", "superseded", "expired", "orphaned", "stuck"]);
+const REVIEW_ID = /^[a-z0-9-]{1,64}$/; // review.rs is_id
+const absolute = (p) => typeof p === "string" && p.startsWith("/") && !p.startsWith("//") && p.length <= 4096 && !p.split("/").includes("..");
+export const REVIEW_ROWS_MAX = 64;
+export function reviewRows(shared, names = new Map(), now = Date.now()) {
+  const out = [];
+  const seen = new Set();
+  for (const r of Array.isArray(shared?.rows) ? shared.rows : []) {
+    if (out.length >= REVIEW_ROWS_MAX) break;
+    const o = r && typeof r === "object" ? r : {};
+    if (!absolute(o.dir) || !REVIEW_ID.test(String(o.id ?? "")) || !Object.hasOwn(REVIEW_KINDS, o.kind) || !REVIEW_STATES.has(o.state)) continue;
+    const key = `review-${o.dir}-${o.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const terminal = ADDRESS.test(String(o.terminal ?? "")) ? o.terminal : null;
+    const at = Number.isFinite(o.raisedMs) && o.raisedMs > 0 && o.raisedMs <= now ? o.raisedMs : null;
+    const blocking = o.urgency === "blocking";
+    const who = (terminal && clean(names.get(terminal), 40)) || "a session";
+    const why = REVIEW_WHY[o.state] ?? "";
+    const detail = [who, why || (blocking && o.state === "open" ? "the session waits for this" : ""), at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
+    out.push({
+      key, kind: "review", ask: ASK_IDS.has(o.ask) ? o.ask : "taste", label: REVIEW_KINDS[o.kind],
+      title: clean(o.title, 120) || o.id, detail, at, state: o.state, blocking: blocking && o.state === "open",
+      review: { dir: o.dir, id: o.id, terminal, waiting: o.waiting === true, kind: o.kind, file: absolute(o.file) ? o.file : null },
+    });
+  }
+  return out;
+}
+// What a row that changed says, after who raised it.
+const REVIEW_WHY = {
+  answered: "sent · the session gets it on its next turn",
+  delivered: "the session has it",
+  superseded: "it changed after it was raised · an old answer won't count",
+  expired: "the session stopped waiting",
+  orphaned: "the session ended before you answered",
+  stuck: "its answer file isn't this item's · ask the session to raise it again",
+};
+// The ones waiting on the person, and the ones that changed since (listed below them).
+export const openReviews = (rows) => (Array.isArray(rows) ? rows : []).filter((r) => r?.state === "open");
+export const changedReviews = (rows) => (Array.isArray(rows) ? rows : []).filter((r) => r?.state && r.state !== "open");
+
+// A review row's chip (changed rows only): what happened, in a word.
+export const REVIEW_CHIPS = { answered: "Sent", delivered: "Sent", superseded: "Changed", expired: "Expired", orphaned: "Ended", stuck: "Ask again" };
+
+// A review row's verb, by kind: the outcome the click leads to.
+const REVIEW_VERBS = { plan: "Review plan", slate: "Review", findings: "Review", risk: "Review", handoff: "Resume" };
+export const reviewVerb = (r) => REVIEW_VERBS[r?.review?.kind] ?? "Review";
+// Approve on the row is a fast path for a plan or a risk call (docs/fork/review-items.md `choice`).
+export const canApprove = (r) => r?.state === "open" && (r.review?.kind === "plan" || r.review?.kind === "risk");
+// Clear writes closed.json: the session sees the person dismissed it. Not on a row already answered.
+export const canClear = (r) => Boolean(r?.state) && r.state !== "answered" && r.state !== "delivered";

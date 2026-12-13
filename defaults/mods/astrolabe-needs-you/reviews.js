@@ -1,0 +1,99 @@
+// FORK(review-items): review items a session raised (docs/fork/review-items.md), for Needs you.
+// A session names its folder with its terminal's `review_dir` label. The background copy reads
+// every such folder with reviewItems (off the UI thread) and publishes the rows as shared
+// "astrolabe.reviews"; the needs-you pane (agents/fork.js) draws them and answers them.
+// Nothing here writes an answer.
+
+export const REVIEW_LABEL = "review_dir";
+
+// At most this many folders are read, so a flood of labels can't stall the scan.
+export const MAX_DIRS = 16;
+
+// A delivered item stays listed as "Sent" this long, so the person sees it landed.
+export const SENT_LINGER_MS = 5 * 60 * 1000;
+
+// The folders to read: one per `review_dir` label on a terminal on this computer (an address
+// with a machine prefix is another machine's, whose files this app can't read). A label is
+// taken only as an absolute path; the reader checks it again. `waiting` is whether a live
+// terminal still names the folder: only then can an item take an answer.
+export function reviewDirs(list) {
+  const byDir = new Map();
+  for (const t of Array.isArray(list) ? list : []) {
+    const dir = t?.labels?.[REVIEW_LABEL];
+    const address = t?.address;
+    if (typeof address !== "string" || !address || address.includes("/")) continue;
+    if (typeof dir !== "string" || !dir.startsWith("/") || dir.length > 4096) continue;
+    const live = t.state === "live";
+    const had = byDir.get(dir);
+    if (!had || (live && !had.waiting)) byDir.set(dir, { dir, terminal: address, waiting: live });
+  }
+  return [...byDir.values()].sort((a, b) => (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0)).slice(0, MAX_DIRS);
+}
+
+const KINDS = new Set(["plan", "slate", "findings", "risk", "handoff"]);
+const ASKS = new Set(["approval", "taste", "hands"]);
+const URGENCY = new Set(["blocking", "soon", "fyi"]);
+// What a row is listed as: waiting on the person, or changed since (answered, superseded,
+// expired, orphaned, stuck, and delivered for a few minutes). Closed and refused rows go.
+const SHOWN = new Set(["open", "answered", "delivered", "superseded", "expired", "orphaned", "stuck"]);
+
+// One folder's rows as the pane needs them. `seen` maps "<dir>\n<id>" to when this copy first saw
+// the item delivered; it is updated here, and a delivered item drops out SENT_LINGER_MS later.
+export function rowsOf(scan, at, now, seen) {
+  const out = [];
+  for (const r of Array.isArray(scan?.rows) ? scan.rows : []) {
+    if (!r || typeof r.id !== "string" || !SHOWN.has(r.state) || !KINDS.has(r.kind)) continue;
+    const key = `${at.dir}\n${r.id}`;
+    if (r.state === "delivered") {
+      if (!seen.has(key)) seen.set(key, now);
+      if (now - seen.get(key) > SENT_LINGER_MS) continue;
+    }
+    out.push({
+      key,
+      dir: at.dir,
+      terminal: at.terminal,
+      waiting: at.waiting,
+      id: r.id,
+      state: r.state,
+      kind: r.kind,
+      ask: ASKS.has(r.ask) ? r.ask : "taste",
+      urgency: URGENCY.has(r.urgency) ? r.urgency : "soon",
+      title: typeof r.title === "string" ? r.title : r.id,
+      file: typeof r.file === "string" ? r.file : null,
+      raisedMs: Number.isFinite(r.raisedMs) ? r.raisedMs : 0,
+      expiresMs: Number.isFinite(r.expiresMs) ? r.expiresMs : null,
+    });
+  }
+  return out;
+}
+
+// Waiting first (blocking, then soon, then fyi), oldest first within each; then the changed ones,
+// newest first.
+const RANK = { blocking: 0, soon: 1, fyi: 2 };
+export function sortRows(rows) {
+  const waiting = (r) => r.state === "open";
+  return [...rows].sort((a, b) => {
+    if (waiting(a) !== waiting(b)) return waiting(a) ? -1 : 1;
+    if (waiting(a)) return RANK[a.urgency] - RANK[b.urgency] || a.raisedMs - b.raisedMs || (a.key < b.key ? -1 : 1);
+    return b.raisedMs - a.raisedMs || (a.key < b.key ? -1 : 1);
+  });
+}
+
+// How many rows wait on the person: what the badge and Needs you count add.
+export const openCount = (rows) => (Array.isArray(rows) ? rows : []).filter((r) => r?.state === "open").length;
+
+// Reads every folder once. `read(dir, waiting)` is reviewItems. A folder that can't be read
+// keeps its last rows (`last`, by dir), so one failed read never empties the list.
+export async function scanAll(dirs, read, last, now, seen) {
+  const out = new Map();
+  for (const at of dirs) {
+    try {
+      out.set(at.dir, rowsOf(await read(at.dir, at.waiting), at, now, seen));
+    } catch {
+      if (last?.has(at.dir)) out.set(at.dir, last.get(at.dir));
+    }
+  }
+  // Forget lingering items whose folder is no longer listed.
+  for (const key of [...seen.keys()]) if (!out.has(key.slice(0, key.indexOf("\n")))) seen.delete(key);
+  return out;
+}
