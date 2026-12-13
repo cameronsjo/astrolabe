@@ -1459,7 +1459,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .async_function("mermaidSvg", |a| Ok(crate::fork::mermaid::svg_future(a.string(0)?.to_owned(), crate::fork::mermaid::Colors::from_host(a.get(1))))) // FORK(mermaid): diagrams drawn natively, src/fork/mermaid.rs
         .async_function("reviewItems", |a| Ok(crate::fork::review_host::items_future(a.string(0)?.to_owned(), a.boolean(1)?))) // FORK(review-items): src/fork/review_host.rs
-        .async_function("reviewAnswer", |a| Ok(crate::fork::review_host::answer_future(a.string(0)?.to_owned(), a.string(1)?.to_owned(), a.string(2)?.to_owned(), a.get(3).map(from_host).unwrap_or(Value::Null)))) // FORK(review-items)
+        .async_function("reviewFile", |a| Ok(crate::fork::review_host::file_future(a.string(0)?.to_owned(), a.string(1)?.to_owned()))) // FORK(review-items)
+        .async_function("reviewAnswer", |a| Ok(crate::fork::review_host::answer_future(a.string(0)?.to_owned(), a.string(1)?.to_owned(), a.string(2)?.to_owned(), a.get(3).map(from_host).unwrap_or(Value::Null), a.get(4).map(from_host).unwrap_or(Value::Null)))) // FORK(review-items)
         .async_function("readTextFile", |a| {
             let path = a.string(0)?.to_owned();
             let on = opt_str(a.get(1), "on");

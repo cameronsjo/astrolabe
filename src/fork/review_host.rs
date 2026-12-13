@@ -3,10 +3,14 @@
 //!
 //! - `reviewItems(dir, waiting)` reads one `review_dir` ([`super::review_folder::scan`])
 //!   on its own thread and resolves to `{ rows, more }`.
-//! - `reviewAnswer(dir, id, file, fields)` writes `response.json` or `closed.json`
-//!   once, never replacing one. The app fills in `v`, `run`, `sha` and the time;
-//!   the mod passes only what the person chose (`choice`, `notes`, `slate`,
-//!   `reason`). An answer goes only to an item that is `open` now.
+//! - `reviewFile(dir, id)` reads an item's `file` once and resolves to
+//!   `{ text, sha }`: the pane draws `text`, and answers with `sha`.
+//! - `reviewAnswer(dir, id, file, fields, { waiting, sha })` writes `response.json`
+//!   or `closed.json` once, never replacing one. The app fills in `v`, `run`, `sha`
+//!   and the time; the mod passes only what the person chose (`choice`, `notes`,
+//!   `slate`, `reason`). An answer goes only to an item that is `open` now, with
+//!   `waiting` as `reviewItems` takes it, and only when the `sha` the pane drew
+//!   is the item's: the person approves the bytes they saw.
 //!
 //! The writer follows the contract: one folder handle opened with
 //! `O_DIRECTORY | O_NOFOLLOW`, a temporary file with an unpredictable name
@@ -31,14 +35,25 @@ pub fn items_future(
     off_thread(move || items(&dir, waiting, now_ms()))
 }
 
-/// `reviewAnswer(dir, id, file, fields)`.
+/// `reviewFile(dir, id)`.
+pub fn file_future(
+    dir: String,
+    id: String,
+) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
+    off_thread(move || file(&dir, &id, now_ms()))
+}
+
+/// `reviewAnswer(dir, id, file, fields, { waiting, sha })`.
 pub fn answer_future(
     dir: String,
     id: String,
     file: String,
     fields: Value,
+    options: Value,
 ) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
-    off_thread(move || answer(&dir, &id, &file, fields, now_ms()))
+    let waiting = options["waiting"].as_bool().unwrap_or(false);
+    let seen = options["sha"].as_str().map(str::to_owned);
+    off_thread(move || answer(&dir, &id, &file, fields, waiting, seen.as_deref(), now_ms()))
 }
 
 fn off_thread(
@@ -57,7 +72,7 @@ fn off_thread(
         let value = rx
             .recv()
             .await
-            .map_err(|_| HostError::new("the review folder read was lost"))?
+            .map_err(|_| HostError::new("the review work was lost"))?
             .map_err(HostError::new)?;
         Ok(crate::mods::to_host(&value))
     }
@@ -87,6 +102,7 @@ fn row_json(row: &Row) -> Value {
             "ask": ask_name(item.ask),
             "title": item.title,
             "file": item.file.to_string_lossy(),
+            "sha": item.sha,
             "urgency": urgency_name(item.urgency),
             "raisedMs": item.raised_ms,
             "expiresMs": item.expires_ms,
@@ -145,6 +161,41 @@ fn refused_text(why: &Refused) -> String {
     }
 }
 
+/// An item's `file` as text and the hash of those same bytes, from one read.
+pub fn file(dir: &str, id: &str, now_ms: u64) -> Result<Value, String> {
+    let (_, item, _) = open_item(dir, id, now_ms, true)?;
+    let (sha, bytes) = review_folder::read_file(&item.file)
+        .ok_or("the file is gone, not a plain file, or over 1 MiB")?;
+    let text = String::from_utf8(bytes).map_err(|_| "the file is not UTF-8 text")?;
+    Ok(json!({ "text": text, "sha": sha }))
+}
+
+fn item_folder(dir: &str, id: &str) -> Result<std::path::PathBuf, String> {
+    let dir = review_folder::dir_from_label(dir)
+        .ok_or("the review folder must be an absolute path with no `..`")?;
+    if !is_id(id) {
+        return Err("not an item id".into());
+    }
+    let folder = dir.join(id);
+    // The folder must be a real folder, not a symlink, as the reader requires.
+    if !folder.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err("no such item".into());
+    }
+    Ok(folder)
+}
+
+fn open_item(
+    dir: &str,
+    id: &str,
+    now_ms: u64,
+    waiting: bool,
+) -> Result<(std::path::PathBuf, Item, State), String> {
+    let folder = item_folder(dir, id)?;
+    let (item, state) =
+        review_folder::read_one(&folder, id, now_ms, waiting).map_err(|why| refused_text(&why))?;
+    Ok((folder, item, state))
+}
+
 /// Writes `response.json` (`file` = "response") or `closed.json` ("closed")
 /// into item `id`'s folder. `fields` is what the person chose; the app's own
 /// keys (`v`, `run`, `sha`, `answered_ms`, `closed_ms`) win over any it holds.
@@ -153,33 +204,28 @@ pub fn answer(
     id: &str,
     file: &str,
     fields: Value,
+    waiting: bool,
+    seen_sha: Option<&str>,
     now_ms: u64,
 ) -> Result<Value, String> {
-    let dir = review_folder::dir_from_label(dir)
-        .ok_or("the review folder must be an absolute path with no `..`")?;
-    if !is_id(id) {
-        return Err("not an item id".into());
-    }
     let Value::Object(mut body) = fields else {
         return Err("the answer must be an object".into());
     };
-    let folder = dir.join(id);
-    // The folder must be a real folder, not a symlink, as the reader requires.
-    if !folder.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-        return Err("no such item".into());
-    }
-    let (item, state) =
-        review_folder::read_one(&folder, id, now_ms, true).map_err(|why| refused_text(&why))?;
+    let (folder, item, state) = open_item(dir, id, now_ms, waiting)?;
     let name = match file {
         "response" => {
             if state != State::Open {
                 return Err(format!("the item is {}, not open", state_name(state)));
             }
+            if seen_sha != Some(item.sha.as_str()) {
+                return Err("the file changed since it was drawn".into());
+            }
             stamp(&mut body, &item, true, now_ms);
             "response.json"
         }
         "closed" => {
-            if matches!(state, State::Closed | State::Delivered) {
+            // An answer the session hasn't taken yet stays: closing would hide it.
+            if matches!(state, State::Closed | State::Delivered | State::Answered) {
                 return Err(format!("the item is already {}", state_name(state)));
             }
             stamp(&mut body, &item, false, now_ms);
@@ -322,6 +368,9 @@ mod tests {
             fs::write(root.join("review/retry-plan/item.json"), item.to_string()).unwrap();
             Self(root)
         }
+        fn sha(&self) -> String {
+            review_folder::file_sha(&self.0.join("plan.md")).unwrap()
+        }
         fn review(&self) -> String {
             self.0.join("review").to_string_lossy().into_owned()
         }
@@ -369,7 +418,16 @@ mod tests {
     fn an_answer_is_stamped_and_written_once() {
         let d = Dir::new();
         let fields = json!({ "choice": "approve", "v": 9, "run": "forged", "sha": "forged" });
-        answer(&d.review(), "retry-plan", "response", fields.clone(), 7000).unwrap();
+        answer(
+            &d.review(),
+            "retry-plan",
+            "response",
+            fields.clone(),
+            true,
+            Some(&d.sha()),
+            7000,
+        )
+        .unwrap();
         let wrote = d.read("response.json");
         assert_eq!(wrote["choice"], "approve");
         assert_eq!(wrote["v"], 1);
@@ -377,7 +435,16 @@ mod tests {
         assert_eq!(wrote["sha"].as_str().unwrap().len(), 64);
         assert_eq!(wrote["answered_ms"], 7000);
         assert_eq!(d.state(), "answered");
-        let again = answer(&d.review(), "retry-plan", "response", fields, 8000).unwrap_err();
+        let again = answer(
+            &d.review(),
+            "retry-plan",
+            "response",
+            fields,
+            true,
+            Some(&d.sha()),
+            8000,
+        )
+        .unwrap_err();
         assert_eq!(again, "the item is answered, not open");
         let leftovers: Vec<_> = fs::read_dir(d.0.join("review/retry-plan"))
             .unwrap()
@@ -393,9 +460,27 @@ mod tests {
         fs::write(d.0.join("review/retry-plan/closed.json"), "not ours").unwrap();
         // A foreign closed.json makes the item stuck: no answer, and Clear can't replace it.
         assert_eq!(d.state(), "stuck");
-        let err = answer(&d.review(), "retry-plan", "response", json!({}), 7000).unwrap_err();
+        let err = answer(
+            &d.review(),
+            "retry-plan",
+            "response",
+            json!({}),
+            true,
+            Some(&d.sha()),
+            7000,
+        )
+        .unwrap_err();
         assert_eq!(err, "the item is stuck, not open");
-        let err = answer(&d.review(), "retry-plan", "closed", json!({}), 7000).unwrap_err();
+        let err = answer(
+            &d.review(),
+            "retry-plan",
+            "closed",
+            json!({}),
+            true,
+            Some(&d.sha()),
+            7000,
+        )
+        .unwrap_err();
         assert_eq!(err, "closed.json is already there");
         assert_eq!(
             fs::read_to_string(d.0.join("review/retry-plan/closed.json")).unwrap(),
@@ -406,14 +491,32 @@ mod tests {
     #[test]
     fn clear_writes_closed_with_a_reason() {
         let d = Dir::new();
-        answer(&d.review(), "retry-plan", "closed", json!({}), 7000).unwrap();
+        answer(
+            &d.review(),
+            "retry-plan",
+            "closed",
+            json!({}),
+            true,
+            Some(&d.sha()),
+            7000,
+        )
+        .unwrap();
         let wrote = d.read("closed.json");
         assert_eq!(
             wrote,
             json!({ "v": 1, "run": "r_1", "closed_ms": 7000, "reason": "dismissed" })
         );
         assert_eq!(d.state(), "closed");
-        let err = answer(&d.review(), "retry-plan", "closed", json!({}), 8000).unwrap_err();
+        let err = answer(
+            &d.review(),
+            "retry-plan",
+            "closed",
+            json!({}),
+            true,
+            Some(&d.sha()),
+            8000,
+        )
+        .unwrap_err();
         assert_eq!(err, "the item is already closed");
     }
 
@@ -426,6 +529,8 @@ mod tests {
             "retry-plan",
             "response",
             json!({ "choice": "approve" }),
+            true,
+            Some(&d.sha()),
             7000,
         )
         .unwrap_err();
@@ -434,22 +539,176 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_binds_to_what_was_drawn_and_to_a_live_session() {
+        let d = Dir::new();
+        let drawn = file(&d.review(), "retry-plan", 5000).unwrap();
+        assert_eq!(drawn["text"], "# Plan\n");
+        assert_eq!(drawn["sha"], d.sha());
+        let ok = || json!({ "choice": "approve" });
+        let err = answer(
+            &d.review(),
+            "retry-plan",
+            "response",
+            ok(),
+            true,
+            Some(&"b".repeat(64)),
+            7000,
+        )
+        .unwrap_err();
+        assert_eq!(err, "the file changed since it was drawn");
+        let err = answer(
+            &d.review(),
+            "retry-plan",
+            "response",
+            ok(),
+            true,
+            None,
+            7000,
+        )
+        .unwrap_err();
+        assert_eq!(err, "the file changed since it was drawn");
+        let err = answer(
+            &d.review(),
+            "retry-plan",
+            "response",
+            ok(),
+            false,
+            Some(&d.sha()),
+            7000,
+        )
+        .unwrap_err();
+        assert_eq!(err, "the item is orphaned, not open");
+        assert!(!d.0.join("review/retry-plan/response.json").exists());
+        // Clear still works when the session is gone.
+        answer(
+            &d.review(),
+            "retry-plan",
+            "closed",
+            json!({}),
+            false,
+            None,
+            7000,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn clear_leaves_an_answer_the_session_has_not_taken() {
+        let d = Dir::new();
+        answer(
+            &d.review(),
+            "retry-plan",
+            "response",
+            json!({ "choice": "approve" }),
+            true,
+            Some(&d.sha()),
+            7000,
+        )
+        .unwrap();
+        let err = answer(
+            &d.review(),
+            "retry-plan",
+            "closed",
+            json!({}),
+            true,
+            None,
+            8000,
+        )
+        .unwrap_err();
+        assert_eq!(err, "the item is already answered");
+    }
+
+    #[test]
+    fn a_file_that_is_not_text_is_not_drawn() {
+        let d = Dir::new();
+        fs::write(d.0.join("plan.md"), [0xff, 0xfe]).unwrap();
+        assert_eq!(
+            file(&d.review(), "retry-plan", 5000).unwrap_err(),
+            "the file is not UTF-8 text"
+        );
+        fs::remove_file(d.0.join("plan.md")).unwrap();
+        assert!(file(&d.review(), "retry-plan", 5000).is_err());
+    }
+
+    #[test]
     fn bad_calls_are_refused() {
         let d = Dir::new();
         let ok = || json!({});
-        assert!(answer(&d.review(), "../x", "response", ok(), 0).is_err());
-        assert!(answer(&d.review(), "retry-plan", "delivered", ok(), 0).is_err());
-        assert!(answer(&d.review(), "retry-plan", "response", json!("approve"), 0).is_err());
-        assert!(answer(&d.review(), "missing", "response", ok(), 0).is_err());
+        assert!(
+            answer(
+                &d.review(),
+                "../x",
+                "response",
+                ok(),
+                true,
+                Some(&d.sha()),
+                0
+            )
+            .is_err()
+        );
+        assert!(
+            answer(
+                &d.review(),
+                "retry-plan",
+                "delivered",
+                ok(),
+                true,
+                Some(&d.sha()),
+                0
+            )
+            .is_err()
+        );
+        assert!(
+            answer(
+                &d.review(),
+                "retry-plan",
+                "response",
+                json!("approve"),
+                true,
+                Some(&d.sha()),
+                0
+            )
+            .is_err()
+        );
+        assert!(
+            answer(
+                &d.review(),
+                "missing",
+                "response",
+                ok(),
+                true,
+                Some(&d.sha()),
+                0
+            )
+            .is_err()
+        );
         let big = json!({ "notes": "x".repeat(ITEM_BYTES as usize) });
         assert_eq!(
-            answer(&d.review(), "retry-plan", "response", big, 7000).unwrap_err(),
+            answer(
+                &d.review(),
+                "retry-plan",
+                "response",
+                big,
+                true,
+                Some(&d.sha()),
+                7000
+            )
+            .unwrap_err(),
             "the answer is over 64 KiB"
         );
         std::os::unix::fs::symlink(d.0.join("review/retry-plan"), d.0.join("review/linked"))
             .unwrap();
         assert_eq!(
-            answer(&d.review(), "linked", "response", ok(), 7000).unwrap_err(),
+            answer(
+                &d.review(),
+                "linked",
+                "response",
+                ok(),
+                true,
+                Some(&d.sha()),
+                7000
+            )
+            .unwrap_err(),
             "no such item"
         );
     }
