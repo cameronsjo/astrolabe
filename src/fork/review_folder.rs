@@ -113,7 +113,7 @@ pub fn scan(dir: &Path, now_ms: u64, waiting: bool) -> Scan {
     Scan { rows, more }
 }
 
-fn read_one(
+pub(super) fn read_one(
     path: &Path,
     folder: &str,
     now_ms: u64,

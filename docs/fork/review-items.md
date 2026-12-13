@@ -84,7 +84,7 @@ Labels and folders are written by other processes, so a reader:
 - reads at most 64 KiB of `item.json` or an answer file, and 1 MiB of `file`;
 - lists at most 64 items per `review_dir`.
 
-`src/fork/review_folder.rs` is the app's reader. It lists only folders named like an id and stops after 1024 entries. A `response.json` or `closed.json` that is there but can't be read (a FIFO, a symlink, too big, not UTF-8) counts as there and not this item's, so the item is `stuck`; an unreadable `delivered.json` counts as absent. A `file` that isn't a regular file or is longer than 1 MiB counts as gone, so the item is `superseded`. Paths in v1 are Unix paths. A Windows path (`C:\...`) is refused; a `/...` path on Windows resolves against the current drive. A later version names a Windows form.
+Mods read a folder with `reviewItems(dir, waiting)` and answer with `reviewAnswer(dir, id, "response" | "closed", fields)` (`src/fork/review_host.rs`); the app adds `v`, `run`, `sha` and the time to what the mod passes. `src/fork/review_folder.rs` is the app's reader. It lists only folders named like an id and stops after 1024 entries. A `response.json` or `closed.json` that is there but can't be read (a FIFO, a symlink, too big, not UTF-8) counts as there and not this item's, so the item is `stuck`; an unreadable `delivered.json` counts as absent. A `file` that isn't a regular file or is longer than 1 MiB counts as gone, so the item is `superseded`. Paths in v1 are Unix paths. A Windows path (`C:\...`) is refused; a `/...` path on Windows resolves against the current drive. A later version names a Windows form.
 
 ## Changing the contract
 
