@@ -433,6 +433,7 @@ test("a one-paragraph card has no lead, and a list never leads", () => {
 test("quotePreview is one short line without markup", () => {
   expect(quotePreview("**Never** a standing grant:\na ready flip")).toBe("Never a standing grant: a ready flip");
   expect(quotePreview("keep `snake_case_name`")).toBe("keep snake_case_name");
+  expect(quotePreview("call __init__ on a__b, then __bold__")).toBe("call init on a__b, then bold"); // as Markdown draws it
   expect([...quotePreview("x".repeat(200))].length).toBe(90);
 });
 
@@ -503,6 +504,9 @@ test("fences close CommonMark's way, and a lead never holds a fence", () => {
   // A longer or info-string line does not close a fence, so the `>` inside stays code.
   expect(cardParts("Lead.\n\n````\n```js\n> code\n```\n````").map((p) => p.kind)).toEqual(["lead", "md"]);
   expect(cardParts("Lead\n```mermaid\nA\n\nB\n```").map((p) => p.kind)).toEqual(["md"]);
+  // The rest after the lead stays as written, blank lines in a fence included.
+  const fenced = "Lead\n\n```mermaid\ngraph TD\n\n\n  A-->B\n```";
+  expect(cardParts(fenced)[1].text).toBe("```mermaid\ngraph TD\n\n\n  A-->B\n```");
   expect(mermaidBlocks("````mermaid\nA\n```\nB\n````")).toEqual(["A\n```\nB"]);
 });
 

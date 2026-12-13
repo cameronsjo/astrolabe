@@ -290,11 +290,18 @@ export default class Decisions extends View {
     });
   }
 
+  // The newest drawing of `source` in any colors, for the moment between a theme change and its redraw.
+  olderDrawing(source) {
+    let found;
+    for (const [k, entry] of this.diagrams) if (entry.url && k.slice(k.indexOf("\n") + 1) === source) found = entry;
+    return found;
+  }
+
   /** Card text: a lead with an accent edge, Markdown, and quotes folded to one row. */
   cardText(t, id, text, lead) {
     const key = this.diagramKey();
     // Until the timer draws them in new colors, a theme change keeps the old drawings.
-    const drawn = (source) => this.diagrams.get(key + source) ?? [...this.diagrams].findLast(([k]) => k.slice(k.indexOf("\n") + 1) === source)?.[1];
+    const drawn = (source) => this.diagrams.get(key + source) ?? this.olderDrawing(source);
     const md = (pid, body) => TextView.markdown(pid, forView(body, drawn)).raw_html(false).selectable(true)
       .on_link_click((url) => { const href = openableLink(url); if (href) run("browser.open", { url: href, place: "right" }); });
     return v_flex().gap(10).children(cardParts(text, { lead }).map((part, i) => {

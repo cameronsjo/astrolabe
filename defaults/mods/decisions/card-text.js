@@ -45,10 +45,13 @@ export function cardParts(text, { lead = true } = {}) {
   // The lead: a plain first paragraph (not a list, heading, fence, table or quote), and only
   // when something follows it, so a one-paragraph card reads as before.
   if (lead && parts[0]?.kind === "md") {
-    const [first, ...rest] = parts[0].text.split(/\n\s*\n/);
+    // Only the first paragraph break splits; the rest stays as written (a fence's blank lines too).
+    const text0 = parts[0].text, brk = /\n[ \t]*\n/.exec(text0);
+    const first = brk ? text0.slice(0, brk.index) : text0;
+    const rest = brk ? [text0.slice(brk.index + brk[0].length).replace(/^\n+/, "")].filter(Boolean) : [];
     const plain = !/^\s{0,3}([-*+]\s|\d+[.)]\s|#|\|)/.test(first) && !first.split("\n").some(opener);
     if (plain && (rest.length > 0 || parts.length > 1)) {
-      parts.splice(0, 1, { kind: "lead", text: first.trim() }, ...(rest.length ? [{ kind: "md", text: rest.join("\n\n") }] : []));
+      parts.splice(0, 1, { kind: "lead", text: first.trim() }, ...(rest.length ? [{ kind: "md", text: rest[0] }] : []));
     }
   }
   return parts;
@@ -56,7 +59,7 @@ export function cardParts(text, { lead = true } = {}) {
 
 /** A quote's fold row: its first words on one line. */
 export function quotePreview(text, max = 90) {
-  const one = String(text ?? "").replace(/\*\*|__|`/g, "").replace(/^[#>\s]+/gm, "").replace(/\s+/g, " ").trim();
+  const one = String(text ?? "").replace(/\*\*|`/g, "").replace(/(^|\W)__(\S(?:.*?\S)?)__(?=\W|$)/g, "$1$2").replace(/^[#>\s]+/gm, "").replace(/\s+/g, " ").trim();
   const points = [...one];
   return points.length > max ? `${points.slice(0, max - 1).join("")}…` : one;
 }
