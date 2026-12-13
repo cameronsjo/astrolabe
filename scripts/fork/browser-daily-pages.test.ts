@@ -68,3 +68,10 @@ test.skipIf(skip)("bad input fails before printing any page", async () => {
   expect(r.code).not.toBe(0);
   expect(r.out).toBe("");
 });
+
+test("the pages command prints through print_pages and nothing else", async () => {
+  const arm = (await Bun.file(SCRIPT).text()).match(/^  pages\)\n[\s\S]*?^    ;;$/m)?.[0] ?? "";
+  expect(arm).toMatch(/"\$daily\/Contents\/MacOS\/Herdr" ls \| print_pages\n/);
+  // No second way to print: no Python, echo or printf of its own.
+  expect(arm).not.toMatch(/python|printf|\becho\b(?![^\n]*>&2)/);
+});
