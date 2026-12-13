@@ -602,3 +602,43 @@ test("review items: waiting agents and relay items take a question too", () => {
   expect(rows.map((r) => r.ask)).toEqual(["approval", "taste", "hands", "taste"]);
   expect(R.filterRows(rows, "approval").map((r) => r.open.pane)).toEqual(["p1"]);
 });
+
+test("review items: keys can't collide, a shared folder names no agent, a stuck row has no Clear", () => {
+  // `/a-b` + `c` and `/a` + `b-c` are two items.
+  const rows = R.reviewRows({ rows: [
+    { dir: "/a-b", id: "c", state: "open", kind: "plan" },
+    { dir: "/a", id: "b-c", state: "open", kind: "plan" },
+    { dir: "/a", id: "s", state: "stuck", kind: "plan" },
+    { dir: "/a", id: "r", state: "open", kind: "risk" },
+    // A Windows share or a backslash `..` is not a file to open.
+    { dir: "/a", id: "w", state: "open", kind: "plan", file: "/\\host\\share\\x.md" },
+    { dir: "/a", id: "x", state: "open", kind: "plan", file: "/a\\..\\..\\x.md" },
+  ] });
+  expect(rows.map((r) => r.key)).toEqual(["review:c@/a-b", "review:b-c@/a", "review:s@/a", "review:r@/a", "review:w@/a", "review:x@/a"]);
+  expect(R.canClear(rows[2])).toBe(false);
+  // Approve is a plan's fast path only: a risk call is read first.
+  expect(R.canApprove(rows[3])).toBe(false);
+  expect([rows[4].review.file, rows[5].review.file]).toEqual([null, null]);
+  // What this panel just answered shows as Sent; what it cleared is gone, before the next read.
+  const after = R.reviewRows({ rows: [{ dir: "/a", id: "b-c", state: "open", kind: "plan" }, { dir: "/a", id: "r", state: "open", kind: "risk" }] }, new Map(), Date.now(), new Set(["review:b-c@/a"]), new Set(["review:r@/a"]));
+  expect(after.map((r) => [r.key, r.state])).toEqual([["review:b-c@/a", "answered"]]);
+  // A hidden character the reader refuses is cleaned out of a forged title too.
+  expect(R.reviewRows({ rows: [{ dir: "/a", id: "t", state: "open", kind: "plan", title: "A\ufe0f\u2800B" }] })[0].title).toBe("A B");
+  // Two live terminals name one folder: neither gets the Doc pane's notes.
+  expect(RV.reviewDirs([
+    { address: "t1", state: "live", labels: { review_dir: "/d" } },
+    { address: "t2", state: "live", labels: { review_dir: "/d" } },
+  ])).toEqual([{ dir: "/d", terminal: null, waiting: true }]);
+});
+
+test("review items: the panel never hides what can time out behind a tab, and opens files untrusted", async () => {
+  const src = await readFile(here("mods/astrolabe-asks/main.js"), "utf8");
+  // Relay approvals and blocking cards aren't filtered by the tab.
+  expect(src).toContain("for (const a of relay.approvals) out.push(");
+  expect(src).toContain(".children(open.filter((r) => r.blocking).map((r) => this.reviewCard(t, r)))");
+  // A review file opens in the Doc pane with images and raw HTML off.
+  expect(src).toContain("untrusted: true");
+  const doc = await readFile(here("mods/astrolabe-doc/main.js"), "utf8");
+  expect(doc).toContain('read.text.replace(/!(?=\\[)/g, "!\\u2060")');
+  expect(doc).toContain("if (this.untrusted) view = view.raw_html(false);");
+});

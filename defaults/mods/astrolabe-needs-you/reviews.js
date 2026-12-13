@@ -1,13 +1,15 @@
 // FORK(review-items): review items a session raised (docs/fork/review-items.md), for Needs you.
 // A session names its folder with its terminal's `review_dir` label. The background copy reads
 // every such folder with reviewItems (off the UI thread) and publishes the rows as shared
-// "astrolabe.reviews"; the needs-you pane (agents/fork.js) draws them and answers them.
+// "astrolabe.reviews"; the Asks panel (astrolabe-asks) draws them and answers them.
 // Nothing here writes an answer.
 
 export const REVIEW_LABEL = "review_dir";
 
 // At most this many folders are read, so a flood of labels can't stall the scan.
 export const MAX_DIRS = 16;
+// At most this many rows are published, waiting ones first; the Asks panel lists the same cap.
+export const MAX_ROWS = 64;
 
 // A delivered item stays listed as "Sent" this long, so the person sees it landed.
 export const SENT_LINGER_MS = 5 * 60 * 1000;
@@ -25,7 +27,10 @@ export function reviewDirs(list) {
     if (typeof dir !== "string" || !dir.startsWith("/") || dir.length > 4096) continue;
     const live = t.state === "live";
     const had = byDir.get(dir);
-    if (!had || (live && !had.waiting)) byDir.set(dir, { dir, terminal: address, waiting: live });
+    // Two live terminals name one folder: neither is the session's for sure, so no agent gets
+    // the Doc pane's notes for its items.
+    if (had && live && had.waiting) had.terminal = null;
+    else if (!had || (live && !had.waiting)) byDir.set(dir, { dir, terminal: address, waiting: live });
   }
   return [...byDir.values()].sort((a, b) => (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0)).slice(0, MAX_DIRS);
 }
@@ -43,7 +48,7 @@ export function rowsOf(scan, at, now, seen) {
   const out = [];
   for (const r of Array.isArray(scan?.rows) ? scan.rows : []) {
     if (!r || typeof r.id !== "string" || !SHOWN.has(r.state) || !KINDS.has(r.kind)) continue;
-    const key = `${at.dir}\n${r.id}`;
+    const key = `review:${r.id}@${at.dir}`;
     if (r.state === "delivered") {
       if (!seen.has(key)) seen.set(key, now);
       if (now - seen.get(key) > SENT_LINGER_MS) continue;
@@ -94,6 +99,6 @@ export async function scanAll(dirs, read, last, now, seen) {
     }
   }
   // Forget lingering items whose folder is no longer listed.
-  for (const key of [...seen.keys()]) if (!out.has(key.slice(0, key.indexOf("\n")))) seen.delete(key);
+  for (const key of [...seen.keys()]) if (!out.has(key.slice(key.indexOf("@") + 1))) seen.delete(key);
   return out;
 }

@@ -16,7 +16,7 @@ import { approvalCard } from "herdr-native";
 import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, reviewItems, run, setBadge, setShared, shared, terminals, theme, watchFolder } from "herdr";
 import { TEXT, RADIUS, lift, sink, dim, dimMore } from "./tokens.js";
 // FORK(review-items): the review items sessions raised (reviews.js).
-import { openCount, reviewDirs, scanAll, sortRows } from "./reviews.js";
+import { MAX_ROWS, openCount, reviewDirs, scanAll, sortRows } from "./reviews.js";
 
 const KIND_LABELS = {
   tool: "Tool",
@@ -394,22 +394,27 @@ export default class NeedsYou extends View {
   // FORK(review-items): reads every review folder once (one scan at a time) and publishes the rows
   // when they changed. A folder that can't be read keeps its last rows.
   async scanReviews() {
-    if (this.scanning) return;
+    // A refresh during a scan asks for one more scan after it, so an answer shows at once.
+    if (this.scanning) { this.rescan = true; return; }
     this.scanning = true;
+    this.rescan = false;
     try {
       const dirs = reviewDirs(typeof terminals === "function" ? terminals() : []);
       // No folder named and none listed: nothing to read or clear.
       if (dirs.length === 0 && !this.reviews?.length) return;
       this.reviewsByDir = await scanAll(dirs, reviewItems, this.reviewsByDir, Date.now(), this.reviewsSeen);
-      const rows = sortRows([...this.reviewsByDir.values()].flat());
+      const rows = sortRows([...this.reviewsByDir.values()].flat()).slice(0, MAX_ROWS);
       if (JSON.stringify(rows) !== JSON.stringify(this.reviews)) {
         this.reviews = rows;
         setShared("astrolabe.reviews", { rows });
         this.publish();
       }
+    } catch {
+      // A failed scan keeps the rows last published; the next tick tries again.
     } finally {
       this.scanning = false;
     }
+    if (this.rescan) await this.scanReviews();
   }
 
   // Reads state.json; true when its text changed (and the snapshot with it).

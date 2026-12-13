@@ -40,6 +40,9 @@ export default class Doc extends View {
     // The program in that terminal when the pane opened: a different one later gets no message.
     this.agentApp = agentOf(agents(), this.agent)?.app ?? null;
     this.folder = typeof p.folder === "string" && ABSOLUTE.test(p.folder) ? p.folder : null;
+    // FORK(review-items): a file a session raised for review (props {untrusted: true}) is drawn
+    // with images and raw HTML off, so opening it fetches nothing (docs/fork/review-items.md).
+    this.untrusted = p.untrusted === true;
     this.mode = "Read";
     this.text = null; this.error = null; this.reads = 0;
     this.selection = null; this.status = null; this.sending = false;
@@ -169,7 +172,9 @@ export default class Doc extends View {
     const read = forReading(withWikilinks(text));
     this.props = read.props;
     const key = this.diagramKey();
-    this.view = withDiagrams(read.text, (source) => this.diagrams.get(key + source));
+    // An untrusted file: a word joiner between every `!` and `[`, so no image is drawn.
+    const body = this.untrusted ? read.text.replace(/!(?=\[)/g, "!\u2060") : read.text;
+    this.view = withDiagrams(body, (source) => this.diagrams.get(key + source));
     this.heads = outline(this.view);
     if (cx && this.mode !== "Edit" && this.wantedDiagram(read.text, key) != null) this.drawDiagrams(cx);
   }
@@ -654,6 +659,7 @@ export default class Doc extends View {
     let view = TextView.markdown("doc-text", this.view).scrollable(true).selectable(true).size_full()
       .on_link_click((url, cx) => this.followLink(url, cx))
       .on_selection_change((s, cx) => { this.selection = s && s.text ? s : null; cx.notify(); });
+    if (this.untrusted) view = view.raw_html(false);
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
     const props = this.props ?? [];
     return v_flex().id("doc-read").flex_1().min_w(0).min_h(0).px(32).py(24).gap(12)

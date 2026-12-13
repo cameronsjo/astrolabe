@@ -42,6 +42,8 @@ const OPEN = "astrolabe.asks.open";
 const RELAY = "astrolabe.state";
 // FORK(review-items): the review items sessions raised, as the background needs-you copy read them.
 const REVIEWS = "astrolabe.reviews";
+// How long an answered row shows as Sent before the background copy's read must say so (it reads every 4 s).
+const SENT_HOLD_MS = 15000;
 const ROW_NODE = "asks";
 const DOCK_NODE = "asks-dock";
 
@@ -252,7 +254,8 @@ export default class Asks extends View {
     const waiting = waitingRows(state, spaces());
     const rows = asksFrom(data?.raw);
     const names = new Map(agents().map((a) => [a.address, agentName(a)]));
-    const reviews = reviewRows(shared(REVIEWS), names);
+    const { sent, cleared } = this.answered();
+    const reviews = reviewRows(shared(REVIEWS), names, Date.now(), sent, cleared);
     return { data, relay, waiting, rows, reviews, n: inboxCount(relay, waiting, rows, reviews) };
   }
 
@@ -536,11 +539,12 @@ export default class Asks extends View {
 
     // The tabs are the three questions (approval, taste, hands); every waiting row answers one.
     // Only tabs that narrow the list: none with nothing in it, and no row of tabs at all when every
-    // tab would show the same rows as All. A relay approval is a yes or no; a form is a judgment
-    // call; the unreadable-file line lists under every tab.
+    // tab would show the same rows as All. What can time out unseen lists under every tab, so a
+    // tab never hides it: the relay's approvals and forms (an unanswered approval is a deny), its
+    // unreadable-file line, and a blocking review item. Each counts in every tab.
     const open = openReviews(reviews);
-    const relayTagged = [...relay.approvals.map(() => ({ ask: "approval" })), ...relay.forms.map(() => ({ ask: "taste" })), ...(relay.unreadable ? [{}] : [])];
-    const chips = chipsShown(chipCounts([...relayTagged, ...waiting, ...open, ...rows]));
+    const always = Array.from({ length: relayCount(relay) + open.filter((r) => r.blocking).length }, () => ({}));
+    const chips = chipsShown(chipCounts([...always, ...waiting, ...open.filter((r) => !r.blocking), ...rows]));
     if (!chips.some((c) => c.id === this.chip)) this.chip = "all";
     const shown = filterRows(rows, this.chip);
     const inTab = (list) => filterRows(list, this.chip);
@@ -563,7 +567,7 @@ export default class Asks extends View {
       // scrolls once the panel reaches PANEL_H.
       .child(v_flex().id("asks-rows").gap(4).when(docked, (el) => el.flex_1()).when(!docked, (el) => el.flex_shrink(1)).min_h(0).overflow_y_scrollbar()
         // FORK(review-items): a review item the session can't go on without is a card on top.
-        .children(inTab(open.filter((r) => r.blocking)).map((r) => this.reviewCard(t, r)))
+        .children(open.filter((r) => r.blocking).map((r) => this.reviewCard(t, r)))
         .children(this.relayEls(t, relay, docked))
         .children(inTab(waiting).map((r) => this.rowEl(t, r, docked)))
         .children(inTab(open.filter((r) => !r.blocking)).map((r) => this.reviewEl(t, r, docked)))
@@ -574,7 +578,7 @@ export default class Asks extends View {
             .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(moreLine(hidden)))
             .child(this.quietButton(t, "asks-show", "Show all", (_e, cx) => { this.all = true; cx.notify(); }))))
         // FORK(review-items): what changed since the person looked: sent, changed, ended, expired.
-        .when(changed.length > 0, (el) => el.child(section("Changed since you looked")).children(changed.map((r) => this.reviewEl(t, r, docked)))))
+        .when(inTab(changed).length > 0, (el) => el.child(section("Changed since you looked")).children(inTab(changed).map((r) => this.reviewEl(t, r, docked)))))
       .children(notes.map((note, i) => div().id(`asks-note-${i}`).flex_none().text_size(TEXT.meta).text_color(t.muted).child(note))));
   }
 
@@ -584,10 +588,8 @@ export default class Asks extends View {
   // relay's file won't parse.
   relayEls(t, relay, docked) {
     const out = [];
-    // The tabs: an approval is a yes or no, a form a judgment call.
-    const shows = (ask) => this.chip === "all" || this.chip === ask;
-    if (shows("approval")) for (const a of relay.approvals) out.push(div().id(`asks-apr-${a.id}`).w_full().min_w(0).flex_none().my(4).child(approvalCard(a.id)));
-    if (shows("taste")) for (const f of relay.forms) {
+    for (const a of relay.approvals) out.push(div().id(`asks-apr-${a.id}`).w_full().min_w(0).flex_none().my(4).child(approvalCard(a.id)));
+    for (const f of relay.forms) {
       const row = { key: `form-${f.id}`, label: "Form", title: f.title, detail: "the relay's form" };
       out.push(this.rowEl(t, row, docked, f.session ? { label: "Fill in", click: () => { this.closePanel(); run(`astrolabe-needs-you.form:${f.session}`); } } : { label: "Fill in", why: "The relay named no session for this form." }));
     }
@@ -712,15 +714,27 @@ export default class Asks extends View {
     const v = r.review;
     const a = v.terminal ? agents().find((x) => x.address === v.terminal) : null;
     this.closePanel();
-    run("pane.split", { direction: "right", ...(a?.pane ? { pane: a.pane } : {}), mod: "astrolabe-doc", props: { file: v.file, ...(a ? { agent: v.terminal } : {}) } });
+    // untrusted: the Doc pane draws it with images and raw HTML off (docs/fork/review-items.md).
+    run("pane.split", { direction: "right", ...(a?.pane ? { pane: a.pane } : {}), mod: "astrolabe-doc", props: { file: v.file, untrusted: true, ...(a ? { agent: v.terminal } : {}) } });
   }
 
   // Writes response.json or closed.json (create-only, docs/fork/review-items.md). An answer is bound
   // to the file's hash read now: if the file changed after it was raised, the app refuses it.
+  // The rows this panel answered, until the background copy's read shows them answered or the
+  // SENT_HOLD_MS passes: drawn as Sent, so a second click can't answer again.
+  answered() {
+    const now = Date.now();
+    this.sent ??= new Map();
+    for (const [key, a] of this.sent) if (now - a.at > SENT_HOLD_MS) this.sent.delete(key);
+    const keys = (closed) => new Set([...this.sent].filter(([, a]) => a.closed === closed).map(([k]) => k));
+    return { sent: keys(false), cleared: keys(true) };
+  }
+
   answerReview(r, file, fields, cx) {
     const v = r.review;
     this.answering ??= new Set();
-    if (this.answering.has(r.key)) return;
+    this.sent ??= new Map();
+    if (this.answering.has(r.key) || this.sent.has(r.key)) return;
     this.answering.add(r.key);
     cx.notify();
     cx.spawn(async (cx) => {
@@ -728,6 +742,7 @@ export default class Asks extends View {
         const options = { waiting: v.waiting };
         if (file === "response") options.sha = (await reviewFile(v.dir, v.id)).sha;
         await reviewAnswer(v.dir, v.id, file, fields, options);
+        this.sent.set(r.key, { at: Date.now(), closed: file === "closed" });
       } catch (e) {
         const why = clean(String(e?.message ?? e), 160) || "the app refused it";
         notify({ title: "Needs you", body: `${file === "response" ? "The answer was not sent" : "It was not cleared"}: ${why}`, level: "warning" });

@@ -48,7 +48,7 @@ const PANE = /^[A-Za-z0-9_-]{1,64}$/;
 // One line, no control, format (bidi, zero-width, tag) or filler characters, at most `max`
 // characters. forgectl already cleans its text; this keeps a bad or older forgectl, or a
 // value another mod wrote to shared state, from drawing raw bytes.
-const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u180e\u3164\uffa0\u2028\u2029\u{e0000}-\u{e007f}]/gu;
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u2028\u2029\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
 export function clean(text, max = 200) {
   const s = String(text ?? "").replace(UNSAFE, " ").replace(/\s+/g, " ").trim();
   const chars = Array.from(s);
@@ -552,27 +552,33 @@ export function inboxLine(n, timed, now = Date.now()) {
 const REVIEW_KINDS = { plan: "Plan", slate: "Questions", findings: "Findings", risk: "Risk", handoff: "Handoff" };
 const REVIEW_STATES = new Set(["open", "answered", "delivered", "superseded", "expired", "orphaned", "stuck"]);
 const REVIEW_ID = /^[a-z0-9-]{1,64}$/; // review.rs is_id
-const absolute = (p) => typeof p === "string" && p.startsWith("/") && !p.startsWith("//") && p.length <= 4096 && !p.split("/").includes("..");
+// review.rs `absolute`: starts with `/`, no second separator right after it, no `..` split on `/` or `\`.
+const absolute = (p) => typeof p === "string" && p.startsWith("/") && !/^\/[\\/]/.test(p) && p.length <= 4096 && !p.split(/[\\/]/).includes("..");
 export const REVIEW_ROWS_MAX = 64;
-export function reviewRows(shared, names = new Map(), now = Date.now()) {
+// `sent` and `cleared`: keys this panel answered or cleared whose new state the background copy
+// hasn't read yet. A sent one shows as answered and a cleared one is gone, so a second click
+// can't try again.
+export function reviewRows(shared, names = new Map(), now = Date.now(), sent = new Set(), cleared = new Set()) {
   const out = [];
   const seen = new Set();
   for (const r of Array.isArray(shared?.rows) ? shared.rows : []) {
     if (out.length >= REVIEW_ROWS_MAX) break;
     const o = r && typeof r === "object" ? r : {};
     if (!absolute(o.dir) || !REVIEW_ID.test(String(o.id ?? "")) || !Object.hasOwn(REVIEW_KINDS, o.kind) || !REVIEW_STATES.has(o.state)) continue;
-    const key = `review-${o.dir}-${o.id}`;
-    if (seen.has(key)) continue;
+    // An id has no "@", so the first one ends it: no two folders and ids give one key.
+    const key = `review:${o.id}@${o.dir}`;
+    if (seen.has(key) || cleared.has(key)) continue;
     seen.add(key);
     const terminal = ADDRESS.test(String(o.terminal ?? "")) ? o.terminal : null;
     const at = Number.isFinite(o.raisedMs) && o.raisedMs > 0 && o.raisedMs <= now ? o.raisedMs : null;
     const blocking = o.urgency === "blocking";
+    const state = o.state === "open" && sent.has(key) ? "answered" : o.state;
     const who = (terminal && clean(names.get(terminal), 40)) || "a session";
-    const why = REVIEW_WHY[o.state] ?? "";
-    const detail = [who, why || (blocking && o.state === "open" ? "the session waits for this" : ""), at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
+    const why = REVIEW_WHY[state] ?? "";
+    const detail = [who, why || (blocking && state === "open" ? "the session waits for this" : ""), at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
     out.push({
       key, kind: "review", ask: ASK_IDS.has(o.ask) ? o.ask : "taste", label: REVIEW_KINDS[o.kind],
-      title: clean(o.title, 120) || o.id, detail, at, state: o.state, blocking: blocking && o.state === "open",
+      title: clean(o.title, 120) || o.id, detail, at, state, blocking: blocking && state === "open",
       review: { dir: o.dir, id: o.id, terminal, waiting: o.waiting === true, kind: o.kind, file: absolute(o.file) ? o.file : null },
     });
   }
@@ -597,7 +603,9 @@ export const REVIEW_CHIPS = { answered: "Sent", delivered: "Sent", superseded: "
 // A review row's verb, by kind: the outcome the click leads to.
 const REVIEW_VERBS = { plan: "Review plan", slate: "Review", findings: "Review", risk: "Review", handoff: "Resume" };
 export const reviewVerb = (r) => REVIEW_VERBS[r?.review?.kind] ?? "Review";
-// Approve on the row is a fast path for a plan or a risk call (docs/fork/review-items.md `choice`).
-export const canApprove = (r) => r?.state === "open" && (r.review?.kind === "plan" || r.review?.kind === "risk");
-// Clear writes closed.json: the session sees the person dismissed it. Not on a row already answered.
-export const canClear = (r) => Boolean(r?.state) && r.state !== "answered" && r.state !== "delivered";
+// Approve on the card is a fast path (docs/fork/review-items.md `choice`).
+// Only a plan: a risk call is a yes or no on something hard to undo, so it is read first.
+export const canApprove = (r) => r?.state === "open" && r.review?.kind === "plan";
+// Clear writes closed.json: the session sees the person dismissed it. Not on a row already answered,
+// nor a stuck one (an answer file is already there, so the app can't write one).
+export const canClear = (r) => Boolean(r?.state) && !["answered", "delivered", "stuck"].includes(r.state);
