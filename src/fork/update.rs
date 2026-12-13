@@ -236,7 +236,8 @@ mod tests {
         let yml = include_str!("../../.github/workflows/fork-mac-build.yml");
         // Publish checks out into src/, sparse: the script must be in the list.
         assert!(yml.contains("bash src/scripts/fork/release-notes \"$want\" \"$GITHUB_SHA\" > dist/changelog.md"));
-        assert!(yml.contains("            scripts/fork/release-notes\n"));
+        // lines(): a Windows checkout has CRLF endings.
+        assert!(yml.lines().any(|l| l.trim_end() == "            scripts/fork/release-notes"));
         assert!(yml.contains("files+=(dist/changelog.md)"));
     }
 }
