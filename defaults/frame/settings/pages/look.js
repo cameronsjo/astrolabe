@@ -294,8 +294,8 @@ export const lookPage = {
         this.filter = "";
         this.fontInput.set_value("");
         if (this.picking) this.fontInput.focus();
-        if (this.picking) fontPickerOpened(this, which, cx); // FORK(font-picker): monospace list, arrow-key start
         else this.handle.focus();
+        if (this.picking) fontPickerOpened(this, which, cx); // FORK(font-picker): monospace list, arrow-key start
         cx.notify();
       })
       .child(div().font_family(family).text_size(13.5).text_color(t.foreground).child(family));
