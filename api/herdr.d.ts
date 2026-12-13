@@ -42,7 +42,7 @@ export function reviewItems(dir: string, waiting: boolean): Promise<{ rows: Arra
 export function reviewFile(dir: string, id: string): Promise<{ text: string; sha: string }>;
 /** Writes an item's `response.json` (`file` "response") or `closed.json` ("closed"), once,
  *  never replacing one. An answer goes only to an open item (`waiting` as for reviewItems)
- *  and only with the `sha` reviewFile gave for what was drawn. Closing refuses an item already
+ *  and only with `sha`, required for "response": the hash reviewFile gave for what was drawn. Closing refuses an item already
  *  answered, closed or delivered. `fields` is what the person chose (`choice`, `notes`, `slate`,
  *  `reason`); the app adds `v`, `run`, `sha` and the time. Rejects with a one-line reason.
  *  macOS and Linux only. */
