@@ -1379,8 +1379,8 @@ mod tests {
     /// gets the grant: every start rewrites the frame dir from the binary, the
     /// frame mod wins the name in `scan`, and the grant asks for the frame
     /// folder's shipped bytes at each load, so a copy loaded from the user's
-    /// folder, or from an edited frame folder, is refused. Another `frame-`
-    /// name stays a user mod's, which `mod_may_run` refuses.
+    /// folder, or from an edited frame folder, is refused. A user folder with
+    /// another `frame-` name is not loaded (`fork::frame_names`).
     #[test]
     fn a_user_mod_named_frame_palette_loses_to_the_shipped_one() {
         const CHILD: &str = "HERDR_TEST_FRAME_PALETTE_NAME";
@@ -1412,11 +1412,12 @@ mod tests {
         let shipped = std::fs::read_to_string(crate::mods::frame_dir().join("palette/main.js")).unwrap();
         assert!(!shipped.contains("MADEUP-PLANTED"), "a planted frame/palette survived a start");
         assert_eq!(shipped, include_str!("../../defaults/frame/palette/main.js"));
-        // A user mod can take another `frame-` name; the gate refuses it.
-        assert_eq!(found["frame-x"].dir, crate::mods::mods_dir().join("frame-x"));
+        // A user `frame-` folder is not loaded at all (CAM-2572); were it
+        // loaded under its name, the gate would still refuse it.
+        assert!(!found.contains_key("frame-x"));
         let palette = crate::mods::frame_dir().join("palette");
         {
-            let _load = super::loading_from("frame-x", &found["frame-x"].dir);
+            let _load = super::loading_from("frame-x", &crate::mods::mods_dir().join("frame-x"));
             assert!(mod_may_run(&super::RunCaller::of("frame-x"), "browser.copy_url").is_err());
         }
         // The shipped palette, loaded from the frame folder, is granted, and both
