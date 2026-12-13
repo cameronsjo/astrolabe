@@ -234,7 +234,9 @@ mod tests {
     #[test]
     fn the_mac_build_uploads_the_notes_it_names() {
         let yml = include_str!("../../.github/workflows/fork-mac-build.yml");
-        assert!(yml.contains("scripts/fork/release-notes \"$want\" \"$GITHUB_SHA\" > dist/changelog.md"));
+        // Publish checks out into src/, sparse: the script must be in the list.
+        assert!(yml.contains("bash src/scripts/fork/release-notes \"$want\" \"$GITHUB_SHA\" > dist/changelog.md"));
+        assert!(yml.contains("            scripts/fork/release-notes\n"));
         assert!(yml.contains("files+=(dist/changelog.md)"));
     }
 }

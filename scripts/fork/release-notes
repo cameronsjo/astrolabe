@@ -45,18 +45,18 @@ fi
 
 [[ -n $from ]] && since=$from
 
-# PR numbers merged into master in (since, sha]. With no feed yet, or when
-# sha is not ahead of it, only sha's own PR.
+# PR numbers merged into master in (since, sha]. With no feed yet, only sha's
+# own PR; when sha is not ahead of the feed's build, none.
 prs=''
 if [[ -n $since && $since != "$sha" ]]; then
   status=$(gh api "repos/$REPO/compare/$since...$sha" --jq .status) || { echo "release-notes: compare failed" >&2; exit 1; }
   if [[ $status == ahead ]]; then
-    prs=$(gh api "repos/$REPO/compare/$since...$sha" \
+    prs=$(gh api --paginate "repos/$REPO/compare/$since...$sha?per_page=100" \
       --jq '.commits[] | select(.parents | length == 2) | .commit.message | capture("^Merge pull request #(?<n>[0-9]+) from") | .n') ||
       { echo "release-notes: compare failed" >&2; exit 1; }
   fi
 fi
-if [[ -z $prs && $since != "$sha" ]]; then
+if [[ -z $since ]]; then
   prs=$(gh api "repos/$REPO/commits/$sha/pulls" --jq ".[] | select(.merge_commit_sha == \"$sha\") | .number") ||
     { echo "release-notes: could not read $sha's PR" >&2; exit 1; }
 fi
@@ -67,7 +67,7 @@ for n in $prs; do
   [[ $n =~ ^[0-9]+$ ]] || continue
   gh api "repos/$REPO/pulls/$n" --jq '{number, base: .base.ref, merged: (.merged_at != null), title, body: (.body // "")}' > "$work/pr" ||
     { echo "release-notes: could not read PR $n" >&2; exit 1; }
-  gh api "repos/$REPO/pulls/$n/files?per_page=100" --jq '[.[].filename]' > "$work/files" ||
+  gh api --paginate "repos/$REPO/pulls/$n/files?per_page=100" --jq '.[].filename' | jq -Rs 'split("\n") | map(select(. != ""))' > "$work/files" ||
     { echo "release-notes: could not read PR $n's files" >&2; exit 1; }
   jq -c --slurpfile f "$work/files" '. + {files: $f[0]}' "$work/pr" >> "$work/prs"
 done

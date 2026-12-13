@@ -368,7 +368,9 @@ jobs:
           [[ -n $WANT_TAR && $got == "$WANT_TAR" ]] || { echo "::error::tar.gz sha256 $got is not the one sign made ($WANT_TAR)"; exit 1; }
       # The updater script, for a Mac with no checkout (daily-update
       # --download-only stages it; a person adopts it). Taken from this commit
-      # only, never from build or sign, and never run here.
+      # only, never from build or sign, and never run here. Also
+      # release-notes, which Publish runs: this commit's master copy, the
+      # same trust as this workflow file.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -377,6 +379,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             scripts/fork/daily-update
+            scripts/fork/release-notes
             /Cargo.toml
       - name: Add the updater script
         run: |
@@ -506,7 +509,7 @@ jobs:
             notes="$notes $want; herdr-browser-webkit.tar.gz and app-latest.json are for the app's built-in updater."
             # The notes the app's What's new shows for this build. Optional:
             # a failure here never holds up the build.
-            if REPO=$GITHUB_REPOSITORY scripts/fork/release-notes "$want" "$GITHUB_SHA" > dist/changelog.md; then
+            if REPO=$GITHUB_REPOSITORY bash src/scripts/fork/release-notes "$want" "$GITHUB_SHA" > dist/changelog.md; then
               files+=(dist/changelog.md)
               notes="$notes changelog.md: this build's release notes, for the app's What's new."
             else

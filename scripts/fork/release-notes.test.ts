@@ -17,6 +17,7 @@ let dir = "";
 const GH = `#!/bin/bash
 # api answers from $FIX/api/<path without query, / as _>.json; release files from $FIX/rel/<tag>/.
 if [ "$1" = api ]; then
+  [ "$2" = --paginate ] && set -- api "\${@:3}"
   path=\${2%%\\?*}; f="$FIX/api/\${path//\\//_}.json"
   [ -f "$f" ] || { echo "HTTP 404: Not Found" >&2; exit 1; }
   if [ "$3" = --jq ]; then jq -r "$4" "$f"; else cat "$f"; fi
@@ -143,6 +144,15 @@ test.skipIf(skip)("with no feed, only the commit's own PR; a given since overrid
   const r = run([V, HEAD, FEED]);
   expect(r.out).toContain("- From since (#51)\n");
   expect(r.out).not.toContain("#50");
+});
+
+test.skipIf(skip)("a build not ahead of the feed's lists nothing new", () => {
+  feed();
+  merged([{ number: 60, title: "Old news", files: ["src/x.rs"] }], "behind");
+  const r = run();
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("No visible changes");
+  expect(r.out).not.toContain("#60");
 });
 
 test.skipIf(skip)("refuses bad input and fails on a GitHub error", () => {
