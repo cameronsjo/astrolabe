@@ -722,7 +722,7 @@ Added 2026-12-10 (Linear CAM-2798, `FORK(astrolabe-tokens)`): design tokens for 
 
 ### Draw a running terminal under another (cameronsjo/herdr-app#73)
 
-Added 2026-12-13: the core sets a terminal's `parent` once, at launch, and no `hc` command changes it, so a worker whose parent ended, or a session opened by hand, could not be grouped. `hc label <child> under=<parent>` now draws it there in the astrolabe sidebar; `under=` undoes it. `tree.js` `withUnder` swaps the label in for `parent` before the tree is built, so every existing rule holds (one project, pinned rows stay, a loop draws at the top level). A label naming no live terminal on the same machine is ignored. Drawing only: `terminal.kill`, notes and the pane menu's Send back still use the core's parent. Other layouts' agents lists don't read it. Fork-only code, no new seam; the two guides' lines sit in their existing fork blocks.
+Added 2026-12-13: the core sets a terminal's `parent` once, at launch, and no `hc` command changes it, so a worker whose parent ended, or a session opened by hand, could not be grouped. `hc label <child> under=<parent>` now draws it there in the astrolabe sidebar; `under=` undoes it. `tree.js` `withUnder` swaps the label in for `parent` before the tree is built, so every existing rule holds (one project, pinned rows stay, a loop draws at the top level). A label naming no live terminal on the same machine is ignored. Drawing only: `terminal.kill`, notes and the pane menu's Send back still use the core's parent. Other layouts' agents lists don't read it. The code is fork-only. Seams: one marked sentence in `defaults/AGENTS.md`, and lines in `src/SKILL.md`'s existing fork block.
 
 ### Relay sessions in the sidebar (`FORK(astrolabe-sessions)`)
 

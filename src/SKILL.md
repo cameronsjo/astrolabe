@@ -325,8 +325,8 @@ Never stop a server or session you didn't start.
   agents on that project. Agents sharing a tab show as one pair under the tab's name, so
   name the tab after the shared goal (`tab.rename`).
 - Draw a running terminal under another one in Astrolabe's sidebar: `hc label <child> under=<parent>`
-  (`under=` undoes it), for a helper whose parent ended or a session someone opened by hand. Both
-  must be in one space. It only draws: messages, notes and `terminal.kill` still follow the parent
+  (`under=` undoes it), for a helper whose parent ended or a session someone opened by hand. An
+  agent with a pane must be in the same space as the parent. It only draws: messages, notes and `terminal.kill` still follow the parent
   it started with.
 - An agent running outside Herdr (cmux, a plain terminal) can still show in its agents
   list: write `~/.config/herdr-app/outside-agents/<id>.json` as

@@ -3487,6 +3487,11 @@ test("astrolabe-agents: an `under` label draws a running agent under another one
   const moved = await treeScene({ workers, labels: { w1: { under: "d1" } } });
   expect(moved.ids).not.toContain("ag-w1");
   expect(moved.redraw().ids.filter((id: string) => id === "sub-w1")).toHaveLength(1);
+  // Pinned, or in another project than the one it names, it keeps its own row.
+  const pinned = await treeScene({ workers: [{ ...workers[0], pinned: true }], labels: { w1: { under: "d1" } } });
+  expect(pinned.ids).toContain("ag-w1");
+  const elsewhere = await treeScene({ folded: [], workers: [{ ...workers[0], space: "s2" }], labels: { w1: { under: "d1" } } });
+  expect(elsewhere.ids).toContain("ag-w1");
   const dead = await treeScene({ workers, labels: { w1: { under: "gone2" } } });
   expect(dead.ids).toContain("ag-w1");
   const loop = await treeScene({ workers, labels: { w1: { under: "d1" }, d1: { under: "w1" } } });
@@ -3831,9 +3836,11 @@ test("astrolabe-agents tree.js: withUnder takes a live terminal on the same mach
   ];
   const before = JSON.stringify(all);
   const parents = Object.fromEntries(withUnder(all).map((x: any) => [x.address, x.parent]));
-  expect(parents).toEqual({ a: null, b: "c", c: "a", self: "a", dead: "a", old: null, blank: "a", odd: "a", "vps/a": null, "vps/b": "vps/a", "vps/c": "vps/a", far: "vps/a", bare: "a" });
+  expect(parents).toEqual({ a: null, b: "c", c: "a", self: "a", dead: "a", old: null, blank: "a", odd: "a", "vps/a": null, "vps/b": "vps/a", "vps/c": "vps/a", far: "a", bare: "a" });
   expect(JSON.stringify(all)).toBe(before);
   expect(withUnder(null)).toEqual([]);
+  const unlabeled = [t("a", null), t("b", "a")];
+  expect(withUnder(unlabeled)).toBe(unlabeled);
 });
 
 test("astrolabe-agents tree.js: looped finds every terminal in a parent loop and nothing that only leads into one", async () => {

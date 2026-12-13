@@ -175,18 +175,23 @@ export function projectRows(project, tabsFolded = new Set()) {
 // parent, or one opened by hand, can only be moved here: `hc label <t> under=<t2>` draws it under
 // t2, and `under=` puts it back. Drawing only: messages, notes and kills still follow the core.
 // The label names a terminal on its own machine, without the machine's prefix, as `herdr.space`
-// does. One naming no live terminal, or the terminal itself, is ignored.
-// → the terminals, those with a label that counts as copies with that `parent`.
+// does. One with a machine prefix, or naming no live terminal or the terminal itself, is ignored.
+// → the list itself when no label is set; else the terminals, those with a label that counts as
+// copies with that `parent`.
 export const UNDER = "under";
 export function withUnder(terminals) {
   const list = Array.isArray(terminals) ? terminals : [];
-  let live = null; // built at the first label: most renders have none
-  return list.map((t) => {
+  const labelOf = (t) => {
     const label = t?.labels?.[UNDER];
-    if (typeof label !== "string" || !label.trim()) return t;
-    live ??= new Set(list.filter((x) => x?.state === "live").map((x) => x.address));
+    return typeof label === "string" && !label.includes("/") ? label.trim() : "";
+  };
+  if (!list.some(labelOf)) return list;
+  const live = new Set(list.filter((x) => x?.state === "live").map((x) => x.address));
+  return list.map((t) => {
+    const label = labelOf(t);
+    if (!label) return t;
     const own = String(t.address);
-    const parent = own.slice(0, own.lastIndexOf("/") + 1) + label.trim();
+    const parent = own.slice(0, own.lastIndexOf("/") + 1) + label;
     return parent === own || !live.has(parent) ? t : { ...t, parent };
   });
 }

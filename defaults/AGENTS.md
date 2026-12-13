@@ -1389,7 +1389,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   under that name in its "Grouped by project" sort. Its "Needs you" sort lists only agents
   that need the person. A terminal's name (`hc run --name`) is its row's detail.
   Astrolabe's sidebar also reads `under=<terminal>`: the labeled terminal draws under that one
-  (both in one space; the id without a machine prefix), whatever parent it started with.
+  (an agent with a pane only within one space; the id without a machine prefix), whatever parent
+  it started with. <!-- FORK(astrolabe) -->
   With one space listed, rows omit its name. In the priority sorts, agents sharing a tab
   show as a pair: one group in the most urgent member's section, under the tab's name
   (else the Claude member's title), each named by its harness; pinned agents stay alone.
