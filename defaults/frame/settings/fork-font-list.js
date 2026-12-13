@@ -33,9 +33,12 @@ export function pickerFonts(view, which) {
 // and ask which fonts are monospace (kept by the app after the first time).
 export function fontPickerOpened(view, which, cx) {
   const current = view.person?.[which] ?? null;
-  view.fontWas = { which, name: current };
+  view.fontWas = { which, name: current, moved: false };
   view.fontAt = keyOf(current);
-  view.fontScrollTo = true;
+  // Made here, not in render: a scroll handle can't be created while drawing.
+  view.fontScroll?.release();
+  view.fontScroll = VirtualListScrollHandle.new();
+  reveal(view, which);
   // The search field takes Enter as its submit; the list's key handler may never see it.
   if (!view.fontSubmitHooked) {
     view.fontSubmitHooked = true;
@@ -51,6 +54,8 @@ export function fontPickerOpened(view, which, cx) {
       // Unchecked: every family stays listed.
       view.monoFonts = null;
     }
+    // The list changed under the highlight: bring it back into view.
+    if (view.picking === which) reveal(view, which);
     cx.notify();
   });
 }
@@ -62,6 +67,12 @@ function apply(view, which, name, cx) {
   }, cx, which);
 }
 
+// Scrolls the open list to the highlighted row.
+function reveal(view, which) {
+  const at = shownRows(view, which).findIndex((name) => keyOf(name) === view.fontAt);
+  if (at > 0) view.fontScroll?.scroll_to_item(at, "center");
+}
+
 // What the open list shows, as `pages/look.js` builds it.
 function shownRows(view, which) {
   const q = (view.filter ?? "").toLowerCase();
@@ -71,6 +82,8 @@ function shownRows(view, which) {
 
 // Enter: keep the font reached; after a search with no row reached, the first match.
 function keep(view, which, rows, cx) {
+  // Enter reaches both the search field's submit and the list's key handler.
+  if (!view.picking) return;
   const at = rows.findIndex((name) => keyOf(name) === view.fontAt);
   if (at < 0 && view.filter && rows.length) apply(view, which, rows[0], cx);
   close(view, cx);
@@ -85,6 +98,7 @@ function close(view, cx) {
 
 // Keys while a picker is open. `rows` is what the list shows, `null` for "Default".
 export function fontKeys(view, which, rows, e, cx) {
+  if (!view.picking) return;
   const at = rows.findIndex((name) => keyOf(name) === view.fontAt);
   if (e.key === "down" || e.key === "up") {
     if (!rows.length) return;
@@ -92,6 +106,7 @@ export function fontKeys(view, which, rows, e, cx) {
     cx.stop_propagation();
     if (next === at) return;
     view.fontAt = keyOf(rows[next]);
+    if (view.fontWas) view.fontWas.moved = true;
     view.fontScroll?.scroll_to_item(next, "center");
     apply(view, which, rows[next], cx);
     cx.notify();
@@ -100,8 +115,9 @@ export function fontKeys(view, which, rows, e, cx) {
     keep(view, which, rows, cx);
   } else if (e.key === "escape") {
     cx.stop_propagation();
+    // Saves run in order, so this lands after any the arrows queued (`person` lags behind them).
     const was = view.fontWas;
-    if (was?.which === which && (view.person?.[which] ?? null) !== was.name) apply(view, which, was.name, cx);
+    if (was?.which === which && was.moved) apply(view, which, was.name, cx);
     close(view, cx);
   }
 }
@@ -109,12 +125,6 @@ export function fontKeys(view, which, rows, e, cx) {
 // `rows` holds family names, with `null` standing for the "Default" row.
 export function fontRows(t, which, def, rows, choose, view) {
   const id = `st-fl-${which}`;
-  view.fontScroll ??= VirtualListScrollHandle.new();
-  if (view.fontScrollTo) {
-    view.fontScrollTo = false;
-    const at = rows.findIndex((name) => keyOf(name) === view.fontAt);
-    if (at > 0) view.fontScroll.scroll_to_item(at, "center");
-  }
   const row = (name) =>
     div()
       .h(ROW_H)
@@ -126,19 +136,18 @@ export function fontRows(t, which, def, rows, choose, view) {
       .when(keyOf(name) === view.fontAt, (el) => el.bg(t.rowHover))
       .hover((s) => s.bg(t.rowHover))
       .child(div().font_family(name ?? def).text_size(13.5).text_color(t.foreground).truncate().child(name ?? `Default (${def})`));
+  let list = v_virtual_list(id, rows.length, ROW_H, (i) => keyOf(rows[i]), (range) => {
+    const out = [];
+    for (let i = range.start; i < range.end; i++) out.push(row(rows[i]));
+    return out;
+  })
+    .h_full()
+    .on_item_click((k, cx) => choose(k === DEFAULT_KEY ? null : k, cx));
+  if (view.fontScroll) list = list.track_scroll(view.fontScroll);
   return div()
     .h(200)
     .p(4)
     .relative()
-    .child(
-      v_virtual_list(id, rows.length, ROW_H, (i) => keyOf(rows[i]), (range) => {
-        const out = [];
-        for (let i = range.start; i < range.end; i++) out.push(row(rows[i]));
-        return out;
-      })
-        .track_scroll(view.fontScroll)
-        .h_full()
-        .on_item_click((k, cx) => choose(k === DEFAULT_KEY ? null : k, cx)),
-    )
+    .child(list)
     .child(Scrollbar.vertical(id).absolute().inset_0());
 }

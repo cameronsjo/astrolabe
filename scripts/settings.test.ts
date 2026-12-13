@@ -662,7 +662,8 @@ test("font picker arrow keys apply each font live, Enter keeps it and Escape put
   key("up");
   await settle();
   expect(JSON.parse(disk.raw!).font).toBe("A Mono");
-  key("escape");
+  key("down");
+  key("escape"); // before the Down's save has landed
   await settle();
   expect(JSON.parse(disk.raw!).font).toBe("B Mono");
   expect(view.picking).toBeNull();

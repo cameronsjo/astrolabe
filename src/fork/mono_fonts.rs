@@ -51,7 +51,7 @@ pub fn monospace(ts: &TextSystem, names: &[String]) -> Vec<String> {
 }
 
 fn cached(names: &[String]) -> Option<Arc<Vec<String>>> {
-    CHECKED.lock().unwrap().as_ref().filter(|(of, _)| of == names).map(|(_, mono)| mono.clone())
+    CHECKED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(of, _)| of == names).map(|(_, mono)| mono.clone())
 }
 
 fn reply(mono: &[String]) -> HostValue {
@@ -72,7 +72,7 @@ pub fn future(names: Vec<String>) -> impl std::future::Future<Output = Result<Ho
                 let started = std::time::Instant::now();
                 let mono = Arc::new(monospace(&ts, &names));
                 tracing::info!(families = names.len(), monospace = mono.len(), ms = started.elapsed().as_millis() as u64, "font picker: checked which fonts are monospace");
-                *CHECKED.lock().unwrap() = Some((names, mono.clone()));
+                *CHECKED.lock().unwrap_or_else(|e| e.into_inner()) = Some((names, mono.clone()));
                 mono
             });
             let _ = tx.send_blocking(Ok(mono));
