@@ -422,17 +422,26 @@ export default class Diff extends View {
     return ownerAgent(agents(), panes(), this.ownerBranch(), focused()?.tab ?? null, this.root, this.on ?? null, rootOf);
   }
   ownerBranch() { return this.pr ? this.pr.head : this.branch; }
+  // What the Send buttons show, with no git: while a candidate folder's root is unread, the owner
+  // isn't known (a nested repo's agent may be the one named), so Send stays on and its click reads
+  // the roots and decides. Without that, a busy nested agent would keep Send off and the idle owner
+  // unreachable.
+  sendGate() {
+    const folders = this.pr?.crossRepo ? [] : ownerFolders(agents(), panes(), this.ownerBranch(), this.root, this.on ?? null);
+    if (folders.some((cwd) => !this.roots?.has(cwd))) return { owner: null, block: null };
+    const owner = this.owner();
+    return { owner, block: sendBlock(owner) };
+  }
 
   // The one place text reaches a terminal. At the click, each candidate folder's git root is read
   // (`rev-parse --show-toplevel` there, with READ: that folder's config is an agent's to write);
   // then the owner and its status are read again, and the send goes out in the same turn as that check.
-  // Only Send reads these roots, never a poll or a render.
+  // Only Send reads these roots, never a poll or a render. No owner check comes before the reads:
+  // one made on unread roots could pick a nested repo's busy agent and refuse the real owner.
   send(text, sent, cx, left = 0) {
     if (this.busy) return;
     const target = this.targetKey(), root = this.root, on = this.on;
     if (sent.some((n) => n.target !== target)) { this.status = "These notes are for other work: look again"; cx.notify(); return; }
-    const first = sendBlock(this.owner());
-    if (first) { this.status = first; cx.notify(); return; }
     this.busy = true;
     const folders = ownerFolders(agents(), panes(), this.ownerBranch(), root, on ?? null);
     cx.spawn(async (cx) => {
@@ -575,7 +584,7 @@ export default class Diff extends View {
   render(cx) {
     const t = theme(), size = settings().font_size ?? 12;
     const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
-    const items = this.listItems(), owner = this.owner(), block = sendBlock(owner);
+    const items = this.listItems(), { owner, block } = this.sendGate();
     const unsent = this.unsent(), batch = fixBatch(unsent, this.pr);
     const mergeOff = this.mergeOff();
     const fixOff = this.busy ? "Busy" : !unsent.length ? "Add a note on a line first: click the line" : block;

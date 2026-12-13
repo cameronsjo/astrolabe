@@ -244,7 +244,7 @@ test("astrolabe-diff: Send goes to the idle owner, as fixed words, and never to 
   const panes = [{ pane: "p1", branch: "auth-fix", cwd: "/repo" }];
   const note = { id: 1, path: "src/a.ts", line: 92, side: "new", text: "What if the refresh throws?", sent: false };
 
-  const blocked = await pane({ agents: [agent("t1", "p1", "tabA", "blocked")], panes });
+  const blocked = await pane({ agents: [agent("t1", "p1", "tabA", "blocked")], panes, exec: topLevel({ "/repo": "/repo" }) });
   showing(blocked.view); blocked.view.pr = null;
   (note as any).target = blocked.view.targetKey();
   blocked.view.send(review.noteMessage(note, null), [note], blocked.cx);
@@ -291,6 +291,24 @@ test("astrolabe-diff: Send skips an agent in a nested repo on the same branch na
   expect(q.calls.hc).toEqual([]);
   expect(other.sent).toBe(false);
   expect(q.view.status).toMatch(/No agent here has this branch checked out/);
+});
+
+test("astrolabe-diff: a busy nested repo's agent in this tab doesn't keep Send off for the idle owner", async () => {
+  const panes = [{ pane: "p1", branch: "auth-fix", cwd: "/repo/src" }, { pane: "p9", branch: "auth-fix", cwd: "/repo/vendor/lib" }];
+  const roots = { "/repo/src": "/repo", "/repo/vendor/lib": "/repo/vendor/lib" };
+  for (const status of ["working", "blocked"]) {
+    const p = await pane({ agents: [agent("t1", "p1", "tabB", "idle"), agent("t9", "p9", "tabA", status)], panes, tab: "tabA", exec: topLevel(roots) });
+    showing(p.view); p.view.pr = null;
+    // Before any root is read, Send is on and names no agent: the click decides.
+    expect(p.view.sendGate()).toEqual({ owner: null, block: null });
+    const note: any = { id: 1, path: "src/a.ts", line: 3, side: "new", text: "Check this", sent: false, target: p.view.targetKey() };
+    p.view.send(review.noteMessage(note, null), [note], p.cx);
+    await p.settle();
+    expect(p.calls.hc).toEqual([["send", "t1", "Review note, src/a.ts line 3: Check this"]]);
+    // With the roots read, the gate names the real owner.
+    expect(p.view.sendGate().owner?.address).toBe("t1");
+    expect(p.view.sendGate().block).toBeNull();
+  }
 });
 
 test("astrolabe-diff: a nested repo's agent gets no note, against real git", async () => {
