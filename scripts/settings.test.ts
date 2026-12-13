@@ -99,9 +99,11 @@ mock.module("gpui-base", () => ({
   h_flex: makeElement, v_flex: makeElement, TextView: {}, Popup: { new: makeElement },
   Scrollbar: { new: makeElement, vertical: makeElement },
   ScrollHandle: { new: () => ({ release() {} }) }, InputState: { new: makeElement }, Input: { new: makeElement },
+  v_virtual_list: makeElement, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {}, release() {} }) }, // FORK(font-picker)
 }));
 mock.module("herdr", () => ({
   theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), themes: () => [], fonts: () => [], settings: () => ({ zoom: 1 }),
+  monoFonts: async () => [], // FORK(font-picker)
   telemetry: () => ({}), playSound: () => {}, props: () => ({ overlay: "settings" }),
   closeOverlay: (id: string) => overlayChanges.push(["close", id]),
   openOverlay: (spec: unknown) => overlayChanges.push(["open", spec]),
@@ -633,4 +635,46 @@ test("Add a machine closes Settings before opening the settings hand-off", () =>
       })],
     ]);
   } finally { Object.assign(globalThis, { window: previous }); }
+});
+
+// FORK(font-picker): the terminal picker's arrow keys apply each font as they reach it.
+test("font picker arrow keys apply each font live, Enter keeps it and Escape puts it back", async () => {
+  const { fontKeys, fontPickerOpened } = await import("../defaults/frame/settings/fork-font-list.js");
+  resetDisk('{"font":"B Mono"}');
+  const view = new Settings();
+  const cx = { notify() {}, stop_propagation() {}, spawn(f: (cx: unknown) => unknown) { return f(cx); } };
+  await view.load();
+  view.handle = { focus() {} };
+  view.fontInput = { on() {} };
+  view.filter = "";
+  view.picking = "font";
+  const rows = [null, "A Mono", "B Mono", "C Mono"];
+  const key = (k: string) => fontKeys(view, "font", rows, { key: k }, cx);
+  const settle = async () => { while (view.pendingSave) await view.pendingSave; };
+
+  fontPickerOpened(view, "font", cx);
+  expect(view.fontAt).toBe("B Mono");
+  key("down");
+  await settle();
+  expect(JSON.parse(disk.raw!).font).toBe("C Mono");
+  key("down"); // the last row stays
+  key("up");
+  key("up");
+  await settle();
+  expect(JSON.parse(disk.raw!).font).toBe("A Mono");
+  key("escape");
+  await settle();
+  expect(JSON.parse(disk.raw!).font).toBe("B Mono");
+  expect(view.picking).toBeNull();
+
+  view.picking = "font";
+  fontPickerOpened(view, "font", cx);
+  key("up");
+  key("up");
+  await settle();
+  expect(JSON.parse(disk.raw!).font).toBeUndefined(); // the Default row
+  key("enter");
+  await settle();
+  expect(view.picking).toBeNull();
+  expect(JSON.parse(disk.raw!).font).toBeUndefined();
 });

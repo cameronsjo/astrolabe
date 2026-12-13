@@ -1,38 +1,142 @@
-// Fork-only (cameronsjo/herdr-app): the settings font picker's rows.
+// Fork-only (cameronsjo/herdr-app): the settings font picker's rows and keys.
 //
 // Upstream lists the first 200 fonts and drops the rest, so on a Mac with
 // more families than that, fonts late in the alphabet never show until you
 // search for them. Each row is drawn in its own font, which is why upstream
-// capped it: a plain scroll area shapes every row at once. A uniform list
+// capped it: a plain scroll area shapes every row at once. A virtual list
 // draws only the rows on screen, so every installed font can be listed.
-import { div, uniform_list } from "gpui-kit";
-import { Scrollbar } from "gpui-base";
+//
+// The terminal picker lists only monospace fonts: a terminal cell is as wide
+// as the font's widest letter, so a proportional font spreads its letters
+// apart. `monoFonts()` (src/fork/mono_fonts.rs) says which ones those are.
+//
+// Up and Down move through the list and apply each font as it is reached, so
+// the terminal shows it at once. Enter keeps it; Escape puts back the font the
+// picker opened with.
+import { div } from "gpui-kit";
+import { Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
+import { fonts, monoFonts } from "herdr";
 
 // The "Default" row's key: no font family is named with a NUL.
 const DEFAULT_KEY = "\u0000default";
+const ROW_H = 28;
+
+const keyOf = (name) => (name === null ? DEFAULT_KEY : name);
+
+// The families a picker offers: monospace ones for the terminal once checked,
+// every family before that and for the interface font.
+export function pickerFonts(view, which) {
+  return which === "font" && view.monoFonts ? view.monoFonts : fonts();
+}
+
+// Called as a picker opens: start at the font in use, remember it for Escape,
+// and ask which fonts are monospace (kept by the app after the first time).
+export function fontPickerOpened(view, which, cx) {
+  const current = view.person?.[which] ?? null;
+  view.fontWas = { which, name: current };
+  view.fontAt = keyOf(current);
+  view.fontScrollTo = true;
+  // The search field takes Enter as its submit; the list's key handler may never see it.
+  if (!view.fontSubmitHooked) {
+    view.fontSubmitHooked = true;
+    view.fontInput.on("submit", (_e, cx) => {
+      if (view.picking) keep(view, view.picking, shownRows(view, view.picking), cx);
+    });
+  }
+  if (which !== "font") return;
+  cx.spawn(async (cx) => {
+    try {
+      view.monoFonts = await monoFonts();
+    } catch {
+      // Unchecked: every family stays listed.
+      view.monoFonts = null;
+    }
+    cx.notify();
+  });
+}
+
+function apply(view, which, name, cx) {
+  view.change((p) => {
+    if (name === null) delete p[which];
+    else p[which] = name;
+  }, cx, which);
+}
+
+// What the open list shows, as `pages/look.js` builds it.
+function shownRows(view, which) {
+  const q = (view.filter ?? "").toLowerCase();
+  const matches = pickerFonts(view, which).filter((f) => f.toLowerCase().includes(q));
+  return q ? matches : [null, ...matches];
+}
+
+// Enter: keep the font reached; after a search with no row reached, the first match.
+function keep(view, which, rows, cx) {
+  const at = rows.findIndex((name) => keyOf(name) === view.fontAt);
+  if (at < 0 && view.filter && rows.length) apply(view, which, rows[0], cx);
+  close(view, cx);
+}
+
+function close(view, cx) {
+  view.picking = null;
+  view.fontWas = null;
+  view.handle.focus();
+  cx.notify();
+}
+
+// Keys while a picker is open. `rows` is what the list shows, `null` for "Default".
+export function fontKeys(view, which, rows, e, cx) {
+  const at = rows.findIndex((name) => keyOf(name) === view.fontAt);
+  if (e.key === "down" || e.key === "up") {
+    if (!rows.length) return;
+    const next = at < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, at + (e.key === "down" ? 1 : -1)));
+    cx.stop_propagation();
+    if (next === at) return;
+    view.fontAt = keyOf(rows[next]);
+    view.fontScroll?.scroll_to_item(next, "center");
+    apply(view, which, rows[next], cx);
+    cx.notify();
+  } else if (e.key === "enter") {
+    cx.stop_propagation();
+    keep(view, which, rows, cx);
+  } else if (e.key === "escape") {
+    cx.stop_propagation();
+    const was = view.fontWas;
+    if (was?.which === which && (view.person?.[which] ?? null) !== was.name) apply(view, which, was.name, cx);
+    close(view, cx);
+  }
+}
 
 // `rows` holds family names, with `null` standing for the "Default" row.
-export function fontRows(t, which, def, rows, choose) {
+export function fontRows(t, which, def, rows, choose, view) {
   const id = `st-fl-${which}`;
-  const key = (i) => (rows[i] === null ? DEFAULT_KEY : rows[i]);
+  view.fontScroll ??= VirtualListScrollHandle.new();
+  if (view.fontScrollTo) {
+    view.fontScrollTo = false;
+    const at = rows.findIndex((name) => keyOf(name) === view.fontAt);
+    if (at > 0) view.fontScroll.scroll_to_item(at, "center");
+  }
   const row = (name) =>
     div()
+      .h(ROW_H)
+      .flex()
+      .items_center()
       .px(10)
-      .py(5)
       .rounded(6)
       .cursor_pointer()
+      .when(keyOf(name) === view.fontAt, (el) => el.bg(t.rowHover))
       .hover((s) => s.bg(t.rowHover))
-      .child(div().font_family(name ?? def).text_size(13.5).text_color(t.foreground).child(name ?? `Default (${def})`));
+      .child(div().font_family(name ?? def).text_size(13.5).text_color(t.foreground).truncate().child(name ?? `Default (${def})`));
   return div()
     .h(200)
     .p(4)
     .relative()
     .child(
-      uniform_list(id, rows.length, key, (range) => {
+      v_virtual_list(id, rows.length, ROW_H, (i) => keyOf(rows[i]), (range) => {
         const out = [];
         for (let i = range.start; i < range.end; i++) out.push(row(rows[i]));
         return out;
       })
+        .track_scroll(view.fontScroll)
         .h_full()
         .on_item_click((k, cx) => choose(k === DEFAULT_KEY ? null : k, cx)),
     )

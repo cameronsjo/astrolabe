@@ -31,6 +31,13 @@ export function checking(): boolean;
  *  its part of it; `font` is a font family name. */
 export function mermaidSvg(source: string, colors?: { dark?: boolean; fill?: string; border?: string; line?: string; text?: string; background?: string; font?: string }): Promise<string>;
 
+// FORK(font-picker): the terminal font picker lists only these.
+/** The monospace families among `fonts()`, in the same order: the ones whose narrow and wide
+ *  letters share one advance. The first call checks every family off the UI thread (it can
+ *  take a few seconds on a machine with many fonts); later calls answer at once until fonts
+ *  are added. */
+export function monoFonts(): Promise<string[]>;
+
 // FORK(review-items): review items a session raised (docs/fork/review-items.md).
 /** Reads one `review_dir` off the UI thread: a row per item folder, with its state
  *  (`open`, `answered`, `delivered`, `closed`, `expired`, `orphaned`, `superseded`, `stuck`,

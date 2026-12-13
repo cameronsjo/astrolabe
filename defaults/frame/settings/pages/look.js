@@ -1,7 +1,7 @@
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
 import { run, theme, themes, fonts, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile } from "herdr";
-import { fontRows } from "../fork-font-list.js"; // FORK(font-picker)
+import { fontRows, fontKeys, fontPickerOpened, pickerFonts } from "../fork-font-list.js"; // FORK(font-picker)
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -294,6 +294,7 @@ export const lookPage = {
         this.filter = "";
         this.fontInput.set_value("");
         if (this.picking) this.fontInput.focus();
+        if (this.picking) fontPickerOpened(this, which, cx); // FORK(font-picker): monospace list, arrow-key start
         else this.handle.focus();
         cx.notify();
       })
@@ -304,7 +305,7 @@ export const lookPage = {
 
   fontList(t, which, def) {
     const q = this.filter.toLowerCase();
-    const matches = fonts().filter((f) => f.toLowerCase().includes(q)); // FORK(font-picker): no 200 cap
+    const matches = pickerFonts(this, which).filter((f) => f.toLowerCase().includes(q)); // FORK(font-picker): no 200 cap, monospace only for the terminal
     const choose = (name, cx) => {
       this.change((p) => {
         if (name === null) delete p[which];
@@ -328,6 +329,7 @@ export const lookPage = {
       .bg(t.card)
       // Let the child's native scroll run before stopping the page's wheel event.
       .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+      .on_key_down((e, cx) => fontKeys(this, which, q ? matches : [null, ...matches], e, cx)) // FORK(font-picker): Up, Down, Enter, Escape
       .child(
         div()
           .px(12)
@@ -337,7 +339,7 @@ export const lookPage = {
           .text_size(13)
           .child(Input.new(this.fontInput).h(28).text_color(t.foreground)),
       )
-      .child(fontRows(t, which, def, q ? matches : [null, ...matches], choose)); // FORK(font-picker)
+      .child(fontRows(t, which, def, q ? matches : [null, ...matches], choose, this)); // FORK(font-picker)
   },
 
   look(t, cx) {

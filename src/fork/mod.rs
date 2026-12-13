@@ -23,6 +23,7 @@ pub mod frame_names;
 pub mod guard;
 pub mod keys_fill;
 pub mod mermaid;
+pub mod mono_fonts;
 pub mod proxy;
 // Not wired yet: the review-item follower and panes use it next (docs/fork/review-items.md).
 #[allow(dead_code)]
