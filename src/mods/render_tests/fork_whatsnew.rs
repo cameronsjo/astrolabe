@@ -19,6 +19,7 @@ fn whats_new_names_fork_builds_by_number(cx: &mut TestAppContext) {
     let tree = describe(cx, &staged, "frame/whatsnew", true, p, update, None).unwrap();
     assert!(tree.contains("What's new in Astrolabe"), "{tree}");
     assert!(tree.contains("Astrolabe build 412") && tree.contains("Dec 13 · on Herdr 0.1.21"), "{tree}");
-    assert!(!tree.contains("0.1.21-fork-000412"), "{tree}");
+    // Not upstream's header (the raw version stays in an element id).
+    assert!(!tree.contains("Herdr 0.1.21-fork"), "{tree}");
     assert!(tree.contains("Herdr 0.1.20"), "upstream's versions keep their name: {tree}");
 }
