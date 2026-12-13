@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "review-item.v1",
   "title": "Review item (item.json), contract v1",
-  "description": "See docs/fork/review-items.md. Three rules this schema can't state: `id` equals the item's folder name, `expires_ms` is greater than `raised_ms`, and a title holds no tag characters (U+E0000 to U+E007F). The cases in cases/ cover them.",
+  "description": "See docs/fork/review-items.md. Rules this schema can't state: `id` equals the item's folder name; `expires_ms` is greater than `raised_ms`; numbers are written as integers (1, never 1.0); no hidden characters outside the Basic Multilingual Plane (tag characters, supplementary variation selectors). The cases in cases/ cover them all.",
   "type": "object",
   "required": [
     "v",
@@ -40,11 +40,11 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 200,
-      "pattern": "^(?![\\s\\S]*[\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\ufeff])[\\s\\S]*\\S"
+      "pattern": "^(?![\\s\\S]*[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u115f\\u1160\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0])[\\s\\S]*\\S"
     },
     "file": {
       "type": "string",
-      "pattern": "^/(?!([\\s\\S]*/)?\\.\\.(/|$))",
+      "pattern": "^/(?![\\s\\S]*[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u115f\\u1160\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0])(?!([\\s\\S]*/)?\\.\\.(/|$))",
       "maxLength": 4096
     },
     "sha": {
@@ -74,7 +74,7 @@
         "string",
         "null"
       ],
-      "pattern": "^/(?!([\\s\\S]*/)?\\.\\.(/|$))",
+      "pattern": "^/(?![\\s\\S]*[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u115f\\u1160\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0])(?!([\\s\\S]*/)?\\.\\.(/|$))",
       "maxLength": 4096
     }
   }

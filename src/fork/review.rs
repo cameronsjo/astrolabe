@@ -145,8 +145,10 @@ pub fn parse_item(folder_name: &str, text: &str) -> Result<Item, Refusal> {
     if !is_run(run) {
         return Err(Refusal::Field("run"));
     }
-    let title = s("title")?.trim();
-    if title.is_empty() || title.chars().count() > TITLE_CHARS || title.chars().any(hidden) {
+    let raw_title = s("title")?;
+    let title = raw_title.trim();
+    if title.is_empty() || raw_title.chars().count() > TITLE_CHARS || raw_title.chars().any(hidden)
+    {
         return Err(Refusal::Field("title"));
     }
     let file = absolute(s("file")?).ok_or(Refusal::Field("file"))?;
@@ -198,8 +200,9 @@ pub fn parse_item(folder_name: &str, text: &str) -> Result<Item, Refusal> {
 /// session's terminal is alive and its label still names this item's folder.
 ///
 /// An answer, close or delivery marker counts only when its `run` is the
-/// item's; an answer also needs the item's `sha`, so an answer given on an
-/// older version never approves a newer one.
+/// item's; an answer also needs the item's `sha`. A file that changed after
+/// it was answered makes the item superseded, so an answer given on one
+/// version never approves another.
 pub fn state(
     item: &Item,
     folder: &Folder,
@@ -225,14 +228,14 @@ pub fn state(
     if !waiting {
         return State::Orphaned;
     }
+    if file_sha != Some(item.sha.as_str()) {
+        return State::Superseded;
+    }
     if ours(folder.response, true) {
         return State::Answered;
     }
     if item.expires_ms.is_some_and(|t| now_ms >= t) {
         return State::Expired;
-    }
-    if file_sha != Some(item.sha.as_str()) {
-        return State::Superseded;
     }
     State::Open
 }
@@ -250,15 +253,34 @@ fn is_run(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Control, format and line-separator characters: refused in a title.
+/// Characters that draw as nothing or change how text around them reads:
+/// controls, format and bidi marks, line separators, fillers and variation
+/// selectors. Refused in a title and in a path, so what the person sees is
+/// what the item names.
 fn hidden(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+        || matches!(
+            c,
+            '\u{00ad}'
+                | '\u{061c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{e0000}'..='\u{e007f}'
+                | '\u{e0100}'..='\u{e01ef}'
+        )
 }
 
-/// An absolute path with no `..`, no NUL and no control characters.
+/// An absolute path with no `..` and no [`hidden`] characters.
 fn absolute(s: &str) -> Option<PathBuf> {
-    if s.len() > PATH_BYTES || s.chars().any(char::is_control) {
+    if s.len() > PATH_BYTES || s.chars().any(hidden) {
         return None;
     }
     let p = Path::new(s);
@@ -269,6 +291,9 @@ fn absolute(s: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
+
+    /// How many shared cases there are, so one can't stop running unnoticed.
+    const CASES: usize = 46;
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/review-items/cases")
@@ -345,7 +370,7 @@ mod tests {
             }
             ran += 1;
         }
-        assert!(ran >= 20, "only {ran} shared cases ran");
+        assert_eq!(ran, CASES, "a shared case was added or lost: update CASES");
     }
 
     /// The judge has to be able to fail: an answer given on another version
