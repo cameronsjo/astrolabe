@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "id": "retry-plan",
+  "kind": "plan",
+  "run": "r_8f2c",
+  "title": "Retry the plan\udb40\udc41",
+  "file": "/work/app/docs/plans/retry.md",
+  "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "urgency": "blocking",
+  "raised_ms": 1000,
+  "expires_ms": 9000,
+  "cwd": "/work/app"
+}
