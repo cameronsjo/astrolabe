@@ -6,12 +6,14 @@
 # `@done`, `@idle`), so the sidebar shows it as an agent in that state (`@done` after 1.5 s
 # of work). `--transcript=<path>` sets the terminal's `transcript_path` label to <path>, as a
 # Claude Code status line does, and writes the terminal's id to <path>.terminal for the script.
+# `--repo=<name>` sets the terminal's `repo` label, as a Claude Code hook does.
 # It prints a few lines and waits.
 import os, subprocess, sys, time
 APPS = {"claude": "claude-code", "codex": "codex", "pi": "pi"}
 args = sys.argv[1:]
 transcript = next((a.split("=", 1)[1] for a in args if a.startswith("--transcript=")), None)
-args = [a for a in args if not a.startswith("--transcript=")]
+repo = next((a.split("=", 1)[1] for a in args if a.startswith("--repo=")), None)
+args = [a for a in args if not a.startswith(("--transcript=", "--repo="))]
 state = args.pop(0)[1:] if args and args[0].startswith("@") else ""
 task = " ".join(args) or "a fixture task"
 def report(word, rest=""):
@@ -34,6 +36,8 @@ if transcript:
     if subprocess.run(["hc", "label", terminal, f"transcript_path={transcript}"], capture_output=True).returncode == 0:
         with open(transcript + ".terminal", "w") as f:
             f.write(terminal)
+if repo:
+    subprocess.run(["hc", "label", os.environ.get("HC_TERMINAL_ID", ""), f"repo={repo}"], capture_output=True)
 print(f"ui-smoke stand-in: working on {task}")
 print("  - read 3 files")
 print("  - ran the tests")
