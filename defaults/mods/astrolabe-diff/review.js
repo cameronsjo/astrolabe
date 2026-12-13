@@ -218,14 +218,28 @@ export function remoteRepo(url) {
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
-// The agent that owns a branch: an agent whose pane has that branch checked out, in this tab first.
-// The pane's folder must be inside this repo, on the same machine (a remote address is "vps/t7").
-export function ownerAgent(agents, panes, branch, tab, root, on) {
-  if (!branch || !root) return null;
+// The agents that may own a branch, each with its pane's folder: an agent whose pane has that
+// branch checked out, in a folder inside this repo, on the same machine (a remote address is "vps/t7").
+function onBranch(agents, panes, branch, root, on) {
+  if (!branch || !root) return [];
   const inRepo = (cwd) => typeof cwd === "string" && (cwd === root || cwd.startsWith(root.endsWith("/") ? root : root + "/"));
   const here = (a) => on ? String(a.address).startsWith(`${on}/`) : !String(a.address).includes("/");
-  const onBranch = (agents ?? []).filter((a) => here(a) && (panes ?? []).some((p) => p.pane === a.pane && p.branch === branch && inRepo(p.cwd)));
-  return onBranch.find((a) => a.tab === tab) ?? onBranch[0] ?? null;
+  return (agents ?? []).flatMap((a) => {
+    const p = here(a) ? (panes ?? []).find((p) => p.pane === a.pane && p.branch === branch && inRepo(p.cwd)) : null;
+    return p ? [{ agent: a, cwd: p.cwd }] : [];
+  });
+}
+// The folders whose git root decides which of those agents count (ownerAgent's `rootOf`).
+export const ownerFolders = (agents, panes, branch, root, on) => [...new Set(onBranch(agents, panes, branch, root, on).map((c) => c.cwd))];
+
+// The agent that owns a branch: one of those, in this tab first, whose folder's git root (the top
+// of the repo at its cwd) is this repo's root. A folder inside the repo can be a nested repo with a
+// branch of the same name: its agent is other work (CAM-2644). `rootOf(cwd)` gives that folder's
+// git root, null when it has none or couldn't be read, undefined when not looked up yet; an
+// unknown root counts, so the caller that sends maps unknown to null first.
+export function ownerAgent(agents, panes, branch, tab, root, on, rootOf = () => undefined) {
+  const owners = onBranch(agents, panes, branch, root, on).filter((c) => { const r = rootOf(c.cwd); return r === undefined || r === root; }).map((c) => c.agent);
+  return owners.find((a) => a.tab === tab) ?? owners[0] ?? null;
 }
 
 const agentName = (a) => a?.pane_name || a?.tab_name || a?.program?.name || "the agent";

@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
 import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
-import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blankColumns, inkColumns, untab, SETTLED } from "./review.js";
+import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, ownerFolders, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blankColumns, inkColumns, untab, SETTLED } from "./review.js";
 import { TEXT, RADIUS, lift, brighten, sink, dimMore, quiet } from "./tokens.js";
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
@@ -84,7 +84,8 @@ export default class Diff extends View {
     });
   }
 
-  git(args) { return exec("git", [...READ, ...args], { cwd: this.root, on: this.on }); }
+  // `cwd`: another folder of this repo (an agent's, for its git root); its config is an agent's too.
+  git(args, cwd = this.root, timeout) { return exec("git", [...READ, ...args], { cwd, on: this.on, ...(timeout ? { timeout } : {}) }); }
   async ok(args) {
     const r = await this.git(args);
     if (r.code !== 0) throw new Error((r.stderr || r.stdout || `git ${args[0]} failed`).trim());
@@ -123,7 +124,7 @@ export default class Diff extends View {
         const next = { root: top.stdout.trim(), on };
         const prevRoot = this.root, prevRepo = this.repo;
         // Another repo (a pane that follows focus): its last look is read afresh.
-        if (this.root !== next.root) { this.lookKey = null; this.lastLook = null; this.lastLookKnown = undefined; this.lastPrAt = 0; this.lastPrKey = null; this.loadedState = null; }
+        if (this.root !== next.root) { this.roots = null; this.lookKey = null; this.lastLook = null; this.lastLookKnown = undefined; this.lastPrAt = 0; this.lastPrKey = null; this.loadedState = null; }
         this.root = next.root; this.on = on;
         // Config that could open a transport NO_FETCH doesn't name, or that fetches on demand, is
         // refused before any object is read. Exit 1 means no such key; any other failure refuses.
@@ -414,22 +415,40 @@ export default class Diff extends View {
   }
 
   // A fork's PR has no local owner: a local branch of the same name is other work.
-  owner() { if (this.pr?.crossRepo) return null; return ownerAgent(agents(), panes(), this.pr ? this.pr.head : this.branch, focused()?.tab ?? null, this.root, this.on ?? null); }
+  // `rootOf`: each candidate folder's git root. By default the roots the last Send read (render and
+  // the 1 s timer call this, so it runs no git); a folder not read yet counts until Send reads it.
+  owner(rootOf = (cwd) => this.roots?.get(cwd)) {
+    if (this.pr?.crossRepo) return null;
+    return ownerAgent(agents(), panes(), this.ownerBranch(), focused()?.tab ?? null, this.root, this.on ?? null, rootOf);
+  }
+  ownerBranch() { return this.pr ? this.pr.head : this.branch; }
 
-  // The one place text reaches a terminal. The owner and its status are read again at the click,
-  // and the send goes out in the same turn as that check.
+  // The one place text reaches a terminal. At the click, each candidate folder's git root is read
+  // (`rev-parse --show-toplevel` there, with READ: that folder's config is an agent's to write);
+  // then the owner and its status are read again, and the send goes out in the same turn as that check.
+  // Only Send reads these roots, never a poll or a render.
   send(text, sent, cx, left = 0) {
     if (this.busy) return;
-    const target = this.targetKey();
+    const target = this.targetKey(), root = this.root, on = this.on;
     if (sent.some((n) => n.target !== target)) { this.status = "These notes are for other work: look again"; cx.notify(); return; }
-    const agent = this.owner(), block = sendBlock(agent);
-    if (block) { this.status = block; cx.notify(); return; }
-    // Same turn as the check above: nothing can run between it and the send leaving.
+    const first = sendBlock(this.owner());
+    if (first) { this.status = first; cx.notify(); return; }
     this.busy = true;
-    const pending = hc(["send", agent.address, text]);
+    const folders = ownerFolders(agents(), panes(), this.ownerBranch(), root, on ?? null);
     cx.spawn(async (cx) => {
       try {
-        const r = await pending;
+        const roots = new Map(await Promise.all(folders.map(async (cwd) => {
+          const r = await this.git(["rev-parse", "--show-toplevel"], cwd, 5000).catch(() => null);
+          return [cwd, r?.code === 0 ? r.stdout.trim() : null];
+        })));
+        if (this.root !== root || this.on !== on || this.targetKey() !== target) throw new Error("the pane moved to other work: look again");
+        this.roots = roots;
+        // Strict: a folder whose root wasn't read just now (an agent that moved) doesn't count.
+        const agent = this.owner((cwd) => roots.get(cwd) ?? null);
+        const block = sendBlock(agent);
+        if (block) { this.status = block; return; }
+        // Same turn as the check above: nothing can run between it and the send leaving.
+        const r = await hc(["send", agent.address, text]);
         if (r.code !== 0) throw new Error((r.stderr || r.stdout || "hc send failed").trim());
         for (const n of sent) n.sent = true;
         this.status = left ? `Sent ${sent.length} ${sent.length === 1 ? "note" : "notes"} to ${agentName(agent)}; ${left} more didn't fit, click again` : `Sent to ${agentName(agent)}`;
