@@ -2062,8 +2062,20 @@ test("astrolabe layout sits on the one-row frame", async () => {
 async function loadBar() {
   const source = (await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
-  return new Function(`${source}; return { decide, plainWords, strictHost, stillHeld };`)();
+  return new Function(`${source}; return { decide, plainWords, strictHost, stillHeld, WORD, NUMBER_WORD };`)();
 }
+
+// FORK(browser): a number word's joiners are the ones a word allows inside it, so a code joined
+// by any of them is counted, not searched unheld (CAM-2538).
+test("browser bar: number words join digits with every joiner a word allows", async () => {
+  const { WORD, NUMBER_WORD } = await loadBar();
+  const inner = (re: RegExp) => /\]\[([^\]]*)\]/.exec(re.source)?.[1] ?? "";
+  const wordJoiners = [...inner(WORD).replace("\\p{L}\\p{N}", "")].sort();
+  const numberJoiners = [...(/\(\?:\[([^\]]*)\]/.exec(NUMBER_WORD.source)?.[1] ?? "")].sort();
+  expect(wordJoiners.length).toBeGreaterThan(0);
+  expect(numberJoiners).toEqual(wordJoiners);
+  expect(NUMBER_WORD.flags).toContain("u");
+});
 
 // FORK(browser): what Enter in the browser bar does with typed or pasted text (CAM-2398). A
 // string that is neither a clear url nor plain words is held: never searched, never looked up as
@@ -2116,11 +2128,27 @@ test("browser bar: Enter opens clear urls, searches plain words, holds the rest"
     ["482-913", { held: ddg("482-913") }],
     ["pin 48.29.13", { held: ddg("pin 48.29.13") }],
     ["order abc1234567 status", { held: ddg("order abc1234567 status") }],
+    // Any Unicode decimal digit counts, and every joiner a word allows joins a code (CAM-2538).
+    ["１２３４５６", { held: ddg("１２３４５６") }],
+    ["Your code is ４８２９１３", { held: ddg("Your code is ４８２９１３") }],
+    ["٤٨٢٩١٣", { held: ddg("٤٨٢٩١٣") }],
+    ["code ４８２ ９１３", { held: ddg("code ４８２ ９１３") }],
+    ["code ٤٨٢-٩١٣", { held: ddg("code ٤٨٢-٩١٣") }],
+    ["482+913", { held: ddg("482+913") }],
+    ["482#913", { held: ddg("482#913") }],
+    ["482'913", { held: ddg("482'913") }],
+    ["482’913", { held: ddg("482’913") }],
+    ["codes 48+29 13", { held: ddg("codes 48+29 13") }],
     // Controls: numbers apart, or under 6 digits together, still search.
     ["best films of 2024", { search: ddg("best films of 2024") }],
     ["top 10 films 2024", { search: ddg("top 10 films 2024") }],
     ["python 3.12", { search: ddg("python 3.12") }],
     ["call 911", { search: ddg("call 911") }],
+    ["1+1 in python", { search: ddg("1+1 in python") }],
+    ["c# 12 features", { search: ddg("c# 12 features") }],
+    ["c++ 20 vs 23", { search: ddg("c++ 20 vs 23") }],
+    ["١٠ facts", { search: ddg("١٠ facts") }],
+    ["top ２０ films", { search: ddg("top ２０ films") }],
     ["madeupname:MADEUPVALUE0001", { held: ddg("madeupname:MADEUPVALUE0001") }],
     ["mailto:x@a.test", { held: ddg("mailto:x@a.test") }],
     // A JWT shape and a dotted secret: held, never opened as https://<token> (a DNS lookup).
