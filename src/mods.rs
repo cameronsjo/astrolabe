@@ -505,6 +505,7 @@ pub struct Found {
 
 pub fn scan(previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
     let mut found = scan_dir(&mods_dir(), "", previous);
+    crate::fork::frame_names::refuse_user_frame_names(&mut found); // FORK(frame-names): `frame-` ids come only from the frame folder
     found.extend(scan_dir(&frame_dir(), "frame-", previous));
     found
 }

@@ -83,7 +83,7 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 | `layouts/<name>.json` | the window and its whole look: blocks, theme, fonts, backgrounds, pane frames; one file per layout (`main`, `terminals`, `win98`, any you add) | live |
 | `keys.json` | what every key does | live |
 | `settings.json` | the person: zoom, sounds, fonts, layout options, worktree directory | live |
-| `mods/<name>/` | panels: small JavaScript programs | live (hot reload) |
+| `mods/<name>/` | panels: small JavaScript programs; a folder named `frame-...` is not loaded (the prefix is the app's own) <!-- FORK(frame-names) --> | live (hot reload) |
 | `AGENTS.local.md` | the person's notes on their setup, for agents | never written by Herdr |
 | `programs.json` | how programs show (name, icon, tile), on top of the built-in table | live |
 | `icons/` | the shipped program icons | written by Herdr (put your own elsewhere) |
