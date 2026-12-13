@@ -642,6 +642,8 @@ test("review items: the panel never hides what can time out behind a tab, and op
   const doc = await readFile(here("mods/astrolabe-doc/main.js"), "utf8");
   expect(doc).toContain('read.text.replace(/!(?=\\[)/g, "!\\u2060")');
   expect(doc).toContain("if (this.untrusted) view = view.raw_html(false);");
+  // An open row can be cleared, like the card.
+  expect(src).not.toContain("done && canClear(r)");
   // Open beside keeps it untrusted.
   expect(doc).toContain("on: this.on, untrusted: this.untrusted } });");
 });

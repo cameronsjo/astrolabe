@@ -665,7 +665,7 @@ export default class Asks extends View {
   }
 
   // FORK(review-items): a review item as a row: waiting ones take their verb; changed ones are dimmed
-  // with a chip saying what happened, and Clear where it still means something.
+  // with a chip saying what happened, and Clear wherever the item still allows it.
   reviewEl(t, r, docked) {
     const done = r.state !== "open";
     const words = v_flex().flex_1().min_w(0).gap(2)
