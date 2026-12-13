@@ -6,6 +6,9 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 
 const SCRIPT = join(import.meta.dir, "../browser-daily");
+// browser-daily drives the macOS app; like the other bash-script tests here it
+// does not run on Windows, whose runner has no python3 for bash to call.
+const skip = process.platform === "win32";
 
 async function printPages(input: string): Promise<{ out: string; err: string; code: number }> {
   const m = (await Bun.file(SCRIPT).text()).match(/^print_pages\(\) \{\n[\s\S]*?^\}$/m);
@@ -34,7 +37,7 @@ const FIXTURE = String.raw`{"browsers":[
   {"title":null,"url":null}
 ]}`;
 
-test("titles and addresses print with no raw control or bidi characters", async () => {
+test.skipIf(skip)("titles and addresses print with no raw control or bidi characters", async () => {
   const r = await printPages(FIXTURE);
   expect(unsafe(r.out)).toEqual([]);
   expect(r.code).toBe(0);
@@ -47,20 +50,20 @@ test("titles and addresses print with no raw control or bidi characters", async 
   ]);
 });
 
-test("a lone surrogate is escaped, not a print failure", async () => {
+test.skipIf(skip)("a lone surrogate is escaped, not a print failure", async () => {
   const r = await printPages(String.raw`{"browsers":[{"title":"a\ud800b","url":"x"}]}`);
   expect(r.code).toBe(0);
   expect(r.out).toBe("a\\ud800b\tx\n");
 });
 
-test("a title that is not a string is escaped too", async () => {
+test.skipIf(skip)("a title that is not a string is escaped too", async () => {
   const r = await printPages(String.raw`{"browsers":[{"title":{"t":"\u001b[31m\u202e"},"url":7}]}`);
   expect(r.code).toBe(0);
   expect(unsafe(r.out)).toEqual([]);
   expect(r.out).toContain("\t7\n");
 });
 
-test("bad input fails before printing any page", async () => {
+test.skipIf(skip)("bad input fails before printing any page", async () => {
   const r = await printPages(String.raw`{"browsers":[{"title":"first \u001b ok","url":"x"},"not an object"]}`);
   expect(r.code).not.toBe(0);
   expect(r.out).toBe("");
