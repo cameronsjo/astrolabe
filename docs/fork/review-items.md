@@ -54,9 +54,9 @@ A folder is raised once: `item.json` is never rewritten. To ask again, the sessi
 
 `choice` is one of `approve`, `approve_notes`, `feedback` (plans, findings, risk) or `answer` (a slate, whose picks go in `slate` with the Decisions pane's response shape). The session checks `choice` before it acts; the folder rules above check only `run` and `sha`.
 
-- `response.json` and `closed.json` are created once and never replaced, as the Decisions pane does today. The app writes a temporary file with an unpredictable name, created with `O_EXCL | O_NOFOLLOW` in the item folder, then links it into place and removes the temporary name; on any failure it removes the temporary file. A half-written answer never appears, and a planted symlink is never written through.
+- `response.json` and `closed.json` are created once and never replaced, as the Decisions pane does today. The app writes a temporary file with an unpredictable name, created with `O_EXCL | O_NOFOLLOW` in the item folder, then links it into place and removes the temporary name; on any failure it removes the temporary file. It opens the item folder once (`O_DIRECTORY | O_NOFOLLOW`) and does the create, link and remove relative to that handle, so the folder can't be swapped for a symlink in between. A half-written answer never appears, and a planted symlink is never written through.
 - An answer counts only when its `run` and `sha` match the item. An answer given on an older version of the file never approves a newer one.
-- `closed.json` is `{ "v": 1, "run": ..., "closed_ms": ..., "reason": "dismissed" }`. `delivered.json` is `{ "v": 1, "run": ... }`. These two need only the matching `run`.
+- `closed.json` is `{ "v": 1, "run": ..., "closed_ms": ..., "reason": "dismissed" }`. `delivered.json` is `{ "v": 1, "run": ... }`. These two need only the matching `run`. Every answer file carries `"v": 1`; one without it is not this item's.
 - `response.json` says what the folder holds, not who wrote it. No guard or gate may treat it as proof that a person decided.
 - The session hands the answer to its agent as the next turn. Nothing blocks while the person reads.
 
@@ -71,7 +71,7 @@ A folder is raised once: `item.json` is never rewritten. To ask again, the sessi
 | `expired` | `expires_ms` passed, no answer | |
 | `orphaned` | the terminal is gone or its label no longer names this folder | an answer here goes nowhere |
 | `superseded` | `file`'s hash changed or the file is gone | also after an answer: the answer was for another version |
-| `stuck` | a `response.json` or `closed.json` is there but isn't for this item's `run` and `sha` | the app can't write one; the session raises a new folder |
+| `stuck` | a `response.json` or `closed.json` is there but isn't this item's (`v`, `run`, and for an answer `sha`) | the app can't write one; the session raises a new folder |
 
 Checked in this order: closed, delivered, orphaned, superseded, answered, stuck, expired, open. An answer that lands after `expires_ms` still counts. Only `open` takes an answer. Whether the app has drawn an item yet is the app's own state, not the folder's.
 

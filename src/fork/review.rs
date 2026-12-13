@@ -274,7 +274,7 @@ fn hidden(c: char) -> bool {
                 | '\u{115f}'
                 | '\u{1160}'
                 | '\u{17b4}'..='\u{17b5}'
-                | '\u{180e}'
+                | '\u{180b}'..='\u{180f}'
                 | '\u{200b}'..='\u{200f}'
                 | '\u{2028}'..='\u{202e}'
                 | '\u{2060}'..='\u{206f}'
@@ -307,7 +307,7 @@ mod tests {
     use std::fs;
 
     /// How many shared cases there are, so one can't stop running unnoticed.
-    const CASES: usize = 49;
+    const CASES: usize = 50;
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/review-items/cases")
