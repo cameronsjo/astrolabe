@@ -18,8 +18,8 @@
 //! [`LIST_LIMIT`] entries. A scan can read and hash up to 64 MiB, so callers
 //! run it off the UI thread and not on every frame.
 //!
-//! Paths in v1 are Unix paths (`/...`, checked as text). On Windows every item
-//! is refused until the contract names a Windows form.
+//! Paths in v1 are Unix paths (`/...`, checked as text). A Windows path
+//! (`C:\...`) is refused; a later version of the contract names a Windows form.
 
 use std::fs::{File, OpenOptions};
 use std::io::Read;
