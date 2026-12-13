@@ -5,8 +5,15 @@
 
 export const DIAGRAM_ALT = "Mermaid diagram";
 export const MAX_DIAGRAMS = 8;
-const FENCE = /^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)/;
 const QUOTE = /^\s{0,3}>/;
+// A fence opener, CommonMark's way: 3+ backticks (no backtick in its info) or 3+ tildes.
+function opener(line) {
+  const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!m || (m[1][0] === "`" && m[2].includes("`"))) return null;
+  return { char: m[1][0], len: m[1].length, info: m[2].trim().split(/\s+/)[0].toLowerCase() };
+}
+// Closes `open` only with the same character, at least as long, and nothing after it.
+const closes = (line, open) => new RegExp(`^ {0,3}\\${open.char}{${open.len},}\\s*$`).test(line);
 
 /**
  * Card text as the pane draws it, in order: `lead` (the first paragraph, when more follow),
@@ -23,16 +30,15 @@ export function cardParts(text, { lead = true } = {}) {
     buf = [];
   };
   for (const line of lines) {
-    const f = FENCE.exec(line);
     if (fence) {
       buf.push(line);
-      if (f && f[1][0] === fence) fence = null;
+      if (closes(line, fence)) fence = null;
       continue;
     }
     const quoted = QUOTE.test(line);
     if (quoted !== (kind === "quote")) { flush(); kind = quoted ? "quote" : "md"; }
     if (quoted) { buf.push(line.replace(/^\s{0,3}>\s?/, "")); continue; }
-    if (f) fence = f[1][0];
+    fence = opener(line);
     buf.push(line);
   }
   flush();
@@ -40,7 +46,7 @@ export function cardParts(text, { lead = true } = {}) {
   // when something follows it, so a one-paragraph card reads as before.
   if (lead && parts[0]?.kind === "md") {
     const [first, ...rest] = parts[0].text.split(/\n\s*\n/);
-    const plain = !/^\s{0,3}([-*+]\s|\d+[.)]\s|#|`{3}|~{3}|\|)/.test(first);
+    const plain = !/^\s{0,3}([-*+]\s|\d+[.)]\s|#|\|)/.test(first) && !first.split("\n").some(opener);
     if (plain && (rest.length > 0 || parts.length > 1)) {
       parts.splice(0, 1, { kind: "lead", text: first.trim() }, ...(rest.length ? [{ kind: "md", text: rest.join("\n\n") }] : []));
     }
@@ -50,7 +56,7 @@ export function cardParts(text, { lead = true } = {}) {
 
 /** A quote's fold row: its first words on one line. */
 export function quotePreview(text, max = 90) {
-  const one = String(text ?? "").replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
+  const one = String(text ?? "").replace(/\*\*|__|`/g, "").replace(/^[#>\s]+/gm, "").replace(/\s+/g, " ").trim();
   const points = [...one];
   return points.length > max ? `${points.slice(0, max - 1).join("")}…` : one;
 }
@@ -59,10 +65,9 @@ export function quotePreview(text, max = 90) {
 function mermaidFences(lines, each) {
   let open = null;
   lines.forEach((line, i) => {
-    const f = FENCE.exec(line);
-    if (!open) { if (f) open = { char: f[1][0], start: i, mermaid: f[2].toLowerCase() === "mermaid" }; return; }
-    if (f && f[1][0] === open.char) {
-      if (open.mermaid) each(open.start, i, lines.slice(open.start + 1, i).join("\n"));
+    if (!open) { const o = opener(line); if (o) open = { ...o, start: i }; return; }
+    if (closes(line, open)) {
+      if (open.info === "mermaid") each(open.start, i, lines.slice(open.start + 1, i).join("\n"));
       open = null;
     }
   });
@@ -77,23 +82,20 @@ export function mermaidBlocks(markdown) {
 
 /**
  * Card text made safe to hand the Markdown view (which the pane draws with `raw_html(false)`, so
- * HTML shows as text): an image the author wrote is shown as its words, so a card never loads a
- * picture from the web. Code (fences, indented blocks, `spans`) keeps its text. Then each mermaid fence that `drawn`
- * has a picture for becomes that picture; one that failed keeps its text and says why.
- * `drawn(source)` gives `{url}`, `{error}` or nothing (not drawn yet: shown as code).
+ * HTML shows as text). An image needs `![` side by side; every `!` before a `[` gets a word
+ * joiner (U+2060, drawn as nothing) between them, everywhere, code included, so no escape,
+ * indent or fence trick turns author text into a picture loaded from the web. Then each mermaid
+ * fence that `drawn` has a picture for becomes that picture (the only images a card shows); one
+ * that failed keeps its text and says why. `drawn(source)` gives `{url}`, `{error}` or nothing
+ * (not drawn yet: shown as code).
  */
+export const JOINER = "\u2060";
 export function forView(markdown, drawn = () => null) {
   const lines = String(markdown ?? "").split("\n");
-  let fence = null;
-  const safe = lines.map((line) => {
-    const f = FENCE.exec(line);
-    if (fence) { if (f && f[1][0] === fence) fence = null; return line; }
-    if (f) { fence = f[1][0]; return line; }
-    if (/^( {4}|\t)/.test(line) && !/^\s*([-*+]|\d+[.)])\s/.test(line)) return line;
-    return line.split(/(`[^`]*`)/).map((part, i) => (i % 2 ? part : part.replace(/!\[/g, "\\!["))).join("");
-  });
+  const safe = lines.map((line) => line.replace(/!(?=\[)/g, `!${JOINER}`));
   const swaps = [];
-  mermaidFences(safe, (start, end, source) => {
+  // Fences are found on the author's lines, so a source matches what mermaidBlocks drew.
+  mermaidFences(lines, (start, end, source) => {
     const d = source.trim() ? drawn(source) : null;
     if (d?.url) swaps.push([start, end, [`![${DIAGRAM_ALT}](${d.url})`]]);
     else if (d?.error) swaps.push([start, end, [...safe.slice(start, end + 1), "", `*Diagram didn't draw: ${oneLine(d.error)}. Showing the text.*`]]);

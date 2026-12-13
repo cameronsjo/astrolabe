@@ -3,7 +3,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { Slate, parseSlate, parseDir, clean, cleanBlock, OTHER_ID } from "../../defaults/mods/decisions/slate.js";
-import { cardParts, quotePreview, mermaidBlocks, forView, openableLink, DIAGRAM_ALT } from "../../defaults/mods/decisions/card-text.js";
+import { cardParts, quotePreview, mermaidBlocks, forView, openableLink, DIAGRAM_ALT, JOINER } from "../../defaults/mods/decisions/card-text.js";
 
 const DIR = "/home/me/repo/.claude/decisions/2026-11-16-db";
 const SPEC = {
@@ -88,7 +88,7 @@ const COLOR_METHODS = new Set(["bg", "text_color", "text_bg", "border_color"]);
 const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const colorsSeen: string[] = [];
 
-type Node = { id: string; children: any[]; click?: (e: unknown, cx: unknown) => unknown; key?: (e: any, cx: any) => void };
+type Node = { id: string; children: any[]; click?: (e: unknown, cx: unknown) => unknown; key?: (e: any, cx: any) => void; rawHtml?: boolean; link?: (url: string, cx: unknown) => void };
 function element() {
   const node: Node = { id: "", children: [] };
   const el: any = new Proxy(node, { get: (_, method) => {
@@ -105,6 +105,8 @@ function element() {
       if (method === "when" && args[0]) args[1](el);
       if (method === "on_click") node.click = args[0];
       if (method === "on_key_down") node.key = args[0];
+      if (method === "raw_html") node.rawHtml = args[0];
+      if (method === "on_link_click") node.link = args[0];
       return el;
     };
   } });
@@ -121,7 +123,7 @@ function field() {
     fire(ev: string, cx: any) { handlers[ev]?.({}, cx); }, node: element() };
 }
 
-async function harness(dir: unknown, files: Record<string, string | null>, opts: { holdRead?: boolean; failRead?: boolean; holdWrite?: boolean; failWrite?: boolean; store?: Map<string, string>; run?: string | null; mermaid?: (source: string) => Promise<string> } = {}) {
+async function harness(dir: unknown, files: Record<string, string | null>, opts: { holdRead?: boolean; failRead?: boolean; holdWrite?: boolean; failWrite?: boolean; store?: Map<string, string>; run?: string | null; mermaid?: (source: string) => Promise<string>; colors?: { accent: string } } = {}) {
   let release = () => {};
   let releaseWrite = () => {};
   const writeGate = opts.holdWrite ? new Promise<void>((r) => { releaseWrite = r; }) : Promise.resolve();
@@ -146,7 +148,7 @@ async function harness(dir: unknown, files: Record<string, string | null>, opts:
     },
     nextCommand: () => new Promise(() => {}),
     // Herdr hands the mod resolved colors; any valid literal stands in for each one.
-    theme: () => new Proxy({}, { get: () => "#336699" }),
+    theme: () => new Proxy({}, { get: (_, k) => (k === "accent" && opts.colors ? opts.colors.accent : "#336699") }),
     settings: () => ({}),
   };
   const gpui = {
@@ -162,7 +164,8 @@ async function harness(dir: unknown, files: Record<string, string | null>, opts:
   const localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) };
   const scope = { ...herdr, ...gpui, ...slate, ...cardText, localStorage };
   const Decisions = new Function(...Object.keys(scope), `${source}\nreturn Decisions;`)(...Object.values(scope));
-  const cx: any = { timer: { after: (ms: number, fn: Function) => setTimeout(fn, 0) }, focus_handle: () => ({ focus() {} }), spawn: (fn: Function) => { pending.push(fn(cx)); }, sleep: async () => {}, notify() {}, stop_propagation() {} };
+  const ticks: Function[] = [];
+  const cx: any = { timer: { after: (ms: number, fn: Function) => setTimeout(fn, 0), every: (ms: number, fn: Function) => { ticks.push(fn); } }, focus_handle: () => ({ focus() {} }), spawn: (fn: Function) => { pending.push(fn(cx)); }, sleep: async () => {}, notify() {}, stop_propagation() {} };
   const view = new Decisions();
   view.init({}, cx);
   await new Promise((r) => setTimeout(r, 0)); // the slate read; the focus loop never ends
@@ -174,7 +177,8 @@ async function harness(dir: unknown, files: Record<string, string | null>, opts:
   };
   const press = (key: string) => draw().key?.({ key, modifiers: {} }, cx);
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); };
-  return { view, cx, draw, click, press, reads, writes, store, fields, files, ran, drew, settle, release: () => release(), releaseWrite: () => releaseWrite() };
+  const tick = () => ticks.forEach((fn) => fn(cx));
+  return { view, cx, draw, click, press, reads, writes, store, fields, files, ran, drew, settle, tick, release: () => release(), releaseWrite: () => releaseWrite() };
 }
 
 const files = () => ({ [`${DIR}/slate.json`]: JSON.stringify(SPEC), [`${DIR}/response.json`]: null as string | null });
@@ -428,14 +432,22 @@ test("a one-paragraph card has no lead, and a list never leads", () => {
 
 test("quotePreview is one short line without markup", () => {
   expect(quotePreview("**Never** a standing grant:\na ready flip")).toBe("Never a standing grant: a ready flip");
+  expect(quotePreview("keep `snake_case_name`")).toBe("keep snake_case_name");
   expect([...quotePreview("x".repeat(200))].length).toBe(90);
 });
 
-test("forView shows an author's image as words and keeps code as written", () => {
-  const out = forView("see ![x](https://example.com/t.png) and `![y](z)`\n\n```\n![k](u)\n```");
-  expect(out).toContain("see \\![x](https://example.com/t.png)");
-  expect(out).toContain("`![y](z)`");
-  expect(out).toContain("\n![k](u)\n");
+test("forView never leaves an author's `![` side by side, whatever wraps it", () => {
+  const tricks = [
+    "see ![x](https://e.com/t.png)",
+    "\\![x](https://e.com/t.png)", // an escaped escape
+    "\\`![x](https://e.com/t.png)\\`", // escaped backticks
+    "para\n    ![x](https://e.com/t.png)", // a lazy continuation, not code
+    "- item\n\n    ![x](https://e.com/t.png)", // a list item's paragraph
+    "``` a`b\n![x](https://e.com/t.png)", // not a fence
+    "![x][r]\n\n[r]: https://e.com/t.png",
+  ];
+  for (const t of tricks) expect(forView(t)).not.toContain("![");
+  expect(forView("see ![x](u)")).toBe(`see !${JOINER}[x](u)`);
 });
 
 test("forView swaps a drawn diagram in, and says why one didn't draw", () => {
@@ -485,4 +497,47 @@ test("a diagram that fails to draw keeps its text", async () => {
   const shown = textOf(h.draw());
   expect(shown).toContain("nonsense");
   expect(shown).toContain("Diagram didn't draw: Parse error");
+});
+
+test("fences close CommonMark's way, and a lead never holds a fence", () => {
+  // A longer or info-string line does not close a fence, so the `>` inside stays code.
+  expect(cardParts("Lead.\n\n````\n```js\n> code\n```\n````").map((p) => p.kind)).toEqual(["lead", "md"]);
+  expect(cardParts("Lead\n```mermaid\nA\n\nB\n```").map((p) => p.kind)).toEqual(["md"]);
+  expect(mermaidBlocks("````mermaid\nA\n```\nB\n````")).toEqual(["A\n```\nB"]);
+});
+
+test("card text draws with raw HTML off, and its links open only http(s)", async () => {
+  const spec = structuredClone(SPEC);
+  spec.decisions[0].context = "Lead.\n\nSee [the PR](https://github.com/o/r/pull/1).";
+  const f = files();
+  f[`${DIR}/slate.json`] = JSON.stringify(spec);
+  const h = await harness(DIR, f);
+  const views: Node[] = [];
+  const walk = (n: any) => { if (typeof n?.id === "string" && n.id.endsWith("-md")) views.push(n); (n?.children ?? []).forEach(walk); };
+  walk(h.draw());
+  expect(views.map((v) => v.id)).toEqual(["intro-0-md", "ctx-db-0-md", "ctx-db-1-md"]);
+  for (const v of views) expect(v.rawHtml).toBe(false);
+  views[2].link!("https://github.com/o/r/pull/1", h.cx);
+  views[2].link!("javascript:alert(1)", h.cx);
+  views[2].link!("file:///etc/passwd", h.cx);
+  expect(h.ran).toEqual([["browser.open", { url: "https://github.com/o/r/pull/1", place: "right" }]]);
+});
+
+test("a theme change draws the diagram again, showing the old one meanwhile", async () => {
+  const spec = structuredClone(SPEC);
+  spec.decisions[0].context = "Lead.\n\n```mermaid\nflowchart LR\n  A --> B\n```";
+  const f = files();
+  f[`${DIR}/slate.json`] = JSON.stringify(spec);
+  const colors = { accent: "#aa0000" };
+  const h = await harness(DIR, f, { colors });
+  await h.settle();
+  expect(h.drew.length).toBe(1);
+  h.tick();
+  await h.settle();
+  expect(h.drew.length).toBe(1); // same colors: nothing to draw
+  colors.accent = "#00aa00";
+  expect(textOf(h.draw())).toContain(`![${DIAGRAM_ALT}](data:image/svg+xml`);
+  h.tick();
+  await h.settle();
+  expect(h.drew.length).toBe(2);
 });

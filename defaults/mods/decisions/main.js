@@ -76,6 +76,13 @@ export default class Decisions extends View {
     }
 
     if (this.phase === "loading") cx.spawn(async (cx) => { await this.load(cx); cx.notify(); });
+    // A theme change re-renders without a cx to draw with: this checks for diagrams the new
+    // colors lack (a lookup, no redraw) and draws them.
+    cx.timer.every(1000, (cx) => {
+      if (this.phase !== "open" || this.drawing) return;
+      const key = this.diagramKey();
+      if (key !== this.stoppedKey && this.wantedDiagram(key) != null) this.drawDiagrams(cx);
+    });
     // "focusable" in mod.json: pane.go lands here and sends "focus".
     cx.spawn(async (cx) => {
       for (;;) {
@@ -171,6 +178,7 @@ export default class Decisions extends View {
     this.loadFields();
     this.saveDraft();
     this.handle.focus();
+    this.stoppedKey = null;
     if (cx) this.drawDiagrams(cx);
     cx?.notify();
   }
@@ -243,6 +251,9 @@ export default class Decisions extends View {
   // Diagrams follow the theme: a theme change draws them again.
   diagramKey() { this.colors = diagramColors(theme()); return JSON.stringify(this.colors) + "\n"; }
 
+  // The first of the shown card's diagrams (at most MAX_DIAGRAMS) not drawn in these colors.
+  wantedDiagram(key) { return mermaidBlocks(this.shownText()).slice(0, MAX_DIAGRAMS).find((src) => !this.diagrams.has(key + src)); }
+
   // Draws the shown card's mermaid blocks one at a time, each once (by source and colors).
   drawDiagrams(cx) {
     if (this.drawing) return;
@@ -253,7 +264,7 @@ export default class Decisions extends View {
         for (;;) {
           if (this.phase !== "open") return;
           const key = this.diagramKey();
-          const source = mermaidBlocks(this.shownText()).slice(0, MAX_DIAGRAMS).find((src) => !this.diagrams.has(key + src));
+          const source = this.wantedDiagram(key);
           if (source == null) return;
           let entry;
           try { entry = { url: svgDataUrl(await mermaidSvg(source, this.colors)) }; }
@@ -261,13 +272,18 @@ export default class Decisions extends View {
             const why = String(e?.message ?? e);
             // A busy drawer (other panes drawing) is not this diagram's fault: wait and try again.
             if (/waiting to be drawn/.test(why) && ++busy <= 10) { await cx.sleep(1000); continue; }
-            if (/waiting to be drawn|worker/.test(why)) return;
+            // A stopped drawer: the timer leaves these colors alone; a card move tries again.
+            if (/waiting to be drawn|worker/.test(why)) { this.stoppedKey = key; return; }
             entry = { error: why };
           }
           busy = 0;
           this.diagrams.set(key + source, entry);
-          // Keep the latest few drawings: a slate has at most 20 cards.
-          while (this.diagrams.size > MAX_DIAGRAMS * 4) this.diagrams.delete(this.diagrams.keys().next().value);
+          // Keep the latest few drawings, oldest out first; the shown card's stay.
+          const shown = new Set(mermaidBlocks(this.shownText()).map((src) => key + src));
+          for (const k of this.diagrams.keys()) {
+            if (this.diagrams.size <= MAX_DIAGRAMS * 4) break;
+            if (!shown.has(k)) this.diagrams.delete(k);
+          }
           cx.notify();
         }
       } finally { this.drawing = false; }
@@ -276,8 +292,9 @@ export default class Decisions extends View {
 
   /** Card text: a lead with an accent edge, Markdown, and quotes folded to one row. */
   cardText(t, id, text, lead) {
-    const key = JSON.stringify(this.colors ?? diagramColors(t)) + "\n";
-    const drawn = (source) => this.diagrams.get(key + source);
+    const key = this.diagramKey();
+    // Until the timer draws them in new colors, a theme change keeps the old drawings.
+    const drawn = (source) => this.diagrams.get(key + source) ?? [...this.diagrams].findLast(([k]) => k.slice(k.indexOf("\n") + 1) === source)?.[1];
     const md = (pid, body) => TextView.markdown(pid, forView(body, drawn)).raw_html(false).selectable(true)
       .on_link_click((url) => { const href = openableLink(url); if (href) run("browser.open", { url: href, place: "right" }); });
     return v_flex().gap(10).children(cardParts(text, { lead }).map((part, i) => {
