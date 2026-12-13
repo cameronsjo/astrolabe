@@ -40,6 +40,28 @@ pub enum Kind {
     Handoff,
 }
 
+/// Which of the person's three questions the item asks. Needs you groups by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// A yes or no on something risky or hard to undo.
+    Approval,
+    /// A judgment call with no single right answer.
+    Taste,
+    /// Work only the person can do: their machine, an account only they reach.
+    Hands,
+}
+
+impl Kind {
+    /// The question a kind asks when the item names none.
+    pub fn default_ask(self) -> Ask {
+        match self {
+            Kind::Plan | Kind::Risk => Ask::Approval,
+            Kind::Slate | Kind::Findings => Ask::Taste,
+            Kind::Handoff => Ask::Hands,
+        }
+    }
+}
+
 /// How soon the person should look. Needs you sorts by this, then by expiry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Urgency {
@@ -57,6 +79,8 @@ pub struct Item {
     /// The item's folder name: `[a-z0-9-]`, 1 to 64 characters.
     pub id: String,
     pub kind: Kind,
+    /// `ask` from the item, or the kind's default.
+    pub ask: Ask,
     /// The writer's nonce for this raise. An answer counts only with the same run.
     pub run: String,
     pub title: String,
@@ -145,6 +169,15 @@ pub fn parse_item(folder_name: &str, text: &str) -> Result<Item, Refusal> {
         "handoff" => Kind::Handoff,
         _ => return Err(Refusal::Field("kind")),
     };
+    let ask = match o.get("ask") {
+        None | Some(Value::Null) => kind.default_ask(),
+        Some(x) => match x.as_str() {
+            Some("approval") => Ask::Approval,
+            Some("taste") => Ask::Taste,
+            Some("hands") => Ask::Hands,
+            _ => return Err(Refusal::Field("ask")),
+        },
+    };
     let run = s("run")?;
     if !is_run(run) {
         return Err(Refusal::Field("run"));
@@ -188,6 +221,7 @@ pub fn parse_item(folder_name: &str, text: &str) -> Result<Item, Refusal> {
     Ok(Item {
         id: id.to_owned(),
         kind,
+        ask,
         run: run.to_owned(),
         title: title.to_owned(),
         file,
@@ -314,7 +348,7 @@ mod tests {
     use std::path::Path;
 
     /// How many shared cases there are, so one can't stop running unnoticed.
-    const CASES: usize = 52;
+    const CASES: usize = 54;
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/review-items/cases")
@@ -430,6 +464,32 @@ mod tests {
                 true
             ),
             State::Answered
+        );
+    }
+
+    #[test]
+    fn ask_defaults_by_kind_and_an_item_can_override_it() {
+        let item = |kind: &str, ask: &str| {
+            let sha = "a".repeat(64);
+            let text = format!(
+                r#"{{"v":1,"id":"x","kind":"{kind}"{ask},"run":"r","title":"t","file":"/f","sha":"{sha}","urgency":"soon","raised_ms":1}}"#
+            );
+            parse_item("x", &text)
+        };
+        for (kind, ask) in [
+            ("plan", Ask::Approval),
+            ("risk", Ask::Approval),
+            ("slate", Ask::Taste),
+            ("findings", Ask::Taste),
+            ("handoff", Ask::Hands),
+        ] {
+            assert_eq!(item(kind, "").unwrap().ask, ask, "{kind}");
+        }
+        assert_eq!(item("plan", r#","ask":"taste""#).unwrap().ask, Ask::Taste);
+        assert_eq!(item("plan", r#","ask":null"#).unwrap().ask, Ask::Approval);
+        assert_eq!(
+            item("plan", r#","ask":"Taste""#),
+            Err(Refusal::Field("ask"))
         );
     }
 

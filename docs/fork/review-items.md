@@ -30,6 +30,7 @@ Each item is one folder inside it, named by the item's `id`. The app follows the
 | `v` | int | `1` |
 | `id` | string | `[a-z0-9-]`, 1 to 64; equals the folder name |
 | `kind` | string | `plan`, `slate`, `findings`, `risk`, `handoff` |
+| `ask` | string or null | `approval`, `taste`, `hands`: which of the person's three questions this is. Absent: plan and risk ask `approval`, slate and findings `taste`, handoff `hands`. Needs you groups by it |
 | `run` | string | `[A-Za-z0-9_-]`, 1 to 64; a fresh nonce for each item |
 | `title` | string | 1 to 200 characters, not blank, none of them hidden (below); shown trimmed |
 | `file` | string | absolute path starting with `/`, validated as text; no `..` segment, split on `/` or `\`; no second separator right after the first (a network share on Windows); none hidden, at most 4096 bytes |
