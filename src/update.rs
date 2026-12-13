@@ -321,8 +321,9 @@ impl Updater {
         let version = &release.version;
         // Notes are optional: a missing feed must never hold up the update.
         if !crate::update_notes::has(version)
-            && !crate::fork::update::enabled(Some(root)) // FORK(app-update): upstream has no notes for a fork version
-            && let Ok(text) = curl_text(&format!("{releases}/app/{version}/changelog.md"))
+            // FORK(app-update): a fork build's notes sit beside its tarball
+            && let Some(url) = crate::fork::update::notes_url(Some(root), &release.url, format!("{releases}/app/{version}/changelog.md"))
+            && let Ok(text) = curl_text(&url)
             && allowed(&self.state.lock().unwrap())
         {
             crate::update_notes::cache(&text, manual);
