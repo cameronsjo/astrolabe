@@ -32,6 +32,15 @@
         "handoff"
       ]
     },
+    "ask": {
+      "enum": [
+        "approval",
+        "taste",
+        "hands",
+        null
+      ],
+      "description": "Which question it asks: approval (yes or no on something risky), taste (a judgment call), hands (only the person can do it). Absent or null: plan and risk ask approval, slate and findings taste, handoff hands."
+    },
     "run": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])"
