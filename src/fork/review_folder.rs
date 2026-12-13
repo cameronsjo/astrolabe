@@ -9,9 +9,17 @@
 //! - at most [`ITEM_BYTES`] of `item.json` or an answer file, [`FILE_BYTES`] of
 //!   `file`, and [`MAX_ITEMS`] item folders per `review_dir`.
 //!
-//! An answer file that is there but can't be read counts as there and not this
-//! item's, so the item shows `stuck` instead of looking unanswered. A `file`
-//! that can't be read in full counts as gone, so the item shows `superseded`.
+//! A `response.json` or `closed.json` that is there but can't be read counts
+//! as there and not this item's, so the item shows `stuck` instead of looking
+//! unanswered; an unreadable `delivered.json` counts as absent. A `file` that
+//! can't be read in full counts as gone, so the item shows `superseded`.
+//!
+//! Only folders named like an id are listed, and the listing stops after
+//! [`LIST_LIMIT`] entries. A scan can read and hash up to 64 MiB, so callers
+//! run it off the UI thread and not on every frame.
+//!
+//! Paths in v1 are Unix paths (`/...`, checked as text). On Windows every item
+//! is refused until the contract names a Windows form.
 
 use std::fs::{File, OpenOptions};
 use std::io::Read;
@@ -27,6 +35,8 @@ pub const ITEM_BYTES: u64 = 64 * 1024;
 pub const FILE_BYTES: u64 = 1024 * 1024;
 /// Most item folders listed per `review_dir`.
 pub const MAX_ITEMS: usize = 64;
+/// Most directory entries looked at per `review_dir`, items or not.
+pub const LIST_LIMIT: usize = 1024;
 
 /// The folder a terminal's `review_dir` label names, if it is one the
 /// contract allows: an absolute path with no `..` and nothing hidden.
@@ -59,7 +69,8 @@ pub enum Refused {
 pub struct Scan {
     /// Item folders by name, at most [`MAX_ITEMS`].
     pub rows: Vec<Row>,
-    /// More item folders were there than [`MAX_ITEMS`]; the rest weren't read.
+    /// More item folders were there than [`MAX_ITEMS`], or more entries than
+    /// [`LIST_LIMIT`]; the rest weren't read.
     pub more: bool,
 }
 
@@ -70,14 +81,27 @@ pub fn scan(dir: &Path, now_ms: u64, waiting: bool) -> Scan {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Scan::default();
     };
-    // `file_type` doesn't follow symlinks, so a symlinked folder is not a dir here.
-    let mut names: Vec<String> = entries
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect();
+    let mut seen = 0;
+    let mut names = Vec::new();
+    for entry in entries {
+        seen += 1;
+        if seen > LIST_LIMIT {
+            break;
+        }
+        let Ok(entry) = entry else { continue };
+        // `file_type` doesn't follow symlinks, so a symlinked folder is not a dir here.
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        // A folder not named like an id can never hold an item.
+        if let Ok(name) = entry.file_name().into_string()
+            && super::review::is_id(&name)
+        {
+            names.push(name);
+        }
+    }
     names.sort();
-    let more = names.len() > MAX_ITEMS;
+    let more = seen > LIST_LIMIT || names.len() > MAX_ITEMS;
     names.truncate(MAX_ITEMS);
     let rows = names
         .into_iter()
@@ -96,22 +120,19 @@ fn read_one(
     waiting: bool,
 ) -> Result<(Item, State), Refused> {
     let text = match read_capped(&path.join("item.json"), ITEM_BYTES, false) {
-        Read_::Text(t) => t,
-        Read_::TooBig => return Err(Refused::TooBig),
-        Read_::Missing | Read_::Unreadable => return Err(Refused::Unreadable),
+        Got::Text(t) => t,
+        Got::TooBig => return Err(Refused::TooBig),
+        Got::Missing | Got::Unreadable => return Err(Refused::Unreadable),
     };
     let item = parse_item(folder, &text).map_err(Refused::Contract)?;
     let answer = |name: &str| match read_capped(&path.join(name), ITEM_BYTES, false) {
-        Read_::Text(t) => Some(t),
-        Read_::Missing => None,
+        Got::Text(t) => Some(t),
+        Got::Missing => None,
         // There but unreadable: present, and never this item's.
-        Read_::TooBig | Read_::Unreadable => Some(String::new()),
+        Got::TooBig | Got::Unreadable => Some(String::new()),
     };
-    let (response, closed, delivered) = (
-        answer("response.json"),
-        answer("closed.json"),
-        answer("delivered.json"),
-    );
+    let (response, closed) = (answer("response.json"), answer("closed.json"));
+    let delivered = answer("delivered.json").filter(|t| !t.is_empty());
     let file_sha = file_sha(&item.file);
     let folder = Folder {
         response: response.as_deref(),
@@ -125,6 +146,12 @@ fn read_one(
 /// The SHA-256 of `path` in lowercase hex, if it is a regular file of at most
 /// [`FILE_BYTES`] that reads in full.
 pub fn file_sha(path: &Path) -> Option<String> {
+    read_file(path).map(|(sha, _)| sha)
+}
+
+/// `path`'s bytes and their SHA-256, from one read. A pane draws these bytes
+/// and answers with this hash, so what the person saw is what they approve.
+pub fn read_file(path: &Path) -> Option<(String, Vec<u8>)> {
     let mut file = open_regular(path, true).ok()?;
     let mut bytes = Vec::new();
     file.by_ref()
@@ -134,59 +161,63 @@ pub fn file_sha(path: &Path) -> Option<String> {
     if bytes.len() as u64 > FILE_BYTES {
         return None;
     }
-    Some(
-        Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
-    )
+    let sha = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Some((sha, bytes))
 }
 
-enum Read_ {
+enum Got {
     Text(String),
     Missing,
     TooBig,
     Unreadable,
 }
 
-fn read_capped(path: &Path, cap: u64, follow: bool) -> Read_ {
+fn read_capped(path: &Path, cap: u64, follow: bool) -> Got {
     let mut file = match open_regular(path, follow) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // A dangling symlink is "not found" too, but it is there.
             return if path.symlink_metadata().is_ok() {
-                Read_::Unreadable
+                Got::Unreadable
             } else {
-                Read_::Missing
+                Got::Missing
             };
         }
-        Err(_) => return Read_::Unreadable,
+        Err(_) => return Got::Unreadable,
     };
     let mut bytes = Vec::new();
     if file.by_ref().take(cap + 1).read_to_end(&mut bytes).is_err() {
-        return Read_::Unreadable;
+        return Got::Unreadable;
     }
     if bytes.len() as u64 > cap {
-        return Read_::TooBig;
+        return Got::TooBig;
     }
-    String::from_utf8(bytes).map_or(Read_::Unreadable, Read_::Text)
+    String::from_utf8(bytes).map_or(Got::Unreadable, Got::Text)
 }
 
 /// Opens `path` for reading only when it is a regular file, without blocking
-/// on a FIFO. With `follow` false, a symlink is refused (Unix: `O_NOFOLLOW`;
-/// elsewhere: checked before opening).
+/// on a FIFO. The type is checked before opening, so a device is never opened,
+/// and again on the open file. With `follow` false, a symlink is refused (Unix:
+/// also `O_NOFOLLOW`).
 fn open_regular(path: &Path, follow: bool) -> std::io::Result<File> {
+    let before = if follow {
+        path.metadata()?
+    } else {
+        path.symlink_metadata()?
+    };
+    if !before.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         let nofollow = if follow { 0 } else { libc::O_NOFOLLOW };
-        options.custom_flags(libc::O_NONBLOCK | nofollow);
-    }
-    #[cfg(not(unix))]
-    if !follow && path.symlink_metadata()?.file_type().is_symlink() {
-        return Err(std::io::Error::other("a symlink"));
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | nofollow);
     }
     let file = options.open(path)?;
     if !file.metadata()?.is_file() {
@@ -195,7 +226,8 @@ fn open_regular(path: &Path, follow: bool) -> std::io::Result<File> {
     Ok(file)
 }
 
-#[cfg(test)]
+// The items here carry the temp folder's path, which is a Unix path only on Unix.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;
@@ -385,12 +417,58 @@ mod tests {
     }
 
     #[test]
+    fn folders_not_named_like_an_id_take_no_slot() {
+        let d = Dir::new();
+        for i in 0..MAX_ITEMS + 1 {
+            fs::create_dir_all(d.review().join(format!("A-junk-{i:03}"))).unwrap();
+        }
+        fs::create_dir_all(d.review().join(".git")).unwrap();
+        d.item("retry-plan");
+        let scan = scan(&d.review(), 5000, true);
+        let folders: Vec<_> = scan.rows.iter().map(|r| r.folder.as_str()).collect();
+        assert_eq!(folders, ["retry-plan"]);
+        assert!(!scan.more);
+    }
+
+    #[test]
+    fn the_listing_stops_after_its_limit() {
+        let d = Dir::new();
+        for i in 0..LIST_LIMIT + 1 {
+            fs::write(d.review().join(format!("f{i}")), "").unwrap();
+        }
+        let scan = scan(&d.review(), 5000, true);
+        assert!(scan.rows.is_empty());
+        assert!(scan.more);
+    }
+
+    #[test]
+    fn an_unreadable_delivered_marker_counts_as_absent() {
+        let d = Dir::new();
+        let folder = d.item("retry-plan");
+        fs::create_dir_all(folder.join("delivered.json")).unwrap();
+        assert_eq!(d.state("retry-plan"), Ok(State::Open));
+    }
+
+    #[test]
+    fn a_device_is_never_opened() {
+        assert_eq!(file_sha(Path::new("/dev/null")), None);
+        assert!(open_regular(Path::new("/dev/null"), true).is_err());
+    }
+
+    #[test]
+    fn the_drawn_bytes_are_the_hashed_bytes() {
+        let d = Dir::new();
+        let (sha, bytes) = read_file(&d.plan()).unwrap();
+        assert_eq!(bytes, b"# Plan\n");
+        assert_eq!(sha, d.sha());
+    }
+
+    #[test]
     fn a_missing_review_dir_reads_as_empty() {
         let d = Dir::new();
         assert_eq!(scan(&d.root.join("nope"), 5000, true), Scan::default());
     }
 
-    #[cfg(unix)]
     #[test]
     fn symlinks_are_not_followed_for_folders_or_item_files() {
         use std::os::unix::fs::symlink;
@@ -426,7 +504,6 @@ mod tests {
         assert_eq!(d.state("dangling"), Ok(State::Stuck));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_fifo_is_refused_without_blocking() {
         let d = Dir::new();
