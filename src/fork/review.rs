@@ -422,6 +422,14 @@ mod tests {
                         case["waiting"].as_bool().expect("waiting"),
                     );
                     assert_eq!(Some(got), expected(want), "{name}");
+                    if let Some(ask) = case["expect_ask"].as_str() {
+                        let got = match it.ask {
+                            Ask::Approval => "approval",
+                            Ask::Taste => "taste",
+                            Ask::Hands => "hands",
+                        };
+                        assert_eq!(got, ask, "{name}: ask");
+                    }
                 }
             }
             ran += 1;

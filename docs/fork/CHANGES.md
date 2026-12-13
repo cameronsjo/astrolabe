@@ -299,7 +299,7 @@ Recap (added 2026-12-11): the Timeline header's Recap button runs the command in
 - One contract for every "the session asks the person to review something" flow: plan, questions, findings, risk call, handoff. Spec `docs/fork/review-items.md`; shared cases and `item.schema.json` in `tests/fixtures/review-items/`, which the session-side writer tests against too.
 - `src/fork/review.rs` (fork-only): `parse_item` and the pure `state` function (open, answered, delivered, closed, expired, orphaned, superseded). An answer counts only with the item's `run` and `sha`. Not wired yet (`allow(dead_code)` on its `mod` line); the label follower, Needs you rows and panes come next. No upstream seam.
 - `src/fork/review_folder.rs` (fork-only): reads one `review_dir` into rows with a state each, under the spec's reader limits (regular files only, type checked before opening, no blocking on a FIFO, no symlinked item folder or item file, 64 KiB / 1 MiB, 64 items, 1024 entries looked at). Fault tests (Unix only: v1 paths are Unix paths) use real files, symlinks and FIFOs. Not wired yet either. No upstream seam.
-- Every item answers one of three questions, `ask`: `approval`, `taste` or `hands`. Optional in `item.json`; absent, the kind picks it (plan and risk approval, slate and findings taste, handoff hands). Needs you groups by it.
+- Every item answers one of three questions, `ask`: `approval`, `taste` or `hands`. Optional in `item.json`; absent, the kind picks it (plan and risk approval, slate and findings taste, handoff hands). Needs you will group by it. Shared cases pin it with `expect_ask`.
 
 ## Toasts hang from the top (`FORK(toasts)`)
 
