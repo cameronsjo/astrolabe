@@ -3480,6 +3480,20 @@ test("astrolabe-agents: a tab named like its program on purpose reads that name 
   expect(paneLabel(a, { name: "Claude Code", named: true }, "", true, true)).toBe("Claude Code");
 });
 
+test("astrolabe-agents: an `under` label draws a running agent under another one, and a dead or looping one hides nothing", async () => {
+  const workers = [{ address: "w1", space: "s1", tab: "tW1", parent: "gone" }];
+  const plain = await treeScene({ workers });
+  expect(plain.ids).toContain("ag-w1");
+  const moved = await treeScene({ workers, labels: { w1: { under: "d1" } } });
+  expect(moved.ids).not.toContain("ag-w1");
+  expect(moved.redraw().ids.filter((id: string) => id === "sub-w1")).toHaveLength(1);
+  const dead = await treeScene({ workers, labels: { w1: { under: "gone2" } } });
+  expect(dead.ids).toContain("ag-w1");
+  const loop = await treeScene({ workers, labels: { w1: { under: "d1" }, d1: { under: "w1" } } });
+  expect(loop.ids).toContain("ag-w1");
+  expect(loop.ids).toContain("ag-d1");
+});
+
 test("astrolabe-agents: an agent left in a worker's tab names its own pane, not the worker's tab", async () => {
   // w1 moved under d1; s9 (no parent) shares its tab and is drawn alone there.
   const scene = await treeScene({ workers: [{ address: "w1", space: "s1", tab: "tW1", parent: "d1" }, { address: "s9", space: "s1", tab: "tW1", parent: "" }] });
@@ -3805,6 +3819,21 @@ test("astrolabe-agents tree.js: urgencyList puts each tab in its most urgent age
   const kept = urgencyList(shownTree, new Set(), (a: any) => since[a.address] ?? 0, () => [], { now });
   expect(kept.some((x: any) => x.status === "stale")).toBe(false);
   expect(kept.find((x: any) => x.status === "idle").items.map((i: any) => i.group.tab.id)).toContain("t4");
+});
+
+test("astrolabe-agents tree.js: withUnder takes a live terminal on the same machine, and else keeps the core's parent", async () => {
+  const { withUnder } = await treeJs();
+  const t = (address: string, parent: string | null, under?: unknown, state = "live") => ({ address, parent, state, labels: under === undefined ? {} : { under } });
+  const all = [
+    t("a", null), t("b", "a", "c"), t("c", null, " a "), t("self", "a", "self"), t("dead", "a", "old"), t("old", null, undefined, "finished"),
+    t("blank", "a", " "), t("odd", "a", 7), t("vps/a", null), t("vps/b", null, "a"), t("vps/c", "vps/a", "c9"), t("far", "a", "vps/a"),
+    { address: "bare", parent: "a", state: "live" },
+  ];
+  const before = JSON.stringify(all);
+  const parents = Object.fromEntries(withUnder(all).map((x: any) => [x.address, x.parent]));
+  expect(parents).toEqual({ a: null, b: "c", c: "a", self: "a", dead: "a", old: null, blank: "a", odd: "a", "vps/a": null, "vps/b": "vps/a", "vps/c": "vps/a", far: "vps/a", bare: "a" });
+  expect(JSON.stringify(all)).toBe(before);
+  expect(withUnder(null)).toEqual([]);
 });
 
 test("astrolabe-agents tree.js: looped finds every terminal in a parent loop and nothing that only leads into one", async () => {

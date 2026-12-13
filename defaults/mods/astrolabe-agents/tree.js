@@ -171,6 +171,26 @@ export function projectRows(project, tabsFolded = new Set()) {
   });
 }
 
+// Who a terminal draws under. The core sets `parent` once, at launch, so a session that outlives its
+// parent, or one opened by hand, can only be moved here: `hc label <t> under=<t2>` draws it under
+// t2, and `under=` puts it back. Drawing only: messages, notes and kills still follow the core.
+// The label names a terminal on its own machine, without the machine's prefix, as `herdr.space`
+// does. One naming no live terminal, or the terminal itself, is ignored.
+// → the terminals, those with a label that counts as copies with that `parent`.
+export const UNDER = "under";
+export function withUnder(terminals) {
+  const list = Array.isArray(terminals) ? terminals : [];
+  let live = null; // built at the first label: most renders have none
+  return list.map((t) => {
+    const label = t?.labels?.[UNDER];
+    if (typeof label !== "string" || !label.trim()) return t;
+    live ??= new Set(list.filter((x) => x?.state === "live").map((x) => x.address));
+    const own = String(t.address);
+    const parent = own.slice(0, own.lastIndexOf("/") + 1) + label.trim();
+    return parent === own || !live.has(parent) ? t : { ...t, parent };
+  });
+}
+
 // The terminals whose `parent` chain comes back to themselves (one listed as its own parent, or
 // a loop of two or more). None of them is anyone's sub-agent, so each draws as a top-level row and
 // the sub-agent walk ends. One that only leads into a loop is not in it, and nests as usual.
