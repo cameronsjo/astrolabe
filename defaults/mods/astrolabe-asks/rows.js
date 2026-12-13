@@ -48,7 +48,7 @@ const PANE = /^[A-Za-z0-9_-]{1,64}$/;
 // One line, no control, format (bidi, zero-width, tag) or filler characters, at most `max`
 // characters. forgectl already cleans its text; this keeps a bad or older forgectl, or a
 // value another mod wrote to shared state, from drawing raw bytes.
-const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u2028\u2029\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0\u2028\u2029\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
 export function clean(text, max = 200) {
   const s = String(text ?? "").replace(UNSAFE, " ").replace(/\s+/g, " ").trim();
   const chars = Array.from(s);
@@ -593,6 +593,10 @@ const REVIEW_WHY = {
   orphaned: "the session ended before you answered",
   stuck: "its answer file isn't this item's · ask the session to raise it again",
 };
+// How many rows list under every tab, since a tab must never hide what can time out unseen: the
+// relay's approvals and forms, its unreadable-file line, and blocking review items.
+export const alwaysListed = (relay, open) => relayCount(relay) + (Array.isArray(open) ? open.filter((r) => r?.blocking).length : 0);
+
 // The ones waiting on the person, and the ones that changed since (listed below them).
 export const openReviews = (rows) => (Array.isArray(rows) ? rows : []).filter((r) => r?.state === "open");
 export const changedReviews = (rows) => (Array.isArray(rows) ? rows : []).filter((r) => r?.state && r.state !== "open");

@@ -172,11 +172,11 @@ export default class Doc extends View {
     const read = forReading(withWikilinks(text));
     this.props = read.props;
     const key = this.diagramKey();
-    // An untrusted file: a word joiner between every `!` and `[`, so no image is drawn.
-    const body = this.untrusted ? read.text.replace(/!(?=\[)/g, "!\u2060") : read.text;
-    this.view = withDiagrams(body, (source) => this.diagrams.get(key + source));
+    // An untrusted file: a word joiner between every `!` and `[`, so no image is drawn, and its
+    // diagrams stay code (a drawn diagram is an image made from the file's text).
+    this.view = this.untrusted ? read.text.replace(/!(?=\[)/g, "!\u2060") : withDiagrams(read.text, (source) => this.diagrams.get(key + source));
     this.heads = outline(this.view);
-    if (cx && this.mode !== "Edit" && this.wantedDiagram(read.text, key) != null) this.drawDiagrams(cx);
+    if (cx && !this.untrusted && this.mode !== "Edit" && this.wantedDiagram(read.text, key) != null) this.drawDiagrams(cx);
   }
 
   // The first of the doc's diagrams (at most MAX_DIAGRAMS of them) not drawn yet.
@@ -424,7 +424,9 @@ export default class Doc extends View {
   }
 
   send(cx) {
-    const message = commentMessage(this.path(), this.selection?.text, this.comment.value());
+    // The joiners an untrusted file is drawn with aren't in the file: a quote leaves them out.
+    const quote = this.untrusted ? this.selection?.text?.replaceAll("\u2060", "") : this.selection?.text;
+    const message = commentMessage(this.path(), quote, this.comment.value());
     if (!message) return;
     this.deliver(message, cx, () => { this.comment.set_value(""); this.selection = null; });
   }
@@ -483,7 +485,7 @@ export default class Doc extends View {
   // the whole doc (as it is now in the editor, when it is being edited).
   copySource() {
     if (this.selection?.range && this.view && this.mode !== "Edit") {
-      const part = this.view.slice(this.selection.range.start, this.selection.range.end);
+      const part = this.view.slice(this.selection.range.start, this.selection.range.end).replaceAll(this.untrusted ? "\u2060" : "\u0000", "");
       if (part.trim()) return { markdown: withoutDiagrams(fromView(part), (url) => this.diagramSources.get(url)), part: true };
     }
     return { markdown: this.editor ? this.editor.value() : this.text ?? "", part: false };

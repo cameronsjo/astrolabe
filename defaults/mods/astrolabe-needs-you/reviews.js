@@ -42,7 +42,7 @@ const URGENCY = new Set(["blocking", "soon", "fyi"]);
 // expired, orphaned, stuck, and delivered for a few minutes). Closed and refused rows go.
 const SHOWN = new Set(["open", "answered", "delivered", "superseded", "expired", "orphaned", "stuck"]);
 
-// One folder's rows as the pane needs them. `seen` maps "<dir>\n<id>" to when this copy first saw
+// One folder's rows as the pane needs them. `seen` maps each row's key (`review:<id>@<dir>`) to when this copy first saw
 // the item delivered; it is updated here, and a delivered item drops out SENT_LINGER_MS later.
 export function rowsOf(scan, at, now, seen) {
   const out = [];

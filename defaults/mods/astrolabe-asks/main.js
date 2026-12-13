@@ -23,7 +23,7 @@ import { View, div } from "gpui-kit";
 import { approvalCard } from "herdr-native";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, closeOverlay, exec, layout, nextCommand, notify, openOverlay, panes, props, reviewAnswer, reviewFile, run, settings, setShared, shared, spaces, theme, window } from "herdr";
-import { FIRST_ROWS, chipsShown, rowVerb, deskTab, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine, ageLabel, agentName, clean, reviewRows, openReviews, changedReviews, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
+import { FIRST_ROWS, chipsShown, rowVerb, deskTab, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine, ageLabel, agentName, clean, reviewRows, openReviews, changedReviews, alwaysListed, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 import { TEXT, RADIUS, rise, riseSoon, lift, sink, liftText, brighten, dimMore } from "./tokens.js";
 
@@ -543,7 +543,7 @@ export default class Asks extends View {
     // tab never hides it: the relay's approvals and forms (an unanswered approval is a deny), its
     // unreadable-file line, and a blocking review item. Each counts in every tab.
     const open = openReviews(reviews);
-    const always = Array.from({ length: relayCount(relay) + open.filter((r) => r.blocking).length }, () => ({}));
+    const always = Array.from({ length: alwaysListed(relay, open) }, () => ({}));
     const chips = chipsShown(chipCounts([...always, ...waiting, ...open.filter((r) => !r.blocking), ...rows]));
     if (!chips.some((c) => c.id === this.chip)) this.chip = "all";
     const shown = filterRows(rows, this.chip);
@@ -718,8 +718,6 @@ export default class Asks extends View {
     run("pane.split", { direction: "right", ...(a?.pane ? { pane: a.pane } : {}), mod: "astrolabe-doc", props: { file: v.file, untrusted: true, ...(a ? { agent: v.terminal } : {}) } });
   }
 
-  // Writes response.json or closed.json (create-only, docs/fork/review-items.md). An answer is bound
-  // to the file's hash read now: if the file changed after it was raised, the app refuses it.
   // The rows this panel answered, until the background copy's read shows them answered or the
   // SENT_HOLD_MS passes: drawn as Sent, so a second click can't answer again.
   answered() {
@@ -730,6 +728,8 @@ export default class Asks extends View {
     return { sent: keys(false), cleared: keys(true) };
   }
 
+  // Writes response.json or closed.json (create-only, docs/fork/review-items.md). An answer is bound
+  // to the file's hash read now: if the file changed after it was raised, the app refuses it.
   answerReview(r, file, fields, cx) {
     const v = r.review;
     this.answering ??= new Set();

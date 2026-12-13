@@ -623,7 +623,7 @@ test("review items: keys can't collide, a shared folder names no agent, a stuck 
   const after = R.reviewRows({ rows: [{ dir: "/a", id: "b-c", state: "open", kind: "plan" }, { dir: "/a", id: "r", state: "open", kind: "risk" }] }, new Map(), Date.now(), new Set(["review:b-c@/a"]), new Set(["review:r@/a"]));
   expect(after.map((r) => [r.key, r.state])).toEqual([["review:b-c@/a", "answered"]]);
   // A hidden character the reader refuses is cleaned out of a forged title too.
-  expect(R.reviewRows({ rows: [{ dir: "/a", id: "t", state: "open", kind: "plan", title: "A\ufe0f\u2800B" }] })[0].title).toBe("A B");
+  expect(R.reviewRows({ rows: [{ dir: "/a", id: "t", state: "open", kind: "plan", title: "A\u180b\u2800B" }] })[0].title).toBe("A B");
   // Two live terminals name one folder: neither gets the Doc pane's notes.
   expect(RV.reviewDirs([
     { address: "t1", state: "live", labels: { review_dir: "/d" } },
@@ -641,4 +641,19 @@ test("review items: the panel never hides what can time out behind a tab, and op
   const doc = await readFile(here("mods/astrolabe-doc/main.js"), "utf8");
   expect(doc).toContain('read.text.replace(/!(?=\\[)/g, "!\\u2060")');
   expect(doc).toContain("if (this.untrusted) view = view.raw_html(false);");
+});
+
+test("review items: what can time out unseen counts under every tab, so a tab's count is what it shows", () => {
+  const relay = R.relayAsks({ needsYou: [{ id: "apr_1" }], forms: [{ id: "frm_1", sessionId: "s1" }] });
+  const open = R.reviewRows({ rows: [
+    { dir: "/r", id: "a", state: "open", kind: "plan", ask: "approval", urgency: "blocking" },
+    { dir: "/r", id: "b", state: "open", kind: "slate", ask: "taste", urgency: "soon" },
+    { dir: "/r", id: "c", state: "open", kind: "handoff", ask: "hands", urgency: "fyi" },
+  ] });
+  expect(R.alwaysListed(relay, open)).toBe(3);
+  const always = Array.from({ length: R.alwaysListed(relay, open) }, () => ({}));
+  const counts = R.chipCounts([...always, ...open.filter((r) => !r.blocking)]);
+  // The approval, the form and the blocking plan show under every tab, plus that tab's own rows.
+  expect(counts).toEqual({ all: 5, approval: 3, taste: 4, hands: 4 });
+  expect(R.inboxCount(relay, [], [], open)).toBe(counts.all);
 });
