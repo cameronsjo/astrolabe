@@ -178,6 +178,16 @@ step approve-card - click 337 255                                              #
 "$sandbox" key Escape >/dev/null 2>&1 || true                                   # the card is not an overlay
 close_overlays
 close_overlays
+# Review items (docs/fork/review-items.md): a stand-in in beta names a folder of items, and the
+# panel lists them under Approval, Taste and Hands, a blocking plan on top.
+review=$beta/.review
+python3 "$fixtures/review.py" "$review" "$beta/plan.md"
+setup tab.new "{\"name\":\"reviews\",\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"claude\",\"@idle\",\"--review=$review\",\"reviews\"]}"
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $review.terminal ]] && break; sleep 0.5; done
+[[ -s $review.terminal ]] || { failed=$((failed + 1)); printf 'setup review-label\tfailed\t\n' >>"$out/steps.tsv"; echo "review items: the stand-in never labeled its terminal" >&2; }
+sleep 5  # the needs-you copy reads review folders every 4 s
+step review-items astrolabe-asks.open
+close_overlays
 step capture mod.open '{"name":"astrolabe-capture"}'                           # 5
 close_overlays
 step palette-hotkey - key p Control_L Shift_L                                  # 13

@@ -22,8 +22,8 @@
 import { View, div } from "gpui-kit";
 import { approvalCard } from "herdr-native";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, panes, props, run, settings, setShared, shared, spaces, theme, window } from "herdr";
-import { FIRST_ROWS, chipsShown, rowVerb, deskTab, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine } from "./rows.js";
+import { agents, checking, closeOverlay, exec, layout, nextCommand, notify, openOverlay, panes, props, reviewAnswer, reviewFile, run, settings, setShared, shared, spaces, theme, window } from "herdr";
+import { FIRST_ROWS, chipsShown, rowVerb, deskTab, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine, ageLabel, agentName, clean, reviewRows, openReviews, changedReviews, alwaysListed, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 import { TEXT, RADIUS, rise, riseSoon, lift, sink, liftText, brighten, dimMore } from "./tokens.js";
 
@@ -40,6 +40,10 @@ const RECAP = "astrolabe.recap";
 const OPEN = "astrolabe.asks.open";
 // The relay's state, as the background needs-you copy publishes it (CAM-2541).
 const RELAY = "astrolabe.state";
+// FORK(review-items): the review items sessions raised, as the background needs-you copy read them.
+const REVIEWS = "astrolabe.reviews";
+// How long an answered row shows as Sent before the background copy's read must say so (it reads every 4 s).
+const SENT_HOLD_MS = 15000;
 const ROW_NODE = "asks";
 const DOCK_NODE = "asks-dock";
 
@@ -249,7 +253,10 @@ export default class Asks extends View {
     const relay = relayAsks(state);
     const waiting = waitingRows(state, spaces());
     const rows = asksFrom(data?.raw);
-    return { data, relay, waiting, rows, n: inboxCount(relay, waiting, rows) };
+    const names = new Map(agents().map((a) => [a.address, agentName(a)]));
+    const { sent, cleared } = this.answered();
+    const reviews = reviewRows(shared(REVIEWS), names, Date.now(), sent, cleared);
+    return { data, relay, waiting, rows, reviews, n: inboxCount(relay, waiting, rows, reviews) };
   }
 
   // The sidebar's Needs you row (CAM-2797): a dot, "Needs you" and the one count; "· N changes
@@ -490,7 +497,8 @@ export default class Asks extends View {
   // Close (the layout option hides it).
   panel(t, docked = false) {
     const recap = shared(RECAP);
-    const { data, relay, waiting, rows, n } = this.inbox();
+    const { data, relay, waiting, rows, reviews, n } = this.inbox();
+    const changed = changedReviews(reviews);
     // A recap past its age is not drawn, even before the background copy drops it.
     const fresh = recap && Date.now() - Number(recap.backAt) < RECAP_TTL_MS;
     const lines = fresh && Array.isArray(recap.lines) ? recap.lines.map(recapLine) : [];
@@ -520,7 +528,7 @@ export default class Asks extends View {
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).text_color(t.muted).child(line))
       .when(!docked, (el) => el.child(close));
 
-    if (n === 0 && lines.length === 0 && known && relay.read) {
+    if (n === 0 && lines.length === 0 && changed.length === 0 && known && relay.read) {
       return placed(frame.gap(16)
         .child(header("nothing waiting"))
         .child(v_flex().flex_1().items_center().justify_center().gap(24)
@@ -529,13 +537,17 @@ export default class Asks extends View {
           .children(notes.map((note, i) => div().id(`asks-note-${i}`).text_size(TEXT.meta).text_color(t.muted).child(note)))));
     }
 
-    // Only chips that narrow the list: none with nothing in it, and no row of chips at all
-    // when every chip would show the same rows as All. The relay's items and the waiting
-    // agents are listed above every chip's rows, so All counts them.
-    const above = relayCount(relay) + waiting.length;
-    const chips = chipsShown(chipCounts(rows, above));
+    // The tabs are the three questions (approval, taste, hands); every waiting row answers one.
+    // Only tabs that narrow the list: none with nothing in it, and no row of tabs at all when every
+    // tab would show the same rows as All. What can time out unseen lists under every tab, so a
+    // tab never hides it: the relay's approvals and forms (an unanswered approval is a deny), its
+    // unreadable-file line, and a blocking review item. Each counts in every tab.
+    const open = openReviews(reviews);
+    const always = Array.from({ length: alwaysListed(relay, open) }, () => ({}));
+    const chips = chipsShown(chipCounts([...always, ...waiting, ...open.filter((r) => !r.blocking), ...rows]));
     if (!chips.some((c) => c.id === this.chip)) this.chip = "all";
     const shown = filterRows(rows, this.chip);
+    const inTab = (list) => filterRows(list, this.chip);
     // With the recap above them, one row fewer fits before "N more".
     const firstRows = lines.length > 0 ? FIRST_ROWS - 1 : FIRST_ROWS;
     const first = this.all ? shown : shown.slice(0, firstRows);
@@ -547,21 +559,26 @@ export default class Asks extends View {
       // The dock can be short: there the recap scrolls with the list, after the relay's approvals,
       // so a long recap can't squeeze an approval out of sight (an unseen approval times out as a deny).
       .when(!docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)))
-      .when(n > 0 && (lines.length > 0 || chips.length > 0), (el) => el.child(section("Waiting on you")))
+      .when(n > 0 && (lines.length > 0 || chips.length > 0 || changed.length > 0), (el) => el.child(section("Waiting on you")))
       .when(n === 0 && !(known && relay.read), (el) => el.child(div().flex_none().text_color(t.muted).child(data ? "The asks could not be read." : "Reading the asks…")))
       .when(!relay.read, (el) => el.child(div().id("asks-relay-reading").flex_none().text_size(TEXT.meta).text_color(t.muted).child("Reading the relay's approvals…")))
       .when(chips.length > 0, (el) => el.child(h_flex().flex_none().gap(16).flex_wrap().border_b(1).border_color(t.border).children(chips.map((c) => this.chipEl(t, c, c.n)))))
       // In the dock the list fills its block; in the panel it takes its rows' height and
       // scrolls once the panel reaches PANEL_H.
       .child(v_flex().id("asks-rows").gap(4).when(docked, (el) => el.flex_1()).when(!docked, (el) => el.flex_shrink(1)).min_h(0).overflow_y_scrollbar()
+        // FORK(review-items): a review item the session can't go on without is a card on top.
+        .children(open.filter((r) => r.blocking).map((r) => this.reviewCard(t, r)))
         .children(this.relayEls(t, relay, docked))
-        .children(waiting.map((r) => this.rowEl(t, r, docked)))
+        .children(inTab(waiting).map((r) => this.rowEl(t, r, docked)))
+        .children(inTab(open.filter((r) => !r.blocking)).map((r) => this.reviewEl(t, r, docked)))
         .when(docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)))
         .children(first.map((r) => this.rowEl(t, r, docked)))
         .when(hidden.length > 0, (el) => el.child(
           h_flex().id("asks-more").flex_none().py(12).px(12).gap(12).items_center()
             .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(moreLine(hidden)))
-            .child(this.quietButton(t, "asks-show", "Show all", (_e, cx) => { this.all = true; cx.notify(); })))))
+            .child(this.quietButton(t, "asks-show", "Show all", (_e, cx) => { this.all = true; cx.notify(); }))))
+        // FORK(review-items): what changed since the person looked: sent, changed, ended, expired.
+        .when(inTab(changed).length > 0, (el) => el.child(section("Changed since you looked")).children(inTab(changed).map((r) => this.reviewEl(t, r, docked)))))
       .children(notes.map((note, i) => div().id(`asks-note-${i}`).flex_none().text_size(TEXT.meta).text_color(t.muted).child(note))));
   }
 
@@ -608,7 +625,9 @@ export default class Asks extends View {
       .text_size(TEXT.meta).text_color(on ? t.foreground : t.muted)
       .hover(brighten(t)).active(dimMore)
       .on_click((_e, cx) => { this.chip = c.id; this.all = false; cx.notify(); })
-      .child(`${c.label} ${n}`);
+      .child(h_flex().items_center().gap(4)
+        .when(Boolean(c.color), (el) => el.child(div().size(8).flex_none().rounded(RADIUS.mark).bg(c.color)))
+        .child(`${c.label} ${n}`));
   }
 
   // One row of the inbox, drawn flat over a hairline, not as a card inside the panel's card.
@@ -626,6 +645,113 @@ export default class Asks extends View {
       .when(!docked, (el) => el.child(div().w(84).flex_none().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label)))
       .child(words)
       .child(act.click ? this.button(t, id, act.label, act.click) : this.quiet(t, id, act.label, act.why));
+  }
+
+  // FORK(review-items): a review item the session waits on, as a card over the list: kind, title,
+  // who and how long, then its verb and, for a plan or a risk call, Approve.
+  reviewCard(t, r) {
+    const age = r.at ? ageLabel(Date.now() - r.at) : "";
+    return v_flex().id(`asks-${r.key}`).flex_none().gap(8).p(12).rounded(RADIUS.card).bg(fill(t)).border_1().border_color(t.accent + "40")
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_none().text_size(TEXT.meta).text_color(t.accent).child(r.label))
+        .child(div().flex_1().min_w(0).truncate().font_medium().child(r.title))
+        .when(Boolean(age), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.muted).child(`blocking · ${age}`))))
+      .child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(r.detail))
+      .child(h_flex().gap(8).items_center()
+        .child(this.reviewVerbEl(t, r))
+        .when(canApprove(r), (el) => el.child(this.reviewApprove(t, r)))
+        .child(div().flex_1())
+        .when(canClear(r), (el) => el.child(this.reviewClear(t, r))));
+  }
+
+  // FORK(review-items): a review item as a row: waiting ones take their verb; changed ones are dimmed
+  // with a chip saying what happened, and Clear where it still means something.
+  reviewEl(t, r, docked) {
+    const done = r.state !== "open";
+    const words = v_flex().flex_1().min_w(0).gap(2)
+      .when(docked, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label)))
+      .child(div().min_w(0).font_medium().truncate().text_color(done ? t.muted : t.foreground).child(r.title))
+      .child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(r.detail));
+    const chip = REVIEW_CHIPS[r.state];
+    return h_flex().id(`asks-${r.key}`).flex_none().gap(12).items_center().py(12).px(12).rounded(RADIUS.card).bg(fill(t))
+      .when(!docked, (el) => el.child(div().w(84).flex_none().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label)))
+      .child(words)
+      .when(Boolean(chip), (el) => el.child(div().flex_none().px(8).rounded(RADIUS.pill).border_1().border_color(t.border).text_size(TEXT.meta).text_color(t.muted).child(chip)))
+      .when(r.state === "open" || r.state === "superseded", (el) => el.child(this.reviewVerbEl(t, r)))
+      .when(done && canClear(r), (el) => el.child(this.reviewClear(t, r)));
+  }
+
+  // Opens the item: a handoff resumes (an answer); anything else opens its file in the Doc pane
+  // beside the session's agent, where notes go to that agent.
+  reviewVerbEl(t, r) {
+    const id = `asks-open-${r.key}`;
+    const label = r.state === "superseded" ? "Review" : reviewVerb(r);
+    if (r.review.kind === "handoff" && r.state === "open") return this.busyButton(t, id, label, r, (_e, cx) => this.answerReview(r, "response", { choice: "resume" }, cx));
+    if (!r.review.file) return this.quiet(t, id, label, "The item names no file to open.");
+    return this.button(t, id, label, () => this.openReview(r));
+  }
+
+  reviewApprove(t, r) {
+    const id = `asks-approve-${r.key}`;
+    if (this.answering?.has(r.key)) return this.quiet(t, id, "Sending…", "The answer is being written.");
+    return h_flex().id(id).flex_none().h(28).px(12).rounded(RADIUS.control).items_center().bg(t.accent)
+      .text_color(t.accent_foreground ?? t.background).text_size(TEXT.meta).font_medium().cursor_pointer()
+      .tooltip("Approves the plan as it is in its file now. Notes go from the Doc pane.")
+      .hover(lift(t)).active(sink).on_click((_e, cx) => this.answerReview(r, "response", { choice: "approve" }, cx)).child("Approve");
+  }
+
+  reviewClear(t, r) {
+    return this.busyButton(t, `asks-clear-${r.key}`, "Clear", r, (_e, cx) => this.answerReview(r, "closed", { reason: "dismissed" }, cx), true);
+  }
+
+  // A button that writes an answer: quiet while one is being written for the row.
+  busyButton(t, id, label, r, click, quiet = false) {
+    if (this.answering?.has(r.key)) return this.quiet(t, id, label, "The answer is being written.");
+    return quiet ? this.quietButton(t, id, label, click) : this.button(t, id, label, click);
+  }
+
+  openReview(r) {
+    const v = r.review;
+    const a = v.terminal ? agents().find((x) => x.address === v.terminal) : null;
+    this.closePanel();
+    // untrusted: the Doc pane draws it with images and raw HTML off (docs/fork/review-items.md).
+    run("pane.split", { direction: "right", ...(a?.pane ? { pane: a.pane } : {}), mod: "astrolabe-doc", props: { file: v.file, untrusted: true, ...(a ? { agent: v.terminal } : {}) } });
+  }
+
+  // The rows this panel answered, until the background copy's read shows them answered or the
+  // SENT_HOLD_MS passes: drawn as Sent, so a second click can't answer again.
+  answered() {
+    const now = Date.now();
+    this.sent ??= new Map();
+    for (const [key, a] of this.sent) if (now - a.at > SENT_HOLD_MS) this.sent.delete(key);
+    const keys = (closed) => new Set([...this.sent].filter(([, a]) => a.closed === closed).map(([k]) => k));
+    return { sent: keys(false), cleared: keys(true) };
+  }
+
+  // Writes response.json or closed.json (create-only, docs/fork/review-items.md). An answer is bound
+  // to the file's hash read now: if the file changed after it was raised, the app refuses it.
+  answerReview(r, file, fields, cx) {
+    const v = r.review;
+    this.answering ??= new Set();
+    this.sent ??= new Map();
+    if (this.answering.has(r.key) || this.sent.has(r.key)) return;
+    this.answering.add(r.key);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const options = { waiting: v.waiting };
+        if (file === "response") options.sha = (await reviewFile(v.dir, v.id)).sha;
+        await reviewAnswer(v.dir, v.id, file, fields, options);
+        this.sent.set(r.key, { at: Date.now(), closed: file === "closed" });
+      } catch (e) {
+        const why = clean(String(e?.message ?? e), 160) || "the app refused it";
+        notify({ title: "Needs you", body: `${file === "response" ? "The answer was not sent" : "It was not cleared"}: ${why}`, level: "warning" });
+      } finally {
+        this.answering.delete(r.key);
+        run("astrolabe-needs-you.refresh", {});
+        cx.notify();
+      }
+    });
   }
 
   // A forgectl row's or a waiting agent's verb, and what it does.

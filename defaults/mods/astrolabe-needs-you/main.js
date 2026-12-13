@@ -13,8 +13,10 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { approvalCard } from "herdr-native";
-import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, run, setBadge, setShared, shared, theme, watchFolder } from "herdr";
+import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, reviewItems, run, setBadge, setShared, shared, terminals, theme, watchFolder } from "herdr";
 import { TEXT, RADIUS, lift, sink, dim, dimMore } from "./tokens.js";
+// FORK(review-items): the review items sessions raised (reviews.js).
+import { MAX_ROWS, openCount, reviewDirs, scanAll, sortRows } from "./reviews.js";
 
 const KIND_LABELS = {
   tool: "Tool",
@@ -119,6 +121,8 @@ const REREAD_TICKS = 5;
 // The background copy is never drawn, so live data doesn't wake it: it recounts on this tick
 // for agents that turn blocked (it publishes only when the count or the file changed).
 const BADGE_TICK_MS = 2000;
+// FORK(review-items): review folders are read every this many badge ticks (4 s).
+const REVIEW_TICKS = 2;
 // A missing state folder (no relay yet) rejects the watch: try again, backing off to the second.
 const WATCH_RETRY_MS = [5000, 60000];
 
@@ -334,6 +338,11 @@ export default class NeedsYou extends View {
     this.reads = 0; // reload() calls started, so an older read never overwrites a newer one
     this.published = null; // what the background copy last published
     this.toasted = null; // relay approval ids already toasted; null before the first publish
+    // FORK(review-items): the review items every `review_dir` label names (reviews.js).
+    this.reviews = []; // the rows last published as shared "astrolabe.reviews"
+    this.reviewsByDir = new Map(); // the last good read of each folder
+    this.reviewsSeen = new Map(); // when each delivered item was first seen
+    this.scanning = false;
 
     if (checking()) return;
 
@@ -344,7 +353,7 @@ export default class NeedsYou extends View {
           const action = commandAction(command);
           // FORK(astrolabe-inbox): on a layout with the Asks row, its panel is the one list (CAM-2797).
           if (action === "open") (asksShown(layout()) ? run("astrolabe-asks.show", {}) : this.openPane(cx));
-          else if (action === "refresh") await this.reload();
+          else if (action === "refresh") { await this.reload(); await this.scanReviews(); }
           else if (action === "oldest-ask") this.jumpToOldest(cx);
           else if (action === "form") await this.openForm(commandSession(command));
         }
@@ -352,6 +361,8 @@ export default class NeedsYou extends View {
       cx.timer.every(BADGE_TICK_MS, () => {
         this.ticks = ((this.ticks ?? 0) + 1) % REREAD_TICKS;
         if (this.ticks === 0) void this.reload();
+        this.reviewTicks = ((this.reviewTicks ?? 0) + 1) % REVIEW_TICKS;
+        if (this.reviewTicks === 0) void this.scanReviews();
         this.publish();
       });
     }
@@ -378,6 +389,32 @@ export default class NeedsYou extends View {
         if (await this.reload()) cx.notify();
       }
     });
+  }
+
+  // FORK(review-items): reads every review folder once (one scan at a time) and publishes the rows
+  // when they changed. A folder that can't be read keeps its last rows.
+  async scanReviews() {
+    // A refresh during a scan asks for one more scan after it, so an answer shows at once.
+    if (this.scanning) { this.rescan = true; return; }
+    this.scanning = true;
+    this.rescan = false;
+    try {
+      const dirs = reviewDirs(typeof terminals === "function" ? terminals() : []);
+      // No folder named and none listed: nothing to read or clear.
+      if (dirs.length === 0 && !this.reviews?.length) return;
+      this.reviewsByDir = await scanAll(dirs, reviewItems, this.reviewsByDir, Date.now(), this.reviewsSeen);
+      const rows = sortRows([...this.reviewsByDir.values()].flat()).slice(0, MAX_ROWS);
+      if (JSON.stringify(rows) !== JSON.stringify(this.reviews)) {
+        this.reviews = rows;
+        setShared("astrolabe.reviews", { rows });
+        this.publish();
+      }
+    } catch {
+      // A failed scan keeps the rows last published; the next tick tries again.
+    } finally {
+      this.scanning = false;
+    }
+    if (this.rescan) await this.scanReviews();
   }
 
   // Reads state.json; true when its text changed (and the snapshot with it).
@@ -425,7 +462,9 @@ export default class NeedsYou extends View {
     // on the astrolabe layout, the Asks panel's forgectl rows. Asks draws the same sum.
     const waiting = waitingAgents(items);
     // The asks count is the Asks copy's last poll; this tick republishes it within 2 s.
-    const count = items.length + (unreadable ? 1 : 0) + asksCount(typeof shared === "function" ? shared("astrolabe.asks") : null, typeof layout === "function" ? layout() : null);
+    // FORK(review-items): plus the review items waiting on the person, where the Asks panel lists them.
+    const reviewsHere = typeof layout === "function" && asksShown(layout()) ? openCount(this.reviews) : 0;
+    const count = items.length + reviewsHere + (unreadable ? 1 : 0) + asksCount(typeof shared === "function" ? shared("astrolabe.asks") : null, typeof layout === "function" ? layout() : null);
     const waitKey = JSON.stringify(waiting);
     if (this.published && this.published.count === count && this.published.raw === this.raw && this.published.unreadable === unreadable && this.published.waitKey === waitKey) return;
     this.published = { count, raw: this.raw, unreadable, waitKey };
@@ -494,7 +533,7 @@ export default class NeedsYou extends View {
   // prompt, the person's next Enter answers that prompt.
   jumpToOldest(cx) {
     // Forms are listed in Asks too.
-    const relay = dedupeNeedsYou(this.current()?.needsYou, this.current()?.forms, []).length > 0 || this.unreadable();
+    const relay = dedupeNeedsYou(this.current()?.needsYou, this.current()?.forms, []).length > 0 || this.unreadable() || (asksShown(layout()) && openCount(this.reviews) > 0); // FORK(review-items)
     if (relay) {
       if (asksShown(layout())) return run("astrolabe-asks.show", {});
       return this.openPane(cx);

@@ -1312,8 +1312,11 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `astrolabe-asks` (polls `forgectl attention list --json` while the astrolabe layout shows and
   publishes the rows and their `count` as shared `astrolabe.asks`; `astrolabe-asks.open` opens
   or closes the Asks panel, titled Needs you, the same as a click on the sidebar's Needs you row; `astrolabe-asks.refresh` polls now; it
-  also keeps the Since you left recap in shared `astrolabe.recap`. Nothing in it runs or
-  answers an item: a row opens the place where that happens. A script row opens the script
+  also keeps the Since you left recap in shared `astrolabe.recap`. Its tabs are the person's
+  three questions: Approval, Taste, Hands. It also lists the review items a session raised in
+  the folder its terminal's `review_dir` label names (docs/fork/review-items.md in the source):
+  Approve, Resume and Clear write that item's answer file with `reviewAnswer`. Nothing else in
+  it runs or answers an item: a row opens the place where that happens. A script row opens the script
   detail, which reads the item with `forgectl desk status` and can Skip it on a click; it has
   no Run, and no mod may pass `desk run` to `exec` (forgectl ADR-0016)). Its block copy, the
   sidebar's Asks row, reads no commands.
