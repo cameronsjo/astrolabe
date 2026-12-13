@@ -297,9 +297,11 @@ fn absolute(s: &str) -> Option<PathBuf> {
     if s.len() > PATH_BYTES || s.chars().any(hidden) {
         return None;
     }
-    // Checked as text, the same on every platform, so the shared cases pass
-    // on Windows too. `Path::is_absolute` says no to `/tmp/x` there.
-    (s.starts_with('/') && !s.split('/').any(|c| c == "..")).then(|| PathBuf::from(s))
+    // Checked as text, so the shared cases pass on Windows too
+    // (`Path::is_absolute` says no to `/tmp/x` there). `\` counts as a
+    // separator for `..` because Windows reads it as one.
+    let dotdot = s.split(['/', '\\']).any(|c| c == "..");
+    (s.starts_with('/') && !dotdot).then(|| PathBuf::from(s))
 }
 
 #[cfg(test)]
@@ -309,7 +311,7 @@ mod tests {
     use std::path::Path;
 
     /// How many shared cases there are, so one can't stop running unnoticed.
-    const CASES: usize = 50;
+    const CASES: usize = 51;
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/review-items/cases")
