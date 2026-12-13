@@ -101,6 +101,10 @@ pub enum State {
     /// The reviewed file changed or went away after the item was raised, so
     /// an answer would approve something the person never read.
     Superseded,
+    /// A `response.json` or `closed.json` is there but isn't for this raise
+    /// (another run or version, or not readable). Answers are create-only, so
+    /// the app can't write one: the session has to raise a new folder.
+    Stuck,
 }
 
 impl State {
@@ -234,6 +238,9 @@ pub fn state(
     if ours(folder.response, true) {
         return State::Answered;
     }
+    if folder.response.is_some() || folder.closed.is_some() {
+        return State::Stuck;
+    }
     if item.expires_ms.is_some_and(|t| now_ms >= t) {
         return State::Expired;
     }
@@ -262,17 +269,24 @@ fn hidden(c: char) -> bool {
         || matches!(
             c,
             '\u{00ad}'
+                | '\u{034f}'
                 | '\u{061c}'
                 | '\u{115f}'
                 | '\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
                 | '\u{180e}'
                 | '\u{200b}'..='\u{200f}'
                 | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{2069}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
                 | '\u{3164}'
                 | '\u{fe00}'..='\u{fe0f}'
                 | '\u{feff}'
                 | '\u{ffa0}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{13430}'..='\u{1343f}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
                 | '\u{e0000}'..='\u{e007f}'
                 | '\u{e0100}'..='\u{e01ef}'
         )
@@ -293,7 +307,7 @@ mod tests {
     use std::fs;
 
     /// How many shared cases there are, so one can't stop running unnoticed.
-    const CASES: usize = 46;
+    const CASES: usize = 49;
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/review-items/cases")
@@ -312,6 +326,7 @@ mod tests {
             "expired" => State::Expired,
             "orphaned" => State::Orphaned,
             "superseded" => State::Superseded,
+            "stuck" => State::Stuck,
             _ => return None,
         })
     }
@@ -391,7 +406,7 @@ mod tests {
             };
             assert_eq!(
                 state(&item, &f, Some(&sha), 2, true),
-                State::Open,
+                State::Stuck,
                 "{response}"
             );
         }
@@ -421,6 +436,7 @@ mod tests {
             State::Expired,
             State::Orphaned,
             State::Superseded,
+            State::Stuck,
         ] {
             assert!(!s.answerable(), "{s:?}");
         }

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "review-item.v1",
   "title": "Review item (item.json), contract v1",
-  "description": "See docs/fork/review-items.md. Rules this schema can't state: `id` equals the item's folder name; `expires_ms` is greater than `raised_ms`; numbers are written as integers (1, never 1.0); no hidden characters outside the Basic Multilingual Plane (tag characters, supplementary variation selectors). The cases in cases/ cover them all.",
+  "description": "See docs/fork/review-items.md. Rules this schema can't state: `id` equals the item's folder name; `expires_ms` is greater than `raised_ms`; numbers are integers written as integers (1, never 1.0) below 2^64; no hidden characters outside the Basic Multilingual Plane (Egyptian and shorthand format controls, musical format symbols, tag characters, supplementary variation selectors). The cases in cases/ cover these.",
   "type": "object",
   "required": [
     "v",
@@ -21,7 +21,7 @@
     },
     "id": {
       "type": "string",
-      "pattern": "^[a-z0-9-]{1,64}$"
+      "pattern": "^[a-z0-9-]{1,64}(?![\\s\\S])"
     },
     "kind": {
       "enum": [
@@ -34,22 +34,22 @@
     },
     "run": {
       "type": "string",
-      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+      "pattern": "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])"
     },
     "title": {
       "type": "string",
       "minLength": 1,
       "maxLength": 200,
-      "pattern": "^(?![\\s\\S]*[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u115f\\u1160\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0])[\\s\\S]*\\S"
+      "pattern": "^(?![\\s\\S]*[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff9-\\ufffb])[\\s\\S]*\\S"
     },
     "file": {
       "type": "string",
-      "pattern": "^/(?![\\s\\S]*[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u115f\\u1160\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0])(?!([\\s\\S]*/)?\\.\\.(/|$))",
+      "pattern": "^/(?![\\s\\S]*[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff9-\\ufffb])(?!([\\s\\S]*/)?\\.\\.(/|$))",
       "maxLength": 4096
     },
     "sha": {
       "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
     },
     "urgency": {
       "enum": [
@@ -74,7 +74,7 @@
         "string",
         "null"
       ],
-      "pattern": "^/(?![\\s\\S]*[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u115f\\u1160\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0])(?!([\\s\\S]*/)?\\.\\.(/|$))",
+      "pattern": "^/(?![\\s\\S]*[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff9-\\ufffb])(?!([\\s\\S]*/)?\\.\\.(/|$))",
       "maxLength": 4096
     }
   }

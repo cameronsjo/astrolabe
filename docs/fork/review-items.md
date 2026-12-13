@@ -30,8 +30,8 @@ Each item is one folder inside it, named by the item's `id`. The app follows the
 | `v` | int | `1` |
 | `id` | string | `[a-z0-9-]`, 1 to 64; equals the folder name |
 | `kind` | string | `plan`, `slate`, `findings`, `risk`, `handoff` |
-| `run` | string | `[A-Za-z0-9_-]`, 1 to 64; a fresh nonce per raise |
-| `title` | string | 1 to 200 characters, none of them hidden (below) |
+| `run` | string | `[A-Za-z0-9_-]`, 1 to 64; a fresh nonce for each item |
+| `title` | string | 1 to 200 characters, not blank, none of them hidden (below); shown trimmed |
 | `file` | string | absolute path, no `..`, none hidden, at most 4096 bytes |
 | `sha` | string | SHA-256 of `file` when raised, lowercase hex |
 | `urgency` | string | `blocking`, `soon`, `fyi` |
@@ -39,22 +39,24 @@ Each item is one folder inside it, named by the item's `id`. The app follows the
 | `expires_ms` | int or null | when the session stops waiting; after `raised_ms` |
 | `cwd` | string or null | same rule as `file`; the folder the session works in, for display |
 
-Numbers are written as integers (`1`, never `1.0`). Hidden characters are controls, format and bidi marks, line separators, fillers (U+115F, U+1160, U+3164, U+FFA0), variation selectors and tag characters: the list is `hidden` in `src/fork/review.rs`.
+Numbers are written as integers (`1`, never `1.0`), below 2^64. Hidden characters are controls, format and bidi marks, line separators, fillers and blanks (U+115F, U+1160, U+2800, U+3164, U+FFA0), variation selectors and tag characters: the list is `hidden` in `src/fork/review.rs`. It is a blocklist of the common invisible characters, not every one Unicode has.
 
-The kind decides the pane and its buttons. Everything the pane shows comes from `file` (a plan's markdown, a slate's `slate.json`). The app hashes the same bytes it draws, from one read, and offers an answer only while that hash equals `sha`.
+The kind decides the pane and its buttons. Everything the pane shows comes from `file` (a plan's markdown, a slate's `slate.json`). The app hashes the same bytes it draws, from one read, and offers an answer only while that hash equals `sha`. Markdown from an item is drawn with images and raw HTML off, so nothing outside those bytes is shown or fetched.
 
-A folder is raised once. To ask again, the session writes a new folder with a new `id`; the old one becomes superseded or is closed.
+A folder is raised once: `item.json` is never rewritten. To ask again, the session writes a new folder with a new `id` and removes the old one.
 
 ## Answers
 
 ```json
-{ "v": 1, "run": "r_8f2c", "sha": "<item sha>", "choice": "approve_notes",
-  "notes": [{ "quote": "three times", "text": "Once." }] }
+{ "v": 1, "run": "r_8f2c", "sha": "<item sha>", "answered_ms": 1765650000000,
+  "choice": "approve_notes", "notes": [{ "quote": "three times", "text": "Once." }] }
 ```
 
-- `response.json` and `closed.json` are created once and never replaced, as the Decisions pane does today. The app writes a temporary file and links it into place, so a half-written answer never appears.
+`choice` is one of `approve`, `approve_notes`, `feedback` (plans, findings, risk) or `answer` (a slate, whose picks go in `slate` with the Decisions pane's response shape). The session checks `choice` before it acts; the folder rules above check only `run` and `sha`.
+
+- `response.json` and `closed.json` are created once and never replaced, as the Decisions pane does today. The app writes a temporary file with an unpredictable name, created with `O_EXCL | O_NOFOLLOW` in the item folder, then links it into place and removes the temporary name; on any failure it removes the temporary file. A half-written answer never appears, and a planted symlink is never written through.
 - An answer counts only when its `run` and `sha` match the item. An answer given on an older version of the file never approves a newer one.
-- `closed.json` is `{ "v": 1, "run": ..., "reason": "dismissed" }`. `delivered.json` is `{ "v": 1, "run": ... }`. These two need only the matching `run`.
+- `closed.json` is `{ "v": 1, "run": ..., "closed_ms": ..., "reason": "dismissed" }`. `delivered.json` is `{ "v": 1, "run": ... }`. These two need only the matching `run`.
 - `response.json` says what the folder holds, not who wrote it. No guard or gate may treat it as proof that a person decided.
 - The session hands the answer to its agent as the next turn. Nothing blocks while the person reads.
 
@@ -69,8 +71,9 @@ A folder is raised once. To ask again, the session writes a new folder with a ne
 | `expired` | `expires_ms` passed, no answer | |
 | `orphaned` | the terminal is gone or its label no longer names this folder | an answer here goes nowhere |
 | `superseded` | `file`'s hash changed or the file is gone | also after an answer: the answer was for another version |
+| `stuck` | a `response.json` or `closed.json` is there but isn't for this item's `run` and `sha` | the app can't write one; the session raises a new folder |
 
-Checked in this order: closed, delivered, orphaned, superseded, answered, expired, open. An answer that lands after `expires_ms` still counts. Only `open` takes an answer. Whether the app has drawn an item yet is the app's own state, not the folder's.
+Checked in this order: closed, delivered, orphaned, superseded, answered, stuck, expired, open. An answer that lands after `expires_ms` still counts. Only `open` takes an answer. Whether the app has drawn an item yet is the app's own state, not the folder's.
 
 ## Limits for readers
 
