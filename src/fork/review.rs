@@ -293,7 +293,7 @@ fn hidden(c: char) -> bool {
 }
 
 /// An absolute path with no `..` and no [`hidden`] characters.
-fn absolute(s: &str) -> Option<PathBuf> {
+pub(super) fn absolute(s: &str) -> Option<PathBuf> {
     if s.len() > PATH_BYTES || s.chars().any(hidden) {
         return None;
     }
