@@ -7,7 +7,7 @@
 // copy of the script has that path replaced, and every run sets FRESH, HBD_ROOT or
 // HBD_TMPDIR, so nothing here touches /tmp (a short-parent case uses /var/tmp).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -106,7 +106,8 @@ function runScript(args: string[], extra: Record<string, string>) {
 
 // What a FRESH run leaves for --stop: its herdr-app wrapper, written by the same printf the
 // script uses, around an app that reads as not running (status exits 1), so quit_app returns.
-function scratchCli(root: string) {
+function scratchCli(root: string, make = false) {
+  if (make) mkdirSync(root, { recursive: true });
   const app = join(root, "Herdr Dev.app/Contents/MacOS/Herdr");
   mkdirSync(join(root, "Herdr Dev.app/Contents/MacOS"), { recursive: true });
   writeFileSync(app, "#!/bin/sh\nexit 1\n");
@@ -208,6 +209,13 @@ describe.skipIf(skip)("scripts/browser-dev-run clears the launching terminal's H
         scratchCli(root);
         rmSync(join(root, "Herdr Dev.app"), { recursive: true });
       }],
+      // Another root's wrapper, whose app is there: it names a different folder.
+      ["hbd.copy01", root => {
+        const other = join(tmp, "hbd.orig01");
+        mkdirSync(other);
+        scratchCli(other);
+        cpSync(join(other, "herdr-app"), join(root, "herdr-app"));
+      }],
     ];
     for (const [name, setUp] of cases) {
       const root = join(tmp, name);
@@ -217,9 +225,39 @@ describe.skipIf(skip)("scripts/browser-dev-run clears the launching terminal's H
       expect(result.code).toBe(2);
       expect(result.text).toContain("holds no herdr-app");
       expect(result.text).not.toContain("stopped the dev app");
+      // The refusal hands over the scratch-environment stop it did not run.
+      expect(result.text).toContain(`env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE HC_SESSION=hbd-${name.slice(4)} XDG_STATE_HOME=${join(root, "state")} hc server stop`);
     }
     expect(existsSync(marker)).toBe(false);
     expect(parseCalls(log).length).toBe(0);
+  }, 20000);
+
+  // The wrapper names the root as mktemp spelled it; --stop takes any spelling of that folder.
+  test("--stop accepts a root the wrapper spells differently (a doubled slash, a symlinked parent)", () => {
+    // A real FRESH run under HBD_TMPDIR with a trailing slash writes `<parent>//hbd.X` into its wrapper.
+    const parent = join(tmp, "roots");
+    mkdirSync(parent);
+    expect(runScript([], { FRESH: "1", HBD_TMPDIR: parent + "/" }).code).toBe(0);
+    const [root] = scratchRoots(parent);
+    expect(readFileSync(join(root, "herdr-app"), "utf8")).toContain(parent + "//hbd.");
+    // Its app now reads as quit, so --stop goes straight to the core.
+    writeFileSync(join(root, "Herdr Dev.app/Contents/MacOS/Herdr"), "#!/bin/sh\nexit 1\n");
+    rmSync(log, { force: true });
+    const result = runScript(["--stop"], { HBD_ROOT: root });
+    expect(result.text).not.toContain("holds no herdr-app");
+    expect(result.code).toBe(0);
+    expectOnlyScratch(parseCalls(log), root, "hbd-" + root.split(".").pop());
+
+    // Written through a symlinked parent (/tmp on macOS), stopped by the real path (/private/tmp).
+    const real = join(tmp, "real");
+    mkdirSync(real);
+    symlinkSync(real, join(tmp, "link"));
+    scratchCli(join(tmp, "link", "hbd.link01"), true);
+    rmSync(log, { force: true });
+    const linked = runScript(["--stop"], { HBD_ROOT: join(real, "hbd.link01") });
+    expect(linked.text).not.toContain("holds no herdr-app");
+    expect(linked.code).toBe(0);
+    expectOnlyScratch(parseCalls(log), join(real, "hbd.link01"), "hbd-link01");
   }, 20000);
 
   test("--stop reports a failed stop and does not claim success", () => {

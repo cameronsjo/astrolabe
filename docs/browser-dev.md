@@ -394,7 +394,17 @@ been run against this yet), or from any terminal with
 only the kept `/tmp/hbd.dev` home, and it exits 1 when `hc server stop`
 fails. With `HBD_ROOT` it runs `<root>/herdr-app`, so it exits 2 and runs
 nothing when that file is missing or is not the wrapper a `FRESH=1` run wrote
-(byte for byte, with the app it names still in the root).
+(byte for byte, with the app it names still in the root). The wrapper may
+spell the root differently (`/var/tmp//hbd.X` from `HBD_TMPDIR=/var/tmp/`,
+`/tmp` for `/private/tmp`); any path to the same folder is accepted. A refused
+root's core is still running: quit its app from its window, then stop the core
+from the scratch environment, the command the refusal prints, and confirm it
+is gone with the steps below:
+
+```sh
+env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
+  HC_SESSION=hbd-<suffix> XDG_STATE_HOME=<root>/state hc server stop
+```
 
 Confirm the core is gone with its socket and the process list, never with
 `hc server status`, which restarts a stopped core:

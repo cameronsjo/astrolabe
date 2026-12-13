@@ -67,12 +67,28 @@ cli=$root/herdr-app
 
 # --stop on HBD_ROOT runs $cli, so it must be the wrapper a FRESH run wrote below, byte for
 # byte, around an app that is there; anything else in the folder is never run (CAM-2544).
+# The wrapper names its root as mktemp spelled it (/var/tmp//hbd.X from HBD_TMPDIR=/var/tmp/,
+# /tmp where you type /private/tmp), so the root is read back from it, written again with
+# the same printf to compare, and must be the same folder as HBD_ROOT.
 if [ -n "${HBD_ROOT:-}" ]; then
-  scratch_app="$root/Herdr Dev.app/Contents/MacOS/Herdr"
-  expected=$(printf '#!/bin/bash\nHERDR_APP_HOME=%q exec %q "$@"\n_' "$root/home" "$scratch_app")
-  actual=$( { [ -f "$cli" ] && [ ! -L "$cli" ] && cat -- "$cli"; } 2>/dev/null; printf _)
-  if [ "$actual" != "$expected" ] || [ -L "$scratch_app" ] || [ ! -f "$scratch_app" ] || [ ! -x "$scratch_app" ]; then
-    echo "browser-dev-run: $root holds no herdr-app written by a FRESH run of this script (with its app beside it); refusing to run anything from it. Confirm the core is gone with the steps in docs/browser-dev.md" >&2
+  written=
+  if [ -f "$cli" ] && [ ! -L "$cli" ]; then
+    written=$(sed -n '2s|^HERDR_APP_HOME=\(.*\)/home exec .*$|\1|p' "$cli" 2>/dev/null | sed 's/\\\(.\)/\1/g')
+  fi
+  ok=0
+  if [ -n "$written" ] && [ "$written" -ef "$root" ]; then
+    scratch_app="$written/Herdr Dev.app/Contents/MacOS/Herdr"
+    expected=$(printf '#!/bin/bash\nHERDR_APP_HOME=%q exec %q "$@"\n_' "$written/home" "$scratch_app")
+    actual=$(cat -- "$cli" 2>/dev/null; printf _)
+    [ "$actual" = "$expected" ] && [ ! -L "$scratch_app" ] && [ -f "$scratch_app" ] && [ -x "$scratch_app" ] && ok=1
+  fi
+  if [ "$ok" != 1 ]; then
+    suffix=${root##*.}
+    {
+      echo "browser-dev-run: $root holds no herdr-app written by a FRESH run of this script (with its app beside it); refusing to run anything from it."
+      echo "Quit its app from its window, then stop its core from the scratch environment and confirm it is gone (docs/browser-dev.md):"
+      printf '  env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE HC_SESSION=%q XDG_STATE_HOME=%q hc server stop\n' "hbd-$suffix" "$root/state"
+    } >&2
     exit 2
   fi
 fi
