@@ -126,6 +126,49 @@ wait_for_window() {
   exit 1
 }
 
+# Prints the open pages from the app's `ls` JSON on stdin: one line each,
+# title and address tab-separated (the address is scheme and host only).
+# A page sets its own title, and JSON carries an ESC safely as \u001b, so the
+# decoded text must not reach the terminal raw: a crafted title could run
+# terminal sequences such as an OSC 52 clipboard write (CAM-2539). Escaped as
+# \xNN, \uNNNN or \UNNNNNNNN, whatever the browser engines already strip:
+# - C0 (U+0000-U+001F, tab and newline too, which would also break the line
+#   format), DEL and C1 (U+0080-U+009F): category Cc.
+# - Bidi controls (U+061C, U+200E/F, U+202A-U+202E, U+2066-U+2069), which
+#   reorder what the operator reads (Trojan Source), and every other format
+#   character (zero-width, soft hyphen, tag characters): category Cf. The
+#   bidi list is also named outright, in case this Python's Unicode tables
+#   are older than the character.
+# - Line and paragraph separators (Zl, Zp) and lone surrogates (Cs), which
+#   JSON can carry and print() would otherwise fail on.
+# - Backslash itself, so an escape in the output always means one was made.
+# The address gets the same treatment. Any value that is not a string is
+# printed through str() and escaped the same way. Anything else in the input
+# (bad JSON, `browsers` not a list of objects) stops Python with a traceback
+# before any line of the page list is printed.
+# Tested by scripts/fork/browser-daily-pages.test.ts.
+print_pages() {
+  python3 -I -c 'import json, sys, unicodedata
+BIDI = {0x061C, 0x200E, 0x200F} | set(range(0x202A, 0x202F)) | set(range(0x2066, 0x206A))
+UNSAFE = {"Cc", "Cf", "Cs", "Zl", "Zp"}
+def esc(v):
+    out = []
+    for ch in str(v):
+        o = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif o in BIDI or unicodedata.category(ch) in UNSAFE:
+            out.append("\\x%02x" % o if o < 0x100 else "\\u%04x" % o if o < 0x10000 else "\\U%08x" % o)
+        else:
+            out.append(ch)
+    return "".join(out)
+lines = []
+for b in json.load(sys.stdin).get("browsers") or []:
+    lines.append("{}\t{}".format(esc(b.get("title") or "(untitled)"), esc(b.get("url") or "")))
+for line in lines:
+    print(line)'
+}
+
 case "${1:-}" in
   on)
     bundle=browser-dev-webkit
@@ -197,10 +240,7 @@ case "${1:-}" in
     ;;
   pages)
     running "$daily" || { echo "browser-daily: the browser build isn't running; switch on first: bash scripts/browser-daily on" >&2; exit 1; }
-    # Tab-separated title and address; the address is scheme and host only.
-    "$daily/Contents/MacOS/Herdr" ls | python3 -I -c 'import json, sys
-for b in json.load(sys.stdin).get("browsers") or []:
-    print("{}\t{}".format(b.get("title") or "(untitled)", b.get("url") or ""))'
+    "$daily/Contents/MacOS/Herdr" ls | print_pages
     ;;
   uninstall)
     data=0
