@@ -6453,6 +6453,12 @@ test("auto-sort never empties a project when its last two tabs both belong elsew
   await s.look(10);
   expect(s.moves).toEqual([["tab.move_to_space", { id: "t6", space: "home" }]]);
   expect(world.spaces.find((x: any) => x.id === "part").tabs).toEqual([{ id: "t7" }]);
+  // One move a look, so the check never rests on spaces() having caught up with the last move.
+  const two = await sorter(sortWorld({ agents: [sortAgent("a", "t1", "lead"), sortAgent("b", "t2", "lead")], terminals: [sortTerminal("a", { repo: "app" }), sortTerminal("b", { repo: "app" })] }));
+  await two.look(2);
+  expect(two.moves.length).toBe(1);
+  await two.look();
+  expect(two.moves.length).toBe(2);
 });
 
 test("auto-sort drops a move when its project lost its other tab while files were read", async () => {
