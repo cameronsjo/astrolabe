@@ -125,17 +125,7 @@ if [ "$mode" != relaunch ] && running; then
   exit 1
 fi
 
-# The toolchain CI uses (.github/workflows/ci.yml): Rust 1.95.0, Zig 0.16
-# (ghostty-sys builds with it), from rustup and mise when they're not on PATH.
-if ! command -v cargo >/dev/null && [ -x "$HOME/.cargo/bin/cargo" ]; then PATH=$HOME/.cargo/bin:$PATH; fi
-if [ -z "${RUSTUP_TOOLCHAIN:-}" ] && command -v rustup >/dev/null && rustup toolchain list | grep -q '^1\.95\.0'; then
-  export RUSTUP_TOOLCHAIN=1.95.0
-fi
-case $(zig version 2>/dev/null) in
-  0.16.*) ;;
-  *) if command -v mise >/dev/null && zig_dir=$(mise where zig@0.16.0 2>/dev/null); then PATH=$zig_dir:$PATH; fi ;;
-esac
-export PATH
+# FORK(bootstrap): the bundle finds CI's toolchain itself (scripts/fork/toolchain.sh).
 
 # Build first: a failed build leaves a running app alone.
 BROWSER_DEV_APP=$staged bash scripts/browser-dev-bundle "$@"

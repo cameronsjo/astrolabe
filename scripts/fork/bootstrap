@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# FORK(bootstrap): sets up this checkout to build, or checks that it can.
+#
+#   scripts/fork/bootstrap           install what is missing, then check
+#   scripts/fork/bootstrap --check   check only, install nothing (just preflight)
+#
+# Versions come from CI (scripts/fork/toolchain.sh). It installs only through
+# managers already on the machine: git for the vendor/ghostty submodule,
+# rustup for CI's Rust, mise for Zig, Homebrew for just. What it cannot
+# install (a missing manager, Bun, Xcode's tools, Linux packages) is printed
+# as the command to run; nothing is piped from the network into a shell, and
+# no shell profile is edited.
+#
+# MISSING lines block a build: the submodule, cargo, CI's Zig, just, Xcode's
+# command line tools. "note" lines do not: rustup, CI's exact Rust, Bun (the
+# script tests). Exit: 0 ready to build; 1 a MISSING line; 2 usage error.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+# shellcheck source=scripts/fork/toolchain.sh
+. scripts/fork/toolchain.sh
+
+check_only=
+case "${1:-}" in
+  "") ;;
+  --check) check_only=1 ;;
+  -h | --help) sed -n '2,16s/^# \{0,1\}//p' "$0"; exit 0 ;;
+  *) echo "usage: scripts/fork/bootstrap [--check]" >&2; exit 2 ;;
+esac
+
+rust=$(herdr_rust_pin)
+zig_want=$(herdr_zig_pin)
+bun_want=$(herdr_bun_pin)
+[ -n "$rust" ] && [ -n "$zig_want" ] || { echo "bootstrap: .github/workflows/ci.yml has no plain-version RUST_TOOLCHAIN or ZIG_VERSION" >&2; exit 2; }
+
+missing=0
+ok() { printf '  ok       %s\n' "$*"; }
+bad() { printf '  MISSING  %s\n           fix: %s\n' "$1" "$2"; missing=1; }
+note() { printf '  note     %s\n' "$1"; [ -z "${2:-}" ] || printf '           fix: %s\n' "$2"; }
+# try <what> <command...>: runs an install step unless --check.
+try() { local what=$1; shift; [ -z "$check_only" ] || return 1; echo "  install  $what: $*"; "$@"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+rustup_fix="curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path   (https://rustup.rs)"
+
+echo "herdr-app toolchain (pins from CI: Rust $rust, Zig $zig_want${bun_want:+, Bun $bun_want})"
+
+# vendor/ghostty: the terminal core, built by crates/ghostty-sys.
+if [ -f vendor/ghostty/build.zig ] || try "vendor/ghostty" git submodule update --init --depth 1 vendor/ghostty; then
+  ok "vendor/ghostty submodule"
+else
+  bad "vendor/ghostty submodule is empty" "git submodule update --init --depth 1 vendor/ghostty"
+fi
+
+# Rust: any cargo builds; CI's toolchain is installed for parity with it.
+# Whether the caller's own PATH has cargo, before this script widens its PATH.
+cargo_on_path=; have cargo && cargo_on_path=1
+for dir in "$HOME/.cargo/bin" "${HOMEBREW_PREFIX:-/opt/homebrew}/opt/rustup/bin"; do
+  have rustup || { [ -x "$dir/rustup" ] && PATH="$dir:$PATH"; }
+done
+if ! have rustup; then
+  note "rustup (installs CI's Rust $rust)" "$rustup_fix"
+elif toolchains=$(rustup toolchain list 2>/dev/null) && [[ $'\n'$toolchains == *$'\n'"$rust-"* ]] || try "Rust $rust" rustup toolchain install "$rust" --profile minimal; then
+  ok "Rust $rust toolchain (rustup; builds use it)"
+else
+  note "CI's Rust $rust is not installed; builds use rustup's default" "rustup toolchain install $rust --profile minimal"
+fi
+if cargo=$(herdr_find_cargo); then
+  ok "cargo: $cargo"
+  [ -n "$cargo_on_path" ] || note "${cargo%/*} is not on this shell's PATH; the browser recipes add it, a bare cargo here will not find it"
+elif have rustup; then
+  bad "cargo" "rustup default stable"
+else
+  bad "cargo (and rustup to install it)" "$rustup_fix"
+fi
+
+# Zig: the version ghostty's build.zig requires, exactly.
+zig_rc=0
+zig=$(herdr_resolve_zig "$zig_want") || zig_rc=$?
+if [ "$zig_rc" = 3 ] && have mise && try "Zig $zig_want" mise install "zig@$zig_want"; then
+  zig_rc=0
+  zig=$(herdr_resolve_zig "$zig_want") || zig_rc=$?
+fi
+if [ "$zig_rc" = 0 ]; then
+  ok "Zig $zig_want: $zig"
+  herdr_zig_ok "$(herdr_zig_version "$(command -v zig 2>/dev/null)")" "$zig_want" || note "zig on PATH is not $zig_want or a later ${zig_want%.*} patch; the browser recipes set ZIG=$zig, a bare cargo build needs that too"
+elif [ "$zig_rc" = 1 ]; then
+  bad "Zig $zig_want: ZIG=$ZIG is Zig $(herdr_zig_version "$ZIG")" "unset ZIG, or point it at Zig $zig_want or a later ${zig_want%.*} patch"
+elif have mise; then
+  bad "Zig $zig_want" "mise install zig@$zig_want"
+else
+  bad "Zig $zig_want (and mise to install it)" "brew install mise && mise install zig@$zig_want"
+fi
+
+# just runs the recipes; Bun runs the script tests (just test), not the build.
+if have just || { have brew && try "just" brew install just; }; then ok "just"; else bad "just" "brew install just   (or https://just.systems)"; fi
+bun_fix="brew install oven-sh/bun/bun   (or mise use -g bun@${bun_want:-latest})"
+if ! have bun; then
+  note "bun is not installed; just test needs it" "$bun_fix"
+elif ! got=$(bun --version 2>/dev/null) || [ -z "$got" ]; then
+  note "bun is on PATH but does not run; just test needs it" "$bun_fix"
+else
+  ok "bun $got"
+  [ -z "$bun_want" ] || [ "$got" = "$bun_want" ] || note "CI tests with Bun $bun_want"
+fi
+
+case "$(uname -s)" in
+  Darwin)
+    if xcode-select -p >/dev/null 2>&1; then ok "Xcode command line tools"; else bad "Xcode command line tools" "xcode-select --install"; fi ;;
+  Linux)
+    note "Linux also needs the dev packages that .github/workflows/ci.yml passes to scripts/ci-apt" ;;
+esac
+
+if [ "$missing" = 1 ]; then
+  if [ -n "$check_only" ]; then echo "not ready: run \`just bootstrap\`, or the fix lines above" >&2; else echo "not ready: run the fix lines above, then \`just bootstrap\` again" >&2; fi
+  exit 1
+fi
+echo "ready: just browser-build --webkit"
+# just build and just test are upstream's recipes and run cargo bare.
+if herdr_zig_ok "$(herdr_zig_version "$(command -v zig 2>/dev/null)")" "$zig_want" && [ -n "$cargo_on_path" ]; then
+  echo "       just build, just test"
+else
+  echo "       ZIG=$zig PATH=\"${cargo%/*}:\$PATH\" just build   (and just test: they run cargo without this script's lookup)"
+fi
