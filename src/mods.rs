@@ -59,6 +59,7 @@ pub fn note_fonts(cx: &gpui::App) {
     names.sort_by_key(|n| n.to_lowercase());
     names.dedup();
     *FONTS.lock().unwrap() = names;
+    crate::fork::mono_fonts::note(cx); // FORK(font-picker): the monospace check uses this text system
 }
 
 /// The app's home: `$HERDR_APP_HOME` (tests, experiments), else
@@ -1487,6 +1488,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("home", |_| Ok(home().to_string_lossy().into_owned().into()))
         .function("appHome", |_| Ok(app_dir().to_string_lossy().into_owned().into()))
         .function("fonts", |_| Ok(to_host(&json!(*FONTS.lock().unwrap()))))
+        .async_function("monoFonts", |_| Ok(crate::fork::mono_fonts::future(FONTS.lock().unwrap().clone()))) // FORK(font-picker): src/fork/mono_fonts.rs
         .function("updates", |_| Ok(to_host(&crate::update::status())))
         .function("presentUpdateNotes", |a| {
             crate::update_notes::presented(&strings(a.get(0)));

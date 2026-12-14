@@ -262,6 +262,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("mermaidSvg", |a| Ok(crate::fork::mermaid::svg_future(a.string(0)?.to_owned(), crate::fork::mermaid::Colors::from_host(a.get(1))))); // FORK(mermaid)
+    module = module.async_function("monoFonts", |_| Ok(async { Ok(HostValue::Array(vec![])) })); // FORK(font-picker)
     module = module.async_function("reviewItems", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
     module = module.async_function("reviewFile", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
     module = module.async_function("reviewAnswer", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
@@ -834,7 +835,7 @@ fn font_pickers_contain_scroll_on_the_wrapper(cx: &mut TestAppContext) {
             Some(&format!("this.picking = '{which}';")),
         ).unwrap();
         let scroll = tree.lines().find(|line| line.contains(&format!("st-fl-{which}"))).unwrap();
-        assert!(scroll.contains("uniform_list"), "{tree}"); // FORK(font-picker): a lazy list scrolls itself
+        assert!(scroll.contains("v_virtual_list"), "{tree}"); // FORK(font-picker): a lazy list scrolls itself
         assert!(!scroll.contains("on_scroll_wheel"), "the native scroller must receive the event: {tree}");
         assert_eq!(tree.matches("on_scroll_wheel").count(), 1, "the wrapper must stop scroll chaining: {tree}");
     }
@@ -851,13 +852,22 @@ fn font_picker_lists_every_installed_font(cx: &mut TestAppContext) {
     let mut values = fixture(true, p, updates("current", "current"));
     values.insert("fonts".into(), json!(names));
     let tree = describe_with_values(cx, &staged, "frame/settings", values.clone(), Some("this.picking = 'font';")).unwrap();
-    let list = tree.lines().find(|line| line.contains("uniform_list")).unwrap();
+    let list = tree.lines().find(|line| line.contains("v_virtual_list")).unwrap();
     // 300 fonts plus the "Default" row.
     assert!(list.contains("\u{d7}301"), "{list}");
-    let tree = describe_with_values(cx, &staged, "frame/settings", values, Some("this.picking = 'font'; this.filter = 'Font 2';")).unwrap();
-    let list = tree.lines().find(|line| line.contains("uniform_list")).unwrap();
+    let tree = describe_with_values(cx, &staged, "frame/settings", values.clone(), Some("this.picking = 'font'; this.filter = 'Font 2';")).unwrap();
+    let list = tree.lines().find(|line| line.contains("v_virtual_list")).unwrap();
     // A search drops the "Default" row: Font 200..Font 299.
     assert!(list.contains("\u{d7}100"), "{list}");
+    // The terminal picker lists only the monospace families `monoFonts()` gave; the interface one lists all.
+    let mono = "this.monoFonts = ['Font 001', 'Font 002'];";
+    let tree = describe_with_values(cx, &staged, "frame/settings", values.clone(), Some(&format!("this.picking = 'font'; {mono}"))).unwrap();
+    let list = tree.lines().find(|line| line.contains("v_virtual_list")).unwrap();
+    // The "Default" row and the two monospace families.
+    assert!(list.contains("\u{d7}3") && !list.contains("\u{d7}30"), "{list}");
+    let tree = describe_with_values(cx, &staged, "frame/settings", values, Some(&format!("this.picking = 'ui_font'; {mono}"))).unwrap();
+    let list = tree.lines().find(|line| line.contains("v_virtual_list")).unwrap();
+    assert!(list.contains("\u{d7}301"), "{list}");
 }
 
 struct RootedView(gpui::Entity<herdr_shell::ShellRoot>);
