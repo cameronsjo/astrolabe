@@ -79,12 +79,30 @@ function runFilter(
   return { code: r.status, out: (r.stdout ?? "") + (r.stderr ?? ""), output, ghArgs };
 }
 
-test("fork-mac-build.yml moves concurrency to build, sign, and publish jobs", () => {
+test("fork-mac-build.yml: per-commit build, relay and sign groups; publish one at a time", () => {
   const beforeJobs = MAC_BUILD_YML.split("\njobs:\n")[0];
   expect(beforeJobs).not.toContain("concurrency:");
-  expect(MAC_BUILD_YML).toContain("group: fork-mac-build-compile-${{ github.ref }}\n      cancel-in-progress: true");
-  expect(MAC_BUILD_YML).toContain("group: fork-mac-build-sign-${{ github.ref }}\n      cancel-in-progress: false");
+  expect(MAC_BUILD_YML).toContain("group: fork-mac-build-compile-${{ github.sha }}\n      cancel-in-progress: false");
+  expect(MAC_BUILD_YML).toContain("group: fork-mac-build-sign-${{ github.sha }}\n      cancel-in-progress: false");
   expect(MAC_BUILD_YML).toContain("group: fork-mac-build-publish-${{ github.ref }}\n      cancel-in-progress: false");
+  expect(MAC_BUILD_YML).toContain("group: fork-mac-build-relay-${{ github.sha }}\n      cancel-in-progress: false");
+});
+
+test("fork-mac-build.yml releases the app when only the relay build fails", () => {
+  expect(MAC_BUILD_YML).toContain("  publish:\n    needs: [build, sign, relay]\n    # Runs when sign passed, whatever relay did (see relay).\n    if: ${{ !cancelled() && needs.sign.result == 'success' }}\n");
+  // Every relay step in publish is skipped when relay did not pass.
+  const publish = MAC_BUILD_YML.split("\n  publish:\n")[1];
+  expect(publish.match(/name: astrolabe-macos-aarch64\n/g)?.length).toBe(1);
+  expect(publish).toContain("      - name: Add the relay\n        if: needs.relay.result == 'success'\n        continue-on-error: true\n");
+  expect(publish).toContain("        if: needs.relay.result == 'success'\n        continue-on-error: true\n        with:\n          name: astrolabe-macos-aarch64\n");
+  expect(publish).toContain("      - name: Attest where the relay was built\n        id: relay-attest\n        if: env.RELAY_TARBALL == '1'\n        continue-on-error: true\n");
+  expect(publish).toContain('if [ -n "${RELAY_TARBALL:-}" ] && [ "$RELAY_ATTESTED" = success ]; then');
+});
+
+test("fork-mac-build.yml ships the relay built with the toolchain fork-astrolabe.yml tests", () => {
+  const tested = readFileSync(join(ROOT, ".github/workflows/fork-astrolabe.yml"), "utf8").match(/\n  RUST_TOOLCHAIN: (\S+)\n/)?.[1];
+  expect(tested).toBeTruthy();
+  expect(MAC_BUILD_YML).toContain(`\n  RELAY_TOOLCHAIN: ${tested}\n`);
 });
 
 test("fork-browser.yml wires changes output to browser-webkit without renaming the check", () => {

@@ -11,10 +11,15 @@
 // pane left over from an earlier run can never answer this one. Keys (when no field has the
 // keyboard): a-h pick, n or right next, p or left back, s skip, r take the recommended
 // options on the review page. Send has no key, so a stray letter never sends.
+//
+// A card's context and the slate's intro are Markdown (card-text.js): the first paragraph is
+// the card's lead, ```mermaid blocks are drawn by the app (`mermaidSvg`, as in the Doc pane),
+// and `>` quotes fold into one row the person opens.
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { props, readTextFile, writeTextFile, nextCommand, theme, settings } from "herdr";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView } from "gpui-base";
+import { props, readTextFile, writeTextFile, nextCommand, theme, settings, mermaidSvg, run } from "herdr";
 import { Slate, parseSlate, parseDir, clean, OTHER_ID, OTHER_LABEL } from "./slate.js";
+import { cardParts, quotePreview, mermaidBlocks, forView, openableLink, svgDataUrl, diagramColors, MAX_DIAGRAMS } from "./card-text.js";
 
 const LETTERS = "abcdefgh";
 // The color API takes only theme colors and #rgb/#rrggbb/#rrggbbaa literals, not CSS keywords.
@@ -28,6 +33,9 @@ export default class Decisions extends View {
     this.slate = null;
     this.error = null;
     this.saving = false;
+    // Drawn diagrams by theme colors + source; the quotes the person opened, by card and place.
+    this.diagrams = new Map();
+    this.openQuotes = new Set();
     const raw = props()?.dir;
     this.run = typeof props()?.run === "string" && RUN.test(props().run) ? props().run : null;
     // A draft belongs to one run, so picks made on an earlier slate never fill in a new one.
@@ -68,6 +76,13 @@ export default class Decisions extends View {
     }
 
     if (this.phase === "loading") cx.spawn(async (cx) => { await this.load(cx); cx.notify(); });
+    // A theme change re-renders without a cx to draw with: this checks for diagrams the new
+    // colors lack (a lookup, no redraw) and draws them.
+    cx.timer.every(1000, (cx) => {
+      if (this.phase !== "open" || this.drawing) return;
+      const key = this.diagramKey();
+      if (key !== this.stoppedKey && this.wantedDiagram(key) != null) this.drawDiagrams(cx);
+    });
     // "focusable" in mod.json: pane.go lands here and sends "focus".
     cx.spawn(async (cx) => {
       for (;;) {
@@ -95,6 +110,7 @@ export default class Decisions extends View {
       try { this.slate.restore(JSON.parse(localStorage.getItem(this.draftKey) ?? "null")); } catch { /* no draft */ }
       this.phase = "open";
       this.loadFields();
+      this.drawDiagrams(cx);
     } catch (err) {
       this.fail(`The slate couldn't be read: ${err?.message ?? err}.`, cx);
     }
@@ -162,6 +178,8 @@ export default class Decisions extends View {
     this.loadFields();
     this.saveDraft();
     this.handle.focus();
+    this.stoppedKey = null;
+    if (cx) this.drawDiagrams(cx);
     cx?.notify();
   }
 
@@ -223,6 +241,87 @@ export default class Decisions extends View {
     cx.stop_propagation();
   }
 
+  // The shown card's text: its context, and the intro on the first card.
+  shownText() {
+    const s = this.slate, d = s?.onReview ? null : s?.card();
+    if (!d) return "";
+    return (s.at === 0 ? `${s.spec.intro}\n\n` : "") + d.context;
+  }
+
+  // Diagrams follow the theme: a theme change draws them again.
+  diagramKey() { this.colors = diagramColors(theme()); return JSON.stringify(this.colors) + "\n"; }
+
+  // The first of the shown card's diagrams (at most MAX_DIAGRAMS) not drawn in these colors.
+  wantedDiagram(key) { return mermaidBlocks(this.shownText()).slice(0, MAX_DIAGRAMS).find((src) => !this.diagrams.has(key + src)); }
+
+  // Draws the shown card's mermaid blocks one at a time, each once (by source and colors).
+  drawDiagrams(cx) {
+    if (this.drawing) return;
+    this.drawing = true;
+    cx.spawn(async (cx) => {
+      let busy = 0;
+      try {
+        for (;;) {
+          if (this.phase !== "open") return;
+          const key = this.diagramKey();
+          const source = this.wantedDiagram(key);
+          if (source == null) return;
+          let entry;
+          try { entry = { url: svgDataUrl(await mermaidSvg(source, this.colors)) }; }
+          catch (e) {
+            const why = String(e?.message ?? e);
+            // A busy drawer (other panes drawing) is not this diagram's fault: wait and try again.
+            if (/waiting to be drawn/.test(why) && ++busy <= 10) { await cx.sleep(1000); continue; }
+            // A stopped drawer: the timer leaves these colors alone; a card move tries again.
+            if (/waiting to be drawn|worker/.test(why)) { this.stoppedKey = key; return; }
+            entry = { error: why };
+          }
+          busy = 0;
+          this.diagrams.set(key + source, entry);
+          // Keep the latest few drawings, oldest out first; the shown card's stay.
+          const shown = new Set(mermaidBlocks(this.shownText()).map((src) => key + src));
+          for (const k of this.diagrams.keys()) {
+            if (this.diagrams.size <= MAX_DIAGRAMS * 4) break;
+            if (!shown.has(k)) this.diagrams.delete(k);
+          }
+          cx.notify();
+        }
+      } finally { this.drawing = false; }
+    });
+  }
+
+  // The newest drawing of `source` in any colors, for the moment between a theme change and its redraw.
+  olderDrawing(source) {
+    let found;
+    for (const [k, entry] of this.diagrams) if (entry.url && k.slice(k.indexOf("\n") + 1) === source) found = entry;
+    return found;
+  }
+
+  /** Card text: a lead with an accent edge, Markdown, and quotes folded to one row. */
+  cardText(t, id, text, lead) {
+    const key = this.diagramKey();
+    // Until the timer draws them in new colors, a theme change keeps the old drawings.
+    const drawn = (source) => this.diagrams.get(key + source) ?? this.olderDrawing(source);
+    const md = (pid, body) => TextView.markdown(pid, forView(body, drawn)).raw_html(false).selectable(true)
+      .on_link_click((url) => { const href = openableLink(url); if (href) run("browser.open", { url: href, place: "right" }); });
+    return v_flex().gap(10).children(cardParts(text, { lead }).map((part, i) => {
+      const pid = `${id}-${i}`;
+      if (part.kind === "lead")
+        return div().id(pid).border_l(3).border_color(t.accent).pl(10).text_size(13).text_color(t.foreground).line_height("19px").child(md(`${pid}-md`, part.text));
+      if (part.kind === "quote") {
+        const open = this.openQuotes.has(pid);
+        const row = h_flex().id(`${pid}-fold`).gap(8).px(10).py(6).rounded(7).bg(t.raised).items_center().cursor_pointer()
+          .hover((st) => st.bg(t.hover)).on_click((_e, cx) => { open ? this.openQuotes.delete(pid) : this.openQuotes.add(pid); cx.notify(); })
+          .child(div().text_color(t.dim).child("❝"))
+          .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(open ? "Quoted text" : quotePreview(part.text)))
+          .child(div().text_size(12).font_medium().text_color(t.accent).child(open ? "Hide" : "Show"));
+        return v_flex().gap(6).child(row)
+          .when(open, (el) => el.child(div().pl(12).border_l(2).border_color(t.border).text_size(12.5).text_color(t.muted).line_height("19px").child(md(`${pid}-md`, part.text))));
+      }
+      return div().id(pid).text_size(12.5).text_color(t.muted).line_height("19px").child(md(`${pid}-md`, part.text));
+    }));
+  }
+
   render() {
     const t = theme();
     const root = v_flex().id("decisions").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
@@ -278,12 +377,11 @@ export default class Decisions extends View {
 
   page(t, s, d) {
     const p = s.pick(d.id);
-    const prose = (text) => div().text_size(12.5).text_color(t.muted).line_height("19px").child(text);
     const kids = [];
     if (d.issues.length) kids.push(h_flex().gap(6).flex_wrap().children(d.issues.map((i) => div().px(6).py(1).rounded(5).bg(t.raised).text_size(11).text_color(t.muted).child(i))));
     kids.push(div().text_size(14).font_semibold().line_height("20px").child(d.title));
-    if (s.at === 0 && s.spec.intro) kids.push(prose(s.spec.intro));
-    kids.push(prose(d.context));
+    if (s.at === 0 && s.spec.intro) kids.push(this.cardText(t, "intro", s.spec.intro, false));
+    kids.push(this.cardText(t, `ctx-${d.id}`, d.context, true));
     for (const f of d.walkthrough) kids.push(v_flex().gap(4).child(div().text_size(11.5).font_medium().text_color(t.dim).child(f.label)).child(this.block(t, f.content)));
     if (d.type === "text") {
       kids.push(this.label(t, "Your answer"),

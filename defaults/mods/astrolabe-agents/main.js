@@ -10,7 +10,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines, keys, home } from "herdr";
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
-import { buildTree, urgencyList, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, updatedVersion } from "./tree.js";
+import { buildTree, urgencyList, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, withUnder, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, updatedVersion } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
 import { TEXT, RADIUS, calm, lift, liftText, brighten, sink, dimMore } from "./tokens.js";
 import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
@@ -389,7 +389,7 @@ export default class Agents extends View {
     let list = agents();
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     this.panes = new Map(list.map((a) => [a.address, a.pane]));
-    const all = terminals();
+    const all = withUnder(terminals()); // `under` labels stand in for the core's parent
     this.looped = looped(all);
     this.migratePins(all);
     const shown = focused()?.agent;
@@ -537,8 +537,6 @@ export default class Agents extends View {
         .when(Boolean(project), (el) => el.child(mark(project, true)))
         .when(Boolean(pic), (el) => el.child(pic))
         .child(div().flex_1().min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(name))
-        // A pinned row says so.
-        .when(a.pinned === true, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.accent)))
         .when(Boolean(machine), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(machine)))
         .when(Boolean(chat), (el) => el.child(
           div()
@@ -564,6 +562,8 @@ export default class Agents extends View {
             .child("Chat"),
         ))
         .when(Boolean(fold), (el) => el.child(fold))
+        // A pinned row says so, after its helper count.
+        .when(a.pinned === true, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.accent)))
         // No age on a row (CAM-2610): a finished row with a prompt cache shows its time left, nothing else.
         // FORK(attention): an error the person put away (agent.dismiss) says so, dim.
         .when(a.dismissed === true, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child("Error · dismissed")))
@@ -806,6 +806,10 @@ export default class Agents extends View {
           .hover(lift(t)).active(sink)
           .tooltip(`Open ${q.name}`)
           .on_click(() => run(`astrolabe-projects.open:${q.name}`, {}))
+          .on_mouse_down("right", (_e, cx) => {
+            cx.stop_propagation();
+            openOverlay({ mod: "astrolabe-projects", kind: "popup", width: 200, height: 84, props: { part: "project-menu", name: q.name } });
+          })
           .child(div().size(12).flex_none().rounded(RADIUS.mark).border(1.5).border_color(t.dim))
           .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(q.name)));
       }

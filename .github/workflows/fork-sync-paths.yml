@@ -1,10 +1,13 @@
 # FORK(sync-guard): a required check (ruleset 27338965) that fails a PR that
-# would merge without a person and touches the files that decide what runs on
-# Cameron's Macs or what agents and the sync routine do (agent configuration
-# at any depth: CLAUDE.md, CLAUDE.local.md, .claude/; in scripts/fork/, the
-# sync, updater, signing and key-holding scripts and the fork workflow tests,
-# not mod tests). Auto-merge then waits on it; Cameron reads such a PR and
-# merges with the admin bypass. Fork-only file.
+# would merge without a person and touches a protected path: this workflow,
+# agent configuration at any depth (CLAUDE.md, CLAUDE.local.md, .claude/,
+# .mcp.json), the documents the sync routine and auto-merge follow, the
+# scripts handed a signing or tracker key, the signing entitlements, the
+# update-feed script (app-latest), a non-workflow file in .github/, or
+# a workflow line that deals with secrets, tokens, permissions or privileged
+# triggers. Other workflow edits, fork scripts and fork tests merge on the
+# session's own review (Cameron's choice, 2026-12-12). Auto-merge then waits
+# on it; Cameron reads such a PR and merges with the admin bypass. Fork-only file.
 #
 # Would merge without a person: auto-merge is on (any branch, any title; the
 # check runs again when auto-merge is turned on or off), or by name: the head
@@ -64,6 +67,7 @@ jobs:
       # between: the job checks out nothing.
       - name: Mark sync-paths in progress as the App
         if: ${{ vars.SYNC_PATHS_APP_ID_V2 != '' }}
+        timeout-minutes: 1
         env:
           APP_ID: ${{ vars.SYNC_PATHS_APP_ID_V2 }}
           APP_KEY: ${{ secrets.SYNC_PATHS_APP_KEY }}
@@ -84,7 +88,7 @@ jobs:
           rm -f "$key"
           jwt="$header.$payload.$sig"
           echo "::add-mask::$jwt"
-          api() { curl -fsS --retry 3 --retry-all-errors --max-time 30 -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
+          api() { curl -fsS --retry 2 --retry-all-errors --retry-max-time 40 --max-time 10 -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
           inst=$(api -H "Authorization: Bearer $jwt" "https://api.github.com/repos/$REPO/installation" | jq -r .id)
           # A token for this repo only, allowed to write check runs and nothing else.
           token=$(api -X POST -H "Authorization: Bearer $jwt" "https://api.github.com/app/installations/$inst/access_tokens" \
@@ -144,34 +148,51 @@ jobs:
           shopt -u nocasematch
           if [[ -z $why && $HEAD_REPO != "$REPO" ]]; then why="head is in $HEAD_REPO"; fi
           if [[ -z $why ]]; then echo "a person merges this PR: nothing to check"; exit 0; fi
-          # Both names of a renamed file count: moving a protected file out is a change to it.
-          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
+          # One object per changed file: its name, its old name if renamed, and its patch.
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" | jq -c '.[]')
+          # A workflow line that hands out a secret, a token or write access, or
+          # changes what can start a privileged run. Only added or removed lines
+          # count, in any case (expression contexts ignore case).
+          sensitive='secrets([^a-z0-9_-]|$)|environment:|permissions|:[[:space:]]*["'"'"']?write|id-token|pull_request_target|workflow_run|issue_comment|(^|[^a-z0-9_./-])issues([^a-z0-9_/-]|$)|discussion|github\.token|github_token'
           hit=()
-          while IFS= read -r f; do
-            case $f in
-              # Agent configuration at any depth: a nested CLAUDE.md or .claude/skills loads into sessions too.
-              .github/* | .mcp.json | docs/fork/weekly-sync.md | docs/fork/auto-merge.md | \
-              CLAUDE.md | */CLAUDE.md | CLAUDE.local.md | */CLAUDE.local.md | .claude/* | */.claude/*) hit+=("$f") ;;
-              # In scripts/fork/, only the sync scripts, the Mac update and
-              # signing scripts (app-* and stamp-version: the app updater's
-              # feed and version), the toolchain lookup the Mac and release builds
-              # source (toolchain.sh) and the installer beside it (bootstrap),
-              # the one that reads a key, and the tests of fork
-              # workflows (fork-*). Mod tests, their helpers, ui-smoke and its
-              # fixtures run like the mods themselves (never protected): in CI
-              # with a read-only token, or in `just test`. A new name here is
-              # unprotected until a pattern below covers it.
-              scripts/fork/sync-upstream* | scripts/fork/seams | scripts/fork/fork-* | \
-              scripts/fork/daily-update* | scripts/fork/bootstrap-download-only | \
-              scripts/fork/toolchain.sh | scripts/fork/bootstrap | \
-              scripts/fork/mac-* | scripts/fork/macos-* | scripts/fork/queue-linear* | \
-              scripts/fork/app-* | scripts/fork/stamp-version*) hit+=("$f") ;;
-            esac
+          while IFS= read -r entry; do
+            [[ -n $entry ]] || continue
+            # A renamed or copied workflow always counts: lines it carries over show as context.
+            patch=$(jq -r 'if .status == "renamed" or .status == "copied" then "" else .patch // "" end' <<<"$entry")
+            # Both names of a renamed file count: moving a protected file out is a change to it.
+            # A read loop, not mapfile: the tests run this under macOS's bash 3.2.
+            names=$(jq -r '.filename, (.previous_filename // empty)' <<<"$entry")
+            while IFS= read -r f; do
+              case $f in
+                # The guard itself, agent configuration at any depth (a nested
+                # CLAUDE.md or .claude/skills loads into sessions too), the
+                # documents the sync routine and auto-merge follow, and the
+                # scripts that are handed a signing or tracker key, the entitlements
+                # the app is signed with, and the script that moves the update feed.
+                .github/workflows/fork-sync-paths.yml | .mcp.json | \
+                docs/fork/weekly-sync.md | docs/fork/auto-merge.md | \
+                CLAUDE.md | */CLAUDE.md | CLAUDE.local.md | */CLAUDE.local.md | .claude/* | */.claude/* | \
+                scripts/fork/mac-sign* | scripts/fork/mac-notarize* | scripts/fork/queue-linear* | \
+                scripts/fork/macos-entitlements* | scripts/fork/app-latest*) hit+=("$f") ;;
+                # Other workflows: only a change to a secrets, token, permissions
+                # or trigger line. No patch (too large, or a bare rename) counts.
+                .github/workflows/*.yml | .github/workflows/*.yaml)
+                  if [[ -z $patch ]]; then
+                    hit+=("$f (no diff to read)")
+                  elif grep -qiE "^[-+].*($sensitive)" <<<"$patch"; then
+                    hit+=("$f (changes a secrets, token, permissions or trigger line)")
+                  fi ;;
+                # Anything else in .github/ (composite actions, CODEOWNERS, dependabot).
+                .github/*) hit+=("$f") ;;
+              esac
+            done <<<"$names"
           done <<<"$files"
           if [[ ${#hit[@]} -eq 0 ]]; then echo "merges without a person ($why), but no protected path touched"; exit 0; fi
           {
             echo "::error::This PR would merge without a person ($why) and changes protected paths. Turn auto-merge off; Cameron reviews it and merges with the admin bypass:"
-            printf '  %s\n' "${hit[@]}"
+            for f in "${hit[@]}"; do
+              printf '  %s\n' "${f//$'\n'/\\n}"
+            done
           } >&2
           exit 1
           } 2>&1 | tee -a "$RUNNER_TEMP/sync-paths.txt"
@@ -212,7 +233,7 @@ jobs:
               text+=$'\n'"Other open PRs share head $HEAD_SHA ($others). The App's check belongs to the commit, so it fails for all of them; Cameron merges with the admin bypass."
             fi
           fi
-          api() { curl -fsS --max-time 30 -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
+          api() { curl -fsS --retry 2 --retry-all-errors --max-time 30 -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
           # The text holds a branch name, which can hold backticks: the fence is
           # longer than any backtick run in it, so nothing in it can close it.
           body=$(jq -n --arg c "$conclusion" --arg url "$RUN_URL" --arg text "$text" '

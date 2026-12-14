@@ -83,7 +83,7 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 | `layouts/<name>.json` | the window and its whole look: blocks, theme, fonts, backgrounds, pane frames; one file per layout (`main`, `terminals`, `win98`, any you add) | live |
 | `keys.json` | what every key does | live |
 | `settings.json` | the person: zoom, sounds, fonts, layout options, worktree directory | live |
-| `mods/<name>/` | panels: small JavaScript programs | live (hot reload) |
+| `mods/<name>/` | panels: small JavaScript programs; a folder named `frame-...` is not loaded (the prefix is the app's own) <!-- FORK(frame-names) --> | live (hot reload) |
 | `AGENTS.local.md` | the person's notes on their setup, for agents | never written by Herdr |
 | `programs.json` | how programs show (name, icon, tile), on top of the built-in table | live |
 | `icons/` | the shipped program icons | written by Herdr (put your own elsewhere) |
@@ -1241,7 +1241,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `pane.split {direction, mod: "markdown", props: {file, on?}}`, `file` absolute, `on` its
   machine; it reloads on save, and Files previews `.md` files the same way <!-- FORK(markdown) -->), and `worktree` (git worktrees as spaces: the space menu's and the + menu's New worktree,
   Open worktree (the repo's checkouts, filtered; one already shown is gone
-  to) and Remove worktree open it as a dialog with props `{space, folder?,
+  to; Enter opens the selected checkout and never makes one, even with `branch` <!-- FORK(worktree-open-enter) -->) and Remove worktree open it as a dialog with props `{space, folder?,
   action: "new" | "open" | "remove"}` (the repo: folder, else where the
   space's first terminal is), or with `{branch, tab?, argv?}` to make one at once with
   that first tab (on a layout whose `terminal_menu` is `astrolabe-menu`, the + menu, `sheet-side`'s space menu and `astrolabe-menu` have no worktree entry; there, don't open this dialog: make and remove checkouts with `git worktree add` and `git worktree remove`, without `--force`, put a new one where the dialog would, and show it as a space with `space.new {folder, machine}`, where `machine` is the checkout's machine, since a script that omits it gets this computer) <!-- FORK(astrolabe) -->; checkouts go to
@@ -1255,7 +1255,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `open-folder` (`open-folder.open:<folder>` goes to this computer's space already in that
   folder, else makes one there; `open-folder.pick` asks for the folder first),
   `space-groups` (`space-groups.up` / `space-groups.down` move the shown space and its git
-  worktree spaces as one block), `name-sync` (names tabs, see below), and
+  worktree spaces as one block), `name-sync` (names tabs, see below),
+  `auto-sort` (moves a new session into its repo's project, see below), and
   `astrolabe-needs-you` (`astrolabe-needs-you.open` opens the Asks panel on a layout with the
   Asks row, else Astrolabe's needs-you queue in a pane beside the focused one, an `agents` copy
   with props `{"view":"needs-you"}`; this copy owns the Dock badge, publishes the one attention
@@ -1300,6 +1301,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   the focus moves or `astrolabe-projects.main` lets go; the focus it waits on is the one at the
   background copy's next look, within half a second). `astrolabe-projects.open:<name>` opens project `<name>` from the projects file (its space, or
   a new one in its folder; a shell, nothing starts): the sidebar's row for a project with no space.
+  `astrolabe-projects.remove:<name>` removes project `<name>` from the projects file (the row's
+  right-click menu); the space, folder and agents are left alone.
   `astrolabe-trouble` notices a crashed agent (it stopped reporting while working or blocked,
   its pane still there) and offline machines, and publishes them as shared `astrolabe.trouble`
   for the astrolabe layout's pane headers, sidebar and `trouble-banner` block;
@@ -1310,8 +1313,11 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `astrolabe-asks` (polls `forgectl attention list --json` while the astrolabe layout shows and
   publishes the rows and their `count` as shared `astrolabe.asks`; `astrolabe-asks.open` opens
   or closes the Asks panel, titled Needs you, the same as a click on the sidebar's Needs you row; `astrolabe-asks.refresh` polls now; it
-  also keeps the Since you left recap in shared `astrolabe.recap`. Nothing in it runs or
-  answers an item: a row opens the place where that happens. A script row opens the script
+  also keeps the Since you left recap in shared `astrolabe.recap`. Its tabs are the person's
+  three questions: Approval, Taste, Hands. It also lists the review items a session raised in
+  the folder its terminal's `review_dir` label names (docs/fork/review-items.md in the source):
+  Approve, Resume and Clear write that item's answer file with `reviewAnswer`. Nothing else in
+  it runs or answers an item: a row opens the place where that happens. A script row opens the script
   detail, which reads the item with `forgectl desk status` and can Skip it on a click; it has
   no Run, and no mod may pass `desk run` to `exec` (forgectl ADR-0016)). Its block copy, the
   sidebar's Asks row, reads no commands.
@@ -1331,6 +1337,11 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   - any harness can publish `hc label <terminal> agent-title=<name>` (Pi and Antigravity must: they don't retitle); Claude Code's title counts too;
   - any other name (F2, `tab.rename`) pins the tab. `name-sync.follow` ("Name sync: Follow the agent's name") unpins the focused tab;
   - a tab called only by its agent's program name ("Claude Code") counts as unnamed, unless someone renamed a tab this mod had named to it: that name stays.
+- `auto-sort` moves a new session's tab into the project for its repo, once, in its terminal's first ten minutes (an agent started later in an open shell stays there):
+  - the repo is the terminal's `repo` label (`hc label <terminal> repo=<folder name>`); without one it stays where it opened;
+  - the project is this computer's one space made in a folder of that name, else the one space whose folder is a git repo with that repo checked out right inside it;
+  - it leaves alone a tab moved by hand, a terminal with a parent or a `project` or `under` label (set it before `repo`, e.g. at launch), a tab with two agents, a space made inside the repo (a plugin's folder), and a space's last tab;
+  - the shown tab stays shown. `auto-sort.preview` lists what sits outside its repo's project and moves nothing; `auto-sort.off` and `auto-sort.on` switch it, and a session opened while it is off stays.
 - Cost and limits read four more labels a harness's status line sets:
   `hc label <terminal> context_pct=42 cost_usd=3.10 limit_pct=72 limit_reset=<unix seconds>`
   (context window used, 0 to 100; the session's spend so far in dollars; the rate-limit window
@@ -1386,6 +1397,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   one-line task under the agent's row (`task=` clears it), and `project=<name>` groups agents
   under that name in its "Grouped by project" sort. Its "Needs you" sort lists only agents
   that need the person. A terminal's name (`hc run --name`) is its row's detail.
+  Astrolabe's sidebar also reads `under=<terminal>`: the labeled terminal draws under that one
+  (an agent with a pane only within one space; the id without a machine prefix), whatever parent
+  it started with. <!-- FORK(astrolabe) -->
   With one space listed, rows omit its name. In the priority sorts, agents sharing a tab
   show as a pair: one group in the most urgent member's section, under the tab's name
   (else the Claude member's title), each named by its harness; pinned agents stay alone.

@@ -2,8 +2,8 @@
 # FORK(signing): a copy of upstream's scripts/mac-sign (at b153ad6), so an
 # upstream sync cannot change what runs with the fork's signing certificate.
 # The entitlements it signs with are the copy beside it,
-# scripts/fork/macos-entitlements.plist. The weekly sync holds any change to
-# this file, the plist, or upstream's originals (docs/fork/weekly-sync.md).
+# scripts/fork/macos-entitlements.plist. sync-paths holds any change to this
+# file or the plist for Cameron (docs/fork/weekly-sync.md § Trust).
 # Diff against upstream: diff scripts/mac-sign scripts/fork/mac-sign
 #
 # Sign a packaged app or DMG; no notarization wait on the update release path.

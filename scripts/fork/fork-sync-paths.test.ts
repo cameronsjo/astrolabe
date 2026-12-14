@@ -28,13 +28,18 @@ beforeAll(() => {
   writeFileSync(join(dir, "report.sh"), runBlock(3));
   mkdirSync(join(dir, "bin"));
   // `pulls/7` is the PR's live state (what the rules read); anything else lists files or PRs.
-  writeFileSync(join(dir, "bin/gh"), `#!/bin/bash\necho "$*" >> "${dir}/gh.log"\ncase "$*" in\n  "api repos/cameronsjo/herdr-app/pulls/7") [ -n "$STUB_PR_FAIL" ] && exit 1; printf '%s\\n' "$STUB_PR" ;;\n  *) printf '%b\\n' "$STUB_FILES" ;;\nesac\n`);
+  writeFileSync(join(dir, "bin/gh"), `#!/bin/bash\necho "$*" >> "${dir}/gh.log"\ncase "$*" in\n  "api repos/cameronsjo/herdr-app/pulls/7") [ -n "$STUB_PR_FAIL" ] && exit 1; printf '%s\\n' "$STUB_PR" ;;\n  *) printf '%s\\n' "$STUB_FILES" ;;\nesac\n`);
   chmodSync(join(dir, "bin/gh"), 0o755);
 });
 afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
 // The PR as the API reads it now; `eventSha` is the head the run's event named (a re-run keeps an old one).
-type Pr = { ref?: string; repo?: string | null; title?: string; auto?: boolean; files: string[]; changed?: number; eventSha?: string; rawPr?: string; prFails?: boolean };
+// A file is its name, or the files API's object (patch, previous_filename). A bare
+// name under .github/workflows/ gets a patch with one harmless added line.
+type File = string | { filename: string; patch?: string | null; previous_filename?: string; status?: string };
+const fileJson = (f: File) =>
+  typeof f !== "string" ? f : f.startsWith(".github/workflows/") ? { filename: f, patch: "@@ -1 +1 @@\n-  timeout-minutes: 5\n+  timeout-minutes: 9" } : { filename: f };
+type Pr = { ref?: string; repo?: string | null; title?: string; auto?: boolean; files: File[]; changed?: number; eventSha?: string; rawPr?: string; prFails?: boolean };
 const HEAD = "a".repeat(40);
 function check(pr: Pr) {
   rmSync(join(dir, "sync-paths.txt"), { force: true });
@@ -51,7 +56,7 @@ function check(pr: Pr) {
         auto_merge: pr.auto ? { merge_method: "merge" } : null,
         changed_files: pr.changed ?? pr.files.length,
       }),
-      STUB_FILES: pr.files.join("\\n"),
+      STUB_FILES: JSON.stringify(pr.files.map(fileJson)),
     },
   });
   const log = existsSync(join(dir, "sync-paths.txt")) ? readFileSync(join(dir, "sync-paths.txt"), "utf8") : "";
@@ -59,10 +64,10 @@ function check(pr: Pr) {
 }
 
 test.skipIf(skip)("the rules step leaves its whole output in the file the App step posts", () => {
-  const r = check({ ref: "claude/x", files: ["scripts/fork/daily-update"] });
+  const r = check({ ref: "claude/x", files: ["scripts/fork/mac-sign"] });
   expect(r.code).toBe(1);
   expect(r.log).toContain("would merge without a person");
-  expect(r.log).toContain("  scripts/fork/daily-update");
+  expect(r.log).toContain("  scripts/fork/mac-sign");
   expect(r.log).toBe(r.out);
 });
 
@@ -80,7 +85,7 @@ test("it runs again when auto-merge is turned on or off, and on every push", () 
 
 test.skipIf(skip)("the rules read the PR's live state from the API", () => {
   rmSync(join(dir, "gh.log"), { force: true });
-  expect(check({ auto: true, files: ["scripts/fork/daily-update"] }).code).toBe(1);
+  expect(check({ auto: true, files: ["scripts/fork/mac-sign"] }).code).toBe(1);
   expect(readFileSync(join(dir, "gh.log"), "utf8")).toContain("api repos/cameronsjo/herdr-app/pulls/7\n");
 });
 
@@ -101,7 +106,7 @@ test.skipIf(skip)("a head whose repository is gone counts as a foreign head", ()
 });
 
 test.skipIf(skip)("auto-merge on a person's branch touching a protected path fails", () => {
-  const r = check({ auto: true, files: ["scripts/fork/daily-update"] });
+  const r = check({ auto: true, files: ["scripts/fork/mac-sign"] });
   expect(r.code).toBe(1);
   expect(r.out).toContain("auto-merge is on");
 });
@@ -111,25 +116,17 @@ test.skipIf(skip)("auto-merge with no protected path passes", () => {
 });
 
 test.skipIf(skip)("a person's branch without auto-merge passes, protected paths or not", () => {
-  expect(check({ files: ["scripts/fork/daily-update", ".github/workflows/ci.yml"] }).code).toBe(0);
+  expect(check({ files: ["scripts/fork/mac-sign", ".github/workflows/fork-sync-paths.yml"] }).code).toBe(0);
 });
 
-for (const path of ["scripts/fork/daily-update", ".github/workflows/ci.yml", ".claude/settings.json", ".claude/agents/a.md", ".mcp.json", "docs/fork/weekly-sync.md", "docs/fork/auto-merge.md", "CLAUDE.md"]) {
+for (const path of [".github/workflows/fork-sync-paths.yml", ".github/actions/x/action.yml", ".github/CODEOWNERS", ".claude/settings.json", ".claude/agents/a.md", ".mcp.json", "docs/fork/weekly-sync.md", "docs/fork/auto-merge.md", "CLAUDE.md"]) {
   test.skipIf(skip)(`a claude/* branch touching ${path} fails`, () => {
     expect(check({ ref: "claude/project-thread-x", files: ["src/a.rs", path] }).code).toBe(1);
   });
 }
 
-// scripts/fork/: the sync routine, what runs on Cameron's Macs or holds a key,
-// and the fork workflow tests stay protected; mod tests and ui-smoke do not.
-for (const path of [
-  "scripts/fork/sync-upstream", "scripts/fork/sync-upstream.test.ts", "scripts/fork/seams",
-  "scripts/fork/fork-sync-paths.test.ts", "scripts/fork/fork-workflow-filters.test.ts", "scripts/fork/fork-mac-build-spctl.test.ts",
-  "scripts/fork/daily-update", "scripts/fork/daily-update-download-only.test.ts", "scripts/fork/bootstrap-download-only",
-  "scripts/fork/toolchain.sh", "scripts/fork/bootstrap",
-  "scripts/fork/mac-sign", "scripts/fork/mac-notarize", "scripts/fork/macos-entitlements.plist", "scripts/fork/queue-linear",
-  "scripts/fork/app-latest", "scripts/fork/app-update.test.ts", "scripts/fork/stamp-version",
-]) {
+// scripts/fork/: only the scripts handed a signing or tracker key stay protected.
+for (const path of ["scripts/fork/mac-sign", "scripts/fork/mac-notarize", "scripts/fork/queue-linear", "scripts/fork/macos-entitlements.plist", "scripts/fork/app-latest"]) {
   test.skipIf(skip)(`a claude/* branch touching ${path} fails`, () => {
     const r = check({ ref: "claude/project-thread-x", files: ["defaults/mods/a/index.js", path] });
     expect(r.code).toBe(1);
@@ -137,9 +134,17 @@ for (const path of [
   });
 }
 
+// Fork scripts and tests, and workflow edits that leave secrets, tokens,
+// permissions and triggers alone, merge on the session's review (2026-12-12).
 for (const path of [
+  "scripts/fork/sync-upstream", "scripts/fork/sync-upstream.test.ts", "scripts/fork/seams",
+  "scripts/fork/fork-sync-paths.test.ts", "scripts/fork/fork-workflow-filters.test.ts", "scripts/fork/fork-mac-build-spctl.test.ts",
+  "scripts/fork/daily-update", "scripts/fork/daily-update-download-only.test.ts", "scripts/fork/bootstrap-download-only",
+  "scripts/fork/app-update.test.ts", "scripts/fork/stamp-version",
+  "scripts/fork/toolchain.sh", "scripts/fork/bootstrap", "scripts/fork/bootstrap.test.ts",
   "scripts/fork/astrolabe-asks.test.ts", "scripts/fork/decisions.test.ts", "scripts/fork/new-mod.test.ts",
   "scripts/fork/ui-smoke", "scripts/fork/ui-smoke-fixtures/state.json", "scripts/fork/inline-fork-imports.ts",
+  ".github/workflows/ci.yml", ".github/workflows/fork-mac-build.yml", ".github/workflows/x.yaml",
 ]) {
   test.skipIf(skip)(`a claude/* branch touching only ${path} passes`, () => {
     const r = check({ ref: "claude/project-thread-x", files: ["defaults/mods/a/index.js", path] });
@@ -147,6 +152,56 @@ for (const path of [
     expect(r.log).toContain("no protected path touched");
   });
 }
+
+for (const line of [
+  "+    secrets: inherit", "-          KEY: ${{ secrets.APPLE_ID }}", "+    environment: release", "+permissions:",
+  "+      contents: write", "+      id-token: write", "+  pull_request_target:", "+  workflow_run:",
+  "+          GH_TOKEN: ${{ github.token }}", "+          GITHUB_TOKEN: x",
+  "+      contents: 'write'", '+      contents: "write"', "+          X: ${{ SECRETS.APPLE_ID }}", "+          X: ${{ secrets['APPLE_ID'] }}",
+  "+          X: ${{ toJSON(secrets) }}", "+          X: ${{ GITHUB.TOKEN }}", "+  issue_comment:", "+  issues:", "+on: issues", "+on: [push, issues]", "+  discussion_comment:",
+]) {
+  test.skipIf(skip)(`a workflow change to a sensitive line fails: ${line.trim()}`, () => {
+    const patch = `@@ -1,3 +1,3 @@\n   build:\n${line}\n     runs-on: x`;
+    const r = check({ ref: "claude/x", files: [{ filename: ".github/workflows/fork-mac-build.yml", patch }] });
+    expect(r.code).toBe(1);
+    expect(r.log).toContain("  .github/workflows/fork-mac-build.yml (changes a secrets, token, permissions or trigger line)");
+  });
+}
+
+test.skipIf(skip)("a sensitive line left as context does not count", () => {
+  const patch = "@@ -1,3 +1,3 @@\n     environment: release\n-    timeout-minutes: 5\n+    timeout-minutes: 9\n       APPLE_ID: ${{ secrets.APPLE_ID }}";
+  expect(check({ ref: "claude/x", files: [{ filename: ".github/workflows/release.yml", patch }] }).code).toBe(0);
+});
+
+test.skipIf(skip)("a workflow change with no patch to read counts", () => {
+  const r = check({ ref: "claude/x", files: [{ filename: ".github/workflows/ci.yml", patch: null }] });
+  expect(r.code).toBe(1);
+  expect(r.log).toContain("(no diff to read)");
+});
+
+test.skipIf(skip)("a workflow renamed or copied in is read as new: its patch does not count", () => {
+  const patch = "@@ -1 +1 @@\n-  timeout-minutes: 5\n+  timeout-minutes: 9";
+  for (const status of ["renamed", "copied"]) {
+    const r = check({ ref: "claude/x", files: [{ filename: ".github/workflows/x.yml", previous_filename: "misc/x.yml", status, patch }] });
+    expect(r.code).toBe(1);
+    expect(r.log).toContain("(no diff to read)");
+  }
+});
+
+test.skipIf(skip)("an issues API URL is not an issues trigger", () => {
+  const patch = "@@ -1 +1 @@\n-  run: echo\n+  run: gh api repos/o/r/issues/1";
+  expect(check({ ref: "claude/x", files: [{ filename: ".github/workflows/ci.yml", patch }] }).code).toBe(0);
+});
+
+test.skipIf(skip)("a word that only contains secrets is not a secrets line", () => {
+  const patch = "@@ -1 +1 @@\n-  name: nosecretsx\n+  name: build-secretsless";
+  expect(check({ ref: "claude/x", files: [{ filename: ".github/workflows/ci.yml", patch }] }).code).toBe(0);
+});
+
+test.skipIf(skip)("a workflow renamed onto or off the guard counts", () => {
+  const patch = "@@ -1 +1 @@\n-  timeout-minutes: 5\n+  timeout-minutes: 9";
+  expect(check({ ref: "claude/x", files: [{ filename: ".github/workflows/x.yml", previous_filename: ".github/workflows/fork-sync-paths.yml", patch }] }).code).toBe(1);
+});
 
 test.skipIf(skip)("auto-merge on with only a mod test passes", () => {
   expect(check({ auto: true, files: ["scripts/fork/astrolabe-diff.test.ts"] }).code).toBe(0);
@@ -161,7 +216,7 @@ test.skipIf(skip)("a nested path under a protected name counts", () => {
 });
 
 test.skipIf(skip)("a rename of a mod test onto a protected name counts", () => {
-  expect(check({ ref: "claude/x", files: ["scripts/fork/fork-x.test.ts", "scripts/fork/astrolabe-x.test.ts"] }).code).toBe(1);
+  expect(check({ ref: "claude/x", files: [{ filename: "scripts/fork/mac-sign", previous_filename: "scripts/fork/astrolabe-x.test.ts" }] }).code).toBe(1);
 });
 
 test.skipIf(skip)("names still count: sync/*, a sync upstream title, a foreign head", () => {
@@ -171,7 +226,7 @@ test.skipIf(skip)("names still count: sync/*, a sync upstream title, a foreign h
 });
 
 test.skipIf(skip)("a rename out of a protected path counts", () => {
-  expect(check({ ref: "claude/x", files: ["misc/moved", "scripts/fork/daily-update"] }).code).toBe(1);
+  expect(check({ ref: "claude/x", files: [{ filename: "misc/moved", previous_filename: "scripts/fork/queue-linear" }] }).code).toBe(1);
 });
 
 for (const path of ["crates/x/CLAUDE.md", "CLAUDE.local.md", "crates/x/CLAUDE.local.md", "crates/x/.claude/skills/s/SKILL.md"]) {
@@ -192,7 +247,7 @@ test.skipIf(skip)("3000 or more changed files fails, whoever merges", () => {
 });
 
 test.skipIf(skip)("the title is data, never run", () => {
-  const r = check({ title: '$(echo PWNED >&2)"; exit 0', ref: "claude/x", files: ["scripts/fork/daily-update"] });
+  const r = check({ title: '$(echo PWNED >&2)"; exit 0', ref: "claude/x", files: ["scripts/fork/mac-sign"] });
   expect(r.code).toBe(1);
   expect(r.out).not.toContain("PWNED");
 });

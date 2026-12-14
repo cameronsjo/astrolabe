@@ -1,0 +1,7 @@
+{
+  "expect": "open",
+  "now_ms": 5000,
+  "waiting": true,
+  "file_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "expect_ask": "approval"
+}

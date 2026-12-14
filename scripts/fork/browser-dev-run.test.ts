@@ -7,7 +7,7 @@
 // copy of the script has that path replaced, and every run sets FRESH, HBD_ROOT or
 // HBD_TMPDIR, so nothing here touches /tmp (a short-parent case uses /var/tmp).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -38,6 +38,7 @@ const HC_STUB = `#!/bin/sh
   printf '%s\\n' '--'
 } >> "$HC_STUB_LOG"
 printf 'hc-stub-stop-output\\n'
+printf 'hc-stub-stop-error\\n' >&2
 [ -n "\${HC_STUB_FAIL:-}" ] && exit 1
 exit 0
 `;
@@ -103,6 +104,19 @@ function runScript(args: string[], extra: Record<string, string>) {
   return { code: result.exitCode, text: result.stdout.toString() + result.stderr.toString() };
 }
 
+// What a FRESH run leaves for --stop: its herdr-app wrapper, written by the same printf the
+// script uses, around an app that reads as not running (status exits 1), so quit_app returns.
+// The wrapper keeps `root` as spelled (string concatenation, not join, which would collapse `//`).
+function scratchCli(root: string, make = false) {
+  if (make) mkdirSync(root, { recursive: true });
+  const app = root + "/Herdr Dev.app/Contents/MacOS/Herdr";
+  mkdirSync(join(root, "Herdr Dev.app/Contents/MacOS"), { recursive: true });
+  writeFileSync(app, "#!/bin/sh\nexit 1\n");
+  chmodSync(app, 0o755);
+  const made = Bun.spawnSync(["/bin/bash", "-c", `printf '#!/bin/bash\\nHERDR_APP_HOME=%q exec %q "$@"\\n' "$1" "$2" > "$3"; chmod +x "$3"`, "_", root + "/home", app, root + "/herdr-app"], { stdin: "ignore" });
+  expect(made.exitCode).toBe(0);
+}
+
 function scratchRoots(parent: string): string[] {
   return readdirSync(parent).filter(name => name.startsWith("hbd.")).map(name => join(parent, name));
 }
@@ -140,9 +154,31 @@ describe.skipIf(skip)("scripts/browser-dev-run clears the launching terminal's H
     expect(readFileSync(join(roots[0], "app.log"), "utf8")).toContain("hc-stub-stop-output");
   }, 20000);
 
+  // CAM-2544: the trap appends the stop's output and errors to the log file itself
+  // (`>> "$5" 2>&1`), never down the pipe to tee, which Ctrl-C can kill first. In the
+  // foreground everything else reaches the terminal through tee, so a stop line on the
+  // script's own stdout or stderr means the redirect is gone or narrowed.
+  test("a FRESH run's exit trap writes the stop's output to the log file, not the pipe", () => {
+    const parent = join(tmp, "roots");
+    mkdirSync(parent);
+    const result = runScript([], { FRESH: "1", HBD_TMPDIR: parent });
+    expect(result.code).toBe(0);
+    const roots = scratchRoots(parent);
+    expect(roots.length).toBe(1);
+    expect(parseCalls(log).length).toBe(1);
+    // Positive control: the pipe to tee carries the run's own lines.
+    expect(result.text).toContain("home: ");
+    const appLog = readFileSync(join(roots[0], "app.log"), "utf8");
+    for (const line of ["hc-stub-stop-output", "hc-stub-stop-error"]) {
+      expect(appLog).toContain(line);
+      expect(result.text).not.toContain(line);
+    }
+  }, 20000);
+
   test("--stop on a named scratch root names only that root's session", () => {
     const root = join(tmp, "hbd.abc123");
     mkdirSync(root);
+    scratchCli(root);
     const result = runScript(["--stop"], { HBD_ROOT: root });
     expect(result.code).toBe(0);
     expectOnlyScratch(parseCalls(log), root, "hbd-abc123");
@@ -151,14 +187,81 @@ describe.skipIf(skip)("scripts/browser-dev-run clears the launching terminal's H
   test("--stop accepts a root typed with a trailing slash", () => {
     const root = join(tmp, "hbd.slash1");
     mkdirSync(root);
+    scratchCli(root);
     const result = runScript(["--stop"], { HBD_ROOT: root + "/" });
     expect(result.code).toBe(0);
     expectOnlyScratch(parseCalls(log), root, "hbd-slash1");
   }, 20000);
 
+  // CAM-2544: --stop runs <root>/herdr-app, so only the wrapper a FRESH run writes may run.
+  test("--stop refuses a root with no herdr-app, or one this script did not write", () => {
+    const marker = join(tmp, "ran-a-stranger");
+    const cases: [string, (root: string) => void][] = [
+      ["hbd.none01", () => {}],
+      ["hbd.other1", root => {
+        writeFileSync(join(root, "herdr-app"), `#!/bin/sh\ntouch '${marker}'\n`);
+        chmodSync(join(root, "herdr-app"), 0o755);
+      }],
+      ["hbd.edit01", root => {
+        scratchCli(root);
+        writeFileSync(join(root, "herdr-app"), readFileSync(join(root, "herdr-app"), "utf8") + `touch '${marker}'\n`);
+      }],
+      ["hbd.noapp1", root => {
+        scratchCli(root);
+        rmSync(join(root, "Herdr Dev.app"), { recursive: true });
+      }],
+      // Another root's wrapper, whose app is there: it names a different folder.
+      ["hbd.copy01", root => {
+        const other = join(tmp, "hbd.orig01");
+        mkdirSync(other);
+        scratchCli(other);
+        cpSync(join(other, "herdr-app"), join(root, "herdr-app"));
+      }],
+    ];
+    for (const [name, setUp] of cases) {
+      const root = join(tmp, name);
+      mkdirSync(root);
+      setUp(root);
+      const result = runScript(["--stop"], { HBD_ROOT: root });
+      expect(result.code).toBe(2);
+      expect(result.text).toContain("holds no herdr-app");
+      expect(result.text).not.toContain("stopped the dev app");
+      // The refusal hands over the scratch-environment stop it did not run.
+      expect(result.text).toContain(`env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE HC_SESSION=hbd-${name.slice(4)} XDG_STATE_HOME=${join(root, "state")} hc server stop`);
+    }
+    expect(existsSync(marker)).toBe(false);
+    expect(parseCalls(log).length).toBe(0);
+  }, 20000);
+
+  // The wrapper names the root as mktemp spelled it; --stop takes any spelling of that folder.
+  test("--stop accepts a root the wrapper spells differently (a doubled slash, a symlinked parent)", () => {
+    // A root spelled with a doubled slash (what some mktemp builds write for HBD_TMPDIR=/var/tmp/;
+    // others collapse it, so the wrapper is written here, not by a FRESH run).
+    const parent = join(tmp, "roots");
+    const root = join(parent, "hbd.dbl001");
+    scratchCli(parent + "//hbd.dbl001", true);
+    expect(readFileSync(join(root, "herdr-app"), "utf8")).toContain(parent + "//hbd.dbl001/home");
+    const result = runScript(["--stop"], { HBD_ROOT: root });
+    expect(result.text).not.toContain("holds no herdr-app");
+    expect(result.code).toBe(0);
+    expectOnlyScratch(parseCalls(log), root, "hbd-dbl001");
+
+    // Written through a symlinked parent (/tmp on macOS), stopped by the real path (/private/tmp).
+    const real = join(tmp, "real");
+    mkdirSync(real);
+    symlinkSync(real, join(tmp, "link"));
+    scratchCli(join(tmp, "link", "hbd.link01"), true);
+    rmSync(log, { force: true });
+    const linked = runScript(["--stop"], { HBD_ROOT: join(real, "hbd.link01") });
+    expect(linked.text).not.toContain("holds no herdr-app");
+    expect(linked.code).toBe(0);
+    expectOnlyScratch(parseCalls(log), join(real, "hbd.link01"), "hbd-link01");
+  }, 20000);
+
   test("--stop reports a failed stop and does not claim success", () => {
     const root = join(tmp, "hbd.fails1");
     mkdirSync(root);
+    scratchCli(root);
     const result = runScript(["--stop"], { HBD_ROOT: root, HC_STUB_FAIL: "1" });
     expect(result.code).toBe(1);
     expect(result.text).toContain("failed");

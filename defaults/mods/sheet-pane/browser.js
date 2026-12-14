@@ -47,12 +47,20 @@ export function strictHost(text) {
  *  ? ! , . at its end (what is rust?, node.js, c++, hello,). */
 const WORD = /^[\p{L}\p{N}][\p{L}\p{N}'’.+#-]*[?!,]?$/u;
 
+/** A number word: decimal digits (any script), groups joined by any joiner
+ *  WORD allows inside a word, and WORD's end mark. Keep the joiners equal to
+ *  WORD's, or a code joined by the missing one searches unheld (CAM-2538). */
+const NUMBER_WORD = /^\p{Nd}+(?:['’.+#-]\p{Nd}+)*[?!,.]?$/u;
+
 /** Whether `text` reads as a plain-words query, safe to send to a search
  *  engine unasked: every word is a WORD; no word of 20 or more characters
  *  but all-lowercase letters; no run of 6 or more digits in a word, and no
- *  6 or more digits across adjacent number words (digits joined by - or .
- *  inside a word, or by spaces between them: a code or card number typed in
- *  groups, "482 913", "482-913", "1234 5678 9012 3456"); and a one-word
+ *  6 or more digits across adjacent number words (digits joined by any
+ *  joiner WORD allows, - . ' ’ + #, inside a word, or by spaces between
+ *  them: a code or card number typed in groups, "482 913", "482-913",
+ *  "482+913", "1234 5678 9012 3456"). A digit is any Unicode decimal digit
+ *  (\p{Nd}: full-width "４８２９１３", Arabic-Indic "٤٨٢٩١٣"), as WORD
+ *  accepts them (CAM-2538); and a one-word
  *  query of 8 or more characters doesn't mix letters and digits.
  *  An allowlist of what a query looks like, not a list of key formats.
  *  Accepted limits (CAM-2398 plan, Q3): a short mixed word inside a longer
@@ -65,8 +73,8 @@ export function plainWords(text) {
   if (words.some((w) => w.length >= 20 && !/^[\p{Ll}'’-]+[?!,.]?$/u.test(w))) return false;
   let digits = 0; // in the current run of adjacent number words
   for (const w of words) {
-    if (/\d{6}/.test(w)) return false;
-    digits = /^\d+(?:[-.]\d+)*[?!,.]?$/.test(w) ? digits + w.replace(/\D/g, "").length : 0;
+    if (/\p{Nd}{6}/u.test(w)) return false;
+    digits = NUMBER_WORD.test(w) ? digits + w.replace(/\P{Nd}/gu, "").length : 0;
     if (digits >= 6) return false;
   }
   const w = words[0];

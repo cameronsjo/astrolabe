@@ -313,6 +313,9 @@ Never stop a server or session you didn't start.
   the person's text: hold it in a variable (a hook reads it from its input) or pass it as one argv
   item, and never paste it into command text, where a quote in it lets the shell run the rest.
   `topic` names the tab; `task` is the line under a row and names nothing.
+- A new session moves once into its repo's project (`auto-sort`), read from its `repo` label in its
+  terminal's first ten minutes. To keep one where it opens, start it with a `project` label. `auto-sort.preview` lists
+  what sits outside its repo's project; `auto-sort.off` and `auto-sort.on` switch it.
 - Rename a tab with `herdr-app do tab.rename --id <tab> --name <name>`. Your own tab is the one in
   `herdr-app ls` that lists your `$HC_TERMINAL_ID`; without `--id` it renames the tab the person is
   looking at. It replaces any name, so rename when the person asks, or to give agents sharing a tab
@@ -324,6 +327,10 @@ Never stop a server or session you didn't start.
   puts that line under your row; `task=` clears it. `project=<name>` groups you with other
   agents on that project. Agents sharing a tab show as one pair under the tab's name, so
   name the tab after the shared goal (`tab.rename`).
+- Draw a running terminal under another one in Astrolabe's sidebar: `hc label <child> under=<parent>`
+  (`under=` undoes it), for a helper whose parent ended or a session someone opened by hand. An
+  agent with a pane must be in the same space as the parent. It only draws: messages, notes and `terminal.kill` still follow the parent
+  it started with.
 - An agent running outside Herdr (cmux, a plain terminal) can still show in its agents
   list: write `~/.config/herdr-app/outside-agents/<id>.json` as
   `{"name":"cmux claude","status":"working","title":"fixing login","ttl":60}` and rewrite

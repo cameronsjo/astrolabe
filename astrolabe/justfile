@@ -37,3 +37,7 @@ soak:
     node scripts/soak-handoff.mjs
 
 all: test build check web-build web-test trial-day-test install-test
+
+# Regenerate THIRD-PARTY-NOTICES (cargo-about 0.9.3); CI fails when it is stale.
+notices:
+    bash scripts/notices.sh

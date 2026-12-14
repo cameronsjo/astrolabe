@@ -19,7 +19,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  # Master: one group per commit, so daily-update finds a finished relay run.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -86,6 +87,8 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: License notices are current
+        run: bash scripts/notices.sh --check
       - name: Test-only features are absent from release builds
         run: |
           set -euo pipefail
