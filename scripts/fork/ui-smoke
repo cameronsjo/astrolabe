@@ -114,7 +114,7 @@ step() {
     shift
     "$sandbox" "$@" >"$out/.do.out" 2>&1 || result="$1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
   elif (($#)); then
-    app do "$@" >"$out/.do.out" 2>&1 || result="do $1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
+    app "do" "$@" >"$out/.do.out" 2>&1 || result="do $1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
   fi
   sleep "$settle"
   shot "$file" || result="shot failed"
@@ -126,10 +126,10 @@ step() {
 }
 
 # A setup command whose failure counts against the run, without a shot of its own.
-setup() { app do "$@" >/dev/null 2>&1 || { failed=$((failed + 1)); printf 'setup %s\tfailed\t\n' "$1" >>"$out/steps.tsv"; echo "setup $1 failed" >&2; }; }
+setup() { app "do" "$@" >/dev/null 2>&1 || { failed=$((failed + 1)); printf 'setup %s\tfailed\t\n' "$1" >>"$out/steps.tsv"; echo "setup $1 failed" >&2; }; }
 
 # Dismiss whatever opens on first launch (welcome, what's new) without failing.
-close_overlays() { for _ in 1 2 3; do app do overlay.close >/dev/null 2>&1 || break; done; }
+close_overlays() { for _ in 1 2 3; do app "do" overlay.close >/dev/null 2>&1 || break; done; }
 
 # app.theme sets only the layout's dark or light half; which half shows follows settings.json
 # `appearance` (default: the system's, light on CI). The app reloads the file when it changes.
@@ -244,6 +244,15 @@ json.dump({"title": "Two calls before the editor ships", "mode": "continue", "de
     {"id": "name", "title": "What should it be called?", "context": "A short name.", "type": "text"}]}, open(sys.argv[1], "w"))
 PY
 step decisions-pane pane.split "{\"direction\":\"right\",\"mod\":\"decisions\",\"props\":{\"dir\":\"$slate\",\"run\":\"ui-smoke\"}}"
+
+# A session opened in alpha that says its repo is beta moves into beta's project by itself
+# (auto-sort looks every 2 s). The same title in alpha means it never moved.
+space_id() { app ls 2>/dev/null | python3 -c 'import json,sys; print(next((s["id"] for s in json.load(sys.stdin)["spaces"] if s["name"] == sys.argv[1]), ""))' "$1"; }
+space_of_tab() { app ls 2>/dev/null | python3 -c 'import json,sys; print(next((s["name"] for s in json.load(sys.stdin)["spaces"] for t in s["tabs"] if t["name"] == sys.argv[1]), ""))' "$1"; }
+setup tab.new "{\"name\":\"sorted\",\"space\":\"$(space_id alpha)\",\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"claude\",\"@working\",\"--repo=beta\",\"sorted\"]}"
+for _ in $(seq 20); do [[ $(space_of_tab sorted) == beta ]] && break; sleep 0.5; done
+[[ $(space_of_tab sorted) == beta ]] || { failed=$((failed + 1)); printf 'setup auto-sort\tfailed\t\n' >>"$out/steps.tsv"; echo "auto-sort: the beta session is in '$(space_of_tab sorted)', not beta" >&2; }
+step auto-sort auto-sort.preview
 
 app ls >"$out/ls.json" 2>&1 || true
 app status >"$out/status.json" 2>&1 || true
