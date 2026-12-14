@@ -375,36 +375,53 @@ is 103 bytes, so a root over 43 bytes (a parent folder over 32 bytes) may keep
 carries on when the root is too long. `/var/tmp` fits; a worktree path does
 not.
 
+Terminals' holders outlive `server stop`, so kill a scratch root's terminals
+first, before any stop below, from the scratch environment (assuming
+`hc kill` picks its core the way `hc server stop` does; `<suffix>` is the
+root's `hbd.<suffix>`). Never type a bare `hc kill` or `hc server stop`:
+`hc` picks its core from your terminal's variables.
+
+```sh
+env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
+  HC_SESSION=hbd-<suffix> XDG_STATE_HOME=<root>/state hc kill <terminal>
+```
+
 Stop a scratch root with `<root>/herdr-app do app.quit` (the exit step of a
 `FRESH=1` run then stops the core and appends the stop's output to
 `<root>/app.log`; confirm with the steps below, since no live scratch core has
 been run against this yet), or from any terminal with
 `HBD_ROOT=<root> bash scripts/browser-dev-run --stop`. `--stop` alone stops
 only the kept `/tmp/hbd.dev` home, and it exits 1 when `hc server stop`
-fails. Do not type `hc server stop` or `hc kill` yourself: `hc` picks its core
-from your terminal's variables.
+fails. With `HBD_ROOT` it runs `<root>/herdr-app`, so it exits 2 and runs
+nothing when that file is missing or is not the wrapper a `FRESH=1` run wrote
+(byte for byte, with the app it names still in the root). The wrapper may
+spell the root differently (`/var/tmp//hbd.X` from `HBD_TMPDIR=/var/tmp/`,
+`/tmp` for `/private/tmp`); any path to the same folder is accepted. A refused
+root's core is still running: quit its app from its window, then stop the core
+from the scratch environment, the command the refusal prints, and confirm it
+is gone with the steps below:
+
+```sh
+env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
+  HC_SESSION=hbd-<suffix> XDG_STATE_HOME=<root>/state hc server stop
+```
 
 Confirm the core is gone with its socket and the process list, never with
-`hc server status`, which restarts a stopped core. `<suffix>` is the root's
-`hbd.<suffix>`:
+`hc server status`, which restarts a stopped core:
 
 ```sh
 cat <root>/state/herdr-core/hbd-<suffix>/core.lock   # must exist; names the core's socket
-lsof -t "$(cat <root>/state/herdr-core/hbd-<suffix>/core.lock)"   # the core's pid while it runs; nothing once stopped
+lsof -t "$(cat <root>/state/herdr-core/hbd-<suffix>/core.lock)"   # every pid holding the socket (the core, and any client connected to it); nothing once stopped
 pgrep -f -- "<root>/"   # the app, and a core's terminal holder; ignore your own shell
 ```
 
 A stopped core removes its socket and keeps `core.lock`, so a missing
 `core.lock` means a wrong root, not a stopped core. WebKit's helper processes
 and the test-page server on port 8765 carry no root in their command line:
-`lsof -iTCP:8765 -sTCP:LISTEN` shows the server. Terminals' holders outlive
-`server stop`, so kill the terminals first, from the scratch environment
-(assuming `hc kill` picks its core the way `hc server stop` does):
-
-```sh
-env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
-  HC_SESSION=hbd-<suffix> XDG_STATE_HOME=<root>/state hc kill <terminal>
-```
+`lsof -iTCP:8765 -sTCP:LISTEN` shows the server. The socket's `lsof` lists
+every process that holds the socket open, not just the core, so a client
+connected to it can show there too; tell the core from the rest with
+`ps -p <pid> -o command=`; an empty answer means the core stopped.
 
 ## How it behaves
 

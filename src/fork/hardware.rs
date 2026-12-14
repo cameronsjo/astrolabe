@@ -269,6 +269,7 @@ mod os {
     use std::time::Instant;
 
     use block2::RcBlock;
+    use crate::fork::guard; // FORK(callback-guard)
     use gpui::{Bounds, Pixels, Window};
     use objc2::encode::{Encoding, RefEncode};
     use objc2::rc::Retained;
@@ -350,20 +351,22 @@ mod os {
             return;
         }
         let handler = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
-            // SAFETY: AppKit hands the monitor a live event, on the main thread.
-            let ev = unsafe { event.as_ref() };
-            // SAFETY: CGEvent is an NSEvent getter; it returns null or a CGEvent the event owns.
-            let cg: *const CGEvent = unsafe { objc2::msg_send![ev, CGEvent] };
-            // SAFETY: cg is non-null and lives as long as ev, for this call.
-            let pid = if cg.is_null() { -1 } else { unsafe { CGEventGetIntegerValueField(cg, SOURCE_PID) } };
-            let at = ev.locationInWindow();
-            let record = Some(Record { pid, window: ev.windowNumber() as i64, x: at.x, y: at.y, at: Instant::now() });
-            if ev.r#type() == NSEventType::LeftMouseDown {
-                super::LAST_DOWN.set(record);
-            } else {
-                super::LAST_MOVE.set(record);
-            }
-            event.as_ptr()
+            guard::run("mouse monitor", || event.as_ptr(), || {
+                // SAFETY: AppKit hands the monitor a live event, on the main thread.
+                let ev = unsafe { event.as_ref() };
+                // SAFETY: CGEvent is an NSEvent getter; it returns null or a CGEvent the event owns.
+                let cg: *const CGEvent = unsafe { objc2::msg_send![ev, CGEvent] };
+                // SAFETY: cg is non-null and lives as long as ev, for this call.
+                let pid = if cg.is_null() { -1 } else { unsafe { CGEventGetIntegerValueField(cg, SOURCE_PID) } };
+                let at = ev.locationInWindow();
+                let record = Some(Record { pid, window: ev.windowNumber() as i64, x: at.x, y: at.y, at: Instant::now() });
+                if ev.r#type() == NSEventType::LeftMouseDown {
+                    super::LAST_DOWN.set(record);
+                } else {
+                    super::LAST_MOVE.set(record);
+                }
+                event.as_ptr()
+            })
         });
         let mask = NSEventMask::LeftMouseDown | NSEventMask::MouseMoved | NSEventMask::LeftMouseDragged | NSEventMask::RightMouseDragged | NSEventMask::OtherMouseDragged;
         // SAFETY: the handler returns the event it was given.

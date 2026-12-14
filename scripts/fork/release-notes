@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# FORK(app-update): writes the release notes the app's What's new shows for
+# one fork build, in upstream's CHANGELOG.md shape (src/update_notes.rs reads
+# it). The app fetches changelog.md from the same release as the tarball.
+#
+#   scripts/fork/release-notes <version> <sha> [<since-sha>]
+#
+# The new section lists the PRs merged into master since the build app-latest
+# holds (what most Macs run now), up to <sha>. Below it come that build's own
+# notes, so a Mac that skipped builds still sees every one in between. Keeps
+# the newest 30 sections. <since-sha> starts the section there instead (a
+# preview or a test); the older notes still come from app-latest's build.
+#
+# Each PR gives one line, from its title:
+#   - skipped when it changes nothing a user runs (only CI, scripts, docs or
+#     tests), or its title is a chore, ci, docs, test, build, refactor or
+#     style commit;
+#   - under Fixed when its title starts with fix or Fix;
+#   - otherwise under New.
+# A PR body line "Release note: <text>" replaces the title; "Release note:
+# none" skips the PR. Tracker ids (ABC-123) are dropped from the text.
+# Needs GH_TOKEN and REPO (owner/name). Prints the file on stdout.
+# Exit: 0 written; 1 a GitHub call failed; 2 bad input.
+set -uo pipefail
+
+: "${REPO:?release-notes: REPO (owner/name) is not set}"
+version=${1:-} sha=${2:-} from=${3:-}
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-fork-[0-9]{6}$ ]] || { echo "release-notes: version must be x.y.z-fork-NNNNNN (got '$version')" >&2; exit 2; }
+[[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "release-notes: sha must be a full commit sha (got '$sha')" >&2; exit 2; }
+[[ -z $from || $from =~ ^[0-9a-f]{40}$ ]] || { echo "release-notes: since must be a full commit sha (got '$from')" >&2; exit 2; }
+keep=30
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# The build app-latest holds, from its manifest's tarball URL.
+since='' older=''
+if gh release download app-latest -R "$REPO" -p latest.json -D "$work/feed" >/dev/null 2>&1; then
+  url=$(jq -r '.targets["macos-aarch64"].url // ""' "$work/feed/latest.json")
+  if [[ $url =~ /releases/download/browser-([0-9a-f]{40})/[^/]+$ ]]; then
+    since=${BASH_REMATCH[1]}
+    # Absent for builds from before this script: start the history here.
+    gh release download "browser-$since" -R "$REPO" -p changelog.md -D "$work/old" >/dev/null 2>&1 && older="$work/old/changelog.md"
+  fi
+fi
+
+[[ -n $from ]] && since=$from
+
+# PR numbers merged into master in (since, sha]. With no feed yet, only sha's
+# own PR; when sha is not ahead of the feed's build, none.
+prs=''
+if [[ -n $since && $since != "$sha" ]]; then
+  status=$(gh api "repos/$REPO/compare/$since...$sha" --jq .status) || { echo "release-notes: compare failed" >&2; exit 1; }
+  if [[ $status == ahead ]]; then
+    prs=$(gh api --paginate "repos/$REPO/compare/$since...$sha?per_page=100" \
+      --jq '.commits[] | select(.parents | length == 2) | .commit.message | capture("^Merge pull request #(?<n>[0-9]+) from") | .n') ||
+      { echo "release-notes: compare failed" >&2; exit 1; }
+  fi
+fi
+if [[ -z $since ]]; then
+  prs=$(gh api "repos/$REPO/commits/$sha/pulls" --jq ".[] | select(.merge_commit_sha == \"$sha\") | .number") ||
+    { echo "release-notes: could not read $sha's PR" >&2; exit 1; }
+fi
+
+# One JSON line per PR: number, base, merged, title, body, files.
+: > "$work/prs"
+for n in $prs; do
+  [[ $n =~ ^[0-9]+$ ]] || continue
+  gh api "repos/$REPO/pulls/$n" --jq '{number, base: .base.ref, merged: (.merged_at != null), title, body: (.body // "")}' > "$work/pr" ||
+    { echo "release-notes: could not read PR $n" >&2; exit 1; }
+  gh api --paginate "repos/$REPO/pulls/$n/files?per_page=100" --jq '.[].filename' | jq -Rs 'split("\n") | map(select(. != ""))' > "$work/files" ||
+    { echo "release-notes: could not read PR $n's files" >&2; exit 1; }
+  jq -c --slurpfile f "$work/files" '. + {files: $f[0]}' "$work/pr" >> "$work/prs"
+done
+
+# Newest PR first.
+items=$(jq -rs '
+  def user_facing: test("^(src|defaults|crates|astrolabe/crates)/")
+    and (test("(^|/)tests?/|_tests?(/|\\.rs$)|\\.test\\.[jt]s$") | not);
+  def clean: gsub("[\\r\\n]+"; " ") | gsub("\\*\\*"; "") | gsub("[<>]"; "")
+    | gsub("\\b[A-Z][A-Z0-9]+-[0-9]+\\b:?"; "") | gsub("\\(\\s*\\)"; "")
+    | gsub("\\s+"; " ") | sub("^[\\s:,-]+"; "") | sub("[\\s:,-]+$"; "");
+  def cap: if length > 0 then (.[:1] | ascii_upcase) + .[1:] else . end;
+  sort_by(-.number)[] | select(.base == "master" and .merged)
+  | (.body | [scan("(?im)^\\s*release note:\\s*(.+?)\\s*$")[0]] | last) as $note
+  | .title as $title
+  | ($title | capture("^(?<type>[a-z]+)(\\([^)]*\\))?!?:\\s*(?<rest>.*)$") // {type: "", rest: $title}) as $t
+  | select(($note // "" | ascii_downcase) != "none")
+  | select($note != null or (
+      ($t.type | IN("chore", "ci", "docs", "test", "build", "refactor", "style") | not)
+      and any(.files[]; user_facing)))
+  | (if $note then $note else $t.rest end
+     | sub("^(Merge upstream [^:]*|Cherry-pick upstream)[:\\s]*"; "Upstream Herdr: ") | clean | cap) as $text
+  | select($text != "")
+  | {fixed: ($t.type == "fix" or ($t.rest | test("^fix(es|ed)?\\b"; "i"))), line: "- \($text) (#\(.number))"}
+  | "\(if .fixed then "F" else "N" end)\t\(.line)"
+' "$work/prs") || { echo "release-notes: could not read the PR list" >&2; exit 1; }
+
+{
+  echo "# Astrolabe changelog"
+  echo
+  echo "## [$version] - $(date -u +%Y-%m-%d)"
+  new=$(grep '^N' <<<"$items" | cut -f2-)
+  fixed=$(grep '^F' <<<"$items" | cut -f2-)
+  if [[ -z $new && -z $fixed ]]; then
+    printf '\n### New\n- No visible changes: build, test and docs work only.\n'
+  fi
+  [[ -n $new ]] && printf '\n### New\n%s\n' "$new"
+  [[ -n $fixed ]] && printf '\n### Fixed\n%s\n' "$fixed"
+  # The older sections, never this version again (a re-run), capped.
+  if [[ -n $older ]]; then
+    echo
+    awk -v v="$version" -v max=$((keep - 1)) '
+      /^## \[/ { skip = index($0, "## [" v "]") == 1; if (!skip) n++ }
+      n >= 1 && n <= max && !skip { print }' "$older"
+  fi
+}

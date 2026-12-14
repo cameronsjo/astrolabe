@@ -6,6 +6,7 @@
 #   browser-dev-run --relaunch [...]    rebuild, then quit the running one and run detached
 #   browser-dev-run --stop              quit the app and stop its core
 #   HBD_ROOT=<root> browser-dev-run --stop   the same for a scratch root (a FRESH=1 run's home line)
+#                                            (refused unless <root>/herdr-app is the one that run wrote)
 #
 # Bundle args go to browser-dev-bundle; --webkit runs the WKWebView engine's
 # bundle (target/browser-dev-webkit) instead of CEF's.
@@ -63,6 +64,34 @@ else
 fi
 app="$final/Contents/MacOS/Herdr"
 cli=$root/herdr-app
+
+# --stop on HBD_ROOT runs $cli, so it must be the wrapper a FRESH run wrote below, byte for
+# byte, around an app that is there; anything else in the folder is never run (CAM-2544).
+# The wrapper names its root as mktemp spelled it (/var/tmp//hbd.X from HBD_TMPDIR=/var/tmp/,
+# /tmp where you type /private/tmp), so the root is read back from it, written again with
+# the same printf to compare, and must be the same folder as HBD_ROOT.
+if [ -n "${HBD_ROOT:-}" ]; then
+  written=
+  if [ -f "$cli" ] && [ ! -L "$cli" ]; then
+    written=$(sed -n '2s|^HERDR_APP_HOME=\(.*\)/home exec .*$|\1|p' "$cli" 2>/dev/null | sed 's/\\\(.\)/\1/g')
+  fi
+  ok=0
+  if [ -n "$written" ] && [ "$written" -ef "$root" ]; then
+    scratch_app="$written/Herdr Dev.app/Contents/MacOS/Herdr"
+    expected=$(printf '#!/bin/bash\nHERDR_APP_HOME=%q exec %q "$@"\n_' "$written/home" "$scratch_app")
+    actual=$(cat -- "$cli" 2>/dev/null; printf _)
+    [ "$actual" = "$expected" ] && [ ! -L "$scratch_app" ] && [ -f "$scratch_app" ] && [ -x "$scratch_app" ] && ok=1
+  fi
+  if [ "$ok" != 1 ]; then
+    suffix=${root##*.}
+    {
+      echo "browser-dev-run: $root holds no herdr-app written by a FRESH run of this script (with its app beside it); refusing to run anything from it."
+      echo "Quit its app from its window, then stop its core from the scratch environment and confirm it is gone (docs/browser-dev.md):"
+      printf '  env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE HC_SESSION=%q XDG_STATE_HOME=%q hc server stop\n' "hbd-$suffix" "$root/state"
+    } >&2
+    exit 2
+  fi
+fi
 
 # A process runs from $1 (the app or one of CEF's helpers): by the files the
 # kernel has mapped, or by argv[0] under $1/Contents/; never by arguments

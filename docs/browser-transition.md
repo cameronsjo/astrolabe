@@ -21,7 +21,8 @@ blocks and an official browser mod's never read each other.
 
 1. While the prototype runs, `bash scripts/browser-daily pages` lists each
    open page's title and address. Addresses are listed as scheme and
-   host only.
+   host only. Control, bidi and other invisible characters print escaped
+   (`\x1b`, `\u202e`), and a backslash prints as `\\`.
 2. `bash scripts/browser-daily uninstall` quits it, removes the app copy and
    the agent-browser entry, and opens `/Applications/Herdr.app`. Add
    `--data` to delete the browsing data too; without it, the script says

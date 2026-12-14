@@ -31,6 +31,30 @@ export function checking(): boolean;
  *  its part of it; `font` is a font family name. */
 export function mermaidSvg(source: string, colors?: { dark?: boolean; fill?: string; border?: string; line?: string; text?: string; background?: string; font?: string }): Promise<string>;
 
+// FORK(font-picker): the terminal font picker lists only these.
+/** The monospace families among `fonts()`, in the same order: the ones whose narrow and wide
+ *  letters share one advance. The first call checks every family off the UI thread (it can
+ *  take a few seconds on a machine with many fonts); later calls answer at once until fonts
+ *  are added. */
+export function monoFonts(): Promise<string[]>;
+
+// FORK(review-items): review items a session raised (docs/fork/review-items.md).
+/** Reads one `review_dir` off the UI thread: a row per item folder, with its state
+ *  (`open`, `answered`, `delivered`, `closed`, `expired`, `orphaned`, `superseded`, `stuck`,
+ *  or `refused` with `why`). `waiting`: the terminal is alive and its label still names `dir`.
+ *  `more`: folders past the first 64 weren't read. Rejects when `dir` isn't an absolute path. */
+export function reviewItems(dir: string, waiting: boolean): Promise<{ rows: Array<{ folder: string; state: string; why?: string; id?: string; kind?: "plan" | "slate" | "findings" | "risk" | "handoff"; ask?: "approval" | "taste" | "hands"; title?: string; file?: string; sha?: string; urgency?: "blocking" | "soon" | "fyi"; raisedMs?: number; expiresMs?: number | null; cwd?: string | null }>; more: boolean }>;
+/** Reads an item's `file` once, off the UI thread: the text to draw and the SHA-256 of
+ *  those same bytes. Rejects when it is gone, not a plain file, over 1 MiB or not UTF-8. */
+export function reviewFile(dir: string, id: string): Promise<{ text: string; sha: string }>;
+/** Writes an item's `response.json` (`file` "response") or `closed.json` ("closed"), once,
+ *  never replacing one. An answer goes only to an open item (`waiting` as for reviewItems)
+ *  and only with `sha`, required for "response": the hash reviewFile gave for what was drawn. Closing refuses an item already
+ *  answered, closed or delivered. `fields` is what the person chose (`choice`, `notes`, `slate`,
+ *  `reason`); the app adds `v`, `run`, `sha` and the time. Rejects with a one-line reason.
+ *  macOS and Linux only. */
+export function reviewAnswer(dir: string, id: string, file: "response" | "closed", fields: Record<string, unknown>, options: { waiting: boolean; sha?: string }): Promise<null>;
+
 /** Reads UTF-8 text (up to 1 MiB), or null if absent. Runs off the UI thread.
  *  `on`: from that machine (a space's `machine`). */
 export function readTextFile(path: string, options?: { on?: string | null }): Promise<string | null>;

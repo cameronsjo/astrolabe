@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "id": "pick-cache",
+  "kind": "slate",
+  "run": "r_8f2c",
+  "title": "Retry the token refresh",
+  "file": "/work/app/.review/pick-cache/slate.json",
+  "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "urgency": "soon",
+  "raised_ms": 1000,
+  "cwd": "/work/app"
+}

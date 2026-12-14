@@ -52,23 +52,26 @@ fn conemu_command(note: &HarnessNote) -> bool {
 }
 
 unsafe extern "C" fn on_desktop_notification(term: GhosttyTerminal, _userdata: *mut c_void, notification: *const GhosttyTerminalDesktopNotification) {
-    let Some(n) = (unsafe { notification.as_ref() }) else { return };
-    // A sized struct: read only the fields it says it has.
-    if n.size < std::mem::size_of::<GhosttyTerminalDesktopNotification>() {
-        return;
-    }
-    let note = HarnessNote { title: text(&n.title), body: text(&n.body) };
-    if (note.title.is_empty() && note.body.is_empty()) || conemu_command(&note) {
-        return;
-    }
-    with_notes(|notes| {
-        let list = notes.entry(term as usize).or_default();
-        if list.len() == MAX_NOTES {
-            list.remove(0);
-        } else {
-            PENDING_NOTES.fetch_add(1, Ordering::Release);
+    // FORK(callback-guard): ghostty calls this from C; a panic must not abort the app.
+    crate::fork::guard::quiet("desktop notification", || {
+        let Some(n) = (unsafe { notification.as_ref() }) else { return };
+        // A sized struct: read only the fields it says it has.
+        if n.size < std::mem::size_of::<GhosttyTerminalDesktopNotification>() {
+            return;
         }
-        list.push(note);
+        let note = HarnessNote { title: text(&n.title), body: text(&n.body) };
+        if (note.title.is_empty() && note.body.is_empty()) || conemu_command(&note) {
+            return;
+        }
+        with_notes(|notes| {
+            let list = notes.entry(term as usize).or_default();
+            if list.len() == MAX_NOTES {
+                list.remove(0);
+            } else {
+                PENDING_NOTES.fetch_add(1, Ordering::Release);
+            }
+            list.push(note);
+        });
     });
 }
 

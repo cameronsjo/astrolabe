@@ -1,0 +1,1 @@
+{ "place": "none", "title": "Auto-sort", "commands": [{ "command": "auto-sort.preview", "title": "Auto-sort: Show what would move", "words": "project repo session space tab dry run" }, { "command": "auto-sort.off", "title": "Auto-sort: Turn off", "words": "project repo session" }, { "command": "auto-sort.on", "title": "Auto-sort: Turn on", "words": "project repo session" }] }
