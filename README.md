@@ -103,7 +103,7 @@ Only plain numbers in range count, so a missing or odd value shows a dash, never
 - **Move a repo's worktree spaces as one group** with `space-groups.up` and `space-groups.down`.
 - **Move a pane to another tab or space** from the move button in its header (or the `move-pane` and `smart-move` mods on a key), and **park a pane** with its terminal still running (`park-pane`; `parked` lists them).
 - **A named agent names its tab**, and the tab follows when the agent's name changes. With no named agent, the first agent's first task gives the tab a short name, once. A tab you renamed yourself is left alone.
-- **A new session goes to its repo's project** by itself, once, soon after it starts. A tab you move yourself stays put; `auto-sort.off` turns it off.
+- **A new session goes to its repo's project** by itself, once, soon after its terminal opens. A tab you move yourself stays put; `auto-sort.off` turns it off.
 - **Extra environment variables for an agent**: start it with `argv: ["env", "KEY=value", "claude"]`; no shell quoting involved.
 
 ### Command palette

@@ -1334,11 +1334,11 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   - any harness can publish `hc label <terminal> agent-title=<name>` (Pi and Antigravity must: they don't retitle); Claude Code's title counts too;
   - any other name (F2, `tab.rename`) pins the tab. `name-sync.follow` ("Name sync: Follow the agent's name") unpins the focused tab;
   - a tab called only by its agent's program name ("Claude Code") counts as unnamed, unless someone renamed a tab this mod had named to it: that name stays.
-- `auto-sort` moves a new session's tab into the project for its repo, once, in the session's first ten minutes:
+- `auto-sort` moves a new session's tab into the project for its repo, once, in its terminal's first ten minutes (an agent started later in an open shell stays there):
   - the repo is the terminal's `repo` label (`hc label <terminal> repo=<folder name>`); without one it stays where it opened;
   - the project is this computer's one space made in a folder of that name, else the one space whose folder is a git repo with that repo checked out right inside it;
-  - it leaves alone a tab moved by hand, a terminal with a parent or a `project` or `under` label, a tab with two agents, a space made inside the repo (a plugin's folder), and a space's last tab;
-  - the shown tab stays shown. `auto-sort.preview` lists what sits outside its repo's project and moves nothing; `auto-sort.off` and `auto-sort.on` switch it.
+  - it leaves alone a tab moved by hand, a terminal with a parent or a `project` or `under` label (set it before `repo`, e.g. at launch), a tab with two agents, a space made inside the repo (a plugin's folder), and a space's last tab;
+  - the shown tab stays shown. `auto-sort.preview` lists what sits outside its repo's project and moves nothing; `auto-sort.off` and `auto-sort.on` switch it, and a session opened while it is off stays.
 - Cost and limits read four more labels a harness's status line sets:
   `hc label <terminal> context_pct=42 cost_usd=3.10 limit_pct=72 limit_reset=<unix seconds>`
   (context window used, 0 to 100; the session's spend so far in dollars; the rate-limit window

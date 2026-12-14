@@ -16,10 +16,15 @@ import { View, div } from "gpui-kit";
 import { terminals, spaces, agents, run, notify, checking, nextCommand, readTextFile } from "herdr";
 
 const EVERY = 2000;
-// A session older than this is never moved.
+// A session in a terminal older than this is never moved: an agent typed into a shell that
+// has been open for a while is where the person put it.
 const FRESH_MS = 10 * 60 * 1000;
-// A move that never shows is asked for this many times.
+// A move that never shows is asked for this many times, RETRY_MS apart: a tab that is still
+// getting its pane refuses to move, and each refusal shows a toast.
 const TRIES = 3;
+const RETRY_MS = 10 * 1000;
+// The most moves a preview lists.
+const LISTED = 12;
 
 const trim = (folder) => (folder ?? "").replace(/[\\/]+$/, "");
 const base = (folder) => trim(folder).split(/[\\/]/).pop();
@@ -83,7 +88,8 @@ async function survey(list, all, spaceList, holds) {
   return rows;
 }
 
-// The records to keep, address@created -> {space, tries, done?}, and the sessions still
+// The records to keep, address@created -> {space, tries, next, done?} ("next": when it may
+// first or next be moved), and the sessions still
 // to decide, as address -> record. A core that starts over hands out old addresses
 // again, so the time it started is part of the key.
 function young(list, all, records, now) {
@@ -95,13 +101,16 @@ function young(list, all, records, now) {
   for (const a of list) {
     const created = byAddress.get(a.address)?.created_ms;
     if (typeof created !== "number" || now - created >= FRESH_MS) continue;
-    const record = kept[`${a.address}@${created}`] ??= { space: a.space, tries: 0 };
+    const record = kept[`${a.address}@${created}`] ??= { space: a.space, tries: 0, next: now + EVERY };
     // No longer in the project it opened in: moved, by this mod or by hand.
     if (record.space !== a.space) record.done = true;
     if (!record.done) open.set(a.address, record);
   }
   return { kept, open };
 }
+
+// A name on one toast line: a tab takes its name from its agent, which can put anything there.
+const label = (name) => String(name).replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ").trim().slice(0, 40);
 
 // Whether "folder" is a repo with a checkout of "repo" right inside it.
 async function holds(folder, repo) {
@@ -115,7 +124,7 @@ export default class AutoSort extends View {
     this.records = {};
     try {
       const stored = JSON.parse(localStorage.getItem("records") ?? "{}");
-      this.records = Object.fromEntries(Object.entries(stored ?? {}).filter(([, r]) => typeof r?.space === "string" && typeof r?.tries === "number"));
+      this.records = Object.fromEntries(Object.entries(stored ?? {}).filter(([, r]) => typeof r?.space === "string" && typeof r?.tries === "number" && typeof r?.next === "number"));
     } catch {}
     this.json = JSON.stringify(this.records);
     this.looking = false;
@@ -139,19 +148,25 @@ export default class AutoSort extends View {
       notify({ title: "Auto-sort", body: command === "off" ? "Off. New sessions stay where they open." : "On. A new session moves to its repo's project.", level: "info" });
     } else if (command === "preview") {
       const moves = (await survey(agents(), terminals(), spaces(), holds)).filter((r) => !r.why);
-      const lines = moves.map((r) => `${r.name}: ${r.from.name} → ${r.to.name}`);
-      notify({ title: "Auto-sort", body: lines.length ? `These sit outside their repo's project. Only a session started in the last 10 minutes moves by itself.\n${lines.join("\n")}` : "No session sits outside its repo's project.", level: "info" });
+      const lines = moves.slice(0, LISTED).map((r) => `${label(r.name)}: ${label(r.from.name)} → ${label(r.to.name)}`);
+      if (moves.length > LISTED) lines.push(`and ${moves.length - LISTED} more`);
+      notify({ title: "Auto-sort", body: lines.length ? `These sit outside their repo's project. Only one whose terminal opened in the last 10 minutes moves by itself.\n${lines.join("\n")}` : "No session sits outside its repo's project.", level: "info" });
     } else {
       throw new Error("use preview, on or off");
     }
   }
 
   async tick() {
-    if (this.looking || localStorage.getItem("off")) return;
+    if (this.looking) return;
     this.looking = true;
     try {
       const { kept, open } = young(agents(), terminals(), this.records, Date.now());
       this.records = kept;
+      // Opened while this is off: it stays, also once this is on again.
+      if (localStorage.getItem("off")) {
+        for (const record of open.values()) record.done = true;
+        return;
+      }
       const rows = open.size ? await survey(agents(), terminals(), spaces(), holds) : [];
       // Files were read meanwhile: move only a tab that is still where it was.
       const now = new Map(agents().map((a) => [a.address, a]));
@@ -162,9 +177,16 @@ export default class AutoSort extends View {
           record.done = true;
           continue;
         }
+        if (Date.now() < record.next) continue;
+        // Files were read meanwhile: the project may be down to its last tab now.
+        const from = spaces().find((s) => s.id === record.space);
+        if (!from || stays(from, row.to)) continue;
         // Done only once the tab shows in its new project: run() doesn't report a failed move.
         record.tries += 1;
+        record.next = Date.now() + RETRY_MS;
         run("tab.move_to_space", { id: row.tab, space: row.to.id });
+        // One move a look: two at once could take a project's last two tabs, which closes it.
+        break;
       }
     } finally {
       this.looking = false;

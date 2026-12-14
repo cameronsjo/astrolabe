@@ -6359,7 +6359,10 @@ async function sorter(world: any, stored: Record<string, string> = {}) {
     readTextFile: world.read ?? sortRead, agents: () => world.agents, terminals: () => world.terminals, spaces: () => world.spaces,
     run: (name: string, args: any) => {
       moves.push([name, args]);
-      if (world.apply !== false) world.agents = world.agents.map((a: any) => (a.tab === args.id ? { ...a, space: args.space } : a));
+      if (world.apply === false) return;
+      world.agents = world.agents.map((a: any) => (a.tab === args.id ? { ...a, space: args.space } : a));
+      // As the app does it: the tab changes spaces, and an emptied space is gone.
+      world.spaces = world.spaces.map((s: any) => ({ ...s, tabs: s.id === args.space ? [...s.tabs, { id: args.id }] : s.tabs.filter((t: any) => t.id !== args.id) })).filter((s: any) => s.tabs.length);
     },
     notify: (n: any) => notes.push(n), checking: () => false, nextCommand: () => new Promise(() => {}),
     localStorage: { getItem: (k: string) => stored[k] ?? null, setItem: (k: string, v: string) => { stored[k] = v; } },
@@ -6371,77 +6374,120 @@ async function sorter(world: any, stored: Record<string, string> = {}) {
     mod.init({}, { timer: { every: () => {} }, spawn: () => {} });
     return mod;
   };
-  return { mod: start(), start, moves, notes, stored };
+  const mod = start();
+  // Looks this many times, `step` ms apart.
+  const look = async (times = 1, step = 2000, on = mod) => { for (let i = 0; i < times; i++) { await on.tick(); world.now += step; } };
+  return { mod, start, look, moves, notes, stored };
 }
 const sortWorld = (more = {}) => ({ now: 2000, agents: [sortAgent("a", "t1", "lead")], terminals: [sortTerminal("a", { repo: "app" })], spaces: sortSpaces(), ...more });
 
 test("auto-sort moves a new session once, and never again after a hand move or a restart", async () => {
   const world: any = sortWorld();
   const s = await sorter(world);
-  await s.mod.tick();
+  // Never at the first look: its tab may still be getting its pane.
+  await s.look();
+  expect(s.moves).toEqual([]);
+  await s.look();
   expect(s.moves).toEqual([["tab.move_to_space", { id: "t1", space: "wing" }]]);
-  await s.mod.tick();
+  await s.look();
   // Put back by hand: it stays, also for a copy started later.
   world.agents = [sortAgent("a", "t1", "lead")];
-  await s.mod.tick();
-  await s.start().tick();
+  world.spaces = sortSpaces();
+  await s.look(8);
+  await s.look(8, 2000, s.start());
   expect(s.moves.length).toBe(1);
 });
 
 test("auto-sort waits for the repo label, and stops at ten minutes", async () => {
   const world: any = sortWorld({ terminals: [sortTerminal("a")] });
   const s = await sorter(world);
-  await s.mod.tick();
+  await s.look(20);
   expect(s.moves).toEqual([]);
   world.terminals = [sortTerminal("a", { repo: "app" })];
-  world.now = 1000 + 10 * 60 * 1000;
-  await s.mod.tick();
-  expect(s.moves).toEqual([]);
-  expect(s.stored.records).toBe("{}");
-  world.now -= 1;
-  await s.mod.tick();
+  await s.look();
   expect(s.moves.length).toBe(1);
+  // The terminal's age counts, so an agent typed into an old shell stays there.
+  const old = await sorter(sortWorld({ now: 1000 + 10 * 60 * 1000 }));
+  await old.look(8);
+  expect(old.moves).toEqual([]);
+  expect(old.stored.records ?? "{}").toBe("{}");
 });
 
 test("auto-sort leaves a session moved by hand before its repo was known", async () => {
   const world: any = sortWorld({ terminals: [sortTerminal("a")] });
   const s = await sorter(world);
-  await s.mod.tick();
+  await s.look();
   world.agents = [sortAgent("a", "t1", "home")];
   world.terminals = [sortTerminal("a", { repo: "app" })];
   world.spaces[2].tabs.push({ id: "t1" });
-  await s.mod.tick();
+  await s.look(8);
   expect(s.moves).toEqual([]);
 });
 
 test("auto-sort drops a move when the tab went elsewhere while files were read", async () => {
   const world: any = sortWorld();
   world.read = async (path: string) => {
-    world.agents = [sortAgent("a", "t1", "home")];
+    if (world.now > 3000) world.agents = [sortAgent("a", "t1", "home")];
     return sortRead(path);
   };
   const s = await sorter(world);
-  await s.mod.tick();
+  await s.look(8);
   expect(s.moves).toEqual([]);
 });
 
 test("auto-sort asks three times for a move that never shows, then stops", async () => {
   const s = await sorter(sortWorld({ apply: false }));
-  for (let i = 0; i < 6; i++) await s.mod.tick();
+  // Ten seconds between tries.
+  await s.look(5);
+  expect(s.moves.length).toBe(1);
+  await s.look(40);
   expect(s.moves.length).toBe(3);
+});
+
+test("auto-sort never empties a project when its last two tabs both belong elsewhere", async () => {
+  const world: any = sortWorld({
+    agents: [sortAgent("a", "t6", "part"), sortAgent("b", "t7", "part")],
+    terminals: [sortTerminal("a", { repo: "home" }), sortTerminal("b", { repo: "home" })],
+  });
+  const s = await sorter(world);
+  await s.look(10);
+  expect(s.moves).toEqual([["tab.move_to_space", { id: "t6", space: "home" }]]);
+  expect(world.spaces.find((x: any) => x.id === "part").tabs).toEqual([{ id: "t7" }]);
+});
+
+test("auto-sort drops a move when its project lost its other tab while files were read", async () => {
+  const world: any = sortWorld({ agents: [sortAgent("a", "t2", "lead")] });
+  world.read = async (path: string) => {
+    // The other tabs close during the look that would move this one.
+    if (world.now > 3000) world.spaces = world.spaces.map((x: any) => (x.id === "lead" ? { ...x, tabs: [{ id: "t2" }] } : x));
+    return sortRead(path);
+  };
+  const s = await sorter(world);
+  await s.look(4);
+  expect(s.moves).toEqual([]);
 });
 
 test("auto-sort's off switch stops it, and preview moves nothing", async () => {
   const s = await sorter(sortWorld());
   await s.mod.command("off");
-  await s.mod.tick();
+  await s.look(3);
   await s.mod.command("preview");
   expect(s.moves).toEqual([]);
   expect(s.notes.at(-1).body).toContain("t1: Lead → Wing");
+  // Opened while it was off: it stays after on, too.
   await s.mod.command("on");
-  await s.mod.tick();
-  expect(s.moves.length).toBe(1);
-  await s.mod.command("preview");
-  expect(s.notes.at(-1).body).toContain("No session sits outside");
+  await s.look(3);
+  expect(s.moves).toEqual([]);
+  // An agent's name for its tab stays on one line of the list, and the list is cut.
+  const many = await sorter(sortWorld({
+    agents: Array.from({ length: 14 }, (_, i) => ({ ...sortAgent(`a${i}`, `x${i}`, "lead"), tab_name: `n${i}\nfake: A → B` })),
+    terminals: Array.from({ length: 14 }, (_, i) => sortTerminal(`a${i}`, { repo: "app" })),
+  }));
+  await many.mod.command("preview");
+  expect(many.notes.at(-1).body.split("\n").length).toBe(14);
+  expect(many.notes.at(-1).body).toContain("and 2 more");
+  const none = await sorter(sortWorld({ agents: [] }));
+  await none.mod.command("preview");
+  expect(none.notes.at(-1).body).toContain("No session sits outside");
   await expect(s.mod.command("sort")).rejects.toThrow("use preview, on or off");
 });
