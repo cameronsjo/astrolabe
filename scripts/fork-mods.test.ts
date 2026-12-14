@@ -7,7 +7,10 @@ import { inlineTokens } from "./fork/astrolabe-tokens-inline.ts";
 
 // `env`: stand-ins for the herdr imports a function under test calls (exec, spaces, ...).
 async function load(name: string, names: string[], env: Record<string, unknown> = {}) {
-  const source = inlineTokens(await readFile(new URL(`../defaults/mods/${name}/main.js`, import.meta.url), "utf8"))
+  let main = await readFile(new URL(`../defaults/mods/${name}/main.js`, import.meta.url), "utf8");
+  // FORK(review-items): the needs-you copy's review scan lives in its own file, with no imports.
+  if (main.includes('from "./reviews.js"')) main = (await readFile(new URL(`../defaults/mods/${name}/reviews.js`, import.meta.url), "utf8")).replace(/^export /gm, "") + "\n" + main;
+  const source = inlineTokens(main)
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1");
   return new Function("View", "div", ...Object.keys(env), `${source}; return { ${names.join(", ")} };`)(class {}, () => ({}), ...Object.values(env));
 }
@@ -5840,7 +5843,7 @@ test("astrolabe-doc: show() opens the next doc in Read, in a tab, and drops the 
   // Open beside splits a second Doc pane on the same doc and agent.
   Object.assign(view, { agent: "t9", folder: "/r", on: null });
   view.openBeside("/r/a.md");
-  expect(ran).toEqual([{ command: "pane.split", args: { direction: "right", mod: "astrolabe-doc", props: { file: "/r/a.md", agent: "t9", folder: "/r", on: null } } }]);
+  expect(ran).toEqual([{ command: "pane.split", args: { direction: "right", mod: "astrolabe-doc", props: { file: "/r/a.md", agent: "t9", folder: "/r", on: null, untrusted: false } } }]);
   // The rail folds away and stays folded for this pane; a new view reads the same choice.
   expect(view.railOpen).toBe(true);
   view.toggleRail(cx);

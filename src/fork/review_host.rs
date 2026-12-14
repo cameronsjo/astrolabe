@@ -10,7 +10,9 @@
 //!   and the time; the mod passes only what the person chose (`choice`, `notes`,
 //!   `slate`, `reason`). An answer goes only to an item that is `open` now, with
 //!   `waiting` as `reviewItems` takes it, and only when the `sha` the pane drew
-//!   is the item's: the person approves the bytes they saw.
+//!   is the item's, so an answer can't land on another version of the file. The
+//!   pane decides whether the person saw those bytes (the Asks panel's Approve on a
+//!   plan's card is a fast path that reads the hash at the click).
 //!
 //! The writer follows the contract: one folder handle opened with
 //! `O_DIRECTORY | O_NOFOLLOW`, a temporary file with an unpredictable name

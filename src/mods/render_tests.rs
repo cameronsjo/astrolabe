@@ -23,6 +23,8 @@ mod fork_queue_pane;
 mod fork_sidebar_tree;
 // FORK(astrolabe-doc): the Doc pane, in render_tests/fork_doc_pane.rs.
 mod fork_doc_pane;
+// FORK(app-update): What's new names fork builds, in render_tests/fork_whatsnew.rs.
+mod fork_whatsnew;
 use super::*;
 use gpui::TestAppContext;
 use herdr_shell::{ShellRuntime, plugin::DescriptionSession, policy::Policy};

@@ -7,13 +7,15 @@
 # of work). `--transcript=<path>` sets the terminal's `transcript_path` label to <path>, as a
 # Claude Code status line does, and writes the terminal's id to <path>.terminal for the script.
 # `--repo=<name>` sets the terminal's `repo` label, as a Claude Code hook does.
+# `--review=<dir>` sets its `review_dir` label to <dir> the same way (<dir>.terminal).
 # It prints a few lines and waits.
 import os, subprocess, sys, time
 APPS = {"claude": "claude-code", "codex": "codex", "pi": "pi"}
 args = sys.argv[1:]
 transcript = next((a.split("=", 1)[1] for a in args if a.startswith("--transcript=")), None)
 repo = next((a.split("=", 1)[1] for a in args if a.startswith("--repo=")), None)
-args = [a for a in args if not a.startswith(("--transcript=", "--repo="))]
+review = next((a.split("=", 1)[1] for a in args if a.startswith("--review=")), None)
+args = [a for a in args if not a.startswith(("--transcript=", "--review=", "--repo="))]
 state = args.pop(0)[1:] if args and args[0].startswith("@") else ""
 task = " ".join(args) or "a fixture task"
 def report(word, rest=""):
@@ -38,6 +40,12 @@ if transcript:
             f.write(terminal)
 if repo:
     subprocess.run(["hc", "label", os.environ.get("HC_TERMINAL_ID", ""), f"repo={repo}"], capture_output=True)
+if review:
+    # FORK(review-items): names the folder its review items are in, as a session does.
+    terminal = os.environ.get("HC_TERMINAL_ID", "")
+    if subprocess.run(["hc", "label", terminal, f"review_dir={review}"], capture_output=True).returncode == 0:
+        with open(review + ".terminal", "w") as f:
+            f.write(terminal)
 print(f"ui-smoke stand-in: working on {task}")
 print("  - read 3 files")
 print("  - ran the tests")
