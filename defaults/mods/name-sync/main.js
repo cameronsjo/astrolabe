@@ -293,6 +293,11 @@ function taskPlan(all, list, tabs, where, hosts, settled, last) {
       continue;
     }
     const programNamed = tab.named && agent !== undefined && typeof agent.program?.name === "string" && tab.name.toLowerCase() === agent.program.name.toLowerCase();
+    // A tab called by the address of a terminal in it says nothing either: the app
+    // names a tab that way when it shows a terminal that has no name and no known agent
+    // yet (keep_terminal's last fallback). A tab this mod named and someone renamed
+    // to the address keeps it, like any other name of theirs.
+    const addressNamed = tab.named && where.get(tab.name) === id && !renamedBack(prev, tab);
     // Unless someone named it so on purpose: this mod had named the tab, and now it
     // shows the program's name, which this mod never asks for. Kept from then on, and
     // the sidebar reads it as a name (shared "name-sync.kept", CAM-2593).
@@ -300,7 +305,7 @@ function taskPlan(all, list, tabs, where, hosts, settled, last) {
       state[id] = { done: true, kept: tab.name };
       continue;
     }
-    const placeholder = programNamed;
+    const placeholder = programNamed || addressNamed;
     if (tab.named && !placeholder) {
       state[id] = decidable ? namedRecord(id, tab, prev, agent, agent && terminal.get(agent.address), renames) : prev?.done ? prev : { done: true };
       continue;

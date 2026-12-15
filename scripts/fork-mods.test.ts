@@ -864,6 +864,25 @@ test("name-sync: a tab called by its agent's program name gets the task's name",
   expect(looks({ ...world("Claude Code"), list: [bot("t1", "c1", { status: "done", title: "Prompt audit", program: { key: "codex", name: "Codex" } })] }, 2, { c1: { done: true } }).asked).toEqual([]);
 });
 
+test("name-sync: a tab called by its terminal's address gets the task's name", async () => {
+  const { looks } = await loadTasks();
+  const world = (tab: string) =>
+    ({ list: [bot("t1", "c1", { title: "Sploot render upgrades" })], all: [core("t1")], tabs: tabsOf({ id: "c1", name: tab, named: true }) });
+  // The app showed a terminal with no name and no known agent yet, and named its tab "t1".
+  expect(looks(world("t1"), 2, { c1: { done: true } }).asked).toEqual([{ id: "c1", name: "Sploot render upgrades" }]);
+  expect(looks(world("t1"), 2).asked).toEqual([{ id: "c1", name: "Sploot render upgrades" }]);
+  // A remote terminal's address, as its machine prefixes it.
+  const remote = { list: [bot("m5/t3", "m5/c1", { title: "Sploot render upgrades" })], all: [core("m5/t3")], tabs: tabsOf({ id: "m5/c1", name: "m5/t3", named: true }), hosts: ready(null, "m5") };
+  expect(looks(remote, 2, { "m5/c1": { done: true } }).asked).toEqual([{ id: "m5/c1", name: "Sploot render upgrades" }]);
+  // Another terminal's address is a name like any other: pinned, also when that terminal is in another tab.
+  expect(looks(world("t9"), 2, { c1: { done: true } }).asked).toEqual([]);
+  const elsewhere = { ...world("t2"), list: [bot("t1", "c1", { title: "Sploot render upgrades" }), bot("t2", "c2")], all: [core("t1"), core("t2")], tabs: tabsOf({ id: "c1", name: "t2", named: true }, { id: "c2", name: "Other", named: true }) };
+  expect(looks(elsewhere, 2, { c1: { done: true }, c2: { done: true } }).asked).toEqual([]);
+  // Renamed to its own address after this mod named it: the person's name, kept.
+  const ours = { c1: { done: true, owner: "t1", name: "Fix login", title: "Fix login" } };
+  expect(looks(world("t1"), 2, ours).asked).toEqual([]);
+});
+
 test("name-sync: a tab renamed to its program's name after this mod named it keeps that name (CAM-2593)", async () => {
   const { look, looks } = await loadTasks();
   const world = (tab: string) =>

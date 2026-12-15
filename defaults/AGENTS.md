@@ -1336,7 +1336,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   - a tab showing its agent's own name follows that name: `/rename`, a new summary, or a new `agent-title` label;
   - any harness can publish `hc label <terminal> agent-title=<name>` (Pi and Antigravity must: they don't retitle); Claude Code's title counts too;
   - any other name (F2, `tab.rename`) pins the tab. `name-sync.follow` ("Name sync: Follow the agent's name") unpins the focused tab;
-  - a tab called only by its agent's program name ("Claude Code") counts as unnamed, unless someone renamed a tab this mod had named to it: that name stays.
+  - a tab called only by its agent's program name ("Claude Code") counts as unnamed, unless someone renamed a tab this mod had named to it: that name stays;
+  - a tab called by the address of a terminal in it (`t2k2` or `m5/t3`, what the app names a tab for a terminal it shows with no name or known agent) counts as unnamed too.
 - `auto-sort` moves a new session's tab into the project for its repo, once, in its terminal's first ten minutes (an agent started later in an open shell stays there):
   - the repo is the terminal's `repo` label (`hc label <terminal> repo=<folder name>`); without one it stays where it opened;
   - the project is this computer's one space made in a folder of that name, else the one space whose folder is a git repo with that repo checked out right inside it;
