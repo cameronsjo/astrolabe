@@ -104,6 +104,7 @@ Only plain numbers in range count, so a missing or odd value shows a dash, never
 - **Move a pane to another tab or space** from the move button in its header (or the `move-pane` and `smart-move` mods on a key), and **park a pane** with its terminal still running (`park-pane`; `parked` lists them).
 - **A named agent names its tab**, and the tab follows when the agent's name changes. With no named agent, the first agent's first task gives the tab a short name, once. A tab you renamed yourself is left alone.
 - **A new session goes to its repo's project** by itself, once, soon after its terminal opens. A tab you move yourself stays put; `auto-sort.off` turns it off.
+- **Agents are labeled with their repo and thread** by themselves: the git repo they work in, a thread from your rules in `threads.rules` in the app's folder, and an Antigravity session's conversation title. `threads.preview` shows what it would set.
 - **Extra environment variables for an agent**: start it with `argv: ["env", "KEY=value", "claude"]`; no shell quoting involved.
 
 ### Command palette

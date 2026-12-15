@@ -1256,7 +1256,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   folder, else makes one there; `open-folder.pick` asks for the folder first),
   `space-groups` (`space-groups.up` / `space-groups.down` move the shown space and its git
   worktree spaces as one block), `name-sync` (names tabs, see below),
-  `auto-sort` (moves a new session into its repo's project, see below), and
+  `auto-sort` (moves a new session into its repo's project, see below), `threads` (labels each
+  agent with its repo, thread and Antigravity title, see below), and
   `astrolabe-needs-you` (`astrolabe-needs-you.open` opens the Asks panel on a layout with the
   Asks row, else Astrolabe's needs-you queue in a pane beside the focused one, an `agents` copy
   with props `{"view":"needs-you"}`; this copy owns the Dock badge, publishes the one attention
@@ -1342,6 +1343,11 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   - the project is this computer's one space made in a folder of that name, else the one space whose folder is a git repo with that repo checked out right inside it;
   - it leaves alone a tab moved by hand, a terminal with a parent or a `project` or `under` label (set it before `repo`, e.g. at launch), a tab with two agents, a space made inside the repo (a plugin's folder), and a space's last tab;
   - the shown tab stays shown. `auto-sort.preview` lists what sits outside its repo's project and moves nothing; `auto-sort.off` and `auto-sort.on` switch it, and a session opened while it is off stays.
+- `threads` labels each live agent on this computer (a terminal that reports a status or has a name) every thirty seconds:
+  - `repo=<name>`: the git repo of its foreground process's folder (a worktree names its main checkout), else that folder's name; written only when it changes. `auto-sort` and the astrolabe sidebar read it;
+  - `project=<thread>`: only while it has no `project` label, from `<app home>/threads.rules`, one `<thread><TAB><regex>` per line (`#` comments; case-insensitive JavaScript regexes). The agent's title (leading glyphs dropped) is tried against every rule, then its tab's name, then its folder; the first rule that matches wins. No file: no project labels. A rule that is not a valid regex is skipped and reported once per edit of the file;
+  - `agent-title=<title>` for Antigravity (`agy`), which never retitles its terminal: its conversation's title from `~/.gemini/antigravity-cli/conversation_summaries.db` (read with Homebrew's `sqlite3 -readonly`), else its first prompt's first 80 characters; nothing without Homebrew's sqlite3 or `lsof`;
+  - `threads.preview` lists the labels it would set and sets none; `threads.relabel` runs one look that also replaces `project` labels a rule matches (an agent no rule matches keeps its label); `threads.off` and `threads.on` switch the thirty-second look (`threads.relabel` still runs while off).
 - Cost and limits read four more labels a harness's status line sets:
   `hc label <terminal> context_pct=42 cost_usd=3.10 limit_pct=72 limit_reset=<unix seconds>`
   (context window used, 0 to 100; the session's spend so far in dollars; the rate-limit window

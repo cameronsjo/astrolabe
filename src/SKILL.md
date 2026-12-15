@@ -316,6 +316,11 @@ Never stop a server or session you didn't start.
 - A new session moves once into its repo's project (`auto-sort`), read from its `repo` label in its
   terminal's first ten minutes. To keep one where it opens, start it with a `project` label. `auto-sort.preview` lists
   what sits outside its repo's project; `auto-sort.off` and `auto-sort.on` switch it.
+- Agents get `repo`, `project` and (Antigravity) `agent-title` labels from the `threads` mod, every thirty
+  seconds: `repo` from the git repo of the foreground folder, `project` (only while unset) from the first
+  rule in `<app home>/threads.rules` (`<thread><TAB><regex>` lines) matching the title, tab name or folder.
+  Set your own `project` label first and it stays. `threads.preview` lists what it would set,
+  `threads.relabel` also replaces project labels a rule matches, `threads.off` and `threads.on` switch it.
 - Rename a tab with `herdr-app do tab.rename --id <tab> --name <name>`. Your own tab is the one in
   `herdr-app ls` that lists your `$HC_TERMINAL_ID`; without `--id` it renames the tab the person is
   looking at. It replaces any name, so rename when the person asks, or to give agents sharing a tab
