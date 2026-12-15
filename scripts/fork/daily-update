@@ -98,7 +98,8 @@ self="$state_dir/daily-update"
 default_interval=900                   # seconds between checks; HERDR_DAILY_INTERVAL at install
 
 export PATH="$HOME/.cargo/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-export ZIG="${ZIG:-$HOME/.local/share/mise/installs/zig/0.16.0/bin/zig}"
+# ZIG: scripts/browser-dev-bundle picks CI's Zig itself (scripts/fork/toolchain.sh,
+# mise on the PATH above), so a ZIG_VERSION bump in ci.yml needs no edit here.
 unset HERDR_APP_HOME XDG_STATE_HOME HC_SESSION HERDR_APP_ID CARGO_TARGET_DIR
 
 say() { printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*"; }

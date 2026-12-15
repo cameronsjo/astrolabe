@@ -12,7 +12,7 @@ The install commands in upstream's README install upstream's app, not this one.
 1. Install upstream's Herdr first. The fork's build switches back to it when you turn the fork off.
 2. Get the fork's build, one of two ways:
    - **Download it.** Each merge to `master` publishes a signed, notarized build as a `browser-<sha>` prerelease. On a Mac with no checkout, `scripts/fork/bootstrap-download-only` sets up a small agent that verifies and installs the newest one ([details](docs/browser-dev.md#another-mac-download-only)).
-   - **Build it.** Follow [CLAUDE.md § Building](CLAUDE.md#building) (the `vendor/ghostty` submodule and Zig 0.16), run `just browser-build --webkit`, then `bash scripts/browser-daily on` to make it your everyday app ([details](docs/browser-dev.md#as-your-everyday-herdr)).
+   - **Build it.** Run `just bootstrap` once: it installs what the build needs (the `vendor/ghostty` submodule, CI's Rust and Zig, `just`) through rustup, mise and Homebrew, and prints the command for anything it can't install. Then run `just browser-build --webkit`, then `bash scripts/browser-daily on` to make it your everyday app ([details](docs/browser-dev.md#as-your-everyday-herdr)).
 3. Switch to the Astrolabe layout with `layout.switch` (`ctrl-shift-l` cycles layouts).
 
 The Astrolabe relay (the background service behind the Chat pane and approvals) lives in [`astrolabe/`](astrolabe/), with its own build steps in its README. Releases don't ship it yet.
@@ -103,6 +103,7 @@ Only plain numbers in range count, so a missing or odd value shows a dash, never
 - **Move a repo's worktree spaces as one group** with `space-groups.up` and `space-groups.down`.
 - **Move a pane to another tab or space** from the move button in its header (or the `move-pane` and `smart-move` mods on a key), and **park a pane** with its terminal still running (`park-pane`; `parked` lists them).
 - **A named agent names its tab**, and the tab follows when the agent's name changes. With no named agent, the first agent's first task gives the tab a short name, once. A tab you renamed yourself is left alone.
+- **A new session goes to its repo's project** by itself, once, soon after its terminal opens. A tab you move yourself stays put; `auto-sort.off` turns it off.
 - **Extra environment variables for an agent**: start it with `argv: ["env", "KEY=value", "claude"]`; no shell quoting involved.
 
 ### Command palette

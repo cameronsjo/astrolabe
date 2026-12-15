@@ -1255,7 +1255,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `open-folder` (`open-folder.open:<folder>` goes to this computer's space already in that
   folder, else makes one there; `open-folder.pick` asks for the folder first),
   `space-groups` (`space-groups.up` / `space-groups.down` move the shown space and its git
-  worktree spaces as one block), `name-sync` (names tabs, see below), and
+  worktree spaces as one block), `name-sync` (names tabs, see below),
+  `auto-sort` (moves a new session into its repo's project, see below), and
   `astrolabe-needs-you` (`astrolabe-needs-you.open` opens the Asks panel on a layout with the
   Asks row, else Astrolabe's needs-you queue in a pane beside the focused one, an `agents` copy
   with props `{"view":"needs-you"}`; this copy owns the Dock badge, publishes the one attention
@@ -1312,8 +1313,11 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `astrolabe-asks` (polls `forgectl attention list --json` while the astrolabe layout shows and
   publishes the rows and their `count` as shared `astrolabe.asks`; `astrolabe-asks.open` opens
   or closes the Asks panel, titled Needs you, the same as a click on the sidebar's Needs you row; `astrolabe-asks.refresh` polls now; it
-  also keeps the Since you left recap in shared `astrolabe.recap`. Nothing in it runs or
-  answers an item: a row opens the place where that happens. A script row opens the script
+  also keeps the Since you left recap in shared `astrolabe.recap`. Its tabs are the person's
+  three questions: Approval, Taste, Hands. It also lists the review items a session raised in
+  the folder its terminal's `review_dir` label names (docs/fork/review-items.md in the source):
+  Approve, Resume and Clear write that item's answer file with `reviewAnswer`. Nothing else in
+  it runs or answers an item: a row opens the place where that happens. A script row opens the script
   detail, which reads the item with `forgectl desk status` and can Skip it on a click; it has
   no Run, and no mod may pass `desk run` to `exec` (forgectl ADR-0016)). Its block copy, the
   sidebar's Asks row, reads no commands.
@@ -1332,7 +1336,13 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   - a tab showing its agent's own name follows that name: `/rename`, a new summary, or a new `agent-title` label;
   - any harness can publish `hc label <terminal> agent-title=<name>` (Pi and Antigravity must: they don't retitle); Claude Code's title counts too;
   - any other name (F2, `tab.rename`) pins the tab. `name-sync.follow` ("Name sync: Follow the agent's name") unpins the focused tab;
-  - a tab called only by its agent's program name ("Claude Code") counts as unnamed, unless someone renamed a tab this mod had named to it: that name stays.
+  - a tab called only by its agent's program name ("Claude Code") counts as unnamed, unless someone renamed a tab this mod had named to it: that name stays;
+  - a tab called by the address of a terminal in it (`t2k2` or `m5/t3`, what the app names a tab for a terminal it shows with no name or known agent) counts as unnamed too.
+- `auto-sort` moves a new session's tab into the project for its repo, once, in its terminal's first ten minutes (an agent started later in an open shell stays there):
+  - the repo is the terminal's `repo` label (`hc label <terminal> repo=<folder name>`); without one it stays where it opened;
+  - the project is this computer's one space made in a folder of that name, else the one space whose folder is a git repo with that repo checked out right inside it;
+  - it leaves alone a tab moved by hand, a terminal with a parent or a `project` or `under` label (set it before `repo`, e.g. at launch), a tab with two agents, a space made inside the repo (a plugin's folder), and a space's last tab;
+  - the shown tab stays shown. `auto-sort.preview` lists what sits outside its repo's project and moves nothing; `auto-sort.off` and `auto-sort.on` switch it, and a session opened while it is off stays.
 - Cost and limits read four more labels a harness's status line sets:
   `hc label <terminal> context_pct=42 cost_usd=3.10 limit_pct=72 limit_reset=<unix seconds>`
   (context window used, 0 to 100; the session's spend so far in dollars; the rate-limit window

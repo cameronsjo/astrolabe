@@ -42,7 +42,7 @@ Each item is one folder inside it, named by the item's `id`. The app follows the
 
 Numbers are written as integers (`1`, never `1.0`), below 2^64. Hidden characters are controls, format and bidi marks, line separators, fillers and blanks (U+115F, U+1160, U+2800, U+3164, U+FFA0), variation selectors and tag characters: the list is `hidden` in `src/fork/review.rs`. It is a blocklist of the common invisible characters, not every one Unicode has.
 
-The kind decides the pane and its buttons. Everything the pane shows comes from `file` (a plan's markdown, a slate's `slate.json`). The app hashes the same bytes it draws, from one read, and offers an answer only while that hash equals `sha`. Markdown from an item is drawn with images and raw HTML off, so nothing outside those bytes is shown or fetched.
+The kind decides the pane and its buttons. Everything the pane shows comes from `file` (a plan's markdown, a slate's `slate.json`). `reviewFile` returns the text and the hash of the same bytes, from one read, and the app takes an answer only while that hash equals `sha`. Markdown from an item is drawn with images and raw HTML off, so nothing outside those bytes is fetched. The Doc pane, which v1 opens items in, reads the file itself (see In Needs you).
 
 A folder is raised once: `item.json` is never rewritten. To ask again, the session writes a new folder with a new `id` and removes the old one.
 
@@ -84,7 +84,18 @@ Labels and folders are written by other processes, so a reader:
 - reads at most 64 KiB of `item.json` or an answer file, and 1 MiB of `file`;
 - lists at most 64 items per `review_dir`.
 
-`src/fork/review_folder.rs` is the app's reader. It lists only folders named like an id and stops after 1024 entries. A `response.json` or `closed.json` that is there but can't be read (a FIFO, a symlink, too big, not UTF-8) counts as there and not this item's, so the item is `stuck`; an unreadable `delivered.json` counts as absent. A `file` that isn't a regular file or is longer than 1 MiB counts as gone, so the item is `superseded`. Paths in v1 are Unix paths. A Windows path (`C:\...`) is refused; a `/...` path on Windows resolves against the current drive. A later version names a Windows form.
+Mods read a folder with `reviewItems(dir, waiting)`, draw an item's file with `reviewFile(dir, id)` (text and hash from one read), and answer with `reviewAnswer(dir, id, "response" | "closed", fields, { waiting, sha })` (`src/fork/review_host.rs`). An answer needs the hash the pane drew; the app adds `v`, `run`, `sha` and the time. The writer links the answer into place, so the item folder must be on a file system with hard links. `src/fork/review_folder.rs` is the app's reader. It lists only folders named like an id and stops after 1024 entries. A `response.json` or `closed.json` that is there but can't be read (a FIFO, a symlink, too big, not UTF-8) counts as there and not this item's, so the item is `stuck`; an unreadable `delivered.json` counts as absent. A `file` that isn't a regular file or is longer than 1 MiB counts as gone, so the item is `superseded`. Paths in v1 are Unix paths. A Windows path (`C:\...`) is refused; a `/...` path on Windows resolves against the current drive. A later version names a Windows form.
+
+## In Needs you
+
+On the astrolabe layout, the Asks panel (titled Needs you) lists review items with everything else that waits on the person. The background `astrolabe-needs-you` copy reads every folder a terminal's `review_dir` label names, every 4 s, and publishes up to 64 rows, waiting ones first, as shared `astrolabe.reviews` (`defaults/mods/astrolabe-needs-you/reviews.js`). It reads only labels on this computer's terminals, at most 16 folders. A folder whose terminal is no longer live is read with `waiting` false, so its items show as ended. When two live terminals name one folder, its items name no agent.
+
+- The panel's tabs are the three questions: All, Approval, Taste, Hands. Every row answers one: a review item by its `ask`, a permission prompt is Approval, a question is Taste, a staged script, a sign-in and an error are Hands, a PR and held launches are Approval. What can time out unseen lists under every tab: the relay's approvals and forms, and a blocking review item.
+- A `blocking` item that is `open` is a card above the list. Its verb opens `file` in the Doc pane beside the session's agent, drawn with images, diagrams and raw HTML off (props `untrusted: true`). The Doc pane reads the file itself, apart from the hash. A plan's card also has Approve, a fast path: it reads the file once more and answers `{ "choice": "approve" }` bound to that hash, so a file that changed since it was raised is refused. The person approves by the title; notes and feedback go from the Doc pane.
+- Other open items are rows. A handoff's verb is Resume (`{ "choice": "resume" }`); every other kind opens its file in the Doc pane.
+- Under "Changed since you looked": `answered` and `delivered` rows say Sent (a delivered one for 5 minutes after this app first saw it, again after a restart), `superseded` says Changed and opens the new version, `expired`, `orphaned` and `stuck` say why. Clear writes `closed.json`; it isn't offered on Sent or `stuck` rows (an answer file is already there).
+- A row this panel just answered shows as Sent, and one it cleared is gone, until the next read says so.
+- Open items count once, in the same count as the Dock badge and the sidebar's Needs you row. The main layout's Needs you pane doesn't list review items yet, so they count only on a layout with the Asks panel.
 
 ## Changing the contract
 

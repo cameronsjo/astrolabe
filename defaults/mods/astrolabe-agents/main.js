@@ -537,8 +537,6 @@ export default class Agents extends View {
         .when(Boolean(project), (el) => el.child(mark(project, true)))
         .when(Boolean(pic), (el) => el.child(pic))
         .child(div().flex_1().min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(name))
-        // A pinned row says so.
-        .when(a.pinned === true, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.accent)))
         .when(Boolean(machine), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(machine)))
         .when(Boolean(chat), (el) => el.child(
           div()
@@ -564,6 +562,8 @@ export default class Agents extends View {
             .child("Chat"),
         ))
         .when(Boolean(fold), (el) => el.child(fold))
+        // A pinned row says so, after its helper count.
+        .when(a.pinned === true, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.accent)))
         // No age on a row (CAM-2610): a finished row with a prompt cache shows its time left, nothing else.
         // FORK(attention): an error the person put away (agent.dismiss) says so, dim.
         .when(a.dismissed === true, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child("Error · dismissed")))

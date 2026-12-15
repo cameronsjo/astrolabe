@@ -141,6 +141,7 @@ for (const path of [
   "scripts/fork/fork-sync-paths.test.ts", "scripts/fork/fork-workflow-filters.test.ts", "scripts/fork/fork-mac-build-spctl.test.ts",
   "scripts/fork/daily-update", "scripts/fork/daily-update-download-only.test.ts", "scripts/fork/bootstrap-download-only",
   "scripts/fork/app-update.test.ts", "scripts/fork/stamp-version",
+  "scripts/fork/toolchain.sh", "scripts/fork/bootstrap", "scripts/fork/bootstrap.test.ts",
   "scripts/fork/astrolabe-asks.test.ts", "scripts/fork/decisions.test.ts", "scripts/fork/new-mod.test.ts",
   "scripts/fork/ui-smoke", "scripts/fork/ui-smoke-fixtures/state.json", "scripts/fork/inline-fork-imports.ts",
   ".github/workflows/ci.yml", ".github/workflows/fork-mac-build.yml", ".github/workflows/x.yaml",

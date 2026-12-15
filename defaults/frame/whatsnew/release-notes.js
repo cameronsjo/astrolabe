@@ -1,15 +1,17 @@
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { settings } from "herdr";
+import { versionLabel } from "./fork.js"; // FORK(app-update): fork build names
 
 export function versionHeader(t, note) {
   const [year, month, day] = note.date.split("-");
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const date = year && months[Number(month) - 1] && Number(day)
     ? `${months[Number(month) - 1]} ${Number(day)}` : note.date;
+  const label = versionLabel(note.version); // FORK(app-update): "Astrolabe build N" for a fork build
   return h_flex().gap(10).items_center()
-    .child(div().text_size(15).font_semibold().text_color(t.foreground).child(`Herdr ${note.version}`))
-    .child(div().text_size(12).text_color(t.dim).child(date));
+    .child(div().text_size(15).font_semibold().text_color(t.foreground).child(label.name)) // FORK(app-update): was `Herdr ${note.version}`
+    .child(div().text_size(12).text_color(t.dim).child(label.base ? `${date} · ${label.base}` : date)); // FORK(app-update): the Herdr base
 }
 
 export function releaseItems(t, note, { collapsed = false, width = 0, onSizeChange } = {}) {

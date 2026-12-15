@@ -311,11 +311,15 @@ Never stop a server or session you didn't start.
   (any harness; Pi and Antigravity publish one, since they don't retitle) or a new Claude Code
   title (`/rename`, a new summary after an earlier one) renames it again. Any other name pins the
   tab; `name-sync.follow` (palette: "Name sync: Follow the agent's name") unpins the focused tab.
-  A tab called only by its agent's program name ("Claude Code") counts as unnamed. A launcher or prompt
+  A tab called only by its agent's program name ("Claude Code"), or by the address of a terminal in it
+  (`t2k2`, `m5/t3`), counts as unnamed. A launcher or prompt
   hook sets `topic` before the agent starts work: `hc label <terminal> "topic=$line"`. The line is
   the person's text: hold it in a variable (a hook reads it from its input) or pass it as one argv
   item, and never paste it into command text, where a quote in it lets the shell run the rest.
   `topic` names the tab; `task` is the line under a row and names nothing.
+- A new session moves once into its repo's project (`auto-sort`), read from its `repo` label in its
+  terminal's first ten minutes. To keep one where it opens, start it with a `project` label. `auto-sort.preview` lists
+  what sits outside its repo's project; `auto-sort.off` and `auto-sort.on` switch it.
 - Rename a tab with `herdr-app do tab.rename --id <tab> --name <name>`. Your own tab is the one in
   `herdr-app ls` that lists your `$HC_TERMINAL_ID`; without `--id` it renames the tab the person is
   looking at. It replaces any name, so rename when the person asks, or to give agents sharing a tab

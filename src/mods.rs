@@ -59,6 +59,7 @@ pub fn note_fonts(cx: &gpui::App) {
     names.sort_by_key(|n| n.to_lowercase());
     names.dedup();
     *FONTS.lock().unwrap() = names;
+    crate::fork::mono_fonts::note(cx); // FORK(font-picker): the monospace check uses this text system
 }
 
 /// The app's home: `$HERDR_APP_HOME` (tests, experiments), else
@@ -1459,6 +1460,9 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             Ok(exec_future(command, strings(a.get(1)), opt_str(a.get(2), "cwd"), opt_str(a.get(2), "on"), exec_limit(a.get(2))?))
         })
         .async_function("mermaidSvg", |a| Ok(crate::fork::mermaid::svg_future(a.string(0)?.to_owned(), crate::fork::mermaid::Colors::from_host(a.get(1))))) // FORK(mermaid): diagrams drawn natively, src/fork/mermaid.rs
+        .async_function("reviewItems", |a| Ok(crate::fork::review_host::items_future(a.string(0)?.to_owned(), a.boolean(1)?))) // FORK(review-items): src/fork/review_host.rs
+        .async_function("reviewFile", |a| Ok(crate::fork::review_host::file_future(a.string(0)?.to_owned(), a.string(1)?.to_owned()))) // FORK(review-items)
+        .async_function("reviewAnswer", |a| Ok(crate::fork::review_host::answer_future(a.string(0)?.to_owned(), a.string(1)?.to_owned(), a.string(2)?.to_owned(), a.get(3).map(from_host).unwrap_or(Value::Null), a.get(4).map(from_host).unwrap_or(Value::Null)))) // FORK(review-items)
         .async_function("readTextFile", |a| {
             let path = a.string(0)?.to_owned();
             let on = opt_str(a.get(1), "on");
@@ -1485,6 +1489,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("home", |_| Ok(home().to_string_lossy().into_owned().into()))
         .function("appHome", |_| Ok(app_dir().to_string_lossy().into_owned().into()))
         .function("fonts", |_| Ok(to_host(&json!(*FONTS.lock().unwrap()))))
+        .async_function("monoFonts", |_| Ok(crate::fork::mono_fonts::future(FONTS.lock().unwrap().clone()))) // FORK(font-picker): src/fork/mono_fonts.rs
         .function("updates", |_| Ok(to_host(&crate::update::status())))
         .function("presentUpdateNotes", |a| {
             crate::update_notes::presented(&strings(a.get(0)));
