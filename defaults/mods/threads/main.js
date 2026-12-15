@@ -35,6 +35,7 @@ const PREVIEW = 80;
 const SQLITE = "/opt/homebrew/opt/sqlite/bin/sqlite3";
 const AGY_DB = ".gemini/antigravity-cli/conversation_summaries.db";
 const UUID = /^[0-9a-f-]{36}$/;
+const GIT_READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
 
 const trim = (folder) => (folder ?? "").replace(/[\\/]+$/, "");
 const base = (folder) => trim(folder).split(/[\\/]/).pop() ?? "";
@@ -110,13 +111,16 @@ function local(all, agentList, spaceList) {
 
 // The labels to write for one agent: [[key, value], ...]. "seen": {title, where, cwd, repo,
 // agyTitle} as looked up; "relabel": replace a project label a rule matches.
+// A look that writes "repo" leaves "project" for the next one: auto-sort moves a new session
+// on its repo label within seconds, and leaves any session with a project label where it is.
 function plan(labels, seen, rules, relabel) {
   const out = [];
-  if (seen.repo && seen.repo !== text(labels.repo)) out.push(["repo", seen.repo]);
+  const repo = oneLine(seen.repo);
+  if (repo && repo !== text(labels.repo)) out.push(["repo", repo]);
   const agy = oneLine(seen.agyTitle);
   if (agy && agy !== text(labels["agent-title"])) out.push(["agent-title", agy]);
   const current = text(labels.project);
-  if (!current || relabel) {
+  if ((!current || relabel) && !out.some(([key]) => key === "repo")) {
     const tab = tabOf(seen.where);
     const thread = matchThread(rules, [agy || stripLead(seen.title) || tab, tab, text(seen.cwd)]);
     if (thread && thread !== current) out.push(["project", thread]);
@@ -132,6 +136,7 @@ export default class Threads extends View {
     this.rules = [];
     this.reported = null;
     this.queue = Promise.resolve();
+    this.looking = false;
     cx.spawn(async () => {
       await new Promise((done) => cx.timer.after(START, done));
       this.tick();
@@ -157,9 +162,14 @@ export default class Threads extends View {
     return next;
   }
 
+  // A look still running (a slow git or lsof) takes this tick's place: stacked looks would
+  // repeat the same work back to back. Commands still queue behind it.
   tick() {
-    if (localStorage.getItem("off")) return Promise.resolve([]);
-    return this.run({}).catch((e) => console.log("threads: look failed: " + (e?.message ?? e)));
+    if (localStorage.getItem("off") || this.looking) return Promise.resolve([]);
+    this.looking = true;
+    return this.run({})
+      .catch((e) => console.log("threads: look failed: " + (e?.message ?? e)))
+      .finally(() => { this.looking = false; });
   }
 
   async command(command) {
@@ -202,8 +212,16 @@ export default class Threads extends View {
     if (hit && now - hit.at < REPO_TTL) return hit.repo;
     let repo;
     try {
-      const r = await exec("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, timeout: TIMEOUT });
-      repo = repoName(cwd, r.code === 0 ? r.stdout.trim() : null);
+      // Reads only: no index refresh or lock, no fsmonitor program from a config an agent wrote.
+      const r = await exec("git", [...GIT_READ, "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, timeout: TIMEOUT });
+      if (r.code === 0) repo = repoName(cwd, r.stdout.trim());
+      else if (/not a git repository/i.test(r.stderr)) repo = repoName(cwd, null);
+      else {
+        // Any other failure (dubious ownership, no git, an old git) says nothing about the
+        // folder: no label, and asked again next look rather than cached as a wrong name.
+        console.log("threads: git in " + cwd + " exited " + r.code + ": " + text(r.stderr).trim());
+        return "";
+      }
     } catch {
       // No such folder (exec can't start there): no repo label.
       repo = "";

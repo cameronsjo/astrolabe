@@ -6516,7 +6516,8 @@ async function threads(world: any, stored: Record<string, string> = {}) {
       if (cmd === "git") {
         if (!(opts.cwd in (world.git ?? {}))) throw new Error("no such folder");
         const common = world.git[opts.cwd];
-        return common ? { code: 0, stdout: common + "\n", stderr: "" } : { code: 128, stdout: "", stderr: "not a git repository" };
+        if (common === "broken") return { code: 128, stdout: "", stderr: "fatal: detected dubious ownership in repository" };
+        return common ? { code: 0, stdout: common + "\n", stderr: "" } : { code: 128, stdout: "", stderr: "fatal: not a git repository (or any of the parent directories): .git" };
       }
       if (world.noTools && cmd !== "git") throw new Error(cmd + ": not installed");
       if (cmd === "lsof") return { code: 0, stdout: world.lsof?.[args[1]] ?? "", stderr: "" };
@@ -6603,7 +6604,46 @@ test("threads names a worktree's main repo, a plain folder by name, and writes o
   const gits = s.ran.filter((r) => r[0] === "git").length;
   await s.look();
   expect(s.ran.filter((r) => r[0] === "git").length).toBe(gits);
-  expect(s.ran.find((r) => r[0] === "git")).toEqual(["git", "-C", "/w/wt/feature-x", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  expect(s.ran.find((r) => r[0] === "git")).toEqual(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", "/w/wt/feature-x", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+});
+
+test("threads writes no repo when git fails for another reason, and asks again next look", async () => {
+  const world: any = { git: { "/w/odd": "broken" }, terminals: [thTerminal("t1", { labels: { repo: "alpha" }, foreground: { cwd: "/w/odd", pid: 1, name: "claude" } })] };
+  const s = await threads(world);
+  await s.look();
+  await s.look();
+  expect(s.labels).toEqual([]);
+  expect(s.ran.filter((r) => r[0] === "git").length).toBe(2);
+});
+
+test("threads leaves the thread for the look after the one that writes repo, so auto-sort can move the session", async () => {
+  const world: any = { rules: RULES, git: { "/w/plain": null }, terminals: [thTerminal("t1", { title: "desk-ux" })] };
+  const s = await threads(world);
+  await s.look();
+  expect(s.labels).toEqual(["t1 repo=plain"]);
+  await s.look();
+  expect(s.labels).toEqual(["t1 repo=plain", "t1 project=desk"]);
+  // A folder name is written on one line, like a title.
+  const { plan } = await load("threads", ["plan"]);
+  expect(plan({}, { repo: "a\x07b\nc", cwd: "" }, [], false)).toEqual([["repo", "a b c"]]);
+});
+
+test("threads drops a tick while a look is still running", async () => {
+  let release: () => void = () => {};
+  const world: any = { git: { "/w/plain": null }, terminals: [thTerminal("t1")] };
+  const s = await threads(world);
+  const slow = new Promise<void>((done) => { release = done; });
+  const pass = s.mod.pass.bind(s.mod);
+  let passes = 0;
+  s.mod.pass = async (o: any) => { passes += 1; await slow; return pass(o); };
+  const first = s.mod.tick();
+  await s.mod.tick();
+  await s.mod.tick();
+  release();
+  await first;
+  expect(passes).toBe(1);
+  await s.mod.tick();
+  expect(passes).toBe(2);
 });
 
 test("threads reports a bad regex once, and labels repos with no rules file", async () => {
@@ -6672,7 +6712,8 @@ test("threads' off switch stops writes, preview writes nothing, and remote or cl
   await s.mod.command("preview");
   expect(s.labels).toEqual([]);
   expect(s.notes.at(-1).body).toContain("t1: repo=plain");
-  expect(s.notes.at(-1).body).toContain("t1: project=desk");
+  // The thread waits for the look after repo is written.
+  expect(s.notes.at(-1).body).not.toContain("project=");
   expect(s.notes.at(-1).body).not.toContain("t2");
   expect(s.notes.at(-1).body).not.toContain("t6");
   await s.mod.command("off");
@@ -6680,9 +6721,11 @@ test("threads' off switch stops writes, preview writes nothing, and remote or cl
   expect(s.labels).toEqual([]);
   await s.mod.command("on");
   await s.look();
+  await s.look();
   expect(s.labels).toEqual(["t1 repo=plain", "t1 project=desk"]);
   // A terminal that closed mid-look: its label fails and the rest go on.
   const closing = await threads({ ...world, closed: ["t1"], terminals: [thTerminal("t1", { title: "desk-ux" }), thTerminal("t7", { title: "desk-ux" })] });
+  await closing.look();
   await closing.look();
   expect(closing.labels).toEqual(["t7 repo=plain", "t7 project=desk"]);
   // The record has no foreground yet: "hc get" supplies it.

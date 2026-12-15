@@ -1335,7 +1335,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   - set it before the agent starts work: `hc label <terminal> "topic=$line"`. Never paste the line into command text;
   - a second agent never renames, and a tab that has had a name from anyone else gets no task name. `tab.rename` replaces any name;
   - a tab showing its agent's own name follows that name: `/rename`, a new summary, or a new `agent-title` label;
-  - any harness can publish `hc label <terminal> agent-title=<name>` (Pi and Antigravity must: they don't retitle); Claude Code's title counts too;
+  - any harness can publish `hc label <terminal> agent-title=<name>` (Pi must: it doesn't retitle; the `threads` mod publishes it for Antigravity); Claude Code's title counts too;
   - any other name (F2, `tab.rename`) pins the tab. `name-sync.follow` ("Name sync: Follow the agent's name") unpins the focused tab;
   - a tab called only by its agent's program name ("Claude Code") counts as unnamed, unless someone renamed a tab this mod had named to it: that name stays.
 - `auto-sort` moves a new session's tab into the project for its repo, once, in its terminal's first ten minutes (an agent started later in an open shell stays there):
@@ -1345,7 +1345,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   - the shown tab stays shown. `auto-sort.preview` lists what sits outside its repo's project and moves nothing; `auto-sort.off` and `auto-sort.on` switch it, and a session opened while it is off stays.
 - `threads` labels each live agent on this computer (a terminal that reports a status or has a name) every thirty seconds:
   - `repo=<name>`: the git repo of its foreground process's folder (a worktree names its main checkout), else that folder's name; written only when it changes. `auto-sort` and the astrolabe sidebar read it;
-  - `project=<thread>`: only while it has no `project` label, from `<app home>/threads.rules`, one `<thread><TAB><regex>` per line (`#` comments; case-insensitive JavaScript regexes). The agent's title (leading glyphs dropped) is tried against every rule, then its tab's name, then its folder; the first rule that matches wins. No file: no project labels. A rule that is not a valid regex is skipped and reported once per edit of the file;
+  - `project=<thread>`: only while it has no `project` label, and a look after `repo` is first written (so `auto-sort` moves a new session first), from `<app home>/threads.rules`, one `<thread><TAB><regex>` per line (`#` comments; case-insensitive JavaScript regexes). The agent's title (leading glyphs dropped) is tried against every rule, then its tab's name, then its folder; the first rule that matches wins. No file: no project labels. A rule that is not a valid regex is skipped and reported once per edit of the file;
   - `agent-title=<title>` for Antigravity (`agy`), which never retitles its terminal: its conversation's title from `~/.gemini/antigravity-cli/conversation_summaries.db` (read with Homebrew's `sqlite3 -readonly`), else its first prompt's first 80 characters; nothing without Homebrew's sqlite3 or `lsof`;
   - `threads.preview` lists the labels it would set and sets none; `threads.relabel` runs one look that also replaces `project` labels a rule matches (an agent no rule matches keeps its label); `threads.off` and `threads.on` switch the thirty-second look (`threads.relabel` still runs while off).
 - Cost and limits read four more labels a harness's status line sets:
