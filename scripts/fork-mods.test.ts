@@ -880,7 +880,8 @@ test("name-sync: a tab called by its terminal's address gets the task's name", a
   expect(looks(elsewhere, 2, { c1: { done: true }, c2: { done: true } }).asked).toEqual([]);
   // Renamed to its own address after this mod named it: the person's name, kept.
   const ours = { c1: { done: true, owner: "t1", name: "Fix login", title: "Fix login" } };
-  expect(looks(world("t1"), 2, ours).asked).toEqual([]);
+  const kept = looks(world("t1"), 4, ours);
+  expect(kept).toEqual({ asked: [], state: { c1: { done: true, kept: "t1" } } });
 });
 
 test("name-sync: a tab renamed to its program's name after this mod named it keeps that name (CAM-2593)", async () => {
