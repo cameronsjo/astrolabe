@@ -110,6 +110,7 @@ pub fn write_workspace() -> std::io::Result<()> {
     }
     std::fs::create_dir_all(mods_dir())?;
     write_if_changed(&dir.join("AGENTS.md"), AGENTS_MD)?;
+    write_if_changed(&dir.join("COMMANDS.md"), crate::fork::commands_sheet::COMMANDS_MD)?; // FORK(cheatsheet): the short action sheet beside the guide
     // Agents read AGENTS.md now; the pointer file we used to write goes (only ours).
     if std::fs::read_to_string(dir.join("CLAUDE.md")).is_ok_and(|s| s == "@AGENTS.md\n") {
         let _ = std::fs::remove_file(dir.join("CLAUDE.md"));
