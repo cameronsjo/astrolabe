@@ -11,7 +11,7 @@ const code = (value: string) => `\`${cell(value)}\``;
 export const SHEET_CAP = 8192;
 const ENDS_TERMINALS = /\bends? (?:\w+ ){0,3}terminals?\b/i;
 
-// The first sentence: up to a full stop outside brackets, backticks and quotes.
+// The first sentence: up to a full stop outside brackets and backticks.
 export function firstSentence(about: string, max = 50): string {
   let depth = 0, tick = false, end = about.length;
   for (let i = 0; i < about.length; i++) {
@@ -47,7 +47,7 @@ export function cheatSheet(commands: Command[]): string {
 
 Inspect: \`herdr-app ls\`, \`herdr-app status\`. Run: \`herdr-app do <action> --flag value\` or one JSON object, e.g. \`herdr-app do pane.split '{"direction":"right"}'\`.
 Unset targets mean the current selection. Args marked * are required. \`herdr-app commands\` prints this table as JSON with full descriptions; mods add actions it lacks.
-**ENDS TERMINALS** kills the programs running there: run only when the person asked.
+**ENDS TERMINALS** kills the programs running there: run only when the person asked. \`confirmed\` skips their confirmation prompt: pass it only after they said yes.
 Settings, layouts, keys and mods: read AGENTS.md beside this file.
 
 ${commands.map(line).join("\n")}

@@ -3,7 +3,7 @@
 
 Inspect: `herdr-app ls`, `herdr-app status`. Run: `herdr-app do <action> --flag value` or one JSON object, e.g. `herdr-app do pane.split '{"direction":"right"}'`.
 Unset targets mean the current selection. Args marked * are required. `herdr-app commands` prints this table as JSON with full descriptions; mods add actions it lacks.
-**ENDS TERMINALS** kills the programs running there: run only when the person asked.
+**ENDS TERMINALS** kills the programs running there: run only when the person asked. `confirmed` skips their confirmation prompt: pass it only after they said yes.
 Settings, layouts, keys and mods: read AGENTS.md beside this file.
 
 space.new name folder tab argv task machine focus - Make a space: its name…
