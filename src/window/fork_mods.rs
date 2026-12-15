@@ -22,7 +22,7 @@ use super::*;
 pub(super) const LINKS_WHERE_NAMED: &[&str] = &["astrolabe-doc"];
 
 /// The shipped fork mods that run in the background (`defaults/mods/<name>/`).
-pub(super) const BACKGROUND: &[&str] = &["open-folder", "space-groups", "name-sync", "auto-sort", "outside-agents", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-cost", "astrolabe-trouble", "astrolabe-asks"];
+pub(super) const BACKGROUND: &[&str] = &["open-folder", "space-groups", "name-sync", "auto-sort", "threads", "outside-agents", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-cost", "astrolabe-trouble", "astrolabe-asks"];
 
 /// Where a background copy lives in `AppWindow::copies`. No layout node has
 /// this id: layout ids are the layout file's, and they never hold a colon here.

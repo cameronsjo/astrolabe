@@ -110,7 +110,7 @@ function liveTitle(l) {
 // someone renamed to the program's name on purpose (`kept`: name-sync saw it, CAM-2593) does count.
 // Else the row names its own pane, so two agents sharing a tab read differently: the agent's
 // live title, else the tab's name.
-// named: a title the terminal carries as a label (`agent-title`, which herdr-threads sets for agents
+// named: a title the terminal carries as a label (`agent-title`, which the threads mod sets for agents
 // like Antigravity that never retitle their terminal); it beats the bare title ("agy").
 function paneLabel(a, tab, named, alone, kept = false) {
   const harness = !kept && tab?.name?.toLowerCase() === a.program?.name?.toLowerCase();
