@@ -7,8 +7,9 @@ export type Reference = { help: string; commands: Command[] };
 const cell = (value: string) => value.replaceAll("|", "\\|").replaceAll("\n", " ");
 const code = (value: string) => `\`${cell(value)}\``;
 // FORK(cheatsheet): the short sheet agents read to drive the window (CAM-3026).
+// The Rust test the_sheet_stays_short in src/fork/commands_sheet.rs repeats this cap; change both.
 export const SHEET_CAP = 8192;
-const ENDS_TERMINALS = /\bends? (?:\w+ ){0,3}terminals?\b|\bend with it\b/i;
+const ENDS_TERMINALS = /\bends? (?:\w+ ){0,3}terminals?\b/i;
 
 // The first sentence: up to a full stop outside brackets, backticks and quotes.
 export function firstSentence(about: string, max = 50): string {
@@ -23,14 +24,17 @@ export function firstSentence(about: string, max = 50): string {
   }
   const s = about.slice(0, end).replace(/\s+/g, " ").trim();
   if (s.length <= max) return s;
-  const cut = s.slice(0, max - 1);
-  return cut.slice(0, Math.max(cut.lastIndexOf(" "), 40)).replace(/[,;:(\s]+$/, "") + "…";
+  let cut = s.slice(0, max - 1);
+  cut = cut.slice(0, Math.max(cut.lastIndexOf(" "), 40));
+  // Never end on a half-open aside such as "(asks first": cut before it.
+  const open = cut.lastIndexOf("(");
+  if (open > 0 && cut.indexOf(")", open) === -1) cut = cut.slice(0, open);
+  return cut.replace(/[,;:(\s]+$/, "") + "…";
 }
 
 export function endsTerminals(c: Command): boolean {
-  return ENDS_TERMINALS.test(firstSentenceRaw(c.about));
+  return ENDS_TERMINALS.test(firstSentence(c.about, Infinity));
 }
-const firstSentenceRaw = (about: string) => firstSentence(about, Infinity);
 
 export function cheatSheet(commands: Command[]): string {
   const line = (c: Command) => {

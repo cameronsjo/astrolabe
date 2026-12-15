@@ -76,6 +76,7 @@ describe("cheat sheet", () => {
   test("first sentence ignores stops inside brackets and backticks, and shortens long ones", () => {
     expect(firstSentence("Do (a. b) then `c. d`. Next.")).toBe("Do (a. b) then `c. d`");
     expect(firstSentence("word ".repeat(40), 50).length).toBeLessThanOrEqual(50);
+    expect(firstSentence("Close a space and end its terminals (asks first unless confirmed is true)")).toBe("Close a space and end its terminals…");
   });
 
   // The shipped file against the command table in docs/commands.md, which docs-check keeps equal to the binary's table.

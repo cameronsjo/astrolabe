@@ -21,6 +21,7 @@ mod tests {
 
     #[test]
     fn the_sheet_stays_short() {
+        // Same cap as SHEET_CAP in scripts/docs.ts; change both.
         assert!(COMMANDS_MD.len() <= 8192, "defaults/COMMANDS.md is {} bytes", COMMANDS_MD.len());
     }
 }
