@@ -36,7 +36,7 @@ Run `scripts/fork/sync-upstream`; it is resumable, so re-run it after resolving 
 
 ## Building
 
-`vendor/ghostty` is a submodule (`git submodule update --init --depth 1 vendor/ghostty`) and needs Zig 0.16; set `ZIG` to its binary when the default `zig` is older. The TUI fork pinned 0.15.2, so its notes do not apply here.
+`just bootstrap` sets up a checkout (the `vendor/ghostty` submodule, CI's Rust and Zig, `just`); `just preflight` checks without installing, and the browser recipes run it first. `scripts/browser-dev-bundle` finds cargo and CI's Zig itself (`scripts/fork/toolchain.sh`); a bare `cargo build` or `just build` does not, so set `ZIG` to a Zig 0.16 binary there. The TUI fork pinned 0.15.2, so its notes do not apply here.
 
 `scripts/browser-dev-run` builds and runs the browser build in an isolated home; `scripts/browser-daily` switches the everyday app to it and back. Never stop or restart the running app or `herdr-core` from a session.
 

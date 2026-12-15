@@ -1,5 +1,5 @@
 // FORK(background-mods): the fork's own mods: the background ones (defaults/mods/open-folder,
-// space-groups, name-sync, auto-sort, outside-agents, needs-you), agents/fork.js, and browser-prototype, a browser block's page.
+// space-groups, name-sync, auto-sort, threads, outside-agents, needs-you), agents/fork.js, and browser-prototype, a browser block's page.
 // FORK(move): move-pane's tab ranking and its park, move and rollback steps.
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
@@ -862,6 +862,26 @@ test("name-sync: a tab called by its agent's program name gets the task's name",
   // Any other name stays.
   expect(looks(world("Claude Code work"), 2, { c1: { done: true } }).asked).toEqual([]);
   expect(looks({ ...world("Claude Code"), list: [bot("t1", "c1", { status: "done", title: "Prompt audit", program: { key: "codex", name: "Codex" } })] }, 2, { c1: { done: true } }).asked).toEqual([]);
+});
+
+test("name-sync: a tab called by its terminal's address gets the task's name", async () => {
+  const { looks } = await loadTasks();
+  const world = (tab: string) =>
+    ({ list: [bot("t1", "c1", { title: "Sploot render upgrades" })], all: [core("t1")], tabs: tabsOf({ id: "c1", name: tab, named: true }) });
+  // The app showed a terminal with no name and no known agent yet, and named its tab "t1".
+  expect(looks(world("t1"), 2, { c1: { done: true } }).asked).toEqual([{ id: "c1", name: "Sploot render upgrades" }]);
+  expect(looks(world("t1"), 2).asked).toEqual([{ id: "c1", name: "Sploot render upgrades" }]);
+  // A remote terminal's address, as its machine prefixes it.
+  const remote = { list: [bot("m5/t3", "m5/c1", { title: "Sploot render upgrades" })], all: [core("m5/t3")], tabs: tabsOf({ id: "m5/c1", name: "m5/t3", named: true }), hosts: ready(null, "m5") };
+  expect(looks(remote, 2, { "m5/c1": { done: true } }).asked).toEqual([{ id: "m5/c1", name: "Sploot render upgrades" }]);
+  // Another terminal's address is a name like any other: pinned, also when that terminal is in another tab.
+  expect(looks(world("t9"), 2, { c1: { done: true } }).asked).toEqual([]);
+  const elsewhere = { ...world("t2"), list: [bot("t1", "c1", { title: "Sploot render upgrades" }), bot("t2", "c2")], all: [core("t1"), core("t2")], tabs: tabsOf({ id: "c1", name: "t2", named: true }, { id: "c2", name: "Other", named: true }) };
+  expect(looks(elsewhere, 2, { c1: { done: true }, c2: { done: true } }).asked).toEqual([]);
+  // Renamed to its own address after this mod named it: the person's name, kept.
+  const ours = { c1: { done: true, owner: "t1", name: "Fix login", title: "Fix login" } };
+  const kept = looks(world("t1"), 4, ours);
+  expect(kept).toEqual({ asked: [], state: { c1: { done: true, kept: "t1" } } });
 });
 
 test("name-sync: a tab renamed to its program's name after this mod named it keeps that name (CAM-2593)", async () => {
@@ -6630,4 +6650,253 @@ test("auto-sort's off switch stops it, and preview moves nothing", async () => {
   await none.mod.command("preview");
   expect(none.notes.at(-1).body).toContain("No session sits outside");
   await expect(s.mod.command("sort")).rejects.toThrow("use preview, on or off");
+});
+
+// FORK(threads): repo, thread and agy title labels (the dotfiles herdr-threads script, in-app).
+const RULES = "# comment\nbroken\t([unclosed\ndesk\tdesk-ux\nhome\t^/w/home\nintake\tsecurity-intake";
+const thTerminal = (address: string, more: any = {}) => ({ address, state: "live", status: "working", name: null, title: "", labels: {}, foreground: { cwd: "/w/plain", pid: 1, name: "claude" }, ...more });
+// The mod against stand-in commands: "labels" are the hc label calls, "ran" every exec.
+async function threads(world: any, stored: Record<string, string> = {}) {
+  const labels: string[] = [], ran: any[] = [], notes: any[] = [];
+  const env = {
+    terminals: () => world.terminals, agents: () => world.agents ?? [], spaces: () => world.spaces ?? [],
+    home: () => "/h", appHome: () => "/h/.config/herdr-app/",
+    readTextFile: async (path: string) => (path === "/h/.config/herdr-app/threads.rules" ? world.rules ?? null : null),
+    exec: async (cmd: string, args: string[], opts: any) => {
+      ran.push([cmd, ...args]);
+      if (cmd === "git") {
+        if (!(opts.cwd in (world.git ?? {}))) throw new Error("no such folder");
+        const common = world.git[opts.cwd];
+        if (common === "broken") return { code: 128, stdout: "", stderr: "fatal: detected dubious ownership in repository" };
+        return common ? { code: 0, stdout: common + "\n", stderr: "" } : { code: 128, stdout: "", stderr: "fatal: not a git repository (or any of the parent directories): .git" };
+      }
+      if (world.noTools && cmd !== "git") throw new Error(cmd + ": not installed");
+      if (cmd === "lsof") return { code: 0, stdout: world.lsof?.[args[1]] ?? "", stderr: "" };
+      if (cmd.endsWith("sqlite3")) return { code: 0, stdout: world.sqlite ?? "", stderr: "" };
+      throw new Error("unexpected " + cmd);
+    },
+    hc: async (args: string[]) => {
+      if (args[0] === "label") {
+        if (world.closed?.includes(args[1])) {
+          world.terminals = world.terminals.filter((t: any) => t.address !== args[1]);
+          return { code: 1, stdout: "", stderr: "no such terminal" };
+        }
+        labels.push(args.slice(1).join(" "));
+        // As the core does it: the label shows in the next list.
+        const [key, ...value] = args[2].split("=");
+        world.terminals = world.terminals.map((t: any) => (t.address === args[1] ? { ...t, labels: { ...t.labels, [key]: value.join("=") } } : t));
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      if (args[0] === "get") return world.get?.[args[1]] ?? { code: 1, stdout: "", stderr: "no such terminal" };
+      throw new Error("unexpected hc " + args.join(" "));
+    },
+    notify: (n: any) => notes.push(n), checking: () => false, nextCommand: () => new Promise(() => {}),
+    localStorage: { getItem: (k: string) => stored[k] ?? null, setItem: (k: string, v: string) => { stored[k] = v; } },
+  };
+  const { Threads } = await load("threads", ["Threads"], env);
+  const mod = new Threads();
+  mod.init({}, { timer: { every: () => {}, after: () => {} }, spawn: () => {} });
+  const look = async () => { await mod.tick(); };
+  return { mod, look, labels, ran, notes, stored };
+}
+
+test("threads picks the first rule matching the title, then the tab, then the folder, glyphs stripped", async () => {
+  const { parseRules, matchThread, stripLead, tabOf, plan } = await load("threads", ["parseRules", "matchThread", "stripLead", "tabOf", "plan"]);
+  const { rules, bad } = parseRules(RULES);
+  expect(rules.map((r: any) => r.thread)).toEqual(["desk", "home", "intake"]);
+  expect(bad.map((b: any) => b.thread)).toEqual(["broken"]);
+  expect(stripLead("✳ desk-ux-fix")).toBe("desk-ux-fix");
+  expect(stripLead("⠂ 42 things")).toBe("42 things");
+  expect(tabOf("Space / A / b")).toBe("A / b");
+  expect(tabOf("plain")).toBe("plain");
+  // The title beats the tab, case-insensitively, and the first rule wins.
+  expect(matchThread(rules, ["DESK-UX and security-intake", "security-intake"])).toBe("desk");
+  const project = (seen: any, labels = {}, relabel = false) => plan(labels, { cwd: "", ...seen }, rules, relabel).find((p: any) => p[0] === "project")?.[1] ?? null;
+  expect(project({ title: "✳ desk-ux-fix", where: "sp / security-intake-tab" })).toBe("desk");
+  expect(project({ title: "Claude Code", where: "sp / security-intake-tab" })).toBe("intake");
+  // ^ binds to the start of the folder, once the glyph-stripped title and the tab match nothing.
+  expect(project({ title: "misc", where: "sp / y", cwd: "/w/home/x" })).toBe("home");
+  expect(project({ title: "misc", where: "sp / y", cwd: "/w/other" })).toBeNull();
+  // An empty title falls back to the tab, so a ^ rule can bind to the tab's start.
+  expect(matchThread(parseRules("t\t^tabby").rules, [stripLead("✳ ") || tabOf("sp / tabby"), tabOf("sp / tabby"), ""])).toBe("t");
+});
+
+test("threads keeps a project label, and relabel replaces it only when a rule matches", async () => {
+  const { parseRules, plan } = await load("threads", ["parseRules", "plan"]);
+  const { rules } = parseRules(RULES);
+  const seen = { title: "security-intake batch", where: "sp / x", cwd: "" };
+  expect(plan({ project: "mine" }, seen, rules, false)).toEqual([]);
+  expect(plan({ project: "mine" }, seen, rules, true)).toEqual([["project", "intake"]]);
+  expect(plan({ project: "mine" }, { ...seen, title: "nothing" }, rules, true)).toEqual([]);
+  expect(plan({ project: "intake" }, seen, rules, true)).toEqual([]);
+});
+
+test("threads names a worktree's main repo, a plain folder by name, and writes only a change", async () => {
+  const { repoName } = await load("threads", ["repoName"]);
+  expect(repoName("/w/wt/feature-x", "/w/repos/alpha/.git")).toBe("alpha");
+  expect(repoName("/w/repos/alpha/sub", "/w/repos/alpha/.git/")).toBe("alpha");
+  expect(repoName("/w/plain/misc", null)).toBe("misc");
+  // A bare repo's common dir is the repo itself: the folder's name stands.
+  expect(repoName("/w/bare.git", "/w/bare.git")).toBe("bare.git");
+  const world: any = {
+    rules: RULES,
+    git: { "/w/wt/feature-x": "/w/repos/alpha/.git", "/w/plain/misc": null, "/w/repos/alpha": "/w/repos/alpha/.git" },
+    terminals: [
+      thTerminal("t1", { foreground: { cwd: "/w/wt/feature-x", pid: 1, name: "claude" } }),
+      thTerminal("t2", { foreground: { cwd: "/w/plain/misc", pid: 2, name: "claude" } }),
+      thTerminal("t3", { labels: { repo: "alpha" }, foreground: { cwd: "/w/repos/alpha", pid: 3, name: "claude" } }),
+      thTerminal("t4", { foreground: { cwd: "/w/gone", pid: 4, name: "claude" } }),
+    ],
+  };
+  const s = await threads(world);
+  await s.look();
+  expect(s.labels).toEqual(["t1 repo=alpha", "t2 repo=misc"]);
+  // The next look asks git nothing new: the folders are cached.
+  const gits = s.ran.filter((r) => r[0] === "git").length;
+  await s.look();
+  expect(s.ran.filter((r) => r[0] === "git").length).toBe(gits);
+  expect(s.ran.find((r) => r[0] === "git")).toEqual(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", "/w/wt/feature-x", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+});
+
+test("threads writes no repo when git fails for another reason, and asks again next look", async () => {
+  const world: any = { git: { "/w/odd": "broken" }, terminals: [thTerminal("t1", { labels: { repo: "alpha" }, foreground: { cwd: "/w/odd", pid: 1, name: "claude" } })] };
+  const s = await threads(world);
+  await s.look();
+  await s.look();
+  expect(s.labels).toEqual([]);
+  expect(s.ran.filter((r) => r[0] === "git").length).toBe(2);
+});
+
+test("threads leaves the thread for the look after the one that writes repo, so auto-sort can move the session", async () => {
+  const world: any = { rules: RULES, git: { "/w/plain": null }, terminals: [thTerminal("t1", { title: "desk-ux" })] };
+  const s = await threads(world);
+  await s.look();
+  expect(s.labels).toEqual(["t1 repo=plain"]);
+  await s.look();
+  expect(s.labels).toEqual(["t1 repo=plain", "t1 project=desk"]);
+  // A folder name is written on one line, like a title.
+  const { plan } = await load("threads", ["plan"]);
+  expect(plan({}, { repo: "a\x07b\nc", cwd: "" }, [], false)).toEqual([["repo", "a b c"]]);
+});
+
+test("threads drops a tick while a look is still running", async () => {
+  let release: () => void = () => {};
+  const world: any = { git: { "/w/plain": null }, terminals: [thTerminal("t1")] };
+  const s = await threads(world);
+  const slow = new Promise<void>((done) => { release = done; });
+  const pass = s.mod.pass.bind(s.mod);
+  let passes = 0;
+  s.mod.pass = async (o: any) => { passes += 1; await slow; return pass(o); };
+  const first = s.mod.tick();
+  await s.mod.tick();
+  await s.mod.tick();
+  release();
+  await first;
+  expect(passes).toBe(1);
+  await s.mod.tick();
+  expect(passes).toBe(2);
+});
+
+test("threads reports a bad regex once, and labels repos with no rules file", async () => {
+  const world: any = { rules: RULES, git: { "/w/plain": null }, terminals: [thTerminal("t1", { title: "desk-ux" })] };
+  const s = await threads(world);
+  await s.look();
+  await s.look();
+  expect(s.notes.length).toBe(1);
+  expect(s.notes[0].body).toContain("broken: ([unclosed");
+  expect(s.notes[0].level).toBe("warning");
+  expect(s.labels).toEqual(["t1 repo=plain", "t1 project=desk"]);
+  const none = await threads({ git: { "/w/plain": null }, terminals: [thTerminal("t1", { title: "desk-ux" })] });
+  await none.look();
+  expect(none.labels).toEqual(["t1 repo=plain"]);
+  expect(none.notes).toEqual([]);
+});
+
+test("threads titles an agy agent from its conversation, and only a uuid reaches sqlite3", async () => {
+  const { agyId, agySql } = await load("threads", ["agyId", "agySql"]);
+  const id = "aaaaaaaa-1111-2222-3333-444444444444";
+  expect(agyId("agy 9 cam 12u REG 1,2 0 99 /x/presence/" + id)).toBe(id);
+  expect(agyId("/x/presence/'; drop table conversation_summaries; --")).toBeNull();
+  expect(agyId("/x/presence/AAAAAAAA-1111-2222-3333-444444444444")).toBeNull();
+  expect(() => agySql("x' or '1'='1")).toThrow();
+  const agy = (pid: number) => ({ foreground: { cwd: "/w/plain", pid, name: "agy" }, title: "agy", labels: { repo: "plain", where: "sp / agy" } });
+  const world: any = {
+    rules: "ci\thomelab ci", git: { "/w/plain": null },
+    lsof: { "9": "/x/presence/" + id, "10": "/x/presence/'; select 1; --aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+    sqlite: "Homelab CI Cleanup\n",
+    terminals: [thTerminal("t9", agy(9)), thTerminal("t10", agy(10))],
+  };
+  const s = await threads(world);
+  await s.look();
+  expect(s.labels).toEqual(["t9 agent-title=Homelab CI Cleanup", "t9 project=ci"]);
+  const sql = s.ran.filter((r) => r[0].endsWith("sqlite3"));
+  expect(sql.length).toBe(1);
+  expect(sql[0].slice(1, 3)).toEqual(["-readonly", "/h/.gemini/antigravity-cli/conversation_summaries.db"]);
+  expect(sql[0][3]).toContain("conversation_id = '" + id + "'");
+  // No Homebrew sqlite3 or lsof: no title, no error.
+  const missing = await threads({ ...world, noTools: true, terminals: [thTerminal("t9", agy(9))] });
+  await missing.look();
+  expect(missing.labels).toEqual([]);
+  expect(missing.ran.map((r) => r[0])).toEqual(["git", "lsof"]);
+  // An untitled conversation with no preview: no label.
+  const blank = await threads({ ...world, sqlite: "", terminals: [thTerminal("t9", agy(9))] });
+  await blank.look();
+  expect(blank.labels).toEqual([]);
+});
+
+test("threads' off switch stops writes, preview writes nothing, and remote or closed terminals are skipped", async () => {
+  const world: any = {
+    rules: RULES, git: { "/w/plain": null },
+    spaces: [{ id: "here", machine: null }, { id: "far", machine: "vps" }],
+    agents: [{ address: "t1", space: "here" }, { address: "t2", space: "far" }],
+    terminals: [
+      thTerminal("t1", { title: "desk-ux" }),
+      thTerminal("t2", { title: "desk-ux" }),
+      thTerminal("vps/t3", { title: "desk-ux" }),
+      thTerminal("t4", { title: "desk-ux", state: "finished" }),
+      thTerminal("t5", { title: "desk-ux", status: null, name: null }),
+      // No foreground in the app's record and gone by "hc get": skipped.
+      thTerminal("t6", { title: "desk-ux", foreground: undefined }),
+    ],
+  };
+  const s = await threads(world);
+  await s.mod.command("preview");
+  expect(s.labels).toEqual([]);
+  expect(s.notes.at(-1).body).toContain("t1: repo=plain");
+  // The thread waits for the look after repo is written.
+  expect(s.notes.at(-1).body).not.toContain("project=");
+  expect(s.notes.at(-1).body).not.toContain("t2");
+  expect(s.notes.at(-1).body).not.toContain("t6");
+  await s.mod.command("off");
+  await s.look();
+  expect(s.labels).toEqual([]);
+  await s.mod.command("on");
+  await s.look();
+  await s.look();
+  expect(s.labels).toEqual(["t1 repo=plain", "t1 project=desk"]);
+  // A terminal that closed mid-look: its label fails and the rest go on.
+  const closing = await threads({ ...world, closed: ["t1"], terminals: [thTerminal("t1", { title: "desk-ux" }), thTerminal("t7", { title: "desk-ux" })] });
+  await closing.look();
+  await closing.look();
+  expect(closing.labels).toEqual(["t7 repo=plain", "t7 project=desk"]);
+  // The record has no foreground yet: "hc get" supplies it.
+  const got = await threads({ ...world, get: { t8: { code: 0, stdout: JSON.stringify({ foreground: { cwd: "/w/plain", pid: 8, name: "claude" } }), stderr: "" } }, terminals: [thTerminal("t8", { foreground: undefined })] });
+  await got.look();
+  expect(got.labels).toEqual(["t8 repo=plain"]);
+});
+
+test("threads relabel overwrites project labels a rule matches and keeps the rest", async () => {
+  const world: any = {
+    rules: RULES, git: { "/w/plain": null },
+    terminals: [
+      thTerminal("t1", { title: "security-intake batch", labels: { repo: "plain", project: "mine" } }),
+      thTerminal("t2", { title: "nothing", labels: { repo: "plain", project: "mine" } }),
+    ],
+  };
+  const s = await threads(world);
+  await s.look();
+  expect(s.labels).toEqual([]);
+  await s.mod.command("relabel");
+  expect(s.labels).toEqual(["t1 project=intake"]);
+  expect(s.notes.at(-1).body).toContain("Relabeled 1 agent");
 });

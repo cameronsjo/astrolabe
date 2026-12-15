@@ -26,6 +26,11 @@ set -euo pipefail
 
 [[ $(uname -s) == Darwin ]] || { echo 'browser-dev-bundle: macOS only' >&2; exit 1; }
 cd "$(dirname "$0")/.."
+# FORK(bootstrap): cargo and CI's Zig, found as `just bootstrap` finds them, so a
+# shell without ~/.cargo/bin or with another default zig still builds.
+# shellcheck source=scripts/fork/toolchain.sh
+. scripts/fork/toolchain.sh
+herdr_toolchain_setup || exit 2
 
 profile=debug
 engine=browser
