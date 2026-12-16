@@ -51,7 +51,10 @@ jobs:
       # One group per commit: a later push never cancels or replaces this build.
       group: fork-mac-build-compile-${{ github.sha }}
       cancel-in-progress: false
-    runs-on: macos-15
+    # macOS 26: Xcode 26's actool, which scripts/fork/glass-icon needs for the
+    # Liquid Glass icon, does not run on macOS 15 (dyld: missing CoreMedia
+    # symbol). The app still targets LSMinimumSystemVersion 13.3.
+    runs-on: macos-26
     # Release takes longer than the ~25 min debug build did; room for a cold build.
     timeout-minutes: 90
     outputs:
@@ -82,6 +85,11 @@ jobs:
           set -euo pipefail
           version=$(scripts/fork/stamp-version "$GITHUB_RUN_NUMBER")
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Xcode 26 ships the Metal compiler as a separate component; gpui's
+      # build.rs runs `xcrun metal`. Run it the same way (a lookup alone can
+      # succeed without the compiler) and fetch it only if that fails.
+      - name: Make sure the Metal compiler is there
+        run: xcrun metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
       # Release profile: a debug build turns debug-only checks (objc2's message
       # checks, integer overflow, debug_assert!) into panics, and a panic on the
       # main thread stops the app (herdr-app#397). Tests keep those checks.
