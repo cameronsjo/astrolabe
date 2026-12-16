@@ -2051,7 +2051,11 @@ test("astrolabe layout sits on the one-row frame", async () => {
   // Root options: no sidebar_button (its Hide would hide the Asks row, where relay approvals show) and no helpers.
   // The tab row's chips each have a switch that defaults on; the tab row reads them, no node changes.
   const chips = ["web", "doc", "diff", "files", "queue", "timeline", "cost"].map((k) => `chip_${k}`);
-  expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "desktop_notices", "pane_gaps", "space_marks", "toast_max", "toast_on_finish", "toast_position", "update_line"].sort());
+  expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "desktop_notices", "pane_gaps", "parked_auto_end", "space_marks", "toast_max", "toast_on_finish", "toast_position", "update_line"].sort());
+  // FORK(parked-end): the parked-end mod reads parked_auto_end (hours) itself; 4 h by default.
+  expect(doc.options.parked_auto_end).toMatchObject({ kind: "choice", default: "4" });
+  expect(doc.options.parked_auto_end.choices.map((c: { value: string }) => c.value)).toEqual(["off", "1", "4", "24"]);
+  expect(doc.options.parked_auto_end.set).toBeUndefined();
   // "Updated to" goes to the sidebar's foot (astrolabe-agents update.js), not the frame's pill.
   expect(doc.options.update_line).toMatchObject({ kind: "switch", default: true });
   // The window reads toast_position itself (src/window/fork_toasts.rs): no node changes, top center by default.
@@ -3898,7 +3902,134 @@ test("astrolabe-agents tree.js: parkedCount counts what the parked list shows", 
   const { parked } = await load("parked", ["parked"], env);
   expect(parkedCount(terminals, panes)).toBe(parked().length);
   expect(parkedCount(terminals, panes)).toBe(3);
+  // FORK(parked-end): End warns about sub-agents only on a row that has them.
+  expect(parked().map((r: { id: string; kids: boolean }) => [r.id, r.kids])).toEqual([["t2", false], ["t5", false], ["t6", false]]);
+  const { parked: withKid } = await load("parked", ["parked"], { ...env, panes: () => [] });
+  expect(withKid().find((r: { id: string }) => r.id === "t1").kids).toBe(true);
   expect(parkedCount([], [])).toBe(0);
+});
+
+// FORK(parked-end): auto-end for parked shells, and End in the parked list.
+test("parked-end: a parked idle shell ends once its time is up; agents, programs, parents, pinned and shown ones never do", async () => {
+  const { plan, limitMs } = await load("parked-end", ["plan", "limitMs"]);
+  const H = 3_600_000;
+  expect(limitMs({ parked_auto_end: "4" })).toBe(4 * H);
+  expect(limitMs({ parked_auto_end: "off" })).toBeNull();
+  expect(limitMs({})).toBeNull();
+  expect(limitMs(undefined)).toBeNull();
+  const sh = { key: "shell", shell: true, agent: false };
+
+  const terminals = [
+    { address: "t1", state: "live", pid: 11, status: null, program: sh, foreground: { pid: 11, argv: ["-zsh"] } },
+    { address: "t2", state: "live", pid: 12, status: null, program: sh, foreground: { pid: 12, argv: ["-zsh"] } },
+    { address: "t3", state: "live", pid: 13, status: "idle", program: { key: "claude", shell: false, agent: true } },
+    { address: "t4", state: "live", pid: 14, parent: "t3", program: sh, foreground: { pid: 14, argv: ["-zsh"] } },
+    { address: "t5", state: "live", pid: 15, labels: { "herdr.pinned": "1" }, program: sh, foreground: { pid: 15, argv: ["-zsh"] } },
+    { address: "vps/t6", state: "live", pid: 16, program: sh, foreground: { pid: 16, argv: ["-zsh"] } },
+    { address: "t7", state: "finished", pid: 17, program: sh, foreground: { pid: 17, argv: ["-zsh"] } },
+    { address: "t8", state: "live", pid: 18, program: sh, foreground: { pid: 18, argv: ["-zsh"] } },
+    // A dev server, an editor, an agent CLI that hasn't reported: not the shell itself.
+    { address: "t9", state: "live", pid: 19, status: null, program: { key: "vite", shell: false, agent: false } },
+    { address: "t10", state: "live", pid: 20, status: null },
+    // A script, a -c command, and a subshell (a fork of the shell, another pid): running, not idle.
+    { address: "t16", state: "live", pid: 26, status: null, program: sh, foreground: { pid: 26, argv: ["bash", "deploy.sh"] } },
+    { address: "t17", state: "live", pid: 27, status: null, program: sh, foreground: { pid: 27, argv: ["sh", "-c", "make; make test"] } },
+    { address: "t18", state: "live", pid: 28, status: null, program: sh, foreground: { pid: 99, argv: ["-zsh"] } },
+    // Interactive flags are still a prompt; a long flag carrying a command is not.
+    { address: "t19", state: "live", pid: 29, status: null, program: sh, foreground: { pid: 29, argv: ["zsh", "-i"] } },
+    { address: "t20", state: "live", pid: 30, status: null, program: sh, foreground: { pid: 30, argv: ["bash", "--login"] } },
+    { address: "t21", state: "live", pid: 31, status: null, program: sh, foreground: { pid: 31, argv: ["fish", "--command=npm run dev"] } },
+    { address: "t22", state: "live", pid: 32, status: null, program: sh, foreground: { pid: 32, argv: ["zsh", "-lic", "x"] } },
+    // Core sent no foreground process: the shell can't be told from what runs in it.
+    { address: "t15", state: "live", pid: 25, status: null, program: sh },
+    // A shell with a sub-agent: ending it would end the sub-agent too.
+    { address: "t11", state: "live", pid: 21, status: null, program: sh, foreground: { pid: 21, argv: ["-zsh"] } },
+    { address: "t12", state: "live", pid: 22, status: "working", parent: "t11", program: sh, foreground: { pid: 22, argv: ["-zsh"] } },
+    // Shown as a replacement in a pane, and focused in a layout block.
+    { address: "t13", state: "live", pid: 23, status: null, program: sh, foreground: { pid: 23, argv: ["-zsh"] } },
+    { address: "t14", state: "live", pid: 24, status: null, program: sh, foreground: { pid: 24, argv: ["-zsh"] } },
+  ];
+  const panes = [{ pane: "p1", terminal: "t8" }];
+  const focus = { terminal: "t14", shown: "t13" };
+  // First look: every parked idle shell starts its clock now; nothing ends.
+  const first = plan(terminals, panes, {}, 4 * H, 1000, focus);
+  expect(first).toEqual({ since: { t1: { at: 1000, pid: 11 }, t2: { at: 1000, pid: 12 }, t19: { at: 1000, pid: 29 }, t20: { at: 1000, pid: 30 } }, end: [], parked: ["t1", "t2", "t19", "t20"] });
+  // Four hours on: both end, and their clocks go.
+  expect(plan(terminals, panes, first.since, 4 * H, 1000 + 4 * H, focus)).toEqual({ since: {}, end: ["t1", "t2", "t19", "t20"], parked: ["t1", "t2", "t19", "t20"] });
+  // Only one the last look also found parked may end; the other keeps its clock.
+  expect(plan(terminals, panes, first.since, 4 * H, 1000 + 4 * H, focus, new Set(["t2"]))).toEqual({ since: { t1: { at: 1000, pid: 11 }, t19: { at: 1000, pid: 29 }, t20: { at: 1000, pid: 30 } }, end: ["t2"], parked: ["t1", "t2", "t19", "t20"] });
+  // A new process behind the same id (a new core reused t2) starts a fresh clock.
+  const reused = terminals.map((t) => (t.address === "t2" ? { ...t, pid: 99, foreground: { pid: 99, argv: ["-zsh"] } } : t));
+  expect(plan(reused, panes, first.since, 4 * H, 1000 + 4 * H, focus)).toEqual({ since: { t2: { at: 1000 + 4 * H, pid: 99 } }, end: ["t1", "t19", "t20"], parked: ["t1", "t2", "t19", "t20"] });
+  // Given a pane, its clock goes; parked again, it starts over.
+  expect(plan(terminals, [...panes, { pane: "p2", terminal: "t1" }], first.since, 4 * H, 2000, focus).since).toEqual({ t2: { at: 1000, pid: 12 }, t19: { at: 1000, pid: 29 }, t20: { at: 1000, pid: 30 } });
+  // Off: no clocks, nothing ends.
+  expect(plan(terminals, panes, first.since, null, 1000 + 9 * H)).toEqual({ since: {}, end: [], parked: [] });
+});
+
+test("parked-end: a look drops a clock before ending it, so a second window's copy never ends it again", async () => {
+  const store: Record<string, unknown> = { "parked-end.since": { t1: { at: 0, pid: 1 } } };
+  const calls: unknown[] = [];
+  let live = true;
+  const env = {
+    terminals: () => (live ? [{ address: "t1", state: "live", pid: 1, status: null, name: "scratch", program: { shell: true, agent: false }, foreground: { pid: 1, argv: ["bash"] } }] : []),
+    panes: () => [],
+    focused: () => null,
+    notify: (n: unknown) => { calls.push(["notify", n]); },
+    layoutOptions: () => ({ parked_auto_end: "1" }),
+    run: (name: string, args: unknown) => { calls.push([name, args, store["parked-end.since"]]); },
+    shared: (k: string) => store[k],
+    setShared: (k: string, v: unknown) => { store[k] = v; },
+    checking: () => false,
+    Date: { now: () => 2 * 3_600_000 },
+  };
+  const { ParkedEnd } = await load("parked-end", ["ParkedEnd"], env);
+  const a = new ParkedEnd(), b = new ParkedEnd();
+  a.init({}, { timer: { every: () => {} } });
+  b.init({}, { timer: { every: () => {} } });
+  // A copy's first look never ends anything: the clock may be from before a restart.
+  a.tick();
+  expect(calls).toEqual([]);
+  a.tick();
+  // A notice says who ended it, then the kill, with the clock already gone.
+  expect(calls).toEqual([
+    ["notify", { title: "Parked", body: "Ended scratch (t1): an idle shell parked for 1 h.", level: "info" }],
+    ["terminal.kill", { terminal: "t1" }, {}],
+  ]);
+  // The other window looks before the kill lands: no clock, so it starts one and ends nothing.
+  b.tick();
+  b.tick();
+  expect(calls.length).toBe(2);
+  live = false;
+  b.tick();
+  expect(store["parked-end.since"]).toEqual({});
+});
+
+test("parked: End arms on the first press and ends on the second; the time left reads parked-end's clock", async () => {
+  const runs: unknown[] = [];
+  const { Parked, limitMs, endsIn } = await load("parked", ["Parked", "limitMs", "endsIn"], { run: (...a: unknown[]) => runs.push(a), checking: () => true });
+  const { limitMs: theirs } = await load("parked-end", ["limitMs"]);
+  for (const v of ["off", "1", "4", "24", undefined, "x", "0"]) expect(limitMs({ parked_auto_end: v })).toBe(theirs({ parked_auto_end: v }));
+  const H = 3_600_000;
+  expect(endsIn({ at: 0 }, 4 * H, 20 * 60_000)).toBe("ends in 3h 40m");
+  expect(endsIn({ at: 0 }, 4 * H, 4 * H - 12 * 60_000)).toBe("ends in 12m");
+  expect(endsIn({ at: 0 }, 4 * H, 5 * H)).toBe("ends soon");
+  expect(endsIn(undefined, 4 * H, 0)).toBeNull();
+  expect(endsIn({ at: 0 }, null, 0)).toBeNull();
+  const timers: ((cx: unknown) => void)[] = [];
+  const cx = { notify: () => {}, timer: { after: (_ms: number, f: (cx: unknown) => void) => timers.push(f) } };
+  const view = Object.assign(new Parked(), { armed: null, gen: 0 });
+  view.end({ id: "t9", label: "zsh" }, cx);
+  expect(runs).toEqual([]);
+  expect(view.armed?.id).toBe("t9");
+  view.end({ id: "t9", label: "zsh" }, cx);
+  expect(runs).toEqual([["terminal.kill", { terminal: "t9" }]]);
+  // Armed and left alone: after 3 s it disarms.
+  view.end({ id: "t7", label: "bun dev" }, cx);
+  timers[timers.length - 1](cx);
+  expect(view.armed).toBeNull();
+  view.end({ id: "t7", label: "bun dev" }, cx);
+  expect(runs.length).toBe(1);
 });
 
 test("astrolabe-agents tree.js: its palette and strong colors are sheet-side's, and colors are kept the same way", async () => {

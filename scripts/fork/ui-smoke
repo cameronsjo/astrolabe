@@ -201,6 +201,16 @@ for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"
 step tab-overflow
 step settings app.settings
 close_overlays
+# FORK(parked-end): park a plain shell, open the Parked list, and arm End on it (Backspace).
+setup tab.new "{\"name\":\"scratch\",\"folder\":\"$beta\",\"argv\":[\"bash\"]}"
+setup mod.open '{"name":"park-pane"}'
+sleep 2
+step parked-list mod.open '{"name":"parked"}'
+# The arm lasts 3 s and CI's settle is 3 s: shoot this one sooner.
+settle_was=$settle; settle=1
+step parked-end-armed - key BackSpace
+settle=$settle_was
+close_overlays
 # The chat pane (no relay socket in CI, so it shows its frame: header, empty timeline, composer).
 step chat-pane tab.new '{"mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'
 # The Timeline pane beside a Claude stand-in whose `transcript_path` label names a fixture transcript.

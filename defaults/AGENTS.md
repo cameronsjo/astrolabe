@@ -1322,6 +1322,12 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   detail, which reads the item with `forgectl desk status` and can Skip it on a click; it has
   no Run, and no mod may pass `desk run` to `exec` (forgectl ADR-0016)). Its block copy, the
   sidebar's Asks row, reads no commands.
+  `parked-end` (no commands) ends a parked idle shell (core's foreground process is the
+  terminal's own, a shell with flags only, no `-c` or script; a job left in its background ends with it; no agent status, no parent, no sub-agents, not pinned, not focused or shown in
+  a pane) once it has been parked for the layout option `parked_auto_end`
+  (hours; the astrolabe layout offers Off, 1 h, 4 h and 1 day, default 4; a layout without
+  it ends nothing), with a notice naming each one. Its clocks are shared `parked-end.since`
+  (`{<terminal>: {at, pid}}`).
   Run the commands with `herdr-app do <mod>.<command>`, `run(...)` or a `keys.json`
   binding. Herdr restores a deleted shipped mod at start. Only the shipped folders run
   this way: a `mod.clone` copy runs where a layout block names it. Don't also name one
@@ -1372,8 +1378,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `herdr-app do terminal.keep --terminal <t> --place tab`.
 - Park a pane: `"cmd-w": "mod.open:park-pane"` takes the focused terminal's pane away while it
   keeps running (the toast's Undo keeps it again; a mod or browser pane just closes), and
-  `"cmd-shift-t": "mod.open:parked"` lists parked terminals to give one a pane again. No keys
-  are bound by default.
+  `"cmd-shift-t": "mod.open:parked"` lists parked terminals to give one a pane again; End on the
+  selected row (or Backspace), pressed twice, ends it with `terminal.kill`. No keys are bound by default.
 <!-- FORK(astrolabe-capture): the Capture box, in one block. -->
 - Capture a thought: `mod.open:astrolabe-capture` (`cmd-shift-k` on macOS, `ctrl-shift-i`
   elsewhere, in a new or unedited `keys.json`; also in the palette) opens a box that files one
