@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="ar-halo" cx="0.5" cy="0.62" r="0.5"><stop offset="0" stop-color="#e2d3b0" stop-opacity="0.95"/><stop offset="0.3333" stop-color="#c4808a" stop-opacity="0.6"/><stop offset="0.6667" stop-color="#b095e0" stop-opacity="0.35"/><stop offset="1" stop-color="#b8cad4" stop-opacity="0"/></radialGradient>
+    <linearGradient id="ar-spill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e2d3b0" stop-opacity="0.6"/><stop offset="0.3333" stop-color="#c4808a" stop-opacity="0.4"/><stop offset="0.6667" stop-color="#b095e0" stop-opacity="0.22"/><stop offset="1" stop-color="#b8cad4" stop-opacity="0"/></linearGradient>
+    <filter id="ar-soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="28"/></filter>
+  </defs>
+  <ellipse cx="512" cy="689.4" rx="485" ry="441.35" fill="url(#ar-halo)" filter="url(#ar-soft)"/>
+</svg>
