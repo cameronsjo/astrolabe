@@ -1,0 +1,107 @@
+{
+  "color-space-for-untagged-svg-colors": "display-p3",
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.12941,0.12157,0.19608,1.00000",
+      "srgb:0.16078,0.17255,0.20000,1.00000"
+    ]
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "accent.svg",
+          "name": "Accent"
+        }
+      ],
+      "lighting": "individual",
+      "name": "Accent",
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.4
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "glyph-light.svg",
+          "name": "Glyph light"
+        },
+        {
+          "glass": true,
+          "image-name": "glyph.svg",
+          "name": "Glyph"
+        },
+        {
+          "glass": true,
+          "image-name": "glyph-back.svg",
+          "name": "Glyph back"
+        }
+      ],
+      "lighting": "individual",
+      "name": "Glyph",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.45
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "focal.svg",
+          "name": "Focal glow"
+        }
+      ],
+      "lighting": "individual",
+      "name": "Focal glow",
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "stars.svg",
+          "name": "Stars"
+        },
+        {
+          "glass": false,
+          "image-name": "sky-light.svg",
+          "name": "Sky light"
+        }
+      ],
+      "lighting": "individual",
+      "name": "Sky",
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
