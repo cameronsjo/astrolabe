@@ -21,20 +21,24 @@ function stub(name: string, body: string) {
 }
 
 // xcrun that reports actool `major` and, on --compile, writes Assets.car unless told not to.
-function xcrun(major: number, writeCar = true) {
+function xcrun(major: number, writeCar = true, failCompile = false) {
   stub("xcrun", `
+echo "DEVELOPER_DIR=\${DEVELOPER_DIR-<unset>}" >> "${log}"
 shift
 for a in "$@"; do
   if [ "$a" = "--version" ]; then printf '/* com.apple.actool.version */\\nbundle-version: 24411\\nshort-bundle-version: ${major}.1\\n'; exit 0; fi
 done
 echo "actool $*" >> "${log}"
+${failCompile ? `echo "actool: boom" >&2; exit 1` : ""}
 ${writeCar ? `while [ $# -gt 0 ]; do if [ "$1" = "--compile" ]; then echo car > "$2/Assets.car"; fi; shift; done` : ""}
 exit 0`);
 }
 
-function run() {
-  const plistbuddy = stub("PlistBuddy", `echo "plist $*" >> "${log}"`);
-  return Bun.spawnSync([SCRIPT, app], {
+function run(opts: { appArg?: string; cwd?: string; failAdd?: boolean } = {}) {
+  const plistbuddy = stub("PlistBuddy", `echo "plist $*" >> "${log}"
+${opts.failAdd ? `case "$*" in *Add*) exit 1 ;; esac` : ""}`);
+  return Bun.spawnSync([SCRIPT, opts.appArg ?? app], {
+    cwd: opts.cwd,
     env: { PATH: `${join(dir, "bin")}:/usr/bin:/bin`, PLISTBUDDY: plistbuddy, HOME: dir },
     stdout: "pipe",
     stderr: "pipe",
@@ -83,6 +87,40 @@ describe.skipIf(skip)("glass-icon", () => {
   test("a path that is not an app bundle is refused", () => {
     xcrun(26);
     rmSync(join(app, "Contents/Info.plist"));
-    expect(run().exitCode).toBe(2);
+    const r = run();
+    expect(r.exitCode).toBe(2);
+    expect(r.stderr.toString()).toContain("is not an app bundle");
+  });
+
+  test("a relative app path still works after the script changes directory", () => {
+    xcrun(26);
+    const r = run({ appArg: "Test.app", cwd: dir });
+    expect(r.exitCode).toBe(0);
+    expect(existsSync(join(app, "Contents/Resources/Assets.car"))).toBe(true);
+  });
+
+  test("a failing actool warns, shows its log, and leaves the app alone", () => {
+    xcrun(26, true, true);
+    const r = run();
+    expect(r.exitCode).toBe(0);
+    expect(r.stderr.toString()).toContain("actool: boom");
+    expect(r.stderr.toString()).toContain("actool failed");
+    expect(existsSync(join(app, "Contents/Resources/Assets.car"))).toBe(false);
+    expect(logged()).not.toContain("plist -c");
+  });
+
+  test("if CFBundleIconName cannot be set, Assets.car is taken out again", () => {
+    xcrun(26);
+    const r = run({ failAdd: true });
+    expect(r.exitCode).toBe(0);
+    expect(r.stderr.toString()).toContain("cannot set CFBundleIconName");
+    expect(existsSync(join(app, "Contents/Resources/Assets.car"))).toBe(false);
+  });
+
+  test("the selected Xcode runs with DEVELOPER_DIR left unset, not empty", () => {
+    xcrun(26);
+    run();
+    expect(logged()).toContain("DEVELOPER_DIR=<unset>");
+    expect(logged()).not.toMatch(/DEVELOPER_DIR=\n/);
   });
 });
