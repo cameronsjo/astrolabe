@@ -88,6 +88,10 @@ jobs:
       # Release profile: a debug build turns debug-only checks (objc2's message
       # checks, integer overflow, debug_assert!) into panics, and a panic on the
       # main thread stops the app (herdr-app#397). Tests keep those checks.
+      # Xcode 26 ships the Metal compiler as a separate component; gpui's
+      # build.rs runs `xcrun metal`. Fetch it only if the image lacks it.
+      - name: Make sure the Metal compiler is there
+        run: xcrun -f metal >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
       - name: Build the WebKit bundle
         run: scripts/browser-dev-bundle --webkit --release
       - name: Check the version
