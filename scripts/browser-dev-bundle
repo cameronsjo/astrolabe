@@ -100,6 +100,8 @@ if [[ $engine == browser-webkit ]]; then
   cp "target/$profile/herdr-app" "$app/Contents/MacOS/Herdr"
   cp assets/icons/Herdr.icns "$app/Contents/Resources/Herdr.icns"
   plist
+  # The Liquid Glass icon for macOS 26 (flat Herdr.icns stays for older macOS).
+  scripts/fork/glass-icon "$app"
   codesign --force --sign - "$app"
   codesign --verify --strict "$app"
   echo "$app"
@@ -136,6 +138,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Framewor
 cp "target/$profile/herdr-app" "$app/Contents/MacOS/Herdr"
 cp assets/icons/Herdr.icns "$app/Contents/Resources/Herdr.icns"
 plist
+scripts/fork/glass-icon "$app"
 
 # A copy-on-write clone where the disk allows it: the framework is ~300 MB.
 cp -cR "$framework" "$app/Contents/Frameworks/" 2>/dev/null || cp -R "$framework" "$app/Contents/Frameworks/"
