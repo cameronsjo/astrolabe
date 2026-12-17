@@ -655,3 +655,34 @@ test("a three-way compare lists A, B, C, then Tie", async () => {
   h.press("d");
   expect(h.view.slate.pick("ab").choice).toBe(OTHER_ID);
 });
+
+test("t picks Tie only on a compare card", async () => {
+  const h = await harness(DIR, files());
+  h.press("t");
+  expect(h.view.slate.pick("db").choice).toBeNull();
+});
+
+test("side by side starts at 620 px; tabs keep the letter, Recommended and pros", async () => {
+  const spec = structuredClone(COMPARE);
+  Object.assign(spec.decisions[0].options[1], { recommended: true, pros: ["Shorter"] });
+  const h = await harness(DIR, compareFiles(spec));
+  sizeBody(h, 619);
+  expect(find(h.draw(), "ab:scroll:b")).toBeUndefined();
+  const tab = textOf(find(h.draw(), "ab:tab:b"));
+  expect(tab).toContain("Recommended");
+  expect(tab).toContain("· B");
+  // Picking B (by key) opens its tab, pros and all.
+  h.press("b");
+  expect(textOf(find(h.draw(), "ab:scroll:b"))).toContain("+ Shorter");
+  sizeBody(h, 620);
+  expect(find(h.draw(), "ab:scroll:a")).toBeDefined();
+  expect(find(h.draw(), "ab:scroll:b")).toBeDefined();
+});
+
+test("an unclosed fence in one candidate never hides the next one's diagram", async () => {
+  const spec = structuredClone(COMPARE);
+  spec.decisions[0].options[0].content = "```js\nnever closed";
+  const h = await harness(DIR, compareFiles(spec));
+  await h.settle();
+  expect(h.drew).toEqual(["flowchart LR\n  P --> C"]);
+});

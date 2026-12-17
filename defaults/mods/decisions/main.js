@@ -251,24 +251,26 @@ export default class Decisions extends View {
       const ids = [...d.options.map((o) => o.id), OTHER_ID];
       const id = ids[LETTERS.indexOf(k)];
       if (id === undefined) return;
-      this.act((s) => s.choose(d, id), cx);
+      this.pickCandidate(d, id, cx);
     } else return;
     cx.stop_propagation();
   }
 
-  // The shown card's text: its context, and the intro on the first card.
-  shownText() {
+  // The shown card's diagram sources, once each: the intro on the first card, the context, and a
+  // compare card's candidates. Each text is read on its own, as each is drawn on its own, so an
+  // unclosed fence in one never pairs with a fence in the next.
+  shownBlocks() {
     const s = this.slate, d = s?.onReview ? null : s?.card();
-    if (!d) return "";
-    const candidates = d.type === "compare" ? d.options.map((o) => `\n\n${o.content}`).join("") : "";
-    return (s.at === 0 ? `${s.spec.intro}\n\n` : "") + d.context + candidates;
+    if (!d) return [];
+    const texts = [...(s.at === 0 ? [s.spec.intro] : []), d.context, ...(d.type === "compare" ? d.options.map((o) => o.content) : [])];
+    return [...new Set(texts.flatMap((text) => mermaidBlocks(text)))];
   }
 
   // Diagrams follow the theme: a theme change draws them again.
   diagramKey() { this.colors = diagramColors(theme()); return JSON.stringify(this.colors) + "\n"; }
 
   // The first of the shown card's diagrams (at most MAX_DIAGRAMS) not drawn in these colors.
-  wantedDiagram(key) { return mermaidBlocks(this.shownText()).slice(0, MAX_DIAGRAMS).find((src) => !this.diagrams.has(key + src)); }
+  wantedDiagram(key) { return this.shownBlocks().slice(0, MAX_DIAGRAMS).find((src) => !this.diagrams.has(key + src)); }
 
   // Draws the shown card's mermaid blocks one at a time, each once (by source and colors).
   drawDiagrams(cx) {
@@ -295,7 +297,7 @@ export default class Decisions extends View {
           busy = 0;
           this.diagrams.set(key + source, entry);
           // Keep the latest few drawings, oldest out first; the shown card's stay.
-          const shown = new Set(mermaidBlocks(this.shownText()).map((src) => key + src));
+          const shown = new Set(this.shownBlocks().map((src) => key + src));
           for (const k of this.diagrams.keys()) {
             if (this.diagrams.size <= MAX_DIAGRAMS * 4) break;
             if (!shown.has(k)) this.diagrams.delete(k);
@@ -438,6 +440,13 @@ export default class Decisions extends View {
     return v_flex().gap(12).children(kids);
   }
 
+  /** Picks an option; on a compare card shown one at a time, the picked candidate's tab opens too. */
+  pickCandidate(d, id, cx) {
+    const i = d.type === "compare" ? d.options.findIndex((o) => o.id === id) : -1;
+    if (i >= 0) this.tab.set(d.id, i);
+    this.act((s) => s.choose(d, id), cx);
+  }
+
   /** A small two-way switch: `items` are [id, text, on]; a click runs `pick(id)`. */
   segmented(t, id, items, pick) {
     return h_flex().id(id).p(2).gap(2).rounded(7).bg(t.raised).children(items.map(([key, text, on]) =>
@@ -458,9 +467,10 @@ export default class Decisions extends View {
       if (short) return `${words} w`;
       return headings.length ? `${words} words · ${headings.length} ${headings.length === 1 ? "section" : "sections"}` : `${words} words`;
     };
+    const badge = () => div().px(6).py(1).rounded(5).bg(t.accent).text_color(t.accent_foreground).text_size(10.5).font_medium().child("Recommended");
     const toggle = (set) => (on) => { on ? set.add(d.id) : set.delete(d.id); };
     const bar = h_flex().items_center().gap(8)
-      .child(div().flex_1().text_size(11.5).text_color(t.dim).child("Which reply would you rather have received?"))
+      .child(div().flex_1().text_size(11.5).text_color(t.dim).child("Which would you rather have?"))
       .when(this.wide, (el) => el.child(this.segmented(t, `${d.id}:layout`,
         [["side", "Side by side", side], ["tabs", "One at a time", !side]], (k) => toggle(this.oneAtATime)(k === "tabs"))))
       .child(this.segmented(t, `${d.id}:as`, [["md", "Formatted", !raw], ["src", "Source", raw]], (k) => toggle(this.source)(k === "src")));
@@ -473,8 +483,8 @@ export default class Decisions extends View {
         .when(head, (el) => el.child(h_flex().px(12).py(8).gap(8).items_center().border_b_1().border_color(t.border)
           .child(div().w(14).text_color(on ? t.accent : t.dim).child(on ? "◉" : "○"))
           .child(div().flex_1().min_w(0).truncate().font_medium().child(o.label))
-          .when(o.recommended, (el) => el.child(div().px(6).py(1).rounded(5).bg(t.accent).text_color(t.accent_foreground).text_size(10.5).font_medium().child("Recommended")))
-          .child(div().text_size(11).text_color(t.dim).child(stat(i, false)))))
+          .when(o.recommended, (el) => el.child(badge()))
+          .child(div().text_size(11).text_color(t.dim).child(`${stat(i, false)} · ${letter(i)}`))))
         .when(shape[i].headings.length > 0, (el) => el.child(h_flex().px(12).py(7).gap(4).flex_wrap().border_b_1().border_color(t.border)
           .children(shape[i].headings.map((h) => div().px(6).py(1).rounded(5).bg(t.background).text_size(10.5).text_color(t.muted).child(h)))))
         .child(v_flex().id(`${d.id}:scroll:${o.id}`).h(CANDIDATE_H).overflow_y_scrollbar().px(12).py(10).gap(6)
@@ -493,7 +503,8 @@ export default class Decisions extends View {
           .hover((st) => st.border_color(t.ring)).on_click((_e, cx) => { this.tab.set(d.id, i); cx.notify(); })
           .child(div().w(14).text_color(on ? t.accent : t.dim).child(on ? "◉" : "○"))
           .child(div().flex_1().min_w(0).truncate().font_medium().child(o.label))
-          .child(div().text_size(11).text_color(t.dim).child(stat(i, true)));
+          .when(o.recommended, (el) => el.child(badge()))
+          .child(div().text_size(11).text_color(t.dim).child(`${stat(i, true)} · ${letter(i)}`));
       }));
       shown = v_flex().gap(8).child(tabs).child(box(d.options[at], at, false));
     }
@@ -506,7 +517,7 @@ export default class Decisions extends View {
       return h_flex().id(`${d.id}:pick:${id}`).flex_1().py(7).gap(6).justify_center().items_center().rounded(8).border_1()
         .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.raised).cursor_pointer()
         .hover((st) => st.border_color(on ? t.accent : t.ring))
-        .on_click((_e, cx) => this.act((s) => s.choose(d, id), cx))
+        .on_click((_e, cx) => this.pickCandidate(d, id, cx))
         .child(div().text_size(12.5).font_medium().text_color(on ? t.accent : t.foreground).child(text))
         .when(key !== text, (el) => el.child(div().text_size(10.5).text_color(t.dim).child(key)));
     }));
