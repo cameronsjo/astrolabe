@@ -4884,6 +4884,65 @@ test("move-pane: New tab and New space lead, tabs group by space with this space
   expect(m.tabs().find((r: any) => r.tab === "tb2").status).toBe("blocked");
 });
 
+test("move-pane: the dialog starts on the first tab, and a filter with no match makes Enter do nothing", async () => {
+  const w = moveWorld();
+  const on: Record<string, (e: any, cx: any) => void> = {};
+  let typed = "";
+  const InputState = { new: () => ({ on: (n: string, f: any) => { on[n] = f; }, focus: () => {}, value: () => typed }) };
+  const { MovePane } = await load("move-pane", ["MovePane"], { ...w.env, InputState, checking: () => true });
+  const m = new MovePane();
+  m.init({}, { focus_handle: () => ({}) });
+  const went: any[] = [];
+  m.go = (r: any) => went.push(r);
+  const cx = { notify: () => {} };
+  expect(m.at).toBe(2); // tb2, after New tab and New space
+  on.submit({}, cx);
+  expect(went.map((r) => r.tab)).toEqual(["tb2"]);
+  typed = "zzz";
+  on.change({}, cx);
+  expect(m.at).toBe(-1);
+  on.submit({}, cx);
+  expect(went).toHaveLength(1);
+  typed = "thr";
+  on.change({}, cx);
+  on.submit({}, cx);
+  expect(went.map((r) => r.tab)).toEqual(["tb2", "tb3"]);
+});
+
+test("move-pane: the selection follows its row as tabs come and go, and never falls onto an action", async () => {
+  const w = moveWorld();
+  const m = await mover(w);
+  m.pick(m.first());
+  m.settle(m.rows(), m.tabs().length, 2);
+  expect(m.rows()[m.at].tab).toBe("tb2");
+  // A tab opens above it: still tb2.
+  w.st.spaces[0].tabs.splice(1, 0, { id: "tb9", name: "nine", panes: 1 });
+  m.settle(m.rows(), m.tabs().length, 2);
+  expect(m.rows()[m.at].tab).toBe("tb2");
+  // Filtered to tb3 alone, then tb3 closes: nothing is selected, not New space.
+  m.filter = "thr";
+  m.pick(m.first());
+  m.settle(m.rows(), m.tabs().length, 2);
+  expect(m.rows()[m.at].tab).toBe("tb3");
+  w.st.spaces[1].tabs = w.st.spaces[1].tabs.filter((x: any) => x.id !== "tb3");
+  m.settle(m.rows(), m.tabs().length, 2);
+  expect(m.at).toBe(-1);
+  // An action reached on purpose stays selected.
+  m.filter = "";
+  m.pick(0);
+  m.settle(m.rows(), m.tabs().length, 2);
+  expect(m.rows()[m.at].kind).toBe("new-tab");
+});
+
+test("move-pane: New space names the folder under the real home as ~, and any other folder in full", async () => {
+  const { tilde } = await load("move-pane", ["tilde"]);
+  expect(tilde("/Users/me/src/app", "/Users/me")).toBe("~/src/app");
+  expect(tilde("/Users/me", "/Users/me/")).toBe("~");
+  expect(tilde("/Users/Shared/app", "/Users/me")).toBe("/Users/Shared/app");
+  expect(tilde("/Users/meta/app", "/Users/me")).toBe("/Users/meta/app");
+  expect(tilde("/home/me/app", null)).toBe("/home/me/app");
+});
+
 test("move-pane: a pane alone in its tab shows New tab dim with why, and Enter never reaches it", async () => {
   const w = moveWorld();
   w.aim("p3"); // tb2 holds one pane; app has two tabs
