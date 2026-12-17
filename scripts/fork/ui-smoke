@@ -201,6 +201,7 @@ close_overlays
 for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"extra $i\"]}"; done
 step tab-overflow
 step settings app.settings
+"$sandbox" key Escape >/dev/null 2>&1 || true                                   # closes the Settings window, so later shots aren't covered
 close_overlays
 # FORK(move): the Move pane dialog for a split pane: New tab and New space pinned over the tabs, grouped by space.
 setup pane.split '{"direction":"right","argv":["bash"]}'
@@ -274,10 +275,8 @@ step auto-sort auto-sort.preview
 step toast-long-name tab.new "{\"name\":\"Studio v2 done-check\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"pi\",\"@blocked:kind=permission\",\"done check\"]}"
 
 app ls >"$out/ls.json" 2>&1 || true
-# Last, since it leaves a pane split: on the main layout (no Asks panel) the Needs you pane
-# lists the review items as cards.
-setup layout.switch '{"name":"main"}'
-step review-items-main astrolabe-needs-you.open
+# Last: on the main layout (no Asks panel) its Needs you panel lists the review items as cards.
+step review-items-main layout.switch '{"name":"main"}'
 
 app status >"$out/status.json" 2>&1 || true
 

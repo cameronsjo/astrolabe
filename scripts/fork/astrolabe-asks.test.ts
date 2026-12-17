@@ -493,7 +493,7 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
   expect(published["astrolabe.state"].pendingCount).toBe(6);
 });
 
-test("review items: off the astrolabe layout the needs-you pane lists the open ones, checked again", async () => {
+test("review items: off the astrolabe layout the agents needs-you pane lists the open ones, checked again", async () => {
   const rows = RV.paneReviews({ rows: [
     { dir: "/r", id: "plan-1", terminal: "t1", state: "open", kind: "plan", urgency: "blocking", title: "Retry", file: "/r/plan-1/plan.md", raisedMs: 5 },
     { dir: "/r", id: "sent", state: "answered", kind: "plan", file: "/r/x.md" },
@@ -509,14 +509,34 @@ test("review items: off the astrolabe layout the needs-you pane lists the open o
     ["plan-1", "plan", "/r/plan-1/plan.md", "t1", true],
     ["z", "slate", null, null, false],
   ]);
-  expect(RV.waitedLabel(3 * 60000)).toBe("3 min");
-  // Review opens the file untrusted, beside the session's pane, naming the item.
+  // The agents mod's needs-you pane, which lists them, checks them the same way (one count).
+  const source = (await readFile(here("mods/agents/fork.js"), "utf8")).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
   const runs: unknown[] = [];
-  const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
-    agents: () => [{ address: "t1", pane: "p1" }], run: (c: string, a: unknown) => runs.push([c, a]), openCount: RV.openCount, paneReviews: RV.paneReviews,
-  });
-  new NeedsYou().openReview(rows[0]);
+  let tree: any = { id: "root", children: [] };
+  const value = { rows: [
+    { dir: "/r", id: "plan-1", terminal: "t1", state: "open", kind: "plan", urgency: "blocking", title: "Retry", file: "/r/plan-1/plan.md", raisedMs: 5 },
+    { dir: "/r", id: "sent", state: "answered", kind: "plan", file: "/r/x.md" },
+    { dir: "r", id: "x", state: "open", kind: "plan" },
+    { dir: "/r", id: "Bad_Id", state: "open", kind: "plan" },
+    { dir: "/r", id: "y", state: "open", kind: "memo" },
+    { dir: "/r", id: "z", terminal: "vps/t9", state: "open", kind: "slate", file: "/r/../etc/x", title: "a\u202eb" },
+    { dir: "/r", id: "plan-1", state: "open", kind: "plan" },
+  ] };
+  const stubs = {
+    div: () => ({}), h_flex: () => ({}), v_flex: () => ({}), approvalCard: () => ({}), props: () => ({ view: "needs-you" }),
+    shared: (k: string) => (k === "astrolabe.reviews" ? value : undefined), layout: () => tree,
+    agents: () => [{ address: "t1", pane: "p1" }], run: (c: string, a: unknown) => runs.push([c, a]),
+  };
+  const F = new Function(...Object.keys(stubs), source + "; return { openReviews, reviewGroup, openReview };")(...Object.values(stubs));
+  const pick = (r: any) => [r.key, r.file, r.terminal, r.blocking, r.title];
+  expect(F.openReviews(value).map(pick)).toEqual(RV.paneReviews(value).map((r: any) => pick({ ...r, title: r.title || r.id })));
+  expect(F.reviewGroup()?.members.map((m: any) => m.id)).toEqual(["plan-1", "z"]);
+  // Review opens the file untrusted, beside the session's pane, naming the item.
+  F.openReview(F.openReviews(value)[0]);
   expect(runs).toEqual([["pane.split", { direction: "right", pane: "p1", mod: "astrolabe-doc", props: { file: "/r/plan-1/plan.md", untrusted: true, review_dir: "/r", review_id: "plan-1", agent: "t1" } }]]);
+  // Where the Asks panel lists them, this pane doesn't.
+  tree = { id: "root", children: [{ id: "asks", content: { mod: "astrolabe-asks" } }] };
+  expect(F.reviewGroup()).toBeNull();
 });
 
 test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait, never 'Nothing needs you' under a count", async () => {

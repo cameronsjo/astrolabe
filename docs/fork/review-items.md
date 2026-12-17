@@ -96,7 +96,7 @@ On the astrolabe layout, the Asks panel (titled Needs you) lists review items wi
 - Under "Changed since you looked": `answered` and `delivered` rows say Sent (a delivered one for 5 minutes after this app first saw it, again after a restart), `superseded` says Changed and opens the new version, `expired`, `orphaned` and `stuck` say why. Clear writes `closed.json`; it isn't offered on Sent or `stuck` rows (an answer file is already there).
 - A row this panel just answered shows as Sent, and one it cleared is gone, until the next read says so.
 - Open items count once, in the same count as the Dock badge and the sidebar's Needs you row.
-- On a layout without the Asks panel (the main layout), the Needs you pane lists the open items as cards above its other items, read back from `astrolabe.reviews` and checked again. Review opens `file` in the Doc pane, untrusted, with props `review_dir` and `review_id` naming the item; Jump to terminal focuses the session. This pane writes no answer.
+- On a layout without the Asks panel (the main layout), the agents mod's Needs you pane and panel list the open items as a Review items group above the approvals (`reviewGroup` in `defaults/mods/agents/fork.js`), read back from `astrolabe.reviews` and checked again with the same rules the count uses. Review opens `file` in the Doc pane, untrusted, with props `review_dir` and `review_id` naming the item; Jump to terminal focuses the session. This pane writes no answer.
 
 ## Changing the contract
 

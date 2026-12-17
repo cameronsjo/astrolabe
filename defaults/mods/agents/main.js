@@ -428,6 +428,8 @@ export default class Agents extends View {
     rows.push(...fork.outside(t, sort.id, collapsed, shared("fork.outside-agents"), (a) => this.status(t, { status: a.status, reason: a.reason }, byPriority))); // FORK(outside-agents)
     const approvals = fork.needsPane() ? fork.approvalGroup() : null; // FORK(astrolabe): relay approvals above the agents
     if (approvals) rows.unshift(header(approvals), ...(this.folded.has(approvals.id) ? [] : approvals.members.map(fork.approvalRow))); // FORK(astrolabe)
+    const reviews = fork.needsPane() ? fork.reviewGroup() : null; // FORK(review-items): review items above the approvals
+    if (reviews) rows.unshift(header(reviews), ...(this.folded.has(reviews.id) ? [] : reviews.members.map((m) => fork.reviewRow(m, t)))); // FORK(review-items)
 
     return v_flex()
       .size_full()
@@ -459,7 +461,7 @@ export default class Agents extends View {
             ),
         ),
       )
-      .when(list.length === 0 && !collapsed && !approvals, (el) => // FORK(astrolabe): approvals are something
+      .when(list.length === 0 && !collapsed && !approvals && !reviews, (el) => // FORK(astrolabe): approvals are something; FORK(review-items): so are review items
         // FORK(agents): needs you says so when agents run but none needs you.
         ((m) => (m === "" ? el : el.child(div().px(12).text_size(12).text_color(t.dim).child(m ?? "No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not."))))(fork.empty(sort.id, this.listed.size > 0, shared("fork.outside-agents"))),
       )
