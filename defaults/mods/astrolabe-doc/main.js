@@ -62,7 +62,7 @@ export default class Doc extends View {
     this.railOpen = localStorage.getItem("rail") !== "closed";
     // The layout by the pane's width (resized): narrow and medium never dock the rail, so the choice
     // above is the wide layout's and survives a trip through narrow. Until the first size, wide.
-    this.width = null; this.layout = "wide"; this.splitRoom = true;
+    this.width = null; this.layout = "wide"; this.splitRoom = true; this.folding = false; this.foldRefused = false;
     this.railOver = false; // medium: the rail open over the text
     this.outlineOpen = false; this.tabsOpen = false; this.modeOpen = false; this.moreOpen = false; // narrow's menus
     this.comment = InputState.new({ placeholder: "Comment to the agent" });
@@ -308,6 +308,7 @@ export default class Doc extends View {
       const value = state.value();
       const wasDirty = this.dirty;
       this.dirty = value !== this.saved;
+      this.foldRefused = false;
       if (this.mode === "Split") {
         this.selection = null;
         this.typedAt = Date.now();
@@ -554,13 +555,16 @@ export default class Doc extends View {
     // screen with its status line, so the edit stays visible.
     if (!room && this.splitRoom && this.mode === "Split" && (this.dirty || this.saving)) {
       room = true;
-      if (!this.folding) {
+      // One try per edit: a refused save isn't retried on every size event (foldRefused clears on typing).
+      if (!this.folding && !this.foldRefused) {
         this.folding = true;
         const pending = this.dirty ? this.save(cx) : this.saving;
         cx.spawn(async (cx) => {
           const ok = await pending;
           this.folding = false;
-          if (ok && !this.dirty && this.width != null) this.resized(this.width, cx);
+          if (!ok) this.foldRefused = true;
+          // Typing during the write leaves it dirty again: the next size event tries once more.
+          else if (this.width != null) this.resized(this.width, cx);
         });
       }
     }
@@ -907,6 +911,8 @@ export default class Doc extends View {
           .child(body).child(this.foot(t)))
         // Medium: the rail opens over the text, so the text keeps its width. Opening a linked note,
         // a press on the text or the rail button closes it.
-        .when(this.layout === "medium" && this.railOver, (el) => el.child(this.nav(t).absolute().top(0).left(0).bottom(0).shadow_md())));
+        .when(this.layout === "medium" && this.railOver, (el) => el.child(this.nav(t).absolute().top(0).left(0).bottom(0).shadow_md()
+          // A press inside the rail stays there, so it doesn't close the rail through the text below.
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation()))));
   }
 }
