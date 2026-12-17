@@ -200,6 +200,8 @@ close_overlays
 for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"extra $i\"]}"; done
 step tab-overflow
 step settings app.settings
+# Settings is a window, which a bare overlay.close leaves open; it covered later shots.
+app "do" overlay.close '{"id":"settings"}' >/dev/null 2>&1 || true
 close_overlays
 # FORK(move): the Move pane dialog for a split pane: New tab and New space pinned over the tabs, grouped by space.
 setup pane.split '{"direction":"right","argv":["bash"]}'
