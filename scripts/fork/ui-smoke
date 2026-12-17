@@ -201,6 +201,10 @@ for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"
 step tab-overflow
 step settings app.settings
 close_overlays
+# FORK(move): the Move pane dialog for a split pane: New tab and New space pinned over the tabs, grouped by space.
+setup pane.split '{"direction":"right","argv":["bash"]}'
+step move-pane mod.open '{"name":"move-pane"}'
+close_overlays
 # FORK(parked-end): park a plain shell, open the Parked list, and arm End on it (Backspace).
 setup tab.new "{\"name\":\"scratch\",\"folder\":\"$beta\",\"argv\":[\"bash\"]}"
 setup mod.open '{"name":"park-pane"}'
