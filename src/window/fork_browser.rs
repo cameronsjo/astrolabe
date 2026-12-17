@@ -1474,7 +1474,7 @@ mod tests {
             }
             // The person profile is refused by its own rule, whatever the URL.
             let person = validate_open_chrome(Some("none"), None, url).unwrap_err();
-            assert!(person.contains("profile \"agent\""), "{person}");
+            assert!(person.contains("person's browser"), "{person}");
             assert_ne!(validate_open_chrome(Some("none"), Some("agent"), url).unwrap_err(), person);
         }
         // Unknown chrome values are rejected.

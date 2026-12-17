@@ -136,7 +136,7 @@ pub fn is_chromeless_requested(chrome: Option<&str>) -> bool {
 /// asking for it opens with full chrome ([`is_chromeless_honored`]).
 pub fn chromeless_refusal(profile: Option<&str>) -> Option<&'static str> {
     if profile != Some("agent") {
-        return Some("browser.open chrome \"none\" needs profile \"agent\": a person's browser always shows its URL bar");
+        return Some("browser.open chrome \"none\" is not available for a person's browser: it always shows its URL bar");
     }
     Some("browser.open chrome \"none\" is not available: chromeless panes are refused until a shipped surface needs them")
 }
@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn chromeless_is_refused_for_every_profile_and_first_for_the_person() {
         let person = chromeless_refusal(None).expect("person profile refused");
-        assert!(person.contains("profile \"agent\""), "{person}");
+        assert!(person.contains("person's browser"), "{person}");
         assert_eq!(chromeless_refusal(Some("person")), Some(person));
         assert_eq!(chromeless_refusal(Some("Agent")), Some(person), "only the exact agent profile reaches the next rule");
         let agent = chromeless_refusal(Some("agent")).expect("agent profile refused until a shipped surface needs it");
