@@ -457,7 +457,7 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
   const published: Record<string, any> = {};
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
     agents: () => herdrAgents, layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? { raw, count: R.asksFrom(raw).length } : undefined),
-    setShared: (k: string, v: unknown) => { published[k] = v; }, setBadge: () => null, notify: () => null, props: () => ({ background: true }), openCount: RV.openCount,
+    setShared: (k: string, v: unknown) => { published[k] = v; }, setBadge: () => null, notify: () => null, props: () => ({ background: true }), openCount: RV.openCount, paneReviews: RV.paneReviews,
   });
   const c = new NeedsYou();
   c.role = "background";
@@ -513,7 +513,7 @@ test("review items: off the astrolabe layout the needs-you pane lists the open o
   // Review opens the file untrusted, beside the session's pane, naming the item.
   const runs: unknown[] = [];
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
-    agents: () => [{ address: "t1", pane: "p1" }], run: (c: string, a: unknown) => runs.push([c, a]), openCount: RV.openCount,
+    agents: () => [{ address: "t1", pane: "p1" }], run: (c: string, a: unknown) => runs.push([c, a]), openCount: RV.openCount, paneReviews: RV.paneReviews,
   });
   new NeedsYou().openReview(rows[0]);
   expect(runs).toEqual([["pane.split", { direction: "right", pane: "p1", mod: "astrolabe-doc", props: { file: "/r/plan-1/plan.md", untrusted: true, review_dir: "/r", review_id: "plan-1", agent: "t1" } }]]);
@@ -525,7 +525,7 @@ test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait,
   let tree: any = { id: "root", children: [{ id: "asks-dock", content: { mod: "astrolabe-asks" } }] };
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
     agents: () => [], layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? { count: 2 } : undefined),
-    run: (c: string, a: unknown) => runs.push([c, a]), notify: (n: unknown) => toasts.push(n), openCount: RV.openCount,
+    run: (c: string, a: unknown) => runs.push([c, a]), notify: (n: unknown) => toasts.push(n), openCount: RV.openCount, paneReviews: RV.paneReviews,
   });
   const c = new NeedsYou();
   c.raw = "{}";
