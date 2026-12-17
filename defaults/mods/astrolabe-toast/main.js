@@ -4,8 +4,7 @@
 // 180 ms (MOTION.base) and an info or success toast is gone after 3.6 s. Errors and warnings,
 // and a toast whose poster set its own timeout, keep the app's timing.
 // An agent's toast (`kind` "needs" or "finished", Linear CAM-2800) is the quiet
-// card: one line, 36 px tall, 300 wide, slightly see-through, with a soft
-// shadow. The agent's name is bold, then what happened, then the program's
+// card: one line, 36 px tall, 300 wide, solid, with a soft shadow. The agent's name is bold, then what happened, then the program's
 // notice or the project, dimmed. Only "needs you" has a button (`verb`); a
 // finished card is dimmer and has none (the whole card goes there). The window
 // opens it frameless (src/window/fork_agent_toasts.rs), so the card is all drawn here.
@@ -39,11 +38,6 @@ function quietLine(p) {
   const project = typeof p.place === "string" ? p.place.split(" / ")[0] : "";
   const note = typeof p.harness === "string" && p.harness ? p.harness : project;
   return who ? { who, what, note } : { who: title, what: "", note };
-}
-
-// A theme color with an alpha byte ("#313540" -> "#313540e6"); other forms stay as they are.
-function seeThrough(color, alpha) {
-  return /^#[0-9a-fA-F]{6}$/.test(color ?? "") ? color + alpha : color;
 }
 
 // Whether this toast goes at GONE_MS: only a quiet one whose poster left the timing to us.
@@ -105,25 +99,31 @@ export default class Toast extends View {
   }
 
   // An agent's toast: the quiet one-line card, centered in its frameless slot.
+  // The card is solid and the hover and press tints sit on a face inside it:
+  // the slot has no background, so a see-through card (or a hover that swaps
+  // its fill for the theme's see-through `hover`) shows the terminal's text
+  // through it. A finished card dims its face, not its fill, for the same reason.
   quiet(t, p, go, needs) {
     const line = quietLine(p);
     return div().id("toast").size_full().flex().items_center().justify_center()
-      .child(h_flex().id("toast-card")
-        .relative().top(this.shown || calm() ? 0 : RISE_PX).opacity(this.shown ? (needs ? 1 : 0.85) : 0)
+      .child(div().id("toast-card")
+        .relative().top(this.shown || calm() ? 0 : RISE_PX).opacity(this.shown ? 1 : 0)
         .transition("top", MOTION.base).transition("opacity", MOTION.base)
-        .w(QUIET.w).h(QUIET.h).flex_none().pl(12).pr(needs ? 8 : 12).gap(12).items_center()
-        .rounded(RADIUS.card).bg(seeThrough(t.popover, "e6")).border(1).border_color(t.border).shadow_sm()
-        .cursor_pointer().hover(lift(t)).active(sink)
-        .on_click(go)
-        .child(div().size(8).rounded(RADIUS.pill).flex_none().bg(t[dotColor(p)]))
-        .child(h_flex().flex_1().min_w(0).gap(4).items_center().text_size(TEXT.body)
-          .child(div().flex_none().max_w(150).truncate().font_semibold().text_color(t.foreground).child(line.who))
-          .when(Boolean(line.what), (el) => el.child(div().flex_none().text_color(t.foreground).child(line.what)))
-          .when(Boolean(line.note), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(line.note))))
-        .when(needs && Boolean(p.verb), (el) => el.child(div().id("toast-verb").flex_none().px(8).py(4).rounded(RADIUS.control).text_size(TEXT.meta)
-          .bg(t.accent).text_color(t.accent_foreground ?? t.background).font_weight(600)
-          .cursor_pointer().hover(dim).active(dimMore)
-          .on_click((_e, cx) => { cx.stop_propagation(); go(); })
-          .child(p.verb))));
+        .w(QUIET.w).h(QUIET.h).flex_none()
+        .rounded(RADIUS.card).bg(t.popover).border(1).border_color(t.border).shadow_sm()
+        .child(h_flex().id("toast-face").size_full().pl(12).pr(needs ? 8 : 12).gap(12).items_center()
+          .rounded(RADIUS.card).opacity(needs ? 1 : 0.85)
+          .cursor_pointer().hover(lift(t)).active(sink)
+          .on_click(go)
+          .child(div().size(8).rounded(RADIUS.pill).flex_none().bg(t[dotColor(p)]))
+          .child(h_flex().flex_1().min_w(0).gap(4).items_center().text_size(TEXT.body)
+            .child(div().flex_none().max_w(150).truncate().font_semibold().text_color(t.foreground).child(line.who))
+            .when(Boolean(line.what), (el) => el.child(div().flex_none().text_color(t.foreground).child(line.what)))
+            .when(Boolean(line.note), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(line.note))))
+          .when(needs && Boolean(p.verb), (el) => el.child(div().id("toast-verb").flex_none().px(8).py(4).rounded(RADIUS.control).text_size(TEXT.meta)
+            .bg(t.accent).text_color(t.accent_foreground ?? t.background).font_weight(600)
+            .cursor_pointer().hover(dim).active(dimMore)
+            .on_click((_e, cx) => { cx.stop_propagation(); go(); })
+            .child(p.verb)))));
   }
 }
