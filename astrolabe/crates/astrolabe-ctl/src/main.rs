@@ -1,3 +1,5 @@
+mod install;
+
 use astrolabe_protocol::{HarnessKind, OperatorRequest, OperatorResponse};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -211,14 +213,92 @@ fn parse_args(args: &[String]) -> Result<OperatorRequest, String> {
             _ => Err("usage: astrolabe-ctl handoff <to-terminal|to-ui> <sessionId>".into()),
         },
         _ => Err(
-            "usage: astrolabe-ctl <status|ps|kill <sessionId>|stop|approve <id> [option] [--scope <v>]|deny <id> [--reason <text>]|pane-url <session|doc> <target>|handoff <to-terminal|to-ui> <sessionId>>"
+            "usage: astrolabe-ctl <status|ps|kill <sessionId>|stop|stack <verb>|approve <id> [option] [--scope <v>]|deny <id> [--reason <text>]|pane-url <session|doc> <target>|handoff <to-terminal|to-ui> <sessionId>>"
                 .into(),
         ),
     }
 }
 
+const STACK_USAGE: &str = "usage: astrolabe-ctl stack <install-relay [--actor app|stack-upgrade|cli] [--force-dev] [--stop-idle]|rollback|release-hold>";
+
+/// `astrolabe-ctl stack …` to the installer's options, or a usage error.
+fn parse_install_flags(args: &[String]) -> Result<install::Mode, String> {
+    let mut mode = install::Mode {
+        actor: install::Actor::Cli,
+        force_dev: false,
+        stop_idle: false,
+    };
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--force-dev" => mode.force_dev = true,
+            "--stop-idle" => mode.stop_idle = true,
+            "--actor" => {
+                mode.actor = match iter.next().map(String::as_str) {
+                    Some("app") => install::Actor::App,
+                    Some("stack-upgrade") => install::Actor::StackUpgrade,
+                    Some("cli") => install::Actor::Cli,
+                    other => {
+                        return Err(format!(
+                            "--actor must be app, stack-upgrade or cli, not {other:?}\n{STACK_USAGE}"
+                        ));
+                    }
+                }
+            }
+            other => return Err(format!("unknown argument {other:?}\n{STACK_USAGE}")),
+        }
+    }
+    Ok(mode)
+}
+
+/// `astrolabe-ctl stack …`. Runs before anything touches `operator.sock`, so no stack verb
+/// can start a relay. Exit 2 for an unknown verb or argument.
+fn stack_main(args: &[String]) -> ExitCode {
+    let verb = args.first().map(String::as_str);
+    let rest = args.get(1..).unwrap_or_default();
+    // Arguments are checked before any path is resolved or file touched.
+    let outcome = match verb {
+        Some("install-relay") => {
+            let mode = match parse_install_flags(rest) {
+                Ok(m) => m,
+                Err(msg) => {
+                    eprintln!("{msg}");
+                    return ExitCode::from(2);
+                }
+            };
+            install::Installer::for_account().map(|inst| install::install_relay(&inst, mode))
+        }
+        Some("rollback") | Some("release-hold") if rest.is_empty() => install::Paths::for_account()
+            .map(|paths| {
+                if verb == Some("rollback") {
+                    install::rollback(&paths, install::Actor::Cli)
+                } else {
+                    install::release_hold(&paths, install::Actor::Cli)
+                }
+            }),
+        _ => {
+            eprintln!("{STACK_USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match outcome {
+        Ok(o) => {
+            println!("{}: {}", o.word(), o.reason());
+            ExitCode::from(o.exit_code())
+        }
+        Err(e) => {
+            eprintln!("[astrolabe-ctl] stack: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The stack verbs never reach socket_path() or connect_or_autostart below.
+    if args.first().map(String::as_str) == Some("stack") {
+        return stack_main(&args[1..]);
+    }
     let req = match parse_args(&args) {
         Ok(r) => r,
         Err(msg) => {
