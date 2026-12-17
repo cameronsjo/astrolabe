@@ -151,3 +151,62 @@ fn the_doc_pane_copy_menu_offers_three_forms(cx: &mut TestAppContext) {
     }
     assert!(open.contains(":open[Bool(true)]"), "{open}");
 }
+
+/// Narrow (CAM-3211): the rail folds into the outline menu, the tabs into one switcher, the view
+/// into a menu and the rest under ⋯; the comment box is one row with ↑, and Approve plan gets a
+/// line of its own.
+#[gpui::test]
+fn the_doc_pane_folds_its_rail_and_row_when_narrow(cx: &mut TestAppContext) {
+    let tree = doc(cx, "t2", "this.layout = 'narrow';");
+    for want in [
+        "doc-outline-pop", "doc-rail", "doc-tab-switch", "\"auth-fix.md\"", "doc-tab-list", "doc-tab-add", "\"Open another doc\"",
+        "doc-mode-pop", "doc-more-pop", "doc-more-beside", "doc-more-path", "doc-copy-markdown", "doc-send", "\"↑\"", "doc-approve", "\"Approve plan\"",
+    ] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    // The outline sits in its menu, never docked beside the doc; the wide row's links are gone.
+    assert!(subtree(&tree, "doc-outline-pop").join("\n").contains("\"Fix the refresh race\""), "{tree}");
+    for gone in ["doc-mode-Read", "doc-mode-Edit", "doc-copy-pop", "\"Send\""] {
+        assert!(!tree.contains(gone), "{gone}: {tree}");
+    }
+    assert!(!tree.contains(":open[Bool(true)]"), "no menu opens by itself: {tree}");
+}
+
+/// Narrow keeps Unsaved as a dot on the switcher, not a word in the row.
+#[gpui::test]
+fn the_doc_pane_marks_unsaved_with_a_dot_when_narrow(cx: &mut TestAppContext) {
+    let tree = doc(cx, "t2", "this.layout = 'narrow'; this.dirty = true;");
+    assert!(tree.contains("doc-unsaved-dot"), "{tree}");
+    let wide = doc(cx, "t2", "this.dirty = true;");
+    assert!(wide.contains("\"Unsaved\"") && !wide.contains("doc-unsaved-dot"), "{wide}");
+}
+
+/// Medium: the rail never docks; the rail button opens it over the text instead.
+#[gpui::test]
+fn the_doc_pane_opens_its_rail_over_the_text_when_medium(cx: &mut TestAppContext) {
+    let shut = doc(cx, "t2", "this.layout = 'medium';");
+    assert!(shut.contains("doc-rail") && shut.contains("doc-mode-Read") && !shut.contains("doc-outline"), "{shut}");
+    let over = doc(cx, "t2", "this.layout = 'medium'; this.railOver = true;");
+    let rail = subtree(&over, "doc-outline").join("\n");
+    assert!(rail.contains(".absolute") && rail.contains("Vault: Work · linked from Done"), "{rail}");
+}
+
+/// Split shows Read while there's no room for it, and is offered dimmed with the reason.
+#[gpui::test]
+fn the_doc_pane_folds_split_to_read_without_room(cx: &mut TestAppContext) {
+    let tree = doc(cx, "t2", "this.layout = 'medium'; this.splitRoom = false; this.mode = 'Split';");
+    let split = subtree(&tree, "doc-mode-Split").join("\n");
+    assert!(split.contains(".opacity[Number(0.45)]") && split.contains("Split needs a wider pane"), "{split}");
+    let read = subtree(&tree, "doc-mode-Read").join("\n");
+    assert!(read.contains(".bg["), "Read shows as the current view: {read}");
+    assert!(tree.contains("doc-text") && !tree.contains("doc-edit"), "{tree}");
+}
+
+/// Wide caps the text column so lines stay readable.
+#[gpui::test]
+fn the_doc_pane_caps_the_text_column_when_wide(cx: &mut TestAppContext) {
+    let tree = doc(cx, "t2", "");
+    assert!(subtree(&tree, "doc-read").join("\n").contains(".max_w[Number(680"), "{tree}");
+    let narrow = doc(cx, "t2", "this.layout = 'narrow';");
+    assert!(!subtree(&narrow, "doc-read").join("\n").contains(".max_w["), "{narrow}");
+}
