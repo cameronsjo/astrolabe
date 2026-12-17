@@ -4,8 +4,9 @@
 // 180 ms (MOTION.base) and an info or success toast is gone after 3.6 s. Errors and warnings,
 // and a toast whose poster set its own timeout, keep the app's timing.
 // An agent's toast (`kind` "needs" or "finished", Linear CAM-2800) is the quiet
-// card: one line, 36 px tall, 300 wide, solid, with a soft shadow. The agent's name is bold, then what happened, then the program's
-// notice or the project, dimmed. Only "needs you" has a button (`verb`); a
+// card: one line, 36 px tall, 300 wide, solid, with a soft shadow. The
+// agent's name is bold, then what happened, then the program's notice or the
+// project, dimmed. Only "needs you" has a button (`verb`); a
 // finished card is dimmer and has none (the whole card goes there). The window
 // opens it frameless (src/window/fork_agent_toasts.rs), so the card is all drawn here.
 

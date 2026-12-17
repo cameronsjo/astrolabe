@@ -6415,13 +6415,17 @@ test("astrolabe toast: the quiet card names who, what happened, and the notice o
 // the face inside it (the theme's `hover` is see-through: "#ffffff0e" on a dark theme).
 test("astrolabe toast: the quiet card is solid, so the terminal's text never shows through", async () => {
   const src = await readFile(new URL("../defaults/mods/astrolabe-toast/main.js", import.meta.url), "utf8");
-  const quiet = src.slice(src.indexOf("  quiet(t, p, go, needs) {"));
-  const card = quiet.slice(quiet.indexOf('.id("toast-card")'), quiet.indexOf('.id("toast-face")'));
+  const at = (s: string, mark: string) => { const i = s.indexOf(mark); expect(i, `${mark} is in astrolabe-toast/main.js`).toBeGreaterThanOrEqual(0); return i; };
+  const quiet = src.slice(at(src, "  quiet(t, p, go, needs) {"));
+  const card = quiet.slice(at(quiet, '.id("toast-card")'), at(quiet, '.id("toast-face")'));
   expect(card).toContain(".bg(t.popover)");
   expect(card).not.toMatch(/\.hover\(|\.active\(|\.opacity\(\s*needs/);
-  expect(card).toMatch(/\.opacity\(this\.shown \? 1 : 0\)/);
-  const face = quiet.slice(quiet.indexOf('.id("toast-face")'));
-  expect(face).toMatch(/^[^\n]*\n[^\n]*\.opacity\(needs \? 1 : 0\.85\)\n[^\n]*\.hover\(lift\(t\)\)\.active\(sink\)/);
+  expect(card).toContain(".opacity(this.shown ? 1 : 0)");
+  // The face: up to the dot, its first child.
+  const face = quiet.slice(at(quiet, '.id("toast-face")'), at(quiet, ".child(div().size(8)"));
+  expect(face).toContain(".opacity(needs ? 1 : 0.85)");
+  expect(face).toContain(".hover(lift(t)).active(sink)");
+  expect(face).toContain(".on_click(go)");
 });
 
 // FORK(browser): the browser bar's markdown menu (CAM-2836) runs only browser.markdown, on the
