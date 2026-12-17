@@ -341,7 +341,11 @@ export default class Decisions extends View {
     // Until the timer draws them in new colors, a theme change keeps the old drawings.
     // While the drawer is stopped, a diagram not drawn yet says why (until a card move retries).
     const stopped = key === this.stoppedKey ? { error: `the drawer stopped, move to another card to try again (${this.stopWhy ?? "no reason given"})` } : null;
-    const drawn = (source) => this.diagrams.get(key + source) ?? this.olderDrawing(source) ?? stopped;
+    // A redraw that failed in new colors still shows the old drawing, when there is one.
+    const drawn = (source) => {
+      const now = this.diagrams.get(key + source);
+      return (now?.url ? now : this.olderDrawing(source) ?? now) ?? stopped;
+    };
     return TextView.markdown(pid, forView(body, drawn)).raw_html(false).selectable(true)
       .on_link_click((url) => { const href = openableLink(url); if (href) run("browser.open", { url: href, place: "right" }); });
   }

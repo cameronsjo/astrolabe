@@ -564,6 +564,7 @@ test("a diagram inside a quote is drawn too", async () => {
 test("a reference link in the lead keeps its target from further down", async () => {
   expect(linkRefs("See [docs][1].\n\n```\n[2]: https://in.code\n```\n[1]: https://example.com/d")).toBe("[1]: https://example.com/d");
   expect(linkRefs("> ```\n> x\n\n[1]: http://a\n[^2]: a footnote")).toBe("[1]: http://a");
+  expect(linkRefs("> [1]: http://q")).toBe("[1]: http://q");
   const spec = structuredClone(SPEC);
   spec.decisions[0].context = "See [the docs][1].\n\nMore here.\n\n[1]: https://example.com/d";
   const f = files();
