@@ -4907,39 +4907,50 @@ test("move-pane: the dialog starts on the first tab, and a filter with no match 
   on.change({}, cx);
   on.submit({}, cx);
   expect(went.map((r) => r.tab)).toEqual(["tb2", "tb3"]);
+  // A tab opens above the selection between the last draw and Enter: Enter still takes it.
+  typed = "";
+  on.change({}, cx);
+  w.st.spaces[0].tabs.unshift({ id: "tb0", name: "zero", panes: 1 });
+  on.submit({}, cx);
+  expect(went.at(-1).tab).toBe("tb2");
+  // The selected tab closes before Enter: the first tab, never New space.
+  w.st.spaces[0].tabs = w.st.spaces[0].tabs.filter((x: any) => x.id !== "tb2");
+  on.submit({}, cx);
+  expect(went.at(-1).kind).toBe("tab");
+  expect(went.at(-1).tab).toBe("tb0");
 });
 
 test("move-pane: the selection follows its row as tabs come and go, and never falls onto an action", async () => {
   const w = moveWorld();
   const m = await mover(w);
   m.pick(m.first());
-  m.settle(m.rows(), m.tabs().length, 2);
+  m.settle(m.rows(), m.tabs().length, m.live());
   expect(m.rows()[m.at].tab).toBe("tb2");
   // A tab opens above it: still tb2.
   w.st.spaces[0].tabs.splice(1, 0, { id: "tb9", name: "nine", panes: 1 });
-  m.settle(m.rows(), m.tabs().length, 2);
+  m.settle(m.rows(), m.tabs().length, m.live());
   expect(m.rows()[m.at].tab).toBe("tb2");
   // Filtered to tb3 alone, then tb3 closes: nothing is selected, not New space.
   m.filter = "thr";
   m.pick(m.first());
-  m.settle(m.rows(), m.tabs().length, 2);
+  m.settle(m.rows(), m.tabs().length, m.live());
   expect(m.rows()[m.at].tab).toBe("tb3");
   w.st.spaces[1].tabs = w.st.spaces[1].tabs.filter((x: any) => x.id !== "tb3");
-  m.settle(m.rows(), m.tabs().length, 2);
+  m.settle(m.rows(), m.tabs().length, m.live());
   expect(m.at).toBe(-1);
   // The selected tab closes while others remain: the first tab, not an action.
   m.filter = "";
   m.pick(m.first());
-  m.settle(m.rows(), m.tabs().length, 2);
+  m.settle(m.rows(), m.tabs().length, m.live());
   const gone = m.rows()[m.at].tab;
   for (const sp of w.st.spaces) sp.tabs = sp.tabs.filter((x: any) => x.id !== gone);
-  m.settle(m.rows(), m.tabs().length, 2);
+  m.settle(m.rows(), m.tabs().length, m.live());
   expect(m.at).toBe(2);
   expect(m.rows()[m.at].kind).toBe("tab");
   // An action reached on purpose stays selected.
   m.filter = "";
   m.pick(0);
-  m.settle(m.rows(), m.tabs().length, 2);
+  m.settle(m.rows(), m.tabs().length, m.live());
   expect(m.rows()[m.at].kind).toBe("new-tab");
 });
 
@@ -4951,8 +4962,10 @@ test("move-pane: New space names the folder under the real home as ~, and any ot
   Object.assign(m, { src: source(), filter: "", ranks: null, sorted: false });
   expect(m.actions()[1].where).toBe("in ~/src/app");
   // Another machine's folder is never read against this computer's home.
-  m.src = { ...m.src, machine: "vps", cwd: "/Users/me/src/app" };
+  local.st.spaces[0].machine = "vps";
+  m.src = source();
   expect(m.actions()[1].where).toBe("in /Users/me/src/app");
+  local.st.spaces[0].machine = null;
   // No home() (it throws): the folder shows in full.
   const bare = await load("move-pane", ["MovePane", "source"], { ...local.env, home: () => { throw new Error("no home"); } });
   const b = new bare.MovePane();

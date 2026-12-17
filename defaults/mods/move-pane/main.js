@@ -130,7 +130,7 @@ function source() {
   const space = spaceOfTab(pane.tab);
   if (!space) return { error: "Couldn't find the pane's space." };
   const tab = space.tabs.find((c) => c.id === pane.tab);
-  return { terminal: pane.terminal, pane: pane.pane, tab: pane.tab, tabPanes: tab?.panes ?? 1, space, machine: space.machine, cwd: pane.cwd || space.folder, title: pane.title };
+  return { terminal: pane.terminal, pane: pane.pane, tab: pane.tab, tabPanes: tab?.panes ?? 1, space, machine: space.machine, cwd: pane.cwd || space.folder, title: pane.title, home: space.machine ? null : ownHome() };
 }
 
 export default class MovePane extends View {
@@ -148,7 +148,7 @@ export default class MovePane extends View {
     this.input.on("submit", (e, cx) => {
       // Settle first: a tab may have opened or closed since the last draw.
       const rows = this.rows();
-      this.settle(rows, this.tabs().length, rows.length - this.tabs().length);
+      this.settle(rows, rows.length - this.live(), this.live());
       if (this.at >= 0) this.go(rows[this.at], e?.shift || e?.secondary ? "down" : "right", cx);
     });
     this.input.focus();
@@ -242,7 +242,7 @@ export default class MovePane extends View {
     if (s.error) return [];
     return [
       { kind: "new-tab", label: `New tab in ${s.space.name}`, name: "New tab", where: `in ${s.space.name}`, off: s.tabPanes > 1 ? null : "already alone in its tab" },
-      { kind: "new-space", label: "New space", name: "New space", where: s.cwd ? `in ${tilde(s.cwd, s.machine ? null : ownHome())}` : "", off: s.space.tabs.length === 1 && s.tabPanes === 1 ? "already alone in its space" : null },
+      { kind: "new-space", label: "New space", name: "New space", where: s.cwd ? `in ${tilde(s.cwd, s.home)}` : "", off: s.space.tabs.length === 1 && s.tabPanes === 1 ? "already alone in its space" : null },
     ];
   }
 
@@ -274,10 +274,15 @@ export default class MovePane extends View {
     return [...sug, ...shown.filter((r) => !(r.score > 0))];
   }
 
-  // Selects row i on purpose (a key, the filter, the first sort): settle() takes it as is.
+  // Selects row i on purpose (a key, the filter, the first sort) and remembers which row it is.
   pick(i) {
     this.at = i;
-    this.last = null;
+    this.last = { at: i, key: i >= 0 ? keyOf(this.rows()[i]) : null };
+  }
+
+  // How many actions can run: the rows before the first tab.
+  live() {
+    return this.actions().filter((a) => !a.off).length;
   }
 
   // Keeps the selection on the same row while the list changes under it (a tab opens or
@@ -303,7 +308,7 @@ export default class MovePane extends View {
   // first action. A filter that matches no tab selects nothing, so a typo and Enter
   // never makes a tab or space; ↑/↓ still reach the actions.
   first() {
-    if (this.tabs().length) return this.actions().filter((a) => !a.off).length;
+    if (this.tabs().length) return this.live();
     return this.filter ? -1 : 0;
   }
 
@@ -497,7 +502,7 @@ export default class MovePane extends View {
     const acts = this.actions();
     const tabs = this.tabs();
     const rows = this.rows();
-    const live = acts.filter((a) => !a.off).length;
+    const live = this.live();
     this.settle(rows, tabs.length, live);
 
     // The sidebar's marks for a tab's most urgent agent (TabInfo.status): Needs you a gold dot, working spins, done a dot, idle a ring.
