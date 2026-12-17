@@ -220,7 +220,7 @@ fn parse_args(args: &[String]) -> Result<OperatorRequest, String> {
     }
 }
 
-const STACK_USAGE: &str = "usage: astrolabe-ctl stack <status [--json]|upgrade [--dry-run]|install-relay [--actor app|stack-upgrade|cli] [--force-dev] [--stop-idle]|rollback|release-hold>";
+const STACK_USAGE: &str = "usage: astrolabe-ctl stack <status [--json]|upgrade [--dry-run] [--release-hold]|install-relay [--actor app|stack-upgrade|cli] [--force-dev] [--stop-idle]|rollback|release-hold>";
 
 /// `astrolabe-ctl stack …` to the installer's options, or a usage error.
 fn parse_install_flags(args: &[String]) -> Result<install::Mode, String> {
@@ -259,19 +259,23 @@ fn stack_main(args: &[String]) -> ExitCode {
     let rest = args.get(1..).unwrap_or_default();
     // Arguments are checked before any path is resolved or file touched.
     if matches!(verb, Some("status") | Some("upgrade")) {
-        let flag = if verb == Some("status") {
-            "--json"
+        let flags: &[&str] = if verb == Some("status") {
+            &["--json"]
         } else {
-            "--dry-run"
+            &["--dry-run", "--release-hold"]
         };
-        let on = match rest {
-            [] => false,
-            [f] if f == flag => true,
-            _ => {
-                eprintln!("{STACK_USAGE}");
-                return ExitCode::from(2);
+        // Each flag at most once, in any order.
+        let mut seen = [false; 2];
+        for arg in rest {
+            match flags.iter().position(|f| f == arg) {
+                Some(i) if !seen[i] => seen[i] = true,
+                _ => {
+                    eprintln!("{STACK_USAGE}");
+                    return ExitCode::from(2);
+                }
             }
-        };
+        }
+        let [on, release_hold] = seen;
         let (installer, home) = match install::Installer::for_account()
             .and_then(|i| install::account_home().map(|h| (i, h)))
         {
@@ -293,7 +297,7 @@ fn stack_main(args: &[String]) -> ExitCode {
             print!("{text}");
             return ExitCode::from(code);
         }
-        let report = stack::upgrade(&ctx, on);
+        let report = stack::upgrade(&ctx, on, release_hold);
         for line in &report.lines {
             println!("{line}");
         }

@@ -23,10 +23,21 @@ fn fx(name: &str) -> String {
     .unwrap()
 }
 
+/// A command that printed `text` on stdout only.
 fn out(code: i32, text: &str) -> CmdOut {
     CmdOut {
         code: Some(code),
-        text: text.to_string(),
+        stdout: text.to_string(),
+        stderr: String::new(),
+    }
+}
+
+/// A command that printed `text` on stderr only, as `spctl`, `xattr` and a failing `curl` do.
+fn err(code: i32, text: &str) -> CmdOut {
+    CmdOut {
+        code: Some(code),
+        stdout: String::new(),
+        stderr: text.to_string(),
     }
 }
 
@@ -34,8 +45,8 @@ fn found(version: &str, spctl: &str) -> Option<ToolFound> {
     Some(ToolFound {
         path: PathBuf::from("/opt/homebrew/bin/tool"),
         version: Ok(out(0, &fx(version))),
-        spctl: Ok(out(3, &fx(spctl))),
-        xattr: Ok(out(1, &fx("xattr-no-quarantine.txt"))),
+        spctl: Ok(err(3, &fx(spctl))),
+        xattr: Ok(err(1, &fx("xattr-no-quarantine.txt"))),
     })
 }
 
@@ -116,11 +127,11 @@ fn get<'a>(rows: &'a [Row], name: &str) -> &'a Row {
 #[test]
 fn captured_outputs_parse() {
     assert_eq!(
-        parse_spctl(&out(3, &fx("spctl-forgectl.txt"))),
+        parse_spctl(&err(3, &fx("spctl-forgectl.txt"))),
         Ok(Gatekeeper::Unnotarized)
     );
     assert_eq!(
-        parse_spctl(&out(3, &fx("spctl-cadence-hooks.txt"))),
+        parse_spctl(&err(3, &fx("spctl-cadence-hooks.txt"))),
         Ok(Gatekeeper::NotAnApp)
     );
     assert_eq!(
@@ -133,7 +144,7 @@ fn captured_outputs_parse() {
     ));
     assert!(parse_spctl(&out(1, "spctl: something new\n")).is_err());
     assert_eq!(
-        parse_xattr(&out(1, &fx("xattr-no-quarantine.txt"))),
+        parse_xattr(&err(1, &fx("xattr-no-quarantine.txt"))),
         Ok(false)
     );
     assert_eq!(parse_xattr(&out(0, "0081;6762a1b2;Safari;\n")), Ok(true));
@@ -162,8 +173,36 @@ fn captured_outputs_parse() {
         parse_feed(&out(0, &fx("latest.json"))).as_deref(),
         Ok("0.1.21-fork-000323")
     );
-    let failure = parse_feed(&out(6, &fx("feed-failure.txt"))).unwrap_err();
+    let failure = parse_feed(&err(6, &fx("feed-failure.txt"))).unwrap_err();
     assert!(failure.contains("Could not resolve host"), "{failure}");
+}
+
+/// brew and Herdr can print a warning on stderr; JSON and versions are read from stdout only.
+#[test]
+fn a_stderr_warning_does_not_corrupt_json_or_versions() {
+    let warn = "Warning: some-tap/some-cask has been deprecated\n";
+    let with_warning = |code: i32, stdout: &str| CmdOut {
+        code: Some(code),
+        stdout: stdout.to_string(),
+        stderr: warn.to_string(),
+    };
+    let brew = with_warning(0, &fx("brew-outdated.json"));
+    assert_eq!(parse_outdated(&brew, "forgectl"), Ok(None));
+    assert_eq!(parse_outdated(&brew, "age"), Ok(Some("1.4.0".into())));
+    let mut p = sjomba();
+    p.brew_outdated = Ok(brew);
+    p.app.installed = Some(Ok(with_warning(0, "herdr-app 0.1.21-fork-000300\n")));
+    p.herdr_core = Some(Ok(with_warning(0, &fx("hc-version.txt"))));
+    let rows = rows(&p);
+    assert_eq!(get(&rows, "Astrolabe").installed, "0.1.21-fork-000300");
+    assert_eq!(get(&rows, "Astrolabe").state, State::UpdateReady);
+    assert_eq!(get(&rows, "herdr-core").installed, "0.1.23");
+    assert_eq!(get(&rows, "cadence-hooks").state, State::Current);
+    assert_eq!(get(&rows, "forgectl").state, State::NotNotarized);
+    assert_eq!(status_exit(&rows), 0, "{rows:?}");
+    // Error messages still carry stderr.
+    let failed = parse_outdated(&with_warning(1, ""), "forgectl").unwrap_err();
+    assert!(failed.contains("deprecated"), "{failed}");
 }
 
 #[test]
@@ -284,7 +323,7 @@ fn rows_per_state() {
     p.app.installed = None;
     add("app missing", State::Missing, p, "Astrolabe");
     let mut p = sjomba();
-    p.app.feed = Ok(out(6, &fx("feed-failure.txt")));
+    p.app.feed = Ok(err(6, &fx("feed-failure.txt")));
     add("app feed failure", State::Unknown, p, "Astrolabe");
     let mut p = sjomba();
     p.app.feed = Err("curl timed out after 10s".into());
@@ -486,9 +525,9 @@ impl Runner for Fixtures {
             "brew" => out(0, &fx("brew-outdated.json")),
             "forgectl" => out(0, &fx("forgectl-version.txt")),
             "cadence-hooks" => out(0, &fx("cadence-hooks-version.txt")),
-            "spctl" if last.ends_with("forgectl") => out(3, &fx("spctl-forgectl.txt")),
-            "spctl" => out(3, &fx("spctl-cadence-hooks.txt")),
-            "xattr" => out(1, &fx("xattr-no-quarantine.txt")),
+            "spctl" if last.ends_with("forgectl") => err(3, &fx("spctl-forgectl.txt")),
+            "spctl" => err(3, &fx("spctl-cadence-hooks.txt")),
+            "xattr" => err(1, &fx("xattr-no-quarantine.txt")),
             "ps" => out(0, "   05:00\n"),
             _ => return Err(format!("unexpected command {call}")),
         })
@@ -558,7 +597,7 @@ fn status_and_dry_run_with_no_relay_leave_no_operator_sock() {
     let p = Paths::for_tests(&h);
     let ((st, code), _) = with_ctx(&p, |ctx| status(ctx, false));
     assert_eq!(code, 0, "{st}");
-    let (rep, _) = with_ctx(&p, |ctx| upgrade(ctx, true));
+    let (rep, _) = with_ctx(&p, |ctx| upgrade(ctx, true, false));
     assert!(rep.lines[0].starts_with("dry run"), "{rep:?}");
     assert!(!p.state.join("operator.sock").exists());
     assert!(
@@ -574,7 +613,7 @@ fn status_and_dry_run_with_no_relay_leave_no_operator_sock() {
     let before = (bin_bytes(&p), record_lines(&p), state_files(&p));
     let ((st, _), calls) = with_ctx(&p, |ctx| status(ctx, false));
     assert!(st.contains("install pending"), "{st}");
-    let (rep, _) = with_ctx(&p, |ctx| upgrade(ctx, true));
+    let (rep, _) = with_ctx(&p, |ctx| upgrade(ctx, true, false));
     assert!(
         rep.lines
             .iter()
@@ -606,7 +645,7 @@ fn status_and_dry_run_read_a_running_relay_with_status_only() {
     let ops = fake_relay_with(&p, 2, &["stop_if_idle"], None);
     let ((st, _), _) = with_ctx(&p, |ctx| status(ctx, false));
     assert!(st.contains("waits for 2 live session"), "{st}");
-    let (rep, _) = with_ctx(&p, |ctx| upgrade(ctx, true));
+    let (rep, _) = with_ctx(&p, |ctx| upgrade(ctx, true, false));
     assert!(
         rep.lines.contains(
             &"NEEDS: relay waits for 2 live sessions; run astrolabe-ctl stack upgrade after"
@@ -626,7 +665,7 @@ fn upgrade_defers_for_live_sessions_and_installs_over_an_idle_relay() {
     installed_old(&p, "release");
     let ops = fake_relay_with(&p, 2, &["stop_if_idle"], None);
     let before = bin_bytes(&p);
-    let (rep, _) = with_ctx(&p, |ctx| upgrade(ctx, false));
+    let (rep, _) = with_ctx(&p, |ctx| upgrade(ctx, false, false));
     assert_eq!(
         rep.lines,
         [
@@ -645,7 +684,7 @@ fn upgrade_defers_for_live_sessions_and_installs_over_an_idle_relay() {
     let p = bundle(&h, "v2");
     installed_old(&p, "release");
     let ops = fake_relay_with(&p, 0, &["stop_if_idle"], None);
-    let (rep, _) = with_ctx(&p, |ctx| upgrade(ctx, false));
+    let (rep, _) = with_ctx(&p, |ctx| upgrade(ctx, false, false));
     assert_eq!(
         rep.lines[0], "relay: installed: installed the bundled relay",
         "{rep:?}"
@@ -658,6 +697,71 @@ fn upgrade_defers_for_live_sessions_and_installs_over_an_idle_relay() {
             .last()
             .unwrap()
             .contains(" installed actor=stack-upgrade ")
+    );
+    fs::remove_dir_all(h).unwrap();
+}
+
+/// A hold defers `upgrade`; `upgrade --release-hold` releases it (recorded as
+/// `release-hold`) and then installs; `--dry-run --release-hold` only says so.
+#[test]
+fn upgrade_release_hold_releases_then_installs() {
+    let _io = crate::install::tests::io_serial();
+    let h = home();
+    let p = bundle(&h, "v2");
+    installed_old(&p, "release");
+    let marker = p.state.join("install-hold");
+    fs::write(&marker, "x").unwrap();
+    let before = bin_bytes(&p);
+
+    // Held, no flag: deferred, nothing changes.
+    let (rep, _) = with_ctx(&p, |ctx| upgrade(ctx, false, false));
+    assert!(
+        rep.lines[0].starts_with("NEEDS: relay install deferred: held"),
+        "{rep:?}"
+    );
+    assert_eq!(bin_bytes(&p), before);
+    assert!(marker.exists());
+
+    // Dry run with the flag: says it would release and install, changes nothing.
+    let snapshot = (bin_bytes(&p), record_lines(&p), state_files(&p));
+    let (rep, _) = with_ctx(&p, |ctx| upgrade(ctx, true, true));
+    assert_eq!(
+        rep.lines[..2],
+        [
+            "dry run: nothing is installed, stopped or recorded",
+            "relay: would release the install-hold (as astrolabe-ctl stack release-hold)",
+        ],
+        "{rep:?}"
+    );
+    assert!(
+        rep.lines
+            .contains(&"relay: would install the bundled relay 0.2.0".to_string()),
+        "{rep:?}"
+    );
+    assert_eq!((bin_bytes(&p), record_lines(&p), state_files(&p)), snapshot);
+    assert!(marker.exists());
+
+    // The flag: the hold goes, its line is recorded, then the install runs.
+    let (rep, _) = with_ctx(&p, |ctx| upgrade(ctx, false, true));
+    assert_eq!(
+        rep.lines[..2],
+        [
+            "relay: install-hold released",
+            "relay: installed: installed the bundled relay",
+        ],
+        "{rep:?}"
+    );
+    assert!(!marker.exists());
+    assert_ne!(bin_bytes(&p), before);
+    let lines = record_lines(&p);
+    let tail = &lines[lines.len() - 2..];
+    assert!(
+        tail[0].contains(" release-hold actor=stack-upgrade "),
+        "{tail:?}"
+    );
+    assert!(
+        tail[1].contains(" installed actor=stack-upgrade "),
+        "{tail:?}"
     );
     fs::remove_dir_all(h).unwrap();
 }

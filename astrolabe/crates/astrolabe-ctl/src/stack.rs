@@ -36,17 +36,24 @@ const FEED_TIMEOUT: Duration = Duration::from_secs(10);
 
 // ---- the pure core -------------------------------------------------------------------------
 
-/// One command's result: its exit code (`None` when killed by a signal) and its stdout
-/// followed by its stderr.
+/// One command's result: its exit code (`None` when killed by a signal), its stdout and its
+/// stderr. JSON and versions are read from stdout only, so a warning on stderr cannot corrupt
+/// them; `spctl` and `xattr` (which write to stderr) and error messages read both.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CmdOut {
     pub code: Option<i32>,
-    pub text: String,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 impl CmdOut {
     pub fn ok(&self) -> bool {
         self.code == Some(0)
+    }
+
+    /// Stdout followed by stderr.
+    pub fn text(&self) -> String {
+        format!("{}{}", self.stdout, self.stderr)
     }
 }
 
@@ -223,7 +230,8 @@ pub enum Gatekeeper {
 /// `spctl -a -vv -t exec <path>` text to a verdict. `spctl` has no machine-readable output, so
 /// text this does not recognize is an error (the row reads `unknown`, never `current`).
 pub fn parse_spctl(out: &CmdOut) -> Result<Gatekeeper, String> {
-    let text = out.text.trim();
+    let all = out.text();
+    let text = all.trim();
     let first = text.lines().next().unwrap_or_default();
     if first.ends_with(": accepted") && out.ok() {
         return Ok(Gatekeeper::Accepted);
@@ -248,19 +256,20 @@ pub fn parse_xattr(out: &CmdOut) -> Result<bool, String> {
     if out.ok() {
         return Ok(true);
     }
-    if out.code == Some(1) && out.text.contains("No such xattr") {
+    let text = out.text();
+    if out.code == Some(1) && text.contains("No such xattr") {
         return Ok(false);
     }
-    Err(format!("xattr failed: {}", out.text.trim()))
+    Err(format!("xattr failed: {}", text.trim()))
 }
 
 /// The newer version brew offers for `name` (a formula or a cask, plain or tap-qualified), or
 /// `None` when it is not outdated.
 pub fn parse_outdated(out: &CmdOut, name: &str) -> Result<Option<String>, String> {
     if !out.ok() {
-        return Err(format!("brew outdated failed: {}", out.text.trim()));
+        return Err(format!("brew outdated failed: {}", out.text().trim()));
     }
-    let v: serde_json::Value = serde_json::from_str(out.text.trim())
+    let v: serde_json::Value = serde_json::from_str(out.stdout.trim())
         .map_err(|e| format!("brew outdated gave unreadable JSON: {e}"))?;
     let mut found = None;
     for kind in ["formulae", "casks"] {
@@ -287,10 +296,10 @@ pub fn parse_outdated(out: &CmdOut, name: &str) -> Result<Option<String>, String
 /// The feed's `version`.
 pub fn parse_feed(out: &CmdOut) -> Result<String, String> {
     if !out.ok() {
-        return Err(format!("feed unreachable: {}", out.text.trim()));
+        return Err(format!("feed unreachable: {}", out.text().trim()));
     }
     let v: serde_json::Value =
-        serde_json::from_str(out.text.trim()).map_err(|e| format!("feed is not JSON: {e}"))?;
+        serde_json::from_str(out.stdout.trim()).map_err(|e| format!("feed is not JSON: {e}"))?;
     v.get("version")
         .and_then(|v| v.as_str())
         .map(str::to_string)
@@ -389,16 +398,16 @@ fn app_row(p: &AppProbe) -> Row {
         }
         Some(Ok(out)) if !out.ok() => {
             return row(NAME, "-", "-", State::Unknown)
-                .because(format!("Herdr --version failed: {}", out.text.trim()))
+                .because(format!("Herdr --version failed: {}", out.text().trim()))
                 .then("check Astrolabe.app: its version could not be read");
         }
-        Some(Ok(out)) => match out.text.trim().strip_prefix("herdr-app ") {
+        Some(Ok(out)) => match out.stdout.trim().strip_prefix("herdr-app ") {
             Some(v) => v.to_string(),
             None => {
                 return row(NAME, "-", "-", State::Unknown)
                     .because(format!(
                         "unexpected Herdr --version output {:?}",
-                        out.text.trim()
+                        out.text().trim()
                     ))
                     .then("check Astrolabe.app: its version could not be read");
             }
@@ -538,7 +547,7 @@ fn relay_row(p: &RelayProbe) -> Row {
         }
         Action::Defer(DeferReason::Held) => r(State::Held)
             .because("install-hold marker set")
-            .then("run astrolabe-ctl stack release-hold, then astrolabe-ctl stack upgrade"),
+            .then("run astrolabe-ctl stack release-hold, then astrolabe-ctl stack upgrade; or run astrolabe-ctl stack upgrade --release-hold"),
         Action::Defer(why @ DeferReason::DevBuild(_)) => r(State::Held)
             .because(why.to_string())
             .then("keep the dev build, or run astrolabe-ctl stack install-relay --force-dev to replace it"),
@@ -570,11 +579,11 @@ fn herdr_core_row(p: &Option<Result<CmdOut, String>>) -> Row {
         Some(Err(e)) => row(NAME, "-", "-", State::Unknown)
             .because(e.clone())
             .then("run hc --version to see why it fails"),
-        Some(Ok(out)) => match find_version(&out.text).filter(|_| out.ok()) {
+        Some(Ok(out)) => match find_version(&out.stdout).filter(|_| out.ok()) {
             Some(v) => row(NAME, &v, "-", State::ManagedByApp)
                 .then("nothing to run: Astrolabe.app updates herdr-core"),
             None => row(NAME, "-", "-", State::Unknown)
-                .because(format!("hc --version: {}", out.text.trim()))
+                .because(format!("hc --version: {}", out.text().trim()))
                 .then("run hc --version to see why it fails"),
         },
     }
@@ -613,18 +622,18 @@ fn tool_gate(t: &ToolProbe) -> Result<(String, Option<Row>), Row> {
         Err(e) => return Err(unknown(e)),
     }
     let version = match &found.version {
-        Ok(out) if out.ok() => match find_version(&out.text) {
+        Ok(out) if out.ok() => match find_version(&out.stdout) {
             Some(v) => v,
             None => {
                 return Err(unknown(format!(
                     "unexpected {name} --version output {:?}",
-                    out.text.trim()
+                    out.text().trim()
                 )));
             }
         },
         Ok(out) => {
             return Err(row(name, "-", "-", State::Blocked)
-                .because(format!("{name} --version failed: {}", out.text.trim()))
+                .because(format!("{name} --version failed: {}", out.text().trim()))
                 .then(format!("run {name} --version in a terminal to see why")));
         }
         Err(e) => {
@@ -860,13 +869,14 @@ impl Runner for System {
                 Err(e) => return Err(format!("waiting for {shown} failed: {e}")),
             }
         };
-        let mut text = String::from_utf8_lossy(&out_t.join().unwrap_or_default()).into_owned();
-        text.push_str(&String::from_utf8_lossy(&err_t.join().unwrap_or_default()));
+        let stdout = String::from_utf8_lossy(&out_t.join().unwrap_or_default()).into_owned();
+        let stderr = String::from_utf8_lossy(&err_t.join().unwrap_or_default()).into_owned();
         match status {
             None => Err(format!("{shown} timed out after {}s", timeout.as_secs())),
             Some(s) => Ok(CmdOut {
                 code: s.code(),
-                text,
+                stdout,
+                stderr,
             }),
         }
     }
@@ -919,7 +929,7 @@ fn probe_relay_row(ctx: &Ctx<'_>) -> RelayProbe {
                 VERSION_TIMEOUT,
             )
             .ok()?;
-        let elapsed = parse_etime(&out.text).filter(|_| out.ok())?;
+        let elapsed = parse_etime(&out.stdout).filter(|_| out.ok())?;
         let now = (ctx.now)()
             .duration_since(SystemTime::UNIX_EPOCH)
             .ok()?
@@ -1021,8 +1031,9 @@ fn relay_needs(r: &mut UpgradeReport, live: Option<u32>, why: &str) {
     }
 }
 
-/// The relay step of a dry run: what the installer would do, changing nothing.
-fn relay_dry_run(ctx: &Ctx<'_>, r: &mut UpgradeReport) {
+/// The relay step of a dry run: what the installer would do, changing nothing. With
+/// `release_hold`, the hold marker is read as released.
+fn relay_dry_run(ctx: &Ctx<'_>, r: &mut UpgradeReport, release_hold: bool) {
     let paths = &ctx.installer.paths;
     let mut ignored: Trio = Default::default();
     let survey = match install::survey_trio(&ctx.installer, &mut ignored) {
@@ -1047,7 +1058,7 @@ fn relay_dry_run(ctx: &Ctx<'_>, r: &mut UpgradeReport) {
         files: survey.files.clone(),
         record: install::last_installed(&record_text, &mut |_| {}),
     });
-    let held = install::is_held(paths);
+    let held = install::is_held(paths) && !release_hold;
     let peek = install::peek_relay(paths);
     let mut notes = Vec::new();
     let action = install::decide(
@@ -1073,15 +1084,37 @@ fn relay_dry_run(ctx: &Ctx<'_>, r: &mut UpgradeReport) {
     }
 }
 
-/// `stack upgrade [--dry-run]`. No brew: `update-all` upgrades brew first. The relay is
-/// installed in-process (`actor=stack-upgrade`, stopping an idle relay only through
-/// `stop_if_idle`); the app and Gatekeeper rows become `NEEDS:` lines.
-pub fn upgrade(ctx: &Ctx<'_>, dry_run: bool) -> UpgradeReport {
+/// `stack upgrade [--dry-run] [--release-hold]`. No brew: `update-all` upgrades brew first.
+/// The relay is installed in-process (`actor=stack-upgrade`, stopping an idle relay only
+/// through `stop_if_idle`); the app and Gatekeeper rows become `NEEDS:` lines. With
+/// `release_hold`, the hold marker is released first, through `stack release-hold`'s code
+/// path and record line.
+pub fn upgrade(ctx: &Ctx<'_>, dry_run: bool, release_hold: bool) -> UpgradeReport {
     let mut r = UpgradeReport::default();
+    let held = release_hold && install::is_held(&ctx.installer.paths);
     if dry_run {
         r.say("dry run: nothing is installed, stopped or recorded");
-        relay_dry_run(ctx, &mut r);
+        if held {
+            r.say("relay: would release the install-hold (as astrolabe-ctl stack release-hold)");
+        } else if release_hold {
+            r.say("relay: no install-hold is set; nothing to release");
+        }
+        relay_dry_run(ctx, &mut r, release_hold);
+    } else if let Some(Outcome::Error(e)) = release_hold
+        .then(|| install::release_hold(&ctx.installer.paths, Actor::StackUpgrade))
+        .filter(|o| o.exit_code() != 0)
+    {
+        r.fail(format!(
+            "relay: release-hold failed: {e}; nothing installed"
+        ));
     } else {
+        if release_hold {
+            r.say(if held {
+                "relay: install-hold released"
+            } else {
+                "relay: no install-hold was set"
+            });
+        }
         let rep = install::install_relay_report(&ctx.installer, UPGRADE_MODE);
         match &rep.outcome {
             Outcome::Installed | Outcome::Unchanged(_) => {

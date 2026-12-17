@@ -1693,21 +1693,29 @@ pub fn rollback(paths: &Paths, actor: Actor) -> Outcome {
                 return Outcome::Error(format!("helper={name} step=stage: {e}"));
             }
         }
+        // The hold goes in before the swap, so a rolled-back trio is never left unheld. A
+        // hold that was already set stays if the swap fails; one this run wrote goes again.
+        let marker = paths.hold_marker();
+        let was_held = exists_no_follow(&marker);
+        if let Err(e) = open_state_file(paths, "install-hold", false).and_then(|mut f| {
+            f.write_all(format!("{} rollback actor={}\n", now_stamp(), actor.as_str()).as_bytes())
+        }) {
+            remove_staged(paths);
+            return Outcome::Error(format!(
+                "could not write the hold marker: {e}; nothing rolled back"
+            ));
+        }
         for name in HELPERS {
             if let Err(e) = fs::rename(sibling(&paths.bin, name, ".next"), paths.bin.join(name)) {
                 remove_staged(paths);
+                if !was_held {
+                    let _ = fs::remove_file(&marker);
+                }
                 return Outcome::Error(format!(
                     "helper={name} step=swap: {e}; the trio may be mixed, run rollback again"
                 ));
             }
             log(&format!("helper={name} step=swap: restored from .prev"));
-        }
-        if let Err(e) = open_state_file(paths, "install-hold", false).and_then(|mut f| {
-            f.write_all(format!("{} rollback actor={}\n", now_stamp(), actor.as_str()).as_bytes())
-        }) {
-            return Outcome::Error(format!(
-                "rolled back, but could not write the hold marker: {e}"
-            ));
         }
         Outcome::Installed
     })();

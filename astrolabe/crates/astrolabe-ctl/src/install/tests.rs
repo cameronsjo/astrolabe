@@ -1190,6 +1190,42 @@ fn rollback_restores_all_three_and_holds() {
     fs::remove_dir_all(h).unwrap();
 }
 
+/// A hold marker that cannot be written stops the rollback before the swap: the installed trio
+/// stays as it was, so no rolled-back trio is ever left unheld.
+#[test]
+fn rollback_writes_the_hold_before_the_swap() {
+    let _io = crate::install::tests::io_serial();
+    let h = home();
+    let p = bundle(&h, "v2");
+    installed_old(&p, "release");
+    assert_eq!(run(&p, &Accept, CLI), Outcome::Installed);
+    let before = bin_bytes(&p);
+    // Every file rollback opens already exists, so only creating install-hold fails.
+    for name in ["install.lock", "relay.lock"] {
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p.state.join(name))
+            .unwrap();
+    }
+    fs::set_permissions(&p.state, fs::Permissions::from_mode(0o500)).unwrap();
+    let got = rollback(&p, Actor::Cli);
+    fs::set_permissions(&p.state, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        matches!(&got, Outcome::Error(m) if m.contains("hold marker")),
+        "{got:?}"
+    );
+    assert_eq!(bin_bytes(&p), before, "the trio was swapped with no hold");
+    assert!(!exists_no_follow(&p.hold_marker()));
+    for name in HELPERS {
+        assert!(!exists_no_follow(&sibling(&p.bin, name, ".next")), "{name}");
+    }
+    // With the directory writable again, the rollback goes through and holds.
+    assert_eq!(rollback(&p, Actor::Cli), Outcome::Installed);
+    assert!(exists_no_follow(&p.hold_marker()));
+    fs::remove_dir_all(h).unwrap();
+}
+
 /// The real `codesign` refuses an ad hoc signed file against the Developer ID requirement.
 #[test]
 fn real_codesign_refuses_an_ad_hoc_signature() {
