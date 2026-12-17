@@ -28,6 +28,8 @@ const FADE_IN_MS = MOTION.base;
 const GONE_MS = 3600;
 // The quiet card (an agent's toast): its size. It rises in like every arriving view (tokens.js).
 const QUIET = Object.freeze({ w: 300, h: 36 });
+// How much faster the dim note gives way than the name when the line is too long.
+const NOTE_SHRINK = 100;
 
 // An agent's card in one line: who (bold), what happened, and a dim note (the
 // program's notice, else the project). The window titles it "<who> needs you"
@@ -117,10 +119,12 @@ export default class Toast extends View {
           .cursor_pointer().hover(lift(t)).active(sink)
           .on_click(go)
           .child(div().size(8).rounded(RADIUS.pill).flex_none().bg(t[dotColor(p)]))
-          .child(h_flex().flex_1().min_w(0).gap(4).items_center().text_size(TEXT.body)
-            .child(div().flex_none().max_w(150).truncate().font_semibold().text_color(t.foreground).child(line.who))
+          // The words never run under the button: "needs you" keeps its width, the note gives
+          // way first (NOTE_SHRINK), then the name, each cut with an ellipsis.
+          .child(h_flex().flex_1().min_w(0).overflow_hidden().gap(4).items_center().text_size(TEXT.body)
+            .child(div().min_w(0).flex_shrink(1).max_w(150).truncate().font_semibold().text_color(t.foreground).child(line.who))
             .when(Boolean(line.what), (el) => el.child(div().flex_none().text_color(t.foreground).child(line.what)))
-            .when(Boolean(line.note), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(line.note))))
+            .when(Boolean(line.note), (el) => el.child(div().min_w(0).flex_shrink(NOTE_SHRINK).truncate().text_size(TEXT.meta).text_color(t.dim).child(line.note))))
           .when(needs && Boolean(p.verb), (el) => el.child(div().id("toast-verb").flex_none().px(8).py(4).rounded(RADIUS.control).text_size(TEXT.meta)
             .bg(t.accent).text_color(t.accent_foreground ?? t.background).font_weight(600)
             .cursor_pointer().hover(dim).active(dimMore)

@@ -6426,6 +6426,14 @@ test("astrolabe toast: the quiet card is solid, so the terminal's text never sho
   expect(face).toContain(".opacity(needs ? 1 : 0.85)");
   expect(face).toContain(".hover(lift(t)).active(sink)");
   expect(face).toContain(".on_click(go)");
+  // The line beside the button: the name and the note shrink (with an ellipsis), "needs you"
+  // doesn't, and nothing draws past the row (a long name ran under "Review", 2026-12-17).
+  const row = quiet.slice(at(quiet, ".child(h_flex().flex_1()"), at(quiet, '.id("toast-verb")'));
+  expect(row).toContain(".min_w(0).overflow_hidden()");
+  expect(row).toMatch(/div\(\)\.min_w\(0\)\.flex_shrink\(1\)\.max_w\(150\)\.truncate\(\)[^\n]*line\.who/);
+  expect(row).toMatch(/div\(\)\.flex_none\(\)[^\n]*line\.what/);
+  expect(row).toMatch(/div\(\)\.min_w\(0\)\.flex_shrink\(NOTE_SHRINK\)\.truncate\(\)[^\n]*line\.note/);
+  expect(row).not.toMatch(/flex_none\(\)[^\n]*line\.who/);
 });
 
 // FORK(browser): the browser bar's markdown menu (CAM-2836) runs only browser.markdown, on the
