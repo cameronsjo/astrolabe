@@ -1,4 +1,5 @@
 mod install;
+mod stack;
 
 use astrolabe_protocol::{HarnessKind, OperatorRequest, OperatorResponse};
 use std::fs::{self, OpenOptions};
@@ -219,7 +220,7 @@ fn parse_args(args: &[String]) -> Result<OperatorRequest, String> {
     }
 }
 
-const STACK_USAGE: &str = "usage: astrolabe-ctl stack <install-relay [--actor app|stack-upgrade|cli] [--force-dev] [--stop-idle]|rollback|release-hold>";
+const STACK_USAGE: &str = "usage: astrolabe-ctl stack <status [--json]|upgrade [--dry-run]|install-relay [--actor app|stack-upgrade|cli] [--force-dev] [--stop-idle]|rollback|release-hold>";
 
 /// `astrolabe-ctl stack …` to the installer's options, or a usage error.
 fn parse_install_flags(args: &[String]) -> Result<install::Mode, String> {
@@ -257,6 +258,47 @@ fn stack_main(args: &[String]) -> ExitCode {
     let verb = args.first().map(String::as_str);
     let rest = args.get(1..).unwrap_or_default();
     // Arguments are checked before any path is resolved or file touched.
+    if matches!(verb, Some("status") | Some("upgrade")) {
+        let flag = if verb == Some("status") {
+            "--json"
+        } else {
+            "--dry-run"
+        };
+        let on = match rest {
+            [] => false,
+            [f] if f == flag => true,
+            _ => {
+                eprintln!("{STACK_USAGE}");
+                return ExitCode::from(2);
+            }
+        };
+        let (installer, home) = match install::Installer::for_account()
+            .and_then(|i| install::account_home().map(|h| (i, h)))
+        {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[astrolabe-ctl] stack: {e}");
+                return ExitCode::from(1);
+            }
+        };
+        let system = stack::System::for_account(&home);
+        let ctx = stack::Ctx {
+            installer,
+            runner: &system,
+            search: system.search.clone(),
+            now: &std::time::SystemTime::now,
+        };
+        if verb == Some("status") {
+            let (text, code) = stack::status(&ctx, on);
+            print!("{text}");
+            return ExitCode::from(code);
+        }
+        let report = stack::upgrade(&ctx, on);
+        for line in &report.lines {
+            println!("{line}");
+        }
+        return ExitCode::from(report.exit_code());
+    }
     let outcome = match verb {
         Some("install-relay") => {
             let mode = match parse_install_flags(rest) {

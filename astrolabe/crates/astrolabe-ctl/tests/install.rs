@@ -61,6 +61,11 @@ fn stack_verbs_with_bad_arguments_exit_2_and_never_start_a_relay() {
         &["stack", "install-relay", "--actor", "root"],
         &["stack", "rollback", "now"],
         &["stack", "release-hold", "--force"],
+        &["stack", "status", "--bogus"],
+        &["stack", "status", "--json", "--json"],
+        &["stack", "status", "--dry-run"],
+        &["stack", "upgrade", "--json"],
+        &["stack", "upgrade", "now"],
     ] {
         let dir = scratch("bad");
         let (code, started) = ctl(&dir, args);

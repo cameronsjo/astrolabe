@@ -432,7 +432,7 @@ fn the_requirement_is_the_one_verify_helpers_checks() {
 static N: AtomicUsize = AtomicUsize::new(0);
 
 /// A short scratch home under /tmp, so operator.sock stays under the socket path limit.
-fn home() -> PathBuf {
+pub(crate) fn home() -> PathBuf {
     let dir = PathBuf::from(format!(
         "/tmp/acl-{}-{}",
         std::process::id(),
@@ -444,7 +444,7 @@ fn home() -> PathBuf {
 }
 
 /// Writes a bundled trio whose bytes carry `tag`; returns the paths.
-fn bundle(home: &Path, tag: &str) -> Paths {
+pub(crate) fn bundle(home: &Path, tag: &str) -> Paths {
     let p = Paths::for_tests(home);
     fs::create_dir_all(&p.helpers).unwrap();
     for name in HELPERS {
@@ -455,7 +455,7 @@ fn bundle(home: &Path, tag: &str) -> Paths {
 }
 
 /// Installs an "old" trio and a release record line for it.
-fn installed_old(p: &Paths, record: &str) {
+pub(crate) fn installed_old(p: &Paths, record: &str) {
     fs::create_dir_all(&p.bin).unwrap();
     let mut hashes: Trio = Default::default();
     for (i, name) in HELPERS.iter().enumerate() {
@@ -480,7 +480,7 @@ fn installed_old(p: &Paths, record: &str) {
     fs::write(p.record_file(), line).unwrap();
 }
 
-fn bin_bytes(p: &Paths) -> Vec<Option<Vec<u8>>> {
+pub(crate) fn bin_bytes(p: &Paths) -> Vec<Option<Vec<u8>>> {
     HELPERS
         .iter()
         .flat_map(|n| {
@@ -492,7 +492,7 @@ fn bin_bytes(p: &Paths) -> Vec<Option<Vec<u8>>> {
         .collect()
 }
 
-fn record_lines(p: &Paths) -> Vec<String> {
+pub(crate) fn record_lines(p: &Paths) -> Vec<String> {
     fs::read_to_string(p.record_file())
         .unwrap_or_default()
         .lines()
@@ -500,7 +500,7 @@ fn record_lines(p: &Paths) -> Vec<String> {
         .collect()
 }
 
-struct Accept;
+pub(crate) struct Accept;
 impl Verifier for Accept {
     fn verify(&self, _: &Path, _: &str) -> Result<(), VerifyError> {
         Ok(())
@@ -521,7 +521,7 @@ impl Verifier for RefuseStaged {
     }
 }
 
-fn v02(_: &Path) -> Result<String, String> {
+pub(crate) fn v02(_: &Path) -> Result<String, String> {
     Ok("astrolabe-relay 0.2.0 (abcdef123456)\n".into())
 }
 
@@ -742,7 +742,7 @@ fn no_app_is_unchanged() {
 /// `features` is not empty, that `features` list (an older relay sends none). `stop_if_idle`
 /// is refused `not_idle` with `refuse_not_idle` sessions when set, else it stops. Every op it
 /// was sent is recorded.
-fn fake_relay_with(
+pub(crate) fn fake_relay_with(
     p: &Paths,
     live: u32,
     features: &'static [&'static str],

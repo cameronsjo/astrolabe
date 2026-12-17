@@ -962,6 +962,79 @@ impl fmt::Display for StopRefused {
 pub const CANNOT_STOP_SAFELY: &str =
     "relay running, idle; this relay cannot stop safely, it exits on its own after 10 idle minutes";
 
+/// What a read-only look at the relay found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RelayPeek {
+    pub state: RelayState,
+    /// The relay's pid, from its `status` answer.
+    pub pid: Option<u32>,
+}
+
+/// Whether a relay runs, changing nothing: a `status` request when `operator.sock` answers,
+/// else not running. Unlike the installer's probe it never creates the state directory or
+/// `relay.lock`, and never takes a lock. Like every `operator.sock` client here it never
+/// starts a relay.
+pub fn peek_relay(paths: &Paths) -> RelayPeek {
+    let sock = paths.state.join("operator.sock");
+    match UnixStream::connect(&sock).map(drop) {
+        Ok(()) => match operator_request(&sock, &OperatorRequest::Status) {
+            Ok(resp) => RelayPeek {
+                state: RelayState::Running {
+                    sessions: session_count(&resp),
+                },
+                pid: resp
+                    .data
+                    .as_ref()
+                    .and_then(|d| d.get("relayPid"))
+                    .and_then(|v| v.as_u64())
+                    .and_then(|p| u32::try_from(p).ok()),
+            },
+            Err(e) => {
+                log(&format!("relay status failed: {e}"));
+                RelayPeek {
+                    state: RelayState::Running { sessions: None },
+                    pid: None,
+                }
+            }
+        },
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            RelayPeek {
+                state: RelayState::NotRunning,
+                pid: None,
+            }
+        }
+        Err(e) => {
+            log(&format!("could not connect to {}: {e}", sock.display()));
+            RelayPeek {
+                state: RelayState::Running { sessions: None },
+                pid: None,
+            }
+        }
+    }
+}
+
+/// The install record's text; empty when there is none yet.
+pub fn read_record_text(paths: &Paths) -> Result<String, String> {
+    match fs::read_to_string(paths.record_file()) {
+        Ok(t) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!(
+            "cannot read {}: {e}",
+            paths.record_file().display()
+        )),
+    }
+}
+
+/// Whether the install hold marker is set.
+pub fn is_held(paths: &Paths) -> bool {
+    exists_no_follow(&paths.hold_marker())
+}
+
 /// Stops an idle relay and waits for its `relay.lock`, which is returned held. Only
 /// `stop_if_idle` is sent, and only to a relay whose `status` lists it in `features`: that
 /// relay checks for live sessions under its state lock in the same step that sets
@@ -1233,6 +1306,96 @@ fn stage_verify_swap(inst: &Installer<'_>, bundled: &BundledTrio, installed: &Tr
     Outcome::Installed
 }
 
+/// What Astrolabe.app carries, against what is installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bundle {
+    /// No `Contents/Helpers` in Astrolabe.app; the text says where it looked.
+    Absent(String),
+    /// The installed files are the bundled trio (its version is not read).
+    SameAsInstalled,
+    /// A different trio: the bundled relay passed its signature check and gave its version.
+    Differs(BundledTrio),
+}
+
+/// The installed trio's hashes and the bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Survey {
+    pub files: Trio,
+    pub bundle: Bundle,
+}
+
+/// Reads the bundle and the installed trio and, when they differ, checks the bundled relay's
+/// signature and then runs its `--version` (never the installed relay). Changes nothing.
+/// `record_hashes` gets the bundled hashes as soon as they are read. `Err` is the outcome to
+/// report: `Refused` for a signature, `Error` for anything else.
+pub fn survey_trio(inst: &Installer<'_>, record_hashes: &mut Trio) -> Result<Survey, Outcome> {
+    let paths = &inst.paths;
+    // The bundle.
+    if !paths.helpers.is_dir() {
+        return Ok(Survey {
+            files: Default::default(),
+            bundle: Bundle::Absent(format!(
+                "no Astrolabe.app relay at {}",
+                paths.helpers.display()
+            )),
+        });
+    }
+    let mut bundled_hashes: [String; 3] = Default::default();
+    for (i, name) in HELPERS.iter().enumerate() {
+        match hash_file(&paths.helpers.join(name)) {
+            Ok(h) => bundled_hashes[i] = h,
+            Err(e) => {
+                return Err(Outcome::Error(format!(
+                    "helper={name} step=verify: cannot read the bundled copy: {e}"
+                )));
+            }
+        }
+    }
+    *record_hashes = bundled_hashes.clone().map(Some);
+    // What is installed.
+    let mut files: Trio = Default::default();
+    for (i, name) in HELPERS.iter().enumerate() {
+        match hash_installed(&paths.bin.join(name)) {
+            Ok(h) => files[i] = h,
+            Err(e) => {
+                return Err(Outcome::Error(format!(
+                    "helper={name}: cannot read the installed copy: {e}"
+                )));
+            }
+        }
+    }
+    if same_trio(&files, &bundled_hashes) {
+        return Ok(Survey {
+            files,
+            bundle: Bundle::SameAsInstalled,
+        });
+    }
+    // The bundled relay's version. Its signature is checked before it is run.
+    let relay = paths.helpers.join(HELPERS[0]);
+    match inst.verifier.verify(&relay, HELPERS[0]) {
+        Ok(()) => {}
+        Err(VerifyError::Refused(why)) => {
+            return Err(Outcome::Refused(format!(
+                "helper={} step=verify bundled={}: {why}",
+                HELPERS[0], bundled_hashes[0]
+            )));
+        }
+        Err(VerifyError::Internal(why)) => return Err(Outcome::Error(why)),
+    }
+    let (version, rev) = match (inst.version_of)(&relay).and_then(|o| parse_version_output(&o)) {
+        Ok(v) => v,
+        Err(e) => return Err(Outcome::Error(format!("bundled relay version: {e}"))),
+    };
+    Ok(Survey {
+        files,
+        bundle: Bundle::Differs(BundledTrio {
+            version,
+            rev,
+            hashes: bundled_hashes,
+        }),
+    })
+}
+
 /// `astrolabe-ctl stack install-relay`: installs the trio bundled in Astrolabe.app when
 /// [`decide`] says so. Never starts a relay.
 pub fn install_relay(inst: &Installer<'_>, mode: Mode) -> Outcome {
@@ -1266,64 +1429,21 @@ pub fn install_relay_report(inst: &Installer<'_>, mode: Mode) -> Report {
                 return Outcome::Error(format!("could not take install.lock: {e}"));
             }
         };
-        // 2. The bundle.
-        if !paths.helpers.is_dir() {
-            return Outcome::Unchanged(format!(
-                "no Astrolabe.app relay at {}",
-                paths.helpers.display()
-            ));
-        }
-        let mut bundled_hashes: [String; 3] = Default::default();
-        for (i, name) in HELPERS.iter().enumerate() {
-            match hash_file(&paths.helpers.join(name)) {
-                Ok(h) => bundled_hashes[i] = h,
-                Err(e) => {
-                    return Outcome::Error(format!(
-                        "helper={name} step=verify: cannot read the bundled copy: {e}"
-                    ));
-                }
-            }
-        }
-        record_hashes = bundled_hashes.clone().map(Some);
-        // 3. What is installed.
-        let mut files: Trio = Default::default();
-        for (i, name) in HELPERS.iter().enumerate() {
-            match hash_installed(&paths.bin.join(name)) {
-                Ok(h) => files[i] = h,
-                Err(e) => {
-                    return Outcome::Error(format!(
-                        "helper={name}: cannot read the installed copy: {e}"
-                    ));
-                }
-            }
-        }
-        if same_trio(&files, &bundled_hashes) {
-            return Outcome::Unchanged("installed trio is the bundled trio".into());
-        }
-        // 4. The bundled relay's version. Its signature is checked before it is run.
-        let relay = paths.helpers.join(HELPERS[0]);
-        match inst.verifier.verify(&relay, HELPERS[0]) {
-            Ok(()) => {}
-            Err(VerifyError::Refused(why)) => {
-                return Outcome::Refused(format!(
-                    "helper={} step=verify bundled={}: {why}",
-                    HELPERS[0], bundled_hashes[0]
-                ));
-            }
-            Err(VerifyError::Internal(why)) => return Outcome::Error(why),
-        }
-        let (version, rev) = match (inst.version_of)(&relay).and_then(|o| parse_version_output(&o))
-        {
-            Ok(v) => v,
-            Err(e) => return Outcome::Error(format!("bundled relay version: {e}")),
+        // 2-4. The bundle, what is installed, and the bundled relay's version.
+        let survey = match survey_trio(inst, &mut record_hashes) {
+            Ok(s) => s,
+            Err(o) => return o,
         };
-        record_version = Some(version);
-        record_rev = rev.clone();
-        let bundled = BundledTrio {
-            version,
-            rev,
-            hashes: bundled_hashes,
+        let files = survey.files;
+        let bundled = match survey.bundle {
+            Bundle::Absent(why) => return Outcome::Unchanged(why),
+            Bundle::SameAsInstalled => {
+                return Outcome::Unchanged("installed trio is the bundled trio".into());
+            }
+            Bundle::Differs(b) => b,
         };
+        record_version = Some(bundled.version);
+        record_rev = bundled.rev.clone();
         // 5. The record, the hold marker, the relay.
         let text = match fs::read_to_string(paths.record_file()) {
             Ok(t) => t,
@@ -1514,4 +1634,4 @@ pub fn release_hold(paths: &Paths, actor: Actor) -> Outcome {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
