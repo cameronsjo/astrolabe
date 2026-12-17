@@ -468,7 +468,6 @@ export default class Decisions extends View {
     return v_flex().gap(12).children(kids);
   }
 
-  /** Picks an option; on a compare card shown one at a time, the picked candidate's tab opens too. */
   // Take recommended: a compare card it answers shows the answer's tab, even after the person
   // browsed another; tabs browsed afterwards stay theirs.
   takeRecommended(cx) {
@@ -479,6 +478,7 @@ export default class Decisions extends View {
     }, cx);
   }
 
+  /** Picks an option; on a compare card shown one at a time, the picked candidate's tab opens too. */
   pickCandidate(d, id, cx) {
     const i = d.type === "compare" ? d.options.findIndex((o) => o.id === id) : -1;
     if (i >= 0) this.tab.set(d.id, i);
