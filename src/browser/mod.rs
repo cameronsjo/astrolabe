@@ -379,6 +379,21 @@ pub fn public_url(url: &str) -> String {
     }
 }
 
+/// What the tab tree mirrored to herdr-core keeps of a browser block's url
+/// (Linear CAM-2530): scheme, host and path, as written, with no query,
+/// fragment or userinfo, so a restore reopens the page's path. A url with
+/// no authority keeps its scheme alone (`public_url`: a `data:` url's
+/// content is its secret), except an `about:` page, cut at `?` or `#`.
+/// Known residual: a token in the path itself (a magic link, a signed
+/// download) is kept, as the restore needs the path.
+pub fn mirror_url(url: &str) -> String {
+    match url_authority(url) {
+        Some((scheme, host)) => format!("{scheme}://{host}{}", url_path(url)),
+        None if url_scheme(url).is_some_and(|(s, _)| s.eq_ignore_ascii_case("about")) => url.split(['?', '#']).next().unwrap_or_default().to_owned(),
+        None => public_url(url),
+    }
+}
+
 /// A url's scheme and host (`host[:port]`), as written: a valid scheme
 /// followed by `//`, the authority ending at the first `/`, `\`, `?` or `#`,
 /// userinfo up to its last `@` dropped. None when the url has no valid
@@ -1001,7 +1016,7 @@ pub const AVAILABLE: bool = cfg!(all(target_os = "macos", feature = "browser-pan
 
 #[cfg(test)]
 mod tests {
-    use super::{Hand, Responder, Source, access_line, copy_url, hand, keyboard_page, mod_may_run, log_escaped, log_safe, may_focus, public_title, public_title_after, public_url, url_title_cut};
+    use super::{Hand, Responder, Source, access_line, copy_url, hand, keyboard_page, mod_may_run, log_escaped, log_safe, may_focus, mirror_url, public_title, public_title_after, public_url, url_title_cut};
 
     #[test]
     fn public_urls_go_out_as_scheme_and_host() {
@@ -1027,6 +1042,28 @@ mod tests {
         assert_eq!(public_url("1nvalid://a.test/MADEUPPATHTOKEN0001"), "");
         assert_eq!(public_url("a.test/MADEUPPATHTOKEN0001"), "");
         assert_eq!(public_url(""), "");
+    }
+
+    #[test]
+    fn mirrored_urls_keep_scheme_host_and_path_only() {
+        assert_eq!(mirror_url("https://a.test/cb?code=MADEUPSECRET#access_token=MADEUPTOKEN"), "https://a.test/cb");
+        assert_eq!(mirror_url("https://user:pw@a.test/x/y?q=1"), "https://a.test/x/y");
+        assert_eq!(mirror_url("https://a.test#/reset/MADEUPTOKEN"), "https://a.test");
+        assert_eq!(mirror_url("https://a.test/?x=1"), "https://a.test/");
+        assert_eq!(mirror_url("http://127.0.0.1:8765/session/s1?k=v#top"), "http://127.0.0.1:8765/session/s1");
+        assert_eq!(mirror_url("http://[::1]:8080/p?t=MADEUP"), "http://[::1]:8080/p");
+        // Unchanged where there is nothing to cut, case as written.
+        assert_eq!(mirror_url("HTTPS://A.Test/Docs/Page"), "HTTPS://A.Test/Docs/Page");
+        // A path token is the known residual: it stays.
+        assert_eq!(mirror_url("https://a.test/login/MADEUPPATHTOKEN0001?x=1"), "https://a.test/login/MADEUPPATHTOKEN0001");
+        // No authority: the scheme alone; `about:` pages keep their name.
+        assert_eq!(mirror_url("about:blank"), "about:blank");
+        assert_eq!(mirror_url("about:blank#MADEUP"), "about:blank");
+        assert_eq!(mirror_url("data:text/plain,MADEUPSECRET"), "data:");
+        assert_eq!(mirror_url("mailto:x@a.test?subject=MADEUP"), "mailto:");
+        // No valid scheme, or nothing: empty (a restore opens about:blank).
+        assert_eq!(mirror_url("a.test/x?code=MADEUP"), "");
+        assert_eq!(mirror_url(""), "");
     }
 
     #[test]
