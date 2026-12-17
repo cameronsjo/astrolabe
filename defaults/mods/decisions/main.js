@@ -45,6 +45,8 @@ export default class Decisions extends View {
     this.saving = false;
     // Drawn diagrams by theme colors + source; the quotes the person opened, by card and place.
     this.diagrams = new Map();
+    // Card moves so far: a drawer stop from before the latest move doesn't stop its retry.
+    this.moves = 0;
     this.openQuotes = new Set();
     // Compare cards: the body's width (side by side when wide), and per card: "tabs" when the
     // person picked one at a time, the tab shown, and whether the raw source shows.
@@ -196,7 +198,7 @@ export default class Decisions extends View {
     this.handle.focus();
     this.stoppedKey = null;
     // A drawing still on its way for the old card must not stop this card's retry.
-    this.moves = (this.moves ?? 0) + 1;
+    this.moves++;
     if (cx) this.drawDiagrams(cx);
     cx?.notify();
   }
@@ -310,8 +312,8 @@ export default class Decisions extends View {
             entry = { error: why };
           }
           busy = 0;
-          // This drawing replaces the same source's drawings in other colors.
-          for (const k of [...this.diagrams.keys()]) if (sourceOf(k) === source) this.diagrams.delete(k);
+          // A drawing replaces the same source's drawings in other colors (a failed one keeps them).
+          if (entry.url) for (const k of [...this.diagrams.keys()]) if (sourceOf(k) === source) this.diagrams.delete(k);
           this.diagrams.set(key + source, entry);
           // Keep the latest few drawings, oldest out first. The shown card's stay in any colors:
           // an older-colors drawing is what shows until a theme change's redraw reaches it.

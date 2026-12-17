@@ -72,7 +72,8 @@ function headingText(line) {
 }
 
 // A link reference definition on one line: `[label]: target` (CommonMark allows 3 spaces before).
-const REF_DEF = /^ {0,3}\[(?:[^\]\\]|\\.)+\]:[ \t]*\S/;
+// A footnote (`[^1]: …`) is not one: it would draw once per part.
+const REF_DEF = /^ {0,3}\[(?!\^)(?:[^\]\\]|\\.)+\]:[ \t]*\S/;
 
 /**
  * The text's one-line link reference definitions, outside fences, joined. Each card part is drawn
@@ -82,9 +83,10 @@ const REF_DEF = /^ {0,3}\[(?:[^\]\\]|\\.)+\]:[ \t]*\S/;
 export function linkRefs(text) {
   const defs = [];
   let fence = null;
-  for (const raw of String(text ?? "").replace(/\r\n?/g, "\n").split("\n")) {
-    const line = raw.replace(/^\s{0,3}>\s?/, "");
+  // Fences are tracked as cardParts tracks them: only on lines outside a quote.
+  for (const line of String(text ?? "").replace(/\r\n?/g, "\n").split("\n")) {
     if (fence) { if (closes(line, fence)) fence = null; continue; }
+    if (QUOTE.test(line)) { const inner = line.replace(/^\s{0,3}>\s?/, ""); if (REF_DEF.test(inner)) defs.push(inner.trim()); continue; }
     fence = opener(line);
     if (!fence && REF_DEF.test(line)) defs.push(line.trim());
   }
