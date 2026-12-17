@@ -418,6 +418,11 @@ install_bundle() {
 # whose relay build failed) leaves the installed relay alone.
 # Always returns 0, and is called as `update_relay … || true`, so set -e and
 # the ERR trap are off in here: a relay problem never fails the app's check.
+# Once `astrolabe-ctl stack` owns the relay it installs nothing: when the
+# install-hold marker exists (a rollback or a dev install set it), or when
+# the install record's last line carries `actor=` (written by Astrolabe.app's
+# installer, `astrolabe-ctl stack` or install.sh; daily-update's own lines
+# have none).
 relay_asset=astrolabe-macos-aarch64.tar.gz
 relay_bins="astrolabe-relay astrolabe-ctl astrolabe-hook"
 relay_dir="$HOME/.local/bin"
@@ -425,6 +430,8 @@ relay_installed_file="$state_dir/relay-installed"  # release SHA now in ~/.local
 relay_skipped_file="$state_dir/relay-skipped"      # "<sha> <why>": not retried
 relay_refused_file="$state_dir/relay-refused"      # "<sha>": notified once; retried
 relay_workflow=".github/workflows/fork-astrolabe.yml"
+relay_hold_file="$HOME/.local/state/astrolabe/install-hold"
+relay_record_file="$HOME/.local/state/astrolabe/installed"
 
 # Records a release whose relay can never install (no tarball, failed relay
 # tests, wrong contents), so later checks skip it. Notified once per commit
@@ -449,10 +456,19 @@ relay_refused() {
 }
 
 update_relay() {
-  local sha=$1 dir="$state_dir/relay-download" got want b runs line assets rc=0 moved='' backed='' fresh='' m
+  local sha=$1 dir="$state_dir/relay-download" got want b runs line assets rc=0 moved='' backed='' fresh='' m last
   [[ $sha =~ ^[0-9a-f]{40}$ ]] || return 0
   [[ "$(state_of "$relay_installed_file")" == "$sha" ]] && return 0
   [[ "$(state_of "$relay_skipped_file")" == "$sha "* ]] && return 0
+  if [[ -e $relay_hold_file || -L $relay_hold_file ]]; then
+    say "${sha:0:8}: relay left alone: $relay_hold_file is set (astrolabe-ctl stack release-hold clears it)"
+    return 0
+  fi
+  last=$(tail -n 1 "$relay_record_file" 2>/dev/null || true)
+  if [[ " $last" == *" actor="* ]]; then
+    say "${sha:0:8}: relay left alone: Astrolabe.app's installer owns it now (the last line of $relay_record_file has actor=)"
+    return 0
+  fi
   pgrep -x astrolabe-relay >/dev/null 2>&1 || rc=$?
   if [[ $rc -ne 1 ]]; then
     say "${sha:0:8}: the relay is running (or pgrep could not tell: exit $rc); its update waits for a check after it exits"

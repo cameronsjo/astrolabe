@@ -1,5 +1,8 @@
-//! Stamps the git revision into `ASTROLABE_BUILD_REV` for `astrolabe-relay --version`.
-//! `unknown` when git or the checkout is absent (a source tarball, a sandboxed build).
+//! Stamps the git revision into `ASTROLABE_BUILD_REV`, and HEAD's commit time (Unix seconds)
+//! into `ASTROLABE_BUILD_TIME`, for `astrolabe-relay --version`. `unknown` and `0` when git or
+//! the checkout is absent (a source tarball, a sandboxed build). The installer orders relays by
+//! (version, build time), so a build with time `0` is never installed over another relay.
+//! A shallow checkout (`fetch-depth: 1`) still has HEAD's commit, so its time is read there too.
 
 use std::process::Command;
 
@@ -28,4 +31,9 @@ fn main() {
     }
     let rev = git(&["rev-parse", "--short=12", "HEAD"]).unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=ASTROLABE_BUILD_REV={rev}");
+    let time = git(&["show", "-s", "--format=%ct", "HEAD"])
+        .filter(|t| t.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|t| t.parse::<u64>().ok())
+        .unwrap_or(0);
+    println!("cargo:rustc-env=ASTROLABE_BUILD_TIME={time}");
 }

@@ -218,9 +218,10 @@ fn handle_argv() -> Option<i32> {
         Argv::Serve => None,
         Argv::Version => {
             println!(
-                "astrolabe-relay {} ({})",
+                "astrolabe-relay {} ({}, {})",
                 env!("CARGO_PKG_VERSION"),
-                env!("ASTROLABE_BUILD_REV")
+                env!("ASTROLABE_BUILD_REV"),
+                env!("ASTROLABE_BUILD_TIME")
             );
             Some(0)
         }

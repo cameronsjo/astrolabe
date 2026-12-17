@@ -16,24 +16,51 @@ fn trio(a: &str, b: &str, c: &str) -> Trio {
     [Some(a.into()), Some(b.into()), Some(c.into())]
 }
 
+/// HEAD commit times of two builds, an hour apart.
+const T1: u64 = 1_765_000_000;
+const T2: u64 = T1 + 3600;
+
 fn bundled(version: Version) -> BundledTrio {
+    bundled_at(version, T1)
+}
+
+fn bundled_at(version: Version, built: u64) -> BundledTrio {
     BundledTrio {
         version,
         rev: "abcdef123456".into(),
+        built,
         hashes: [H1.into(), H2.into(), H3.into()],
     }
 }
 
+/// A release install whose record carries `version` and no build time (as before `built=`).
 fn release(files: Trio, version: Option<Version>) -> Installed {
+    release_at(files, version, None)
+}
+
+fn release_at(files: Trio, version: Option<Version>, built: Option<u64>) -> Installed {
     Installed {
         record: Some(InstalledRecord {
             provenance: Provenance::Release,
             actor: "app".into(),
             version,
+            rev: Some("0123456789ab".into()),
+            built,
             hashes: files.clone(),
         }),
         files,
     }
+}
+
+/// `decide` with its skip notes dropped.
+fn decide_quiet(
+    installed: Option<&Installed>,
+    bundled: &BundledTrio,
+    held: bool,
+    relay: RelayState,
+    mode: Mode,
+) -> Action {
+    decide(installed, bundled, held, relay, mode, &mut |_| {})
 }
 
 const APP: Mode = Mode {
@@ -64,6 +91,8 @@ fn decide_table() {
             provenance: Provenance::Dev,
             actor: "install.sh".into(),
             version: None,
+            rev: None,
+            built: None,
             hashes: old.clone(),
         }),
         files: old.clone(),
@@ -145,7 +174,9 @@ fn decide_table() {
             APP,
             Action::Defer(DeferReason::Downgrade {
                 installed: V2,
+                installed_built: None,
                 bundled: V1,
+                bundled_built: T1,
             }),
         ),
         (
@@ -236,7 +267,7 @@ fn decide_table() {
     ];
     for (name, installed, b, held, relay, mode, want) in cases {
         assert_eq!(
-            decide(installed.as_ref(), &b, held, relay, mode),
+            decide_quiet(installed.as_ref(), &b, held, relay, mode),
             want,
             "{name}"
         );
@@ -254,7 +285,7 @@ fn live_sessions_are_never_stopped_whatever_the_mode() {
                     force_dev,
                     stop_idle,
                 };
-                let got = decide(
+                let got = decide_quiet(
                     Some(&inst),
                     &bundled(V2),
                     false,
@@ -269,6 +300,104 @@ fn live_sessions_are_never_stopped_whatever_the_mode() {
             }
         }
     }
+}
+
+/// The downgrade check orders by (version, build time): every release has version 0.1.0, so
+/// the build time is what tells an older app's relay from a newer one.
+#[test]
+fn decide_orders_by_version_then_build_time() {
+    let old = trio(H4, H4, H4);
+    let cases: Vec<(&str, Installed, BundledTrio, Action, bool)> = vec![
+        (
+            "same version, older build time",
+            release_at(old.clone(), Some(V1), Some(T2)),
+            bundled_at(V1, T1),
+            Action::Defer(DeferReason::Downgrade {
+                installed: V1,
+                installed_built: Some(T2),
+                bundled: V1,
+                bundled_built: T1,
+            }),
+            false,
+        ),
+        (
+            "same version, newer build time",
+            release_at(old.clone(), Some(V1), Some(T1)),
+            bundled_at(V1, T2),
+            Action::Install,
+            false,
+        ),
+        (
+            "same version and time, hashes differ",
+            release_at(old.clone(), Some(V1), Some(T1)),
+            bundled_at(V1, T1),
+            Action::Install,
+            false,
+        ),
+        (
+            "newer version, older build time",
+            release_at(old.clone(), Some(V1), Some(T2)),
+            bundled_at(V2, T1),
+            Action::Install,
+            false,
+        ),
+        (
+            "older version, newer build time",
+            release_at(old.clone(), Some(V2), Some(T1)),
+            bundled_at(V1, T2),
+            Action::Defer(DeferReason::Downgrade {
+                installed: V2,
+                installed_built: Some(T1),
+                bundled: V1,
+                bundled_built: T2,
+            }),
+            false,
+        ),
+        (
+            "legacy record (daily-update): no version, no time",
+            release_at(old.clone(), None, None),
+            bundled_at(V1, T1),
+            Action::Install,
+            true,
+        ),
+        (
+            "record without a build time: versions only",
+            release_at(old.clone(), Some(V1), None),
+            bundled_at(V1, T1),
+            Action::Install,
+            true,
+        ),
+        (
+            "bundled built without git, over a known-time install",
+            release_at(old.clone(), Some(V1), Some(T1)),
+            bundled_at(V1, 0),
+            Action::Defer(DeferReason::UnknownBuildTime),
+            false,
+        ),
+        (
+            "bundled built without git, over a legacy install",
+            release_at(old.clone(), None, None),
+            bundled_at(V2, 0),
+            Action::Defer(DeferReason::UnknownBuildTime),
+            false,
+        ),
+    ];
+    for (name, installed, b, want, logs_a_skip) in cases {
+        let mut notes = Vec::new();
+        let got = decide(Some(&installed), &b, false, DOWN, APP, &mut |m| {
+            notes.push(m)
+        });
+        assert_eq!(got, want, "{name}");
+        assert_eq!(!notes.is_empty(), logs_a_skip, "{name}: {notes:?}");
+        if logs_a_skip {
+            assert!(notes[0].contains("legacy record"), "{name}: {notes:?}");
+        }
+    }
+    // Nothing installed: nothing to order against, so a timeless bundle still installs.
+    assert_eq!(
+        decide_quiet(None, &bundled_at(V1, 0), false, DOWN, APP),
+        Action::Install
+    );
 }
 
 // ---- record lines --------------------------------------------------------------------------
@@ -311,6 +440,7 @@ fn new_lines_round_trip_and_only_installs_change_state() {
         Actor::App,
         Some(V2),
         "abcdef123456",
+        T1,
         &trio(H1, H2, H3),
         "0.9.3",
         "installed the bundled relay",
@@ -318,14 +448,32 @@ fn new_lines_round_trip_and_only_installs_change_state() {
     assert_eq!(
         line,
         format!(
-            "2026-12-17T04:00:00Z installed actor=app version=0.2.0 rev=abcdef123456 relay={H1} ctl={H2} hook={H3} app=0.9.3 reason=installed the bundled relay"
+            "2026-12-17T04:00:00Z installed actor=app version=0.2.0 rev=abcdef123456 built={T1} relay={H1} ctl={H2} hook={H3} app=0.9.3 reason=installed the bundled relay"
         )
     );
     let r = parse_record_line(&line).unwrap().unwrap();
     assert_eq!(
-        (r.provenance, r.version, r.hashes),
-        (Provenance::Release, Some(V2), trio(H1, H2, H3))
+        (r.provenance, r.version, r.built, r.rev.as_deref(), r.hashes),
+        (
+            Provenance::Release,
+            Some(V2),
+            Some(T1),
+            Some("abcdef123456"),
+            trio(H1, H2, H3)
+        )
     );
+    // A line from before `built=`, and one with an unknown time, read as no build time.
+    for older in [
+        line.replace(&format!(" built={T1}"), ""),
+        line.replace(&format!("built={T1}"), "built=0"),
+    ] {
+        assert_eq!(
+            parse_record_line(&older).unwrap().unwrap().built,
+            None,
+            "{older}"
+        );
+    }
+    assert!(parse_record_line(&line.replace(&format!("built={T1}"), "built=soon")).is_err());
 
     let deferred = record_line(
         "2026-12-17T04:00:00Z",
@@ -333,6 +481,7 @@ fn new_lines_round_trip_and_only_installs_change_state() {
         Actor::App,
         Some(V2),
         "abcdef123456",
+        T1,
         &trio(H1, H2, H3),
         "x y",
         "relay has 2 live session(s)\nreason=forged",
@@ -375,15 +524,28 @@ fn unreadable_lines_are_skipped_and_logged_never_fatal() {
 #[test]
 fn version_output_parses_only_the_relay_shape() {
     assert_eq!(
-        parse_version_output("astrolabe-relay 0.1.0 (abcdef123456)\n").unwrap(),
-        (V1, "abcdef123456".into())
+        parse_version_output("astrolabe-relay 0.1.0 (abcdef123456, 1765000000)\n").unwrap(),
+        BuildId {
+            version: V1,
+            rev: "abcdef123456".into(),
+            built: T1
+        }
     );
     assert_eq!(
-        parse_version_output("astrolabe-relay 1.20.3 (unknown)").unwrap(),
-        (Version(1, 20, 3), "unknown".into())
+        parse_version_output("astrolabe-relay 1.20.3 (unknown, 0)").unwrap(),
+        BuildId {
+            version: Version(1, 20, 3),
+            rev: "unknown".into(),
+            built: 0
+        }
     );
     for bad in [
         "",
+        "astrolabe-relay 0.1.0 (abcdef123456)",
+        "astrolabe-relay 0.1.0 (abcdef123456, )",
+        "astrolabe-relay 0.1.0 (abcdef123456, -1)",
+        "astrolabe-relay 0.1.0 (abcdef123456,1765000000)",
+        "astrolabe-relay 0.1.0 (abcdef123456, 17650x0000)",
         "astrolabe-relay 0.1 (abcdef123456)",
         "astrolabe-relay 0.1.0",
         "astrolabe-ctl 0.1.0 (abcdef123456)",
@@ -522,7 +684,7 @@ impl Verifier for RefuseStaged {
 }
 
 pub(crate) fn v02(_: &Path) -> Result<String, String> {
-    Ok("astrolabe-relay 0.2.0 (abcdef123456)\n".into())
+    Ok("astrolabe-relay 0.2.0 (abcdef123456, 1765000000)\n".into())
 }
 
 fn run(p: &Paths, verifier: &dyn Verifier, mode: Mode) -> Outcome {
@@ -801,21 +963,16 @@ pub(crate) fn fake_relay_with(
     ops
 }
 
-/// A current relay (it advertises `stop_if_idle`); true once anything asked it to stop.
-fn fake_relay(p: &Paths, live: u32) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
-    let ops = fake_relay_with(p, live, &["error_hints", "stop_if_idle"], None);
-    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = stopped.clone();
-    std::thread::spawn(move || {
-        loop {
-            if ops.lock().unwrap().iter().any(|o| o.starts_with("stop")) {
-                flag.store(true, Ordering::SeqCst);
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    });
-    stopped
+/// A current relay (it advertises `stop_if_idle`); returns the ops it was sent.
+fn fake_relay(p: &Paths, live: u32) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    fake_relay_with(p, live, &["error_hints", "stop_if_idle"], None)
+}
+
+/// Whether anything asked the fake relay to stop. Read straight from its op list, which it
+/// fills before it answers, so the answer the installer waited for is already in it. (A
+/// polling thread here once lost the race on a slow CI runner.)
+fn asked_to_stop(ops: &std::sync::Mutex<Vec<String>>) -> bool {
+    ops.lock().unwrap().iter().any(|o| o.starts_with("stop"))
 }
 
 const UPGRADE: Mode = Mode {
@@ -899,7 +1056,7 @@ fn a_relay_with_live_sessions_is_never_stopped_or_replaced() {
         "{got:?}"
     );
     assert!(
-        !stopped.load(Ordering::SeqCst),
+        !asked_to_stop(&stopped),
         "a stop was sent to a relay with live sessions"
     );
     assert_eq!(bin_bytes(&p), before);
@@ -924,7 +1081,7 @@ fn an_idle_relay_defers_without_stop_idle() {
         matches!(&got, Outcome::Deferred(m) if m.starts_with("relay running, idle")),
         "{got:?}"
     );
-    assert!(!stopped.load(Ordering::SeqCst));
+    assert!(!asked_to_stop(&stopped));
     fs::remove_dir_all(h).unwrap();
 }
 
@@ -945,7 +1102,7 @@ fn an_idle_relay_is_stopped_then_installed_with_stop_idle() {
     );
     assert_eq!(got, Outcome::Installed);
     assert!(
-        stopped.load(Ordering::SeqCst),
+        asked_to_stop(&stopped),
         "the idle relay was not asked to stop"
     );
     fs::remove_dir_all(h).unwrap();
@@ -969,7 +1126,11 @@ fn rollback_restores_all_three_and_holds() {
     let last = record_lines(&p).pop().unwrap();
     assert!(last.contains(" rollback actor=cli "), "{last}");
     // The rolled-back trio is what the record now describes, and the hold keeps it.
-    assert!(matches!(run(&p, &Accept, CLI), Outcome::Deferred(m) if m.starts_with("held")));
+    let again = run(&p, &Accept, CLI);
+    assert!(
+        matches!(&again, Outcome::Deferred(m) if m.starts_with("held")),
+        "{again:?}"
+    );
     fs::remove_dir_all(h).unwrap();
 }
 

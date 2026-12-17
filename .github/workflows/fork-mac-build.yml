@@ -154,6 +154,11 @@ jobs:
           fi
           bash scripts/notices.sh --check
           cargo build --release --locked -p astrolabe-relay -p astrolabe-ctl -p astrolabe-hook --bins
+          # The installer orders relays by (version, commit time) and never installs one
+          # whose time is 0 (built without git), so a release must carry its time.
+          ver=$(target/release/astrolabe-relay --version)
+          [[ $ver =~ ^astrolabe-relay\ [0-9]+\.[0-9]+\.[0-9]+\ \([0-9a-f]{12},\ [1-9][0-9]*\)$ ]] ||
+            { echo "::error::astrolabe-relay --version has no git rev or commit time: $ver"; exit 1; }
       - name: Pack
         id: pack
         run: |

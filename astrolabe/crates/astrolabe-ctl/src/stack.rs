@@ -474,8 +474,7 @@ fn relay_row(p: &RelayProbe) -> Row {
             Err(_) => "dev".to_string(),
             Ok(_) => record
                 .as_ref()
-                .and_then(|r| r.version)
-                .map_or_else(|| "unrecorded".to_string(), |v| v.to_string()),
+                .map_or_else(|| "unrecorded".to_string(), record_label),
         },
     };
     let started_before_install = match (p.started_secs, last_install_secs(record_text)) {
@@ -495,7 +494,8 @@ fn relay_row(p: &RelayProbe) -> Row {
                     .then("nothing to run: the relay runs the new trio after its idle exit");
             }
             return row(NAME, &installed_ver, "-", State::Current)
-                .because("this Astrolabe.app carries no relay");
+                .because("this Astrolabe.app carries no relay")
+                .then("nothing to run: the next Astrolabe update carries the relay");
         }
         Bundle::SameAsInstalled => {
             if started_before_install {
@@ -508,16 +508,20 @@ fn relay_row(p: &RelayProbe) -> Row {
         Bundle::Differs(b) => b,
     };
     let latest = bundled.version.to_string();
-    if !any_installed {
-        return row(NAME, "-", &latest, State::Missing).then("run astrolabe-ctl stack upgrade");
-    }
     if let Some(why) = refused {
         return row(NAME, &installed_ver, &latest, State::InstallRefused)
             .because(why)
             .then("the bundled relay was refused; update Astrolabe.app, then run astrolabe-ctl stack upgrade");
     }
     let r = |state| row(NAME, &installed_ver, &latest, state);
-    match install::decide(installed_obj.as_ref(), bundled, p.held, p.state, UPGRADE_MODE) {
+    match install::decide(
+        installed_obj.as_ref(),
+        bundled,
+        p.held,
+        p.state,
+        UPGRADE_MODE,
+        &mut |_| {},
+    ) {
         Action::Unchanged => r(State::Current),
         Action::Install | Action::StopIdleThenInstall => {
             r(State::InstallPending).then("run astrolabe-ctl stack upgrade")
@@ -541,6 +545,19 @@ fn relay_row(p: &RelayProbe) -> Row {
         Action::Defer(why @ DeferReason::Downgrade { .. }) => r(State::Held)
             .because(why.to_string())
             .then("nothing to run until Astrolabe.app carries a newer relay"),
+        Action::Defer(why @ DeferReason::UnknownBuildTime) => r(State::Held)
+            .because(why.to_string())
+            .then("nothing to run until Astrolabe.app carries a relay built from git"),
+    }
+}
+
+/// The installed column for a release record: its version, or `rev <rev12>` for a record
+/// with no version (`daily-update`'s lines).
+fn record_label(record: &install::InstalledRecord) -> String {
+    match (record.version, &record.rev) {
+        (Some(v), _) => v.to_string(),
+        (None, Some(rev)) => format!("rev {}", rev.get(..12).unwrap_or(rev)),
+        (None, None) => "unrecorded".to_string(),
     }
 }
 
@@ -1032,7 +1049,19 @@ fn relay_dry_run(ctx: &Ctx<'_>, r: &mut UpgradeReport) {
     });
     let held = install::is_held(paths);
     let peek = install::peek_relay(paths);
-    match install::decide(installed.as_ref(), bundled, held, peek.state, UPGRADE_MODE) {
+    let mut notes = Vec::new();
+    let action = install::decide(
+        installed.as_ref(),
+        bundled,
+        held,
+        peek.state,
+        UPGRADE_MODE,
+        &mut |m| notes.push(m),
+    );
+    for note in notes {
+        r.say(format!("relay: {note}"));
+    }
+    match action {
         Action::Unchanged => r.say("relay: would leave it: installed trio is the bundled trio"),
         Action::Install => r.say(format!("relay: would install the bundled relay {}", bundled.version)),
         Action::StopIdleThenInstall => r.say(format!(

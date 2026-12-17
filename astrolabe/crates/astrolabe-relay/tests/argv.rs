@@ -85,14 +85,35 @@ mod tempdir {
 }
 
 #[test]
-fn version_prints_name_version_and_rev_then_exits_zero() {
+fn version_prints_name_version_rev_and_build_time_then_exits_zero() {
     let dir = fresh_state();
     let r = run(dir.path(), &["--version"]);
     assert!(!r.timed_out, "--version did not exit");
     assert_eq!(r.code, Some(0));
+    // `astrolabe-relay <version> (<rev12|unknown>, <unix commit time>)`, as astrolabe-ctl's
+    // installer parses it.
     let want = format!("astrolabe-relay {} (", env!("CARGO_PKG_VERSION"));
-    assert!(r.stdout.starts_with(&want), "stdout: {:?}", r.stdout);
-    assert!(r.stdout.trim_end().ends_with(')'), "stdout: {:?}", r.stdout);
+    let inner = r
+        .stdout
+        .strip_suffix('\n')
+        .and_then(|l| l.strip_prefix(&want))
+        .and_then(|l| l.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("stdout: {:?}", r.stdout));
+    let (rev, time) = inner
+        .split_once(", ")
+        .unwrap_or_else(|| panic!("no build time: {:?}", r.stdout));
+    assert!(
+        rev == "unknown" || (rev.len() == 12 && rev.bytes().all(|b| b.is_ascii_hexdigit())),
+        "rev: {rev:?}"
+    );
+    assert!(
+        !time.is_empty() && time.bytes().all(|b| b.is_ascii_digit()),
+        "time: {time:?}"
+    );
+    // This test builds from a git checkout, so the time is HEAD's commit time, not 0.
+    if rev != "unknown" {
+        assert_ne!(time, "0", "a git build must carry its commit time");
+    }
     assert_no_listener(dir.path());
 }
 

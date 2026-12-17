@@ -1146,6 +1146,55 @@ test.skipIf(skip)("a failed relay test run on that push holds the relay", () => 
   expect(read(join(state, "installed")).trim()).toBe(SHA);
 });
 
+// Once astrolabe-ctl stack owns the relay (Astrolabe.app's installer, stack
+// upgrade, stack rollback, install.sh), daily-update installs nothing there.
+const astroState = () => join(home, ".local/state/astrolabe");
+const LEGACY_LINE = `2026-12-17T03:05:40Z release rev=${OLD} astrolabe-relay=${"1".repeat(64)} astrolabe-ctl=${"2".repeat(64)} astrolabe-hook=${"3".repeat(64)}\n`;
+const ACTOR_LINE = `2026-12-17T04:00:00Z installed actor=app version=0.1.0 rev=abcdef123456 built=1765000000 relay=${"1".repeat(64)} ctl=${"2".repeat(64)} hook=${"3".repeat(64)} app=0.1.21 reason=installed the bundled relay\n`;
+function installedRelay(record: string) {
+  mkdirSync(bin(), { recursive: true });
+  for (const b of RELAY_BINS) writeFileSync(join(bin(), b), `${b} old\n`);
+  mkdirSync(astroState(), { recursive: true });
+  writeFileSync(join(astroState(), "installed"), record);
+}
+
+test.skipIf(skip)("the install-hold marker keeps daily-update off the relay", () => {
+  installedRelay(LEGACY_LINE);
+  writeFileSync(join(astroState(), "install-hold"), "");
+  relayRelease();
+  const r = run(["check"]);
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("relay left alone");
+  expect(r.out).toContain("install-hold is set (astrolabe-ctl stack release-hold clears it)");
+  for (const b of RELAY_BINS) expect(relayText(b)).toBe(`${b} old\n`);
+  expect(read(join(home, "gh.log"))).not.toContain(`-p ${RELAY}`);
+  expect(existsSync(join(state, "relay-installed"))).toBe(false);
+  // The app itself still installs.
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+});
+
+test.skipIf(skip)("an actor= record line hands the relay to astrolabe-ctl stack", () => {
+  installedRelay(LEGACY_LINE + ACTOR_LINE);
+  relayRelease();
+  const r = run(["check"]);
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("relay left alone: Astrolabe.app's installer owns it now");
+  for (const b of RELAY_BINS) expect(relayText(b)).toBe(`${b} old\n`);
+  expect(read(join(home, "gh.log"))).not.toContain(`-p ${RELAY}`);
+  expect(read(join(astroState(), "installed"))).toBe(LEGACY_LINE + ACTOR_LINE);
+});
+
+test.skipIf(skip)("a legacy-only record and no hold still install as before", () => {
+  installedRelay(LEGACY_LINE);
+  relayRelease();
+  const r = run(["check"]);
+  expect(r.code).toBe(0);
+  expect(r.out).not.toContain("relay left alone");
+  for (const b of RELAY_BINS) expect(relayText(b)).toBe(`${b} new\n`);
+  expect(read(join(state, "relay-installed")).trim()).toBe(SHA);
+  expect(read(join(astroState(), "installed"))).toContain(`release rev=${SHA} astrolabe-relay=`);
+});
+
 test.skipIf(skip)("status names the installed relay", () => {
   relayRelease();
   run(["check"]);

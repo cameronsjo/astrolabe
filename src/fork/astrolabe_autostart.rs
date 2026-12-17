@@ -145,13 +145,30 @@ pub fn run_installer(ctl: &Path, home: &Path, state_dir: &Path, timeout: Duratio
             }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
             Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_group(&mut child);
                 return Err(format!("relay installer did not finish within {}s; killed", timeout.as_secs()));
             }
             Err(e) => return Err(format!("waiting for the relay installer failed: {e}")),
         }
     }
+}
+
+/// Kills the installer's whole process group (it was spawned with `process_group(0)`, so the
+/// group id is its pid), so nothing it started keeps renaming files after the timeout, then
+/// reaps it.
+fn kill_group(child: &mut std::process::Child) {
+    match libc::pid_t::try_from(child.id()) {
+        // SAFETY: killpg takes plain integers and touches no memory; the group is the
+        // installer's own, created at spawn, and the child is not yet reaped, so its pid (the
+        // group id) cannot have been reused.
+        Ok(pgid) if pgid > 0 => unsafe {
+            libc::killpg(pgid, libc::SIGKILL);
+        },
+        _ => {}
+    }
+    // Also the direct child, in case the group signal could not be sent.
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Runs `install`, logs its result, then runs `start` whatever the result was.
@@ -345,6 +362,16 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         write("exit 3");
         assert!(run_installer(&ctl, &dir, &dir, Duration::from_secs(5)).unwrap().contains("deferred"));
+        // A child the installer started (its rename loop, say) dies with it at the timeout.
+        let ticks = dir.join("ticks");
+        write(&format!("(i=0; while [ $i -lt 200 ]; do echo t >> '{}'; i=$((i+1)); sleep 0.05; done) &\nwait", ticks.display()));
+        let err = run_installer(&ctl, &dir, &dir, Duration::from_millis(300)).unwrap_err();
+        assert!(err.contains("killed"), "{err}");
+        let count = || std::fs::read_to_string(&ticks).unwrap_or_default().lines().count();
+        let at_kill = count();
+        assert!(at_kill > 0, "the installer's child never ran");
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(count(), at_kill, "the installer's child kept running after the timeout");
         write("exit 4");
         assert!(run_installer(&ctl, &dir, &dir, Duration::from_secs(5)).unwrap_err().contains("refused"));
         write("[ \"$*\" = 'stack install-relay --actor app' ] || exit 9");

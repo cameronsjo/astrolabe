@@ -11,7 +11,7 @@
 //! Every outcome appends one line to `~/.local/state/astrolabe/installed`:
 //!
 //! ```text
-//! <utc> <outcome> actor=<a> version=<v> rev=<r> relay=<sha> ctl=<sha> hook=<sha> app=<app version> reason=<text>
+//! <utc> <outcome> actor=<a> version=<v> rev=<r> built=<unix commit time> relay=<sha> ctl=<sha> hook=<sha> app=<app version> reason=<text>
 //! ```
 //!
 //! Exit codes: 0 installed or unchanged, 3 deferred, 4 refused (signature), 1 internal error.
@@ -84,12 +84,22 @@ impl fmt::Display for Version {
     }
 }
 
-/// `astrolabe-relay --version` output: `astrolabe-relay <version> (<rev>)`.
-pub fn parse_version_output(out: &str) -> Result<(Version, String), String> {
+/// What the bundled relay's `--version` says about its build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildId {
+    pub version: Version,
+    /// The 12-hex git revision, or `unknown`.
+    pub rev: String,
+    /// HEAD's commit time in Unix seconds; `0` when the build had no git.
+    pub built: u64,
+}
+
+/// `astrolabe-relay --version` output: `astrolabe-relay <version> (<rev>, <unix commit time>)`.
+pub fn parse_version_output(out: &str) -> Result<BuildId, String> {
     let line = out.trim_end_matches('\n');
     let bad = || {
         format!(
-            "unexpected --version output {line:?}, expected \"astrolabe-relay <x.y.z> (<rev>)\""
+            "unexpected --version output {line:?}, expected \"astrolabe-relay <x.y.z> (<rev>, <unix time>)\""
         )
     };
     if line.contains('\n') {
@@ -97,16 +107,30 @@ pub fn parse_version_output(out: &str) -> Result<(Version, String), String> {
     }
     let rest = line.strip_prefix("astrolabe-relay ").ok_or_else(bad)?;
     let (version, rev) = rest.split_once(' ').ok_or_else(bad)?;
-    let rev = rev
+    let (rev, built) = rev
         .strip_prefix('(')
         .and_then(|r| r.strip_suffix(')'))
+        .and_then(|r| r.split_once(", "))
         .ok_or_else(bad)?;
     let rev_ok =
         rev == "unknown" || (rev.len() == 12 && rev.bytes().all(|b| b.is_ascii_hexdigit()));
     if !rev_ok {
         return Err(bad());
     }
-    Ok((Version::parse(version).ok_or_else(bad)?, rev.to_string()))
+    let built = parse_unix_time(built).ok_or_else(bad)?;
+    Ok(BuildId {
+        version: Version::parse(version).ok_or_else(bad)?,
+        rev: rev.to_string(),
+        built,
+    })
+}
+
+/// Decimal Unix seconds, digits only.
+fn parse_unix_time(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 /// One helper's SHA-256 per slot, in [`HELPERS`] order; `None` when absent (on disk) or
@@ -118,6 +142,8 @@ pub type Trio = [Option<String>; 3];
 pub struct BundledTrio {
     pub version: Version,
     pub rev: String,
+    /// HEAD's commit time at build, Unix seconds; `0` when unknown (built without git).
+    pub built: u64,
     pub hashes: [String; 3],
 }
 
@@ -136,6 +162,11 @@ pub struct InstalledRecord {
     pub provenance: Provenance,
     pub actor: String,
     pub version: Option<Version>,
+    /// The build's git revision as recorded (full or 12 hex), when the line has one.
+    pub rev: Option<String>,
+    /// The build's commit time, Unix seconds; `None` for a line without `built=` (an older
+    /// line, or `daily-update`'s) or with `built=0`.
+    pub built: Option<u64>,
     pub hashes: Trio,
 }
 
@@ -189,10 +220,17 @@ pub struct Mode {
 pub enum DeferReason {
     Held,
     DevBuild(String),
+    /// The bundled (version, build time) is below the installed one. `installed_built` is
+    /// `None` when the record has no build time, and only the versions were compared.
     Downgrade {
         installed: Version,
+        installed_built: Option<u64>,
         bundled: Version,
+        bundled_built: u64,
     },
+    /// The bundled relay was built without git (build time 0), so it cannot be ordered
+    /// against what is installed.
+    UnknownBuildTime,
     LiveSessions(u32),
     SessionsUnknown,
     RelayIdle,
@@ -208,9 +246,22 @@ impl fmt::Display for DeferReason {
             DeferReason::DevBuild(why) => {
                 write!(f, "dev build: {why}; pass --force-dev to replace it")
             }
-            DeferReason::Downgrade { installed, bundled } => write!(
+            DeferReason::Downgrade {
+                installed,
+                installed_built,
+                bundled,
+                bundled_built,
+            } => {
+                let installed_built =
+                    installed_built.map_or_else(|| "unknown".to_string(), |t| t.to_string());
+                write!(
+                    f,
+                    "downgrade: bundled {bundled} (built {bundled_built}) is older than installed {installed} (built {installed_built}); use astrolabe-ctl stack rollback to go back"
+                )
+            }
+            DeferReason::UnknownBuildTime => write!(
                 f,
-                "downgrade: bundled {bundled} is older than installed {installed}; use astrolabe-ctl stack rollback to go back"
+                "the bundled relay has no build time (built without git), so it cannot be ordered against the installed one"
             ),
             DeferReason::LiveSessions(n) => {
                 write!(f, "relay has {n} live session(s) or pending approval(s)")
@@ -265,13 +316,47 @@ pub fn provenance(installed: &Installed) -> Result<Provenance, String> {
     }
 }
 
-/// What to do. `installed` is `None` when none of the trio is in `~/.local/bin`.
+/// Whether the bundled trio would replace the installed one with an older build, by
+/// (version, build time) in tuple order. A record without a build time skips only the time
+/// half, and one without a version (a `daily-update` line) skips the check; each skip is
+/// named in `log`.
+fn downgrade(
+    record: Option<&InstalledRecord>,
+    bundled: &BundledTrio,
+    log: &mut dyn FnMut(String),
+) -> Option<DeferReason> {
+    let record = record?;
+    let Some(v) = record.version else {
+        log("install record has no version or build time (a legacy record); the downgrade check was skipped".into());
+        return None;
+    };
+    let older = match record.built {
+        Some(t) => (bundled.version, bundled.built) < (v, t),
+        None => {
+            log(
+                "install record has no build time (a legacy record); compared the versions only"
+                    .into(),
+            );
+            bundled.version < v
+        }
+    };
+    older.then_some(DeferReason::Downgrade {
+        installed: v,
+        installed_built: record.built,
+        bundled: bundled.version,
+        bundled_built: bundled.built,
+    })
+}
+
+/// What to do. `installed` is `None` when none of the trio is in `~/.local/bin`. `log`
+/// gets a line for each ordering check it had to skip.
 pub fn decide(
     installed: Option<&Installed>,
     bundled: &BundledTrio,
     held: bool,
     relay: RelayState,
     mode: Mode,
+    log: &mut dyn FnMut(String),
 ) -> Action {
     if let Some(inst) = installed {
         if same_trio(&inst.files, &bundled.hashes) {
@@ -285,13 +370,12 @@ pub fn decide(
         {
             return Action::Defer(DeferReason::DevBuild(why));
         }
-        if let Some(v) = inst.record.as_ref().and_then(|r| r.version)
-            && bundled.version < v
-        {
-            return Action::Defer(DeferReason::Downgrade {
-                installed: v,
-                bundled: bundled.version,
-            });
+        // Never install blind: a bundled build with no time cannot be ordered.
+        if bundled.built == 0 {
+            return Action::Defer(DeferReason::UnknownBuildTime);
+        }
+        if let Some(why) = downgrade(inst.record.as_ref(), bundled, log) {
+            return Action::Defer(why);
         }
     } else if held {
         return Action::Defer(DeferReason::Held);
@@ -325,7 +409,7 @@ fn hash_field(v: &str) -> Result<Option<String>, String> {
 /// known line that did not (deferred, refused, unchanged, …), `Err` for a line this cannot read.
 ///
 /// Three shapes are read:
-/// - this installer's: `<utc> <outcome> actor=<a> version=<v> … reason=<text>`;
+/// - this installer's: `<utc> <outcome> actor=<a> version=<v> rev=<r> [built=<unix>] … reason=<text>`;
 /// - `daily-update`'s: `<utc> release rev=<sha> astrolabe-relay=<sha> astrolabe-ctl=<sha> astrolabe-hook=<sha>`
 ///   (a release install, version unknown);
 /// - the old `scripts/install.sh`'s: `<utc> install|rollback rev=<sha> astrolabe-relay=<sha> astrolabe-ctl=<sha> [launchd=1 plist=<sha>]`
@@ -367,6 +451,13 @@ pub fn parse_record_line(line: &str) -> Result<Option<InstalledRecord>, String> 
             "unknown" | "-" => None,
             v => Some(Version::parse(v).ok_or_else(|| format!("bad version {v:?}"))?),
         };
+        let built = match get("built") {
+            None | Some("-") => None,
+            Some(t) => match parse_unix_time(t).ok_or_else(|| format!("bad built {t:?}"))? {
+                0 => None,
+                t => Some(t),
+            },
+        };
         let mut hashes: Trio = Default::default();
         for (i, key) in RECORD_KEYS.iter().enumerate() {
             hashes[i] = hash_field(get(key).ok_or_else(|| format!("no {key}="))?)?;
@@ -378,6 +469,8 @@ pub fn parse_record_line(line: &str) -> Result<Option<InstalledRecord>, String> 
             provenance,
             actor: actor.to_string(),
             version,
+            rev: rev_field(get("rev")),
+            built,
             hashes,
         }));
     }
@@ -400,8 +493,16 @@ pub fn parse_record_line(line: &str) -> Result<Option<InstalledRecord>, String> 
         provenance,
         actor: actor.to_string(),
         version: None,
+        rev: rev_field(get("rev")),
+        built: None,
         hashes,
     }))
+}
+
+/// A record's `rev=` when it names a commit (hex); `unknown`, `-` or anything else is none.
+fn rev_field(v: Option<&str>) -> Option<String> {
+    v.filter(|r| !r.is_empty() && r.len() <= 40 && r.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_string)
 }
 
 /// The last line of `text` that changed what is installed. A line it cannot read is skipped
@@ -444,6 +545,7 @@ pub fn record_line(
     actor: Actor,
     version: Option<Version>,
     rev: &str,
+    built: u64,
     hashes: &Trio,
     app: &str,
     reason: &str,
@@ -455,7 +557,7 @@ pub fn record_line(
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     format!(
-        "{stamp} {outcome} actor={} version={} rev={} relay={} ctl={} hook={} app={} reason={}",
+        "{stamp} {outcome} actor={} version={} rev={} built={built} relay={} ctl={} hook={} app={} reason={}",
         actor.as_str(),
         field(&v),
         field(rev),
@@ -1330,10 +1432,22 @@ pub struct Survey {
 /// report: `Refused` for a signature, `Error` for anything else.
 pub fn survey_trio(inst: &Installer<'_>, record_hashes: &mut Trio) -> Result<Survey, Outcome> {
     let paths = &inst.paths;
+    // What is installed, read first so a status with no bundle still shows it.
+    let mut files: Trio = Default::default();
+    for (i, name) in HELPERS.iter().enumerate() {
+        match hash_installed(&paths.bin.join(name)) {
+            Ok(h) => files[i] = h,
+            Err(e) => {
+                return Err(Outcome::Error(format!(
+                    "helper={name}: cannot read the installed copy: {e}"
+                )));
+            }
+        }
+    }
     // The bundle.
     if !paths.helpers.is_dir() {
         return Ok(Survey {
-            files: Default::default(),
+            files,
             bundle: Bundle::Absent(format!(
                 "no Astrolabe.app relay at {}",
                 paths.helpers.display()
@@ -1352,18 +1466,6 @@ pub fn survey_trio(inst: &Installer<'_>, record_hashes: &mut Trio) -> Result<Sur
         }
     }
     *record_hashes = bundled_hashes.clone().map(Some);
-    // What is installed.
-    let mut files: Trio = Default::default();
-    for (i, name) in HELPERS.iter().enumerate() {
-        match hash_installed(&paths.bin.join(name)) {
-            Ok(h) => files[i] = h,
-            Err(e) => {
-                return Err(Outcome::Error(format!(
-                    "helper={name}: cannot read the installed copy: {e}"
-                )));
-            }
-        }
-    }
     if same_trio(&files, &bundled_hashes) {
         return Ok(Survey {
             files,
@@ -1382,15 +1484,16 @@ pub fn survey_trio(inst: &Installer<'_>, record_hashes: &mut Trio) -> Result<Sur
         }
         Err(VerifyError::Internal(why)) => return Err(Outcome::Error(why)),
     }
-    let (version, rev) = match (inst.version_of)(&relay).and_then(|o| parse_version_output(&o)) {
+    let id = match (inst.version_of)(&relay).and_then(|o| parse_version_output(&o)) {
         Ok(v) => v,
         Err(e) => return Err(Outcome::Error(format!("bundled relay version: {e}"))),
     };
     Ok(Survey {
         files,
         bundle: Bundle::Differs(BundledTrio {
-            version,
-            rev,
+            version: id.version,
+            rev: id.rev,
+            built: id.built,
             hashes: bundled_hashes,
         }),
     })
@@ -1417,6 +1520,7 @@ pub fn install_relay_report(inst: &Installer<'_>, mode: Mode) -> Report {
     let app = app_version(&paths.app);
     let mut record_version = None;
     let mut record_rev = "-".to_string();
+    let mut record_built = 0;
     let mut record_hashes: Trio = Default::default();
     let outcome = (|| {
         // 1. One installer at a time, held across the relay check and the swap.
@@ -1444,6 +1548,7 @@ pub fn install_relay_report(inst: &Installer<'_>, mode: Mode) -> Report {
         };
         record_version = Some(bundled.version);
         record_rev = bundled.rev.clone();
+        record_built = bundled.built;
         // 5. The record, the hold marker, the relay.
         let text = match fs::read_to_string(paths.record_file()) {
             Ok(t) => t,
@@ -1462,11 +1567,21 @@ pub fn install_relay_report(inst: &Installer<'_>, mode: Mode) -> Report {
         });
         let held = exists_no_follow(&paths.hold_marker());
         let (relay_state, relay_lock) = probe_relay(paths);
-        let action = decide(installed.as_ref(), &bundled, held, relay_state, mode);
+        let action = decide(
+            installed.as_ref(),
+            &bundled,
+            held,
+            relay_state,
+            mode,
+            &mut |m| {
+                log(&m);
+            },
+        );
         log(&format!(
-            "bundled {} ({}) relay={} ctl={} hook={}; installed relay={} ctl={} hook={}; relay {relay_state:?}; decision {action:?}",
+            "bundled {} ({}, built {}) relay={} ctl={} hook={}; installed relay={} ctl={} hook={}; relay {relay_state:?}; decision {action:?}",
             bundled.version,
             bundled.rev,
+            bundled.built,
             bundled.hashes[0],
             bundled.hashes[1],
             bundled.hashes[2],
@@ -1506,6 +1621,7 @@ pub fn install_relay_report(inst: &Installer<'_>, mode: Mode) -> Report {
             mode.actor,
             record_version,
             &record_rev,
+            record_built,
             &record_hashes,
             &app,
             &reason,
@@ -1595,7 +1711,17 @@ pub fn rollback(paths: &Paths, actor: Actor) -> Outcome {
     };
     append_record(
         paths,
-        &record_line(&now_stamp(), word, actor, None, "-", &hashes, &app, &reason),
+        &record_line(
+            &now_stamp(),
+            word,
+            actor,
+            None,
+            "-",
+            0,
+            &hashes,
+            &app,
+            &reason,
+        ),
     );
     log(&format!("rollback: {word} ({reason})"));
     outcome
@@ -1624,6 +1750,7 @@ pub fn release_hold(paths: &Paths, actor: Actor) -> Outcome {
             actor,
             None,
             "-",
+            0,
             &Default::default(),
             &app_version(&paths.app),
             outcome.reason(),

@@ -52,16 +52,21 @@ fn record(outcome: &str, version: Version, stamp: &str, reason: &str) -> String 
         Actor::App,
         Some(version),
         "abcdef123456",
+        BUILT,
         &files(),
         "0.1.21-fork-000300",
         reason,
     ) + "\n"
 }
 
+/// The installed build's commit time in the fixtures' record lines.
+const BUILT: u64 = 1_765_000_000;
+
 fn bundled(v: Version) -> BundledTrio {
     BundledTrio {
         version: v,
         rev: "abcdef123456".into(),
+        built: BUILT + 60,
         hashes: H.map(|c| c.repeat(63) + "f"),
     }
 }
@@ -343,6 +348,36 @@ fn rows_per_state() {
         bundle: Bundle::Absent("no Astrolabe.app relay".into()),
     });
     add("relay missing", State::Missing, p, "relay");
+    let mut p = sjomba();
+    p.relay.trio = Ok(Survey {
+        files: Default::default(),
+        bundle: Bundle::Differs(bundled(Version(0, 3, 0))),
+    });
+    p.relay.record_text = Ok(String::new());
+    add(
+        "relay not installed, bundle present",
+        State::InstallPending,
+        p,
+        "relay",
+    );
+    let mut p = sjomba();
+    p.relay.trio = Ok(Survey {
+        files: files(),
+        bundle: Bundle::Differs(BundledTrio {
+            built: BUILT - 60,
+            ..bundled(Version(0, 2, 0))
+        }),
+    });
+    add("relay bundle built earlier", State::Held, p, "relay");
+    let mut p = sjomba();
+    p.relay.trio = Ok(Survey {
+        files: files(),
+        bundle: Bundle::Differs(BundledTrio {
+            built: 0,
+            ..bundled(Version(0, 3, 0))
+        }),
+    });
+    add("relay bundle without build time", State::Held, p, "relay");
 
     let mut p = sjomba();
     p.herdr_core = None;
@@ -622,4 +657,58 @@ fn upgrade_defers_for_live_sessions_and_installs_over_an_idle_relay() {
             .contains(" installed actor=stack-upgrade ")
     );
     fs::remove_dir_all(h).unwrap();
+}
+
+/// Today's apps carry no relay, but `~/.local/bin` holds a trio `daily-update` (or this
+/// installer) put there: the row names what is installed and is `current`, never `missing`.
+#[test]
+fn an_installed_relay_with_no_bundled_one_is_current() {
+    let legacy = format!(
+        "2026-12-17T03:05:40Z release rev=269bb486702df5ff1f4bb6b23c1ffb021f3f743f astrolabe-relay={} astrolabe-ctl={} astrolabe-hook={}\n",
+        "a".repeat(64),
+        "b".repeat(64),
+        "c".repeat(64)
+    );
+    let no_bundle = || {
+        Ok(Survey {
+            files: files(),
+            bundle: Bundle::Absent("no Astrolabe.app relay at /x".into()),
+        })
+    };
+    for (label, record_text, want) in [
+        ("legacy record", legacy, "rev 269bb486702d"),
+        (
+            "installer record",
+            record(
+                "installed",
+                Version(0, 2, 0),
+                "2026-12-16T10:00:00Z",
+                "installed the bundled relay",
+            ),
+            "0.2.0",
+        ),
+    ] {
+        let mut p = sjomba();
+        p.relay.trio = no_bundle();
+        p.relay.record_text = Ok(record_text);
+        let r = relay_row(&p.relay);
+        assert_eq!(
+            (r.installed.as_str(), r.latest.as_str(), r.state),
+            (want, "-", State::Current),
+            "{label}: {r:?}"
+        );
+        assert!(
+            r.next
+                .as_deref()
+                .is_some_and(|n| n.contains("next Astrolabe update carries the relay")),
+            "{label}: {r:?}"
+        );
+    }
+    // Nothing installed and no bundle: the only `missing`.
+    let mut p = sjomba();
+    p.relay.trio = Ok(Survey {
+        files: Default::default(),
+        bundle: Bundle::Absent("no Astrolabe.app relay at /x".into()),
+    });
+    assert_eq!(relay_row(&p.relay).state, State::Missing);
 }
