@@ -34,7 +34,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { run, props, closeOverlay, notify, theme, panes, spaces, focused, exec, checking } from "herdr";
+import { run, props, closeOverlay, notify, theme, panes, spaces, focused, exec, checking, home } from "herdr";
 
 // Ranking (this machine only): which tab belongs with the pane, from folders alone.
 // One shell per distinct folder prints $HOME, the real path, and git's common dir
@@ -103,8 +103,17 @@ async function waitFor(cx, ok, ms = STEP_MS) {
   return ok();
 }
 
-// A folder as the dialog shows it: the home folder as ~. Display only.
-const tilde = (p) => String(p ?? "").replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
+// A folder as the dialog shows it: under `own` (the home folder, when known) as ~,
+// otherwise in full. Display only.
+const tilde = (p, own) => {
+  const f = String(p ?? "");
+  const h = own ? trimSlash(own) : null;
+  return h && h !== "/" && (f === h || f.startsWith(`${h}/`)) ? `~${f.slice(h.length)}` : f;
+};
+// This computer's home folder, or null when it can't be read (then folders show in full).
+const ownHome = () => { try { return home() || null; } catch { return null; } };
+// A row's identity, kept across renders: a tab by its id, an action by its kind.
+const keyOf = (r) => (r ? (r.kind === "tab" ? `tab:${r.tab}` : r.kind) : null);
 
 const paneOf = (terminal) => panes().find((p) => p.terminal === terminal);
 const spaceOfTab = (tab) => spaces().find((s) => s.tabs.some((c) => c.id === tab));
@@ -121,22 +130,27 @@ function source() {
   const space = spaceOfTab(pane.tab);
   if (!space) return { error: "Couldn't find the pane's space." };
   const tab = space.tabs.find((c) => c.id === pane.tab);
-  return { terminal: pane.terminal, pane: pane.pane, tab: pane.tab, tabPanes: tab?.panes ?? 1, space, machine: space.machine, cwd: pane.cwd || space.folder, title: pane.title };
+  return { terminal: pane.terminal, pane: pane.pane, tab: pane.tab, tabPanes: tab?.panes ?? 1, space, machine: space.machine, cwd: pane.cwd || space.folder, title: pane.title, home: space.machine ? null : ownHome() };
 }
 
 export default class MovePane extends View {
   init(_props, cx) {
     this.src = source();
     this.filter = "";
-    this.at = this.first();
+    this.pick(this.first());
     this.busy = null;
     this.handle = cx.focus_handle();
     this.input = InputState.new({ placeholder: "Move to a tab…" });
     this.ranks = null; // tab id -> [score, depth], once resolved
     this.sorted = false; // ranks applied to the list (only if nothing was touched first)
     this.touched = false;
-    this.input.on("change", (_e, cx) => { this.filter = this.input.value(); this.at = this.first(); this.touched = true; cx.notify(); });
-    this.input.on("submit", (e, cx) => this.at >= 0 && this.go(this.rows()[this.at], e?.shift || e?.secondary ? "down" : "right", cx));
+    this.input.on("change", (_e, cx) => { this.filter = this.input.value(); this.pick(this.first()); this.touched = true; cx.notify(); });
+    this.input.on("submit", (e, cx) => {
+      // Settle first: a tab may have opened or closed since the last draw.
+      const rows = this.rows();
+      this.settle(rows, rows.length - this.live(), this.live());
+      if (this.at >= 0) this.go(rows[this.at], e?.shift || e?.secondary ? "down" : "right", cx);
+    });
     this.input.focus();
     // herdr-app check runs init for real: render the list, but probe, toast and move nothing.
     if (checking()) return;
@@ -155,7 +169,7 @@ export default class MovePane extends View {
     if (ranking) {
       cx.spawn(async (cx) => {
         await ranking;
-        if (!this.touched && !this.busy) { this.sorted = true; this.at = this.first(); }
+        if (!this.touched && !this.busy) { this.sorted = true; this.pick(this.first()); }
         cx.notify();
       });
     }
@@ -170,7 +184,7 @@ export default class MovePane extends View {
           this.announce = true;
           this.go(sure[0], g.place === "down" ? "down" : "right", cx);
         } else {
-          if (!this.touched && this.ranks) { this.sorted = true; this.at = this.first(); }
+          if (!this.touched && this.ranks) { this.sorted = true; this.pick(this.first()); }
           cx.notify();
         }
       });
@@ -228,7 +242,7 @@ export default class MovePane extends View {
     if (s.error) return [];
     return [
       { kind: "new-tab", label: `New tab in ${s.space.name}`, name: "New tab", where: `in ${s.space.name}`, off: s.tabPanes > 1 ? null : "already alone in its tab" },
-      { kind: "new-space", label: "New space", name: "New space", where: s.cwd ? `in ${tilde(s.cwd)}` : "", off: s.space.tabs.length === 1 && s.tabPanes === 1 ? "already alone in its space" : null },
+      { kind: "new-space", label: "New space", name: "New space", where: s.cwd ? `in ${tilde(s.cwd, s.home)}` : "", off: s.space.tabs.length === 1 && s.tabPanes === 1 ? "already alone in its space" : null },
     ];
   }
 
@@ -260,6 +274,31 @@ export default class MovePane extends View {
     return [...sug, ...shown.filter((r) => !(r.score > 0))];
   }
 
+  // Selects row i on purpose (a key, the filter, the first sort) and remembers which row it is.
+  pick(i) {
+    this.at = i;
+    this.last = { at: i, key: i >= 0 ? keyOf(this.rows()[i]) : null };
+  }
+
+  // How many actions can run: the rows before the first tab.
+  live() {
+    return this.actions().filter((a) => !a.off).length;
+  }
+
+  // Keeps the selection on the same row while the list changes under it (a tab opens or
+  // closes with the dialog open). A selected tab that is gone falls to the first tab, or
+  // to nothing, never onto an action. Called by render before drawing.
+  settle(rows, tabCount, live) {
+    const was = this.last;
+    if (was && this.at === was.at && was.key) {
+      const j = rows.findIndex((r) => keyOf(r) === was.key);
+      if (j >= 0) this.at = j;
+      else if (was.key.startsWith("tab:")) this.at = tabCount ? live : -1;
+    }
+    this.at = Math.max(-1, Math.min(this.at, rows.length - 1));
+    this.last = { at: this.at, key: this.at >= 0 ? keyOf(rows[this.at]) : null };
+  }
+
   // What ↑/↓ and Enter walk: the actions that can run, then the tabs.
   rows() {
     return [...this.actions().filter((a) => !a.off), ...this.tabs()];
@@ -269,7 +308,7 @@ export default class MovePane extends View {
   // first action. A filter that matches no tab selects nothing, so a typo and Enter
   // never makes a tab or space; ↑/↓ still reach the actions.
   first() {
-    if (this.tabs().length) return this.actions().filter((a) => !a.off).length;
+    if (this.tabs().length) return this.live();
     return this.filter ? -1 : 0;
   }
 
@@ -463,8 +502,8 @@ export default class MovePane extends View {
     const acts = this.actions();
     const tabs = this.tabs();
     const rows = this.rows();
-    const live = acts.filter((a) => !a.off).length;
-    this.at = Math.max(-1, Math.min(this.at, rows.length - 1));
+    const live = this.live();
+    this.settle(rows, tabs.length, live);
 
     // The sidebar's marks for a tab's most urgent agent (TabInfo.status): Needs you a gold dot, working spins, done a dot, idle a ring.
     const mark = (st, i) => {
@@ -532,8 +571,8 @@ export default class MovePane extends View {
         const k = e.key;
         if (k === "escape") return this.dismiss();
         const len = Math.max(1, rows.length);
-        if (k === "down") this.at = (this.at + 1) % len;
-        else if (k === "up") this.at = this.at < 0 ? len - 1 : (this.at + len - 1) % len;
+        if (k === "down") this.pick((this.at + 1) % len);
+        else if (k === "up") this.pick(this.at < 0 ? len - 1 : (this.at + len - 1) % len);
         else return;
         this.touched = true;
         cx.stop_propagation();
