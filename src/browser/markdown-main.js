@@ -14,8 +14,8 @@
   // extractor (some read data attributes or page stores) must add no word the
   // page doesn't show; these may add their own metadata: any number (dates,
   // scores, ids) and up to 5% other words ("points", "comments").
-  const READS_PAGE = new Set(["wikipedia", "hackernews", "reddit", "github"]);
-  const SLACK = { generic: 0.01, readsPage: 0.05, other: 0 };
+  const READS_PAGE = new Set(["wikipedia", "hackernews", "reddit", "github", "substack"]);
+  const SLACK = { generic: 0.01, readsPage: 0.05 };
   const SAFE_SCHEMES = new Set(["http:", "https:", "mailto:"]);
   const URL_ATTRS = new Set(["href", "src", "action", "formaction", "poster", "xlink:href", "data", "cite", "background",
     "longdesc", "ping", "manifest", "codebase", "archive", "usemap", "icon", "profile", "itemtype", "dynsrc", "lowsrc"]);
@@ -77,7 +77,7 @@
   }
   // Words, counted per text node: textContent runs blocks together
   // ("notes" + "Paragraph"), which would count words neither side has.
-  const WORD = /[\p{L}\p{N}]{3,}/gu;
+  const WORD = /[\p{L}\p{N}]+/gu;
   const counts = (root) => {
     const m = new Map();
     const add = (text) => { for (const w of (text || "").toLowerCase().match(WORD) || []) m.set(w, (m.get(w) || 0) + 1); };
@@ -91,6 +91,14 @@
     return m;
   };
   const seen = counts(copy.body);
+  // The visible text as one line (text nodes joined by spaces), for the title.
+  const parts = [];
+  for (const stack = [copy.body]; stack.length;) {
+    const n = stack.pop();
+    if (n.nodeType === 3) parts.push(n.data);
+    else if (!/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(n.nodeName || "")) for (let i = n.childNodes.length - 1; i >= 0; i--) stack.push(n.childNodes[i]);
+  }
+  const shownText = parts.join(" ").toLowerCase().replace(/\s+/g, " ");
 
   // 2. Defuddle, synchronous only: the async extractors are the only callers of fetch.
   const Defuddle = typeof lib === "function" ? lib : lib && lib.default;
@@ -111,7 +119,10 @@
   // as the page shows it. An extractor that read an attribute or a hidden store
   // would bring words, or more copies of them, than the page has.
   const ext = typeof res.extractorType === "string" ? res.extractorType : "";
-  const slack = !ext ? SLACK.generic : READS_PAGE.has(ext) ? SLACK.readsPage : SLACK.other;
+  // Any other extractor may read page data the reader never sees (a store in
+  // an attribute, link addresses, short tokens the word count can't weigh).
+  if (ext && !READS_PAGE.has(ext)) return builtin("main", "extractor " + ext);
+  const slack = ext ? SLACK.readsPage : SLACK.generic;
   let total = 0, excess = 0;
   for (const [w, n] of counts(new DOMParser().parseFromString(res.content, "text/html").body)) {
     if (slack === SLACK.readsPage && /^\p{N}+$/u.test(w)) continue;
@@ -146,7 +157,9 @@
     // A merged cell makes Defuddle keep the whole table as HTML; unmerged, it is a markdown table.
     if (tag === "TD" || tag === "TH") { el.removeAttribute("colspan"); el.removeAttribute("rowspan"); }
     if (tag === "SUP" || tag === "SUB") {
-      for (const at of [...el.attributes]) el.removeAttribute(at.name);
+      // A footnote reference keeps its id: Defuddle's Turndown rules write
+      // <sup id="fnref:N"> as [^N]; without it the footnote stays HTML.
+      for (const at of [...el.attributes]) if (!(at.name === "id" && /^fnref/.test(at.value))) el.removeAttribute(at.name);
       continue;
     }
     for (const at of [...el.attributes]) {
@@ -154,9 +167,16 @@
       if (name.startsWith("on") || name === "style" || name === "srcset" || name === "srcdoc" || name === "formaction") { el.removeAttribute(at.name); continue; }
       if (URL_ATTRS.has(name) || name.endsWith(":href")) {
         const v = at.value.trim();
-        if (name === "href" && v.startsWith("#")) continue; // footnotes
+        if (name === "href" && v.startsWith("#")) { el.setAttribute(at.name, v.replace(/`/g, "%60")); continue; } // footnotes
+        // A backtick in a URL would open a code span the renderer never sees
+        // (it reads the link first), hiding what follows from the final check.
         const ok = safeUrl(v);
-        if (ok) el.setAttribute(at.name, ok); else el.removeAttribute(at.name);
+        if (ok) el.setAttribute(at.name, ok.replace(/`/g, "%60")); else el.removeAttribute(at.name);
+        continue;
+      }
+      if (name === "title") { el.removeAttribute(at.name); continue; }
+      if (name === "alt") {
+        el.setAttribute(at.name, at.value.replace(/`/g, "'"));
       }
     }
     if (tag === "IMG" && !el.getAttribute("src")) { el.remove(); continue; }
@@ -175,12 +195,17 @@
   let md = toMarkdown(body.innerHTML, location.href);
   if (typeof md !== "string" || md.startsWith("Partial conversion completed with errors")) return builtin("main", "conversion error");
 
+  // The cap comes first, so the check reads exactly what is handed over.
+  const truncated = md.length > LIMIT;
+  if (truncated) md = md.slice(0, LIMIT);
+
   // 5. The final check, outside code: no tag but a bare <sup>, <sub> or <br>,
   // no comment or processing instruction, no URL we would not let through.
   // Code is found as CommonMark finds it: a backslash escapes the next
   // character (so \\< is a live <), and a backtick run is a code span only when
   // unescaped and closed by a run of the same length.
-  const noFences = md.replace(/^(`{3,})[^`\n]*\n[\s\S]*?^\1[ \t]*$/gm, "").replace(/^(~{3,})[^\n]*\n[\s\S]*?^\1[ \t]*$/gm, "");
+  // A fence closes on a run at least as long as its opener.
+  const noFences = md.replace(/^(`{3,})[^`\n]*\n[\s\S]*?^\1`*[ \t]*$/gm, "").replace(/^(~{3,})[^\n]*\n[\s\S]*?^\1~*[ \t]*$/gm, "");
   let outside = "";
   const live = [];
   for (let i = 0; i < noFences.length;) {
@@ -191,7 +216,9 @@
       while (noFences[j] === "`") j++;
       const run = j - i;
       let k = j, close = -1;
+      // A code span ends at its paragraph: a blank line leaves the run unclosed.
       while (k < noFences.length) {
+        if (noFences[k] === "\n" && /^\n[ \t]*\n/.test(noFences.slice(k, k + 64))) break;
         if (noFences[k] !== "`") { k++; continue; }
         let e = k;
         while (noFences[e] === "`") e++;
@@ -225,15 +252,14 @@
 
   // 6. The same shape as the builtin's answer.
   // The title too: a hidden og:title or headline is not the page's.
-  const tabTitle = counts(document.title);
-  const shown = (t) => [...counts(t).keys()].every((w) => seen.has(w) || tabTitle.has(w));
+  const norm = (t) => String(t || "").toLowerCase().replace(/\s+/g, " ").trim();
+  const shown = (t) => { const n = norm(t); return !!n && (shownText.includes(n) || norm(document.title).includes(n)); };
   let title = (res.title && shown(res.title) ? res.title : document.title || "").replace(/\s+/g, " ").trim();
   if (typeof title.toWellFormed === "function") title = title.toWellFormed();
   md = md.replace(/\n{3,}/g, "\n\n").trim();
   if (title && !/^# /m.test(md)) md = "# " + title.replace(/([\\`*_[\]<>#])/g, "\\$1") + (md ? "\n\n" + md : "");
   if (!md) return builtin("main", "empty");
-  const truncated = md.length > LIMIT;
-  if (truncated) md = md.slice(0, LIMIT);
+  if (md.length > LIMIT) md = md.slice(0, LIMIT);
   if (typeof md.toWellFormed === "function") md = md.toWellFormed();
   return { title, markdown: md, truncated, via: "defuddle" };
 }
