@@ -464,7 +464,8 @@ export default class NeedsYou extends View {
     // The asks count is the Asks copy's last poll; this tick republishes it within 2 s.
     // FORK(review-items): plus the review items waiting on the person: the Asks panel lists them,
     // or, on a layout without it, the needs-you pane.
-    const reviewsHere = openCount(this.reviews);
+    // Counted as the pane lists them: checked the same way.
+    const reviewsHere = paneReviews({ rows: this.reviews }).length;
     const count = items.length + reviewsHere + (unreadable ? 1 : 0) + asksCount(typeof shared === "function" ? shared("astrolabe.asks") : null, typeof layout === "function" ? layout() : null);
     const waitKey = JSON.stringify(waiting);
     if (this.published && this.published.count === count && this.published.raw === this.raw && this.published.unreadable === unreadable && this.published.waitKey === waitKey) return;
@@ -813,7 +814,7 @@ export default class NeedsYou extends View {
         ),
       )
       // A bad read shows the last good items, and says so.
-      .when(items.length > 0 && this.unreadable(), (el) =>
+      .when(total > 0 && this.unreadable(), (el) =>
         el.child(div().id("ny-unreadable").px(16).py(4).text_size(TEXT.meta).text_color(t.blocked).child(this.idleText())),
       )
       .when(total > 0, (el) =>
