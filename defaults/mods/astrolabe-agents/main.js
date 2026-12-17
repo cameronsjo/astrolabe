@@ -562,15 +562,17 @@ export default class Agents extends View {
             .child("Chat"),
         ))
         .when(Boolean(fold), (el) => el.child(fold))
-        // A pinned row says so, after its helper count.
-        .when(a.pinned === true, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.accent)))
         // No age on a row (CAM-2610): a finished row with a prompt cache shows its time left, nothing else.
         // FORK(attention): an error the person put away (agent.dismiss) says so, dim.
         .when(a.dismissed === true, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child("Error · dismissed")))
         .when(cacheShown(a, when, all, now), (el) => el.child(fork.timeColumn(a, when, now, t, duration, 11, all)))
         // A blocked row says why in words, then the chip (CAM-2610).
         .when(a.status === "blocked" && Boolean(reasonOf(a)), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(TEXT.meta).text_color(t.muted).child(reasonOf(a))))
-        .child(this.status(t, a));
+        .child(this.status(t, a))
+        // A pinned row says so last, so the pin keeps one column whatever sits before it
+        // (cache time, snowflake, reason, status mark; Cameron, 2026-12-16). The status mark sits one
+        // pin-width left of an unpinned row's; in the State view pinned rows are their own run.
+        .when(a.pinned === true, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.accent)));
       // The level's margin goes on the row with its task line, so the two stay aligned.
       const block = fork.withTask(row, a, all, t, false).when(depth > 0, (el) => el.ml(INDENT * depth)); // FORK(agents)
       return [block, ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false, depth))];
