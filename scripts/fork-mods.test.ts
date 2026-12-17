@@ -882,6 +882,37 @@ test("name-sync: a tab called by its terminal's address gets the task's name", a
   const ours = { c1: { done: true, owner: "t1", name: "Fix login", title: "Fix login" } };
   const kept = looks(world("t1"), 4, ours);
   expect(kept).toEqual({ asked: [], state: { c1: { done: true, kept: "t1" } } });
+  // A remote tab named with the machine-local form, as that machine's own app names it.
+  const local = { ...remote, tabs: tabsOf({ id: "m5/c1", name: "t3", named: true }) };
+  expect(looks(local, 2, { "m5/c1": { done: true } }).asked).toEqual([{ id: "m5/c1", name: "Sploot render upgrades" }]);
+  // The short form on this machine's tab, or another machine's terminal: a name like any other.
+  expect(looks({ ...world("t3"), all: [core("t1"), core("m5/t3")], where: new Map([["t1", "c1"], ["m5/t3", "c1"]]), hosts: ready(null, "m5") }, 2, { c1: { done: true } }).asked).toEqual([]);
+  // Called after a second terminal in the same tab (a shell beside the agent): a placeholder too.
+  const beside = { ...world("t2"), all: [core("t1"), core("t2")], where: new Map([["t1", "c1"], ["t2", "c1"]]) };
+  expect(looks(beside, 2, { c1: { done: true } }).asked).toEqual([{ id: "c1", name: "Sploot render upgrades" }]);
+  // A shell-only tab called by its address: its record goes, so an agent started there later names it.
+  const shell = { list: [], all: [core("t1")], where: new Map([["t1", "c1"]]), tabs: tabsOf({ id: "c1", name: "t1", named: true }) };
+  const empty = looks(shell, 2, { c1: { done: true } });
+  expect(empty).toEqual({ asked: [], state: {} });
+  expect(looks(world("t1"), 2, empty.state).asked).toEqual([{ id: "c1", name: "Sploot render upgrades" }]);
+});
+
+test("name-sync: a task named like the placeholder its tab shows is never asked for (#449)", async () => {
+  const { looks } = await loadTasks();
+  const world = (tab: string, labels: Record<string, string>) =>
+    ({ list: [bot("t1", "c1")], all: [core("t1", labels)], tabs: tabsOf({ id: "c1", name: tab, named: true }) });
+  // Its own address as the topic, or as the agent-title label (asked after a held look).
+  expect(looks(world("t1", { topic: "t1" }), 8).asked).toEqual([]);
+  expect(looks(world("t1", { "agent-title": "t1" }), 8).asked).toEqual([]);
+  // The program's name as the topic.
+  expect(looks(world("Claude Code", { topic: "Claude Code" }), 8).asked).toEqual([]);
+  // The topic changes later: the tab still shows a placeholder, so it follows.
+  const before = looks(world("t1", { topic: "t1" }), 2);
+  expect(looks(world("t1", { topic: "Fix login" }), 1, before.state).asked).toEqual([{ id: "c1", name: "Fix login" }]);
+  // Another case of the program's name is still asked for once, and then shows.
+  const lower = looks(world("claude code", { topic: "Claude Code" }), 1);
+  expect(lower.asked).toEqual([{ id: "c1", name: "Claude Code" }]);
+  expect(looks(world("Claude Code", { topic: "Claude Code" }), 4, lower.state).asked).toEqual([]);
 });
 
 test("name-sync: a tab renamed to its program's name after this mod named it keeps that name (CAM-2593)", async () => {
