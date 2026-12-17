@@ -5,7 +5,9 @@
 //
 // Opened as a dialog. props().target = { pane, terminal } from the pane
 // header's move button; with no target (mod.open from a key) it moves the
-// focused pane. Type to filter, ↑/↓, Enter lands it right of the target tab's
+// focused pane. New tab and New space sit pinned under the search field; the other
+// tabs scroll below them, grouped by space (this space first) with the sidebar's
+// status marks. Type to filter tabs, ↑/↓, Enter lands it right of the target tab's
 // focused pane, Shift+Enter or Cmd+Enter (or Shift+click) below it, Esc leaves.
 //
 // On this machine, tabs that belong with the pane (same repo or worktree, a parent
@@ -32,7 +34,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { run, props, closeOverlay, notify, theme, panes, spaces, focused, exec, checking } from "herdr";
+import { run, props, closeOverlay, notify, theme, panes, spaces, focused, exec, checking, agents } from "herdr";
 
 // Ranking (this machine only): which tab belongs with the pane, from folders alone.
 // One shell per distinct folder prints $HOME, the real path, and git's common dir
@@ -101,6 +103,11 @@ async function waitFor(cx, ok, ms = STEP_MS) {
   return ok();
 }
 
+// A folder as the dialog shows it: the home folder as ~. Display only.
+const tilde = (p) => String(p ?? "").replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
+// The sidebar's order of urgency: a tab shows its most urgent agent's mark.
+const URGENCY = { blocked: 4, done: 3, working: 2, idle: 1 };
+
 const paneOf = (terminal) => panes().find((p) => p.terminal === terminal);
 const spaceOfTab = (tab) => spaces().find((s) => s.tabs.some((c) => c.id === tab));
 
@@ -123,14 +130,14 @@ export default class MovePane extends View {
   init(_props, cx) {
     this.src = source();
     this.filter = "";
-    this.at = 0;
+    this.at = this.first();
     this.busy = null;
     this.handle = cx.focus_handle();
     this.input = InputState.new({ placeholder: "Move to a tab…" });
     this.ranks = null; // tab id -> [score, depth], once resolved
     this.sorted = false; // ranks applied to the list (only if nothing was touched first)
     this.touched = false;
-    this.input.on("change", (_e, cx) => { this.filter = this.input.value(); this.at = 0; this.touched = true; cx.notify(); });
+    this.input.on("change", (_e, cx) => { this.filter = this.input.value(); this.at = this.first(); this.touched = true; cx.notify(); });
     this.input.on("submit", (e, cx) => this.go(this.rows()[this.at], e?.shift || e?.secondary ? "down" : "right", cx));
     this.input.focus();
     // herdr-app check runs init for real: render the list, but probe, toast and move nothing.
@@ -150,7 +157,7 @@ export default class MovePane extends View {
     if (ranking) {
       cx.spawn(async (cx) => {
         await ranking;
-        if (!this.touched && !this.busy) { this.sorted = true; this.at = 0; }
+        if (!this.touched && !this.busy) { this.sorted = true; this.at = this.first(); }
         cx.notify();
       });
     }
@@ -165,7 +172,7 @@ export default class MovePane extends View {
           this.announce = true;
           this.go(sure[0], g.place === "down" ? "down" : "right", cx);
         } else {
-          if (!this.touched && this.ranks) { this.sorted = true; this.at = 0; }
+          if (!this.touched && this.ranks) { this.sorted = true; this.at = this.first(); }
           cx.notify();
         }
       });
@@ -216,30 +223,64 @@ export default class MovePane extends View {
     }
   }
 
-  // Ids and names are read now, before the park changes anything.
-  rows() {
+  // New tab and New space, pinned over the list so they never scroll away. off: why one
+  // can't run for this pane; it is drawn dim in its place and never selected.
+  actions() {
+    const s = this.src;
+    if (s.error) return [];
+    return [
+      { kind: "new-tab", label: `New tab in ${s.space.name}`, name: "New tab", where: `in ${s.space.name}`, off: s.tabPanes > 1 ? null : "already alone in its tab" },
+      { kind: "new-space", label: "New space", name: "New space", where: s.cwd ? `in ${tilde(s.cwd)}` : "", off: s.space.tabs.length === 1 && s.tabPanes === 1 ? "already alone in its space" : null },
+    ];
+  }
+
+  // The other tabs on this machine: this space's first, then the rest in spaces() order.
+  // Once ranked, suggestions lead and leave their space's group. Ids and names are read
+  // now, before the park changes anything. The filter matches "space / tab".
+  tabs() {
     const s = this.src;
     if (s.error) return [];
     const f = this.filter.toLowerCase();
+    const list = spaces().filter((sp) => sp.machine === s.machine);
+    const mine = list.findIndex((sp) => sp.id === s.space.id);
+    if (mine > 0) list.unshift(...list.splice(mine, 1));
     const out = [];
-    if (s.tabPanes > 1) out.push({ kind: "new-tab", label: `New tab in ${s.space.name}` });
-    if (!(s.space.tabs.length === 1 && s.tabPanes === 1)) out.push({ kind: "new-space", label: "New space" });
-    for (const sp of spaces()) {
-      if (sp.machine !== s.machine) continue;
+    for (const sp of list) {
       for (const tab of sp.tabs) {
         if (tab.id === s.tab) continue;
         const [score, depth] = this.ranks?.get(tab.id) ?? [0, 0];
-        out.push({ kind: "tab", space: sp.id, tab: tab.id, zoomed: tab.zoomed, label: `${sp.name} / ${tab.name}`, active: sp.active && tab.active, tabActive: tab.active, score, depth });
+        out.push({ kind: "tab", space: sp.id, spaceName: sp.name, here: sp.id === s.space.id, tab: tab.id, name: tab.name, panes: tab.panes ?? 0, zoomed: tab.zoomed, label: `${sp.name} / ${tab.name}`, active: sp.active && tab.active, tabActive: tab.active, score, depth });
       }
     }
     const shown = f ? out.filter((r) => r.label.toLowerCase().includes(f)) : out;
     if (!this.sorted) return shown;
     // Suggestions (score > 0) first, best first; ties: the space's shown tab, then
-    // space order. Everything else keeps its place below them.
+    // list order. Everything else keeps its place below them.
     const sug = shown.map((r, i) => [r, i]).filter(([r]) => r.score > 0)
       .sort(([a, i], [b, j]) => b.score - a.score || b.depth - a.depth || Number(b.tabActive) - Number(a.tabActive) || i - j)
       .map(([r]) => ({ ...r, suggested: true }));
     return [...sug, ...shown.filter((r) => !(r.score > 0))];
+  }
+
+  // What ↑/↓ and Enter walk: the actions that can run, then the tabs.
+  rows() {
+    return [...this.actions().filter((a) => !a.off), ...this.tabs()];
+  }
+
+  // Where the selection starts: the first tab (the top suggestion once ranked), else the first action.
+  first() {
+    return this.tabs().length ? this.actions().filter((a) => !a.off).length : 0;
+  }
+
+  // tab id -> its most urgent agent's status, for the sidebar's marks.
+  marks() {
+    const out = new Map();
+    for (const a of agents() ?? []) {
+      if (!a?.tab) continue;
+      const was = out.get(a.tab);
+      if ((URGENCY[a.status] ?? 0) > (URGENCY[was] ?? 0)) out.set(a.tab, a.status);
+    }
+    return out;
   }
 
   dismiss() {
@@ -429,27 +470,64 @@ export default class MovePane extends View {
   render() {
     const t = theme();
     const s = this.src;
+    const acts = this.actions();
+    const tabs = this.tabs();
     const rows = this.rows();
+    const live = acts.filter((a) => !a.off).length;
+    const marks = this.busy ? new Map() : this.marks();
     this.at = Math.max(0, Math.min(this.at, rows.length - 1));
 
-    const row = (r, i) =>
-      h_flex()
-        .id(`mp-${i}`)
-        .mx(4)
-        .px(10)
-        .h(32)
-        .flex_none()
-        .rounded(7)
-        .gap(10)
-        .items_center()
-        .cursor_pointer()
-        .text_color(r.kind === "tab" ? t.foreground : t.muted)
-        .when(i === this.at, (el) => el.bg(t.selected))
-        .hover((st) => st.bg(t.hover))
-        .on_click((e, cx) => this.go(r, e?.modifiers?.shift ? "down" : "right", cx))
-        .child(svg(`mods/workspace-chrome/${r.kind === "tab" ? "panel-right" : r.kind === "new-tab" ? "plus" : "folder-plus"}.svg`).size(14).flex_none().text_color(t.dim))
-        .child(div().flex_1().truncate().when(Boolean(r.active), (d) => d.font_semibold()).child(r.label))
-        .when(Boolean(r.zoomed), (el) => el.child(div().text_size(11).text_color(t.dim).child("zoomed")));
+    // The sidebar's marks: Needs you a gold dot, working spins, done a dot, idle a ring.
+    const mark = (st, i) => {
+      const slot = div().w(14).flex_none().flex().items_center().justify_center();
+      if (st === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").id(`mp-spin-${i}`).size(12).text_color(t.working ?? t.dim).spin(900));
+      if (st === "blocked") return slot.child(div().size(7).rounded(4).bg(t.accent));
+      if (st === "done") return slot.child(div().size(7).rounded(4).bg(t.done ?? t.dim));
+      if (st === "idle") return slot.child(div().size(7).rounded(4).border(1.5).border_color(t.idle ?? t.dim));
+      return slot;
+    };
+    const base = (i) =>
+      h_flex().id(`mp-${i}`).mx(4).px(10).h(32).flex_none().rounded(7).gap(10).items_center();
+    const pick = (el, r, i) => el
+      .cursor_pointer()
+      .when(i === this.at, (e) => e.bg(t.selected))
+      .hover((st) => st.bg(t.hover))
+      .on_click((e, cx) => this.go(r, e?.modifiers?.shift ? "down" : "right", cx));
+
+    let n = 0;
+    const action = (a) => {
+      const icon = svg(`mods/workspace-chrome/${a.kind === "new-tab" ? "plus" : "folder-plus"}.svg`).size(14).flex_none().text_color(a.off ? t.dim : t.accent);
+      if (a.off) {
+        return base(`off-${a.kind}`).text_color(t.dim).child(icon)
+          .child(div().flex_1().truncate().child(`${a.name} · ${a.off}`));
+      }
+      const i = n++;
+      return pick(base(i), a, i).text_color(t.foreground).child(icon)
+        .child(h_flex().flex_1().min_w(0).gap(5).child(div().flex_none().child(a.name)).child(div().flex_1().truncate().text_color(t.dim).child(a.where)));
+    };
+
+    // Tab rows under a label per group: Suggested, then each space (this one first).
+    const label = (text, note) => h_flex().px(14).pt(8).pb(3).flex_none().gap(5).text_size(11).text_color(t.dim)
+      .child(div().font_semibold().text_color(t.muted).child(text))
+      .when(Boolean(note), (el) => el.child(div().child(`· ${note}`)));
+    const list = [];
+    let group = null;
+    tabs.forEach((r, k) => {
+      const i = live + k;
+      const g = r.suggested ? "suggested" : r.space;
+      if (g !== group) {
+        group = g;
+        list.push(r.suggested ? label("Suggested") : label(r.spaceName, r.here ? "this space" : ""));
+      }
+      const meta = [r.suggested ? r.spaceName : "", r.panes ? `${r.panes} pane${r.panes === 1 ? "" : "s"}` : "", r.zoomed ? "zoomed" : ""].filter(Boolean).join(" · ");
+      list.push(pick(base(i), r, i).when(!r.suggested, (el) => el.pl(22)).text_color(t.foreground)
+        .child(mark(marks.get(r.tab), i))
+        .child(div().flex_1().truncate().when(Boolean(r.active), (d) => d.font_semibold()).child(r.name))
+        .when(Boolean(meta), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(meta))));
+    });
+
+    const kbd = (k) => div().px(6).h(18).flex_none().flex().items_center().rounded(5).border_1().border_color(t.border).text_size(10.5).text_color(t.muted).child(k);
+    const hint = (k, what) => h_flex().gap(5).items_center().child(kbd(k)).child(div().child(what));
 
     return v_flex()
       .id("move-pane")
@@ -475,7 +553,7 @@ export default class MovePane extends View {
         h_flex().items_center().gap(8)
           .child(div().flex_none().text_size(15).font_semibold().text_color(t.foreground).child("Move pane"))
           .child(div().flex_1().truncate().text_size(12).text_color(t.dim).child(s.error ? "" : `${s.title || s.terminal} · ${s.terminal}`))
-          .child(div().text_size(11).text_color(t.dim).child("Esc")),
+          .child(kbd("esc")),
       )
       .child(
         h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
@@ -484,15 +562,22 @@ export default class MovePane extends View {
       )
       .when(Boolean(this.busy), (el) => el.child(div().px(10).text_color(t.muted).child(`Moving to ${this.busy}…`)))
       .when(!this.busy, (el) =>
-        el.child(
-          rows.length
-            ? v_flex().flex_1().min_h(0).overflow_y_scrollbar()
-              // The label is drawn here, not a row: indexes, `at` and submit stay row-only.
-              .when(Boolean(rows[0]?.suggested), (el) => el.child(div().px(14).pb(2).text_size(11).text_color(t.dim).child("Suggested")))
-              .children(rows.map(row))
-            : div().px(10).text_color(t.dim).child(this.filter ? "No tab matches." : "No other tab on this machine."),
-        ),
+        el
+          .child(v_flex().flex_none().gap(1).children(acts.map(action)))
+          .child(div().h(1).mx(4).flex_none().bg(t.border))
+          .child(
+            tabs.length
+              ? v_flex().flex_1().min_h(0).gap(1).overflow_y_scrollbar().children(list)
+              : div().flex_1().px(14).text_color(t.dim).child(this.filter ? "No tab matches." : "No other tab on this machine."),
+          ),
       )
-      .child(div().text_size(11).text_color(t.dim).child("Enter: right of the focused pane · Shift+Enter or Cmd+Enter: below · type to filter"));
+      .child(
+        h_flex().flex_none().gap(14).items_center().text_size(11).text_color(t.dim)
+          .child(hint("↵", "right"))
+          .child(hint("⇧↵", "below"))
+          .child(hint("↑↓", "pick"))
+          .child(div().flex_1())
+          .child(div().child("type to filter tabs")),
+      );
   }
 }

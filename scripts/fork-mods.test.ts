@@ -4859,6 +4859,41 @@ async function mover(w: ReturnType<typeof moveWorld>) {
   return m;
 }
 
+test("move-pane: New tab and New space lead, tabs group by space with this space first, suggestions on top", async () => {
+  const w = moveWorld();
+  // This pane's space (app) listed second: its tab still comes first.
+  w.st.spaces.reverse();
+  const m = await mover(w);
+  expect(m.actions().map((a: any) => [a.kind, a.off])).toEqual([["new-tab", null], ["new-space", null]]);
+  expect(m.rows().map((r: any) => r.kind === "tab" ? r.tab : r.kind)).toEqual(["new-tab", "new-space", "tb2", "tb3", "tb5"]);
+  // Selection starts on the first tab, not on an action.
+  expect(m.first()).toBe(2);
+  // Ranked: a suggestion leads the tabs and leaves its space's group; the actions stay first.
+  Object.assign(m, { ranks: new Map([["tb3", [3, 2]]]), sorted: true });
+  expect(m.rows().map((r: any) => r.tab ?? r.kind)).toEqual(["new-tab", "new-space", "tb3", "tb2", "tb5"]);
+  expect(m.tabs()[0]).toMatchObject({ tab: "tb3", suggested: true, spaceName: "api" });
+  // The filter narrows tabs only; with no match the selection falls to the first action.
+  m.filter = "thr";
+  expect(m.rows().map((r: any) => r.tab ?? r.kind)).toEqual(["new-tab", "new-space", "tb3"]);
+  m.filter = "zzz";
+  expect(m.rows().map((r: any) => r.kind)).toEqual(["new-tab", "new-space"]);
+  expect(m.first()).toBe(0);
+});
+
+test("move-pane: a pane alone in its tab shows New tab dim with why, and Enter never reaches it", async () => {
+  const w = moveWorld();
+  w.aim("p3"); // tb2 holds one pane; app has two tabs
+  const m = await mover(w);
+  expect(m.actions().map((a: any) => [a.kind, a.off])).toEqual([["new-tab", "already alone in its tab"], ["new-space", null]]);
+  expect(m.rows()[0].kind).toBe("new-space");
+  expect(m.first()).toBe(1);
+  // Alone in its space too: both actions dim, only tabs to pick.
+  w.st.spaces[0].tabs = [{ id: "tb2", name: "two", panes: 1 }];
+  const solo = await mover(w);
+  expect(solo.actions().every((a: any) => a.off)).toBe(true);
+  expect(solo.rows().every((r: any) => r.kind === "tab")).toBe(true);
+});
+
 test("move-pane parks the pane, reaches the tab, and keeps it there", async () => {
   const w = moveWorld();
   const m = await mover(w);

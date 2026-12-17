@@ -1370,7 +1370,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 <!-- FORK(move): moving and parking panes, in one block. -->
 - The astrolabe layout's Diff toggle opens `astrolabe-diff`, a PR (or a branch against its base) by file, with line notes sent to the agent that has the branch checked out and Merge. Open one on a PR with `pane.split {direction, mod: "astrolabe-diff", props: {bare: true, folder, on?, pr?, repo?}}` (`pr` a number, `repo` `owner/name`, which must be the folder's `origin` on github.com, any case, or the pane refuses the folder). <!-- FORK(astrolabe-diff) -->
 - Move a pane: the pane header's move button (terminal panes, on hover) opens the `move-pane`
-  dialog, which lists this machine's tabs (same repo first), a new tab and a new space; Enter
+  dialog: New tab and New space pinned on top, then this machine's tabs by space (same repo
+  first); Enter
   lands it right of the target tab's focused pane, Shift+Enter below. Open it from a key with
   `"cmd-shift-m": "mod.open:move-pane"` (the focused pane), or `"cmd-alt-m":
   "mod.open:smart-move"`, which moves at once when exactly one tab is the same repo. It parks
