@@ -695,9 +695,9 @@ test("headingsAsBold turns headings into bold lines, never inside a fence", () =
   expect(headingsAsBold("# C#\n##\n# a #")).toBe("**C#**\n\n##\n\n**a**");
   // Linear time on a long run of spaces.
   const t = performance.now();
-  headingsAsBold("# a" + " ".repeat(40000) + "x");
-  outline("# a" + " ".repeat(40000) + "x");
-  expect(performance.now() - t).toBeLessThan(200);
+  headingsAsBold("# a" + " ".repeat(80000) + "x");
+  outline("# a" + " ".repeat(80000) + "x");
+  expect(performance.now() - t).toBeLessThan(1000); // the old regex took ~4 s here
 });
 
 test("in tabs, a restored or recommended pick shows its own candidate until a tab is opened", async () => {
