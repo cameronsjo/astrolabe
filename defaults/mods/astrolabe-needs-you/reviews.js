@@ -104,3 +104,40 @@ export async function scanAll(dirs, read, last, now, seen) {
   for (const key of [...seen.keys()]) if (!out.has(key.slice(key.indexOf("@") + 1))) seen.delete(key);
   return out;
 }
+
+// The items waiting on the person, as the needs-you pane lists them where the Asks panel isn't
+// on the layout. Read back from shared "astrolabe.reviews", which any mod can write, so each row
+// is checked again: the same rules as the Asks panel's reviewRows (astrolabe-asks/rows.js).
+const PANE_ID = /^[a-z0-9-]{1,64}$/; // review.rs is_id
+const PANE_ADDRESS = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/; // a terminal on this computer
+const absolute = (p) => typeof p === "string" && p.startsWith("/") && !/^\/[\\/]/.test(p) && p.length <= 4096 && !p.split(/[\\/]/).includes("..");
+export const REVIEW_LABELS = { plan: "Plan", slate: "Questions", findings: "Findings", risk: "Risk", handoff: "Handoff" };
+export function paneReviews(value) {
+  const out = [];
+  const seen = new Set();
+  for (const o of Array.isArray(value?.rows) ? value.rows : []) {
+    if (out.length >= MAX_ROWS) break;
+    if (!o || o.state !== "open" || !absolute(o.dir) || !PANE_ID.test(String(o.id ?? "")) || !Object.hasOwn(REVIEW_LABELS, o.kind)) continue;
+    const key = `review:${o.id}@${o.dir}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      key, dir: o.dir, id: o.id, kind: o.kind,
+      title: typeof o.title === "string" ? o.title : "",
+      file: absolute(o.file) ? o.file : null,
+      terminal: PANE_ADDRESS.test(String(o.terminal ?? "")) ? o.terminal : null,
+      blocking: o.urgency === "blocking",
+      raisedMs: Number.isFinite(o.raisedMs) && o.raisedMs > 0 ? o.raisedMs : null,
+    });
+  }
+  return out;
+}
+
+// "2 min", "3 h", "4 d": how long an item has waited.
+export function waitedLabel(ms) {
+  const m = Math.max(0, Math.floor((Number(ms) || 0) / 60000));
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  return h < 48 ? `${h} h` : `${Math.floor(h / 24)} d`;
+}

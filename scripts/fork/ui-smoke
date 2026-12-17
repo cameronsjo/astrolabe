@@ -190,6 +190,11 @@ for _ in $(seq 1 30); do grep -q 'review:retry-plan@' "$root/home/shared.json" 2
 grep -q 'review:retry-plan@' "$root/home/shared.json" 2>/dev/null || { failed=$((failed + 1)); printf 'setup review-rows\tfailed\t\n' >>"$out/steps.tsv"; echo "review items: no rows published in 15 s" >&2; }
 step review-items astrolabe-asks.open
 close_overlays
+# On the main layout (no Asks panel) the Needs you pane lists the same items as cards.
+setup layout.switch '{"name":"main"}'
+step review-items-main astrolabe-needs-you.open
+setup layout.switch '{"name":"astrolabe"}'
+close_overlays
 step capture mod.open '{"name":"astrolabe-capture"}'                           # 5
 close_overlays
 step palette-hotkey - key p Control_L Shift_L                                  # 13

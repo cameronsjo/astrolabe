@@ -16,7 +16,7 @@ import { approvalCard } from "herdr-native";
 import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, reviewItems, run, setBadge, setShared, shared, terminals, theme, watchFolder } from "herdr";
 import { TEXT, RADIUS, lift, sink, dim, dimMore } from "./tokens.js";
 // FORK(review-items): the review items sessions raised (reviews.js).
-import { MAX_ROWS, openCount, reviewDirs, scanAll, sortRows } from "./reviews.js";
+import { MAX_ROWS, REVIEW_LABELS, openCount, paneReviews, reviewDirs, scanAll, sortRows, waitedLabel } from "./reviews.js";
 
 const KIND_LABELS = {
   tool: "Tool",
@@ -462,8 +462,9 @@ export default class NeedsYou extends View {
     // on the astrolabe layout, the Asks panel's forgectl rows. Asks draws the same sum.
     const waiting = waitingAgents(items);
     // The asks count is the Asks copy's last poll; this tick republishes it within 2 s.
-    // FORK(review-items): plus the review items waiting on the person, where the Asks panel lists them.
-    const reviewsHere = typeof layout === "function" && asksShown(layout()) ? openCount(this.reviews) : 0;
+    // FORK(review-items): plus the review items waiting on the person: the Asks panel lists them,
+    // or, on a layout without it, the needs-you pane.
+    const reviewsHere = openCount(this.reviews);
     const count = items.length + reviewsHere + (unreadable ? 1 : 0) + asksCount(typeof shared === "function" ? shared("astrolabe.asks") : null, typeof layout === "function" ? layout() : null);
     const waitKey = JSON.stringify(waiting);
     if (this.published && this.published.count === count && this.published.raw === this.raw && this.published.unreadable === unreadable && this.published.waitKey === waitKey) return;
@@ -533,7 +534,7 @@ export default class NeedsYou extends View {
   // prompt, the person's next Enter answers that prompt.
   jumpToOldest(cx) {
     // Forms are listed in Asks too.
-    const relay = dedupeNeedsYou(this.current()?.needsYou, this.current()?.forms, []).length > 0 || this.unreadable() || (asksShown(layout()) && openCount(this.reviews) > 0); // FORK(review-items)
+    const relay = dedupeNeedsYou(this.current()?.needsYou, this.current()?.forms, []).length > 0 || this.unreadable() || openCount(this.reviews) > 0; // FORK(review-items)
     if (relay) {
       if (asksShown(layout())) return run("astrolabe-asks.show", {});
       return this.openPane(cx);
@@ -697,11 +698,45 @@ export default class NeedsYou extends View {
       );
   }
 
+  // FORK(review-items): a review item on a layout without the Asks panel: kind, title, how long
+  // it waited, and Review, which opens its file in the Doc pane beside the session's terminal.
+  // Answers are written there or in the Asks panel; this pane writes none.
+  renderReviewCard(r, t) {
+    const title = cleanLine(r.title) || r.id;
+    const detail = [r.blocking ? "the session waits for this" : "", r.raisedMs ? waitedLabel(Date.now() - r.raisedMs) : ""].filter(Boolean).join(" · ");
+    const focusCmd = r.terminal ? buildFocusCommand({ address: r.terminal }) : null;
+    const button = (id, label, primary, click) => h_flex().id(id).flex_none().h(24).px(8).gap(4).rounded(RADIUS.control).items_center()
+      .text_size(TEXT.meta).font_medium().cursor_pointer()
+      .when(primary, (el) => el.bg(t.accent).text_color(t.accent_foreground ?? t.background).hover(dim).active(dimMore))
+      .when(!primary, (el) => el.bg(t.raised).border_1().border_color(t.border).text_color(t.foreground).hover(lift(t)).active(sink))
+      .on_click(click).child(label);
+    return v_flex().id(`ny-${r.key}`).w_full().min_w(0).flex_none().overflow_hidden().px(12).py(8).gap(8)
+      .rounded(RADIUS.card).bg(t.surface).border_1().border_color(r.blocking ? t.accent + "40" : t.border)
+      .child(h_flex().w_full().min_w(0).gap(8).items_center()
+        .child(div().flex_none().px(8).h(18).rounded(RADIUS.control).bg(t.blocked + "26").text_size(TEXT.meta).font_semibold().text_color(t.blocked).flex().items_center().child(REVIEW_LABELS[r.kind]))
+        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).font_medium().text_color(t.foreground).tooltip(title).child(title)))
+      .when(Boolean(detail), (el) => el.child(div().w_full().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(detail)))
+      .child(h_flex().w_full().min_w(0).gap(8).items_center()
+        .when(Boolean(r.file), (el) => el.child(button(`ny-review-${r.key}`, r.kind === "plan" ? "Review plan" : "Review", true, () => this.openReview(r))))
+        .when(Boolean(focusCmd), (el) => el.child(button(`ny-review-jump-${r.key}`, "Jump to terminal", false, () => run(focusCmd.command, focusCmd.args)))));
+  }
+
+  // Opens a review item's file in the Doc pane, beside its session's pane when that is known.
+  // untrusted: drawn with images and raw HTML off (docs/fork/review-items.md).
+  openReview(r) {
+    const a = r.terminal ? agents().find((x) => x.address === r.terminal) : null;
+    run("pane.split", { direction: "right", ...(a?.pane ? { pane: a.pane } : {}), mod: "astrolabe-doc", props: { file: r.file, untrusted: true, review_dir: r.dir, review_id: r.id, ...(a ? { agent: r.terminal } : {}) } });
+  }
+
   render(_props, cx) {
     const t = theme();
     // A pane goes by its own width (its cards fill it); only the sidebar block becomes a rail.
     const collapsed = this.role === "block" && narrow();
     const items = dedupeNeedsYou(this.current()?.needsYou, this.current()?.forms, agents());
+    // FORK(review-items): where the Asks panel isn't on the layout, this pane lists the review
+    // items waiting on the person, as the background copy published them.
+    const reviews = asksShown(layout()) ? [] : paneReviews(shared("astrolabe.reviews"));
+    const total = items.length + reviews.length;
 
     if (collapsed) {
       return v_flex()
@@ -720,12 +755,12 @@ export default class NeedsYou extends View {
             .flex()
             .items_center()
             .justify_center()
-            .bg(items.length > 0 ? t.blocked + "26" : t.raised)
+            .bg(total > 0 ? t.blocked + "26" : t.raised)
             .text_size(TEXT.meta)
             .font_semibold()
-            .text_color(items.length > 0 ? t.blocked : t.dim)
-            .tooltip(items.length > 0 ? `${items.length} ${items.length === 1 ? "item needs" : "items need"} you` : "All clear")
-            .child(items.length > 0 ? String(items.length) : "0"),
+            .text_color(total > 0 ? t.blocked : t.dim)
+            .tooltip(total > 0 ? `${total} ${total === 1 ? "item needs" : "items need"} you` : "All clear")
+            .child(String(total)),
         );
     }
 
@@ -747,7 +782,7 @@ export default class NeedsYou extends View {
           .items_center()
           .gap(8)
           .child(div().text_size(TEXT.meta).font_medium().text_color(t.dim).child("Needs you"))
-          .when(items.length > 0, (el) =>
+          .when(total > 0, (el) =>
             el.child(
               div()
                 .flex_none()
@@ -761,12 +796,12 @@ export default class NeedsYou extends View {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(String(items.length)),
+                .child(String(total)),
             ),
           )
           .child(div().flex_1()),
       )
-      .when(items.length === 0, (el) =>
+      .when(total === 0, (el) =>
         el.child(
           div()
             .px(16)
@@ -781,7 +816,7 @@ export default class NeedsYou extends View {
       .when(items.length > 0 && this.unreadable(), (el) =>
         el.child(div().id("ny-unreadable").px(16).py(4).text_size(TEXT.meta).text_color(t.blocked).child(this.idleText())),
       )
-      .when(items.length > 0, (el) =>
+      .when(total > 0, (el) =>
         el.child(
           v_flex()
             .id("ny-list")
@@ -793,6 +828,7 @@ export default class NeedsYou extends View {
             .gap(8)
             .overflow_y_scrollbar()
             .mode("always")
+            .children(reviews.map((r) => this.renderReviewCard(r, t)))
             .children(items.map((item) => this.renderCard(item, t))),
         ),
       );

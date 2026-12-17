@@ -486,6 +486,37 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
   c.published = null;
   c.publish();
   expect(published["astrolabe.state"].pendingCount).toBe(5);
+  // There the needs-you pane lists the review items, so they still count.
+  c.reviews = reviews;
+  c.published = null;
+  c.publish();
+  expect(published["astrolabe.state"].pendingCount).toBe(6);
+});
+
+test("review items: off the astrolabe layout the needs-you pane lists the open ones, checked again", async () => {
+  const rows = RV.paneReviews({ rows: [
+    { dir: "/r", id: "plan-1", terminal: "t1", state: "open", kind: "plan", urgency: "blocking", title: "Retry", file: "/r/plan-1/plan.md", raisedMs: 5 },
+    { dir: "/r", id: "sent", state: "answered", kind: "plan", file: "/r/x.md" },
+    // Any mod can write shared state: a relative folder, a bad id, an unknown kind, a ".." file,
+    // another machine's terminal and a duplicate are dropped or emptied.
+    { dir: "r", id: "x", state: "open", kind: "plan" },
+    { dir: "/r", id: "Bad_Id", state: "open", kind: "plan" },
+    { dir: "/r", id: "y", state: "open", kind: "memo" },
+    { dir: "/r", id: "z", terminal: "vps/t9", state: "open", kind: "slate", file: "/r/../etc/x" },
+    { dir: "/r", id: "plan-1", state: "open", kind: "plan" },
+  ] });
+  expect(rows.map((r: any) => [r.id, r.kind, r.file, r.terminal, r.blocking])).toEqual([
+    ["plan-1", "plan", "/r/plan-1/plan.md", "t1", true],
+    ["z", "slate", null, null, false],
+  ]);
+  expect(RV.waitedLabel(3 * 60000)).toBe("3 min");
+  // Review opens the file untrusted, beside the session's pane, naming the item.
+  const runs: unknown[] = [];
+  const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
+    agents: () => [{ address: "t1", pane: "p1" }], run: (c: string, a: unknown) => runs.push([c, a]), openCount: RV.openCount,
+  });
+  new NeedsYou().openReview(rows[0]);
+  expect(runs).toEqual([["pane.split", { direction: "right", pane: "p1", mod: "astrolabe-doc", props: { file: "/r/plan-1/plan.md", untrusted: true, review_dir: "/r", review_id: "plan-1", agent: "t1" } }]]);
 });
 
 test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait, never 'Nothing needs you' under a count", async () => {
