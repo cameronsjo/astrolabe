@@ -72,6 +72,8 @@ use super::webkit_helpers::{self, MediaCaptureKind};
 const RUNTIME: &str = include_str!("webkit.js");
 /// The isolated world's name: page script can't see it or reach into it.
 const WORLD: &str = "herdr-cdp";
+/// Where `browser.markdown`'s main scope runs Defuddle (`markdown_world`).
+pub(crate) const MARKDOWN_WORLD: &str = "herdr-markdown";
 /// Agent pages only: console calls and uncaught errors, relayed for
 /// `Runtime.consoleAPICalled` and `exceptionThrown`. It runs in the page's
 /// own world, so a page can see it and post its own messages (translate.rs
@@ -724,7 +726,10 @@ pub fn print(id: &str) -> Result<(), String> {
 /// or its answer.
 pub fn markdown(id: &str, scope: super::markdown::Scope) -> Result<(), String> {
     let web = need(id)?;
-    let world = isolated_world(mtm()?);
+    let mtm = mtm()?;
+    // The main scope runs Defuddle, which changes prototypes as it goes: it gets
+    // a world of its own, away from the agent runtime in `WORLD`.
+    let world = if scope == super::markdown::Scope::Main { markdown_world(mtm) } else { isolated_world(mtm) };
     let browser = id.to_owned();
     call_js(&web, &super::markdown::script(scope), &world, move |answer| send(Event::Markdown { browser, answer }));
     Ok(())
@@ -1080,6 +1085,21 @@ fn isolated_world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
     let world = unsafe { WKContentWorld::worldWithName(&ns(WORLD), mtm) };
     STATE.with_borrow_mut(|s| s.world = Some(world.clone()));
     world
+}
+
+#[cfg(test)]
+mod markdown_world_tests {
+    #[test]
+    fn defuddle_never_runs_in_the_agent_world() {
+        assert_ne!(super::MARKDOWN_WORLD, super::WORLD);
+    }
+}
+
+/// The main-scope markdown world (`MARKDOWN_WORLD`): holds no state between
+/// calls, so a new one each time is fine.
+fn markdown_world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
+    // SAFETY: a main-thread WebKit constructor.
+    unsafe { WKContentWorld::worldWithName(&ns(MARKDOWN_WORLD), mtm) }
 }
 
 /// The isolated world's call of `__cdp[op](params, got)`. When `include_runtime` is false

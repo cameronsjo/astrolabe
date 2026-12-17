@@ -138,6 +138,10 @@ jobs:
           no-cache: true
       # --timeout 20000: upstream's files.test.ts spawns a real shell per case; on
       # windows-latest one case takes 3-5 s against bun's 5 s default.
+      # FORK(browser): scripts/fork/browser-markdown.test.ts needs happy-dom.
+      - name: Install the fork scripts' test dependencies
+        if: env.RUN == 'true'
+        run: bun install --frozen-lockfile --cwd scripts/fork
       - name: Test the fork's mods
         if: env.RUN == 'true'
         run: bun test --timeout 20000 scripts/fork-mods.test.ts scripts/fork/ scripts/agents.test.ts scripts/mod-storage.test.ts scripts/changes.test.ts scripts/files.test.ts scripts/palette.test.ts scripts/settings.test.ts scripts/default-layout-storage.test.ts
