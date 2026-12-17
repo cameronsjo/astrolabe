@@ -150,3 +150,18 @@ export function outline(markdown, max = 6) {
   const words = String(markdown ?? "").split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
   return { headings, words };
 }
+
+/**
+ * A compare candidate with its headings drawn as bold lines (outside fences), as the browser
+ * dashboard draws them: Markdown headings are sized for a document, and in a candidate's narrow
+ * column they crowd out the answer. The chips over the candidate still list them.
+ */
+export function headingsAsBold(markdown) {
+  let fence = null;
+  return String(markdown ?? "").replace(/\r\n?/g, "\n").split("\n").map((line) => {
+    if (fence) { if (closes(line, fence)) fence = null; return line; }
+    if ((fence = opener(line))) return line;
+    const m = /^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
+    return m && m[1].trim() ? `**${m[1].trim()}**` : line;
+  }).join("\n");
+}

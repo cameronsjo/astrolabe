@@ -24,7 +24,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView } from "gpui-base";
 import { props, readTextFile, writeTextFile, nextCommand, theme, settings, mermaidSvg, run } from "herdr";
 import { Slate, parseSlate, parseDir, clean, OTHER_ID, OTHER_LABEL, TIE_ID } from "./slate.js";
-import { cardParts, quotePreview, mermaidBlocks, forView, openableLink, svgDataUrl, diagramColors, outline, MAX_DIAGRAMS } from "./card-text.js";
+import { cardParts, quotePreview, mermaidBlocks, forView, openableLink, svgDataUrl, diagramColors, outline, headingsAsBold, MAX_DIAGRAMS } from "./card-text.js";
 
 const LETTERS = "abcdefgh";
 // The color API takes only theme colors and #rgb/#rrggbb/#rrggbbaa literals, not CSS keywords.
@@ -477,7 +477,7 @@ export default class Decisions extends View {
     // One candidate's box: its label (pinned over its own scroll), chips, text, then pros and cons.
     const box = (o, i, head) => {
       const on = p.choice === o.id;
-      const body = raw ? this.block(t, o.content) : div().text_size(12.3).text_color(t.muted).line_height("18.5px").child(this.markdown(`${d.id}:md:${o.id}`, o.content));
+      const body = raw ? this.block(t, o.content) : div().text_size(12.3).text_color(t.muted).line_height("18.5px").child(this.markdown(`${d.id}:md:${o.id}`, headingsAsBold(o.content)));
       return v_flex().id(`${d.id}:cand:${o.id}`).flex_1().min_w(0).rounded(8).border_1()
         .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.raised)
         .when(head, (el) => el.child(h_flex().px(12).py(8).gap(8).items_center().border_b_1().border_color(t.border)
@@ -495,7 +495,9 @@ export default class Decisions extends View {
     let shown;
     if (side) shown = h_flex().gap(10).items_start().children(d.options.map((o, i) => box(o, i, true)));
     else {
-      const at = Math.min(this.tab.get(d.id) ?? 0, d.options.length - 1);
+      // Until the person opens a tab, the picked candidate's shows (a restored draft, Take recommended).
+      const picked = d.options.findIndex((o) => o.id === p.choice);
+      const at = Math.min(this.tab.get(d.id) ?? Math.max(picked, 0), d.options.length - 1);
       const tabs = h_flex().gap(6).children(d.options.map((o, i) => {
         const on = p.choice === o.id;
         return h_flex().id(`${d.id}:tab:${o.id}`).flex_1().min_w(0).px(10).py(6).gap(8).items_center().rounded(8).border_1()

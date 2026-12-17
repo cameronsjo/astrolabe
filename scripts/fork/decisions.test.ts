@@ -3,7 +3,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { Slate, parseSlate, parseDir, clean, cleanBlock, OTHER_ID, TIE_ID } from "../../defaults/mods/decisions/slate.js";
-import { cardParts, quotePreview, mermaidBlocks, forView, openableLink, outline, DIAGRAM_ALT, JOINER } from "../../defaults/mods/decisions/card-text.js";
+import { cardParts, quotePreview, mermaidBlocks, forView, openableLink, outline, headingsAsBold, DIAGRAM_ALT, JOINER } from "../../defaults/mods/decisions/card-text.js";
 
 const DIR = "/home/me/repo/.claude/decisions/2026-11-16-db";
 const SPEC = {
@@ -595,7 +595,7 @@ test("a compare card draws its candidates as Markdown, with chips and a verdict 
   // Markdown views, not the monospace block: the source reaches TextView as written.
   expect(find(h.draw(), "ab:md:a")).toBeDefined();
   expect(shown).toContain("The **pipe** filled.");
-  expect(shown).toContain("Likely cause");
+  expect(shown).toContain("**Likely cause**"); // headings draw as bold lines in a candidate
   expect(shown).toContain("8 words · 2 sections");
   // Side by side: both candidates and both scroll boxes at once.
   expect(find(h.draw(), "ab:scroll:a")).toBeDefined();
@@ -685,4 +685,19 @@ test("an unclosed fence in one candidate never hides the next one's diagram", as
   const h = await harness(DIR, compareFiles(spec));
   await h.settle();
   expect(h.drew).toEqual(["flowchart LR\n  P --> C"]);
+});
+
+test("headingsAsBold turns headings into bold lines, never inside a fence", () => {
+  expect(headingsAsBold("## Cause ##\ntext\n```\n# kept\n```\n#nohead")).toBe("**Cause**\ntext\n```\n# kept\n```\n#nohead");
+});
+
+test("in tabs, a restored or recommended pick shows its own candidate until a tab is opened", async () => {
+  const spec = structuredClone(COMPARE);
+  spec.decisions[0].options[1].recommended = true;
+  const h = await harness(DIR, compareFiles(spec));
+  sizeBody(h, 400);
+  h.view.slate.acceptRecommended();
+  expect(find(h.draw(), "ab:scroll:b")).toBeDefined();
+  await h.click("ab:tab:a");
+  expect(find(h.draw(), "ab:scroll:a")).toBeDefined();
 });
