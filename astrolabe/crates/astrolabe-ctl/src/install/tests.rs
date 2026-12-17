@@ -1,4 +1,4 @@
-//! Tests for the relay installer: the pure \`decide\` table, the record parser (both old
+//! Tests for the relay installer: the pure `decide` table, the record parser (both old
 //! shapes and the new one), and the I/O wrapper in a scratch home with an injected
 //! signature check and version reader (no relay binary is ever run here).
 
@@ -402,7 +402,7 @@ fn utc_stamps() {
     assert_eq!(utc_stamp(1798761599), "2026-12-31T23:59:59Z");
 }
 
-/// The release check (\`scripts/fork/verify-helpers\`) and this installer pin the same text.
+/// The release check (`scripts/fork/verify-helpers`) and this installer pin the same text.
 #[test]
 fn the_requirement_is_the_one_verify_helpers_checks() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/fork/verify-helpers");
@@ -443,7 +443,7 @@ fn home() -> PathBuf {
     dir
 }
 
-/// Writes a bundled trio whose bytes carry \`tag\`; returns the paths.
+/// Writes a bundled trio whose bytes carry `tag`; returns the paths.
 fn bundle(home: &Path, tag: &str) -> Paths {
     let p = Paths::for_tests(home);
     fs::create_dir_all(&p.helpers).unwrap();
@@ -507,7 +507,7 @@ impl Verifier for Accept {
     }
 }
 
-/// Refuses every staged \`.next\` (an ad hoc signature), accepts the bundled source.
+/// Refuses every staged `.next` (an ad hoc signature), accepts the bundled source.
 struct RefuseStaged;
 impl Verifier for RefuseStaged {
     fn verify(&self, file: &Path, name: &str) -> Result<(), VerifyError> {
@@ -738,14 +738,21 @@ fn no_app_is_unchanged() {
     fs::remove_dir_all(h).unwrap();
 }
 
-/// A stand-in relay on operator.sock that answers \`status\` with \`live\` sessions, and records
-/// whether anything asked it to stop.
-fn fake_relay(p: &Paths, live: u32) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+/// A stand-in relay on operator.sock. It answers `status` with `live` sessions and, when
+/// `features` is not empty, that `features` list (an older relay sends none). `stop_if_idle`
+/// is refused `not_idle` with `refuse_not_idle` sessions when set, else it stops. Every op it
+/// was sent is recorded.
+fn fake_relay_with(
+    p: &Paths,
+    live: u32,
+    features: &'static [&'static str],
+    refuse_not_idle: Option<u32>,
+) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
     fs::create_dir_all(&p.state).unwrap();
     let sock = p.state.join("operator.sock");
     let listener = UnixListener::bind(&sock).unwrap();
-    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = stopped.clone();
+    let ops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = ops.clone();
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             let Ok(conn) = conn else { return };
@@ -753,19 +760,122 @@ fn fake_relay(p: &Paths, live: u32) -> std::sync::Arc<std::sync::atomic::AtomicB
             if BufReader::new(&conn).read_line(&mut line).unwrap_or(0) == 0 {
                 continue;
             }
-            let answer = format!(
-                "{{\"ok\":true,\"data\":{{\"liveSessions\":{live},\"pendingApprovals\":0,\"killedSessions\":0}}}}\n"
-            );
-            let _ = (&conn).write_all(answer.as_bytes());
-            if line.contains("\"stop\"") {
+            let req: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+            let op = req["op"].as_str().unwrap_or_default().to_string();
+            seen.lock().unwrap().push(op.clone());
+            let (answer, stops) = match op.as_str() {
+                "status" => {
+                    let mut data =
+                        serde_json::json!({ "liveSessions": live, "pendingApprovals": 0 });
+                    if !features.is_empty() {
+                        data["features"] = serde_json::json!(features);
+                    }
+                    (serde_json::json!({ "ok": true, "data": data }), false)
+                }
+                "stop_if_idle" if refuse_not_idle.is_some() => (
+                    serde_json::json!({
+                        "ok": false,
+                        "error": "stop_if_idle: not idle",
+                        "code": "not_idle",
+                        "data": { "liveSessions": refuse_not_idle, "pendingApprovals": 0 }
+                    }),
+                    false,
+                ),
+                "stop" | "stop_if_idle" => (
+                    serde_json::json!({ "ok": true, "data": { "stopping": true, "killedSessions": 0 } }),
+                    true,
+                ),
+                _ => (
+                    serde_json::json!({ "ok": false, "error": "unknown op" }),
+                    false,
+                ),
+            };
+            let _ = (&conn).write_all(format!("{answer}\n").as_bytes());
+            if stops {
                 // A stopping relay removes its socket and exits.
-                flag.store(true, Ordering::SeqCst);
                 let _ = fs::remove_file(&sock);
                 return;
             }
         }
     });
+    ops
+}
+
+/// A current relay (it advertises `stop_if_idle`); true once anything asked it to stop.
+fn fake_relay(p: &Paths, live: u32) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let ops = fake_relay_with(p, live, &["error_hints", "stop_if_idle"], None);
+    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = stopped.clone();
+    std::thread::spawn(move || {
+        loop {
+            if ops.lock().unwrap().iter().any(|o| o.starts_with("stop")) {
+                flag.store(true, Ordering::SeqCst);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    });
     stopped
+}
+
+const UPGRADE: Mode = Mode {
+    actor: Actor::StackUpgrade,
+    stop_idle: true,
+    force_dev: false,
+};
+
+fn report(p: &Paths, verifier: &dyn Verifier, mode: Mode) -> Report {
+    let inst = Installer {
+        paths: p.clone(),
+        verifier,
+        version_of: &v02,
+    };
+    install_relay_report(&inst, mode)
+}
+
+/// An idle relay that does not list `stop_if_idle` would ignore it or stop every session
+/// with `stop`, so it gets neither: the install waits for its own idle exit.
+#[test]
+fn an_idle_relay_without_stop_if_idle_is_never_sent_a_stop() {
+    let h = home();
+    let p = bundle(&h, "v2");
+    installed_old(&p, "release");
+    let ops = fake_relay_with(&p, 0, &[], None);
+    let before = bin_bytes(&p);
+    let got = report(&p, &Accept, UPGRADE);
+    assert_eq!(got.outcome, Outcome::Deferred(CANNOT_STOP_SAFELY.into()));
+    assert_eq!(got.outcome.exit_code(), 3);
+    assert_eq!(
+        *ops.lock().unwrap(),
+        vec!["status", "status"],
+        "only status was sent"
+    );
+    assert_eq!(bin_bytes(&p), before);
+    fs::remove_dir_all(h).unwrap();
+}
+
+/// A session that starts between the idle status and the stop: the relay refuses
+/// `stop_if_idle` `not_idle`, and the install defers with the relay's count.
+#[test]
+fn a_not_idle_refusal_defers_with_the_count_and_installs_nothing() {
+    let h = home();
+    let p = bundle(&h, "v2");
+    installed_old(&p, "release");
+    let ops = fake_relay_with(&p, 0, &["stop_if_idle"], Some(1));
+    let before = bin_bytes(&p);
+    let got = report(&p, &Accept, UPGRADE);
+    assert!(
+        matches!(&got.outcome, Outcome::Deferred(m) if m.contains("1 live session")),
+        "{got:?}"
+    );
+    assert_eq!(got.live_sessions, Some(1));
+    assert!(
+        !ops.lock().unwrap().iter().any(|o| o == "stop"),
+        "a plain stop was sent"
+    );
+    assert_eq!(bin_bytes(&p), before);
+    assert!(record_lines(&p).last().unwrap().contains(" deferred "));
+    fs::remove_dir_all(h).unwrap();
 }
 
 #[test]
@@ -863,7 +973,7 @@ fn rollback_restores_all_three_and_holds() {
     fs::remove_dir_all(h).unwrap();
 }
 
-/// The real \`codesign\` refuses an ad hoc signed file against the Developer ID requirement.
+/// The real `codesign` refuses an ad hoc signed file against the Developer ID requirement.
 #[test]
 fn real_codesign_refuses_an_ad_hoc_signature() {
     if !Path::new(CODESIGN).exists() {

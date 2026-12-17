@@ -22,6 +22,8 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 - `astrolabe-ctl stack install-relay | rollback | release-hold`: one installer for the relay trio. It copies the trio bundled in `~/Applications/Astrolabe.app/Contents/Helpers` into `~/.local/bin` only after each copy passes `codesign` against the Developer ID requirement `scripts/fork/verify-helpers` checks, never over a dev build, a hold, a newer version or a relay with live sessions, and records every outcome in `~/.local/state/astrolabe/installed` (exit 0 installed or unchanged, 3 deferred, 4 refused, 1 error). The app runs it before each relay autostart.
 
+- `operator.sock` `stop_if_idle`: stops the relay only when it has no live session and no pending approval, checked under the state lock in the same step that sets `stopping`; otherwise refused with the new error code `not_idle` and the counts. `status` now lists the relay's `features` (with `stop_if_idle`). `astrolabe-ctl stack install-relay --stop-idle` sends only this op, and only to a relay that lists it; it defers (exit 3) with the count when refused, and leaves an older relay to its own idle exit.
+
 ### Changed
 
 - `scripts/install.sh` installs and rolls back all three programs (`astrolabe-hook` too), writes its record line in the installer's format (`actor=install.sh`), and sets `~/.local/state/astrolabe/install-hold` so the app does not replace a dev build until `astrolabe-ctl stack release-hold`.

@@ -1,23 +1,23 @@
-//! \`astrolabe-ctl stack install-relay | rollback | release-hold\`: the one installer for the
-//! relay trio (\`astrolabe-relay\`, \`astrolabe-ctl\`, \`astrolabe-hook\`).
+//! `astrolabe-ctl stack install-relay | rollback | release-hold`: the one installer for the
+//! relay trio (`astrolabe-relay`, `astrolabe-ctl`, `astrolabe-hook`).
 //!
-//! The trio ships inside Astrolabe.app (\`Contents/Helpers\`). The app and the relay trust
-//! only \`<passwd home>/.local/bin/astrolabe-relay\` by path, so the installer copies the
+//! The trio ships inside Astrolabe.app (`Contents/Helpers`). The app and the relay trust
+//! only `<passwd home>/.local/bin/astrolabe-relay` by path, so the installer copies the
 //! bundled trio there. Each copy is checked against the Developer ID requirement
-//! (\`scripts/fork/verify-helpers\` holds the same text) before it replaces an installed one;
+//! (`scripts/fork/verify-helpers` holds the same text) before it replaces an installed one;
 //! any failure keeps the installed trio.
 //!
-//! The decision is the pure [\`decide\`]; [\`install_relay\`] gathers its inputs and acts on it.
-//! Every outcome appends one line to \`~/.local/state/astrolabe/installed\`:
+//! The decision is the pure [`decide`]; [`install_relay`] gathers its inputs and acts on it.
+//! Every outcome appends one line to `~/.local/state/astrolabe/installed`:
 //!
-//! \`\`\`text
+//! ```text
 //! <utc> <outcome> actor=<a> version=<v> rev=<r> relay=<sha> ctl=<sha> hook=<sha> app=<app version> reason=<text>
-//! \`\`\`
+//! ```
 //!
 //! Exit codes: 0 installed or unchanged, 3 deferred, 4 refused (signature), 1 internal error.
 //!
-//! Paths come from the password database, never \`$HOME\` or an argument: the bundle is
-//! \`<passwd home>/Applications/Astrolabe.app/Contents/Helpers\`.
+//! Paths come from the password database, never `$HOME` or an argument: the bundle is
+//! `<passwd home>/Applications/Astrolabe.app/Contents/Helpers`.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -36,20 +36,20 @@ use sha2::{Digest, Sha256};
 pub const HELPERS: [&str; 3] = ["astrolabe-relay", "astrolabe-ctl", "astrolabe-hook"];
 /// Each helper's key in a record line.
 const RECORD_KEYS: [&str; 3] = ["relay", "ctl", "hook"];
-/// The team in the Developer ID certificate's subject (OU), as in \`scripts/fork/verify-helpers\`.
+/// The team in the Developer ID certificate's subject (OU), as in `scripts/fork/verify-helpers`.
 pub const TEAM: &str = "5H883FMW6H";
-/// The one \`codesign\` this runs. Never looked up on \`PATH\`.
+/// The one `codesign` this runs. Never looked up on `PATH`.
 const CODESIGN: &str = "/usr/bin/codesign";
-/// How long the bundled relay gets to answer \`--version\`.
+/// How long the bundled relay gets to answer `--version`.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long a stopped idle relay gets to let go of \`relay.lock\` (it waits up to 5 s for its
+/// How long a stopped idle relay gets to let go of `relay.lock` (it waits up to 5 s for its
 /// tasks and writers).
 const STOP_WAIT: Duration = Duration::from_secs(15);
-/// The read/write timeout for the \`status\` and \`stop\` requests on \`operator.sock\`.
+/// The read/write timeout for the `status` and `stop` requests on `operator.sock`.
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The code requirement a helper named \`name\` must satisfy. The same text as
-/// \`scripts/fork/verify-helpers\` (a test reads that script and compares), so the release
+/// The code requirement a helper named `name` must satisfy. The same text as
+/// `scripts/fork/verify-helpers` (a test reads that script and compares), so the release
 /// check and the install check cannot drift apart.
 pub fn requirement(name: &str) -> String {
     format!(
@@ -59,7 +59,7 @@ pub fn requirement(name: &str) -> String {
 
 // ---- pure decision -------------------------------------------------------------------------
 
-/// A relay version, \`major.minor.patch\`.
+/// A relay version, `major.minor.patch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u64, pub u64, pub u64);
 
@@ -84,7 +84,7 @@ impl fmt::Display for Version {
     }
 }
 
-/// \`astrolabe-relay --version\` output: \`astrolabe-relay <version> (<rev>)\`.
+/// `astrolabe-relay --version` output: `astrolabe-relay <version> (<rev>)`.
 pub fn parse_version_output(out: &str) -> Result<(Version, String), String> {
     let line = out.trim_end_matches('\n');
     let bad = || {
@@ -109,7 +109,7 @@ pub fn parse_version_output(out: &str) -> Result<(Version, String), String> {
     Ok((Version::parse(version).ok_or_else(bad)?, rev.to_string()))
 }
 
-/// One helper's SHA-256 per slot, in [\`HELPERS\`] order; \`None\` when absent (on disk) or
+/// One helper's SHA-256 per slot, in [`HELPERS`] order; `None` when absent (on disk) or
 /// not recorded (an older record line).
 pub type Trio = [Option<String>; 3];
 
@@ -124,9 +124,9 @@ pub struct BundledTrio {
 /// Who put the installed trio there, as far as the record says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provenance {
-    /// A release: the app, \`stack upgrade\`, \`stack rollback\`, or the old \`daily-update\`.
+    /// A release: the app, `stack upgrade`, `stack rollback`, or the old `daily-update`.
     Release,
-    /// A local build: \`scripts/install.sh\`, or a trio the record does not describe.
+    /// A local build: `scripts/install.sh`, or a trio the record does not describe.
     Dev,
 }
 
@@ -139,7 +139,7 @@ pub struct InstalledRecord {
     pub hashes: Trio,
 }
 
-/// What is installed in \`~/.local/bin\` now, and the record that describes it.
+/// What is installed in `~/.local/bin` now, and the record that describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
     /// The SHA-256 of each installed file, read from disk.
@@ -150,10 +150,10 @@ pub struct Installed {
 /// Whether a relay runs, and how many sessions it has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelayState {
-    /// Nothing answers on \`operator.sock\` and \`relay.lock\` is free.
+    /// Nothing answers on `operator.sock` and `relay.lock` is free.
     NotRunning,
-    /// A relay answers (or holds \`relay.lock\`). \`sessions\` is live sessions plus pending
-    /// approvals; \`None\` when it could not be read, which counts as live.
+    /// A relay answers (or holds `relay.lock`). `sessions` is live sessions plus pending
+    /// approvals; `None` when it could not be read, which counts as live.
     Running { sessions: Option<u32> },
 }
 
@@ -178,9 +178,9 @@ impl Actor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mode {
     pub actor: Actor,
-    /// Install over a dev build (\`--force-dev\`).
+    /// Install over a dev build (`--force-dev`).
     pub force_dev: bool,
-    /// Stop a relay with no live session and install (\`stack upgrade\`; \`--stop-idle\`). The
+    /// Stop a relay with no live session and install (`stack upgrade`; `--stop-idle`). The
     /// app never passes it: it runs the installer only when the relay is down.
     pub stop_idle: bool,
 }
@@ -265,7 +265,7 @@ pub fn provenance(installed: &Installed) -> Result<Provenance, String> {
     }
 }
 
-/// What to do. \`installed\` is \`None\` when none of the trio is in \`~/.local/bin\`.
+/// What to do. `installed` is `None` when none of the trio is in `~/.local/bin`.
 pub fn decide(
     installed: Option<&Installed>,
     bundled: &BundledTrio,
@@ -321,14 +321,14 @@ fn hash_field(v: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// One record line. \`Ok(Some)\` for a line that changed what is installed, \`Ok(None)\` for a
-/// known line that did not (deferred, refused, unchanged, …), \`Err\` for a line this cannot read.
+/// One record line. `Ok(Some)` for a line that changed what is installed, `Ok(None)` for a
+/// known line that did not (deferred, refused, unchanged, …), `Err` for a line this cannot read.
 ///
 /// Three shapes are read:
-/// - this installer's: \`<utc> <outcome> actor=<a> version=<v> … reason=<text>\`;
-/// - \`daily-update\`'s: \`<utc> release rev=<sha> astrolabe-relay=<sha> astrolabe-ctl=<sha> astrolabe-hook=<sha>\`
+/// - this installer's: `<utc> <outcome> actor=<a> version=<v> … reason=<text>`;
+/// - `daily-update`'s: `<utc> release rev=<sha> astrolabe-relay=<sha> astrolabe-ctl=<sha> astrolabe-hook=<sha>`
 ///   (a release install, version unknown);
-/// - the old \`scripts/install.sh\`'s: \`<utc> install|rollback rev=<sha> astrolabe-relay=<sha> astrolabe-ctl=<sha> [launchd=1 plist=<sha>]\`
+/// - the old `scripts/install.sh`'s: `<utc> install|rollback rev=<sha> astrolabe-relay=<sha> astrolabe-ctl=<sha> [launchd=1 plist=<sha>]`
 ///   (a dev build).
 pub fn parse_record_line(line: &str) -> Result<Option<InstalledRecord>, String> {
     let line = line.trim_end();
@@ -404,8 +404,8 @@ pub fn parse_record_line(line: &str) -> Result<Option<InstalledRecord>, String> 
     }))
 }
 
-/// The last line of \`text\` that changed what is installed. A line it cannot read is skipped
-/// and named in \`log\`, never fatal.
+/// The last line of `text` that changed what is installed. A line it cannot read is skipped
+/// and named in `log`, never fatal.
 pub fn last_installed(text: &str, log: &mut dyn FnMut(String)) -> Option<InstalledRecord> {
     let mut last = None;
     for (n, line) in text.lines().enumerate() {
@@ -467,7 +467,7 @@ pub fn record_line(
     )
 }
 
-/// UTC \`YYYY-MM-DDTHH:MM:SSZ\` for \`secs\` since the epoch.
+/// UTC `YYYY-MM-DDTHH:MM:SSZ` for `secs` since the epoch.
 pub fn utc_stamp(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
@@ -545,13 +545,13 @@ impl Outcome {
 /// Where the installer reads and writes.
 #[derive(Debug, Clone)]
 pub struct Paths {
-    /// \`Astrolabe.app\`.
+    /// `Astrolabe.app`.
     pub app: PathBuf,
-    /// \`Astrolabe.app/Contents/Helpers\`.
+    /// `Astrolabe.app/Contents/Helpers`.
     pub helpers: PathBuf,
-    /// \`~/.local/bin\`.
+    /// `~/.local/bin`.
     pub bin: PathBuf,
-    /// \`~/.local/state/astrolabe\`.
+    /// `~/.local/state/astrolabe`.
     pub state: PathBuf,
 }
 
@@ -585,7 +585,7 @@ impl Paths {
     }
 }
 
-/// The account's home directory from the password database (never \`$HOME\`).
+/// The account's home directory from the password database (never `$HOME`).
 pub fn account_home() -> Result<PathBuf, String> {
     use std::ffi::{CStr, OsStr};
     use std::os::unix::ffi::OsStrExt;
@@ -625,7 +625,7 @@ pub fn account_home() -> Result<PathBuf, String> {
 
 /// Checks a staged helper's code signature.
 pub trait Verifier {
-    /// \`Ok\` when \`file\` satisfies [\`requirement\`] for \`name\`.
+    /// `Ok` when `file` satisfies [`requirement`] for `name`.
     fn verify(&self, file: &Path, name: &str) -> Result<(), VerifyError>;
 }
 
@@ -633,11 +633,11 @@ pub trait Verifier {
 pub enum VerifyError {
     /// The signature does not meet the requirement.
     Refused(String),
-    /// \`codesign\` could not run.
+    /// `codesign` could not run.
     Internal(String),
 }
 
-/// \`/usr/bin/codesign --verify --strict -R <requirement> <file>\`.
+/// `/usr/bin/codesign --verify --strict -R <requirement> <file>`.
 pub struct Codesign;
 
 impl Verifier for Codesign {
@@ -663,7 +663,7 @@ impl Verifier for Codesign {
     }
 }
 
-/// Runs \`<helpers>/astrolabe-relay --version\` (the bundled one, never the installed one) with a
+/// Runs `<helpers>/astrolabe-relay --version` (the bundled one, never the installed one) with a
 /// timeout and returns its stdout.
 pub fn bundled_version_output(relay: &Path) -> Result<String, String> {
     let mut child = Command::new(relay)
@@ -712,7 +712,7 @@ pub fn bundled_version_output(relay: &Path) -> Result<String, String> {
 pub struct Installer<'a> {
     pub paths: Paths,
     pub verifier: &'a dyn Verifier,
-    /// Returns \`astrolabe-relay --version\` output for the bundled relay at the given path.
+    /// Returns `astrolabe-relay --version` output for the bundled relay at the given path.
     pub version_of: &'a dyn Fn(&Path) -> Result<String, String>,
 }
 
@@ -731,7 +731,7 @@ fn log(msg: &str) {
     eprintln!("[astrolabe-ctl] {msg}");
 }
 
-/// Creates the state dir (0700) and opens a file in it with \`O_NOFOLLOW\`.
+/// Creates the state dir (0700) and opens a file in it with `O_NOFOLLOW`.
 fn open_state_file(paths: &Paths, name: &str, append: bool) -> std::io::Result<File> {
     fs::DirBuilder::new()
         .recursive(true)
@@ -749,9 +749,9 @@ fn open_state_file(paths: &Paths, name: &str, append: bool) -> std::io::Result<F
     o.open(paths.state.join(name))
 }
 
-/// Takes an exclusive \`flock\` without waiting. \`Ok(None)\`: someone else holds it.
+/// Takes an exclusive `flock` without waiting. `Ok(None)`: someone else holds it.
 fn try_flock(file: File) -> std::io::Result<Option<File>> {
-    // SAFETY: the fd belongs to \`file\`, which is open for the duration of the call.
+    // SAFETY: the fd belongs to `file`, which is open for the duration of the call.
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if rc == 0 {
         return Ok(Some(file));
@@ -776,7 +776,7 @@ fn append_record(paths: &Paths, line: &str) {
     }
 }
 
-/// SHA-256 of a regular file, or \`None\` when absent. A symlink or other non-file reads as a
+/// SHA-256 of a regular file, or `None` when absent. A symlink or other non-file reads as a
 /// value that matches no hash, so it is never "unchanged".
 fn hash_installed(path: &Path) -> std::io::Result<Option<String>> {
     match fs::symlink_metadata(path) {
@@ -789,7 +789,7 @@ fn hash_installed(path: &Path) -> std::io::Result<Option<String>> {
     }
 }
 
-/// SHA-256 of a regular file opened with \`O_NOFOLLOW\`.
+/// SHA-256 of a regular file opened with `O_NOFOLLOW`.
 fn hash_file(path: &Path) -> std::io::Result<String> {
     let mut f = OpenOptions::new()
         .read(true)
@@ -817,7 +817,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// \`CFBundleShortVersionString\` from the app's Info.plist, or \`unknown\`.
+/// `CFBundleShortVersionString` from the app's Info.plist, or `unknown`.
 fn app_version(app: &Path) -> String {
     let Ok(text) = fs::read_to_string(app.join("Contents/Info.plist")) else {
         return "unknown".into();
@@ -833,7 +833,7 @@ fn app_version(app: &Path) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// Sends one request on \`operator.sock\` and reads the answer.
+/// Sends one request on `operator.sock` and reads the answer.
 fn operator_request(sock: &Path, req: &OperatorRequest) -> Result<OperatorResponse, String> {
     let stream =
         UnixStream::connect(sock).map_err(|e| format!("connect {}: {e}", sock.display()))?;
@@ -854,7 +854,7 @@ fn operator_request(sock: &Path, req: &OperatorRequest) -> Result<OperatorRespon
     serde_json::from_str(answer.trim()).map_err(|e| format!("unreadable answer {answer:?}: {e}"))
 }
 
-/// Live sessions plus pending approvals from a \`status\` answer; \`None\` when unreadable.
+/// Live sessions plus pending approvals from a `status` answer; `None` when unreadable.
 fn session_count(resp: &OperatorResponse) -> Option<u32> {
     if !resp.ok {
         return None;
@@ -865,8 +865,8 @@ fn session_count(resp: &OperatorResponse) -> Option<u32> {
     u32::try_from(live + pending).ok()
 }
 
-/// Whether a relay runs, without ever starting one: a \`status\` request when \`operator.sock\`
-/// answers, else \`relay.lock\`. When nothing runs, the returned \`relay.lock\` is held, so no
+/// Whether a relay runs, without ever starting one: a `status` request when `operator.sock`
+/// answers, else `relay.lock`. When nothing runs, the returned `relay.lock` is held, so no
 /// relay can start serving while the trio is swapped (a relay that starts meanwhile waits up
 /// to 10 s for the lock).
 fn probe_relay(paths: &Paths) -> (RelayState, Option<File>) {
@@ -920,40 +920,85 @@ fn probe_relay(paths: &Paths) -> (RelayState, Option<File>) {
     }
 }
 
-/// Stops an idle relay and waits for its \`relay.lock\`, which is returned held.
-fn stop_idle_relay(paths: &Paths) -> Result<File, String> {
-    let sock = paths.state.join("operator.sock");
-    // Checked again right before the stop: the window to a session start is one round trip.
-    match operator_request(&sock, &OperatorRequest::Status)
-        .ok()
+/// The relay feature that makes `stop_if_idle` safe to send (`astrolabe_protocol::FEATURES`).
+pub const STOP_IF_IDLE: &str = "stop_if_idle";
+
+/// The `features` list from a `status` answer; empty for a relay older than the list.
+pub fn features(resp: &OperatorResponse) -> Vec<String> {
+    resp.data
         .as_ref()
-        .and_then(session_count)
-    {
+        .and_then(|d| d.get("features"))
+        .and_then(|f| f.as_array())
+        .map(|f| {
+            f.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Why an idle relay was not stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StopRefused {
+    /// It has live sessions or pending approvals (`n`, when the relay said).
+    NotIdle(Option<u32>),
+    /// Anything else; the text says what.
+    Other(String),
+}
+
+impl fmt::Display for StopRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StopRefused::NotIdle(Some(n)) => {
+                write!(f, "relay has {n} live session(s) or pending approval(s)")
+            }
+            StopRefused::NotIdle(None) => f.write_str("relay is not idle"),
+            StopRefused::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+/// What an idle relay that cannot stop safely defers with.
+pub const CANNOT_STOP_SAFELY: &str =
+    "relay running, idle; this relay cannot stop safely, it exits on its own after 10 idle minutes";
+
+/// Stops an idle relay and waits for its `relay.lock`, which is returned held. Only
+/// `stop_if_idle` is sent, and only to a relay whose `status` lists it in `features`: that
+/// relay checks for live sessions under its state lock in the same step that sets
+/// `stopping`, so a session that starts meanwhile is never killed. A relay without it (whose
+/// `stop` kills every session, and which would not parse `stop_if_idle`) is left to its own
+/// idle exit.
+fn stop_idle_relay(paths: &Paths) -> Result<File, StopRefused> {
+    let sock = paths.state.join("operator.sock");
+    let status = operator_request(&sock, &OperatorRequest::Status)
+        .map_err(|e| StopRefused::Other(format!("relay status failed: {e}")))?;
+    match session_count(&status) {
         Some(0) => {}
-        Some(n) => {
-            return Err(format!(
-                "relay has {n} live session(s) or pending approval(s)"
+        Some(n) => return Err(StopRefused::NotIdle(Some(n))),
+        None => {
+            return Err(StopRefused::Other(
+                "relay session count could not be read; counted as live".into(),
             ));
         }
-        None => return Err("relay session count could not be read; counted as live".into()),
     }
-    let resp = operator_request(&sock, &OperatorRequest::Stop)?;
+    if !features(&status).iter().any(|f| f == STOP_IF_IDLE) {
+        return Err(StopRefused::Other(CANNOT_STOP_SAFELY.into()));
+    }
+    let resp = operator_request(&sock, &OperatorRequest::StopIfIdle)
+        .map_err(|e| StopRefused::Other(format!("stop_if_idle failed: {e}")))?;
     if !resp.ok {
-        return Err(format!(
-            "relay refused stop: {}",
+        if resp.code.as_deref() == Some("not_idle") {
+            let n = resp.data.as_ref().and_then(|d| {
+                let live = d.get("liveSessions")?.as_u64()?;
+                let pending = d.get("pendingApprovals")?.as_u64()?;
+                u32::try_from(live + pending).ok()
+            });
+            return Err(StopRefused::NotIdle(n));
+        }
+        return Err(StopRefused::Other(format!(
+            "relay refused stop_if_idle: {}",
             resp.error.unwrap_or_default()
-        ));
-    }
-    let killed = resp
-        .data
-        .as_ref()
-        .and_then(|d| d.get("killedSessions"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    if killed > 0 {
-        log(&format!(
-            "WARNING: the idle relay's stop ended {killed} session(s) that started after the idle check"
-        ));
+        )));
     }
     let deadline = Instant::now() + STOP_WAIT;
     loop {
@@ -967,10 +1012,10 @@ fn stop_idle_relay(paths: &Paths) -> Result<File, String> {
             return Ok(lock);
         }
         if Instant::now() >= deadline {
-            return Err(format!(
+            return Err(StopRefused::Other(format!(
                 "the stopped relay did not let go of relay.lock within {}s",
                 STOP_WAIT.as_secs()
-            ));
+            )));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -984,7 +1029,7 @@ fn sibling(dir: &Path, name: &str, suffix: &str) -> PathBuf {
     dir.join(format!("{name}{suffix}"))
 }
 
-/// Copies \`src\` to a new \`dst\` (\`O_CREAT|O_EXCL|O_NOFOLLOW\`, mode 0755) and returns the
+/// Copies `src` to a new `dst` (`O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0755) and returns the
 /// copy's SHA-256.
 fn copy_new(src: &Path, dst: &Path) -> std::io::Result<String> {
     let mut from = OpenOptions::new()
@@ -1033,7 +1078,7 @@ fn short(h: &Option<String>) -> &str {
     h.as_deref().unwrap_or("none")
 }
 
-/// Stages, verifies and swaps the bundled trio into \`~/.local/bin\`. On any failure the
+/// Stages, verifies and swaps the bundled trio into `~/.local/bin`. On any failure the
 /// staged files are removed and the installed trio is kept.
 fn stage_verify_swap(inst: &Installer<'_>, bundled: &BundledTrio, installed: &Trio) -> Outcome {
     let paths = &inst.paths;
@@ -1188,10 +1233,24 @@ fn stage_verify_swap(inst: &Installer<'_>, bundled: &BundledTrio, installed: &Tr
     Outcome::Installed
 }
 
-/// \`astrolabe-ctl stack install-relay\`: installs the trio bundled in Astrolabe.app when
-/// [\`decide\`] says so. Never starts a relay. \`stack upgrade\` calls this in-process.
+/// `astrolabe-ctl stack install-relay`: installs the trio bundled in Astrolabe.app when
+/// [`decide`] says so. Never starts a relay.
 pub fn install_relay(inst: &Installer<'_>, mode: Mode) -> Outcome {
+    install_relay_report(inst, mode).outcome
+}
+
+/// One installer run's outcome, and the live session count when it deferred for one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub outcome: Outcome,
+    /// Live sessions plus pending approvals that made the install wait, when known.
+    pub live_sessions: Option<u32>,
+}
+
+/// [`install_relay`] with the live session count; `stack upgrade` calls this in-process.
+pub fn install_relay_report(inst: &Installer<'_>, mode: Mode) -> Report {
     let paths = &inst.paths;
+    let mut live_sessions = None;
     let app = app_version(&paths.app);
     let mut record_version = None;
     let mut record_rev = "-".to_string();
@@ -1299,11 +1358,20 @@ pub fn install_relay(inst: &Installer<'_>, mode: Mode) -> Outcome {
             Action::Unchanged => {
                 return Outcome::Unchanged("installed trio is the bundled trio".into());
             }
-            Action::Defer(why) => return Outcome::Deferred(why.to_string()),
+            Action::Defer(why) => {
+                if let DeferReason::LiveSessions(n) = why {
+                    live_sessions = Some(n);
+                }
+                return Outcome::Deferred(why.to_string());
+            }
             Action::Install => relay_lock,
             Action::StopIdleThenInstall => match stop_idle_relay(paths) {
                 Ok(lock) => Some(lock),
-                Err(e) => return Outcome::Deferred(format!("could not stop the idle relay: {e}")),
+                Err(StopRefused::NotIdle(n)) => {
+                    live_sessions = n;
+                    return Outcome::Deferred(StopRefused::NotIdle(n).to_string());
+                }
+                Err(StopRefused::Other(why)) => return Outcome::Deferred(why),
             },
         };
         stage_verify_swap(inst, &bundled, &files)
@@ -1324,12 +1392,15 @@ pub fn install_relay(inst: &Installer<'_>, mode: Mode) -> Outcome {
         ),
     );
     log(&format!("install-relay: {} ({})", outcome.word(), reason));
-    outcome
+    Report {
+        outcome,
+        live_sessions,
+    }
 }
 
-/// \`astrolabe-ctl stack rollback\`: puts every \`.prev\` back and sets the hold marker, so no
-/// installer replaces the rolled-back trio until \`stack release-hold\`. Refuses while a relay
-/// runs (stop it first). The \`.prev\` trio was installed before, so it is not re-verified (it
+/// `astrolabe-ctl stack rollback`: puts every `.prev` back and sets the hold marker, so no
+/// installer replaces the rolled-back trio until `stack release-hold`. Refuses while a relay
+/// runs (stop it first). The `.prev` trio was installed before, so it is not re-verified (it
 /// can predate Developer ID signing).
 pub fn rollback(paths: &Paths, actor: Actor) -> Outcome {
     let app = app_version(&paths.app);
@@ -1410,7 +1481,7 @@ pub fn rollback(paths: &Paths, actor: Actor) -> Outcome {
     outcome
 }
 
-/// \`astrolabe-ctl stack release-hold\`: removes the hold marker.
+/// `astrolabe-ctl stack release-hold`: removes the hold marker.
 pub fn release_hold(paths: &Paths, actor: Actor) -> Outcome {
     let marker = paths.hold_marker();
     let outcome = match fs::remove_file(&marker) {

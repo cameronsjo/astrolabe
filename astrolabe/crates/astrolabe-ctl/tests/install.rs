@@ -1,7 +1,7 @@
-//! \`astrolabe-ctl stack …\` is dispatched before anything touches \`operator.sock\`, so no stack
+//! `astrolabe-ctl stack …` is dispatched before anything touches `operator.sock`, so no stack
 //! verb can start a relay. These run the built binary with a scratch state dir and a stand-in
 //! relay that leaves a marker when started; only argument errors are exercised, so nothing
-//! reads or writes this account's real \`~/.local\`.
+//! reads or writes this account's real `~/.local`.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

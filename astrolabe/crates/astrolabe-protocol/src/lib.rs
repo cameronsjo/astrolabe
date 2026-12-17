@@ -675,7 +675,13 @@ pub const MIN_CLIENT_PROTOCOL: u32 = 0;
 
 /// What this relay supports, listed in its hello. Add a name when the app needs to tell a
 /// relay with a feature from one without it.
-pub const FEATURES: &[&str] = &["error_hints", "shown_v3", "deny_reason", "session_new"];
+pub const FEATURES: &[&str] = &[
+    "error_hints",
+    "shown_v3",
+    "deny_reason",
+    "session_new",
+    "stop_if_idle",
+];
 
 /// Whether an app speaking `protocol` is too old for this relay.
 // Always false while the floor is 0; it starts to bite when the floor is raised.
@@ -716,6 +722,13 @@ pub enum OperatorRequest {
         session_id: String,
     },
     Stop,
+    /// Stops the relay only when it is idle: zero live sessions and zero pending approvals,
+    /// checked under the state lock in the same critical section that sets `stopping`, so no
+    /// session can start between the check and the stop. Otherwise refused with
+    /// [`ErrorCode::NotIdle`] and the counts. Same peer check as `Stop`. An older relay does
+    /// not parse it and refuses; a client checks [`FEATURES`] (`stop_if_idle`, also in the
+    /// `status` answer's `features`) before it sends one.
+    StopIfIdle,
     Approve {
         id: String,
         option_id: String,
@@ -865,12 +878,14 @@ pub enum ErrorCode {
     NotAllowed,
     /// The client and the relay disagree on the request format.
     VersionMismatch,
+    /// A `stop_if_idle` refused: the relay has live sessions or pending approvals.
+    NotIdle,
     /// Anything else.
     Internal,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 11] = [
+    pub const ALL: [ErrorCode; 12] = [
         ErrorCode::StaleCard,
         ErrorCode::Gone,
         ErrorCode::InTerminal,
@@ -881,6 +896,7 @@ impl ErrorCode {
         ErrorCode::NoSession,
         ErrorCode::NotAllowed,
         ErrorCode::VersionMismatch,
+        ErrorCode::NotIdle,
         ErrorCode::Internal,
     ];
 
@@ -897,6 +913,7 @@ impl ErrorCode {
             ErrorCode::NoSession => "no_session",
             ErrorCode::NotAllowed => "not_allowed",
             ErrorCode::VersionMismatch => "version_mismatch",
+            ErrorCode::NotIdle => "not_idle",
             ErrorCode::Internal => "internal",
         }
     }
@@ -920,6 +937,7 @@ impl ErrorCode {
             ErrorCode::NoSession => "Start a new chat from the palette.",
             ErrorCode::NotAllowed => "Use the button in the Herdr app.",
             ErrorCode::VersionMismatch => "Update Herdr and the relay to the same release.",
+            ErrorCode::NotIdle => "Wait for its sessions and approvals to end, then try again.",
             ErrorCode::Internal => {
                 "Try again. If it keeps failing, restart the relay; your chats are kept."
             }
