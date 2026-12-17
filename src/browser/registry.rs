@@ -27,7 +27,9 @@ pub struct Block {
     pub pane: Option<String>,
     /// Opened with `profile: "agent"` (a separate Chromium profile).
     pub agent_profile: bool,
-    /// Opened with `chrome: "none"` (chromeless only while on a trusted loopback Astrolabe URL).
+    /// Asked for `chrome: "none"` and `block::is_chromeless_honored` let it
+    /// through (chromeless only while on a trusted loopback Astrolabe URL).
+    /// False for every block today (CAM-2564).
     pub chromeless: bool,
 }
 
@@ -67,7 +69,8 @@ pub struct Entry {
     /// Off until the person turns it on; never saved.
     pub agent_access: bool,
     pub agent_profile: bool,
-    /// Requested `chrome: "none"` when opened; effective only while `page.url`
+    /// Requested `chrome: "none"` when opened and honored
+    /// (`block::is_chromeless_honored`); effective only while `page.url`
     /// is a trusted loopback Astrolabe URL (`effective_chromeless`).
     pub chromeless: bool,
     /// The terminal that last attached an agent, as it claimed (`HC_TERMINAL_ID`).
@@ -248,7 +251,7 @@ pub fn blocks(model: &Model, chrome: &Node) -> Vec<Block> {
                         browser,
                         url,
                         agent_profile: is_agent(profile.as_deref()),
-                        chromeless: block::is_chromeless_requested(chrome.as_deref()),
+                        chromeless: block::is_chromeless_honored(chrome.as_deref(), profile.as_deref()),
                         node: n.id.clone(),
                         space: Some(space.id.clone()),
                         pane: Some(n.id.clone()),
@@ -263,7 +266,7 @@ pub fn blocks(model: &Model, chrome: &Node) -> Vec<Block> {
                 browser,
                 url,
                 agent_profile: is_agent(profile.as_deref()),
-                chromeless: block::is_chromeless_requested(chrome.as_deref()),
+                chromeless: block::is_chromeless_honored(chrome.as_deref(), profile.as_deref()),
                 node: n.id.clone(),
                 space: None,
                 pane: None,
@@ -483,6 +486,26 @@ mod tests {
         assert_eq!(r.reconcile(&blocks(&m, &chrome)).close, vec!["b1".to_string()]);
     }
 
+    /// CAM-2564: a saved or mod-written block asking for `chrome: "none"`
+    /// still opens, with full chrome, whatever its profile and URL.
+    #[test]
+    fn a_chromeless_block_opens_with_full_chrome() {
+        let url = "http://127.0.0.1:48110/session/pi-live";
+        let pane = |id: &str, browser: &str, profile| Node::block(id, block::content_with_chrome(browser, url, profile, Some("none")));
+        let mut m = Model::default();
+        m.add_space("sp1", "one", "/", Tab::with_pane("tb1", "", pane("p1", "b1", Some("agent"))));
+        m.split_with("p1", Axis::Row, pane("p2", "b2", None));
+        let chrome = Node::container("root", Axis::Row, vec![pane("side", "b3", Some("agent"))]);
+        let found = blocks(&m, &chrome);
+        assert_eq!(found.iter().map(|b| (b.browser.as_str(), b.chromeless)).collect::<Vec<_>>(), [("b1", false), ("b2", false), ("b3", false)]);
+        let mut r = Registry::default();
+        assert_eq!(r.reconcile(&found).open.len(), 3);
+        for b in ["b1", "b2", "b3"] {
+            assert!(!r.get(b).unwrap().effective_chromeless());
+            assert_eq!(r.get(b).unwrap().json(false)["chrome"], "full");
+        }
+    }
+
     #[test]
     fn ids_are_short_and_never_reused_in_a_run() {
         let mut r = Registry::default();
@@ -566,6 +589,8 @@ mod tests {
 
     #[test]
     fn chromeless_is_active_only_on_trusted_loopback_and_restores_chrome_on_navigation() {
+        // The entry's own URL rule, for a block already honored: `blocks`
+        // makes none today (`a_chromeless_block_opens_with_full_chrome`).
         let mut r = Registry::default();
         let trusted = Block {
             agent_profile: true,

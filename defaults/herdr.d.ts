@@ -313,7 +313,7 @@ export interface BrowserInfo {
   title: string;
   /** "agent": a separate test profile, the only kind agents can drive. */
   profile: "agent" | "person";
-  /** "none": chromeless trusted loopback surface (/session/* or /doc/*); "full": standard browser chrome. */
+  /** "full": standard browser chrome. "none" (chromeless) is refused until a shipped surface needs it. */
   chrome: "full" | "none";
   /** The terminal that last attached an agent, as it claimed (HC_TERMINAL_ID). */
   last_agent: string | null;
