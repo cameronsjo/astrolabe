@@ -366,8 +366,9 @@ pub fn dev_switch() -> bool {
 /// query, fragment or userinfo: OAuth codes, magic links, signed download
 /// paths and passwords stay out of reach (CAM-2398). A url with no
 /// authority goes out as its scheme (`mailto:`, `data:`), `about:blank` as
-/// itself, and text with no valid scheme as nothing. The tab document keeps
-/// the whole url (restore needs it; CAM-2530 tracks that copy).
+/// itself, and text with no valid scheme as nothing. The live tab tree keeps
+/// the whole url; its copy mirrored to herdr-core keeps the path only
+/// (`mirror_url`).
 pub fn public_url(url: &str) -> String {
     if url == "about:blank" {
         return url.to_owned();

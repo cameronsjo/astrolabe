@@ -282,8 +282,10 @@ page](browser-dev.md#agents-drive-a-page-agent-access) in
   - (R1) Persisted state keeps the url: the tab document its path (query
     and fragment cut since CAM-2530) and, larger, the whole url in the CEF
     profile's History and session files, `cef.log` (written by CEF, not
-    through Herdr's log filter) and WebKit's data store. Every mod can read the app home and `exec` anything, and so can
-    any process running as you. Unchanged by this change.
+    through Herdr's log filter) and WebKit's data store. Every mod can read
+    the app home and `exec` anything, and so can any process running as you.
+    A token in the path (a magic link, a `;jsessionid=` parameter) stays in
+    the tab document.
   - (R2) After a copy the clipboard holds the url: every mod can read the
     clipboard, `exec("pbpaste")` or paste into a terminal and read its rows;
     any process or app can read the pasteboard; a clipboard-history manager
