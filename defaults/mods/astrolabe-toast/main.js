@@ -120,7 +120,7 @@ export default class Toast extends View {
           .on_click(go)
           .child(div().size(8).rounded(RADIUS.pill).flex_none().bg(t[dotColor(p)]))
           // The words never run under the button: "needs you" keeps its width, the note gives
-          // way first (NOTE_SHRINK), then the name, each cut with an ellipsis.
+          // way mostly first (NOTE_SHRINK), then the name, each cut with an ellipsis.
           .child(h_flex().flex_1().min_w(0).overflow_hidden().gap(4).items_center().text_size(TEXT.body)
             .child(div().min_w(0).flex_shrink(1).max_w(150).truncate().font_semibold().text_color(t.foreground).child(line.who))
             .when(Boolean(line.what), (el) => el.child(div().flex_none().text_color(t.foreground).child(line.what)))
