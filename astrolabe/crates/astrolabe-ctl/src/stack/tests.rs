@@ -553,6 +553,7 @@ fn state_files(p: &Paths) -> Vec<String> {
 /// directory, so no `operator.sock`, `relay.lock` or record line.
 #[test]
 fn status_and_dry_run_with_no_relay_leave_no_operator_sock() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = Paths::for_tests(&h);
     let ((st, code), _) = with_ctx(&p, |ctx| status(ctx, false));
@@ -598,6 +599,7 @@ fn status_and_dry_run_with_no_relay_leave_no_operator_sock() {
 /// found, gets only `status`, and its live sessions show in the row and the NEEDS line.
 #[test]
 fn status_and_dry_run_read_a_running_relay_with_status_only() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = bundle(&h, "v2");
     installed_old(&p, "release");
@@ -618,6 +620,7 @@ fn status_and_dry_run_read_a_running_relay_with_status_only() {
 
 #[test]
 fn upgrade_defers_for_live_sessions_and_installs_over_an_idle_relay() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = bundle(&h, "v2");
     installed_old(&p, "release");

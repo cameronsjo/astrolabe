@@ -7,6 +7,14 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// Serializes the tests that touch a scratch home or spawn a process. A child forked by one
+/// test thread holds every inheritable fd until it execs, `install.lock` included, so a
+/// parallel test can read its own lock as taken. Test-only: the installer runs alone.
+pub(crate) fn io_serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 const H1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const H2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const H3: &str = "3333333333333333333333333333333333333333333333333333333333333333";
@@ -567,6 +575,7 @@ fn utc_stamps() {
 /// The release check (`scripts/fork/verify-helpers`) and this installer pin the same text.
 #[test]
 fn the_requirement_is_the_one_verify_helpers_checks() {
+    let _io = crate::install::tests::io_serial();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/fork/verify-helpers");
     let text = fs::read_to_string(&script).unwrap_or_else(|e| panic!("{}: {e}", script.display()));
     let team = text
@@ -704,6 +713,7 @@ const CLI: Mode = Mode {
 
 #[test]
 fn installs_over_an_old_release_keeps_prev_and_then_is_unchanged() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = bundle(&h, "v2");
     installed_old(&p, "release");
@@ -740,6 +750,7 @@ fn installs_over_an_old_release_keeps_prev_and_then_is_unchanged() {
 
 #[test]
 fn installs_into_an_empty_home() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = bundle(&h, "v2");
     assert_eq!(
@@ -762,6 +773,7 @@ fn installs_into_an_empty_home() {
 
 #[test]
 fn an_ad_hoc_helper_is_refused_and_the_installed_trio_is_byte_identical() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = bundle(&h, "v2");
     installed_old(&p, "release");
@@ -790,6 +802,7 @@ fn an_ad_hoc_helper_is_refused_and_the_installed_trio_is_byte_identical() {
 
 #[test]
 fn a_pre_existing_next_symlink_is_refused_and_its_target_untouched() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = bundle(&h, "v2");
     installed_old(&p, "release");
@@ -812,6 +825,7 @@ fn a_pre_existing_next_symlink_is_refused_and_its_target_untouched() {
 
 #[test]
 fn a_held_install_lock_defers() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = bundle(&h, "v2");
     installed_old(&p, "release");
@@ -832,6 +846,7 @@ fn a_held_install_lock_defers() {
 
 #[test]
 fn hold_marker_defers_until_release_hold() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = bundle(&h, "v2");
     installed_old(&p, "release");
@@ -845,6 +860,7 @@ fn hold_marker_defers_until_release_hold() {
 
 #[test]
 fn a_dev_build_is_kept_unless_forced() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = bundle(&h, "v2");
     installed_old(&p, "install.sh");
@@ -867,6 +883,7 @@ fn a_dev_build_is_kept_unless_forced() {
 
 #[test]
 fn an_unreadable_bundled_version_is_an_error_and_keeps_the_trio() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = bundle(&h, "v2");
     installed_old(&p, "release");
@@ -889,6 +906,7 @@ fn an_unreadable_bundled_version_is_an_error_and_keeps_the_trio() {
 
 #[test]
 fn no_app_is_unchanged() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = Paths::for_tests(&h);
     let got = run(&p, &Accept, CLI);
@@ -994,6 +1012,7 @@ fn report(p: &Paths, verifier: &dyn Verifier, mode: Mode) -> Report {
 /// with `stop`, so it gets neither: the install waits for its own idle exit.
 #[test]
 fn an_idle_relay_without_stop_if_idle_is_never_sent_a_stop() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = bundle(&h, "v2");
     installed_old(&p, "release");
@@ -1015,6 +1034,7 @@ fn an_idle_relay_without_stop_if_idle_is_never_sent_a_stop() {
 /// `stop_if_idle` `not_idle`, and the install defers with the relay's count.
 #[test]
 fn a_not_idle_refusal_defers_with_the_count_and_installs_nothing() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = bundle(&h, "v2");
     installed_old(&p, "release");
@@ -1037,6 +1057,7 @@ fn a_not_idle_refusal_defers_with_the_count_and_installs_nothing() {
 
 #[test]
 fn a_relay_with_live_sessions_is_never_stopped_or_replaced() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = bundle(&h, "v2");
     installed_old(&p, "release");
@@ -1065,6 +1086,7 @@ fn a_relay_with_live_sessions_is_never_stopped_or_replaced() {
 
 #[test]
 fn an_idle_relay_defers_without_stop_idle() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = bundle(&h, "v2");
     installed_old(&p, "release");
@@ -1087,6 +1109,7 @@ fn an_idle_relay_defers_without_stop_idle() {
 
 #[test]
 fn an_idle_relay_is_stopped_then_installed_with_stop_idle() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = bundle(&h, "v2");
     installed_old(&p, "release");
@@ -1110,6 +1133,7 @@ fn an_idle_relay_is_stopped_then_installed_with_stop_idle() {
 
 #[test]
 fn rollback_restores_all_three_and_holds() {
+    let _io = crate::install::tests::io_serial();
     let h = home();
     let p = bundle(&h, "v2");
     installed_old(&p, "release");
@@ -1137,6 +1161,7 @@ fn rollback_restores_all_three_and_holds() {
 /// The real `codesign` refuses an ad hoc signed file against the Developer ID requirement.
 #[test]
 fn real_codesign_refuses_an_ad_hoc_signature() {
+    let _io = crate::install::tests::io_serial();
     if !Path::new(CODESIGN).exists() {
         eprintln!("skipped: {CODESIGN} is absent on this machine (not macOS)");
         return;
