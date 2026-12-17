@@ -34,7 +34,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { run, props, closeOverlay, notify, theme, panes, spaces, focused, exec, checking, agents } from "herdr";
+import { run, props, closeOverlay, notify, theme, panes, spaces, focused, exec, checking } from "herdr";
 
 // Ranking (this machine only): which tab belongs with the pane, from folders alone.
 // One shell per distinct folder prints $HOME, the real path, and git's common dir
@@ -105,8 +105,6 @@ async function waitFor(cx, ok, ms = STEP_MS) {
 
 // A folder as the dialog shows it: the home folder as ~. Display only.
 const tilde = (p) => String(p ?? "").replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
-// The sidebar's order of urgency: a tab shows its most urgent agent's mark.
-const URGENCY = { blocked: 4, done: 3, working: 2, idle: 1 };
 
 const paneOf = (terminal) => panes().find((p) => p.terminal === terminal);
 const spaceOfTab = (tab) => spaces().find((s) => s.tabs.some((c) => c.id === tab));
@@ -138,7 +136,7 @@ export default class MovePane extends View {
     this.sorted = false; // ranks applied to the list (only if nothing was touched first)
     this.touched = false;
     this.input.on("change", (_e, cx) => { this.filter = this.input.value(); this.at = this.first(); this.touched = true; cx.notify(); });
-    this.input.on("submit", (e, cx) => this.go(this.rows()[this.at], e?.shift || e?.secondary ? "down" : "right", cx));
+    this.input.on("submit", (e, cx) => this.at >= 0 && this.go(this.rows()[this.at], e?.shift || e?.secondary ? "down" : "right", cx));
     this.input.focus();
     // herdr-app check runs init for real: render the list, but probe, toast and move nothing.
     if (checking()) return;
@@ -249,7 +247,7 @@ export default class MovePane extends View {
       for (const tab of sp.tabs) {
         if (tab.id === s.tab) continue;
         const [score, depth] = this.ranks?.get(tab.id) ?? [0, 0];
-        out.push({ kind: "tab", space: sp.id, spaceName: sp.name, here: sp.id === s.space.id, tab: tab.id, name: tab.name, panes: tab.panes ?? 0, zoomed: tab.zoomed, label: `${sp.name} / ${tab.name}`, active: sp.active && tab.active, tabActive: tab.active, score, depth });
+        out.push({ kind: "tab", space: sp.id, spaceName: sp.name, here: sp.id === s.space.id, tab: tab.id, name: tab.name, panes: tab.panes ?? 0, status: tab.status ?? null, zoomed: tab.zoomed, label: `${sp.name} / ${tab.name}`, active: sp.active && tab.active, tabActive: tab.active, score, depth });
       }
     }
     const shown = f ? out.filter((r) => r.label.toLowerCase().includes(f)) : out;
@@ -267,20 +265,12 @@ export default class MovePane extends View {
     return [...this.actions().filter((a) => !a.off), ...this.tabs()];
   }
 
-  // Where the selection starts: the first tab (the top suggestion once ranked), else the first action.
+  // Where the selection starts: the first tab (the top suggestion once ranked), else the
+  // first action. A filter that matches no tab selects nothing, so a typo and Enter
+  // never makes a tab or space; ↑/↓ still reach the actions.
   first() {
-    return this.tabs().length ? this.actions().filter((a) => !a.off).length : 0;
-  }
-
-  // tab id -> its most urgent agent's status, for the sidebar's marks.
-  marks() {
-    const out = new Map();
-    for (const a of agents() ?? []) {
-      if (!a?.tab) continue;
-      const was = out.get(a.tab);
-      if ((URGENCY[a.status] ?? 0) > (URGENCY[was] ?? 0)) out.set(a.tab, a.status);
-    }
-    return out;
+    if (this.tabs().length) return this.actions().filter((a) => !a.off).length;
+    return this.filter ? -1 : 0;
   }
 
   dismiss() {
@@ -474,10 +464,9 @@ export default class MovePane extends View {
     const tabs = this.tabs();
     const rows = this.rows();
     const live = acts.filter((a) => !a.off).length;
-    const marks = this.busy ? new Map() : this.marks();
-    this.at = Math.max(0, Math.min(this.at, rows.length - 1));
+    this.at = Math.max(-1, Math.min(this.at, rows.length - 1));
 
-    // The sidebar's marks: Needs you a gold dot, working spins, done a dot, idle a ring.
+    // The sidebar's marks for a tab's most urgent agent (TabInfo.status): Needs you a gold dot, working spins, done a dot, idle a ring.
     const mark = (st, i) => {
       const slot = div().w(14).flex_none().flex().items_center().justify_center();
       if (st === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").id(`mp-spin-${i}`).size(12).text_color(t.working ?? t.dim).spin(900));
@@ -521,7 +510,7 @@ export default class MovePane extends View {
       }
       const meta = [r.suggested ? r.spaceName : "", r.panes ? `${r.panes} pane${r.panes === 1 ? "" : "s"}` : "", r.zoomed ? "zoomed" : ""].filter(Boolean).join(" · ");
       list.push(pick(base(i), r, i).when(!r.suggested, (el) => el.pl(22)).text_color(t.foreground)
-        .child(mark(marks.get(r.tab), i))
+        .child(mark(r.status, i))
         .child(div().flex_1().truncate().when(Boolean(r.active), (d) => d.font_semibold()).child(r.name))
         .when(Boolean(meta), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(meta))));
     });
@@ -542,8 +531,9 @@ export default class MovePane extends View {
         if (this.busy) return cx.stop_propagation();
         const k = e.key;
         if (k === "escape") return this.dismiss();
-        if (k === "down") this.at = (this.at + 1) % Math.max(1, rows.length);
-        else if (k === "up") this.at = (this.at + Math.max(1, rows.length) - 1) % Math.max(1, rows.length);
+        const len = Math.max(1, rows.length);
+        if (k === "down") this.at = (this.at + 1) % len;
+        else if (k === "up") this.at = this.at < 0 ? len - 1 : (this.at + len - 1) % len;
         else return;
         this.touched = true;
         cx.stop_propagation();

@@ -4872,12 +4872,16 @@ test("move-pane: New tab and New space lead, tabs group by space with this space
   Object.assign(m, { ranks: new Map([["tb3", [3, 2]]]), sorted: true });
   expect(m.rows().map((r: any) => r.tab ?? r.kind)).toEqual(["new-tab", "new-space", "tb3", "tb2", "tb5"]);
   expect(m.tabs()[0]).toMatchObject({ tab: "tb3", suggested: true, spaceName: "api" });
-  // The filter narrows tabs only; with no match the selection falls to the first action.
+  // The filter narrows tabs only; with no match nothing is selected, so Enter moves nothing.
   m.filter = "thr";
   expect(m.rows().map((r: any) => r.tab ?? r.kind)).toEqual(["new-tab", "new-space", "tb3"]);
   m.filter = "zzz";
   expect(m.rows().map((r: any) => r.kind)).toEqual(["new-tab", "new-space"]);
-  expect(m.first()).toBe(0);
+  expect(m.first()).toBe(-1);
+  // A tab's mark is the host's most urgent status for it.
+  m.filter = "";
+  (w.st.spaces[1].tabs[1] as any).status = "blocked";
+  expect(m.tabs().find((r: any) => r.tab === "tb2").status).toBe("blocked");
 });
 
 test("move-pane: a pane alone in its tab shows New tab dim with why, and Enter never reaches it", async () => {
