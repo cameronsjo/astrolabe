@@ -389,7 +389,10 @@ mod tests {
 
     #[test]
     fn parses_cli_subcommands() {
-        assert_eq!(parse_args(&["status".into()]).unwrap(), OperatorRequest::Status);
+        assert_eq!(
+            parse_args(&["status".into()]).unwrap(),
+            OperatorRequest::Status
+        );
         assert_eq!(parse_args(&["ps".into()]).unwrap(), OperatorRequest::Ps);
         assert_eq!(parse_args(&["stop".into()]).unwrap(), OperatorRequest::Stop);
         assert_eq!(
@@ -442,7 +445,10 @@ mod tests {
             scope: None,
             shown: None,
         };
-        assert_eq!(parse_args(&s(&["approve", "apr_1"])).unwrap(), want("allow"));
+        assert_eq!(
+            parse_args(&s(&["approve", "apr_1"])).unwrap(),
+            want("allow")
+        );
         assert_eq!(
             parse_args(&s(&["approve", "apr_1", "confirm", "--scope", "session"])).unwrap(),
             want("confirm")

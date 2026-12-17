@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// parallel test can read its own lock as taken. Test-only: the installer runs alone.
 pub(crate) fn io_serial() -> std::sync::MutexGuard<'static, ()> {
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 const H1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -1127,6 +1129,36 @@ fn an_idle_relay_is_stopped_then_installed_with_stop_idle() {
     assert!(
         asked_to_stop(&stopped),
         "the idle relay was not asked to stop"
+    );
+    fs::remove_dir_all(h).unwrap();
+}
+
+#[test]
+fn rollback_carries_the_restored_trios_version_and_build_time() {
+    let _io = crate::install::tests::io_serial();
+    let h = home();
+    let p = bundle(&h, "v1");
+    assert_eq!(run(&p, &Accept, CLI), Outcome::Installed);
+    let first = parse_record_line(&record_lines(&p).pop().unwrap())
+        .unwrap()
+        .unwrap();
+    bundle(&h, "v2");
+    assert_eq!(run(&p, &Accept, CLI), Outcome::Installed);
+    assert_eq!(rollback(&p, Actor::Cli), Outcome::Installed);
+    let last = record_lines(&p).pop().unwrap();
+    let rolled = parse_record_line(&last).unwrap().unwrap();
+    assert_eq!(rolled.hashes, first.hashes, "{last}");
+    // Without these, the downgrade check is skipped once the hold is released.
+    assert!(
+        first.version.is_some() && first.built.is_some(),
+        "{first:?}"
+    );
+    assert_eq!(rolled.version, first.version, "{last}");
+    assert_eq!(rolled.built, first.built, "{last}");
+    assert_eq!(rolled.rev, first.rev, "{last}");
+    assert_eq!(
+        record_for_trio(&read_record_text(&p).unwrap(), &first.hashes).map(|r| r.hashes),
+        Some(first.hashes.clone()),
     );
     fs::remove_dir_all(h).unwrap();
 }

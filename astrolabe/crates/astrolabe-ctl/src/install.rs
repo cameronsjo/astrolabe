@@ -1641,6 +1641,7 @@ pub fn install_relay_report(inst: &Installer<'_>, mode: Mode) -> Report {
 pub fn rollback(paths: &Paths, actor: Actor) -> Outcome {
     let app = app_version(&paths.app);
     let mut hashes: Trio = Default::default();
+    let mut restored: Option<InstalledRecord> = None;
     let outcome = (|| {
         let _install_lock = match open_state_file(paths, "install.lock", false).map(try_flock) {
             Ok(Ok(Some(l))) => l,
@@ -1664,6 +1665,16 @@ pub fn rollback(paths: &Paths, actor: Actor) -> Outcome {
         if relay_state != RelayState::NotRunning {
             return Outcome::Deferred(
                 "a relay is running; stop it with astrolabe-ctl stop (it ends live sessions), then roll back".into(),
+            );
+        }
+        // Carry the restored trio's version, rev and build time onto the rollback line, so the
+        // downgrade check still has something to compare once the hold is released.
+        restored = read_record_text(paths)
+            .ok()
+            .and_then(|text| record_for_trio(&text, &hashes));
+        if restored.is_none() {
+            log(
+                "rollback: no record line matches the .prev trio; the rollback line carries no version, so the next install skips the downgrade check",
             );
         }
         for name in HELPERS {
@@ -1715,9 +1726,12 @@ pub fn rollback(paths: &Paths, actor: Actor) -> Outcome {
             &now_stamp(),
             word,
             actor,
-            None,
-            "-",
-            0,
+            restored.as_ref().and_then(|r| r.version),
+            restored
+                .as_ref()
+                .and_then(|r| r.rev.as_deref())
+                .unwrap_or("-"),
+            restored.as_ref().and_then(|r| r.built).unwrap_or(0),
             &hashes,
             &app,
             &reason,
@@ -1725,6 +1739,15 @@ pub fn rollback(paths: &Paths, actor: Actor) -> Outcome {
     );
     log(&format!("rollback: {word} ({reason})"));
     outcome
+}
+
+/// The newest install record whose three hashes equal `hashes`: the line that put that trio
+/// in place. Unparseable lines are skipped, as everywhere else.
+pub fn record_for_trio(text: &str, hashes: &Trio) -> Option<InstalledRecord> {
+    text.lines()
+        .rev()
+        .filter_map(|l| parse_record_line(l).ok().flatten())
+        .find(|r| &r.hashes == hashes)
 }
 
 /// `astrolabe-ctl stack release-hold`: removes the hold marker.
