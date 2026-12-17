@@ -129,3 +129,24 @@ export function diagramColors(t) {
   for (const k of Object.keys(c)) if (c[k] == null) delete c[k];
   return c;
 }
+
+/**
+ * A compare candidate's shape, for the chips over it: its headings (outside fences, inline marks
+ * dropped, at most `max`, each cut to 40 characters) and its word count (fences counted too).
+ */
+export function outline(markdown, max = 6) {
+  const lines = String(markdown ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const headings = [];
+  let fence = null;
+  for (const line of lines) {
+    if (fence) { if (closes(line, fence)) fence = null; continue; }
+    if ((fence = opener(line))) continue;
+    const m = /^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
+    if (m && headings.length < max) {
+      const h = quotePreview(m[1].replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/(^|\W)[*_](\S(?:.*?\S)?)[*_](?=\W|$)/g, "$1$2"), 40);
+      if (h) headings.push(h);
+    }
+  }
+  const words = String(markdown ?? "").split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+  return { headings, words };
+}

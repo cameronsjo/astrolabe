@@ -259,6 +259,47 @@ json.dump({"title": "Two calls before the editor ships", "mode": "continue", "de
 PY
 step decisions-pane pane.split "{\"direction\":\"right\",\"mod\":\"decisions\",\"props\":{\"dir\":\"$slate\",\"run\":\"ui-smoke\"}}"
 
+# A compare card: two Markdown answers side by side, each scrolling on its own, and A / Tie / B.
+compare=$beta/.claude/decisions/ui-smoke-compare
+mkdir -p "$compare"
+python3 - "$compare/slate.json" <<'PY'
+import json, sys
+a = "\n".join([
+    "## What the symptoms tell you",
+    "",
+    "- **Child at 0% CPU, still alive**: it is blocked in `write(2)`, waiting for space.",
+    "- **Pipe full**: pipes hold 64 KiB, and a big search writes more.",
+    "- **Parent at 0% CPU**: it waits for `close`, which never fires.",
+    "",
+    "So: **a stdout backpressure deadlock.**",
+    "",
+    "## Ranked root causes",
+    "",
+    "1. **Truncation done wrong.** It stops reading, then waits for the child.",
+    "2. **An aborted call** that stopped reading but didn't kill.",
+    "3. **Backpressure from your own output path.**",
+    "",
+    "## How to confirm it",
+    "",
+    "Check the child's stack while it hangs.",
+])
+b = "\n".join([
+    "## Likely cause",
+    "",
+    "The parent stopped reading stdout. Once the **pipe buffer** fills, the child blocks on write and never exits.",
+    "",
+    "## Fix",
+    "",
+    "- Always **drain or destroy** stdout.",
+    "- On a cap or timeout, **kill the child**, then wait.",
+])
+json.dump({"title": "Model check", "mode": "wait", "decisions": [
+    {"id": "ab", "type": "compare", "title": "Which answer would you rather have?", "context": "Asked why a session hung with a child process still running and its output pipe full.", "options": [
+        {"id": "first", "label": "Answer A", "content": a},
+        {"id": "second", "label": "Answer B", "content": b}]}]}, open(sys.argv[1], "w"))
+PY
+step decisions-compare pane.split "{\"direction\":\"right\",\"mod\":\"decisions\",\"props\":{\"dir\":\"$compare\",\"run\":\"ui-smoke\"}}"
+
 # A session opened in alpha that says its repo is beta moves into beta's project by itself
 # (auto-sort looks every 2 s). The same title in alpha means it never moved.
 space_id() { app ls 2>/dev/null | python3 -c 'import json,sys; print(next((s["id"] for s in json.load(sys.stdin)["spaces"] if s["name"] == sys.argv[1]), ""))' "$1"; }
