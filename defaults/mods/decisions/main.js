@@ -251,7 +251,7 @@ export default class Decisions extends View {
     if (k === "n" || k === "right") this.move((s) => s.go(1), cx);
     else if (k === "p" || k === "left") this.move((s) => s.go(-1), cx);
     else if (k === "s" && d) this.act((s) => s.skip(d), cx);
-    else if (k === "r" && s.onReview) this.act((s) => s.acceptRecommended(), cx);
+    else if (k === "r" && s.onReview) this.takeRecommended(cx);
     else if (k === "t" && d?.type === "compare") this.act((s) => s.choose(d, TIE_ID), cx);
     else if (d && d.type !== "text" && LETTERS.includes(k) && k.length === 1) {
       const ids = [...d.options.map((o) => o.id), OTHER_ID];
@@ -469,6 +469,16 @@ export default class Decisions extends View {
   }
 
   /** Picks an option; on a compare card shown one at a time, the picked candidate's tab opens too. */
+  // Take recommended: a compare card it answers shows the answer's tab, even after the person
+  // browsed another; tabs browsed afterwards stay theirs.
+  takeRecommended(cx) {
+    this.act((s) => {
+      const before = new Map(s.spec.decisions.map((d) => [d.id, s.pick(d.id).choice]));
+      s.acceptRecommended();
+      for (const d of s.spec.decisions) if (d.type === "compare" && s.pick(d.id).choice !== before.get(d.id)) this.tab.delete(d.id);
+    }, cx);
+  }
+
   pickCandidate(d, id, cx) {
     const i = d.type === "compare" ? d.options.findIndex((o) => o.id === id) : -1;
     if (i >= 0) this.tab.set(d.id, i);
@@ -604,7 +614,7 @@ export default class Decisions extends View {
       const hasRecommended = s.spec.decisions.some((d) => d.type !== "text" && !s.isDecided(d) && !s.isSkipped(d) && d.options.some((o) => o.recommended));
       return bar
         .child(this.button(t, "back", "Back", "plain", (_e, cx) => this.move((s) => s.go(-1), cx)))
-        .when(hasRecommended, (el) => el.child(this.button(t, "accept", "Take recommended (R)", "plain", (_e, cx) => this.act((s) => s.acceptRecommended(), cx))))
+        .when(hasRecommended, (el) => el.child(this.button(t, "accept", "Take recommended (R)", "plain", (_e, cx) => this.takeRecommended(cx))))
         .child(div().flex_1())
         .child(this.button(t, "set-aside", "Close without sending", "quiet", (_e, cx) => this.setAside(cx)))
         .child(this.button(t, "send", decided === 1 ? "Send 1 answer" : `Send ${decided} answers`, "primary", (_e, cx) => this.send(cx)));

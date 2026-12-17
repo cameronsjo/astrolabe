@@ -777,3 +777,15 @@ test("in tabs, a restored or recommended pick shows its own candidate until a ta
   await h.click("ab:tab:a");
   expect(find(h.draw(), "ab:scroll:a")).toBeDefined();
 });
+
+test("in tabs, Take recommended shows its pick even after another tab was opened", async () => {
+  const spec = structuredClone(COMPARE);
+  spec.decisions[0].options[1].recommended = true;
+  const h = await harness(DIR, compareFiles(spec));
+  sizeBody(h, 400);
+  await h.click("ab:tab:a");
+  h.view.takeRecommended(h.cx);
+  expect(find(h.draw(), "ab:scroll:b")).toBeDefined();
+  await h.click("ab:tab:a");
+  expect(find(h.draw(), "ab:scroll:a")).toBeDefined();
+});
