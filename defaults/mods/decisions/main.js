@@ -24,7 +24,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView } from "gpui-base";
 import { props, readTextFile, writeTextFile, nextCommand, theme, settings, mermaidSvg, run } from "herdr";
 import { Slate, parseSlate, parseDir, clean, OTHER_ID, OTHER_LABEL, TIE_ID } from "./slate.js";
-import { cardParts, quotePreview, mermaidBlocks, forView, openableLink, svgDataUrl, diagramColors, outline, headingsAsBold, MAX_DIAGRAMS } from "./card-text.js";
+import { cardParts, quotePreview, mermaidBlocks, forView, linkRefs, openableLink, svgDataUrl, diagramColors, outline, headingsAsBold, MAX_DIAGRAMS } from "./card-text.js";
 
 const LETTERS = "abcdefgh";
 // The color API takes only theme colors and #rgb/#rrggbb/#rrggbbaa literals, not CSS keywords.
@@ -33,6 +33,8 @@ const RUN = /^[A-Za-z0-9_-]{1,64}$/;
 // Compare cards: side by side from this body width (px) up; each candidate box scrolls at this height.
 const WIDE = 620;
 const CANDIDATE_H = 340;
+// A drawing's key is its colors (JSON, so no raw newline), a newline, then its mermaid source.
+const sourceOf = (key) => key.slice(key.indexOf("\n") + 1);
 
 export default class Decisions extends View {
   init(_props, cx) {
@@ -193,6 +195,8 @@ export default class Decisions extends View {
     this.saveDraft();
     this.handle.focus();
     this.stoppedKey = null;
+    // A drawing still on its way for the old card must not stop this card's retry.
+    this.moves = (this.moves ?? 0) + 1;
     if (cx) this.drawDiagrams(cx);
     cx?.notify();
   }
@@ -262,7 +266,9 @@ export default class Decisions extends View {
   shownBlocks() {
     const s = this.slate, d = s?.onReview ? null : s?.card();
     if (!d) return [];
-    const texts = [...(s.at === 0 ? [s.spec.intro] : []), d.context, ...(d.type === "compare" ? d.options.map((o) => o.content) : [])];
+    // Card text is read in its drawn parts, so a fence inside a `>` quote is found too.
+    const parts = (text) => cardParts(text, { lead: false }).map((p) => p.text);
+    const texts = [...(s.at === 0 ? parts(s.spec.intro) : []), ...parts(d.context), ...(d.type === "compare" ? d.options.map((o) => o.content) : [])];
     return [...new Set(texts.flatMap((text) => mermaidBlocks(text)))];
   }
 
@@ -285,22 +291,34 @@ export default class Decisions extends View {
           const source = this.wantedDiagram(key);
           if (source == null) return;
           let entry;
+          const moves = this.moves;
           try { entry = { url: svgDataUrl(await mermaidSvg(source, this.colors)) }; }
           catch (e) {
             const why = String(e?.message ?? e);
             // A busy drawer (other panes drawing) is not this diagram's fault: wait and try again.
             if (/waiting to be drawn/.test(why) && ++busy <= 10) { await cx.sleep(1000); continue; }
-            // A stopped drawer: the timer leaves these colors alone; a card move tries again.
-            if (/waiting to be drawn|worker/.test(why)) { this.stoppedKey = key; return; }
+            if (/waiting to be drawn|worker/.test(why)) {
+              // The person moved cards while this was drawing: that move's retry goes on.
+              if (moves !== this.moves) { busy = 0; continue; }
+              // A stopped drawer: the timer leaves these colors alone, the shown diagrams say so,
+              // and a card move tries again.
+              this.stoppedKey = key;
+              this.stopWhy = why;
+              cx.notify();
+              return;
+            }
             entry = { error: why };
           }
           busy = 0;
+          // This drawing replaces the same source's drawings in other colors.
+          for (const k of [...this.diagrams.keys()]) if (sourceOf(k) === source) this.diagrams.delete(k);
           this.diagrams.set(key + source, entry);
-          // Keep the latest few drawings, oldest out first; the shown card's stay.
-          const shown = new Set(this.shownBlocks().map((src) => key + src));
-          for (const k of this.diagrams.keys()) {
+          // Keep the latest few drawings, oldest out first. The shown card's stay in any colors:
+          // an older-colors drawing is what shows until a theme change's redraw reaches it.
+          const shown = new Set(this.shownBlocks());
+          for (const k of [...this.diagrams.keys()]) {
             if (this.diagrams.size <= MAX_DIAGRAMS * 4) break;
-            if (!shown.has(k)) this.diagrams.delete(k);
+            if (!shown.has(sourceOf(k))) this.diagrams.delete(k);
           }
           cx.notify();
         }
@@ -311,7 +329,7 @@ export default class Decisions extends View {
   // The newest drawing of `source` in any colors, for the moment between a theme change and its redraw.
   olderDrawing(source) {
     let found;
-    for (const [k, entry] of this.diagrams) if (entry.url && k.slice(k.indexOf("\n") + 1) === source) found = entry;
+    for (const [k, entry] of this.diagrams) if (entry.url && sourceOf(k) === source) found = entry;
     return found;
   }
 
@@ -319,14 +337,18 @@ export default class Decisions extends View {
   markdown(pid, body) {
     const key = this.diagramKey();
     // Until the timer draws them in new colors, a theme change keeps the old drawings.
-    const drawn = (source) => this.diagrams.get(key + source) ?? this.olderDrawing(source);
+    // While the drawer is stopped, a diagram not drawn yet says why (until a card move retries).
+    const stopped = key === this.stoppedKey ? { error: `the drawer stopped, move to another card to try again (${this.stopWhy ?? "no reason given"})` } : null;
+    const drawn = (source) => this.diagrams.get(key + source) ?? this.olderDrawing(source) ?? stopped;
     return TextView.markdown(pid, forView(body, drawn)).raw_html(false).selectable(true)
       .on_link_click((url) => { const href = openableLink(url); if (href) run("browser.open", { url: href, place: "right" }); });
   }
 
   /** Card text: a lead with an accent edge, Markdown, and quotes folded to one row. */
   cardText(t, id, text, lead) {
-    const md = (pid, body) => this.markdown(pid, body);
+    // Each part is its own Markdown: give every part the text's link definitions.
+    const refs = linkRefs(text);
+    const md = (pid, body) => this.markdown(pid, refs ? `${body}\n\n${refs}` : body);
     return v_flex().gap(10).children(cardParts(text, { lead }).map((part, i) => {
       const pid = `${id}-${i}`;
       if (part.kind === "lead")

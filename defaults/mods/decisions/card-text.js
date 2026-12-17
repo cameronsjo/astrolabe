@@ -71,6 +71,26 @@ function headingText(line) {
   return text || null;
 }
 
+// A link reference definition on one line: `[label]: target` (CommonMark allows 3 spaces before).
+const REF_DEF = /^ {0,3}\[(?:[^\]\\]|\\.)+\]:[ \t]*\S/;
+
+/**
+ * The text's one-line link reference definitions, outside fences, joined. Each card part is drawn
+ * as its own Markdown, so a `[docs][1]` in the lead needs the `[1]: …` line from further down;
+ * the pane adds these to every part (a definition draws nothing, and the first one wins).
+ */
+export function linkRefs(text) {
+  const defs = [];
+  let fence = null;
+  for (const raw of String(text ?? "").replace(/\r\n?/g, "\n").split("\n")) {
+    const line = raw.replace(/^\s{0,3}>\s?/, "");
+    if (fence) { if (closes(line, fence)) fence = null; continue; }
+    fence = opener(line);
+    if (!fence && REF_DEF.test(line)) defs.push(line.trim());
+  }
+  return defs.join("\n");
+}
+
 /** A quote's fold row: its first words on one line. */
 export function quotePreview(text, max = 90) {
   const one = String(text ?? "").replace(/\*\*|`/g, "").replace(/(^|\W)__(\S(?:.*?\S)?)__(?=\W|$)/g, "$1$2").replace(/^[#>\s]+/gm, "").replace(/\s+/g, " ").trim();
