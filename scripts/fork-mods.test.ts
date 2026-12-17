@@ -4927,6 +4927,15 @@ test("move-pane: the selection follows its row as tabs come and go, and never fa
   w.st.spaces[1].tabs = w.st.spaces[1].tabs.filter((x: any) => x.id !== "tb3");
   m.settle(m.rows(), m.tabs().length, 2);
   expect(m.at).toBe(-1);
+  // The selected tab closes while others remain: the first tab, not an action.
+  m.filter = "";
+  m.pick(m.first());
+  m.settle(m.rows(), m.tabs().length, 2);
+  const gone = m.rows()[m.at].tab;
+  for (const sp of w.st.spaces) sp.tabs = sp.tabs.filter((x: any) => x.id !== gone);
+  m.settle(m.rows(), m.tabs().length, 2);
+  expect(m.at).toBe(2);
+  expect(m.rows()[m.at].kind).toBe("tab");
   // An action reached on purpose stays selected.
   m.filter = "";
   m.pick(0);
@@ -4935,6 +4944,20 @@ test("move-pane: the selection follows its row as tabs come and go, and never fa
 });
 
 test("move-pane: New space names the folder under the real home as ~, and any other folder in full", async () => {
+  const local = moveWorld();
+  local.st.spaces[0].folder = "/Users/me/src/app";
+  const { MovePane, source } = await load("move-pane", ["MovePane", "source"], { ...local.env, home: () => "/Users/me" });
+  const m = new MovePane();
+  Object.assign(m, { src: source(), filter: "", ranks: null, sorted: false });
+  expect(m.actions()[1].where).toBe("in ~/src/app");
+  // Another machine's folder is never read against this computer's home.
+  m.src = { ...m.src, machine: "vps", cwd: "/Users/me/src/app" };
+  expect(m.actions()[1].where).toBe("in /Users/me/src/app");
+  // No home() (it throws): the folder shows in full.
+  const bare = await load("move-pane", ["MovePane", "source"], { ...local.env, home: () => { throw new Error("no home"); } });
+  const b = new bare.MovePane();
+  Object.assign(b, { src: bare.source(), filter: "", ranks: null, sorted: false });
+  expect(b.actions()[1].where).toBe("in /Users/me/src/app");
   const { tilde } = await load("move-pane", ["tilde"]);
   expect(tilde("/Users/me/src/app", "/Users/me")).toBe("~/src/app");
   expect(tilde("/Users/me", "/Users/me/")).toBe("~");

@@ -110,7 +110,7 @@ const tilde = (p, own) => {
   const h = own ? trimSlash(own) : null;
   return h && h !== "/" && (f === h || f.startsWith(`${h}/`)) ? `~${f.slice(h.length)}` : f;
 };
-// This computer's home folder, or null when it can't be read.
+// This computer's home folder, or null when it can't be read (then folders show in full).
 const ownHome = () => { try { return home() || null; } catch { return null; } };
 // A row's identity, kept across renders: a tab by its id, an action by its kind.
 const keyOf = (r) => (r ? (r.kind === "tab" ? `tab:${r.tab}` : r.kind) : null);
@@ -145,7 +145,12 @@ export default class MovePane extends View {
     this.sorted = false; // ranks applied to the list (only if nothing was touched first)
     this.touched = false;
     this.input.on("change", (_e, cx) => { this.filter = this.input.value(); this.pick(this.first()); this.touched = true; cx.notify(); });
-    this.input.on("submit", (e, cx) => this.at >= 0 && this.go(this.rows()[this.at], e?.shift || e?.secondary ? "down" : "right", cx));
+    this.input.on("submit", (e, cx) => {
+      // Settle first: a tab may have opened or closed since the last draw.
+      const rows = this.rows();
+      this.settle(rows, this.tabs().length, rows.length - this.tabs().length);
+      if (this.at >= 0) this.go(rows[this.at], e?.shift || e?.secondary ? "down" : "right", cx);
+    });
     this.input.focus();
     // herdr-app check runs init for real: render the list, but probe, toast and move nothing.
     if (checking()) return;
