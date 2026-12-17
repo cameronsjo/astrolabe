@@ -15,6 +15,9 @@
 #   - it is the merge commit of a PR merged into master;
 #   - ci.yml, fork-browser.yml and fork-mac-build.yml each succeeded on that
 #     push to master, and no run of them failed;
+#   - FORK(astrolabe): fork-astrolabe.yml (the relay's tests; the relay ships
+#     inside the app) did not fail on that push: it succeeded, or skipped, or
+#     has no run because its path filter left the commit out;
 #   - its `browser-<sha>` release is published and holds app-latest.json
 #     (fork-mac-build writes it only for a Developer ID signed build);
 #   - that manifest names this release's tarball with a sha256, and its
@@ -33,7 +36,9 @@ set -uo pipefail
 : "${REPO:?app-latest: REPO (owner/name) is not set}"
 scan=${HERDR_APP_LATEST_SCAN:-10}
 [[ $scan =~ ^[1-9][0-9]?$ ]] || { echo "app-latest: HERDR_APP_LATEST_SCAN must be 1 to 99" >&2; exit 1; }
-required=(.github/workflows/ci.yml .github/workflows/fork-browser.yml .github/workflows/fork-mac-build.yml)
+required=(.github/workflows/ci.yml .github/workflows/fork-browser.yml .github/workflows/fork-mac-build.yml .github/workflows/fork-astrolabe.yml)
+# Path-filtered on push: no run, or a run whose jobs all skipped, counts as a pass.
+may_skip=.github/workflows/fork-astrolabe.yml
 latest_tag=app-latest
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -60,7 +65,7 @@ echo "app-latest: holds ${have:-nothing yet}"
 # Returns 2 for a manifest or tarball that failed a check (an error).
 version='' stop=0
 check() {
-  local sha=$1 tag="browser-$1" prs runs wf line ok failed run_no draft new url want got
+  local sha=$1 tag="browser-$1" prs runs wf line ok failed seen run_no draft new url want got
   local dir="$work/$sha"
   prs=$(gh api "repos/$REPO/commits/$sha/pulls" --jq ".[] | select(.merged_at != null and .base.ref == \"master\" and .merge_commit_sha == \"$sha\") | .number") ||
     { echo "  the GitHub API did not answer (pulls)"; return 2; }
@@ -69,14 +74,20 @@ check() {
     { echo "  the GitHub API did not answer (runs)"; return 2; }
   run_no=''
   for wf in "${required[@]}"; do
-    ok='' failed=''
+    ok='' failed='' seen=''
     while IFS= read -r line; do
       case $line in
         "$wf completed success "*) ok=1; [[ $wf == *fork-mac-build.yml ]] && run_no=${line##* } ;;
         "$wf completed failure "* | "$wf completed cancelled "* | "$wf completed timed_out "*) failed=1 ;;
+        "$wf completed skipped "*) [[ $wf == "$may_skip" ]] && ok=1 ;;
+        "$wf "*) seen=1 ;;
       esac
     done <<<"$runs"
     [[ -z $failed ]] || { echo "  a run of $wf failed"; return 1; }
+    if [[ $wf == "$may_skip" ]]; then
+      [[ -n $ok || -z $seen ]] || { echo "  $wf has not finished on master yet"; return 1; }
+      continue
+    fi
     [[ -n $ok ]] || { echo "  $wf has not succeeded on master yet"; return 1; }
   done
   draft=$(gh api "repos/$REPO/releases/tags/$tag" --jq .draft 2>/dev/null) || { echo "  no release $tag"; return 1; }
