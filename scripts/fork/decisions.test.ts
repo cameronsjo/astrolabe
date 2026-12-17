@@ -688,7 +688,16 @@ test("an unclosed fence in one candidate never hides the next one's diagram", as
 });
 
 test("headingsAsBold turns headings into bold lines, never inside a fence", () => {
-  expect(headingsAsBold("## Cause ##\ntext\n```\n# kept\n```\n#nohead")).toBe("**Cause**\ntext\n```\n# kept\n```\n#nohead");
+  expect(headingsAsBold("## Cause ##\ntext\n```\n# kept\n\n\n```\n#nohead")).toBe("**Cause**\n\ntext\n```\n# kept\n\n\n```\n#nohead");
+  // Its own block: a blank line before and after, never doubled.
+  expect(headingsAsBold("text\n## H\nmore")).toBe("text\n\n**H**\n\nmore");
+  expect(headingsAsBold("text\n\n## H\n\nmore")).toBe("text\n\n**H**\n\nmore");
+  expect(headingsAsBold("# C#\n##\n# a #")).toBe("**C#**\n\n##\n\n**a**");
+  // Linear time on a long run of spaces.
+  const t = performance.now();
+  headingsAsBold("# a" + " ".repeat(40000) + "x");
+  outline("# a" + " ".repeat(40000) + "x");
+  expect(performance.now() - t).toBeLessThan(200);
 });
 
 test("in tabs, a restored or recommended pick shows its own candidate until a tab is opened", async () => {

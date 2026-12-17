@@ -57,6 +57,20 @@ export function cardParts(text, { lead = true } = {}) {
   return parts;
 }
 
+// An ATX heading's text, or null: trims first, then strips a closing `#` run (a space before
+// it), so a long run of spaces costs linear time, not quadratic.
+function headingText(line) {
+  const m = /^ {0,3}#{1,6}(?:[ \t]+(.*))?$/.exec(line.trimEnd());
+  if (!m) return null;
+  let text = m[1] ?? "";
+  // A closing `#` run counts only after a space (or alone); found by hand, not by a regex.
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "#") end--;
+  if (end < text.length && (end === 0 || text[end - 1] === " " || text[end - 1] === "\t")) text = text.slice(0, end);
+  text = text.trim();
+  return text || null;
+}
+
 /** A quote's fold row: its first words on one line. */
 export function quotePreview(text, max = 90) {
   const one = String(text ?? "").replace(/\*\*|`/g, "").replace(/(^|\W)__(\S(?:.*?\S)?)__(?=\W|$)/g, "$1$2").replace(/^[#>\s]+/gm, "").replace(/\s+/g, " ").trim();
@@ -141,9 +155,9 @@ export function outline(markdown, max = 6) {
   for (const line of lines) {
     if (fence) { if (closes(line, fence)) fence = null; continue; }
     if ((fence = opener(line))) continue;
-    const m = /^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
-    if (m && headings.length < max) {
-      const h = quotePreview(m[1].replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/(^|\W)[*_](\S(?:.*?\S)?)[*_](?=\W|$)/g, "$1$2"), 40);
+    const text = headingText(line);
+    if (text !== null && headings.length < max) {
+      const h = quotePreview(text.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/(^|\W)[*_](\S(?:.*?\S)?)[*_](?=\W|$)/g, "$1$2"), 40);
       if (h) headings.push(h);
     }
   }
@@ -157,11 +171,19 @@ export function outline(markdown, max = 6) {
  * column they crowd out the answer. The chips over the candidate still list them.
  */
 export function headingsAsBold(markdown) {
-  let fence = null;
-  return String(markdown ?? "").replace(/\r\n?/g, "\n").split("\n").map((line) => {
-    if (fence) { if (closes(line, fence)) fence = null; return line; }
-    if ((fence = opener(line))) return line;
-    const m = /^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
-    return m && m[1].trim() ? `**${m[1].trim()}**` : line;
-  }).join("\n");
+  const out = [];
+  let fence = null, after = false;
+  for (const line of String(markdown ?? "").replace(/\r\n?/g, "\n").split("\n")) {
+    // A blank line on each side keeps the bold line its own block, as the heading was.
+    if (after && line.trim() !== "") out.push("");
+    after = false;
+    if (fence) { if (closes(line, fence)) fence = null; out.push(line); continue; }
+    if ((fence = opener(line))) { out.push(line); continue; }
+    const text = headingText(line);
+    if (text === null) { out.push(line); continue; }
+    if (out.length && out[out.length - 1].trim() !== "") out.push("");
+    out.push(`**${text}**`);
+    after = true;
+  }
+  return out.join("\n");
 }
