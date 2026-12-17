@@ -264,6 +264,10 @@ for _ in $(seq 20); do [[ $(space_of_tab sorted) == beta ]] && break; sleep 0.5;
 [[ $(space_of_tab sorted) == beta ]] || { failed=$((failed + 1)); printf 'setup auto-sort\tfailed\t\n' >>"$out/steps.tsv"; echo "auto-sort: the beta session is in '$(space_of_tab sorted)', not beta" >&2; }
 step auto-sort auto-sort.preview
 
+# A long task name in a "needs you" toast: the name gives way with an ellipsis, never running
+# under the Review button (astrolabe-toast's quiet card, 2026-12-17).
+step toast-long-name tab.new "{\"name\":\"Studio v2 done-check\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"pi\",\"@blocked:kind=permission\",\"done check\"]}"
+
 app ls >"$out/ls.json" 2>&1 || true
 app status >"$out/status.json" 2>&1 || true
 

@@ -6402,14 +6402,38 @@ test("astrolabe toast: needing you is the accent, finishing is done, other toast
 
 // FORK(toast-quiet): an agent's quiet card reads in one line: who, what happened, then a dim note.
 test("astrolabe toast: the quiet card names who, what happened, and the notice or the project", async () => {
-  const { quietLine, seeThrough, QUIET } = await load("astrolabe-toast", ["quietLine", "seeThrough", "QUIET"]);
+  const { quietLine, QUIET } = await load("astrolabe-toast", ["quietLine", "QUIET"]);
   expect(quietLine({ kind: "needs", title: "login fix needs you", place: "alpha / login fix" })).toEqual({ who: "login fix", what: "needs you", note: "alpha" });
   expect(quietLine({ kind: "finished", title: "Release notes finished", place: "alpha / notes", harness: "" })).toEqual({ who: "Release notes", what: "finished", note: "alpha" });
   expect(quietLine({ kind: "needs", title: "build needs you", place: "beta / build", harness: "Allow Bash?" }).note).toBe("Allow Bash?");
   expect(quietLine({ kind: "needs", title: "Odd title" })).toEqual({ who: "Odd title", what: "", note: "" });
-  expect(seeThrough("#313540", "e6")).toBe("#313540e6");
-  expect(seeThrough("rgba(0,0,0,1)", "e6")).toBe("rgba(0,0,0,1)");
   expect([QUIET.w, QUIET.h]).toEqual([300, 36]);
+});
+
+// FORK(toast-quiet): the frameless slot draws nothing behind the card, so the card's own fill is
+// all that hides the terminal. It stays solid; hover, press and a finished card's dimming go on
+// the face inside it (the theme's `hover` is see-through: "#ffffff0e" on a dark theme).
+test("astrolabe toast: the quiet card is solid, so the terminal's text never shows through", async () => {
+  const src = await readFile(new URL("../defaults/mods/astrolabe-toast/main.js", import.meta.url), "utf8");
+  const at = (s: string, mark: string) => { const i = s.indexOf(mark); expect(i, `${mark} is in astrolabe-toast/main.js`).toBeGreaterThanOrEqual(0); return i; };
+  const quiet = src.slice(at(src, "  quiet(t, p, go, needs) {"));
+  const card = quiet.slice(at(quiet, '.id("toast-card")'), at(quiet, '.id("toast-face")'));
+  expect(card).toContain(".bg(t.popover)");
+  expect(card).not.toMatch(/\.hover\(|\.active\(|\.opacity\(\s*needs/);
+  expect(card).toContain(".opacity(this.shown ? 1 : 0)");
+  // The face: up to the dot, its first child.
+  const face = quiet.slice(at(quiet, '.id("toast-face")'), at(quiet, ".child(div().size(8)"));
+  expect(face).toContain(".opacity(needs ? 1 : 0.85)");
+  expect(face).toContain(".hover(lift(t)).active(sink)");
+  expect(face).toContain(".on_click(go)");
+  // The line beside the button: the name and the note shrink (with an ellipsis), "needs you"
+  // doesn't, and nothing draws past the row (a long name ran under "Review", 2026-12-17).
+  const row = quiet.slice(at(quiet, ".child(h_flex().flex_1()"), at(quiet, '.id("toast-verb")'));
+  expect(row).toContain(".min_w(0).overflow_hidden()");
+  expect(row).toMatch(/div\(\)\.min_w\(0\)\.flex_shrink\(1\)\.max_w\(150\)\.truncate\(\)[^\n]*line\.who/);
+  expect(row).toMatch(/div\(\)\.flex_none\(\)[^\n]*line\.what/);
+  expect(row).toMatch(/div\(\)\.min_w\(0\)\.flex_shrink\(NOTE_SHRINK\)\.truncate\(\)[^\n]*line\.note/);
+  expect(row).not.toMatch(/flex_none\(\)[^\n]*line\.who/);
 });
 
 // FORK(browser): the browser bar's markdown menu (CAM-2836) runs only browser.markdown, on the
