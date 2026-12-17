@@ -10,7 +10,12 @@
 // doubt falls back to the builtin converter on the live page.
 (lib, builtin) => {
   const LIMIT = 1000000;
-  const SEEN = 0.9; // share of the answer's words that must appear in the page's visible text
+  // Extractors that build their answer from the page's visible DOM. Any other
+  // extractor (some read data attributes or page stores) must add no word the
+  // page doesn't show; these may add their own metadata: any number (dates,
+  // scores, ids) and up to 5% other words ("points", "comments").
+  const READS_PAGE = new Set(["wikipedia", "hackernews", "reddit", "github"]);
+  const SLACK = { generic: 0.01, readsPage: 0.05, other: 0 };
   const SAFE_SCHEMES = new Set(["http:", "https:", "mailto:"]);
   const URL_ATTRS = new Set(["href", "src", "action", "formaction", "poster", "xlink:href", "data", "cite", "background",
     "longdesc", "ping", "manifest", "codebase", "archive", "usemap", "icon", "profile", "itemtype", "dynsrc", "lowsrc"]);
@@ -70,7 +75,22 @@
   for (const s of copy.querySelectorAll("script")) {
     if (!/^\s*math\//i.test(s.getAttribute("type") || "")) s.remove();
   }
-  const visible = new Set((copy.body.textContent || "").toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []);
+  // Words, counted per text node: textContent runs blocks together
+  // ("notes" + "Paragraph"), which would count words neither side has.
+  const WORD = /[\p{L}\p{N}]{3,}/gu;
+  const counts = (root) => {
+    const m = new Map();
+    const add = (text) => { for (const w of (text || "").toLowerCase().match(WORD) || []) m.set(w, (m.get(w) || 0) + 1); };
+    if (typeof root === "string") { add(root); return m; }
+    const stack = [root];
+    while (stack.length) {
+      const n = stack.pop();
+      if (n.nodeType === 3) add(n.data);
+      else if (!/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(n.nodeName || "")) for (const c of n.childNodes) stack.push(c);
+    }
+    return m;
+  };
+  const seen = counts(copy.body);
 
   // 2. Defuddle, synchronous only: the async extractors are the only callers of fetch.
   const Defuddle = typeof lib === "function" ? lib : lib && lib.default;
@@ -87,10 +107,18 @@
   inner._fallbackResponse = function (...a) { fellBack = true; return fallback.apply(this, a); };
   const res = d.parse();
   if (fellBack || !res || typeof res.content !== "string" || !res.content.trim() || !(res.wordCount > 0)) return builtin("main", fellBack ? "no article" : "empty");
-  // The answer must be the page the reader sees: an extractor that read an
-  // attribute or a hidden store would bring words the page never shows.
-  const said = (new DOMParser().parseFromString(res.content, "text/html").body.textContent || "").toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || [];
-  if (said.length && said.filter((w) => visible.has(w)).length / said.length < SEEN) return builtin("main", "not on page");
+  // The answer must be the page the reader sees: each word at most as often
+  // as the page shows it. An extractor that read an attribute or a hidden store
+  // would bring words, or more copies of them, than the page has.
+  const ext = typeof res.extractorType === "string" ? res.extractorType : "";
+  const slack = !ext ? SLACK.generic : READS_PAGE.has(ext) ? SLACK.readsPage : SLACK.other;
+  let total = 0, excess = 0;
+  for (const [w, n] of counts(new DOMParser().parseFromString(res.content, "text/html").body)) {
+    if (slack === SLACK.readsPage && /^\p{N}+$/u.test(w)) continue;
+    total += n;
+    excess += Math.max(0, n - (seen.get(w) || 0));
+  }
+  if (total && excess > total * slack) return builtin("main", "not on page");
 
   // 3. Our pass, in a document that runs and loads nothing.
   const doc = new DOMParser().parseFromString("<!doctype html><html><head></head><body></body></html>", "text/html");
@@ -118,7 +146,7 @@
     // A merged cell makes Defuddle keep the whole table as HTML; unmerged, it is a markdown table.
     if (tag === "TD" || tag === "TH") { el.removeAttribute("colspan"); el.removeAttribute("rowspan"); }
     if (tag === "SUP" || tag === "SUB") {
-      for (const at of [...el.attributes]) if (!(at.name === "id" && /^fnref/.test(at.value))) el.removeAttribute(at.name);
+      for (const at of [...el.attributes]) el.removeAttribute(at.name);
       continue;
     }
     for (const at of [...el.attributes]) {
@@ -147,30 +175,59 @@
   let md = toMarkdown(body.innerHTML, location.href);
   if (typeof md !== "string" || md.startsWith("Partial conversion completed with errors")) return builtin("main", "conversion error");
 
-  // 5. The final check, outside code: no tag but a bare <sup>/<sub>, no URL
-  // we would not let through.
-  // Math ($…$) stays in: a tag needs the HTML shape (name, then space, / or >), so $k<n$ passes.
-  const prose = md.replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[ \t]*$/gm, "").replace(/(`+)[^`]*?\1/g, "");
-  for (const m of prose.matchAll(/(^|[^\\])<(\/?)([A-Za-z][A-Za-z0-9:-]*)(?=[\s\/>])([^>]*)>/g)) {
-    const tag = m[3].toLowerCase();
-    const autolink = !m[2] && /^[a-z][a-z0-9+.-]*:/i.test(m[3] + m[4]);
-    if (autolink) { if (!safeUrl(m[3] + m[4])) return builtin("main", "check: url"); continue; }
-    if (!(((tag === "sup" || tag === "sub") && m[4] === "") || (tag === "br" && !m[2] && /^\s*\/?$/.test(m[4])))) return builtin("main", "check: tag " + tag);
+  // 5. The final check, outside code: no tag but a bare <sup>, <sub> or <br>,
+  // no comment or processing instruction, no URL we would not let through.
+  // Code is found as CommonMark finds it: a backslash escapes the next
+  // character (so \\< is a live <), and a backtick run is a code span only when
+  // unescaped and closed by a run of the same length.
+  const noFences = md.replace(/^(`{3,})[^`\n]*\n[\s\S]*?^\1[ \t]*$/gm, "").replace(/^(~{3,})[^\n]*\n[\s\S]*?^\1[ \t]*$/gm, "");
+  let outside = "";
+  const live = [];
+  for (let i = 0; i < noFences.length;) {
+    const c = noFences[i];
+    if (c === "\\") { outside += noFences.slice(i, i + 2); i += 2; continue; }
+    if (c === "`") {
+      let j = i;
+      while (noFences[j] === "`") j++;
+      const run = j - i;
+      let k = j, close = -1;
+      while (k < noFences.length) {
+        if (noFences[k] !== "`") { k++; continue; }
+        let e = k;
+        while (noFences[e] === "`") e++;
+        if (e - k === run) { close = k; break; }
+        k = e;
+      }
+      if (close < 0) { outside += noFences.slice(i, j); i = j; continue; }
+      outside += " ".repeat(close + run - i);
+      i = close + run;
+      continue;
+    }
+    if (c === "<") live.push(outside.length);
+    outside += c;
+    i++;
   }
-  // Comments and processing instructions: a renderer hides them, an agent reads them.
-  if (/(^|[^\\])<[!?]/.test(prose)) return builtin("main", "check: comment");
-  // Autolinks of any scheme, dots and pluses included (<web+x:…>, <x-apple.systempreferences:…>).
-  for (const m of prose.matchAll(/(^|[^\\])<([a-z][a-z0-9+.-]*:[^>\s]*)>/gi)) {
-    if (!safeUrl(m[2])) return builtin("main", "check: url");
+  for (const p of live) {
+    const rest = outside.slice(p + 1, p + 2049);
+    if (/^[!?]/.test(rest)) return builtin("main", "check: comment");
+    const auto = /^([a-z][a-z0-9+.-]*:[^>\s]*)>/i.exec(rest);
+    if (auto) { if (!safeUrl(auto[1])) return builtin("main", "check: url"); continue; }
+    const t = /^(\/?)([A-Za-z][A-Za-z0-9:-]*)(?=[\s\/>])([^>]*)>/.exec(rest);
+    if (!t) continue; // a bare < (a < b) is text
+    const tag = t[2].toLowerCase();
+    if (!(((tag === "sup" || tag === "sub") && t[3] === "") || (tag === "br" && !t[1] && /^\s*\/?$/.test(t[3])))) return builtin("main", "check: tag " + tag);
   }
-  for (const m of prose.matchAll(/\]\(\s*<?([^)\s>]+)/g)) {
+  for (const m of outside.matchAll(/\]\(\s*<?([^)\s>]+)/g)) {
     const dest = m[1];
     if (dest.startsWith("#")) continue;
     if (!safeUrl(dest) || /^\s*[a-z][a-z0-9+.-]*:/i.test(dest) && !/^(https?|mailto):/i.test(dest)) return builtin("main", "check: url");
   }
 
   // 6. The same shape as the builtin's answer.
-  let title = (res.title || document.title || "").replace(/\s+/g, " ").trim();
+  // The title too: a hidden og:title or headline is not the page's.
+  const tabTitle = counts(document.title);
+  const shown = (t) => [...counts(t).keys()].every((w) => seen.has(w) || tabTitle.has(w));
+  let title = (res.title && shown(res.title) ? res.title : document.title || "").replace(/\s+/g, " ").trim();
   if (typeof title.toWellFormed === "function") title = title.toWellFormed();
   md = md.replace(/\n{3,}/g, "\n\n").trim();
   if (title && !/^# /m.test(md)) md = "# " + title.replace(/([\\`*_[\]<>#])/g, "\\$1") + (md ? "\n\n" + md : "");
