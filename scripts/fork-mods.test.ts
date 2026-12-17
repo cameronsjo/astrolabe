@@ -5776,8 +5776,6 @@ test("astrolabe-doc: a bare pane lists markdown files newest first", async () =>
   expect(recentDocs("10.5 /r/a.md\n2000 /r/b c.markdown\n3 /r/x.txt\njunk\n")).toEqual(["/r/b c.markdown", "/r/a.md"]);
 });
 
-// The Doc pane may type into an agent's terminal, so its reach is an allowlist: `hc send` only
-// (never `hc keys`, which presses keys on a prompt), behind sendRefusal, and no approval command.
 test("astrolabe-doc: the layout follows the pane's width, with a buffer at each cut (CAM-3211)", async () => {
   const { widthLayout, splitFits, WIDTH_CUTS } = await docModule();
   expect(WIDTH_CUTS).toEqual({ medium: 560, wide: 900, split: 720 });
@@ -5798,10 +5796,13 @@ test("astrolabe-doc: the layout follows the pane's width, with a buffer at each 
   expect(widthLayout(891, "wide")).toBe("medium");
   // A jump across both cuts lands where the width says.
   expect(widthLayout(300, "wide")).toBe("narrow");
+  expect(widthLayout(1200, "narrow")).toBe("wide");
   expect(splitFits(undefined)).toBe(true);
   expect([splitFits(713, true), splitFits(711, true), splitFits(727, false), splitFits(728, false)]).toEqual([true, false, false, true]);
 });
 
+// The Doc pane may type into an agent's terminal, so its reach is an allowlist: `hc send` only
+// (never `hc keys`, which presses keys on a prompt), behind sendRefusal, and no approval command.
 test("astrolabe-doc: the pane uses only its allowed imports, commands and hc verbs", async () => {
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-doc/" + p, import.meta.url), "utf8");
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");

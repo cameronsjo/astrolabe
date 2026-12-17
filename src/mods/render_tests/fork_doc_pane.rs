@@ -194,12 +194,15 @@ fn the_doc_pane_opens_its_rail_over_the_text_when_medium(cx: &mut TestAppContext
 /// Split shows Read while there's no room for it, and is offered dimmed with the reason.
 #[gpui::test]
 fn the_doc_pane_folds_split_to_read_without_room(cx: &mut TestAppContext) {
-    let tree = doc(cx, "t2", "this.layout = 'medium'; this.splitRoom = false; this.mode = 'Split';");
+    let tree = doc(cx, "t2", "this.layout = 'medium'; this.splitRoom = false; this.mode = 'Split'; this.editor = this.makeEditor();");
     let split = subtree(&tree, "doc-mode-Split").join("\n");
     assert!(split.contains(".opacity[Number(0.45)]") && split.contains("Split needs a wider pane"), "{split}");
     let read = subtree(&tree, "doc-mode-Read").join("\n");
     assert!(read.contains(".bg["), "Read shows as the current view: {read}");
     assert!(tree.contains("doc-text") && !tree.contains("doc-edit"), "{tree}");
+    // With room, the same pane draws Split: the editor and the drawing side by side.
+    let room = doc(cx, "t2", "this.layout = 'medium'; this.mode = 'Split'; this.editor = this.makeEditor();");
+    assert!(room.contains("doc-edit") && room.contains("doc-text"), "{room}");
 }
 
 /// Wide caps the text column so lines stay readable.

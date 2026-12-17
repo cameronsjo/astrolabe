@@ -547,10 +547,24 @@ export default class Doc extends View {
   // divider drag costs nothing in between; a menu open under the old layout closes.
   resized(width, cx) {
     this.width = width;
-    const layout = widthLayout(width, this.layout), room = splitFits(width, this.splitRoom);
+    const layout = widthLayout(width, this.layout);
+    let room = splitFits(width, this.splitRoom);
+    // Split folding to Read hides the editor, so an unsaved edit is saved first, and Split folds
+    // only once nothing is left unsaved. A save refused (the file changed on disk) keeps Split on
+    // screen with its status line, so the edit stays visible.
+    if (!room && this.splitRoom && this.mode === "Split" && (this.dirty || this.saving)) {
+      room = true;
+      if (!this.folding) {
+        this.folding = true;
+        const pending = this.dirty ? this.save(cx) : this.saving;
+        cx.spawn(async (cx) => {
+          const ok = await pending;
+          this.folding = false;
+          if (ok && !this.dirty && this.width != null) this.resized(this.width, cx);
+        });
+      }
+    }
     if (layout === this.layout && room === this.splitRoom) return;
-    // Split folding to Read hides the editor: keep its edit by saving it now.
-    if (!room && this.splitRoom && this.mode === "Split" && this.dirty) this.save(cx);
     this.layout = layout; this.splitRoom = room;
     this.railOver = false; this.copyOpen = false; this.menuTab = null;
     this.outlineOpen = false; this.tabsOpen = false; this.modeOpen = false; this.moreOpen = false;
@@ -730,6 +744,7 @@ export default class Doc extends View {
     const close = () => { this.tabsOpen = false; };
     const row = (f, i) => h_flex().id(`doc-tab-${i}`).h(26).pl(10).pr(4).gap(8).items_center().rounded(RADIUS.control)
       .text_color(i === this.active && !this.picking ? t.foreground : t.muted).when(i === this.active && !this.picking, (el) => el.bg(t.selected))
+      .when(!(i === this.active && !this.picking), (el) => el.hover(lift(t)).active(sink))
       .child(div().id(`doc-tab-open-${i}`).flex_1().min_w(0).truncate().cursor_pointer().tooltip(shown(f, this.root))
         .on_click((_e, cx) => { close(); this.open(f, cx, "new"); }).child(f === this.journal ? "Journal" : f.split("/").pop()))
       .when(f !== this.journal, (el) => el.child(div().id(`doc-tab-close-${i}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
@@ -887,8 +902,11 @@ export default class Doc extends View {
         .text_color(this.status.level === "error" ? t.blocked : t.dim).child(this.status.text)))
       .child(h_flex().flex_1().min_h(0).relative()
         .when(this.layout === "wide" && this.railOpen, (el) => el.child(this.nav(t)))
-        .child(v_flex().flex_1().min_w(0).h_full().child(body).child(this.foot(t)))
-        // Medium: the rail opens over the text, so the text keeps its width; a pick closes it.
+        .child(v_flex().flex_1().min_w(0).h_full()
+          .when(this.layout === "medium" && this.railOver, (el) => el.on_mouse_down("left", (_e, cx) => { this.railOver = false; cx.notify(); }))
+          .child(body).child(this.foot(t)))
+        // Medium: the rail opens over the text, so the text keeps its width. Opening a linked note,
+        // a press on the text or the rail button closes it.
         .when(this.layout === "medium" && this.railOver, (el) => el.child(this.nav(t).absolute().top(0).left(0).bottom(0).shadow_md())));
   }
 }
