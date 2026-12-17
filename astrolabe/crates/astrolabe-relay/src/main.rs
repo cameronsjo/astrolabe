@@ -188,8 +188,62 @@ fn exit_status(reason: &ExitReason) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
+const USAGE: &str =
+    "usage: astrolabe-relay [--version | --help]\n\nWith no argument, starts the relay.\n";
+
+/// What the command line asks for, decided before any socket, listener or runtime exists.
+#[derive(Debug, PartialEq, Eq)]
+enum Argv {
+    Serve,
+    Version,
+    Help,
+    Unknown,
+}
+
+fn parse_argv<I: IntoIterator<Item = String>>(args: I) -> Argv {
+    let mut args = args.into_iter();
+    match (args.next().as_deref(), args.next()) {
+        (None, _) => Argv::Serve,
+        (Some("--version"), None) => Argv::Version,
+        (Some("--help" | "-h"), None) => Argv::Help,
+        _ => Argv::Unknown,
+    }
+}
+
+/// Handles `--version`, `--help` and a bad argument. Returns the exit code when the process
+/// should stop here; `None` starts the relay. Runs first in `main`: a probe must never bind a
+/// socket, take the instance lock or touch the state directory.
+fn handle_argv() -> Option<i32> {
+    match parse_argv(std::env::args().skip(1)) {
+        Argv::Serve => None,
+        Argv::Version => {
+            println!(
+                "astrolabe-relay {} ({})",
+                env!("CARGO_PKG_VERSION"),
+                env!("ASTROLABE_BUILD_REV")
+            );
+            Some(0)
+        }
+        Argv::Help => {
+            print!("{USAGE}");
+            Some(2)
+        }
+        Argv::Unknown => {
+            eprint!("{USAGE}");
+            Some(2)
+        }
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(code) = handle_argv() {
+        std::process::exit(code);
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let dir = state_dir();
     fs::create_dir_all(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
