@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn the_relay_binary_reads_its_state_dir_files_through_binary_config() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("astrolabe-binary-config-{}", std::process::id()));
+    // A short name: the relay binds sockets inside it, and macOS caps a socket path at 104 bytes.
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("bc-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -28,6 +28,8 @@ fn the_relay_binary_reads_its_state_dir_files_through_binary_config() {
         .env("HOME", &dir)
         .env("ASTROLABE_PORT", "0")
         .env_remove("ASTROLABE_HOOK_SOCK")
+        .env_remove("ASTROLABE_APPROVAL_TTL_MS")
+        .env_remove("ASTROLABE_IDLE_EXIT_SECS")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
