@@ -4215,6 +4215,14 @@ impl AppWindow {
                 let Some(f) = self.view_mod(name) else { return self.fail(format!("no mod folder {name:?}")) };
                 let mut spec = mod_overlay(&f.dir);
                 spec["mod"] = json!(name);
+                if let Some(given) = a.get("props").and_then(Value::as_object) {
+                    if !spec["props"].is_object() {
+                        spec["props"] = json!({});
+                    }
+                    if let Some(props) = spec["props"].as_object_mut() {
+                        props.extend(given.clone());
+                    }
+                }
                 // One popup per mod: running mod.open again toggles it, like app.settings.
                 let id = format!("mod-{name}");
                 if self.overlays.iter().any(|o| o.id == id) {
@@ -4411,6 +4419,19 @@ impl AppWindow {
             self.focus.focus(window, cx);
             self.hand_keyboard();
         }
+    }
+
+    /// The focusable mod block whose own element holds the keyboard, however it
+    /// got it (`pane.go`, its own `focus()` on a click or a command).
+    fn block_with_keyboard(&self, window: &Window, cx: &App) -> Option<String> {
+        // `context_stack` describes the last drawn frame, so it can't place a
+        // focus that frame didn't draw (on the first render, nothing is drawn yet).
+        if !window.focused(cx)?.is_rendered(window) {
+            return None;
+        }
+        let stack = window.context_stack();
+        let block = stack.iter().rev().find_map(|c| c.get("block"))?.to_string();
+        (self.focusable(&block) && self.mod_block_shown(&block)).then_some(block)
     }
 
     /// Its copy gets `focus` from `nextCommand()`.
@@ -5577,7 +5598,12 @@ impl AppWindow {
         match self.copies.get(slot) {
             Some(Copy { root: Some(root), inst, .. }) => div()
                 .size_full()
-                .key_context(key_context("Mod", "mod", &inst.name))
+                .key_context({
+                    // The block lets `render` see which mod holds the keyboard.
+                    let mut context = key_context("Mod", "mod", &inst.name);
+                    context.set("block", slot.to_owned());
+                    context
+                })
                 .when(in_pane, |d| {
                     let id = slot.to_owned();
                     d.on_any_mouse_down(cx.listener(move |this, _, _, cx| {
@@ -6585,6 +6611,14 @@ impl Render for AppWindow {
             .find(|(_, t)| t.focus.is_focused(window))
             .map(|(id, _)| id.clone());
         if clicked.is_some() && self.focused_block.take().is_some() {
+            self.publish(cx);
+        }
+        // A focusable mod that took the keyboard by itself is where `pane.go` starts.
+        if clicked.is_none()
+            && let Some(block) = self.block_with_keyboard(window, cx)
+            && self.focused_block.as_ref() != Some(&block)
+        {
+            self.focused_block = Some(block);
             self.publish(cx);
         }
         // A window's terminal with the keyboard is what focused() reports; the pane under it stays.
@@ -10280,6 +10314,57 @@ export default class Probe extends View {
         });
     }
 
+    #[test]
+    fn directional_navigation_starts_from_a_mod_that_focused_itself() {
+        in_own_process("self_focused_mod_navigation");
+    }
+
+    #[gpui::test]
+    fn self_focused_mod_navigation(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("self_focused_mod_navigation") { return; }
+        let grab = r#"
+            import { View, div } from "gpui-kit";
+            import { nextCommand } from "herdr";
+            export default class Grab extends View {
+              init(_props, cx) {
+                this.handle = cx.focus_handle();
+                cx.spawn(async () => { for (;;) if (await nextCommand() === "grab") this.handle.focus(); });
+              }
+              render() { return div().size_full().track_focus(this.handle); }
+            }
+        "#;
+        let (view, cx) = open_window(cx, "grab", grab, json!({
+            "id": "root", "type": "row", "children": [
+                { "id": "context", "type": "block", "content": { "tab": "active" } },
+                { "id": "side", "type": "block", "size": { "px": 200 }, "content": { "mod": "grab" } }
+            ]
+        }));
+        std::fs::write(crate::mods::app_dir().join("mods/grab/mod.json"), r#"{ "place": "none", "focusable": true }"#).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            this.sync_folders(window, cx);
+            this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "a", "term-a"));
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // The mod takes the keyboard by itself, not through pane.go.
+        let copy = view.update(cx, |this, _| this.copies["side"].id);
+        assert!(crate::mods::send_command_to(copy, "grab"));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, window, _| {
+            assert!(!this.terms["a"].focus.is_focused(window), "the mod holds the keyboard");
+            assert_eq!(this.focused_block.as_deref(), Some("side"));
+        });
+        view.update_in(cx, |this, window, cx| this.run("pane.go", json!({"direction": "left"}), window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, window, _| {
+            assert_eq!(this.focused_block, None);
+            assert!(this.terms["a"].focus.is_focused(window), "pane.go left went from the mod to the terminal");
+        });
+    }
+
     include!("window/drag_tests.rs");
 
     /// The whole path, in a real window: a layout names the toast mod, a
@@ -10648,6 +10733,38 @@ export default class Probe extends View { render() { return div().child("probe")
             let predicate = gpui::KeyBindingContextPredicate::Equal(kind.into(), value.into());
             assert!(bindings.iter().any(|binding| binding.predicate().as_deref() == Some(&predicate)));
         }
+    }
+
+    #[test]
+    fn mod_open_props_add_to_the_mod_json_props() {
+        in_own_process("mod_open_props");
+    }
+
+    #[gpui::test]
+    fn mod_open_props(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("mod_open_props") {
+            return;
+        }
+        let name = "picker";
+        let picker = r#"import { View, div } from "gpui-kit";
+export default class Picker extends View { render() { return div().child("picker"); } }
+"#;
+        let (view, cx) = open_window(cx, name, picker, json!({ "id": "root", "type": "row", "children": [] }));
+        let folder = crate::mods::app_dir().join("mods").join(name);
+        std::fs::write(folder.join("mod.json"), r#"{ "place": "none", "overlay": { "kind": "popup", "props": { "kept": 1, "query": "" } } }"#).unwrap();
+        view.update_in(cx, |this, window, cx| this.run("mod.open", json!({ "name": name, "props": { "query": "lo", "mode": "files" } }), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            let props = &this.copies.values().find(|c| c.inst.name == name).expect("the popup's copy").inst.props;
+            assert_eq!(props["kept"], 1);
+            assert_eq!(props["query"], "lo");
+            assert_eq!(props["mode"], "files");
+            assert!(this.overlays.iter().any(|o| o.id == "mod-picker"), "the same id, so the key still toggles it");
+        });
+        view.update_in(cx, |this, window, cx| this.run("mod.open", json!({ "name": name, "props": { "query": "lo" } }), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |this, _| assert!(!this.overlays.iter().any(|o| o.id == "mod-picker")));
     }
 
     #[test]
