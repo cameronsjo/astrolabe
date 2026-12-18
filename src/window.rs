@@ -617,6 +617,8 @@ pub struct AppWindow {
     /// The mod block holding the keyboard for directional navigation.
     focused_block: Option<String>,
     synced_model_pane: Option<String>,
+    /// (New tab, opener) while this window is still showing the tab it opened.
+    tab_opener: Option<(String, String)>,
     /// A terminal block in a window (an overlay's layout) holding the keyboard.
     /// `focused()` reports it like a layout terminal block; the focused pane stays.
     window_terminal: Option<String>,
@@ -747,6 +749,7 @@ impl AppWindow {
             focused_pane: None,
             focused_block: None,
             synced_model_pane: None,
+            tab_opener: None,
             window_terminal: None,
             tab_shown: true,
             pane_history: Vec::new(),
@@ -1816,6 +1819,17 @@ impl AppWindow {
 
     /// Creates what's visible, drops what isn't, publishes state, saves, focuses.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A close command and the last shell exiting both reach here before focus is published.
+        if let Some((opened, opener)) = &self.tab_opener
+            && !self.model.active_tab().is_some_and(|tab| tab.id == *opened)
+        {
+            if self.model.tab(opened).is_none()
+                && self.model.active_space().and_then(|s| s.tab(opener)).is_some_and(|tab| tab.settled.is_none())
+            {
+                self.model.select_tab(opener);
+            }
+            self.tab_opener = None;
+        }
         self.enroll_link_handlers();
         if self.option_projection_dirty {
             let look = self.shown_chrome().look.clone();
@@ -1951,7 +1965,7 @@ impl AppWindow {
         self.synced_model_pane = model_pane;
         self.focused_pane = focused.clone();
         if pane_changed { self.fork_focus_moved(); } // FORK(browser)
-        let no_dialog = !self.overlays.iter().any(|o| o.kind.modal_keys());
+        let no_dialog = self.keyboard_overlay(window, cx).is_none();
         // The tab shown again (`layout.select` back from another stack child): its
         // focused pane gets the keyboard, which went to the window while it was hidden.
         let tab_shown = self.shows_tab();
@@ -2027,6 +2041,14 @@ impl AppWindow {
             .detach();
         }
         changed
+    }
+
+    /// The overlay holding the keyboard: the top dialog or popup, else one of the
+    /// app's own windows with the focus in it (Settings takes it when it opens).
+    fn keyboard_overlay(&self, window: &Window, cx: &App) -> Option<&Overlay> {
+        self.overlays.iter().rev().find(|o| o.kind.modal_keys()).or_else(|| {
+            self.overlays.iter().rev().find(|o| o.kind == OverlayKind::Window && o.frame && o.focus.contains_focused(window, cx))
+        })
     }
 
     /// The keyboard never ends up nowhere. When what had it leaves the screen (a
@@ -3190,6 +3212,8 @@ impl AppWindow {
     /// Adds a new tab to its space and shows it, or (focus false) leaves what is shown as it is.
     fn add_new_tab(&mut self, space: &str, tab: Tab, focus: bool) {
         if focus {
+            self.tab_opener = self.model.active_space().filter(|s| s.id == space).and_then(|s| s.active_tab())
+                .map(|opener| (tab.id.clone(), opener.id.clone()));
             self.model.add_tab(space, tab);
             self.model.active = Some(space.to_owned());
         } else {
@@ -3455,15 +3479,15 @@ impl AppWindow {
     }
 
     fn run_key(&mut self, name: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
-        // Close the dialog holding the keyboard, not the terminal behind it.
+        // Close the dialog or the app's window holding the keyboard, not the terminal behind it.
         let implicit_close = match crate::keys::current(name).as_str() {
             "tab.close" => Self::arg(&args, "id").is_none(),
             "pane.close" => Self::arg(&args, "pane").is_none(),
             _ => false,
         };
-        if implicit_close && self.overlays.iter().any(|o| o.kind.modal_keys())
+        if implicit_close && let Some(id) = self.keyboard_overlay(window, cx).map(|o| o.id.clone())
         {
-            self.run("overlay.close", json!({}), window, cx);
+            self.run("overlay.close", json!({ "id": id }), window, cx);
         } else {
             self.run(name, args, window, cx);
         }
@@ -9006,6 +9030,70 @@ export default class extends View {
     }
 
     #[test]
+    fn settings_holding_the_keyboard_counts_as_a_dialog() {
+        in_own_process("settings_holds_keyboard");
+    }
+
+    /// Settings is a window that takes the keyboard when it opens. While it has
+    /// it, the close keys close it, and a pane focused behind it (a layout
+    /// switch, a tab that closed) doesn't take the keyboard away.
+    #[gpui::test]
+    fn settings_holds_keyboard(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("settings_holds_keyboard") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "block", "content": { "tab": "active" }
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
+            this.model.split("p1", crate::layout::Axis::Row, "p2", "t2");
+            this.sync(window, cx);
+        }));
+        // Settings without its file reads, which run on their own threads.
+        let frame = crate::mods::app_dir().join("frame/settings");
+        std::fs::rename(frame.join("main.js"), frame.join("settings.js")).unwrap();
+        std::fs::write(frame.join("main.js"), r#"
+import Settings from "./settings.js";
+export default class TestSettings extends Settings {
+  async load() {}
+  loadPreviews() {}
+}
+"#).unwrap();
+        let open =|cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| view.update(cx, |this, cx| this.run("app.settings", json!({}), window, cx)));
+            cx.run_until_parked();
+        };
+        let held = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| view.read(cx).overlays.iter().any(|o| o.id == "settings" && o.focus.contains_focused(window, cx)))
+        };
+        for name in ["tab.close", "pane.close"] {
+            open(cx);
+            assert!(held(cx), "Settings takes the keyboard when it opens");
+            cx.update(|window, cx| view.update(cx, |this, cx| {
+                this.run_action(name, window, cx);
+                assert!(!this.overlays.iter().any(|o| o.id == "settings"), "{name} closes Settings");
+                assert_eq!(this.model.tab("tb1").map(|t| t.root.panes().len()), Some(2), "{name} leaves the tab and its panes");
+            }));
+            cx.run_until_parked();
+        }
+        open(cx);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.focus_pane("p1");
+            this.focused_pane = None;
+            this.sync(window, cx);
+        }));
+        cx.run_until_parked();
+        assert!(held(cx), "a pane focused behind Settings leaves it the keyboard");
+        // In the background Settings is a window like any other: the keys mean the tab.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.focus.focus(window, cx);
+            assert!(this.keyboard_overlay(window, cx).is_none());
+        }));
+    }
+
+    #[test]
     fn a_second_rename_press_closes_the_prompt() {
         in_own_process("rename_prompt_opens_once");
     }
@@ -9374,6 +9462,45 @@ export default class extends View {
         cx.run_until_parked();
         view.update_in(cx, |this, _, _| {
             assert!(this.overlays.iter().any(|overlay| overlay.kind == super::OverlayKind::Toast));
+        });
+    }
+
+    #[test]
+    fn closing_a_new_tab_returns_to_its_opener_until_you_switch_tabs() {
+        in_own_process("tab_return_on_close");
+    }
+
+    #[gpui::test]
+    fn tab_return_on_close(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tab_return_on_close") { return; }
+        let (view, cx) = open_window(cx, "board", "", json!({
+            "id": "main", "type": "block", "content": {"tab": "active"}
+        }));
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s", "space", "", crate::model::Tab::new("a", "A", "pa", "t1"));
+            this.model.add_tab_unselected("s", crate::model::Tab::new("b", "B", "pb", "t2"));
+            let mut run = |name: &str, args| {
+                let result = this.run_as(name, args, false, window, cx);
+                assert!(result.get("error").is_none(), "{name}: {result}");
+                this.model.active_tab().unwrap().id.clone()
+            };
+            let new = run("tab.new", json!({"mod":"board"})); // A, new, B
+            assert_eq!(run("tab.new", json!({"mod":"board", "focus":false})), new);
+            assert_eq!(run("tab.close", json!({})), "a");
+
+            let new = run("tab.new", json!({"mod":"board"}));
+            run("tab.select", json!({"id":"b"}));
+            run("tab.select", json!({"id":new}));
+            assert_eq!(run("tab.close", json!({})), "b", "ordinary close still selects the next tab");
+
+            run("tab.select", json!({"id":"a"}));
+            this.add_new_tab("s", crate::model::Tab::new("shell", "", "temp-pane", "t3"), true);
+            this.sync(window, cx);
+            this.terms["temp-pane"].view.update(cx, |t, _| t.ended = Some("exited".into()));
+            this.terminal_ended("temp-pane", window, cx);
+            assert_eq!(this.model.active_tab().unwrap().id, "a", "last shell exited");
         });
     }
 
