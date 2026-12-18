@@ -69,7 +69,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      # Install Rust, up to three tries (CAM-2827): a stalled download hits the
+      # step timeout instead of the job's, and a quick network error gets a
+      # pause before the next try. The action itself retries only checksum errors.
+      - id: rust
+        name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        continue-on-error: true
+        timeout-minutes: 5
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - name: Wait before retrying the Rust install
+        if: steps.rust.outcome == 'failure'
+        run: sleep 20
+      - id: rust-retry
+        name: Retry the Rust install
+        if: steps.rust.outcome == 'failure'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        continue-on-error: true
+        timeout-minutes: 5
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - name: Wait before the last Rust install try
+        if: steps.rust-retry.outcome == 'failure'
+        run: sleep 60
+      - name: Retry the Rust install a last time
+        if: steps.rust-retry.outcome == 'failure'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        timeout-minutes: 5
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
