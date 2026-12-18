@@ -51,7 +51,7 @@ for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
 # the Doc pane.
 (
   cd "$user/Projects/beta"
-  git init -q -b main . && git config user.name ui-smoke && git config user.email ui-smoke@example.invalid
+  git init -q -b main . && git config user.name ui-smoke && git config user.email ui-smoke@example.invalid && git config commit.gpgsign false
   printf 'export const retries = 1;\nexport const timeoutMs = 5000;\n' >config.js
   printf '# beta\n\nThe API client.\n' >README.md
   git add config.js README.md && git commit -q -m "config: first cut"
