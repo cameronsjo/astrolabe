@@ -316,6 +316,9 @@ step auto-sort auto-sort.preview
 step toast-long-name tab.new "{\"name\":\"Studio v2 done-check\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"pi\",\"@blocked:kind=permission\",\"done check\"]}"
 
 app ls >"$out/ls.json" 2>&1 || true
+# Last: on the main layout (no Asks panel) the Needs you pane lists the review items as cards.
+setup layout.switch '{"name":"main"}'
+step review-items-main astrolabe-needs-you.open
 app status >"$out/status.json" 2>&1 || true
 
 echo "ui-smoke: $n steps, $failed with problems; shots in $out"
