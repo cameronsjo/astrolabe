@@ -188,8 +188,60 @@ fn exit_status(reason: &ExitReason) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
+const USAGE: &str = "\
+Usage: astrolabe-relay [--help | --version]
+
+Runs the Astrolabe relay. It takes no arguments: settings come from the environment
+(ASTROLABE_STATE_DIR, ASTROLABE_PORT) and from files in the state folder.
+
+  -h, --help     print this help and exit
+  --version      print the version and source commit and exit
+";
+
+/// What the command line asks for. Checked before any runtime, lock, or socket exists, so a
+/// probe such as `--help` never starts a relay (cameronsjo/herdr-app#463).
+#[derive(Debug, PartialEq, Eq)]
+enum Cli {
+    Run,
+    Help,
+    Version,
+    Bad,
+}
+
+fn parse_cli<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Cli {
+    let args: Vec<_> = args.into_iter().collect();
+    match args.as_slice() {
+        [] => Cli::Run,
+        [one] if one == "--help" || one == "-h" => Cli::Help,
+        [one] if one == "--version" => Cli::Version,
+        _ => Cli::Bad,
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    match parse_cli(std::env::args_os().skip(1)) {
+        Cli::Run => run(),
+        Cli::Version => {
+            println!(
+                "astrolabe-relay {} ({})",
+                env!("CARGO_PKG_VERSION"),
+                env!("ASTROLABE_RELAY_REV")
+            );
+            Ok(())
+        }
+        Cli::Help => {
+            print!("{USAGE}");
+            std::process::exit(2);
+        }
+        Cli::Bad => {
+            eprint!("{USAGE}");
+            std::process::exit(2);
+        }
+    }
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let dir = state_dir();
     fs::create_dir_all(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
@@ -499,6 +551,24 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn only_an_empty_command_line_runs_the_relay() {
+        let cli = |args: &[&str]| parse_cli(args.iter().map(std::ffi::OsString::from));
+        assert_eq!(cli(&[]), Cli::Run);
+        assert_eq!(cli(&["--help"]), Cli::Help);
+        assert_eq!(cli(&["-h"]), Cli::Help);
+        assert_eq!(cli(&["--version"]), Cli::Version);
+        for bad in [
+            &["help"][..],
+            &["-v"],
+            &["--help", "--version"],
+            &["--version", "x"],
+            &[""],
+        ] {
+            assert_eq!(cli(bad), Cli::Bad, "{bad:?}");
+        }
     }
 
     #[tokio::test]
