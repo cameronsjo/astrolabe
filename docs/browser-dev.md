@@ -508,7 +508,8 @@ connected to it can show there too; tell the core from the rest with
   hands the address out. `herdr-app shot` paints the host only, by design:
   agents attach shots to transcripts, and a path token there is the leak
   this rule closes. A shot for which some address on screen did not repaint
-  writes no file. The painted text is not in the accessibility tree.
+  writes no file. Accessibility clients get the host only: the slot
+  carries a label node built by `a11y_host_label`, never the path.
 - **Copy the address.** `browser.copy_url` (`cmd-shift-c` while a page has
   the keyboard, or the palette) puts the focused page's whole url on the
   clipboard, from Herdr's own record. It takes no browser argument; the

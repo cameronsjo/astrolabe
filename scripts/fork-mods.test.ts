@@ -4295,7 +4295,7 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   // Doc pane and focuses a terminal.
   expect(imports(fork)).toEqual(['import { div } from "gpui-kit";', 'import { h_flex, v_flex } from "gpui-base";', 'import { agents, layout, props, run, shared } from "herdr";', 'import { approvalCard } from "herdr-native";']);
   expect([...fork.matchAll(/\bapprovalCard\(([^)]*)\)/g)].map((m) => m[1])).toEqual(["m.id"]);
-  expect([...fork.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1])).toEqual(["pane.split", "pane.focus", "pane.focus"]);
+  expect([...fork.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1])).toEqual(["pane.split", "pane.split", "pane.focus", "pane.focus"]);
   // The tree never draws an approval card: neither file reaches fork.js's approval rows, the
   // needs-you view or the relay's state (fork.js's own approvalCard stays for the agents copies).
   for (const [f, src] of Object.entries({ main, tree })) {

@@ -11,7 +11,7 @@ use crate::auth::{PaneAuthStore, PaneScope};
 use crate::backfill;
 use crate::egress::{deny_response, egress_operator_response, egress_request_to_needs_you};
 use crate::event_log::{EventBus, EventLog, LoggedEvent, ReplayWindow, emit_event as log_and_broadcast};
-use crate::network::{ChildKey, NetworkLedger, attribute_peer, session_entries};
+use crate::network::{ChildKey, NetworkLedger, Revoked, attribute_peer, session_entries};
 use crate::peer_auth::{self, ApproverPolicy, PeerIdentity, decide_approver};
 use crate::phase::Observed;
 use crate::runtime::{
@@ -142,6 +142,11 @@ pub struct RelayState {
     /// Test seam: see [`PreSpawnBarrier`]. Absent from release builds.
     #[cfg(any(test, feature = "test-seams"))]
     pub pre_spawn_barrier: Option<PreSpawnBarrier>,
+    /// Test seam: stops `session_new` after its child is spawned and before it marks the
+    /// session spawned, so a test can land the child's own report first. Same `reached` /
+    /// `release` handshake as [`PreSpawnBarrier`]. Absent from release builds.
+    #[cfg(any(test, feature = "test-seams"))]
+    pub post_spawn_barrier: Option<PreSpawnBarrier>,
 }
 
 /// Stops `handle_client_command` after it has planned a spawn and before it takes the locks
@@ -405,6 +410,8 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         pool_wake: Arc::new(Notify::new()),
         #[cfg(any(test, feature = "test-seams"))]
         pre_spawn_barrier: None,
+        #[cfg(any(test, feature = "test-seams"))]
+        post_spawn_barrier: None,
     }));
     // The first write is direct (nothing else holds the state yet), so a relay that cannot
     // write `state.json` at all fails to start.
@@ -2235,18 +2242,76 @@ pub async fn handle_egress_conn(stream: UnixStream, state: SharedRelay) -> std::
         }
     };
 
-    let out = serde_json::to_string(&resp)? + "\n";
-    write_half.write_all(out.as_bytes()).await?;
+    deliver_egress_answer(&state, &mut write_half, &id, attribution, req.hostname, &resp).await
+}
+
+/// How long an egress answer that carries a session grant waits for `state.json` to list
+/// that grant before it is written to the requester anyway.
+const GRANT_LISTED_WAIT: Duration = Duration::from_secs(1);
+
+/// Writes an egress answer to its requester. A session-scope allow is recorded first: the
+/// grant goes into the ledger and `state.json` (waiting up to [`GRANT_LISTED_WAIT`] for the
+/// file to land) before the allow is written, since the requester's sandbox may enforce
+/// the host as soon as it reads the line. If the write fails, this answer is taken back;
+/// a host another delivered answer also allowed stays listed. A grant the ledger refuses
+/// (the child life ended or is no longer current) is not listed, and the allow still goes:
+/// that life's sandbox is gone or going, and the session's list shows its current child.
+async fn deliver_egress_answer<W: tokio::io::AsyncWrite + Unpin>(
+    state: &SharedRelay,
+    write_half: &mut W,
+    id: &str,
+    attribution: Option<ChildKey>,
+    hostname: String,
+    resp: &EgressResponse,
+) -> std::io::Result<()> {
+    let mut listed = None;
     if resp.decision == "allow" && resp.scope == ApprovalScope::Session {
         match attribution {
-            Some(key) => record_session_grant(&state, &id, key, req.hostname),
+            Some(key) => {
+                if record_session_grant(state, id, key.clone(), hostname) {
+                    listed = Some(key);
+                }
+                let writer = lock(state).state_writer.clone();
+                let landed = tokio::task::spawn_blocking(move || writer.flush(GRANT_LISTED_WAIT))
+                    .await
+                    .unwrap_or(false);
+                if !landed {
+                    eprintln!(
+                        "[astrolabe-relay] state.json not yet written with a session grant; answering anyway, the writer keeps trying. ApprovalId: {}",
+                        log_text(id)
+                    );
+                }
+            }
             None => eprintln!(
-                "[astrolabe-relay] session allow delivered to an unattributed requester; no grant. ApprovalId: {}",
-                log_text(&id)
+                "[astrolabe-relay] session allow for an unattributed requester; no grant. ApprovalId: {}",
+                log_text(id)
             ),
         }
     }
-    Ok(())
+    let out = serde_json::to_string(resp)? + "\n";
+    let written = write_half.write_all(out.as_bytes()).await;
+    let Some(key) = listed else {
+        return written;
+    };
+    let mut st = lock(state);
+    let Err(e) = &written else {
+        if st.network.delivered(&key, id) {
+            st.write_state_file();
+        }
+        return written;
+    };
+    let outcome = st.network.revoke(&key, id);
+    if matches!(outcome, Revoked::Removed | Revoked::HandedOver) {
+        st.write_state_file();
+    }
+    eprintln!(
+        "[astrolabe-relay] session allow not delivered; answer taken back. ApprovalId: {}, SessionId: {}, Generation: {}, Grant: {outcome:?}, Error: {e}",
+        log_text(id),
+        key.0,
+        key.1
+    );
+    drop(st);
+    written
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2454,11 +2519,13 @@ pub async fn handle_hook_conn(stream: UnixStream, state: SharedRelay) -> std::io
     write_hook_line(&mut write_half, &resp).await
 }
 
-/// After an allow with scope `session` reached its requester: record the grant for the child
-/// life the relay attributed the ask to, if that life is still the session's current one and
-/// has not ended. The host is the one the relay stored at enqueue. An unattributed ask never
-/// gets here with a session scope (it is not offered), and records nothing if it did.
-fn record_session_grant(state: &SharedRelay, approval_id: &str, key: ChildKey, hostname: String) {
+/// Before an allow with scope `session` is written to its requester: record the grant for
+/// the child life the relay attributed the ask to, if that life is still the session's
+/// current one and has not ended. The host is the one the relay stored at enqueue. An
+/// unattributed ask never gets here with a session scope (it is not offered), and records
+/// nothing if it did. True when the ledger took this answer, as a new grant or a backer of
+/// one already listed ([`NetworkLedger::grant`]), so a failed write must take it back.
+fn record_session_grant(state: &SharedRelay, approval_id: &str, key: ChildKey, hostname: String) -> bool {
     let approval_log = log_text(approval_id);
     let mut st = lock(state);
     let current = lock_runtime(&st.runtime).generation_of(&key.0);
@@ -2468,19 +2535,23 @@ fn record_session_grant(state: &SharedRelay, approval_id: &str, key: ChildKey, h
         granted_at_ms: now_ms(),
     };
     match st.network.grant(&key, current, grant) {
-        Ok(()) => {
+        Ok(_) => {
             eprintln!(
                 "[astrolabe-relay] session grant recorded. ApprovalId: {approval_log}, SessionId: {}, Generation: {}",
                 key.0, key.1
             );
             st.write_state_file();
+            true
         }
-        Err(refused) => eprintln!(
-            "[astrolabe-relay] session grant refused. ApprovalId: {approval_log}, SessionId: {}, Generation: {}, Reason: {}",
-            key.0,
-            key.1,
-            refused.as_str()
-        ),
+        Err(refused) => {
+            eprintln!(
+                "[astrolabe-relay] session grant refused. ApprovalId: {approval_log}, SessionId: {}, Generation: {}, Reason: {}",
+                key.0,
+                key.1,
+                refused.as_str()
+            );
+            false
+        }
     }
 }
 
@@ -3101,6 +3172,14 @@ pub async fn session_new(
         )
         .into());
     }
+    #[cfg(any(test, feature = "test-seams"))]
+    {
+        let barrier = lock(state).post_spawn_barrier.clone();
+        if let Some(b) = barrier {
+            b.reached.notify_one();
+            b.release.notified().await;
+        }
+    }
     {
         // Only a session still `Starting` becomes `Idle` (`phase::next_state`).
         let mut st = lock(state);
@@ -3627,5 +3706,184 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(!late.exists(), "no write landed after finish returned");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A writer that, when the answer is first written, reads `state.json` from disk (no
+    /// flush: what a client would see that instant) and records it; then succeeds or fails.
+    struct StateAtWrite {
+        path: PathBuf,
+        seen: Option<String>,
+        fail: bool,
+    }
+
+    impl tokio::io::AsyncWrite for StateAtWrite {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            if self.seen.is_none() {
+                self.seen = Some(std::fs::read_to_string(&self.path).unwrap_or_default());
+            }
+            std::task::Poll::Ready(if self.fail {
+                Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+            } else {
+                Ok(buf.len())
+            })
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// A relay with a live fake Pi child for `pi-a`, and that child's key.
+    async fn relay_with_live_pi(tag: &str) -> (PathBuf, RelayHandles, ChildKey) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("astro-grant-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("frames.jsonl"), "").unwrap();
+        std::fs::write(dir.join("stdin.log"), "").unwrap();
+        let harness = dir.join("harness.sh");
+        let fake = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/fake-harness.sh")
+            .canonicalize()
+            .unwrap();
+        std::fs::write(
+            &harness,
+            format!(
+                "#!/bin/bash\nexport FAKE_FRAMES='{}' FAKE_STDIN_LOG='{}' FAKE_MODE=serve\nexec '{}' \"$@\"\n",
+                dir.join("frames.jsonl").display(),
+                dir.join("stdin.log").display(),
+                fake.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&harness, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let handles = start(RelayConfig {
+            state_dir: dir.clone(),
+            port: 0,
+            approver_policy: ApproverPolicy::exact_for_tests(Vec::new()),
+            approval_ttl_override: None,
+            harness_bins: HarnessBins {
+                claude: harness.clone(),
+                pi: harness,
+                claude_config_dir: None,
+            },
+            default_cwd: dir.clone(),
+            allowed_roots: vec![dir.clone()],
+            spawn_approval_ticker: false,
+            warm_pi_pool: false,
+            bind_session_sock: false,
+        })
+        .unwrap();
+        handle_client_command(
+            &handles.state,
+            ClientCommand::PromptSend {
+                session_id: "pi-a".into(),
+                text: "hi".into(),
+                behavior: None,
+            },
+        )
+        .await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let generation = loop {
+            let runtime = Arc::clone(&lock(&handles.state).runtime);
+            if let Some(g) = lock_runtime(&runtime).generation_of("pi-a") {
+                break g;
+            }
+            assert!(Instant::now() < deadline, "pi-a never went live");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let key = ("pi-a".to_string(), generation);
+        // As an attributed ask from this child would: its grants are then shown.
+        lock(&handles.state).network.confirm(&key);
+        (dir, handles, key)
+    }
+
+    fn session_allow() -> EgressResponse {
+        EgressResponse {
+            req_id: "r1".into(),
+            decision: "allow".into(),
+            scope: ApprovalScope::Session,
+            ttl_ms: None,
+        }
+    }
+
+    async fn finish_relay(dir: PathBuf, handles: RelayHandles) {
+        shutdown(&handles.state).await;
+        for t in handles.tasks {
+            t.abort();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// CAM-2594: the requester's sandbox may enforce a session-scope host as soon as it reads
+    /// the allow, so `state.json` on disk lists the grant before the allow is written.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_grant_is_in_state_json_before_the_allow_is_written() {
+        let (dir, handles, key) = relay_with_live_pi("listed").await;
+        let mut w = StateAtWrite {
+            path: dir.join("state.json"),
+            seen: None,
+            fail: false,
+        };
+        deliver_egress_answer(
+            &handles.state,
+            &mut w,
+            "eg_1",
+            Some(key),
+            "a.example.invalid".into(),
+            &session_allow(),
+        )
+        .await
+        .unwrap();
+        let seen: serde_json::Value = serde_json::from_str(w.seen.as_deref().unwrap()).unwrap();
+        let grants = &seen["sessions"]["pi-a"]["network"]["sessionGrants"];
+        assert_eq!(grants[0]["host"], "a.example.invalid", "state.json at write: {seen}");
+        assert_eq!(grants[0]["approvalId"], "eg_1");
+        finish_relay(dir, handles).await;
+    }
+
+    /// An allow that could not be written grants nothing: the grant listed for it is taken
+    /// back, and `state.json` no longer shows it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_grant_whose_allow_was_not_written_is_taken_back() {
+        let (dir, handles, key) = relay_with_live_pi("undelivered").await;
+        let mut w = StateAtWrite {
+            path: dir.join("state.json"),
+            seen: None,
+            fail: true,
+        };
+        let res = deliver_egress_answer(
+            &handles.state,
+            &mut w,
+            "eg_2",
+            Some(key),
+            "b.example.invalid".into(),
+            &session_allow(),
+        )
+        .await;
+        assert!(res.is_err());
+        assert_eq!(lock(&handles.state).network.held_for("pi-a"), 0);
+        assert!(flush_writes(&handles.state, Duration::from_secs(5)));
+        let after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            after["sessions"]["pi-a"]["network"]["sessionGrants"],
+            serde_json::json!([]),
+            "{after}"
+        );
+        finish_relay(dir, handles).await;
     }
 }

@@ -101,6 +101,7 @@ export function openReviews(value) {
       file: reviewPath(o.file) ? o.file : null,
       terminal: REVIEW_TERMINAL.test(String(o.terminal ?? "")) ? o.terminal : null,
       blocking: o.urgency === "blocking",
+      waiting: o.waiting !== false,
       raisedMs: Number.isFinite(o.raisedMs) && o.raisedMs > 0 ? o.raisedMs : null,
     });
   }
@@ -133,7 +134,10 @@ const waited = (ms) => {
 // HTML and diagrams off), naming the item by review_dir and review_id.
 export function openReview(m) {
   const a = m.terminal ? agents().find((x) => x.address === m.terminal) : null;
-  run("pane.split", { direction: "right", ...(a?.pane ? { pane: a.pane } : {}), mod: "astrolabe-doc", props: { file: m.file, untrusted: true, review_dir: m.dir, review_id: m.id, ...(a ? { agent: m.terminal } : {}) } });
+  const beside = { direction: "right", ...(a?.pane ? { pane: a.pane } : {}) };
+  // A slate opens in the Decisions pane, which answers it; every other kind in the Doc pane.
+  if (m.kind === "slate") return run("pane.split", { ...beside, mod: "decisions", props: { review_dir: m.dir, review_id: m.id, review_waiting: m.waiting !== false } });
+  run("pane.split", { ...beside, mod: "astrolabe-doc", props: { file: m.file, untrusted: true, review_dir: m.dir, review_id: m.id, ...(a ? { agent: m.terminal } : {}) } });
 }
 
 // One item's card: kind, title, how long it waited, then Review and Jump to terminal.

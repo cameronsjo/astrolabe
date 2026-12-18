@@ -6,7 +6,7 @@
 //   herdr-app do pane.split '{"direction":"right","mod":"decisions","props":{"dir":"<slate folder>"}}'
 // It reads <dir>/slate.json. Send writes <dir>/response.json, the same file the dashboard's
 // server writes; the script sees it, appends the ledger line and closes the pane.
-// "Close without sending", closing the pane, or a slate the pane can't show writes
+// "Close without sending", closing the pane, or a slate the pane can't show writes (on a slate folder)
 // <dir>/closed.json instead. Both carry props().run, the script's per-run nonce, so a
 // pane left over from an earlier run can never answer this one. Keys (when no field has the
 // keyboard): a-h pick, t Tie on a compare card, n or right next, p or left back, s skip, r take the recommended
@@ -20,10 +20,16 @@
 // at a time (tabs) when it is narrow, each scrolling on its own under its label, with chips for
 // its headings and its length. "Show source" puts the raw text back, for when the source is what's
 // judged. One verdict row picks a candidate or Tie (key t); Other stays a quiet link by the notes.
+//
+// FORK(review-items): opened on a review item instead (props review_dir and review_id, from Needs
+// you or the Asks panel, docs/fork/review-items.md), it reads the item's slate.json with reviewFile
+// and answers with reviewAnswer: Send writes `{ choice: "answer", slate }` bound to the hash it drew,
+// and "Close without sending" closes the item. Closing the pane, or a slate it can't show, leaves the
+// item open in Needs you.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView } from "gpui-base";
-import { props, readTextFile, writeTextFile, nextCommand, theme, settings, mermaidSvg, run } from "herdr";
-import { Slate, parseSlate, parseDir, clean, OTHER_ID, OTHER_LABEL, TIE_ID } from "./slate.js";
+import { props, readTextFile, writeTextFile, reviewFile, reviewAnswer, nextCommand, theme, settings, mermaidSvg, run } from "herdr";
+import { Slate, parseSlate, parseDir, reviewItemOf, clean, OTHER_ID, OTHER_LABEL, TIE_ID } from "./slate.js";
 import { cardParts, quotePreview, mermaidBlocks, forView, linkRefs, openableLink, svgDataUrl, diagramColors, outline, headingsAsBold, MAX_DIAGRAMS } from "./card-text.js";
 
 const LETTERS = "abcdefgh";
@@ -55,17 +61,34 @@ export default class Decisions extends View {
     this.tab = new Map();
     this.source = new Set();
     const raw = props()?.dir;
-    this.run = typeof props()?.run === "string" && RUN.test(props().run) ? props().run : null;
-    // A draft belongs to one run, so picks made on an earlier slate never fill in a new one.
-    this.draftKey = `draft:${raw}:${this.run ?? ""}`;
-    this.dir = parseDir(raw);
-    // No folder: an empty pane that says how one opens. A folder that isn't a slate folder
-    // (an absolute path ending in .claude/decisions/<slug>) is refused before any read.
-    this.phase = raw === undefined || raw === null ? "empty" : this.dir === null || this.run === null ? "error" : "loading";
-    if (this.phase === "error")
-      this.error = this.dir === null
-        ? "This pane was opened on a folder that isn't a slate folder."
-        : "This pane was opened without a run id, so it can't send answers. Ask Claude to open the slate again.";
+    // FORK(review-items): a review item's slate. Its run is the item's, which the app checks itself.
+    this.item = reviewItemOf(props());
+    if (this.item?.bad) {
+      this.item = null;
+      this.dir = null;
+      this.run = null;
+      this.phase = "error";
+      this.error = "This pane was opened on a review item it can't read.";
+    } else if (this.item) {
+      this.dir = `${this.item.dir}/${this.item.id}`;
+      // A stand-in so the run checks pass: never written, the app stamps the item's own run.
+      this.run = "item";
+      // The draft key gets the file's hash once it is read: picks never fill in another version.
+      this.draftKey = null;
+      this.phase = "loading";
+    } else {
+      this.run = typeof props()?.run === "string" && RUN.test(props().run) ? props().run : null;
+      // A draft belongs to one run, so picks made on an earlier slate never fill in a new one.
+      this.draftKey = `draft:${raw}:${this.run ?? ""}`;
+      this.dir = parseDir(raw);
+      // No folder: an empty pane that says how one opens. A folder that isn't a slate folder
+      // (an absolute path ending in .claude/decisions/<slug>) is refused before any read.
+      this.phase = raw === undefined || raw === null ? "empty" : this.dir === null || this.run === null ? "error" : "loading";
+      if (this.phase === "error")
+        this.error = this.dir === null
+          ? "This pane was opened on a folder that isn't a slate folder."
+          : "This pane was opened without a run id, so it can't send answers. Ask Claude to open the slate again.";
+    }
 
     // One field of each kind, reused across cards: a page change loads that card's text into it.
     this.notes = InputState.new({ placeholder: "Anything Claude should know about this pick" });
@@ -112,6 +135,7 @@ export default class Decisions extends View {
   }
 
   async load(cx) {
+    if (this.item) return this.loadItem(cx);
     try {
       const [spec, sent] = await Promise.all([readTextFile(`${this.dir}/slate.json`), readTextFile(`${this.dir}/response.json`)]);
       if (this.closing) return;
@@ -134,10 +158,33 @@ export default class Decisions extends View {
     }
   }
 
+  /** A review item: the slate is the item's file, read with its hash, so Send is bound to what was drawn. */
+  async loadItem(cx) {
+    try {
+      const f = await reviewFile(this.item.dir, this.item.id);
+      if (this.closing) return;
+      let json;
+      try { json = JSON.parse(f.text); } catch { return this.fail("The item's slate isn't valid JSON.", cx); }
+      const parsed = parseSlate(json);
+      if (!parsed.ok) return this.fail(`The slate can't be shown: ${parsed.error}.`, cx);
+      this.sha = f.sha;
+      this.draftKey = `draft:review:${this.dir}:${f.sha}`;
+      this.slate = new Slate(parsed.spec, this.dir);
+      try { this.slate.restore(JSON.parse(localStorage.getItem(this.draftKey) ?? "null")); } catch { /* no draft */ }
+      this.phase = "open";
+      this.loadFields();
+      this.drawDiagrams(cx);
+    } catch (err) {
+      this.fail(`The slate couldn't be read: ${err?.message ?? err}.`, cx);
+    }
+  }
+
   fail(message, cx) {
     if (this.closing) return; // the pane is going away; close() has already written its marker
     this.phase = "error";
     this.error = clean(message, 400);
+    // A review item stays open in Needs you; the session can raise a new one.
+    if (this.item) return;
     // Tell the waiting script, so it opens the browser instead of waiting out its timeout.
     this.mark({ error: this.error }, cx);
   }
@@ -152,6 +199,15 @@ export default class Decisions extends View {
   async mark(extra, cx, retry = true) {
     if (this.marked) return true;
     if (this.dir === null || this.run === null) return false;
+    // FORK(review-items): only the person's "Close without sending" closes an item.
+    if (this.item) {
+      if (extra?.reason !== "closed without sending") return false;
+      try {
+        await reviewAnswer(this.item.dir, this.item.id, "closed", { reason: "dismissed" }, { waiting: this.item.waiting });
+        this.marked = true;
+        return true;
+      } catch { return false; }
+    }
     const text = `${JSON.stringify({ run: this.run, closedAt: new Date().toISOString(), ...extra })}\n`;
     for (const wait of retry ? [0, 1000] : [0]) {
       if (wait) await new Promise((done) => cx.timer.after(wait, done));
@@ -168,6 +224,8 @@ export default class Decisions extends View {
   async close(cx) {
     if (this.phase !== "open" && this.phase !== "loading") return;
     this.closing = true;
+    // FORK(review-items): the item stays open in Needs you, to answer later.
+    if (this.item) return;
     // Mid-send: the send's outcome decides. Saved, it needs no marker; failed, send() writes it.
     if (!this.saving) await this.mark({ reason: "pane closed" }, cx, false);
   }
@@ -218,7 +276,8 @@ export default class Decisions extends View {
     cx.notify();
     try {
       // null: only create it. A response.json already there is never replaced.
-      await writeTextFile(`${this.dir}/response.json`, `${JSON.stringify({ ...s.response(), run: this.run }, null, 2)}\n`, null);
+      if (this.item) await reviewAnswer(this.item.dir, this.item.id, "response", { choice: "answer", slate: s.response() }, { waiting: this.item.waiting, sha: this.sha });
+      else await writeTextFile(`${this.dir}/response.json`, `${JSON.stringify({ ...s.response(), run: this.run }, null, 2)}\n`, null);
       this.phase = "sent";
       try { localStorage.removeItem(this.draftKey); } catch { /* storage is a convenience */ }
     } catch (err) {

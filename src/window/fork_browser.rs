@@ -1216,15 +1216,26 @@ impl AppWindow {
         }
         let url = self.fork.browsers.page_url(b.browser).filter(|u| !u.is_empty())?;
         let browser = b.browser.to_owned();
+        // Accessibility clients get the host alone (CAM-2562), never the
+        // whole address the canvas paints.
+        let label = crate::browser::address::a11y_host_label(&url);
         Some(
-            canvas(|_, _, _| {}, move |header, _, window, cx| {
-                if let Some(spot) = crate::browser::element::spot(crate::browser::element::Kind::Address, &browser, header) {
-                    paint_address(&browser, &url, spot, window, cx);
-                }
-            })
-            .absolute()
-            .inset_0()
-            .into_any_element(),
+            div()
+                .id(SharedString::from(format!("browser-address-{browser}")))
+                .role(gpui::Role::Label)
+                .aria_label(label)
+                .absolute()
+                .inset_0()
+                .child(
+                    canvas(|_, _, _| {}, move |header, _, window, cx| {
+                        if let Some(spot) = crate::browser::element::spot(crate::browser::element::Kind::Address, &browser, header) {
+                            paint_address(&browser, &url, spot, window, cx);
+                        }
+                    })
+                    .absolute()
+                    .inset_0(),
+                )
+                .into_any_element(),
         )
     }
 
@@ -1869,6 +1880,24 @@ mod window_tests {
         let uses: Vec<&str> = body.match_indices("(url)").map(|(i, _)| &body[body[..i].rfind(|c: char| c.is_whitespace() || c == '=').map_or(0, |j| j + 1)..i]).collect();
         assert_eq!(uses, ["crate::browser::address::painted_text", "crate::browser::public_url"], "{uses:?}");
         assert!(body.contains("shape_line(text, size, &runs, None)"), "the truncated painted text is what is shaped");
+    }
+
+    /// CAM-2562: the header's address slot is an accessibility node whose
+    /// label is `a11y_host_label`'s host, the only label it sets; the whole
+    /// url goes only to the canvas that paints it.
+    #[test]
+    fn the_address_slot_is_labelled_with_the_host() {
+        let source = include_str!("fork_browser.rs").replace("\r\n", "\n");
+        let start = source.find("\n    pub(super) fn fork_header_address(").expect("fork_header_address");
+        let body = &source[start..];
+        let body = &body[..body.find("\n    }\n").unwrap()];
+        assert!(body.contains("let label = crate::browser::address::a11y_host_label(&url);"));
+        assert_eq!(body.matches(".aria_label(").count(), 1, "one label");
+        assert!(body.contains(".aria_label(label)"), "the label is a11y_host_label's");
+        assert!(body.contains(".role(gpui::Role::Label)"), "a node is only in the tree with a role");
+        for unlabelled in [".aria_value(", ".aria_description(", ".accessibility_id(", ".aria_placeholder("] {
+            assert!(!body.contains(unlabelled), "{unlabelled} would publish more than the host");
+        }
     }
 
     /// `Browsers::page_url` hands out a page's whole url, so its callers are
