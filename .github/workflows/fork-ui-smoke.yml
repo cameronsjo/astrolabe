@@ -55,21 +55,21 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Wait before retrying the Rust install
-        if: steps.rust.outcome == 'failure'
+        if: steps.rust.outcome != 'success'
         run: sleep 20
       - id: rust-retry
         name: Retry the Rust install
-        if: steps.rust.outcome == 'failure'
+        if: steps.rust.outcome != 'success'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         continue-on-error: true
         timeout-minutes: 5
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Wait before the last Rust install try
-        if: steps.rust-retry.outcome == 'failure'
+        if: steps.rust-retry.outcome != 'success'
         run: sleep 60
       - name: Retry the Rust install a last time
-        if: steps.rust-retry.outcome == 'failure'
+        if: steps.rust-retry.outcome != 'success'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         timeout-minutes: 5
         with:
