@@ -142,6 +142,11 @@ pub struct RelayState {
     /// Test seam: see [`PreSpawnBarrier`]. Absent from release builds.
     #[cfg(any(test, feature = "test-seams"))]
     pub pre_spawn_barrier: Option<PreSpawnBarrier>,
+    /// Test seam: stops `session_new` after its child is spawned and before it marks the
+    /// session spawned, so a test can land the child's own report first. Same `reached` /
+    /// `release` handshake as [`PreSpawnBarrier`]. Absent from release builds.
+    #[cfg(any(test, feature = "test-seams"))]
+    pub post_spawn_barrier: Option<PreSpawnBarrier>,
 }
 
 /// Stops `handle_client_command` after it has planned a spawn and before it takes the locks
@@ -405,6 +410,8 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         pool_wake: Arc::new(Notify::new()),
         #[cfg(any(test, feature = "test-seams"))]
         pre_spawn_barrier: None,
+        #[cfg(any(test, feature = "test-seams"))]
+        post_spawn_barrier: None,
     }));
     // The first write is direct (nothing else holds the state yet), so a relay that cannot
     // write `state.json` at all fails to start.
@@ -3100,6 +3107,14 @@ pub async fn session_new(
             "session_new: {session_id} registered but its harness failed to start: {e}"
         )
         .into());
+    }
+    #[cfg(any(test, feature = "test-seams"))]
+    {
+        let barrier = lock(state).post_spawn_barrier.clone();
+        if let Some(b) = barrier {
+            b.reached.notify_one();
+            b.release.notified().await;
+        }
     }
     {
         // Only a session still `Starting` becomes `Idle` (`phase::next_state`).
