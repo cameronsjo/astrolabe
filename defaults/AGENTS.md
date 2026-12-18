@@ -1646,7 +1646,8 @@ Markdown source range, including offsets found with `markdown.indexOf(query)`.
 On a `.scrollable(true)` view, `.scroll_to_offset(offset, align, request)`
 scrolls to a UTF-16 source offset (`"nearest"`, `"top"` or `"center"`; once per
 distinct call, so pass a new `request` number to repeat a jump; an offset past
-the end waits for the text to grow), and
+the end waits for the text to grow; on a view that does not scroll it waits
+unspent), and
 `.on_scroll_change((p, cx) => …)` hears `{ offset, at_top, at_end }`, `offset`
 being where the block at the top edge starts. Markdown views only. <!-- FORK(textview-scroll) -->
 When `s.position` is present, place a popup with

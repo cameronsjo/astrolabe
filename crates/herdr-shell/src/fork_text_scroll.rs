@@ -17,10 +17,11 @@
 //!   of the view starts, in the same UTF-16 units.
 //!
 //! Both act on a Markdown `scrollable(true)` view, whose blocks are the rows
-//! of a list. A view that does not scroll itself reports nothing; `"nearest"`
-//! still reaches an enclosing `gpui::list` through gpui-base's
-//! `reveal_range`. An HTML view ignores both: its blocks carry no source
-//! spans, so there is nothing to map an offset to.
+//! of a list. A view that does not scroll itself reports nothing, and a
+//! request on it waits unspent: it runs if the view becomes scrollable, so a
+//! request is carried out only once the list has a laid-out viewport. An
+//! HTML view ignores both: its blocks carry no source spans, so there is
+//! nothing to map an offset to.
 //!
 //! An offset past the end of the text waits: it is tried again when the text
 //! changes, so a script can ask for the end of a document that is still
@@ -153,17 +154,33 @@ struct Placing {
     block: usize,
     align: Align,
     byte: usize,
+    /// Frames the block was not laid out yet; given up at [`PLACING_FRAMES`].
+    waited: u8,
 }
 
+/// How many frames a placement waits for its block to be laid out before it
+/// gives up, so a block that never shows does not ask for frames forever.
+const PLACING_FRAMES: u8 = 4;
+
 /// Where the list stood when it last reported: the frame after, nothing is
-/// computed unless one of these moved. `source` is the parsed text's
-/// allocation and length, which change when a new parse lands.
-#[derive(Clone, Copy, PartialEq)]
+/// computed unless one of these moved. `source` is the parsed text, held so
+/// its allocation cannot be freed and reused by a later parse of the same
+/// length: equal pointers then mean the same parse.
+#[derive(Clone)]
 struct Seen {
     item_ix: usize,
     at_top: bool,
     at_end: bool,
-    source: (usize, usize),
+    source: SharedString,
+}
+
+impl Seen {
+    fn same(&self, other: &Self) -> bool {
+        self.item_ix == other.item_ix
+            && self.at_top == other.at_top
+            && self.at_end == other.at_end
+            && same_text(&self.source, &other.source)
+    }
 }
 
 /// What a view remembers between frames.
@@ -359,6 +376,11 @@ impl Scroll {
         window: &mut Window,
         cx: &mut App,
     ) {
+        // Not laid out as a list (a view that does not scroll itself, or a
+        // frame with no height): leave the request and any placement pending.
+        if !laid_out(state, cx) {
+            return;
+        }
         if let Some(request) = self.request
             && memory.read(cx).applied != Some(request)
         {
@@ -396,6 +418,7 @@ impl Scroll {
                             block,
                             align: request.align,
                             byte,
+                            waited: 0,
                         })
                     });
                     window.request_animation_frame();
@@ -418,16 +441,29 @@ impl Scroll {
             return;
         };
         let list = state.read(cx).list_state().clone();
-        if let Some(item) = list.bounds_for_item(placing.block) {
-            let viewport = list.viewport_bounds();
-            let delta = placement_delta(
-                item.top() - viewport.top(),
-                item.size.height,
-                viewport.size.height,
-                placing.align,
-            );
-            list.scroll_by(delta);
-        }
+        let Some(item) = list.bounds_for_item(placing.block) else {
+            // Not laid out yet: try again next frame, a few times.
+            if placing.waited + 1 < PLACING_FRAMES {
+                let placing = Placing {
+                    waited: placing.waited + 1,
+                    ..placing
+                };
+                memory.update(cx, |memory, _| memory.placing = Some(placing));
+                window.request_animation_frame();
+            } else {
+                tracing::debug!("scroll_to_offset gave up placing a block never laid out");
+                reveal(state, placing.byte, placing.block, cx);
+            }
+            return;
+        };
+        let viewport = list.viewport_bounds();
+        let delta = placement_delta(
+            item.top() - viewport.top(),
+            item.size.height,
+            viewport.size.height,
+            placing.align,
+        );
+        list.scroll_by(delta);
         // A block taller than the view may still hide the line asked for.
         reveal(state, placing.byte, placing.block, cx);
         window.request_animation_frame();
@@ -443,22 +479,21 @@ impl Scroll {
         let Some(route) = &self.on_change else {
             return;
         };
-        let view = state.read(cx);
-        let list = view.list_state();
-        // Not laid out as a list: a view that does not scroll itself.
-        if list.viewport_bounds().size.height <= px(0.) || list.item_count() == 0 {
+        if !laid_out(state, cx) {
             return;
         }
+        let view = state.read(cx);
+        let list = view.list_state();
         let top = list.logical_scroll_top();
         let seen = Seen {
             item_ix: top.item_ix.min(list.item_count() - 1),
             at_top: top.item_ix == 0 && top.offset_in_item <= px(0.),
             // `None`: the content fits, so the view is at both ends.
             at_end: list.is_scrolled_to_end().unwrap_or(true),
-            source: identity(view.fork_parsed_source()),
+            source: view.fork_parsed_source().clone(),
         };
         // Most frames: the same top row of the same parse.
-        if memory.read(cx).seen == Some(seen) {
+        if memory.read(cx).seen.as_ref().is_some_and(|last| last.same(&seen)) {
             return;
         }
         let byte = view.fork_block_source_start(seen.item_ix).unwrap_or(0);
@@ -479,6 +514,13 @@ impl Scroll {
         let route = route.clone();
         window.defer(cx, move |window, cx| route.emit(report.value(), window, cx));
     }
+}
+
+/// Whether the view's list has a laid-out viewport with rows: false for a
+/// view that does not scroll itself, whose list is never drawn.
+fn laid_out(state: &Entity<TextViewState>, cx: &App) -> bool {
+    let list = state.read(cx).list_state();
+    list.viewport_bounds().size.height > px(0.) && list.item_count() > 0
 }
 
 /// Shows the line holding `byte` with the least scrolling, or its whole block
@@ -664,7 +706,8 @@ export default class Doc extends View {
       .on_scroll_change((p, cx) => { this.html = `${p.offset}`; cx.notify(); })
       .scroll_to_offset(600, "top", 1);
     const plain = TextView.markdown("plain", "hi")
-      .on_scroll_change((p, cx) => { this.plain = `${p.offset}`; cx.notify(); });
+      .on_scroll_change((p, cx) => { this.plain = `${p.offset}`; cx.notify(); })
+      .scroll_to_offset(1, "top", 1);
     return div().id("doc-root").size_full().flex().flex_col()
       .key_context("Doc").tab_index(1).track_focus(this.handle)
       .on_action("next", (_event, cx) => {
@@ -682,11 +725,45 @@ export default class Doc extends View {
 }
 "#;
 
+        /// A view whose `scroll_to_offset` is asked for while it does not
+        /// scroll itself, and the same request stays once Space makes it
+        /// scrollable: its list is laid out a frame later.
+        const LATE_SOURCE: &str = r#"
+import { View, div } from "gpui-kit";
+import { TextView } from "gpui-base";
+export default class Late extends View {
+  init(_props, cx) {
+    this.handle = cx.focus_handle();
+    cx.bind_keys([{ keystroke: "space", action: "next", context: "Late" }]);
+    this.text = Array.from({ length: 100 }, (_, i) => `😀para ${String(i).padStart(3, "0")}\n\n`).join("");
+    this.heard = "none";
+    this.scrolls = false;
+  }
+  render() {
+    const view = TextView.markdown("doc", this.text).scrollable(this.scrolls).size_full()
+      .on_scroll_change((p, cx) => { this.heard = `${p.offset}/${p.at_top}/${p.at_end}`; cx.notify(); })
+      .scroll_to_offset(600, "top", 1);
+    return div().id("late-root").size_full().flex().flex_col()
+      .key_context("Late").tab_index(1).track_focus(this.handle)
+      .on_action("next", (_event, cx) => { this.scrolls = true; cx.notify(); })
+      .child(div().child(`heard:${this.heard}`))
+      .child(div().h(200).w(400).child(view));
+  }
+}
+"#;
+
         fn mount(cx: &mut TestAppContext) -> (gpui::Entity<ScriptView>, VisualTestContext) {
+            mount_source(cx, SOURCE)
+        }
+
+        fn mount_source(
+            cx: &mut TestAppContext,
+            source: &str,
+        ) -> (gpui::Entity<ScriptView>, VisualTestContext) {
             cx.update(crate::init);
             let runtime = ShellRuntime::new_isolated().expect("runtime");
             cx.update(|cx| runtime.set_global(cx));
-            let view_type = runtime.load_source("doc.js", SOURCE).expect("load");
+            let view_type = runtime.load_source("doc.js", source).expect("load");
             let for_view = Rc::clone(&runtime);
             let window = cx.add_window(move |window, cx| {
                 let view = for_view
@@ -816,6 +893,18 @@ export default class Doc extends View {
             // The HTML view and the view that does not scroll heard nothing.
             assert_eq!(label(&view, &mut context, "html"), "none");
             assert_eq!(label(&view, &mut context, "plain"), "none");
+        }
+
+        #[gpui::test]
+        fn a_request_waits_until_the_view_is_laid_out(cx: &mut TestAppContext) {
+            let (view, mut context) = mount_source(cx, LATE_SOURCE);
+            // Not scrollable: the request neither runs nor panics, and the
+            // view reports nothing.
+            assert_eq!(heard(&view, &mut context), "none");
+            // Scrollable now, with the same request: it was not spent while
+            // the list had no layout, so it runs.
+            next(&mut context);
+            assert_eq!(heard(&view, &mut context), "600/false/false");
         }
     }
 }

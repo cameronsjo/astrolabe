@@ -20809,7 +20809,9 @@ declare module "gpui-base" {
      * per distinct `(offset, align, request)`: chaining the same call on
      * later renders leaves the position alone, so pass a new `request` number
      * to repeat a jump. An offset past the end of the text waits and runs
-     * when the text grows to hold it. Markdown only.
+     * when the text grows to hold it. On a view that does not scroll itself
+     * the call does nothing and waits, running if the view becomes
+     * scrollable. Markdown only.
      */
     scroll_to_offset(offset: number, align?: "nearest" | "top" | "center", request?: number): this;
     /**
