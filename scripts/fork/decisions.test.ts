@@ -2,8 +2,8 @@
 // as is; main.js runs against stand-ins for gpui and herdr, as scripts/worktree.test.ts does.
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
-import { Slate, parseSlate, parseDir, clean, cleanBlock, OTHER_ID } from "../../defaults/mods/decisions/slate.js";
-import { cardParts, quotePreview, mermaidBlocks, forView, openableLink, DIAGRAM_ALT, JOINER } from "../../defaults/mods/decisions/card-text.js";
+import { Slate, parseSlate, parseDir, clean, cleanBlock, OTHER_ID, TIE_ID } from "../../defaults/mods/decisions/slate.js";
+import { cardParts, quotePreview, mermaidBlocks, forView, openableLink, outline, headingsAsBold, DIAGRAM_ALT, JOINER } from "../../defaults/mods/decisions/card-text.js";
 
 const DIR = "/home/me/repo/.claude/decisions/2026-11-16-db";
 const SPEC = {
@@ -88,7 +88,7 @@ const COLOR_METHODS = new Set(["bg", "text_color", "text_bg", "border_color"]);
 const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const colorsSeen: string[] = [];
 
-type Node = { id: string; children: any[]; click?: (e: unknown, cx: unknown) => unknown; key?: (e: any, cx: any) => void; rawHtml?: boolean; link?: (url: string, cx: unknown) => void };
+type Node = { id: string; children: any[]; click?: (e: unknown, cx: unknown) => unknown; key?: (e: any, cx: any) => void; rawHtml?: boolean; link?: (url: string, cx: unknown) => void; size?: (size: { width: number }, cx: unknown) => void };
 function element() {
   const node: Node = { id: "", children: [] };
   const el: any = new Proxy(node, { get: (_, method) => {
@@ -107,6 +107,7 @@ function element() {
       if (method === "on_key_down") node.key = args[0];
       if (method === "raw_html") node.rawHtml = args[0];
       if (method === "on_link_click") node.link = args[0];
+      if (method === "on_size_change") node.size = args[0];
       return el;
     };
   } });
@@ -544,4 +545,168 @@ test("a theme change draws the diagram again, showing the old one meanwhile", as
   h.tick();
   await h.settle();
   expect(h.drew.length).toBe(2);
+});
+
+// --- compare cards: Markdown candidates, side by side or tabs, A / Tie / B ---
+
+const COMPARE = {
+  title: "Model check", intro: "", mode: "wait",
+  decisions: [{ id: "ab", title: "Can you tell them apart?", type: "compare", context: "Asked why a session hung.", options: [
+    { id: "a", label: "Answer A", content: "## Likely cause\n\nThe **pipe** filled.\n\n## Fix\n\n- Drain it" },
+    { id: "b", label: "Answer B", content: "The parent stopped reading.\n\n```mermaid\nflowchart LR\n  P --> C\n```" },
+  ] }],
+};
+const compareFiles = (spec: unknown = COMPARE) => ({ [`${DIR}/slate.json`]: JSON.stringify(spec), [`${DIR}/response.json`]: null as string | null });
+const sizeBody = (h: any, width: number) => find(h.draw(), "decisions-body")!.size!({ width }, h.cx);
+
+test("outline lists headings outside fences and counts words", () => {
+  expect(outline("## What the *symptoms* tell you ##\n\ntext here\n```\n# not one\n```\n### [Fix](https://x) it")).toEqual({ headings: ["What the symptoms tell you", "Fix it"], words: 11 });
+  expect(outline("no headings at all").headings).toEqual([]);
+  expect(outline(Array.from({ length: 9 }, (_, i) => `# H${i}`).join("\n")).headings.length).toBe(6);
+});
+
+test("Tie is reserved, answers a compare card, and is never recommended", () => {
+  const bad = structuredClone(COMPARE);
+  bad.decisions[0].options[1].id = TIE_ID;
+  expect(parseSlate(bad)).toMatchObject({ ok: false });
+  const parsed = parseSlate(COMPARE);
+  if (!parsed.ok) throw new Error(parsed.error);
+  const s = new Slate(parsed.spec, DIR);
+  const [ab] = parsed.spec.decisions;
+  s.choose(ab, TIE_ID);
+  expect(s.isDecided(ab)).toBe(true);
+  expect(s.summary(ab)).toBe("Tie (can't tell them apart)");
+  const r: any = s.response(new Date("2026-12-17T00:00:00Z"));
+  expect(r.decisions[0]).toMatchObject({ type: "compare", choice: TIE_ID, choiceLabel: "Tie (can't tell them apart)", isRecommended: false });
+  // A draft keeps a tie on a compare card, and drops one on any other card.
+  const again = new Slate(parsed.spec, DIR);
+  again.restore(s.draft());
+  expect(again.pick("ab").choice).toBe(TIE_ID);
+  const opts = new Slate(parseSlate(SPEC).spec, DIR);
+  opts.restore({ picks: { db: { choice: TIE_ID } } });
+  expect(opts.pick("db").choice).toBeNull();
+});
+
+test("a compare card draws its candidates as Markdown, with chips and a verdict row", async () => {
+  const h = await harness(DIR, compareFiles(), { mermaid: async () => "<svg>drawn</svg>" });
+  await h.settle();
+  sizeBody(h, 900);
+  const shown = textOf(h.draw());
+  // Markdown views, not the monospace block: the source reaches TextView as written.
+  expect(find(h.draw(), "ab:md:a")).toBeDefined();
+  expect(shown).toContain("The **pipe** filled.");
+  expect(shown).toContain("**Likely cause**"); // headings draw as bold lines in a candidate
+  expect(shown).toContain("8 words · 2 sections");
+  // Side by side: both candidates and both scroll boxes at once.
+  expect(find(h.draw(), "ab:scroll:a")).toBeDefined();
+  expect(find(h.draw(), "ab:scroll:b")).toBeDefined();
+  // A mermaid fence in a candidate is drawn like one in the context.
+  expect(h.drew).toEqual(["flowchart LR\n  P --> C"]);
+  expect(shown).toContain(`![${DIAGRAM_ALT}](data:image/svg+xml;utf8,`);
+  // Verdict row: A, Tie, B in that order, and Other stays reachable.
+  const row = ["ab:pick:a", `ab:pick:${TIE_ID}`, "ab:pick:b"].map((id) => find(h.draw(), id));
+  expect(row.every(Boolean)).toBe(true);
+  expect(find(h.draw(), `ab:pick:${OTHER_ID}`)).toBeDefined();
+  await h.click(`ab:pick:${TIE_ID}`);
+  expect(h.view.slate.pick("ab").choice).toBe(TIE_ID);
+  h.press("b");
+  expect(h.view.slate.pick("ab").choice).toBe("b");
+  h.press("t");
+  expect(h.view.slate.pick("ab").choice).toBe(TIE_ID);
+  h.press("c"); // the letter after the candidates is Other, as on every card
+  expect(h.view.slate.pick("ab").choice).toBe(OTHER_ID);
+});
+
+test("a narrow pane shows one candidate at a time; a wide one can too", async () => {
+  const h = await harness(DIR, compareFiles());
+  sizeBody(h, 400);
+  expect(find(h.draw(), "ab:scroll:a")).toBeDefined();
+  expect(find(h.draw(), "ab:scroll:b")).toBeUndefined();
+  expect(find(h.draw(), "ab:layout")).toBeUndefined(); // no layout switch when there's no room
+  await h.click("ab:tab:b");
+  expect(find(h.draw(), "ab:scroll:b")).toBeDefined();
+  expect(find(h.draw(), "ab:scroll:a")).toBeUndefined();
+  sizeBody(h, 900);
+  expect(find(h.draw(), "ab:scroll:a")).toBeDefined();
+  await h.click("ab:layout-tabs");
+  expect(find(h.draw(), "ab:tab:a")).toBeDefined();
+  expect(find(h.draw(), "ab:scroll:a")).toBeUndefined(); // tab B is still the one shown
+});
+
+test("Source shows a candidate's raw text instead of Markdown", async () => {
+  const h = await harness(DIR, compareFiles());
+  sizeBody(h, 900);
+  await h.click("ab:as-src");
+  expect(find(h.draw(), "ab:md:a")).toBeUndefined();
+  expect(textOf(find(h.draw(), "ab:scroll:a"))).toContain("## Likely cause");
+  await h.click("ab:as-md");
+  expect(find(h.draw(), "ab:md:a")).toBeDefined();
+});
+
+test("a three-way compare lists A, B, C, then Tie", async () => {
+  const spec = structuredClone(COMPARE);
+  spec.decisions[0].options.push({ id: "c", label: "Answer C", content: "Third." });
+  const h = await harness(DIR, compareFiles(spec));
+  sizeBody(h, 900);
+  const ids: string[] = [];
+  const walk = (n: any) => { if (n?.id?.startsWith("ab:pick:") && n.id !== `ab:pick:${OTHER_ID}`) ids.push(n.id); (n?.children ?? []).forEach(walk); };
+  walk(h.draw());
+  expect(ids).toEqual(["ab:pick:a", "ab:pick:b", "ab:pick:c", `ab:pick:${TIE_ID}`]);
+  h.press("d");
+  expect(h.view.slate.pick("ab").choice).toBe(OTHER_ID);
+});
+
+test("t picks Tie only on a compare card", async () => {
+  const h = await harness(DIR, files());
+  h.press("t");
+  expect(h.view.slate.pick("db").choice).toBeNull();
+});
+
+test("side by side starts at 620 px; tabs keep the letter, Recommended and pros", async () => {
+  const spec = structuredClone(COMPARE);
+  Object.assign(spec.decisions[0].options[1], { recommended: true, pros: ["Shorter"] });
+  const h = await harness(DIR, compareFiles(spec));
+  sizeBody(h, 619);
+  expect(find(h.draw(), "ab:scroll:b")).toBeUndefined();
+  const tab = textOf(find(h.draw(), "ab:tab:b"));
+  expect(tab).toContain("Recommended");
+  expect(tab).toContain("· B");
+  // Picking B (by key) opens its tab, pros and all.
+  h.press("b");
+  expect(textOf(find(h.draw(), "ab:scroll:b"))).toContain("+ Shorter");
+  sizeBody(h, 620);
+  expect(find(h.draw(), "ab:scroll:a")).toBeDefined();
+  expect(find(h.draw(), "ab:scroll:b")).toBeDefined();
+});
+
+test("an unclosed fence in one candidate never hides the next one's diagram", async () => {
+  const spec = structuredClone(COMPARE);
+  spec.decisions[0].options[0].content = "```js\nnever closed";
+  const h = await harness(DIR, compareFiles(spec));
+  await h.settle();
+  expect(h.drew).toEqual(["flowchart LR\n  P --> C"]);
+});
+
+test("headingsAsBold turns headings into bold lines, never inside a fence", () => {
+  expect(headingsAsBold("## Cause ##\ntext\n```\n# kept\n\n\n```\n#nohead")).toBe("**Cause**\n\ntext\n```\n# kept\n\n\n```\n#nohead");
+  // Its own block: a blank line before and after, never doubled.
+  expect(headingsAsBold("text\n## H\nmore")).toBe("text\n\n**H**\n\nmore");
+  expect(headingsAsBold("text\n\n## H\n\nmore")).toBe("text\n\n**H**\n\nmore");
+  expect(headingsAsBold("# C#\n##\n# a #")).toBe("**C#**\n\n##\n\n**a**");
+  // Linear time on a long run of spaces.
+  const t = performance.now();
+  headingsAsBold("# a" + " ".repeat(80000) + "x");
+  outline("# a" + " ".repeat(80000) + "x");
+  expect(performance.now() - t).toBeLessThan(1000); // the old regex took ~4 s here
+});
+
+test("in tabs, a restored or recommended pick shows its own candidate until a tab is opened", async () => {
+  const spec = structuredClone(COMPARE);
+  spec.decisions[0].options[1].recommended = true;
+  const h = await harness(DIR, compareFiles(spec));
+  sizeBody(h, 400);
+  h.view.slate.acceptRecommended();
+  expect(find(h.draw(), "ab:scroll:b")).toBeDefined();
+  await h.click("ab:tab:a");
+  expect(find(h.draw(), "ab:scroll:a")).toBeDefined();
 });
