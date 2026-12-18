@@ -62,6 +62,18 @@ impl GrantRefused {
     }
 }
 
+/// What [`NetworkLedger::revoke`] did with an answer whose allow was not written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Revoked {
+    /// The answer was a backer of a listed grant; the list is unchanged.
+    BackerDropped,
+    /// The listed grant passed to another answer for the same host, still listed.
+    HandedOver,
+    /// The host is no longer listed.
+    Removed,
+    NotFound,
+}
+
 /// Session grants the relay delivered, per child life, and what it needs to say whether a
 /// session's list can be known. In memory only: nothing here survives a relay restart.
 #[derive(Debug, Default)]
@@ -130,25 +142,36 @@ impl NetworkLedger {
 
     /// Takes back answer `approval_id` for the child `key`: its allow was never written to
     /// the requester. A listed grant with a backer passes to that backer and stays listed;
-    /// one with none is removed. True when the listed hosts changed.
-    pub fn revoke(&mut self, key: &ChildKey, approval_id: &str) -> bool {
-        let backers = self.backers.entry(key.clone()).or_default();
-        if let Some(i) = backers.iter().position(|(_, id)| id == approval_id) {
+    /// one with none is removed.
+    pub fn revoke(&mut self, key: &ChildKey, approval_id: &str) -> Revoked {
+        if let Some(backers) = self.backers.get_mut(key)
+            && let Some(i) = backers.iter().position(|(_, id)| id == approval_id)
+        {
             backers.remove(i);
-            return false;
+            return Revoked::BackerDropped;
         }
         let Some(list) = self.grants.get_mut(key) else {
-            return false;
+            return Revoked::NotFound;
         };
         let Some(i) = list.iter().position(|g| g.approval_id == approval_id) else {
-            return false;
+            return Revoked::NotFound;
         };
-        if let Some(j) = backers.iter().position(|(host, _)| *host == list[i].host) {
+        if let Some(backers) = self.backers.get_mut(key)
+            && let Some(j) = backers.iter().position(|(host, _)| *host == list[i].host)
+        {
             list[i].approval_id = backers.remove(j).1;
-            return false;
+            return Revoked::HandedOver;
         }
         list.remove(i);
-        true
+        Revoked::Removed
+    }
+
+    /// Answer `approval_id`'s allow was written. A backer is needed only while the listed
+    /// grant might still be taken back, so a delivered one is dropped; the list is unchanged.
+    pub fn delivered(&mut self, key: &ChildKey, approval_id: &str) {
+        if let Some(backers) = self.backers.get_mut(key) {
+            backers.retain(|(_, id)| id != approval_id);
+        }
     }
 
     /// An ask attributed to the child `key` reached the relay, so that child's sandbox proxy
@@ -368,21 +391,39 @@ mod tests {
         assert_eq!(l.grant(&key("pi-a", 1), Some(1), again), Ok(false));
         assert_eq!(l.grants_for(&key("pi-a", 1)).len(), 1);
         // Revoking the backer leaves the listed grant alone.
-        assert!(!l.revoke(&key("pi-a", 1), "eg_again"));
-        assert!(!l.revoke(&key("pi-a", 2), "eg_a.example"));
-        assert_eq!(l.grants_for(&key("pi-a", 1)).len(), 1);
-        assert!(l.revoke(&key("pi-a", 1), "eg_a.example"));
-        assert!(l.grants_for(&key("pi-a", 1)).is_empty());
-        // A listed grant whose allow failed passes to a backer that was delivered.
-        l.grant(&key("pi-a", 1), Some(1), grant("a.example")).unwrap();
-        let backer = SessionGrant {
-            approval_id: "eg_b".into(),
+        let k = key("pi-a", 1);
+        assert_eq!(l.revoke(&k, "eg_again"), Revoked::BackerDropped);
+        assert_eq!(l.revoke(&key("pi-a", 2), "eg_a.example"), Revoked::NotFound);
+        assert_eq!(l.grants_for(&k).len(), 1);
+        assert_eq!(l.revoke(&k, "eg_a.example"), Revoked::Removed);
+        assert!(l.grants_for(&k).is_empty());
+        let backer = |id: &str| SessionGrant {
+            approval_id: id.into(),
             ..grant("a.example")
         };
-        assert_eq!(l.grant(&key("pi-a", 1), Some(1), backer), Ok(false));
-        assert!(!l.revoke(&key("pi-a", 1), "eg_a.example"));
-        assert_eq!(l.grants_for(&key("pi-a", 1))[0].approval_id, "eg_b");
-        assert!(l.revoke(&key("pi-a", 1), "eg_b"));
+        // A listed grant whose allow failed passes to a backer, and on down the chain.
+        l.grant(&k, Some(1), grant("a.example")).unwrap();
+        assert_eq!(l.grant(&k, Some(1), backer("eg_b")), Ok(false));
+        assert_eq!(l.grant(&k, Some(1), backer("eg_c")), Ok(false));
+        assert_eq!(l.revoke(&k, "eg_a.example"), Revoked::HandedOver);
+        assert_eq!(l.grants_for(&k)[0].approval_id, "eg_b");
+        assert_eq!(l.revoke(&k, "eg_b"), Revoked::HandedOver);
+        assert_eq!(l.grants_for(&k)[0].approval_id, "eg_c");
+        assert_eq!(l.revoke(&k, "eg_c"), Revoked::Removed);
+        // A delivered backer is dropped, so a later failure of the listed one removes it.
+        l.grant(&k, Some(1), grant("a.example")).unwrap();
+        assert_eq!(l.grant(&k, Some(1), backer("eg_d")), Ok(false));
+        l.delivered(&k, "eg_d");
+        assert!(l.backers[&k].is_empty());
+        assert_eq!(l.revoke(&k, "eg_a.example"), Revoked::Removed);
+        // Ending the life drops its backers; a late revoke adds nothing back.
+        l.grant(&k, Some(1), grant("a.example")).unwrap();
+        assert_eq!(l.grant(&k, Some(1), backer("eg_e")), Ok(false));
+        l.end(&k);
+        assert!(!l.backers.contains_key(&k));
+        assert_eq!(l.revoke(&k, "eg_e"), Revoked::NotFound);
+        assert!(!l.backers.contains_key(&k));
+        l.ended.remove(&k);
         l.grant(&key("pi-a", 1), Some(1), grant("a.example")).unwrap();
         // A newer child is current: the old life's grant is refused.
         assert_eq!(

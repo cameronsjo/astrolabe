@@ -11,7 +11,7 @@ use crate::auth::{PaneAuthStore, PaneScope};
 use crate::backfill;
 use crate::egress::{deny_response, egress_operator_response, egress_request_to_needs_you};
 use crate::event_log::{EventBus, EventLog, LoggedEvent, ReplayWindow, emit_event as log_and_broadcast};
-use crate::network::{ChildKey, NetworkLedger, attribute_peer, session_entries};
+use crate::network::{ChildKey, NetworkLedger, Revoked, attribute_peer, session_entries};
 use crate::peer_auth::{self, ApproverPolicy, PeerIdentity, decide_approver};
 use crate::phase::Observed;
 use crate::runtime::{
@@ -2283,18 +2283,25 @@ async fn deliver_egress_answer<W: tokio::io::AsyncWrite + Unpin>(
     }
     let out = serde_json::to_string(resp)? + "\n";
     let written = write_half.write_all(out.as_bytes()).await;
-    if let (Err(e), Some(key)) = (&written, listed) {
-        let mut st = lock(state);
-        if st.network.revoke(&key, id) {
-            st.write_state_file();
-        }
-        eprintln!(
-            "[astrolabe-relay] session grant taken back: the allow was not delivered. ApprovalId: {}, SessionId: {}, Generation: {}, Error: {e}",
-            log_text(id),
-            key.0,
-            key.1
-        );
+    let Some(key) = listed else {
+        return written;
+    };
+    let mut st = lock(state);
+    let Err(e) = &written else {
+        st.network.delivered(&key, id);
+        return written;
+    };
+    let outcome = st.network.revoke(&key, id);
+    if matches!(outcome, Revoked::Removed | Revoked::HandedOver) {
+        st.write_state_file();
     }
+    eprintln!(
+        "[astrolabe-relay] session allow not delivered; answer taken back. ApprovalId: {}, SessionId: {}, Generation: {}, Grant: {outcome:?}, Error: {e}",
+        log_text(id),
+        key.0,
+        key.1
+    );
+    drop(st);
     written
 }
 
