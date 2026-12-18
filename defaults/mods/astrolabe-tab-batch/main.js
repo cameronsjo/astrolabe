@@ -15,7 +15,8 @@ const PICKS_KEY = "astrolabe.picked";
 const STEP_MS = 3000;
 const REMOTE_STEP_MS = 8000; // another machine's core answers slower
 const POLL_MS = 80;
-export const DIALOG = { width: 460, height: 400 };
+// Modal: a click beside the dialog would close it, and closing cancels a move part way.
+export const DIALOG = { width: 460, height: 400, modal: true };
 
 async function waitFor(cx, ok, ms = STEP_MS) {
   for (let left = ms; left > 0; left -= POLL_MS) {
@@ -82,9 +83,12 @@ export async function moveTabs(cx, batch, target, wait = waitFor) {
     const name = String(target.name ?? "").trim();
     run("space.new", { ...(name ? { name } : {}), ...(batch[0].folder ? { folder: batch[0].folder } : {}), machine: m ?? "" });
     let made = null;
+    // The space this call opened: new, on the machine, in the folder (and with the name) asked for,
+    // holding only its shell tab.
+    const ours = (s) => !before.has(s.id) && (s.machine ?? null) === m && (!batch[0].folder || s.folder === batch[0].folder) && (!name || s.name === name);
     const ok = await wait(cx, () => {
-      made = spaces().find((s) => !before.has(s.id) && (s.machine ?? null) === m) ?? null;
-      return Boolean(made && made.tabs.length > 0);
+      made = spaces().find(ours) ?? null;
+      return Boolean(made && made.tabs.length === 1);
     }, ms);
     if (!ok) return { error: "the new space didn't open" };
     space = made.id;
@@ -95,7 +99,9 @@ export async function moveTabs(cx, batch, target, wait = waitFor) {
   const here = () => batch.filter((b) => spaceOfTab(spaces(), b.id)?.id === space).length;
   await wait(cx, () => here() === batch.length, ms);
   const moved = here();
-  if (shell && moved > 0) run("tab.close", { id: shell, confirmed: true });
+  // The shell tab closes (ending its shell) only while it is still in the new space beside a
+  // moved tab, so a space someone else opened meanwhile never loses a tab of its own.
+  if (shell && moved > 0 && spaceOfTab(spaces(), shell)?.id === space) run("tab.close", { id: shell, confirmed: true });
   return { space, moved };
 }
 
@@ -155,7 +161,8 @@ export default class TabBatch extends View {
       } catch (err) {
         r = { error: String(err?.message ?? err) };
       }
-      setShared(PICKS_KEY, []);
+      // Picks stay after a failure, so the move can be tried again.
+      if (!r.error && r.moved > 0) setShared(PICKS_KEY, []);
       const where = spaces().find((s) => s.id === r.space);
       if (r.error) notify({ title: "Move tabs", body: `Stopped: ${r.error}.`, level: "error" });
       else if (r.moved < batch.length) notify({ title: "Move tabs", body: `Moved ${r.moved} of ${plural(batch.length, "tab")} to ${where?.name ?? "the space"}.`, level: "warning" });

@@ -7285,3 +7285,26 @@ test("astrolabe-tab-batch: moves to a space; a stalled move says how many landed
   // A target space that has closed meanwhile.
   expect(await c.moveTabs({}, c.batchOf(["t1"], closed.spaces(), []), { kind: "space", id: "zz" }, noWait)).toEqual({ error: "that space has closed" });
 });
+
+test("astrolabe-tab-batch: a space someone else opened meanwhile is never taken for the new one, nor loses a tab", async () => {
+  const w = batchWorld({ opens: false });
+  // Another space appears in another folder as the batch asks for its own: the batch waits for its
+  // own, which never comes, and moves and closes nothing.
+  const run = (name: string, args: any) => { w.run(name, args); if (name === "space.new") w.run("noop", {}); };
+  const sps = () => [...w.spaces(), { id: "x", name: "elsewhere", machine: null, folder: "/x", tabs: [{ id: "theirs" }] }];
+  const { batchOf, moveTabs } = await tabBatch({ run, spaces: sps });
+  expect(await moveTabs({}, batchOf(["t1"], sps(), []), { kind: "new", name: "" }, noWait)).toEqual({ error: "the new space didn't open" });
+  expect(w.ran.map((r) => r[0])).not.toContain("tab.close");
+  expect(w.ran.map((r) => r[0])).not.toContain("tab.move_to_space");
+});
+
+test("astrolabe-agents: ⇧-click after the picks were cleared starts a new run instead of reaching back", async () => {
+  const scene = await treeScene({ folded: [] });
+  const cx = { stop_propagation() {}, notify() {} };
+  const at = (nodes: any[], id: string) => nodes.find((n) => n.id === id);
+  at(scene.nodes, "grp-tA").handlers.on_click({ modifiers: { platform: true } }, cx);
+  scene.written["astrolabe.picked"] = []; // Esc, a plain click or a finished move
+  const again = scene.redraw();
+  at(again.nodes, "grp-tO").handlers.on_click({ modifiers: { shift: true } }, cx);
+  expect(scene.written["astrolabe.picked"]).toEqual(["tO"]);
+});

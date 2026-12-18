@@ -488,7 +488,9 @@ export default class Agents extends View {
       const m = e?.modifiers ?? {};
       if ((m.platform || m.shift) && tab) {
         cx?.stop_propagation?.();
-        const next = clickPicks(picks, this.anchor, pickOrder, tab, { range: m.shift === true && m.platform !== true, same: (id) => !foreign(id) });
+        // A ⇧-click runs only from an anchor that is still picked (cleared picks leave none).
+        const anchor = picks.includes(this.anchor) ? this.anchor : null;
+        const next = clickPicks(picks, anchor, pickOrder, tab, { range: m.shift === true && m.platform !== true, same: (id) => !foreign(id) });
         this.anchor = next.anchor;
         setPicks(next.picks);
         this.keyFocus?.focus();
