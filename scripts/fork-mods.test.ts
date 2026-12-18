@@ -7353,6 +7353,11 @@ test("astrolabe-tab-batch: Close asks for a second press before it ends anything
   // A second press within 0.3 s (a double-click) doesn't count.
   view.pickMenu(close, cx);
   expect(ran).toEqual([]);
+  // A change in the tabs meanwhile arms afresh instead of closing.
+  view.armed -= 500;
+  view.armedFor = "t1 t9";
+  view.pickMenu(close, cx);
+  expect(ran).toEqual([]);
   view.armed -= 500;
   view.pickMenu(close, cx);
   expect(ran).toEqual([["tab.close", { id: "t1", confirmed: true }]]);

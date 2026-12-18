@@ -265,9 +265,13 @@ export default class TabBatch extends View {
             .text_color(tone)
             .when(i === this.at && !it.off && !hot, (el) => el.bg(t.selected))
             .when(hot, (el) => el.bg(fill).font_semibold()) // armed: a red fill
-            .when(!it.off, (el) => el.hover(lift(t)).active(sink).on_click((_e, cx) => this.pickMenu(it, cx)))
+            .when(!it.off, (el) => el.hover(lift(t)).active(sink).on_click((e, cx) => {
+              // A double- or triple-click's later clicks are one gesture, never Close's second press.
+              if (it.act === "close" && (e?.click_count ?? 1) > 1) return;
+              this.pickMenu(it, cx);
+            }))
             .child(svg(`mods/workspace-chrome/${it.icon}.svg`).size(14).flex_none().text_color(it.off ? t.dim : it.danger ? t.blocked : t.muted))
-            .child(div().flex_1().truncate().child(hot ? "Click again to close" : it.label))
+            .child(div().flex_1().truncate().child(hot ? "Press again to close" : it.label))
             .when(Boolean(it.off || it.note), (el) => el.child(div().flex_none().text_color(it.danger ? t.blocked : t.dim).child(it.off || it.note))));
       }));
   }
