@@ -104,3 +104,34 @@ export async function scanAll(dirs, read, last, now, seen) {
   for (const key of [...seen.keys()]) if (!out.has(key.slice(key.indexOf("@") + 1))) seen.delete(key);
   return out;
 }
+
+// The items waiting on the person, as the agents mod's needs-you pane lists them where the Asks
+// panel isn't on the layout (agents/fork.js openReviews, kept in step by a test). Rows from
+// shared "astrolabe.reviews" are checked again by the Asks panel's reviewRows rules.
+const PANE_ID = /^[a-z0-9-]{1,64}$/; // review.rs is_id
+// Hidden characters, as the Asks panel's clean() and review.rs hidden() list them.
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2028\u2029\u2800\u3164\uffa0\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+// Stricter than the Asks panel's ADDRESS: no "/", since another machine's terminal can't be focused here.
+const PANE_ADDRESS = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/; // a terminal on this computer
+const absolute = (p) => typeof p === "string" && p.startsWith("/") && !/^\/[\\/]/.test(p) && p.length <= 4096 && !p.split(/[\\/]/).includes("..");
+const REVIEW_LABELS = { plan: "Plan", slate: "Questions", findings: "Findings", risk: "Risk", handoff: "Handoff" };
+export function paneReviews(value) {
+  const out = [];
+  const seen = new Set();
+  for (const o of Array.isArray(value?.rows) ? value.rows : []) {
+    if (out.length >= MAX_ROWS) break;
+    if (!o || o.state !== "open" || !absolute(o.dir) || !PANE_ID.test(String(o.id ?? "")) || !Object.hasOwn(REVIEW_LABELS, o.kind)) continue;
+    const key = `review:${o.id}@${o.dir}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      key, dir: o.dir, id: o.id, kind: o.kind,
+      title: typeof o.title === "string" ? o.title.replace(HIDDEN, " ").replace(/\s+/g, " ").trim().slice(0, 120) : "",
+      file: absolute(o.file) ? o.file : null,
+      terminal: PANE_ADDRESS.test(String(o.terminal ?? "")) ? o.terminal : null,
+      blocking: o.urgency === "blocking",
+      raisedMs: Number.isFinite(o.raisedMs) && o.raisedMs > 0 ? o.raisedMs : null,
+    });
+  }
+  return out;
+}

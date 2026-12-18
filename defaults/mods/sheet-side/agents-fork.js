@@ -27,8 +27,8 @@
 // space header is above it.
 
 import { div } from "gpui-kit";
-import { h_flex } from "gpui-base";
-import { props, run, shared } from "herdr";
+import { h_flex, v_flex } from "gpui-base";
+import { agents, layout, props, run, shared } from "herdr";
 import { approvalCard } from "herdr-native";
 
 export const FORK_SORTS = [
@@ -75,6 +75,84 @@ export function approvalGroup() {
 
 // One approval's row: the app's own card, named by id and nothing else.
 export const approvalRow = (m) => div().id(`ny-${m.id}`).w_full().min_w(0).flex_none().py(2).child(approvalCard(m.id));
+
+// FORK(review-items): review items waiting on the person (docs/fork/review-items.md), as a group
+// above the agents in the needs-you pane and panel, on a layout without the Asks panel (which
+// lists them there). Rows come from shared "astrolabe.reviews", which any mod can write, so each is
+// checked again: the rules of astrolabe-needs-you's paneReviews, which counts them (a test keeps
+// the two in step). This pane opens an item's file; it writes no answer.
+const REVIEW_KINDS = { plan: "Plan", slate: "Questions", findings: "Findings", risk: "Risk", handoff: "Handoff" };
+const REVIEW_ID = /^[a-z0-9-]{1,64}$/;
+const REVIEW_TERMINAL = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/;
+const REVIEW_HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2028\u2029\u2800\u3164\uffa0\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+const reviewPath = (p) => typeof p === "string" && p.startsWith("/") && !/^\/[\\/]/.test(p) && p.length <= 4096 && !p.split(/[\\/]/).includes("..");
+export function openReviews(value) {
+  const out = [];
+  const seen = new Set();
+  for (const o of Array.isArray(value?.rows) ? value.rows : []) {
+    if (out.length >= 64) break;
+    if (!o || o.state !== "open" || !reviewPath(o.dir) || !REVIEW_ID.test(String(o.id ?? "")) || !Object.hasOwn(REVIEW_KINDS, o.kind)) continue;
+    const key = `review:${o.id}@${o.dir}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const title = typeof o.title === "string" ? Array.from(o.title.replace(REVIEW_HIDDEN, " ").replace(/\s+/g, " ").trim()).slice(0, 120).join("") : "";
+    out.push({
+      address: key, key, dir: o.dir, id: o.id, kind: o.kind, title: title || o.id, status: "blocked",
+      file: reviewPath(o.file) ? o.file : null,
+      terminal: REVIEW_TERMINAL.test(String(o.terminal ?? "")) ? o.terminal : null,
+      blocking: o.urgency === "blocking",
+      raisedMs: Number.isFinite(o.raisedMs) && o.raisedMs > 0 ? o.raisedMs : null,
+    });
+  }
+  return out;
+}
+
+// The Asks panel is on this layout (astrolabe): it lists the items, so this pane doesn't.
+function asksOnLayout(node) {
+  if (!node || typeof node !== "object") return false;
+  if ((node.id === "asks" || node.id === "asks-dock") && node.content?.mod === "astrolabe-asks") return true;
+  return (Array.isArray(node.children) ? node.children : []).some(asksOnLayout);
+}
+
+// The pane's Review items group (header(g) draws it like any section), or null when none wait.
+export function reviewGroup() {
+  if (asksOnLayout(layout())) return null;
+  const members = openReviews(shared("astrolabe.reviews"));
+  return members.length ? { id: "sec-reviews", label: "Review items", status: "blocked", members } : null;
+}
+
+const waited = (ms) => {
+  const m = Math.max(0, Math.floor((Number(ms) || 0) / 60000));
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  return h < 48 ? `${h} h` : `${Math.floor(h / 24)} d`;
+};
+
+// Opens an item's file in the Doc pane beside its session's pane, drawn untrusted (images, raw
+// HTML and diagrams off), naming the item by review_dir and review_id.
+export function openReview(m) {
+  const a = m.terminal ? agents().find((x) => x.address === m.terminal) : null;
+  run("pane.split", { direction: "right", ...(a?.pane ? { pane: a.pane } : {}), mod: "astrolabe-doc", props: { file: m.file, untrusted: true, review_dir: m.dir, review_id: m.id, ...(a ? { agent: m.terminal } : {}) } });
+}
+
+// One item's card: kind, title, how long it waited, then Review and Jump to terminal.
+export function reviewRow(m, t, now = Date.now()) {
+  const detail = [m.blocking ? "the session waits for this" : "", m.raisedMs ? waited(now - m.raisedMs) : ""].filter(Boolean).join(" · ");
+  const button = (id, label, primary, click) => h_flex().id(id).flex_none().h(24).px(8).rounded(6).items_center().text_size(11).font_medium().cursor_pointer()
+    .when(primary, (el) => el.bg(t.accent).text_color(t.accent_foreground ?? t.background))
+    .when(!primary, (el) => el.bg(t.raised ?? t.surface).border_1().border_color(t.border).text_color(t.foreground))
+    .on_click(click).child(label);
+  return div().id(`ny-${m.key}`).w_full().min_w(0).flex_none().py(2).child(
+    v_flex().w_full().min_w(0).overflow_hidden().px(12).py(8).gap(6).rounded(8).bg(t.surface).border_1().border_color(m.blocking ? t.accent + "40" : t.border)
+      .child(h_flex().w_full().min_w(0).gap(8).items_center()
+        .child(div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child(REVIEW_KINDS[m.kind]))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(t.foreground).tooltip(m.title).child(m.title)))
+      .when(Boolean(detail), (el) => el.child(div().w_full().min_w(0).truncate().text_size(11).text_color(t.dim).child(detail)))
+      .child(h_flex().w_full().min_w(0).gap(8).items_center()
+        .when(Boolean(m.file), (el) => el.child(button(`ny-review-${m.key}`, m.kind === "plan" ? "Review plan" : "Review", true, () => openReview(m))))
+        .when(Boolean(m.terminal), (el) => el.child(button(`ny-review-jump-${m.key}`, "Jump to terminal", false, () => run("pane.focus", { terminal: m.terminal }))))));
+}
 
 // The sort menu's height for upstream's sorts plus these (31 per entry).
 export const menuHeight = (upstream) => upstream + 31 * FORK_SORTS.length;

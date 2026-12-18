@@ -16,7 +16,7 @@ import { approvalCard } from "herdr-native";
 import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, reviewItems, run, setBadge, setShared, shared, terminals, theme, watchFolder } from "herdr";
 import { TEXT, RADIUS, lift, sink, dim, dimMore } from "./tokens.js";
 // FORK(review-items): the review items sessions raised (reviews.js).
-import { MAX_ROWS, openCount, reviewDirs, scanAll, sortRows } from "./reviews.js";
+import { MAX_ROWS, paneReviews, reviewDirs, scanAll, sortRows } from "./reviews.js";
 
 const KIND_LABELS = {
   tool: "Tool",
@@ -462,8 +462,10 @@ export default class NeedsYou extends View {
     // on the astrolabe layout, the Asks panel's forgectl rows. Asks draws the same sum.
     const waiting = waitingAgents(items);
     // The asks count is the Asks copy's last poll; this tick republishes it within 2 s.
-    // FORK(review-items): plus the review items waiting on the person, where the Asks panel lists them.
-    const reviewsHere = typeof layout === "function" && asksShown(layout()) ? openCount(this.reviews) : 0;
+    // FORK(review-items): plus the review items waiting on the person: the Asks panel lists them,
+    // or, on a layout without it, the agents mod's needs-you pane (agents/fork.js reviewGroup).
+    // Counted as that pane lists them: checked the same way.
+    const reviewsHere = paneReviews({ rows: this.reviews }).length;
     const count = items.length + reviewsHere + (unreadable ? 1 : 0) + asksCount(typeof shared === "function" ? shared("astrolabe.asks") : null, typeof layout === "function" ? layout() : null);
     const waitKey = JSON.stringify(waiting);
     if (this.published && this.published.count === count && this.published.raw === this.raw && this.published.unreadable === unreadable && this.published.waitKey === waitKey) return;
@@ -533,7 +535,7 @@ export default class NeedsYou extends View {
   // prompt, the person's next Enter answers that prompt.
   jumpToOldest(cx) {
     // Forms are listed in Asks too.
-    const relay = dedupeNeedsYou(this.current()?.needsYou, this.current()?.forms, []).length > 0 || this.unreadable() || (asksShown(layout()) && openCount(this.reviews) > 0); // FORK(review-items)
+    const relay = dedupeNeedsYou(this.current()?.needsYou, this.current()?.forms, []).length > 0 || this.unreadable() || paneReviews({ rows: this.reviews }).length > 0; // FORK(review-items)
     if (relay) {
       if (asksShown(layout())) return run("astrolabe-asks.show", {});
       return this.openPane(cx);
