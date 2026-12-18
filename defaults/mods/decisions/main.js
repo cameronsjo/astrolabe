@@ -6,7 +6,7 @@
 //   herdr-app do pane.split '{"direction":"right","mod":"decisions","props":{"dir":"<slate folder>"}}'
 // It reads <dir>/slate.json. Send writes <dir>/response.json, the same file the dashboard's
 // server writes; the script sees it, appends the ledger line and closes the pane.
-// "Close without sending", closing the pane, or a slate the pane can't show writes
+// "Close without sending", closing the pane, or a slate the pane can't show writes (on a slate folder)
 // <dir>/closed.json instead. Both carry props().run, the script's per-run nonce, so a
 // pane left over from an earlier run can never answer this one. Keys (when no field has the
 // keyboard): a-h pick, t Tie on a compare card, n or right next, p or left back, s skip, r take the recommended
@@ -71,8 +71,10 @@ export default class Decisions extends View {
       this.error = "This pane was opened on a review item it can't read.";
     } else if (this.item) {
       this.dir = `${this.item.dir}/${this.item.id}`;
+      // A stand-in so the run checks pass: never written, the app stamps the item's own run.
       this.run = "item";
-      this.draftKey = `draft:review:${this.dir}`;
+      // The draft key gets the file's hash once it is read: picks never fill in another version.
+      this.draftKey = null;
       this.phase = "loading";
     } else {
       this.run = typeof props()?.run === "string" && RUN.test(props().run) ? props().run : null;
@@ -166,6 +168,7 @@ export default class Decisions extends View {
       const parsed = parseSlate(json);
       if (!parsed.ok) return this.fail(`The slate can't be shown: ${parsed.error}.`, cx);
       this.sha = f.sha;
+      this.draftKey = `draft:review:${this.dir}:${f.sha}`;
       this.slate = new Slate(parsed.spec, this.dir);
       try { this.slate.restore(JSON.parse(localStorage.getItem(this.draftKey) ?? "null")); } catch { /* no draft */ }
       this.phase = "open";

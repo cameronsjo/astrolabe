@@ -257,6 +257,8 @@ test("a review item: read with reviewFile, Send answers the item bound to the ha
   expect(h.reads).toEqual([`review:${ITEM.review_dir}/${ITEM.review_id}`]);
   expect(textOf(h.draw())).toContain("Which database?");
   h.press("b");
+  // The draft is the file version's: another version of the slate starts blank.
+  expect([...h.store.keys()]).toEqual([`draft:review:${ITEM.review_dir}/${ITEM.review_id}:${"f".repeat(64)}`]);
   h.view.slate.goTo(3);
   await h.click("send");
   expect(h.writes).toEqual([]);
@@ -290,7 +292,7 @@ test("a review item the app refuses: Send says so, and nothing else is written",
 });
 
 test("a review item the pane can't read, or a slate it can't show, leaves the item open", async () => {
-  for (const item of [{ review_dir: "relative", review_id: "slate-1" }, { review_dir: "/a/../b", review_id: "slate-1" }, { review_dir: "/r", review_id: "Bad_Id" }, { review_dir: "/r" }]) {
+  for (const item of [{ review_dir: "relative", review_id: "slate-1" }, { review_dir: "/a/../b", review_id: "slate-1" }, { review_dir: "/r", review_id: "Bad_Id" }, { review_dir: "/r" }, { review_dir: "//host/share", review_id: "slate-1" }, { review_dir: "/\\host", review_id: "slate-1" }]) {
     const h = await harness(undefined, {}, { item });
     expect(textOf(h.draw())).toContain("review item it can't read");
     expect(h.reads).toEqual([]);
