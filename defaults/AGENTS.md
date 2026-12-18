@@ -1395,6 +1395,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   keeps running (the toast's Undo keeps it again; a mod or browser pane just closes), and
   `"cmd-shift-t": "mod.open:parked"` lists parked terminals to give one a pane again; End on the
   selected row (or Backspace), pressed twice, ends it with `terminal.kill`. No keys are bound by default.
+<!-- FORK(tab-batch): moving several tabs at once. -->
+- Move several tabs: in the astrolabe sidebar, ⌘-click rows (⇧-click for a run) and right-click
+  one for Move to new space… or Move to space… (`astrolabe-tab-batch`); each row moves its whole
+  tab. The picked tab ids are in shared `astrolabe.picked`.
 <!-- FORK(astrolabe-capture): the Capture box, in one block. -->
 - Capture a thought: `mod.open:astrolabe-capture` (`cmd-shift-k` on macOS, `ctrl-shift-i`
   elsewhere, in a new or unedited `keys.json`; also in the palette) opens a box that files one
