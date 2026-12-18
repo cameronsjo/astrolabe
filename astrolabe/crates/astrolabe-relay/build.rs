@@ -21,14 +21,13 @@ fn main() {
         .unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=ASTROLABE_RELAY_REV={rev}");
     println!("cargo:rerun-if-changed=build.rs");
-    // Rebuild when the checkout moves to another commit.
-    if let Some(dir) = git(&["rev-parse", "--absolute-git-dir"]) {
-        let head = Path::new(&dir).join("HEAD");
-        println!("cargo:rerun-if-changed={}", head.display());
-        if let Some(name) = git(&["symbolic-ref", "-q", "HEAD"]) {
-            let reference = Path::new(&dir).join(name);
-            if reference.exists() {
-                println!("cargo:rerun-if-changed={}", reference.display());
+    // Rebuild when the checkout moves to another commit. `--git-path` resolves the common dir
+    // in a linked worktree; a branch ref may be a loose file under refs/heads (watched as a
+    // directory, since a commit renames a new file into it) or a line in packed-refs.
+    for path in ["HEAD", "packed-refs", "refs/heads"] {
+        if let Some(found) = git(&["rev-parse", "--path-format=absolute", "--git-path", path]) {
+            if Path::new(&found).exists() {
+                println!("cargo:rerun-if-changed={found}");
             }
         }
     }
