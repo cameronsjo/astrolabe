@@ -508,7 +508,7 @@ export default class Agents extends View {
     // A picked row: the accent's faint fill, and a check where its project mark would be.
     const pickFill = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}1f` : t.selected);
     const pickCheck = () => h_flex().size(14).flex_none().items_center().justify_center().rounded(RADIUS.mark).bg(t.accent).text_color(t.chrome)
-      .child(svg("mods/workspace-chrome/check.svg").size(10).flex_none());
+      .child(svg("mods/workspace-chrome/check.svg").size(10).flex_none().text_color(t.chrome));
     const agentTitles = new Map(all.map((x) => [x.address, typeof x?.labels?.["agent-title"] === "string" ? x.labels["agent-title"].trim() : ""]));
     // Tabs named like their program on purpose (name-sync's list; display only, any mod can write it).
     const keptRaw = shared("name-sync.kept");
