@@ -124,7 +124,7 @@ function field() {
     fire(ev: string, cx: any) { handlers[ev]?.({}, cx); }, node: element() };
 }
 
-async function harness(dir: unknown, files: Record<string, string | null>, opts: { holdRead?: boolean; failRead?: boolean; holdWrite?: boolean; failWrite?: boolean; store?: Map<string, string>; run?: string | null; mermaid?: (source: string) => Promise<string>; colors?: { accent: string } } = {}) {
+async function harness(dir: unknown, files: Record<string, string | null>, opts: { holdRead?: boolean; failRead?: boolean; holdWrite?: boolean; failWrite?: boolean; store?: Map<string, string>; run?: string | null; mermaid?: (source: string) => Promise<string>; colors?: { accent: string }; item?: Record<string, unknown>; itemText?: string; failAnswer?: boolean } = {}) {
   let release = () => {};
   let releaseWrite = () => {};
   const writeGate = opts.holdWrite ? new Promise<void>((r) => { releaseWrite = r; }) : Promise.resolve();
@@ -136,10 +136,13 @@ async function harness(dir: unknown, files: Record<string, string | null>, opts:
   const pending: Promise<unknown>[] = [];
   const ran: [string, unknown][] = [];
   const drew: string[] = [];
+  const answers: unknown[][] = [];
   const herdr = {
+    reviewFile: async (d: string, id: string) => { reads.push(`review:${d}/${id}`); await gate; if (opts.failRead) throw new Error("read failed"); return { text: opts.itemText ?? JSON.stringify(SPEC), sha: "f".repeat(64) }; },
+    reviewAnswer: async (...args: unknown[]) => { if (opts.failAnswer) throw new Error("the item is not open"); answers.push(args); return null; },
     mermaidSvg: async (source: string) => { drew.push(source); return opts.mermaid ? opts.mermaid(source) : "<svg/>"; },
     run: (name: string, args: unknown) => { ran.push([name, args]); },
-    props: () => (dir === undefined ? { pane: "p1" } : { dir, ...(opts.run === null ? {} : { run: opts.run ?? "run-1" }) }),
+    props: () => (opts.item ? opts.item : dir === undefined ? { pane: "p1" } : { dir, ...(opts.run === null ? {} : { run: opts.run ?? "run-1" }) }),
     readTextFile: async (p: string) => { reads.push(p); await gate; if (opts.failRead) throw new Error("read failed"); return files[p] ?? null; },
     writeTextFile: async (p: string, text: string, expected: string | null) => {
       await writeGate;
@@ -179,7 +182,7 @@ async function harness(dir: unknown, files: Record<string, string | null>, opts:
   const press = (key: string) => draw().key?.({ key, modifiers: {} }, cx);
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); };
   const tick = () => ticks.forEach((fn) => fn(cx));
-  return { view, cx, draw, click, press, reads, writes, store, fields, files, ran, drew, settle, tick, release: () => release(), releaseWrite: () => releaseWrite() };
+  return { view, cx, draw, click, press, reads, writes, answers, store, fields, files, ran, drew, settle, tick, release: () => release(), releaseWrite: () => releaseWrite() };
 }
 
 const files = () => ({ [`${DIR}/slate.json`]: JSON.stringify(SPEC), [`${DIR}/response.json`]: null as string | null });
@@ -244,6 +247,58 @@ test("close without sending writes the closed marker, not a response", async () 
   expect(h.writes.map((w) => w[0])).toEqual([`${DIR}/closed.json`]);
   expect(JSON.parse(h.writes[0][1]).run).toBe("run-1");
   expect(textOf(h.draw())).toContain("Closed without sending");
+});
+
+// FORK(review-items): opened on a review item, the pane reads the item's file and answers through the app.
+const ITEM = { review_dir: "/tmp/u/herdr-bridge/review/s-0123456789abcdef", review_id: "slate-1" };
+
+test("a review item: read with reviewFile, Send answers the item bound to the hash drawn, and writes no file itself", async () => {
+  const h = await harness(undefined, {}, { item: ITEM });
+  expect(h.reads).toEqual([`review:${ITEM.review_dir}/${ITEM.review_id}`]);
+  expect(textOf(h.draw())).toContain("Which database?");
+  h.press("b");
+  h.view.slate.goTo(3);
+  await h.click("send");
+  expect(h.writes).toEqual([]);
+  expect(h.answers.length).toBe(1);
+  const [d, id, file, fields, options] = h.answers[0] as [string, string, string, any, any];
+  expect([d, id, file]).toEqual([ITEM.review_dir, ITEM.review_id, "response"]);
+  expect(fields.choice).toBe("answer");
+  expect(fields.slate.decisions[0].choice).toBe("lite");
+  expect(options).toEqual({ waiting: true, sha: "f".repeat(64) });
+  expect(textOf(h.draw())).toContain("Sent");
+});
+
+test("a review item: Close without sending closes it as dismissed; closing the pane leaves it open", async () => {
+  const h = await harness(undefined, {}, { item: { ...ITEM, review_waiting: false } });
+  await h.view.close(h.cx);
+  expect(h.answers).toEqual([]);
+  const g = await harness(undefined, {}, { item: ITEM });
+  g.view.slate.goTo(3);
+  await g.click("set-aside");
+  expect(g.answers).toEqual([[ITEM.review_dir, ITEM.review_id, "closed", { reason: "dismissed" }, { waiting: true }]]);
+  expect(g.writes).toEqual([]);
+  expect(textOf(g.draw())).toContain("Closed without sending");
+});
+
+test("a review item the app refuses: Send says so, and nothing else is written", async () => {
+  const h = await harness(undefined, {}, { item: ITEM, failAnswer: true });
+  h.view.slate.goTo(3);
+  await h.click("send");
+  expect(h.writes).toEqual([]);
+  expect(textOf(h.draw())).toContain("the item is not open");
+});
+
+test("a review item the pane can't read, or a slate it can't show, leaves the item open", async () => {
+  for (const item of [{ review_dir: "relative", review_id: "slate-1" }, { review_dir: "/a/../b", review_id: "slate-1" }, { review_dir: "/r", review_id: "Bad_Id" }, { review_dir: "/r" }]) {
+    const h = await harness(undefined, {}, { item });
+    expect(textOf(h.draw())).toContain("review item it can't read");
+    expect(h.reads).toEqual([]);
+  }
+  const bad = await harness(undefined, {}, { item: ITEM, itemText: "not json" });
+  expect(textOf(bad.draw())).toContain("isn't valid JSON");
+  expect(bad.answers).toEqual([]);
+  expect(bad.writes).toEqual([]);
 });
 
 test("the draft survives a reload of the pane", async () => {

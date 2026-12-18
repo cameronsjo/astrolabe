@@ -215,6 +215,16 @@ export function parseDir(dir) {
     return null;
   return dir.replace(/\/$/, "");
 }
+// FORK(review-items): a review item (docs/fork/review-items.md): its folder, an absolute path with no "..", and its id.
+const REVIEW_ID = /^[a-z0-9-]{1,64}$/;
+const reviewPath = (p) => typeof p === "string" && p.startsWith("/") && !/^\/[\\/]/.test(p) && p.length <= 4096 && !p.split(/[\\/]/).includes("..");
+/** The item this pane answers, from its props, or null when it was opened on a slate folder. */
+export function reviewItemOf(p) {
+  if (!p || (p.review_dir === undefined && p.review_id === undefined)) return null;
+  if (!reviewPath(p.review_dir) || typeof p.review_id !== "string" || !REVIEW_ID.test(p.review_id)) return { bad: true };
+  return { dir: p.review_dir.replace(/\/+$/, ""), id: p.review_id, waiting: p.review_waiting !== false };
+}
+
 export function slateName(dir) {
   const parts = dir.split(/[\\/]+/).filter((p) => p !== "");
   return parts[parts.length - 1] ?? "pane";
