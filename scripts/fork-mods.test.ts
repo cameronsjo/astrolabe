@@ -7235,7 +7235,7 @@ function batchWorld({ moves = true, opens = true } = {}) {
   ];
   const run = (name: string, args: any) => {
     ran.push([name, args]);
-    if (name === "space.new" && opens) sps = [...sps, { id: "n", name: args.name ?? "w", machine: args.machine || null, folder: args.folder, tabs: [{ id: "shell" }] }];
+    if (name === "space.new" && opens) sps = [...sps, { id: "n", name: args.name ?? "w", machine: args.machine || null, folder: args.folder, tabs: [{ id: "shell", name: args.tab ?? "1" }] }];
     if (name === "tab.move_to_space" && moves) {
       const tab = sps.flatMap((s) => s.tabs).find((c) => c.id === args.id);
       sps = sps.map((s) => ({ ...s, tabs: s.tabs.filter((c: any) => c.id !== args.id) })).filter((s) => s.tabs.length > 0 || s.id === args.space);
@@ -7254,7 +7254,7 @@ test("astrolabe-tab-batch: moves the tabs to a new named space in the first tab'
   const batch = batchOf(["t1", "t2"], w.spaces(), []);
   expect(await moveTabs({}, batch, { kind: "new", name: "  Burn-down  " }, noWait)).toEqual({ space: "n", moved: 2 });
   expect(w.ran).toEqual([
-    ["space.new", { name: "Burn-down", folder: "/w", machine: "" }],
+    ["space.new", { name: "Burn-down", folder: "/w", tab: expect.stringMatching(/^moving /), machine: "" }],
     ["tab.move_to_space", { space: "n", id: "t1" }],
     ["tab.move_to_space", { space: "n", id: "t2" }],
     ["tab.close", { id: "shell", confirmed: true }],
@@ -7264,7 +7264,7 @@ test("astrolabe-tab-batch: moves the tabs to a new named space in the first tab'
   const w2 = batchWorld();
   const m2 = await tabBatch({ run: w2.run, spaces: w2.spaces });
   await m2.moveTabs({}, m2.batchOf(["t3"], w2.spaces(), []), { kind: "new", name: " " }, noWait);
-  expect(w2.ran[0]).toEqual(["space.new", { folder: "/i", machine: "" }]);
+  expect(w2.ran[0]).toEqual(["space.new", { folder: "/i", tab: expect.stringMatching(/^moving /), machine: "" }]);
 });
 
 test("astrolabe-tab-batch: moves to a space; a stalled move says how many landed and keeps the shell tab when none did", async () => {
@@ -7286,16 +7286,18 @@ test("astrolabe-tab-batch: moves to a space; a stalled move says how many landed
   expect(await c.moveTabs({}, c.batchOf(["t1"], closed.spaces(), []), { kind: "space", id: "zz" }, noWait)).toEqual({ error: "that space has closed" });
 });
 
-test("astrolabe-tab-batch: a space someone else opened meanwhile is never taken for the new one, nor loses a tab", async () => {
+test("astrolabe-tab-batch: a space someone else opens in the same folder meanwhile is never taken for the new one, nor loses a tab", async () => {
   const w = batchWorld({ opens: false });
-  // Another space appears in another folder as the batch asks for its own: the batch waits for its
-  // own, which never comes, and moves and closes nothing.
-  const run = (name: string, args: any) => { w.run(name, args); if (name === "space.new") w.run("noop", {}); };
-  const sps = () => [...w.spaces(), { id: "x", name: "elsewhere", machine: null, folder: "/x", tabs: [{ id: "theirs" }] }];
+  // As the batch asks for its space, another one-tab space opens in the same folder, with no name.
+  let other: any = null;
+  const run = (name: string, args: any) => {
+    w.run(name, args);
+    if (name === "space.new") other = { id: "x", name: "w", machine: null, folder: args.folder, tabs: [{ id: "theirs", name: "1" }] };
+  };
+  const sps = () => (other ? [...w.spaces(), other] : w.spaces());
   const { batchOf, moveTabs } = await tabBatch({ run, spaces: sps });
   expect(await moveTabs({}, batchOf(["t1"], sps(), []), { kind: "new", name: "" }, noWait)).toEqual({ error: "the new space didn't open" });
-  expect(w.ran.map((r) => r[0])).not.toContain("tab.close");
-  expect(w.ran.map((r) => r[0])).not.toContain("tab.move_to_space");
+  expect(w.ran.map((r) => r[0])).toEqual(["space.new"]);
 });
 
 test("astrolabe-agents: ⇧-click after the picks were cleared starts a new run instead of reaching back", async () => {

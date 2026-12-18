@@ -81,14 +81,15 @@ export async function moveTabs(cx, batch, target, wait = waitFor) {
   if (target.kind === "new") {
     const before = new Set(spaces().map((s) => s.id));
     const name = String(target.name ?? "").trim();
-    run("space.new", { ...(name ? { name } : {}), ...(batch[0].folder ? { folder: batch[0].folder } : {}), machine: m ?? "" });
+    // Its first tab gets a one-off name, so the wait below finds this space and no other.
+    const mark = `moving ${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    run("space.new", { ...(name ? { name } : {}), ...(batch[0].folder ? { folder: batch[0].folder } : {}), tab: mark, machine: m ?? "" });
     let made = null;
-    // The space this call opened: new, on the machine, in the folder (and with the name) asked for,
-    // holding only its shell tab.
-    const ours = (s) => !before.has(s.id) && (s.machine ?? null) === m && (!batch[0].folder || s.folder === batch[0].folder) && (!name || s.name === name);
+    // The space this call opened: new, on the machine, holding only its shell tab, named `mark`.
+    const ours = (s) => !before.has(s.id) && (s.machine ?? null) === m && s.tabs.length === 1 && s.tabs[0]?.name === mark;
     const ok = await wait(cx, () => {
       made = spaces().find(ours) ?? null;
-      return Boolean(made && made.tabs.length === 1);
+      return Boolean(made);
     }, ms);
     if (!ok) return { error: "the new space didn't open" };
     space = made.id;
@@ -99,8 +100,8 @@ export async function moveTabs(cx, batch, target, wait = waitFor) {
   const here = () => batch.filter((b) => spaceOfTab(spaces(), b.id)?.id === space).length;
   await wait(cx, () => here() === batch.length, ms);
   const moved = here();
-  // The shell tab closes (ending its shell) only while it is still in the new space beside a
-  // moved tab, so a space someone else opened meanwhile never loses a tab of its own.
+  // The shell tab (found by its one-off name) closes, ending its shell, only while it is still in
+  // the new space beside a moved tab.
   if (shell && moved > 0 && spaceOfTab(spaces(), shell)?.id === space) run("tab.close", { id: shell, confirmed: true });
   return { space, moved };
 }
