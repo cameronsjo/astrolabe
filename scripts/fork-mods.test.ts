@@ -6835,6 +6835,26 @@ test("auto-sort's off switch stops it, and preview moves nothing", async () => {
   await expect(s.mod.command("sort")).rejects.toThrow("use preview, on or off");
 });
 
+test("auto-sort moves nothing once turned off while it read files (#440)", async () => {
+  const world: any = sortWorld();
+  // Off arrives during the reads of the look that would move it.
+  world.read = async (path: string) => {
+    if (world.now > 3000 && !world.switched) {
+      world.switched = true;
+      await s.mod.command("off");
+    }
+    return sortRead(path);
+  };
+  const s = await sorter(world);
+  await s.look(4);
+  expect(world.switched).toBe(true);
+  expect(s.moves).toEqual([]);
+  // And it counts as opened while off: it stays after on.
+  await s.mod.command("on");
+  await s.look(3);
+  expect(s.moves).toEqual([]);
+});
+
 // FORK(threads): repo, thread and agy title labels (the dotfiles herdr-threads script, in-app).
 const RULES = "# comment\nbroken\t([unclosed\ndesk\tdesk-ux\nhome\t^/w/home\nintake\tsecurity-intake";
 const thTerminal = (address: string, more: any = {}) => ({ address, state: "live", status: "working", name: null, title: "", labels: {}, foreground: { cwd: "/w/plain", pid: 1, name: "claude" }, ...more });
