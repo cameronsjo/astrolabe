@@ -348,7 +348,7 @@ test("a title's leading emoji stays, a status glyph before it goes", () => {
 });
 
 for (const sort of ["priority", "grouped"]) for (const named of [false, true]) test(`${sort}: sheet-side agent rows use the pane name set by pane.rename (${named ? "named" : "numbered"} tab)`, async () => {
-  const source = (await readFile(new URL("../defaults/mods/sheet-side/agents.js", import.meta.url), "utf8"))
+  const source = (await inlineForkImports(await readFile(new URL("../defaults/mods/sheet-side/agents.js", import.meta.url), "utf8"), new URL("../defaults/mods/sheet-side/", import.meta.url))) // FORK(test-harness): agents.js's fork imports
     .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
   const program = { name: "Claude", key: "claude", agent: true };
   const agent = {
