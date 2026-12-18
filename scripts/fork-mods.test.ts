@@ -7183,7 +7183,7 @@ test("astrolabe-agents: ⌘/⇧-click picks rows without opening them, a picked 
   expect([checks("grp-tA"), checks("ag-c1"), checks("ag-d1")]).toEqual([1, 0, 0]);
   // A picked agent row opens the picks' menu; an unpicked one keeps its pane menu.
   at(again.nodes, "ag-o1").handlers.on_mouse_down({}, cx);
-  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-tab-batch", kind: "popup", width: 240, height: 100, props: { part: "menu", tabs: ["tA", "tE", "tP", "tO"] } });
+  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-tab-batch", kind: "popup", width: 240, height: 208, props: { part: "menu", tabs: ["tA", "tE", "tP", "tO"] } });
   at(again.nodes, "ag-d1").handlers.on_mouse_down({}, cx);
   expect((scene.overlays.at(-1) as any).mod).toBe("astrolabe-menu");
   // An unpicked tab row's right-click: the menu for that one tab.
@@ -7200,7 +7200,7 @@ test("astrolabe-agents: ⌘/⇧-click picks rows without opening them, a picked 
 async function tabBatch(env: Record<string, unknown> = {}) {
   const src = inlineTokens(await readFile(new URL("../defaults/mods/astrolabe-tab-batch/main.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace("export default class TabBatch", "class TabBatch").replace(/^export /gm, "");
-  const names = ["batchOf", "countText", "targetsOf", "menuItems", "moveTabs", "TabBatch"];
+  const names = ["batchOf", "countText", "targetsOf", "menuItems", "moveTabs", "TabBatch", "dismissable", "actCommands"];
   const stubs = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), InputState: {}, Input: {}, run: () => null, props: () => ({}), closeOverlay: () => {}, openOverlay: () => {}, notify: () => {}, theme: () => ({}), spaces: () => [], agents: () => [], setShared: () => {}, checking: () => false, ...env };
   return new Function(...Object.keys(stubs), `${src}; return { ${names.join(", ")} };`)(...Object.values(stubs));
 }
@@ -7220,10 +7220,16 @@ test("astrolabe-tab-batch: the batch, its count, the spaces it can go to and the
   // Every tab is in Work already: only Ideas; the other machine's space never.
   expect(targetsOf(batch, sps).map((s: any) => s.id)).toEqual(["b"]);
   expect(targetsOf(batchOf(["t1", "t3"], sps, ags), sps).map((s: any) => s.id)).toEqual(["a", "b"]);
-  expect(menuItems(batch, sps).map((i: any) => [i[0], i[3]])).toEqual([["Move to new space…", null], ["Move to space…", null]]);
+  expect(menuItems(batch, sps, ags).map((i: any) => [i.label, i.off ?? null, i.note ?? null])).toEqual([
+    ["Move to new space…", null, null],
+    ["Move to space…", null, null],
+    ["Put away", null, "still running"],
+    ["Dismiss errors", "none", null],
+    ["Close 2 tabs…", null, "ends 2 agents"],
+  ]);
   // Alone on its machine: Move to space stays, dim, and says why.
-  expect(menuItems(batchOf(["t4"], sps, ags), sps)[1][3]).toBe("no other space");
-  expect(menuItems([], sps)).toEqual([]);
+  expect(menuItems(batchOf(["t4"], sps, ags), sps, ags)[1].off).toBe("no other space");
+  expect(menuItems([], sps, ags)).toEqual([]);
 });
 
 // A stand-in app: space.new makes a space with a shell tab; tab.move_to_space moves a tab; tab.close drops one.
@@ -7309,4 +7315,40 @@ test("astrolabe-agents: ⇧-click after the picks were cleared starts a new run 
   const again = scene.redraw();
   at(again.nodes, "grp-tO").handlers.on_click({ modifiers: { shift: true } }, cx);
   expect(scene.written["astrolabe.picked"]).toEqual(["tO"]);
+});
+
+test("astrolabe-tab-batch: Put away settles each tab, Dismiss errors puts away only errors and notes, Close closes each tab", async () => {
+  const { batchOf, menuItems, actCommands } = await tabBatch();
+  const sps = [{ id: "a", name: "Work", machine: null, folder: "/w", tabs: [{ id: "t1" }, { id: "t2" }, { id: "t3" }] }];
+  const ags = [
+    { address: "e1", tab: "t1", status: "blocked", reason: "error" },
+    { address: "n1", tab: "t2", status: "blocked", reason: "attention" },
+    { address: "q1", tab: "t2", status: "blocked", reason: "permission" }, // an approval: answered in the agent
+    { address: "g1", tab: "t1", status: "idle", dismissed: true },
+    { address: "e2", tab: "t3", status: "blocked", reason: "error" }, // not picked
+  ];
+  const batch = batchOf(["t1", "t2"], sps, ags);
+  expect(actCommands("settle", batch, ags)).toEqual([["tab.settle", { id: "t1" }], ["tab.settle", { id: "t2" }]]);
+  expect(actCommands("dismiss", batch, ags)).toEqual([["agent.dismiss", { terminal: "e1" }], ["agent.dismiss", { terminal: "n1" }]]);
+  expect(actCommands("close", batch, ags)).toEqual([["tab.close", { id: "t1", confirmed: true }], ["tab.close", { id: "t2", confirmed: true }]]);
+  expect(actCommands("move-new", batch, ags)).toEqual([]);
+  const items = menuItems(batch, sps, ags);
+  expect(items.find((i: any) => i.act === "dismiss")).toMatchObject({ note: "2", off: null });
+  expect(items.find((i: any) => i.act === "close")).toMatchObject({ label: "Close 2 tabs…", note: "ends 4 agents", danger: true });
+});
+
+test("astrolabe-tab-batch: Close asks for a second press before it ends anything", async () => {
+  const ran: unknown[] = [];
+  const sps = [{ id: "a", name: "Work", machine: null, folder: "/w", tabs: [{ id: "t1" }] }];
+  const shared: Record<string, unknown> = {};
+  const { TabBatch, menuItems, batchOf } = await tabBatch({ run: (n: string, a: unknown) => ran.push([n, a]), spaces: () => sps, setShared: (k: string, v: unknown) => { shared[k] = v; }, props: () => ({ part: "menu", tabs: ["t1"] }) });
+  const view = new TabBatch();
+  view.init({}, { focus_handle: () => ({ focus() {} }), timer: { every() {} } });
+  const close = menuItems(batchOf(["t1"], sps, []), sps, []).find((i: any) => i.act === "close");
+  const cx = { notify() {} };
+  view.pickMenu(close, cx);
+  expect(ran).toEqual([]);
+  view.pickMenu(close, cx);
+  expect(ran).toEqual([["tab.close", { id: "t1", confirmed: true }]]);
+  expect(shared["astrolabe.picked"]).toEqual([]);
 });

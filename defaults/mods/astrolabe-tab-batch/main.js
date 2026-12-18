@@ -15,6 +15,7 @@ const PICKS_KEY = "astrolabe.picked";
 const STEP_MS = 3000;
 const REMOTE_STEP_MS = 8000; // another machine's core answers slower
 const POLL_MS = 80;
+const ARM_MS = 3000; // Close's second press counts within this
 // Modal: a click beside the dialog would close it, and closing cancels a move part way.
 export const DIALOG = { width: 460, height: 400, modal: true };
 
@@ -58,15 +59,36 @@ export function targetsOf(batch, sps) {
   return sps.filter((s) => (s.machine ?? null) === m && !batch.every((b) => b.space === s.id));
 }
 
-// The menu: [label, icon, { start }, off]. An item that can't run stays, dim, with why (`off`), so
-// the menu keeps one height (the sidebar sizes the popup before it opens).
-export function menuItems(batch, sps) {
+// The batch's agents whose error or attention note can be put away (agent.dismiss refuses the
+// rest), as the sidebar's own row menu decides (astrolabe-agents paneMenu `dismissable`).
+export function dismissable(batch, ags) {
+  const ids = new Set(batch.map((b) => b.id));
+  return (ags ?? []).filter((a) => ids.has(a?.tab) && a.status === "blocked" && (a.reason === "error" || a.reason === "attention") && a.dismissed !== true);
+}
+
+// The menu: { label, icon, act, off, note, rule, danger }. An item that can't run stays, dim, with
+// why (`off`), so the menu keeps one height (the sidebar sizes the popup before it opens). `rule`:
+// a line above it.
+export function menuItems(batch, sps, ags) {
   if (!batch.length) return [];
   const none = targetsOf(batch, sps).length === 0;
+  const errs = dismissable(batch, ags).length;
+  const agentsIn = batch.reduce((k, b) => k + b.agents, 0);
   return [
-    ["Move to new space…", "folder-plus", { start: "new" }, null],
-    ["Move to space…", "layers", { start: "space" }, none ? "no other space" : null],
+    { label: "Move to new space…", icon: "folder-plus", act: "move-new" },
+    { label: "Move to space…", icon: "layers", act: "move-space", off: none ? "no other space" : null },
+    { label: "Put away", icon: "archive", act: "settle", note: "still running", rule: true },
+    { label: "Dismiss errors", icon: "circle-check", act: "dismiss", note: errs ? String(errs) : null, off: errs ? null : "none" },
+    { label: `Close ${plural(batch.length, "tab")}…`, icon: "x", act: "close", note: agentsIn ? `ends ${plural(agentsIn, "agent")}` : null, rule: true, danger: true },
   ];
+}
+
+// The commands an act runs on the batch: [[command, args], ...]. Moves run in the dialog instead.
+export function actCommands(act, batch, ags) {
+  if (act === "settle") return batch.map((b) => ["tab.settle", { id: b.id }]);
+  if (act === "dismiss") return dismissable(batch, ags).map((a) => ["agent.dismiss", { terminal: a.address }]);
+  if (act === "close") return batch.map((b) => ["tab.close", { id: b.id, confirmed: true }]);
+  return [];
 }
 
 // Moves the batch: target { kind: "space", id } or { kind: "new", name }. A new space starts in the
@@ -124,6 +146,9 @@ export default class TabBatch extends View {
       if (!checking() && this.at === 0) cx.timer.after(400, () => this.input.focus());
     } else {
       this.handle.focus();
+      // An armed Close turns back after ARM_MS.
+      this.armed = 0;
+      cx.timer?.every?.(500, (cx) => { if (this.armed && Date.now() - this.armed >= ARM_MS) { this.armed = 0; cx.notify(); } });
     }
   }
 
@@ -136,10 +161,23 @@ export default class TabBatch extends View {
     return batchOf(this.ids, spaces(), agents());
   }
 
-  pickMenu(item) {
-    if (!item || item[3]) return;
+  pickMenu(item, cx) {
+    if (!item || item.off) return;
+    if (item.act === "move-new" || item.act === "move-space") {
+      this.dismiss();
+      openOverlay({ mod: "astrolabe-tab-batch", kind: "dialog", ...DIALOG, props: { part: "move", tabs: this.ids, start: item.act === "move-new" ? "new" : "space" } });
+      return;
+    }
+    // Close ends terminals: the first press arms it, the second (within ARM_MS) closes.
+    if (item.act === "close" && !(this.armed && Date.now() - this.armed < ARM_MS)) {
+      this.armed = Date.now();
+      cx?.notify?.();
+      return;
+    }
+    const batch = this.batch();
+    for (const [name, args] of actCommands(item.act, batch, agents())) run(name, args);
+    setShared(PICKS_KEY, []);
     this.dismiss();
-    openOverlay({ mod: "astrolabe-tab-batch", kind: "dialog", ...DIALOG, props: { part: "move", tabs: this.ids, start: item[2].start } });
   }
 
   choose(cx) {
@@ -175,7 +213,8 @@ export default class TabBatch extends View {
 
   renderMenu(t) {
     const batch = this.batch();
-    const list = menuItems(batch, spaces());
+    const list = menuItems(batch, spaces(), agents());
+    const armed = this.armed && Date.now() - this.armed < ARM_MS;
     return v_flex()
       .id("tab-batch-menu")
       .track_focus(this.handle)
@@ -186,29 +225,35 @@ export default class TabBatch extends View {
       .text_size(TEXT.meta)
       .on_key_down((e, cx) => {
         const n = Math.max(1, list.length);
-        // Up and down skip an item that can't run.
-        const step = (d) => { for (let k = 0; k < n; k++) { this.at = (this.at + d + n) % n; if (!list[this.at]?.[3]) break; } };
+        // Up and down skip an item that can't run, and disarm Close.
+        const step = (d) => { this.armed = 0; for (let k = 0; k < n; k++) { this.at = (this.at + d + n) % n; if (!list[this.at]?.off) break; } };
         if (e.key === "down") step(1);
         else if (e.key === "up") step(-1);
-        else if (e.key === "enter") this.pickMenu(list[this.at]);
+        else if (e.key === "enter") this.pickMenu(list[this.at], cx);
         else if (e.key === "escape") this.dismiss();
         else return;
         cx.notify();
       })
       .child(div().px(8).pt(4).pb(4).text_color(t.dim).child(batch.length ? countText(batch) : "Those tabs have closed."))
-      .children(list.map((it, i) => h_flex()
-        .id(`tb-mi-${i}`)
-        .h(31)
-        .px(8)
-        .gap(8)
-        .rounded(RADIUS.card)
-        .items_center()
-        .text_color(it[3] ? t.dim : t.foreground)
-        .when(i === this.at && !it[3], (el) => el.bg(t.selected))
-        .when(!it[3], (el) => el.hover(lift(t)).active(sink).on_click(() => this.pickMenu(it)))
-        .child(svg(`mods/workspace-chrome/${it[1]}.svg`).size(14).flex_none().text_color(it[3] ? t.dim : t.muted))
-        .child(div().flex_1().child(it[0]))
-        .when(Boolean(it[3]), (el) => el.child(div().flex_none().text_color(t.dim).child(it[3])))));
+      .children(list.map((it, i) => {
+        const hot = it.act === "close" && armed;
+        const tone = it.off ? t.dim : it.danger ? t.blocked : t.foreground;
+        return v_flex()
+          .when(Boolean(it.rule), (el) => el.child(div().mx(8).my(4).h(1).bg(t.border)))
+          .child(h_flex()
+            .id(`tb-mi-${i}`)
+            .h(31)
+            .px(8)
+            .gap(8)
+            .rounded(RADIUS.card)
+            .items_center()
+            .text_color(tone)
+            .when(i === this.at && !it.off, (el) => el.bg(t.selected))
+            .when(!it.off, (el) => el.hover(lift(t)).active(sink).on_click((_e, cx) => this.pickMenu(it, cx)))
+            .child(svg(`mods/workspace-chrome/${it.icon}.svg`).size(14).flex_none().text_color(it.off ? t.dim : it.danger ? t.blocked : t.muted))
+            .child(div().flex_1().truncate().child(hot ? "Click again to close" : it.label))
+            .when(Boolean(it.off || it.note), (el) => el.child(div().flex_none().text_color(it.danger ? t.blocked : t.dim).child(it.off || it.note))));
+      }));
   }
 
   renderMove(t) {
