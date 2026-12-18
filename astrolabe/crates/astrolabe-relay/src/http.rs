@@ -1,7 +1,7 @@
 use crate::auth::{PaneAuthStore, PaneScope, validate_host, validate_origin};
 use crate::event_log::{EventBus, EventLog, LoggedEvent};
 use crate::files::{FileError, read_file_checked, write_file_cas};
-use astrolabe_protocol::ClientCommand;
+use astrolabe_protocol::{ClientCommand, ErrorCode};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -477,6 +477,55 @@ fn ws_command_allowed(cmd: &ClientCommand, pane_session: &str) -> bool {
     }
 }
 
+/// A command from the pane WebSocket: `Ok` to forward to the relay, or `Err` with the frame
+/// that tells the page it was refused.
+fn ws_inbound(cmd: ClientCommand, pane_session: &str) -> Result<ClientCommand, Box<LoggedEvent>> {
+    if ws_command_allowed(&cmd, pane_session) {
+        Ok(cmd)
+    } else {
+        Err(Box::new(ws_refusal_frame(&cmd, pane_session)))
+    }
+}
+
+/// The frame a pane WebSocket gets for a command it may not send ([`ws_command_allowed`]), so
+/// the page learns it was refused instead of waiting on a reply that never comes. It is a
+/// `system.notice` (`subtype: "command_refused"`) at `seq` 0 like `replay_reset`: shown to
+/// this socket only, never logged or broadcast. `detail` is `code=<ErrorCode>`: `no_session`
+/// for a command naming another session or an invalid id, `not_allowed` for a command type
+/// the pane may not send. The id the command named is requester text, so it stays out.
+fn ws_refusal_frame(cmd: &ClientCommand, pane_session: &str) -> LoggedEvent {
+    let named = match cmd {
+        ClientCommand::PromptSend { session_id, .. }
+        | ClientCommand::TurnAbort { session_id, .. }
+        | ClientCommand::HandoffRequest { session_id, .. } => Some(session_id.as_str()),
+        _ => None,
+    };
+    let (code, what) = match named {
+        Some(sid) if !crate::relay::is_valid_session_id(sid) => {
+            (ErrorCode::NoSession, "command refused: invalid session id")
+        }
+        Some(_) => (
+            ErrorCode::NoSession,
+            "command refused: it names a session other than this page's",
+        ),
+        None => (
+            ErrorCode::NotAllowed,
+            "command refused: this page may send only prompts, interrupts and handoffs",
+        ),
+    };
+    LoggedEvent {
+        seq: 0,
+        ts_ms: 0,
+        session_id: pane_session.to_string(),
+        event: astrolabe_protocol::RelayEvent::SystemNotice {
+            session_id: pane_session.to_string(),
+            subtype: "command_refused".into(),
+            message: format!("{what}. {}", code.hint()),
+            detail: Some(format!("code={}", code.as_str())),
+        },
+    }
+}
+
 /// Builds the initial WebSocket replay frames for a connecting pane. When `window.needs_reseed`
 /// is set (e.g. `behind_retention`, `seq_ahead_of_head`, `append_gap`, `event_log_disabled`),
 /// prepends a `system.notice` with `subtype: "replay_reset"` so the pane resets its transcript
@@ -576,13 +625,21 @@ async fn handle_ws(
                         if let Ok(cmd) = serde_json::from_str::<ClientCommand>(&text)
                             && let Some(tx) = &command_tx
                         {
-                            if ws_command_allowed(&cmd, &session_id) {
-                                let _ = tx.send(cmd);
-                            } else {
-                                eprintln!(
-                                    "[astrolabe-relay] pane websocket command refused (only prompt.send, turn.abort and handoff.request for this pane's session). SessionId: {}",
-                                    crate::relay::log_text(&session_id)
-                                );
+                            match ws_inbound(cmd, &session_id) {
+                                Ok(cmd) => {
+                                    let _ = tx.send(cmd);
+                                }
+                                Err(refusal) => {
+                                    eprintln!(
+                                        "[astrolabe-relay] pane websocket command refused (only prompt.send, turn.abort and handoff.request for this pane's session). SessionId: {}",
+                                        crate::relay::log_text(&session_id)
+                                    );
+                                    if let Ok(json) = serde_json::to_string(&refusal)
+                                        && socket.send(Message::Text(json.into())).await.is_err()
+                                    {
+                                        break;
+                                    }
+                                }
                             }
                         }
                     }
@@ -860,6 +917,67 @@ mod ws_command_tests {
             &cmd(r#"{"type":"session.set_permission_mode","sessionId":"cc-a","mode":"acceptEdits"}"#),
             "cc-a"
         ));
+    }
+
+    /// CAM-2594: a refused command, a bad or foreign session id above all, gets a frame back
+    /// naming an existing error code, not only a log line on the relay.
+    #[test]
+    fn a_refused_pane_command_gets_a_command_refused_notice_with_its_error_code() {
+        use astrolabe_protocol::RelayEvent;
+        let ok = r#"{"type":"prompt.send","sessionId":"cc-a","text":"hi"}"#;
+        assert!(super::ws_inbound(cmd(ok), "cc-a").is_ok());
+        let cases = [
+            (
+                r#"{"type":"prompt.send","sessionId":"bad id\n","text":"hi"}"#,
+                "no_session",
+                "invalid session id",
+            ),
+            (
+                r#"{"type":"turn.abort","sessionId":"unattributed","cancelQueued":false}"#,
+                "no_session",
+                "invalid session id",
+            ),
+            (
+                r#"{"type":"prompt.send","sessionId":"cc-b","text":"hi"}"#,
+                "no_session",
+                "other than this page's",
+            ),
+            (
+                r#"{"type":"session.set_permission_mode","sessionId":"cc-a","mode":"acceptEdits"}"#,
+                "not_allowed",
+                "only prompts",
+            ),
+        ];
+        for (json, code, what) in cases {
+            let frame = super::ws_inbound(cmd(json), "cc-a")
+                .expect_err("a refused command must answer the page, not vanish");
+            assert_eq!(frame.seq, 0, "{json}: a local frame, never a logged seq");
+            assert_eq!(frame.session_id, "cc-a");
+            let RelayEvent::SystemNotice {
+                session_id,
+                subtype,
+                message,
+                detail,
+            } = &frame.event
+            else {
+                panic!("{json}: not a system.notice: {:?}", frame.event);
+            };
+            assert_eq!(session_id, "cc-a");
+            assert_eq!(subtype, "command_refused");
+            assert!(message.contains(what), "{json}: {message}");
+            assert_eq!(
+                detail.as_deref(),
+                Some(format!("code={code}").as_str()),
+                "{json}"
+            );
+            // The requester's id is never echoed back.
+            assert!(
+                !message.contains("bad id") && !message.contains("cc-b"),
+                "{message}"
+            );
+            let wire: serde_json::Value = serde_json::to_value(&frame).unwrap();
+            assert_eq!(wire["event"]["type"], "system.notice", "{wire}");
+        }
     }
 
     #[test]

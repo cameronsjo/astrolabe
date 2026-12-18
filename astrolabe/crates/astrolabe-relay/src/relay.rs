@@ -2000,8 +2000,13 @@ pub const EGRESS_REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 ///
 /// Generic over [`EgressConnector`] only so a test can pass a connector whose pid matches a
 /// live Pi child but which is gone; the relay always passes the [`EgressPeer`] read at accept.
-/// `still_alive` runs only after the pid matched.
-pub fn attribute_egress<P: EgressConnector>(st: &RelayState, peer: Option<P>) -> Option<ChildKey> {
+/// `still_alive` runs only after the pid matched. Crate-private, with [`EgressConnector`], so
+/// no caller outside the crate can pass a connector of its own; the integration tests reach it
+/// through [`egress_test_seam`], compiled only for tests.
+pub(crate) fn attribute_egress<P: EgressConnector>(
+    st: &RelayState,
+    peer: Option<P>,
+) -> Option<ChildKey> {
     let peer_pid = peer.as_ref().map(EgressConnector::pid);
     let children = lock_runtime(&st.runtime).live_children();
     let key = attribute_peer(peer_pid, &children, st.network.ended())?;
@@ -2017,7 +2022,7 @@ pub fn attribute_egress<P: EgressConnector>(st: &RelayState, peer: Option<P>) ->
 }
 
 /// What attribution needs from the process that connected to `egress.sock`.
-pub trait EgressConnector {
+pub(crate) trait EgressConnector {
     /// The connecting process's pid, as read at accept.
     fn pid(&self) -> u32;
     /// True while the exact process that connected still exists.
@@ -2030,6 +2035,33 @@ impl EgressConnector for EgressPeer {
     }
     fn still_alive(&self) -> bool {
         EgressPeer::still_alive(self)
+    }
+}
+
+/// [`attribute_egress`] for the integration tests, with a connector whose pid and liveness the
+/// test sets. Compiled only with `cfg(test)` or the `test-seams` feature, which only the
+/// crate's own dev-dependency enables, so a release build has no way to pass one.
+#[cfg(any(test, feature = "test-seams"))]
+pub mod egress_test_seam {
+    use super::{ChildKey, EgressConnector, RelayState};
+
+    /// A stand-in for the process that connected to `egress.sock`.
+    pub struct FakeConnector {
+        pub pid: u32,
+        pub alive: bool,
+    }
+
+    impl EgressConnector for FakeConnector {
+        fn pid(&self) -> u32 {
+            self.pid
+        }
+        fn still_alive(&self) -> bool {
+            self.alive
+        }
+    }
+
+    pub fn attribute_egress(st: &RelayState, peer: Option<FakeConnector>) -> Option<ChildKey> {
+        super::attribute_egress(st, peer)
     }
 }
 
