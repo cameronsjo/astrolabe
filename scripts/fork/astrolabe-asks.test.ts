@@ -536,7 +536,10 @@ test("review items: off the astrolabe layout the agents needs-you pane lists the
   expect(runs).toEqual([["pane.split", { direction: "right", pane: "p1", mod: "astrolabe-doc", props: { file: "/r/plan-1/plan.md", untrusted: true, review_dir: "/r", review_id: "plan-1", agent: "t1" } }]]);
   // A slate opens in the Decisions pane on the item, which reads and answers it itself.
   F.openReview(F.openReviews(value)[1]);
-  expect(runs[1]).toEqual(["pane.split", { direction: "right", mod: "decisions", props: { review_dir: "/r", review_id: "z" } }]);
+  expect(runs[1]).toEqual(["pane.split", { direction: "right", mod: "decisions", props: { review_dir: "/r", review_id: "z", review_waiting: true } }]);
+  // A row whose folder read failed (waiting false) tells the pane, so its answer skips the wait check.
+  F.openReview(F.openReviews({ rows: [{ dir: "/r", id: "z", state: "open", kind: "slate", waiting: false }] })[0]);
+  expect(runs[2]).toEqual(["pane.split", { direction: "right", mod: "decisions", props: { review_dir: "/r", review_id: "z", review_waiting: false } }]);
   // Where the Asks panel lists them, this pane doesn't.
   tree = { id: "root", children: [{ id: "asks", content: { mod: "astrolabe-asks" } }] };
   expect(F.reviewGroup()).toBeNull();

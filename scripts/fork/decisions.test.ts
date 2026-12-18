@@ -274,7 +274,16 @@ test("a review item: read with reviewFile, Send answers the item bound to the ha
 test("a review item: Close without sending closes it as dismissed; closing the pane leaves it open", async () => {
   const h = await harness(undefined, {}, { item: { ...ITEM, review_waiting: false } });
   await h.view.close(h.cx);
+  await h.settle();
   expect(h.answers).toEqual([]);
+  expect(h.writes).toEqual([]);
+  // Closed while the item is still being read: nothing is answered or written once the read ends.
+  const early = await harness(undefined, {}, { item: ITEM, holdRead: true });
+  await early.view.close(early.cx);
+  early.release();
+  await early.settle();
+  expect(early.answers).toEqual([]);
+  expect(early.writes).toEqual([]);
   const g = await harness(undefined, {}, { item: ITEM });
   g.view.slate.goTo(3);
   await g.click("set-aside");
