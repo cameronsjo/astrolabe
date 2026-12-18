@@ -133,8 +133,8 @@ pub(super) mod tests {
             std::fs::write(&main, probe).unwrap();
             cx.update(|window, cx| view.update(cx, |this, cx| this.files_changed(vec![format!("mods/{name}/main.js").into()], window, cx)));
         }
-        // Under outside-agents' two-second start: its file reads run on real threads,
-        // which the test scheduler refuses.
+        // Under outside-agents' two-second start: its file writes run on real threads,
+        // which the test scheduler refuses (reads are done in place in tests: src/fork/mod_reads.rs).
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         for name in BACKGROUND {
@@ -150,7 +150,7 @@ pub(super) mod tests {
         std::fs::write(crate::window::layout_path("other"), layout.to_string()).unwrap();
         cx.update(|window, cx| view.update(cx, |this, cx| this.run("layout.switch", serde_json::json!({ "name": "other" }), window, cx)));
         // Both advances together stay under the two-second start too: astrolabe-projects
-        // reads a file at that mark, which the test scheduler refuses.
+        // may write a file at that mark, which the test scheduler refuses.
         cx.executor().advance_clock(std::time::Duration::from_millis(500));
         cx.run_until_parked();
         for name in BACKGROUND {
