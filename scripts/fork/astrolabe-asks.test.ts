@@ -540,6 +540,8 @@ test("review items: off the astrolabe layout the agents needs-you pane lists the
   // A row whose folder read failed (waiting false) tells the pane, so its answer skips the wait check.
   F.openReview(F.openReviews({ rows: [{ dir: "/r", id: "z", state: "open", kind: "slate", waiting: false }] })[0]);
   expect(runs[2]).toEqual(["pane.split", { direction: "right", mod: "decisions", props: { review_dir: "/r", review_id: "z", review_waiting: false } }]);
+  // A row with no waiting field counts as waiting.
+  expect(F.openReviews({ rows: [{ dir: "/r", id: "z", state: "open", kind: "slate" }] })[0].waiting).toBe(true);
   // Where the Asks panel lists them, this pane doesn't.
   tree = { id: "root", children: [{ id: "asks", content: { mod: "astrolabe-asks" } }] };
   expect(F.reviewGroup()).toBeNull();

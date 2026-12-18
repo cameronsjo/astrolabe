@@ -284,6 +284,11 @@ test("a review item: Close without sending closes it as dismissed; closing the p
   await early.settle();
   expect(early.answers).toEqual([]);
   expect(early.writes).toEqual([]);
+  // An item whose folder read failed passes waiting false on, so the app judges it without the wait check.
+  const lost = await harness(undefined, {}, { item: { ...ITEM, review_waiting: false } });
+  lost.view.slate.goTo(3);
+  await lost.click("set-aside");
+  expect(lost.answers).toEqual([[ITEM.review_dir, ITEM.review_id, "closed", { reason: "dismissed" }, { waiting: false }]]);
   const g = await harness(undefined, {}, { item: ITEM });
   g.view.slate.goTo(3);
   await g.click("set-aside");
