@@ -3,7 +3,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { Slate, parseSlate, parseDir, clean, cleanBlock, OTHER_ID, TIE_ID } from "../../defaults/mods/decisions/slate.js";
-import { cardParts, quotePreview, mermaidBlocks, forView, openableLink, outline, headingsAsBold, DIAGRAM_ALT, JOINER } from "../../defaults/mods/decisions/card-text.js";
+import { cardParts, quotePreview, mermaidBlocks, forView, openableLink, outline, headingsAsBold, linkRefs, DIAGRAM_ALT, JOINER } from "../../defaults/mods/decisions/card-text.js";
 
 const DIR = "/home/me/repo/.claude/decisions/2026-11-16-db";
 const SPEC = {
@@ -545,6 +545,73 @@ test("a theme change draws the diagram again, showing the old one meanwhile", as
   h.tick();
   await h.settle();
   expect(h.drew.length).toBe(2);
+  // The new drawing replaces the old-colors one, so drawings don't pile up per theme.
+  expect(h.view.diagrams.size).toBe(1);
+});
+
+test("a diagram inside a quote is drawn too", async () => {
+  const spec = structuredClone(SPEC);
+  spec.decisions[0].context = "Lead.\n\n> ```mermaid\n> flowchart LR\n>   Q --> R\n> ```";
+  const f = files();
+  f[`${DIR}/slate.json`] = JSON.stringify(spec);
+  const h = await harness(DIR, f);
+  await h.settle();
+  expect(h.drew).toEqual(["flowchart LR\n  Q --> R"]);
+  await h.click("ctx-db-1-fold");
+  expect(textOf(h.draw())).toContain(`![${DIAGRAM_ALT}](data:image/svg+xml`);
+});
+
+test("a reference link in the lead keeps its target from further down", async () => {
+  expect(linkRefs("See [docs][1].\n\n```\n[2]: https://in.code\n```\n[1]: https://example.com/d")).toBe("[1]: https://example.com/d");
+  expect(linkRefs("> ```\n> x\n\n[1]: http://a\n[^2]: a footnote")).toBe("[1]: http://a");
+  expect(linkRefs("> [1]: http://q")).toBe("[1]: http://q");
+  const spec = structuredClone(SPEC);
+  spec.decisions[0].context = "See [the docs][1].\n\nMore here.\n\n[1]: https://example.com/d";
+  const f = files();
+  f[`${DIR}/slate.json`] = JSON.stringify(spec);
+  const h = await harness(DIR, f);
+  expect(textOf(find(h.draw(), "ctx-db-0-md"))).toContain("[1]: https://example.com/d");
+});
+
+test("a stopped drawer says so on the diagram, and a card move tries again", async () => {
+  const spec = structuredClone(SPEC);
+  spec.decisions[0].context = "Lead.\n\n```mermaid\nflowchart LR\n  A --> B\n```";
+  spec.decisions[1].context = "Lead.\n\n```mermaid\nflowchart LR\n  C --> D\n```";
+  const f = files();
+  f[`${DIR}/slate.json`] = JSON.stringify(spec);
+  let stopped = true;
+  const h = await harness(DIR, f, { mermaid: async () => { if (stopped) throw new Error("diagram worker stopped"); return "<svg/>"; } });
+  await h.settle();
+  expect(textOf(h.draw())).toContain("the drawer stopped, move to another card to try again");
+  h.tick();
+  await h.settle();
+  expect(h.drew.length).toBe(1); // the timer leaves a stopped drawer alone
+  stopped = false;
+  h.press("n");
+  await h.settle();
+  expect(h.drew.at(-1)).toBe("flowchart LR\n  C --> D");
+  expect(textOf(h.draw())).not.toContain("the drawer stopped");
+});
+
+test("an old card's drawing that stops never undoes a card move's retry", async () => {
+  const spec = structuredClone(SPEC);
+  spec.decisions[0].context = "Lead.\n\n```mermaid\nflowchart LR\n  A --> B\n```";
+  spec.decisions[1].context = "Lead.\n\n```mermaid\nflowchart LR\n  C --> D\n```";
+  const f = files();
+  f[`${DIR}/slate.json`] = JSON.stringify(spec);
+  let fail = () => {};
+  let first = true;
+  const h = await harness(DIR, f, { mermaid: (source) => {
+    if (!first) return Promise.resolve("<svg/>");
+    first = false;
+    return new Promise((_ok, no) => { fail = () => no(new Error("diagram worker stopped")); });
+  } });
+  await h.settle();
+  h.press("n"); // moves while the first card's drawing is still out
+  fail();
+  await h.settle();
+  expect(h.drew).toEqual(["flowchart LR\n  A --> B", "flowchart LR\n  C --> D"]);
+  expect(textOf(h.draw())).not.toContain("the drawer stopped");
 });
 
 // --- compare cards: Markdown candidates, side by side or tabs, A / Tie / B ---
@@ -706,6 +773,18 @@ test("in tabs, a restored or recommended pick shows its own candidate until a ta
   const h = await harness(DIR, compareFiles(spec));
   sizeBody(h, 400);
   h.view.slate.acceptRecommended();
+  expect(find(h.draw(), "ab:scroll:b")).toBeDefined();
+  await h.click("ab:tab:a");
+  expect(find(h.draw(), "ab:scroll:a")).toBeDefined();
+});
+
+test("in tabs, Take recommended shows its pick even after another tab was opened", async () => {
+  const spec = structuredClone(COMPARE);
+  spec.decisions[0].options[1].recommended = true;
+  const h = await harness(DIR, compareFiles(spec));
+  sizeBody(h, 400);
+  await h.click("ab:tab:a");
+  h.view.takeRecommended(h.cx);
   expect(find(h.draw(), "ab:scroll:b")).toBeDefined();
   await h.click("ab:tab:a");
   expect(find(h.draw(), "ab:scroll:a")).toBeDefined();
