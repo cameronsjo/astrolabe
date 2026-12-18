@@ -46,12 +46,20 @@ rm -f "$out"/[0-9][0-9]-*.png "$out"/{steps.tsv,app.log,weston.log,ls.json,statu
 trap finish EXIT
 mkdir -p "$root/bin" "$root/home/astrolabe" "$user/.local/state/astrolabe"
 for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
-# beta is a git repo with one uncommitted change and a plan, for the Diff and Doc panes.
+# beta is a git repo on a feature branch two commits past main (the Diff pane compares the
+# branch's commits with main, never the work tree), with one uncommitted change and a plan for
+# the Doc pane.
 (
   cd "$user/Projects/beta"
-  git init -q -b main . && git config user.name ui-smoke && git config user.email ui-smoke@example.invalid
+  git init -q -b main . && git config user.name ui-smoke && git config user.email ui-smoke@example.invalid && git config commit.gpgsign false
   printf 'export const retries = 1;\nexport const timeoutMs = 5000;\n' >config.js
-  git add config.js && git commit -q -m "config: first cut"
+  printf '# beta\n\nThe API client.\n' >README.md
+  git add config.js README.md && git commit -q -m "config: first cut"
+  git switch -q -c retry-backoff
+  printf 'import { retries } from "./config.js";\n\nexport async function withRetry(call) {\n  for (let i = 0; ; i++) {\n    try { return await call(); } catch (e) { if (i >= retries) throw e; }\n  }\n}\n' >retry.js
+  git add retry.js && git commit -q -m "retry: wrap a call in retries"
+  printf '# beta\n\nThe API client. A failed call retries once (`withRetry` in retry.js).\n' >README.md
+  git commit -q -am "readme: say how calls retry"
   printf 'export const retries = 2;\nexport const timeoutMs = 8000;\nexport const backoff = "linear";\n' >config.js
   printf '# Retry plan\n\n## Goal\n\nRetry a failed token refresh once.\n\n## Steps\n\n1. Add a retry count.\n2. Back off between tries.\n\n## Open questions\n\n- Should a 401 retry?\n' >plan.md
 )
