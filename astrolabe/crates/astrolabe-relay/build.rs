@@ -25,10 +25,10 @@ fn main() {
     // in a linked worktree; a branch ref may be a loose file under refs/heads (watched as a
     // directory, since a commit renames a new file into it) or a line in packed-refs.
     for path in ["HEAD", "packed-refs", "refs/heads"] {
-        if let Some(found) = git(&["rev-parse", "--path-format=absolute", "--git-path", path]) {
-            if Path::new(&found).exists() {
-                println!("cargo:rerun-if-changed={found}");
-            }
+        if let Some(found) = git(&["rev-parse", "--path-format=absolute", "--git-path", path])
+            && Path::new(&found).exists()
+        {
+            println!("cargo:rerun-if-changed={found}");
         }
     }
 }
