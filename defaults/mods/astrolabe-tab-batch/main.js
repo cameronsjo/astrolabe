@@ -165,6 +165,7 @@ export default class TabBatch extends View {
       if (!r.error && r.moved > 0) setShared(PICKS_KEY, []);
       const where = spaces().find((s) => s.id === r.space);
       if (r.error) notify({ title: "Move tabs", body: `Stopped: ${r.error}.`, level: "error" });
+      else if (r.moved === 0) notify({ title: "Move tabs", body: `Nothing moved to ${where?.name ?? "the space"}.`, level: "warning" });
       else if (r.moved < batch.length) notify({ title: "Move tabs", body: `Moved ${r.moved} of ${plural(batch.length, "tab")} to ${where?.name ?? "the space"}.`, level: "warning" });
       else notify({ title: "Move tabs", body: `Moved ${plural(r.moved, "tab")} to ${where?.name ?? "the space"}`, level: "success", action: { name: "space.select", args: { id: r.space } } });
       this.dismiss();
