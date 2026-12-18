@@ -2288,7 +2288,9 @@ async fn deliver_egress_answer<W: tokio::io::AsyncWrite + Unpin>(
     };
     let mut st = lock(state);
     let Err(e) = &written else {
-        st.network.delivered(&key, id);
+        if st.network.delivered(&key, id) {
+            st.write_state_file();
+        }
         return written;
     };
     let outcome = st.network.revoke(&key, id);

@@ -166,11 +166,31 @@ impl NetworkLedger {
         Revoked::Removed
     }
 
-    /// Answer `approval_id`'s allow was written. A backer is needed only while the listed
-    /// grant might still be taken back, so a delivered one is dropped; the list is unchanged.
-    pub fn delivered(&mut self, key: &ChildKey, approval_id: &str) {
-        if let Some(backers) = self.backers.get_mut(key) {
-            backers.retain(|(_, id)| id != approval_id);
+    /// Answer `approval_id`'s allow was written. A delivered listed grant needs no backers
+    /// for its host any more, so they go. A delivered backer takes over the listing from the
+    /// answer still in flight, so that answer's failure can no longer unlist the host. Either
+    /// way no backer outlives both writes. True when the listed grant changed hands.
+    pub fn delivered(&mut self, key: &ChildKey, approval_id: &str) -> bool {
+        let Some(backers) = self.backers.get_mut(key) else {
+            return false;
+        };
+        let Some(list) = self.grants.get_mut(key) else {
+            return false;
+        };
+        if let Some(g) = list.iter().find(|g| g.approval_id == approval_id) {
+            backers.retain(|(host, _)| *host != g.host);
+            return false;
+        }
+        let Some(i) = backers.iter().position(|(_, id)| id == approval_id) else {
+            return false;
+        };
+        let (host, id) = backers.remove(i);
+        match list.iter_mut().find(|g| g.host == host) {
+            Some(g) => {
+                g.approval_id = id;
+                true
+            }
+            None => false,
         }
     }
 
@@ -410,12 +430,22 @@ mod tests {
         assert_eq!(l.revoke(&k, "eg_b"), Revoked::HandedOver);
         assert_eq!(l.grants_for(&k)[0].approval_id, "eg_c");
         assert_eq!(l.revoke(&k, "eg_c"), Revoked::Removed);
-        // A delivered backer is dropped, so a later failure of the listed one removes it.
+        // A backer delivered while the listed answer is in flight takes over the listing,
+        // so the listed answer's failure leaves the host listed.
         l.grant(&k, Some(1), grant("a.example")).unwrap();
         assert_eq!(l.grant(&k, Some(1), backer("eg_d")), Ok(false));
-        l.delivered(&k, "eg_d");
+        assert!(l.delivered(&k, "eg_d"));
         assert!(l.backers[&k].is_empty());
-        assert_eq!(l.revoke(&k, "eg_a.example"), Revoked::Removed);
+        assert_eq!(l.grants_for(&k)[0].approval_id, "eg_d");
+        assert_eq!(l.revoke(&k, "eg_a.example"), Revoked::NotFound);
+        assert_eq!(l.grants_for(&k).len(), 1);
+        // A delivered listed grant drops its host's backers; their failure changes nothing.
+        assert_eq!(l.grant(&k, Some(1), backer("eg_f")), Ok(false));
+        assert!(!l.delivered(&k, "eg_d"));
+        assert!(l.backers[&k].is_empty());
+        assert_eq!(l.revoke(&k, "eg_f"), Revoked::NotFound);
+        assert_eq!(l.grants_for(&k)[0].approval_id, "eg_d");
+        assert_eq!(l.revoke(&k, "eg_d"), Revoked::Removed);
         // Ending the life drops its backers; a late revoke adds nothing back.
         l.grant(&k, Some(1), grant("a.example")).unwrap();
         assert_eq!(l.grant(&k, Some(1), backer("eg_e")), Ok(false));
@@ -423,6 +453,7 @@ mod tests {
         assert!(!l.backers.contains_key(&k));
         assert_eq!(l.revoke(&k, "eg_e"), Revoked::NotFound);
         assert!(!l.backers.contains_key(&k));
+        // Reopen the life so the checks below start from a clean ledger.
         l.ended.remove(&k);
         l.grant(&key("pi-a", 1), Some(1), grant("a.example")).unwrap();
         // A newer child is current: the old life's grant is refused.
