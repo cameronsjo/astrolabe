@@ -2245,8 +2245,10 @@ const GRANT_LISTED_WAIT: Duration = Duration::from_secs(1);
 /// Writes an egress answer to its requester. A session-scope allow is recorded first: the
 /// grant goes into the ledger and `state.json` (waiting up to [`GRANT_LISTED_WAIT`] for the
 /// file to land) before the allow is written, since the requester's sandbox may enforce
-/// the host as soon as it reads the line, and the state must never list less than that.
-/// If the write fails, the grant this answer listed is taken back.
+/// the host as soon as it reads the line. If the write fails, this answer is taken back;
+/// a host another delivered answer also allowed stays listed. A grant the ledger refuses
+/// (the child life ended or is no longer current) is not listed, and the allow still goes:
+/// that life's sandbox is gone or going, and the session's list shows its current child.
 async fn deliver_egress_answer<W: tokio::io::AsyncWrite + Unpin>(
     state: &SharedRelay,
     write_half: &mut W,
@@ -2505,7 +2507,8 @@ pub async fn handle_hook_conn(stream: UnixStream, state: SharedRelay) -> std::io
 /// the child life the relay attributed the ask to, if that life is still the session's
 /// current one and has not ended. The host is the one the relay stored at enqueue. An
 /// unattributed ask never gets here with a session scope (it is not offered), and records
-/// nothing if it did. True when this call listed the grant ([`NetworkLedger::grant`]).
+/// nothing if it did. True when the ledger took this answer, as a new grant or a backer of
+/// one already listed ([`NetworkLedger::grant`]), so a failed write must take it back.
 fn record_session_grant(state: &SharedRelay, approval_id: &str, key: ChildKey, hostname: String) -> bool {
     let approval_log = log_text(approval_id);
     let mut st = lock(state);
@@ -2516,13 +2519,13 @@ fn record_session_grant(state: &SharedRelay, approval_id: &str, key: ChildKey, h
         granted_at_ms: now_ms(),
     };
     match st.network.grant(&key, current, grant) {
-        Ok(added) => {
+        Ok(_) => {
             eprintln!(
                 "[astrolabe-relay] session grant recorded. ApprovalId: {approval_log}, SessionId: {}, Generation: {}",
                 key.0, key.1
             );
             st.write_state_file();
-            added
+            true
         }
         Err(refused) => {
             eprintln!(

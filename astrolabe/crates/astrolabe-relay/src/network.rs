@@ -67,6 +67,10 @@ impl GrantRefused {
 #[derive(Debug, Default)]
 pub struct NetworkLedger {
     grants: HashMap<ChildKey, Vec<SessionGrant>>,
+    /// Later answers that allowed a host already listed for the same child, as
+    /// `(host, approval_id)`. A listed grant whose own allow was not delivered passes to one
+    /// of these instead of going, so the list never drops a host another answer delivered.
+    backers: HashMap<ChildKey, Vec<(String, String)>>,
     ended: HashSet<ChildKey>,
     /// Sessions loaded from an earlier relay's registry at start.
     loaded_at_start: HashSet<String>,
@@ -97,8 +101,9 @@ impl NetworkLedger {
 
     /// Records a session grant for the child `key`, only while `key` is the session's
     /// current child (`current_generation`) and its life has not ended. A host already
-    /// granted to that child is not listed twice. `Ok(true)` when this call listed it, so
-    /// only that call may [`Self::revoke`] it.
+    /// granted to that child is not listed twice: the later answer is kept as a backer of the
+    /// listed grant. `Ok(true)` when this call listed the host, `Ok(false)` when it backs one
+    /// already listed. Either way [`Self::revoke`] takes back exactly this answer.
     pub fn grant(
         &mut self,
         key: &ChildKey,
@@ -113,21 +118,37 @@ impl NetworkLedger {
         }
         let list = self.grants.entry(key.clone()).or_default();
         if list.iter().any(|g| g.host == grant.host) {
+            self.backers
+                .entry(key.clone())
+                .or_default()
+                .push((grant.host, grant.approval_id));
             return Ok(false);
         }
         list.push(grant);
         Ok(true)
     }
 
-    /// Takes back the grant `approval_id` listed for the child `key`: its allow was never
-    /// written to the requester. True when one was removed.
+    /// Takes back answer `approval_id` for the child `key`: its allow was never written to
+    /// the requester. A listed grant with a backer passes to that backer and stays listed;
+    /// one with none is removed. True when the listed hosts changed.
     pub fn revoke(&mut self, key: &ChildKey, approval_id: &str) -> bool {
+        let backers = self.backers.entry(key.clone()).or_default();
+        if let Some(i) = backers.iter().position(|(_, id)| id == approval_id) {
+            backers.remove(i);
+            return false;
+        }
         let Some(list) = self.grants.get_mut(key) else {
             return false;
         };
-        let before = list.len();
-        list.retain(|g| g.approval_id != approval_id);
-        before != list.len()
+        let Some(i) = list.iter().position(|g| g.approval_id == approval_id) else {
+            return false;
+        };
+        if let Some(j) = backers.iter().position(|(host, _)| *host == list[i].host) {
+            list[i].approval_id = backers.remove(j).1;
+            return false;
+        }
+        list.remove(i);
+        true
     }
 
     /// An ask attributed to the child `key` reached the relay, so that child's sandbox proxy
@@ -142,6 +163,7 @@ impl NetworkLedger {
     /// for it, and forget the session's older ended lives (a newer one supersedes them).
     pub fn end(&mut self, key: &ChildKey) {
         self.grants.remove(key);
+        self.backers.remove(key);
         self.confirmed.remove(key);
         self.ended
             .retain(|(sid, generation)| sid != &key.0 || *generation >= key.1);
@@ -151,6 +173,7 @@ impl NetworkLedger {
     /// Relay shutdown: every grant goes. A stopped relay lists none.
     pub fn clear_all(&mut self) {
         self.grants.clear();
+        self.backers.clear();
     }
 
     /// Drops the ended pairs, grants and confirmations of sessions that left the registry.
@@ -158,6 +181,8 @@ impl NetworkLedger {
         self.ended
             .retain(|(sid, _)| registry_ids.contains(sid.as_str()));
         self.grants
+            .retain(|(sid, _), _| registry_ids.contains(sid.as_str()));
+        self.backers
             .retain(|(sid, _), _| registry_ids.contains(sid.as_str()));
         self.confirmed
             .retain(|(sid, _)| registry_ids.contains(sid.as_str()));
@@ -342,12 +367,22 @@ mod tests {
         };
         assert_eq!(l.grant(&key("pi-a", 1), Some(1), again), Ok(false));
         assert_eq!(l.grants_for(&key("pi-a", 1)).len(), 1);
-        // Revoking takes only the named approval's grant.
+        // Revoking the backer leaves the listed grant alone.
         assert!(!l.revoke(&key("pi-a", 1), "eg_again"));
         assert!(!l.revoke(&key("pi-a", 2), "eg_a.example"));
         assert_eq!(l.grants_for(&key("pi-a", 1)).len(), 1);
         assert!(l.revoke(&key("pi-a", 1), "eg_a.example"));
         assert!(l.grants_for(&key("pi-a", 1)).is_empty());
+        // A listed grant whose allow failed passes to a backer that was delivered.
+        l.grant(&key("pi-a", 1), Some(1), grant("a.example")).unwrap();
+        let backer = SessionGrant {
+            approval_id: "eg_b".into(),
+            ..grant("a.example")
+        };
+        assert_eq!(l.grant(&key("pi-a", 1), Some(1), backer), Ok(false));
+        assert!(!l.revoke(&key("pi-a", 1), "eg_a.example"));
+        assert_eq!(l.grants_for(&key("pi-a", 1))[0].approval_id, "eg_b");
+        assert!(l.revoke(&key("pi-a", 1), "eg_b"));
         l.grant(&key("pi-a", 1), Some(1), grant("a.example")).unwrap();
         // A newer child is current: the old life's grant is refused.
         assert_eq!(

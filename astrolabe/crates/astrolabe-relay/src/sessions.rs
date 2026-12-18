@@ -135,7 +135,7 @@ pub fn parse_registry(bytes: &[u8]) -> Result<ParsedRegistry, String> {
         match serde_json::from_value::<TrackedSession>(row) {
             Ok(s) if crate::relay::is_valid_session_id(&s.session_id) => out.sessions.push(s),
             Ok(s) => out.bad_rows.push(format!(
-                "row {i}: invalid sessionId {:?}",
+                "row {i}: invalid sessionId \"{}\"",
                 crate::relay::log_text(&s.session_id)
             )),
             Err(e) => out.bad_rows.push(format!("row {i}: {e}")),
