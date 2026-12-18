@@ -908,3 +908,57 @@ async fn a_prompt_racing_shutdown_spawns_nothing() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// CAM-2561: a fast child's own report that lands before `session_new` marks the session
+/// spawned stands; only a session still `Starting` becomes `Idle`. Pins that `session_new`
+/// goes through `phase::next_state`'s `Starting` guard, not a plain `Idle`.
+#[tokio::test]
+async fn a_report_before_session_new_marks_spawned_stands() {
+    let dir = scratch("fast-report");
+    let harness = fake_harness(&dir, &[]);
+    let state = start(&dir, &harness);
+    let barrier = PreSpawnBarrier::default();
+    state.lock().unwrap().post_spawn_barrier = Some(barrier.clone());
+
+    let st = Arc::clone(&state);
+    let folder = dir.clone();
+    let starting = tokio::spawn(async move {
+        relay::session_new(&st, new_session(HarnessKind::Pi, &folder)).await
+    });
+    barrier.reached.notified().await;
+    let sid = {
+        let st = state.lock().unwrap();
+        let rows = st.sessions.list();
+        assert_eq!(rows.len(), 1, "one session registered");
+        assert_eq!(rows[0].state, SessionState::Starting);
+        rows[0].session_id.clone()
+    };
+    let (generation, notices) = {
+        let rt = Arc::clone(&state.lock().unwrap().runtime);
+        let rt = rt.lock().unwrap();
+        assert!(rt.is_live(&sid), "child spawned before the barrier");
+        (rt.generation_of(&sid).unwrap(), rt.notice_sender())
+    };
+    // The child reports work before `session_new` gets to mark it spawned.
+    notices
+        .send(RuntimeNotice::State {
+            session_id: sid.clone(),
+            generation,
+            state: SessionState::Working,
+        })
+        .unwrap();
+    wait_until(|| {
+        state.lock().unwrap().sessions.get(&sid).map(|s| s.state) == Some(SessionState::Working)
+    })
+    .await;
+
+    barrier.release.notify_one();
+    starting.await.unwrap().unwrap();
+    assert_eq!(
+        state.lock().unwrap().sessions.get(&sid).map(|s| s.state),
+        Some(SessionState::Working),
+        "session_new's spawned mark overwrote the child's own report"
+    );
+    relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+}
