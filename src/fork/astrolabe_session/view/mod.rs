@@ -110,6 +110,8 @@ pub struct SessionView {
     busy_since: Option<std::time::Instant>,
     /// Repaints once a second while busy so the timer moves; dropped (cancelled) when idle.
     tick_task: Option<gpui::Task<()>>,
+    /// The window this view draws in: a terminal handoff opens there (CAM-2824).
+    window_handle: gpui::AnyWindowHandle,
     /// Retained foreground event-drain task; cancels deterministically on drop.
     _drain_task: gpui::Task<()>,
 }
@@ -213,6 +215,7 @@ impl SessionView {
             busy_since: None,
             tick_task: None,
             next_attachment_id: 1,
+            window_handle: window.window_handle(),
             _drain_task: drain_task,
         }
     }
@@ -243,6 +246,20 @@ impl SessionView {
             self.sync_list_state();
         }
         self.track_busy(cx);
+        if let Some(handoff) = self.store.take_terminal_handoff() {
+            // The window is busy drawing or updating this view now: open the terminal after.
+            let (window, session) = (self.window_handle, self.store.session_id.clone());
+            let view = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                if let Err(error) = crate::window::fork_session::open_handoff_terminal(window, session, handoff, cx) {
+                    tracing::warn!("session handoff: {error}");
+                    let _ = view.update(cx, |this, cx| {
+                        this.store.terminal_handoff_failed(&error);
+                        cx.notify();
+                    });
+                }
+            });
+        }
         cx.notify();
     }
 
@@ -503,7 +520,7 @@ impl SessionView {
             session_id: self.store.session_id.clone(),
             target: "terminal".into(),
         }) {
-            self.store.handoff_status = Some("terminal: requested".into());
+            self.store.terminal_handoff_requested();
         }
         cx.notify();
     }
