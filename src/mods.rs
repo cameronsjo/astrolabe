@@ -1466,8 +1466,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .async_function("readTextFile", |a| {
             let path = a.string(0)?.to_owned();
             let on = opt_str(a.get(1), "on");
-            // FORK(test-reads): in tests the read is done in place, so no thread wakes a GPUI test (src/fork/mod_reads.rs)
-            let read = crate::fork::mod_reads::read_with(on, path, |on, path| match on {
+            // FORK(test-threads): in tests the read is done in place, so no thread wakes a GPUI test (src/fork/mod_threads.rs)
+            let read = crate::fork::mod_threads::read_with(on, path, |on, path| match on {
                 Some(m) => read_remote(m, path),
                 None => read_local(path),
             });
@@ -1480,7 +1480,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let expected = a.get(2).and_then(|v| match v { HostValue::Str(s) => Some(s.clone()), _ => None });
             let path = a.string(0)?.to_owned();
             if checking() { tracing::warn!("check: mod wrote `{path}`; the write lands for real"); }
-            Ok(crate::mod_files::write_text(path, a.string(1)?.to_owned(), expected))
+            // FORK(test-threads): in tests the write is done in place, so no thread wakes a GPUI test (src/fork/mod_threads.rs)
+            Ok(crate::fork::mod_threads::write_text(path, a.string(1)?.to_owned(), expected))
         })
         .async_function("hc", |a| {
             if checking() { tracing::warn!("check: mod called hc; it runs for real"); }
@@ -1536,7 +1537,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             // The table is loaded on the window thread; workers have only defaults.
             let list = crate::programs::startable();
             let (tx, rx) = async_channel::bounded(1);
-            std::thread::spawn(move || {
+            // FORK(test-threads): in tests the check runs in place, so no thread wakes a GPUI test (src/fork/mod_threads.rs)
+            crate::fork::mod_threads::spawn(move || {
                 let _ = tx.send_blocking(known_agents(on, list));
             });
             Ok(async move {
