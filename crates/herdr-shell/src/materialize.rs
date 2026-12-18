@@ -1085,9 +1085,8 @@ fn materialize_component(
             materialize_flex_component(runtime, id, component, parts, window, cx)
         }
         Component::Module(spec) => materialize_module_component(spec, parts, window, cx),
-        // FORK(textview-scroll): scroll requests and reports wrap the view (src/fork_text_scroll.rs).
-        Component::TextView(spec) => crate::fork_text_scroll::Scroll::read(runtime, node, &spec.id, &spec.text)
-            .wrap(materialize_text_view(runtime, spec, parts, cx)),
+        // FORK(textview-scroll): scroll_to_offset and on_scroll_change wrap the view.
+        Component::TextView(spec) => crate::fork_text_scroll::materialize(materialize_text_view, runtime, node, spec, parts, cx),
         Component::Text(value) => materialize_text_run(value, parts),
         Component::Button(id) => materialize_button(runtime, id, parts, window),
         Component::Link(id) => materialize_link(runtime, id, parts),

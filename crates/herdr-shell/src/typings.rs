@@ -2520,12 +2520,14 @@ const BASE: &str = r#"  /** A row. */
      * `"center"` put the block holding it at the top or the middle. Runs once
      * per distinct `(offset, align, request)`: chaining the same call on
      * later renders leaves the position alone, so pass a new `request` number
-     * to repeat a jump. Markdown only.
+     * to repeat a jump. An offset past the end of the text waits and runs
+     * when the text grows to hold it. Markdown only.
      */
     scroll_to_offset(offset: number, align?: "nearest" | "top" | "center", request?: number): this;
     /**
      * FORK(textview-scroll): called with where a `scrollable(true)` view is
-     * scrolled after its first layout and whenever that changes.
+     * scrolled after its first layout and whenever that changes. Markdown
+     * only.
      */
     on_scroll_change(handler: (position: TextViewScrollPosition, cx: Context) => void): this;
     selectable(value?: boolean): this;

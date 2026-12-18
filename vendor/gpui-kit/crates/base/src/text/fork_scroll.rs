@@ -14,30 +14,31 @@ use std::ops::Range;
 
 use gpui::{App, ElementId, Entity, SharedString, Window};
 
-use super::TextViewState;
+use super::{TextViewState, node::BlockNode};
 
 impl TextViewState {
+    /// FORK(textview-scroll): the source of the last parse that landed, the
+    /// text block offsets index.
+    pub fn fork_parsed_source(&self) -> &SharedString {
+        &self.parsed_content.document.source
+    }
+
     /// FORK(textview-scroll): the top-level block (the row of a scrollable
     /// view's list) that holds `byte`, a UTF-8 offset of the parsed source.
     /// Source between two blocks belongs to the block before it.
     pub fn fork_block_at_source(&self, byte: usize) -> Option<usize> {
-        block_at(&self.fork_block_spans(), byte)
+        block_at(&self.parsed_content.document.blocks, block_span, byte)
     }
 
     /// FORK(textview-scroll): where block `ix` starts in the parsed source,
     /// or where the nearest block before it with a known span starts.
     pub fn fork_block_source_start(&self, ix: usize) -> Option<usize> {
-        block_start(&self.fork_block_spans(), ix)
+        block_start(&self.parsed_content.document.blocks, block_span, ix)
     }
+}
 
-    fn fork_block_spans(&self) -> Vec<Option<Range<usize>>> {
-        self.parsed_content
-            .document
-            .blocks
-            .iter()
-            .map(|block| block.span().map(|span| span.start..span.end))
-            .collect()
-    }
+fn block_span(block: &BlockNode) -> Option<Range<usize>> {
+    block.span().map(|span| span.start..span.end)
 }
 
 /// FORK(textview-scroll): the state a [`TextView`](super::TextView) built
@@ -60,31 +61,48 @@ pub fn fork_text_view_state(
 
 /// The last block whose span starts at or before `byte`. Blocks without a
 /// span are skipped.
-fn block_at(spans: &[Option<Range<usize>>], byte: usize) -> Option<usize> {
-    spans
+fn block_at<T>(
+    blocks: &[T],
+    span: impl Fn(&T) -> Option<Range<usize>>,
+    byte: usize,
+) -> Option<usize> {
+    blocks
         .iter()
-        .rposition(|span| span.as_ref().is_some_and(|span| span.start <= byte))
-        .or_else(|| spans.iter().position(Option::is_some))
+        .rposition(|block| span(block).is_some_and(|span| span.start <= byte))
+        .or_else(|| blocks.iter().position(|block| span(block).is_some()))
 }
 
 /// The start of block `ix`, or of the nearest block before it with a span,
-/// or 0 when none before it has one.
-fn block_start(spans: &[Option<Range<usize>>], ix: usize) -> Option<usize> {
-    if ix >= spans.len() {
+/// or 0 when none before it has one. Walks back only over blocks without a
+/// span, so a frame that asks for the top row costs no more than that.
+fn block_start<T>(
+    blocks: &[T],
+    span: impl Fn(&T) -> Option<Range<usize>>,
+    ix: usize,
+) -> Option<usize> {
+    if ix >= blocks.len() {
         return None;
     }
     Some(
-        spans[..=ix]
+        blocks[..=ix]
             .iter()
             .rev()
-            .find_map(|span| span.as_ref().map(|span| span.start))
+            .find_map(|block| span(block).map(|span| span.start))
             .unwrap_or(0),
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{block_at, block_start};
+    use std::ops::Range;
+
+    fn block_at(spans: &[Option<Range<usize>>], byte: usize) -> Option<usize> {
+        super::block_at(spans, Clone::clone, byte)
+    }
+
+    fn block_start(spans: &[Option<Range<usize>>], ix: usize) -> Option<usize> {
+        super::block_start(spans, Clone::clone, ix)
+    }
 
     #[test]
     fn a_source_offset_maps_to_the_block_holding_it() {

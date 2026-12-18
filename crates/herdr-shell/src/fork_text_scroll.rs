@@ -16,12 +16,18 @@
 //!   of them changes: `offset` is where the top-level block at the top edge
 //!   of the view starts, in the same UTF-16 units.
 //!
-//! Both act on a `scrollable(true)` view, whose blocks are the rows of a list.
-//! A view that does not scroll itself reports nothing; `"nearest"` still
-//! reaches an enclosing `gpui::list` through gpui-base's `reveal_range`.
+//! Both act on a Markdown `scrollable(true)` view, whose blocks are the rows
+//! of a list. A view that does not scroll itself reports nothing; `"nearest"`
+//! still reaches an enclosing `gpui::list` through gpui-base's
+//! `reveal_range`. An HTML view ignores both: its blocks carry no source
+//! spans, so there is nothing to map an offset to.
 //!
-//! The upstream seams are a wrapper around the `TextView` arm in
-//! `materialize.rs` and the method names in the script engine's tables; the
+//! An offset past the end of the text waits: it is tried again when the text
+//! changes, so a script can ask for the end of a document that is still
+//! growing.
+//!
+//! The upstream seams are the `TextView` arm in `materialize.rs`, which calls
+//! [`materialize`], and the method names in the script engine's tables; the
 //! block math lives in gpui-base's `text/fork_scroll.rs`.
 
 use std::rc::Rc;
@@ -33,9 +39,26 @@ use gpui::{
 use gpui_base::TextViewState;
 
 use crate::{
-    HostValue, ShellRuntime, script_callback::ScriptCallbackRoute, spec::SpecNode, spec::SpecOp,
+    HostValue, ShellRuntime,
+    script_callback::ScriptCallbackRoute,
+    spec::{SpecNode, SpecOp, TextViewFormat, TextViewSpec},
     value::Bridged,
 };
+
+/// The `TextView` arm of upstream's `materialize_component`: `draw` is its
+/// `materialize_text_view`, called unchanged, and the drawn view is wrapped
+/// when the node asks for a scroll or a report.
+pub(crate) fn materialize<P>(
+    draw: fn(&Rc<ShellRuntime>, TextViewSpec, P, &mut App) -> AnyElement,
+    runtime: &Rc<ShellRuntime>,
+    node: &SpecNode,
+    spec: TextViewSpec,
+    parts: P,
+    cx: &mut App,
+) -> AnyElement {
+    let scroll = Scroll::read(runtime, node, &spec);
+    scroll.wrap(draw(runtime, spec, parts, cx))
+}
 
 /// The method that asks for a scroll.
 pub(crate) const SCROLL_TO_OFFSET: &str = "scroll_to_offset";
@@ -132,13 +155,46 @@ struct Placing {
     byte: usize,
 }
 
+/// Where the list stood when it last reported: the frame after, nothing is
+/// computed unless one of these moved. `source` is the parsed text's
+/// allocation and length, which change when a new parse lands.
+#[derive(Clone, Copy, PartialEq)]
+struct Seen {
+    item_ix: usize,
+    at_top: bool,
+    at_end: bool,
+    source: (usize, usize),
+}
+
 /// What a view remembers between frames.
 #[derive(Default)]
 struct Memory {
+    /// The view's own keyed state, found once.
+    state: Option<Entity<TextViewState>>,
+    /// The script's text and the parsed text last found equal.
+    matched: Option<(SharedString, SharedString)>,
     applied: Option<Request>,
+    /// A request that could not be carried out, and the text it failed on:
+    /// it is tried again when the text changes.
+    failed: Option<(Request, SharedString)>,
     placing: Option<Placing>,
+    seen: Option<Seen>,
     reported: Option<Report>,
 }
+
+/// The identity of a string's allocation: equal for clones of one `SharedString`.
+fn identity(text: &SharedString) -> (usize, usize) {
+    (text.as_ptr() as usize, text.len())
+}
+
+/// Equal texts, by allocation and length first and by content only when
+/// those cannot decide.
+fn same_text(a: &SharedString, b: &SharedString) -> bool {
+    a.len() == b.len() && (a.as_ptr() == b.as_ptr() || a == b)
+}
+
+/// The key the wrapper's memory is kept under, inside the view's id.
+const MEMORY_KEY: SharedString = SharedString::new_static("fork-text-scroll");
 
 /// The scroll calls on one `TextView` node.
 pub(crate) struct Scroll {
@@ -149,16 +205,26 @@ pub(crate) struct Scroll {
 }
 
 impl Scroll {
-    /// Reads the scroll calls off `node`, the `TextView` with `id` and Markdown `source`.
-    pub(crate) fn read(
-        runtime: &Rc<ShellRuntime>,
-        node: &SpecNode,
-        id: &SharedString,
-        source: &SharedString,
-    ) -> Self {
+    /// Reads the scroll calls off `node`, the `TextView` `spec` describes.
+    fn read(runtime: &Rc<ShellRuntime>, node: &SpecNode, spec: &TextViewSpec) -> Self {
         let mut request = None;
         let mut on_change = None;
-        for op in node.ops() {
+        let ops = node.ops();
+        if spec.format != TextViewFormat::Markdown {
+            if ops.iter().any(|op| {
+                matches!(op, SpecOp::Method(name, _) if *name == SCROLL_TO_OFFSET)
+                    || matches!(op, SpecOp::Callback(name, _) if *name == ON_SCROLL_CHANGE)
+            }) {
+                tracing::debug!("scroll_to_offset and on_scroll_change act on Markdown views only");
+            }
+            return Self {
+                id: spec.id.clone(),
+                source: spec.text.clone(),
+                request,
+                on_change,
+            };
+        }
+        for op in ops {
             match op {
                 SpecOp::Method(name, args) if *name == SCROLL_TO_OFFSET => {
                     request = Request::parse(args);
@@ -170,15 +236,15 @@ impl Scroll {
             }
         }
         Self {
-            id: id.clone(),
-            source: source.clone(),
+            id: spec.id.clone(),
+            source: spec.text.clone(),
             request,
             on_change,
         }
     }
 
     /// `element`, the drawn `TextView`, unchanged when the node made no scroll call.
-    pub(crate) fn wrap(self, element: AnyElement) -> AnyElement {
+    fn wrap(self, element: AnyElement) -> AnyElement {
         if self.request.is_none() && self.on_change.is_none() {
             return element;
         }
@@ -249,17 +315,41 @@ impl Element for ScrollingTextView {
 impl Scroll {
     fn after_layout(&self, window: &mut Window, cx: &mut App) {
         let element_id = ElementId::Name(self.id.clone());
-        let state = gpui_base::text::fork_text_view_state(&element_id, window, cx);
-        let key = SharedString::from(format!("{}/fork-scroll", self.id));
-        let memory = window.with_id(element_id, |window| {
-            window.use_keyed_state(key, cx, |_, _| Memory::default())
+        let memory = window.with_id(element_id.clone(), |window| {
+            window.use_keyed_state(MEMORY_KEY, cx, |_, _| Memory::default())
         });
+        let state = match memory.read(cx).state.clone() {
+            Some(state) => state,
+            None => {
+                let state = gpui_base::text::fork_text_view_state(&element_id, window, cx);
+                memory.update(cx, |memory, _| memory.state = Some(state.clone()));
+                state
+            }
+        };
         // Offsets index the script's text; wait for its parse to land.
-        if state.read(cx).rendered_text().source() != self.source.as_ref() {
+        if !self.parsed(&state, &memory, cx) {
             return;
         }
         self.carry_out(&state, &memory, window, cx);
         self.report(&state, &memory, window, cx);
+    }
+
+    /// Whether the view's last parse is of this node's text. The answer is
+    /// remembered by allocation, so an unchanged text is not compared again.
+    fn parsed(&self, state: &Entity<TextViewState>, memory: &Entity<Memory>, cx: &mut App) -> bool {
+        let parsed = state.read(cx).fork_parsed_source();
+        if let Some((ours, theirs)) = &memory.read(cx).matched
+            && identity(ours) == identity(&self.source)
+            && identity(theirs) == identity(parsed)
+        {
+            return true;
+        }
+        if !same_text(&self.source, parsed) {
+            return false;
+        }
+        let pair = (self.source.clone(), parsed.clone());
+        memory.update(cx, |memory, _| memory.matched = Some(pair));
+        true
     }
 
     fn carry_out(
@@ -272,17 +362,28 @@ impl Scroll {
         if let Some(request) = self.request
             && memory.read(cx).applied != Some(request)
         {
+            // Failed on this text already: wait for the text to change.
+            if let Some((failed, text)) = &memory.read(cx).failed
+                && *failed == request
+                && same_text(text, &self.source)
+            {
+                return self.place(state, memory, window, cx);
+            }
+            let target = utf16_to_byte(&self.source, request.offset).and_then(|byte| {
+                let block = state.read(cx).fork_block_at_source(byte)?;
+                Some((byte, block))
+            });
+            let Some((byte, block)) = target else {
+                tracing::debug!("scroll_to_offset waits: offset past the end of the text");
+                let failed = (request, self.source.clone());
+                memory.update(cx, |memory, _| memory.failed = Some(failed));
+                return self.place(state, memory, window, cx);
+            };
             memory.update(cx, |memory, _| {
                 memory.applied = Some(request);
+                memory.failed = None;
                 memory.placing = None;
             });
-            let Some(byte) = utf16_to_byte(&self.source, request.offset) else {
-                tracing::warn!("scroll_to_offset ignored: offset past the end of the text");
-                return;
-            };
-            let Some(block) = state.read(cx).fork_block_at_source(byte) else {
-                return;
-            };
             match request.align {
                 Align::Nearest => reveal(state, byte, block, cx),
                 Align::Top | Align::Center => {
@@ -302,6 +403,17 @@ impl Scroll {
             }
             return;
         }
+        self.place(state, memory, window, cx);
+    }
+
+    /// The second frame of a `"top"` or `"center"` request.
+    fn place(
+        &self,
+        state: &Entity<TextViewState>,
+        memory: &Entity<Memory>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let Some(placing) = memory.update(cx, |memory, _| memory.placing.take()) else {
             return;
         };
@@ -331,25 +443,39 @@ impl Scroll {
         let Some(route) = &self.on_change else {
             return;
         };
-        let state = state.read(cx);
-        let list = state.list_state();
+        let view = state.read(cx);
+        let list = view.list_state();
         // Not laid out as a list: a view that does not scroll itself.
         if list.viewport_bounds().size.height <= px(0.) || list.item_count() == 0 {
             return;
         }
         let top = list.logical_scroll_top();
-        let block = top.item_ix.min(list.item_count() - 1);
-        let byte = state.fork_block_source_start(block).unwrap_or(0);
-        let report = Report {
-            offset: byte_to_utf16(&self.source, byte),
+        let seen = Seen {
+            item_ix: top.item_ix.min(list.item_count() - 1),
             at_top: top.item_ix == 0 && top.offset_in_item <= px(0.),
             // `None`: the content fits, so the view is at both ends.
             at_end: list.is_scrolled_to_end().unwrap_or(true),
+            source: identity(view.fork_parsed_source()),
         };
-        if memory.read(cx).reported == Some(report) {
+        // Most frames: the same top row of the same parse.
+        if memory.read(cx).seen == Some(seen) {
             return;
         }
-        memory.update(cx, |memory, _| memory.reported = Some(report));
+        let byte = view.fork_block_source_start(seen.item_ix).unwrap_or(0);
+        let report = Report {
+            offset: byte_to_utf16(&self.source, byte),
+            at_top: seen.at_top,
+            at_end: seen.at_end,
+        };
+        let changed = memory.update(cx, |memory, _| {
+            memory.seen = Some(seen);
+            let changed = memory.reported != Some(report);
+            memory.reported = Some(report);
+            changed
+        });
+        if !changed {
+            return;
+        }
         let route = route.clone();
         window.defer(cx, move |window, cx| route.emit(report.value(), window, cx));
     }
@@ -499,25 +625,34 @@ mod tests {
             }
         }
 
-        /// 100 paragraphs of 12 UTF-16 units each (`é para 000` and a blank
-        /// line; the `é` makes bytes and units differ), so paragraph `n`
-        /// starts at `12 * n`. Space steps through `STEPS`.
+        /// 100 paragraphs of 12 UTF-16 units each (`😀para 000` and a blank
+        /// line; the emoji is a surrogate pair, 2 units and 4 bytes), so
+        /// paragraph `n` starts at `12 * n`. Space steps through `STEPS`; a
+        /// step with `text` sets the text in the same render as its request.
+        /// The HTML view and the view that does not scroll report nothing.
         const SOURCE: &str = r#"
 import { View, div } from "gpui-kit";
 import { TextView } from "gpui-base";
+const paragraphs = (count, prefix) =>
+  Array.from({ length: count }, (_, i) => `${prefix}para ${String(i).padStart(3, "0")}\n\n`).join("");
 const STEPS = [
   { offset: 600, align: "top", request: 1 },
   { offset: 600, align: "top", request: 1 },
   { offset: 0, align: "nearest", request: 2 },
-  { offset: 600, align: "center", request: 3 },
+  { offset: 602, align: "center", request: 3 },
   { offset: 1199, align: "nearest", request: 4 },
+  { offset: 1500, align: "top", request: 5 },
+  { offset: 1500, align: "top", request: 5, text: paragraphs(200, "😀") },
+  { offset: 600, align: "top", request: 6, text: paragraphs(300, "😀😀😀😀😀😀") },
 ];
 export default class Doc extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
     cx.bind_keys([{ keystroke: "space", action: "next", context: "Doc" }]);
-    this.text = Array.from({ length: 100 }, (_, i) => `é para ${String(i).padStart(3, "0")}\n\n`).join("");
+    this.text = paragraphs(100, "😀");
     this.heard = "none";
+    this.html = "none";
+    this.plain = "none";
     this.step = -1;
   }
   render() {
@@ -525,11 +660,24 @@ export default class Doc extends View {
       .on_scroll_change((p, cx) => { this.heard = `${p.offset}/${p.at_top}/${p.at_end}`; cx.notify(); });
     const target = STEPS[this.step];
     if (target) view = view.scroll_to_offset(target.offset, target.align, target.request);
+    const html = TextView.html("html", this.text).scrollable(true).h(40)
+      .on_scroll_change((p, cx) => { this.html = `${p.offset}`; cx.notify(); })
+      .scroll_to_offset(600, "top", 1);
+    const plain = TextView.markdown("plain", "hi")
+      .on_scroll_change((p, cx) => { this.plain = `${p.offset}`; cx.notify(); });
     return div().id("doc-root").size_full().flex().flex_col()
       .key_context("Doc").tab_index(1).track_focus(this.handle)
-      .on_action("next", (_event, cx) => { this.step += 1; cx.notify(); })
+      .on_action("next", (_event, cx) => {
+        this.step += 1;
+        if (STEPS[this.step] && STEPS[this.step].text) this.text = STEPS[this.step].text;
+        cx.notify();
+      })
       .child(div().child(`heard:${this.heard}`))
-      .child(div().h(200).w(400).child(view));
+      .child(div().child(`html:${this.html}`))
+      .child(div().child(`plain:${this.plain}`))
+      .child(div().h(200).w(400).child(view))
+      .child(div().w(400).child(html))
+      .child(div().w(400).child(plain));
   }
 }
 "#;
@@ -567,15 +715,42 @@ export default class Doc extends View {
             }
         }
 
-        fn heard(view: &gpui::Entity<ScriptView>, context: &mut VisualTestContext) -> String {
+        /// The value after `label:` in the view's tree.
+        fn label(
+            view: &gpui::Entity<ScriptView>,
+            context: &mut VisualTestContext,
+            label: &str,
+        ) -> String {
             let tree =
                 context.update(|_, cx| view.read(cx).snapshot().expect("snapshot").debug_tree());
-            let start = tree.find("heard:").expect("heard label") + "heard:".len();
+            let label = format!("{label}:");
+            let start = tree.find(&label).expect("label") + label.len();
             tree[start..]
                 .split(|c: char| c == '"' || c.is_whitespace())
                 .next()
                 .unwrap_or_default()
                 .to_owned()
+        }
+
+        fn heard(view: &gpui::Entity<ScriptView>, context: &mut VisualTestContext) -> String {
+            label(view, context, "heard")
+        }
+
+        /// The UTF-16 offset of the top block the view last reported.
+        fn top(view: &gpui::Entity<ScriptView>, context: &mut VisualTestContext) -> usize {
+            let heard = heard(view, context);
+            heard.split('/').next().unwrap().parse().expect(&heard)
+        }
+
+        /// Scrolls the document view with the mouse wheel, `dy` pixels down.
+        fn wheel(context: &mut VisualTestContext, dy: f32) {
+            context.simulate_event(gpui::ScrollEvent {
+                // Inside the document view, below the three labels.
+                position: gpui::point(gpui::px(100.), gpui::px(150.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-dy))),
+                ..Default::default()
+            });
+            settle(context);
         }
 
         /// The next of the script's `STEPS`.
@@ -593,23 +768,54 @@ export default class Doc extends View {
             next(&mut context);
             assert_eq!(heard(&view, &mut context), "600/false/false");
 
-            // The same request again leaves the position alone.
+            // Scrolled away by hand, the same request again leaves the
+            // position where the hand left it.
+            wheel(&mut context, 300.);
+            let moved = top(&view, &mut context);
+            assert!(moved > 600, "the wheel moved the view down: {moved}");
             next(&mut context);
-            assert_eq!(heard(&view, &mut context), "600/false/false");
+            assert_eq!(
+                top(&view, &mut context),
+                moved,
+                "the same request did not run again"
+            );
 
             // Back to the start with the least scrolling.
             next(&mut context);
             assert_eq!(heard(&view, &mut context), "0/true/false");
 
-            // Centered: paragraph 50 is below the top edge, not at it.
+            // Centered, from inside paragraph 50's emoji: below the top
+            // edge, not at it.
             next(&mut context);
-            let centered = heard(&view, &mut context);
-            let top: usize = centered.split('/').next().unwrap().parse().unwrap();
-            assert!(top < 600 && top > 300, "centered top block {centered}");
+            let centered = top(&view, &mut context);
+            assert!(
+                centered < 600 && centered > 300,
+                "centered top block {centered}"
+            );
 
             // The end of the document.
             next(&mut context);
-            assert!(heard(&view, &mut context).ends_with("/false/true"));
+            let end = heard(&view, &mut context);
+            assert!(end.ends_with("/false/true"), "{end}");
+
+            // Past the end of the text: nothing moves...
+            next(&mut context);
+            assert_eq!(heard(&view, &mut context), end);
+            // ...until the text grows to hold it, when the same request runs.
+            next(&mut context);
+            assert_eq!(heard(&view, &mut context), "1500/false/false");
+
+            // The text changes in the render that asks: the offset indexes
+            // the new text (paragraphs of 22 units, so 600 is not a block
+            // start there), whose parse the view waits for. In the old
+            // text it would be paragraph 50's start.
+            next(&mut context);
+            let top = top(&view, &mut context);
+            assert_eq!(top, 22 * (600 / 22), "the new text's block holding 600");
+
+            // The HTML view and the view that does not scroll heard nothing.
+            assert_eq!(label(&view, &mut context, "html"), "none");
+            assert_eq!(label(&view, &mut context, "plain"), "none");
         }
     }
 }

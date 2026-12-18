@@ -1645,9 +1645,10 @@ text in that view gives you. When `s.range` is present, use
 Markdown source range, including offsets found with `markdown.indexOf(query)`.
 On a `.scrollable(true)` view, `.scroll_to_offset(offset, align, request)`
 scrolls to a UTF-16 source offset (`"nearest"`, `"top"` or `"center"`; once per
-distinct call, so pass a new `request` number to repeat a jump), and
+distinct call, so pass a new `request` number to repeat a jump; an offset past
+the end waits for the text to grow), and
 `.on_scroll_change((p, cx) => …)` hears `{ offset, at_top, at_end }`, `offset`
-being where the block at the top edge starts. <!-- FORK(textview-scroll) -->
+being where the block at the top edge starts. Markdown views only. <!-- FORK(textview-scroll) -->
 When `s.position` is present, place a popup with
 `openOverlay({ mod: "selection-actions", kind: "popup", at: s.position })`.
 `EditorState.new({
