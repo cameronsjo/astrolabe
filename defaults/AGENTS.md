@@ -900,7 +900,7 @@ The main ones:
 <!-- FORK(browser): every browser command, in one block (cargo test checks each is named). -->
 - Browsers (macOS builds with the `browser` feature; elsewhere a placeholder):
   `browser.open {url, place?, pane?, profile?, chrome?}` (place `"right"` default, `"down"`, `"tab"`;
-  chrome `"full"` default or `"none"` for chromeless trusted loopback `http://127.0.0.1:<port>/session/*` and `/doc/*`;
+  chrome `"full"`; `"none"` (chromeless) is refused until a shipped surface needs it, and always with the person profile, and a saved block asking for it opens with full chrome;
   says `{browser, pane}`), `browser.navigate {browser, url}`, `browser.back {browser}`,
   `browser.forward {browser}`, `browser.reload {browser}`, `browser.close {browser}`,
   `browser.open_external {browser?}` (the page in the default web browser; http and https only),

@@ -122,6 +122,33 @@ pub fn is_chromeless_requested(chrome: Option<&str>) -> bool {
     chrome == Some("none")
 }
 
+/// Why a `chrome: "none"` request with this `profile` is refused, or `None`
+/// when it would be honored (CAM-2564). Two rules, in order:
+///
+/// 1. A person-profile page (`profile` absent or anything but `"agent"`)
+///    always keeps its URL bar, for good.
+/// 2. Chromeless panes are refused until a shipped surface needs them. No
+///    shipped mod, layout or Rust caller asks for one; a surface that does
+///    needs its own trust check here, beyond the URL's shape
+///    ([`is_trusted_chromeless_url`]).
+///
+/// `browser.open` answers with this text; a saved or mod-written block
+/// asking for it opens with full chrome ([`is_chromeless_honored`]).
+pub fn chromeless_refusal(profile: Option<&str>) -> Option<&'static str> {
+    if profile != Some("agent") {
+        return Some("browser.open chrome \"none\" is not available for a person's browser: it always shows its URL bar");
+    }
+    Some("browser.open chrome \"none\" is not available: chromeless panes are refused until a shipped surface needs them")
+}
+
+/// Whether a block's `chrome` asks for chromeless AND [`chromeless_refusal`]
+/// lets it through. Every place that reads a block's `chrome` (the registry,
+/// the pane header, `panes`) asks this, so a refused block loads with full
+/// chrome instead of failing its layout.
+pub fn is_chromeless_honored(chrome: Option<&str>, profile: Option<&str>) -> bool {
+    is_chromeless_requested(chrome) && chromeless_refusal(profile).is_none()
+}
+
 /// Whether `url` is a trusted loopback Astrolabe surface eligible for chromeless
 /// mode (`chrome: "none"`): strictly `http://127.0.0.1:<port>/session/*` or
 /// `http://127.0.0.1:<port>/doc/*`.
@@ -418,6 +445,24 @@ mod tests {
             "javascript:alert(1)",
         ] {
             assert!(!is_trusted_chromeless_url(bad), "expected untrusted URL to be rejected: {bad}");
+        }
+    }
+
+    /// CAM-2564: no profile and no URL makes a chromeless pane today, and a
+    /// person-profile one is refused by its own rule, ahead of the blanket
+    /// one, so lifting the blanket refusal later keeps it.
+    #[test]
+    fn chromeless_is_refused_for_every_profile_and_first_for_the_person() {
+        let person = chromeless_refusal(None).expect("person profile refused");
+        assert!(person.contains("person's browser"), "{person}");
+        assert_eq!(chromeless_refusal(Some("person")), Some(person));
+        assert_eq!(chromeless_refusal(Some("Agent")), Some(person), "only the exact agent profile reaches the next rule");
+        let agent = chromeless_refusal(Some("agent")).expect("agent profile refused until a shipped surface needs it");
+        assert_ne!(agent, person);
+        for profile in [None, Some("person"), Some("agent")] {
+            assert!(!is_chromeless_honored(Some("none"), profile), "{profile:?}");
+            assert!(!is_chromeless_honored(Some("full"), profile));
+            assert!(!is_chromeless_honored(None, profile));
         }
     }
 

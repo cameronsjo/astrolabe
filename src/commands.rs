@@ -57,7 +57,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("terminal.kill", &[req("terminal")], "End a terminal and its sub-agents. Spare branches whose first sub-agent has a pane or a herdr.space label. Core still applies parent-lifetime rules."),
     // FORK(browser): browser commands, run by src/window/fork_browser.rs (to `browser.agent_access`).
     cmd("browser.open", &[req("url"), opt("place"), opt("pane"), opt("profile"), opt("chrome")],
-        "Open a web page (http, https or about:blank) in a browser pane (macOS builds with the browser feature): \"right\" (default) or \"down\" of a pane (default: the focused one), or as a new \"tab\" in its space. profile \"agent\": a separate test profile, the only kind an agent can drive once the person allows it. chrome \"none\": hide browser toolbar and test-profile banner (strictly restricted to trusted loopback http://127.0.0.1:<port>/session/* and /doc/*; external URLs always keep full chrome). Says its browser id and pane."),
+        "Open a web page (http, https or about:blank) in a browser pane (macOS builds with the browser feature): \"right\" (default) or \"down\" of a pane (default: the focused one), or as a new \"tab\" in its space. profile \"agent\": a separate test profile, the only kind an agent can drive once the person allows it. chrome \"full\" (default); \"none\" (chromeless) is refused until a shipped surface needs it, and always with the person profile. Says its browser id and pane."),
     cmd("browser.navigate", &[req("browser"), req("url")], "Show another page in a browser (an id from `herdr-app ls`)."),
     cmd("browser.back", &[req("browser")], "Go back a page in a browser."),
     cmd("browser.forward", &[req("browser")], "Go forward a page in a browser."),
