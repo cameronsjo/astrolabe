@@ -76,6 +76,18 @@ screen-recording permission is needed. Herdr must be running; before its
 first frame or during GPU recovery it reports an error instead of a PNG.
 `HERDR_APP_HOME` selects which running window to ask, as with `status`.
 
+On macOS, to run a second window with separate settings and terminals, start
+a new instance with its own app home and core session. For example, if the
+app is in Applications:
+
+```sh
+HERDR_APP_HOME="$HOME/.config/herdr-work" HC_SESSION=work open -n /Applications/Herdr.app
+```
+
+Use the same `HERDR_APP_HOME` for `herdr-app status` and `herdr-app do`, and
+`HC_SESSION=work` for `hc`. Restarting that window keeps its home and session
+even when another Herdr window is open.
+
 ## The files
 
 | File | What it decides | Applied |
@@ -168,9 +180,11 @@ the highlighted line shows where it will land.
   mapped; otherwise they stay as the core reported them. They belong to their
   parent's tab without a pane; the default sidebar shows them,
   `terminal.peek` opens one, `terminal.keep` gives one a pane.
-  When the shown space is on another machine, the peek's Keep button uses the
-  nearest ancestor's space on the terminal's machine, or the first space there
-  if no ancestor has a pane there. Keep is hidden if that machine has no space.
+  A new tab goes to the nearest ancestor's space on the terminal's machine.
+  If no ancestor has a pane there, Keep uses the shown space on that machine.
+  If another machine is shown, the peek's Keep button falls back to the first
+  space on the terminal's machine. Keep is hidden if that machine has no space.
+  Splits ("right" or "down") still use the focused pane.
   Ctrl-click (Cmd-click on macOS) a live terminal address in terminal text to
   peek at it. Bare addresses refer to the machine of the terminal showing them;
   use `machine/address` for another machine. Names and non-live addresses aren't links.
