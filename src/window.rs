@@ -517,6 +517,7 @@ pub struct AppWindow {
     restarting_mods: bool,
     load_recovery: Option<Instant>,
     failed_loads: HashSet<String>,
+    runtime_oom_recovered: Option<BTreeMap<String, crate::files::ModStamp>>,
     mod_stamps: RefCell<HashMap<String, crate::files::ModStamp>>,
     chrome: Node,
     /// Which layout `chrome` is (`layouts/<name>.json`).
@@ -622,6 +623,8 @@ pub struct AppWindow {
     /// The mod block holding the keyboard for directional navigation.
     focused_block: Option<String>,
     synced_model_pane: Option<String>,
+    /// (New tab, opener) while this window is still showing the tab it opened.
+    tab_opener: Option<(String, String)>,
     /// A terminal block in a window (an overlay's layout) holding the keyboard.
     /// `focused()` reports it like a layout terminal block; the focused pane stays.
     window_terminal: Option<String>,
@@ -672,6 +675,7 @@ impl AppWindow {
             restarting_mods: false,
             load_recovery: None,
             failed_loads: HashSet::new(),
+            runtime_oom_recovered: None,
             mod_stamps: RefCell::new(HashMap::new()),
             chrome: default_layout("main"),
             layout_name: "main".into(),
@@ -751,6 +755,7 @@ impl AppWindow {
             focused_pane: None,
             focused_block: None,
             synced_model_pane: None,
+            tab_opener: None,
             window_terminal: None,
             tab_shown: true,
             pane_history: Vec::new(),
@@ -1824,6 +1829,17 @@ impl AppWindow {
     }
 
     fn sync_with_launch(&mut self, launch: Option<FreshLaunch<'_>>, window: &mut Window, cx: &mut Context<Self>) {
+        // A close command and the last shell exiting both reach here before focus is published.
+        if let Some((opened, opener)) = &self.tab_opener
+            && !self.model.active_tab().is_some_and(|tab| tab.id == *opened)
+        {
+            if self.model.tab(opened).is_none()
+                && self.model.active_space().and_then(|s| s.tab(opener)).is_some_and(|tab| tab.settled.is_none())
+            {
+                self.model.select_tab(opener);
+            }
+            self.tab_opener = None;
+        }
         self.enroll_link_handlers();
         if self.option_projection_dirty {
             let look = self.shown_chrome().look.clone();
@@ -1960,7 +1976,7 @@ impl AppWindow {
         self.synced_model_pane = model_pane;
         self.focused_pane = focused.clone();
         if pane_changed { self.fork_focus_moved(); } // FORK(browser)
-        let no_dialog = !self.overlays.iter().any(|o| o.kind.modal_keys());
+        let no_dialog = self.keyboard_overlay(window, cx).is_none();
         // The tab shown again (`layout.select` back from another stack child): its
         // focused pane gets the keyboard, which went to the window while it was hidden.
         let tab_shown = self.shows_tab();
@@ -2036,6 +2052,14 @@ impl AppWindow {
             .detach();
         }
         changed
+    }
+
+    /// The overlay holding the keyboard: the top dialog or popup, else one of the
+    /// app's own windows with the focus in it (Settings takes it when it opens).
+    fn keyboard_overlay(&self, window: &Window, cx: &App) -> Option<&Overlay> {
+        self.overlays.iter().rev().find(|o| o.kind.modal_keys()).or_else(|| {
+            self.overlays.iter().rev().find(|o| o.kind == OverlayKind::Window && o.frame && o.focus.contains_focused(window, cx))
+        })
     }
 
     /// The keyboard never ends up nowhere. When what had it leaves the screen (a
@@ -2181,7 +2205,7 @@ impl AppWindow {
             Err(e) => {
                 tracing::warn!("mod {} failed to load: {e:#}", copy.inst.name);
                 copy.error = Some(format!("{e:#}"));
-                if !self.restarting_mods && (out_of_memory(&e) || runtime.memory_share() >= RESTART_MODS_AT) {
+                if !self.restarting_mods && (out_of_memory(&e) || runtime.oom_observed() || runtime.memory_share() >= RESTART_MODS_AT) {
                     // Finish mounting before retrying all copies. Other failures on
                     // this VM must not restart the replacement again.
                     let failed = Rc::downgrade(runtime);
@@ -3200,6 +3224,8 @@ impl AppWindow {
     /// Adds a new tab to its space and shows it, or (focus false) leaves what is shown as it is.
     fn add_new_tab(&mut self, space: &str, tab: Tab, focus: bool) {
         if focus {
+            self.tab_opener = self.model.active_space().filter(|s| s.id == space).and_then(|s| s.active_tab())
+                .map(|opener| (tab.id.clone(), opener.id.clone()));
             self.model.add_tab(space, tab);
             self.model.active = Some(space.to_owned());
         } else {
@@ -3312,8 +3338,7 @@ impl AppWindow {
         born.get(addr).is_some_and(|t| t.elapsed() < Duration::from_secs(5))
     }
 
-    /// Gives a running terminal without a pane (a sub-agent, say) one in the
-    /// shown space and focuses it; already in a pane: focuses that.
+    /// Gives a running terminal a pane and focuses it, or focuses its existing pane.
     fn keep_terminal(&mut self, addr: &str, place: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         if let Some(p) = self.model.pane_of(addr) {
             self.model.focus_pane(&p);
@@ -3321,7 +3346,7 @@ impl AppWindow {
         }
         if !self.live.contains_key(addr) { return Err(format!("no running terminal {addr:?}")); }
         if self.changing_terminals.contains(addr) { return Err("This terminal already has a pane change in progress.".into()); }
-        let space = self.model.active_space().map(|p| p.id.clone()).ok_or("no space to keep it in")?;
+        let space = keep_space(&self.model, &self.live, addr, place).ok_or("no space to keep it in")?.id.clone();
         let machine = self.machine_of(&space);
         if addr.split_once('/').map(|(m, _)| m) != machine.as_deref() {
             return Err("A terminal's pane must stay on its own machine.".into());
@@ -3466,15 +3491,15 @@ impl AppWindow {
     }
 
     fn run_key(&mut self, name: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
-        // Close the dialog holding the keyboard, not the terminal behind it.
+        // Close the dialog or the app's window holding the keyboard, not the terminal behind it.
         let implicit_close = match crate::keys::current(name).as_str() {
             "tab.close" => Self::arg(&args, "id").is_none(),
             "pane.close" => Self::arg(&args, "pane").is_none(),
             _ => false,
         };
-        if implicit_close && self.overlays.iter().any(|o| o.kind.modal_keys())
+        if implicit_close && let Some(id) = self.keyboard_overlay(window, cx).map(|o| o.id.clone())
         {
-            self.run("overlay.close", json!({}), window, cx);
+            self.run("overlay.close", json!({ "id": id }), window, cx);
         } else {
             self.run(name, args, window, cx);
         }
@@ -3591,7 +3616,7 @@ impl AppWindow {
             let node = ["id", "space", "space_id", "pane"].into_iter().find_map(|k| Self::arg(&args, k)); // FORK(astrolabe-session): space_id for session.start
             let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id))).or_else(|| self.model.active_space());
             let machine = if name == "space.new" { Self::arg(&args, "machine") }
-                else if name == "terminal.park" { Self::arg(&args, "terminal").and_then(|a| a.split_once('/').map(|(m, _)| m)) }
+                else if matches!(name, "terminal.keep" | "terminal.park") { Self::arg(&args, "terminal").and_then(|a| a.split_once('/').map(|(m, _)| m)) }
                 else { target.and_then(|s| s.machine.as_deref()) };
             if let Err(error) = self.require_document(machine) { return json!({"error":error}); }
         }
@@ -4226,6 +4251,14 @@ impl AppWindow {
                 let Some(f) = self.view_mod(name) else { return self.fail(format!("no mod folder {name:?}")) };
                 let mut spec = mod_overlay(&f.dir);
                 spec["mod"] = json!(name);
+                if let Some(given) = a.get("props").and_then(Value::as_object) {
+                    if !spec["props"].is_object() {
+                        spec["props"] = json!({});
+                    }
+                    if let Some(props) = spec["props"].as_object_mut() {
+                        props.extend(given.clone());
+                    }
+                }
                 // One popup per mod: running mod.open again toggles it, like app.settings.
                 let id = format!("mod-{name}");
                 if self.overlays.iter().any(|o| o.id == id) {
@@ -4422,6 +4455,19 @@ impl AppWindow {
             self.focus.focus(window, cx);
             self.hand_keyboard();
         }
+    }
+
+    /// The focusable mod block whose own element holds the keyboard, however it
+    /// got it (`pane.go`, its own `focus()` on a click or a command).
+    fn block_with_keyboard(&self, window: &Window, cx: &App) -> Option<String> {
+        // `context_stack` describes the last drawn frame, so it can't place a
+        // focus that frame didn't draw (on the first render, nothing is drawn yet).
+        if !window.focused(cx)?.is_rendered(window) {
+            return None;
+        }
+        let stack = window.context_stack();
+        let block = stack.iter().rev().find_map(|c| c.get("block"))?.to_string();
+        (self.focusable(&block) && self.mod_block_shown(&block)).then_some(block)
     }
 
     /// Its copy gets `focus` from `nextCommand()`.
@@ -4914,6 +4960,16 @@ impl AppWindow {
         if let Some(r) = &self.runtime {
             crate::bench::note_mods(&r.read_metrics());
         }
+        if !self.restarting_mods && self.runtime.as_ref().is_some_and(|r| r.oom_observed()) {
+            let stamps = self.mounted_mod_stamps();
+            if !stamps.is_empty() && self.runtime_oom_recovered.as_ref() != Some(&stamps) {
+                let names: BTreeSet<String> = stamps.keys().cloned().collect();
+                if self.can_recover_mods(&names) {
+                    self.runtime_oom_recovered = Some(stamps);
+                    self.recover_mods(&names, window, cx);
+                }
+            }
+        }
         // With file events the disk is only checked now and then, in case one
         // was missed.
         self.polls += 1;
@@ -4999,10 +5055,13 @@ impl AppWindow {
         // A reload keeps the code it replaces: QuickJS frees evaluated modules
         // only with the whole context. Before the window's VM runs out, start a
         // new one, which also loads the saved code.
-        if runtime.memory_share() >= RESTART_MODS_AT
+        if (runtime.oom_observed() || runtime.memory_share() >= RESTART_MODS_AT)
             && self.copies.values().any(|c| edited.contains(&c.inst.name) && loaded.contains(&c.id))
         {
-            if self.load_recovery.is_none_or(|last| last.elapsed() >= Duration::from_secs(60)) && self.copies.values().all(|c| c.error.is_none()) {
+            if !runtime.oom_observed()
+                && self.load_recovery.is_none_or(|last| last.elapsed() >= Duration::from_secs(60))
+                && self.copies.values().all(|c| c.error.is_none())
+            {
                 self.restart_mods(window, cx);
                 return;
             }
@@ -5015,7 +5074,10 @@ impl AppWindow {
             let Some(root) = &copy.root else { continue };
             let near_limit = runtime.memory_share() >= RESTART_MODS_AT;
             let error = runtime.reload_now(root, window, cx).err();
-            if error.as_ref().is_some_and(|e| near_limit || out_of_memory(e) || runtime.memory_share() >= RESTART_MODS_AT) {
+            if error.as_ref().is_some_and(|e| near_limit || out_of_memory(e))
+                || runtime.oom_observed()
+                || runtime.memory_share() >= RESTART_MODS_AT
+            {
                 exhausted.insert(copy.inst.name.clone());
             }
             let error = error.map(|e| format!("{e:#}"));
@@ -5025,17 +5087,41 @@ impl AppWindow {
             copy.error = error;
         }
         if !exhausted.is_empty() {
-            self.recover_mods(&exhausted, window, cx);
+            if !runtime.oom_observed()
+                && self.load_recovery.is_none_or(|last| last.elapsed() >= Duration::from_secs(60))
+                && self.copies.values().all(|c| c.error.is_none())
+            {
+                self.restart_mods(window, cx);
+            } else {
+                self.recover_mods(&exhausted, window, cx);
+            }
         }
     }
 
+    fn mounted_mod_stamps(&self) -> BTreeMap<String, crate::files::ModStamp> {
+        let stamps = self.mod_stamps.borrow();
+        self.copies
+            .values()
+            .filter(|c| c.root.is_some())
+            .map(|c| {
+                let stamp = stamps.get(&c.inst.name).cloned().unwrap_or_else(|| {
+                    self.folders
+                        .get(&c.inst.name)
+                        .map(|folder| crate::files::mod_stamp(&folder.dir))
+                        .unwrap_or(None)
+                });
+                (c.inst.name.clone(), stamp)
+            })
+            .collect()
+    }
+
+    fn can_recover_mods(&self, names: &BTreeSet<String>) -> bool {
+        !self.load_recovery.is_some_and(|last| last.elapsed() < Duration::from_secs(60))
+            && !names.iter().all(|name| self.failed_loads.contains(name))
+    }
+
     fn recover_mods(&mut self, names: &BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.load_recovery.is_some_and(|last| last.elapsed() < Duration::from_secs(60))
-            || names.iter().all(|name| self.failed_loads.contains(name))
-        {
-            return false;
-        }
-        if !self.restart_mods(window, cx) {
+        if !self.can_recover_mods(names) || !self.restart_mods(window, cx) {
             return false;
         }
         self.load_recovery = Some(Instant::now());
@@ -5093,6 +5179,9 @@ impl AppWindow {
         }
         self.sync(window, cx);
         self.restarting_mods = false;
+        if self.runtime.as_ref().is_some_and(|r| r.oom_observed()) {
+            self.runtime_oom_recovered = Some(self.mounted_mod_stamps());
+        }
         if self.copies.values().any(|c| c.error.is_some()) {
             self.load_recovery = Some(Instant::now());
             self.failed_loads.extend(self.copies.values().filter(|c| c.error.is_some()).map(|c| c.inst.name.clone()));
@@ -5110,7 +5199,19 @@ impl AppWindow {
         }).collect();
         let added = found.keys().any(|k| !self.folders.contains_key(k));
         let removed = self.folders.keys().any(|k| !found.contains_key(k));
-        self.mod_stamps.borrow_mut().retain(|name, _| found.contains_key(name));
+        {
+            let mut stamps = self.mod_stamps.borrow_mut();
+            stamps.retain(|name, _| found.contains_key(name));
+            if self.file_events.is_none() {
+                for name in &edited {
+                    if self.copies.values().any(|c| c.root.is_some() && c.inst.name == *name)
+                        && let Some(folder) = found.get(name)
+                    {
+                        stamps.insert(name.clone(), crate::files::mod_stamp(&folder.dir));
+                    }
+                }
+            }
+        }
         self.link_errors.retain(|name, _| found.contains_key(name) && !edited.contains(name));
         let view_changed = edited.iter().any(|name| self.folders[name].has_view != found[name].has_view);
         self.folders = found;
@@ -5533,7 +5634,12 @@ impl AppWindow {
         match self.copies.get(slot) {
             Some(Copy { root: Some(root), inst, .. }) => div()
                 .size_full()
-                .key_context(key_context("Mod", "mod", &inst.name))
+                .key_context({
+                    // The block lets `render` see which mod holds the keyboard.
+                    let mut context = key_context("Mod", "mod", &inst.name);
+                    context.set("block", slot.to_owned());
+                    context
+                })
                 .when(in_pane, |d| {
                     let id = slot.to_owned();
                     d.on_any_mouse_down(cx.listener(move |this, _, _, cx| {
@@ -6372,6 +6478,27 @@ fn legacy_terminal_core(address: &str, hello: &Value, documents: &BTreeMap<Strin
     }
 }
 
+/// A new tab follows the nearest ancestor with a pane on this terminal's
+/// machine. Splits still target the focused pane.
+fn keep_space<'a>(model: &'a Model, live: &HashMap<String, Value>, addr: &str, place: &str) -> Option<&'a model::Space> {
+    if place == "tab" {
+        let machine = addr.split_once('/').map(|(m, _)| m);
+        let mut seen = HashSet::new();
+        let mut current = addr;
+        while let Some(parent) = live.get(current).and_then(|r| r["parent"].as_str()) {
+            if !seen.insert(parent) { break; }
+            if let Some(pane) = model.pane_of(parent)
+                && let Some(space) = model.space_of(&pane)
+                && space.machine.as_deref() == machine
+            {
+                return Some(space);
+            }
+            current = parent;
+        }
+    }
+    model.active_space()
+}
+
 fn kill_targets(mut doomed: Vec<String>, model: &Model, live: &HashMap<String, Value>, walk: impl Fn(&str) -> bool) -> Vec<String> {
     let mut i = 0;
     while i < doomed.len() {
@@ -6520,6 +6647,14 @@ impl Render for AppWindow {
             .find(|(_, t)| t.focus.is_focused(window))
             .map(|(id, _)| id.clone());
         if clicked.is_some() && self.focused_block.take().is_some() {
+            self.publish(cx);
+        }
+        // A focusable mod that took the keyboard by itself is where `pane.go` starts.
+        if clicked.is_none()
+            && let Some(block) = self.block_with_keyboard(window, cx)
+            && self.focused_block.as_ref() != Some(&block)
+        {
+            self.focused_block = Some(block);
             self.publish(cx);
         }
         // A window's terminal with the keyboard is what focused() reports; the pane under it stays.
@@ -6716,6 +6851,48 @@ mod tests {
 
     use gpui::{div, point, px, size, Context, IntoElement, Render, TestAppContext, Window};
     use gpui::prelude::*;
+
+    #[test]
+    fn keep_tab_follows_the_nearest_placed_ancestor_but_splits_stay_here() {
+        use super::{Model, Tab, keep_space};
+        use serde_json::json;
+
+        let mut model = Model::default();
+        model.add_space("a", "", "", Tab::new("ta", "", "pa", "parent"));
+        model.add_space("b", "", "", Tab::new("tb", "", "pb", "root"));
+        let live = [
+            ("parent", json!({"parent": "root"})),
+            ("child", json!({"parent": "parent"})),
+            ("nested", json!({"parent": "child"})),
+            ("orphan", json!({"parent": "gone"})),
+            ("loop", json!({"parent": "loop"})),
+        ].into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+        let destination = |addr, place| keep_space(&model, &live, addr, place).unwrap().id.as_str();
+        assert_eq!(destination("child", "tab"), "a");
+        assert_eq!(destination("nested", "tab"), "a");
+        for place in ["right", "down"] {
+            assert_eq!(destination("child", place), "b");
+        }
+        for addr in ["root", "orphan", "loop"] {
+            assert_eq!(destination(addr, "tab"), "b");
+        }
+    }
+
+    #[test]
+    fn keep_tab_skips_ancestors_on_other_machines() {
+        use super::{Model, Tab, keep_space};
+        use serde_json::json;
+
+        let mut model = Model::default();
+        model.add_space("remote", "", "", Tab::new("ta", "", "pa", "lab/t1"));
+        model.spaces[0].machine = Some("lab".into());
+        model.add_space("local", "", "", Tab::new("tb", "", "pb", "t1"));
+        let live = [
+            ("lab/t2".to_owned(), json!({"parent": "t1"})),
+            ("t1".to_owned(), json!({"parent": "lab/t1"})),
+        ].into_iter().collect();
+        assert_eq!(keep_space(&model, &live, "lab/t2", "tab").unwrap().id, "remote");
+    }
 
     #[test]
     fn close_only_walks_hidden_children_on_older_cores() {
@@ -8360,6 +8537,247 @@ export default class TestSettings extends Settings {
     }
 
     #[test]
+    fn post_reload_high_memory_triggers_vm_restart() {
+        in_own_process("post_reload_high_memory_restarts_vm");
+    }
+
+    #[gpui::test]
+    fn post_reload_high_memory_restarts_vm(cx: &mut gpui::TestAppContext) {
+        if !running_alone("post_reload_high_memory_restarts_vm") {
+            return;
+        }
+        // ~47% before reload (< RESTART_MODS_AT); editing to 100 MiB pushes the
+        // VM to ~86% (>= RESTART_MODS_AT) without failing the reload itself.
+        let (view, cx) = open_heavy(cx, 120);
+        let first = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
+        let before = view.update(cx, |this, _| this.runtime.as_ref().unwrap().memory_share());
+        assert!(before < super::RESTART_MODS_AT, "before reload must be below threshold: {before}");
+
+        assert_eq!(edit_heavy(&view, 1, 100, cx), (1, vec![]));
+        assert!(first.upgrade().is_none(), "post-reload high memory must replace the old VM");
+        let after = view.update(cx, |this, _| this.runtime.as_ref().unwrap().memory_share());
+        assert!(after < super::RESTART_MODS_AT, "fresh VM should hold only the new version: {after}");
+    }
+
+    #[test]
+    fn runtime_oom_without_file_events_recovers_on_poll_once() {
+        in_own_process("runtime_oom_recovers_on_poll_without_looping");
+    }
+
+    #[gpui::test]
+    fn runtime_oom_recovers_on_poll_without_looping(cx: &mut gpui::TestAppContext) {
+        if !running_alone("runtime_oom_recovers_on_poll_without_looping") {
+            return;
+        }
+        let main_js = r#"import { View, div } from "gpui-kit";
+            export default class Leaky extends View {
+              init(_props, cx) {
+                cx.timer.after(10, () => {
+                  const kept = [];
+                  for (let i = 0; i < 300; i++) {
+                    kept.push(`${i}-`.padEnd(1 << 20, "x"));
+                  }
+                });
+              }
+              render() { return div().child("ok"); }
+            }"#;
+        let (view, cx) = open_window(
+            cx,
+            "leaky",
+            main_js,
+            serde_json::json!({ "id": "leaky", "type": "block", "content": { "mod": "leaky" } }),
+        );
+        cx.run_until_parked();
+        let first = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
+
+        // Let the runtime timer hit OOM with no file events.
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(
+            view.update(cx, |this, _| this.runtime.as_ref().unwrap().oom_observed()),
+            "runtime OOM must set oom_observed"
+        );
+
+        // Next 400ms poll tick recovers onto a fresh VM.
+        cx.executor().advance_clock(std::time::Duration::from_millis(450));
+        cx.run_until_parked();
+        assert!(first.upgrade().is_none(), "poll must replace the OOM'd VM");
+
+        // The reloaded mod OOMs again on the fresh VM; even after the 60s
+        // cooldown expires, poll() must not restart again for the same source.
+        let fresh = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(
+            view.update(cx, |this, _| this.runtime.as_ref().unwrap().oom_observed()),
+            "replacement VM must also observe the repeated runtime OOM"
+        );
+        view.update(cx, |this, _| {
+            this.load_recovery = Some(std::time::Instant::now() - std::time::Duration::from_secs(61));
+        });
+        cx.executor().advance_clock(std::time::Duration::from_millis(900));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(
+                std::rc::Rc::ptr_eq(&fresh.upgrade().unwrap(), this.runtime.as_ref().unwrap()),
+                "repeated runtime OOM for the same mod source must not loop even after cooldown"
+            );
+        });
+
+        // Editing an unrelated unmounted mod must not clear poll()'s dedup.
+        let unmounted = crate::mods::app_dir().join("mods/unmounted");
+        std::fs::create_dir_all(&unmounted).unwrap();
+        std::fs::write(unmounted.join("mod.json"), r#"{"place":"none"}"#).unwrap();
+        std::fs::write(unmounted.join("main.js"), "export default class { render() { return 'x'; } }\n").unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.files_changed(vec!["mods/unmounted/main.js".into()], window, cx);
+                this.sync_folders(window, cx);
+            });
+        });
+        cx.executor().advance_clock(std::time::Duration::from_millis(900));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(
+                std::rc::Rc::ptr_eq(&fresh.upgrade().unwrap(), this.runtime.as_ref().unwrap()),
+                "unmounted mod changes must not reset poll() runtime OOM dedup"
+            );
+        });
+
+        // Editing the mod source updates its stamp and recovers.
+        std::fs::write(
+            crate::mods::app_dir().join("mods/leaky/main.js"),
+            "import { View, div } from \"gpui-kit\";\n\
+             export default class Fixed extends View { render() { return div().child(\"fixed\"); } }\n",
+        )
+        .unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| this.files_changed(vec!["mods/leaky/main.js".into()], window, cx));
+        });
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(fresh.upgrade().is_none(), "source edit must allow recovering the OOM'd VM");
+        view.update(cx, |this, _| {
+            assert!(!this.runtime.as_ref().unwrap().oom_observed());
+            assert!(this.copies.values().all(|c| c.error.is_none()));
+        });
+    }
+
+    #[test]
+    fn runtime_oom_during_cooldown_recovers_once_after_expiry() {
+        in_own_process("runtime_oom_cooldown_deferred_recovery");
+    }
+
+    #[gpui::test]
+    fn runtime_oom_cooldown_deferred_recovery(cx: &mut gpui::TestAppContext) {
+        if !running_alone("runtime_oom_cooldown_deferred_recovery") {
+            return;
+        }
+        let main_js = r#"import { View, div } from "gpui-kit";
+            export default class Leaky extends View {
+              init(_props, cx) {
+                cx.timer.after(10, () => {
+                  const kept = [];
+                  for (let i = 0; i < 300; i++) {
+                    kept.push(`${i}-`.padEnd(1 << 20, "x"));
+                  }
+                });
+              }
+              render() { return div().child("ok"); }
+            }"#;
+        let (view, cx) = open_window(
+            cx,
+            "leaky",
+            main_js,
+            serde_json::json!({ "id": "leaky", "type": "block", "content": { "mod": "leaky" } }),
+        );
+        cx.run_until_parked();
+        let first = view.update(cx, |this, _| {
+            this.load_recovery = Some(std::time::Instant::now());
+            std::rc::Rc::downgrade(this.runtime.as_ref().unwrap())
+        });
+
+        // Runtime OOM occurs while an earlier cooldown is still active; poll()
+        // must wait without consuming this source version's recovery attempt.
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(view.update(cx, |this, _| this.runtime.as_ref().unwrap().oom_observed()));
+        cx.executor().advance_clock(std::time::Duration::from_millis(900));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(std::rc::Rc::ptr_eq(&first.upgrade().unwrap(), this.runtime.as_ref().unwrap()));
+            this.load_recovery = Some(std::time::Instant::now() - std::time::Duration::from_secs(61));
+        });
+
+        // Once the cooldown expires, poll() recovers this source version once.
+        cx.executor().advance_clock(std::time::Duration::from_millis(450));
+        cx.run_until_parked();
+        assert!(first.upgrade().is_none(), "poll must recover once cooldown expires");
+
+        let fresh = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(view.update(cx, |this, _| this.runtime.as_ref().unwrap().oom_observed()));
+        view.update(cx, |this, _| {
+            this.load_recovery = Some(std::time::Instant::now() - std::time::Duration::from_secs(61));
+        });
+        cx.executor().advance_clock(std::time::Duration::from_millis(900));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(
+                std::rc::Rc::ptr_eq(&fresh.upgrade().unwrap(), this.runtime.as_ref().unwrap()),
+                "after recovering once for this source version, poll must not restart again"
+            );
+        });
+    }
+
+    #[test]
+    fn sync_folders_before_files_changed_does_not_swallow_hot_reload() {
+        in_own_process("sync_folders_before_files_changed_keeps_hot_reload");
+    }
+
+    #[gpui::test]
+    fn sync_folders_before_files_changed_keeps_hot_reload(cx: &mut gpui::TestAppContext) {
+        if !running_alone("sync_folders_before_files_changed_keeps_hot_reload") {
+            return;
+        }
+        let mod_src = |ver: &str| {
+            format!(
+                "import {{ View }} from \"gpui-kit\";\n\
+                 import {{ setShared }} from \"herdr\";\n\
+                 export default class Probe extends View {{\n\
+                   init() {{ setShared(\"probe.ver\", \"{ver}\"); }}\n\
+                   render() {{ return null; }}\n\
+                 }}\n"
+            )
+        };
+        let (view, cx) = open_window(
+            cx,
+            "probe",
+            &mod_src("v1"),
+            serde_json::json!({ "id": "probe", "type": "block", "content": { "mod": "probe" } }),
+        );
+        cx.run_until_parked();
+        assert_eq!(crate::mods::shared("probe.ver"), Some(serde_json::json!("v1")));
+
+        // Edit the mounted mod, then run sync_folders() before files_changed().
+        std::fs::write(crate::mods::app_dir().join("mods/probe/main.js"), mod_src("version-2")).unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                assert!(this.file_events.is_some());
+                this.sync_folders(window, cx);
+                this.files_changed(vec!["mods/probe/main.js".into()], window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            crate::mods::shared("probe.ver"),
+            Some(serde_json::json!("version-2")),
+            "sync_folders must not overwrite mod_stamps ahead of files_changed"
+        );
+    }
+
+    #[test]
     fn layout_terminals_survive_stream_loss_until_confirmed_closed() {
         in_own_process("layout_terminal_stream_loss");
     }
@@ -8620,6 +9038,70 @@ export default class extends View {
                     }
                 }
             }
+        }));
+    }
+
+    #[test]
+    fn settings_holding_the_keyboard_counts_as_a_dialog() {
+        in_own_process("settings_holds_keyboard");
+    }
+
+    /// Settings is a window that takes the keyboard when it opens. While it has
+    /// it, the close keys close it, and a pane focused behind it (a layout
+    /// switch, a tab that closed) doesn't take the keyboard away.
+    #[gpui::test]
+    fn settings_holds_keyboard(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("settings_holds_keyboard") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "block", "content": { "tab": "active" }
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
+            this.model.split("p1", crate::layout::Axis::Row, "p2", "t2");
+            this.sync(window, cx);
+        }));
+        // Settings without its file reads, which run on their own threads.
+        let frame = crate::mods::app_dir().join("frame/settings");
+        std::fs::rename(frame.join("main.js"), frame.join("settings.js")).unwrap();
+        std::fs::write(frame.join("main.js"), r#"
+import Settings from "./settings.js";
+export default class TestSettings extends Settings {
+  async load() {}
+  loadPreviews() {}
+}
+"#).unwrap();
+        let open =|cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| view.update(cx, |this, cx| this.run("app.settings", json!({}), window, cx)));
+            cx.run_until_parked();
+        };
+        let held = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| view.read(cx).overlays.iter().any(|o| o.id == "settings" && o.focus.contains_focused(window, cx)))
+        };
+        for name in ["tab.close", "pane.close"] {
+            open(cx);
+            assert!(held(cx), "Settings takes the keyboard when it opens");
+            cx.update(|window, cx| view.update(cx, |this, cx| {
+                this.run_action(name, window, cx);
+                assert!(!this.overlays.iter().any(|o| o.id == "settings"), "{name} closes Settings");
+                assert_eq!(this.model.tab("tb1").map(|t| t.root.panes().len()), Some(2), "{name} leaves the tab and its panes");
+            }));
+            cx.run_until_parked();
+        }
+        open(cx);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.focus_pane("p1");
+            this.focused_pane = None;
+            this.sync(window, cx);
+        }));
+        cx.run_until_parked();
+        assert!(held(cx), "a pane focused behind Settings leaves it the keyboard");
+        // In the background Settings is a window like any other: the keys mean the tab.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.focus.focus(window, cx);
+            assert!(this.keyboard_overlay(window, cx).is_none());
         }));
     }
 
@@ -9063,6 +9545,45 @@ export default class extends View {
         cx.run_until_parked();
         view.update_in(cx, |this, _, _| {
             assert!(this.overlays.iter().any(|overlay| overlay.kind == super::OverlayKind::Toast));
+        });
+    }
+
+    #[test]
+    fn closing_a_new_tab_returns_to_its_opener_until_you_switch_tabs() {
+        in_own_process("tab_return_on_close");
+    }
+
+    #[gpui::test]
+    fn tab_return_on_close(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tab_return_on_close") { return; }
+        let (view, cx) = open_window(cx, "board", "", json!({
+            "id": "main", "type": "block", "content": {"tab": "active"}
+        }));
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s", "space", "", crate::model::Tab::new("a", "A", "pa", "t1"));
+            this.model.add_tab_unselected("s", crate::model::Tab::new("b", "B", "pb", "t2"));
+            let mut run = |name: &str, args| {
+                let result = this.run_as(name, args, false, window, cx);
+                assert!(result.get("error").is_none(), "{name}: {result}");
+                this.model.active_tab().unwrap().id.clone()
+            };
+            let new = run("tab.new", json!({"mod":"board"})); // A, new, B
+            assert_eq!(run("tab.new", json!({"mod":"board", "focus":false})), new);
+            assert_eq!(run("tab.close", json!({})), "a");
+
+            let new = run("tab.new", json!({"mod":"board"}));
+            run("tab.select", json!({"id":"b"}));
+            run("tab.select", json!({"id":new}));
+            assert_eq!(run("tab.close", json!({})), "b", "ordinary close still selects the next tab");
+
+            run("tab.select", json!({"id":"a"}));
+            this.add_new_tab("s", crate::model::Tab::new("shell", "", "temp-pane", "t3"), true);
+            this.sync(window, cx);
+            this.terms["temp-pane"].view.update(cx, |t, _| t.ended = Some("exited".into()));
+            this.terminal_ended("temp-pane", window, cx);
+            assert_eq!(this.model.active_tab().unwrap().id, "a", "last shell exited");
         });
     }
 
@@ -10003,6 +10524,57 @@ export default class Probe extends View {
         });
     }
 
+    #[test]
+    fn directional_navigation_starts_from_a_mod_that_focused_itself() {
+        in_own_process("self_focused_mod_navigation");
+    }
+
+    #[gpui::test]
+    fn self_focused_mod_navigation(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("self_focused_mod_navigation") { return; }
+        let grab = r#"
+            import { View, div } from "gpui-kit";
+            import { nextCommand } from "herdr";
+            export default class Grab extends View {
+              init(_props, cx) {
+                this.handle = cx.focus_handle();
+                cx.spawn(async () => { for (;;) if (await nextCommand() === "grab") this.handle.focus(); });
+              }
+              render() { return div().size_full().track_focus(this.handle); }
+            }
+        "#;
+        let (view, cx) = open_window(cx, "grab", grab, json!({
+            "id": "root", "type": "row", "children": [
+                { "id": "context", "type": "block", "content": { "tab": "active" } },
+                { "id": "side", "type": "block", "size": { "px": 200 }, "content": { "mod": "grab" } }
+            ]
+        }));
+        std::fs::write(crate::mods::app_dir().join("mods/grab/mod.json"), r#"{ "place": "none", "focusable": true }"#).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            this.sync_folders(window, cx);
+            this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "a", "term-a"));
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // The mod takes the keyboard by itself, not through pane.go.
+        let copy = view.update(cx, |this, _| this.copies["side"].id);
+        assert!(crate::mods::send_command_to(copy, "grab"));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, window, _| {
+            assert!(!this.terms["a"].focus.is_focused(window), "the mod holds the keyboard");
+            assert_eq!(this.focused_block.as_deref(), Some("side"));
+        });
+        view.update_in(cx, |this, window, cx| this.run("pane.go", json!({"direction": "left"}), window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, window, _| {
+            assert_eq!(this.focused_block, None);
+            assert!(this.terms["a"].focus.is_focused(window), "pane.go left went from the mod to the terminal");
+        });
+    }
+
     include!("window/drag_tests.rs");
 
     /// The whole path, in a real window: a layout names the toast mod, a
@@ -10371,6 +10943,38 @@ export default class Probe extends View { render() { return div().child("probe")
             let predicate = gpui::KeyBindingContextPredicate::Equal(kind.into(), value.into());
             assert!(bindings.iter().any(|binding| binding.predicate().as_deref() == Some(&predicate)));
         }
+    }
+
+    #[test]
+    fn mod_open_props_add_to_the_mod_json_props() {
+        in_own_process("mod_open_props");
+    }
+
+    #[gpui::test]
+    fn mod_open_props(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("mod_open_props") {
+            return;
+        }
+        let name = "picker";
+        let picker = r#"import { View, div } from "gpui-kit";
+export default class Picker extends View { render() { return div().child("picker"); } }
+"#;
+        let (view, cx) = open_window(cx, name, picker, json!({ "id": "root", "type": "row", "children": [] }));
+        let folder = crate::mods::app_dir().join("mods").join(name);
+        std::fs::write(folder.join("mod.json"), r#"{ "place": "none", "overlay": { "kind": "popup", "props": { "kept": 1, "query": "" } } }"#).unwrap();
+        view.update_in(cx, |this, window, cx| this.run("mod.open", json!({ "name": name, "props": { "query": "lo", "mode": "files" } }), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            let props = &this.copies.values().find(|c| c.inst.name == name).expect("the popup's copy").inst.props;
+            assert_eq!(props["kept"], 1);
+            assert_eq!(props["query"], "lo");
+            assert_eq!(props["mode"], "files");
+            assert!(this.overlays.iter().any(|o| o.id == "mod-picker"), "the same id, so the key still toggles it");
+        });
+        view.update_in(cx, |this, window, cx| this.run("mod.open", json!({ "name": name, "props": { "query": "lo" } }), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |this, _| assert!(!this.overlays.iter().any(|o| o.id == "mod-picker")));
     }
 
     #[test]

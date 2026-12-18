@@ -76,6 +76,18 @@ screen-recording permission is needed. Herdr must be running; before its
 first frame or during GPU recovery it reports an error instead of a PNG.
 `HERDR_APP_HOME` selects which running window to ask, as with `status`.
 
+On macOS, to run a second window with separate settings and terminals, start
+a new instance with its own app home and core session. For example, if the
+app is in Applications:
+
+```sh
+HERDR_APP_HOME="$HOME/.config/herdr-work" HC_SESSION=work open -n /Applications/Herdr.app
+```
+
+Use the same `HERDR_APP_HOME` for `herdr-app status` and `herdr-app do`, and
+`HC_SESSION=work` for `hc`. Restarting that window keeps its home and session
+even when another Herdr window is open.
+
 ## The files
 
 | File | What it decides | Applied |
@@ -168,9 +180,11 @@ the highlighted line shows where it will land.
   mapped; otherwise they stay as the core reported them. They belong to their
   parent's tab without a pane; the default sidebar shows them,
   `terminal.peek` opens one, `terminal.keep` gives one a pane.
-  When the shown space is on another machine, the peek's Keep button uses the
-  nearest ancestor's space on the terminal's machine, or the first space there
-  if no ancestor has a pane there. Keep is hidden if that machine has no space.
+  A new tab goes to the nearest ancestor's space on the terminal's machine.
+  If no ancestor has a pane there, Keep uses the shown space on that machine.
+  If another machine is shown, the peek's Keep button falls back to the first
+  space on the terminal's machine. Keep is hidden if that machine has no space.
+  Splits ("right" or "down") still use the focused pane.
   Ctrl-click (Cmd-click on macOS) a live terminal address in terminal text to
   peek at it. Bare addresses refer to the machine of the terminal showing them;
   use `machine/address` for another machine. Names and non-live addresses aren't links.
@@ -808,7 +822,7 @@ The main ones:
   `tab.move_to_space {space, id?, index?}` (to another space on the same machine, last by default; a space's last tab takes the space away, its terminals still running), `space.merge {into, id?}` (every tab, in order, to the end of `into`) <!-- FORK(spaces) -->,
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
-  skip settled tabs).
+  skip settled tabs, and so does the tab shown when the shown one closes).
 - New spaces and tabs are shown at once, unless the person moved to another
   space, tab, or pane while the launch started (use the returned ids rather than
   assuming focus). `focus: false` on `space.new` or
@@ -936,7 +950,7 @@ The main ones:
   (personal tree edits; on shipped layouts only click/look fields change),
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
-- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}` (open or raise the movable Settings window and optionally select a section)
+- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name, props?}` (`props` add to its mod.json props; again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}` (open or raise the movable Settings window and optionally select a section)
   (sections: `look`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
   `app.check_updates` (check on demand, including when automatic checks are off), `app.download_update` (stage a release reported by `updates().app.available`), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
@@ -1719,10 +1733,11 @@ All of it is in `herdr.d.ts`. In short:
   A window can hold a layout, terminals too: a terminal keeps its presses
   (selecting text), so give it a mod block to drag by, a title bar:
   `openOverlay({ kind: "window", key: "t7", width: 600, height: 400, layout: { type: "column", children: [{ type: "block", size: { px: 28 }, content: { mod: "my-titlebar" } }, { type: "block", content: { terminal: "t7" } }] } })`.
-- Machine: `exec(cmd, args, { cwd, on, timeout })` (the user's real environment; use this,
+- Machine: `exec(cmd, args, { cwd, on, timeout, stdin })` (the user's real environment; use this,
   not `process.run`; `on: space.machine` runs there, omitted means local).
   `timeout` is milliseconds, defaults to 30,000 and is capped at 600,000 (10 minutes),
-  locally and remotely. It rejects on timeout, if the program cannot start or the machine cannot be reached.
+  locally and remotely. `stdin` is text for the program's standard input; pass
+  secrets there rather than in `args`, which other processes can read. It rejects on timeout, if the program cannot start or the machine cannot be reached.
   `hc(args)` (`hc read <t>` gives a terminal's text),
   `home()`, `appHome()`, `playSound("done" | "blocked" | file)`.
   `knownAgents({ on })`: the agents people can start (programs.json's

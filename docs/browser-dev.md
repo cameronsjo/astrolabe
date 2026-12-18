@@ -95,7 +95,11 @@ reaches a terminal, a keys.json action or a menu. Gaps against CEF:
 - **Profiles.** The agent profile is in memory: its cookies and storage
   last until the app quits. The person's profile is WebKit's default store
   for the app's bundle id, so every Herdr home of that bundle shares it
-  (CEF keeps one per home).
+  (CEF keeps one per home). WebKit's window-occlusion detection is off for
+  agent-profile pages (`keep_visible_when_covered`): a covered window doesn't
+  make the page report `document.hidden`, so a site doesn't freeze its
+  controls while an agent drives it. A page whose block isn't shown is
+  still hidden.
 - **Popups from a cross-origin frame** open only from a clicked link:
   WebKit reports no gesture flag.
 - **Console relay.** Console calls and uncaught errors reach agents through

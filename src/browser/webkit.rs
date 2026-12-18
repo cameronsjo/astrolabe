@@ -539,6 +539,9 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
         let web = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &config);
         web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         web.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        if agent_profile {
+            keep_visible_when_covered(id, &web);
+        }
         for key in OBSERVED {
             web.addObserver_forKeyPath_options_context(&delegate, &ns(key), NSKeyValueObservingOptions::New, std::ptr::null_mut());
         }
@@ -575,6 +578,27 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
     if let Some(r) = request(&url) {
         // SAFETY: a main-thread call on a live view.
         unsafe { web.loadRequest(&r) };
+    }
+}
+
+/// An agent drives its page while the person works elsewhere, so the page
+/// should not report `document.hidden` just because the window is covered:
+/// sites such as X then freeze their controls and refuse every click
+/// (CAM-3207). WebKit's window-occlusion detection is turned off for
+/// agent-profile pages (`_setWindowOcclusionDetectionEnabled:`, WebKit SPI,
+/// checked with `respondsToSelector:` so a WebKit without it only logs). It
+/// covers occlusion only: a minimized window, a hidden app or a block that
+/// isn't shown still reads hidden, and keyboard focus is a separate matter.
+fn keep_visible_when_covered(id: &str, web: &WKWebView) {
+    // SAFETY: a main-thread message to a live view, sent only when it answers it.
+    let supported: bool = unsafe { msg_send![web, respondsToSelector: sel!(_setWindowOcclusionDetectionEnabled:)] };
+    if supported {
+        // SAFETY: as above; per WebKit's private header the selector takes one BOOL
+        // and returns nothing (not pinned by a test).
+        let _: () = unsafe { msg_send![web, _setWindowOcclusionDetectionEnabled: false] };
+        tracing::debug!("browser: {id} stays visible to its page while covered (agent profile)", id = super::log_safe(id));
+    } else {
+        tracing::warn!("browser: this WebKit can't keep {id} visible while covered; agent clicks may need the pane focused", id = super::log_safe(id));
     }
 }
 
