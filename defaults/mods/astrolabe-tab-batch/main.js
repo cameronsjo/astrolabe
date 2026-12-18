@@ -7,7 +7,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, notify, theme, spaces, agents, setShared, checking } from "herdr";
+import { run, props, closeOverlay, openOverlay, notify, theme, spaces, agents, shared, setShared, checking } from "herdr";
 import { TEXT, RADIUS, lift, sink } from "./tokens.js";
 
 // astrolabe-agents/tree.js PICKS_KEY (a mod can't import another mod's code).
@@ -97,7 +97,7 @@ export function actCommands(act, batch, ags) {
 
 // Moves the batch: target { kind: "space", id } or { kind: "new", name }. A new space starts in the
 // first tab's space folder, on its machine; space.new opens it with a shell tab, which closes once
-// a moved tab is there. -> { space, moved } or { error }.
+// a moved tab is there. -> { space, moved, landed } or { error }.
 export async function moveTabs(cx, batch, target, wait = waitFor) {
   if (!batch.length) return { error: "no tab to move" };
   const m = batch[0].machine;
@@ -123,13 +123,15 @@ export async function moveTabs(cx, batch, target, wait = waitFor) {
   }
   if (!spaces().some((s) => s.id === space)) return { error: "that space has closed" };
   for (const b of batch) run("tab.move_to_space", { space, id: b.id });
-  const here = () => batch.filter((b) => spaceOfTab(spaces(), b.id)?.id === space).length;
+  const landed = () => batch.filter((b) => spaceOfTab(spaces(), b.id)?.id === space).map((b) => b.id);
+  const here = () => landed().length;
   await wait(cx, () => here() === batch.length, ms);
-  const moved = here();
+  const done = landed();
+  const moved = done.length;
   // The shell tab (found by its one-off name) closes, ending its shell, only while it is still in
   // the new space beside a moved tab.
   if (shell && moved > 0 && spaceOfTab(spaces(), shell)?.id === space) run("tab.close", { id: shell, confirmed: true });
-  return { space, moved };
+  return { space, moved, landed: done };
 }
 
 export default class TabBatch extends View {
@@ -211,8 +213,13 @@ export default class TabBatch extends View {
       } catch (err) {
         r = { error: String(err?.message ?? err) };
       }
-      // Picks stay after a failure, so the move can be tried again.
-      if (!r.error && r.moved > 0) setShared(PICKS_KEY, []);
+      // Picks stay after a failure, and a partial move keeps the tabs that didn't move, so the
+      // move can be tried again.
+      if (!r.error && r.moved > 0) {
+        const gone = new Set(r.landed ?? []);
+        const picks = shared(PICKS_KEY);
+        setShared(PICKS_KEY, (Array.isArray(picks) ? picks : []).filter((id) => !gone.has(id)));
+      }
       const where = spaces().find((s) => s.id === r.space);
       if (r.error) notify({ title: "Move tabs", body: `Stopped: ${r.error}.`, level: "error" });
       else if (r.moved === 0) notify({ title: "Move tabs", body: `Nothing moved to ${where?.name ?? "the space"}.`, level: "warning" });

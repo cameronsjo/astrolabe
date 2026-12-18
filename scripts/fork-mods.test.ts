@@ -7201,7 +7201,7 @@ async function tabBatch(env: Record<string, unknown> = {}) {
   const src = inlineTokens(await readFile(new URL("../defaults/mods/astrolabe-tab-batch/main.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace("export default class TabBatch", "class TabBatch").replace(/^export /gm, "");
   const names = ["batchOf", "countText", "targetsOf", "menuItems", "moveTabs", "TabBatch", "dismissable", "actCommands"];
-  const stubs = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), InputState: {}, Input: {}, run: () => null, props: () => ({}), closeOverlay: () => {}, openOverlay: () => {}, notify: () => {}, theme: () => ({}), spaces: () => [], agents: () => [], setShared: () => {}, checking: () => false, ...env };
+  const stubs = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), InputState: {}, Input: {}, run: () => null, props: () => ({}), closeOverlay: () => {}, openOverlay: () => {}, notify: () => {}, theme: () => ({}), spaces: () => [], agents: () => [], shared: () => undefined, setShared: () => {}, checking: () => false, ...env };
   return new Function(...Object.keys(stubs), `${src}; return { ${names.join(", ")} };`)(...Object.values(stubs));
 }
 
@@ -7258,7 +7258,7 @@ test("astrolabe-tab-batch: moves the tabs to a new named space in the first tab'
   const w = batchWorld();
   const { batchOf, moveTabs } = await tabBatch({ run: w.run, spaces: w.spaces });
   const batch = batchOf(["t1", "t2"], w.spaces(), []);
-  expect(await moveTabs({}, batch, { kind: "new", name: "  Burn-down  " }, noWait)).toEqual({ space: "n", moved: 2 });
+  expect(await moveTabs({}, batch, { kind: "new", name: "  Burn-down  " }, noWait)).toEqual({ space: "n", moved: 2, landed: ["t1", "t2"] });
   expect(w.ran).toEqual([
     ["space.new", { name: "Burn-down", folder: "/w", tab: expect.stringMatching(/^moving /), machine: "" }],
     ["tab.move_to_space", { space: "n", id: "t1" }],
@@ -7276,12 +7276,12 @@ test("astrolabe-tab-batch: moves the tabs to a new named space in the first tab'
 test("astrolabe-tab-batch: moves to a space; a stalled move says how many landed and keeps the shell tab when none did", async () => {
   const w = batchWorld();
   const { batchOf, moveTabs } = await tabBatch({ run: w.run, spaces: w.spaces });
-  expect(await moveTabs({}, batchOf(["t1", "t2"], w.spaces(), []), { kind: "space", id: "b" }, noWait)).toEqual({ space: "b", moved: 2 });
+  expect(await moveTabs({}, batchOf(["t1", "t2"], w.spaces(), []), { kind: "space", id: "b" }, noWait)).toEqual({ space: "b", moved: 2, landed: ["t1", "t2"] });
   expect(w.ran.map((r) => r[0])).toEqual(["tab.move_to_space", "tab.move_to_space"]);
   // The app moves nothing: no tab lands, and the new space's shell tab stays (no paneless space).
   const stuck = batchWorld({ moves: false });
   const m = await tabBatch({ run: stuck.run, spaces: stuck.spaces });
-  expect(await m.moveTabs({}, m.batchOf(["t1"], stuck.spaces(), []), { kind: "new", name: "" }, noWait)).toEqual({ space: "n", moved: 0 });
+  expect(await m.moveTabs({}, m.batchOf(["t1"], stuck.spaces(), []), { kind: "new", name: "" }, noWait)).toEqual({ space: "n", moved: 0, landed: [] });
   expect(stuck.ran.map((r) => r[0])).not.toContain("tab.close");
   // No new space appears: stop before moving anything.
   const closed = batchWorld({ opens: false });
@@ -7337,6 +7337,27 @@ test("astrolabe-tab-batch: Put away settles each tab, Dismiss errors puts away o
   expect(items.find((i: any) => i.act === "close")).toMatchObject({ label: "Close 2 tabs…", note: "ends 4 agents", danger: true });
   // Every tab of a space: closing them closes the space too, and the note says so.
   expect(menuItems(batchOf(["t1", "t2", "t3"], sps, ags), sps, ags).find((i: any) => i.act === "close").note).toBe("ends 5 agents, 1 space");
+});
+
+test("astrolabe-tab-batch: a partial move keeps the picks that didn't move", async () => {
+  const w = batchWorld();
+  // t2 refuses to move; t1 moves to Ideas.
+  const run = (n: string, a: any) => (n === "tab.move_to_space" && a.id === "t2" ? null : w.run(n, a));
+  const store: Record<string, unknown> = { "astrolabe.picked": ["t1", "t2"] };
+  const notes: any[] = [];
+  const { TabBatch } = await tabBatch({
+    run, spaces: w.spaces, shared: (k: string) => store[k], setShared: (k: string, v: unknown) => { store[k] = v; },
+    notify: (n: unknown) => notes.push(n), closeOverlay: () => {},
+    props: () => ({ part: "move", tabs: ["t1", "t2"], start: "space" }),
+    InputState: { new: () => ({ on() {}, focus() {}, value: () => "" }) },
+  });
+  const view = new TabBatch();
+  view.init({}, { focus_handle: () => ({ focus() {} }), timer: { after() {} } });
+  let job: Promise<void> | null = null;
+  view.choose({ notify() {}, spawn: (fn: any) => { job = fn({ sleep: async () => {} }); } });
+  await job;
+  expect(store["astrolabe.picked"]).toEqual(["t2"]);
+  expect(notes.at(-1)).toMatchObject({ body: "Moved 1 of 2 tabs to Ideas.", level: "warning" });
 });
 
 test("astrolabe-tab-batch: Close asks for a second press before it ends anything", async () => {
