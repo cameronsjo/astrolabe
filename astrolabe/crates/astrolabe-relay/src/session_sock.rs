@@ -448,3 +448,74 @@ async fn dispatch_command(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::peer_auth::ApproverPolicy;
+    use crate::relay::{RelayConfig, start};
+    use crate::runtime::HarnessBins;
+
+    /// CAM-2594: every `session.sock` op that names a session answers an id no client may
+    /// name with an `error` frame (`no_session`) instead of dropping it with a log line. The
+    /// relay is never reached, so the missing harness binaries are never run.
+    #[tokio::test]
+    async fn an_invalid_session_id_is_answered_with_a_no_session_error() {
+        let dir = std::env::temp_dir().join(format!("astro-sock-badid-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let handles = start(RelayConfig {
+            state_dir: dir.clone(),
+            port: 0,
+            approver_policy: ApproverPolicy::exact_for_tests(Vec::new()),
+            approval_ttl_override: None,
+            harness_bins: HarnessBins {
+                claude: PathBuf::from("/nonexistent/claude"),
+                pi: PathBuf::from("/nonexistent/pi"),
+                claude_config_dir: None,
+            },
+            default_cwd: dir.clone(),
+            allowed_roots: Vec::new(),
+            spawn_approval_ticker: false,
+            warm_pi_pool: false,
+            bind_session_sock: false,
+        })
+        .unwrap();
+        for bad in ["", "../x", "bad id\n", "unattributed", &"a".repeat(65)] {
+            let sid = || bad.to_string();
+            let requests = [
+                ("send", SessionSocketRequest::Send { session_id: sid(), text: "hi".into(), behavior: None, client_id: None }),
+                ("interrupt", SessionSocketRequest::Interrupt { session_id: sid(), cancel_queued: false }),
+                ("stop", SessionSocketRequest::Stop { session_id: sid() }),
+                ("set_model", SessionSocketRequest::SetModel { session_id: sid(), provider: None, model: "m".into() }),
+                ("set_thinking", SessionSocketRequest::SetThinking { session_id: sid(), level: "low".into() }),
+                ("set_effort", SessionSocketRequest::SetEffort { session_id: sid(), effort: "low".into() }),
+                ("set_permission_mode", SessionSocketRequest::SetPermissionMode { session_id: sid(), mode: "default".into() }),
+                ("handoff", SessionSocketRequest::Handoff { session_id: sid(), target: "terminal".into() }),
+            ];
+            for (op, req) in requests {
+                match dispatch_command(&handles.state, 1, req).await {
+                    SessionSocketFrame::Error { op: got, code, error, .. } => {
+                        assert_eq!(got, op);
+                        assert_eq!(code.as_deref(), Some("no_session"), "{op} {bad:?}");
+                        assert!(!error.contains('\n'), "requester text is escaped: {error:?}");
+                    }
+                    other => panic!("{op} {bad:?}: {other:?}"),
+                }
+            }
+        }
+        assert!(
+            lock_sessions_empty(&handles.state),
+            "no refused id reached the registry"
+        );
+        relay::shutdown(&handles.state).await;
+        for t in handles.tasks {
+            t.abort();
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn lock_sessions_empty(state: &SharedRelay) -> bool {
+        state.lock().unwrap().sessions.list().is_empty()
+    }
+}
