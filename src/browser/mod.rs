@@ -918,7 +918,8 @@ pub fn log_escaped(text: &str) -> String {
 /// Line and paragraph separators, bidi controls, and format characters
 /// that draw nothing (soft hyphen, zero-width spaces and joiners, word
 /// joiner and invisible operators, the byte order mark, the tag block).
-fn hidden(ch: char) -> bool {
+/// The crash log (`fork::crash`) escapes the same set.
+pub(crate) fn hidden(ch: char) -> bool {
     matches!(ch,
         '\u{00ad}' | '\u{061c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
         | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e007f}')

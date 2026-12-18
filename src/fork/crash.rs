@@ -113,11 +113,11 @@ fn cut(message: &str) -> String {
 
 /// `text` with control characters (but newline and tab) and hidden or
 /// direction-changing characters written as `\u{..}`, so reading the log in a
-/// terminal shows the text as it was. Nothing is cut.
+/// terminal shows the text as it was. Nothing is cut. The hidden set is the
+/// browser's (`browser::hidden`), so both logs escape the same characters.
 fn escaped(text: &str) -> String {
-    let hidden = |c: char| matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}');
     text.chars()
-        .map(|c| if (c.is_control() && c != '\n' && c != '\t') || hidden(c) { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() })
+        .map(|c| if (c.is_control() && c != '\n' && c != '\t') || crate::browser::hidden(c) { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() })
         .collect()
 }
 
@@ -222,6 +222,13 @@ mod tests {
     fn escaped_shows_control_and_hidden_characters() {
         assert_eq!(escaped("a\x1b]0;x\x07b\u{202e}c\nd\te"), "a\\u{1b}]0;x\\u{7}b\\u{202e}c\nd\te");
         assert_eq!(escaped("plain é"), "plain é");
+    }
+
+    #[test]
+    fn escaped_shows_the_browsers_hidden_characters() {
+        // Hangul fillers, the deprecated format controls and the musical
+        // symbol format controls draw nothing either.
+        assert_eq!(escaped("a\u{3164}b\u{115f}c\u{206a}d\u{1d173}e"), "a\\u{3164}b\\u{115f}c\\u{206a}d\\u{1d173}e");
     }
 
     #[test]
