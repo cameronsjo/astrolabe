@@ -467,3 +467,38 @@ export function updatedVersion(value, options) {
   const v = value?.version;
   return typeof v === "string" && v.trim() ? v.trim() : null;
 }
+
+// FORK(tab-batch): rows picked to act on together. A row stands for its tab, so picks are tab ids,
+// kept in shared `PICKS_KEY` so the astrolabe-tab-batch menu reads them and clears them after it acts.
+export const PICKS_KEY = "astrolabe.picked";
+
+// The machine a tab's space lives on (null: this computer), or undefined for a tab in no space.
+export function machineOfTab(spaces, tab) {
+  const s = (Array.isArray(spaces) ? spaces : []).find((x) => (x?.tabs ?? []).some((c) => c?.id === tab));
+  return s ? s.machine ?? null : undefined;
+}
+
+// The picks still worth keeping: tab ids that still exist, on the first live pick's machine, once each.
+export function livePicks(value, spaces) {
+  const ids = Array.isArray(value) ? value.filter((x) => typeof x === "string") : [];
+  const live = ids.filter((id, i) => ids.indexOf(id) === i && machineOfTab(spaces, id) !== undefined);
+  if (!live.length) return [];
+  const m = machineOfTab(spaces, live[0]);
+  return live.filter((id) => machineOfTab(spaces, id) === m);
+}
+
+// A ⌘-click (`range` false) adds or drops one tab; a ⇧-click adds the run of `order` (tab ids as drawn)
+// from the anchor to it, or just it with no anchor in view. `same(id)`: the tab may join (same machine).
+// -> { picks, anchor }.
+export function clickPicks(picks, anchor, order, id, { range = false, same = () => true } = {}) {
+  const have = Array.isArray(picks) ? picks : [];
+  if (!same(id)) return { picks: have, anchor };
+  if (!range) {
+    return have.includes(id) ? { picks: have.filter((x) => x !== id), anchor: id } : { picks: [...have, id], anchor: id };
+  }
+  const from = anchor ? order.indexOf(anchor) : -1;
+  const to = order.indexOf(id);
+  if (from < 0 || to < 0) return { picks: have.includes(id) ? have : [...have, id], anchor: id };
+  const run = order.slice(Math.min(from, to), Math.max(from, to) + 1).filter(same);
+  return { picks: [...have, ...run.filter((x) => !have.includes(x))], anchor };
+}

@@ -170,6 +170,16 @@ sleep 2  # the release notes stand-in works 1.5 s before it finishes (fake-agent
 step busy-day                                                                  # 1
 step sidebar-by-state - click 230 65
 step sidebar-by-project - click 181 65
+# FORK(tab-batch): ⇧-click two rows (login fix's tab, then release notes: the run between), right-click
+# for the picks' menu, Enter for its Move dialog. A plain click on beta's row clears the picks.
+"$sandbox" hold Shift_L >/dev/null 2>&1 || true
+"$sandbox" click 140 129 >/dev/null 2>&1 || true
+step sidebar-picked - click 140 217
+"$sandbox" release Shift_L >/dev/null 2>&1 || true
+step picks-menu - click 140 217 3
+step move-tabs - key Return
+close_overlays
+"$sandbox" click 140 277 >/dev/null 2>&1 || true
 step home astrolabe-projects.home                                              # the home view with the agents above (the next split lets go)
 step doc-pane pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$beta/plan.md\"")"   # 7
 setup pane.close
