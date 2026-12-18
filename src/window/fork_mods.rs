@@ -134,8 +134,8 @@ pub(super) mod tests {
             cx.update(|window, cx| view.update(cx, |this, cx| this.files_changed(vec![format!("mods/{name}/main.js").into()], window, cx)));
         }
         // Under outside-agents' two-second start. Its file reads, writes and agent check
-        // used to run on real threads, which the test scheduler refuses; tests now do
-        // them in place (src/fork/mod_threads.rs), so the mark is no longer load-bearing.
+        // now run in place in tests (src/fork/mod_threads.rs); keep the mark until CI
+        // shows this test passing without it.
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         for name in BACKGROUND {
