@@ -280,8 +280,8 @@ fn paint_address(browser: &str, url: &str, spot: gpui::Bounds<Pixels>, window: &
 /// A browser block in `herdr-app status`: the open browser's url and title
 /// (`info`, already scheme and host only; `public_url` runs again here so
 /// status never depends on `info` alone), or, when it isn't open, the tab
-/// document's url as scheme and host (codes and magic links stay in the tab
-/// document; restore needs them; CAM-2530 tracks that copy).
+/// document's url as scheme and host (the live tab tree keeps the whole url;
+/// the copy mirrored to herdr-core keeps the path only).
 fn browser_status(info: Option<Value>, browser: &str, pane: &str, saved_url: &str) -> Value {
     match info {
         Some(i) => json!({ "browser": browser, "pane": pane, "url": crate::browser::public_url(i["url"].as_str().unwrap_or_default()), "title": i["title"] }),

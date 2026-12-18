@@ -9,22 +9,32 @@
 // "Close without sending", closing the pane, or a slate the pane can't show writes
 // <dir>/closed.json instead. Both carry props().run, the script's per-run nonce, so a
 // pane left over from an earlier run can never answer this one. Keys (when no field has the
-// keyboard): a-h pick, n or right next, p or left back, s skip, r take the recommended
+// keyboard): a-h pick, t Tie on a compare card, n or right next, p or left back, s skip, r take the recommended
 // options on the review page. Send has no key, so a stray letter never sends.
 //
 // A card's context and the slate's intro are Markdown (card-text.js): the first paragraph is
 // the card's lead, ```mermaid blocks are drawn by the app (`mermaidSvg`, as in the Doc pane),
 // and `>` quotes fold into one row the person opens.
+//
+// A compare card shows its candidates as Markdown, side by side when the pane is wide and one
+// at a time (tabs) when it is narrow, each scrolling on its own under its label, with chips for
+// its headings and its length. "Show source" puts the raw text back, for when the source is what's
+// judged. One verdict row picks a candidate or Tie (key t); Other stays a quiet link by the notes.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView } from "gpui-base";
 import { props, readTextFile, writeTextFile, nextCommand, theme, settings, mermaidSvg, run } from "herdr";
-import { Slate, parseSlate, parseDir, clean, OTHER_ID, OTHER_LABEL } from "./slate.js";
-import { cardParts, quotePreview, mermaidBlocks, forView, openableLink, svgDataUrl, diagramColors, MAX_DIAGRAMS } from "./card-text.js";
+import { Slate, parseSlate, parseDir, clean, OTHER_ID, OTHER_LABEL, TIE_ID } from "./slate.js";
+import { cardParts, quotePreview, mermaidBlocks, forView, linkRefs, openableLink, svgDataUrl, diagramColors, outline, headingsAsBold, MAX_DIAGRAMS } from "./card-text.js";
 
 const LETTERS = "abcdefgh";
 // The color API takes only theme colors and #rgb/#rrggbb/#rrggbbaa literals, not CSS keywords.
 const CLEAR = "#00000000";
 const RUN = /^[A-Za-z0-9_-]{1,64}$/;
+// Compare cards: side by side from this body width (px) up; each candidate box scrolls at this height.
+const WIDE = 620;
+const CANDIDATE_H = 340;
+// A drawing's key is its colors (JSON, so no raw newline), a newline, then its mermaid source.
+const sourceOf = (key) => key.slice(key.indexOf("\n") + 1);
 
 export default class Decisions extends View {
   init(_props, cx) {
@@ -35,7 +45,15 @@ export default class Decisions extends View {
     this.saving = false;
     // Drawn diagrams by theme colors + source; the quotes the person opened, by card and place.
     this.diagrams = new Map();
+    // Card moves so far: a drawer stop from before the latest move doesn't stop its retry.
+    this.moves = 0;
     this.openQuotes = new Set();
+    // Compare cards: the body's width (side by side when wide), and per card: "tabs" when the
+    // person picked one at a time, the tab shown, and whether the raw source shows.
+    this.wide = false;
+    this.oneAtATime = new Set();
+    this.tab = new Map();
+    this.source = new Set();
     const raw = props()?.dir;
     this.run = typeof props()?.run === "string" && RUN.test(props().run) ? props().run : null;
     // A draft belongs to one run, so picks made on an earlier slate never fill in a new one.
@@ -179,6 +197,8 @@ export default class Decisions extends View {
     this.saveDraft();
     this.handle.focus();
     this.stoppedKey = null;
+    // A drawing still on its way for the old card must not stop this card's retry.
+    this.moves++;
     if (cx) this.drawDiagrams(cx);
     cx?.notify();
   }
@@ -231,28 +251,34 @@ export default class Decisions extends View {
     if (k === "n" || k === "right") this.move((s) => s.go(1), cx);
     else if (k === "p" || k === "left") this.move((s) => s.go(-1), cx);
     else if (k === "s" && d) this.act((s) => s.skip(d), cx);
-    else if (k === "r" && s.onReview) this.act((s) => s.acceptRecommended(), cx);
+    else if (k === "r" && s.onReview) this.takeRecommended(cx);
+    else if (k === "t" && d?.type === "compare") this.act((s) => s.choose(d, TIE_ID), cx);
     else if (d && d.type !== "text" && LETTERS.includes(k) && k.length === 1) {
       const ids = [...d.options.map((o) => o.id), OTHER_ID];
       const id = ids[LETTERS.indexOf(k)];
       if (id === undefined) return;
-      this.act((s) => s.choose(d, id), cx);
+      this.pickCandidate(d, id, cx);
     } else return;
     cx.stop_propagation();
   }
 
-  // The shown card's text: its context, and the intro on the first card.
-  shownText() {
+  // The shown card's diagram sources, once each: the intro on the first card, the context, and a
+  // compare card's candidates. Each text is read on its own, as each is drawn on its own, so an
+  // unclosed fence in one never pairs with a fence in the next.
+  shownBlocks() {
     const s = this.slate, d = s?.onReview ? null : s?.card();
-    if (!d) return "";
-    return (s.at === 0 ? `${s.spec.intro}\n\n` : "") + d.context;
+    if (!d) return [];
+    // Card text is read in its drawn parts, so a fence inside a `>` quote is found too.
+    const parts = (text) => cardParts(text, { lead: false }).map((p) => p.text);
+    const texts = [...(s.at === 0 ? parts(s.spec.intro) : []), ...parts(d.context), ...(d.type === "compare" ? d.options.map((o) => o.content) : [])];
+    return [...new Set(texts.flatMap((text) => mermaidBlocks(text)))];
   }
 
   // Diagrams follow the theme: a theme change draws them again.
   diagramKey() { this.colors = diagramColors(theme()); return JSON.stringify(this.colors) + "\n"; }
 
   // The first of the shown card's diagrams (at most MAX_DIAGRAMS) not drawn in these colors.
-  wantedDiagram(key) { return mermaidBlocks(this.shownText()).slice(0, MAX_DIAGRAMS).find((src) => !this.diagrams.has(key + src)); }
+  wantedDiagram(key) { return this.shownBlocks().slice(0, MAX_DIAGRAMS).find((src) => !this.diagrams.has(key + src)); }
 
   // Draws the shown card's mermaid blocks one at a time, each once (by source and colors).
   drawDiagrams(cx) {
@@ -267,22 +293,34 @@ export default class Decisions extends View {
           const source = this.wantedDiagram(key);
           if (source == null) return;
           let entry;
+          const moves = this.moves;
           try { entry = { url: svgDataUrl(await mermaidSvg(source, this.colors)) }; }
           catch (e) {
             const why = String(e?.message ?? e);
             // A busy drawer (other panes drawing) is not this diagram's fault: wait and try again.
             if (/waiting to be drawn/.test(why) && ++busy <= 10) { await cx.sleep(1000); continue; }
-            // A stopped drawer: the timer leaves these colors alone; a card move tries again.
-            if (/waiting to be drawn|worker/.test(why)) { this.stoppedKey = key; return; }
+            if (/waiting to be drawn|worker/.test(why)) {
+              // The person moved cards while this was drawing: that move's retry goes on.
+              if (moves !== this.moves) { busy = 0; continue; }
+              // A stopped drawer: the timer leaves these colors alone, the shown diagrams say so,
+              // and a card move tries again.
+              this.stoppedKey = key;
+              this.stopWhy = why;
+              cx.notify();
+              return;
+            }
             entry = { error: why };
           }
           busy = 0;
+          // A drawing replaces the same source's drawings in other colors (a failed one keeps them).
+          if (entry.url) for (const k of [...this.diagrams.keys()]) if (sourceOf(k) === source) this.diagrams.delete(k);
           this.diagrams.set(key + source, entry);
-          // Keep the latest few drawings, oldest out first; the shown card's stay.
-          const shown = new Set(mermaidBlocks(this.shownText()).map((src) => key + src));
-          for (const k of this.diagrams.keys()) {
+          // Keep the latest few drawings, oldest out first. The shown card's stay in any colors:
+          // an older-colors drawing is what shows until a theme change's redraw reaches it.
+          const shown = new Set(this.shownBlocks());
+          for (const k of [...this.diagrams.keys()]) {
             if (this.diagrams.size <= MAX_DIAGRAMS * 4) break;
-            if (!shown.has(k)) this.diagrams.delete(k);
+            if (!shown.has(sourceOf(k))) this.diagrams.delete(k);
           }
           cx.notify();
         }
@@ -293,17 +331,30 @@ export default class Decisions extends View {
   // The newest drawing of `source` in any colors, for the moment between a theme change and its redraw.
   olderDrawing(source) {
     let found;
-    for (const [k, entry] of this.diagrams) if (entry.url && k.slice(k.indexOf("\n") + 1) === source) found = entry;
+    for (const [k, entry] of this.diagrams) if (entry.url && sourceOf(k) === source) found = entry;
     return found;
+  }
+
+  /** Markdown as cards draw it: no raw HTML, http(s) links open beside, mermaid drawn by the app. */
+  markdown(pid, body) {
+    const key = this.diagramKey();
+    // Until the timer draws them in new colors, a theme change keeps the old drawings.
+    // While the drawer is stopped, a diagram not drawn yet says why (until a card move retries).
+    const stopped = key === this.stoppedKey ? { error: `the drawer stopped, move to another card to try again (${this.stopWhy ?? "no reason given"})` } : null;
+    // A redraw that failed in new colors still shows the old drawing, when there is one.
+    const drawn = (source) => {
+      const now = this.diagrams.get(key + source);
+      return (now?.url ? now : this.olderDrawing(source) ?? now) ?? stopped;
+    };
+    return TextView.markdown(pid, forView(body, drawn)).raw_html(false).selectable(true)
+      .on_link_click((url) => { const href = openableLink(url); if (href) run("browser.open", { url: href, place: "right" }); });
   }
 
   /** Card text: a lead with an accent edge, Markdown, and quotes folded to one row. */
   cardText(t, id, text, lead) {
-    const key = this.diagramKey();
-    // Until the timer draws them in new colors, a theme change keeps the old drawings.
-    const drawn = (source) => this.diagrams.get(key + source) ?? this.olderDrawing(source);
-    const md = (pid, body) => TextView.markdown(pid, forView(body, drawn)).raw_html(false).selectable(true)
-      .on_link_click((url) => { const href = openableLink(url); if (href) run("browser.open", { url: href, place: "right" }); });
+    // Each part is its own Markdown: give every part the text's link definitions.
+    const refs = linkRefs(text);
+    const md = (pid, body) => this.markdown(pid, refs ? `${body}\n\n${refs}` : body);
     return v_flex().gap(10).children(cardParts(text, { lead }).map((part, i) => {
       const pid = `${id}-${i}`;
       if (part.kind === "lead")
@@ -334,6 +385,7 @@ export default class Decisions extends View {
     if (this.phase === "closed") return root.child(this.notice(t, "Closed without sending", "Claude was told you set this slate aside. Nothing was answered."));
     return root.child(this.header(t, s)).child(this.rail(t, s))
       .child(v_flex().id("decisions-body").flex_1().min_h(0).overflow_y_scrollbar().px(18).py(14).gap(12)
+        .on_size_change(({ width }, cx) => { const wide = width >= WIDE; if (wide !== this.wide) { this.wide = wide; cx.notify(); } })
         .child(s.onReview ? this.review(t, s) : this.page(t, s, s.card())))
       .when(Boolean(this.error), (el) => el.child(div().px(18).pb(8).text_size(12).text_color(t.blocked).child(this.error)))
       .child(this.footer(t, s));
@@ -389,6 +441,7 @@ export default class Decisions extends View {
       return v_flex().gap(12).children(kids);
     }
     const chosen = (id) => (d.multi ? p.choices.includes(id) : p.choice === id);
+    if (d.type === "compare") return v_flex().gap(12).children([...kids, ...this.compare(t, d, p)]);
     kids.push(div().text_size(11.5).text_color(t.dim).child(d.multi ? "Pick any that apply" : d.type === "compare" ? "Pick one candidate" : "Pick one"));
     const rows = [...d.options, { id: OTHER_ID, label: OTHER_LABEL, recommended: false, pros: [], cons: [], content: "" }].map((o, i) => {
       const on = chosen(o.id);
@@ -413,6 +466,111 @@ export default class Decisions extends View {
       this.label(t, p.choice === OTHER_ID || p.choices.includes(OTHER_ID) ? "Notes (say what else you mean)" : "Notes (optional)"),
       Input.new(this.notes).h(34).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8));
     return v_flex().gap(12).children(kids);
+  }
+
+  // Take recommended: a compare card it answers shows the answer's tab, even after the person
+  // browsed another; tabs browsed afterwards stay theirs.
+  takeRecommended(cx) {
+    this.act((s) => {
+      const before = new Map(s.spec.decisions.map((d) => [d.id, s.pick(d.id).choice]));
+      s.acceptRecommended();
+      for (const d of s.spec.decisions) if (d.type === "compare" && s.pick(d.id).choice !== before.get(d.id)) this.tab.delete(d.id);
+    }, cx);
+  }
+
+  /** Picks an option; on a compare card shown one at a time, the picked candidate's tab opens too. */
+  pickCandidate(d, id, cx) {
+    const i = d.type === "compare" ? d.options.findIndex((o) => o.id === id) : -1;
+    if (i >= 0) this.tab.set(d.id, i);
+    this.act((s) => s.choose(d, id), cx);
+  }
+
+  /** A small two-way switch: `items` are [id, text, on]; a click runs `pick(id)`. */
+  segmented(t, id, items, pick) {
+    return h_flex().id(id).p(2).gap(2).rounded(7).bg(t.raised).children(items.map(([key, text, on]) =>
+      div().id(`${id}-${key}`).px(9).py(2).rounded(5).text_size(11.5).cursor_pointer()
+        .bg(on ? t.selected : CLEAR).text_color(on ? t.foreground : t.dim)
+        .hover((st) => st.text_color(t.foreground)).on_click((_e, cx) => { pick(key); cx.notify(); })
+        .child(text)));
+  }
+
+  /** A compare card under its context: the candidates, then A / Tie / B and the notes. */
+  compare(t, d, p) {
+    const side = this.wide && !this.oneAtATime.has(d.id);
+    const raw = this.source.has(d.id);
+    const letter = (i) => LETTERS[i].toUpperCase();
+    const shape = d.options.map((o) => outline(o.content));
+    const stat = (i, short) => {
+      const { headings, words } = shape[i];
+      if (short) return `${words} w`;
+      return headings.length ? `${words} words · ${headings.length} ${headings.length === 1 ? "section" : "sections"}` : `${words} words`;
+    };
+    const badge = () => div().px(6).py(1).rounded(5).bg(t.accent).text_color(t.accent_foreground).text_size(10.5).font_medium().child("Recommended");
+    const toggle = (set) => (on) => { on ? set.add(d.id) : set.delete(d.id); };
+    const bar = h_flex().items_center().gap(8)
+      .child(div().flex_1().text_size(11.5).text_color(t.dim).child("Which would you rather have?"))
+      .when(this.wide, (el) => el.child(this.segmented(t, `${d.id}:layout`,
+        [["side", "Side by side", side], ["tabs", "One at a time", !side]], (k) => toggle(this.oneAtATime)(k === "tabs"))))
+      .child(this.segmented(t, `${d.id}:as`, [["md", "Formatted", !raw], ["src", "Source", raw]], (k) => toggle(this.source)(k === "src")));
+    // One candidate's box: its label (pinned over its own scroll), chips, text, then pros and cons.
+    const box = (o, i, head) => {
+      const on = p.choice === o.id;
+      const body = raw ? this.block(t, o.content) : div().text_size(12.3).text_color(t.muted).line_height("18.5px").child(this.markdown(`${d.id}:md:${o.id}`, headingsAsBold(o.content)));
+      return v_flex().id(`${d.id}:cand:${o.id}`).flex_1().min_w(0).rounded(8).border_1()
+        .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.raised)
+        .when(head, (el) => el.child(h_flex().px(12).py(8).gap(8).items_center().border_b_1().border_color(t.border)
+          .child(div().w(14).text_color(on ? t.accent : t.dim).child(on ? "◉" : "○"))
+          .child(div().flex_1().min_w(0).truncate().font_medium().child(o.label))
+          .when(o.recommended, (el) => el.child(badge()))
+          .child(div().text_size(11).text_color(t.dim).child(`${stat(i, false)} · ${letter(i)}`))))
+        .when(shape[i].headings.length > 0, (el) => el.child(h_flex().px(12).py(7).gap(4).flex_wrap().border_b_1().border_color(t.border)
+          .children(shape[i].headings.map((h) => div().px(6).py(1).rounded(5).bg(t.background).text_size(10.5).text_color(t.muted).child(h)))))
+        .child(v_flex().id(`${d.id}:scroll:${o.id}`).h(CANDIDATE_H).overflow_y_scrollbar().px(12).py(10).gap(6)
+          .child(body)
+          .children(o.pros.map((pro) => div().text_size(12).text_color(t.ansi2).child(`+ ${pro}`)))
+          .children(o.cons.map((con) => div().text_size(12).text_color(t.ansi3).child(`− ${con}`))));
+    };
+    let shown;
+    if (side) shown = h_flex().gap(10).items_start().children(d.options.map((o, i) => box(o, i, true)));
+    else {
+      // Until the person opens a tab, the picked candidate's shows (a restored draft, Take recommended).
+      const picked = d.options.findIndex((o) => o.id === p.choice);
+      const at = Math.min(this.tab.get(d.id) ?? Math.max(picked, 0), d.options.length - 1);
+      const tabs = h_flex().gap(6).children(d.options.map((o, i) => {
+        const on = p.choice === o.id;
+        return h_flex().id(`${d.id}:tab:${o.id}`).flex_1().min_w(0).px(10).py(6).gap(8).items_center().rounded(8).border_1()
+          .border_color(i === at ? t.foreground : on ? t.accent : t.border).bg(on ? t.selected : t.raised).cursor_pointer()
+          .hover((st) => st.border_color(t.ring)).on_click((_e, cx) => { this.tab.set(d.id, i); cx.notify(); })
+          .child(div().w(14).text_color(on ? t.accent : t.dim).child(on ? "◉" : "○"))
+          .child(div().flex_1().min_w(0).truncate().font_medium().child(o.label))
+          .when(o.recommended, (el) => el.child(badge()))
+          .child(div().text_size(11).text_color(t.dim).child(`${stat(i, true)} · ${letter(i)}`));
+      }));
+      shown = v_flex().gap(8).child(tabs).child(box(d.options[at], at, false));
+    }
+    // The verdict: A, Tie, B for two; A, B, C, Tie for three. Key letters match.
+    const verdicts = d.options.map((o, i) => [o.id, letter(i), LETTERS[i].toUpperCase()]);
+    const tie = [TIE_ID, "Tie", "T"];
+    const order = verdicts.length === 2 ? [verdicts[0], tie, verdicts[1]] : [...verdicts, tie];
+    const verdict = h_flex().gap(6).children(order.map(([id, text, key]) => {
+      const on = p.choice === id;
+      return h_flex().id(`${d.id}:pick:${id}`).flex_1().py(7).gap(6).justify_center().items_center().rounded(8).border_1()
+        .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.raised).cursor_pointer()
+        .hover((st) => st.border_color(on ? t.accent : t.ring))
+        .on_click((_e, cx) => this.pickCandidate(d, id, cx))
+        .child(div().text_size(12.5).font_medium().text_color(on ? t.accent : t.foreground).child(text))
+        .when(key !== text, (el) => el.child(div().text_size(10.5).text_color(t.dim).child(key)));
+    }));
+    const other = p.choice === OTHER_ID;
+    const otherKey = LETTERS[d.options.length].toUpperCase();
+    const notesRow = h_flex().items_center().gap(8)
+      .child(div().flex_1().child(this.label(t, other ? "Notes (say what else you mean)" : "What tipped it? (optional)")))
+      .child(h_flex().id(`${d.id}:pick:${OTHER_ID}`).pt(4).gap(5).items_center().cursor_pointer()
+        .text_size(11.5).text_color(other ? t.accent : t.dim).hover((st) => st.text_color(t.foreground))
+        .on_click((_e, cx) => this.act((s) => s.choose(d, OTHER_ID), cx))
+        .child(other ? "◉" : "○").child(`Something else (${otherKey})`));
+    return [bar, shown, verdict, notesRow,
+      Input.new(this.notes).h(34).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8)];
   }
 
   review(t, s) {
@@ -456,7 +614,7 @@ export default class Decisions extends View {
       const hasRecommended = s.spec.decisions.some((d) => d.type !== "text" && !s.isDecided(d) && !s.isSkipped(d) && d.options.some((o) => o.recommended));
       return bar
         .child(this.button(t, "back", "Back", "plain", (_e, cx) => this.move((s) => s.go(-1), cx)))
-        .when(hasRecommended, (el) => el.child(this.button(t, "accept", "Take recommended (R)", "plain", (_e, cx) => this.act((s) => s.acceptRecommended(), cx))))
+        .when(hasRecommended, (el) => el.child(this.button(t, "accept", "Take recommended (R)", "plain", (_e, cx) => this.takeRecommended(cx))))
         .child(div().flex_1())
         .child(this.button(t, "set-aside", "Close without sending", "quiet", (_e, cx) => this.setAside(cx)))
         .child(this.button(t, "send", decided === 1 ? "Send 1 answer" : `Send ${decided} answers`, "primary", (_e, cx) => this.send(cx)));
