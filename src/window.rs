@@ -13,7 +13,7 @@ mod fork_desktop_notices; // FORK(desktop-notices): agents that need you, as sys
 mod fork_attention; // FORK(attention): the attention queue's part of the window
 mod fork_browser; // FORK(browser): the browser pane's part of the window
 mod fork_mods; // FORK(background-mods): fork mods with no block of their own
-mod fork_session; // FORK(astrolabe-session): flipping a pane between terminal and native session view
+pub(crate) mod fork_session; // FORK(astrolabe-session): flipping a pane between terminal and native session view
 mod fork_spaces; // FORK(spaces): moving a tab to another space, merging spaces
 mod fork_toasts; // FORK(toasts): where the toast stack hangs
 mod fork_update_line; // FORK(update-line): "Updated to" in the layout's sidebar

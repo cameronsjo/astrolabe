@@ -1397,6 +1397,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   When flipping from a terminal, `session` defaults to the terminal's `astrolabe.session` label.
   The view streams events from `astrolabe-relay`'s `session.sock` in Rust, renders Chat, Plan,
   and Files tabs, and embeds `approvalCard(id)` directly for waiting approvals.
+- The Chat view's "Open in terminal" button asks the relay to hand the session to a terminal.
+  When the relay answers with the program to run, the app runs it (an argv, no shell) in the
+  session's folder in place of that Chat pane, and labels the terminal `astrolabe.session`
+  with the session id, so `session.flip` turns it back into the Chat pane.
 - `session.start {harness, folder, model?, permission_mode?, space_id?}` starts a new local
   Astrolabe relay session (`claude-code` or `pi`) over `operator.sock` off the UI thread and
   opens it in a new Chat (`astrolabe-session`) tab. Palette-only: refused on the control socket

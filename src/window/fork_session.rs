@@ -2,6 +2,7 @@
 //! `Content::Terminal` and `Content::Mod { name: "astrolabe-session", props }`) and
 //! `session.start` (starting a new relay session over `operator.sock` off the UI
 //! thread and opening it in a new Chat tab).
+//! It also opens the terminal a Chat pane hands its session to (`open_handoff_terminal`).
 //! `src/window.rs` carries only one-line `FORK(astrolabe-session)` call sites.
 
 use super::*;
@@ -345,6 +346,139 @@ fn parse_start_args(
     Ok((req, space_id))
 }
 
+/// FORK(astrolabe-session): the pane a terminal handoff of `session` replaces: the focused
+/// pane when it shows the session, else the first Chat pane showing it. `(space, tab, pane)`.
+fn handoff_pane(model: &crate::model::Model, session: &str) -> Option<(String, String, String)> {
+    let shows = |n: &Node| crate::fork::astrolabe_session::shown_session(n) == Some(session);
+    let mut first = None;
+    for sp in &model.spaces {
+        for tab in &sp.tabs {
+            for n in tab.root.walk() {
+                if !shows(n) {
+                    continue;
+                }
+                let found = (sp.id.clone(), tab.id.clone(), n.id.clone());
+                if model.focused_pane().as_deref() == Some(n.id.as_str()) {
+                    return Some(found);
+                }
+                first.get_or_insert(found);
+            }
+        }
+    }
+    first
+}
+
+/// The labels of a handoff terminal: upstream's launch labels, plus `astrolabe.session`, which
+/// `session.flip` reads to turn the terminal back into the Chat pane.
+fn handoff_labels(space: &str, tab: &str, pane: &str, session: &str) -> Value {
+    json!({
+        "herdr.space": space,
+        "herdr.tab": tab,
+        "herdr.seen": "0",
+        "herdr.launch": pane,
+        "astrolabe.session": session,
+    })
+}
+
+/// Puts the handoff terminal in the Chat pane, if the pane still shows `session`.
+fn place_handoff_terminal(content: &mut Content, session: &str, address: &str) -> bool {
+    match content {
+        Content::Mod { name, props }
+            if name == "astrolabe-session" && props.get("session").and_then(Value::as_str) == Some(session) =>
+        {
+            *content = Content::Terminal { terminal: address.to_owned() };
+            true
+        }
+        _ => false,
+    }
+}
+
+/// FORK(astrolabe-session): the relay acknowledged a Chat pane's handoff to a terminal
+/// (CAM-2824): run its program, as an argv with no shell, in place of the Chat pane in
+/// `window`.
+pub(crate) fn open_handoff_terminal(
+    window: AnyWindowHandle,
+    session: String,
+    handoff: crate::fork::astrolabe_session::store::TerminalHandoff,
+    cx: &mut App,
+) {
+    let Some(handle) = window.downcast::<AppWindow>() else { return };
+    let _ = handle.update(cx, |this, window, cx| this.fork_session_handoff(session, handoff, window, cx));
+}
+
+impl AppWindow {
+    fn fork_session_handoff(
+        &mut self,
+        session: String,
+        handoff: crate::fork::astrolabe_session::store::TerminalHandoff,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        const NAME: &str = "Open in terminal";
+        if self.draining {
+            return;
+        }
+        let Some((space, tab, pane)) = handoff_pane(&self.model, &session) else {
+            return self.command_error(NAME, "no Chat pane shows this session any more", window, cx);
+        };
+        if self.machine_of(&space).is_some() {
+            return self.command_error(NAME, "the session runs on this machine; its pane is in a remote space", window, cx);
+        }
+        let size = self.model.tab(&tab).and_then(|t| self.initial_size(&t.root, &pane, window));
+        let labels = handoff_labels(&space, &tab, &pane, &session);
+        let display = crate::terminal::initial_display(window);
+        let generation = self.core_generation;
+        let core = self.core.clone();
+        let crate::fork::astrolabe_session::store::TerminalHandoff { argv, cwd } = handoff;
+        let folder = Some(cwd).filter(|c| !c.is_empty());
+        let run_folder = folder.clone();
+        self.pending_launches.insert(pane.clone());
+        let job = cx.background_executor().spawn(async move {
+            core.run(argv, run_folder, labels, None, size, display)
+                .map_err(|e| format!("cannot start a terminal: {e:#}"))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.pending_launches.remove(&pane);
+                let address = match result {
+                    Ok(address) => address,
+                    Err(error) => {
+                        tracing::warn!("session handoff failed: {error}");
+                        if !this.draining {
+                            this.command_error(NAME, &error, window, cx);
+                        }
+                        return;
+                    }
+                };
+                let placed = generation == this.core_generation
+                    && !this.draining
+                    && this.require_document(None).is_ok()
+                    && this.model.tab_mut(&tab).and_then(|t| t.root.find_mut(&pane)).is_some_and(|node| {
+                        match &mut node.kind {
+                            crate::layout::Kind::Block { content } => place_handoff_terminal(content, &session, &address),
+                            _ => false,
+                        }
+                    });
+                if !placed {
+                    // The pane closed or changed meanwhile: its labels still name the space,
+                    // so the terminal is adopted there as a pane of its own.
+                    tracing::warn!("session handoff: the Chat pane changed during launch");
+                    return;
+                }
+                this.born.borrow_mut().insert(address.clone(), Instant::now());
+                // Follow the session's folder until the first live folder report arrives.
+                if let Some(folder) = folder {
+                    this.cwds.insert(address, folder);
+                }
+                this.sync(window, cx);
+                this.flush_documents(false, window, cx);
+            });
+        })
+        .detach();
+    }
+}
+
 /// FORK(astrolabe-sessions): a Chat (`astrolabe-session`) pane's `panes()` entry names the
 /// relay session it shows (`session`), so the sidebar's Chats rows can focus the pane showing
 /// one instead of opening a second. Only a valid relay session id is copied.
@@ -410,7 +544,7 @@ fn open_started_session_in_model(
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Content, FlipOutcome, add_pane_session, flip_pane_content};
+    use super::{Content, FlipOutcome, add_pane_session, flip_pane_content, handoff_labels, handoff_pane, place_handoff_terminal};
 
     #[test]
     fn a_chat_pane_entry_names_its_session_and_nothing_else_does() {
@@ -427,6 +561,49 @@ mod tests {
         assert_eq!(entry(&Content::Mod { name: "markdown".into(), props: json!({ "session": "cc-1" }) }), None);
         assert_eq!(entry(&Content::Terminal { terminal: "t1".into() }), None);
         add_pane_session(None, Some(&chat(json!({ "session": "cc-1" }))));
+    }
+
+    #[test]
+    fn a_handoff_terminal_replaces_only_its_chat_pane_and_flips_back() {
+        let chat = |session: &str| Content::Mod { name: "astrolabe-session".into(), props: json!({ "session": session }) };
+        let mut other = chat("cc-2");
+        assert!(!place_handoff_terminal(&mut other, "cc-1", "t9"));
+        let mut file = Content::Mod { name: "markdown".into(), props: json!({ "session": "cc-1" }) };
+        assert!(!place_handoff_terminal(&mut file, "cc-1", "t9"));
+
+        let mut content = chat("cc-1");
+        assert!(place_handoff_terminal(&mut content, "cc-1", "t9"));
+        assert!(matches!(&content, Content::Terminal { terminal } if terminal == "t9"));
+        // The terminal's label is what `session.flip` reads to show the Chat again.
+        let labels = handoff_labels("sp1", "tb1", "p1", "cc-1");
+        assert_eq!(labels["astrolabe.session"], "cc-1");
+        assert_eq!(labels["herdr.launch"], "p1");
+        let flipped = flip_pane_content(&mut content, None, |t| {
+            assert_eq!(t, "t9");
+            labels["astrolabe.session"].as_str().map(str::to_owned)
+        })
+        .unwrap();
+        assert_eq!(flipped, FlipOutcome::ToSession { session: "cc-1".into(), terminal: "t9".into() });
+    }
+
+    #[test]
+    fn a_handoff_prefers_the_focused_chat_pane() {
+        let mut model = crate::model::Model::default();
+        model.add_space("sp1", "app", "/tmp", crate::model::Tab::new("tb1", "main", "p1", "t1"));
+        let chat = || Content::Mod { name: "astrolabe-session".into(), props: json!({ "session": "cc-1" }) };
+        model.add_tab("sp1", crate::model::Tab::with_pane("tb2", "", crate::layout::Node::block("p2", chat())));
+        model.add_tab("sp1", crate::model::Tab::with_pane("tb3", "", crate::layout::Node::block("p3", chat())));
+        assert_eq!(handoff_pane(&model, "cc-9"), None);
+        // `add_tab` shows the newest tab, so its pane is the focused one.
+        let focused = model.focused_pane();
+        let (space, tab, pane) = handoff_pane(&model, "cc-1").unwrap();
+        assert_eq!(space, "sp1");
+        assert_eq!(Some(pane.clone()), focused);
+        assert_eq!((tab.as_str(), pane.as_str()), ("tb3", "p3"));
+        // With a terminal focused, the first Chat pane showing the session.
+        assert!(model.select_tab("tb1"));
+        let (_, tab, pane) = handoff_pane(&model, "cc-1").unwrap();
+        assert_eq!((tab.as_str(), pane.as_str()), ("tb2", "p2"));
     }
 
     #[test]

@@ -374,11 +374,41 @@ pub struct ThreadStore {
     pub prompt_suggestions: Vec<String>,
     pub last_error: Option<String>,
     pub handoff_status: Option<String>,
+    /// The terminal the relay handed this session to (CAM-2824), waiting for the view
+    /// to open it in place of the Chat pane. Taken once with [`Self::take_terminal_handoff`].
+    pending_terminal_handoff: Option<TerminalHandoff>,
 
     // Extracted tab states:
     pub plan: PlanState,
     pub files: FilesState,
     pub capabilities: CapabilitiesState,
+}
+
+/// The program a terminal handoff runs: the relay's `handoff` Ack `data` (`argv`, `cwd`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalHandoff {
+    pub argv: Vec<String>,
+    pub cwd: String,
+}
+
+/// Reads a `handoff` Ack that names a terminal program. A `ui` handoff's Ack (`sessionId`,
+/// `mode`), an empty argv, or a non-string part names none.
+pub fn terminal_handoff_of(op: &str, data: Option<&Value>) -> Option<TerminalHandoff> {
+    if op != "handoff" {
+        return None;
+    }
+    let data = data?;
+    let argv: Vec<String> = data
+        .get("argv")?
+        .as_array()?
+        .iter()
+        .map(|a| a.as_str().map(str::to_owned))
+        .collect::<Option<_>>()?;
+    if argv.first().is_none_or(|p| p.trim().is_empty()) {
+        return None;
+    }
+    let cwd = data.get("cwd").and_then(Value::as_str).unwrap_or_default().to_owned();
+    Some(TerminalHandoff { argv, cwd })
 }
 
 impl ThreadStore {
@@ -408,10 +438,16 @@ impl ThreadStore {
             prompt_suggestions: Vec::new(),
             last_error: None,
             handoff_status: None,
+            pending_terminal_handoff: None,
             plan: PlanState::default(),
             files: FilesState::default(),
             capabilities: CapabilitiesState::default(),
         }
+    }
+
+    /// The terminal handoff the relay acknowledged, if one is waiting to be opened.
+    pub fn take_terminal_handoff(&mut self) -> Option<TerminalHandoff> {
+        self.pending_terminal_handoff.take()
     }
 
     /// True when the agent is actively executing a turn.
@@ -616,8 +652,12 @@ impl ThreadStore {
                 SessionSocketFrame::Event { event } => {
                     self.ingest_logged_event(event);
                 }
-                SessionSocketFrame::Ack { .. } => {
+                SessionSocketFrame::Ack { op, data } => {
                     self.last_error = None;
+                    if let Some(handoff) = terminal_handoff_of(&op, data.as_ref()) {
+                        self.handoff_status = Some("terminal: opening".into());
+                        self.pending_terminal_handoff = Some(handoff);
+                    }
                 }
                 // The client reads the hello itself (CAM-2821); none reaches the store.
                 SessionSocketFrame::Hello { .. } => {}
@@ -1539,6 +1579,40 @@ mod tests {
             serde_json::from_value(serde_json::json!({"frame": "error", "op": "handoff", "error": "unknown session"})).unwrap();
         store.apply_frame(old);
         assert_eq!(store.last_error.as_deref(), Some("handoff: unknown session"));
+    }
+
+    #[test]
+    fn a_terminal_handoff_ack_names_the_program_to_open_once() {
+        let mut store = ThreadStore::new("cc-1");
+        let ack = |data: serde_json::Value| -> SessionSocketFrame {
+            serde_json::from_value(serde_json::json!({"frame": "ack", "op": "handoff", "data": data})).unwrap()
+        };
+        store.apply_frame(ack(serde_json::json!({"argv": ["claude", "--resume", "u-1"], "cwd": "/w"})));
+        assert_eq!(store.handoff_status.as_deref(), Some("terminal: opening"));
+        assert_eq!(
+            store.take_terminal_handoff(),
+            Some(super::TerminalHandoff { argv: vec!["claude".into(), "--resume".into(), "u-1".into()], cwd: "/w".into() })
+        );
+        assert_eq!(store.take_terminal_handoff(), None);
+
+        // A ui handoff's Ack and other ops' Acks open nothing.
+        store.apply_frame(ack(serde_json::json!({"sessionId": "cc-1", "mode": "rpc"})));
+        let other: SessionSocketFrame =
+            serde_json::from_value(serde_json::json!({"frame": "ack", "op": "send"})).unwrap();
+        store.apply_frame(other);
+        assert_eq!(store.take_terminal_handoff(), None);
+    }
+
+    #[test]
+    fn terminal_handoff_of_needs_a_program() {
+        use super::terminal_handoff_of;
+        assert!(terminal_handoff_of("handoff", Some(&serde_json::json!({"argv": ["pi", "--session", "/f"]}))).is_some_and(|h| h.cwd.is_empty()));
+        assert_eq!(terminal_handoff_of("send", Some(&serde_json::json!({"argv": ["pi"], "cwd": "/w"}))), None);
+        assert_eq!(terminal_handoff_of("handoff", None), None);
+        assert_eq!(terminal_handoff_of("handoff", Some(&serde_json::json!({"argv": [], "cwd": "/w"}))), None);
+        assert_eq!(terminal_handoff_of("handoff", Some(&serde_json::json!({"argv": [" "], "cwd": "/w"}))), None);
+        assert_eq!(terminal_handoff_of("handoff", Some(&serde_json::json!({"argv": ["pi", 3], "cwd": "/w"}))), None);
+        assert_eq!(terminal_handoff_of("handoff", Some(&serde_json::json!({"argv": "pi --session /f", "cwd": "/w"}))), None);
     }
 
     #[test]
