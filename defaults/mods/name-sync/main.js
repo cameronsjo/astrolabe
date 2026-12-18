@@ -297,7 +297,9 @@ function taskPlan(all, list, tabs, where, hosts, settled, last) {
     // names a tab that way when it shows a terminal that has no name and no known agent
     // yet (keep_terminal's last fallback). Kept, like the program's name, when someone
     // renamed a tab this mod had named to it.
-    const addressNamed = tab.named && where.get(tab.name) === id;
+    // A remote tab may carry the machine-local form ("t3" for "m5/t3"): another app
+    // instance on that machine names it so.
+    const addressNamed = tab.named && (where.get(tab.name) === id || (machine !== "" && !tab.name.includes("/") && where.get(`${machine}/${tab.name}`) === id));
     // Unless someone named it so on purpose: this mod had named the tab, and now it
     // shows the program's name, which this mod never asks for. Kept from then on, and
     // the sidebar reads it as a name (shared "name-sync.kept", CAM-2593).
@@ -322,8 +324,10 @@ function taskPlan(all, list, tabs, where, hosts, settled, last) {
     const task = taskOf(agent, terminal.get(agent.address), worked);
     state[id] = { owner: agent.address, ...(worked && { worked }), ...(task && !task.now && { held: true }) };
     // Recorded done only once the tab shows a name: run() doesn't report a
-    // failed rename, so the next look asks again.
-    if (task && (task.now || record.held)) renames.push({ id, name: task.name });
+    // failed rename, so the next look asks again. A task named like the placeholder
+    // (a topic "t1" in a tab called "t1") already shows: asking for it would never
+    // end, since the tab still reads as a placeholder after each rename.
+    if (task && (task.now || record.held) && task.name !== tab.name) renames.push({ id, name: task.name });
   }
   return { renames, state };
 }
