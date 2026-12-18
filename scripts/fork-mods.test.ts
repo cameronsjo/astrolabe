@@ -7183,7 +7183,7 @@ test("astrolabe-agents: ⌘/⇧-click picks rows without opening them, a picked 
   expect([checks("grp-tA"), checks("ag-c1"), checks("ag-d1")]).toEqual([1, 0, 0]);
   // A picked agent row opens the picks' menu; an unpicked one keeps its pane menu.
   at(again.nodes, "ag-o1").handlers.on_mouse_down({}, cx);
-  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-tab-batch", kind: "popup", width: 240, height: 208, props: { part: "menu", tabs: ["tA", "tE", "tP", "tO"] } });
+  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-tab-batch", kind: "popup", width: 240, height: 212, props: { part: "menu", tabs: ["tA", "tE", "tP", "tO"] } });
   at(again.nodes, "ag-d1").handlers.on_mouse_down({}, cx);
   expect((scene.overlays.at(-1) as any).mod).toBe("astrolabe-menu");
   // An unpicked tab row's right-click: the menu for that one tab.
@@ -7225,7 +7225,7 @@ test("astrolabe-tab-batch: the batch, its count, the spaces it can go to and the
     ["Move to space…", null, null],
     ["Put away", null, "still running"],
     ["Dismiss errors", "none", null],
-    ["Close 2 tabs…", null, "ends 2 agents"],
+    ["Close 2 tabs…", null, "ends 2 agents, 1 space"], // Work holds only these two
   ]);
   // Alone on its machine: Move to space stays, dim, and says why.
   expect(menuItems(batchOf(["t4"], sps, ags), sps, ags)[1].off).toBe("no other space");
@@ -7335,6 +7335,8 @@ test("astrolabe-tab-batch: Put away settles each tab, Dismiss errors puts away o
   const items = menuItems(batch, sps, ags);
   expect(items.find((i: any) => i.act === "dismiss")).toMatchObject({ note: "2", off: null });
   expect(items.find((i: any) => i.act === "close")).toMatchObject({ label: "Close 2 tabs…", note: "ends 4 agents", danger: true });
+  // Every tab of a space: closing them closes the space too, and the note says so.
+  expect(menuItems(batchOf(["t1", "t2", "t3"], sps, ags), sps, ags).find((i: any) => i.act === "close").note).toBe("ends 5 agents, 1 space");
 });
 
 test("astrolabe-tab-batch: Close asks for a second press before it ends anything", async () => {
@@ -7348,6 +7350,10 @@ test("astrolabe-tab-batch: Close asks for a second press before it ends anything
   const cx = { notify() {} };
   view.pickMenu(close, cx);
   expect(ran).toEqual([]);
+  // A second press within 0.3 s (a double-click) doesn't count.
+  view.pickMenu(close, cx);
+  expect(ran).toEqual([]);
+  view.armed -= 500;
   view.pickMenu(close, cx);
   expect(ran).toEqual([["tab.close", { id: "t1", confirmed: true }]]);
   expect(shared["astrolabe.picked"]).toEqual([]);

@@ -16,6 +16,7 @@ const STEP_MS = 3000;
 const REMOTE_STEP_MS = 8000; // another machine's core answers slower
 const POLL_MS = 80;
 const ARM_MS = 3000; // Close's second press counts within this
+const ARM_MIN_MS = 300; // and not sooner: a double-click or a bounce isn't a second look
 // Modal: a click beside the dialog would close it, and closing cancels a move part way.
 export const DIALOG = { width: 460, height: 400, modal: true };
 
@@ -74,12 +75,15 @@ export function menuItems(batch, sps, ags) {
   const none = targetsOf(batch, sps).length === 0;
   const errs = dismissable(batch, ags).length;
   const agentsIn = batch.reduce((k, b) => k + b.agents, 0);
+  // Closing a space's last tab closes the space (tab.close does): say so.
+  const emptied = (sps ?? []).filter((s) => (s.tabs ?? []).length > 0 && s.tabs.every((c) => batch.some((b) => b.id === c.id))).length;
+  const ends = [agentsIn ? plural(agentsIn, "agent") : "", emptied ? plural(emptied, "space") : ""].filter(Boolean).join(", ");
   return [
     { label: "Move to new space…", icon: "folder-plus", act: "move-new" },
     { label: "Move to space…", icon: "layers", act: "move-space", off: none ? "no other space" : null },
     { label: "Put away", icon: "archive", act: "settle", note: "still running", rule: true },
     { label: "Dismiss errors", icon: "circle-check", act: "dismiss", note: errs ? String(errs) : null, off: errs ? null : "none" },
-    { label: `Close ${plural(batch.length, "tab")}…`, icon: "x", act: "close", note: agentsIn ? `ends ${plural(agentsIn, "agent")}` : null, rule: true, danger: true },
+    { label: `Close ${plural(batch.length, "tab")}…`, icon: "x", act: "close", note: ends ? `ends ${ends}` : null, rule: true, danger: true },
   ];
 }
 
@@ -168,13 +172,20 @@ export default class TabBatch extends View {
       openOverlay({ mod: "astrolabe-tab-batch", kind: "dialog", ...DIALOG, props: { part: "move", tabs: this.ids, start: item.act === "move-new" ? "new" : "space" } });
       return;
     }
-    // Close ends terminals: the first press arms it, the second (within ARM_MS) closes.
-    if (item.act === "close" && !(this.armed && Date.now() - this.armed < ARM_MS)) {
-      this.armed = Date.now();
-      cx?.notify?.();
-      return;
-    }
     const batch = this.batch();
+    // Close ends terminals: the first press arms it for these tabs, a second one between
+    // ARM_MIN_MS and ARM_MS closes them. A change in the tabs meanwhile arms afresh.
+    if (item.act === "close") {
+      const key = batch.map((b) => b.id).join(" ");
+      const age = Date.now() - this.armed;
+      if (!this.armed || age >= ARM_MS || this.armedFor !== key) {
+        this.armed = Date.now();
+        this.armedFor = key;
+        cx?.notify?.();
+        return;
+      }
+      if (age < ARM_MIN_MS) return;
+    }
     for (const [name, args] of actCommands(item.act, batch, agents())) run(name, args);
     setShared(PICKS_KEY, []);
     this.dismiss();
@@ -229,7 +240,10 @@ export default class TabBatch extends View {
         const step = (d) => { this.armed = 0; for (let k = 0; k < n; k++) { this.at = (this.at + d + n) % n; if (!list[this.at]?.off) break; } };
         if (e.key === "down") step(1);
         else if (e.key === "up") step(-1);
-        else if (e.key === "enter") this.pickMenu(list[this.at], cx);
+        else if (e.key === "enter") {
+          if (e.is_held) return; // a held key would arm and close in one press
+          this.pickMenu(list[this.at], cx);
+        }
         else if (e.key === "escape") this.dismiss();
         else return;
         cx.notify();
@@ -238,6 +252,7 @@ export default class TabBatch extends View {
       .children(list.map((it, i) => {
         const hot = it.act === "close" && armed;
         const tone = it.off ? t.dim : it.danger ? t.blocked : t.foreground;
+        const fill = /^#[0-9a-f]{6}$/i.test(t.blocked ?? "") ? `${t.blocked}26` : t.selected;
         return v_flex()
           .when(Boolean(it.rule), (el) => el.child(div().mx(8).my(4).h(1).bg(t.border)))
           .child(h_flex()
@@ -248,7 +263,8 @@ export default class TabBatch extends View {
             .rounded(RADIUS.card)
             .items_center()
             .text_color(tone)
-            .when(i === this.at && !it.off, (el) => el.bg(t.selected))
+            .when(i === this.at && !it.off && !hot, (el) => el.bg(t.selected))
+            .when(hot, (el) => el.bg(fill).font_semibold()) // armed: a red fill
             .when(!it.off, (el) => el.hover(lift(t)).active(sink).on_click((_e, cx) => this.pickMenu(it, cx)))
             .child(svg(`mods/workspace-chrome/${it.icon}.svg`).size(14).flex_none().text_color(it.off ? t.dim : it.danger ? t.blocked : t.muted))
             .child(div().flex_1().truncate().child(hot ? "Click again to close" : it.label))

@@ -15,9 +15,9 @@ import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-tro
 import { TEXT, RADIUS, calm, lift, liftText, brighten, sink, dimMore } from "./tokens.js";
 import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
 
-// FORK(tab-batch): the picks' menu popup height: astrolabe-tab-batch's count line (24), five 31 px
+// FORK(tab-batch): the picks' menu popup height (with a few px spare): its count line, five 31 px
 // items, two 9 px rules, its 4 px padding and the popup's border (that mod's mod.json says the same).
-const BATCH_MENU_H = 208;
+const BATCH_MENU_H = 212;
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
 const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
