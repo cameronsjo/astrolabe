@@ -1085,7 +1085,8 @@ fn materialize_component(
             materialize_flex_component(runtime, id, component, parts, window, cx)
         }
         Component::Module(spec) => materialize_module_component(spec, parts, window, cx),
-        Component::TextView(spec) => materialize_text_view(runtime, spec, parts, cx),
+        // FORK(textview-scroll): scroll_to_offset and on_scroll_change wrap the view.
+        Component::TextView(spec) => crate::fork_text_scroll::materialize(materialize_text_view, runtime, node, spec, parts, cx),
         Component::Text(value) => materialize_text_run(value, parts),
         Component::Button(id) => materialize_button(runtime, id, parts, window),
         Component::Link(id) => materialize_link(runtime, id, parts),
@@ -3161,6 +3162,7 @@ pub(in crate::materialize) fn resolve_ops(
                 "on_click" => behavior.on_click = Some(*id),
                 "on_link_click" => behavior.on_link_click = Some(*id),
                 "on_selection_change" => behavior.on_selection_change = Some(*id),
+                "on_scroll_change" => {} // FORK(textview-scroll): read off the node by src/fork_text_scroll.rs
                 "on_mouse_move" => behavior.on_mouse_move = Some(*id),
                 "on_window_mouse_move" => behavior.on_window_mouse_move = Some(*id),
                 "on_window_mouse_up_left" => {
@@ -3818,6 +3820,7 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         }
         "disabled" => behavior.disabled = flag.unwrap_or(true),
         "selectable" => behavior.selectable = Some(flag.unwrap_or(true)),
+        "scroll_to_offset" => {} // FORK(textview-scroll): read off the node by src/fork_text_scroll.rs
         "highlight_range" => match (args.first(), args.get(1), args.get(2)) {
             (Some(Bridged::Number(start)), Some(Bridged::Number(end)), Some(color))
                 if *start >= 0.0 && start <= end =>
