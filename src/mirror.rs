@@ -110,6 +110,7 @@ impl Document {
                         .map(|t| {
                             let mut root = t.root.clone();
                             map_node(&mut root, &map);
+                            crate::browser::block::mirror_urls(&mut root); // FORK(browser): no query or fragment in the core's copy (CAM-2530)
                             SharedTab { id: map(&t.id), name: t.name.clone(), root, rest: t.rest.clone() }
                         })
                         .collect(),

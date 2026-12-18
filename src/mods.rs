@@ -1466,7 +1466,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .async_function("readTextFile", |a| {
             let path = a.string(0)?.to_owned();
             let on = opt_str(a.get(1), "on");
-            let read = crate::mod_files::read_with(on, path, |on, path| match on {
+            // FORK(test-reads): in tests the read is done in place, so no thread wakes a GPUI test (src/fork/mod_reads.rs)
+            let read = crate::fork::mod_reads::read_with(on, path, |on, path| match on {
                 Some(m) => read_remote(m, path),
                 None => read_local(path),
             });

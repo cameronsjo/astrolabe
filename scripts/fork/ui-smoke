@@ -200,6 +200,8 @@ close_overlays
 for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"extra $i\"]}"; done
 step tab-overflow
 step settings app.settings
+# Settings is a window, which a bare overlay.close leaves open; it covered later shots.
+app "do" overlay.close '{"id":"settings"}' >/dev/null 2>&1 || true
 close_overlays
 # FORK(move): the Move pane dialog for a split pane: New tab and New space pinned over the tabs, grouped by space.
 setup pane.split '{"direction":"right","argv":["bash"]}'
@@ -258,6 +260,47 @@ json.dump({"title": "Two calls before the editor ships", "mode": "continue", "de
     {"id": "name", "title": "What should it be called?", "context": "A short name.", "type": "text"}]}, open(sys.argv[1], "w"))
 PY
 step decisions-pane pane.split "{\"direction\":\"right\",\"mod\":\"decisions\",\"props\":{\"dir\":\"$slate\",\"run\":\"ui-smoke\"}}"
+
+# A compare card: two Markdown answers side by side, each scrolling on its own, and A / Tie / B.
+compare=$beta/.claude/decisions/ui-smoke-compare
+mkdir -p "$compare"
+python3 - "$compare/slate.json" <<'PY'
+import json, sys
+a = "\n".join([
+    "## What the symptoms tell you",
+    "",
+    "- **Child at 0% CPU, still alive**: it is blocked in `write(2)`, waiting for space.",
+    "- **Pipe full**: pipes hold 64 KiB, and a big search writes more.",
+    "- **Parent at 0% CPU**: it waits for `close`, which never fires.",
+    "",
+    "So: **a stdout backpressure deadlock.**",
+    "",
+    "## Ranked root causes",
+    "",
+    "1. **Truncation done wrong.** It stops reading, then waits for the child.",
+    "2. **An aborted call** that stopped reading but didn't kill.",
+    "3. **Backpressure from your own output path.**",
+    "",
+    "## How to confirm it",
+    "",
+    "Check the child's stack while it hangs.",
+])
+b = "\n".join([
+    "## Likely cause",
+    "",
+    "The parent stopped reading stdout. Once the **pipe buffer** fills, the child blocks on write and never exits.",
+    "",
+    "## Fix",
+    "",
+    "- Always **drain or destroy** stdout.",
+    "- On a cap or timeout, **kill the child**, then wait.",
+])
+json.dump({"title": "Model check", "mode": "wait", "decisions": [
+    {"id": "ab", "type": "compare", "title": "Which answer would you rather have?", "context": "Asked why a session hung with a child process still running and its output pipe full.", "options": [
+        {"id": "first", "label": "Answer A", "content": a},
+        {"id": "second", "label": "Answer B", "content": b}]}]}, open(sys.argv[1], "w"))
+PY
+step decisions-compare pane.split "{\"direction\":\"right\",\"mod\":\"decisions\",\"props\":{\"dir\":\"$compare\",\"run\":\"ui-smoke\"}}"
 
 # A session opened in alpha that says its repo is beta moves into beta's project by itself
 # (auto-sort looks every 2 s). The same title in alpha means it never moved.
