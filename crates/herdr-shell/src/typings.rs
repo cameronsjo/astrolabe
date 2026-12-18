@@ -2483,6 +2483,19 @@ const BASE: &str = r#"  /** A row. */
     /** Where the selection ended, in logical window pixels. Absent for select-all. */
     position?: import("gpui-kit").Point;
   }
+  /** FORK(textview-scroll): where a scrollable TextView is scrolled. */
+  export interface TextViewScrollPosition {
+    /**
+     * Where the top-level block (paragraph, heading, list, code block, table)
+     * at the top edge of the view starts: a UTF-16 offset into the Markdown
+     * source, like `selection.range`.
+     */
+    offset: number;
+    /** Whether the view shows the start of the document. */
+    at_top: boolean;
+    /** Whether the view shows the end of the document (also when it all fits). */
+    at_end: boolean;
+  }
   /** Rich HTML or Markdown text. CSS in HTML is not supported. */
   export interface TextViewElement extends NativeElement {
     /** Overrides TextView's default URL opening and reports the resolved URL. */
@@ -2499,6 +2512,22 @@ const BASE: &str = r#"  /** A row. */
      * per range; later ones paint over earlier ones. Markdown only.
      */
     highlight_range(start: number, end: number, color: Color): this;
+    /**
+     * FORK(textview-scroll): scrolls a `scrollable(true)` view so the text at
+     * `offset`, a UTF-16 offset into the Markdown source like
+     * `selection.range`, is on screen once its text has parsed. `"nearest"`
+     * (the default) scrolls the least that shows its line; `"top"` and
+     * `"center"` put the block holding it at the top or the middle. Runs once
+     * per distinct `(offset, align, request)`: chaining the same call on
+     * later renders leaves the position alone, so pass a new `request` number
+     * to repeat a jump. Markdown only.
+     */
+    scroll_to_offset(offset: number, align?: "nearest" | "top" | "center", request?: number): this;
+    /**
+     * FORK(textview-scroll): called with where a `scrollable(true)` view is
+     * scrolled after its first layout and whenever that changes.
+     */
+    on_scroll_change(handler: (position: TextViewScrollPosition, cx: Context) => void): this;
     selectable(value?: boolean): this;
     scrollable(value?: boolean): this;
     /**

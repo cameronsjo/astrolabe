@@ -7586,6 +7586,7 @@ impl ShellRuntime {
                 "on_click",
                 "on_link_click",
                 "on_selection_change",
+                "on_scroll_change", // FORK(textview-scroll)
                 "on_mouse_move",
                 "on_window_mouse_move",
                 "on_hover",
@@ -7616,6 +7617,7 @@ impl ShellRuntime {
                 "disabled",
                 "selectable",
                 "highlight_range",
+                "scroll_to_offset", // FORK(textview-scroll)
                 "scrollable",
                 "raw_html",
                 "selected",
@@ -8594,6 +8596,7 @@ impl ShellRuntime {
             "on_click"
             | "on_link_click"
             | "on_selection_change"
+            | "on_scroll_change" // FORK(textview-scroll)
             | "on_resize"
             | "on_size_change"
             | "on_change"
@@ -8661,6 +8664,7 @@ impl ShellRuntime {
             "disabled"
             | "selectable"
             | "highlight_range"
+            | "scroll_to_offset" // FORK(textview-scroll)
             | "scrollable"
             | "raw_html"
             | "selected"
@@ -8721,6 +8725,7 @@ impl ShellRuntime {
                     "disabled" => "disabled",
                     "selectable" => "selectable",
                     "highlight_range" => "highlight_range",
+                    "scroll_to_offset" => "scroll_to_offset", // FORK(textview-scroll)
                     "scrollable" => "scrollable",
                     "raw_html" => "raw_html",
                     "selected" => "selected",
@@ -10615,6 +10620,7 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_click" => "on_click",
         "on_link_click" => "on_link_click",
         "on_selection_change" => "on_selection_change",
+        "on_scroll_change" => "on_scroll_change", // FORK(textview-scroll)
         "on_mouse_move" => "on_mouse_move",
         "on_window_mouse_move" => "on_window_mouse_move",
         "on_hover" => "on_hover",
