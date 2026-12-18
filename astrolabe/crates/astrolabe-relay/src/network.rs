@@ -95,15 +95,16 @@ impl NetworkLedger {
         self.spawned_this_life.insert(session_id.to_string());
     }
 
-    /// Records a delivered session grant for the child `key`, only while `key` is the
-    /// session's current child (`current_generation`) and its life has not ended. A host
-    /// already granted to that child is not listed twice.
+    /// Records a session grant for the child `key`, only while `key` is the session's
+    /// current child (`current_generation`) and its life has not ended. A host already
+    /// granted to that child is not listed twice. `Ok(true)` when this call listed it, so
+    /// only that call may [`Self::revoke`] it.
     pub fn grant(
         &mut self,
         key: &ChildKey,
         current_generation: Option<u64>,
         grant: SessionGrant,
-    ) -> Result<(), GrantRefused> {
+    ) -> Result<bool, GrantRefused> {
         if self.ended.contains(key) {
             return Err(GrantRefused::Ended);
         }
@@ -111,10 +112,22 @@ impl NetworkLedger {
             return Err(GrantRefused::NotCurrent);
         }
         let list = self.grants.entry(key.clone()).or_default();
-        if !list.iter().any(|g| g.host == grant.host) {
-            list.push(grant);
+        if list.iter().any(|g| g.host == grant.host) {
+            return Ok(false);
         }
-        Ok(())
+        list.push(grant);
+        Ok(true)
+    }
+
+    /// Takes back the grant `approval_id` listed for the child `key`: its allow was never
+    /// written to the requester. True when one was removed.
+    pub fn revoke(&mut self, key: &ChildKey, approval_id: &str) -> bool {
+        let Some(list) = self.grants.get_mut(key) else {
+            return false;
+        };
+        let before = list.len();
+        list.retain(|g| g.approval_id != approval_id);
+        before != list.len()
     }
 
     /// An ask attributed to the child `key` reached the relay, so that child's sandbox proxy
@@ -320,14 +333,22 @@ mod tests {
         let mut l = NetworkLedger::default();
         assert_eq!(
             l.grant(&key("pi-a", 1), Some(1), grant("a.example")),
-            Ok(())
+            Ok(true)
         );
-        // Same host again: listed once.
-        assert_eq!(
-            l.grant(&key("pi-a", 1), Some(1), grant("a.example")),
-            Ok(())
-        );
+        // Same host again: listed once, and the second call did not list it.
+        let again = SessionGrant {
+            approval_id: "eg_again".into(),
+            ..grant("a.example")
+        };
+        assert_eq!(l.grant(&key("pi-a", 1), Some(1), again), Ok(false));
         assert_eq!(l.grants_for(&key("pi-a", 1)).len(), 1);
+        // Revoking takes only the named approval's grant.
+        assert!(!l.revoke(&key("pi-a", 1), "eg_again"));
+        assert!(!l.revoke(&key("pi-a", 2), "eg_a.example"));
+        assert_eq!(l.grants_for(&key("pi-a", 1)).len(), 1);
+        assert!(l.revoke(&key("pi-a", 1), "eg_a.example"));
+        assert!(l.grants_for(&key("pi-a", 1)).is_empty());
+        l.grant(&key("pi-a", 1), Some(1), grant("a.example")).unwrap();
         // A newer child is current: the old life's grant is refused.
         assert_eq!(
             l.grant(&key("pi-a", 1), Some(2), grant("b.example")),

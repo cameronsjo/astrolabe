@@ -121,7 +121,10 @@ pub struct ParsedRegistry {
 
 /// Parses a registry file. `Err` when the file as a whole is not a registry (not JSON, or no
 /// `version` and `sessions` array). A row that does not parse, such as one carrying a state
-/// or harness this build does not know, goes to `bad_rows` and the other rows are kept.
+/// or harness this build does not know, goes to `bad_rows` and the other rows are kept. So
+/// does a row whose `sessionId` a client could not name ([`crate::relay::is_valid_session_id`]):
+/// the id becomes a `state.json` key and a `/session/<id>` pane path, so a loaded row is held
+/// to the same check as a live one.
 pub fn parse_registry(bytes: &[u8]) -> Result<ParsedRegistry, String> {
     let raw: RawRegistryFile = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if raw.version != REGISTRY_VERSION {
@@ -130,7 +133,11 @@ pub fn parse_registry(bytes: &[u8]) -> Result<ParsedRegistry, String> {
     let mut out = ParsedRegistry::default();
     for (i, row) in raw.sessions.into_iter().enumerate() {
         match serde_json::from_value::<TrackedSession>(row) {
-            Ok(s) => out.sessions.push(s),
+            Ok(s) if crate::relay::is_valid_session_id(&s.session_id) => out.sessions.push(s),
+            Ok(s) => out.bad_rows.push(format!(
+                "row {i}: invalid sessionId {:?}",
+                crate::relay::log_text(&s.session_id)
+            )),
             Err(e) => out.bad_rows.push(format!("row {i}: {e}")),
         }
     }
@@ -904,6 +911,36 @@ mod tests {
         assert!(mgr.flush(Duration::from_secs(5)));
         let saved = fs::read_to_string(&path).unwrap();
         assert!(saved.contains("\"cc-1\"") && !saved.contains("\"pi-2\""));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_loaded_row_with_an_invalid_session_id_is_dropped_and_the_file_set_aside() {
+        let dir = scratch("bad-id-row");
+        let path = dir.join("sessions.json");
+        // Rows 1-3 name ids no client may name: a path separator, the reserved
+        // `unattributed`, and an empty id. Row 0 is fine and must survive.
+        let original = r#"{"version":1,"sessions":[
+            {"sessionId":"cc-1","harness":"claude-code","cwd":"/w","state":"idle","mode":"ui","createdAtMs":1},
+            {"sessionId":"pi/../x","harness":"pi","cwd":"/w","state":"idle","mode":"ui","createdAtMs":2},
+            {"sessionId":"unattributed","harness":"pi","cwd":"/w","state":"idle","mode":"ui","createdAtMs":3},
+            {"sessionId":"","harness":"pi","cwd":"/w","state":"idle","mode":"ui","createdAtMs":4}]}"#;
+        fs::write(&path, original).unwrap();
+
+        let parsed = parse_registry(original.as_bytes()).unwrap();
+        assert_eq!(parsed.bad_rows.len(), 3, "{:?}", parsed.bad_rows);
+        assert!(parsed.bad_rows[0].starts_with("row 1: invalid sessionId"));
+
+        let mut mgr = SessionManager::load(path.clone());
+        let ids: Vec<String> = mgr.list().into_iter().map(|s| s.session_id).collect();
+        assert_eq!(ids, vec!["cc-1".to_string()], "only the valid row is loaded");
+        assert!(mgr.is_persistent(), "bad rows do not fail the whole load");
+        assert_eq!(set_asides(&dir), vec![original.to_string()]);
+
+        mgr.observe("cc-1", Observed::Reported(SessionState::Working));
+        assert!(mgr.flush(Duration::from_secs(5)));
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("\"cc-1\"") && !saved.contains("unattributed") && !saved.contains("pi/../x"));
         let _ = fs::remove_dir_all(&dir);
     }
 
