@@ -139,14 +139,7 @@ impl AppWindow {
             Ok(FlipOutcome::ToTerminal { terminal, evicted_session }) => {
                 // Another pane in this window may still show the session; it shares the
                 // retained view, so keep it.
-                let still_shown = evicted_session.as_deref().is_some_and(|id| {
-                    self.model.spaces.iter().flat_map(|sp| &sp.tabs).any(|tab| {
-                        tab.root
-                            .walk()
-                            .into_iter()
-                            .any(|n| crate::fork::astrolabe_session::shown_session(n) == Some(id))
-                    })
-                });
+                let still_shown = evicted_session.as_deref().is_some_and(|id| session_shown(&self.model, id));
                 if let Some(session_id) = evicted_session.filter(|_| !still_shown) {
                     crate::fork::astrolabe_session::evict_session(
                         window.window_handle().window_id(),
@@ -368,6 +361,13 @@ fn handoff_pane(model: &crate::model::Model, session: &str) -> Option<(String, S
     first
 }
 
+/// Whether any pane in `model` still shows relay session `id` (and so shares its retained view).
+fn session_shown(model: &crate::model::Model, id: &str) -> bool {
+    model.spaces.iter().flat_map(|sp| &sp.tabs).any(|tab| {
+        tab.root.walk().into_iter().any(|n| crate::fork::astrolabe_session::shown_session(n) == Some(id))
+    })
+}
+
 /// The labels of a handoff terminal: upstream's launch labels, plus `astrolabe.session`, which
 /// `session.flip` reads to turn the terminal back into the Chat pane.
 fn handoff_labels(space: &str, tab: &str, pane: &str, session: &str) -> Value {
@@ -395,15 +395,17 @@ fn place_handoff_terminal(content: &mut Content, session: &str, address: &str) -
 
 /// FORK(astrolabe-session): the relay acknowledged a Chat pane's handoff to a terminal
 /// (CAM-2824): run its program, as an argv with no shell, in place of the Chat pane in
-/// `window`.
+/// `window`. An error means no launch started; the caller shows it in the Chat pane.
 pub(crate) fn open_handoff_terminal(
     window: AnyWindowHandle,
     session: String,
     handoff: crate::fork::astrolabe_session::store::TerminalHandoff,
     cx: &mut App,
-) {
-    let Some(handle) = window.downcast::<AppWindow>() else { return };
-    let _ = handle.update(cx, |this, window, cx| this.fork_session_handoff(session, handoff, window, cx));
+) -> Result<(), String> {
+    let handle = window.downcast::<AppWindow>().ok_or("the pane is not in an app window")?;
+    handle
+        .update(cx, |this, window, cx| this.fork_session_handoff(session, handoff, window, cx))
+        .map_err(|e| format!("the window closed: {e:#}"))?
 }
 
 impl AppWindow {
@@ -413,16 +415,18 @@ impl AppWindow {
         handoff: crate::fork::astrolabe_session::store::TerminalHandoff,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), String> {
         const NAME: &str = "Open in terminal";
         if self.draining {
-            return;
+            return Err("the window is closing".into());
         }
-        let Some((space, tab, pane)) = handoff_pane(&self.model, &session) else {
-            return self.command_error(NAME, "no Chat pane shows this session any more", window, cx);
-        };
+        let (space, tab, pane) =
+            handoff_pane(&self.model, &session).ok_or("no Chat pane shows this session any more")?;
         if self.machine_of(&space).is_some() {
-            return self.command_error(NAME, "the session runs on this machine; its pane is in a remote space", window, cx);
+            return Err("the session runs on this machine; its pane is in a remote space".into());
+        }
+        if self.pending_launches.contains(&pane) {
+            return Err("a terminal is already opening in this pane".into());
         }
         let size = self.model.tab(&tab).and_then(|t| self.initial_size(&t.root, &pane, window));
         let labels = handoff_labels(&space, &tab, &pane, &session);
@@ -461,10 +465,21 @@ impl AppWindow {
                         }
                     });
                 if !placed {
-                    // The pane closed or changed meanwhile: its labels still name the space,
-                    // so the terminal is adopted there as a pane of its own.
+                    // The pane closed or changed meanwhile. Like upstream's `start_launch`, end
+                    // a terminal nothing placed rather than adopt one the person closed.
                     tracing::warn!("session handoff: the Chat pane changed during launch");
+                    if this.model.pane_of(&address).is_none() {
+                        this.kill(vec![address], cx);
+                    }
+                    if !this.draining {
+                        this.command_error(NAME, "the Chat pane changed while the terminal started", window, cx);
+                    }
                     return;
+                }
+                // The Chat view is retained per window; drop it once no pane shows the session,
+                // as `session.flip` to the terminal does.
+                if !session_shown(&this.model, &session) {
+                    crate::fork::astrolabe_session::evict_session(window.window_handle().window_id(), &session);
                 }
                 this.born.borrow_mut().insert(address.clone(), Instant::now());
                 // Follow the session's folder until the first live folder report arrives.
@@ -476,6 +491,7 @@ impl AppWindow {
             });
         })
         .detach();
+        Ok(())
     }
 }
 
@@ -584,6 +600,22 @@ mod tests {
         })
         .unwrap();
         assert_eq!(flipped, FlipOutcome::ToSession { session: "cc-1".into(), terminal: "t9".into() });
+    }
+
+    #[test]
+    fn handoff_labels_are_upstream_launch_labels_plus_the_session() {
+        // Upstream's `start_launch` builds its labels inline (no function to compare with):
+        // herdr.space, herdr.tab, herdr.seen "0", herdr.launch. A handoff runs only in a
+        // local space, where `mirror::local` returns the id unchanged.
+        let labels = handoff_labels("sp1", "tb1", "p1", "cc-1");
+        let expected = json!({
+            "herdr.space": crate::mirror::local("sp1", None),
+            "herdr.tab": crate::mirror::local("tb1", None),
+            "herdr.seen": "0",
+            "herdr.launch": "p1",
+            "astrolabe.session": "cc-1",
+        });
+        assert_eq!(labels, expected);
     }
 
     #[test]

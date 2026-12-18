@@ -249,7 +249,16 @@ impl SessionView {
         if let Some(handoff) = self.store.take_terminal_handoff() {
             // The window is busy drawing or updating this view now: open the terminal after.
             let (window, session) = (self.window_handle, self.store.session_id.clone());
-            cx.defer(move |cx| crate::window::fork_session::open_handoff_terminal(window, session, handoff, cx));
+            let view = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                if let Err(error) = crate::window::fork_session::open_handoff_terminal(window, session, handoff, cx) {
+                    tracing::warn!("session handoff: {error}");
+                    let _ = view.update(cx, |this, cx| {
+                        this.store.terminal_handoff_failed(&error);
+                        cx.notify();
+                    });
+                }
+            });
         }
         cx.notify();
     }
@@ -511,7 +520,7 @@ impl SessionView {
             session_id: self.store.session_id.clone(),
             target: "terminal".into(),
         }) {
-            self.store.handoff_status = Some("terminal: requested".into());
+            self.store.terminal_handoff_requested();
         }
         cx.notify();
     }

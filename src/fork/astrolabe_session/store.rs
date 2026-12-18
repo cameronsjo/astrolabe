@@ -377,6 +377,9 @@ pub struct ThreadStore {
     /// The terminal the relay handed this session to (CAM-2824), waiting for the view
     /// to open it in place of the Chat pane. Taken once with [`Self::take_terminal_handoff`].
     pending_terminal_handoff: Option<TerminalHandoff>,
+    /// A terminal handoff this pane asked for and the relay has not answered yet: only then
+    /// does a terminal handoff Ack open anything.
+    terminal_handoff_outstanding: bool,
 
     // Extracted tab states:
     pub plan: PlanState,
@@ -439,6 +442,7 @@ impl ThreadStore {
             last_error: None,
             handoff_status: None,
             pending_terminal_handoff: None,
+            terminal_handoff_outstanding: false,
             plan: PlanState::default(),
             files: FilesState::default(),
             capabilities: CapabilitiesState::default(),
@@ -448,6 +452,18 @@ impl ThreadStore {
     /// The terminal handoff the relay acknowledged, if one is waiting to be opened.
     pub fn take_terminal_handoff(&mut self) -> Option<TerminalHandoff> {
         self.pending_terminal_handoff.take()
+    }
+
+    /// This pane sent a terminal handoff request; its Ack may open a terminal once.
+    pub fn terminal_handoff_requested(&mut self) {
+        self.terminal_handoff_outstanding = true;
+        self.handoff_status = Some("terminal: requested".into());
+    }
+
+    /// Opening the handed-off terminal failed after its Ack was consumed.
+    pub fn terminal_handoff_failed(&mut self, error: &str) {
+        self.handoff_status = Some("terminal: failed".into());
+        self.last_error = Some(format!("Open in terminal: {error}"));
     }
 
     /// True when the agent is actively executing a turn.
@@ -654,7 +670,9 @@ impl ThreadStore {
                 }
                 SessionSocketFrame::Ack { op, data } => {
                     self.last_error = None;
-                    if let Some(handoff) = terminal_handoff_of(&op, data.as_ref()) {
+                    if let Some(handoff) = terminal_handoff_of(&op, data.as_ref())
+                        .filter(|_| std::mem::take(&mut self.terminal_handoff_outstanding))
+                    {
                         self.handoff_status = Some("terminal: opening".into());
                         self.pending_terminal_handoff = Some(handoff);
                     }
@@ -662,6 +680,9 @@ impl ThreadStore {
                 // The client reads the hello itself (CAM-2821); none reaches the store.
                 SessionSocketFrame::Hello { .. } => {}
                 SessionSocketFrame::Error { op, error, hint, .. } => {
+                    if op == "handoff" {
+                        self.terminal_handoff_outstanding = false;
+                    }
                     let what = if op == "send" { format!("Not sent: {error}") } else { format!("{op}: {error}") };
                     let hint = hint.as_deref().map(str::trim).filter(|h| !h.is_empty());
                     self.last_error = Some(crate::fork::astrolabe::with_hint(what, hint));
@@ -1587,6 +1608,7 @@ mod tests {
         let ack = |data: serde_json::Value| -> SessionSocketFrame {
             serde_json::from_value(serde_json::json!({"frame": "ack", "op": "handoff", "data": data})).unwrap()
         };
+        store.terminal_handoff_requested();
         store.apply_frame(ack(serde_json::json!({"argv": ["claude", "--resume", "u-1"], "cwd": "/w"})));
         assert_eq!(store.handoff_status.as_deref(), Some("terminal: opening"));
         assert_eq!(
@@ -1601,6 +1623,34 @@ mod tests {
             serde_json::from_value(serde_json::json!({"frame": "ack", "op": "send"})).unwrap();
         store.apply_frame(other);
         assert_eq!(store.take_terminal_handoff(), None);
+    }
+
+    #[test]
+    fn a_terminal_handoff_ack_opens_only_an_outstanding_request() {
+        let mut store = ThreadStore::new("cc-1");
+        let frame = |v: serde_json::Value| -> SessionSocketFrame { serde_json::from_value(v).unwrap() };
+        let ack = || frame(serde_json::json!({"frame": "ack", "op": "handoff", "data": {"argv": ["pi"], "cwd": "/w"}}));
+        // Unsolicited: nothing asked for a terminal.
+        store.apply_frame(ack());
+        assert_eq!(store.take_terminal_handoff(), None);
+        assert_eq!(store.handoff_status, None);
+
+        // A duplicate Ack after the first one consumed the request opens nothing more.
+        store.terminal_handoff_requested();
+        store.apply_frame(ack());
+        assert!(store.take_terminal_handoff().is_some());
+        store.apply_frame(ack());
+        assert_eq!(store.take_terminal_handoff(), None);
+
+        // An error for the handoff ends the request.
+        store.terminal_handoff_requested();
+        store.apply_frame(frame(serde_json::json!({"frame": "error", "op": "handoff", "error": "busy"})));
+        store.apply_frame(ack());
+        assert_eq!(store.take_terminal_handoff(), None);
+
+        store.terminal_handoff_failed("no Chat pane shows this session any more");
+        assert_eq!(store.handoff_status.as_deref(), Some("terminal: failed"));
+        assert_eq!(store.last_error.as_deref(), Some("Open in terminal: no Chat pane shows this session any more"));
     }
 
     #[test]
