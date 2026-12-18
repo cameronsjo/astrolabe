@@ -1,7 +1,8 @@
 // FORK(astrolabe-cost): what the cost chip, the Cost pane and the pane header's context chip
 // read (CAM-2386). Pure: no herdr import, so every rule here is tested in bun without a host.
-// Byte-for-byte copies live in astrolabe-tabs/cost.js and sheet-pane/cost.js (mods can't import
-// each other); scripts/fork-mods.test.ts pins them equal. Change this file, then copy it.
+// Byte-for-byte copies live in astrolabe-tabs, sheet-pane, astrolabe-asks and astrolabe-projects
+// (mods can't import each other); scripts/fork/astrolabe-cost.test.ts pins them equal. Change
+// this file, then copy it.
 //
 // The feed is four terminal labels a harness's status line sets, as `cache_until` is
 // (`hc label <terminal> context_pct=42 cost_usd=3.10 limit_pct=72 limit_reset=1765120200`):
