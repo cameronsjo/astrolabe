@@ -9,6 +9,7 @@ use astrolabe_protocol::{
     ClientCommand, EgressRequest, OperatorRequest, OperatorResponse, ShownText,
 };
 use astrolabe_relay::peer_auth::ApproverPolicy;
+use astrolabe_relay::relay::egress_test_seam::{FakeConnector, attribute_egress};
 use astrolabe_relay::relay::{self, RelayConfig, SharedRelay};
 use astrolabe_relay::runtime::HarnessBins;
 use serde_json::Value;
@@ -804,22 +805,6 @@ async fn a_pi_sandbox_is_unconfirmed_until_that_child_asks() {
     net.finish().await;
 }
 
-/// A stand-in for the process that connected to `egress.sock`: its pid and whether it is
-/// still running.
-struct Connector {
-    pid: u32,
-    alive: bool,
-}
-
-impl relay::EgressConnector for Connector {
-    fn pid(&self) -> u32 {
-        self.pid
-    }
-    fn still_alive(&self) -> bool {
-        self.alive
-    }
-}
-
 #[tokio::test]
 async fn a_gone_connector_with_a_live_childs_pid_is_not_attributed() {
     let net = Net::new(
@@ -841,12 +826,12 @@ async fn a_gone_connector_with_a_live_childs_pid_is_not_attributed() {
     {
         let st = net.state.lock().unwrap();
         // The pid matches the live Pi child, but the process that connected is gone.
-        let gone = Connector { pid, alive: false };
-        assert_eq!(relay::attribute_egress(&st, Some(gone)), None);
+        let gone = FakeConnector { pid, alive: false };
+        assert_eq!(attribute_egress(&st, Some(gone)), None);
         // Positive control: the same pid from a live connector is that child.
-        let live = Connector { pid, alive: true };
+        let live = FakeConnector { pid, alive: true };
         assert_eq!(
-            relay::attribute_egress(&st, Some(live)).map(|k| k.0),
+            attribute_egress(&st, Some(live)).map(|k| k.0),
             Some("pi-a".to_string())
         );
     }
