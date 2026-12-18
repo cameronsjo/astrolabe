@@ -581,18 +581,20 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
     }
 }
 
-/// An agent drives its page while the person works in another pane, so the
-/// page must not report `document.hidden` just because the window is covered
-/// or another pane has the keyboard: sites such as X then freeze their
-/// controls and refuse every click (CAM-3207). WebKit's window-occlusion
-/// detection is turned off for agent-profile pages (`_setWindowOcclusionDetectionEnabled:`,
-/// WebKit SPI, checked with `respondsToSelector:` so a WebKit without it only
-/// logs). A page whose block isn't shown at all is still hidden.
+/// An agent drives its page while the person works elsewhere, so the page
+/// should not report `document.hidden` just because the window is covered:
+/// sites such as X then freeze their controls and refuse every click
+/// (CAM-3207). WebKit's window-occlusion detection is turned off for
+/// agent-profile pages (`_setWindowOcclusionDetectionEnabled:`, WebKit SPI,
+/// checked with `respondsToSelector:` so a WebKit without it only logs). It
+/// covers occlusion only: a minimized window, a hidden app or a block that
+/// isn't shown still reads hidden, and keyboard focus is a separate matter.
 fn keep_visible_when_covered(id: &str, web: &WKWebView) {
     // SAFETY: a main-thread message to a live view, sent only when it answers it.
     let supported: bool = unsafe { msg_send![web, respondsToSelector: sel!(_setWindowOcclusionDetectionEnabled:)] };
     if supported {
-        // SAFETY: as above; the selector takes one BOOL and returns nothing.
+        // SAFETY: as above; per WebKit's private header the selector takes one BOOL
+        // and returns nothing (not pinned by a test).
         let _: () = unsafe { msg_send![web, _setWindowOcclusionDetectionEnabled: false] };
         tracing::debug!("browser: {id} stays visible to its page while covered (agent profile)", id = super::log_safe(id));
     } else {
