@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# FORK(browser): weekly check for a newer Defuddle than the vendored copy
+# (fork-defuddle-latest.yml, cameronsjo/herdr-app#452). Compares the version in
+# src/browser/defuddle/SOURCE.md with npm's `latest` dist-tag for `defuddle`.
+# When they differ it opens one issue, or updates the open one, naming both
+# versions; it never edits the vendored file. Refreshing stays a reviewed PR
+# through scripts/fork/vendor-defuddle.
+#
+# Usage: scripts/fork/defuddle-latest [--dry-run]
+# Env:   GH_REPO (owner/name) and GH_TOKEN for the issue; DEFUDDLE_REGISTRY
+#        (default https://registry.npmjs.org) for the lookup.
+# Exit:  0 up to date or issue filed; 1 a lookup failed; 2 bad setup.
+set -euo pipefail
+cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+
+dry=''
+[[ ${1:-} == --dry-run ]] && dry=1
+registry=${DEFUDDLE_REGISTRY:-https://registry.npmjs.org}
+title_prefix='Vendored Defuddle is behind npm'
+
+pinned=$(sed -n 's/.*`defuddle@\([0-9][0-9A-Za-z.+-]*\)`.*/\1/p' src/browser/defuddle/SOURCE.md | head -1)
+[[ -n $pinned ]] || { echo "defuddle-latest: no defuddle@<version> in src/browser/defuddle/SOURCE.md" >&2; exit 2; }
+
+latest=$(curl -fsSL --max-time 30 "$registry/-/package/defuddle/dist-tags" | jq -r '.latest // empty') ||
+  { echo "defuddle-latest: npm did not answer" >&2; exit 1; }
+# Only a plain version goes into the issue text.
+[[ $latest =~ ^[0-9]+\.[0-9]+\.[0-9]+([.+-][0-9A-Za-z.+-]*)?$ ]] ||
+  { echo "defuddle-latest: npm's latest tag is not a version: '$latest'" >&2; exit 1; }
+
+if [[ $latest == "$pinned" ]]; then
+  echo "up to date: defuddle $pinned"
+  exit 0
+fi
+echo "behind: vendored $pinned, npm latest $latest"
+[[ -n $dry ]] && exit 0
+[[ -n ${GH_REPO:-} ]] || { echo "defuddle-latest: GH_REPO is not set" >&2; exit 2; }
+
+title="$title_prefix: $pinned → $latest"
+body="The vendored Defuddle (\`src/browser/defuddle/\`) is \`$pinned\`; npm's \`latest\` is \`$latest\`.
+
+- Changes: https://github.com/kepano/defuddle/releases
+- Refresh: review the release, add its pins to \`scripts/fork/vendor-defuddle\`, then run \`scripts/fork/vendor-defuddle $latest\` in a PR.
+
+Opened by \`fork-defuddle-latest.yml\`; it updates this issue while it stays open."
+
+number=$(gh api "repos/$GH_REPO/issues?state=open&creator=app%2Fgithub-actions&per_page=100" \
+  --jq "[.[] | select(.pull_request == null and (.title | startswith(\"$title_prefix\")))][0].number // empty")
+if [[ -n $number ]]; then
+  gh api -X PATCH "repos/$GH_REPO/issues/$number" -f title="$title" -f body="$body" >/dev/null
+  echo "updated #$number"
+else
+  number=$(gh api "repos/$GH_REPO/issues" -f title="$title" -f body="$body" --jq .number)
+  echo "opened #$number"
+fi
