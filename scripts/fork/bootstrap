@@ -114,9 +114,10 @@ if [ "$missing" = 1 ]; then
   exit 1
 fi
 echo "ready: just browser-build --webkit"
-# just build and just test are upstream's recipes and run cargo bare.
+# just build and just test are upstream's recipes and run cargo bare;
+# fork-build and fork-test run them with this script's lookup.
 if herdr_zig_ok "$(herdr_zig_version "$(command -v zig 2>/dev/null)")" "$zig_want" && [ -n "$cargo_on_path" ]; then
   echo "       just build, just test"
 else
-  echo "       ZIG=$zig PATH=\"${cargo%/*}:\$PATH\" just build   (and just test: they run cargo without this script's lookup)"
+  echo "       just fork-build, just fork-test   (a bare just build or just test needs ZIG=$zig PATH=\"${cargo%/*}:\$PATH\")"
 fi
