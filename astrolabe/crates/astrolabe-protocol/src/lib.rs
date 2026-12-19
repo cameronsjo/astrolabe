@@ -101,6 +101,12 @@ pub struct ApprovalOption {
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ApprovalScope>,
+    /// In `state.json`: the relay answers this option as allow. Set only in the snapshot,
+    /// from the same rule the relay answers with, so a client draws Approve from it instead
+    /// of guessing from `scope` and the kind. Read only when [`StateSnapshot::option_allow`]
+    /// is true; absent means false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1370,6 +1376,10 @@ pub struct StateSnapshot {
     /// so a client offers a reason field only when this is true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deny_reason: bool,
+    /// This relay marks each option it answers as allow with `allow: true`. An older relay
+    /// lists no flags, so a client falls back to its own rule only when this is false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub option_allow: bool,
 }
 
 #[cfg(test)]
@@ -1538,11 +1548,13 @@ mod tests {
             detail: "npm install".into(),
             options: vec![
                 ApprovalOption {
+                    allow: false,
                     id: "once".into(),
                     label: "Allow once".into(),
                     scope: Some(ApprovalScope::Once),
                 },
                 ApprovalOption {
+                    allow: false,
                     id: "deny".into(),
                     label: "Deny".into(),
                     scope: None,
