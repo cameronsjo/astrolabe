@@ -850,6 +850,13 @@ pub fn notification_may_run(command: &str) -> bool {
 /// A browser command's `quiet` (CAM-3202): true when the caller (an agent's
 /// batch run, say) asks that the action not announce itself with a success
 /// toast. Absent or null is false; anything but a boolean is refused.
+/// Whether a caller's `quiet` holds on this page: a control-socket caller
+/// can't silence a signed-in (person-profile) page's toasts, because the
+/// Web Inspector note is the person's only sign the page is inspectable.
+pub fn quiet_for(quiet: bool, person: bool, agent_profile: bool) -> bool {
+    quiet && (person || agent_profile)
+}
+
 pub fn quiet_arg(command: &str, args: &serde_json::Value) -> Result<bool, String> {
     match args.get("quiet") {
         None | Some(serde_json::Value::Null) => Ok(false),
@@ -1037,7 +1044,7 @@ pub const AVAILABLE: bool = cfg!(all(target_os = "macos", feature = "browser-pan
 
 #[cfg(test)]
 mod tests {
-    use super::{Hand, Responder, Source, access_line, announced, quiet_arg, copy_url, hand, keyboard_page, mod_may_run, log_escaped, log_safe, may_focus, mirror_url, public_title, public_title_after, public_url, url_title_cut};
+    use super::{Hand, Responder, Source, access_line, announced, quiet_arg, quiet_for, copy_url, hand, keyboard_page, mod_may_run, log_escaped, log_safe, may_focus, mirror_url, public_title, public_title_after, public_url, url_title_cut};
 
     #[test]
     fn quiet_is_a_boolean_and_off_by_default() {
@@ -1050,6 +1057,15 @@ mod tests {
         // `--quiet yes` reaches the command as a string: refused, not read as false.
         assert_eq!(quiet_arg("browser.navigate", &json!({ "quiet": "yes" })), Err("browser.navigate: quiet must be a boolean".to_owned()));
         assert!(quiet_arg("browser.devtools", &json!({ "quiet": 1 })).is_err());
+    }
+
+    #[test]
+    fn socket_quiet_holds_only_on_agent_profile_pages() {
+        assert!(quiet_for(true, true, false), "the person can quiet any page");
+        assert!(quiet_for(true, true, true));
+        assert!(quiet_for(true, false, true), "the socket can quiet a test-profile page");
+        assert!(!quiet_for(true, false, false), "the socket can't quiet a signed-in page");
+        assert!(!quiet_for(false, true, true), "no quiet asked, none given");
     }
 
     #[test]

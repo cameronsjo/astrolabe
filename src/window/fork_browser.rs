@@ -1180,9 +1180,8 @@ impl AppWindow {
                         return true;
                     }
                 };
-                // A socket caller can't silence devtools on a signed-in page:
-                // the toast is the person's only sign that it is inspectable.
-                let quiet = quiet && (person || self.fork.browsers.agent_profile(&b));
+                // A socket caller can't silence devtools on a signed-in page.
+                let quiet = crate::browser::quiet_for(quiet, person, self.fork.browsers.agent_profile(&b));
                 let r = self.fork.browsers.command(name, &b, a);
                 if let Some(url) = r.as_ref().ok().and_then(|v| v.get("url")).and_then(Value::as_str) {
                     let url = url.to_owned();
