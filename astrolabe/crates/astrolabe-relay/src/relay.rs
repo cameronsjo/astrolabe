@@ -2571,9 +2571,11 @@ fn refusal(code: ErrorCode, error: impl Into<String>) -> OperatorResponse {
 }
 
 pub async fn handle_operator_conn(stream: UnixStream, state: SharedRelay) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let peer = peer_auth::peer_pid(&stream)?;
-    #[cfg(not(target_os = "macos"))]
+    // No peer pid here: every request but Approve/Deny (refused by the approver check) is
+    // refused below.
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let peer = 0u32;
     // Taken at connect time from the socket's audit token, before any request is read.
     let identity = peer_auth::peer_identity(&stream);
@@ -2659,7 +2661,13 @@ pub async fn handle_operator_request(
             resolve_by_operator(state, identity, id, None, None, reason).await
         }
         other => {
-            #[cfg(target_os = "macos")]
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            {
+                let reason = "operator requests need a peer pid check, which this platform lacks";
+                eprintln!("[astrolabe-relay] operator request refused. Reason: {reason}");
+                return refusal(ErrorCode::NotAllowed, reason.to_string());
+            }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
                 let auth_err = {
                     let st = lock(state);

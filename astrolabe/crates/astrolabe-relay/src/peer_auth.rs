@@ -50,6 +50,49 @@ pub fn parent_pid(pid: u32) -> Option<u32> {
     Some(info.pbi_ppid)
 }
 
+/// Reads the peer PID from a connected Unix domain socket on Linux (`SO_PEERCRED`).
+#[cfg(target_os = "linux")]
+pub fn peer_pid<T: AsRawFd>(stream: &T) -> std::io::Result<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` is a valid, aligned ucred and `len` holds its exact size, which is what
+    // SO_PEERCRED writes; the fd is a live socket borrowed from `stream`.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast::<libc::c_void>(),
+            &mut len,
+        )
+    };
+    if rc != 0 || cred.pid <= 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(cred.pid as u32)
+}
+
+/// The parent of `pid` from `/proc/<pid>/stat` on Linux, or `None` when it can't be read.
+#[cfg(target_os = "linux")]
+pub fn parent_pid(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_stat_ppid(&stat)
+}
+
+/// The `ppid` field of a `/proc/<pid>/stat` line. The command name (field 2) is in
+/// parentheses and may itself hold spaces or `)`, so fields are counted after the last `)`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_stat_ppid(stat: &str) -> Option<u32> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    // After the name: state, then ppid.
+    let ppid: u32 = rest.split_whitespace().nth(1)?.parse().ok()?;
+    (ppid != 0).then_some(ppid)
+}
+
 /// The executable path of `pid` (`proc_pidpath`), or `None` when it can't be read. Display
 /// and attribution data only: a pid can be reused, so it is never a security check alone.
 #[cfg(target_os = "macos")]
@@ -400,6 +443,25 @@ pub fn verify_private_socket(path: &std::path::Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stat_ppid_is_read_after_the_last_paren() {
+        assert_eq!(parse_stat_ppid("42 (bash) S 7 42 42 0 -1"), Some(7));
+        assert_eq!(parse_stat_ppid("42 (a) b) S 9 42"), Some(9));
+        assert_eq!(parse_stat_ppid("1 (init) S 0 1 1"), None);
+        assert_eq!(parse_stat_ppid("garbage"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_peer_pid_and_parent_are_read() {
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert_eq!(peer_pid(&a).unwrap(), std::process::id());
+        assert_eq!(
+            parent_pid(std::process::id()),
+            Some(std::os::unix::process::parent_id())
+        );
+    }
 
     #[test]
     fn a_socket_must_be_0600_and_owned_by_the_relay() {
