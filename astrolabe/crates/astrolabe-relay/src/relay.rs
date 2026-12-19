@@ -641,6 +641,8 @@ pub const HARNESS_TTL_FLOOR: Duration = Duration::from_millis(250);
 /// at that timeout minus the write-ack window, so an approve claimed just before expiry is
 /// written (or recorded undelivered) before the harness gives up on the dialog and drops
 /// late answers. Floored at [`HARNESS_TTL_FLOOR`]; `cap` (tests, debug builds) applies last.
+/// Under the floor the ack window no longer fits, so the answer path also cuts its write
+/// budget to the harness deadline ([`ApprovalBinding::write_budget`]).
 pub fn approval_ttl(
     awake_ttl_ms: u64,
     harness_timeout_ms: Option<u64>,
@@ -2841,13 +2843,16 @@ async fn resolve_by_operator(
                 ),
             };
             reason_delivered = reason.is_some() && deny_reason_delivered(binding);
+            // Never past the harness deadline: an allow written after Pi gave up on its
+            // dialog would be recorded `allow` while Pi already applied its default.
+            let budget = binding.write_budget(OPERATOR_WRITE_ACK_TIMEOUT, Instant::now());
             match write_frames(
                 vec![OutFrame {
                     writer,
                     line,
                     cancel_on_timeout: decision == Decision::Allow,
                 }],
-                OPERATOR_WRITE_ACK_TIMEOUT,
+                budget,
             )
             .await
             .pop()

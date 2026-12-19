@@ -29,6 +29,10 @@ pub struct ApprovalBinding {
     pub allow_option_ids: Vec<String>,
     /// For a Pi `select`: each option id and the choice text Pi gets back for it.
     pub select_values: Vec<(String, String)>,
+    /// When the harness gives up on its dialog and drops late answers (Pi's `timeout`,
+    /// counted from when the relay read the request). An operator answer must be written
+    /// before it, or it is recorded undelivered. `None` when the harness never gives up.
+    pub harness_deadline: Option<Instant>,
 }
 
 impl ApprovalBinding {
@@ -57,6 +61,16 @@ impl ApprovalBinding {
             } else {
                 Vec::new()
             },
+            harness_deadline: None,
+        }
+    }
+
+    /// How long an operator answer may wait for its write ack: the usual window, cut to
+    /// whatever is left before the harness deadline.
+    pub fn write_budget(&self, ack_window: Duration, now: Instant) -> Duration {
+        match self.harness_deadline {
+            Some(deadline) => ack_window.min(deadline.saturating_duration_since(now)),
+            None => ack_window,
         }
     }
 }
@@ -555,6 +569,27 @@ mod tests {
             &[opt("allow"), opt("deny")],
             Some(json!({ "command": "cargo test" })),
         )
+    }
+
+    #[test]
+    fn write_budget_never_runs_past_the_harness_deadline() {
+        let ack = Duration::from_secs(2);
+        let now = Instant::now();
+        let mut b = pi_confirm_binding();
+        // No harness deadline: the full ack window.
+        assert_eq!(b.write_budget(ack, now), ack);
+        // Plenty left: still the full window.
+        b.harness_deadline = Some(now + Duration::from_secs(30));
+        assert_eq!(b.write_budget(ack, now), ack);
+        // A short Pi timeout: only what is left before Pi gives up.
+        b.harness_deadline = Some(now + Duration::from_millis(400));
+        assert_eq!(b.write_budget(ack, now), Duration::from_millis(400));
+        // Already past: nothing, so an allow frame is cancelled, never written.
+        b.harness_deadline = Some(now);
+        assert_eq!(
+            b.write_budget(ack, now + Duration::from_millis(10)),
+            Duration::ZERO
+        );
     }
 
     fn pi_confirm_binding() -> ApprovalBinding {

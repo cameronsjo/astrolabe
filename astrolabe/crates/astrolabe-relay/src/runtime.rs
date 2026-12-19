@@ -881,9 +881,13 @@ impl SessionRuntime {
                                                 HarnessKind::Pi => pi_dialog_timeout_ms(&frame),
                                                 HarnessKind::ClaudeCode => None,
                                             };
-                                            let binding = ApprovalBinding::new(
+                                            let mut binding = ApprovalBinding::new(
                                                 &sid, harness, generation, id, *kind, options, tool_input,
                                             );
+                                            // Counted from here, as close to Pi's own clock start as the relay sees.
+                                            binding.harness_deadline = harness_timeout_ms.map(|t| {
+                                                std::time::Instant::now() + std::time::Duration::from_millis(t)
+                                            });
                                             let id = id.clone();
                                             if notice_tx
                                                 .send(RuntimeNotice::Approval {
