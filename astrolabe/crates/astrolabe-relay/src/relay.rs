@@ -1938,17 +1938,26 @@ pub enum RequestLine {
 }
 
 /// Reads one request line, never buffering more than `max` + 1 bytes of it.
+///
+/// The length is checked on raw bytes before UTF-8, so a cut at the limit that lands inside a
+/// multi-byte character is still `TooLong` and gets its refusal. A line within the limit that
+/// is not UTF-8 is an `InvalidData` error.
 pub async fn read_request_line<R: AsyncBufRead + Unpin>(
     reader: R,
     max: u64,
 ) -> std::io::Result<RequestLine> {
-    let mut line = String::new();
-    let n = reader.take(max + 1).read_line(&mut line).await?;
-    Ok(match n {
-        0 => RequestLine::Closed,
-        n if n as u64 > max => RequestLine::TooLong,
-        _ => RequestLine::Line(line),
-    })
+    let mut buf = Vec::new();
+    let n = reader.take(max + 1).read_until(b'\n', &mut buf).await?;
+    match n {
+        0 => Ok(RequestLine::Closed),
+        n if n as u64 > max => Ok(RequestLine::TooLong),
+        _ => String::from_utf8(buf).map(RequestLine::Line).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "request line is not valid UTF-8",
+            )
+        }),
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -3495,6 +3504,14 @@ mod tests {
         );
         assert_eq!(read(b"123456789".to_vec()).await, RequestLine::TooLong);
         assert_eq!(read(b"12345678\n".to_vec()).await, RequestLine::TooLong);
+        // The limit falls inside a multi-byte character: still TooLong, not a UTF-8 error.
+        let mut cut = b"1234567".to_vec();
+        cut.extend_from_slice("é".as_bytes());
+        cut.push(b'\n');
+        assert_eq!(read(cut).await, RequestLine::TooLong);
+        // A short line that is not UTF-8 is an InvalidData error.
+        let err = read_request_line(&b"\xff\xfe\n"[..], 8).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(
             read(b"ab\ncd".to_vec()).await,
             RequestLine::Line("ab\n".into())
