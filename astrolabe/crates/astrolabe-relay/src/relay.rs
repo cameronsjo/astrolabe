@@ -3479,6 +3479,67 @@ mod tests {
         assert_eq!(log_text("pi-a café.example"), "pi-a café.example");
     }
 
+    /// CAM-2594: a real call site, not just `log_text`, keeps requester text on one line. An
+    /// egress ask whose hostname is too long is denied unqueued and logs its `req_id`; a
+    /// `req_id` carrying a newline and an escape must come out escaped.
+    #[tokio::test]
+    async fn a_logged_requester_id_with_control_characters_is_escaped() {
+        let dir = std::env::temp_dir().join(format!("astrolabe-log-ctl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let handles = start(RelayConfig {
+            state_dir: dir.clone(),
+            port: 0,
+            approver_policy: ApproverPolicy::herdr_gui(),
+            approval_ttl_override: None,
+            harness_bins: HarnessBins::default(),
+            default_cwd: dir.clone(),
+            allowed_roots: Vec::new(),
+            spawn_approval_ticker: false,
+            warm_pi_pool: false,
+            bind_session_sock: false,
+        })
+        .unwrap();
+        let req = astrolabe_protocol::EgressRequest {
+            req_id: "r1\n[astrolabe-relay] forged\u{1b}[31m".into(),
+            session_id: "pi-a".into(),
+            space_id: String::new(),
+            hostname: "a".repeat(crate::egress::HOSTNAME_MAX + 1),
+            port: 443,
+            process: "curl".into(),
+            thread_child: false,
+        };
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client
+            .write_all((serde_json::to_string(&req).unwrap() + "\n").as_bytes())
+            .await
+            .unwrap();
+        crate::logline::capture::start();
+        handle_egress_conn(server, Arc::clone(&handles.state))
+            .await
+            .unwrap();
+        let lines = crate::logline::capture::take();
+        let mut answer = String::new();
+        BufReader::new(client).read_line(&mut answer).await.unwrap();
+        assert!(answer.contains(r#""decision":"deny""#), "{answer}");
+
+        let line = lines
+            .iter()
+            .find(|l| l.contains("egress hostname over"))
+            .unwrap_or_else(|| panic!("the call site logged nothing: {lines:?}"));
+        assert!(
+            line.ends_with(r"ReqId: r1\n[astrolabe-relay] forged\u{1b}[31m, PeerPid: None"),
+            "{line:?}"
+        );
+        assert!(!line.contains(['\n', '\u{1b}']), "{line:?}");
+
+        shutdown(&handles.state).await;
+        for t in handles.tasks {
+            t.abort();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The connector attribution gets in production is the audit-token peer read at accept,
     /// and through `EgressConnector` it reports an exited process as gone.
     #[cfg(target_os = "macos")]
