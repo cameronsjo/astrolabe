@@ -13,13 +13,16 @@ impl AppWindow {
         // FORK(reduce-motion): rides this tick so window.rs needs no new seam.
         crate::fork::a11y::publish_reduce_motion();
         let now = model::now_ms();
-        for addr in attention::queue(|q| q.labels_to_clear(&self.live, now)) {
+        for (addr, text) in attention::queue(|q| q.labels_to_clear(&self.live, now)) {
             let core = self.core.clone();
             cx.spawn(async move |_, cx| {
+                // Clears whatever label the core holds when this lands:
+                // `terminal.label` has no compare-and-clear, so a label set
+                // since `text` goes too (limit noted in attention's tests).
                 let params = json!({ "terminal": addr, "labels": { (attention::LABEL): "" } });
                 let Err(e) = cx.background_executor().spawn(async move { core.call("terminal.label", params) }).await else { return };
                 tracing::warn!("attention label for {addr}: {e:#}");
-                attention::queue(|q| q.cleared_failed(&addr, model::now_ms()));
+                attention::queue(|q| q.cleared_failed(&addr, &text, model::now_ms()));
             })
             .detach();
         }
