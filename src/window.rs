@@ -389,6 +389,15 @@ struct Copy {
     error: Option<String>,
 }
 
+impl Copy {
+    /// What `status` says is wrong with it: a failed load, and renders whose error shows now.
+    fn errors(&self, cx: &App) -> Vec<String> {
+        let view = self.root.as_ref().and_then(|root| root.read(cx).content().clone().downcast::<herdr_shell::ScriptView>().ok());
+        let renders = view.map(|view| view.read(cx).build_errors(cx)).unwrap_or_default();
+        self.error.iter().chain(&renders).map(|error| format!("mod {}: {error}", self.inst.name)).collect()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum OverlayKind {
     Dialog,
@@ -4861,7 +4870,7 @@ impl AppWindow {
             let errors: Vec<String> = ["settings", "keys", "layout", "programs"]
                 .iter()
                 .filter_map(|w| std::fs::read_to_string(file(&format!("{w}.error"))).ok())
-                .chain(self.copies.values().filter_map(|c| Some(format!("mod {}: {}", c.inst.name, c.error.as_ref()?))))
+                .chain(self.copies.values().flat_map(|c| c.errors(cx)))
                 .chain(self.folders.iter().filter_map(|(id, f)| Some(format!("mod {id}: {}", f.manifest_error.as_ref()?))))
                 .chain(self.link_errors.iter().map(|(id, err)| format!("mod {id}: link.js: {err}")))
                 .chain(self.documents.iter().filter_map(|(m, s)| s.error.as_ref().map(|e| format!("layout {}: {e}", if m.is_empty() { "local" } else { m }))))
@@ -8282,6 +8291,64 @@ export default class TestSettings extends Settings {
     }
 
     #[test]
+    fn status_lists_render_errors_while_they_show() {
+        in_own_process("status_render_errors");
+    }
+
+    #[gpui::test]
+    fn status_render_errors(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("status_render_errors") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "probe", r#"
+            import { View, div } from "gpui-kit";
+            import { DockArea, dock_area } from "gpui-base";
+            import { nextCommand } from "herdr";
+            class Part extends View {
+              init(props) { this.props = props; }
+              update(props) { this.props = props; }
+              render() {
+                if (this.props.broken) throw new Error(`${this.props.name} broke`);
+                return div().child(this.props.name);
+              }
+            }
+            export default class Probe extends View {
+              init(_props, cx) {
+                this.child = cx.new(Part, { name: "child" });
+                this.panel = cx.new(Part, { name: "panel" });
+                this.dock = DockArea.new("probe");
+                this.dock.add_panel(this.panel, { name: "panel" });
+                cx.spawn(async (cx) => {
+                  while (true) {
+                    this.broken = await nextCommand();
+                    for (const name of ["child", "panel"]) this[name].set_props({ name, broken: this.broken === name });
+                    cx.notify();
+                  }
+                });
+              }
+              render() {
+                while (this.broken === "root") {}
+                return div().size_full().child(this.child).child(dock_area(this.dock).size_full());
+              }
+            }"#, json!({ "id": "probe", "type": "block", "content": { "mod": "probe" } }));
+        cx.run_until_parked();
+        let mut errors_with = |broken: &str| {
+            assert!(crate::mods::send_command("probe", broken));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let status = view.update_in(cx, |this, window, cx| this.control(json!({ "status": true }), window, cx));
+            status["errors"].as_array().unwrap().iter().filter_map(|e| Some(e.as_str()?.strip_prefix("mod probe: ")?.to_owned())).collect::<Vec<_>>()
+        };
+        assert!(errors_with("nothing").is_empty());
+        for (broken, message) in [("root", "interrupted"), ("child", "child broke"), ("panel", "panel broke")] {
+            let errors = errors_with(broken);
+            assert!(errors.len() == 1 && errors[0].contains(message), "{broken}: {errors:?}");
+            assert!(errors_with("nothing").is_empty(), "a good render clears it");
+        }
+    }
+
+    #[test]
     fn unchanged_mod_events_do_not_restart_a_healthy_vm() {
         in_own_process("unchanged_mod_events");
     }
@@ -9712,6 +9779,134 @@ export default class Probe extends View {
             let this = view.read(cx);
             assert!(this.terms["pa"].focus.is_focused(window));
         });
+    }
+
+    #[test]
+    fn clicking_an_input_in_a_floating_block_keeps_the_keyboard_there() {
+        in_own_process("float_input_keeps_keys");
+    }
+
+    #[gpui::test]
+    fn float_input_keeps_keys(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("float_input_keeps_keys") {
+            return;
+        }
+        let probe = r#"import { View, div } from "gpui-kit";
+import { Button, Input, InputState } from "gpui-base";
+import { nextCommand, props, setShared } from "herdr";
+
+export default class Probe extends View {
+  init(_, cx) {
+    this.role = props()?.role;
+    this.field = InputState.new({ value: "" });
+    this.button = cx.focus_handle();
+    if (this.role === "field") {
+      this.field.on("focus", () => setShared("probe.focused", true));
+      this.field.on("blur", () => setShared("probe.blurred", true));
+    }
+    cx.spawn(async () => {
+      for (;;) {
+        if (await nextCommand() !== "read") continue;
+        if (this.role === "field") setShared("probe.value", this.field.value());
+        if (this.role === "button") setShared("probe.button", this.button.is_focused());
+      }
+    });
+  }
+  render() {
+    if (this.role === "field") return div().w(240).child(Input.new(this.field));
+    if (this.role === "button") return div().child(Button.new("go").track_focus(this.button).child("Go"));
+    return div().w(120).h(40);
+  }
+}
+"#;
+        let float = |id: &str, role: &str, edge: &str, align: &str| json!({ "id": id, "content": { "mod": "probe", "props": { "role": role } }, "edge": edge, "align": align });
+        let (view, cx) = open_window(cx, "probe", probe, json!({
+            "id": "root", "type": "row", "children": [
+                { "id": "main", "type": "block", "content": { "tab": "active" } }
+            ],
+            "floating": [
+                float("field", "field", "bottom", "center"),
+                float("blank", "blank", "bottom", "start"),
+                float("button", "button", "top", "end"),
+                { "id": "term", "content": { "terminal": "t2" }, "edge": "top", "align": "start" }
+            ]
+        }));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |this, cx| {
+                this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+                for address in ["t1", "t2"] {
+                    this.live.insert(address.into(), json!({ "address": address }));
+                }
+                this.sync(window, cx);
+            });
+        });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        let click = |cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>| {
+            cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
+            settle(cx);
+            cx.simulate_mouse_up(at, gpui::MouseButton::Left, Default::default());
+            settle(cx);
+        };
+        settle(cx);
+        let has_keys = |cx: &mut gpui::VisualTestContext, slot: &str| cx.update(|window, cx| view.read(cx).terms[slot].focus.is_focused(window));
+        let center = |cx: &mut gpui::VisualTestContext, id: &str| {
+            cx.update(|_, cx| view.read_with(cx, |this, _| this.bounds.borrow().get(&super::floats::slot(id)).copied())).unwrap_or_else(|| panic!("the floating block {id} was not painted")).center()
+        };
+        assert!(has_keys(cx, "pa"), "the pane starts with the keyboard");
+
+        // A click on a bare spot of a floating block leaves the keyboard with the pane.
+        let blank = center(cx, "blank");
+        click(cx, blank);
+        assert!(has_keys(cx, "pa"), "a bare click on a floating block kept the keyboard in the pane");
+
+        // A plain click on an input: it takes the keyboard and keeps it.
+        let at = center(cx, "field");
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
+        settle(cx);
+        assert_eq!(crate::mods::shared("probe.focused"), Some(json!(true)), "the press focused the floating input");
+        cx.simulate_mouse_up(at, gpui::MouseButton::Left, Default::default());
+        settle(cx);
+        assert!(!has_keys(cx, "pa"), "the click left the keyboard in the floating input");
+        assert_eq!(crate::mods::shared("probe.blurred"), None, "the floating input lost the keyboard right after the click");
+        cx.simulate_keystrokes("a b c");
+        settle(cx);
+        assert!(crate::mods::send_command("probe", "read"));
+        settle(cx);
+        assert_eq!(crate::mods::shared("probe.value"), Some(json!("abc")), "typing reaches the floating input");
+
+        // Any focusable control keeps the keyboard it took, as in a layout block.
+        let button = center(cx, "button");
+        click(cx, button);
+        assert!(crate::mods::send_command("probe", "read"));
+        settle(cx);
+        assert_eq!(crate::mods::shared("probe.button"), Some(json!(true)), "the clicked floating button kept the keyboard");
+        assert!(!has_keys(cx, "pa"), "the click on the floating button left the keyboard there");
+
+        // Carrying the block is not typing: dropping it gives the keyboard back to the pane.
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
+        settle(cx);
+        let away = gpui::point(at.x, at.y - gpui::px(80.0));
+        cx.simulate_mouse_move(away, Some(gpui::MouseButton::Left), Default::default());
+        settle(cx);
+        cx.simulate_mouse_up(away, gpui::MouseButton::Left, Default::default());
+        settle(cx);
+        assert!(has_keys(cx, "pa"), "a dragged block gives the keyboard back to the pane");
+
+        // A floating terminal is typed into like any other.
+        let term = center(cx, "term");
+        click(cx, term);
+        assert!(has_keys(cx, &super::floats::slot("term")), "the clicked floating terminal kept the keyboard");
+        assert!(!has_keys(cx, "pa"), "the click on the floating terminal left the keyboard there");
     }
 
     #[test]

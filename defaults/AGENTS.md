@@ -639,7 +639,9 @@ A floating block sits over its node, `edge` (`top`, `right`, `bottom`,
 `left`) and `align` along it (`start`, `center`, `end`), 12 px in. It sizes
 to its content (render nothing to hide it). People drag it anywhere; on
 release it springs to the nearest edge and third, and Herdr saves the new
-spot. Clicks and hovers on it never reach what's underneath.
+spot. Clicks and hovers on it never reach what's underneath. As in a
+block, an input clicked in it keeps the keyboard; after a drag the
+keyboard goes back to the pane.
 
 `peek` (side edges only) makes it a drawer: only that many px next to the
 edge show until it's hovered, then the rest slides out; it slides back a
@@ -1800,7 +1802,11 @@ All of it is in `herdr.d.ts`. In short:
 
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
 Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`,
-`import * as fs from "fs/promises"` (read in home, write under `~/.config/herdr-app`).
+`import * as fs from "fs/promises"`. `fs` reads under `home()` and, in WSL mode,
+also under the Windows user folder. It writes under `appHome()`. During
+`herdr-app check`, `fs` reads only the mod folder and its private store and writes
+only to that store. For other paths, use `readTextFile`, `writeTextFile` or
+`exec` from `"herdr"`.
 
 ## herdr-core (`hc`)
 
