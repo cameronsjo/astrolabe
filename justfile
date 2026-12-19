@@ -99,12 +99,12 @@ preflight:
 # Upstream's build with CI's cargo, Rust and Zig found for you (scripts/fork/with-toolchain)
 [unix]
 fork-build:
-    bash scripts/fork/with-toolchain {{just_executable()}} build
+    bash scripts/fork/with-toolchain {{quote(just_executable())}} build
 
 # Upstream's test with CI's cargo, Rust and Zig found for you (scripts/fork/with-toolchain)
 [unix]
 fork-test:
-    bash scripts/fork/with-toolchain {{just_executable()}} test
+    bash scripts/fork/with-toolchain {{quote(just_executable())}} test
 
 # FORK(browser): browser dev recipes, from here to browser-fixture.
 # Builds target/browser-dev/Herdr Dev.app (scripts/browser-dev-bundle): the
