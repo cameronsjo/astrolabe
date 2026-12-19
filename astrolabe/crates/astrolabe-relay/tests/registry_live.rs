@@ -432,6 +432,56 @@ async fn session_new_refuses_bad_requests_without_registering() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `operator.sock` ops that name a session check the id as `session.sock` does: a bad id
+/// is refused as `no_session` with the id escaped, never echoed raw into the reply.
+#[tokio::test]
+async fn operator_session_ops_refuse_an_invalid_session_id_escaped() {
+    use astrolabe_protocol::OperatorRequest;
+    let dir = scratch("op-bad-id");
+    let harness = fake_harness(&dir, &[]);
+    let state = start(&dir, &harness);
+    let bad = "pi-1\nforged";
+    let reqs = [
+        OperatorRequest::Kill {
+            session_id: bad.into(),
+        },
+        OperatorRequest::HandoffToTerminal {
+            session_id: bad.into(),
+        },
+        OperatorRequest::HandoffToUi {
+            session_id: bad.into(),
+        },
+    ];
+    for req in reqs {
+        let shown = format!("{req:?}");
+        // pid 1 descends from no relay or agent pid, so the ancestry check passes.
+        let resp = relay::handle_operator_request(&state, 1, Err("no identity".into()), req).await;
+        assert!(!resp.ok, "{shown}: {resp:?}");
+        assert_eq!(
+            resp.code.as_deref(),
+            Some("no_session"),
+            "{shown}: {resp:?}"
+        );
+        let err = resp.error.unwrap_or_default();
+        assert_eq!(err, "invalid session_id: pi-1\\nforged", "{shown}");
+    }
+    // A valid id that is not running is still answered by name.
+    let resp = relay::handle_operator_request(
+        &state,
+        1,
+        Err("no identity".into()),
+        OperatorRequest::Kill {
+            session_id: "pi-9".into(),
+        },
+    )
+    .await;
+    assert_eq!(resp.code.as_deref(), Some("no_session"), "{resp:?}");
+    assert_eq!(resp.error.as_deref(), Some("session pi-9 not running"));
+    assert!(state.lock().unwrap().sessions.list().is_empty());
+    relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// `session_new` over `operator.sock` is gated like Approve: only the exact herdr-app GUI
 /// executable may start a session. `astrolabe-ctl`, any other executable, and an
 /// unidentified peer (always the case off macOS) are refused by name, with nothing registered.
