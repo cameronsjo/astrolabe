@@ -243,6 +243,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[tokio::main]
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let dir = state_dir();
+    // Signal handlers go in before anything else: a signal that lands while the relay is still
+    // starting (after its sockets exist, before the serve loop) is queued for the loop instead
+    // of killing the process with the default action and leaving stale sockets behind.
+    // A hangup (the terminal that started the relay closed) shuts down cleanly too.
+    let mut sigint = signal(SignalKind::interrupt())?;
+    let mut sigterm = signal(SignalKind::terminate())?;
+    let mut sighup = signal(SignalKind::hangup())?;
     // First line of every run, before the lock: says which process and build wrote what follows.
     astrolabe_relay::relay_log!(
         "[astrolabe-relay] starting. Pid: {}, Version: {} ({}), StateDir: {}",
@@ -383,16 +390,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut idle_tick = tokio::time::interval(Duration::from_secs(30));
     idle_tick.tick().await;
-    let mut sigterm = signal(SignalKind::terminate())?;
-    // A hangup (the terminal that started the relay closed) shuts down cleanly too, so pending
-    // approvals are recorded instead of dying with the default SIGHUP action.
-    let mut sighup = signal(SignalKind::hangup())?;
 
     // Every way out of this loop falls through to relay::shutdown below, so pending
     // approvals are always resolved (child_exit, deny) and recorded before exit.
     let reason = loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
+            _ = sigint.recv() => {
                 astrolabe_relay::relay_log!("[astrolabe-relay] shutting down (SIGINT)");
                 break ExitReason::Signal;
             }
@@ -401,7 +404,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 break ExitReason::Signal;
             }
             _ = sighup.recv() => {
-                eprintln!("[astrolabe-relay] shutting down (SIGHUP)");
+                astrolabe_relay::relay_log!("[astrolabe-relay] shutting down (SIGHUP)");
                 break ExitReason::Signal;
             }
             _ = &mut shutdown_rx => {
