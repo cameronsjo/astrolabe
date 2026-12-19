@@ -53,6 +53,10 @@ Open upstream PRs the fork took before upstream merged them, each with `git cher
 - 2026-12-18, mod API (`src/mods.rs`, `src/window.rs`, `src/commands.rs`, the API docs): herdrdev/herdr-app#1928 (`exec` takes `stdin`), #1926 (`mod.open` takes `props`, added to the mod.json props) and #2041 (`pane.go` from a focusable mod that took the keyboard itself starts the jump). #1928 met the fork's #1849 pick in `run_with_stdin`: the stdin writer thread goes before #1849's bounded reader, which is kept. `defaults/COMMANDS.md` gets the `props` argument by hand, as `scripts/docs.ts` would write it (generating needs a built app).
 - 2026-12-18, tabs and the sidebar agent list (`src/window.rs`, `src/model.rs`, `defaults/mods/agents/main.js`, `defaults/mods/sheet-side/agents.js`): herdrdev/herdr-app#1539 (closing a tab you just opened returns to the tab you came from), #1546 (closing the shown tab shows the next tab that isn't settled), #2049 (the close keys close Settings, not the tab behind it), #2011 (sidebar agent rows use pane names) and #2031 (no repeated label when a space and its tab share a name). #2049 met the `FORK(browser)` `fork_focus_moved` line in `sync_focus`; both kept. #2031 met the `FORK(agents)` `full` and `name`/`title` lines; the fork's lines stay and upstream's `shownMore`, `shownDetail` and `tipDetail` follow them. #2011's new test reads `sheet-side/agents.js` through `inlineForkImports` (`FORK(test-harness)`), since that file imports fork code.
 
+## Threat model (`FORK(threat-model)`, #407)
+
+Added 2026-12-19 as a draft. `THREAT_MODEL.md` at the repo root names the fork's assets, trust boundaries (syncs, `master`, CI jobs, the Mac updater, the relay's path trust, mods, untrusted content reaching agents), the attacker classes in and out of scope, and the known gaps, so security reviews grade against one model. A fork-only file: no seam. The attacker classes and the relay's path-trust boundary wait on Cameron's sign-off.
+
 ## Upstream syncs
 
 ### Astrolabe native session pane (`FORK(astrolabe-session)`)
