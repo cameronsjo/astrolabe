@@ -850,19 +850,19 @@ pub fn notification_may_run(command: &str) -> bool {
 /// A browser command's `quiet` (CAM-3202): true when the caller (an agent's
 /// batch run, say) asks that the action not announce itself with a success
 /// toast. Absent or null is false; anything but a boolean is refused.
-/// Whether a caller's `quiet` holds on this page: a control-socket caller
-/// can't silence a signed-in (person-profile) page's toasts, because the
-/// Web Inspector note is the person's only sign the page is inspectable.
-pub fn quiet_for(quiet: bool, person: bool, agent_profile: bool) -> bool {
-    quiet && (person || agent_profile)
-}
-
 pub fn quiet_arg(command: &str, args: &serde_json::Value) -> Result<bool, String> {
     match args.get("quiet") {
         None | Some(serde_json::Value::Null) => Ok(false),
         Some(serde_json::Value::Bool(b)) => Ok(*b),
         Some(_) => Err(format!("{command}: quiet must be a boolean")),
     }
+}
+
+/// Whether a caller's `quiet` holds on this page: a control-socket caller
+/// can't silence a signed-in (person-profile) page's toasts, because the
+/// Web Inspector note is the person's only sign the page is inspectable.
+pub fn quiet_for(quiet: bool, person: bool, agent_profile: bool) -> bool {
+    quiet && (person || agent_profile)
 }
 
 /// The toast an action shows, `(title, body, is_error)`, after a caller's
