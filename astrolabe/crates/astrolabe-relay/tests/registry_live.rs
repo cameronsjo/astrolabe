@@ -962,3 +962,62 @@ async fn a_report_before_session_new_marks_spawned_stands() {
     relay::shutdown(&state).await;
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// CAM-2561: the same guard on the second spawn site. A child respawned by a handoff back to
+/// the UI may report before `handoff_to_ui` marks it spawned; that report stands. Pins that
+/// the handoff respawn goes through `phase::next_state` (`Spawned { after_handoff: true }`
+/// moves only `Exited` or `Starting` to `Idle`), not a plain `Idle`.
+#[tokio::test]
+async fn a_report_before_the_handoff_respawn_marks_spawned_stands() {
+    let dir = scratch("handoff-fast-report");
+    let harness = fake_harness(&dir, &[]);
+    let state = start(&dir, &harness);
+    relay::handle_client_command(&state, prompt("pi-1")).await;
+    relay::handle_client_command(
+        &state,
+        ClientCommand::HandoffRequest {
+            session_id: "pi-1".into(),
+            target: "terminal".into(),
+        },
+    )
+    .await;
+    // The killed child leaves the session `Exited`, the state a handoff respawn starts from.
+    wait_until(|| {
+        state.lock().unwrap().sessions.get("pi-1").map(|s| s.state) == Some(SessionState::Exited)
+    })
+    .await;
+    let barrier = PreSpawnBarrier::default();
+    state.lock().unwrap().post_spawn_barrier = Some(barrier.clone());
+
+    let st = Arc::clone(&state);
+    let resuming = tokio::spawn(async move { relay::handoff_to_ui(&st, "pi-1", true).await });
+    barrier.reached.notified().await;
+    let (generation, notices) = {
+        let rt = Arc::clone(&state.lock().unwrap().runtime);
+        let rt = rt.lock().unwrap();
+        assert!(rt.is_live("pi-1"), "child respawned before the barrier");
+        (rt.generation_of("pi-1").unwrap(), rt.notice_sender())
+    };
+    // The new child reports work before `handoff_to_ui` gets to mark it spawned.
+    notices
+        .send(RuntimeNotice::State {
+            session_id: "pi-1".into(),
+            generation,
+            state: SessionState::Working,
+        })
+        .unwrap();
+    wait_until(|| {
+        state.lock().unwrap().sessions.get("pi-1").map(|s| s.state) == Some(SessionState::Working)
+    })
+    .await;
+
+    barrier.release.notify_one();
+    resuming.await.unwrap().unwrap();
+    assert_eq!(
+        state.lock().unwrap().sessions.get("pi-1").map(|s| s.state),
+        Some(SessionState::Working),
+        "the handoff respawn's spawned mark overwrote the child's own report"
+    );
+    relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+}
