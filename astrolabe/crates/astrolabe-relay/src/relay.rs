@@ -142,9 +142,10 @@ pub struct RelayState {
     /// Test seam: see [`PreSpawnBarrier`]. Absent from release builds.
     #[cfg(any(test, feature = "test-seams"))]
     pub pre_spawn_barrier: Option<PreSpawnBarrier>,
-    /// Test seam: stops `session_new` after its child is spawned and before it marks the
-    /// session spawned, so a test can land the child's own report first. Same `reached` /
-    /// `release` handshake as [`PreSpawnBarrier`]. Absent from release builds.
+    /// Test seam: stops `session_new` and the eager respawn of `handoff_to_ui` after the
+    /// child is spawned and before the session is marked spawned, so a test can land the
+    /// child's own report first. Same `reached` / `release` handshake as
+    /// [`PreSpawnBarrier`]. Absent from release builds.
     #[cfg(any(test, feature = "test-seams"))]
     pub post_spawn_barrier: Option<PreSpawnBarrier>,
 }
@@ -163,6 +164,16 @@ pub struct PreSpawnBarrier {
 }
 
 pub type SharedRelay = Arc<Mutex<RelayState>>;
+
+/// Waits at [`RelayState::post_spawn_barrier`], when a test set one.
+#[cfg(any(test, feature = "test-seams"))]
+async fn post_spawn_barrier(state: &SharedRelay) {
+    let barrier = lock(state).post_spawn_barrier.clone();
+    if let Some(b) = barrier {
+        b.reached.notify_one();
+        b.release.notified().await;
+    }
+}
 
 pub struct RelayHandles {
     pub state: SharedRelay,
@@ -1297,7 +1308,11 @@ pub async fn handoff_to_ui(
             );
             return Err(e.into());
         }
+        #[cfg(any(test, feature = "test-seams"))]
+        post_spawn_barrier(state).await;
         {
+            // Only a session still `Exited` (or `Starting`) becomes `Idle`: a report the new
+            // child already made stands (`phase::next_state`).
             let mut st = lock(state);
             st.sessions
                 .observe(session_id, Observed::Spawned { after_handoff: true });
@@ -3194,13 +3209,7 @@ pub async fn session_new(
         .into());
     }
     #[cfg(any(test, feature = "test-seams"))]
-    {
-        let barrier = lock(state).post_spawn_barrier.clone();
-        if let Some(b) = barrier {
-            b.reached.notify_one();
-            b.release.notified().await;
-        }
-    }
+    post_spawn_barrier(state).await;
     {
         // Only a session still `Starting` becomes `Idle` (`phase::next_state`).
         let mut st = lock(state);
