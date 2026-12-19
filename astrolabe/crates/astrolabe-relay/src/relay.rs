@@ -2951,6 +2951,18 @@ async fn handle_other_request(
     peer: u32,
     req: OperatorRequest,
 ) -> OperatorResponse {
+    // A session id is checked as on `session.sock` before any op acts on it, and the
+    // refusal escapes it: the raw id would reach the reply and the relay log.
+    if let OperatorRequest::Kill { session_id }
+    | OperatorRequest::HandoffToTerminal { session_id }
+    | OperatorRequest::HandoffToUi { session_id } = &req
+        && !is_valid_session_id(session_id)
+    {
+        return refusal(
+            ErrorCode::NoSession,
+            format!("invalid session_id: {}", log_text(session_id)),
+        );
+    }
     match req {
         OperatorRequest::Kill { session_id } => {
             deny_and_drain(state, Some(&session_id), Some(peer)).await;
@@ -2968,7 +2980,7 @@ async fn handle_other_request(
             } else {
                 OperatorResponse::failed(
                     ErrorCode::NoSession,
-                    format!("session {session_id} not running"),
+                    format!("session {} not running", log_text(&session_id)),
                     data,
                 )
             }
