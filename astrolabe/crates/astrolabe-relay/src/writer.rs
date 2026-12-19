@@ -198,7 +198,7 @@ fn run(shared: &Shared, what: &str) {
             Ok(()) => {
                 slot.written = num;
                 if std::mem::take(&mut slot.failing) {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] {what} written after an earlier failure. Path: {}",
                         shared.path.display()
                     );
@@ -207,7 +207,7 @@ fn run(shared: &Shared, what: &str) {
             }
             Err(e) => {
                 if !std::mem::replace(&mut slot.failing, true) {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] {what} write failed; retrying every second. Path: {}, Error: {e}",
                         shared.path.display()
                     );

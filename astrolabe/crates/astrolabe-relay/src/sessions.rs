@@ -239,7 +239,7 @@ impl SessionManager {
                 return mgr;
             }
             Err(e) => {
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] session registry unreadable; running read-only, the file is left as it is. Path: {}, Error: {e}",
                     path.display()
                 );
@@ -250,7 +250,7 @@ impl SessionManager {
         if let Some(v) = registry_version(&bytes)
             && v != REGISTRY_VERSION
         {
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] session registry has a version this build does not know; running read-only, the file is left as it is. Path: {}, Version: {v}, Known: {REGISTRY_VERSION}",
                 path.display()
             );
@@ -270,14 +270,14 @@ impl SessionManager {
         };
         if let Some(problem) = problem {
             match set_aside(&path, &bytes) {
-                Ok(aside) => eprintln!(
+                Ok(aside) => crate::relay_log!(
                     "[astrolabe-relay] session registry partly unreadable; original set aside, readable rows kept. Path: {}, SetAside: {}, KeptRows: {}, Problem: {problem}",
                     path.display(),
                     aside.display(),
                     sessions.len()
                 ),
                 Err(e) => {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] session registry partly unreadable and could not be set aside; running read-only, the file is left as it is. Path: {}, Error: {e}, Problem: {problem}",
                         path.display()
                     );
@@ -307,7 +307,7 @@ impl SessionManager {
         let Some(writer) = &self.writer else { return };
         match registry_bytes(&self.list()) {
             Ok(bytes) => writer.post(bytes),
-            Err(e) => eprintln!(
+            Err(e) => crate::relay_log!(
                 "[astrolabe-relay] session registry not saved: could not serialize it. Path: {}, Error: {e}",
                 writer.path().display()
             ),
@@ -421,7 +421,7 @@ impl SessionManager {
                     changed = true;
                 }
             }
-            Some(hid) => eprintln!(
+            Some(hid) => crate::relay_log!(
                 "[astrolabe-relay] harness session id is not a UUID; not recorded. SessionId: {session_id}, HarnessSessionId: {hid:?}"
             ),
             None => {}
@@ -842,7 +842,7 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
         if fs::read(&path).is_ok() {
             // Running as root: mode 000 does not stop reads, so there is nothing to test.
-            eprintln!("skipped: mode 000 file is still readable (running as root?)");
+            crate::relay_log!("skipped: mode 000 file is still readable (running as root?)");
             let _ = fs::remove_dir_all(&dir);
             return;
         }

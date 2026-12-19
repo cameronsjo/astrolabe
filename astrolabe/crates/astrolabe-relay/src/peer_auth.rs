@@ -123,7 +123,7 @@ impl ApproverPolicy {
                 home.join(LEGACY_GUI_EXE_SUFFIX),
             ],
             None => {
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] passwd home lookup failed for uid {}; approver policy is empty, every approve/deny will be refused",
                     current_uid()
                 );
