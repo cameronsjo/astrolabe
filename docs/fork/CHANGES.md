@@ -19,6 +19,7 @@ Output of `scripts/fork/seams` at each sync, so growth is visible.
 | 2026-12-03 | `5878172` (synced, 0.1.20; 1352 at the pre-sync tip `da03d96`) | 1339 | 44 | 136 | 233 |
 | 2026-12-07 | `a5b0c75` (synced) | 1476 | 51 | 215 | 280 |
 | 2026-12-11 | `b0e6d7d` (synced, second sync that day) | 1848 | 63 | 395 | 351 |
+| 2026-12-19 | `11ca88f` (synced; same at the pre-sync tip `76d334f`) | 4604 | 85 | 581 | 449 |
 
 ## Unmarked seams
 
@@ -67,6 +68,18 @@ Open upstream PRs the fork took before upstream merged them, each with `git cher
 - Offline sends (`client.rs`): a message waits for the reconnect (at most 32); any other request goes out only on the connection it was made on. A Stop or cancel-queued Interrupt discards messages not yet written.
 
 Conflict decisions per sync, under a dated heading: file, what each side changed, what was kept and why.
+
+### 2026-12-19: `b0e6d7d` → `11ca88f` (3 commits; the 2026-12-14 run, late)
+
+Supply-chain review: **HELD (workflow change only)**. `3b155aa` builds and ships an Intel macOS release: `release.yml` adds a `macos-x86_64` build (cross-built on `macos-15`, checked under Rosetta with `lipo` and `arch -x86_64`) and runs `sign-macos` and `mac-dmg` per target; `scripts/package` and `distribution/install.sh` drop their Intel refusals, and `scripts/test_distribution.py` follows. Secrets, environments and the tag-and-actor gates on the signing jobs are unchanged; the new DMG uploads to the same bucket as `Herdr-x86_64.dmg`. `f315095` forwards Wayland activation tokens from notification clicks over the session D-Bus (vendored `gpui-pre-linux`, the existing `ashpd`/`zbus` dependency). `11ca88f` attaches a freshly launched terminal at the pane's real size. No dependency, `build.rs`, signing-file, agent-configuration or credential change, and no text addresses an agent.
+
+| File | Upstream | Fork | Kept |
+|---|---|---|---|
+| `src/window.rs` | `sync` now calls a new `sync_with_launch(launch, …)`, which holds the old body | the `tab_opener` block at the top of `sync` (unmarked, from `3150dd7`: return to the opening tab after closing a new one) | upstream's split, with the fork block at the top of `sync_with_launch`, so the launch path runs it too |
+
+No `Content::Mod` or `ShellRuntime` change upstream. The `log_safe`/`log_escaped`/`public_url` count is 195 before and after. `scripts/fork/sync-upstream` kept the fork's `Cargo.lock` (upstream didn't change it).
+
+Footprint: 4604 lines in 85 upstream files, the same as the pre-sync tip `76d334f` measured against `b0e6d7d`.
 
 ### 2026-12-11 (second): `97a21d5` → `b0e6d7d` (9 commits)
 
