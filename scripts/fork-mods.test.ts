@@ -5971,14 +5971,102 @@ test("astrolabe-doc: the layout follows the pane's width, with a buffer at each 
 
 // The Doc pane may type into an agent's terminal, so its reach is an allowlist: `hc send` only
 // (never `hc keys`, which presses keys on a prompt), behind sendRefusal, and no approval command.
+// The plan gate's rules (CAM-3220, CAM-3221): the strip, the answer's fields, and what changed.
+const planModule = () => import(new URL("../defaults/mods/astrolabe-doc/plan.js", import.meta.url).href);
+
+test("astrolabe-doc plan: line changes pair removed lines with added ones and count each run once", async () => {
+  const { lineChanges, foldSame } = await planModule();
+  const v1 = "# Retry\n1. three times\n2. log\n3. two writes\n\nOut of scope";
+  const v2 = "# Retry\n1. once\n2. log\n3. first write\n4. trouble pane\n\nOut of scope";
+  const r = lineChanges(v1, v2);
+  expect(r.marks).toEqual(["same", "changed", "same", "changed", "added", "same", "same"]);
+  expect(r.changes).toBe(2);
+  expect(r.rows.filter((x: any) => x.kind !== "same")).toEqual([
+    { kind: "changed", before: "1. three times", after: "1. once" },
+    { kind: "changed", before: "3. two writes", after: "3. first write" },
+    { kind: "added", before: null, after: "4. trouble pane" },
+  ]);
+  // Trailing spaces and a final newline are no change; indentation is (a step moved under
+  // another); a removed tail is a removed row; CRLF reads as LF.
+  expect(lineChanges("a\nb", "a\nb  \n").changes).toBe(0);
+  expect(lineChanges("a\nb\n", "a\nb").rows.length).toBe(2);
+  expect(lineChanges("1. a\n2. b", "1. a\n   2. b").marks).toEqual(["same", "changed"]);
+  expect(lineChanges("a\nb", "a").rows.at(-1)).toEqual({ kind: "removed", before: "b", after: null });
+  expect(lineChanges("a\r\nb", "a\nb").changes).toBe(0);
+  // A first version: every line is new. Nothing at all: no rows.
+  expect(lineChanges("", "x\ny")).toMatchObject({ marks: ["added", "added"], changes: 1 });
+  expect(lineChanges(null, null)).toEqual({ marks: [], rows: [], changes: 0, tooBig: false });
+  // Only blank lines moved: rows show it, the count doesn't.
+  expect(lineChanges("a\nb", "a\n\nb").changes).toBe(0);
+  // Too long to compare: no marks rather than a slow pane.
+  const big = Array.from({ length: 2001 }, (_, i) => String(i)).join("\n");
+  expect(lineChanges(big, "x")).toEqual({ marks: ["same"], rows: [], changes: 0, tooBig: true });
+  // The longest plan it compares, one line edited in the middle, stays quick.
+  const long = Array.from({ length: 2000 }, (_, i) => `step ${i}`);
+  const edited = long.map((l, i) => (i % 500 === 250 ? l + " (edited)" : l));
+  const t0 = performance.now();
+  expect(lineChanges(long.join("\n"), edited.join("\n")).changes).toBe(4);
+  expect(performance.now() - t0).toBeLessThan(1500);
+  // Long same runs fold, keeping one line of context next to a change.
+  const rows = lineChanges("1\n2\n3\n4\n5\nx\n6\n7\n8\n9", "1\n2\n3\n4\n5\ny\n6\n7\n8\n9").rows;
+  expect(foldSame(rows).map((x: any) => x.kind === "fold" ? `fold ${x.count}` : x.kind)).toEqual(["fold 4", "same", "changed", "same", "fold 3"]);
+  expect(foldSame(lineChanges("a\nb", "a\nc").rows).map((x: any) => x.kind)).toEqual(["same", "changed"]);
+});
+
+test("astrolabe-doc plan: an answer keeps notes with text, cut to the bridge's limits", async () => {
+  const { answerFields, QUOTE_MAX, NOTE_MAX, NOTES_MAX } = await planModule();
+  expect([QUOTE_MAX, NOTE_MAX, NOTES_MAX]).toEqual([400, 2000, 50]);
+  expect(answerFields("approve", [{ quote: "q", text: "t" }])).toEqual({ choice: "approve" });
+  // The word joiners an untrusted file is drawn with are not part of the quote.
+  expect(answerFields("approve_notes", [{ quote: " three\u2060 times ", text: " Once. " }, { quote: "x", text: "  " }, { text: "General." }]))
+    .toEqual({ choice: "approve_notes", notes: [{ quote: "three times", text: "Once." }, { text: "General." }] });
+  expect(answerFields("approve_notes", [])).toEqual({ choice: "approve" });
+  expect(answerFields("feedback")).toEqual({ choice: "feedback" });
+  expect(answerFields("feedback", [{ text: "Smaller steps." }])).toEqual({ choice: "feedback", notes: [{ text: "Smaller steps." }] });
+  // Cut to the bridge's limits by characters, never inside an emoji.
+  const one = answerFields("feedback", [{ quote: "q".repeat(500), text: "a".repeat(1999) + "😀😀" }]).notes[0];
+  expect([one.quote.length, Array.from(one.text).length, one.text.endsWith("😀")]).toEqual([400, 2000, true]);
+  // At most 50 notes, and never past the app's 64 KiB answer: the last ones are left out.
+  expect(answerFields("feedback", Array.from({ length: 60 }, () => ({ text: "short" }))).notes.length).toBe(50);
+  const big = answerFields("feedback", Array.from({ length: 50 }, () => ({ quote: "é".repeat(400), text: "é".repeat(2000) }))).notes;
+  expect(big.length).toBeLessThan(50);
+  expect(new TextEncoder().encode(JSON.stringify(big)).length).toBeLessThanOrEqual(60000);
+  // Characters the person never saw (tag text, bidi marks, controls) don't go back as their words.
+  expect(answerFields("feedback", [{ quote: "ok\u{E0041}\u202Eevil\u200B", text: "line\u0007\nnext\tend\rlast" }]).notes)
+    .toEqual([{ quote: "okevil", text: "line\nnext\tend\nlast" }]);
+  expect(answerFields("resume")).toBeNull();
+  expect(answerFields("approve_notes", [{ quote: 3, text: null }, null, "x"])).toEqual({ choice: "approve" });
+  expect(answerFields("feedback", null)).toEqual({ choice: "feedback" });
+});
+
+test("astrolabe-doc plan: the strip names each state, and only an open plan takes an answer", async () => {
+  const { reviewStrip, canAnswer, noteFate } = await planModule();
+  expect(reviewStrip("open", { minutes: 4 })).toEqual({ level: "wait", title: "Claude is waiting", detail: "for your answer · 4 min" });
+  expect(reviewStrip("open", { minutes: 0.2 }).detail).toBe("for your answer · just now");
+  expect(reviewStrip("open", { version: 2, changes: 3 })).toEqual({ level: "sent", title: "Revised plan · v2", detail: "3 changes since you read v1 · Claude is waiting" });
+  expect(reviewStrip("open", { version: 3, changes: 1 }).detail).toBe("1 change since you read v2 · Claude is waiting");
+  expect(reviewStrip("answered", { notes: 2 }).title).toBe("Sent · with 2 notes");
+  expect(reviewStrip("answered").title).toBe("Sent");
+  for (const s of ["superseded", "orphaned", "expired", "closed", "stuck", "delivered"]) expect(`${s}: ${Boolean(reviewStrip(s)?.title)}`).toBe(`${s}: true`);
+  expect(reviewStrip("refused")).toBeNull();
+  expect(["open", "answered", "superseded", "expired"].filter(canAnswer)).toEqual(["open"]);
+  expect(noteFate({ quote: "Three  times" }, "wrap three times with backoff")).toBe("still there");
+  expect(noteFate({ quote: "three times" }, "retry once")).toBe("changed");
+  expect(noteFate({ text: "general" }, "x")).toBe("general");
+  expect(noteFate({ quote: "three\u2060 times" }, "three times")).toBe("still there");
+  expect(noteFate({ quote: "\u200b" }, "abc")).toBe("general");
+  expect(reviewStrip("open", { minutes: NaN }).detail).toBe("for your answer · just now");
+});
+
 test("astrolabe-doc: the pane uses only its allowed imports, commands and hc verbs", async () => {
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-doc/" + p, import.meta.url), "utf8");
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
-  for (const f of ["main.js", "doc.js", "link.js", "html.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "doc.js", "link.js", "html.js", "plan.js"]) files[f] = code(await read(f));
   const imports = (src: string) => [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"([^"]+)"/g)].map((m) => [m[2], m[1].split(",").map((x) => x.trim()).filter(Boolean)]);
   expect(imports(files["doc.js"])).toEqual([]);
   expect(imports(files["html.js"])).toEqual([]);
+  expect(imports(files["plan.js"])).toEqual([]);
   expect(Object.fromEntries(imports(files["link.js"]))).toEqual({ herdr: ["run"] });
   const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
   expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "mermaidSvg", "props", "readTextFile", "run", "settings", "terminals", "theme", "watchFolder", "writeTextFile"]);
