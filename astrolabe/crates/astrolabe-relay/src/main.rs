@@ -376,6 +376,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut idle_tick = tokio::time::interval(Duration::from_secs(30));
     idle_tick.tick().await;
     let mut sigterm = signal(SignalKind::terminate())?;
+    // A hangup (the terminal that started the relay closed) shuts down cleanly too, so pending
+    // approvals are recorded instead of dying with the default SIGHUP action.
+    let mut sighup = signal(SignalKind::hangup())?;
 
     // Every way out of this loop falls through to relay::shutdown below, so pending
     // approvals are always resolved (child_exit, deny) and recorded before exit.
@@ -387,6 +390,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             _ = sigterm.recv() => {
                 eprintln!("[astrolabe-relay] shutting down (SIGTERM)");
+                break ExitReason::Signal;
+            }
+            _ = sighup.recv() => {
+                eprintln!("[astrolabe-relay] shutting down (SIGHUP)");
                 break ExitReason::Signal;
             }
             _ = &mut shutdown_rx => {
