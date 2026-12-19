@@ -6032,8 +6032,8 @@ test("astrolabe-doc plan: an answer keeps notes with text, cut to the bridge's l
   expect(big.length).toBeLessThan(50);
   expect(new TextEncoder().encode(JSON.stringify(big)).length).toBeLessThanOrEqual(60000);
   // Characters the person never saw (tag text, bidi marks, controls) don't go back as their words.
-  expect(answerFields("feedback", [{ quote: "ok\u{E0041}\u202Eevil\u200B", text: "line\u0007\nnext\tend" }]).notes)
-    .toEqual([{ quote: "okevil", text: "line\nnext\tend" }]);
+  expect(answerFields("feedback", [{ quote: "ok\u{E0041}\u202Eevil\u200B", text: "line\u0007\nnext\tend\rlast" }]).notes)
+    .toEqual([{ quote: "okevil", text: "line\nnext\tend\nlast" }]);
   expect(answerFields("resume")).toBeNull();
   expect(answerFields("approve_notes", [{ quote: 3, text: null }, null, "x"])).toEqual({ choice: "approve" });
   expect(answerFields("feedback", null)).toEqual({ choice: "feedback" });
@@ -6054,6 +6054,7 @@ test("astrolabe-doc plan: the strip names each state, and only an open plan take
   expect(noteFate({ quote: "three times" }, "retry once")).toBe("changed");
   expect(noteFate({ text: "general" }, "x")).toBe("general");
   expect(noteFate({ quote: "three\u2060 times" }, "three times")).toBe("still there");
+  expect(noteFate({ quote: "\u200b" }, "abc")).toBe("general");
   expect(reviewStrip("open", { minutes: NaN }).detail).toBe("for your answer · just now");
 });
 

@@ -32,10 +32,10 @@ export function reviewStrip(state, { minutes = 0, version = 1, changes = 0, note
 export const canAnswer = (state) => state === "open";
 
 // Characters that draw as nothing or change how the text around them reads: the app's `hidden`
-// list (src/fork/review.rs), keeping line breaks and tabs in a note. The person never saw them,
+// list (src/fork/review.rs: keep the two in step), keeping line breaks and tabs in a note. The person never saw them,
 // so they don't go back to Claude as the person's words.
 const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
-export const visible = (s) => s.replace(HIDDEN, "");
+export const visible = (s) => s.replace(/\r\n?/g, "\n").replace(HIDDEN, "");
 // Cut by characters, never inside a surrogate pair.
 const cut = (s, n) => { const c = Array.from(s); return c.length > n ? c.slice(0, n).join("").trimEnd() : s; };
 // The app refuses an answer over 64 KiB; notes stop short of that, leaving room for the stamp.
@@ -67,8 +67,9 @@ export function answerFields(choice, notes = []) {
 // Whether an old note's quote still reads in the new text, ignoring spacing.
 const squash = (s) => visible(s).replace(/\s+/g, " ").trim().toLowerCase();
 export function noteFate(note, text) {
-  if (!note?.quote) return "general";
-  return squash(text ?? "").includes(squash(note.quote)) ? "still there" : "changed";
+  const quote = typeof note?.quote === "string" ? squash(note.quote) : "";
+  if (!quote) return "general";
+  return squash(text ?? "").includes(quote) ? "still there" : "changed";
 }
 
 // Line changes from `before` to `after`, by longest common subsequence of lines (trailing
