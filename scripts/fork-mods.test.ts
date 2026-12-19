@@ -5986,15 +5986,27 @@ test("astrolabe-doc plan: line changes pair removed lines with added ones and co
     { kind: "changed", before: "3. two writes", after: "3. first write" },
     { kind: "added", before: null, after: "4. trouble pane" },
   ]);
-  // Spacing alone is no change; a removed tail is a removed row; CRLF reads as LF.
-  expect(lineChanges("a\n  b", "a\nb  ").changes).toBe(0);
+  // Trailing spaces and a final newline are no change; indentation is (a step moved under
+  // another); a removed tail is a removed row; CRLF reads as LF.
+  expect(lineChanges("a\nb", "a\nb  \n").changes).toBe(0);
+  expect(lineChanges("a\nb\n", "a\nb").rows.length).toBe(2);
+  expect(lineChanges("1. a\n2. b", "1. a\n   2. b").marks).toEqual(["same", "changed"]);
   expect(lineChanges("a\nb", "a").rows.at(-1)).toEqual({ kind: "removed", before: "b", after: null });
   expect(lineChanges("a\r\nb", "a\nb").changes).toBe(0);
-  expect(lineChanges("", "x").marks).toEqual(["changed"]);
-  expect(lineChanges(null, null).changes).toBe(0);
+  // A first version: every line is new. Nothing at all: no rows.
+  expect(lineChanges("", "x\ny")).toMatchObject({ marks: ["added", "added"], changes: 1 });
+  expect(lineChanges(null, null)).toEqual({ marks: [], rows: [], changes: 0, tooBig: false });
+  // Only blank lines moved: rows show it, the count doesn't.
+  expect(lineChanges("a\nb", "a\n\nb").changes).toBe(0);
   // Too long to compare: no marks rather than a slow pane.
   const big = Array.from({ length: 2001 }, (_, i) => String(i)).join("\n");
   expect(lineChanges(big, "x")).toEqual({ marks: ["same"], rows: [], changes: 0, tooBig: true });
+  // The longest plan it compares, one line edited in the middle, stays quick.
+  const long = Array.from({ length: 2000 }, (_, i) => `step ${i}`);
+  const edited = long.map((l, i) => (i % 500 === 250 ? l + " (edited)" : l));
+  const t0 = performance.now();
+  expect(lineChanges(long.join("\n"), edited.join("\n")).changes).toBe(4);
+  expect(performance.now() - t0).toBeLessThan(1500);
   // Long same runs fold, keeping one line of context next to a change.
   const rows = lineChanges("1\n2\n3\n4\n5\nx\n6\n7\n8\n9", "1\n2\n3\n4\n5\ny\n6\n7\n8\n9").rows;
   expect(foldSame(rows).map((x: any) => x.kind === "fold" ? `fold ${x.count}` : x.kind)).toEqual(["fold 4", "same", "changed", "same", "fold 3"]);
@@ -6011,11 +6023,20 @@ test("astrolabe-doc plan: an answer keeps notes with text, cut to the bridge's l
   expect(answerFields("approve_notes", [])).toEqual({ choice: "approve" });
   expect(answerFields("feedback")).toEqual({ choice: "feedback" });
   expect(answerFields("feedback", [{ text: "Smaller steps." }])).toEqual({ choice: "feedback", notes: [{ text: "Smaller steps." }] });
-  const many = Array.from({ length: 60 }, () => ({ quote: "q".repeat(500), text: "t".repeat(3000) }));
-  const cut = answerFields("feedback", many).notes;
-  expect([cut.length, cut[0].quote.length, cut[0].text.length]).toEqual([50, 400, 2000]);
+  // Cut to the bridge's limits by characters, never inside an emoji.
+  const one = answerFields("feedback", [{ quote: "q".repeat(500), text: "a".repeat(1999) + "😀😀" }]).notes[0];
+  expect([one.quote.length, Array.from(one.text).length, one.text.endsWith("😀")]).toEqual([400, 2000, true]);
+  // At most 50 notes, and never past the app's 64 KiB answer: the last ones are left out.
+  expect(answerFields("feedback", Array.from({ length: 60 }, () => ({ text: "short" }))).notes.length).toBe(50);
+  const big = answerFields("feedback", Array.from({ length: 50 }, () => ({ quote: "é".repeat(400), text: "é".repeat(2000) }))).notes;
+  expect(big.length).toBeLessThan(50);
+  expect(new TextEncoder().encode(JSON.stringify(big)).length).toBeLessThanOrEqual(60000);
+  // Characters the person never saw (tag text, bidi marks, controls) don't go back as their words.
+  expect(answerFields("feedback", [{ quote: "ok\u{E0041}\u202Eevil\u200B", text: "line\u0007\nnext\tend" }]).notes)
+    .toEqual([{ quote: "okevil", text: "line\nnext\tend" }]);
   expect(answerFields("resume")).toBeNull();
-  expect(answerFields("approve_notes", [{ quote: 3, text: null }])).toEqual({ choice: "approve" });
+  expect(answerFields("approve_notes", [{ quote: 3, text: null }, null, "x"])).toEqual({ choice: "approve" });
+  expect(answerFields("feedback", null)).toEqual({ choice: "feedback" });
 });
 
 test("astrolabe-doc plan: the strip names each state, and only an open plan takes an answer", async () => {
@@ -6032,6 +6053,8 @@ test("astrolabe-doc plan: the strip names each state, and only an open plan take
   expect(noteFate({ quote: "Three  times" }, "wrap three times with backoff")).toBe("still there");
   expect(noteFate({ quote: "three times" }, "retry once")).toBe("changed");
   expect(noteFate({ text: "general" }, "x")).toBe("general");
+  expect(noteFate({ quote: "three\u2060 times" }, "three times")).toBe("still there");
+  expect(reviewStrip("open", { minutes: NaN }).detail).toBe("for your answer · just now");
 });
 
 test("astrolabe-doc: the pane uses only its allowed imports, commands and hc verbs", async () => {

@@ -11,7 +11,7 @@ export const NOTES_MAX = 50;
 // The strip under the tabs, by the item's state (docs/fork/review-items.md § States). `level`
 // picks the color: wait (gold), sent (green), ended (red). Null: no strip.
 export function reviewStrip(state, { minutes = 0, version = 1, changes = 0, notes = 0 } = {}) {
-  const ago = minutes < 1 ? "just now" : `${Math.round(minutes)} min`;
+  const ago = !Number.isFinite(minutes) || minutes < 1 ? "just now" : `${Math.round(minutes)} min`;
   switch (state) {
     case "open":
       return version > 1
@@ -31,15 +31,33 @@ export function reviewStrip(state, { minutes = 0, version = 1, changes = 0, note
 // Only an open item takes an answer.
 export const canAnswer = (state) => state === "open";
 
-// The fields of an answer (the app adds v, run, sha and the time). Notes with no text are
-// dropped; with none left, approve_notes is a plain approve. Feedback without notes is allowed:
-// it tells Claude to keep planning.
+// Characters that draw as nothing or change how the text around them reads: the app's `hidden`
+// list (src/fork/review.rs), keeping line breaks and tabs in a note. The person never saw them,
+// so they don't go back to Claude as the person's words.
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+export const visible = (s) => s.replace(HIDDEN, "");
+// Cut by characters, never inside a surrogate pair.
+const cut = (s, n) => { const c = Array.from(s); return c.length > n ? c.slice(0, n).join("").trimEnd() : s; };
+// The app refuses an answer over 64 KiB; notes stop short of that, leaving room for the stamp.
+export const ANSWER_BYTES = 60000;
+const bytes = (v) => new TextEncoder().encode(JSON.stringify(v)).length;
+
+// The fields of an answer (the app adds v, run, sha and the time). Notes lose hidden characters
+// and are cut to the bridge's limits; notes with no text are dropped, and so are the last ones
+// once the answer would pass ANSWER_BYTES. With none left, approve_notes is a plain approve.
+// Feedback without notes is allowed: it tells Claude to keep planning.
 export function answerFields(choice, notes = []) {
-  const kept = notes
-    .map((n) => ({ quote: typeof n.quote === "string" ? n.quote.replaceAll("\u2060", "").trim().slice(0, QUOTE_MAX) : "", text: typeof n.text === "string" ? n.text.trim().slice(0, NOTE_MAX) : "" }))
-    .filter((n) => n.text)
-    .slice(0, NOTES_MAX)
-    .map((n) => (n.quote ? n : { text: n.text }));
+  const kept = [];
+  for (const n of Array.isArray(notes) ? notes : []) {
+    if (kept.length >= NOTES_MAX) break;
+    if (!n || typeof n !== "object") continue;
+    const text = typeof n.text === "string" ? cut(visible(n.text).trim(), NOTE_MAX) : "";
+    if (!text) continue;
+    const quote = typeof n.quote === "string" ? cut(visible(n.quote).replace(/\s+/g, " ").trim(), QUOTE_MAX) : "";
+    const note = quote ? { quote, text } : { text };
+    if (bytes([...kept, note]) > ANSWER_BYTES) break;
+    kept.push(note);
+  }
   if (choice === "approve") return { choice: "approve" };
   if (choice === "approve_notes") return kept.length ? { choice: "approve_notes", notes: kept } : { choice: "approve" };
   if (choice === "feedback") return kept.length ? { choice: "feedback", notes: kept } : { choice: "feedback" };
@@ -47,40 +65,48 @@ export function answerFields(choice, notes = []) {
 }
 
 // Whether an old note's quote still reads in the new text, ignoring spacing.
-const squash = (s) => s.replace(/\s+/g, " ").trim().toLowerCase();
+const squash = (s) => visible(s).replace(/\s+/g, " ").trim().toLowerCase();
 export function noteFate(note, text) {
   if (!note?.quote) return "general";
   return squash(text ?? "").includes(squash(note.quote)) ? "still there" : "changed";
 }
 
-// Line changes from `before` to `after`, by longest common subsequence of trimmed lines.
-// Returns one mark per line of `after`: "same", "added" (past the lines removed at that spot)
-// or "changed" (paired with a removed line), and side-by-side rows for the Changes view.
-// Past LINES_MAX lines on either side it gives up and marks nothing (`tooBig`).
+// Line changes from `before` to `after`, by longest common subsequence of lines (trailing
+// spaces ignored; indentation counts, since in markdown it moves a step or makes code). Returns
+// one mark per line of `after`: "same", "changed" (paired with a line removed at that spot) or
+// "added" (past the lines removed there); side-by-side rows for the Changes view; and
+// `changes`, the number of places that differ (a place where only blank lines moved doesn't
+// count). A final newline is no line. Past LINES_MAX lines on either side it marks nothing
+// (`tooBig`), so the caller says the plan is too long to compare.
 export const LINES_MAX = 2000;
+const lines = (s) => { const l = typeof s === "string" && s ? s.split(/\r\n?|\n/) : []; if (l.at(-1) === "") l.pop(); return l; };
 export function lineChanges(before, after) {
-  const a = (before ?? "").split(/\r\n?|\n/), b = (after ?? "").split(/\r\n?|\n/);
+  const a = lines(before), b = lines(after);
   if (a.length > LINES_MAX || b.length > LINES_MAX) return { marks: b.map(() => "same"), rows: [], changes: 0, tooBig: true };
-  const key = (s) => s.trim();
-  const n = a.length, m = b.length;
-  // lcs[i][j]: common length of a[i..] and b[j..]; one row of m+1 per i.
-  const lcs = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
-    lcs[i][j] = key(a[i]) === key(b[j]) ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
-  const rows = [], marks = new Array(m).fill("same");
-  let i = 0, j = 0, changes = 0;
+  const ka = a.map((x) => x.trimEnd()), kb = b.map((x) => x.trimEnd());
+  // The same head and tail cost nothing: only the middle gets the table.
+  let head = 0; while (head < a.length && head < b.length && ka[head] === kb[head]) head++;
+  let tail = 0; while (tail < a.length - head && tail < b.length - head && ka[a.length - 1 - tail] === kb[b.length - 1 - tail]) tail++;
+  const n = a.length - tail, m = b.length - tail;
+  // lcs[i - head][j - head]: common length of a[i..n) and b[j..m).
+  const lcs = Array.from({ length: n - head + 1 }, () => new Uint16Array(m - head + 1));
+  for (let i = n - 1; i >= head; i--) for (let j = m - 1; j >= head; j--)
+    lcs[i - head][j - head] = ka[i] === kb[j] ? lcs[i - head + 1][j - head + 1] + 1 : Math.max(lcs[i - head + 1][j - head], lcs[i - head][j - head + 1]);
+  const L = (i, j) => lcs[i - head][j - head];
+  const rows = [], marks = new Array(b.length).fill("same");
+  for (let k = 0; k < head; k++) rows.push({ kind: "same", before: a[k], after: b[k] });
+  let i = head, j = head, changes = 0;
   while (i < n || j < m) {
-    if (i < n && j < m && key(a[i]) === key(b[j])) { rows.push({ kind: "same", before: a[i], after: b[j] }); i++; j++; continue; }
-    // A run of removed and added lines between two common ones is one change.
+    if (i < n && j < m && ka[i] === kb[j]) { rows.push({ kind: "same", before: a[i], after: b[j] }); i++; j++; continue; }
+    // The lines removed and added before the next common one, paired in order.
     const del = [], add = [];
-    while (i < n && (j >= m || lcs[i + 1][j] >= lcs[i][j + 1]) && !(j < m && key(a[i]) === key(b[j]))) del.push(a[i++]);
-    while (j < m && (i >= n || lcs[i][j + 1] > lcs[i + 1][j]) && !(i < n && key(a[i]) === key(b[j]))) { marks[j] = add.length < del.length ? "changed" : "added"; add.push(b[j++]); }
-    if (!del.length && !add.length) break; // cannot happen; guards an endless loop
-    const blank = (l) => !l.trim();
-    if (![...del, ...add].every(blank)) changes++;
+    while (i < n && (j >= m || L(i + 1, j) >= L(i, j + 1)) && !(j < m && ka[i] === kb[j])) del.push(a[i++]);
+    while (j < m && (i >= n || L(i, j + 1) > L(i + 1, j)) && !(i < n && ka[i] === kb[j])) { marks[j] = add.length < del.length ? "changed" : "added"; add.push(b[j++]); }
+    if (![...del, ...add].every((l) => !l.trim())) changes++;
     for (let k = 0; k < Math.max(del.length, add.length); k++)
       rows.push({ kind: k < del.length && k < add.length ? "changed" : k < del.length ? "removed" : "added", before: del[k] ?? null, after: add[k] ?? null });
   }
+  for (let k = tail; k > 0; k--) rows.push({ kind: "same", before: a[a.length - k], after: b[b.length - k] });
   return { marks, rows, changes, tooBig: false };
 }
 
