@@ -977,9 +977,10 @@ The main ones:
   the welcome screen and the failed New space toast. If a remote machine was rebuilt
   or replaced and a different core answers there, its sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
-  Other unreachable machines don't offer this. On the astrolabe layout, which has no
-  spaces list, the footer's machines menu shows each machine's state, the login command
-  with Copy, and Connect. <!-- FORK(astrolabe) -->
+  Other unreachable machines don't offer this. A failed pairing stays retryable
+  until its core connects again under any name, or its × dismisses it. On the astrolabe
+  layout, which has no spaces list, the footer's machines menu shows each machine's state,
+  the login command with Copy, and Connect. <!-- FORK(astrolabe) -->
   Settings > Your herd keeps the section id "machines". It shows herd status,
   machines, and outbound-only members under Other devices. Those devices stay
   out of the sidebar and machine pickers. When an SSH entry shadows a herd
