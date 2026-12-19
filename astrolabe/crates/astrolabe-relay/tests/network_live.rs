@@ -838,6 +838,27 @@ async fn a_gone_connector_with_a_live_childs_pid_is_not_attributed() {
     net.finish().await;
 }
 
+/// `operator.sock` closes a connection that sends no request line by its deadline, so an
+/// idle same-user connection cannot be held open.
+#[tokio::test]
+async fn an_operator_connection_that_sends_nothing_is_closed_at_the_deadline() {
+    let net = Net::new("opdeadline", Child::default()).await;
+    net.state.lock().unwrap().operator_request_deadline = Duration::from_millis(200);
+    let stream = UnixStream::connect(&net.op_sock).await.unwrap();
+    let (read, _write) = stream.into_split();
+    // Hold the write half open and send nothing: the relay closes the connection itself.
+    let mut out = String::new();
+    let n = tokio::time::timeout(
+        Duration::from_secs(3),
+        BufReader::new(read).read_line(&mut out),
+    )
+    .await
+    .expect("the relay held a silent operator connection past its request deadline")
+    .unwrap();
+    assert_eq!(n, 0, "closed with no reply: {out}");
+    net.finish().await;
+}
+
 #[tokio::test]
 async fn a_connection_that_sends_nothing_is_closed_at_the_deadline() {
     let net = Net::new("deadline", Child::default()).await;
