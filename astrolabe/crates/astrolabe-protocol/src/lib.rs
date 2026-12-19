@@ -130,6 +130,10 @@ pub enum ResolvedBy {
     WriteFailed,
     /// The egress requester closed its connection before an answer; recorded as deny.
     RequesterGone,
+    /// The operator answered and the writer had started the frame, but no write outcome
+    /// came within the relay's claimed-write limit. The harness may or may not have read it;
+    /// the operator's decision is recorded.
+    DeliveryUnknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1727,6 +1731,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(ResolvedBy::RequesterGone).unwrap(),
             "requester_gone"
+        );
+        assert_eq!(
+            serde_json::to_value(ResolvedBy::DeliveryUnknown).unwrap(),
+            "delivery_unknown"
         );
         assert_eq!(
             snap.sessions["pi-3c4d5e6f"].network.unknown_reason,

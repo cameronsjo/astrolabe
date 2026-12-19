@@ -38,6 +38,10 @@ use tokio::task::{JoinHandle, JoinSet};
 
 /// How long an operator answer waits for the harness child to take its frame.
 pub const OPERATOR_WRITE_ACK_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long an answer whose frame the writer already took may wait for the write to finish.
+/// Past it the answer is recorded `delivery_unknown` instead of holding the operator
+/// connection open for as long as the child's stdin stays blocked.
+pub const OPERATOR_WRITE_CLAIMED_LIMIT: Duration = Duration::from_secs(30);
 /// How long a kill, stop, or handoff waits for best-effort deny frames before going ahead.
 pub const DRAIN_WRITE_BUDGET: Duration = Duration::from_millis(500);
 /// Approval sweep cadence while anything is pending, and while nothing is.
@@ -580,11 +584,38 @@ fn queue_frame(frame: OutFrame) -> Result<(AckRx, Option<FrameGate>), String> {
     Ok((rx, gate))
 }
 
-fn ack_result(res: Result<std::io::Result<()>, oneshot::error::RecvError>) -> Result<(), String> {
+/// Why a frame's write did not succeed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WriteError {
+    message: String,
+    /// The writer took the frame but its outcome never came: it may have reached the child.
+    delivery_unknown: bool,
+}
+
+impl WriteError {
+    fn failed(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            delivery_unknown: false,
+        }
+    }
+}
+
+impl std::fmt::Display for WriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+fn ack_result(
+    res: Result<std::io::Result<()>, oneshot::error::RecvError>,
+) -> Result<(), WriteError> {
     match res {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) => Err(format!("stdin write failed: {e}")),
-        Err(_) => Err("stdin writer stopped before writing the frame".into()),
+        Ok(Err(e)) => Err(WriteError::failed(format!("stdin write failed: {e}"))),
+        Err(_) => Err(WriteError::failed(
+            "stdin writer stopped before writing the frame",
+        )),
     }
 }
 
@@ -592,35 +623,54 @@ async fn await_ack(
     mut rx: AckRx,
     deadline: tokio::time::Instant,
     gate: Option<FrameGate>,
-) -> Result<(), String> {
+    claimed_limit: Duration,
+) -> Result<(), WriteError> {
     match tokio::time::timeout_at(deadline, &mut rx).await {
         Ok(res) => ack_result(res),
         Err(_) => match gate {
-            Some(gate) if gate.cancel() => {
-                Err("no write ack before the deadline; frame cancelled, never written".into())
-            }
+            Some(gate) if gate.cancel() => Err(WriteError::failed(
+                "no write ack before the deadline; frame cancelled, never written",
+            )),
             Some(_) => {
                 // The writer claimed the frame before the deadline and is mid-write, so it
-                // will reach the child; report what actually happens rather than a deny.
+                // may reach the child; report what actually happens rather than a deny, but
+                // only for so long: a child whose stdin never drains would hold this forever.
                 crate::relay_log!(
                     "[astrolabe-relay] write ack late but the frame is already being written; waiting for the outcome"
                 );
-                ack_result(rx.await)
+                match tokio::time::timeout(claimed_limit, rx).await {
+                    Ok(res) => ack_result(res),
+                    Err(_) => Err(WriteError {
+                        message: format!(
+                            "frame taken by the writer but no outcome within {}s; delivery unknown",
+                            claimed_limit.as_secs()
+                        ),
+                        delivery_unknown: true,
+                    }),
+                }
             }
-            None => Err("no write ack before the deadline".into()),
+            None => Err(WriteError::failed("no write ack before the deadline")),
         },
     }
 }
 
 /// Queues every frame first, then waits for each ack against one shared deadline.
-async fn write_frames(frames: Vec<OutFrame>, budget: Duration) -> Vec<Result<(), String>> {
+async fn write_frames(frames: Vec<OutFrame>, budget: Duration) -> Vec<Result<(), WriteError>> {
+    write_frames_with(frames, budget, OPERATOR_WRITE_CLAIMED_LIMIT).await
+}
+
+async fn write_frames_with(
+    frames: Vec<OutFrame>,
+    budget: Duration,
+    claimed_limit: Duration,
+) -> Vec<Result<(), WriteError>> {
     let deadline = tokio::time::Instant::now() + budget;
     let queued: Vec<_> = frames.into_iter().map(queue_frame).collect();
     let mut out = Vec::with_capacity(queued.len());
     for q in queued {
         out.push(match q {
-            Ok((rx, gate)) => await_ack(rx, deadline, gate).await,
-            Err(e) => Err(e),
+            Ok((rx, gate)) => await_ack(rx, deadline, gate, claimed_limit).await,
+            Err(e) => Err(WriteError::failed(e)),
         });
     }
     out
@@ -2851,9 +2901,20 @@ async fn resolve_by_operator(
             )
             .await
             .pop()
-            .unwrap_or_else(|| Err("no write result".into()))
+            .unwrap_or_else(|| Err(WriteError::failed("no write result")))
             {
                 Ok(()) => (decision, ResolvedBy::Operator, None),
+                Err(e) if e.delivery_unknown => {
+                    crate::relay_log!(
+                        "[astrolabe-relay] {verb} delivery unknown; recorded as answered. ApprovalId: {id_log}, SessionId: {}, Error: {e}",
+                        binding.session_id
+                    );
+                    (
+                        decision,
+                        ResolvedBy::DeliveryUnknown,
+                        Some(format!("approval {id}: {e}")),
+                    )
+                }
                 Err(e) => {
                     crate::relay_log!(
                         "[astrolabe-relay] {verb} not delivered; recorded as deny. ApprovalId: {id_log}, SessionId: {}, Error: {e}",
@@ -3339,6 +3400,46 @@ mod tests {
             super::parse_operator_line(r#"{"op":"kill","session_id":"a","session_id":"b"}"#).is_err(),
             "a duplicate key is still refused"
         );
+    }
+
+    #[tokio::test]
+    async fn a_claimed_frame_that_never_finishes_is_delivery_unknown() {
+        use crate::runtime::FrameGate;
+        use std::time::Duration;
+        use tokio::sync::oneshot;
+        // The writer took the frame (begin_write) and then never reports an outcome.
+        let (tx, rx) = oneshot::channel::<std::io::Result<()>>();
+        let gate = FrameGate::new();
+        assert!(gate.begin_write());
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(20);
+        let err = super::await_ack(rx, deadline, Some(gate), Duration::from_millis(50))
+            .await
+            .unwrap_err();
+        assert!(err.delivery_unknown, "{err}");
+        assert!(err.to_string().contains("delivery unknown"), "{err}");
+        drop(tx);
+
+        // A claimed frame whose write finishes inside the limit still reports success.
+        let (tx, rx) = oneshot::channel::<std::io::Result<()>>();
+        let gate = FrameGate::new();
+        assert!(gate.begin_write());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let _ = tx.send(Ok(()));
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(10);
+        assert_eq!(
+            super::await_ack(rx, deadline, Some(gate), Duration::from_secs(5)).await,
+            Ok(())
+        );
+
+        // An unclaimed frame past the deadline is cancelled: a plain failure, not unknown.
+        let (_tx, rx) = oneshot::channel::<std::io::Result<()>>();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(10);
+        let err = super::await_ack(rx, deadline, Some(FrameGate::new()), Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(!err.delivery_unknown, "{err}");
     }
 
     #[tokio::test]
