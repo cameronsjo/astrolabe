@@ -67,7 +67,7 @@ pub async fn handle_session_conn(mut stream: UnixStream, state: SharedRelay) -> 
     {
         Ok(p) => p,
         Err(reason) => {
-            eprintln!("[astrolabe-relay] session.sock connection refused. Reason: {reason}");
+            crate::relay_log!("[astrolabe-relay] session.sock connection refused. Reason: {reason}");
             let _ = write_frame(
                 &mut stream,
                 &SessionSocketFrame::error("auth", ErrorCode::NotAllowed, reason),
@@ -236,7 +236,7 @@ pub async fn handle_session_conn(mut stream: UnixStream, state: SharedRelay) -> 
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                        eprintln!(
+                        crate::relay_log!(
                             "[astrolabe-relay] session.sock subscriber lagged by {skipped} events; catching up. SessionId: {sid}, LastSeq: {last_sent_seq}"
                         );
                         let window = relay::replay_window(&state, sid, last_sent_seq);

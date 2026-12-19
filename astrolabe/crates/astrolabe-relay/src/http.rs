@@ -630,7 +630,7 @@ async fn handle_ws(
                                     let _ = tx.send(cmd);
                                 }
                                 Err(refusal) => {
-                                    eprintln!(
+                                    crate::relay_log!(
                                         "[astrolabe-relay] pane websocket command refused (only prompt.send, turn.abort and handoff.request for this pane's session). SessionId: {}",
                                         crate::relay::log_text(&session_id)
                                     );
