@@ -178,8 +178,11 @@ case "$*" in
   *"actions/runs?head_sha="*) printf '%b\\n' "\${STUB_RUNS:-.github/workflows/ci.yml success\\n.github/workflows/fork-browser.yml success}" ;;
   *) echo "gh stub: unexpected: $*" >&2; exit 3 ;;
 esac`);
+  // STUB_RELAUNCH: something starts Astrolabe again while the new app is copied in.
   stub("ditto", `
-if [ "$1" = -x ]; then mkdir -p "$4" && cd "$4" && unzip -q "$3"; else cp -R "$1" "$2"; fi`);
+if [ "$1" = -x ]; then mkdir -p "$4" && cd "$4" && unzip -q "$3"; else [ -z "\${STUB_RELAUNCH:-}" ] || rm -f "$HOME/quit"; cp -R "$1" "$2"; fi`);
+  // Seconds with no keyboard or mouse input; unset, ioreg fails (unknown idle time).
+  stub("ioreg", `[ -n "\${STUB_IDLE:-}" ] || exit 1; printf '    | |   "HIDIdleTime" = %s000000000\\n' "$STUB_IDLE"`);
   stub("codesign", `
 echo "codesign $*" >> "$HOME/codesign.log"
 case " $* " in *" --sign "*) exit 0 ;; esac
@@ -543,7 +546,72 @@ test.skipIf(skip)("while Astrolabe runs, its app is not downloaded", () => {
   expect(existsSync(join(state, "installed"))).toBe(false);
 });
 
+// The unattended restart, as in checkout mode (#499).
+test.skipIf(skip)("an idle Mac restarts a running Astrolabe to install the release", () => {
+  const r = run(["check"], { STUB_RUNNING: "1", STUB_IDLE: "600" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("has been idle 600s, so it restarts to install it");
+  expect(notified()).toContain(`to quit -e end ignoring -e end run ${daily}`);
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+  expect(read(join(state, "restarted")).trim()).toBe(SHA);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+});
+
+test.skipIf(skip)("a Mac in use waits, and the notice says it installs once idle", () => {
+  const r = run(["check"], { STUB_RUNNING: "1", STUB_IDLE: "30" });
+  expect(r.out).toContain("so it waits (in use: idle 30s of the 300s it waits for)");
+  expect(notified()).toContain("installs once the Mac is idle 5 min");
+  expect(notified()).not.toContain("to quit");
+  expect(existsSync(join(state, "installed"))).toBe(false);
+});
+
+test.skipIf(skip)("one restart per release, and no-auto-apply turns it off", () => {
+  writeFileSync(join(state, "restarted"), `${SHA}\n`);
+  let r = run(["check"], { STUB_RUNNING: "1", STUB_IDLE: "600" });
+  expect(r.out).toContain("already restarted once for this build");
+  rmSync(join(state, "restarted"));
+  writeFileSync(join(state, "no-auto-apply"), "");
+  r = run(["check"], { STUB_RUNNING: "1", STUB_IDLE: "600" });
+  expect(r.out).toContain("auto-apply is off");
+  expect(notified()).not.toContain("to quit");
+  expect(existsSync(join(state, "installed"))).toBe(false);
+});
+
+test.skipIf(skip)("an idle restart whose quit does not happen installs nothing and opens nothing", () => {
+  const r = run(["check"], { STUB_RUNNING: "1", STUB_IDLE: "600", STUB_NO_QUIT: "1", HERDR_DAILY_QUIT_WAIT: "1" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("did not quit within 1s");
+  expect(existsSync(join(state, "installed"))).toBe(false);
+  expect(existsSync(join(state, "restarted"))).toBe(false);
+  expect(read(join(home, "open.log"))).toBe("");
+});
+
 // apply in download-only mode: quit, check, reopen.
+test.skipIf(skip)("apply gates the release once: no second gate after the quit (#499)", () => {
+  const r = run(["apply"], { STUB_RUNNING: "1" });
+  expect(r.code).toBe(0);
+  // gate_release starts with the release list; the relay's own pass comes after the reopen.
+  const gates = read(join(home, "gh.log")).split("\n").filter((l) => l.startsWith("gh release list")).length;
+  expect(gates).toBe(1);
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+});
+
+test.skipIf(skip)("apply restarts an Astrolabe started again during the install (#499)", () => {
+  const r = run(["apply"], { STUB_RUNNING: "1", STUB_RELAUNCH: "1" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("started again during the install");
+  expect(notified().split("to quit").length - 1).toBe(2);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+});
+
+test.skipIf(skip)("apply exits 1 when it quit Astrolabe and installed nothing (#499)", () => {
+  mkdirSync(join(daily, "Contents/MacOS"), { recursive: true });
+  const r = run(["apply"], { STUB_RUNNING: "1", STUB_SIGN: "adhoc" });
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("nothing new installed");
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+});
+
 test.skipIf(skip)("apply quits a running Astrolabe, installs the release, and opens it again", () => {
   const r = run(["apply"], { STUB_RUNNING: "1" });
   expect(r.code).toBe(0);
