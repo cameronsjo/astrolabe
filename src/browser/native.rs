@@ -48,8 +48,9 @@ pub struct Browsers {
     asking: Option<String>,
     /// Where each browser's running `browser.markdown` goes (the answer comes later).
     /// One at a time per browser; an entry older than `MARKDOWN_WAIT` is a lost answer.
-    /// With `to: "agent"`, the projects command that starts the agent.
-    markdown_to: std::collections::HashMap<String, (super::markdown::Target, Option<String>, std::time::Instant)>,
+    /// With `to: "agent"`, the projects command that starts the agent; then
+    /// the caller's `quiet` (no success toast, CAM-3202).
+    markdown_to: std::collections::HashMap<String, (super::markdown::Target, Option<String>, bool, std::time::Instant)>,
 }
 
 impl Browsers {
@@ -94,7 +95,7 @@ impl Browsers {
             // The address in the front matter is Herdr's record of the page.
             Event::Markdown { browser, answer } => {
                 use super::markdown::{self, Target};
-                let (to, start) = self.markdown_to.remove(&browser).map_or((Target::Copy, None), |(t, s, _)| (t, s));
+                let (to, start, quiet) = self.markdown_to.remove(&browser).map_or((Target::Copy, None, false), |(t, s, q, _)| (t, s, q));
                 let url = self.registry.get(&browser).map(|e| e.page.url.clone()).unwrap_or_default();
                 let done = markdown::document(answer, &url).and_then(|c| match to {
                     Target::Copy => Ok((c, None)),
@@ -105,7 +106,7 @@ impl Browsers {
                         Ok((c, Some(path)))
                     }
                 });
-                match done {
+                let mut u = match done {
                     Ok((c, None)) => {
                         tracing::info!("browser: {} copied as markdown ({} words)", super::log_safe(&browser), c.words);
                         let note = markdown::copied_note(&c);
@@ -130,7 +131,9 @@ impl Browsers {
                         let title = if to == Target::Copy { "Couldn't copy as markdown" } else { "Couldn't save as markdown" };
                         Update { browser, notice: Some((title.to_owned(), e, true)), ..Update::default() }
                     }
-                }
+                };
+                u.notice = super::announced(quiet, u.notice.take());
+                u
             }
         }
     }
@@ -241,12 +244,13 @@ impl Browsers {
                 let scope = super::markdown::Scope::from_args(args)?;
                 let to = super::markdown::Target::from_args(args)?;
                 let start = if to == super::markdown::Target::Agent { Some(super::markdown::agent_command(args)?) } else { None };
+                let quiet = super::quiet_arg(name, args)?;
                 // A second request before the first answers would take the first one's page.
-                if self.markdown_to.get(browser).is_some_and(|(_, _, at)| at.elapsed() < MARKDOWN_WAIT) {
+                if self.markdown_to.get(browser).is_some_and(|(_, _, _, at)| at.elapsed() < MARKDOWN_WAIT) {
                     return Err(format!("browser {browser} is still converting its page to markdown"));
                 }
                 engine::markdown(browser, scope)?;
-                self.markdown_to.insert(browser.to_owned(), (to, start, std::time::Instant::now()));
+                self.markdown_to.insert(browser.to_owned(), (to, start, quiet, std::time::Instant::now()));
                 Ok(json!({ "browser": browser, "scope": scope.name(), "to": to.name(), "started": true }))
             }
             other => Err(format!("{other} is not a browser command")),
