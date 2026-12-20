@@ -293,11 +293,13 @@ pub fn normalize_pi_frame(
                         .into(),
                     options: vec![
                         ApprovalOption {
+                            allow: false,
                             id: "confirm".into(),
                             label: "Confirm".into(),
                             scope: Some(ApprovalScope::Once),
                         },
                         ApprovalOption {
+                            allow: false,
                             id: "cancel".into(),
                             label: "Cancel".into(),
                             scope: None,
@@ -321,6 +323,7 @@ pub fn normalize_pi_frame(
                                 .filter_map(Value::as_str)
                                 .enumerate()
                                 .map(|(i, s)| ApprovalOption {
+                                    allow: false,
                                     id: pi_select_option_id(i),
                                     label: s.into(),
                                     scope: None,
@@ -766,11 +769,13 @@ pub fn normalize_claude_frame(
                         detail,
                         options: vec![
                             ApprovalOption {
+                                allow: false,
                                 id: "allow".into(),
                                 label: "Allow once".into(),
                                 scope: Some(ApprovalScope::Once),
                             },
                             ApprovalOption {
+                                allow: false,
                                 id: "deny".into(),
                                 label: "Deny".into(),
                                 scope: None,

@@ -95,7 +95,11 @@ reaches a terminal, a keys.json action or a menu. Gaps against CEF:
 - **Profiles.** The agent profile is in memory: its cookies and storage
   last until the app quits. The person's profile is WebKit's default store
   for the app's bundle id, so every Herdr home of that bundle shares it
-  (CEF keeps one per home).
+  (CEF keeps one per home). WebKit's window-occlusion detection is off for
+  agent-profile pages (`keep_visible_when_covered`): a covered window doesn't
+  make the page report `document.hidden`, so a site doesn't freeze its
+  controls while an agent drives it. A page whose block isn't shown is
+  still hidden.
 - **Popups from a cross-origin frame** open only from a clicked link:
   WebKit reports no gesture flag.
 - **Console relay.** Console calls and uncaught errors reach agents through
@@ -342,6 +346,19 @@ herdr-app do browser.open_external --browser b1
 herdr-app do browser.close --browser b2
 ```
 
+An agent's batch run (hundreds of pages) can pass `--quiet true` to
+`browser.markdown`, `browser.devtools` and `browser.navigate` so the actions
+it started don't each post a toast: it skips only the success toast (the
+markdown word count, WebKit's Web Inspector note), and the reply still says
+what happened. Errors, permission dialogs and the agent-access prompt always
+show. `browser.navigate` shows no toast; it takes `quiet` so a loop can pass
+the same flags to every browser command.
+
+```sh
+herdr-app do browser.navigate --browser b1 --url https://example.com/ --quiet true
+herdr-app do browser.markdown --browser b1 --to file --quiet true
+```
+
 `scripts/browser-test-page.html` has what to try by hand: typing with dead
 keys and an IME, a `<select>`, a long list to scroll, a right-click menu and
 a new-window link.
@@ -508,7 +525,8 @@ connected to it can show there too; tell the core from the rest with
   hands the address out. `herdr-app shot` paints the host only, by design:
   agents attach shots to transcripts, and a path token there is the leak
   this rule closes. A shot for which some address on screen did not repaint
-  writes no file. The painted text is not in the accessibility tree.
+  writes no file. Accessibility clients get the host only: the slot
+  carries a label node built by `a11y_host_label`, never the path.
 - **Copy the address.** `browser.copy_url` (`cmd-shift-c` while a page has
   the keyboard, or the palette) puts the focused page's whole url on the
   clipboard, from Herdr's own record. It takes no browser argument; the

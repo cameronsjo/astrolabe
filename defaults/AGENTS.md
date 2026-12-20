@@ -76,6 +76,18 @@ screen-recording permission is needed. Herdr must be running; before its
 first frame or during GPU recovery it reports an error instead of a PNG.
 `HERDR_APP_HOME` selects which running window to ask, as with `status`.
 
+On macOS, to run a second window with separate settings and terminals, start
+a new instance with its own app home and core session. For example, if the
+app is in Applications:
+
+```sh
+HERDR_APP_HOME="$HOME/.config/herdr-work" HC_SESSION=work open -n /Applications/Herdr.app
+```
+
+Use the same `HERDR_APP_HOME` for `herdr-app status` and `herdr-app do`, and
+`HC_SESSION=work` for `hc`. Restarting that window keeps its home and session
+even when another Herdr window is open.
+
 ## The files
 
 | File | What it decides | Applied |
@@ -168,9 +180,11 @@ the highlighted line shows where it will land.
   mapped; otherwise they stay as the core reported them. They belong to their
   parent's tab without a pane; the default sidebar shows them,
   `terminal.peek` opens one, `terminal.keep` gives one a pane.
-  When the shown space is on another machine, the peek's Keep button uses the
-  nearest ancestor's space on the terminal's machine, or the first space there
-  if no ancestor has a pane there. Keep is hidden if that machine has no space.
+  A new tab goes to the nearest ancestor's space on the terminal's machine.
+  If no ancestor has a pane there, Keep uses the shown space on that machine.
+  If another machine is shown, the peek's Keep button falls back to the first
+  space on the terminal's machine. Keep is hidden if that machine has no space.
+  Splits ("right" or "down") still use the focused pane.
   Ctrl-click (Cmd-click on macOS) a live terminal address in terminal text to
   peek at it. Bare addresses refer to the machine of the terminal showing them;
   use `machine/address` for another machine. Names and non-live addresses aren't links.
@@ -625,7 +639,9 @@ A floating block sits over its node, `edge` (`top`, `right`, `bottom`,
 `left`) and `align` along it (`start`, `center`, `end`), 12 px in. It sizes
 to its content (render nothing to hide it). People drag it anywhere; on
 release it springs to the nearest edge and third, and Herdr saves the new
-spot. Clicks and hovers on it never reach what's underneath.
+spot. Clicks and hovers on it never reach what's underneath. As in a
+block, an input clicked in it keeps the keyboard; after a drag the
+keyboard goes back to the pane.
 
 `peek` (side edges only) makes it a drawer: only that many px next to the
 edge show until it's hovered, then the rest slides out; it slides back a
@@ -808,7 +824,7 @@ The main ones:
   `tab.move_to_space {space, id?, index?}` (to another space on the same machine, last by default; a space's last tab takes the space away, its terminals still running), `space.merge {into, id?}` (every tab, in order, to the end of `into`) <!-- FORK(spaces) -->,
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
-  skip settled tabs).
+  skip settled tabs, and so does the tab shown when the shown one closes).
 - New spaces and tabs are shown at once, unless the person moved to another
   space, tab, or pane while the launch started (use the returned ids rather than
   assuming focus). `focus: false` on `space.new` or
@@ -900,17 +916,17 @@ The main ones:
 <!-- FORK(browser): every browser command, in one block (cargo test checks each is named). -->
 - Browsers (macOS builds with the `browser` feature; elsewhere a placeholder):
   `browser.open {url, place?, pane?, profile?, chrome?}` (place `"right"` default, `"down"`, `"tab"`;
-  chrome `"full"` default or `"none"` for chromeless trusted loopback `http://127.0.0.1:<port>/session/*` and `/doc/*`;
-  says `{browser, pane}`), `browser.navigate {browser, url}`, `browser.back {browser}`,
+  chrome `"full"`; `"none"` (chromeless) is refused until a shipped surface needs it, and always with the person profile, and a saved block asking for it opens with full chrome;
+  says `{browser, pane}`), `browser.navigate {browser, url, quiet?}`, `browser.back {browser}`,
   `browser.forward {browser}`, `browser.reload {browser}`, `browser.close {browser}`,
   `browser.open_external {browser?}` (the page in the default web browser; http and https only),
   `browser.copy_url` (the focused browser's whole page address to the clipboard; only from its key, `cmd-shift-c` while a page has the keyboard, or the palette; the control socket and another mod's plain `run()` are refused, a guard against accidents, not against a mod that replaces a shared builtin: `docs/browser-prototype.md`, the copy's R3),
   `browser.agent_browser_setup` (adds Herdr's provider to `~/.agent-browser/config.json`; a terminal
   older than this Herdr then runs `agent-browser -p herdr --session herdr-$HC_TERMINAL_ID …`),
-  `browser.devtools {browser, open?}`, `browser.zoom {step?: "in"|"out"|"reset", level?: 25-500,
+  `browser.devtools {browser, open?, quiet?}`, `browser.zoom {step?: "in"|"out"|"reset", level?: 25-500,
   browser?}` (percent, Chromium's steps; kept per host on CEF, per pane on WebKit), `browser.viewport {preset?: "phone"|"tablet"|"fit",
   width?, height?, mobile?, browser?}` (responsive size; zoom and viewport default to the focused
-  browser; an agent's own Emulation override replaces it, last one wins), `browser.find {pane?, browser?, query?, backwards?, case_sensitive?, clear?}` (native find-in-page on WebKit; opens the inline `Cmd+F` find bar on person-profile panes when called with no `query` or `clear`, or searches/clears selection directly), `browser.extension_action {pane?, browser?, extension?}` (invoke a loaded WebExtension's toolbar action and open its native popover on a person-profile WebKit pane; refused on agent-profile panes), `browser.print {pane?, browser?}` (open the native macOS print dialog on a person-profile WebKit pane, bound to `Cmd+P`; refused on agent-profile panes and unsupported on CEF), `browser.markdown {pane?, browser?, scope?: "main"|"page"|"selection", to?: "copy"|"file"|"doc"|"agent", project?, grant?, shown?}` (the page as markdown with title, address and date front matter on WebKit, with a toast: `copy`, the default, to the clipboard; `file` to a new file in `browser.clips_folder`; `doc` that file opened in the Doc pane; `agent` that file handed to a new agent in a projects.json project, with the menu row's `project`, `grant` and `shown`, refused on the control socket; `main`, the default scope, drops nav, footers and ads; `Cmd+Shift+M` copies, and the bar's markdown button opens a menu with all four; the control socket converts only agent-profile pages, a guard against accidents: a mod's `run()` counts as the person's). `herdr-app ls` and `browsers()` list them
+  browser; an agent's own Emulation override replaces it, last one wins), `browser.find {pane?, browser?, query?, backwards?, case_sensitive?, clear?}` (native find-in-page on WebKit; opens the inline `Cmd+F` find bar on person-profile panes when called with no `query` or `clear`, or searches/clears selection directly), `browser.extension_action {pane?, browser?, extension?}` (invoke a loaded WebExtension's toolbar action and open its native popover on a person-profile WebKit pane; refused on agent-profile panes), `browser.print {pane?, browser?}` (open the native macOS print dialog on a person-profile WebKit pane, bound to `Cmd+P`; refused on agent-profile panes and unsupported on CEF), `browser.markdown {pane?, browser?, scope?: "main"|"page"|"selection", to?: "copy"|"file"|"doc"|"agent", project?, grant?, shown?, quiet?}` (the page as markdown with title, address and date front matter on WebKit, with a toast: `copy`, the default, to the clipboard; `file` to a new file in `browser.clips_folder`; `doc` that file opened in the Doc pane; `agent` that file handed to a new agent in a projects.json project, with the menu row's `project`, `grant` and `shown`, refused on the control socket; `main`, the default scope, drops nav, footers and ads; `Cmd+Shift+M` copies, and the bar's markdown button opens a menu with all four; the control socket converts only agent-profile pages, a guard against accidents: a mod's `run()` counts as the person's). `quiet: true` on `browser.markdown`, `browser.devtools` or `browser.navigate` skips that action's success toast, for a batch run; errors, permission and agent-access prompts still show, and the control socket can't silence `browser.devtools` on a person-profile page. `herdr-app ls` and `browsers()` list them
   (with `zoom` and `viewport`);
   a pane's `browser` names its page. Click a page to type in it; global keys still work.
   Pages are http, https or about:blank. `profile: "agent"` opens a separate
@@ -936,7 +952,7 @@ The main ones:
   (personal tree edits; on shipped layouts only click/look fields change),
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
-- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}` (open or raise the movable Settings window and optionally select a section)
+- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name, props?}` (`props` add to its mod.json props; again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}` (open or raise the movable Settings window and optionally select a section)
   (sections: `look`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
   `app.check_updates` (check on demand, including when automatic checks are off), `app.download_update` (stage a release reported by `updates().app.available`), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
@@ -961,9 +977,10 @@ The main ones:
   the welcome screen and the failed New space toast. If a remote machine was rebuilt
   or replaced and a different core answers there, its sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
-  Other unreachable machines don't offer this. On the astrolabe layout, which has no
-  spaces list, the footer's machines menu shows each machine's state, the login command
-  with Copy, and Connect. <!-- FORK(astrolabe) -->
+  Other unreachable machines don't offer this. A failed pairing stays retryable
+  until its core connects again under any name, or its × dismisses it. On the astrolabe
+  layout, which has no spaces list, the footer's machines menu shows each machine's state,
+  the login command with Copy, and Connect. <!-- FORK(astrolabe) -->
   Settings > Your herd keeps the section id "machines". It shows herd status,
   machines, and outbound-only members under Other devices. Those devices stay
   out of the sidebar and machine pickers. When an SSH entry shadows a herd
@@ -1344,7 +1361,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   - any harness can publish `hc label <terminal> agent-title=<name>` (Pi must: it doesn't retitle; the `threads` mod publishes it for Antigravity); Claude Code's title counts too;
   - any other name (F2, `tab.rename`) pins the tab. `name-sync.follow` ("Name sync: Follow the agent's name") unpins the focused tab;
   - a tab called only by its agent's program name ("Claude Code") counts as unnamed, unless someone renamed a tab this mod had named to it: that name stays;
-  - a tab called by the address of a terminal in it (`t2k2` or `m5/t3`, what the app names a tab for a terminal it shows with no name or known agent) counts as unnamed too.
+  - a tab called by the address of a terminal in it (`t2k2`, or `m5/t3` or `t3` on a remote tab, what the app names a tab for a terminal it shows with no name or known agent) counts as unnamed too; a task named like that placeholder already shows, and is not asked for again.
 - `auto-sort` moves a new session's tab into the project for its repo, once, in its terminal's first ten minutes (an agent started later in an open shell stays there):
   - the repo is the terminal's `repo` label (`hc label <terminal> repo=<folder name>`); without one it stays where it opened;
   - the project is this computer's one space made in a folder of that name, else the one space whose folder is a git repo with that repo checked out right inside it;
@@ -1370,7 +1387,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 <!-- FORK(move): moving and parking panes, in one block. -->
 - The astrolabe layout's Diff toggle opens `astrolabe-diff`, a PR (or a branch against its base) by file, with line notes sent to the agent that has the branch checked out and Merge. Open one on a PR with `pane.split {direction, mod: "astrolabe-diff", props: {bare: true, folder, on?, pr?, repo?}}` (`pr` a number, `repo` `owner/name`, which must be the folder's `origin` on github.com, any case, or the pane refuses the folder). <!-- FORK(astrolabe-diff) -->
 - Move a pane: the pane header's move button (terminal panes, on hover) opens the `move-pane`
-  dialog, which lists this machine's tabs (same repo first), a new tab and a new space; Enter
+  dialog: New tab and New space pinned on top, then this machine's tabs by space (same repo
+  first); Enter
   lands it right of the target tab's focused pane, Shift+Enter below. Open it from a key with
   `"cmd-shift-m": "mod.open:move-pane"` (the focused pane), or `"cmd-alt-m":
   "mod.open:smart-move"`, which moves at once when exactly one tab is the same repo. It parks
@@ -1380,6 +1398,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   keeps running (the toast's Undo keeps it again; a mod or browser pane just closes), and
   `"cmd-shift-t": "mod.open:parked"` lists parked terminals to give one a pane again; End on the
   selected row (or Backspace), pressed twice, ends it with `terminal.kill`. No keys are bound by default.
+<!-- FORK(tab-batch): moving several tabs at once. -->
+- Move several tabs: in the astrolabe sidebar, ⌘-click rows (⇧-click for a run) and right-click
+  one for Move to new space…, Move to space…, Put away, Dismiss errors or Close (`astrolabe-tab-batch`);
+  each row stands for its whole tab. The picked tab ids are in shared `astrolabe.picked`.
 <!-- FORK(astrolabe-capture): the Capture box, in one block. -->
 - Capture a thought: `mod.open:astrolabe-capture` (`cmd-shift-k` on macOS, `ctrl-shift-i`
   elsewhere, in a new or unedited `keys.json`; also in the palette) opens a box that files one
@@ -1396,6 +1418,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   When flipping from a terminal, `session` defaults to the terminal's `astrolabe.session` label.
   The view streams events from `astrolabe-relay`'s `session.sock` in Rust, renders Chat, Plan,
   and Files tabs, and embeds `approvalCard(id)` directly for waiting approvals.
+- The Chat view's "Open in terminal" button asks the relay to hand the session to a terminal.
+  When the relay answers with the program to run, the app runs it (an argv, no shell) in the
+  session's folder in place of that Chat pane, and labels the terminal `astrolabe.session`
+  with the session id, so `session.flip` turns it back into the Chat pane.
 - `session.start {harness, folder, model?, permission_mode?, space_id?}` starts a new local
   Astrolabe relay session (`claude-code` or `pi`) over `operator.sock` off the UI thread and
   opens it in a new Chat (`astrolabe-session`) tab. Palette-only: refused on the control socket
@@ -1638,6 +1664,13 @@ text in that view gives you. When `s.range` is present, use
 `markdown.slice(s.range.start, s.range.end)` to get the original Markdown.
 `.highlight_range(start, end, color)` paints behind the text rendered from any
 Markdown source range, including offsets found with `markdown.indexOf(query)`.
+On a `.scrollable(true)` view, `.scroll_to_offset(offset, align, request)`
+scrolls to a UTF-16 source offset (`"nearest"`, `"top"` or `"center"`; once per
+distinct call, so pass a new `request` number to repeat a jump; an offset past
+the end waits for the text to grow; on a view that does not scroll it waits
+unspent), and
+`.on_scroll_change((p, cx) => …)` hears `{ offset, at_top, at_end }`, `offset`
+being where the block at the top edge starts. Markdown views only. <!-- FORK(textview-scroll) -->
 When `s.position` is present, place a popup with
 `openOverlay({ mod: "selection-actions", kind: "popup", at: s.position })`.
 `EditorState.new({
@@ -1707,10 +1740,11 @@ All of it is in `herdr.d.ts`. In short:
   A window can hold a layout, terminals too: a terminal keeps its presses
   (selecting text), so give it a mod block to drag by, a title bar:
   `openOverlay({ kind: "window", key: "t7", width: 600, height: 400, layout: { type: "column", children: [{ type: "block", size: { px: 28 }, content: { mod: "my-titlebar" } }, { type: "block", content: { terminal: "t7" } }] } })`.
-- Machine: `exec(cmd, args, { cwd, on, timeout })` (the user's real environment; use this,
+- Machine: `exec(cmd, args, { cwd, on, timeout, stdin })` (the user's real environment; use this,
   not `process.run`; `on: space.machine` runs there, omitted means local).
   `timeout` is milliseconds, defaults to 30,000 and is capped at 600,000 (10 minutes),
-  locally and remotely. It rejects on timeout, if the program cannot start or the machine cannot be reached.
+  locally and remotely. `stdin` is text for the program's standard input; pass
+  secrets there rather than in `args`, which other processes can read. It rejects on timeout, if the program cannot start or the machine cannot be reached.
   `hc(args)` (`hc read <t>` gives a terminal's text),
   `home()`, `appHome()`, `playSound("done" | "blocked" | file)`.
   `knownAgents({ on })`: the agents people can start (programs.json's
@@ -1769,7 +1803,11 @@ All of it is in `herdr.d.ts`. In short:
 
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
 Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`,
-`import * as fs from "fs/promises"` (read in home, write under `~/.config/herdr-app`).
+`import * as fs from "fs/promises"`. `fs` reads under `home()` and, in WSL mode,
+also under the Windows user folder. It writes under `appHome()`. During
+`herdr-app check`, `fs` reads only the mod folder and its private store and writes
+only to that store. For other paths, use `readTextFile`, `writeTextFile` or
+`exec` from `"herdr"`.
 
 ## herdr-core (`hc`)
 

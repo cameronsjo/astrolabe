@@ -44,16 +44,19 @@ pub fn egress_request_to_needs_you(
         },
         options: vec![
             ApprovalOption {
+                allow: false,
                 id: "once".into(),
                 label: "Allow once".into(),
                 scope: Some(ApprovalScope::Once),
             },
             ApprovalOption {
+                allow: false,
                 id: "session".into(),
                 label: "Allow for this thread".into(),
                 scope: Some(ApprovalScope::Session),
             },
             ApprovalOption {
+                allow: false,
                 id: "deny".into(),
                 label: "Deny".into(),
                 scope: None,
@@ -90,7 +93,7 @@ pub fn egress_operator_response(
     requested: Option<&str>,
 ) -> (EgressResponse, Decision) {
     let listed = requested
-        .filter(|id| *id != "deny")
+        .filter(|id| crate::approvals::unbound_option_allows(item, id))
         .and_then(|id| item.options.iter().find(|o| o.id == id));
     match listed {
         Some(option) => (

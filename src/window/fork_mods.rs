@@ -133,8 +133,9 @@ pub(super) mod tests {
             std::fs::write(&main, probe).unwrap();
             cx.update(|window, cx| view.update(cx, |this, cx| this.files_changed(vec![format!("mods/{name}/main.js").into()], window, cx)));
         }
-        // Under outside-agents' two-second start: its file reads run on real threads,
-        // which the test scheduler refuses.
+        // Under outside-agents' two-second start. Its file reads, writes and agent check
+        // now run in place in tests (src/fork/mod_threads.rs); keep the mark until CI
+        // shows this test passing without it.
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         for name in BACKGROUND {
@@ -149,8 +150,8 @@ pub(super) mod tests {
         // Another layout: the background copies keep running, not restarted.
         std::fs::write(crate::window::layout_path("other"), layout.to_string()).unwrap();
         cx.update(|window, cx| view.update(cx, |this, cx| this.run("layout.switch", serde_json::json!({ "name": "other" }), window, cx)));
-        // Both advances together stay under the two-second start too: astrolabe-projects
-        // reads a file at that mark, which the test scheduler refuses.
+        // Both advances together stay under the two-second start too (astrolabe-projects
+        // writes a file at that mark; done in place in tests, src/fork/mod_threads.rs).
         cx.executor().advance_clock(std::time::Duration::from_millis(500));
         cx.run_until_parked();
         for name in BACKGROUND {

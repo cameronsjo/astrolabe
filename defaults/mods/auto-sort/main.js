@@ -163,10 +163,12 @@ export default class AutoSort extends View {
       const { kept, open } = young(agents(), terminals(), this.records, Date.now());
       this.records = kept;
       // Opened while this is off: it stays, also once this is on again.
-      if (localStorage.getItem("off")) {
+      const off = () => {
+        if (!localStorage.getItem("off")) return false;
         for (const record of open.values()) record.done = true;
-        return;
-      }
+        return true;
+      };
+      if (off()) return;
       const rows = open.size ? await survey(agents(), terminals(), spaces(), holds) : [];
       // Files were read meanwhile: move only a tab that is still where it was.
       const now = new Map(agents().map((a) => [a.address, a]));
@@ -181,6 +183,8 @@ export default class AutoSort extends View {
         // Files were read meanwhile: the project may be down to its last tab now.
         const from = spaces().find((s) => s.id === record.space);
         if (!from || stays(from, row.to)) continue;
+        // Turned off while files were read: nothing moves after the notice says off (#440).
+        if (off()) return;
         // Done only once the tab shows in its new project: run() doesn't report a failed move.
         record.tries += 1;
         record.next = Date.now() + RETRY_MS;

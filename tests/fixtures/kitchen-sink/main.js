@@ -947,6 +947,13 @@ export default class KitchenSink extends View {
               .on_link_click((_url, cx) => cx.notify())
               .on_selection_change((_sel, cx) => cx.notify()),
           )
+          // FORK(textview-scroll): scroll to a source offset and hear the position.
+          .child(
+            TextView.markdown("ks-md-scroll", "# Top\n\nbody")
+              .scrollable(true)
+              .scroll_to_offset(7, "center", 1)
+              .on_scroll_change((position, cx) => { if (position.at_end && position.offset >= 0) cx.notify(); }),
+          )
           .child(TextView.html("ks-html", "<span>html</span>").scrollable(false)),
       )
       // Accordion, Collapsible, Popover, HoverCard, Select, Combobox, DatePicker

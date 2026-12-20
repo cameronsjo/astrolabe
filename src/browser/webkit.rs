@@ -72,6 +72,8 @@ use super::webkit_helpers::{self, MediaCaptureKind};
 const RUNTIME: &str = include_str!("webkit.js");
 /// The isolated world's name: page script can't see it or reach into it.
 const WORLD: &str = "herdr-cdp";
+/// Where `browser.markdown`'s main scope runs Defuddle (`markdown_world`).
+pub(crate) const MARKDOWN_WORLD: &str = "herdr-markdown";
 /// Agent pages only: console calls and uncaught errors, relayed for
 /// `Runtime.consoleAPICalled` and `exceptionThrown`. It runs in the page's
 /// own world, so a page can see it and post its own messages (translate.rs
@@ -539,6 +541,9 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
         let web = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &config);
         web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         web.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        if agent_profile {
+            keep_visible_when_covered(id, &web);
+        }
         for key in OBSERVED {
             web.addObserver_forKeyPath_options_context(&delegate, &ns(key), NSKeyValueObservingOptions::New, std::ptr::null_mut());
         }
@@ -575,6 +580,27 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
     if let Some(r) = request(&url) {
         // SAFETY: a main-thread call on a live view.
         unsafe { web.loadRequest(&r) };
+    }
+}
+
+/// An agent drives its page while the person works elsewhere, so the page
+/// should not report `document.hidden` just because the window is covered:
+/// sites such as X then freeze their controls and refuse every click
+/// (CAM-3207). WebKit's window-occlusion detection is turned off for
+/// agent-profile pages (`_setWindowOcclusionDetectionEnabled:`, WebKit SPI,
+/// checked with `respondsToSelector:` so a WebKit without it only logs). It
+/// covers occlusion only: a minimized window, a hidden app or a block that
+/// isn't shown still reads hidden, and keyboard focus is a separate matter.
+fn keep_visible_when_covered(id: &str, web: &WKWebView) {
+    // SAFETY: a main-thread message to a live view, sent only when it answers it.
+    let supported: bool = unsafe { msg_send![web, respondsToSelector: sel!(_setWindowOcclusionDetectionEnabled:)] };
+    if supported {
+        // SAFETY: as above; per WebKit's private header the selector takes one BOOL
+        // and returns nothing (not pinned by a test).
+        let _: () = unsafe { msg_send![web, _setWindowOcclusionDetectionEnabled: false] };
+        tracing::debug!("browser: {id} stays visible to its page while covered (agent profile)", id = super::log_safe(id));
+    } else {
+        tracing::warn!("browser: this WebKit can't keep {id} visible while covered; agent clicks may need the pane focused", id = super::log_safe(id));
     }
 }
 
@@ -724,7 +750,10 @@ pub fn print(id: &str) -> Result<(), String> {
 /// or its answer.
 pub fn markdown(id: &str, scope: super::markdown::Scope) -> Result<(), String> {
     let web = need(id)?;
-    let world = isolated_world(mtm()?);
+    let mtm = mtm()?;
+    // The main scope runs Defuddle, which changes prototypes as it goes: it gets
+    // a world of its own, away from the agent runtime in `WORLD`.
+    let world = if world_name(scope) == MARKDOWN_WORLD { markdown_world(mtm) } else { isolated_world(mtm) };
     let browser = id.to_owned();
     call_js(&web, &super::markdown::script(scope), &world, move |answer| send(Event::Markdown { browser, answer }));
     Ok(())
@@ -1080,6 +1109,35 @@ fn isolated_world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
     let world = unsafe { WKContentWorld::worldWithName(&ns(WORLD), mtm) };
     STATE.with_borrow_mut(|s| s.world = Some(world.clone()));
     world
+}
+
+/// Which world a `browser.markdown` scope converts in: the main scope (Defuddle)
+/// in its own, the others in the agent world as before.
+fn world_name(scope: super::markdown::Scope) -> &'static str {
+    match scope {
+        super::markdown::Scope::Main => MARKDOWN_WORLD,
+        super::markdown::Scope::Page | super::markdown::Scope::Selection => WORLD,
+    }
+}
+
+#[cfg(test)]
+mod markdown_world_tests {
+    use super::super::markdown::Scope;
+
+    #[test]
+    fn defuddle_never_runs_in_the_agent_world() {
+        assert_ne!(super::MARKDOWN_WORLD, super::WORLD);
+        assert_eq!(super::world_name(Scope::Main), super::MARKDOWN_WORLD);
+        assert_eq!(super::world_name(Scope::Page), super::WORLD);
+        assert_eq!(super::world_name(Scope::Selection), super::WORLD);
+    }
+}
+
+/// The main-scope markdown world (`MARKDOWN_WORLD`): holds no state between
+/// calls, so a new one each time is fine.
+fn markdown_world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
+    // SAFETY: a main-thread WebKit constructor.
+    unsafe { WKContentWorld::worldWithName(&ns(MARKDOWN_WORLD), mtm) }
 }
 
 /// The isolated world's call of `__cdp[op](params, got)`. When `include_runtime` is false

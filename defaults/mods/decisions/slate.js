@@ -54,6 +54,12 @@ export const SLATE_MAX = {
 };
 export const OTHER_ID = "__other__";
 export const OTHER_LABEL = "Something else (see notes)";
+/** A compare card's third answer: the person can't tell the candidates apart, or the difference is only cosmetic. */
+export const TIE_ID = "__tie__";
+export const TIE_LABEL = "Tie (can't tell them apart)";
+/** The ids a card takes beyond its own options: Other on every card, Tie on a compare card. */
+export const extraIds = (d) => d.type === "compare" ? [TIE_ID, OTHER_ID] : [OTHER_ID];
+const extraLabel = (id) => id === OTHER_ID ? OTHER_LABEL : id === TIE_ID ? TIE_LABEL : null;
 const RESERVED_DECISION_IDS = new Set(["__slate_notes__"]);
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const cut = (s) => {
@@ -156,6 +162,8 @@ function card(d, i, seen) {
     const oid = String(o["id"]);
     if (oid === OTHER_ID)
       fail(`${spot} uses reserved option id "${OTHER_ID}"; every card gets that one automatically`);
+    if (oid === TIE_ID)
+      fail(`${spot} uses reserved option id "${TIE_ID}"; every compare card gets that one automatically`);
     if (ids.has(oid))
       fail(`${spot} repeats option id ${JSON.stringify(oid)}`);
     if (!ID.test(oid) || oid.length > 64)
@@ -207,6 +215,16 @@ export function parseDir(dir) {
     return null;
   return dir.replace(/\/$/, "");
 }
+// FORK(review-items): a review item (docs/fork/review-items.md): its folder, an absolute path with no "..", and its id.
+const REVIEW_ID = /^[a-z0-9-]{1,64}$/;
+const reviewPath = (p) => typeof p === "string" && p.startsWith("/") && !/^\/[\\/]/.test(p) && p.length <= 4096 && !p.split(/[\\/]/).includes("..");
+/** The item this pane answers, from its props, or null when it was opened on a slate folder. */
+export function reviewItemOf(p) {
+  if (!p || (p.review_dir === undefined && p.review_id === undefined)) return null;
+  if (!reviewPath(p.review_dir) || typeof p.review_id !== "string" || !REVIEW_ID.test(p.review_id)) return { bad: true };
+  return { dir: p.review_dir.replace(/\/+$/, ""), id: p.review_id, waiting: p.review_waiting !== false };
+}
+
 export function slateName(dir) {
   const parts = dir.split(/[\\/]+/).filter((p) => p !== "");
   return parts[parts.length - 1] ?? "pane";
@@ -328,7 +346,7 @@ export class Slate {
     if (d.type === "text")
       return clean(p.response.split(`
 `)[0], SLATE_MAX.label);
-    const label = (id) => id === OTHER_ID ? OTHER_LABEL : d.options.find((o) => o.id === id)?.label ?? id;
+    const label = (id) => extraLabel(id) ?? d.options.find((o) => o.id === id)?.label ?? id;
     return d.multi ? p.choices.map(label).join(", ") : p.choice === null ? "" : label(p.choice);
   }
   /** The person's work so far, to keep across a reload of the pane. */
@@ -344,7 +362,7 @@ export class Slate {
     for (const d of this.spec.decisions) {
       const p = picks[d.id];
       if (!isObj(p)) continue;
-      const ids = new Set([...d.options.map((o) => o.id), OTHER_ID]);
+      const ids = new Set([...d.options.map((o) => o.id), ...extraIds(d)]);
       const mine = this.pick(d.id);
       if (d.type !== "text") {
         if (d.multi && Array.isArray(p.choices)) mine.choices = p.choices.filter((c) => ids.has(c));
@@ -369,7 +387,7 @@ export class Slate {
           entry["response"] = clean(p.response, SLATE_MAX.notes, true);
           return entry;
         }
-        const labelFor = (id) => id === OTHER_ID ? OTHER_LABEL : d.options.find((o) => o.id === id)?.label ?? null;
+        const labelFor = (id) => extraLabel(id) ?? d.options.find((o) => o.id === id)?.label ?? null;
         entry["notes"] = clean(p.notes, SLATE_MAX.notes, true);
         if (d.type === "options")
           entry["select"] = d.multi ? "multi" : "single";
@@ -377,10 +395,11 @@ export class Slate {
           entry["choices"] = [...p.choices];
           entry["choiceLabels"] = p.choices.map(labelFor);
         } else {
-          const opt = p.choice === null || p.choice === OTHER_ID ? undefined : d.options.find((o) => o.id === p.choice);
+          const extra = p.choice !== null && extraIds(d).includes(p.choice);
+          const opt = p.choice === null || extra ? undefined : d.options.find((o) => o.id === p.choice);
           entry["choice"] = p.choice;
           entry["choiceLabel"] = p.choice === null ? null : labelFor(p.choice);
-          entry["isRecommended"] = p.choice === OTHER_ID ? false : opt === undefined ? null : opt.recommended;
+          entry["isRecommended"] = extra ? false : opt === undefined ? null : opt.recommended;
         }
         return entry;
       })

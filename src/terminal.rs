@@ -181,6 +181,9 @@ struct Grid {
     /// The cursor's cell in window coordinates, from the last paint: where the
     /// input method puts its candidate window.
     cursor_at: Option<Bounds<Pixels>>,
+    /// The cursor bounds last reported to the platform IME while focused;
+    /// cleared on blur so refocusing re-reports the caret even if it did not move.
+    ime_cursor: Option<Bounds<Pixels>>,
     /// The scroll thumb's grabbable lane from the last paint, in window
     /// coordinates (wider than the few px drawn).
     thumb: Option<Bounds<Pixels>>,
@@ -438,6 +441,7 @@ impl TerminalView {
                 link_spans: Vec::new(),
                 marked: None,
                 cursor_at: None,
+                ime_cursor: None,
                 thumb: None,
                 track: None,
                 painted: Vec::new(),
@@ -1268,6 +1272,9 @@ impl TerminalView {
         } else if n == 0 {
             return;
         } else if g.vt.alt_screen() {
+            if !g.vt.alternate_scroll() {
+                return;
+            }
             let key = if up { GHOSTTY_KEY_ARROW_UP } else { GHOSTTY_KEY_ARROW_DOWN };
             let mut out = Vec::new();
             for _ in 0..n {
@@ -2002,12 +2009,7 @@ fn synthetic_key(keys: &str) -> Result<KeyDownEvent, String> {
     let modifiers = keystroke.modifiers;
     if !(modifiers.control || cfg!(target_os = "macos") && modifiers.platform) {
         keystroke.key_char = base.map(|base| {
-            let text = if shifted || modifiers.shift {
-                SHIFTED_KEYS.iter().find(|(_, unshifted)| *unshifted == base)
-                    .map_or_else(|| base.to_ascii_uppercase(), |(shifted, _)| *shifted)
-            } else {
-                base
-            };
+            let text = if shifted || modifiers.shift { shifted_char(base) } else { base };
             text.to_string()
         });
     }
@@ -2098,6 +2100,25 @@ fn key_bytes_with_alt_override(vt: &mut vt::Vt, ev: &KeyDownEvent, force_alt: bo
     if m.alt && !option_as_alt && text.as_deref().is_some_and(|t| !t.is_empty() && (cfg!(target_os = "macos") || !t.is_ascii())) {
         consumed |= GHOSTTY_MODS_ALT as GhosttyMods;
     }
+    // Kitty's report_alternates reads the shifted codepoint from utf8, while
+    // preventsText suppresses associated text for non-text modifier chords.
+    // GPUI and synthetic_key leave key_char absent (or a control byte) on
+    // Ctrl/Super chords, so supply the shifted character for libghostty.
+    let has_printable_text = text.as_deref().is_some_and(|t| !t.is_empty() && !t.chars().any(char::is_control));
+    let prevents_text = m.control || m.platform || (m.alt && (!cfg!(target_os = "macos") || option_as_alt));
+    let text = if !has_printable_text
+        && prevents_text
+        && (m.shift || shifted)
+        && (vt.kitty_keyboard_flags() & GHOSTTY_KITTY_KEY_REPORT_ALTERNATES as u8) != 0
+    {
+        unshifted
+            .map(shifted_char)
+            .filter(|&c| Some(c) != unshifted)
+            .map(|c| c.to_string())
+            .or(text)
+    } else {
+        text
+    };
     Some(vt.encode_key_with_alt_override(key, mods, consumed, text.as_deref(), unshifted, force_alt))
 }
 
@@ -2114,6 +2135,11 @@ const SHIFTED_KEYS: &[(char, char)] = &[
     ('*', '8'), ('(', '9'), (')', '0'), ('_', '-'), ('+', '='), ('{', '['), ('}', ']'), ('|', '\\'),
     (':', ';'), ('"', '\''), ('<', ','), ('>', '.'), ('?', '/'),
 ];
+
+fn shifted_char(base: char) -> char {
+    SHIFTED_KEYS.iter().find(|(_, unshifted)| *unshifted == base)
+        .map_or_else(|| base.to_ascii_uppercase(), |(shifted, _)| *shifted)
+}
 
 fn map_key(key: &str) -> Option<(GhosttyKey, bool, Option<char>)> {
     let named = match key {
@@ -3531,6 +3557,16 @@ impl Render for TerminalView {
                         // dead keys) type into this terminal.
                         if terminal_focused {
                             window.handle_input(&input_focus, ElementInputHandler::new(bounds, input_view), cx);
+                            let mut g = grid_paint.borrow_mut();
+                            let cursor_at = g.cursor_at;
+                            if g.ime_cursor != cursor_at {
+                                g.ime_cursor = cursor_at;
+                                if cursor_at.is_some() {
+                                    window.invalidate_character_coordinates();
+                                }
+                            }
+                        } else {
+                            grid_paint.borrow_mut().ime_cursor = None;
                         }
                     },
                 )
@@ -4607,6 +4643,60 @@ mod tests {
     }
 
     #[gpui::test]
+    fn focused_terminal_invalidates_ime_coordinates_when_cursor_moves(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
+            super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)
+        })));
+        cx.run_until_parked();
+
+        cx.update(|window, app| {
+            let frame = |window: &mut Window, app: &mut App| {
+                window.draw(app).clear(app);
+                window.simulate_next_frame(app)
+            };
+            let terminal = root.read(app).0.clone();
+            let term_focus = terminal.read(app).focus.clone();
+            let other_focus = app.focus_handle();
+
+            // Unfocused: should not report IME coordinates.
+            let _ = frame(window, app);
+            assert_eq!(frame(window, app), 0, "unfocused terminal should not invalidate IME");
+
+            // Focusing reports the initial cursor cell once.
+            term_focus.focus(window, app);
+            assert_eq!(frame(window, app), 1, "focused terminal should report its cursor");
+            assert_eq!(frame(window, app), 0, "stationary cursor should not re-invalidate");
+
+            // Advancing the VT cursor invalidates IME coordinates again.
+            let first = terminal.read(app).grid.borrow().cursor_at.expect("cursor_at painted");
+            terminal.update(app, |t, cx| {
+                t.grid.borrow_mut().vt.write(b"hello\r\n");
+                cx.notify();
+            });
+            assert_eq!(frame(window, app), 1, "moved cursor should invalidate IME");
+            let second = terminal.read(app).grid.borrow().cursor_at.expect("cursor_at moved");
+            assert_ne!(first.origin, second.origin, "cursor should have moved to the next row");
+            assert_eq!(frame(window, app), 0, "stationary moved cursor should not re-invalidate");
+
+            // Blurring clears the cached IME cursor so refocusing re-reports it even without movement.
+            other_focus.focus(window, app);
+            assert_eq!(frame(window, app), 0, "blurred terminal should not invalidate IME");
+            term_focus.focus(window, app);
+            assert_eq!(frame(window, app), 1, "refocused terminal should re-report its cursor");
+        });
+    }
+
+    #[gpui::test]
     fn typing_reaches_the_program_while_the_find_bar_is_open(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
@@ -4749,7 +4839,22 @@ mod tests {
             terminal.scroll(&wheel, window, cx);
             assert!(terminal.typed_at.replace(None).is_some(), "wheel sent arrow keys to the program");
 
-            terminal.grid.borrow_mut().vt.write(b"\x1b[?1003h\x1b[?1006h");
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1007l");
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.get().is_none(), "disabled alternate scroll must send nothing");
+
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1007h");
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.replace(None).is_some(), "re-enabling alternate scroll restores arrows");
+
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1007l\x1b[?1049l");
+            let rows = terminal.grid.borrow().vt.rows;
+            terminal.grid.borrow_mut().vt.write(&b"line\r\n".repeat(rows as usize + 1));
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.scroll_metrics().unwrap().from_bottom > 0);
+            assert!(terminal.typed_at.get().is_none());
+
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1049h\x1b[?1007l\x1b[?1003h\x1b[?1006h");
             terminal.scroll(&wheel, window, cx);
             assert!(terminal.typed_at.replace(None).is_some(), "wheel sent mouse input to the program");
 
@@ -6232,6 +6337,43 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn kitty_report_alternates_includes_shifted_control_chords() {
+        for setup in [b"\x1b[>5u".as_slice(), b"\x1b[>13u", b"\x1b[>21u", b"\x1b[>31u"] {
+            for (spec, typed, expected) in [
+                ("ctrl-_", None, b"\x1b[45:95;6u".as_slice()),
+                ("ctrl-_", Some("\x1f"), b"\x1b[45:95;6u"),
+                ("ctrl-shift--", None, b"\x1b[45:95;6u"),
+                ("ctrl-shift--", Some("\x1f"), b"\x1b[45:95;6u"),
+                ("ctrl-shift-a", None, b"\x1b[97:65;6u"),
+                ("ctrl-:", None, b"\x1b[59:58;6u"),
+                ("ctrl--", None, b"\x1b[45;5u"),
+            ] {
+                let mut vt = Vt::new(20, 3);
+                vt.write(setup);
+                assert_eq!(
+                    key_bytes(&mut vt, &press(spec, typed)).as_deref(),
+                    Some(expected),
+                    "{spec}, typed={typed:?}, setup={setup:?}",
+                );
+            }
+            for (spec, expected) in [
+                ("ctrl-_", b"\x1b[45:95;6u".as_slice()),
+                ("ctrl-shift--", b"\x1b[45:95;6u"),
+                ("ctrl-shift-a", b"\x1b[97:65;6u"),
+            ] {
+                let mut vt = Vt::new(20, 3);
+                vt.write(setup);
+                let event = super::synthetic_key(spec).unwrap();
+                assert_eq!(
+                    super::key_bytes_with_alt_override(&mut vt, &event, true).as_deref(),
+                    Some(expected),
+                    "synthetic {spec}, setup={setup:?}",
+                );
+            }
+        }
     }
 
     #[test]

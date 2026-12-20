@@ -619,7 +619,7 @@ impl SessionRuntime {
             && existing.running()
         {
             if plan.warm.is_some() {
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] session already live; unused warm pi process discarded. SessionId: {session_id}"
                 );
             }
@@ -634,7 +634,7 @@ impl SessionRuntime {
             plan.permission_mode.as_deref(),
         )
         .map_err(|e| {
-            eprintln!("[astrolabe-relay] spawn refused. SessionId: {session_id}, Reason: {e}");
+            crate::relay_log!("[astrolabe-relay] spawn refused. SessionId: {session_id}, Reason: {e}");
             std::io::Error::other(e)
         })?;
         // A Pi child resumed from a known session file is not asked for it again.
@@ -661,7 +661,7 @@ impl SessionRuntime {
                     HarnessKind::ClaudeCode => self.bins.claude.clone(),
                 };
                 let args = cold_spawn_args(harness, &plan).map_err(|e| {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] spawn refused. SessionId: {session_id}, Reason: {e}"
                     );
                     std::io::Error::other(e)
@@ -678,7 +678,7 @@ impl SessionRuntime {
                         value = match crate::start_policy::check_private_dir(dir, euid) {
                             Ok(resolved) => Some(resolved),
                             Err(e) => {
-                                eprintln!(
+                                crate::relay_log!(
                                     "[astrolabe-relay] CLAUDE_CONFIG_DIR refused at spawn; removed. SessionId: {session_id}, Reason: {e}"
                                 );
                                 None
@@ -721,11 +721,11 @@ impl SessionRuntime {
             blocked_pids.lock().unwrap().insert(p);
         }
         match &spawn_path {
-            SpawnPath::Warm => eprintln!(
+            SpawnPath::Warm => crate::relay_log!(
                 "[astrolabe-relay] session spawn path=warm. SessionId: {session_id}, Pid: {}",
                 pid.unwrap_or(0)
             ),
-            SpawnPath::Cold { reason } => eprintln!(
+            SpawnPath::Cold { reason } => crate::relay_log!(
                 "[astrolabe-relay] session spawn path=cold. SessionId: {session_id}, Pid: {}, FallbackReason: {}",
                 pid.unwrap_or(0),
                 reason.as_deref().unwrap_or("none")
@@ -740,7 +740,7 @@ impl SessionRuntime {
                 while let Ok(Some(line)) = err_reader.next_line().await {
                     let trimmed = line.trim_end();
                     if !trimmed.is_empty() {
-                        eprintln!("[astrolabe-relay] [{stderr_sid} stderr] {trimmed}");
+                        crate::relay_log!("[astrolabe-relay] [{stderr_sid} stderr] {trimmed}");
                     }
                 }
             });
@@ -764,7 +764,7 @@ impl SessionRuntime {
                 if let Some(gate) = &gate
                     && !gate.begin_write()
                 {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] skipping cancelled stdin frame; its sender already recorded it as undelivered. SessionId: {writer_sid}"
                     );
                     if let Some(ack) = ack {
@@ -780,7 +780,7 @@ impl SessionRuntime {
                 };
                 let failed = res.is_err();
                 if let Err(e) = &res {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] stdin write to session child failed; closing writer. SessionId: {writer_sid}, Error: {e}"
                     );
                 }
@@ -857,7 +857,7 @@ impl SessionRuntime {
                                         turn_seq += 1;
                                         fresh_message = true;
                                     } else if frame.get("type").and_then(Value::as_str) == Some("extension_error") {
-                                        eprintln!("[astrolabe-relay] [{sid} extension_error] {frame}");
+                                        crate::relay_log!("[astrolabe-relay] [{sid} extension_error] {frame}");
                                     }
                                     // Claude streams its message_start inside a stream_event.
                                     if starts_assistant_message(&frame) {
@@ -895,7 +895,7 @@ impl SessionRuntime {
                                                 })
                                                 .is_err()
                                             {
-                                                eprintln!(
+                                                crate::relay_log!(
                                                     "[astrolabe-relay] relay core gone; approval request dropped (harness waits, fail closed). SessionId: {sid}, HarnessRequestId: {}",
                                                     crate::relay::log_text(&id)
                                                 );
@@ -937,11 +937,11 @@ impl SessionRuntime {
                                 }
                             }
                             Ok(None) => {
-                                eprintln!("[astrolabe-relay] session {sid} child stdout closed");
+                                crate::relay_log!("[astrolabe-relay] session {sid} child stdout closed");
                                 break;
                             }
                             Err(e) => {
-                                eprintln!("[astrolabe-relay] session {sid} stdout read error: {e}");
+                                crate::relay_log!("[astrolabe-relay] session {sid} stdout read error: {e}");
                                 break;
                             }
                         }
@@ -957,7 +957,7 @@ impl SessionRuntime {
                 .await
                 .is_err()
             {
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] session child not reaped within {} ms of its kill. SessionId: {sid}",
                     CHILD_REAP_TIMEOUT.as_millis()
                 );
@@ -973,7 +973,7 @@ impl SessionRuntime {
                 })
                 .is_err()
             {
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] relay core gone; session end not reported. SessionId: {sid}"
                 );
             }
@@ -1063,7 +1063,7 @@ impl SessionRuntime {
                             let msg = format!(
                                 "session writer closed; prompt dropped for {session_id}"
                             );
-                            eprintln!(
+                            crate::relay_log!(
                                 "[astrolabe-relay] session writer closed; command dropped. SessionId: {session_id}"
                             );
                             return Err(msg);
@@ -1075,7 +1075,7 @@ impl SessionRuntime {
                             let msg = format!(
                                 "session writer closed; prompt dropped for {session_id}"
                             );
-                            eprintln!(
+                            crate::relay_log!(
                                 "[astrolabe-relay] session writer closed; command dropped. SessionId: {session_id}"
                             );
                             return Err(msg);
@@ -1084,7 +1084,7 @@ impl SessionRuntime {
                     }
                     Err(e) => {
                         let msg = format!("failed to spawn session {session_id}: {e}");
-                        eprintln!("[astrolabe-relay] {msg}");
+                        crate::relay_log!("[astrolabe-relay] {msg}");
                         let err_ev = RelayEvent::TurnDelta {
                             session_id: session_id.clone(),
                             message_id: "relay-spawn-error".into(),
@@ -1109,7 +1109,7 @@ impl SessionRuntime {
                         .send(QueuedLine::fire_and_forget(encoded))
                         .is_err()
                 {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] session writer closed; abort dropped. SessionId: {session_id}"
                     );
                 }
@@ -1119,7 +1119,7 @@ impl SessionRuntime {
                 session_id, model, ..
             } => {
                 if let Err(e) = crate::start_policy::check_model(Some(model)) {
-                    eprintln!("[astrolabe-relay] set_model refused. SessionId: {session_id}, Reason: {e}");
+                    crate::relay_log!("[astrolabe-relay] set_model refused. SessionId: {session_id}, Reason: {e}");
                     return Err(e);
                 }
                 let harness = Self::infer_harness(session_id);
@@ -1133,7 +1133,7 @@ impl SessionRuntime {
             ClientCommand::SetPermissionMode { session_id, mode } => {
                 let harness = Self::infer_harness(session_id);
                 if let Err(e) = crate::start_policy::check_permission_mode(harness, Some(mode)) {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] set_permission_mode refused. SessionId: {session_id}, Reason: {e}"
                     );
                     return Err(e);

@@ -43,6 +43,34 @@ fn without_userinfo(url: &str) -> String {
     }
 }
 
+/// The accessibility label of the header's address slot (CAM-2562): the
+/// host alone, lowercased, as written (an IDN shows as the url carries it),
+/// with no userinfo, port, path, query or fragment, so an Accessibility
+/// client (VoiceOver and any other reader of the tree) never gets the whole
+/// address the screen shows. A url that is not `http`/`https` with a host
+/// gets its scheme's name (`about`, `file`, `data`, ...), never the rest; a
+/// url with no scheme gets `address`.
+pub fn a11y_host_label(url: &str) -> String {
+    let Some(scheme) = url.split_once(':').map(|(s, _)| s).filter(|s| {
+        let mut chars = s.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+    }) else {
+        return "address".to_owned();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let host = match super::url_authority(url) {
+        Some((_, authority)) if scheme == "http" || scheme == "https" => {
+            // An IPv6 literal keeps its brackets; a port after either goes.
+            match authority.strip_prefix('[') {
+                Some(v6) => v6.split_once(']').map(|(ip, _)| format!("[{ip}]")).unwrap_or_default(),
+                None => authority.split(':').next().unwrap_or_default().to_owned(),
+            }
+        }
+        _ => String::new(),
+    };
+    if host.is_empty() { super::log_escaped(&scheme) } else { super::log_escaped(&host.to_lowercase()) }
+}
+
 /// The text the header paints for `url` now: the host while a shot renders,
 /// else [`address_text`]. The paint closure calls only this.
 pub fn painted_text(url: &str) -> String {
@@ -199,6 +227,56 @@ mod tests {
         let r = std::panic::catch_unwind(|| shot_with(|_| panic!("render panicked")));
         assert!(r.is_err());
         assert!(!FOR_SHOT.get(), "the flag outlived a panic");
+    }
+
+    /// CAM-2562: the address slot's accessibility label is the host only.
+    #[test]
+    fn a11y_label_is_the_host_only() {
+        assert_eq!(a11y_host_label("https://example.test/a/b?q=1#f"), "example.test");
+        assert_eq!(a11y_host_label("HTTPS://Example.TEST/X"), "example.test");
+        assert_eq!(a11y_host_label("http://me:MADEUPPASS@a.test:8443/x"), "a.test");
+        assert_eq!(a11y_host_label("http://127.0.0.1:8765/x.html"), "127.0.0.1");
+        assert_eq!(a11y_host_label("http://[::1]:8080/MADEUPPATHTOKEN0001"), "[::1]");
+        assert_eq!(a11y_host_label("https://xn--bcher-kva.test/p"), "xn--bcher-kva.test");
+        assert_eq!(a11y_host_label("https://Bücher.test/p"), "bücher.test");
+        // Not http(s): the scheme's name, never what follows.
+        assert_eq!(a11y_host_label("about:blank"), "about");
+        assert_eq!(a11y_host_label("file:///Users/me/MADEUPPATHTOKEN0001.html"), "file");
+        assert_eq!(a11y_host_label("data:text/plain,MADEUPPATHTOKEN0001"), "data");
+        assert_eq!(a11y_host_label("blob:https://a.test/MADEUP"), "blob");
+        assert_eq!(a11y_host_label("ftp://me:pw@a.test:21/x"), "ftp");
+        assert_eq!(a11y_host_label("http:///MADEUPPATHTOKEN0001"), "http");
+        assert_eq!(a11y_host_label("a.test/MADEUPPATHTOKEN0001"), "address");
+        assert_eq!(a11y_host_label(""), "address");
+    }
+
+    /// CAM-2562: whatever the url, the label carries no path, query,
+    /// fragment, userinfo or port.
+    #[test]
+    fn a11y_label_never_carries_more_than_the_host() {
+        let urls = [
+            "https://MADEUPUSER:MADEUPPASS@a.test:4433/MADEUPPATH?MADEUPQUERY=1#MADEUPFRAG",
+            "http://MADEUPUSER@a.test/MADEUPPATH",
+            "https://a.test/MADEUPPATH@b.test?MADEUPQUERY#MADEUPFRAG",
+            "https://a.test?MADEUPQUERY=x",
+            "https://a.test#MADEUPFRAG",
+            r"https://a.test\MADEUPPATH@b.test",
+            "https://b.test#@MADEUPFRAG.test",
+            "http://[::1]:4433/MADEUPPATH?MADEUPQUERY",
+            "http://MADEUPUSER:MADEUPPASS@[::1]:4433/",
+            "file:///MADEUPPATH?MADEUPQUERY#MADEUPFRAG",
+            "data:text/html,MADEUPPATH?MADEUPQUERY#MADEUPFRAG",
+            "about:blank?MADEUPQUERY#MADEUPFRAG",
+            "javascript:MADEUPPATH",
+            "mailto:MADEUPUSER@a.test?MADEUPQUERY",
+        ];
+        for url in urls {
+            let label = a11y_host_label(url);
+            for secret in ["MADEUP", "4433", "/", "?", "#", "@", "\\"] {
+                assert!(!label.contains(secret), "{url} -> {label} carries {secret}");
+            }
+            assert!(!label.trim_end_matches(']').contains("]:"), "{url} -> {label} carries a port");
+        }
     }
 
     /// T0 correction 3: every address on screen must repaint for the shot.

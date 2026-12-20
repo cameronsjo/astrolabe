@@ -120,7 +120,7 @@ are shared as folders (herdr.dev/layouts, herdr.dev/mods), each with a
 | I want to… | Tier | Notes |
 |---|---|---|
 | Open any web page in a pane or block | Easy | `browser.open {url, place, profile}`. Separate `person` and `agent` profiles. |
-| A chromeless page for our own local app | Easy | `chrome: "none"`, only for `http://127.0.0.1:<port>/session/*` or `/doc/*`. |
+| A chromeless page for our own local app | Some work | Refused until a shipped surface needs one (CAM-2564): it then needs a trust check beyond the URL's shape. Never with the person profile. |
 | Let a coding agent drive a page | Easy | `agent-browser`, after the person clicks Allow in the pane. |
 | Pages that talk to mods, or mods that run page JavaScript | Some work | Needs a Rust script-message bridge. Not built. Today they meet through a local server. |
 | React to a page's redirects after it loads | Some work | Needs a `WKNavigationDelegate` hook in Rust. Deferred from Astrolabe v1. |

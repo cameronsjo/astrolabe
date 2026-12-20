@@ -121,7 +121,7 @@ test("fork-mods.yml wires changes output to the full fork-mods matrix", () => {
   expect(MODS_YML).toContain("      RUN: ${{ github.event_name == 'push' || needs.changes.outputs.run != 'false' }}\n");
   const steps = MODS_YML.split("  fork-mods:\n")[1].split("\n    steps:\n")[1].split(/\n  \S/)[0]
     .split(/^      - /m).slice(1);
-  expect(steps.length).toBe(5);
+  expect(steps.length).toBe(6); // FORK(browser): the scripts/fork test-dependency install
   for (const step of steps) expect(step).toMatch(/^(if: env\.RUN [!=]= 'true'|.*\n\s+if: env\.RUN == 'true'\n)/s);
   expect(MODS_YML).toContain("os: [ubuntu-latest, windows-latest, macos-latest]");
 });
