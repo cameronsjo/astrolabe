@@ -11,6 +11,15 @@ use serde_json::Value;
 /// The converter, an arrow function taking the scope.
 const CONVERTER: &str = include_str!("markdown.js");
 
+/// The main scope's script: Defuddle on an inert copy of the page, our pass
+/// and final check, and `CONVERTER` as the fallback. `markdown-script.js` has
+/// three placeholders; `main_script` fills them, and the bun test
+/// (`scripts/fork/browser-markdown.test.ts`) fills them the same way.
+const MAIN_SCRIPT: &str = include_str!("markdown-script.js");
+const MAIN: &str = include_str!("markdown-main.js");
+/// Vendored by `scripts/fork/vendor-defuddle`; `defuddle/SOURCE.md` pins it.
+const DEFUDDLE: &str = include_str!("defuddle/index.full.js");
+
 /// What part of the page becomes markdown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
@@ -187,10 +196,19 @@ pub fn save(dir: &Path, title: &str, text: &str) -> Result<PathBuf, String> {
 /// The script body the engine runs (WebKit's `callAsyncJavaScript`): it
 /// answers a JSON string, as the engine's other isolated-world calls do.
 pub fn script(scope: Scope) -> String {
+    if scope == Scope::Main {
+        return main_script();
+    }
     format!(
         "try {{ const r = ({CONVERTER})({scope:?}); const d = new Date(); r.clipped = `${{d.getFullYear()}}-${{String(d.getMonth() + 1).padStart(2, \"0\")}}-${{String(d.getDate()).padStart(2, \"0\")}}`; return JSON.stringify(r); }} catch (e) {{ return JSON.stringify({{ error: String(e && e.message || e) }}); }}",
         scope = scope.name()
     )
+}
+
+/// The main scope's script. The bundle goes in last, so no placeholder is
+/// ever looked for inside it.
+fn main_script() -> String {
+    MAIN_SCRIPT.replacen("/*@MAIN@*/", MAIN, 1).replacen("/*@BUILTIN@*/", CONVERTER, 1).replacen("/*@DEFUDDLE@*/", DEFUDDLE, 1)
 }
 
 /// A converted page, ready for the clipboard or a file.
@@ -210,6 +228,10 @@ pub fn document(answer: Result<Value, String>, url: &str) -> Result<Converted, S
     let v = answer?;
     if let Some(e) = v.get("error").and_then(Value::as_str) {
         return Err(e.to_owned());
+    }
+    if let Some(via) = v.get("via").and_then(Value::as_str) {
+        let why = v.get("why").and_then(Value::as_str).unwrap_or("");
+        tracing::debug!("browser.markdown: converted via {} {}", super::log_safe(via), super::log_safe(why));
     }
     let body = v.get("markdown").and_then(Value::as_str).filter(|m| !m.trim().is_empty()).ok_or("the page has no text to convert")?;
     let title = v.get("title").and_then(Value::as_str).map(scalar).unwrap_or_default();
@@ -267,6 +289,38 @@ pub fn copied_note(c: &Converted) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn the_main_script_is_markdown_script_filled_with_the_three_files() {
+        let s = script(Scope::Main);
+        assert!(!s.contains("/*@MAIN@*/") && !s.contains("/*@BUILTIN@*/") && !s.contains("/*@DEFUDDLE@*/"));
+        assert!(s.contains(DEFUDDLE) && s.contains(MAIN) && s.contains(CONVERTER));
+        assert!(s.starts_with(&MAIN_SCRIPT[..MAIN_SCRIPT.find("/*@DEFUDDLE@*/").unwrap()]));
+        assert!(s.contains("return JSON.stringify(r);"));
+    }
+
+    #[test]
+    fn page_and_selection_scripts_carry_no_bundle() {
+        for scope in [Scope::Page, Scope::Selection] {
+            let s = script(scope);
+            assert!(!s.contains(MAIN) && s.len() < DEFUDDLE.len() / 10, "{scope:?}");
+        }
+    }
+
+    #[test]
+    fn the_vendored_bundle_hashes_to_source_md() {
+        let digest = Sha256::digest(DEFUDDLE.as_bytes());
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let source = include_str!("defuddle/SOURCE.md");
+        assert!(source.contains(&format!("| sha256 | `{hex}` |")), "index.full.js is {hex}; SOURCE.md pins another hash");
+    }
+
+    #[test]
+    fn a_debug_line_never_needs_the_via_fields() {
+        let answer = json!({ "title": "T", "markdown": "x", "via": "builtin", "why": "no article" });
+        assert_eq!(document(Ok(answer), "").unwrap().text, "---\ntitle: \"T\"\n---\n\nx\n");
+    }
 
     #[test]
     fn scope_defaults_to_main_and_refuses_others() {

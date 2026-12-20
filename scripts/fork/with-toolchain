@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# FORK(bootstrap): runs a command with the build toolchain CI pins
+# (scripts/fork/toolchain.sh): cargo on PATH, CI's Rust when rustup has it,
+# and ZIG set to CI's Zig. `just fork-build` and `just fork-test` wrap
+# upstream's `build` and `test` with it, so upstream's recipes stay untouched.
+#
+# Usage: scripts/fork/with-toolchain <command> [args...]
+# Exit: 2 when the toolchain is not found (the lookup names the fix), else the
+# command's own exit code.
+set -euo pipefail
+[ "$#" -gt 0 ] || { echo "usage: scripts/fork/with-toolchain <command> [args...]" >&2; exit 2; }
+# shellcheck source=scripts/fork/toolchain.sh
+. "$(dirname "${BASH_SOURCE[0]}")/toolchain.sh"
+herdr_toolchain_setup || exit 2
+exec "$@"

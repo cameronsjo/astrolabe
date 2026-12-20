@@ -1172,13 +1172,24 @@ impl AppWindow {
             "browser.navigate" | "browser.back" | "browser.forward" | "browser.reload" | "browser.devtools" | "browser.zoom" | "browser.viewport" | "browser.open_external" => {
                 // Zoom and viewport default to the focused browser (keys.json's `browser` keys name none).
                 let b = Self::owned(a, "browser").or_else(|| self.focused_browser()).unwrap_or_default();
+                // `quiet` (CAM-3202, navigate and devtools): checked before the command acts.
+                let quiet = match crate::browser::quiet_arg(name, a) {
+                    Ok(q) => q,
+                    Err(e) => {
+                        self.answer(Err(e));
+                        return true;
+                    }
+                };
+                // A socket caller can't silence devtools on a signed-in page.
+                let quiet = crate::browser::quiet_for(quiet, person, self.fork.browsers.agent_profile(&b));
                 let r = self.fork.browsers.command(name, &b, a);
                 if let Some(url) = r.as_ref().ok().and_then(|v| v.get("url")).and_then(Value::as_str) {
                     let url = url.to_owned();
                     self.save_browser_url(&b, &url);
                 }
-                // The engine's word for the person (WebKit: its inspector is Safari's).
-                if let Some(note) = r.as_ref().ok().and_then(|v| v.get("note")).and_then(Value::as_str) {
+                // The engine's word for the person (WebKit: its inspector is Safari's);
+                // a quiet caller still gets it in the reply.
+                if let Some(note) = r.as_ref().ok().filter(|_| !quiet).and_then(|v| v.get("note")).and_then(Value::as_str) {
                     let note = note.to_owned();
                     self.layout_notice("Web Inspector", &note, window, cx);
                 }

@@ -318,7 +318,14 @@ json.dump({"title": "Model check", "mode": "wait", "decisions": [
         {"id": "first", "label": "Answer A", "content": a},
         {"id": "second", "label": "Answer B", "content": b}]}]}, open(sys.argv[1], "w"))
 PY
+# Closing the first Decisions pane gives the compare card the room it had (narrow: one answer at a
+# time, in tabs); a tab of its own shows the wide layout (side by side).
+setup pane.close
 step decisions-compare pane.split "{\"direction\":\"right\",\"mod\":\"decisions\",\"props\":{\"dir\":\"$compare\",\"run\":\"ui-smoke\"}}"
+setup pane.close
+step decisions-compare-wide tab.new "{\"name\":\"compare\",\"mod\":\"decisions\",\"props\":{\"dir\":\"$compare\",\"run\":\"ui-smoke-wide\"}}"
+# Close it again, so later shots show the tabs they showed before.
+setup tab.close
 
 # A session opened in alpha that says its repo is beta moves into beta's project by itself
 # (auto-sort looks every 2 s). The same title in alpha means it never moved.

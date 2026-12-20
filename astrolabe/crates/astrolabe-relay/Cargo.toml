@@ -8,7 +8,8 @@ license.workspace = true
 # Compiles `ApproverPolicy::exact_for_tests`. Enabled only through the self dev-dependency
 # below, so release builds of the relay binary never contain it.
 test-approver-policy = []
-# Compiles the `PreSpawnBarrier` test seam in `relay.rs` and `SessionRuntime::notice_sender`;
+# Compiles the `PreSpawnBarrier` test seam in `relay.rs`, `SessionRuntime::notice_sender` and
+# `logline::capture` (keeps `relay_log!` lines for a test);
 # enabled the same way, never in release.
 test-seams = []
 

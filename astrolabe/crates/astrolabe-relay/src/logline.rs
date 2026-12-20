@@ -8,8 +8,48 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[macro_export]
 macro_rules! relay_log {
     ($($arg:tt)*) => {
-        eprintln!("{} {}", $crate::logline::log_time(), format_args!($($arg)*))
+        $crate::logline::emit(format_args!($($arg)*))
     };
+}
+
+/// Writes one [`relay_log!`] line to stderr. Under the test seam the line is also kept for a
+/// test that called [`capture::start`] on this thread.
+pub fn emit(args: std::fmt::Arguments<'_>) {
+    let line = format!("{} {args}", log_time());
+    #[cfg(any(test, feature = "test-seams"))]
+    capture::push(&line);
+    eprintln!("{line}");
+}
+
+/// Test seam: keeps the lines [`relay_log!`] writes on the current thread, so a test can read
+/// what a real call site logged. Per thread, so tests running in parallel see only their own
+/// lines; a `#[tokio::test]` runs its tasks on the test thread. Compiled only with
+/// `cfg(test)` or the `test-seams` feature, never in release.
+#[cfg(any(test, feature = "test-seams"))]
+pub mod capture {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static LINES: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    }
+
+    /// Starts keeping this thread's log lines, dropping any kept before.
+    pub fn start() {
+        LINES.with(|l| *l.borrow_mut() = Some(Vec::new()));
+    }
+
+    /// Stops keeping and returns the lines kept since [`start`].
+    pub fn take() -> Vec<String> {
+        LINES.with(|l| l.borrow_mut().take()).unwrap_or_default()
+    }
+
+    pub(super) fn push(line: &str) {
+        LINES.with(|l| {
+            if let Some(lines) = l.borrow_mut().as_mut() {
+                lines.push(line.to_string());
+            }
+        });
+    }
 }
 
 /// The current time as RFC 3339 UTC with milliseconds.
