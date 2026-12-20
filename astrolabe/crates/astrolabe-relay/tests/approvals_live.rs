@@ -1408,11 +1408,13 @@ async fn a_hook_line_that_is_not_utf8_is_answered_no_decision() {
 fn frame_builder_matches_captured_answers() {
     use astrolabe_protocol::{ApprovalKind, ApprovalOption, HarnessKind};
     let opt = |id: &str| ApprovalOption {
+        allow: false,
         id: id.into(),
         label: id.into(),
         scope: None,
     };
     let labeled = |id: &str, label: &str| ApprovalOption {
+        allow: false,
         id: id.into(),
         label: label.into(),
         scope: None,

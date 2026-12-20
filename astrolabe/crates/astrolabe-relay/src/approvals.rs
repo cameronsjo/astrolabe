@@ -96,6 +96,12 @@ impl Decision {
     }
 }
 
+/// The allow rule for an item with no harness binding (egress and hook items): an option the
+/// relay listed on `item`, other than `deny`.
+pub fn unbound_option_allows(item: &NeedsYouItem, option_id: &str) -> bool {
+    option_id != "deny" && item.options.iter().any(|o| o.id == option_id)
+}
+
 /// Builds the stdin line that answers `binding` with `option_id`. An option id outside
 /// `allow_option_ids` (including `cancel`, `deny`, the empty string, or an unknown id)
 /// produces the deny frame. Scope is always once: the relay grants nothing wider.
@@ -285,6 +291,17 @@ pub struct PendingApproval {
 }
 
 impl PendingApproval {
+    /// Whether the relay answers `option_id` on this item as allow. Every answer path uses
+    /// this rule ([`approval_response_frame`] through the binding, and the egress and hook
+    /// responses through [`unbound_option_allows`]), and `state.json` publishes it per
+    /// option as `allow`.
+    pub fn option_allows(&self, option_id: &str) -> bool {
+        match &self.binding {
+            Some(b) => b.allow_option_ids.iter().any(|a| a == option_id),
+            None => unbound_option_allows(&self.item, option_id),
+        }
+    }
+
     /// How an end with no operator choice (expiry, exit, hang-up, shutdown) is recorded:
     /// deny, except for a hook item, whose hook is answered "no decision".
     pub fn unchosen(&self) -> Decision {
@@ -471,6 +488,9 @@ impl ApprovalQueue {
                 let remaining = p.awake_ttl.saturating_sub(elapsed).as_millis() as u64;
                 let mut item = p.item.clone();
                 item.remaining_awake_ms = remaining;
+                for option in &mut item.options {
+                    option.allow = p.option_allows(&option.id);
+                }
                 item
             })
             .collect();
@@ -486,6 +506,7 @@ impl ApprovalQueue {
             sessions: BTreeMap::new(),
             shown_versions: SHOWN_VERSIONS.to_vec(),
             deny_reason: true,
+            option_allow: true,
         }
     }
 }
@@ -512,6 +533,7 @@ mod tests {
 
     fn opt(id: &str) -> ApprovalOption {
         ApprovalOption {
+            allow: false,
             id: id.into(),
             label: id.into(),
             scope: None,
@@ -520,6 +542,7 @@ mod tests {
 
     fn labeled(id: &str, label: &str) -> ApprovalOption {
         ApprovalOption {
+            allow: false,
             id: id.into(),
             label: label.into(),
             scope: None,
@@ -586,6 +609,118 @@ mod tests {
 
     fn parse(line: &str) -> Value {
         serde_json::from_str(line).expect("frame is JSON")
+    }
+
+    /// `state.json`'s per-option `allow` is exactly the set each answer path resolves as
+    /// allow, for every item the relay builds: every bound (harness, kind) pair, an egress
+    /// ask and a hook item (old cameronsjo/astrolabe#16).
+    #[test]
+    fn published_allow_flags_match_what_each_answer_path_allows() {
+        let mut q = ApprovalQueue::default();
+        let now = Instant::now();
+        let ttl = Duration::from_secs(60);
+        let kinds = [
+            ApprovalKind::Tool,
+            ApprovalKind::PiConfirm,
+            ApprovalKind::PiSelect,
+            ApprovalKind::TerminalApproval,
+            ApprovalKind::Egress,
+            ApprovalKind::UrlOpen,
+            ApprovalKind::Factory,
+        ];
+        let options = vec![
+            opt("allow"),
+            opt("deny"),
+            opt("confirm"),
+            opt("cancel"),
+            opt("opt-0"),
+        ];
+        let mut bindings = Vec::new();
+        for (n, harness) in [HarnessKind::ClaudeCode, HarnessKind::Pi].into_iter().enumerate() {
+            for (k, kind) in kinds.into_iter().enumerate() {
+                let mut item = sample_item();
+                item.harness = harness.into();
+                item.kind = kind;
+                item.options = options.clone();
+                let b = ApprovalBinding::new(
+                    "s",
+                    harness,
+                    1,
+                    &format!("r{n}-{k}"),
+                    kind,
+                    &options,
+                    None,
+                );
+                bindings.push(b.clone());
+                q.enqueue(item, Some(b), ttl, now).unwrap();
+            }
+        }
+        let egress = astrolabe_protocol::EgressRequest {
+            req_id: "e1".into(),
+            session_id: "pi-1".into(),
+            space_id: "s1".into(),
+            hostname: "example.com".into(),
+            port: 443,
+            process: "curl".into(),
+            thread_child: false,
+        };
+        let (eg_item, _) = crate::egress::egress_request_to_needs_you(&egress, Some("pi-1"));
+        q.enqueue(eg_item, None, ttl, now).unwrap();
+        let hook_req: astrolabe_protocol::HookRequest = serde_json::from_value(json!({
+            "reqId": "h1", "harness": "claude", "toolName": "Bash",
+            "toolInput": {"command": "true"}, "cwd": "/w", "agentSessionId": "a1",
+            "transcriptTail": []
+        }))
+        .unwrap();
+        let requester = astrolabe_protocol::HookRequester {
+            pid: 10,
+            parent_pid: None,
+            exe: None,
+            parent_exe: None,
+            agent_session_id: "a1".into(),
+            agent_type: None,
+            terminal_claim: None,
+        };
+        q.enqueue(
+            crate::hook::hook_request_to_needs_you(&hook_req, requester),
+            None,
+            ttl,
+            now,
+        )
+        .unwrap();
+
+        let snap = q.snapshot(1, 1, now);
+        assert!(snap.option_allow);
+        let mut seen_allow = 0;
+        for item in &snap.needs_you {
+            let p = q.get(&item.id).unwrap();
+            for o in &item.options {
+                let answered = match (&p.binding, item.id.split('_').next()) {
+                    (Some(b), _) => approval_response_frame(b, &o.id).1,
+                    (None, Some("eg")) => {
+                        crate::egress::egress_operator_response(&p.item, "e1", Some(&o.id)).1
+                    }
+                    (None, Some("hk")) => {
+                        crate::hook::hook_operator_response(&p.item, "h1", "", Some(&o.id), None)
+                            .1
+                    }
+                    other => panic!("unexpected item {other:?}"),
+                };
+                assert_eq!(
+                    o.allow,
+                    answered == Decision::Allow,
+                    "{} {:?} {:?} option {}",
+                    item.id,
+                    item.harness,
+                    item.kind,
+                    o.id
+                );
+                seen_allow += usize::from(o.allow);
+            }
+        }
+        // Not vacuous: some options allow and most do not (every unsupported pair denies).
+        let total: usize = snap.needs_you.iter().map(|i| i.options.len()).sum();
+        assert!(seen_allow > 0 && seen_allow < total, "{seen_allow} of {total}");
     }
 
     #[test]
@@ -761,11 +896,13 @@ mod tests {
         let mut item = sample_item();
         item.options = vec![
             ApprovalOption {
+                allow: false,
                 id: "confirm".into(),
                 label: "Confirm".into(),
                 scope: None,
             },
             ApprovalOption {
+                allow: false,
                 id: "cancel".into(),
                 label: "Cancel".into(),
                 scope: None,

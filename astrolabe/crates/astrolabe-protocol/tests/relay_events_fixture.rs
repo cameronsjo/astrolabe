@@ -156,7 +156,7 @@ fn samples() -> Vec<RelayEvent> {
             kind: ApprovalKind::Tool,
             title: s("Run Bash?"),
             detail: s("ls"),
-            options: vec![ApprovalOption { id: s("allow"), label: s("Allow"), scope: Some(ApprovalScope::Once) }],
+            options: vec![ApprovalOption { id: s("allow"), label: s("Allow"), scope: Some(ApprovalScope::Once), allow: false }],
             awake_ttl_ms: 60000,
             provenance: ApprovalProvenance {
                 space_id: s("demo"),

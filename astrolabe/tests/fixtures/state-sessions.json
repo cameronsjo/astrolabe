@@ -5,6 +5,7 @@
   "pendingCount": 1,
   "shownVersions": [2, 3],
   "denyReason": true,
+  "optionAllow": true,
   "needsYou": [
     {
       "id": "eg_1f00aa11bb22cc33dd",
@@ -17,7 +18,7 @@
       "title": "Blocked: crates.io:443",
       "detail": "cargo",
       "options": [
-        { "id": "once", "label": "Allow once", "scope": "once" },
+        { "id": "once", "label": "Allow once", "scope": "once", "allow": true },
         { "id": "deny", "label": "Deny" }
       ],
       "remainingAwakeMs": 3599000
