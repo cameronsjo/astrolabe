@@ -3535,8 +3535,10 @@ mod tests {
             .iter()
             .find(|l| l.contains("egress hostname over"))
             .unwrap_or_else(|| panic!("the call site logged nothing: {lines:?}"));
+        // The peer of a socketpair is this process, so PeerPid is `Some(<own pid>)` where
+        // the platform reads peer pids (macOS, Linux) and `None` elsewhere; only the id is pinned.
         assert!(
-            line.ends_with(r"ReqId: r1\n[astrolabe-relay] forged\u{1b}[31m, PeerPid: None"),
+            line.contains(r"ReqId: r1\n[astrolabe-relay] forged\u{1b}[31m, PeerPid: "),
             "{line:?}"
         );
         assert!(!line.contains(['\n', '\u{1b}']), "{line:?}");
