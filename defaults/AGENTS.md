@@ -639,7 +639,9 @@ A floating block sits over its node, `edge` (`top`, `right`, `bottom`,
 `left`) and `align` along it (`start`, `center`, `end`), 12 px in. It sizes
 to its content (render nothing to hide it). People drag it anywhere; on
 release it springs to the nearest edge and third, and Herdr saves the new
-spot. Clicks and hovers on it never reach what's underneath.
+spot. Clicks and hovers on it never reach what's underneath. As in a
+block, an input clicked in it keeps the keyboard; after a drag the
+keyboard goes back to the pane.
 
 `peek` (side edges only) makes it a drawer: only that many px next to the
 edge show until it's hovered, then the rest slides out; it slides back a
@@ -915,16 +917,16 @@ The main ones:
 - Browsers (macOS builds with the `browser` feature; elsewhere a placeholder):
   `browser.open {url, place?, pane?, profile?, chrome?}` (place `"right"` default, `"down"`, `"tab"`;
   chrome `"full"`; `"none"` (chromeless) is refused until a shipped surface needs it, and always with the person profile, and a saved block asking for it opens with full chrome;
-  says `{browser, pane}`), `browser.navigate {browser, url}`, `browser.back {browser}`,
+  says `{browser, pane}`), `browser.navigate {browser, url, quiet?}`, `browser.back {browser}`,
   `browser.forward {browser}`, `browser.reload {browser}`, `browser.close {browser}`,
   `browser.open_external {browser?}` (the page in the default web browser; http and https only),
   `browser.copy_url` (the focused browser's whole page address to the clipboard; only from its key, `cmd-shift-c` while a page has the keyboard, or the palette; the control socket and another mod's plain `run()` are refused, a guard against accidents, not against a mod that replaces a shared builtin: `docs/browser-prototype.md`, the copy's R3),
   `browser.agent_browser_setup` (adds Herdr's provider to `~/.agent-browser/config.json`; a terminal
   older than this Herdr then runs `agent-browser -p herdr --session herdr-$HC_TERMINAL_ID …`),
-  `browser.devtools {browser, open?}`, `browser.zoom {step?: "in"|"out"|"reset", level?: 25-500,
+  `browser.devtools {browser, open?, quiet?}`, `browser.zoom {step?: "in"|"out"|"reset", level?: 25-500,
   browser?}` (percent, Chromium's steps; kept per host on CEF, per pane on WebKit), `browser.viewport {preset?: "phone"|"tablet"|"fit",
   width?, height?, mobile?, browser?}` (responsive size; zoom and viewport default to the focused
-  browser; an agent's own Emulation override replaces it, last one wins), `browser.find {pane?, browser?, query?, backwards?, case_sensitive?, clear?}` (native find-in-page on WebKit; opens the inline `Cmd+F` find bar on person-profile panes when called with no `query` or `clear`, or searches/clears selection directly), `browser.extension_action {pane?, browser?, extension?}` (invoke a loaded WebExtension's toolbar action and open its native popover on a person-profile WebKit pane; refused on agent-profile panes), `browser.print {pane?, browser?}` (open the native macOS print dialog on a person-profile WebKit pane, bound to `Cmd+P`; refused on agent-profile panes and unsupported on CEF), `browser.markdown {pane?, browser?, scope?: "main"|"page"|"selection", to?: "copy"|"file"|"doc"|"agent", project?, grant?, shown?}` (the page as markdown with title, address and date front matter on WebKit, with a toast: `copy`, the default, to the clipboard; `file` to a new file in `browser.clips_folder`; `doc` that file opened in the Doc pane; `agent` that file handed to a new agent in a projects.json project, with the menu row's `project`, `grant` and `shown`, refused on the control socket; `main`, the default scope, drops nav, footers and ads; `Cmd+Shift+M` copies, and the bar's markdown button opens a menu with all four; the control socket converts only agent-profile pages, a guard against accidents: a mod's `run()` counts as the person's). `herdr-app ls` and `browsers()` list them
+  browser; an agent's own Emulation override replaces it, last one wins), `browser.find {pane?, browser?, query?, backwards?, case_sensitive?, clear?}` (native find-in-page on WebKit; opens the inline `Cmd+F` find bar on person-profile panes when called with no `query` or `clear`, or searches/clears selection directly), `browser.extension_action {pane?, browser?, extension?}` (invoke a loaded WebExtension's toolbar action and open its native popover on a person-profile WebKit pane; refused on agent-profile panes), `browser.print {pane?, browser?}` (open the native macOS print dialog on a person-profile WebKit pane, bound to `Cmd+P`; refused on agent-profile panes and unsupported on CEF), `browser.markdown {pane?, browser?, scope?: "main"|"page"|"selection", to?: "copy"|"file"|"doc"|"agent", project?, grant?, shown?, quiet?}` (the page as markdown with title, address and date front matter on WebKit, with a toast: `copy`, the default, to the clipboard; `file` to a new file in `browser.clips_folder`; `doc` that file opened in the Doc pane; `agent` that file handed to a new agent in a projects.json project, with the menu row's `project`, `grant` and `shown`, refused on the control socket; `main`, the default scope, drops nav, footers and ads; `Cmd+Shift+M` copies, and the bar's markdown button opens a menu with all four; the control socket converts only agent-profile pages, a guard against accidents: a mod's `run()` counts as the person's). `quiet: true` on `browser.markdown`, `browser.devtools` or `browser.navigate` skips that action's success toast, for a batch run; errors, permission and agent-access prompts still show, and the control socket can't silence `browser.devtools` on a person-profile page. `herdr-app ls` and `browsers()` list them
   (with `zoom` and `viewport`);
   a pane's `browser` names its page. Click a page to type in it; global keys still work.
   Pages are http, https or about:blank. `profile: "agent"` opens a separate
@@ -975,9 +977,10 @@ The main ones:
   the welcome screen and the failed New space toast. If a remote machine was rebuilt
   or replaced and a different core answers there, its sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
-  Other unreachable machines don't offer this. On the astrolabe layout, which has no
-  spaces list, the footer's machines menu shows each machine's state, the login command
-  with Copy, and Connect. <!-- FORK(astrolabe) -->
+  Other unreachable machines don't offer this. A failed pairing stays retryable
+  until its core connects again under any name, or its × dismisses it. On the astrolabe
+  layout, which has no spaces list, the footer's machines menu shows each machine's state,
+  the login command with Copy, and Connect. <!-- FORK(astrolabe) -->
   Settings > Your herd keeps the section id "machines". It shows herd status,
   machines, and outbound-only members under Other devices. Those devices stay
   out of the sidebar and machine pickers. When an SSH entry shadows a herd
@@ -1397,8 +1400,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   selected row (or Backspace), pressed twice, ends it with `terminal.kill`. No keys are bound by default.
 <!-- FORK(tab-batch): moving several tabs at once. -->
 - Move several tabs: in the astrolabe sidebar, ⌘-click rows (⇧-click for a run) and right-click
-  one for Move to new space… or Move to space… (`astrolabe-tab-batch`); each row moves its whole
-  tab. The picked tab ids are in shared `astrolabe.picked`.
+  one for Move to new space…, Move to space…, Put away, Dismiss errors or Close (`astrolabe-tab-batch`);
+  each row stands for its whole tab. The picked tab ids are in shared `astrolabe.picked`.
 <!-- FORK(astrolabe-capture): the Capture box, in one block. -->
 - Capture a thought: `mod.open:astrolabe-capture` (`cmd-shift-k` on macOS, `ctrl-shift-i`
   elsewhere, in a new or unedited `keys.json`; also in the palette) opens a box that files one
@@ -1800,7 +1803,11 @@ All of it is in `herdr.d.ts`. In short:
 
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
 Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`,
-`import * as fs from "fs/promises"` (read in home, write under `~/.config/herdr-app`).
+`import * as fs from "fs/promises"`. `fs` reads under `home()` and, in WSL mode,
+also under the Windows user folder. It writes under `appHome()`. During
+`herdr-app check`, `fs` reads only the mod folder and its private store and writes
+only to that store. For other paths, use `readTextFile`, `writeTextFile` or
+`exec` from `"herdr"`.
 
 ## herdr-core (`hc`)
 

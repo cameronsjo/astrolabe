@@ -238,12 +238,13 @@ Open a web page (http, https or about:blank) in a browser pane (macOS builds wit
 
 ## `browser.navigate`
 
-Show another page in a browser (an id from `herdr-app ls`).
+Show another page in a browser (an id from `herdr-app ls`). quiet: accepted so a batch run can pass it to every browser command; navigating shows no toast.
 
 | Argument | Required |
 |---|---|
 | `browser` | yes |
 | `url` | yes |
+| `quiet` | no |
 
 ## `browser.back`
 
@@ -299,12 +300,13 @@ No arguments.
 
 ## `browser.devtools`
 
-Open or close a browser's web inspector (no open: toggle): Chromium's DevTools window on the CEF engine; on the WebKit engine the page becomes inspectable from Safari's Develop menu.
+Open or close a browser's web inspector (no open: toggle): Chromium's DevTools window on the CEF engine; on the WebKit engine the page becomes inspectable from Safari's Develop menu, and a toast says so (quiet true: only the reply's note).
 
 | Argument | Required |
 |---|---|
 | `browser` | yes |
 | `open` | no |
+| `quiet` | no |
 
 ## `browser.zoom`
 
@@ -362,7 +364,7 @@ Open the macOS print dialog for a person-profile WebKit browser pane (unsupporte
 
 ## `browser.markdown`
 
-A browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". to "copy" (default: the clipboard), "file" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips), "doc" (that file, opened in the Doc pane beside the page) or "agent" (that file, handed to a new agent in a projects.json project: `project`, `grant` and `shown` as the markdown menu's project row gives them; astrolabe-projects starts it; never on the control socket). A toast says how many words. The control socket converts only agent-profile (test) pages.
+A browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". to "copy" (default: the clipboard), "file" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips), "doc" (that file, opened in the Doc pane beside the page) or "agent" (that file, handed to a new agent in a projects.json project: `project`, `grant` and `shown` as the markdown menu's project row gives them; astrolabe-projects starts it; never on the control socket). A toast says how many words; quiet true skips it for a batch run (an error still shows). The control socket converts only agent-profile (test) pages.
 
 | Argument | Required |
 |---|---|
@@ -373,6 +375,7 @@ A browser's page as markdown, with front matter (title, address, date), on the W
 | `project` | no |
 | `grant` | no |
 | `shown` | no |
+| `quiet` | no |
 
 ## `browser.agent_access`
 

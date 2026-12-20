@@ -847,6 +847,32 @@ pub fn notification_may_run(command: &str) -> bool {
     mod_may_run(&caller, command).is_ok()
 }
 
+/// A browser command's `quiet` (CAM-3202): true when the caller (an agent's
+/// batch run, say) asks that the action not announce itself with a success
+/// toast. Absent or null is false; anything but a boolean is refused.
+pub fn quiet_arg(command: &str, args: &serde_json::Value) -> Result<bool, String> {
+    match args.get("quiet") {
+        None | Some(serde_json::Value::Null) => Ok(false),
+        Some(serde_json::Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("{command}: quiet must be a boolean")),
+    }
+}
+
+/// Whether a caller's `quiet` holds on this page: a control-socket caller
+/// can't silence a signed-in (person-profile) page's toasts, because the
+/// Web Inspector note is the person's only sign the page is inspectable.
+pub fn quiet_for(quiet: bool, person: bool, agent_profile: bool) -> bool {
+    quiet && (person || agent_profile)
+}
+
+/// The toast an action shows, `(title, body, is_error)`, after a caller's
+/// `quiet`: it drops only success and info notes. An error always shows, so
+/// a quiet batch run still hears what went wrong.
+#[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
+pub fn announced(quiet: bool, notice: Option<(String, String, bool)>) -> Option<(String, String, bool)> {
+    notice.filter(|(_, _, error)| *error || !quiet)
+}
+
 #[cfg(test)]
 mod notification_gate_tests {
     #[test]
@@ -1018,7 +1044,40 @@ pub const AVAILABLE: bool = cfg!(all(target_os = "macos", feature = "browser-pan
 
 #[cfg(test)]
 mod tests {
-    use super::{Hand, Responder, Source, access_line, copy_url, hand, keyboard_page, mod_may_run, log_escaped, log_safe, may_focus, mirror_url, public_title, public_title_after, public_url, url_title_cut};
+    use super::{Hand, Responder, Source, access_line, announced, quiet_arg, quiet_for, copy_url, hand, keyboard_page, mod_may_run, log_escaped, log_safe, may_focus, mirror_url, public_title, public_title_after, public_url, url_title_cut};
+
+    #[test]
+    fn quiet_is_a_boolean_and_off_by_default() {
+        use serde_json::json;
+        assert_eq!(quiet_arg("browser.markdown", &serde_json::Value::Null), Ok(false));
+        assert_eq!(quiet_arg("browser.markdown", &json!({ "to": "file" })), Ok(false));
+        assert_eq!(quiet_arg("browser.markdown", &json!({ "quiet": null })), Ok(false));
+        assert_eq!(quiet_arg("browser.markdown", &json!({ "quiet": true })), Ok(true));
+        assert_eq!(quiet_arg("browser.markdown", &json!({ "quiet": false })), Ok(false));
+        // `--quiet yes` reaches the command as a string: refused, not read as false.
+        assert_eq!(quiet_arg("browser.navigate", &json!({ "quiet": "yes" })), Err("browser.navigate: quiet must be a boolean".to_owned()));
+        assert!(quiet_arg("browser.devtools", &json!({ "quiet": 1 })).is_err());
+    }
+
+    #[test]
+    fn socket_quiet_holds_only_on_agent_profile_pages() {
+        assert!(quiet_for(true, true, false), "the person can quiet any page");
+        assert!(quiet_for(true, true, true));
+        assert!(quiet_for(true, false, true), "the socket can quiet a test-profile page");
+        assert!(!quiet_for(true, false, false), "the socket can't quiet a signed-in page");
+        assert!(!quiet_for(false, true, true), "no quiet asked, none given");
+    }
+
+    #[test]
+    fn quiet_drops_only_success_toasts() {
+        let note = || Some(("Saved to clips".to_owned(), "page.md · 1240 words".to_owned(), false));
+        let error = || Some(("Couldn't save as markdown".to_owned(), "the page has no text to convert".to_owned(), true));
+        assert_eq!(announced(false, note()), note(), "without quiet the note shows");
+        assert_eq!(announced(true, note()), None, "quiet drops the success note");
+        assert_eq!(announced(true, error()), error(), "an error shows even when quiet");
+        assert_eq!(announced(false, error()), error());
+        assert_eq!(announced(true, None), None);
+    }
 
     #[test]
     fn public_urls_go_out_as_scheme_and_host() {

@@ -346,6 +346,19 @@ herdr-app do browser.open_external --browser b1
 herdr-app do browser.close --browser b2
 ```
 
+An agent's batch run (hundreds of pages) can pass `--quiet true` to
+`browser.markdown`, `browser.devtools` and `browser.navigate` so the actions
+it started don't each post a toast: it skips only the success toast (the
+markdown word count, WebKit's Web Inspector note), and the reply still says
+what happened. Errors, permission dialogs and the agent-access prompt always
+show. `browser.navigate` shows no toast; it takes `quiet` so a loop can pass
+the same flags to every browser command.
+
+```sh
+herdr-app do browser.navigate --browser b1 --url https://example.com/ --quiet true
+herdr-app do browser.markdown --browser b1 --to file --quiet true
+```
+
 `scripts/browser-test-page.html` has what to try by hand: typing with dead
 keys and an IME, a `<select>`, a long list to scroll, a right-click menu and
 a new-window link.

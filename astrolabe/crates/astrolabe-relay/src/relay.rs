@@ -142,9 +142,10 @@ pub struct RelayState {
     /// Test seam: see [`PreSpawnBarrier`]. Absent from release builds.
     #[cfg(any(test, feature = "test-seams"))]
     pub pre_spawn_barrier: Option<PreSpawnBarrier>,
-    /// Test seam: stops `session_new` after its child is spawned and before it marks the
-    /// session spawned, so a test can land the child's own report first. Same `reached` /
-    /// `release` handshake as [`PreSpawnBarrier`]. Absent from release builds.
+    /// Test seam: stops `session_new` and the eager respawn of `handoff_to_ui` after the
+    /// child is spawned and before the session is marked spawned, so a test can land the
+    /// child's own report first. Same `reached` / `release` handshake as
+    /// [`PreSpawnBarrier`]. Absent from release builds.
     #[cfg(any(test, feature = "test-seams"))]
     pub post_spawn_barrier: Option<PreSpawnBarrier>,
 }
@@ -163,6 +164,16 @@ pub struct PreSpawnBarrier {
 }
 
 pub type SharedRelay = Arc<Mutex<RelayState>>;
+
+/// Waits at [`RelayState::post_spawn_barrier`], when a test set one.
+#[cfg(any(test, feature = "test-seams"))]
+async fn post_spawn_barrier(state: &SharedRelay) {
+    let barrier = lock(state).post_spawn_barrier.clone();
+    if let Some(b) = barrier {
+        b.reached.notify_one();
+        b.release.notified().await;
+    }
+}
 
 pub struct RelayHandles {
     pub state: SharedRelay,
@@ -1299,7 +1310,11 @@ pub async fn handoff_to_ui(
             );
             return Err(e.into());
         }
+        #[cfg(any(test, feature = "test-seams"))]
+        post_spawn_barrier(state).await;
         {
+            // Only a session still `Exited` (or `Starting`) becomes `Idle`: a report the new
+            // child already made stands (`phase::next_state`).
             let mut st = lock(state);
             st.sessions
                 .observe(session_id, Observed::Spawned { after_handoff: true });
@@ -2582,9 +2597,11 @@ fn refusal(code: ErrorCode, error: impl Into<String>) -> OperatorResponse {
 }
 
 pub async fn handle_operator_conn(stream: UnixStream, state: SharedRelay) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let peer = peer_auth::peer_pid(&stream)?;
-    #[cfg(not(target_os = "macos"))]
+    // No peer pid here: every request but Approve/Deny (refused by the approver check) is
+    // refused below.
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let peer = 0u32;
     // Taken at connect time from the socket's audit token, before any request is read.
     let identity = peer_auth::peer_identity(&stream);
@@ -2670,7 +2687,13 @@ pub async fn handle_operator_request(
             resolve_by_operator(state, identity, id, None, None, reason).await
         }
         other => {
-            #[cfg(target_os = "macos")]
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            {
+                let reason = "operator requests need a peer pid check, which this platform lacks";
+                eprintln!("[astrolabe-relay] operator request refused. Reason: {reason}");
+                return refusal(ErrorCode::NotAllowed, reason.to_string());
+            }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
                 let auth_err = {
                     let st = lock(state);
@@ -2956,6 +2979,18 @@ async fn handle_other_request(
     peer: u32,
     req: OperatorRequest,
 ) -> OperatorResponse {
+    // A session id is checked as on `session.sock` before any op acts on it, and the
+    // refusal escapes it: the raw id would reach the reply and the relay log.
+    if let OperatorRequest::Kill { session_id }
+    | OperatorRequest::HandoffToTerminal { session_id }
+    | OperatorRequest::HandoffToUi { session_id } = &req
+        && !is_valid_session_id(session_id)
+    {
+        return refusal(
+            ErrorCode::NoSession,
+            format!("invalid session_id: {}", log_text(session_id)),
+        );
+    }
     match req {
         OperatorRequest::Kill { session_id } => {
             deny_and_drain(state, Some(&session_id), Some(peer)).await;
@@ -2973,7 +3008,7 @@ async fn handle_other_request(
             } else {
                 OperatorResponse::failed(
                     ErrorCode::NoSession,
-                    format!("session {session_id} not running"),
+                    format!("session {} not running", log_text(&session_id)),
                     data,
                 )
             }
@@ -3187,13 +3222,7 @@ pub async fn session_new(
         .into());
     }
     #[cfg(any(test, feature = "test-seams"))]
-    {
-        let barrier = lock(state).post_spawn_barrier.clone();
-        if let Some(b) = barrier {
-            b.reached.notify_one();
-            b.release.notified().await;
-        }
-    }
+    post_spawn_barrier(state).await;
     {
         // Only a session still `Starting` becomes `Idle` (`phase::next_state`).
         let mut st = lock(state);
@@ -3461,6 +3490,67 @@ mod tests {
         assert_eq!(log_text("a\r\tb\u{1b}[31m"), r"a\r\tb\u{1b}[31m");
         // Ordinary text, including non-ASCII, is left as it is.
         assert_eq!(log_text("pi-a café.example"), "pi-a café.example");
+    }
+
+    /// CAM-2594: a real call site, not just `log_text`, keeps requester text on one line. An
+    /// egress ask whose hostname is too long is denied unqueued and logs its `req_id`; a
+    /// `req_id` carrying a newline and an escape must come out escaped.
+    #[tokio::test]
+    async fn a_logged_requester_id_with_control_characters_is_escaped() {
+        let dir = std::env::temp_dir().join(format!("astrolabe-log-ctl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let handles = start(RelayConfig {
+            state_dir: dir.clone(),
+            port: 0,
+            approver_policy: ApproverPolicy::herdr_gui(),
+            approval_ttl_override: None,
+            harness_bins: HarnessBins::default(),
+            default_cwd: dir.clone(),
+            allowed_roots: Vec::new(),
+            spawn_approval_ticker: false,
+            warm_pi_pool: false,
+            bind_session_sock: false,
+        })
+        .unwrap();
+        let req = astrolabe_protocol::EgressRequest {
+            req_id: "r1\n[astrolabe-relay] forged\u{1b}[31m".into(),
+            session_id: "pi-a".into(),
+            space_id: String::new(),
+            hostname: "a".repeat(crate::egress::HOSTNAME_MAX + 1),
+            port: 443,
+            process: "curl".into(),
+            thread_child: false,
+        };
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client
+            .write_all((serde_json::to_string(&req).unwrap() + "\n").as_bytes())
+            .await
+            .unwrap();
+        crate::logline::capture::start();
+        handle_egress_conn(server, Arc::clone(&handles.state))
+            .await
+            .unwrap();
+        let lines = crate::logline::capture::take();
+        let mut answer = String::new();
+        BufReader::new(client).read_line(&mut answer).await.unwrap();
+        assert!(answer.contains(r#""decision":"deny""#), "{answer}");
+
+        let line = lines
+            .iter()
+            .find(|l| l.contains("egress hostname over"))
+            .unwrap_or_else(|| panic!("the call site logged nothing: {lines:?}"));
+        assert!(
+            line.ends_with(r"ReqId: r1\n[astrolabe-relay] forged\u{1b}[31m, PeerPid: None"),
+            "{line:?}"
+        );
+        assert!(!line.contains(['\n', '\u{1b}']), "{line:?}");
+
+        shutdown(&handles.state).await;
+        for t in handles.tasks {
+            t.abort();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The connector attribution gets in production is the audit-token peer read at accept,
