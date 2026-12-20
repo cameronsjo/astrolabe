@@ -251,7 +251,16 @@ test("fork-mac-build.yml: every job gate and the one environment line are unchan
   const gates = MAC_BUILD_YML.split("\n").filter((l) => /^\s*(if|environment):/.test(l)).map((l) => l.trim());
   expect(gates).toEqual([
     "if: github.ref == 'refs/heads/master'",
+    // Step gates of the build and relay jobs' toolchain install retries.
+    "if: steps.rust.outcome != 'success'",
+    "if: steps.rust.outcome != 'success'",
+    "if: steps.rust.outcome != 'success' && steps.rust-retry.outcome != 'success'",
+    "if: steps.rust.outcome != 'success' && steps.rust-retry.outcome != 'success'",
     "if: github.ref == 'refs/heads/master'",
+    "if: steps.relay-rust.outcome != 'success'",
+    "if: steps.relay-rust.outcome != 'success'",
+    "if: steps.relay-rust.outcome != 'success' && steps.relay-rust-retry.outcome != 'success'",
+    "if: steps.relay-rust.outcome != 'success' && steps.relay-rust-retry.outcome != 'success'",
     "if: github.ref == 'refs/heads/master'",
     "environment: apple-signing",
     "if: env.HAS_CERT == 'true'",
