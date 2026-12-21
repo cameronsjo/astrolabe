@@ -108,4 +108,10 @@ test.skipIf(skip)("npm not answering, or a tag that is not a version, fails and 
   expect(r.rc).toBe(1);
   expect(r.out).toContain("not a version");
   expect(r.log).toBe("");
+  // A newline in the tag stays escaped, so it cannot open a `::` workflow command line.
+  const nl = run({ NPM_JSON: '{"latest":"1.0.0\\n::error::forged"}' });
+  expect(nl.rc).toBe(1);
+  expect(nl.out).not.toMatch(/^::/m);
+  // An over-long version is refused.
+  expect(run({ NPM_JSON: `{"latest":"1.0.0-${"a".repeat(80)}"}` }).rc).toBe(1);
 });
