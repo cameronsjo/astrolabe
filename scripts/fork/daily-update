@@ -884,7 +884,7 @@ cmd_check_download_only() {
       quit_daily "$sha" || return 0
       printf '%s\n' "$sha" > "$restarted_file" || say "could not record the restart in $restarted_file"
       download_and_install "$sha"
-      if [[ -d $daily ]]; then open "$daily" || say "could not open $daily again; open it yourself"; fi
+      reopen_after_install "$sha" || true
       return 0
     fi
     say "${sha:0:8} is ready; Astrolabe is running, so it waits ($apply_wait_why)"
@@ -1057,6 +1057,24 @@ quit_daily() {
     return 1
   fi
 }
+# After an install made while Astrolabe was quit: if something started it
+# again during the install (an hc or herdr-app call from a terminal), that
+# may be the old binary, and `open` would only focus it, so quit it once
+# more; then open it. $1 is the release just installed, empty when nothing
+# was. Returns 1 when that second quit or the open did not happen.
+reopen_after_install() {
+  local sha=$1 rc=0
+  if [[ -n $sha && "$(state_of "$installed_file")" == "$sha" ]] && running "$daily"; then
+    say "Astrolabe started again during the install; restarting it on browser-${sha:0:8}"
+    quit_daily "$sha" || rc=1
+  fi
+  if [[ -d $daily ]]; then
+    open "$daily" || { say "could not open $daily again; open it yourself"; rc=1; }
+  else
+    say "no Astrolabe at $daily to open"
+  fi
+  return "$rc"
+}
 restart_and_install() {
   local sha=$1
   quit_daily "$sha" || return 0
@@ -1079,10 +1097,11 @@ restart_and_install() {
 # bundle path, through AppleScript, as a person would; terminals keep running
 # in herdr-core), wait for it to go, install the release the gate chose (no
 # second gate, so the gap a relaunch can fall into is the install alone), and
-# open it again whatever the install did. If something started Astrolabe again
-# during the install, it may be the old binary, so it is restarted once. The
-# relay is updated after the reopen. Exit: the install's status; 0 with
-# nothing to install; 2 when GitHub refuses the token; 1 when Astrolabe does
+# open it again whatever the install did. The relay is updated before the
+# reopen, while the app that starts it is quit. If something started
+# Astrolabe again during the install, it may be the old binary, so it is
+# restarted once (reopen_after_install, shared with the idle restart).
+# Exit: the install's status; 0 with nothing to install; 2 when GitHub refuses the token; 1 when Astrolabe does
 # not quit in time, or it was quit and nothing new was installed.
 quit_wait=${HERDR_DAILY_QUIT_WAIT:-30}   # seconds to wait for it to quit
 cmd_apply_download_only() {
@@ -1129,18 +1148,11 @@ cmd_apply_download_only() {
   local installed=''
   if [[ -n $after && $after != "$before" ]]; then installed=1; echo "installed browser-${after:0:8}"
   else echo "nothing new installed (check exit $rc; see $log)"; fi
-  # Started again while the install ran (an hc or herdr-app call from a
-  # terminal): that may be the old binary, and `open` would only focus it.
-  if [[ -n $installed ]] && running "$daily"; then
-    say "apply: Astrolabe started again during the install; restarting it on browser-${after:0:8}"
-    quit_daily "$after" || { echo "daily-update: Astrolabe was started again during the install and did not quit; quit and reopen it" >&2; rc=1; }
-  fi
-  if [[ -d $daily ]]; then
-    open "$daily" || { echo "daily-update: could not open $daily" >&2; exit 1; }
-  else
-    echo "daily-update: no Astrolabe at $daily to open" >&2
-  fi
+  # The relay before the reopen: the app starts it, and update_relay never
+  # replaces a running relay, so after the reopen it would wait a check.
   update_relay "$gate_sha" || true
+  reopen_after_install "${installed:+$after}" ||
+    { echo "daily-update: Astrolabe did not reopen on the new build; quit and reopen it (see $log)" >&2; rc=1; }
   if [[ $rc -eq 0 && -n $quit && -z $installed ]]; then rc=1; fi
   exit "$rc"
 }
