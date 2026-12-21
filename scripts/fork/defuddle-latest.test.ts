@@ -112,6 +112,11 @@ test.skipIf(skip)("npm not answering, or a tag that is not a version, fails and 
   const nl = run({ NPM_JSON: '{"latest":"1.0.0\\n::error::forged"}' });
   expect(nl.rc).toBe(1);
   expect(nl.out).not.toMatch(/^::/m);
+  // Nor the older ##[command] form, which the runner reads anywhere in a line.
+  const hash = run({ NPM_JSON: '{"latest":"##[error]forged\\nmore"}' });
+  expect(hash.rc).toBe(1);
+  expect(hash.out).not.toContain("##[");
+  expect(hash.out).not.toContain("::");
   // An over-long version is refused.
   expect(run({ NPM_JSON: `{"latest":"1.0.0-${"a".repeat(80)}"}` }).rc).toBe(1);
 });
