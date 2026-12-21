@@ -9,6 +9,7 @@ use astrolabe_protocol::{
     ClientCommand, EgressRequest, OperatorRequest, OperatorResponse, ShownText,
 };
 use astrolabe_relay::peer_auth::ApproverPolicy;
+use astrolabe_relay::relay::egress_test_seam::{FakeConnector, attribute_egress};
 use astrolabe_relay::relay::{self, RelayConfig, SharedRelay};
 use astrolabe_relay::runtime::HarnessBins;
 use serde_json::Value;
@@ -667,6 +668,31 @@ async fn an_overlong_hostname_is_denied_unqueued() {
     net.finish().await;
 }
 
+/// An ask longer than the request line limit is denied `too_long` unread and never queued,
+/// also when the limit falls inside a multi-byte character.
+#[tokio::test]
+async fn an_overlong_request_line_is_denied_too_long() {
+    let net = Net::new("longline", Child::default()).await;
+    for tail in ["", "é"] {
+        let (client, server) = UnixStream::pair().unwrap();
+        tokio::spawn(relay::handle_egress_conn(server, Arc::clone(&net.state)));
+        let (read, mut write) = client.into_split();
+        // The limit lands on the last 'x' or inside the 2-byte 'é'.
+        let mut line = vec![b'x'; relay::REQUEST_LINE_MAX as usize - tail.len() + 1];
+        line.extend_from_slice(tail.as_bytes());
+        line.push(b'\n');
+        // The relay stops reading at the limit, so the write may end in a broken pipe.
+        tokio::spawn(async move {
+            let _ = write.write_all(&line).await;
+        });
+        let out = reply_within_5s(read).await;
+        assert!(out.contains(r#""decision":"deny""#), "{tail:?}: {out}");
+        assert!(out.contains("too_long"), "{tail:?}: {out}");
+        assert!(net.items().is_empty());
+    }
+    net.finish().await;
+}
+
 #[tokio::test]
 async fn a_child_that_closes_stdout_is_killed_not_left_running() {
     let net = Net::new(
@@ -804,22 +830,6 @@ async fn a_pi_sandbox_is_unconfirmed_until_that_child_asks() {
     net.finish().await;
 }
 
-/// A stand-in for the process that connected to `egress.sock`: its pid and whether it is
-/// still running.
-struct Connector {
-    pid: u32,
-    alive: bool,
-}
-
-impl relay::EgressConnector for Connector {
-    fn pid(&self) -> u32 {
-        self.pid
-    }
-    fn still_alive(&self) -> bool {
-        self.alive
-    }
-}
-
 #[tokio::test]
 async fn a_gone_connector_with_a_live_childs_pid_is_not_attributed() {
     let net = Net::new(
@@ -841,12 +851,12 @@ async fn a_gone_connector_with_a_live_childs_pid_is_not_attributed() {
     {
         let st = net.state.lock().unwrap();
         // The pid matches the live Pi child, but the process that connected is gone.
-        let gone = Connector { pid, alive: false };
-        assert_eq!(relay::attribute_egress(&st, Some(gone)), None);
+        let gone = FakeConnector { pid, alive: false };
+        assert_eq!(attribute_egress(&st, Some(gone)), None);
         // Positive control: the same pid from a live connector is that child.
-        let live = Connector { pid, alive: true };
+        let live = FakeConnector { pid, alive: true };
         assert_eq!(
-            relay::attribute_egress(&st, Some(live)).map(|k| k.0),
+            attribute_egress(&st, Some(live)).map(|k| k.0),
             Some("pi-a".to_string())
         );
     }

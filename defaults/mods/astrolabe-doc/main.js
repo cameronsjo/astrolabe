@@ -12,7 +12,7 @@ import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec
 import {
   outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalOf, withJournal, forReading,
-  mermaidBlocks, withDiagrams, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS,
+  mermaidBlocks, withDiagrams, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, widthLayout, splitFits,
 } from "./doc.js";
 import { toHtml } from "./html.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
@@ -31,6 +31,8 @@ const DIAGRAM_QUIET_MS = 300;
 const TRANSCRIPT_LABEL = "transcript_path"; // the Timeline pane's label (astrolabe-timeline/timeline.js)
 const ABSOLUTE = /^\//;
 const MODES = ["Read", "Edit", "Split"];
+// On a wide pane the text column stops near 72 characters a line; the rest is margin.
+const READ_MAX = 680;
 
 export default class Doc extends View {
   init(_props, cx) {
@@ -58,6 +60,11 @@ export default class Doc extends View {
     this.userPicked = false; // the + list was opened: a journal found later doesn't take the view
     // The left column (outline, links in) folds away; each pane remembers its own choice.
     this.railOpen = localStorage.getItem("rail") !== "closed";
+    // The layout by the pane's width (resized): narrow and medium never dock the rail, so the choice
+    // above is the wide layout's and survives a trip through narrow. Until the first size, wide.
+    this.width = null; this.layout = "wide"; this.splitRoom = true; this.folding = false; this.foldRefused = false;
+    this.railOver = false; // medium: the rail open over the text
+    this.outlineOpen = false; this.tabsOpen = false; this.modeOpen = false; this.moreOpen = false; // narrow's menus
     this.comment = InputState.new({ placeholder: "Comment to the agent" });
     this.comment.on("submit", (_e, cx) => this.send(cx));
     const file = typeof p.file === "string" ? p.file : "";
@@ -82,7 +89,7 @@ export default class Doc extends View {
   // tab that already holds it). A tab that already shows the file just comes forward.
   open(file, cx, where = "here") {
     if (typeof file !== "string" || !ABSOLUTE.test(file)) return;
-    this.picking = false;
+    this.picking = false; this.railOver = false; this.outlineOpen = false; this.tabsOpen = false;
     if (file === this.file) { cx.notify(); return; }
     this.afterSave(cx, () => this.show(file, cx, where));
   }
@@ -301,6 +308,7 @@ export default class Doc extends View {
       const value = state.value();
       const wasDirty = this.dirty;
       this.dirty = value !== this.saved;
+      this.foldRefused = false;
       if (this.mode === "Split") {
         this.selection = null;
         this.typedAt = Date.now();
@@ -324,7 +332,7 @@ export default class Doc extends View {
   }
 
   setMode(mode, cx) {
-    if (mode === this.mode) return;
+    if (mode === this.mode || (mode === "Split" && !this.splitRoom)) return;
     this.selection = null;
     if (this.dirty) { this.save(cx); this.preview(this.editor.value(), cx); }
     this.mode = mode;
@@ -536,7 +544,42 @@ export default class Doc extends View {
     cx.notify();
   }
 
+  // The pane's width, after layout. Redraws only when the layout or Split's room changes, so a
+  // divider drag costs nothing in between; a menu open under the old layout closes.
+  resized(width, cx) {
+    this.width = width;
+    const layout = widthLayout(width, this.layout);
+    let room = splitFits(width, this.splitRoom);
+    // Split folding to Read hides the editor, so an unsaved edit is saved first, and Split folds
+    // only once nothing is left unsaved. A save refused (the file changed on disk) keeps Split on
+    // screen with its status line, so the edit stays visible.
+    if (!room && this.splitRoom && this.mode === "Split" && (this.dirty || this.saving)) {
+      room = true;
+      // One try per edit: a refused save isn't retried on every size event (foldRefused clears on typing).
+      if (!this.folding && !this.foldRefused) {
+        this.folding = true;
+        const pending = this.dirty ? this.save(cx) : this.saving;
+        cx.spawn(async (cx) => {
+          const ok = await pending;
+          this.folding = false;
+          if (!ok) this.foldRefused = true;
+          // Typing during the write leaves it dirty again: the next size event tries once more.
+          else if (this.width != null) this.resized(this.width, cx);
+        });
+      }
+    }
+    if (layout === this.layout && room === this.splitRoom) return;
+    this.layout = layout; this.splitRoom = room;
+    this.railOver = false; this.copyOpen = false; this.menuTab = null;
+    this.outlineOpen = false; this.tabsOpen = false; this.modeOpen = false; this.moreOpen = false;
+    cx.notify();
+  }
+
+  // The view drawn: Split shows Read while the pane is too narrow, and comes back as it widens.
+  shownMode() { return this.mode === "Split" && !this.splitRoom ? "Read" : this.mode; }
+
   toggleRail(cx) {
+    if (this.layout !== "wide") { this.railOver = !this.railOver; cx.notify(); return; }
     this.railOpen = !this.railOpen;
     if (this.railOpen) localStorage.removeItem("rail"); else localStorage.setItem("rail", "closed");
     cx.notify();
@@ -589,19 +632,40 @@ export default class Doc extends View {
       .when(journal, (el) => el.pr(6));
   }
 
+  // One row of a menu. A disabled row says why on its right and takes no click.
+  menuItem(t, id, text, act, why = null) {
+    return h_flex().id(id).h(26).px(10).gap(16).items_center().rounded(RADIUS.control)
+      .when(Boolean(why), (el) => el.text_color(t.dim).child(div().flex_1().child(text)).child(div().text_color(t.dim).child(why)))
+      .when(!why, (el) => el.cursor_pointer().text_color(t.foreground).hover(lift(t)).active(sink)
+        .on_click((_e, cx) => { act(cx); cx.notify(); }).child(text));
+  }
+
+  menuRule(t, id) { return div().id(id).h(1).my(4).mx(2).bg(t.border); }
+
+  menuBox(t, id, w) {
+    return v_flex().id(id).w(w).mt(4).p(4).gap(1).text_size(TEXT.meta).bg(t.popover).border_1().border_color(t.border).rounded(RADIUS.card).shadow_md();
+  }
+
+  // The Copy menu's rows, also in narrow's ⋯ menu.
+  copyItems(t, close) {
+    return [["markdown", "Copy as markdown"], ["formatted", "Copy as formatted text"], ["html", "Copy as HTML source"]]
+      .map(([how, text]) => this.menuItem(t, `doc-copy-${how}`, text, (cx) => { close(); this.copy(how, cx); }));
+  }
+
+  // Read, Edit and Split as menu rows (narrow); Split says why it's off while the pane is too narrow.
+  modeItems(t, close, menu) {
+    return MODES.map((m) => this.menuItem(t, `doc-${menu}-${m}`, m === this.shownMode() ? `${m} ✓` : m,
+      (cx) => { close(); this.setMode(m, cx); }, m === "Split" && !this.splitRoom ? "wider pane" : null));
+  }
+
   // The Copy menu in the pane's row.
   copyMenu(t) {
-    const item = (id, text, how) => div().id(`doc-copy-${id}`).h(26).px(10).flex().items_center().rounded(RADIUS.control).cursor_pointer()
-      .text_color(t.foreground).hover(lift(t)).active(sink).on_click((_e, cx) => { this.copyOpen = false; this.copy(how, cx); cx.notify(); }).child(text);
     return Popover.new("doc-copy-pop").anchor("top_right").open(this.copyOpen)
       .on_open_change((open, cx) => { this.copyOpen = open; cx.notify(); })
       .trigger(h_flex().id("doc-copy").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
         .text_color(t.accent).when(this.copyOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
         .tooltip(this.selection ? "Copy the highlighted part" : "Copy the doc").child("Copy").child(div().text_color(t.dim).child("⌄")))
-      .content(v_flex().id("doc-copy-items").w(210).mt(4).p(4).gap(1).text_size(TEXT.meta).bg(t.popover).border_1().border_color(t.border).rounded(RADIUS.card).shadow_md()
-        .child(item("markdown", "Copy as markdown", "markdown"))
-        .child(item("formatted", "Copy as formatted text", "formatted"))
-        .child(item("html", "Copy as HTML source", "html")));
+      .content(this.menuBox(t, "doc-copy-items", 210).children(this.copyItems(t, () => { this.copyOpen = false; })));
   }
 
   // A tab's right-click menu.
@@ -620,12 +684,24 @@ export default class Doc extends View {
     return [this.vault ? `Vault: ${this.vault}` : null, agent ? `linked from ${agent.name}` : null].filter(Boolean).join(" · ");
   }
 
+  // The rail button's look; narrow wraps it in the outline menu instead of a click.
+  railIcon(t, on) {
+    return h_flex().id("doc-rail").size(24).flex_none().items_center().justify_center().rounded(RADIUS.control).cursor_pointer()
+      .when(on, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
+      .child(svg("mods/astrolabe-doc/rail.svg").size(14).text_color(on ? t.foreground : t.dim));
+  }
+
+  // A quiet 24 px button holding a glyph: narrow's ⋯.
+  glyphButton(t, id, glyph, on) {
+    return h_flex().id(id).size(24).flex_none().items_center().justify_center().rounded(RADIUS.control).cursor_pointer()
+      .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).hover(lift(t)).active(sink).child(glyph);
+  }
+
   header(t) {
-    const where = this.where();
-    const railButton = h_flex().id("doc-rail").size(24).flex_none().items_center().justify_center().rounded(RADIUS.control).cursor_pointer()
-      .when(this.railOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
-      .on_click((_e, cx) => this.toggleRail(cx))
-      .child(svg("mods/astrolabe-doc/rail.svg").size(14).text_color(this.railOpen ? t.foreground : t.dim));
+    if (this.layout === "narrow") return this.narrowHeader(t);
+    const where = this.layout === "wide" ? this.where() : "";
+    const railOn = this.layout === "wide" ? this.railOpen : this.railOver;
+    const railButton = this.railIcon(t, railOn).on_click((_e, cx) => this.toggleRail(cx));
     const add = div().id("doc-tab-add").flex_none().px(6).py(2).rounded(RADIUS.control).cursor_pointer()
       .text_color(this.picking ? t.foreground : t.dim).when(this.picking, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
       .tooltip("Open another doc").on_click((_e, cx) => this.addTab(cx)).child("+");
@@ -639,22 +715,103 @@ export default class Doc extends View {
       .when(!this.railOpen && Boolean(where) && !this.picking, (el) => el.child(div().id("doc-where").min_w(0).flex_shrink(1).truncate().font_normal().text_color(t.dim).child(where)))
       .when(this.dirty, (el) => el.child(div().flex_none().font_normal().text_color(t.dim).child("Unsaved")))
       .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.child(this.copyMenu(t)))
-      .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.children(MODES.map((m) => m === this.mode
+      .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.children(MODES.map((m) => m === this.shownMode()
         ? div().id(`doc-mode-${m}`).flex_none().px(8).py(3).rounded(RADIUS.control).bg(t.selected).text_color(t.foreground).child(m)
-        : this.link(t, `doc-mode-${m}`, m, (cx) => this.setMode(m, cx)))));
+        : m === "Split" && !this.splitRoom
+          ? div().id(`doc-mode-${m}`).flex_none().px(8).py(3).text_color(t.dim).opacity(STATE.disabled).tooltip("Split needs a wider pane").child(m)
+          : this.link(t, `doc-mode-${m}`, m, (cx) => this.setMode(m, cx)).flex_none().px(8).py(3))));
   }
 
-  nav(t) {
+  // Narrow: the outline in a menu, one switcher for the tabs, the view in a menu, and the rest
+  // (Copy, Open beside, Copy path) under ⋯.
+  narrowHeader(t) {
+    const ready = Boolean(this.file) && this.text !== null && !this.picking;
+    return h_flex().id("doc-head").h(36).flex_none().px(8).gap(4).items_center().text_size(TEXT.meta).font_medium()
+      .when(ready, (el) => el.child(this.outlineMenu(t)))
+      .child(this.tabSwitcher(t))
+      .child(div().flex_1())
+      .when(ready, (el) => el.child(this.modeMenu(t)).child(this.moreMenu(t)));
+  }
+
+  outlineMenu(t) {
+    return Popover.new("doc-outline-pop").anchor("top_left").open(this.outlineOpen)
+      .on_open_change((open, cx) => { this.outlineOpen = open; cx.notify(); })
+      .trigger(this.railIcon(t, this.outlineOpen).tooltip("Outline"))
+      .content(this.menuBox(t, "doc-outline", 240).max_h(420).p(12).gap(8).overflow_y_scrollbar().children(this.navRows(t)));
+  }
+
+  // The shown tab's name (or "Docs"), with the open tabs and "Open another doc" in its menu.
+  tabSwitcher(t) {
+    const file = this.picking ? null : this.tabs[this.active];
+    const journal = Boolean(file) && file === this.journal;
+    const name = !file ? "Docs" : journal ? "Journal" : file.split("/").pop();
+    const close = () => { this.tabsOpen = false; };
+    const row = (f, i) => h_flex().id(`doc-tab-${i}`).h(26).pl(10).pr(4).gap(8).items_center().rounded(RADIUS.control)
+      .text_color(i === this.active && !this.picking ? t.foreground : t.muted).when(i === this.active && !this.picking, (el) => el.bg(t.selected))
+      .when(!(i === this.active && !this.picking), (el) => el.hover(lift(t)).active(sink))
+      .child(div().id(`doc-tab-open-${i}`).flex_1().min_w(0).truncate().cursor_pointer().tooltip(shown(f, this.root))
+        .on_click((_e, cx) => { close(); this.open(f, cx, "new"); }).child(f === this.journal ? "Journal" : f.split("/").pop()))
+      .when(f !== this.journal, (el) => el.child(div().id(`doc-tab-close-${i}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
+        .hover(liftText(t)).active(sink).on_click((_e, cx) => { close(); this.closeTab(i, cx); }).child("✕")));
+    const trigger = h_flex().id("doc-tab-switch").h(26).min_w(0).flex_shrink(1).px(10).gap(6).items_center().rounded(RADIUS.control).cursor_pointer()
+      .bg(t.selected).text_color(t.foreground).hover(lift(t)).active(sink)
+      .when(journal, (el) => el.child(svg("mods/astrolabe-doc/journal.svg").size(12).flex_none().text_color(t.accent)))
+      .child(div().min_w(0).truncate().child(name))
+      .when(this.dirty, (el) => el.child(div().id("doc-unsaved-dot").size(6).flex_none().rounded(RADIUS.pill).bg(t.accent).tooltip("Unsaved")))
+      .child(div().flex_none().text_color(t.dim).child("⌄"));
+    return Popover.new("doc-tab-switch-pop").anchor("top_left").open(this.tabsOpen)
+      .on_open_change((open, cx) => { this.tabsOpen = open; cx.notify(); })
+      .trigger(trigger)
+      .content(this.menuBox(t, "doc-tab-list", 240)
+        .children(this.tabs.map(row))
+        .when(this.tabs.length > 0, (el) => el.child(this.menuRule(t, "doc-tab-rule")))
+        .child(this.menuItem(t, "doc-tab-add", "Open another doc", (cx) => { close(); this.addTab(cx); })));
+  }
+
+  modeMenu(t) {
+    const close = () => { this.modeOpen = false; };
+    return Popover.new("doc-mode-pop").anchor("top_right").open(this.modeOpen)
+      .on_open_change((open, cx) => { this.modeOpen = open; cx.notify(); })
+      .trigger(h_flex().id("doc-mode").flex_none().px(8).py(4).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
+        .text_color(t.accent).when(this.modeOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
+        .child(this.shownMode()).child(div().text_color(t.dim).child("⌄")))
+      .content(this.menuBox(t, "doc-mode-items", 180).children(this.modeItems(t, close, "mode-item")));
+  }
+
+  moreMenu(t) {
+    const close = () => { this.moreOpen = false; };
+    const file = this.file;
+    return Popover.new("doc-more-pop").anchor("top_right").open(this.moreOpen)
+      .on_open_change((open, cx) => { this.moreOpen = open; cx.notify(); })
+      .trigger(this.glyphButton(t, "doc-more", "⋯", this.moreOpen).tooltip("More"))
+      .content(this.menuBox(t, "doc-more-items", 220)
+        .children(this.modeItems(t, close, "more-mode"))
+        .child(this.menuRule(t, "doc-more-rule-0"))
+        .children(this.copyItems(t, close))
+        .child(this.menuRule(t, "doc-more-rule-1"))
+        .child(this.menuItem(t, "doc-more-beside", "Open beside", () => { close(); this.openBeside(file); }))
+        .child(this.menuItem(t, "doc-more-path", "Copy path", (cx) => { close(); cx.write_to_clipboard(file); })));
+  }
+
+  // The rail's rows: where the doc sits, its outline, and the notes that link here. The docked
+  // rail (wide), the rail over the text (medium) and the outline menu (narrow) all draw these.
+  navRows(t) {
     const heads = this.heads ?? [];
     const top = Math.min(...heads.map((h) => h.level), 6);
     const where = this.where();
+    return [
+      ...(where ? [div().id("doc-where").text_color(t.dim).child(where), div().h(4)] : []),
+      div().text_color(t.dim).child("Outline"),
+      ...(heads.length ? heads.map((h, i) => div().id(`doc-h-${i}`).truncate().pl((h.level - top) * 10)
+        .when(h.level === top, (el) => el.font_semibold()).text_color(t.foreground).child(h.text)) : [div().text_color(t.dim).child("No headings")]),
+      ...(this.linksIn.length > 0 ? [div().mt(12).text_color(t.dim).child("Links in"),
+        ...this.linksIn.map((f, i) => this.link(t, `doc-in-${i}`, f.split("/").pop().replace(/\.(md|markdown)$/i, ""), (cx) => this.open(f, cx, "new")).truncate())] : []),
+    ];
+  }
+
+  nav(t) {
     return v_flex().id("doc-outline").w(190).flex_none().h_full().border_r(1).border_color(t.border).p(14).gap(8).text_size(TEXT.meta).overflow_y_scrollbar()
-      .when(Boolean(where), (el) => el.child(div().id("doc-where").text_color(t.dim).child(where)).child(div().h(4)))
-      .child(div().text_color(t.dim).child("Outline"))
-      .children(heads.length ? heads.map((h, i) => div().id(`doc-h-${i}`).truncate().pl((h.level - top) * 10)
-        .when(h.level === top, (el) => el.font_semibold()).text_color(t.foreground).child(h.text)) : [div().text_color(t.dim).child("No headings")])
-      .when(this.linksIn.length > 0, (el) => el.child(div().mt(12).text_color(t.dim).child("Links in"))
-        .children(this.linksIn.map((f, i) => this.link(t, `doc-in-${i}`, f.split("/").pop().replace(/\.(md|markdown)$/i, ""), (cx) => this.open(f, cx, "new")).truncate())));
+      .bg(t.background).children(this.navRows(t));
   }
 
   reader(t) {
@@ -664,11 +821,19 @@ export default class Doc extends View {
     if (this.untrusted) view = view.raw_html(false);
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
     const props = this.props ?? [];
-    return v_flex().id("doc-read").flex_1().min_w(0).min_h(0).px(32).py(24).gap(12)
+    const column = v_flex().id("doc-read").flex_1().min_w(0).min_h(0).gap(12)
+      .when(this.layout === "narrow", (el) => el.p(16)).when(this.layout === "medium", (el) => el.p(24)).when(this.layout === "wide", (el) => el.px(32).py(24))
       .when(props.length > 0, (el) => el.child(h_flex().id("doc-props").flex_none().flex_wrap().gap(6).text_size(TEXT.meta)
         .children(props.map((p, i) => h_flex().id(`doc-prop-${i}`).gap(4).px(9).py(2).rounded(RADIUS.pill).bg(t.surface)
           .child(div().text_color(t.dim).child(p.key)).child(div().text_color(t.foreground).font_medium().child(p.value))))))
       .child(div().flex_1().min_h(0).child(view));
+    return this.capped(column);
+  }
+
+  // Wide: the column stops at READ_MAX and sits centered. Narrower layouts use the whole width.
+  capped(el) {
+    if (this.layout !== "wide") return el;
+    return h_flex().flex_1().min_w(0).min_h(0).justify_center().child(el.h_full().max_w(READ_MAX));
   }
 
   foot(t) {
@@ -676,7 +841,8 @@ export default class Doc extends View {
     const refusal = sendRefusal(agent);
     const plan = isPlan(this.file, this.text);
     const label = agent ? `Comment to ${agent.name}` : "No agent tied to this doc";
-    return h_flex().id("doc-foot").flex_none().gap(10).items_end().pt(12).mx(32).mb(16).border_t(1).border_color(t.border)
+    if (this.layout === "narrow") return this.narrowFoot(t, agent, refusal, plan, label);
+    const foot = h_flex().id("doc-foot").flex_none().gap(10).items_end().pt(12).mx(32).mb(16).border_t(1).border_color(t.border)
       .child(v_flex().flex_1().min_w(0).gap(4)
         .child(div().text_size(TEXT.meta).text_color(t.dim).truncate()
           .child(this.selection ? `${label} · on "${this.selection.text.replace(/\s+/g, " ").slice(0, 60)}"` : label))
@@ -684,6 +850,26 @@ export default class Doc extends View {
           .child(Input.new(this.comment).flex_1().text_size(TEXT.body).text_color(t.foreground))))
       .when(plan && Boolean(agent), (el) => el.child(this.button(t, "doc-approve", "Approve plan", false, !refusal && !this.sending, (cx) => this.approve(cx))))
       .child(this.button(t, "doc-send", this.sending ? "Sending…" : "Send", true, Boolean(agent) && !refusal && !this.sending, (cx) => this.send(cx)));
+    return this.layout === "wide" ? h_flex().flex_none().justify_center().child(foot.flex_1().max_w(READ_MAX - 64)) : foot;
+  }
+
+  // Narrow: one row (the box and a ↑ send), the label only when it quotes a highlight, and
+  // Approve plan on a line of its own, since the row can't hold it.
+  narrowFoot(t, agent, refusal, plan, label) {
+    const ok = Boolean(agent) && !refusal && !this.sending;
+    const send = h_flex().id("doc-send").size(32).flex_none().items_center().justify_center().rounded(RADIUS.control).font_semibold()
+      .bg(t.solid).text_color(t.solid_foreground).tooltip(this.sending ? "Sending…" : label)
+      .when(!ok, (el) => el.opacity(STATE.disabled))
+      .when(ok, (el) => el.cursor_pointer().hover(dim).active(dimMore).on_click((_e, cx) => this.send(cx)))
+      .child("↑");
+    return v_flex().id("doc-foot").flex_none().gap(8).pt(12).px(12).pb(12).border_t(1).border_color(t.border)
+      .when(Boolean(this.selection), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).truncate()
+        .child(`${label} · on "${this.selection.text.replace(/\s+/g, " ").slice(0, 60)}"`)))
+      .child(h_flex().gap(8).items_center()
+        .child(h_flex().flex_1().min_w(0).h(36).px(10).items_center().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.surface)
+          .tooltip(label).child(Input.new(this.comment).flex_1().text_size(TEXT.body).text_color(t.foreground)))
+        .child(send))
+      .when(plan && Boolean(agent), (el) => el.child(this.button(t, "doc-approve", "Approve plan", false, !refusal && !this.sending, (cx) => this.approve(cx)).justify_center()));
   }
 
   picker(t) {
@@ -699,15 +885,18 @@ export default class Doc extends View {
 
   render(_cx) {
     const t = theme();
-    const root = v_flex().id("astrolabe-doc").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).child(this.header(t));
+    const root = v_flex().id("astrolabe-doc").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
+      .on_size_change(({ width }, cx) => this.resized(width, cx))
+      .child(this.header(t));
     const failed = () => quiet(div, t, { id: "doc-error", error: true, title: "This doc didn't open", hint: this.error });
     if (!this.file) return root.child(this.error ? failed() : this.picker(t));
     if (this.picking) return root.child(this.picker(t));
     if (this.text === null) return root.child(this.error ? failed() : quiet(div, t, { id: "doc-loading", title: "Loading…" }));
-    const editing = this.mode !== "Read" && this.editor;
-    const body = this.mode === "Edit" && editing
+    const mode = this.shownMode();
+    const editing = mode !== "Read" && this.editor;
+    const body = mode === "Edit" && editing
       ? div().id("doc-edit").flex_1().min_w(0).min_h(0).child(Editor.new(this.editor).size_full())
-      : this.mode === "Split" && editing
+      : mode === "Split" && editing
         ? h_flex().flex_1().min_w(0).min_h(0)
           .child(div().id("doc-edit").flex_1().min_w(0).h_full().border_r(1).border_color(t.border).child(Editor.new(this.editor).size_full()))
           .child(this.reader(t))
@@ -715,7 +904,15 @@ export default class Doc extends View {
     return root
       .when(Boolean(this.status), (el) => el.child(div().id("doc-status").flex_none().px(16).py(6).text_size(TEXT.meta)
         .text_color(this.status.level === "error" ? t.blocked : t.dim).child(this.status.text)))
-      .child(h_flex().flex_1().min_h(0).when(this.railOpen, (el) => el.child(this.nav(t)))
-        .child(v_flex().flex_1().min_w(0).h_full().child(body).child(this.foot(t))));
+      .child(h_flex().flex_1().min_h(0).relative()
+        .when(this.layout === "wide" && this.railOpen, (el) => el.child(this.nav(t)))
+        .child(v_flex().flex_1().min_w(0).h_full()
+          .when(this.layout === "medium" && this.railOver, (el) => el.on_mouse_down("left", (_e, cx) => { this.railOver = false; cx.notify(); }))
+          .child(body).child(this.foot(t)))
+        // Medium: the rail opens over the text, so the text keeps its width. Opening a linked note,
+        // a press on the text or the rail button closes it.
+        .when(this.layout === "medium" && this.railOver, (el) => el.child(this.nav(t).absolute().top(0).left(0).bottom(0).shadow_md()
+          // A press inside the rail stays there, so it doesn't close the rail through the text below.
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation()))));
   }
 }

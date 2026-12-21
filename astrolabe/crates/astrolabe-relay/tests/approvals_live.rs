@@ -1408,11 +1408,13 @@ async fn a_hook_line_that_is_not_utf8_is_answered_no_decision() {
 fn frame_builder_matches_captured_answers() {
     use astrolabe_protocol::{ApprovalKind, ApprovalOption, HarnessKind};
     let opt = |id: &str| ApprovalOption {
+        allow: false,
         id: id.into(),
         label: id.into(),
         scope: None,
     };
     let labeled = |id: &str, label: &str| ApprovalOption {
+        allow: false,
         id: id.into(),
         label: label.into(),
         scope: None,
@@ -1627,7 +1629,14 @@ async fn a_large_detail_approves_and_an_oversized_line_is_refused() {
     let huge = vec![b'x'; (relay::REQUEST_LINE_MAX + 10) as usize];
     stream.write_all(&huge).await.unwrap();
     let mut out = String::new();
-    BufReader::new(stream).read_line(&mut out).await.unwrap();
+    // Bounded: with no line limit the relay would wait for a newline and this would hang.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        BufReader::new(stream).read_line(&mut out),
+    )
+    .await
+    .expect("no reply to an oversized line within 10 s")
+    .unwrap();
     let resp: OperatorResponse = serde_json::from_str(out.trim()).unwrap();
     assert!(!resp.ok && resp.error.as_deref().unwrap_or_default().contains("over"), "{resp:?}");
     assert_eq!(live.pending_ids(), ids, "an oversized line resolves nothing");

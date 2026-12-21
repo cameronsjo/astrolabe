@@ -38,6 +38,9 @@ struct PendingNonce {
 #[derive(Debug, Clone)]
 struct ActiveCookie {
     scope: PaneScope,
+    /// What the nonce was minted for: the session id for a session cookie, which then opens
+    /// only that session's page and WebSocket.
+    target: String,
     created_at: Instant,
 }
 
@@ -74,6 +77,14 @@ impl PaneAuthStore {
         now: Instant,
     ) -> std::io::Result<String> {
         self.prune(now);
+        // A session cookie is bound to its session id and carries it in its `Path`, so the id
+        // must be one a session can have (it also keeps the Set-Cookie header well formed).
+        if scope == PaneScope::Session && !crate::relay::is_valid_session_id(&target) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "not a session id",
+            ));
+        }
         let nonce = random_hex_256()?;
         self.nonces.insert(
             nonce.clone(),
@@ -99,14 +110,21 @@ impl PaneAuthStore {
             token.clone(),
             ActiveCookie {
                 scope: entry.scope,
+                target: entry.target.clone(),
                 created_at: now,
             },
         );
+        // A session cookie is sent only to its own session's page and WebSocket, so opening a
+        // second session does not replace the first one's cookie.
+        let path = match entry.scope {
+            PaneScope::Session => format!("{}{}", entry.scope.cookie_path(), entry.target),
+            PaneScope::Doc => entry.scope.cookie_path().to_string(),
+        };
         let set_cookie_header = format!(
             "{}={}; Path={}; HttpOnly; SameSite=Strict; Max-Age={}",
             entry.scope.cookie_name(),
             token,
-            entry.scope.cookie_path(),
+            path,
             COOKIE_TTL.as_secs()
         );
         Some(RedeemedPane {
@@ -117,11 +135,21 @@ impl PaneAuthStore {
         })
     }
 
-    pub fn verify_cookie(&self, token: &str, required_scope: PaneScope, now: Instant) -> bool {
+    /// Whether `token` is a live cookie of `required_scope`. With `target`, the cookie must
+    /// also have been issued for that target (a session cookie for that session id).
+    pub fn verify_cookie(
+        &self,
+        token: &str,
+        required_scope: PaneScope,
+        target: Option<&str>,
+        now: Instant,
+    ) -> bool {
         let Some(entry) = self.cookies.get(token) else {
             return false;
         };
-        entry.scope == required_scope && now.saturating_duration_since(entry.created_at) < COOKIE_TTL
+        entry.scope == required_scope
+            && target.is_none_or(|t| entry.target == t)
+            && now.saturating_duration_since(entry.created_at) < COOKIE_TTL
     }
 
     pub fn prune(&mut self, now: Instant) {
@@ -154,19 +182,36 @@ mod tests {
 
         let redeemed = store.redeem_nonce(&nonce, t0 + Duration::from_secs(5)).unwrap();
         assert_eq!(redeemed.scope, PaneScope::Session);
-        assert!(redeemed.set_cookie_header.contains("Path=/session/"));
+        assert!(redeemed.set_cookie_header.contains("Path=/session/ses_1;"));
         assert!(redeemed.set_cookie_header.contains("HttpOnly; SameSite=Strict"));
 
         // Second redemption of the same nonce MUST fail.
         assert!(store.redeem_nonce(&nonce, t0 + Duration::from_secs(6)).is_none());
 
         // Session cookie MUST NOT validate against Doc scope.
-        assert!(store.verify_cookie(&redeemed.cookie_token, PaneScope::Session, t0 + Duration::from_secs(10)));
-        assert!(!store.verify_cookie(&redeemed.cookie_token, PaneScope::Doc, t0 + Duration::from_secs(10)));
+        let t = t0 + Duration::from_secs(10);
+        assert!(store.verify_cookie(&redeemed.cookie_token, PaneScope::Session, Some("ses_1"), t));
+        assert!(!store.verify_cookie(&redeemed.cookie_token, PaneScope::Doc, None, t));
+        // A session cookie MUST NOT open another session.
+        assert!(!store.verify_cookie(&redeemed.cookie_token, PaneScope::Session, Some("ses_2"), t));
 
         // Expired nonce MUST fail.
         let n2 = store.mint_nonce(PaneScope::Doc, "/vault/a.md".into(), t0).unwrap();
         assert!(store.redeem_nonce(&n2, t0 + Duration::from_secs(61)).is_none());
+    }
+
+    #[test]
+    fn a_session_nonce_needs_a_session_id_target() {
+        let mut store = PaneAuthStore::default();
+        let t0 = Instant::now();
+        for bad in ["", "a/b", "x; Path=/", "unattributed", &"a".repeat(65)] {
+            assert!(
+                store.mint_nonce(PaneScope::Session, bad.into(), t0).is_err(),
+                "{bad:?}"
+            );
+        }
+        // Doc targets are paths and keep working.
+        assert!(store.mint_nonce(PaneScope::Doc, "/vault/a.md".into(), t0).is_ok());
     }
 
     #[test]

@@ -64,6 +64,7 @@ mod syntax;
 pub use syntax::highlight_code_block; // FORK(code-highlight): fenced code-block syntax highlighting
 mod fork_svg; // FORK(mermaid): drawings the app made, shown in a document
 pub use fork_svg::allow_drawing; // FORK(mermaid)
+mod fork_text_scroll; // FORK(textview-scroll): TextView scroll_to_offset and on_scroll_change
 pub use input_tokens::{
     InlineTokenCallbacks, inline_token_click_data, inline_token_context_data,
     inline_token_hover_data, input_token_state_methods, textarea_token_state_methods,

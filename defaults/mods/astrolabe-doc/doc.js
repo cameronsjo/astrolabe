@@ -337,3 +337,23 @@ export function diagramColors(t, font) {
   for (const k of Object.keys(c)) if (c[k] == null) delete c[k];
   return c;
 }
+
+// The pane's layout by its width (CAM-3211): "narrow" folds the rail into a menu and the toolbar
+// into two menus, "medium" opens the rail over the text, "wide" docks it and caps the line length.
+// A layout changes only once the width is HYSTERESIS past a cut, so dragging a divider near one
+// doesn't flip layouts every pixel. An unknown width keeps the last layout (wide at first).
+export const WIDTH_CUTS = Object.freeze({ medium: 560, wide: 900, split: 720 });
+const HYSTERESIS = 8;
+const LAYOUTS = ["narrow", "medium", "wide"];
+export function widthLayout(width, prev) {
+  if (!Number.isFinite(width) || width <= 0) return LAYOUTS.includes(prev) ? prev : "wide";
+  const at = LAYOUTS.indexOf(prev);
+  // At or above the cut into layout `i`: easier to stay than to arrive.
+  const reaches = (cut, i) => width >= (at >= i ? cut - HYSTERESIS : cut + HYSTERESIS);
+  return reaches(WIDTH_CUTS.wide, 2) ? "wide" : reaches(WIDTH_CUTS.medium, 1) ? "medium" : "narrow";
+}
+// Whether Split (editor and drawing side by side) has room: each half needs about 360 px.
+export function splitFits(width, prev = true) {
+  if (!Number.isFinite(width) || width <= 0) return prev;
+  return width >= (prev ? WIDTH_CUTS.split - HYSTERESIS : WIDTH_CUTS.split + HYSTERESIS);
+}

@@ -57,8 +57,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("terminal.kill", &[req("terminal")], "End a terminal and its sub-agents. Spare branches whose first sub-agent has a pane or a herdr.space label. Core still applies parent-lifetime rules."),
     // FORK(browser): browser commands, run by src/window/fork_browser.rs (to `browser.agent_access`).
     cmd("browser.open", &[req("url"), opt("place"), opt("pane"), opt("profile"), opt("chrome")],
-        "Open a web page (http, https or about:blank) in a browser pane (macOS builds with the browser feature): \"right\" (default) or \"down\" of a pane (default: the focused one), or as a new \"tab\" in its space. profile \"agent\": a separate test profile, the only kind an agent can drive once the person allows it. chrome \"none\": hide browser toolbar and test-profile banner (strictly restricted to trusted loopback http://127.0.0.1:<port>/session/* and /doc/*; external URLs always keep full chrome). Says its browser id and pane."),
-    cmd("browser.navigate", &[req("browser"), req("url")], "Show another page in a browser (an id from `herdr-app ls`)."),
+        "Open a web page (http, https or about:blank) in a browser pane (macOS builds with the browser feature): \"right\" (default) or \"down\" of a pane (default: the focused one), or as a new \"tab\" in its space. profile \"agent\": a separate test profile, the only kind an agent can drive once the person allows it. chrome \"full\" (default); \"none\" (chromeless) is refused until a shipped surface needs it, and always with the person profile. Says its browser id and pane."),
+    cmd("browser.navigate", &[req("browser"), req("url"), opt("quiet")], "Show another page in a browser (an id from `herdr-app ls`). quiet: accepted so a batch run can pass it to every browser command; navigating shows no toast."),
     cmd("browser.back", &[req("browser")], "Go back a page in a browser."),
     cmd("browser.forward", &[req("browser")], "Go forward a page in a browser."),
     cmd("browser.reload", &[req("browser")], "Reload a browser's page."),
@@ -66,7 +66,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("browser.agent_browser_setup", &[], "Add Herdr's provider to agent-browser's user config (~/.agent-browser/config.json), so a terminal that started before this Herdr can drive a browser pane with: agent-browser -p herdr --session herdr-$HC_TERMINAL_ID. Other plugins and settings in the file are kept."),
     cmd("browser.open_external", &[opt("browser")], "Open a browser's page (default: the focused browser) in the default web browser: the page's own address, http or https only. For sign-ins Herdr's browser can't do, such as passkeys."),
     cmd("browser.copy_url", &[], "Copy the focused browser pane's page address to the clipboard, whole. Only from its key (cmd-shift-c while a page has the keyboard) or the palette. The control socket and another mod's plain run() are refused: a guard against accidents, not against a mod that replaces a shared builtin (docs/browser-prototype.md, the copy's R3)."),
-    cmd("browser.devtools", &[req("browser"), opt("open")], "Open or close a browser's web inspector (no open: toggle): Chromium's DevTools window on the CEF engine; on the WebKit engine the page becomes inspectable from Safari's Develop menu."),
+    cmd("browser.devtools", &[req("browser"), opt("open"), opt("quiet")], "Open or close a browser's web inspector (no open: toggle): Chromium's DevTools window on the CEF engine; on the WebKit engine the page becomes inspectable from Safari's Develop menu, and a toast says so (quiet true: only the reply's note)."),
     cmd("browser.zoom", &[opt("step"), opt("browser"), opt("level")],
         "Zoom a browser's page (default: the focused browser): step \"in\" or \"out\" along Chromium's steps (25% to 500%), \"reset\" to 100%, or level, a percent from 25 to 500. The CEF engine keeps one zoom per host name (all its ports) in each profile, saved across restarts, so other pages on that host follow; the WebKit engine keeps it per pane. A number alone (browser.zoom:125) is a level. Says the zoom now, in percent."),
     cmd("browser.viewport", &[opt("preset"), opt("browser"), opt("width"), opt("height"), opt("mobile")],
@@ -81,8 +81,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("browser.print", &[opt("pane"), opt("browser")],
         "Open the macOS print dialog for a person-profile WebKit browser pane (unsupported on CEF; default: the focused browser, or the browser in `pane`). Refused on agent-profile panes."),
     // FORK(browser): the page as markdown on the clipboard (CAM-2836).
-    cmd("browser.markdown", &[opt("pane"), opt("browser"), opt("scope"), opt("to"), opt("project"), opt("grant"), opt("shown")],
-        "A browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope \"main\" (default: the article, without the page's nav, footers and ads), \"page\" (everything visible) or \"selection\". to \"copy\" (default: the clipboard), \"file\" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips), \"doc\" (that file, opened in the Doc pane beside the page) or \"agent\" (that file, handed to a new agent in a projects.json project: `project`, `grant` and `shown` as the markdown menu's project row gives them; astrolabe-projects starts it; never on the control socket). A toast says how many words. The control socket converts only agent-profile (test) pages."),
+    cmd("browser.markdown", &[opt("pane"), opt("browser"), opt("scope"), opt("to"), opt("project"), opt("grant"), opt("shown"), opt("quiet")],
+        "A browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope \"main\" (default: the article, without the page's nav, footers and ads), \"page\" (everything visible) or \"selection\". to \"copy\" (default: the clipboard), \"file\" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips), \"doc\" (that file, opened in the Doc pane beside the page) or \"agent\" (that file, handed to a new agent in a projects.json project: `project`, `grant` and `shown` as the markdown menu's project row gives them; astrolabe-projects starts it; never on the control socket). A toast says how many words; quiet true skips it for a batch run (an error still shows). The control socket converts only agent-profile (test) pages."),
     cmd("browser.agent_access", &[req("browser"), req("on")],
         "Turn agent access off for a browser (on: false): its agent's connection ends and the page reopens. Turning it on is only for the person: \"Allow agent…\" in an agent-profile browser's header opens a macOS dialog, and only its Allow turns it on; this command refuses on: true."),
     // What you see.
@@ -128,7 +128,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("layout.resize", &[req("id"), opt("px"), opt("weight")], "Size a layout node."),
     cmd("layout.select", &[req("stack"), req("child")], "Show one child of a stack."),
     cmd("layout.reset", &[opt("name")], "Reset a shipped layout and its clicks (the old file is kept aside)."),
-    cmd("mod.open", &[req("name")], "Toggle a mod as the overlay its mod.json describes; calling again closes it."),
+    cmd("mod.open", &[req("name"), opt("props")], "Toggle a mod as the overlay its mod.json describes; calling again closes it. `props` add to its mod.json props."),
     cmd("overlay.close", &[opt("id")], "Close an overlay (default: the top dialog or popup)."),
     // The app.
     cmd("app.help", &[], "Toggle the keys dialog."),

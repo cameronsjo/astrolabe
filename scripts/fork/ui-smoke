@@ -46,12 +46,20 @@ rm -f "$out"/[0-9][0-9]-*.png "$out"/{steps.tsv,app.log,weston.log,ls.json,statu
 trap finish EXIT
 mkdir -p "$root/bin" "$root/home/astrolabe" "$user/.local/state/astrolabe"
 for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
-# beta is a git repo with one uncommitted change and a plan, for the Diff and Doc panes.
+# beta is a git repo on a feature branch two commits past main (the Diff pane compares the
+# branch's commits with main, never the work tree), with one uncommitted change and a plan for
+# the Doc pane.
 (
   cd "$user/Projects/beta"
-  git init -q -b main . && git config user.name ui-smoke && git config user.email ui-smoke@example.invalid
+  git init -q -b main . && git config user.name ui-smoke && git config user.email ui-smoke@example.invalid && git config commit.gpgsign false
   printf 'export const retries = 1;\nexport const timeoutMs = 5000;\n' >config.js
-  git add config.js && git commit -q -m "config: first cut"
+  printf '# beta\n\nThe API client.\n' >README.md
+  git add config.js README.md && git commit -q -m "config: first cut"
+  git switch -q -c retry-backoff
+  printf 'import { retries } from "./config.js";\n\nexport async function withRetry(call) {\n  for (let i = 0; ; i++) {\n    try { return await call(); } catch (e) { if (i >= retries) throw e; }\n  }\n}\n' >retry.js
+  git add retry.js && git commit -q -m "retry: wrap a call in retries"
+  printf '# beta\n\nThe API client. A failed call retries once (`withRetry` in retry.js).\n' >README.md
+  git commit -q -am "readme: say how calls retry"
   printf 'export const retries = 2;\nexport const timeoutMs = 8000;\nexport const backoff = "linear";\n' >config.js
   printf '# Retry plan\n\n## Goal\n\nRetry a failed token refresh once.\n\n## Steps\n\n1. Add a retry count.\n2. Back off between tries.\n\n## Open questions\n\n- Should a 401 retry?\n' >plan.md
 )
@@ -162,6 +170,16 @@ sleep 2  # the release notes stand-in works 1.5 s before it finishes (fake-agent
 step busy-day                                                                  # 1
 step sidebar-by-state - click 230 65
 step sidebar-by-project - click 181 65
+# FORK(tab-batch): ⇧-click two rows (login fix's tab, then release notes: the run between), right-click
+# for the picks' menu, Enter for its Move dialog. A plain click on beta's row clears the picks.
+"$sandbox" hold Shift_L >/dev/null 2>&1 || true
+"$sandbox" click 140 129 >/dev/null 2>&1 || true
+step sidebar-picked - click 140 217
+"$sandbox" release Shift_L >/dev/null 2>&1 || true
+step picks-menu - click 140 217 3
+step move-tabs - key Return
+close_overlays
+"$sandbox" click 140 277 >/dev/null 2>&1 || true
 step home astrolabe-projects.home                                              # the home view with the agents above (the next split lets go)
 step doc-pane pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$beta/plan.md\"")"   # 7
 setup pane.close
@@ -200,6 +218,12 @@ close_overlays
 for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"extra $i\"]}"; done
 step tab-overflow
 step settings app.settings
+# Settings is a window, which a bare overlay.close leaves open; it covered later shots.
+app "do" overlay.close '{"id":"settings"}' >/dev/null 2>&1 || true
+close_overlays
+# FORK(move): the Move pane dialog for a split pane: New tab and New space pinned over the tabs, grouped by space.
+setup pane.split '{"direction":"right","argv":["bash"]}'
+step move-pane mod.open '{"name":"move-pane"}'
 close_overlays
 # FORK(parked-end): park a plain shell, open the Parked list, and arm End on it (Backspace).
 setup tab.new "{\"name\":\"scratch\",\"folder\":\"$beta\",\"argv\":[\"bash\"]}"
@@ -255,6 +279,54 @@ json.dump({"title": "Two calls before the editor ships", "mode": "continue", "de
 PY
 step decisions-pane pane.split "{\"direction\":\"right\",\"mod\":\"decisions\",\"props\":{\"dir\":\"$slate\",\"run\":\"ui-smoke\"}}"
 
+# A compare card: two Markdown answers side by side, each scrolling on its own, and A / Tie / B.
+compare=$beta/.claude/decisions/ui-smoke-compare
+mkdir -p "$compare"
+python3 - "$compare/slate.json" <<'PY'
+import json, sys
+a = "\n".join([
+    "## What the symptoms tell you",
+    "",
+    "- **Child at 0% CPU, still alive**: it is blocked in `write(2)`, waiting for space.",
+    "- **Pipe full**: pipes hold 64 KiB, and a big search writes more.",
+    "- **Parent at 0% CPU**: it waits for `close`, which never fires.",
+    "",
+    "So: **a stdout backpressure deadlock.**",
+    "",
+    "## Ranked root causes",
+    "",
+    "1. **Truncation done wrong.** It stops reading, then waits for the child.",
+    "2. **An aborted call** that stopped reading but didn't kill.",
+    "3. **Backpressure from your own output path.**",
+    "",
+    "## How to confirm it",
+    "",
+    "Check the child's stack while it hangs.",
+])
+b = "\n".join([
+    "## Likely cause",
+    "",
+    "The parent stopped reading stdout. Once the **pipe buffer** fills, the child blocks on write and never exits.",
+    "",
+    "## Fix",
+    "",
+    "- Always **drain or destroy** stdout.",
+    "- On a cap or timeout, **kill the child**, then wait.",
+])
+json.dump({"title": "Model check", "mode": "wait", "decisions": [
+    {"id": "ab", "type": "compare", "title": "Which answer would you rather have?", "context": "Asked why a session hung with a child process still running and its output pipe full.", "options": [
+        {"id": "first", "label": "Answer A", "content": a},
+        {"id": "second", "label": "Answer B", "content": b}]}]}, open(sys.argv[1], "w"))
+PY
+# Closing the first Decisions pane gives the compare card the room it had (narrow: one answer at a
+# time, in tabs); a tab of its own shows the wide layout (side by side).
+setup pane.close
+step decisions-compare pane.split "{\"direction\":\"right\",\"mod\":\"decisions\",\"props\":{\"dir\":\"$compare\",\"run\":\"ui-smoke\"}}"
+setup pane.close
+step decisions-compare-wide tab.new "{\"name\":\"compare\",\"mod\":\"decisions\",\"props\":{\"dir\":\"$compare\",\"run\":\"ui-smoke-wide\"}}"
+# Close it again, so later shots show the tabs they showed before.
+setup tab.close
+
 # A session opened in alpha that says its repo is beta moves into beta's project by itself
 # (auto-sort looks every 2 s). The same title in alpha means it never moved.
 space_id() { app ls 2>/dev/null | python3 -c 'import json,sys; print(next((s["id"] for s in json.load(sys.stdin)["spaces"] if s["name"] == sys.argv[1]), ""))' "$1"; }
@@ -264,7 +336,14 @@ for _ in $(seq 20); do [[ $(space_of_tab sorted) == beta ]] && break; sleep 0.5;
 [[ $(space_of_tab sorted) == beta ]] || { failed=$((failed + 1)); printf 'setup auto-sort\tfailed\t\n' >>"$out/steps.tsv"; echo "auto-sort: the beta session is in '$(space_of_tab sorted)', not beta" >&2; }
 step auto-sort auto-sort.preview
 
+# A long task name in a "needs you" toast: the name gives way with an ellipsis, never running
+# under the Review button (astrolabe-toast's quiet card, 2026-12-17).
+step toast-long-name tab.new "{\"name\":\"Studio v2 done-check\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"pi\",\"@blocked:kind=permission\",\"done check\"]}"
+
 app ls >"$out/ls.json" 2>&1 || true
+# Last: on the main layout (no Asks panel) the Needs you pane lists the review items as cards.
+setup layout.switch '{"name":"main"}'
+step review-items-main astrolabe-needs-you.open
 app status >"$out/status.json" 2>&1 || true
 
 echo "ui-smoke: $n steps, $failed with problems; shots in $out"

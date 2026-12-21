@@ -9,6 +9,7 @@ pub mod files;
 pub mod hook;
 pub mod http;
 pub mod lease;
+pub mod logline;
 pub mod network;
 pub mod peer_auth;
 pub mod phase;

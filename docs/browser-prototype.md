@@ -265,11 +265,13 @@ page](browser-dev.md#agents-drive-a-page-agent-access) in
   theme can cover or recolor them.
 - **Whole addresses that still leave the browser module** (CAM-2398).
   `browsers()`, `panes()`, `herdr-app ls`, `herdr-app status` and the logs
-  give a page's address as scheme and host only, but three copies keep the
-  whole url. (R1) The browser block's saved url is in the tab tree Herdr
-  mirrors to herdr-core and restores from, readable by anything that can
-  already read the person's files or the core socket, and it travels to a
-  remote machine's core with the space (CAM-2530). (R2) A layout
+  give a page's address as scheme and host only, but three copies keep more.
+  (R1) The browser block's saved url is in the tab tree Herdr mirrors to
+  herdr-core and restores from, readable by anything that can already read
+  the person's files or the core socket, and it travels to a remote
+  machine's core with the space. Since CAM-2530 that copy keeps scheme, host
+  and path only (`browser::mirror_url`), so a restore reopens the page's
+  path; a token in the path itself still reaches the core. (R2) A layout
   file's browser block carries its url as written, and `layout()` gives it
   to mods. (R3) A token in the host itself (a per-session subdomain) is
   not removed by a host-only rule.
@@ -277,11 +279,13 @@ page](browser-dev.md#agents-drive-a-page-agent-access) in
   paints the whole address, drawn by the window after the bar mod, and
   `browser.copy_url` (`cmd-shift-c`, or the palette) copies it in Rust. What
   that leaves:
-  - (R1) Persisted state keeps the whole url: the tab document (CAM-2530)
-    and, larger, the CEF profile's History and session files, `cef.log`
-    (written by CEF, not through Herdr's log filter) and WebKit's data
-    store. Every mod can read the app home and `exec` anything, and so can
-    any process running as you. Unchanged by this change.
+  - (R1) Persisted state keeps the url: the tab document its path (query
+    and fragment cut since CAM-2530) and, larger, the whole url in the CEF
+    profile's History and session files, `cef.log` (written by CEF, not
+    through Herdr's log filter) and WebKit's data store. Every mod can read
+    the app home and `exec` anything, and so can any process running as you.
+    A token in the path (a magic link, a `;jsessionid=` parameter) stays in
+    the tab document.
   - (R2) After a copy the clipboard holds the url: every mod can read the
     clipboard, `exec("pbpaste")` or paste into a terminal and read its rows;
     any process or app can read the pasteboard; a clipboard-history manager

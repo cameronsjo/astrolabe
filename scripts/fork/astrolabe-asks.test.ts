@@ -457,7 +457,7 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
   const published: Record<string, any> = {};
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
     agents: () => herdrAgents, layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? { raw, count: R.asksFrom(raw).length } : undefined),
-    setShared: (k: string, v: unknown) => { published[k] = v; }, setBadge: () => null, notify: () => null, props: () => ({ background: true }), openCount: RV.openCount,
+    setShared: (k: string, v: unknown) => { published[k] = v; }, setBadge: () => null, notify: () => null, props: () => ({ background: true }), openCount: RV.openCount, paneReviews: RV.paneReviews,
   });
   const c = new NeedsYou();
   c.role = "background";
@@ -486,6 +486,65 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
   c.published = null;
   c.publish();
   expect(published["astrolabe.state"].pendingCount).toBe(5);
+  // There the needs-you pane lists the review items, so they still count.
+  c.reviews = reviews;
+  c.published = null;
+  c.publish();
+  expect(published["astrolabe.state"].pendingCount).toBe(6);
+});
+
+test("review items: off the astrolabe layout the agents needs-you pane lists the open ones, checked again", async () => {
+  const rows = RV.paneReviews({ rows: [
+    { dir: "/r", id: "plan-1", terminal: "t1", state: "open", kind: "plan", urgency: "blocking", title: "Retry", file: "/r/plan-1/plan.md", raisedMs: 5 },
+    { dir: "/r", id: "sent", state: "answered", kind: "plan", file: "/r/x.md" },
+    // Any mod can write shared state: a relative folder, a bad id, an unknown kind, a ".." file,
+    // another machine's terminal and a duplicate are dropped or emptied.
+    { dir: "r", id: "x", state: "open", kind: "plan" },
+    { dir: "/r", id: "Bad_Id", state: "open", kind: "plan" },
+    { dir: "/r", id: "y", state: "open", kind: "memo" },
+    { dir: "/r", id: "z", terminal: "vps/t9", state: "open", kind: "slate", file: "/r/../etc/x" },
+    { dir: "/r", id: "plan-1", state: "open", kind: "plan" },
+  ] });
+  expect(rows.map((r: any) => [r.id, r.kind, r.file, r.terminal, r.blocking])).toEqual([
+    ["plan-1", "plan", "/r/plan-1/plan.md", "t1", true],
+    ["z", "slate", null, null, false],
+  ]);
+  // The agents mod's needs-you pane, which lists them, checks them the same way (one count).
+  const source = (await readFile(here("mods/agents/fork.js"), "utf8")).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
+  const runs: unknown[] = [];
+  let tree: any = { id: "root", children: [] };
+  const value = { rows: [
+    { dir: "/r", id: "plan-1", terminal: "t1", state: "open", kind: "plan", urgency: "blocking", title: "Retry", file: "/r/plan-1/plan.md", raisedMs: 5 },
+    { dir: "/r", id: "sent", state: "answered", kind: "plan", file: "/r/x.md" },
+    { dir: "r", id: "x", state: "open", kind: "plan" },
+    { dir: "/r", id: "Bad_Id", state: "open", kind: "plan" },
+    { dir: "/r", id: "y", state: "open", kind: "memo" },
+    { dir: "/r", id: "z", terminal: "vps/t9", state: "open", kind: "slate", file: "/r/../etc/x", title: "a\u202eb" },
+    { dir: "/r", id: "plan-1", state: "open", kind: "plan" },
+  ] };
+  const stubs = {
+    div: () => ({}), h_flex: () => ({}), v_flex: () => ({}), approvalCard: () => ({}), props: () => ({ view: "needs-you" }),
+    shared: (k: string) => (k === "astrolabe.reviews" ? value : undefined), layout: () => tree,
+    agents: () => [{ address: "t1", pane: "p1" }], run: (c: string, a: unknown) => runs.push([c, a]),
+  };
+  const F = new Function(...Object.keys(stubs), source + "; return { openReviews, reviewGroup, openReview };")(...Object.values(stubs));
+  const pick = (r: any) => [r.key, r.file, r.terminal, r.blocking, r.title];
+  expect(F.openReviews(value).map(pick)).toEqual(RV.paneReviews(value).map((r: any) => pick({ ...r, title: r.title || r.id })));
+  expect(F.reviewGroup()?.members.map((m: any) => m.id)).toEqual(["plan-1", "z"]);
+  // Review opens the file untrusted, beside the session's pane, naming the item.
+  F.openReview(F.openReviews(value)[0]);
+  expect(runs).toEqual([["pane.split", { direction: "right", pane: "p1", mod: "astrolabe-doc", props: { file: "/r/plan-1/plan.md", untrusted: true, review_dir: "/r", review_id: "plan-1", agent: "t1" } }]]);
+  // A slate opens in the Decisions pane on the item, which reads and answers it itself.
+  F.openReview(F.openReviews(value)[1]);
+  expect(runs[1]).toEqual(["pane.split", { direction: "right", mod: "decisions", props: { review_dir: "/r", review_id: "z", review_waiting: true } }]);
+  // A row whose folder read failed (waiting false) tells the pane, so its answer skips the wait check.
+  F.openReview(F.openReviews({ rows: [{ dir: "/r", id: "z", state: "open", kind: "slate", waiting: false }] })[0]);
+  expect(runs[2]).toEqual(["pane.split", { direction: "right", mod: "decisions", props: { review_dir: "/r", review_id: "z", review_waiting: false } }]);
+  // A row with no waiting field counts as waiting.
+  expect(F.openReviews({ rows: [{ dir: "/r", id: "z", state: "open", kind: "slate" }] })[0].waiting).toBe(true);
+  // Where the Asks panel lists them, this pane doesn't.
+  tree = { id: "root", children: [{ id: "asks", content: { mod: "astrolabe-asks" } }] };
+  expect(F.reviewGroup()).toBeNull();
 });
 
 test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait, never 'Nothing needs you' under a count", async () => {
@@ -494,7 +553,7 @@ test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait,
   let tree: any = { id: "root", children: [{ id: "asks-dock", content: { mod: "astrolabe-asks" } }] };
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
     agents: () => [], layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? { count: 2 } : undefined),
-    run: (c: string, a: unknown) => runs.push([c, a]), notify: (n: unknown) => toasts.push(n), openCount: RV.openCount,
+    run: (c: string, a: unknown) => runs.push([c, a]), notify: (n: unknown) => toasts.push(n), openCount: RV.openCount, paneReviews: RV.paneReviews,
   });
   const c = new NeedsYou();
   c.raw = "{}";

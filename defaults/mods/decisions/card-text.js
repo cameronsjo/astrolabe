@@ -57,6 +57,42 @@ export function cardParts(text, { lead = true } = {}) {
   return parts;
 }
 
+// An ATX heading's text, or null: trims first, then strips a closing `#` run (a space before
+// it), so a long run of spaces costs linear time, not quadratic.
+function headingText(line) {
+  const m = /^ {0,3}#{1,6}(?:[ \t]+(.*))?$/.exec(line.trimEnd());
+  if (!m) return null;
+  let text = m[1] ?? "";
+  // A closing `#` run counts only after a space (or alone); found by hand, not by a regex.
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "#") end--;
+  if (end < text.length && (end === 0 || text[end - 1] === " " || text[end - 1] === "\t")) text = text.slice(0, end);
+  text = text.trim();
+  return text || null;
+}
+
+// A link reference definition on one line: `[label]: target` (CommonMark allows 3 spaces before).
+// A footnote (`[^1]: …`) is not one: it would draw once per part.
+const REF_DEF = /^ {0,3}\[(?!\^)(?:[^\]\\]|\\.)+\]:[ \t]*\S/;
+
+/**
+ * The text's one-line link reference definitions, outside fences, joined. Each card part is drawn
+ * as its own Markdown, so a `[docs][1]` in the lead needs the `[1]: …` line from further down;
+ * the pane adds these to every part (a definition draws nothing, and the first one wins).
+ */
+export function linkRefs(text) {
+  const defs = [];
+  let fence = null;
+  // Fences are tracked as cardParts tracks them: only on lines outside a quote.
+  for (const line of String(text ?? "").replace(/\r\n?/g, "\n").split("\n")) {
+    if (fence) { if (closes(line, fence)) fence = null; continue; }
+    if (QUOTE.test(line)) { const inner = line.replace(/^\s{0,3}>\s?/, ""); if (REF_DEF.test(inner)) defs.push(inner.trim()); continue; }
+    fence = opener(line);
+    if (!fence && REF_DEF.test(line)) defs.push(line.trim());
+  }
+  return defs.join("\n");
+}
+
 /** A quote's fold row: its first words on one line. */
 export function quotePreview(text, max = 90) {
   const one = String(text ?? "").replace(/\*\*|`/g, "").replace(/(^|\W)__(\S(?:.*?\S)?)__(?=\W|$)/g, "$1$2").replace(/^[#>\s]+/gm, "").replace(/\s+/g, " ").trim();
@@ -128,4 +164,48 @@ export function diagramColors(t) {
   const c = { dark: lum < 0.5, fill: t.raised ?? t.surface, border: t.accent, line: t.dim, text: t.foreground, background: t.surface ?? t.background };
   for (const k of Object.keys(c)) if (c[k] == null) delete c[k];
   return c;
+}
+
+/**
+ * A compare candidate's shape, for the chips over it: its headings (outside fences, inline marks
+ * dropped, at most `max`, each cut to 40 characters) and its word count (fences counted too).
+ */
+export function outline(markdown, max = 6) {
+  const lines = String(markdown ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const headings = [];
+  let fence = null;
+  for (const line of lines) {
+    if (fence) { if (closes(line, fence)) fence = null; continue; }
+    if ((fence = opener(line))) continue;
+    const text = headingText(line);
+    if (text !== null && headings.length < max) {
+      const h = quotePreview(text.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/(^|\W)[*_](\S(?:.*?\S)?)[*_](?=\W|$)/g, "$1$2"), 40);
+      if (h) headings.push(h);
+    }
+  }
+  const words = String(markdown ?? "").split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+  return { headings, words };
+}
+
+/**
+ * A compare candidate with its headings drawn as bold lines (outside fences), as the browser
+ * dashboard draws them: Markdown headings are sized for a document, and in a candidate's narrow
+ * column they crowd out the answer. The chips over the candidate still list them.
+ */
+export function headingsAsBold(markdown) {
+  const out = [];
+  let fence = null, after = false;
+  for (const line of String(markdown ?? "").replace(/\r\n?/g, "\n").split("\n")) {
+    // A blank line on each side keeps the bold line its own block, as the heading was.
+    if (after && line.trim() !== "") out.push("");
+    after = false;
+    if (fence) { if (closes(line, fence)) fence = null; out.push(line); continue; }
+    if ((fence = opener(line))) { out.push(line); continue; }
+    const text = headingText(line);
+    if (text === null) { out.push(line); continue; }
+    if (out.length && out[out.length - 1].trim() !== "") out.push("");
+    out.push(`**${text}**`);
+    after = true;
+  }
+  return out.join("\n");
 }

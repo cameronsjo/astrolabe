@@ -1,7 +1,7 @@
 use crate::auth::{PaneAuthStore, PaneScope, validate_host, validate_origin};
 use crate::event_log::{EventBus, EventLog, LoggedEvent};
 use crate::files::{FileError, read_file_checked, write_file_cas};
-use astrolabe_protocol::ClientCommand;
+use astrolabe_protocol::{ClientCommand, ErrorCode};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -71,17 +71,21 @@ fn csp_header(port: u16) -> String {
     )
 }
 
-fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
-    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
-    for pair in raw.split(';') {
-        let trimmed = pair.trim();
-        if let Some((k, v)) = trimmed.split_once('=')
-            && k.trim() == name
-        {
-            return Some(v.trim().to_string());
+/// Every value sent for cookie `name`. A browser may send two with one name (an older
+/// cookie under a wider `Path`), so each one is checked.
+fn extract_cookies(headers: &HeaderMap, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in headers.get_all(header::COOKIE) {
+        let Ok(raw) = raw.to_str() else { continue };
+        for pair in raw.split(';') {
+            if let Some((k, v)) = pair.trim().split_once('=')
+                && k.trim() == name
+            {
+                out.push(v.trim().to_string());
+            }
         }
     }
-    None
+    out
 }
 
 fn has_valid_host(headers: &HeaderMap, port: u16) -> bool {
@@ -89,12 +93,19 @@ fn has_valid_host(headers: &HeaderMap, port: u16) -> bool {
     validate_host(host, port)
 }
 
-fn has_valid_scope_cookie(state: &HttpState, headers: &HeaderMap, scope: PaneScope) -> bool {
+/// Whether the request carries a live cookie of `scope`; with `target`, one issued for that
+/// target (a session page or WebSocket passes its session id).
+fn has_valid_scope_cookie(
+    state: &HttpState,
+    headers: &HeaderMap,
+    scope: PaneScope,
+    target: Option<&str>,
+) -> bool {
     let now = Instant::now();
-    extract_cookie(headers, scope.cookie_name()).is_some_and(|tok| {
-        let auth = state.auth.lock().unwrap();
-        auth.verify_cookie(&tok, scope, now)
-    })
+    let auth = state.auth.lock().unwrap();
+    extract_cookies(headers, scope.cookie_name())
+        .iter()
+        .any(|tok| auth.verify_cookie(tok, scope, target, now))
 }
 
 fn security_headers(resp: &mut Response, port: u16) {
@@ -130,6 +141,7 @@ fn handle_pane_page(
     state: &HttpState,
     headers: &HeaderMap,
     scope: PaneScope,
+    target: Option<&str>,
     clean_location: &str,
     query: NonceQuery,
     html_body: String,
@@ -150,6 +162,10 @@ fn handle_pane_page(
         if r.scope != scope {
             return (StatusCode::FORBIDDEN, "nonce scope mismatch").into_response();
         }
+        // A nonce minted for one session never opens another session's page.
+        if target.is_some_and(|t| t != r.target) {
+            return (StatusCode::FORBIDDEN, "nonce target mismatch").into_response();
+        }
         let mut resp = StatusCode::FOUND.into_response();
         let h = resp.headers_mut();
         h.insert(
@@ -164,7 +180,7 @@ fn handle_pane_page(
         return resp;
     }
 
-    if !has_valid_scope_cookie(state, headers, scope) {
+    if !has_valid_scope_cookie(state, headers, scope, target) {
         return (StatusCode::UNAUTHORIZED, "missing or invalid pane cookie").into_response();
     }
 
@@ -192,7 +208,7 @@ async fn session_page(
     let clean = format!("/session/{id}");
     let attrs = format!("data-pane=\"session\" data-session-id=\"{}\"", html_escape(&id));
     let html = render_spa_shell(&format!("Astrolabe Session {id}"), "/assets/session.js", &attrs);
-    handle_pane_page(&state, &headers, PaneScope::Session, &clean, query, html)
+    handle_pane_page(&state, &headers, PaneScope::Session, Some(&id), &clean, query, html)
 }
 
 async fn doc_page(
@@ -209,7 +225,7 @@ async fn doc_page(
     };
     let attrs = format!("data-pane=\"doc\" data-doc-path=\"{}\"", html_escape(&doc_path));
     let html = render_spa_shell(&format!("Astrolabe Doc {doc_path}"), "/assets/doc.js", &attrs);
-    handle_pane_page(&state, &headers, PaneScope::Doc, &clean, query, html)
+    handle_pane_page(&state, &headers, PaneScope::Doc, None, &clean, query, html)
 }
 
 type AssetStamp = (SystemTime, u64);
@@ -310,7 +326,7 @@ async fn api_get_file(
     if !has_valid_host(&headers, state.port) {
         return (StatusCode::FORBIDDEN, "invalid Host header").into_response();
     }
-    if !has_valid_scope_cookie(&state, &headers, PaneScope::Doc) {
+    if !has_valid_scope_cookie(&state, &headers, PaneScope::Doc, None) {
         return (StatusCode::UNAUTHORIZED, "missing or invalid doc cookie").into_response();
     }
     let path = PathBuf::from(query.path);
@@ -342,7 +358,7 @@ async fn api_put_file(
     if !has_valid_host(&headers, state.port) {
         return (StatusCode::FORBIDDEN, "invalid Host header").into_response();
     }
-    if !has_valid_scope_cookie(&state, &headers, PaneScope::Doc) {
+    if !has_valid_scope_cookie(&state, &headers, PaneScope::Doc, None) {
         return (StatusCode::UNAUTHORIZED, "missing or invalid doc cookie").into_response();
     }
     let path = PathBuf::from(body.path);
@@ -379,7 +395,7 @@ async fn api_get_textfold(
     if !has_valid_host(&headers, state.port) {
         return (StatusCode::FORBIDDEN, "invalid Host header").into_response();
     }
-    if !has_valid_scope_cookie(&state, &headers, PaneScope::Doc) {
+    if !has_valid_scope_cookie(&state, &headers, PaneScope::Doc, None) {
         return (StatusCode::UNAUTHORIZED, "missing or invalid doc cookie").into_response();
     }
     // Validate path containment before querying textfold sidecar.
@@ -443,7 +459,7 @@ async fn session_ws(
     if !validate_origin(origin, state.port) {
         return (StatusCode::FORBIDDEN, "invalid Origin header").into_response();
     }
-    if !has_valid_scope_cookie(&state, &headers, PaneScope::Session) {
+    if !has_valid_scope_cookie(&state, &headers, PaneScope::Session, Some(&id)) {
         return (StatusCode::UNAUTHORIZED, "missing or invalid session cookie").into_response();
     }
 
@@ -474,6 +490,55 @@ fn ws_command_allowed(cmd: &ClientCommand, pane_session: &str) -> bool {
         | ClientCommand::TurnAbort { session_id, .. }
         | ClientCommand::HandoffRequest { session_id, .. } => session_id == pane_session,
         _ => false,
+    }
+}
+
+/// A command from the pane WebSocket: `Ok` to forward to the relay, or `Err` with the frame
+/// that tells the page it was refused.
+fn ws_inbound(cmd: ClientCommand, pane_session: &str) -> Result<ClientCommand, Box<LoggedEvent>> {
+    if ws_command_allowed(&cmd, pane_session) {
+        Ok(cmd)
+    } else {
+        Err(Box::new(ws_refusal_frame(&cmd, pane_session)))
+    }
+}
+
+/// The frame a pane WebSocket gets for a command it may not send ([`ws_command_allowed`]), so
+/// the page learns it was refused instead of waiting on a reply that never comes. It is a
+/// `system.notice` (`subtype: "command_refused"`) at `seq` 0 like `replay_reset`: shown to
+/// this socket only, never logged or broadcast. `detail` is `code=<ErrorCode>`: `no_session`
+/// for a command naming another session or an invalid id, `not_allowed` for a command type
+/// the pane may not send. The id the command named is requester text, so it stays out.
+fn ws_refusal_frame(cmd: &ClientCommand, pane_session: &str) -> LoggedEvent {
+    let named = match cmd {
+        ClientCommand::PromptSend { session_id, .. }
+        | ClientCommand::TurnAbort { session_id, .. }
+        | ClientCommand::HandoffRequest { session_id, .. } => Some(session_id.as_str()),
+        _ => None,
+    };
+    let (code, what) = match named {
+        Some(sid) if !crate::relay::is_valid_session_id(sid) => {
+            (ErrorCode::NoSession, "command refused: invalid session id")
+        }
+        Some(_) => (
+            ErrorCode::NoSession,
+            "command refused: it names a session other than this page's",
+        ),
+        None => (
+            ErrorCode::NotAllowed,
+            "command refused: this page may send only prompts, interrupts and handoffs",
+        ),
+    };
+    LoggedEvent {
+        seq: 0,
+        ts_ms: 0,
+        session_id: pane_session.to_string(),
+        event: astrolabe_protocol::RelayEvent::SystemNotice {
+            session_id: pane_session.to_string(),
+            subtype: "command_refused".into(),
+            message: format!("{what}. {}", code.hint()),
+            detail: Some(format!("code={}", code.as_str())),
+        },
     }
 }
 
@@ -576,13 +641,21 @@ async fn handle_ws(
                         if let Ok(cmd) = serde_json::from_str::<ClientCommand>(&text)
                             && let Some(tx) = &command_tx
                         {
-                            if ws_command_allowed(&cmd, &session_id) {
-                                let _ = tx.send(cmd);
-                            } else {
-                                eprintln!(
-                                    "[astrolabe-relay] pane websocket command refused (only prompt.send, turn.abort and handoff.request for this pane's session). SessionId: {}",
-                                    crate::relay::log_text(&session_id)
-                                );
+                            match ws_inbound(cmd, &session_id) {
+                                Ok(cmd) => {
+                                    let _ = tx.send(cmd);
+                                }
+                                Err(refusal) => {
+                                    crate::relay_log!(
+                                        "[astrolabe-relay] pane websocket command refused (only prompt.send, turn.abort and handoff.request for this pane's session). SessionId: {}",
+                                        crate::relay::log_text(&session_id)
+                                    );
+                                    if let Ok(json) = serde_json::to_string(&refusal)
+                                        && socket.send(Message::Text(json.into())).await.is_err()
+                                    {
+                                        break;
+                                    }
+                                }
                             }
                         }
                     }
@@ -703,7 +776,7 @@ mod tests {
             .to_str()
             .unwrap()
             .to_string();
-        assert!(set_cookie.contains("Path=/session/"));
+        assert!(set_cookie.contains("Path=/session/ses_1;"), "{set_cookie}");
         assert!(set_cookie.contains("HttpOnly"));
 
         // Replaying the same nonce fails with 401
@@ -743,6 +816,41 @@ mod tests {
             .unwrap();
         assert!(csp.contains("default-src 'none'"));
         assert!(csp.contains("ws://127.0.0.1:48110"));
+
+        // The ses_1 cookie MUST NOT open another session's page.
+        let other = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/session/ses_2")
+                    .header(header::HOST, "127.0.0.1:48110")
+                    .header(header::COOKIE, cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(other.status(), StatusCode::UNAUTHORIZED);
+
+        // A nonce minted for ses_1 MUST NOT be redeemed on ses_2's page.
+        let nonce = auth
+            .lock()
+            .unwrap()
+            .mint_nonce(PaneScope::Session, "ses_1".into(), Instant::now())
+            .unwrap();
+        let swapped = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/session/ses_2?nonce={nonce}"))
+                    .header(header::HOST, "127.0.0.1:48110")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(swapped.status(), StatusCode::FORBIDDEN);
+        assert!(swapped.headers().get(header::SET_COOKIE).is_none());
 
         // Session cookie MUST NOT authorize /api/files (requires /doc/ cookie)
         let cross_scope = app
@@ -860,6 +968,67 @@ mod ws_command_tests {
             &cmd(r#"{"type":"session.set_permission_mode","sessionId":"cc-a","mode":"acceptEdits"}"#),
             "cc-a"
         ));
+    }
+
+    /// CAM-2594: a refused command, a bad or foreign session id above all, gets a frame back
+    /// naming an existing error code, not only a log line on the relay.
+    #[test]
+    fn a_refused_pane_command_gets_a_command_refused_notice_with_its_error_code() {
+        use astrolabe_protocol::RelayEvent;
+        let ok = r#"{"type":"prompt.send","sessionId":"cc-a","text":"hi"}"#;
+        assert!(super::ws_inbound(cmd(ok), "cc-a").is_ok());
+        let cases = [
+            (
+                r#"{"type":"prompt.send","sessionId":"bad id\n","text":"hi"}"#,
+                "no_session",
+                "invalid session id",
+            ),
+            (
+                r#"{"type":"turn.abort","sessionId":"unattributed","cancelQueued":false}"#,
+                "no_session",
+                "invalid session id",
+            ),
+            (
+                r#"{"type":"prompt.send","sessionId":"cc-b","text":"hi"}"#,
+                "no_session",
+                "other than this page's",
+            ),
+            (
+                r#"{"type":"session.set_permission_mode","sessionId":"cc-a","mode":"acceptEdits"}"#,
+                "not_allowed",
+                "only prompts",
+            ),
+        ];
+        for (json, code, what) in cases {
+            let frame = super::ws_inbound(cmd(json), "cc-a")
+                .expect_err("a refused command must answer the page, not vanish");
+            assert_eq!(frame.seq, 0, "{json}: a local frame, never a logged seq");
+            assert_eq!(frame.session_id, "cc-a");
+            let RelayEvent::SystemNotice {
+                session_id,
+                subtype,
+                message,
+                detail,
+            } = &frame.event
+            else {
+                panic!("{json}: not a system.notice: {:?}", frame.event);
+            };
+            assert_eq!(session_id, "cc-a");
+            assert_eq!(subtype, "command_refused");
+            assert!(message.contains(what), "{json}: {message}");
+            assert_eq!(
+                detail.as_deref(),
+                Some(format!("code={code}").as_str()),
+                "{json}"
+            );
+            // The requester's id is never echoed back.
+            assert!(
+                !message.contains("bad id") && !message.contains("cc-b"),
+                "{message}"
+            );
+            let wire: serde_json::Value = serde_json::to_value(&frame).unwrap();
+            assert_eq!(wire["event"]["type"], "system.notice", "{wire}");
+        }
     }
 
     #[test]
