@@ -9,7 +9,7 @@
 # Usage: scripts/fork/defuddle-latest [--dry-run]
 # Env:   GH_REPO (owner/name) and GH_TOKEN for the issue; DEFUDDLE_REGISTRY
 #        (default https://registry.npmjs.org) for the lookup.
-# Exit:  0 up to date or issue filed; 1 a lookup failed; 2 bad setup.
+# Exit:  0 up to date, ahead of npm, or issue filed; 1 a lookup failed; 2 bad setup.
 set -euo pipefail
 cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 
@@ -29,6 +29,13 @@ latest=$(curl -fsSL --max-time 30 "$registry/-/package/defuddle/dist-tags" | jq 
 
 if [[ $latest == "$pinned" ]]; then
   echo "up to date: defuddle $pinned"
+  exit 0
+fi
+# A pin newer than npm's latest (a prerelease, or a tag npm rolled back) is not
+# "behind". sort -V ranks 1.0.0-rc above 1.0.0, so a pinned prerelease of the
+# next latest reads as ahead until that release ships.
+if [[ $(printf '%s\n%s\n' "$latest" "$pinned" | sort -V | tail -1) == "$pinned" ]]; then
+  echo "ahead: vendored $pinned, npm latest $latest; nothing to file"
   exit 0
 fi
 echo "behind: vendored $pinned, npm latest $latest"

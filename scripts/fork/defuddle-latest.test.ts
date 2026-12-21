@@ -23,10 +23,17 @@ beforeEach(() => {
   writeFileSync(join(repo, "src/browser/defuddle/SOURCE.md"), "| Package | `defuddle@0.19.13` (npm) |\n");
   writeFileSync(log, "");
   exe(join(stubs, "curl"), `[ -n "$CURL_FAIL" ] && exit 22; printf '%s' "$NPM_JSON"`);
-  // gh: the issue list answers GH_OPEN (an issue number or nothing); writes are logged.
+  // gh: only the exact issue lookup (this workflow's own open issues, filtered
+  // to the title prefix) answers GH_OPEN; any other read answers nothing, so a
+  // loosened filter files a duplicate and the dedupe test fails. Writes are logged.
   exe(join(stubs, "gh"), [
     `echo "gh $*" >> "${log}"`,
-    `case "$*" in *"issues?state=open"*) printf '%s\\n' "$GH_OPEN" ;; *"-X PATCH"*) ;; *) echo 77 ;; esac`,
+    `case "$*" in`,
+    `  "api repos/o/r/issues?state=open&creator=app%2Fgithub-actions&per_page=100 --jq "*'startswith("Vendored Defuddle is behind npm")'*) printf '%s\\n' "$GH_OPEN" ;;`,
+    `  *"issues?"*) ;;`,
+    `  *"-X PATCH"*) ;;`,
+    `  *) echo 77 ;;`,
+    `esac`,
   ].join("\n"));
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -58,6 +65,13 @@ test.skipIf(skip)("an open issue is updated, not duplicated", () => {
   expect(r.out).toContain("updated #12");
   expect(r.log).toContain("gh api -X PATCH repos/o/r/issues/12");
   expect(r.log).not.toContain("gh api repos/o/r/issues -f");
+});
+
+test.skipIf(skip)("a pin newer than npm's latest files nothing", () => {
+  const r = run({ NPM_JSON: '{"latest":"0.19.2"}' });
+  expect(r.rc).toBe(0);
+  expect(r.out).toContain("ahead: vendored 0.19.13, npm latest 0.19.2");
+  expect(r.log).toBe("");
 });
 
 test.skipIf(skip)("--dry-run reports and files nothing", () => {
