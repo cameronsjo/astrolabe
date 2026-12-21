@@ -161,13 +161,17 @@ export default class Doc extends View {
       if (text === null && file === this.journal) this.findJournal(cx);
       if (error && this.dirty) {
         // An unsaved edit stays on screen; findJournal may find the file moved and save it there.
-        this.status = { level: "error", text: text === null ? "This file is no longer here. Your edit is still on screen." : `${error}. Your edit is still on screen.` };
+        this.status = this.readStatus = { level: "error", text: text === null ? "This file is no longer here. Your edit is still on screen." : `${error}. Your edit is still on screen.` };
       } else if (error) {
         if (this.error === error && this.text === null) return;
         this.error = error; this.text = null;
       } else {
         const next = text.length > LIMIT ? text.slice(0, LIMIT) + "\n\n… (file truncated)" : text;
-        if (next === this.text && !this.error) return;
+        // Only the status the failed read above set goes; a save failure or a send's stays.
+        const cleared = this.status !== null && this.status === this.readStatus;
+        if (cleared) this.status = null;
+        this.readStatus = null;
+        if (next === this.text && !this.error) { if (cleared) cx.notify(); return; }
         this.adopt(next, cx); this.error = null;
         this.truncated = text.length > LIMIT;
         // An unsaved edit wins over the disk: its save meets the stale check and says so.
@@ -475,7 +479,7 @@ export default class Doc extends View {
         this.tabs = this.tabs.filter((f) => f !== path).map((f) => (f === old ? path : f));
         this.active = this.tabs.indexOf(path);
         this.watch?.cancel?.(); this.watch = null; this.watching = false;
-        if (!checking() && !this.on) this.follow(cx);
+        if (!checking()) { this.locate(cx); if (!this.on) this.follow(cx); }
         this.status = null;
         this.save(cx);
         cx.notify();

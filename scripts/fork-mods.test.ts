@@ -6345,7 +6345,7 @@ test("astrolabe-doc: a new session in the terminal swaps the journal tab", async
 
 // The Doc pane with a file store behind readTextFile and writeTextFile (null when absent; a write
 // refuses unless the file still holds the expected text), and an editor that takes typed text.
-async function journalPane(opts: { home: string; label: string; on?: string; remoteHome?: string; execFirst?: "throw" | "code1"; failRead?: boolean; afterWrite?: () => void; files: Map<string, string> }) {
+async function journalPane(opts: { home: string; label: string; on?: string; remoteHome?: string; execFirst?: "throw" | "code1"; failRead?: boolean; checking?: boolean; afterWrite?: () => void; files: Map<string, string> }) {
   const doc = await docModule();
   const source = inlineTokens(await readFile(new URL("../defaults/mods/astrolabe-doc/main.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
@@ -6364,7 +6364,7 @@ async function journalPane(opts: { home: string; label: string; on?: string; rem
       if (execs.length === 1 && opts.execFirst === "throw") throw new Error("no route");
       if (execs.length === 1 && opts.execFirst === "code1") return { code: 1, stdout: "/wrong", stderr: "" };
       return { code: 0, stdout: opts.remoteHome ?? "", stderr: "" }; },
-    terminals: () => [{ address: "t1", labels: { transcript_path: opts.label } }], theme: () => ({}), settings: () => ({}), checking: () => true, run: () => null,
+    terminals: () => [{ address: "t1", labels: { transcript_path: opts.label } }], theme: () => ({}), settings: () => ({}), checking: () => opts.checking ?? true, run: () => null,
   };
   const ui = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, TextView: {}, Input: {}, Popover: {},
     EditorState: { new: (o: { value: string }) => { let v = o.value; const on: Record<string, (e: unknown, cx: unknown) => void> = {};
@@ -6450,6 +6450,16 @@ test("astrolabe-doc: a shown journal that moves is found at once, and an unsaved
   e.view.load(e.cx); await e.settle();
   expect([e.view.dirty, e.view.editor.value(), e.files.get(newP), e.view.error]).toEqual([true, "J + edit", "other", null]);
   expect(e.view.status.level).toBe("error");
+  // The followed journal's folder becomes the link root: the pane locates the new file.
+  const l = await shown(new Map([[oldP, "J"]]));
+  l.view.editor.type("J + edit", l.cx);
+  const located: string[] = [];
+  l.view.locate = () => { located.push(l.view.file); };
+  l.view.follow = () => {}; // its folder watch never ends
+  l.opts.checking = false;
+  l.files.set(newP, "J"); l.files.delete(oldP);
+  l.view.load(l.cx); await l.settle();
+  expect([l.view.file, located]).toEqual([newP, [newP]]);
   // The terminal moved to session B, whose journal holds the same text at its new path: A keeps its edit, B is untouched.
   const B = "1f8fad5b-d9cb-469f-a165-70867728950e";
   const newB = `/h/.local/state/cadence/sessions/${B}/journal.md`;
@@ -6465,6 +6475,40 @@ test("astrolabe-doc: a shown journal that moves is found at once, and an unsaved
   h.opts.failRead = true;
   h.view.load(h.cx); await h.settle();
   expect([h.view.error, h.view.dirty, h.view.editor.value(), h.view.status.level]).toEqual([null, true, "J + edit", "error"]);
+  // The note that a read failed goes when a read works again (new text or the same), and only that note.
+  for (const back of ["J + edit", "K"]) {
+    const m = await shown(new Map([[oldP, "J"]]));
+    m.view.editor.type("J + edit", m.cx);
+    let notified = 0; m.cx.notify = () => { notified++; };
+    m.files.delete(oldP);
+    m.view.load(m.cx); await m.settle();
+    expect(m.view.status.text).toContain("no longer here");
+    m.files.set(oldP, back === "K" ? "K" : "J");
+    m.view.load(m.cx); await m.settle();
+    expect(`${back}: ${m.view.status}`).toBe(`${back}: null`);
+    // Another note set meanwhile stays.
+    m.files.delete(oldP);
+    m.view.load(m.cx); await m.settle();
+    m.view.status = { level: "error", text: "Not saved: conflict" };
+    m.files.set(oldP, back === "K" ? "K" : "J");
+    notified = 0;
+    m.view.load(m.cx); await m.settle();
+    expect(`${back}: ${m.view.status.text}`).toBe(`${back}: Not saved: conflict`);
+  }
+  // The unchanged-text path redraws when it clears the note.
+  const n = await shown(new Map([[oldP, "J"]]));
+  n.view.editor.type("J + edit", n.cx);
+  n.files.delete(oldP);
+  n.view.load(n.cx); await n.settle();
+  n.files.set(oldP, "J");
+  n.view.load(n.cx); await n.settle(); // adopts "J" as the disk text (the pane's own text was never null)
+  let drawn = 0; n.cx.notify = () => { drawn++; };
+  n.files.delete(oldP);
+  n.view.load(n.cx); await n.settle();
+  drawn = 0;
+  n.files.set(oldP, "J");
+  n.view.load(n.cx); await n.settle();
+  expect([n.view.status, drawn]).toEqual([null, 1]);
   // A save that finishes after the pane moved to another file leaves that file's state alone.
   const k = await shown(new Map([[oldP, "J"]]));
   k.view.editor.type("J + edit", k.cx);
