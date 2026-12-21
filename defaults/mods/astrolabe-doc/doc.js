@@ -205,7 +205,7 @@ export function placeTab(tabs, active, file, where, max = MAX_TABS, pinned = nul
 // The journal a Claude Code session keeps (the cadence journaling skill), from the transcript path
 // its terminal's `transcript_path` label names: `<config>/projects/<folder>/<session>.jsonl` gives
 // `<home>/.local/state/cadence/sessions/<session>/journal.md`, then `<config>/cadence/sessions/<session>/journal.md`
-// (the old path, for journals not moved yet; it can go after 2027-02-15). A machine that points
+// (the old path, for journals not moved yet; it can go after 2027-03-31). A machine that points
 // `CADENCE_STATE_HOME` (other than `~/.local/state/cadence`) or `XDG_STATE_HOME` (other than `~/.local/state`)
 // elsewhere keeps its journal there, and the tab is then not shown. The label is any process's text, so a path that
 // isn't absolute, climbs with "..", or doesn't end in a session id under `projects/` gives [].
