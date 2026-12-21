@@ -6210,13 +6210,18 @@ test("astrolabe-doc: tabs open, come forward, cap at eight and close to a neighb
 });
 
 test("astrolabe-doc: the session journal comes from the transcript label, sits first and is never capped away", async () => {
-  const { journalOf, withJournal, placeTab, MAX_TABS } = await docModule();
+  const { journalsOf, withJournal, placeTab, MAX_TABS } = await docModule();
   const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
-  expect(journalOf(`/Users/c/.claude/projects/-Users-c-repo/${id}.jsonl`)).toBe(`/Users/c/.claude/cadence/sessions/${id}/journal.md`);
-  expect(journalOf(` /h/.claude/projects/x/${id}.jsonl\n`)).toBe(`/h/.claude/cadence/sessions/${id}/journal.md`);
+  expect(journalsOf(`/Users/c/.claude/projects/-Users-c-repo/${id}.jsonl`, "/Users/c")).toEqual([`/Users/c/.local/state/cadence/sessions/${id}/journal.md`, `/Users/c/.claude/cadence/sessions/${id}/journal.md`]);
+  expect(journalsOf(` /h/.claude/projects/x/${id}.jsonl\n`, "/h//")).toEqual([`/h/.local/state/cadence/sessions/${id}/journal.md`, `/h/.claude/cadence/sessions/${id}/journal.md`]);
+  // A home that is not a plain absolute path leaves only today's path.
+  const long = "/" + "a".repeat(1024);
+  const ctl = (...c: number[]) => "/h" + String.fromCharCode(...c) + "x";
+  for (const home of [undefined, null, "", "/", "rel/h", "/h/../x", "/h\n/x", long, ctl(0), ctl(0x1b), ctl(0x7f), ctl(0x202e), ctl(0x2066), ctl(0x200f)])
+    expect(`${home}: ${journalsOf(`/h/.claude/projects/x/${id}.jsonl`, home)}`).toBe(`${home}: /h/.claude/cadence/sessions/${id}/journal.md`);
   for (const bad of [null, 7, "", `relative/projects/x/${id}.jsonl`, `/h/projects/../x/${id}.jsonl`, `/h/.claude/sessions/x/${id}.jsonl`,
     `/h/.claude/projects/x/not-a-session.jsonl`, `/h/.claude/projects/x/${id}.json`, `/projects/x/${id}.jsonl`, `/h/projects/x/${id}.jsonl\n/evil`])
-    expect(`${bad}: ${journalOf(bad)}`).toBe(`${bad}: null`);
+    expect(journalsOf(bad, "/h")).toEqual([]);
   const j = "/j/journal.md";
   expect(withJournal(["/a", "/b"], 1, j)).toEqual({ tabs: [j, "/a", "/b"], active: 2 });
   expect(withJournal([], -1, j)).toEqual({ tabs: [j], active: -1 });
@@ -6293,7 +6298,8 @@ test("astrolabe-doc: a new session in the terminal swaps the journal tab", async
   const source = inlineTokens(await readFile(new URL("../defaults/mods/astrolabe-doc/main.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
   let label = `/h/.claude/projects/r/${A}.jsonl`;
-  const herdr = { props: () => ({}), home: () => "/h", readTextFile: async () => "", writeTextFile: async () => null, watchFolder: () => new Promise(() => {}),
+  const readable = new Set<string>();
+  const herdr = { props: () => ({}), home: () => "/h", readTextFile: async (p: string) => { if (!readable.has(p)) throw new Error("none"); return ""; }, writeTextFile: async () => null, watchFolder: () => new Promise(() => {}),
     exec: async () => ({ code: 0, stdout: "", stderr: "" }), hc: async () => ({ code: 0 }), agents: () => [], terminals: () => [{ address: "t1", labels: { transcript_path: label } }], theme: () => ({}), settings: () => ({}), checking: () => true, run: () => null };
   const ui = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, EditorState: {}, TextView: {}, InputState: { new: () => ({ on() {} }) }, Input: {}, Popover: {} };
   const store = new Map<string, string>();
@@ -6306,9 +6312,25 @@ test("astrolabe-doc: a new session in the terminal swaps the journal tab", async
   view.init({}, cx);
   Object.assign(view, { agent: "t1", file: "/r/a.md", text: "# A", tabs: ["/r/a.md"], active: 0 });
   const settle = async () => { while (pending.length) await pending.shift(); };
+  const oa = `/h/.claude/cadence/sessions/${A}/journal.md`;
+  const ja = `/h/.local/state/cadence/sessions/${A}/journal.md`, jb = `/h/.local/state/cadence/sessions/${B}/journal.md`;
+  // Neither path reads: no journal tab.
   view.findJournal(cx); await settle();
-  const ja = `/h/.claude/cadence/sessions/${A}/journal.md`, jb = `/h/.claude/cadence/sessions/${B}/journal.md`;
-  expect([view.journal, view.tabs, view.active, view.file]).toEqual([ja, [ja, "/r/a.md"], 1, "/r/a.md"]);
+  expect([view.journal, view.tabs]).toEqual([null, ["/r/a.md"]]);
+  // Only the old path reads: it is used.
+  readable.add(oa);
+  view.findJournal(cx); await settle();
+  expect([view.journal, view.tabs, view.file]).toEqual([oa, [oa, "/r/a.md"], "/r/a.md"]);
+  // The old journal on screen is replaced once the new path reads.
+  view.open(oa, cx); await settle();
+  readable.add(ja);
+  view.findJournal(cx); await settle();
+  expect([view.journal, view.tabs, view.file]).toEqual([ja, [ja, "/r/a.md"], ja]);
+  // Both read: the new path wins.
+  Object.assign(view, { journal: null, tabs: ["/r/a.md"], active: 0, file: "/r/a.md" });
+  view.findJournal(cx); await settle();
+  expect([view.journal, view.tabs, view.active]).toEqual([ja, [ja, "/r/a.md"], 1]);
+  readable.add(jb);
   // The old journal on screen gives way to the new session's.
   view.open(ja, cx); await settle();
   label = `/h/.claude/projects/r/${B}.jsonl`;
@@ -6319,6 +6341,181 @@ test("astrolabe-doc: a new session in the terminal swaps the journal tab", async
   view.dirty = false;
   view.findJournal(cx); await settle();
   expect([view.journal, view.tabs, view.file]).toEqual([jb, [jb, "/r/a.md"], jb]);
+});
+
+// The Doc pane with a file store behind readTextFile and writeTextFile (null when absent; a write
+// refuses unless the file still holds the expected text), and an editor that takes typed text.
+async function journalPane(opts: { home: string; label: string; on?: string; remoteHome?: string; execFirst?: "throw" | "code1"; failRead?: boolean; checking?: boolean; afterWrite?: () => void; files: Map<string, string> }) {
+  const doc = await docModule();
+  const source = inlineTokens(await readFile(new URL("../defaults/mods/astrolabe-doc/main.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
+  const reads: string[] = [], writes: { p: string; ok: boolean }[] = [], execs: unknown[] = [];
+  const herdr = {
+    props: () => ({ on: opts.on }), home: () => opts.home,
+    readTextFile: async (p: string) => { reads.push(p); if (opts.failRead) throw new Error("denied"); return opts.files.get(p) ?? null; },
+    writeTextFile: async (p: string, t: string, e: string | null) => {
+      const ok = (opts.files.get(p) ?? null) === e; writes.push({ p, ok });
+      if (!ok) throw new Error("The file changed outside Herdr.");
+      opts.files.set(p, t); opts.afterWrite?.(); return null;
+    },
+    watchFolder: () => new Promise(() => {}), hc: async () => ({ code: 0 }), agents: () => [], mermaidSvg: async () => "",
+    exec: async (cmd: string, args: string[], o: unknown) => {
+      execs.push([cmd, args, o]);
+      if (execs.length === 1 && opts.execFirst === "throw") throw new Error("no route");
+      if (execs.length === 1 && opts.execFirst === "code1") return { code: 1, stdout: "/wrong", stderr: "" };
+      return { code: 0, stdout: opts.remoteHome ?? "", stderr: "" }; },
+    terminals: () => [{ address: "t1", labels: { transcript_path: opts.label } }], theme: () => ({}), settings: () => ({}), checking: () => opts.checking ?? true, run: () => null,
+  };
+  const ui = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, TextView: {}, Input: {}, Popover: {},
+    EditorState: { new: (o: { value: string }) => { let v = o.value; const on: Record<string, (e: unknown, cx: unknown) => void> = {};
+      return { on: (k: string, f: (e: unknown, cx: unknown) => void) => { on[k] = f; }, value: () => v, set_value: (n: string) => { v = n; }, release() {}, type(n: string, cx: unknown) { v = n; on.change?.({}, cx); } }; } },
+    InputState: { new: () => ({ on() {} }) } };
+  const localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  const env = { ...ui, ...herdr, ...doc, localStorage };
+  const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
+  const view = new Doc();
+  const pending: Promise<unknown>[] = [];
+  const cx = { spawn: (f: any) => { pending.push(f(cx)); }, notify: () => {}, timer: { every: () => {} } };
+  const settle = async () => { while (pending.length) await pending.shift(); };
+  view.init({}, cx); await settle();
+  view.agent = "t1";
+  return { view, cx, settle, reads, writes, execs, files: opts.files, opts };
+}
+
+test("astrolabe-doc: journal lookup asks the other machine for its home, once", async () => {
+  const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const label = `/home/c/.claude/projects/r/${id}.jsonl`;
+  const moved = `/home/c/.local/state/cadence/sessions/${id}/journal.md`;
+  // The app's own home is /Users/c; the files live on the other machine, whose home is /home/c.
+  const d = await journalPane({ home: "/Users/c", label, on: "box", remoteHome: "/home/c\n", files: new Map([[moved, "J"]]) });
+  for (let i = 0; i < 3; i++) { d.view.findJournal(d.cx); await d.settle(); }
+  expect([d.view.journal, d.reads, d.execs]).toEqual([moved, [moved], [["sh", ["-c", 'printf %s "$HOME"'], { on: "box", timeout: 5000 }]]]);
+  // Another machine with another home gets its own path.
+  const e = await journalPane({ home: "/Users/c", label, on: "mac", remoteHome: "/Users/other", files: new Map() });
+  e.view.findJournal(e.cx); await e.settle();
+  expect(e.reads).toEqual([`/Users/other/.local/state/cadence/sessions/${id}/journal.md`, `/home/c/.claude/cadence/sessions/${id}/journal.md`]);
+  // An odd answer gives only the old path, and is not asked again.
+  const f = await journalPane({ home: "/Users/c", label, on: "win", remoteHome: "C:\\Users\\c", files: new Map() });
+  for (let i = 0; i < 2; i++) { f.view.findJournal(f.cx); await f.settle(); }
+  expect([f.reads, f.execs.length]).toEqual([[`/home/c/.claude/cadence/sessions/${id}/journal.md`, `/home/c/.claude/cadence/sessions/${id}/journal.md`], 1]);
+  // A lookup that throws, or exits non-zero, is not kept: the next poll asks again and uses the answer.
+  for (const first of ["throw", "code1"] as const) {
+    const g = await journalPane({ home: "/Users/c", label, on: "box", remoteHome: "/home/c", execFirst: first, files: new Map() });
+    g.view.findJournal(g.cx); await g.settle();
+    expect(g.reads).toEqual([`/home/c/.claude/cadence/sessions/${id}/journal.md`]);
+    g.view.findJournal(g.cx); await g.settle();
+    expect([first, g.execs.length, g.reads.slice(1)]).toEqual([first, 2, [moved, `/home/c/.claude/cadence/sessions/${id}/journal.md`]]);
+  }
+});
+
+test("astrolabe-doc: a journal at the old path polls only the new path", async () => {
+  const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const oldP = `/h/.claude/cadence/sessions/${id}/journal.md`, newP = `/h/.local/state/cadence/sessions/${id}/journal.md`;
+  const d = await journalPane({ home: "/h", label: `/h/.claude/projects/r/${id}.jsonl`, files: new Map([[oldP, "J"]]) });
+  d.view.findJournal(d.cx); await d.settle();
+  expect(d.view.journal).toBe(oldP);
+  d.reads.length = 0;
+  for (let i = 0; i < 3; i++) { d.view.findJournal(d.cx); await d.settle(); }
+  expect(d.reads).toEqual([newP, newP, newP]);
+});
+
+test("astrolabe-doc: a shown journal that moves is found at once, and an unsaved edit follows it", async () => {
+  const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const oldP = `/h/.claude/cadence/sessions/${id}/journal.md`, newP = `/h/.local/state/cadence/sessions/${id}/journal.md`;
+  const label = `/h/.claude/projects/r/${id}.jsonl`;
+  const shown = async (files: Map<string, string>) => {
+    const d = await journalPane({ home: "/h", label, files });
+    d.view.findJournal(d.cx); await d.settle();
+    d.view.open(oldP, d.cx); await d.settle();
+    d.view.setMode("Edit", d.cx);
+    return d;
+  };
+  // Clean: the error page is replaced by the load itself, with no poll in between.
+  const c = await shown(new Map([[oldP, "J"]]));
+  c.files.set(newP, "J"); c.files.delete(oldP);
+  c.view.load(c.cx); await c.settle();
+  expect([c.view.journal, c.view.file, c.view.error]).toEqual([newP, newP, null]);
+  // Unsaved edit, same text at the new path: the editor stays, and the save lands at the new path.
+  const d = await shown(new Map([[oldP, "J"]]));
+  d.view.editor.type("J + edit", d.cx);
+  d.view.tabs = [oldP, newP]; d.view.active = 0;
+  d.files.set(newP, "J"); d.files.delete(oldP);
+  d.view.load(d.cx); await d.settle();
+  expect([d.view.file, d.view.journal, d.view.tabs, d.view.active, d.view.error, d.view.editor.value()]).toEqual([newP, newP, [newP], 0, null, "J + edit"]);
+  expect([d.files.get(newP), d.view.dirty, d.writes]).toEqual(["J + edit", false, [{ p: newP, ok: true }]]);
+  // Unsaved edit, different text at the new path: today's behavior, the edit stays unsaved at the old tab.
+  const e = await shown(new Map([[oldP, "J"]]));
+  e.view.editor.type("J + edit", e.cx);
+  e.files.set(newP, "other"); e.files.delete(oldP);
+  e.view.load(e.cx); await e.settle();
+  expect([e.view.dirty, e.view.editor.value(), e.files.get(newP), e.view.error]).toEqual([true, "J + edit", "other", null]);
+  expect(e.view.status.level).toBe("error");
+  // The followed journal's folder becomes the link root: the pane locates the new file.
+  const l = await shown(new Map([[oldP, "J"]]));
+  l.view.editor.type("J + edit", l.cx);
+  const located: string[] = [];
+  l.view.locate = () => { located.push(l.view.file); };
+  l.view.follow = () => {}; // its folder watch never ends
+  l.opts.checking = false;
+  l.files.set(newP, "J"); l.files.delete(oldP);
+  l.view.load(l.cx); await l.settle();
+  expect([l.view.file, located]).toEqual([newP, [newP]]);
+  // The terminal moved to session B, whose journal holds the same text at its new path: A keeps its edit, B is untouched.
+  const B = "1f8fad5b-d9cb-469f-a165-70867728950e";
+  const newB = `/h/.local/state/cadence/sessions/${B}/journal.md`;
+  const g = await shown(new Map([[oldP, "J"]]));
+  g.view.editor.type("J + edit", g.cx);
+  g.files.set(newB, "J");
+  g.opts.label = `/h/.claude/projects/r/${B}.jsonl`;
+  g.view.findJournal(g.cx); await g.settle();
+  expect([g.files.get(oldP), g.files.get(newB), g.writes.map((w) => w.p), g.view.journal]).toEqual(["J + edit", "J", [oldP], newB]);
+  // A read that fails under an unsaved edit leaves the editor on screen, whatever the failure.
+  const h = await shown(new Map([[oldP, "J"]]));
+  h.view.editor.type("J + edit", h.cx);
+  h.opts.failRead = true;
+  h.view.load(h.cx); await h.settle();
+  expect([h.view.error, h.view.dirty, h.view.editor.value(), h.view.status.level]).toEqual([null, true, "J + edit", "error"]);
+  // The note that a read failed goes when a read works again (new text or the same), and only that note.
+  for (const back of ["J + edit", "K"]) {
+    const m = await shown(new Map([[oldP, "J"]]));
+    m.view.editor.type("J + edit", m.cx);
+    let notified = 0; m.cx.notify = () => { notified++; };
+    m.files.delete(oldP);
+    m.view.load(m.cx); await m.settle();
+    expect(m.view.status.text).toContain("no longer here");
+    m.files.set(oldP, back === "K" ? "K" : "J");
+    m.view.load(m.cx); await m.settle();
+    expect(`${back}: ${m.view.status}`).toBe(`${back}: null`);
+    // Another note set meanwhile stays.
+    m.files.delete(oldP);
+    m.view.load(m.cx); await m.settle();
+    m.view.status = { level: "error", text: "Not saved: conflict" };
+    m.files.set(oldP, back === "K" ? "K" : "J");
+    notified = 0;
+    m.view.load(m.cx); await m.settle();
+    expect(`${back}: ${m.view.status.text}`).toBe(`${back}: Not saved: conflict`);
+  }
+  // The unchanged-text path redraws when it clears the note.
+  const n = await shown(new Map([[oldP, "J"]]));
+  n.view.editor.type("J + edit", n.cx);
+  n.files.delete(oldP);
+  n.view.load(n.cx); await n.settle();
+  n.files.set(oldP, "J");
+  n.view.load(n.cx); await n.settle(); // adopts "J" as the disk text (the pane's own text was never null)
+  let drawn = 0; n.cx.notify = () => { drawn++; };
+  n.files.delete(oldP);
+  n.view.load(n.cx); await n.settle();
+  drawn = 0;
+  n.files.set(oldP, "J");
+  n.view.load(n.cx); await n.settle();
+  expect([n.view.status, drawn]).toEqual([null, 1]);
+  // A save that finishes after the pane moved to another file leaves that file's state alone.
+  const k = await shown(new Map([[oldP, "J"]]));
+  k.view.editor.type("J + edit", k.cx);
+  k.opts.afterWrite = () => { k.view.file = "/r/other.md"; };
+  k.view.save(k.cx);
+  await k.settle();
+  expect([k.files.get(oldP), k.view.saved, k.view.dirty]).toEqual(["J + edit", "J", true]);
 });
 
 // Upstream enrolls any mod with link rules into personal layouts; the fork keeps astrolabe-doc out.

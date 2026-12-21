@@ -11,7 +11,7 @@ import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popov
 import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run } from "herdr";
 import {
   outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
-  sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalOf, withJournal, forReading,
+  sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalsOf, withJournal, forReading,
   mermaidBlocks, withDiagrams, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, widthLayout, splitFits,
 } from "./doc.js";
 import { toHtml } from "./html.js";
@@ -53,6 +53,7 @@ export default class Doc extends View {
     // The docs open in this pane, one tab each; `active` is the shown one (-1: none).
     this.tabs = []; this.active = -1; this.picking = false; this.pickFolder = null; this.pickNote = null;
     this.journal = null; // the agent's session journal, once found: the first tab, never closed
+    this.remoteHome = undefined; // the home folder on `on`, asked once: undefined, then a path or null
     this.menuTab = null; // the tab whose right-click menu is open
     this.copyOpen = false; // the Copy menu
     // Mermaid drawings by colors + source (newest last, at most MAX_DIAGRAMS), and by image URL.
@@ -156,12 +157,21 @@ export default class Doc extends View {
       if (read !== this.reads || file !== this.file) return;
       if (!error && text === null) error = "This file is no longer available";
       else if (!error && text.includes("\0")) error = "Binary file · not markdown";
-      if (error) {
+      // The journal moves between folders: look for it again now, not at the next poll.
+      if (text === null && file === this.journal) this.findJournal(cx);
+      if (error && this.dirty) {
+        // An unsaved edit stays on screen; findJournal may find the file moved and save it there.
+        this.status = this.readStatus = { level: "error", text: text === null ? "This file is no longer here. Your edit is still on screen." : `${error}. Your edit is still on screen.` };
+      } else if (error) {
         if (this.error === error && this.text === null) return;
         this.error = error; this.text = null;
       } else {
         const next = text.length > LIMIT ? text.slice(0, LIMIT) + "\n\n… (file truncated)" : text;
-        if (next === this.text && !this.error) return;
+        // Only the status the failed read above set goes; a save failure or a send's stays.
+        const cleared = this.status !== null && this.status === this.readStatus;
+        if (cleared) this.status = null;
+        this.readStatus = null;
+        if (next === this.text && !this.error) { if (cleared) cx.notify(); return; }
         this.adopt(next, cx); this.error = null;
         this.truncated = text.length > LIMIT;
         // An unsaved edit wins over the disk: its save meets the stale check and says so.
@@ -357,7 +367,8 @@ export default class Doc extends View {
         const next = this.editor.value();
         try {
           await writeTextFile(file, next, this.saved);
-          this.saved = next; this.dirty = this.editor?.value() !== next; this.adopt(next, cx); this.status = null;
+          // The pane may show another file by now (a journal followed to a new path): leave its state alone.
+          if (file === this.file) { this.saved = next; this.dirty = this.editor?.value() !== next; this.adopt(next, cx); this.status = null; }
         } catch (e) {
           ok = false;
           if (file === this.file) this.status = { level: "error", text: `Not saved: the file changed on disk. Your edit is still here. (${e})` };
@@ -445,14 +456,35 @@ export default class Doc extends View {
   // session (`/clear`, a resume), the new journal takes the old one's place.
   findJournal(cx) {
     const label = terminals().find((x) => x.address === this.agent)?.labels?.[TRANSCRIPT_LABEL];
-    const path = journalOf(label);
-    if (!path || path === this.journal || this.seeking) return;
+    if (typeof label !== "string" || this.seeking) return;
     this.seeking = true;
     cx.spawn(async (cx) => {
-      let text = null;
-      try { text = await readTextFile(path, { on: this.on }); } catch { /* none yet */ }
-      this.seeking = false;
+      let text = null, path = null, paths = [];
+      try {
+        paths = journalsOf(label, await this.journalHome());
+        // Shown at the old path: only the new one is worth reading. Shown at the new one: nothing to find.
+        const tries = this.journal === paths[0] ? [] : this.journal === paths[1] ? paths.slice(0, 1) : paths;
+        for (const p of tries) {
+          try { text = await readTextFile(p, { on: this.on }); } catch { text = null; }
+          if (typeof text === "string") { path = p; break; }
+        }
+      } finally { this.seeking = false; }
       if (typeof text !== "string" || path === this.journal) return;
+      // The shown journal has an unsaved edit and the file moved with its text unchanged: the same
+      // journal. Follow it, keep the editor, and save there (the save still checks the new file).
+      // Only from this label's old path to its new one: another session's journal is never taken over.
+      if (this.journal === paths[1] && path === paths[0] && this.file === this.journal && this.dirty && text === this.saved) {
+        const old = this.journal;
+        this.file = path; this.journal = path; this.reads++;
+        this.tabs = this.tabs.filter((f) => f !== path).map((f) => (f === old ? path : f));
+        this.active = this.tabs.indexOf(path);
+        this.watch?.cancel?.(); this.watch = null; this.watching = false;
+        if (!checking()) { this.locate(cx); if (!this.on) this.follow(cx); }
+        this.status = null;
+        this.save(cx);
+        cx.notify();
+        return;
+      }
       // Read again when it runs: a save may finish after the person picked another doc or a third session began.
       const swap = () => {
         if (path === this.journal) return;
@@ -466,6 +498,20 @@ export default class Doc extends View {
       // The old journal on screen saves first; a failed save keeps it (and its tab), and a later poll tries again.
       if (this.journal && this.file === this.journal) this.afterSave(cx, swap); else swap();
     });
+  }
+
+  // The home folder where the journal is read: this app's, or the other machine's, asked once.
+  // An answer that fails or isn't a path gives null, and journalsOf then returns only the old path.
+  async journalHome() {
+    if (!this.on) return home();
+    // Cached only after the command ran and exited 0; a failure leaves it unset, so a later poll asks again.
+    if (this.remoteHome === undefined) {
+      try {
+        const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on: this.on, timeout: 5000 });
+        if (r.code === 0) this.remoteHome = r.stdout.trim() || null;
+      } catch { /* the old path only, for now */ }
+    }
+    return this.remoteHome ?? null;
   }
 
   // Closes tab `i`. The shown tab saves first; the next tab shows, or the folder's docs when none is left.
