@@ -29,7 +29,7 @@ beforeEach(() => {
   exe(join(stubs, "gh"), [
     `echo "gh $*" >> "${log}"`,
     `case "$*" in`,
-    `  "api repos/o/r/issues?state=open&creator=app%2Fgithub-actions&per_page=100 --jq "*'startswith("Vendored Defuddle is behind npm")'*) printf '%s\\n' "$GH_OPEN" ;;`,
+    `  "api --paginate repos/o/r/issues?state=open&creator=app%2Fgithub-actions&per_page=100 --jq "*'startswith("Vendored Defuddle is behind npm")'*) printf '%s\\n' "$GH_OPEN" ;;`,
     `  *"issues?"*) ;;`,
     `  *"-X PATCH"*) ;;`,
     `  *) echo 77 ;;`,
@@ -40,7 +40,7 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 function run(env: Record<string, string>, args: string[] = []) {
   const r = spawnSync(BASH, [join(repo, "scripts/fork/defuddle-latest"), ...args], {
-    env: { PATH: `${stubs}:/usr/bin:/bin`, GH_REPO: "o/r", GH_OPEN: "", NPM_JSON: '{"latest":"0.19.13"}', ...env }, encoding: "utf8",
+    env: { PATH: `${stubs}:${process.env.PATH ?? "/usr/bin:/bin"}`, GH_REPO: "o/r", GH_OPEN: "", NPM_JSON: '{"latest":"0.19.13"}', ...env }, encoding: "utf8",
   });
   return { rc: r.status, out: `${r.stdout}${r.stderr}`, log: readFileSync(log, "utf8") };
 }
@@ -72,6 +72,18 @@ test.skipIf(skip)("a pin newer than npm's latest files nothing", () => {
   expect(r.rc).toBe(0);
   expect(r.out).toContain("ahead: vendored 0.19.13, npm latest 0.19.2");
   expect(r.log).toBe("");
+});
+
+test.skipIf(skip)("prereleases follow SemVer: a release outranks its own prerelease", () => {
+  // npm's latest is a prerelease of the pinned release: the pin is ahead.
+  let r = run({ NPM_JSON: '{"latest":"0.19.13-rc.1"}' });
+  expect(r.out).toContain("ahead: vendored 0.19.13, npm latest 0.19.13-rc.1");
+  expect(r.log).toBe("");
+  // A pinned prerelease once its release ships: behind.
+  writeFileSync(join(repo, "src/browser/defuddle/SOURCE.md"), "| Package | `defuddle@0.19.13-rc.1` (npm) |\n");
+  r = run({ NPM_JSON: '{"latest":"0.19.13"}' });
+  expect(r.out).toContain("behind: vendored 0.19.13-rc.1, npm latest 0.19.13");
+  expect(r.log).toContain("0.19.13-rc.1 → 0.19.13");
 });
 
 test.skipIf(skip)("--dry-run reports and files nothing", () => {

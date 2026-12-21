@@ -2,7 +2,7 @@
 # FORK(browser): weekly check for a newer Defuddle than the vendored copy
 # (fork-defuddle-latest.yml, cameronsjo/herdr-app#452). Compares the version in
 # src/browser/defuddle/SOURCE.md with npm's `latest` dist-tag for `defuddle`.
-# When they differ it opens one issue, or updates the open one, naming both
+# When the pin is older it opens one issue, or updates the open one, naming both
 # versions; it never edits the vendored file. Refreshing stays a reviewed PR
 # through scripts/fork/vendor-defuddle.
 #
@@ -31,10 +31,25 @@ if [[ $latest == "$pinned" ]]; then
   echo "up to date: defuddle $pinned"
   exit 0
 fi
+# SemVer precedence for X.Y.Z[-pre][+build]: the X.Y.Z cores compare
+# numerically; on equal cores a release ranks above its own prerelease, and
+# two prereleases compare by sort -V. Build metadata is ignored.
+# version_at_least A B: A >= B.
+version_at_least() {
+  local a=${1%%+*} b=${2%%+*} ac bc ap='' bp=''
+  ac=${a%%-*}; bc=${b%%-*}
+  [[ $a == *-* ]] && ap=${a#*-}
+  [[ $b == *-* ]] && bp=${b#*-}
+  if [[ $ac != "$bc" ]]; then
+    [[ $(printf '%s\n%s\n' "$bc" "$ac" | sort -V | tail -1) == "$ac" ]]; return
+  fi
+  [[ -z $ap ]] && return 0
+  [[ -z $bp ]] && return 1
+  [[ $(printf '%s\n%s\n' "$bp" "$ap" | sort -V | tail -1) == "$ap" ]]
+}
 # A pin newer than npm's latest (a prerelease, or a tag npm rolled back) is not
-# "behind". sort -V ranks 1.0.0-rc above 1.0.0, so a pinned prerelease of the
-# next latest reads as ahead until that release ships.
-if [[ $(printf '%s\n%s\n' "$latest" "$pinned" | sort -V | tail -1) == "$pinned" ]]; then
+# "behind": nothing is filed.
+if version_at_least "$pinned" "$latest"; then
   echo "ahead: vendored $pinned, npm latest $latest; nothing to file"
   exit 0
 fi
@@ -50,8 +65,11 @@ body="The vendored Defuddle (\`src/browser/defuddle/\`) is \`$pinned\`; npm's \`
 
 Opened by \`fork-defuddle-latest.yml\`; it updates this issue while it stays open."
 
-number=$(gh api "repos/$GH_REPO/issues?state=open&creator=app%2Fgithub-actions&per_page=100" \
-  --jq "[.[] | select(.pull_request == null and (.title | startswith(\"$title_prefix\")))][0].number // empty")
+# --paginate runs the filter on each page; the first match wins. (Not
+# `| head -1`: under pipefail, gh killed by SIGPIPE would fail the run.)
+numbers=$(gh api --paginate "repos/$GH_REPO/issues?state=open&creator=app%2Fgithub-actions&per_page=100" \
+  --jq ".[] | select(.pull_request == null and (.title | startswith(\"$title_prefix\"))) | .number")
+number=${numbers%%$'\n'*}
 if [[ -n $number ]]; then
   gh api -X PATCH "repos/$GH_REPO/issues/$number" -f title="$title" -f body="$body" >/dev/null
   echo "updated #$number"
