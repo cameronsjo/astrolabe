@@ -84,6 +84,13 @@ test.skipIf(skip)("prereleases follow SemVer: a release outranks its own prerele
   r = run({ NPM_JSON: '{"latest":"0.19.13"}' });
   expect(r.out).toContain("behind: vendored 0.19.13-rc.1, npm latest 0.19.13");
   expect(r.log).toContain("0.19.13-rc.1 → 0.19.13");
+  // Identifiers compare by SemVer, not sort -V: alpha10 < alpha2 (ASCII), rc.2 < rc.10 (numeric).
+  for (const [pin, latest] of [["0.20.0-alpha10", "0.20.0-alpha2"], ["0.20.0-rc.2", "0.20.0-rc.10"], ["0.20.0-rc", "0.20.0-rc.1"]]) {
+    writeFileSync(join(repo, "src/browser/defuddle/SOURCE.md"), `| Package | \`defuddle@${pin}\` (npm) |\n`);
+    expect(run({ NPM_JSON: `{"latest":"${latest}"}` }, ["--dry-run"]).out).toContain(`behind: vendored ${pin}`);
+    writeFileSync(join(repo, "src/browser/defuddle/SOURCE.md"), `| Package | \`defuddle@${latest}\` (npm) |\n`);
+    expect(run({ NPM_JSON: `{"latest":"${pin}"}` }, ["--dry-run"]).out).toContain(`ahead: vendored ${latest}`);
+  }
 });
 
 test.skipIf(skip)("--dry-run reports and files nothing", () => {

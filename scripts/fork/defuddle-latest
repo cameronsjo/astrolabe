@@ -32,20 +32,34 @@ if [[ $latest == "$pinned" ]]; then
   exit 0
 fi
 # SemVer precedence for X.Y.Z[-pre][+build]: the X.Y.Z cores compare
-# numerically; on equal cores a release ranks above its own prerelease, and
-# two prereleases compare by sort -V. Build metadata is ignored.
+# numerically; on equal cores a release ranks above its own prerelease; two
+# prereleases compare dot-separated identifier by identifier (numeric ones as
+# numbers and below alphanumeric ones, alphanumeric ones in ASCII order, and a
+# shorter list below a longer one it prefixes). Build metadata is ignored.
 # version_at_least A B: A >= B.
 version_at_least() {
-  local a=${1%%+*} b=${2%%+*} ac bc ap='' bp=''
-  ac=${a%%-*}; bc=${b%%-*}
+  local a=${1%%+*} b=${2%%+*} ap='' bp='' i x y
+  local LC_ALL=C  # ASCII order for the [[ > ]] below
+  local -a ac bc ai bi
   [[ $a == *-* ]] && ap=${a#*-}
   [[ $b == *-* ]] && bp=${b#*-}
-  if [[ $ac != "$bc" ]]; then
-    [[ $(printf '%s\n%s\n' "$bc" "$ac" | sort -V | tail -1) == "$ac" ]]; return
-  fi
+  IFS=. read -ra ac <<< "${a%%-*}"; IFS=. read -ra bc <<< "${b%%-*}"
+  for i in 0 1 2; do
+    (( 10#${ac[i]} > 10#${bc[i]} )) && return 0
+    (( 10#${ac[i]} < 10#${bc[i]} )) && return 1
+  done
   [[ -z $ap ]] && return 0
   [[ -z $bp ]] && return 1
-  [[ $(printf '%s\n%s\n' "$bp" "$ap" | sort -V | tail -1) == "$ap" ]]
+  IFS=. read -ra ai <<< "$ap"; IFS=. read -ra bi <<< "$bp"
+  for (( i = 0; i < ${#ai[@]} && i < ${#bi[@]}; i++ )); do
+    x=${ai[i]} y=${bi[i]}
+    [[ $x == "$y" ]] && continue
+    if [[ $x =~ ^[0-9]+$ && $y =~ ^[0-9]+$ ]]; then (( 10#$x > 10#$y )); return; fi
+    [[ $x =~ ^[0-9]+$ ]] && return 1
+    [[ $y =~ ^[0-9]+$ ]] && return 0
+    [[ $x > $y ]]; return
+  done
+  (( ${#ai[@]} >= ${#bi[@]} ))
 }
 # A pin newer than npm's latest (a prerelease, or a tag npm rolled back) is not
 # "behind": nothing is filed.
