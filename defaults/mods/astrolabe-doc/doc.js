@@ -204,19 +204,24 @@ export function placeTab(tabs, active, file, where, max = MAX_TABS, pinned = nul
 
 // The journal a Claude Code session keeps (the cadence journaling skill), from the transcript path
 // its terminal's `transcript_path` label names: `<config>/projects/<folder>/<session>.jsonl` gives
-// `<config>/cadence/sessions/<session>/journal.md`. The label is any process's text, so a path that
+// `<home>/.local/state/cadence/sessions/<session>/journal.md`, then `<config>/cadence/sessions/<session>/journal.md`
+// (the old path, for journals not moved yet; it can go after 2027-02-15). A machine that sets
+// `CADENCE_STATE_HOME` or `XDG_STATE_HOME` keeps its journal elsewhere, and the tab is then not shown. The label is any process's text, so a path that
 // isn't absolute, climbs with "..", or doesn't end in a session id under `projects/` gives null.
 // The Timeline pane's `sessionOf` checks, for POSIX paths only (macOS and Linux, where Claude
 // Code and this pane's agents run); mods can't import across folders.
-export function journalOf(transcript) {
-  if (typeof transcript !== "string") return null;
+export function journalsOf(transcript, home) {
+  if (typeof transcript !== "string") return [];
   const path = transcript.trim();
-  if (!path.startsWith("/") || path.includes("\n")) return null;
+  if (!path.startsWith("/") || path.includes("\n")) return [];
   const parts = path.split("/");
-  if (parts.includes("..") || parts.length < 5 || parts.at(-3) !== "projects" || !parts.at(-2)) return null;
+  if (parts.includes("..") || parts.length < 5 || parts.at(-3) !== "projects" || !parts.at(-2)) return [];
   const m = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$/.exec(parts.at(-1));
-  if (!m) return null;
-  return `${parts.slice(0, -3).join("/")}/cadence/sessions/${m[1]}/journal.md`;
+  if (!m) return [];
+  const old = `${parts.slice(0, -3).join("/")}/cadence/sessions/${m[1]}/journal.md`;
+  const base = typeof home === "string" ? home.replace(/\/+$/, "") : "";
+  if (!base.startsWith("/") || base.includes("\n") || base.split("/").includes("..")) return [old];
+  return [`${base}/.local/state/cadence/sessions/${m[1]}/journal.md`, old];
 }
 
 // Puts the journal first among the tabs (once), keeping the shown tab shown.

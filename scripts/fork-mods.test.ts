@@ -6210,13 +6210,16 @@ test("astrolabe-doc: tabs open, come forward, cap at eight and close to a neighb
 });
 
 test("astrolabe-doc: the session journal comes from the transcript label, sits first and is never capped away", async () => {
-  const { journalOf, withJournal, placeTab, MAX_TABS } = await docModule();
+  const { journalsOf, withJournal, placeTab, MAX_TABS } = await docModule();
   const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
-  expect(journalOf(`/Users/c/.claude/projects/-Users-c-repo/${id}.jsonl`)).toBe(`/Users/c/.claude/cadence/sessions/${id}/journal.md`);
-  expect(journalOf(` /h/.claude/projects/x/${id}.jsonl\n`)).toBe(`/h/.claude/cadence/sessions/${id}/journal.md`);
+  expect(journalsOf(`/Users/c/.claude/projects/-Users-c-repo/${id}.jsonl`, "/Users/c")).toEqual([`/Users/c/.local/state/cadence/sessions/${id}/journal.md`, `/Users/c/.claude/cadence/sessions/${id}/journal.md`]);
+  expect(journalsOf(` /h/.claude/projects/x/${id}.jsonl\n`, "/h//")).toEqual([`/h/.local/state/cadence/sessions/${id}/journal.md`, `/h/.claude/cadence/sessions/${id}/journal.md`]);
+  // A home that is not a plain absolute path leaves only today's path.
+  for (const home of [undefined, null, "", "/", "rel/h", "/h/../x", "/h\n/x"])
+    expect(`${home}: ${journalsOf(`/h/.claude/projects/x/${id}.jsonl`, home)}`).toBe(`${home}: /h/.claude/cadence/sessions/${id}/journal.md`);
   for (const bad of [null, 7, "", `relative/projects/x/${id}.jsonl`, `/h/projects/../x/${id}.jsonl`, `/h/.claude/sessions/x/${id}.jsonl`,
     `/h/.claude/projects/x/not-a-session.jsonl`, `/h/.claude/projects/x/${id}.json`, `/projects/x/${id}.jsonl`, `/h/projects/x/${id}.jsonl\n/evil`])
-    expect(`${bad}: ${journalOf(bad)}`).toBe(`${bad}: null`);
+    expect(journalsOf(bad, "/h")).toEqual([]);
   const j = "/j/journal.md";
   expect(withJournal(["/a", "/b"], 1, j)).toEqual({ tabs: [j, "/a", "/b"], active: 2 });
   expect(withJournal([], -1, j)).toEqual({ tabs: [j], active: -1 });
@@ -6293,7 +6296,8 @@ test("astrolabe-doc: a new session in the terminal swaps the journal tab", async
   const source = inlineTokens(await readFile(new URL("../defaults/mods/astrolabe-doc/main.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
   let label = `/h/.claude/projects/r/${A}.jsonl`;
-  const herdr = { props: () => ({}), home: () => "/h", readTextFile: async () => "", writeTextFile: async () => null, watchFolder: () => new Promise(() => {}),
+  const readable = new Set<string>();
+  const herdr = { props: () => ({}), home: () => "/h", readTextFile: async (p: string) => { if (!readable.has(p)) throw new Error("none"); return ""; }, writeTextFile: async () => null, watchFolder: () => new Promise(() => {}),
     exec: async () => ({ code: 0, stdout: "", stderr: "" }), hc: async () => ({ code: 0 }), agents: () => [], terminals: () => [{ address: "t1", labels: { transcript_path: label } }], theme: () => ({}), settings: () => ({}), checking: () => true, run: () => null };
   const ui = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, EditorState: {}, TextView: {}, InputState: { new: () => ({ on() {} }) }, Input: {}, Popover: {} };
   const store = new Map<string, string>();
@@ -6306,9 +6310,25 @@ test("astrolabe-doc: a new session in the terminal swaps the journal tab", async
   view.init({}, cx);
   Object.assign(view, { agent: "t1", file: "/r/a.md", text: "# A", tabs: ["/r/a.md"], active: 0 });
   const settle = async () => { while (pending.length) await pending.shift(); };
+  const oa = `/h/.claude/cadence/sessions/${A}/journal.md`;
+  const ja = `/h/.local/state/cadence/sessions/${A}/journal.md`, jb = `/h/.local/state/cadence/sessions/${B}/journal.md`;
+  // Neither path reads: no journal tab.
   view.findJournal(cx); await settle();
-  const ja = `/h/.claude/cadence/sessions/${A}/journal.md`, jb = `/h/.claude/cadence/sessions/${B}/journal.md`;
-  expect([view.journal, view.tabs, view.active, view.file]).toEqual([ja, [ja, "/r/a.md"], 1, "/r/a.md"]);
+  expect([view.journal, view.tabs]).toEqual([null, ["/r/a.md"]]);
+  // Only the old path reads: it is used.
+  readable.add(oa);
+  view.findJournal(cx); await settle();
+  expect([view.journal, view.tabs, view.file]).toEqual([oa, [oa, "/r/a.md"], "/r/a.md"]);
+  // The old journal on screen is replaced once the new path reads.
+  view.open(oa, cx); await settle();
+  readable.add(ja);
+  view.findJournal(cx); await settle();
+  expect([view.journal, view.tabs, view.file]).toEqual([ja, [ja, "/r/a.md"], ja]);
+  // Both read: the new path wins.
+  Object.assign(view, { journal: null, tabs: ["/r/a.md"], active: 0, file: "/r/a.md" });
+  view.findJournal(cx); await settle();
+  expect([view.journal, view.tabs, view.active]).toEqual([ja, [ja, "/r/a.md"], 1]);
+  readable.add(jb);
   // The old journal on screen gives way to the new session's.
   view.open(ja, cx); await settle();
   label = `/h/.claude/projects/r/${B}.jsonl`;

@@ -11,7 +11,7 @@ import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popov
 import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run } from "herdr";
 import {
   outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
-  sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalOf, withJournal, forReading,
+  sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalsOf, withJournal, forReading,
   mermaidBlocks, withDiagrams, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, widthLayout, splitFits,
 } from "./doc.js";
 import { toHtml } from "./html.js";
@@ -445,12 +445,15 @@ export default class Doc extends View {
   // session (`/clear`, a resume), the new journal takes the old one's place.
   findJournal(cx) {
     const label = terminals().find((x) => x.address === this.agent)?.labels?.[TRANSCRIPT_LABEL];
-    const path = journalOf(label);
-    if (!path || path === this.journal || this.seeking) return;
+    const paths = journalsOf(label, home());
+    if (!paths.length || paths[0] === this.journal || this.seeking) return;
     this.seeking = true;
     cx.spawn(async (cx) => {
-      let text = null;
-      try { text = await readTextFile(path, { on: this.on }); } catch { /* none yet */ }
+      let text = null, path = null;
+      for (const p of paths) {
+        try { text = await readTextFile(p, { on: this.on }); } catch { text = null; }
+        if (typeof text === "string") { path = p; break; }
+      }
       this.seeking = false;
       if (typeof text !== "string" || path === this.journal) return;
       // Read again when it runs: a save may finish after the person picked another doc or a third session began.
