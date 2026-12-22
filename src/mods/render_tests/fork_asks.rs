@@ -116,6 +116,51 @@ fn the_row_counts_the_asks(cx: &mut TestAppContext) {
     assert!(rail.contains("asks-rail") && !rail.contains("asks-row"), "{rail}");
 }
 
+// `forgectl desk asks ID --json` for the open question's fixtures: one that takes every answer, and
+// one already answered. None for anything else.
+pub(super) fn desk_ask(args: Option<Value>) -> Option<Value> {
+    let args = args?;
+    let args = args.as_array()?;
+    if args.first() != Some(&json!("desk")) || args.get(1) != Some(&json!("asks")) || args.get(3) != Some(&json!("--json")) {
+        return None;
+    }
+    let id = args.get(2)?.as_str()?;
+    let state = if id == "ask-000000a2" { "answered" } else { "open" };
+    let ask = json!({
+        "id": id, "at": "2026-12-06T10:00:00Z", "title": "Name the release", "bucket": "soon", "from": "relay-fix",
+        "steps": "1. Open the settings\n2. Pick a name", "links": [{ "label": "Settings", "url": "https://example.com/keys" }],
+        "allow": ["done", "reply", "link", "snooze"],
+    });
+    Some(json!({ "code": 0, "stdout": json!({ "ask": ask, "state": state }).to_string(), "stderr": "" }))
+}
+
+const QUESTION: &str = "setShared('astrolabe.asks', { at: 1, failure: null, count: 1, \
+    sources: { desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }, raw: [\
+    { key: '00000000000000e1', kind: 'ask', tag: 'ask-000000a1', text: 'Name the release', bucket: 'soon', at: '2026-12-06T10:00:00Z' }] }); \
+    setShared('astrolabe.state', { pendingCount: 0, unreadable: false, needsYou: [], forms: [] });";
+
+/// FORK(ask-answer): a desk question lists with Answer; opened, it draws the asker's steps and links,
+/// a box with Send, Done and Snooze a week, and answers nothing by itself.
+#[gpui::test]
+fn a_question_opens_in_its_row_with_a_box_and_its_answers(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, QUESTION, astrolabe_layout);
+    assert!(tree.contains("Name the release") && tree.contains("when you have 10 minutes") && tree.contains("\"Answer\""), "{tree}");
+    assert!(!tree.contains("ask-answer") && effects.is_empty(), "closed until the click: {tree} {effects:?}");
+    let open = format!("{QUESTION} this.ask({{ key: '00000000000000e1', open: {{ kind: 'ask', id: 'ask-000000a1' }} }}, cx);");
+    for props in [json!({ "overlay": "o1" }), json!({ "part": "dock" })] {
+        let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", props, 268, &open, astrolabe_layout);
+        for want in ["from relay-fix", "ask-steps", "Settings · example.com", "ask-answer", "ask-send", "Send", "ask-done", "Done", "Snooze a week", "Close"] {
+            assert!(tree.contains(want), "missing {want}: {tree}");
+        }
+        assert!(!tree.contains("too old"), "{tree}");
+    }
+    // Answered meanwhile: it says so and offers nothing to send.
+    let gone = format!("{QUESTION} this.ask({{ key: '00000000000000e1', open: {{ kind: 'ask', id: 'ask-000000a2' }} }}, cx);");
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &gone, astrolabe_layout);
+    assert!(tree.contains("It is answered now") && !tree.contains("ask-send"), "{tree}");
+}
+
 // `forgectl desk status NAME --json --script` for the script detail's fixtures: one whose hash
 // matches, one changed after it was staged, one read by a forgectl with no --script (0.72.0's own
 // refusal, then its answer without the flag), and one that is gone. None for anything else.

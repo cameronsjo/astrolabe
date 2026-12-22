@@ -13,17 +13,18 @@
 // - the script detail (an overlay, props {part: "script", name}, CAM-2361): a staged desk
 //   script, its hash and Skip. It has no Run: see rows.js.
 //
-// Every row opens where the yes happens (a PR in the Diff pane, which has its own Merge); nothing
-// here approves, runs or merges anything. A relay approval is the app's native card (Review and
+// Every row opens where the yes happens (a PR in the Diff pane, which has its own Merge); a desk
+// question is answered in its row, on a click, through the app's askAnswer (FORK(ask-answer)).
+// Nothing here approves, runs or merges anything else. A relay approval is the app's native card (Review and
 // Deny), named by id: Approve is only in the review window the app draws itself.
 // The script detail's Skip, on a click, is the one action, and the desk dashboard undoes it.
 // forgectl reads its sources without writing, and so does this mod.
 
 import { View, div } from "gpui-kit";
 import { approvalCard } from "herdr-native";
-import { v_flex, h_flex } from "gpui-base";
-import { agents, checking, closeOverlay, exec, layout, nextCommand, notify, openOverlay, panes, props, reviewAnswer, reviewFile, run, settings, setShared, shared, spaces, theme, window } from "herdr";
-import { FIRST_ROWS, chipsShown, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine, ageLabel, agentName, clean, reviewRows, openReviews, changedReviews, alwaysListed, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
+import { v_flex, h_flex, InputState, Input, ScrollHandle, TextView } from "gpui-base";
+import { agents, askAnswer, askAnswerReady, checking, closeOverlay, exec, layout, nextCommand, notify, openOverlay, panes, props, reviewAnswer, reviewFile, run, settings, setShared, shared, spaces, theme, window } from "herdr";
+import { FIRST_ROWS, chipsShown, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine, ageLabel, agentName, askView, askLinkConfirm, typedAnswer, answerHint, answerResult, clean, reviewRows, openReviews, changedReviews, alwaysListed, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 import { TEXT, RADIUS, rise, riseSoon, lift, sink, liftText, brighten, dimMore } from "./tokens.js";
 
@@ -44,6 +45,8 @@ const RELAY = "astrolabe.state";
 const REVIEWS = "astrolabe.reviews";
 // How long an answered row shows as Sent before the background copy's read must say so (it reads every 4 s).
 const SENT_HOLD_MS = 15000;
+// The same for an answered question: forgectl is polled every 30 s, and once right after the answer.
+const ANSWERED_HOLD_MS = 45000;
 const ROW_NODE = "asks";
 const DOCK_NODE = "asks-dock";
 
@@ -153,6 +156,7 @@ export default class Asks extends View {
     if (this.role === "panel" || this.role === "script") riseSoon(this, cx);
     this.chip = "all";
     this.all = false; // the panel shows every row, not the first few
+    this.rowsAt = ScrollHandle.new(); // so an opened question is scrolled into view
     if (checking()) return;
     if (this.role === "script") {
       this.sel = String(props().name ?? "");
@@ -583,6 +587,12 @@ export default class Asks extends View {
     const firstRows = lines.length > 0 ? FIRST_ROWS - 1 : FIRST_ROWS;
     const first = this.all ? shown : shown.slice(0, firstRows);
     const hidden = this.all ? [] : shown.slice(firstRows);
+    // The open question's place among the list's children, for ask() to scroll to.
+    const above = [open.filter((r) => r.blocking).map((r) => this.reviewCard(t, r)), this.relayEls(t, relay, docked),
+      inTab(waiting).map((r) => this.rowEl(t, r, docked)), inTab(open.filter((r) => !r.blocking)).map((r) => this.reviewEl(t, r, docked)),
+      docked && lines.length > 0 ? [this.recap(t, recap, lines)] : []].flat();
+    const at = first.findIndex((r) => r.key === this.asking?.key);
+    this.askAt = at < 0 ? -1 : above.length + at;
     const section = (text) => div().flex_none().mt(8).text_size(TEXT.meta).text_color(t.muted).child(text);
 
     return placed(frame
@@ -596,14 +606,10 @@ export default class Asks extends View {
       .when(chips.length > 0, (el) => el.child(h_flex().flex_none().gap(16).flex_wrap().border_b(1).border_color(t.border).children(chips.map((c) => this.chipEl(t, c, c.n)))))
       // In the dock the list fills its block; in the panel it takes its rows' height and
       // scrolls once the panel reaches PANEL_H.
-      .child(v_flex().id("asks-rows").gap(4).when(docked, (el) => el.flex_1()).when(!docked, (el) => el.flex_shrink(1)).min_h(0).overflow_y_scrollbar()
+      .child(v_flex().id("asks-rows").gap(4).when(docked, (el) => el.flex_1()).when(!docked, (el) => el.flex_shrink(1)).min_h(0).overflow_y_scrollbar().track_scroll(this.rowsAt)
         // FORK(review-items): a review item the session can't go on without is a card on top.
-        .children(open.filter((r) => r.blocking).map((r) => this.reviewCard(t, r)))
-        .children(this.relayEls(t, relay, docked))
-        .children(inTab(waiting).map((r) => this.rowEl(t, r, docked)))
-        .children(inTab(open.filter((r) => !r.blocking)).map((r) => this.reviewEl(t, r, docked)))
-        .when(docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)))
-        .children(first.map((r) => this.rowEl(t, r, docked)))
+        .children(above)
+        .children(first.map((r) => (r.open?.kind === "ask" ? this.askEl(t, r, docked) : this.rowEl(t, r, docked))))
         .when(hidden.length > 0, (el) => el.child(
           h_flex().id("asks-more").flex_none().py(12).px(12).gap(12).items_center()
             .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(moreLine(hidden)))
@@ -665,17 +671,169 @@ export default class Asks extends View {
   // It holds the kind, the ask as a title over who asked and where, and one verb. Every row has a verb (CAM-2797); one that can't act here is drawn
   // quiet with why. `verb`: { label, click } or { label, why }, else rowVerb's for the row.
   // `docked`: the narrow dock stacks the kind over the words, so the title keeps its width.
-  rowEl(t, r, docked = false, verb = null) {
+  // `plain`: inside a card that draws its own fill.
+  rowEl(t, r, docked = false, verb = null, plain = false) {
     const act = verb ?? this.rowAction(r);
     const words = v_flex().flex_1().min_w(0).gap(2)
       .when(docked, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label)))
       .child(div().min_w(0).font_medium().when(docked, (el) => el.whitespace_normal()).when(!docked, (el) => el.truncate()).child(r.title))
       .when(Boolean(r.detail), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(r.detail)));
     const id = `asks-open-${r.key}`;
-    return h_flex().id(`asks-${r.key}`).flex_none().gap(12).items_center().py(12).px(12).rounded(RADIUS.card).bg(fill(t))
+    return h_flex().id(`asks-${r.key}`).flex_none().gap(12).items_center().py(12).px(12).rounded(RADIUS.card)
+      .when(!plain, (el) => el.bg(fill(t)))
       .when(!docked, (el) => el.child(div().w(84).flex_none().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label)))
       .child(words)
       .child(act.click ? this.button(t, id, act.label, act.click) : this.quiet(t, id, act.label, act.why));
+  }
+
+  // FORK(ask-answer): a desk question. Answer opens it in place: the asker's steps and links, a box,
+  // and only the answers the ask takes. One is open at a time; its draft stays while the panel is up.
+  askEl(t, r, docked) {
+    const sent = this.answeredAsks?.get(r.key);
+    if (sent && Date.now() - sent.at < ANSWERED_HOLD_MS) return this.rowEl(t, { ...r, detail: sent.said }, docked, { label: "Answered", why: "forgectl has it. The row leaves at the next read." });
+    if (this.asking?.key !== r.key) return this.rowEl(t, r, docked, { label: rowVerb(r), click: (_e, cx) => this.ask(r, cx) });
+    const a = this.asking;
+    const v = a.view;
+    const body = v_flex().id(`ask-body-${r.key}`).min_w(0).gap(12).pb(12).pr(12)
+      .pl(docked ? 12 : 108); // grid-exempt: lines up with the row's words (12, the 84 px kind, 12)
+    if (!v) {
+      body.child(a.why
+        ? v_flex().id("ask-failed").gap(8).child(div().child(a.why.title))
+          .when(Boolean(a.why.said), (el) => el.child(div().text_size(TEXT.meta).text_color(t.muted).child(a.why.said)))
+          .child(h_flex().gap(8).child(this.button(t, "ask-again", "Try again", (_e, cx) => this.ask(r, cx, true))).child(this.askDesk(t)))
+        : div().text_color(t.muted).child("Reading the question…"));
+    } else {
+      const who = [v.from ? `from ${v.from}` : "", v.at ? `asked ${ageLabel(Date.now() - v.at)}${Date.now() - v.at < 60000 ? "" : " ago"}` : ""].filter(Boolean).join(" · ");
+      body
+        .when(Boolean(who), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(who)))
+        // The row above cuts a long title; the open question shows all of it.
+        .when(!docked && Array.from(r.title).length > 60, (el) => el.child(div().font_medium().whitespace_normal().child(r.title)))
+        .when(Boolean(v.steps), (el) => el.child(div().id("ask-steps").min_w(0).text_color(t.muted)
+          .child(TextView.markdown(`ask-md-${v.id}`, v.steps).raw_html(false).selectable(true)
+            .on_link_click((url, cx) => { if (this.asking !== a) return; a.pendingLink = askLinkConfirm(url); cx.notify(); }))))
+        .when(Boolean(a.pendingLink), (el) => el.child(h_flex().id("ask-link-confirm").px(8).py(4).gap(8).items_center().rounded(RADIUS.control).bg(t.background)
+          .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.muted).child(a.pendingLink.prompt))
+          .child(this.button(t, "ask-link-open", "Open", (_e, cx) => {
+            if (this.asking !== a || !a.pendingLink) return;
+            const target = a.pendingLink;
+            a.pendingLink = null;
+            cx.notify();
+            run("browser.open", { url: target.url, place: "tab" });
+          }))
+          .child(this.quietButton(t, "ask-link-cancel", "Cancel", (_e, cx) => {
+            if (this.asking !== a) return;
+            a.pendingLink = null;
+            cx.notify();
+          }))))
+        .when(v.links.length > 0, (el) => el.child(h_flex().gap(8).flex_wrap().children(v.links.map((l, i) =>
+          this.quietButton(t, `ask-link-${i}`, l.label && l.label !== l.host ? `${l.label} · ${l.host}` : l.host, () => run("browser.open", { url: l.url, place: "tab" }))))))
+        .child(this.answerEl(t, r, a, v));
+    }
+    return v_flex().id(`ask-${r.key}`).flex_none().rounded(RADIUS.card).bg(fill(t))
+      .child(this.rowEl(t, r, docked, { label: "Close", click: (_e, cx) => this.ask(null, cx) }, true))
+      .child(body);
+  }
+
+  // The answers the ask takes: the box with Send, Done, Snooze a week.
+  answerEl(t, r, a, v) {
+    if (!v.open) return div().id("ask-closed").text_color(t.muted).child(`It is ${v.state || "closed"} now, so it takes no answer.`);
+    // An older forgectl can't record an answer from the app as the person's: say so before they type.
+    if (this.canAnswer === false) return v_flex().id("ask-old").gap(8)
+      .child(div().text_color(t.muted).child("Your forgectl is too old to take an answer here. Answer it on the desk, or update forgectl."))
+      .child(h_flex().child(this.askDesk(t)));
+    const act = (id, label, kind, value) => (a.busy ? this.quiet(t, id, label, "The answer is being sent.") : this.button(t, id, label, (_e, cx) => this.answer(r, kind, value, cx)));
+    const send = (_e, cx) => this.sendTyped(r, cx);
+    const hint = answerHint(v.allow);
+    return v_flex().id("ask-answer").gap(8)
+      .when(Boolean(hint), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(hint)).child(h_flex().gap(8).items_center()
+        .child(Input.new(a.box).flex_1().min_w(0).h(32).px(8).rounded(RADIUS.control).border(1).border_color(t.input ?? t.border).focus((s) => s.border_color(t.ring ?? t.accent)).bg(t.background).text_size(TEXT.body).text_color(t.foreground))
+        .child(a.busy ? this.quiet(t, "ask-send", "Sending…", "The answer is being sent.") : this.button(t, "ask-send", "Send", send))))
+      .child(h_flex().gap(8).items_center()
+        .when(v.allow.has("done"), (el) => el.child(act("ask-done", "Done", "done")))
+        .when(v.allow.has("snooze"), (el) => el.child(act("ask-snooze", "Snooze a week", "snooze", "7d"))))
+      .when(Boolean(a.said), (el) => el.child(div().id("ask-said").text_size(TEXT.meta).text_color(t.ansi1 ?? t.foreground).child(a.said)));
+  }
+
+  askDesk(t) {
+    const tab = deskTab(spaces(), ASKS_TAB);
+    return tab ? this.quietButton(t, "ask-desk", "Open the desk", () => { this.closePanel(); run("tab.new", tab); })
+      : this.quiet(t, "ask-desk", "Open the desk", "Open a space on this computer first: the desk runs here.");
+  }
+
+  // Opens a question in its row and reads it, or closes the open one (`r` null).
+  ask(r, cx, again = false) {
+    const was = this.asking;
+    this.drafts ??= new Map();
+    if (was) this.drafts.set(was.key, was.box.value());
+    if (!r || (was?.key === r.key && !again)) { this.asking = null; cx.notify(); return; }
+    const a = { key: r.key, view: null, why: null, busy: false, said: null, pendingLink: null,
+      box: InputState.new({ value: this.drafts.get(r.key) ?? "", placeholder: "Your answer" }) };
+    a.box.on("submit", (_e, cx) => this.sendTyped(r, cx));
+    this.asking = a;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const [read, ready] = await Promise.all([
+          exec("forgectl", ["desk", "asks", r.open.id, "--json"], { timeout: STATUS_TIMEOUT_MS }),
+          this.canAnswer === true ? true : askAnswerReady().catch(() => false),
+        ]);
+        this.canAnswer = ready === true;
+        let parsed = null;
+        try { parsed = read.code === 0 ? JSON.parse(read.stdout) : null; } catch { parsed = null; }
+        a.view = parsed ? askView(parsed, r.open.id) : null;
+        if (!a.view) a.why = { title: "The question could not be read.", said: forgectlError(read) };
+      } catch {
+        a.why = { title: "forgectl did not answer.", said: "It isn't installed where Astrolabe looks, or it took too long." };
+      }
+      if (this.asking !== a) return;
+      cx.notify();
+      // Once it is drawn: the whole question in view, and, since the person clicked Answer, the box takes the keys.
+      cx.timer.after(60, () => {
+        if (this.asking !== a) return;
+        if (this.askAt >= 0) this.rowsAt.scroll_to_item(this.askAt);
+        if (a.view?.open && this.canAnswer && answerHint(a.view.allow)) a.box.focus();
+      });
+    });
+  }
+
+  sendTyped(r, cx) {
+    const a = this.asking;
+    if (a?.key !== r.key || !a.view || a.busy) return;
+    const typed = typedAnswer(a.box.value(), a.view.allow);
+    if (typed) return this.answer(r, typed.kind, typed.value, cx);
+    if (!a.box.value().trim()) return;
+    a.said = "This question takes a link that starts with http:// or https://.";
+    cx.notify();
+  }
+
+  // Answers the question on screen, once. The typed text stays until forgectl says it has it.
+  answer(r, kind, value, cx) {
+    const a = this.asking;
+    if (a?.key !== r.key || !a.view?.open || a.busy || !a.view.allow.has(kind)) return;
+    a.busy = true;
+    a.said = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let done;
+      try {
+        done = answerResult(await (value === undefined ? askAnswer(a.view.id, kind) : askAnswer(a.view.id, kind, value)), a.view.id);
+      } catch (e) {
+        done = { ok: false, why: clean(String(e?.message ?? e), 200) || "forgectl did not answer." };
+      }
+      a.busy = false;
+      if (done.ok) {
+        this.answeredAsks ??= new Map();
+        const said = kind === "snooze" ? "Snoozed for a week" : kind === "done" ? "Marked done" : "Answer sent";
+        this.answeredAsks.set(r.key, { at: Date.now(), said: done.unheard ? `${said}. Its agent could not be told right away.` : said });
+        this.drafts?.delete(r.key);
+        if (this.asking === a) this.asking = null;
+        run("astrolabe-asks.refresh", {});
+      } else {
+        a.said = `Not sent: ${done.why}`;
+        if (this.asking !== a) notify({ title: "Needs you", body: `The answer was not sent: ${done.why}`, level: "warning" });
+      }
+      cx.notify();
+    });
   }
 
   // FORK(review-items): a review item the session waits on, as a card over the list: kind, title,
