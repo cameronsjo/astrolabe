@@ -184,7 +184,7 @@ export default class TabBatch extends View {
     if (id) closeOverlay(id);
   }
 
-  // Closes the menu with the picks as they are. While there are any, the sidebar takes the keyboard,
+  // Closes the menu or dialog with the picks as they are. While there are any, the sidebar takes the keyboard,
   // as on a ⌘-click, so Esc clears them and never reaches the agent.
   leave() {
     this.dismiss();
@@ -285,7 +285,7 @@ export default class TabBatch extends View {
     const batch = this.batch();
     if (!batch.length) {
       notify({ title: "Move tabs", body: "Those tabs have closed; nothing moved.", level: "warning" });
-      return this.dismiss();
+      return this.leave();
     }
     if (!target) return;
     this.busy = true;
@@ -307,7 +307,7 @@ export default class TabBatch extends View {
       else if (r.moved === 0) notify({ title: "Move tabs", body: `Nothing moved to ${where?.name ?? "the space"}.`, level: "warning" });
       else if (r.moved < batch.length) notify({ title: "Move tabs", body: `Moved ${r.moved} of ${plural(batch.length, "tab")} to ${where?.name ?? "the space"}.`, level: "warning" });
       else notify({ title: "Move tabs", body: `Moved ${plural(r.moved, "tab")} to ${where?.name ?? "the space"}`, level: "success", action: { name: "space.select", args: { id: r.space } } });
-      this.dismiss();
+      this.leave();
     });
   }
 
@@ -400,7 +400,7 @@ export default class TabBatch extends View {
       .text_size(TEXT.body)
       .on_key_down((e, cx) => {
         if (this.busy) return cx.stop_propagation();
-        if (e.key === "escape") return this.dismiss();
+        if (e.key === "escape") return this.leave();
         if (e.key === "enter" && this.at > 0) return this.choose(cx);
         if (e.key === "down") this.at = (this.at + 1) % rows;
         else if (e.key === "up") this.at = (this.at + rows - 1) % rows;

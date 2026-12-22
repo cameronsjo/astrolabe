@@ -619,24 +619,24 @@ export default class Agents extends View {
       cx.notify();
     };
     const boxClick = (tab) => (e, cx) => pickRow(tab, e?.modifiers?.shift === true, cx);
-    const slot = (key) => h_flex().id(`box-${key}`).size(16).flex_none().items_center().justify_center().cursor_pointer();
+    const slot = (key) => h_flex().id(`box-${key}`).size(16).flex_none().items_center().justify_center();
     const lead = (tab, key, pic) => {
       const first = firstBox(tab);
       if (foreign(tab) || (!pic && !picks.length)) return pic;
       // Further rows of a tab keep their icon; while picking, a click on it still means the tab's box.
-      if (!first) return pic && tab && picks.length ? slot(key).on_click(boxClick(tab)).child(pic) : pic;
+      if (!first) return pic && tab && picks.length ? slot(key).cursor_pointer().on_click(boxClick(tab)).child(pic) : pic;
       boxes.add(key);
-      return slot(key).on_hover(boxHover(key)).on_click(boxClick(tab))
+      return slot(key).cursor_pointer().on_hover(boxHover(key)).on_click(boxClick(tab))
         .child(picks.length || this.overBox === key || !pic ? pickBox(isPicked(tab)) : pic);
     };
     // A row with no icon (a tab's name row in the Projects view) has its box in the margin before it,
-    // so its name stays put; the pointer anywhere on the row shows it. row(): the row, without its margin.
+    // so its name stays put; the pointer anywhere on the row shows it. `row`: the row, without its margin.
     const gutter = (tab, key, depth, row) => {
       const on = firstBox(tab) && !foreign(tab);
       if (on) boxes.add(key);
       return h_flex().id(`line-${key}`).flex_none().items_center().ml(INDENT * depth - 16)
         .when(on, (el) => el.on_hover(boxHover(key)))
-        .child(slot(key).when(on, (el) => el.on_click(boxClick(tab))).when(on && (picks.length > 0 || this.overBox === key), (el) => el.child(pickBox(isPicked(tab)))))
+        .child(slot(key).when(on, (el) => el.cursor_pointer().on_click(boxClick(tab))).when(on && (picks.length > 0 || this.overBox === key), (el) => el.child(pickBox(isPicked(tab)))))
         .child(row.flex_1().min_w(0));
     };
     const agentTitles = new Map(all.map((x) => [x.address, typeof x?.labels?.["agent-title"] === "string" ? x.labels["agent-title"].trim() : ""]));

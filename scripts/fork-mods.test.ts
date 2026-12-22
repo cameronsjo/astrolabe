@@ -7901,8 +7901,13 @@ test("astrolabe-tab-batch: Rename, Pick, Pane actions and Move to space from the
   cx.spawn = (fn: any) => { job = fn({ sleep: async () => {} }); };
   press(v, "move-to");
   await job;
-  expect(w.ran.at(-1)).toEqual(["tab.move_to_space", { space: "b", id: "t1" }]);
+  // t2 is still picked, so the sidebar takes the keyboard (Esc clears it).
+  expect(w.ran.slice(-2)).toEqual([["tab.move_to_space", { space: "b", id: "t1" }], ["astrolabe-agents.picked", {}]]);
   expect([store["astrolabe.picked"], closed]).toEqual([["t2"], 4]);
+  // No picks left: the keyboard goes back to the pane.
+  store["astrolabe.picked"] = [];
+  press(menu(), "settle");
+  expect(w.ran.at(-1)).toEqual(["tab.settle", { id: "t1" }]);
 });
 
 test("astrolabe-tab-batch: Close asks for a second press before it ends anything", async () => {
