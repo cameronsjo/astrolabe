@@ -5,7 +5,8 @@
 // Open it with `pane.split {direction, pane, mod: "astrolabe-doc", props: {file?, agent?, folder?, on?}}`:
 // `file` absolute, `agent` the terminal it reports to, `folder` where to look for docs when no
 // file is given, `on` the machine. The tab row's Doc toggle and a click on a markdown path in a
-// terminal (link.js) open it.
+// terminal (link.js) open it. Needs you opens a review item with `review_dir` and `review_id` too
+// (review.js).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popover, ScrollHandle } from "gpui-base";
 import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run } from "herdr";
@@ -16,6 +17,8 @@ import {
 } from "./doc.js";
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { toHtml } from "./html.js";
+import { byteLength, reviewItemOf, sourceText, wholeText } from "./plan.js";
+import { Review } from "./review.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
 const LIMIT = 400000;
@@ -32,6 +35,7 @@ const DIAGRAM_QUIET_MS = 300;
 const TRANSCRIPT_LABEL = "transcript_path"; // the Timeline pane's label (astrolabe-timeline/timeline.js)
 const ABSOLUTE = /^\//;
 const MODES = ["Read", "Edit", "Split"];
+const REVIEW_MODES = ["Read", "Source"]; // FORK(astrolabe-doc): a review item: as drawn, and every character of it
 // On a wide pane the text column stops near 72 characters a line; the rest is margin.
 const READ_MAX = 680;
 
@@ -74,10 +78,16 @@ export default class Doc extends View {
     this.comment.on("submit", (_e, cx) => this.send(cx));
     const file = typeof p.file === "string" ? p.file : "";
     const start = file === "~" || file.startsWith("~/") ? (this.on ? "" : home() + file.slice(1)) : file;
+    // Opened on a review item (props review_dir and review_id): review.js adds the strip and the
+    // answer to this one tab. Items live on this computer.
+    const item = p.review_dir === undefined || this.on || isEpub(start) || isPdf(start) || !ABSOLUTE.test(start) ? null : reviewItemOf(p);
+    this.review = item ? new Review(this, item, start) : null;
+    if (this.review) this.untrusted = true;
     if (start && ABSOLUTE.test(start)) this.open(start, cx);
     else if (file) this.error = `Give an absolute path, not "${file}"`;
     else this.pick(cx);
     if (checking()) return;
+    this.review?.start(cx);
     this.findJournal(cx);
     // The poll also catches a save made before the folder watch started, and a journal started later.
     // While a local folder watch is active, only run the fallback file read every 6th tick (60 s).
@@ -119,6 +129,7 @@ export default class Doc extends View {
     this.watch?.cancel?.(); this.watch = null; this.watching = false;
     this.load(cx);
     if (checking()) return;
+    if (this.review?.holds(file)) { this.root = null; this.vault = null; cx.notify(); return; } // a session's copy: in no vault, nothing links to it, and its text holds still
     this.locate(cx);
     if (!this.on && !isEpub(file) && !isPdf(file)) this.follow(cx);
     cx.notify();
@@ -455,7 +466,8 @@ export default class Doc extends View {
     const file = this.file, read = ++this.reads;
     cx.spawn(async (cx) => {
       let text, error = null;
-      try { text = await readTextFile(file, { on: this.on }); }
+      // A review item's text is read once, with its hash, and holds still while it is answered.
+      try { text = this.review?.holds(file) ? await this.review.read() : await readTextFile(file, { on: this.on }); }
       catch (e) { error = `Cannot read this file: ${e}`; }
       if (read !== this.reads || file !== this.file) return;
       if (!error && text === null) error = "This file is no longer available";
@@ -478,8 +490,9 @@ export default class Doc extends View {
         this.readStatus = null;
         this.coveredStatus = null;
         if (next === this.text && !this.error) { if (cleared) cx.notify(); return; }
-        this.adopt(next, cx); this.error = null;
         this.truncated = text.length > LIMIT;
+        if (this.review?.holds(file)) this.review.cut = this.truncated;
+        this.adopt(next, cx); this.error = null;
         // An unsaved edit wins over the disk: its save meets the stale check and says so.
         if (this.editor && !this.dirty) { this.saved = next; this.editor.set_value(next); this.dirty = false; }
         else if (this.dirty) this.preview(this.editor.value(), cx);
@@ -489,7 +502,8 @@ export default class Doc extends View {
   }
 
   // The doc's text, and what Read and the outline draw from it.
-  adopt(text, cx) { if (text !== this.text) this.selection = null; this.text = text; this.preview(text, cx); }
+  // The view comes first: a text is never there to answer over what was drawn before it.
+  adopt(text, cx) { if (text !== this.text) this.selection = null; this.preview(text, cx); this.text = text; }
   preview(text, cx) {
     this.previewed = text;
     if (isEpub(this.file) || isPdf(this.file)) {
@@ -499,7 +513,9 @@ export default class Doc extends View {
       this.heads = isEpub(this.file) ? outline(this.view) : [];
       return;
     }
-    const read = forReading(withWikilinks(text));
+    // A review item has no vault to link into, and a link by name hides part of what it says.
+    const item = Boolean(this.review?.holds(this.file));
+    const read = item && this.mode === "Source" ? { props: [], text: sourceText(text) } : forReading(item ? wholeText(text) : withWikilinks(text));
     this.props = read.props;
     const key = this.diagramKey();
     // An untrusted file: a word joiner between every `!` and `[`, so no image is drawn, and its
@@ -654,13 +670,19 @@ export default class Doc extends View {
     return state;
   }
 
+  // Never edited: a book, a PDF, or a review item, whose answer is for the text as raised.
+  readOnly() { return isEpub(this.file) || isPdf(this.file) || Boolean(this.review?.holds(this.file)); }
+
+  // The views this doc offers.
+  modes() { return this.review?.holds(this.file) ? REVIEW_MODES : this.readOnly() ? ["Read"] : MODES; }
+
   setMode(mode, cx) {
-    if ((isEpub(this.file) || isPdf(this.file)) && mode !== "Read") return;
+    if (!this.modes().includes(mode)) return;
     if (mode === this.mode || (mode === "Split" && !this.splitRoom)) return;
     this.selection = null;
     if (this.dirty) { this.save(cx); this.preview(this.editor.value(), cx); }
     this.mode = mode;
-    if (mode !== "Read" && !this.editor && this.text !== null) this.editor = this.makeEditor();
+    if (mode !== "Read" && !this.readOnly() && !this.editor && this.text !== null) this.editor = this.makeEditor();
     if (mode !== "Edit" && this.previewed != null) this.preview(this.previewed, cx); // draws what Edit skipped
     cx.notify();
   }
@@ -913,8 +935,8 @@ export default class Doc extends View {
     const isDrawing = (url) => this.diagramSources.has(url);
     let html = toHtml(withDiagrams(markdown.replace(/\r\n?/g, "\n"), drawn), isDrawing);
     if (how === "html") { cx.write_to_clipboard(html); this.status = { level: "info", text: `${what} is on the clipboard as HTML.` }; return; }
-    if (new TextEncoder().encode(html).length > COPY_LIMIT) html = toHtml(markdown);
-    if (new TextEncoder().encode(html).length > COPY_LIMIT) { this.status = { level: "error", text: "Too long to copy as formatted text. Copy as HTML instead." }; return; }
+    if (byteLength(html) > COPY_LIMIT) html = toHtml(markdown);
+    if (byteLength(html) > COPY_LIMIT) { this.status = { level: "error", text: "Too long to copy as formatted text. Copy as HTML instead." }; return; }
     cx.spawn(async (cx) => {
       let ok = false, why = "";
       try {
@@ -933,7 +955,7 @@ export default class Doc extends View {
   // A second Doc pane beside this one, on the same doc and agent: two docs side by side.
   // The split goes beside the focused pane, which is this one after the click that asked.
   openBeside(file) {
-    run("pane.split", { direction: "right", mod: "astrolabe-doc", props: { file, agent: this.agent, folder: this.folder, on: this.on, untrusted: this.untrusted } });
+    run("pane.split", { direction: "right", mod: "astrolabe-doc", props: { ...(this.review?.holds(file) ? this.review.props() : {}), file, agent: this.agent, folder: this.folder, on: this.on, untrusted: this.untrusted } });
   }
 
   // The + button: the folder's docs, newest first; a pick opens in a tab of its own.
@@ -993,6 +1015,7 @@ export default class Doc extends View {
 
   // Last chance for an unsaved edit; a stale file is left alone (the edit is lost with the pane).
   async close() {
+    this.review?.keep();
     this.watch?.cancel?.();
     if (this.dirty && this.editor && !this.on && !this.truncated && !this.saving) await writeTextFile(this.file, this.editor.value(), this.saved).catch(() => {});
   }
@@ -1058,7 +1081,7 @@ export default class Doc extends View {
 
   // Read, Edit and Split as menu rows (narrow); Split says why it's off while the pane is too narrow.
   modeItems(t, close, menu) {
-    return MODES.map((m) => this.menuItem(t, `doc-${menu}-${m}`, m === this.shownMode() ? `${m} ✓` : m,
+    return this.modes().map((m) => this.menuItem(t, `doc-${menu}-${m}`, m === this.shownMode() ? `${m} ✓` : m,
       (cx) => { close(); this.setMode(m, cx); }, m === "Split" && !this.splitRoom ? "wider pane" : null));
   }
 
@@ -1130,7 +1153,7 @@ export default class Doc extends View {
       .when(!this.railOpen && Boolean(where) && !this.picking, (el) => el.child(div().id("doc-where").min_w(0).flex_shrink(1).truncate().font_normal().text_color(t.dim).child(where)))
       .when(this.dirty, (el) => el.child(div().flex_none().font_normal().text_color(t.dim).child("Unsaved")))
       .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.child(this.copyMenu(t)))
-      .when(Boolean(this.file) && this.text !== null && !this.picking && !isEpub(this.file) && !isPdf(this.file), (el) => el.children(MODES.map((m) => m === this.shownMode()
+      .when(Boolean(this.file) && this.text !== null && !this.picking && this.modes().length > 1, (el) => el.children(this.modes().map((m) => m === this.shownMode()
         ? div().id(`doc-mode-${m}`).flex_none().px(8).py(3).rounded(RADIUS.control).bg(t.selected).text_color(t.foreground).child(m)
         : m === "Split" && !this.splitRoom
           ? div().id(`doc-mode-${m}`).flex_none().px(8).py(3).text_color(t.dim).opacity(STATE.disabled).tooltip("Split needs a wider pane").child(m)
@@ -1141,12 +1164,11 @@ export default class Doc extends View {
   // (Copy, Open beside, Copy path) under ⋯.
   narrowHeader(t) {
     const ready = Boolean(this.file) && this.text !== null && !this.picking;
-    const readOnly = isEpub(this.file) || isPdf(this.file);
     return h_flex().id("doc-head").h(36).flex_none().px(8).gap(4).items_center().text_size(TEXT.meta).font_medium()
       .when(ready, (el) => el.child(this.outlineMenu(t)))
       .child(this.tabSwitcher(t))
       .child(div().flex_1())
-      .when(ready, (el) => el.when(!readOnly, (x) => x.child(this.modeMenu(t))).child(this.moreMenu(t)));
+      .when(ready, (el) => el.when(this.modes().length > 1, (x) => x.child(this.modeMenu(t))).child(this.moreMenu(t)));
   }
 
   outlineMenu(t) {
@@ -1198,12 +1220,11 @@ export default class Doc extends View {
   moreMenu(t) {
     const close = () => { this.moreOpen = false; };
     const file = this.file;
-    const readOnly = isEpub(this.file) || isPdf(this.file);
     return Popover.new("doc-more-pop").anchor("top_right").open(this.moreOpen)
       .on_open_change((open, cx) => { this.moreOpen = open; cx.notify(); })
       .trigger(this.glyphButton(t, "doc-more", "⋯", this.moreOpen).tooltip("More"))
       .content(this.menuBox(t, "doc-more-items", 220)
-        .when(!readOnly, (el) => el.children(this.modeItems(t, close, "more-mode")).child(this.menuRule(t, "doc-more-rule-0")))
+        .when(this.modes().length > 1, (el) => el.children(this.modeItems(t, close, "more-mode")).child(this.menuRule(t, "doc-more-rule-0")))
         .children(this.copyItems(t, close))
         .child(this.menuRule(t, "doc-more-rule-1"))
         .child(this.menuItem(t, "doc-more-beside", "Open beside", () => { close(); this.openBeside(file); }))
@@ -1296,10 +1317,11 @@ export default class Doc extends View {
   reader(t) {
     let view = TextView.markdown("doc-text", this.view).scrollable(true).selectable(true).size_full()
       .on_link_click((url, cx) => this.followLink(url, cx))
-      .on_selection_change((s, cx) => { this.selection = s && s.text ? s : null; cx.notify(); });
+      .on_selection_change((s, cx) => { this.selection = s && s.text ? s : null; if (this.review?.holds(this.file)) this.review.selected(s); cx.notify(); });
     if (this.untrusted) view = view.raw_html(false);
     if (isEpub(this.file) || isPdf(this.file)) view = view.raw_html(false);
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
+    if (this.review?.holds(this.file)) view = this.review.mark(view, t);
     const props = this.props ?? [];
     const column = v_flex().id("doc-read").flex_1().min_w(0).min_h(0).gap(12)
       .when(this.layout === "narrow", (el) => el.p(16)).when(this.layout === "medium", (el) => el.p(24)).when(this.layout === "wide", (el) => el.px(32).py(24))
@@ -1317,6 +1339,11 @@ export default class Doc extends View {
   }
 
   foot(t) {
+    if (this.review?.holds(this.file)) {
+      const foot = this.review.foot(t);
+      if (!foot || this.layout !== "wide") return foot ?? div();
+      return h_flex().flex_none().justify_center().child(foot.flex_1().max_w(READ_MAX - 64));
+    }
     const agent = agentOf(agents(), this.agent);
     const refusal = sendRefusal(agent);
     const plan = isPlan(this.file, this.text);
@@ -1384,7 +1411,9 @@ export default class Doc extends View {
           // A row centers its children: without its own full height the drawing side is 0 px tall.
           .child(this.reader(t).h_full())
         : this.reader(t);
+    const strip = this.review?.holds(this.file) ? this.review.strip(t) : null;
     return root
+      .when(Boolean(strip), (el) => el.child(strip))
       .when(Boolean(this.status), (el) => el.child(div().id("doc-status").flex_none().px(16).py(6).text_size(TEXT.meta)
         .text_color(this.status.level === "error" ? t.blocked : t.dim).child(this.status.text)))
       .when(Boolean(this.epubMeta && this.epubChapter), (el) => el.child(this.epubBar(t)))

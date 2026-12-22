@@ -6110,33 +6110,41 @@ test("astrolabe-doc plan: an answer keeps notes with text, cut to the bridge's l
 
 test("astrolabe-doc plan: the strip names each state, and only an open plan takes an answer", async () => {
   const { reviewStrip, canAnswer, noteFate } = await planModule();
-  expect(reviewStrip("open", { minutes: 4 })).toEqual({ level: "wait", title: "Claude is waiting", detail: "for your answer · 4 min" });
-  expect(reviewStrip("open", { minutes: 0.2 }).detail).toBe("for your answer · just now");
-  expect(reviewStrip("open", { version: 2, changes: 3 })).toEqual({ level: "sent", title: "Revised plan · v2", detail: "3 changes since you read v1 · Claude is waiting" });
-  expect(reviewStrip("open", { version: 3, changes: 1 }).detail).toBe("1 change since you read v2 · Claude is waiting");
-  expect(reviewStrip("answered", { notes: 2 }).title).toBe("Sent · with 2 notes");
-  expect(reviewStrip("answered").title).toBe("Sent");
-  for (const s of ["superseded", "orphaned", "expired", "closed", "stuck", "delivered"]) expect(`${s}: ${Boolean(reviewStrip(s)?.title)}`).toBe(`${s}: true`);
-  expect(reviewStrip("refused")).toBeNull();
+  expect(reviewStrip("open", { minutes: 4 })).toEqual({ level: "wait", title: "Waiting for your answer", detail: "4 min" });
+  expect([90, 60 * 50].map((minutes) => reviewStrip("open", { minutes }).detail)).toEqual(["1 h", "2 d"]);
+  expect(reviewStrip("open", { minutes: 0.2 }).detail).toBe("just now");
+  expect(reviewStrip("open", { version: 2, changes: 3 })).toEqual({ level: "wait", title: "Revised plan · v2", detail: "3 changes since you read v1" });
+  expect(reviewStrip("open", { version: 3, changes: 1 }).detail).toBe("1 change since you read v2");
+  expect(reviewStrip("answered", { notes: 2, choice: "approve" }).title).toBe("Approved · 2 notes");
+  expect(reviewStrip("answered", { choice: "feedback" }).title).toBe("Feedback sent");
+  expect(reviewStrip("answered").title).toBe("Answered"); // from another pane
+  for (const s of ["superseded", "orphaned", "expired", "closed", "stuck", "refused", "gone", "delivered"]) expect(`${s}: ${Boolean(reviewStrip(s)?.title)}`).toBe(`${s}: true`);
+  expect(reviewStrip(null)).toBeNull();
   expect(["open", "answered", "superseded", "expired"].filter(canAnswer)).toEqual(["open"]);
   expect(noteFate({ quote: "Three  times" }, "wrap three times with backoff")).toBe("still there");
   expect(noteFate({ quote: "three times" }, "retry once")).toBe("changed");
   expect(noteFate({ text: "general" }, "x")).toBe("general");
   expect(noteFate({ quote: "three\u2060 times" }, "three times")).toBe("still there");
   expect(noteFate({ quote: "\u200b" }, "abc")).toBe("general");
-  expect(reviewStrip("open", { minutes: NaN }).detail).toBe("for your answer · just now");
+  expect(reviewStrip("open", { minutes: NaN }).detail).toBe("just now");
 });
 
 test("astrolabe-doc: the pane uses only its allowed imports, commands and hc verbs", async () => {
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-doc/" + p, import.meta.url), "utf8");
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
-  for (const f of ["main.js", "doc.js", "link.js", "html.js", "plan.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "doc.js", "link.js", "html.js", "plan.js", "review.js"]) files[f] = code(await read(f));
   const imports = (src: string) => [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"([^"]+)"/g)].map((m) => [m[2], m[1].split(",").map((x) => x.trim()).filter(Boolean)]);
   expect(imports(files["doc.js"])).toEqual([]);
   expect(imports(files["html.js"])).toEqual([]);
   expect(imports(files["plan.js"])).toEqual([]);
   expect(Object.fromEntries(imports(files["link.js"]))).toEqual({ herdr: ["run"] });
+  // The app's script engine has no TextEncoder: a call throws, and the click does nothing.
+  for (const [f, s] of Object.entries(files)) expect(`${f}: ${s.includes("TextEncoder")}`).toBe(`${f}: false`);
+  const { byteLength } = await planModule();
+  for (const s of ["", "plain", "é—“q”", "😀 ok", "\ud83d"]) expect(byteLength(s)).toBe(new TextEncoder().encode(s).length);
+  // review.js answers only through reviewAnswer: it runs no command and types into no terminal.
+  expect(Object.fromEntries(imports(files["review.js"])).herdr.sort()).toEqual(["reviewAnswer", "reviewFile", "reviewItems", "terminals"]);
   const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
   expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "mermaidSvg", "props", "readTextFile", "run", "settings", "terminals", "theme", "watchFolder", "writeTextFile"]);
   const runs = Object.entries(files).flatMap(([f, s]) => [...s.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => `${f}:${m[1]}`));
