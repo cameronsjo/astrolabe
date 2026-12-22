@@ -963,15 +963,19 @@ mod tests {
         };
         let d3 = dir.clone();
         let stale_task = tokio::spawn(async move {
-            let _ = run_holder("cc-stale", &d3, spec3, Some(ready_tx)).await;
+            run_holder("cc-stale", &d3, spec3, Some(ready_tx)).await
         });
-        let new_sock = tokio::time::timeout(Duration::from_secs(5), ready_rx)
-            .await
-            .unwrap()
-            .unwrap();
+        let new_sock = match tokio::time::timeout(Duration::from_secs(5), ready_rx).await {
+            Ok(Ok(s)) => s,
+            other => {
+                let task_res = stale_task.await;
+                panic!("stale holder failed before ready ({other:?}): {task_res:?}");
+            }
+        };
         kill_holder(&new_sock).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), stale_task)
             .await
+            .unwrap()
             .unwrap()
             .unwrap();
         let _ = fs::remove_dir_all(&dir);
