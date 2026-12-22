@@ -114,6 +114,7 @@ test("astrolabe-asks: what is blocking comes first, and what can wait folds into
   expect(later[1].detail).toBe("when you have 10 minutes · 15 d");
   // Counted: only what something is stopped on.
   expect(R.countRows(raw, now)).toBe(1);
+  expect(R.listedRows(raw, now)).toBe(1 + yours.length);
   expect(R.laterLine(later)).toBe("2 can wait, 2 are over 2 weeks old");
   expect(R.laterLine(later.slice(0, 1))).toBe("1 is over 2 weeks old");
   // Two weeks to the minute still counts; a row with no time never folds for its age.
@@ -528,6 +529,8 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
   const reviews = [
     { key: "/r\na", dir: "/r", terminal: "t1", waiting: true, id: "a", state: "open", kind: "plan", ask: "approval", urgency: "blocking", title: "A", file: "/r/a.md", raisedMs: 1, expiresMs: null },
     { key: "/r\nb", dir: "/r", terminal: "t1", waiting: true, id: "b", state: "answered", kind: "slate", ask: "taste", urgency: "soon", title: "B", file: "/r/b.md", raisedMs: 2, expiresMs: null },
+    // Open, but its session goes on without it: listed, never counted, on both sides.
+    { key: "/r\nc", dir: "/r", terminal: "t1", waiting: true, id: "c", state: "open", kind: "plan", ask: "approval", urgency: "fyi", title: "C", file: "/r/c.md", raisedMs: 3, expiresMs: null },
   ];
   c.reviews = reviews;
   c.published = null;
@@ -605,8 +608,10 @@ test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait,
   const runs: unknown[] = [];
   const toasts: unknown[] = [];
   let tree: any = { id: "root", children: [{ id: "asks-dock", content: { mod: "astrolabe-asks" } }] };
+  // Nothing is stopped, two rows are listed: "2 to look at" on the sidebar.
+  const asks = { count: 0, listed: 2 };
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
-    agents: () => [], layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? { count: 2 } : undefined),
+    agents: () => [], layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? asks : undefined),
     run: (c: string, a: unknown) => runs.push([c, a]), notify: (n: unknown) => toasts.push(n), openCount: RV.openCount, paneReviews: RV.paneReviews,
   });
   const c = new NeedsYou();
@@ -707,8 +712,9 @@ test("review items: panel rows are cleaned and checked, since any mod can write 
   // Approve is a fast path on a waiting plan or risk call; Clear never on an answered one.
   expect(rows.map((r) => [R.canApprove(r), R.canClear(r)])).toEqual([[true, true], [false, true], [false, true], [false, false]]);
   expect(R.reviewRows(undefined)).toEqual([]);
-  // Waiting review items count in the one inbox count; changed ones don't.
-  expect(R.inboxCount(R.relayAsks(undefined), [], [], rows)).toBe(2);
+  // Only a review item its session can't go on without counts; the other open ones are listed.
+  expect(R.inboxCount(R.relayAsks(undefined), [], [], rows)).toBe(R.openReviews(rows).filter((r) => r.blocking).length);
+  expect(R.inboxCount(R.relayAsks(undefined), [], [], [{ state: "open", blocking: true }, { state: "open", blocking: false }])).toBe(1);
 });
 
 test("review items: keys can't collide, a shared folder names no agent, a stuck row has no Clear", () => {

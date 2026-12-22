@@ -773,8 +773,9 @@ Changed 2026-12-22 (part of moving the forgectl desk into Needs you): the panel 
 
 Changed 2026-12-22 (Cameron: Needs you should mean a session is waiting on me): the number counts only what is stopped.
 
-- **Count.** `countRows` and `inboxCount` take `arrange`'s blocking rows: relay approvals and forms, waiting agents, open review items and questions their asker needs now. Ready PRs, staged scripts, held launches and other desk questions stay in the panel but leave the sidebar row's, rail's, tab bar's and Dock badge's number. This replaces the "forgectl rows" part of **One count** below.
-- **Words.** With nothing stopped, the row is quiet and says `10 to look at` (`restLine`), not `all clear`. The panel's heading still says `1 blocking · 3 for you`.
+- **Count.** `countRows` and `inboxCount` take `arrange`'s blocking rows: relay approvals and forms, waiting agents, review items raised as `blocking` and questions their asker needs now. Ready PRs, staged scripts, held launches, other review items and other desk questions stay in the panel but leave the sidebar row's, rail's, tab bar's and Dock badge's number. This replaces the "forgectl rows" part of **One count** below.
+- **Words.** With nothing stopped, the row is quiet and says `10 to look at` (`restLine`), not `all clear`; beside another note it follows it (`3 changes while away, 10 to look at`). The panel's heading still says `1 blocking · 3 for you`, so it holds more than the count.
+- **Jump.** `astrolabe-needs-you.oldest-ask` opens the panel when it lists any forgectl row, counted or not (`listed` in shared `astrolabe.asks`).
 - **Pairs with** the `herdr.attention` label (`docs/fork/attention.md`), which cadence's herdr-bridge sets when a Claude turn ends in a question.
 
 Added 2026-12-22 (`FORK(ask-answer)`, part of moving the forgectl desk into Needs you): answer a question in its row.

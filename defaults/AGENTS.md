@@ -1332,8 +1332,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   publishes the rows and their `count` as shared `astrolabe.asks`; `astrolabe-asks.open` opens
   or closes the Asks panel, titled Needs you, the same as a click on the sidebar's Needs you row; `astrolabe-asks.refresh` polls now; it
   also keeps the Since you left recap in shared `astrolabe.recap`. What something is stopped on is
-  listed first; optional questions and rows over two weeks old fold into one line that `count`
-  leaves out. It also lists the review items a session raised in
+  listed first, and `count` is those rows alone; `listed` adds the other rows shown (ready PRs, staged
+  scripts, held launches, questions for later). Optional questions and rows over two weeks old fold
+  into one line that neither number holds. It also lists the review items a session raised in
   the folder its terminal's `review_dir` label names (docs/fork/review-items.md in the source):
   Approve, Resume and Clear write that item's answer file with `reviewAnswer`. A desk question
   opens in its row, and Send, Done and Snooze answer it through `askAnswer`, which no other mod
