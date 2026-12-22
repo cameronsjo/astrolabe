@@ -157,10 +157,8 @@ UNSAFE_RE = re.compile(
     r"\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\U000e0000-\U000e007f]"
 )
 URL_ENCODE_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\s<>()]")
-DOCTYPE_RE = re.compile(r"<!\s*DOCTYPE\b", re.IGNORECASE)
 ENTITY_RE = re.compile(r"<!\s*ENTITY\b", re.IGNORECASE)
 RAW_ENTITY_RE = re.compile(rb"<!\s*ENTITY\b", re.IGNORECASE)
-RAW_DOCTYPE_RE = re.compile(rb"<!\s*DOCTYPE\b", re.IGNORECASE)
 LANG_RE = re.compile(r"(?:^|\s)(?:language|lang)-([A-Za-z0-9_+-]+)")
 
 total_scanned = 0
@@ -227,9 +225,7 @@ def decode_xml_bytes(raw):
 
 
 def check_xxe(raw, text):
-    if (RAW_DOCTYPE_RE.search(raw) and RAW_ENTITY_RE.search(raw)) or RAW_ENTITY_RE.search(raw):
-        fail("Rejected XML containing forbidden <!ENTITY declaration")
-    if (DOCTYPE_RE.search(text) and ENTITY_RE.search(text)) or ENTITY_RE.search(text):
+    if RAW_ENTITY_RE.search(raw) or ENTITY_RE.search(text):
         fail("Rejected XML containing forbidden <!ENTITY declaration")
 
 
@@ -834,7 +830,8 @@ class MarkdownConverter(HTMLParser):
             label = clean_text("".join(item["buf"])).strip()
             href = item["href"]
             if href and label:
-                safe_label = label.replace("[", "\\[").replace("]", "\\]")
+                safe_label = re.sub(r"\\+(?=[\[\]]|$)", lambda m: m.group(0) * 2, label)
+                safe_label = safe_label.replace("[", r"\[").replace("]", r"\]")
                 self._emit_raw(f"[{safe_label}]({href})")
             elif label:
                 self._emit_raw(label)
@@ -1090,7 +1087,7 @@ def main():
                 })
             print(json.dumps({"title": book_title, "creator": creator, "chapters": chapters}, ensure_ascii=False))
         elif mode == "chapter":
-            if len(sys.argv) < 4 or not sys.argv[3].isdigit():
+            if len(sys.argv) < 4 or not (sys.argv[3].isascii() and sys.argv[3].isdigit()):
                 fail("Chapter mode requires a non-negative integer index")
             ch_index = int(sys.argv[3])
             print(json.dumps(extract_chapter(zf, index, spine_items, toc_titles, href_to_index, ch_index), ensure_ascii=False))

@@ -414,6 +414,22 @@ describe("EPUB extractor: security rejections", () => {
     expect(r2.stderr.toLowerCase()).toContain("regular file");
   });
 
+  test("rejects Unicode digit chapter index instead of crashing with ValueError", async () => {
+    const dir = makeTmpDir();
+    const epubPath = join(dir, "unicode-idx.epub");
+    const opf = `<package><metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">U</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`;
+    buildZip(epubPath, {
+      "META-INF/container.xml": CONTAINER_XML(),
+      "OEBPS/content.opf": opf,
+      "OEBPS/c1.xhtml": "<html><body><p>Hi</p></body></html>",
+    });
+    const { EPUB_PY } = await epubMod();
+    const res = spawnSync("python3", ["-I", "-c", EPUB_PY, epubPath, "chapter", "²"], { encoding: "utf8", timeout: 15000 });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain("non-negative integer index");
+    expect(res.stderr).not.toContain("Traceback");
+  });
+
   test("percent-encodes controls/whitespace in http(s) URLs and escapes brackets in anchor text", async () => {
     const dir = makeTmpDir();
     const epubPath = join(dir, "links-spoof.epub");
@@ -426,6 +442,9 @@ describe("EPUB extractor: security rejections", () => {
     const ch1 = `<html><body>
   <p><a href="https://ok.com/a&#13;&#10;&#9;b c\x07d&#8238;e">ctrl link</a></p>
   <p><a href="https://ok.com">a](https://evil.com)</a></p>
+  <p><a href="https://ok.com">a\\](https://evil.com)</a></p>
+  <p><a href="https://ok.com">a\\\\](https://evil.com)</a></p>
+  <p><a href="https://ok.com">b\\</a></p>
   <p><a href="https://ok.com">[quoted]</a></p>
   <p><a href="/abs.xhtml">abs link</a> and <a href="../../escape.xhtml">esc link</a></p>
 </body></html>`;
@@ -440,6 +459,9 @@ describe("EPUB extractor: security rejections", () => {
     const { markdown } = JSON.parse(res.stdout);
     expect(markdown).toContain("[ctrl link](https://ok.com/a%0D%0A%09b%20c%07de)");
     expect(markdown).toContain("[a\\](https://evil.com)](https://ok.com)");
+    expect(markdown).toContain("[a\\\\\\](https://evil.com)](https://ok.com)");
+    expect(markdown).toContain("[a\\\\\\\\\\](https://evil.com)](https://ok.com)");
+    expect(markdown).toContain("[b\\\\](https://ok.com)");
     expect(markdown).toContain("[\\[quoted\\]](https://ok.com)");
     expect(markdown).toContain("abs link and esc link");
     expect(markdown).not.toContain("/abs.xhtml");
@@ -683,6 +705,10 @@ describe("Doc pane runtime: EPUB reader & PDF handoff", () => {
         run: () => ({ ok: false, error: "unsupported scheme" }),
       },
       {
+        name: "boolean-false",
+        run: () => false,
+      },
+      {
         name: "error-string",
         run: () => "browser refused file URL",
       },
@@ -739,6 +765,72 @@ describe("Doc pane runtime: EPUB reader & PDF handoff", () => {
       expect(inst.view.error).toContain("invalid chapter data");
       expect(inst.view.epubChapter).toBeNull();
     }
+  });
+
+  test("reopenPdfInBrowser invalidates in-flight extractPdfText so stale output cannot overwrite state", async () => {
+    let resolvePdf!: (v: any) => void;
+    const inst = await loadDocClass({
+      props: { file: "/docs/race.pdf" },
+      run: () => ({ ok: true }),
+      exec: async (cmd) => {
+        if (cmd === "realpath") return { code: 0, stdout: "/real/race.pdf\n", stderr: "" };
+        if (cmd === "pdftotext") return new Promise((resolve) => { resolvePdf = resolve; });
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    inst.view.init({}, inst.cx);
+    await inst.settle();
+    expect(inst.view.pdfOpened).toBe(true);
+
+    inst.view.extractPdfText(inst.cx);
+    expect(inst.view.pdfExtracting).toBe(true);
+
+    inst.view.reopenPdfInBrowser(inst.cx);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(inst.view.pdfOpened).toBe(true);
+    expect(inst.view.pdfExtracting).toBe(false);
+    expect(inst.view.status).toEqual({ level: "info", text: "Opened PDF in the Browser pane." });
+
+    resolvePdf({ code: 0, stdout: "Stale PDF text", stderr: "" });
+    await inst.settle();
+    expect(inst.view.text).toBeNull();
+    expect(inst.view.status).toEqual({ level: "info", text: "Opened PDF in the Browser pane." });
+  });
+
+  test("preloadNextEpubChapter skips cache insertion when read generation changed", async () => {
+    let resolvePreload!: (v: any) => void;
+    const metaOut = JSON.stringify({
+      title: "Preload Race",
+      creator: "Tester",
+      chapters: [
+        { index: 0, title: "One", href: "c0.xhtml", id: "c0" },
+        { index: 1, title: "Two", href: "c1.xhtml", id: "c1" },
+      ],
+    });
+    let preloadCalls = 0;
+    const inst = await loadDocClass({
+      props: { file: "/books/preload.epub" },
+      exec: async (cmd, args) => {
+        if (cmd === "python3" && args[4] === "meta") return { code: 0, stdout: metaOut, stderr: "" };
+        if (cmd === "python3" && args[4] === "chapter" && args[5] === "0") {
+          return { code: 0, stdout: JSON.stringify({ index: 0, title: "One", href: "c0.xhtml", markdown: "# One", anchors: [] }), stderr: "" };
+        }
+        if (cmd === "python3" && args[4] === "chapter" && args[5] === "1") {
+          preloadCalls += 1;
+          return new Promise((resolve) => { resolvePreload = resolve; });
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    inst.view.init({}, inst.cx);
+    for (let i = 0; i < 5 && preloadCalls === 0; i++) await new Promise((r) => setTimeout(r, 0));
+    expect(preloadCalls).toBe(1);
+
+    // Simulate reload/reopen advancing read generation while preload is in flight.
+    inst.view.reads += 1;
+    resolvePreload({ code: 0, stdout: JSON.stringify({ index: 1, title: "Stale Two", href: "c1.xhtml", markdown: "# Stale", anchors: [] }), stderr: "" });
+    await inst.settle();
+    expect(inst.view.epubCache.has("local:/books/preload.epub#1")).toBe(false);
   });
 });
 

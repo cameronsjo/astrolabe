@@ -281,7 +281,7 @@ export default class Doc extends View {
   }
 
   preloadNextEpubChapter(cx) {
-    const file = this.file, meta = this.epubMeta;
+    const file = this.file, meta = this.epubMeta, read = this.reads;
     const next = this.epubIndex + 1;
     if (!meta || next >= meta.chapters.length) return;
     const key = this.epubCacheKey(file, next);
@@ -289,7 +289,7 @@ export default class Doc extends View {
     cx.spawn(async () => {
       try {
         const r = await exec("python3", ["-I", "-c", EPUB_PY, file, "chapter", String(next)], { on: this.on, timeout: 15000 });
-        if (file !== this.file || r.code !== 0) return;
+        if (read !== this.reads || file !== this.file || r.code !== 0) return;
         const parsed = JSON.parse(r.stdout);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
         this.epubCache.set(key, {
@@ -350,6 +350,8 @@ export default class Doc extends View {
       const res = await this.openBrowser(this.pdfUrl);
       if (read !== this.reads || file !== this.file) return;
       if (res.ok) {
+        this.reads += 1;
+        this.pdfExtracting = false;
         this.pdfOpened = true;
         this.pdfNote = null;
         this.status = { level: "info", text: "Opened PDF in the Browser pane." };
@@ -665,6 +667,7 @@ export default class Doc extends View {
   async openBrowser(url) {
     try {
       const res = await run("browser.open", { url, place: "right" });
+      if (res === false) return { ok: false, error: "Browser refused the URL." };
       if (typeof res === "string" && res.trim()) return { ok: false, error: clean(res.trim()) };
       if (res && typeof res === "object" && (res.ok === false || res.error)) {
         const msg = typeof res.error === "string" ? res.error : res.message ?? "Browser refused the URL.";
