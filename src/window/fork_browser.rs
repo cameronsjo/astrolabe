@@ -491,6 +491,7 @@ impl AppWindow {
             self.save_browser_url(&browser, &url);
         }
         self.fork.browsers.flush_session_if_due(false);
+        let shown = self.option_projection.as_ref().map_or(&self.chrome, |p| &p.tree);
         crate::fork::astrolabe_session::reconcile_window(window.window_handle().window_id(), &self.model, shown);
         self.sync_browser_keys(window, cx);
     }
