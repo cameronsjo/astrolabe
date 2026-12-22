@@ -207,15 +207,15 @@ step tmp-picker - click 521 97
 "$sandbox" click 600 207 >/dev/null 2>&1; sleep 1
 step tmp-two-tabs
 "$sandbox" click 723 97 >/dev/null 2>&1; sleep 1; "$sandbox" click 600 241 >/dev/null 2>&1; sleep 1
-"$sandbox" click 925 97 >/dev/null 2>&1; sleep 1; "$sandbox" click 600 275 >/dev/null 2>&1; sleep 1
+"$sandbox" click 815 97 >/dev/null 2>&1; sleep 1; "$sandbox" click 600 275 >/dev/null 2>&1; sleep 1
 step tmp-four-tabs
-"$sandbox" click 1034 97 >/dev/null 2>&1; sleep 1; "$sandbox" click 600 309 >/dev/null 2>&1; sleep 1
+"$sandbox" click 1017 97 >/dev/null 2>&1; sleep 1; "$sandbox" click 600 309 >/dev/null 2>&1; sleep 1
 step doc-tabs
 step tmp-tab-menu - click 400 97 3
 "$sandbox" key Escape >/dev/null 2>&1 || true
 step tmp-edit - click 1190 97
+step tmp-first-tab - click 330 97
 step tmp-split - click 1232 97
-step tmp-first-tab - click 380 97
 step tmp-close - click 494 97
 setup tab.close
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8

@@ -108,6 +108,7 @@ async function loadDocClass(overrides: {
     TextView: {},
     Input: {},
     Popover: {},
+    ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     EditorState: {
       new: (o: { value: string }) => {
         let v = o.value;
