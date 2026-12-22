@@ -40,7 +40,9 @@ use tokio::task::{JoinHandle, JoinSet};
 pub const OPERATOR_WRITE_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long an answer whose frame the writer already took may wait for the write to finish.
 /// Past it the answer is recorded `delivery_unknown` instead of holding the operator
-/// connection open for as long as the child's stdin stays blocked.
+/// connection open for as long as the child's stdin stays blocked. It is longer than the
+/// GUI's 2 s `IO_TIMEOUT`, so the app may stop waiting first; the event log still records
+/// the outcome.
 pub const OPERATOR_WRITE_CLAIMED_LIMIT: Duration = Duration::from_secs(30);
 /// How long a kill, stop, or handoff waits for best-effort deny frames before going ahead.
 pub const DRAIN_WRITE_BUDGET: Duration = Duration::from_millis(500);
@@ -3045,7 +3047,7 @@ async fn resolve_by_operator(
                 ),
             };
             reason_delivered = reason.is_some() && deny_reason_delivered(binding);
-            match write_frames(
+            let result = write_frames(
                 vec![OutFrame {
                     writer,
                     line,
@@ -3055,32 +3057,24 @@ async fn resolve_by_operator(
             )
             .await
             .pop()
-            .unwrap_or_else(|| Err(WriteError::failed("no write result")))
-            {
-                Ok(()) => (decision, ResolvedBy::Operator, None),
-                Err(e) if e.delivery_unknown => {
-                    crate::relay_log!(
-                        "[astrolabe-relay] {verb} delivery unknown; recorded as answered. ApprovalId: {id_log}, SessionId: {}, Error: {e}",
-                        binding.session_id
-                    );
-                    (
-                        decision,
-                        ResolvedBy::DeliveryUnknown,
-                        Some(format!("approval {id}: {e}")),
-                    )
-                }
-                Err(e) => {
-                    crate::relay_log!(
-                        "[astrolabe-relay] {verb} not delivered; recorded as deny. ApprovalId: {id_log}, SessionId: {}, Error: {e}",
-                        binding.session_id
-                    );
-                    (
-                        Decision::Deny,
-                        ResolvedBy::WriteFailed,
-                        Some(format!("approval {id}: {e}")),
-                    )
-                }
+            .unwrap_or_else(|| Err(WriteError::failed("no write result")));
+            if let Err(e) = &result {
+                let what = if e.delivery_unknown {
+                    "delivery unknown; recorded as answered"
+                } else {
+                    "not delivered; recorded as deny"
+                };
+                crate::relay_log!(
+                    "[astrolabe-relay] {verb} {what}. ApprovalId: {id_log}, SessionId: {}, Error: {e}",
+                    binding.session_id
+                );
             }
+            let (decision, resolved_by) = operator_write_outcome(decision, result.as_ref());
+            (
+                decision,
+                resolved_by,
+                result.err().map(|e| format!("approval {id}: {e}")),
+            )
         }
         None => match waiter {
             Some(EgressWaiter {
@@ -3156,8 +3150,32 @@ async fn resolve_by_operator(
     }));
     match error {
         // The answer never reached the requester: recorded as a deny.
-        Some(error) => OperatorResponse::failed(ErrorCode::NotDelivered, error, data),
+        Some(error) => OperatorResponse::failed(operator_error_code(resolved_by), error, data),
         None => OperatorResponse::success(data),
+    }
+}
+
+/// What an operator answer is recorded as, from its frame's write result. A frame never
+/// written is a deny. A frame whose write never finished may have reached the harness, so
+/// the operator's own decision stands, marked `delivery_unknown`.
+fn operator_write_outcome(
+    decision: Decision,
+    result: Result<&(), &WriteError>,
+) -> (Decision, ResolvedBy) {
+    match result {
+        Ok(()) => (decision, ResolvedBy::Operator),
+        Err(e) if e.delivery_unknown => (decision, ResolvedBy::DeliveryUnknown),
+        Err(_) => (Decision::Deny, ResolvedBy::WriteFailed),
+    }
+}
+
+/// The error code for an operator answer that did not cleanly reach its requester. A
+/// `delivery_unknown` answer gets its own code, so a client does not advise a retry that
+/// could repeat the tool call.
+fn operator_error_code(resolved_by: ResolvedBy) -> ErrorCode {
+    match resolved_by {
+        ResolvedBy::DeliveryUnknown => ErrorCode::DeliveryUnknown,
+        _ => ErrorCode::NotDelivered,
     }
 }
 
@@ -3565,6 +3583,36 @@ mod tests {
         assert!(
             super::parse_operator_line(r#"{"op":"kill","session_id":"a","session_id":"b"}"#).is_err(),
             "a duplicate key is still refused"
+        );
+    }
+
+    #[test]
+    fn a_write_result_maps_to_its_recorded_outcome_and_error_code() {
+        use super::{WriteError, operator_error_code, operator_write_outcome};
+        let unknown = WriteError {
+            message: "x".into(),
+            delivery_unknown: true,
+        };
+        let failed = WriteError::failed("x");
+        let cases = [
+            (Ok(&()), (Decision::Allow, ResolvedBy::Operator)),
+            (Err(&unknown), (Decision::Allow, ResolvedBy::DeliveryUnknown)),
+            (Err(&failed), (Decision::Deny, ResolvedBy::WriteFailed)),
+        ];
+        for (result, want) in cases {
+            assert_eq!(operator_write_outcome(Decision::Allow, result), want);
+        }
+        assert_eq!(
+            operator_write_outcome(Decision::Deny, Err(&unknown)),
+            (Decision::Deny, ResolvedBy::DeliveryUnknown)
+        );
+        assert_eq!(
+            operator_error_code(ResolvedBy::DeliveryUnknown),
+            ErrorCode::DeliveryUnknown
+        );
+        assert_eq!(
+            operator_error_code(ResolvedBy::WriteFailed),
+            ErrorCode::NotDelivered
         );
     }
 
