@@ -816,7 +816,7 @@ impl LineProcessor {
                     ),
                     _ => (None, None),
                 };
-                let binding = ApprovalBinding::with_rpc(
+                let mut binding = ApprovalBinding::with_rpc(
                     &self.sid,
                     self.harness,
                     self.generation,
@@ -826,6 +826,11 @@ impl LineProcessor {
                     tool_input,
                     rpc_id,
                     explicit_allow,
+                );
+                // Counted from here, as close to Pi's own clock start as the relay sees.
+                binding.harness_deadline = crate::approvals::harness_deadline(
+                    std::time::Instant::now(),
+                    harness_timeout_ms,
                 );
                 let id = id.clone();
                 if self
