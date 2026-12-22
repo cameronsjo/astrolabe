@@ -271,10 +271,14 @@ same release choice and checks (tag, downgrade floor, CI) as `check`, without
 downloading; when nothing would install, it says so and leaves Herdr Browser
 alone. Otherwise it asks Herdr Browser to quit (terminals keep running in
 `herdr-core`; the request does not wait for a reply), waits up to 30 seconds
-for it to go (`HERDR_DAILY_QUIT_WAIT=<seconds>` sets another wait), runs
-`check`, and opens Herdr Browser again whether or not `check` installed
-anything. When it does not quit in time (a dialog is open, say), `apply`
-installs nothing and exits 1.
+for it to go (`HERDR_DAILY_QUIT_WAIT=<seconds>` sets another wait), downloads
+and installs the release it chose (no second round of checks, so an agent
+terminal that starts the app again has only the install to fall into),
+updates the relay, and opens Herdr Browser again whether or not the install
+worked. If Herdr Browser was started again during the install, it may be the
+old build, so `apply` quits it once more before opening it. When it does not
+quit in time (a dialog is open, say), `apply` installs nothing and exits 1;
+it also exits 1 when it quit the app and installed nothing.
 
 `daily-update verify <file> <sha>` checks any file against the same pins.
 Remove the agent with `daily-update uninstall`; the Keychain item stays until
