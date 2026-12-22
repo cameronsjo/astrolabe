@@ -431,6 +431,15 @@ export function cacheUntil(terminal, now) {
   return ms - now <= 86400000 ? ms : null;
 }
 
+// Whether a finished row's prompt cache ran out: exactly when timeColumn draws the `❄`.
+export function cacheCold(a, when, now, all = []) {
+  if (a.status !== "done" && a.status !== "idle") return false;
+  const until = cacheUntil(byAddress(all).get(a.address), now);
+  if (until !== null) return until <= now;
+  const ttl = ttlFor(a.program?.key);
+  return ttl !== null && Boolean(when) && !cacheLeft(when, now, ttl);
+}
+
 // The row's time column. A finished row (done or idle) shows the time left on
 // its prompt cache instead of its age: `⏱ 42m`, green while warm, yellow (ansi3)
 // under 10 minutes, a dim `❄` once it ran out; a tooltip says which and where
@@ -440,14 +449,6 @@ export function cacheUntil(terminal, now) {
 // from the row's last status change (`when`): the list redraws when an agent's
 // status changes, so that is the turn's end while the app is open, but a turn
 // that ended while it was closed reads warmer than it is. `all`: terminals().
-// Whether a finished row's prompt cache ran out: exactly when timeColumn draws the `❄`.
-export function cacheCold(a, when, now, all = []) {
-  if (a.status !== "done" && a.status !== "idle") return false;
-  const until = cacheUntil(byAddress(all).get(a.address), now);
-  if (until !== null) return until <= now;
-  const ttl = ttlFor(a.program?.key);
-  return ttl !== null && Boolean(when) && !cacheLeft(when, now, ttl);
-}
 export function timeColumn(a, when, now, t, duration, size = 11, all = []) {
   const cell = div().flex_none().text_size(size);
   const age = () => cell.text_color(t.dim).child(duration(now - when));

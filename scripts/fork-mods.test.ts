@@ -3385,7 +3385,8 @@ test("astrolabe-agents: the header switches to the state view, headed groups who
   again = scene.redraw();
   expect(again.ids.slice(-3)).toEqual(["grp-tA", "ag-c1", "ag-x1"]);
   expect(JSON.parse(scene.store.get("tabsOpen")!)).toEqual(["tA"]);
-  // Any heading folds its group, keeps its count, and the keys skip what it hides.
+  // Any heading folds its group and keeps its count; the order the mod gives leaves out what it hides
+  // (the app then puts those agents last).
   at(again.nodes, "run-blocked").handlers.on_click({}, cx);
   again = scene.redraw();
   expect(again.ids).toEqual(["ag-p1", "grp-tA", "ag-c1", "ag-x1"]);
@@ -3421,8 +3422,21 @@ test("astrolabe-agents: the header switches to the state view, headed groups who
     labels: { w1: { cache_until: String(sec - 60) }, w2: { cache_until: String(sec + 1800) }, w3: { cache_until: String(sec - 60) } },
     stored: { view: "state", runsFolded: "[]" },
   });
-  const inRun = (id: string) => { const all = cache.nodes.map((n) => n.id ?? ""); return all.slice(0, all.indexOf(id)).filter((x) => x.startsWith("run-")).at(-1); };
-  expect(["ag-w1", "ag-w2", "ag-w3"].map(inRun)).toEqual(["run-frozen", "run-idle", "run-idle"]);
+  const inRun = (id: string, nodes: any[] = cache.nodes) => { const all = nodes.map((n) => n.id ?? ""); return all.slice(0, all.indexOf(id)).filter((x) => x.startsWith("run-")).at(-1); };
+  expect(["ag-w1", "ag-w2", "ag-w3"].map((id) => inRun(id))).toEqual(["run-frozen", "run-idle", "run-idle"]);
+  // Folded, Idle shows a dot while it holds a finish.
+  expect(at(cache.nodes, "folded-done-idle")).toBeUndefined();
+  at(cache.nodes, "run-idle").handlers.on_click({}, cx);
+  expect(at(cache.redraw().nodes, "folded-done-idle")).toBeDefined();
+  // With no expiry published, the row's own estimate decides (60 minutes for Claude). A helper still
+  // working, with no pane of its own, keeps its cold agent in Idle.
+  const guess = await treeScene({
+    workers: [["w1", 61], ["w2", 5], ["w3", 61]].map(([address]) => ({ address: address as string, space: "s1", tab: `t${address}`, parent: "", status: "idle" })),
+    helpers: [{ address: "h9", parent: "w3", state: "live", status: "working", name: "helper-c", program: { name: "Claude Code", key: "claude", agent: true } }],
+    stored: { view: "state", runsFolded: "[]", changed: JSON.stringify(Object.fromEntries([["w1", 61], ["w2", 5], ["w3", 61]].map(([a, min]) => [a, { s: "idle", at: Date.now() - Number(min) * 60000 }]))) },
+  });
+  expect(["ag-w1", "ag-w2", "ag-w3"].map((id) => inRun(id, guess.nodes))).toEqual(["run-frozen", "run-idle", "run-idle"]);
+  expect(textOf(at(guess.nodes, "ag-w1"))).toContain("❄");
   // The old key, which could hold it open, is dropped: it starts folded.
   const before = await treeScene({ workers: [{ address: "w7", space: "s1", tab: "tW7", parent: "", status: "idle" }], since: { w7: 1 }, stored: { sections: JSON.stringify({ stale: false }), staleOpen: "1", view: "state" } });
   expect(before.ids).not.toContain("ag-w7");

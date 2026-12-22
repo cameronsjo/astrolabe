@@ -456,13 +456,16 @@ export default class Agents extends View {
     // idle parent puts the tab in Working, not in folded Idle.
     const kidsOf = (a) => (kids.get(a.address) ?? []).filter((k) => nested.has(k.t.address)).map((k) => byAddress.get(k.t.address)).filter(Boolean);
     const tree = buildTree(sp, list, urgent, away, { folded: this.folded, sinceOf, kidsOf });
+    // A helper still working keeps its agent out of Frozen, also one with no pane (not in kidsOf).
+    const helped = (a) => (kids.get(a.address) ?? []).some((s) => kidStatus(s.t, this.listed) === "working");
     // The rail always numbers the tree; the wide sidebar draws the view picked in its header.
-    const sections = !collapsed && this.view === "state" ? urgencyList(tree, urgent, sinceOf, kidsOf, { now, isCold: (a) => fork.cacheCold(a, this.since(a), now, all) }) : null;
+    const sections = !collapsed && this.view === "state" ? urgencyList(tree, urgent, sinceOf, kidsOf, { now, isCold: (a) => fork.cacheCold(a, this.since(a), now, all) && !helped(a) }) : null;
     // A kept sub-agent (listed, with a pane) walks right after its parent (CAM-2593); a pane-less
     // helper has no pane to walk to. On the rail each has its own row.
     const listedKids = (address) => (kids.get(address) ?? []).map((k) => k.t.address).filter((k) => nested.has(k) && this.listed.has(k));
     // A crashed row is not a live agent, so the walk skips it (CAM-2391).
-    // The walk follows what is drawn: in the state view, run by run, skipping a folded run. A
+    // The walk follows what is drawn: in the state view, run by run. A folded run's
+    // agents are left out here, and the app puts agents the mod left out after the rest. A
     // folded tab's agents are still walked, as a folded project's are.
     const walked = sections ? [{ groups: sections.filter((r) => !this.runsFolded.has(r.status)).flatMap((r) => r.items.map((x) => x.group)) }] : tree;
     const order = treeOrder(walked, listedKids).filter((x) => this.listed.has(x));
@@ -833,6 +836,8 @@ export default class Agents extends View {
           .child(div().flex_none().text_color(color).child(String(count)))
           .when(needs > 0, (el) => el.child(div().flex_none().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`)))
           .child(div().flex_1())
+          // Folded, Idle still says that something in it finished.
+          .when(folded && run.status === "idle" && run.items.some((x) => x.group.members.some((a) => a.status === "done")), (el) => el.child(div().id("folded-done-idle").flex_none().child(this.status(t, { status: "done" }, true))))
           .child(h_flex().size(18).flex_none().items_center().justify_center().text_color(t.dim)
             .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()));
       };
