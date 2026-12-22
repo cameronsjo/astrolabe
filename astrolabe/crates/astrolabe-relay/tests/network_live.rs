@@ -905,6 +905,48 @@ async fn an_operator_connection_that_sends_nothing_is_closed_at_the_deadline() {
     net.finish().await;
 }
 
+/// A partial request line (bytes, no newline) does not reset the deadline: the whole
+/// read is bounded, so a slow sender is closed like a silent one.
+#[tokio::test]
+async fn an_operator_connection_that_never_finishes_its_line_is_closed_at_the_deadline() {
+    let net = Net::new("oppartial", Child::default()).await;
+    net.state.lock().unwrap().operator_request_deadline = Duration::from_millis(200);
+    let stream = UnixStream::connect(&net.op_sock).await.unwrap();
+    let (read, mut write) = stream.into_split();
+    write.write_all(br#"{"op":"deny","#).await.unwrap();
+    let mut out = String::new();
+    let n = tokio::time::timeout(
+        Duration::from_secs(3),
+        BufReader::new(read).read_line(&mut out),
+    )
+    .await
+    .expect("the relay held a half-sent operator request past its deadline")
+    .unwrap();
+    assert_eq!(n, 0, "closed with no reply: {out}");
+    drop(write);
+    net.finish().await;
+}
+
+/// A request sent inside the deadline is answered as usual.
+#[tokio::test]
+async fn an_operator_request_sent_in_time_is_answered() {
+    let net = Net::new("optimely", Child::default()).await;
+    net.state.lock().unwrap().operator_request_deadline = Duration::from_millis(200);
+    let resp = tokio::time::timeout(
+        Duration::from_secs(3),
+        net.op(OperatorRequest::Deny {
+            id: "no-such-approval".into(),
+            reason: None,
+        }),
+    )
+    .await
+    .expect("a timely operator request got no reply");
+    // Any reply proves the request was read; there is no such approval to resolve.
+    assert!(!resp.ok, "{resp:?}");
+    assert!(resp.error.is_some(), "{resp:?}");
+    net.finish().await;
+}
+
 #[tokio::test]
 async fn a_connection_that_sends_nothing_is_closed_at_the_deadline() {
     let net = Net::new("deadline", Child::default()).await;
