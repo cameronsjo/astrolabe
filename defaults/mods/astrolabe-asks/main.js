@@ -9,7 +9,7 @@
 // - the dock (props {part: "dock"}): the panel's list kept open right of the sheet, a layout
 //   block shown only while the layout's Asks panel option is on;
 // - the panel (an overlay): the relay's waiting approvals and forms first (CAM-2541), then the
-//   rows, the filter chips, the recap and the all-clear state;
+//   rows, what is blocking first, the folded line, the recap and the all-clear state;
 // - the script detail (an overlay, props {part: "script", name}, CAM-2361): a staged desk
 //   script, its hash and Skip. It has no Run: see rows.js.
 //
@@ -24,7 +24,7 @@ import { View, div } from "gpui-kit";
 import { approvalCard } from "herdr-native";
 import { v_flex, h_flex, InputState, Input, ScrollHandle, TextView } from "gpui-base";
 import { agents, askAnswer, askAnswerReady, checking, closeOverlay, exec, layout, nextCommand, notify, openOverlay, panes, props, reviewAnswer, reviewFile, run, settings, setShared, shared, spaces, theme, window } from "herdr";
-import { FIRST_ROWS, chipsShown, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine, ageLabel, agentName, askView, askLink, typedAnswer, answerHint, answerResult, clean, reviewRows, openReviews, changedReviews, alwaysListed, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
+import { arrange, countRows, laterLine, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, snapshot, recapLines, recapLine, awayLabel, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine, ageLabel, agentName, askView, askLink, typedAnswer, answerHint, answerResult, clean, reviewRows, openReviews, changedReviews, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 import { TEXT, RADIUS, rise, riseSoon, lift, sink, liftText, brighten, dimMore } from "./tokens.js";
 
@@ -154,8 +154,7 @@ export default class Asks extends View {
   init(_props, cx) {
     this.role = copyRole(props());
     if (this.role === "panel" || this.role === "script") riseSoon(this, cx);
-    this.chip = "all";
-    this.all = false; // the panel shows every row, not the first few
+    this.later = false; // the folded rows are shown
     this.rowsAt = ScrollHandle.new(); // so an opened question is scrolled into view
     if (checking()) return;
     if (this.role === "script") {
@@ -197,13 +196,13 @@ export default class Asks extends View {
     this.polling = true;
     const was = shared(ASKS);
     // A failed poll keeps the rows it last read and says why; it never empties the list.
-    // `count`: the rows the panel lists, which the needs-you copy adds to the one count (CAM-2797).
-    const failed = (failure) => { const raw = Array.isArray(was?.raw) ? was.raw : []; return { at: Date.now(), raw, count: asksFrom(raw).length, sources: null, failure }; };
+    // `count`: the rows the panel lists above its folded line, which the needs-you copy adds to the one count (CAM-2797).
+    const failed = (failure) => { const raw = Array.isArray(was?.raw) ? was.raw : []; return { at: Date.now(), raw, count: countRows(raw), sources: null, failure }; };
     let next;
     try {
       const r = await exec("forgectl", ["attention", "list", "--json"], { timeout: FORGECTL_TIMEOUT_MS });
       const parsed = r.code === 0 ? parseAttention(r.stdout) : null;
-      next = parsed ? { at: Date.now(), raw: parsed.raw, count: asksFrom(parsed.raw).length, sources: parsed.sources, failure: null } : failed(r.code === 0 ? "its answer could not be read" : `it exited ${r.code}`);
+      next = parsed ? { at: Date.now(), raw: parsed.raw, count: countRows(parsed.raw), sources: parsed.sources, failure: null } : failed(r.code === 0 ? "its answer could not be read" : `it exited ${r.code}`);
     } catch {
       next = failed("forgectl is not installed or did not answer");
     } finally {
@@ -256,11 +255,13 @@ export default class Asks extends View {
     const state = shared(RELAY);
     const relay = relayAsks(state);
     const waiting = waitingRows(state, spaces());
-    const rows = asksFrom(data?.raw);
+    // The folded rows are listed under the rest and counted nowhere.
+    const { blocking, yours, later } = arrange(asksFrom(data?.raw));
+    const rows = [...blocking, ...yours];
     const names = new Map(agents().map((a) => [a.address, agentName(a)]));
     const { sent, cleared } = this.answered();
     const reviews = reviewRows(shared(REVIEWS), names, Date.now(), sent, cleared);
-    return { data, relay, waiting, rows, reviews, n: inboxCount(relay, waiting, rows, reviews) };
+    return { data, relay, waiting, blocking, yours, later, reviews, n: inboxCount(relay, waiting, rows, reviews) };
   }
 
   // The sidebar's Needs you row (CAM-2797): a dot, "Needs you" and the one count; "· N changes
@@ -325,7 +326,7 @@ export default class Asks extends View {
     if ((this.role === "panel" || this.role === "script") && panelOpen(shared(OPEN)) === props().overlay) setShared(OPEN, { closedAt: Date.now() });
   }
 
-  // The script rows the Scripts chip shows, from the background copy's last read.
+  // The staged scripts, from the background copy's last read.
   scripts() {
     return asksFrom(shared(ASKS)?.raw).filter((r) => r.open?.kind === "script");
   }
@@ -532,7 +533,7 @@ export default class Asks extends View {
   // Close (the layout option hides it).
   panel(t, docked = false) {
     const recap = shared(RECAP);
-    const { data, relay, waiting, rows, reviews, n } = this.inbox();
+    const { data, relay, waiting, blocking, yours, later, reviews, n } = this.inbox();
     const changed = changedReviews(reviews);
     // A recap past its age is not drawn, even before the background copy drops it.
     const fresh = recap && Date.now() - Number(recap.backAt) < RECAP_TTL_MS;
@@ -557,13 +558,13 @@ export default class Asks extends View {
       .on_click(() => this.closePanel()).child("✕");
     // The dock sits right of the sheet's 8 px margin, on the chrome; its own 8 px keeps it off the window's edge.
     const placed = (el) => (docked ? v_flex().id("asks-dock").size_full().min_w(0).pr(8).pb(8).child(el) : el);
-    // "Needs you  4 things · oldest 12 min": the one count, the same as the sidebar row's.
+    // "Needs you  1 blocking · 3 for you": the two add up to the sidebar row's count.
     const header = (line) => h_flex().flex_none().items_center().gap(12)
       .child(div().flex_none().text_size(TEXT.title).font_semibold().child("Needs you"))
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).text_color(t.muted).child(line))
       .when(!docked, (el) => el.child(close));
 
-    if (n === 0 && lines.length === 0 && changed.length === 0 && known && relay.read) {
+    if (n === 0 && later.length === 0 && lines.length === 0 && changed.length === 0 && known && relay.read) {
       return placed(frame.gap(16)
         .child(header("nothing waiting"))
         .child(v_flex().flex_1().items_center().justify_center().gap(24)
@@ -572,50 +573,45 @@ export default class Asks extends View {
           .children(notes.map((note, i) => div().id(`asks-note-${i}`).text_size(TEXT.meta).text_color(t.muted).child(note)))));
     }
 
-    // The tabs are the three questions (approval, taste, hands); every waiting row answers one.
-    // Only tabs that narrow the list: none with nothing in it, and no row of tabs at all when every
-    // tab would show the same rows as All. What can time out unseen lists under every tab, so a
-    // tab never hides it: the relay's approvals and forms (an unanswered approval is a deny), its
-    // unreadable-file line, and a blocking review item. Each counts in every tab.
+    // One list, no tabs: what something is stopped on, then the rest, then one line for what can wait.
+    // The relay's approvals and forms (an unanswered approval is a deny) and its unreadable-file line
+    // are in the first part, so nothing that can time out sits below or folds.
     const open = openReviews(reviews);
-    const always = Array.from({ length: alwaysListed(relay, open) }, () => ({}));
-    const chips = chipsShown(chipCounts([...always, ...waiting, ...open.filter((r) => !r.blocking), ...rows]));
-    if (!chips.some((c) => c.id === this.chip)) this.chip = "all";
-    const shown = filterRows(rows, this.chip);
-    const inTab = (list) => filterRows(list, this.chip);
-    // With the recap above them, one row fewer fits before "N more".
-    const firstRows = lines.length > 0 ? FIRST_ROWS - 1 : FIRST_ROWS;
-    const first = this.all ? shown : shown.slice(0, firstRows);
-    const hidden = this.all ? [] : shown.slice(firstRows);
-    // The open question's place among the list's children, for ask() to scroll to.
-    const above = [open.filter((r) => r.blocking).map((r) => this.reviewCard(t, r)), this.relayEls(t, relay, docked),
-      inTab(waiting).map((r) => this.rowEl(t, r, docked)), inTab(open.filter((r) => !r.blocking)).map((r) => this.reviewEl(t, r, docked)),
-      docked && lines.length > 0 ? [this.recap(t, recap, lines)] : []].flat();
-    const at = first.findIndex((r) => r.key === this.asking?.key);
-    this.askAt = at < 0 ? -1 : above.length + at;
+    const stopped = relayCount(relay) + waiting.length + open.filter((r) => r.blocking).length + blocking.length;
+    const rowOf = (r) => ({ key: r.key, el: r.open?.kind === "ask" ? this.askEl(t, r, docked) : this.rowEl(t, r, docked) });
+    const plain = (els) => els.map((el) => ({ el }));
     const section = (text) => div().flex_none().mt(8).text_size(TEXT.meta).text_color(t.muted).child(text);
+    const rest = [...plain(open.filter((r) => !r.blocking).map((r) => this.reviewEl(t, r, docked))), ...yours.map(rowOf)];
+    const titled = stopped > 0 && rest.length > 0;
+    const list = [
+      ...(titled ? plain([section("Blocking")]) : []),
+      // FORK(review-items): a review item the session can't go on without is a card on top.
+      ...plain(open.filter((r) => r.blocking).map((r) => this.reviewCard(t, r))),
+      ...plain(this.relayEls(t, relay, docked)),
+      ...plain(waiting.map((r) => this.rowEl(t, r, docked))),
+      ...blocking.map(rowOf),
+      ...(docked && lines.length > 0 ? plain([this.recap(t, recap, lines)]) : []),
+      ...(titled ? plain([section("For you")]) : []),
+      ...rest,
+      ...(later.length > 0 ? plain([this.laterEl(t, later)]) : []),
+      ...(this.later ? later.map(rowOf) : []),
+    ];
+    // The open question's place in the list, for ask() to scroll to.
+    this.askAt = this.asking ? list.findIndex((x) => x.key === this.asking.key) : -1;
 
     return placed(frame
-      .child(header(inboxLine(n, [...waiting, ...rows])))
+      .child(header(known || n > 0 ? inboxLine(n, stopped) : ""))
       // The dock can be short: there the recap scrolls with the list, after the relay's approvals,
       // so a long recap can't squeeze an approval out of sight (an unseen approval times out as a deny).
       .when(!docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)))
-      .when(n > 0 && (lines.length > 0 || chips.length > 0 || changed.length > 0), (el) => el.child(section("Waiting on you")))
       .when(n === 0 && !(known && relay.read), (el) => el.child(div().flex_none().text_color(t.muted).child(data ? "The asks could not be read." : "Reading the asks…")))
       .when(!relay.read, (el) => el.child(div().id("asks-relay-reading").flex_none().text_size(TEXT.meta).text_color(t.muted).child("Reading the relay's approvals…")))
-      .when(chips.length > 0, (el) => el.child(h_flex().flex_none().gap(16).flex_wrap().border_b(1).border_color(t.border).children(chips.map((c) => this.chipEl(t, c, c.n)))))
       // In the dock the list fills its block; in the panel it takes its rows' height and
       // scrolls once the panel reaches PANEL_H.
       .child(v_flex().id("asks-rows").gap(4).when(docked, (el) => el.flex_1()).when(!docked, (el) => el.flex_shrink(1)).min_h(0).overflow_y_scrollbar().track_scroll(this.rowsAt)
-        // FORK(review-items): a review item the session can't go on without is a card on top.
-        .children(above)
-        .children(first.map((r) => (r.open?.kind === "ask" ? this.askEl(t, r, docked) : this.rowEl(t, r, docked))))
-        .when(hidden.length > 0, (el) => el.child(
-          h_flex().id("asks-more").flex_none().py(12).px(12).gap(12).items_center()
-            .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(moreLine(hidden)))
-            .child(this.quietButton(t, "asks-show", "Show all", (_e, cx) => { this.all = true; cx.notify(); }))))
+        .children(list.map((x) => x.el))
         // FORK(review-items): what changed since the person looked: sent, changed, ended, expired.
-        .when(inTab(changed).length > 0, (el) => el.child(section("Changed since you looked")).children(inTab(changed).map((r) => this.reviewEl(t, r, docked)))))
+        .when(changed.length > 0, (el) => el.child(section("Changed since you looked")).children(changed.map((r) => this.reviewEl(t, r, docked)))))
       .children(notes.map((note, i) => div().id(`asks-note-${i}`).flex_none().text_size(TEXT.meta).text_color(t.muted).child(note))));
   }
 
@@ -654,17 +650,11 @@ export default class Asks extends View {
       .hover(lift(t)).active(sink).on_click(click).child(label);
   }
 
-  chipEl(t, c, n) {
-    const on = this.chip === c.id;
-    // A tab, not a pill: the chosen one is underlined in the text color.
-    return div().id(`asks-chip-${c.id}`).flex_none().pb(8).border_b(2).cursor_pointer()
-      .border_color(on ? t.foreground : "#00000000")
-      .text_size(TEXT.meta).text_color(on ? t.foreground : t.muted)
-      .hover(brighten(t)).active(dimMore)
-      .on_click((_e, cx) => { this.chip = c.id; this.all = false; cx.notify(); })
-      .child(h_flex().items_center().gap(4)
-        .when(Boolean(c.color), (el) => el.child(div().size(8).flex_none().rounded(RADIUS.mark).bg(c.color)))
-        .child(`${c.label} ${n}`));
+  // What can wait, on one line.
+  laterEl(t, later) {
+    return h_flex().id("asks-later").flex_none().py(8).px(12).gap(12).items_center()
+      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.muted).child(laterLine(later)))
+      .child(this.quietButton(t, "asks-later-show", this.later ? "Hide" : "Show", (_e, cx) => { this.later = !this.later; cx.notify(); }));
   }
 
   // One row of the inbox, drawn flat over a hairline, not as a card inside the panel's card.

@@ -9,25 +9,24 @@ use super::*;
 // forgectl's own rows, as the background copy publishes them; the panel derives its rows.
 const ROWS: &str = "setShared('astrolabe.asks', { at: 1, failure: null, \
     sources: { desk: 'error', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }, raw: [\
-    { key: '00000000000000d4', kind: 'pr', tag: 'o/r#212', n: 212, worker: 'auth-fix', text: 'clean', at: '2026-12-06T10:00:00Z' },\
-    { key: '00000000000003f1', kind: 'desk', tag: '17-rotate-token.sh', worker: 'docs-pass', text: 'Rotate', at: '2026-12-06T10:00:00Z' },\
-    { key: '00000000000003f2', kind: 'drain', tag: 'slots-hold', text: 'held', at: '2026-12-06T10:00:00Z' }] }); \
+    { key: '00000000000000d4', kind: 'pr', tag: 'o/r#212', n: 212, worker: 'auth-fix', text: 'clean', at: new Date(Date.now() - 600000).toISOString() },\
+    { key: '00000000000003f1', kind: 'desk', tag: '17-rotate-token.sh', worker: 'docs-pass', text: 'Rotate', at: new Date(Date.now() - 600000).toISOString() },\
+    { key: '00000000000003f2', kind: 'drain', tag: 'slots-hold', text: 'held', at: new Date(Date.now() - 600000).toISOString() }] }); \
     setShared('astrolabe.state', { pendingCount: 0, unreadable: false, needsYou: [], forms: [] });";
 
 // The relay's file read, with nothing waiting (CAM-2541): only then may Asks say all clear.
 const NO_RELAY: &str = "setShared('astrolabe.state', { pendingCount: 0, unreadable: false, needsYou: [], forms: [] });";
 
-/// The panel: the count, the tabs that have rows (the three questions: a PR and held launches are
-/// Approval, a staged script is Hands; no Taste 0), a row per ask with Open where
+/// The panel: the count in words, one list with no tabs, a row per ask with Open where
 /// there is somewhere to go, and one quiet line per source that could not be read.
 #[gpui::test]
-fn the_panel_lists_the_asks_with_chips_and_notes(cx: &mut TestAppContext) {
+fn the_panel_lists_the_asks_with_notes_and_no_tabs(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, ROWS, astrolabe_layout);
-    for want in ["Needs you", "3 things", "All 3", "Approval 2", "Hands 1", "Pull request", "#212 review is clean", "o/r · from auth-fix", "Review diff", "rotate-token.sh", "Read and run", "asks-open-00000000000000d4", "Scripts are not listed: the desk could not be read."] {
+    for want in ["Needs you", "3 for you", "Pull request", "#212 review is clean", "o/r · from auth-fix", "Review diff", "rotate-token.sh", "Read and run", "asks-open-00000000000000d4", "Scripts are not listed: the desk could not be read."] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
-    assert!(!tree.contains("Taste 0") && !tree.contains("Factory orders"), "a tab with no rows isn't drawn: {tree}");
+    assert!(!tree.contains("Approval 2") && !tree.contains("Hands 1") && !tree.contains("asks-later"), "no tabs, and nothing folded: {tree}");
     // Every row has a verb (CAM-2797): held launches open the desk.
     assert!(tree.contains("asks-open-00000000000003f2") && tree.contains("Open the desk"), "{tree}");
     assert!(!tree.contains("Nothing is waiting on you."), "{tree}");
@@ -50,6 +49,30 @@ fn the_panel_shows_all_clear_with_nothing_waiting(cx: &mut TestAppContext) {
     assert!(!tree.contains("Nothing is waiting on you.") && tree.contains("The asks could not be read.") && tree.contains("forgectl could not be read"), "{tree}");
 }
 
+/// What can wait is one line under the rest, not in the count; with nothing else waiting the panel
+/// shows that line, not the mascot.
+#[gpui::test]
+fn what_can_wait_folds_into_one_line(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let setup = format!(
+        "setShared('astrolabe.asks', {{ at: 1, failure: null, sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, raw: [\
+        {{ key: '00000000000000c1', kind: 'ask', tag: 'ask-000000c1', text: 'Pick a color', bucket: 'optional', at: new Date(Date.now() - 600000).toISOString() }},\
+        {{ key: '00000000000000c2', kind: 'desk', tag: '18-old.sh', text: 'Old', at: new Date(Date.now() - 23 * 86400000).toISOString() }}] }}); {NO_RELAY}"
+    );
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &setup, astrolabe_layout);
+    for want in ["nothing waiting", "asks-later", "2 more: 1 can wait, 1 is over 2 weeks old", "Show"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    assert!(!tree.contains("Pick a color") && !tree.contains("old.sh"), "folded: {tree}");
+    let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &setup, astrolabe_layout);
+    assert!(row.contains("· all clear"), "folded rows count nowhere: {row}");
+    let shown = format!("{setup} this.later = true;");
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "dock" }), 268, &shown, astrolabe_layout);
+    for want in ["Pick a color", "old.sh", "23 d", "Hide"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+}
+
 /// After an absence the panel opens with Since you left above the rows.
 #[gpui::test]
 fn the_panel_shows_since_you_left_after_an_absence(cx: &mut TestAppContext) {
@@ -58,7 +81,7 @@ fn the_panel_shows_since_you_left_after_an_absence(cx: &mut TestAppContext) {
         "{ROWS} {{ const b = Date.now(); setShared('astrolabe.recap', {{ leftAt: b - 2820000, backAt: b, spend: null, lines: [{{ address: 't1', pane: 'p1', name: 'auth-fix', status: 'blocked', text: 'Asked for you.', wait: 'Waiting 31 min.', go: 'Review' }}] }}); }}"
     );
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &recap, astrolabe_layout);
-    for want in ["Since you left · 47 min", "Mark as read", "auth-fix", "Waiting 31 min.", "Review", "Waiting on you"] {
+    for want in ["Since you left · 47 min", "Mark as read", "auth-fix", "Waiting 31 min.", "Review", "3 for you"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     assert!(tree.find("Since you left") < tree.find("Pull request"), "the recap comes first: {tree}");
@@ -71,7 +94,7 @@ fn the_dock_lists_the_asks_without_a_close(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "dock" }), 268, ROWS, astrolabe_layout);
     // The dock stacks a row's words, so the PR's whole title (with its repo) is drawn, not truncated.
-    for want in ["asks-dock", "Needs you", "3 things", "All 3", "Pull request", "#212 review is clean", "asks-open-00000000000000d4", ".whitespace_normal"] {
+    for want in ["asks-dock", "Needs you", "3 for you", "Pull request", "#212 review is clean", "asks-open-00000000000000d4", ".whitespace_normal"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     assert!(!tree.contains("asks-close") && !tree.contains("\"asks-row\""), "{tree}");
@@ -136,7 +159,7 @@ pub(super) fn desk_ask(args: Option<Value>) -> Option<Value> {
 
 const QUESTION: &str = "setShared('astrolabe.asks', { at: 1, failure: null, count: 1, \
     sources: { desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }, raw: [\
-    { key: '00000000000000e1', kind: 'ask', tag: 'ask-000000a1', text: 'Name the release', bucket: 'soon', at: '2026-12-06T10:00:00Z' }] }); \
+    { key: '00000000000000e1', kind: 'ask', tag: 'ask-000000a1', text: 'Name the release', bucket: 'soon', at: new Date(Date.now() - 600000).toISOString() }] }); \
     setShared('astrolabe.state', { pendingCount: 0, unreadable: false, needsYou: [], forms: [] });";
 
 /// FORK(ask-answer): a desk question lists with Answer; opened, it draws the asker's steps and links,
@@ -259,7 +282,7 @@ fn the_panel_draws_relay_approvals_first_as_native_cards(cx: &mut TestAppContext
     cx.update(herdr_shell::init);
     let setup = format!("{ROWS} {RELAY}");
     let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &setup, astrolabe_layout);
-    for want in ["6 things", "All 6", "asks-apr-apr_1", "asks-apr-apr_2", "AstrolabeApproval", "asks-form-frm_1", "Confirm deploy", "asks-open-form-frm_1", "Fill in", "Pull request"] {
+    for want in ["3 blocking · 3 for you", "Blocking", "For you", "asks-apr-apr_1", "asks-apr-apr_2", "AstrolabeApproval", "asks-form-frm_1", "Confirm deploy", "asks-open-form-frm_1", "Fill in", "Pull request"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     assert!(tree.find("asks-apr-apr_1") < tree.find("Pull request"), "approvals come first: {tree}");
@@ -277,7 +300,7 @@ fn the_panel_lists_waiting_agents_with_a_verb(cx: &mut TestAppContext) {
     let setup = format!("{ROWS} setShared('astrolabe.state', {{ pendingCount: 4, unreadable: false, needsYou: [], forms: [], \
         waitingAgents: [{{ pane: 'p7', name: 'Release notes', reason: 'attention', attention: 'Which branch should the release cut from?', since: Date.now() - 600000 }}] }});");
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &setup, astrolabe_layout);
-    for want in ["4 things · oldest", "asks-agent-0-p7", "Question", "Which branch should the release cut from?", "Release notes · 10 min", "asks-open-agent-0-p7", "Answer"] {
+    for want in ["1 blocking · 3 for you", "asks-agent-0-p7", "Question", "Which branch should the release cut from?", "Release notes · 10 min", "asks-open-agent-0-p7", "Answer"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     assert!(tree.find("asks-agent-0-p7") < tree.find("Pull request"), "agents come before forgectl's rows: {tree}");
