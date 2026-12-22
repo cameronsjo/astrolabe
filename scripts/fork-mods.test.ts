@@ -6143,8 +6143,9 @@ test("astrolabe-doc plan: the strip names each state, and only an open plan take
   expect(reviewStrip("open", { minutes: 4 })).toEqual({ level: "wait", title: "Waiting for your answer", detail: "4 min" });
   expect([90, 60 * 50].map((minutes) => reviewStrip("open", { minutes }).detail)).toEqual(["1 h", "2 d"]);
   expect(reviewStrip("open", { minutes: 0.2 }).detail).toBe("just now");
-  expect(reviewStrip("open", { version: 2, changes: 3 })).toEqual({ level: "wait", title: "Revised plan · v2", detail: "3 changes since you read v1" });
-  expect(reviewStrip("open", { version: 3, changes: 1 }).detail).toBe("1 change since you read v2");
+  expect(reviewStrip("open", { changes: 3 })).toEqual({ level: "wait", title: "Revised plan", detail: "3 changes since you read it · just now" });
+  expect(reviewStrip("open", { changes: 1, minutes: 3 }).detail).toBe("1 change since you read it · 3 min");
+  expect(reviewStrip("open", { changes: 0 }).detail).toBe("nothing changed since you read it · just now");
   expect(reviewStrip("answered", { notes: 2, choice: "approve" }).title).toBe("Approved · 2 notes");
   expect(reviewStrip("answered", { choice: "feedback" }).title).toBe("Feedback sent");
   expect(reviewStrip("answered").title).toBe("Answered"); // from another pane
@@ -6163,14 +6164,15 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-doc/" + p, import.meta.url), "utf8");
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
-  for (const f of ["main.js", "doc.js", "link.js", "html.js", "plan.js", "review.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "doc.js", "link.js", "html.js", "plan.js", "review.js", "versions.js"]) files[f] = code(await read(f));
   const imports = (src: string) => [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"([^"]+)"/g)].map((m) => [m[2], m[1].split(",").map((x) => x.trim()).filter(Boolean)]);
   expect(imports(files["doc.js"])).toEqual([]);
   expect(imports(files["html.js"])).toEqual([]);
   expect(imports(files["plan.js"])).toEqual([]);
   expect(Object.fromEntries(imports(files["link.js"]))).toEqual({ herdr: ["run"] });
   // review.js answers only through reviewAnswer: it runs no command and types into no terminal.
-  expect(Object.fromEntries(imports(files["review.js"])).herdr.sort()).toEqual(["reviewAnswer", "reviewFile", "reviewItems", "terminals"]);
+  expect(Object.fromEntries(imports(files["review.js"])).herdr.sort()).toEqual(["appHome", "readTextFile", "reviewAnswer", "reviewFile", "reviewItems", "terminals", "writeTextFile"]);
+  expect(imports(files["versions.js"])).toEqual([["./plan.js", ["lineChanges"]]]);
   const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
   expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "mermaidSvg", "props", "readTextFile", "run", "settings", "terminals", "theme", "watchFolder", "writeTextFile"]);
   const runs = Object.entries(files).flatMap(([f, s]) => [...s.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => `${f}:${m[1]}`));

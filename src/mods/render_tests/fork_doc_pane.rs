@@ -246,3 +246,19 @@ fn the_doc_pane_answers_a_review_item(cx: &mut TestAppContext) {
     let other = review(cx, "this.file = '/fixture/Notes/ideas.md'; this.active = 0;");
     assert!(!other.contains("\"doc-review\"") && other.contains("doc-foot"), "{other}");
 }
+
+/// A revised plan: the strip counts what changed, and Show changes lists it with the notes sent before.
+#[gpui::test]
+fn the_doc_pane_shows_what_changed_in_a_revised_plan(cx: &mut TestAppContext) {
+    let setup = "this.review.before = { id: 'plan-0', notes: [{ quote: 'three times', text: 'Once is enough.' }] }; this.review.text = '# P\\n\\nRetry once.\\n'; \
+        this.review.diff = { changes: 1, tooBig: false, ranges: [{ start: 5, end: 16 }], rows: [{ kind: 'same', before: '# P', after: '# P' }, { kind: 'changed', before: 'Retry three times.', after: 'Retry once.' }] };";
+    let read = review(cx, setup);
+    for want in ["Revised plan", "1 change since you read it", "\"Show changes\"", "doc-text"] {
+        assert!(read.contains(want), "missing {want}: {read}");
+    }
+    let changes = review(cx, &format!("{setup} this.review.showing = true;"));
+    for want in ["doc-changes", "\"Show plan\"", "\"Once is enough.\"", "\"changed\"", "\"Retry three times.\"", "\"Retry once.\"", "doc-review-go"] {
+        assert!(changes.contains(want), "missing {want}: {changes}");
+    }
+    assert!(!changes.contains("doc-text"), "{changes}");
+}

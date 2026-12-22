@@ -6,21 +6,28 @@
 // file that changes under it makes the item `superseded`, and the strip says so.
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { reviewItems, reviewFile, reviewAnswer, terminals } from "herdr";
-import { answerFields, canAnswer, reviewStrip, isWaiting, visible, NOTES_MAX, NOTE_MAX } from "./plan.js";
+import { reviewItems, reviewFile, reviewAnswer, terminals, appHome, readTextFile, writeTextFile } from "herdr";
+import { answerFields, canAnswer, reviewStrip, isWaiting, visible, noteFate, foldSame, NOTES_MAX, NOTE_MAX } from "./plan.js";
+import { readFileOf, parseRead, withRead, readText, previousRead, compare, newerPlan } from "./versions.js";
 import { TEXT, RADIUS, STATE, brighten, liftText, sink, dim, dimMore } from "./tokens.js";
 
 // How often the item's state is read: as often as Needs you reads it.
 const POLL_MS = 4000;
 // Nothing more happens to an item in one of these.
 const OVER = new Set(["delivered", "closed", "gone"]);
+// The Changes view draws at most this many rows; past it, it says how many are left.
+const ROWS_MAX = 600;
 
 export class Review {
-  // `view` is the Doc pane, `item` reviewItemOf's { dir, id }, `file` the tab that shows it.
-  constructor(view, item, file) {
+  // `view` is the Doc pane, `item` reviewItemOf's { dir, id }, `file` the tab that shows it,
+  // `carried` notes left unsent on the version before.
+  constructor(view, item, file, carried = []) {
     Object.assign(this, { view, dir: item.dir, id: item.id, file });
     this.state = null; this.kind = "plan"; this.raisedMs = null; // unread until the first poll
     this.text = null; this.sha = null; this.cut = false;
+    this.carried = carried; this.stopped = false;
+    this.before = null; this.diff = null; this.showing = false; // the plan read before, and the Changes view
+    this.next = null; // a newer plan that waits
     this.notes = []; this.sent = 0; this.busy = false; this.reads = 0;
     this.input = InputState.new({ placeholder: "Add a note" });
     this.input.on("submit", (_e, cx) => this.add(cx));
@@ -33,18 +40,20 @@ export class Review {
 
   start(cx) {
     this.poll(cx);
-    cx.timer.every(POLL_MS, (cx) => this.poll(cx));
+    this.timer = cx.timer.every(POLL_MS, (cx) => this.poll(cx));
   }
+  stop() { this.stopped = true; this.keep(); this.timer?.cancel?.(); }
 
   poll(cx) {
-    if (this.busy || this.polling || OVER.has(this.state)) return;
+    // An item that is over is still read while its session lives: a revised plan may follow it.
+    if (this.busy || this.polling || this.stopped || (OVER.has(this.state) && (this.kind !== "plan" || !isWaiting(terminals(), this.dir)))) return;
     this.polling = true;
     const read = ++this.reads;
     cx.spawn(async (cx) => {
       try {
         const scan = await reviewItems(this.dir, isWaiting(terminals(), this.dir));
         // An answer written meanwhile knows better than a read that began before it.
-        if (read === this.reads) this.took(scan, cx);
+        if (read === this.reads && !this.stopped) { this.took(scan, cx); await this.remember(cx); }
       } catch { /* the last state stays; the next poll asks again */ }
       finally { this.polling = false; }
     });
@@ -55,25 +64,61 @@ export class Review {
     const row = scan.rows.find((r) => r?.folder === this.id);
     if (!row && scan.more) return; // past the reader's cap: not known to be gone
     // The session removes an item's folder once it has the answer and raised the next one.
-    const state = row ? row.state : this.state === "answered" ? "delivered" : "gone";
+    const state = row ? row.state : OVER.has(this.state) ? this.state : this.state === "answered" ? "delivered" : "gone";
     const minutes = this.minutes();
     const before = this.state;
     this.state = state;
     if (row?.kind) this.kind = row.kind;
     if (Number.isFinite(row?.raisedMs)) this.raisedMs = row.raisedMs;
-    if (state !== before || minutes !== this.shownMinutes) cx.notify();
+    const next = this.kind === "plan" && state !== "open" ? newerPlan(scan.rows, this.id, this.raisedMs) : null;
+    const came = next?.id !== this.next?.id;
+    this.next = next;
+    if (came || state !== before || minutes !== this.shownMinutes) cx.notify();
   }
 
   minutes() { return this.raisedMs ? Math.max(0, Math.floor((Date.now() - this.raisedMs) / 60000)) : 0; }
 
   // The item's text, read once: { text } to draw, or a throw saying why not.
-  async read() {
+  async read(cx) {
     if (this.text === null) {
       const { text, sha } = await reviewFile(this.dir, this.id);
       this.text = text; this.sha = sha;
       this.restore();
+      this.remember(cx);
     }
     return this.text;
+  }
+
+  // ---- versions ----
+
+  // Once per item: finds the plan read before this one, then writes this one down as read. A file
+  // another pane wrote meanwhile is read again; if it can't be kept, only the comparison is lost.
+  async remember(cx, answer = null) {
+    if (this.kind !== "plan" || this.text === null || (this.state !== "open" && !answer) || (this.known && !answer)) return;
+    const first = !this.known;
+    this.known = true;
+    const file = readFileOf(appHome());
+    for (let tries = 0; tries < 3; tries++) {
+      try {
+        const now = await readTextFile(file);
+        const dirs = parseRead(now);
+        if (first && tries === 0) {
+          this.before = previousRead(dirs, this.dir, this.id, this.text);
+          if (this.before) { this.diff = compare(this.view.asDrawn(this.before.text), this.view.asDrawn(this.text)); cx.notify(); }
+        }
+        const next = readText(withRead(dirs, this.dir, { id: this.id, text: this.text, ...(answer ?? {}) }));
+        if (next !== now) await writeTextFile(file, next, now);
+        return;
+      } catch { /* changed since it was read, or can't be read: again */ }
+    }
+  }
+
+  // The revised plan, in this tab. Notes that never went come along.
+  showNext(cx) {
+    const n = this.next;
+    if (!n || this.busy) return;
+    const typed = this.typed();
+    this.view.showReview({ dir: this.dir, id: n.id }, n.file, (typed ? [...this.notes, typed] : this.notes).map(({ quote, text }) => (quote ? { quote, text } : { text })), cx);
   }
 
   // ---- notes ----
@@ -86,6 +131,15 @@ export class Review {
       if (Array.isArray(d?.notes)) this.notes = d.notes.filter((n) => typeof n?.text === "string").slice(0, NOTES_MAX);
       if (typeof d?.typed === "string" && d.typed) this.input.set_value(d.typed);
     } catch { /* a draft that doesn't read is no draft */ }
+    // A carried note keeps its quote; its words are marked again where they still read the same.
+    const drawn = this.carried.length ? this.view.asDrawn(this.text) : "";
+    const had = new Set(this.notes.map((n) => JSON.stringify([n.quote, n.text])));
+    for (const n of this.carried) {
+      if (had.has(JSON.stringify([n.quote, n.text])) || this.notes.length >= NOTES_MAX) continue;
+      const at = n.quote ? drawn.indexOf(n.quote) : -1;
+      this.notes = [...this.notes, at < 0 ? n : { ...n, range: { start: at, end: at + n.quote.length } }];
+    }
+    this.carried = [];
   }
   keep() {
     if (this.sha === null) return;
@@ -152,7 +206,8 @@ export class Review {
     cx.spawn(async (cx) => {
       try {
         await reviewAnswer(this.dir, this.id, "response", fields, { waiting: isWaiting(terminals(), this.dir), sha: this.sha });
-        this.state = "answered"; this.choice = choice; this.sent = notes.length;
+        this.state = "answered"; this.choice = choice; this.sent = notes.length; this.showing = false;
+        this.remember(cx, { choice, notes: fields.notes ?? [] });
         this.notes = []; this.input.set_value(""); this.view.selection = null;
         this.keep();
       } catch (e) {
@@ -167,8 +222,10 @@ export class Review {
 
   // ---- drawing ----
 
-  // Marks the words each note is pinned to, and goes to the ones just asked for.
+  // Marks what changed since the plan read before and the words each note is pinned to, and goes
+  // to the note just asked for.
   mark(text, t) {
+    for (const r of this.diff?.ranges ?? []) text = text.highlight_range(r.start, r.end, t.done + "26");
     for (const n of this.notes) if (Number.isInteger(n.range?.start) && Number.isInteger(n.range?.end)) text = text.highlight_range(n.range.start, n.range.end, t.accent + "30");
     return this.jump ? text.scroll_to_offset(this.jump.offset, "center", this.jump.request) : text;
   }
@@ -180,14 +237,57 @@ export class Review {
 
   strip(t) {
     this.shownMinutes = this.minutes();
-    const s = reviewStrip(this.state, { minutes: this.shownMinutes, notes: this.sent, choice: this.choice });
+    const s = reviewStrip(this.state, { minutes: this.shownMinutes, notes: this.sent, choice: this.choice, changes: this.diff && !this.diff.tooBig ? this.diff.changes : null });
     if (!s) return null;
     const color = { wait: t.accent, sent: t.done, ended: t.dim }[s.level];
+    const act = (id, text, go) => div().id(id).flex_none().px(8).py(2).rounded(RADIUS.control).font_medium().text_color(t.accent).cursor_pointer()
+      .hover(liftText(t)).active(sink).on_click((_e, cx) => { go(cx); cx.notify(); }).child(text);
     return h_flex().id("doc-review").h(32).flex_none().px(this.view.layout === "narrow" ? 12 : 16).gap(8).items_center().text_size(TEXT.meta)
       .bg(s.level === "ended" ? t.surface : color + "1f")
       .child(div().size(6).flex_none().rounded(RADIUS.pill).bg(color))
       .child(div().flex_none().font_medium().text_color(t.foreground).child(s.title))
-      .when(Boolean(s.detail), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.muted).tooltip(s.detail).child(s.detail)));
+      .when(Boolean(s.detail), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.muted).tooltip(s.detail).child(s.detail)))
+      .when(!s.detail, (el) => el.child(div().flex_1()))
+      .when(Boolean(this.next), (el) => el.child(act("doc-review-next", "Show revised plan", (cx) => this.showNext(cx))))
+      .when(!this.next && Boolean(this.diff?.changes), (el) => el.child(act("doc-review-changes", this.showing ? "Show plan" : "Show changes", () => { this.showing = !this.showing; })));
+  }
+
+  // The Changes view, or null while Read shows: the notes sent last time and whether their words
+  // are still there, then the plan's lines, removed ones in red over added ones in green, with the
+  // rest folded. One column at every width.
+  changes(t) {
+    if (!this.showing || !this.diff?.changes) return null;
+    const pad = { narrow: 16, medium: 24, wide: 32 }[this.view.layout];
+    const line = (id, text, kind) => div().id(id).flex_none().px(8).py(2).rounded(RADIUS.mark).text_color(kind === "same" ? t.muted : t.foreground)
+      .when(kind === "removed", (el) => el.bg(t.ansi1 + "22").text_color(t.ansi1).line_through()).when(kind === "added", (el) => el.bg(t.ansi2 + "22"))
+      .child(text.trim() ? text : " ");
+    const quietLine = (id, text) => div().id(id).flex_none().px(8).py(4).text_size(TEXT.meta).text_color(t.dim).child(text);
+    const rows = foldSame(this.diff.rows), out = [];
+    // A run of changed lines reads as the old text, then the new.
+    for (let i = 0; i < rows.length && out.length < ROWS_MAX;) {
+      const r = rows[i];
+      if (r.kind === "fold") { out.push(quietLine(`doc-change-${i}`, `${r.count} lines unchanged`)); i++; continue; }
+      if (r.kind === "same") { out.push(line(`doc-change-${i}`, r.after, "same")); i++; continue; }
+      let end = i; while (end < rows.length && !["same", "fold"].includes(rows[end].kind)) end++;
+      const run = rows.slice(i, end);
+      run.forEach((x, k) => { if (x.before !== null) out.push(line(`doc-change-${i + k}-old`, x.before, "removed")); });
+      run.forEach((x, k) => { if (x.after !== null) out.push(line(`doc-change-${i + k}-new`, x.after, "added")); });
+      i = end;
+    }
+    if (out.length >= ROWS_MAX) out.push(quietLine("doc-change-more", "More changes below: read the plan for the rest."));
+    const drawn = this.view.asDrawn(this.text);
+    const FATE = { changed: "changed", "still there": "still there", general: "whole plan" };
+    const notes = this.before.notes;
+    return v_flex().id("doc-changes").flex_1().min_w(0).min_h(0).px(pad).py(16).gap(2).text_size(TEXT.body).overflow_y_scrollbar()
+      .when(notes.length > 0, (el) => el.child(quietLine("doc-changes-notes", "Your notes last time"))
+        .children(notes.map((n, i) => {
+          const fate = noteFate(n, drawn);
+          return h_flex().id(`doc-was-${i}`).flex_none().min_w(0).px(8).py(2).gap(8).items_center().text_size(TEXT.meta)
+            .when(Boolean(n.quote), (x) => x.child(div().max_w("40%").min_w(0).flex_shrink(1).truncate().text_color(t.dim).tooltip(n.quote).child(`“${n.quote}”`)))
+            .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).tooltip(n.text).child(n.text))
+            .child(div().flex_none().text_color(fate === "changed" ? t.done : t.dim).tooltip(fate === "changed" ? "The words you quoted are gone or reworded" : fate === "still there" ? "The words you quoted are still in the plan" : "This note was on the whole plan").child(FATE[fate]));
+        })).child(div().flex_none().h(1).my(8).bg(t.border)))
+      .children(out);
   }
 
   noteRow(t, n, i, open) {

@@ -29,13 +29,14 @@ const waited = (m) => !Number.isFinite(m) || m < 1 ? "just now" : m < 60 ? `${Ma
 
 // The strip under the tabs, by the item's state (docs/fork/review-items.md § States; "gone": its
 // folder is no longer there). `level` picks the color: wait (gold), sent (green), ended (gray).
-// Null: no strip. `choice` is what this pane sent, when it was this pane.
-export function reviewStrip(state, { minutes = 0, version = 1, changes = 0, notes = 0, choice = null } = {}) {
+// Null: no strip. `changes`: how many places differ from the plan read before, null when there is
+// none. `choice` is what this pane sent, when it was this pane.
+export function reviewStrip(state, { minutes = 0, changes = null, notes = 0, choice = null } = {}) {
   const many = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
   const sent = { approve: "Approved", feedback: "Feedback sent", resume: "Resumed" }[choice] ?? "Answered";
   switch (state) {
-    case "open": return version > 1
-      ? { level: "wait", title: `Revised plan · v${version}`, detail: changes ? `${many(changes, "change")} since you read v${version - 1}` : `Waiting for your answer · ${waited(minutes)}` }
+    case "open": return changes !== null
+      ? { level: "wait", title: "Revised plan", detail: `${changes ? many(changes, "change") : "nothing changed"} since you read it · ${waited(minutes)}` }
       : { level: "wait", title: "Waiting for your answer", detail: waited(minutes) };
     case "answered": return { level: "sent", title: notes ? `${sent} · ${many(notes, "note")}` : sent, detail: "Claude hasn't picked it up yet." };
     case "delivered": return { level: "sent", title: notes ? `${sent} · ${many(notes, "note")}` : sent, detail: "Claude has it." };
@@ -85,8 +86,10 @@ export function answerFields(choice, notes = []) {
   return null;
 }
 
-// Whether an old note's quote still reads in the new text, ignoring spacing.
-const squash = (s) => visible(s).replace(/\s+/g, " ").trim().toLowerCase();
+// Whether an old note's quote still reads in the new text. The quote is what the pane drew and the
+// text is markdown, so marks that don't draw (emphasis, code ticks, link targets, a line's list or
+// quote mark) are ignored on both sides, and so is spacing.
+const squash = (s) => visible(s).replace(/\]\([^)\n]*\)/g, "]").replace(/^[ \t>]*(?:[-*+]|\d+[.)]|#{1,6})[ \t]+/gm, "").replace(/[`*_~=[\]]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
 export function noteFate(note, text) {
   const quote = typeof note?.quote === "string" ? squash(note.quote) : "";
   if (!quote) return "general";

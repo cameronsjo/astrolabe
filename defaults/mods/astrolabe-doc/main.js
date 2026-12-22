@@ -466,7 +466,7 @@ export default class Doc extends View {
     cx.spawn(async (cx) => {
       let text, error = null;
       // A review item's text is read once, with its hash, and holds still while it is answered.
-      try { text = this.review?.holds(file) ? await this.review.read() : await readTextFile(file, { on: this.on }); }
+      try { text = this.review?.holds(file) ? await this.review.read(cx) : await readTextFile(file, { on: this.on }); }
       catch (e) { error = `Cannot read this file: ${e}`; }
       if (read !== this.reads || file !== this.file) return;
       if (!error && text === null) error = "This file is no longer available";
@@ -502,6 +502,8 @@ export default class Doc extends View {
 
   // The doc's text, and what Read and the outline draw from it.
   adopt(text, cx) { if (text !== this.text) this.selection = null; this.text = text; this.preview(text, cx); }
+  // An untrusted doc's markdown as Read draws it.
+  asDrawn(text) { const read = forReading(withWikilinks(text)); return read.text.replace(/!(?=\[)/g, "!\u2060"); }
   preview(text, cx) {
     this.previewed = text;
     if (isEpub(this.file) || isPdf(this.file)) {
@@ -516,7 +518,7 @@ export default class Doc extends View {
     const key = this.diagramKey();
     // An untrusted file: a word joiner between every `!` and `[`, so no image is drawn, and its
     // diagrams stay code (a drawn diagram is an image made from the file's text).
-    this.view = this.untrusted ? read.text.replace(/!(?=\[)/g, "!\u2060") : withDiagrams(read.text, (source) => this.diagrams.get(key + source));
+    this.view = this.untrusted ? this.asDrawn(text) : withDiagrams(read.text, (source) => this.diagrams.get(key + source));
     this.heads = outline(this.view);
     if (cx && !this.untrusted && this.mode !== "Edit" && this.wantedDiagram(read.text, key) != null) this.drawDiagrams(cx);
   }
@@ -664,6 +666,14 @@ export default class Doc extends View {
     state.on("blur", (_e, cx) => { if (this.dirty) this.save(cx); });
     this.saved = this.text;
     return state;
+  }
+
+  // Shows another item in this item's tab: the revised plan (review.js). Notes come along.
+  showReview(item, file, notes, cx) {
+    this.review.stop();
+    this.review = new Review(this, item, file, notes);
+    this.review.start(cx);
+    this.show(file, cx, "here");
   }
 
   // Shown in Read only: a book, a PDF, or a review item, whose answer is for the text as raised.
@@ -1398,6 +1408,7 @@ export default class Doc extends View {
     if (this.text === null) return root.child(this.error ? failed() : quiet(div, t, { id: "doc-loading", title: "Loading…" }));
     const mode = this.shownMode();
     const editing = mode !== "Read" && this.editor;
+    const changes = this.review?.holds(this.file) ? this.review.changes(t) : null;
     const body = mode === "Edit" && editing
       ? div().id("doc-edit").flex_1().min_w(0).min_h(0).child(Editor.new(this.editor).size_full())
       : mode === "Split" && editing
@@ -1405,7 +1416,7 @@ export default class Doc extends View {
           .child(div().id("doc-edit").flex_1().min_w(0).h_full().border_r(1).border_color(t.border).child(Editor.new(this.editor).size_full()))
           // A row centers its children: without its own full height the drawing side is 0 px tall.
           .child(this.reader(t).h_full())
-        : this.reader(t);
+        : changes ? this.capped(changes) : this.reader(t);
     const strip = this.review?.holds(this.file) ? this.review.strip(t) : null;
     return root
       .when(Boolean(strip), (el) => el.child(strip))

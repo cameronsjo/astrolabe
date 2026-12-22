@@ -6,6 +6,7 @@ import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const mods = new URL("../../defaults/mods/astrolabe-doc/", import.meta.url);
 const plan = await import(new URL("plan.js", mods).href);
+const versions = await import(new URL("versions.js", mods).href);
 
 // Elements that keep their ids, text and clicks.
 function el(): any {
@@ -29,28 +30,32 @@ function el(): any {
 const find = (root: any, id: string): any => root && typeof root === "object" ? (root.key === id ? root : (root.kids ?? []).map((k: any) => find(k, id)).find(Boolean)) : undefined;
 const words = (root: any): string => typeof root === "string" ? root : (root?.kids ?? []).map(words).filter(Boolean).join(" | ");
 
+const TEXT = "# Plan\n\nRetry three times.";
 const LIVE = [{ address: "t1", state: "live", labels: { review_dir: "/r" } }];
-async function open({ state = "open", kind = "plan", terminals = LIVE, store = new Map<string, string>() }: any = {}) {
+async function open({ state = "open", kind = "plan", terminals = LIVE, store = new Map<string, string>(), id = "plan-1", text = TEXT, disk = { text: null }, carried = [] }: any = {}) {
   const source = inlineTokens(await readFile(new URL("review.js", mods), "utf8")).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
-  const world: any = { rows: [{ folder: "plan-1", id: "plan-1", state, kind, raisedMs: Date.now() - 4 * 60000 }], more: false, sent: [], refuse: null, reads: 0, scans: [] };
+  const world: any = { rows: [{ folder: id, id, state, kind, raisedMs: Date.now() - 4 * 60000 }], more: false, sent: [], refuse: null, reads: 0, scans: [] };
   const box = { text: "" };
   const env = {
     div: el, v_flex: el, h_flex: el, Input: { new: el },
     InputState: { new: () => ({ on() {}, value: () => box.text, set_value: (v: string) => { box.text = v; } }) },
     terminals: () => terminals,
     reviewItems: async (dir: string, waiting: boolean) => { world.scans.push([dir, waiting]); return { rows: world.rows, more: world.more }; },
-    reviewFile: async () => { world.reads++; return { text: "# Plan\n\nRetry three times.", sha: "abc" }; },
+    reviewFile: async () => { world.reads++; return { text, sha: "abc" }; },
     reviewAnswer: async (...a: any[]) => { if (world.refuse) throw new Error(world.refuse); world.sent.push(a); world.rows[0].state = "answered"; return null; },
     localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
-    ...plan,
+    appHome: () => "/app",
+    readTextFile: async (p: string) => { world.path = p; return disk.text; },
+    writeTextFile: async (_p: string, next: string, was: string | null) => { if (world.race) { disk.text = world.race; world.race = null; } if (was !== disk.text) throw new Error("stale"); disk.text = next; },
+    ...plan, ...versions,
   };
   const Review = new Function(...Object.keys(env), `${source}; return Review;`)(...Object.values(env));
   const tasks: Promise<any>[] = [];
   const cx: any = { notify() {}, timer: { every() {} }, spawn: (f: any) => { tasks.push(f(cx)); }, write_to_clipboard: (v: string) => { world.clip = v; } };
   const settle = async () => { while (tasks.length) await tasks.shift(); };
-  const view: any = { selection: null, status: null, layout: "medium", button: (_t: any, id: string, text: string, _p: boolean, enabled: boolean, go: any) => { const b = el().id(id).child(text); return enabled ? b.on_click((_e: any, cx: any) => go(cx)) : b; } };
-  const review = new Review(view, { dir: "/r", id: "plan-1" }, "/r/plan-1/plan.md");
-  await review.read();
+  const view: any = { asDrawn: (s: string) => s, showReview: (...a: any[]) => { world.shown = a; }, selection: null, status: null, layout: "medium", button: (_t: any, id: string, text: string, _p: boolean, enabled: boolean, go: any) => { const b = el().id(id).child(text); return enabled ? b.on_click((_e: any, cx: any) => go(cx)) : b; } };
+  const review = new Review(view, { dir: "/r", id }, `/r/${id}/plan.md`, carried);
+  await review.read(cx);
   review.start(cx);
   await settle();
   const t = { accent: "#aaaaaa", done: "#bbbbbb", dim: "#cccccc" };
@@ -190,4 +195,104 @@ test("doc review: a folder past the reader's cap isn't called gone", async () =>
   p.world.more = false;
   p.review.poll(p.cx); await p.settle();
   expect(p.strip()).toContain("No longer waiting");
+});
+
+// Plan versions (CAM-3221).
+const V1 = "# Retry failed writes\n\n1. Retry three times.\n2. Log each failure.\n3. Add a test.\n";
+const V2 = "# Retry failed writes\n\n1. Retry once after 50 ms.\n2. Log each failure.\n3. Add a test.\n4. Show a lasting failure.\n";
+
+test("doc versions: a plan revises the one read before it, unless that one was approved or is about something else", () => {
+  const { withRead, previousRead, parseRead, readText, DIRS_MAX, TEXT_MAX } = versions;
+  const one = withRead([], "/r", { id: "plan-1", text: V1 });
+  expect(previousRead(one, "/r", "plan-1", V1)).toBeNull(); // not a version of itself
+  expect(previousRead(one, "/r", "plan-2", V2).id).toBe("plan-1");
+  expect(previousRead(one, "/other", "plan-2", V2)).toBeNull();
+  expect(previousRead(one, "/r", "plan-2", "# Rename the tabs\n\n1. Find them.\n")).toBeNull();
+  // Another title, most of the lines: still the same plan.
+  expect(previousRead(one, "/r", "plan-2", V2.replace("Retry failed writes", "Writes, again")).id).toBe("plan-1");
+  expect(previousRead(withRead(one, "/r", { id: "plan-1", text: V1, choice: "approve", notes: [] }), "/r", "plan-2", V2)).toBeNull();
+  // Reading v2 keeps v1 beside it, so opening v2 again still compares; v3 compares with v2.
+  const two = withRead(one, "/r", { id: "plan-2", text: V2 });
+  expect(previousRead(two, "/r", "plan-2", V2).id).toBe("plan-1");
+  expect(previousRead(two, "/r", "plan-3", V2).id).toBe("plan-2");
+  expect(withRead(two, "/r", { id: "plan-3", text: V2 })[0].reads.map((r: any) => r.id)).toEqual(["plan-2", "plan-3"]);
+  // Reading an answered plan again keeps what was answered.
+  const sent = withRead(one, "/r", { id: "plan-1", text: V1, choice: "feedback", notes: [{ text: "n" }] });
+  expect(withRead(sent, "/r", { id: "plan-1", text: V1 })[0].reads[0]).toMatchObject({ choice: "feedback", notes: [{ text: "n" }] });
+  // Bounded: folders, one plan's length, and the whole file.
+  let many: any[] = [];
+  for (let i = 0; i < DIRS_MAX + 5; i++) many = withRead(many, `/r${i}`, { id: "plan-1", text: V1 });
+  expect([many.length, many[0].dir]).toEqual([DIRS_MAX, "/r5"]);
+  expect(withRead(one, "/r", { id: "plan-2", text: "x".repeat(TEXT_MAX + 1) })).toBe(one);
+  let big: any[] = [];
+  for (let i = 0; i < 6; i++) big = withRead(big, `/b${i}`, { id: "plan-1", text: "x".repeat(TEXT_MAX) });
+  expect(readText(big).length).toBeLessThan(310000);
+  expect(big.at(-1).dir).toBe("/b5");
+  expect(parseRead(readText(two))[0].reads.length).toBe(2);
+  for (const bad of [null, "", "nope", "[]", '{"dirs":[{"dir":1},{"dir":"/r","reads":[{"id":3}]}]}']) expect(parseRead(bad).flatMap((d: any) => d.reads)).toEqual([]);
+});
+
+test("doc versions: changed lines are marked by their place in the text, neighbors joined", () => {
+  const { compare } = versions;
+  const d = compare(V1, V2);
+  expect(d.changes).toBe(2);
+  expect(d.ranges.map((r: any) => V2.slice(r.start, r.end))).toEqual(["1. Retry once after 50 ms.", "4. Show a lasting failure."]);
+  expect(compare("a", "a\n\nb\nc").ranges.map((r: any) => "a\n\nb\nc".slice(r.start, r.end))).toEqual(["b\nc"]);
+  expect(compare(V1, V1).ranges).toEqual([]);
+});
+
+test("doc versions: a revised plan says what changed, shows it, and checks the notes sent before", async () => {
+  const disk = { text: null };
+  const first = await open({ text: V1, disk });
+  expect(first.world.path).toBe("/app/astrolabe/plans-read.json");
+  expect(find(first.review.strip({}), "doc-review-changes")).toBeUndefined();
+  first.type("Once is enough.", "three times"); first.review.add(first.cx);
+  first.type("Keep the log.", "Log each failure");
+  await first.press("doc-review-back");
+  const p = await open({ id: "plan-2", text: V2, disk });
+  expect(p.strip()).toBe("Revised plan | 2 changes since you read it · 4 min | Show changes");
+  expect(p.review.changes({})).toBeNull();
+  find(p.review.strip({}), "doc-review-changes").click(null, p.cx);
+  const text = words(p.review.changes({ ansi1: "#1", ansi2: "#2" }));
+  expect(text).toContain("“three times” | Once is enough. | changed");
+  expect(text).toContain("“Log each failure” | Keep the log. | still there");
+  expect(text).toContain("1. Retry three times. | 1. Retry once after 50 ms.");
+  expect(p.strip()).toContain("Show plan");
+  // Answering from there works as from the plan.
+  await p.press("doc-review-go");
+  expect(p.world.sent[0][3]).toEqual({ choice: "approve" });
+  expect(JSON.parse(disk.text!).dirs[0].reads.map((r: any) => [r.id, r.choice])).toEqual([["plan-1", "feedback"], ["plan-2", "approve"]]);
+});
+
+test("doc versions: the pane offers the revised plan in the same tab, with notes that never went", async () => {
+  const p = await open({ text: V1 });
+  p.type("Keep the test.", "Add a test"); p.review.add(p.cx); p.type("And hurry.");
+  p.world.rows = [{ folder: "plan-2", id: "plan-2", kind: "plan", state: "open", file: "/r/plan-2/plan.md", raisedMs: Date.now() }];
+  p.review.poll(p.cx); await p.settle();
+  expect(p.strip()).toContain("Show revised plan");
+  find(p.review.strip({}), "doc-review-next").click(null, p.cx);
+  const [item, file, notes] = p.world.shown;
+  expect([item, file]).toEqual([{ dir: "/r", id: "plan-2" }, "/r/plan-2/plan.md"]);
+  expect(notes).toEqual([{ quote: "Add a test", text: "Keep the test." }, { text: "And hurry." }]);
+  const next = await open({ id: "plan-2", text: V2, carried: notes });
+  const at = V2.indexOf("Add a test");
+  expect(next.review.notes).toEqual([{ ...notes[0], range: { start: at, end: at + 10 } }, notes[1]]);
+  // While this plan still waits, a second one is no revision of it; other kinds never are.
+  const { newerPlan } = versions;
+  expect(newerPlan([{ id: "s", kind: "slate", state: "open", file: "/f", raisedMs: 9 }, { id: "plan-0", kind: "plan", state: "open", file: "/f", raisedMs: 1 }], "plan-1", 5)).toBeNull();
+});
+
+test("doc versions: another pane writing at the same moment loses nothing", async () => {
+  const disk = { text: null } as any;
+  const p = await open({ text: V1, disk });
+  p.world.race = versions.readText(versions.withRead([], "/elsewhere", { id: "plan-1", text: V1 }));
+  p.type("a"); await p.press("doc-review-back");
+  expect(JSON.parse(disk.text).dirs.map((d: any) => d.dir)).toEqual(["/elsewhere", "/r"]);
+});
+
+test("doc versions: a quote is found again past the markdown that doesn't draw", () => {
+  const { noteFate } = plan;
+  const text = "1. Wrap `write_state` in a **retry** loop.\n2. See [the log](https://x.test/a).\n";
+  for (const quote of ["Wrap write_state in a retry loop.", "See the log", "retry loop.\nSee the log"]) expect(`${quote}: ${noteFate({ quote }, text)}`).toBe(`${quote}: still there`);
+  expect(noteFate({ quote: "three times" }, text)).toBe("changed");
 });
