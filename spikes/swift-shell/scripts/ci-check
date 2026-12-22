@@ -122,7 +122,7 @@ def table(result):
     lines.append(f"| Typing, 30 keys a second | – | {f(t.get('frame_main_ms'))} | {f(t.get('screen_wait_ms'))} | key to echo {f(t.get('key_to_echo_ms'))} ms; key to frame {f(t.get('key_to_frame_ms'))} ms; {t.get('answered')} of {t.get('keys')} keys seen |")
     for key, name in (("scroll", "Scrolling by the pixel"), ("flood", "40 MB flood"), ("resize", "Window resize")):
         r = s.get(key, {})
-        more = f"{r.get('mb_per_s')} MB/s" if key == "flood" else f"{r.get('window_sizes')} window sizes, {r.get('grid_sizes')} grid sizes" if key == "resize" else ""
+        more = f"{r.get('mb')} MB at {r.get('mb_per_s')} MB/s" if key == "flood" else f"{r.get('window_sizes')} window sizes, {r.get('grid_sizes')} grid sizes" if key == "resize" else ""
         lines.append(f"| {name} | {r.get('frames_per_s')} | {f(r.get('frame_main_ms'))} | {f(r.get('screen_wait_ms'))} | main thread {r.get('main_ms_per_s')} ms/s; frame gap {f(r.get('presented_gap_ms'))} ms {more} |")
     lines += ["", "| SwiftUI transcript while a reply streams | Main thread ms/s | ms per delta | Gap between refreshes, p50 / p95 / max ms |", "|---|---:|---:|---:|"]
     for name, r in s.get("chat_stream", {}).items():
@@ -190,7 +190,7 @@ def main():
         ("refused" in result["refused"], "the relay did not refuse a program at another path"),
         (s.get("relay", {}).get("reply") is True, "no reply came through the relay"),
         (s.get("typing", {}).get("answered", 0) >= 140, "typed keys went missing"),
-        (s.get("flood", {}).get("mb_per_s", 0) > 1, "the flood did not arrive"),
+        (s.get("flood", {}).get("mb", 0) >= 40, "the flood did not arrive whole"),
     ] if not ok]
     if wrong:
         sys.exit("ci-check: " + "; ".join(wrong))

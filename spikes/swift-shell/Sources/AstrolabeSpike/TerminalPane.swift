@@ -24,7 +24,6 @@ struct FrameLog {
     var echoMs: [Double] = []
     var keyMs: [Double] = []
     var resizes = 0
-    var bytes = 0
 }
 
 /// One herdr-core terminal in an AppKit scroll view: the system does the scrollbar, momentum
@@ -133,6 +132,7 @@ final class GridView: NSView, @preconcurrency NSTextInputClient {
     var log = FrameLog()
     private var waitingKeys: [Double] = []
     private let echo = EchoClock()
+    var parsed: Int { echo.total }
 
     init(core: HcClient) {
         self.core = core
@@ -337,7 +337,6 @@ final class GridView: NSView, @preconcurrency NSTextInputClient {
             log.starts.append(began)
             log.mainMs.append((lastDraw - began) * 1000)
             log.waitMs.append(waited * 1000)
-            log.bytes += echo.drain()
             if let echoed { for key in keys { log.echoMs.append((echoed - key) * 1000) } }
             for key in keys { log.keyMs.append((lastDraw - key) * 1000) }
         }
@@ -494,5 +493,6 @@ final class EchoClock: @unchecked Sendable {
         }
     }
     func take() -> Double? { lock.withLock { defer { at = nil }; return at } }
-    func drain() -> Int { lock.withLock { defer { bytes = 0 }; return bytes } }
+    /// Bytes parsed since the terminal opened.
+    var total: Int { lock.withLock { bytes } }
 }

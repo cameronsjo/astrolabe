@@ -69,6 +69,9 @@ private func shared(_ p: UnsafeMutableRawPointer?) -> Shared { Unmanaged<Shared>
 /// thread, under one lock. It draws nothing and owns no PTY: herdr-core does.
 public final class Terminal: @unchecked Sendable {
     private let lock = NSLock()
+    /// Held while waiting for `lock`. An unlock followed at once by a lock wins every time, so
+    /// without a queue the reader thread kept a frame waiting for as long as output kept coming.
+    private let queue = NSLock()
     private var term: GhosttyTerminal?
     private var state: GhosttyRenderState?
     private var rowIterator: GhosttyRenderStateRowIterator?
@@ -155,7 +158,9 @@ public final class Terminal: @unchecked Sendable {
     }
 
     private func locked<T>(_ body: () -> T) -> T {
+        queue.lock()
         lock.lock()
+        queue.unlock()
         defer { lock.unlock() }
         return body()
     }
