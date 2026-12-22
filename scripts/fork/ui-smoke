@@ -271,6 +271,7 @@ step plan-review-note - key Return
 step plan-review-sent - click 960 780
 grep -q '"quote":"Add a retry count.*"text":"once is enough"\|"text":"once is enough".*"quote":"Add a retry count' "$review/retry-plan/response.json" 2>/dev/null \
   || { failed=$((failed + 1)); printf 'check plan-review-sent\tfailed\t\n' >>"$out/steps.tsv"; echo "the plan's answer was not written: $(cat "$review/retry-plan/response.json" 2>&1)" >&2; }
+step plan-source - click 1222 97
 # The session revises: a second version is raised and the first removed. The old plan's strip offers
 # the new one, which opens in the same tab with its changes.
 python3 "$fixtures/review.py" "$review" "$beta/plan.md" --revise

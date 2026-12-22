@@ -7,8 +7,8 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { reviewItems, reviewFile, reviewAnswer, terminals, appHome, readTextFile, writeTextFile } from "herdr";
-import { answerFields, canAnswer, reviewStrip, isWaiting, visible, noteFate, noteFates, wholeText, foldSame, NOTES_MAX, NOTE_MAX } from "./plan.js";
-import { readFileOf, parseRead, withRead, readText, previousRead, compare, changeLines, newerPlan } from "./versions.js";
+import { answerFields, canAnswer, reviewStrip, isWaiting, visible, noteFate, noteFates, foldSame, NOTES_MAX, NOTE_MAX } from "./plan.js";
+import { readFileOf, parseRead, withRead, readText, previousRead, compare, changeLines, newerPlan, TEXT_MAX } from "./versions.js";
 import { TEXT, RADIUS, STATE, brighten, liftText, sink, dim, dimMore } from "./tokens.js";
 
 // How often the item's state is read: as often as Needs you reads it.
@@ -31,7 +31,7 @@ export class Review {
     this.carried = carried; this.stopped = false;
     this.before = null; this.diff = null; this.showing = false; // the plan read before, and the Changes view
     this.next = null; // a newer plan that waits
-    this.notes = []; this.pin = null; this.saved = new Set(); this.dropped = new Set(); this.sent = 0; this.busy = false; this.reads = 0;
+    this.notes = []; this.pin = null; this.wrote = ""; this.saved = new Set(); this.dropped = new Set(); this.sent = 0; this.busy = false; this.reads = 0;
     this.input = InputState.new({ placeholder: "Add a note" });
     this.input.on("submit", (_e, cx) => this.add(cx));
     this.input.on("change", (_e, cx) => cx.notify()); // the buttons count what is typed
@@ -120,16 +120,15 @@ export class Review {
     }
   }
 
-  drawn(text) { return this.view.asDrawn(wholeText(text)); }
-
   // The plan to compare with. The Changes view's lines and the old notes' fates are worked out once.
   setBefore(before) {
-    this.before = before;
     if (!before) return;
-    const now = this.drawn(this.text);
-    this.diff = compare(this.drawn(before.text), now);
-    this.fates = noteFates(before.notes, now);
-    this.lines = changeLines(foldSame(this.diff.rows), ROWS_MAX);
+    // Longer than what is kept as read: comparing it could run past the step's time.
+    if (this.text.length > TEXT_MAX) { this.before = before; this.diff = { tooBig: true, changes: 0, ranges: [] }; return; }
+    const now = this.view.asDrawn(this.text);
+    const diff = compare(this.view.asDrawn(before.text), now), fates = noteFates(before.notes, now);
+    const lines = changeLines(foldSame(diff.rows), ROWS_MAX);
+    Object.assign(this, { before, diff, fates, lines }); // together: a step cut off midway leaves none
   }
 
   // The newer plan, in this tab. It is read before the tab leaves this one, so a plan that can't be
@@ -137,6 +136,7 @@ export class Review {
   showNext(cx) {
     const n = this.next;
     if (!n || this.busy) return;
+    this.gather(); // what the other pane on this item just added comes along too
     this.busy = true;
     cx.spawn(async (cx) => {
       try {
@@ -157,29 +157,34 @@ export class Review {
   draft() {
     let d = null;
     try { d = JSON.parse(localStorage.getItem(this.draftKey()) ?? "null"); } catch { return null; } // one that doesn't read says nothing
-    return { notes: (Array.isArray(d?.notes) ? d.notes : []).filter((n) => typeof n?.text === "string"), typed: typeof d?.typed === "string" ? d.typed : "" };
+    const pin = typeof d?.pin?.text === "string" ? { text: d.pin.text, range: Number.isInteger(d.pin.range?.start) && Number.isInteger(d.pin.range?.end) ? d.pin.range : null } : null;
+    return { pin, notes: (Array.isArray(d?.notes) ? d.notes : []).filter((n) => typeof n?.text === "string"), typed: typeof d?.typed === "string" ? d.typed : "" };
   }
   // Takes in what another pane added or took out since this one last looked; whether it did.
   gather() {
-    const kept = this.draft()?.notes;
+    const d = this.draft(), kept = d?.notes;
     if (!kept) return false;
+    // The words both panes had in the box were added, sent or cleared there.
+    const used = Boolean(this.wrote) && !d.typed && this.input.value() === this.wrote;
+    if (used) { this.wrote = ""; this.pin = null; this.input.set_value(""); }
     const there = new Set(kept.map(noteKey)), had = new Set(this.notes.map(noteKey));
     const still = this.notes.filter((n) => there.has(noteKey(n)) || !this.saved.has(noteKey(n)));
     const more = kept.filter((n) => !had.has(noteKey(n)) && !this.dropped.has(noteKey(n)));
-    const changed = more.length > 0 || still.length < this.notes.length;
-    if (changed) this.notes = [...still, ...more];
+    const moved = more.length > 0 || still.length < this.notes.length;
+    if (moved) this.notes = [...still, ...more];
     this.saved = there;
-    return changed;
+    return moved || used;
   }
   restore() {
     this.gather();
-    this.wrote = this.draft()?.typed ?? "";
-    if (this.wrote) this.input.set_value(this.wrote);
+    const d = this.draft();
+    this.wrote = d?.typed ?? "";
+    if (this.wrote) { this.input.set_value(this.wrote); this.pin = d.pin; }
     if (!this.carried.length) return;
     // A carried note keeps its quote; its words are marked again where they still read the same, and
     // a note whose words are gone says so. Past NOTES_MAX they all stay, and the answer says there are
     // too many.
-    const drawn = this.drawn(this.text), had = new Set(this.notes.map(noteKey));
+    const drawn = this.view.asDrawn(this.text), had = new Set(this.notes.map(noteKey));
     for (const n of this.carried) {
       if (had.has(noteKey(n))) continue;
       const found = n.quote ? drawn.indexOf(n.quote) : -1;
@@ -194,11 +199,11 @@ export class Review {
     if (this.sha === null) return;
     this.gather();
     // Words another pane left in its box stay, unless this one has its own.
-    const mine = this.input.value(), kept = this.draft()?.typed ?? "";
+    const mine = this.input.value(), d = this.draft(), kept = d?.typed ?? "";
     const typed = mine.trim() || kept === this.wrote ? mine : kept;
     if (typed === mine) this.wrote = mine;
     try {
-      if (this.notes.length || typed.trim()) localStorage.setItem(this.draftKey(), JSON.stringify({ notes: this.notes, typed }));
+      if (this.notes.length || typed.trim()) localStorage.setItem(this.draftKey(), JSON.stringify({ notes: this.notes, typed, pin: !typed.trim() ? null : typed === mine ? this.pin : d.pin }));
       else localStorage.removeItem(this.draftKey());
       this.saved = new Set(this.notes.map(noteKey)); this.dropped.clear();
     } catch { /* storage is a convenience */ }
@@ -206,7 +211,8 @@ export class Review {
 
   // The words the next note goes on: the last ones highlighted. Any press outside the text, the
   // note box's too, clears the highlight itself, so they are held here until the note is added.
-  selected(s) { if (s?.text) this.pin = { text: s.text, range: s.range ?? null }; }
+  // A place in the Source view isn't the same place in Read, so only the words count from there.
+  selected(s) { if (s?.text) this.pin = { text: s.text, range: this.view.mode === "Source" ? null : s.range ?? null }; }
   unpin(cx) { this.pin = null; this.view.selection = null; cx.notify(); }
 
   // What is in the box as a note, on the pinned words if there are any; null when empty.
@@ -289,6 +295,7 @@ export class Review {
   // Marks what changed since the plan read before, the words each note is pinned to and the next
   // one's, and goes to the note just asked for.
   mark(text, t) {
+    if (this.view.mode === "Source") return text;
     for (const r of this.diff?.ranges ?? []) text = text.highlight_range(r.start, r.end, t.done + "26");
     if (this.pin?.range && !this.view.selection) text = text.highlight_range(this.pin.range.start, this.pin.range.end, t.accent + "40");
     for (const n of this.notes) if (Number.isInteger(n.range?.start) && Number.isInteger(n.range?.end)) text = text.highlight_range(n.range.start, n.range.end, t.accent + "30");
@@ -296,6 +303,7 @@ export class Review {
   }
 
   jumpTo(note, cx) {
+    this.view.setMode("Read", cx);
     this.showing = false;
     this.jump = { offset: note.range.start, request: (this.jump?.request ?? 0) + 1 };
     cx.notify();

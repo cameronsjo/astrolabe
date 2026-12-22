@@ -230,9 +230,11 @@ fn review(cx: &mut TestAppContext, extra: &str) -> String {
 #[gpui::test]
 fn the_doc_pane_answers_a_review_item(cx: &mut TestAppContext) {
     let tree = review(cx, "");
-    for want in ["\"doc-review\"", "Waiting for your answer", "just now", "doc-review-foot", "doc-note-on", "doc-review-back", "\"Keep planning\"", "doc-review-go", "\"Approve\""] {
+    for want in ["\"doc-review\"", "Waiting for your answer", "just now", "doc-review-foot", "doc-note-on", "doc-review-back", "\"Keep planning\"", "doc-review-go", "\"Approve\"", "doc-mode-Read", "doc-mode-Source"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
+    let source = review(cx, "this.setMode('Source', { notify() {} });");
+    assert!(source.contains("doc-text") && source.contains("doc-review-go"), "{source}");
     for gone in ["doc-foot", "doc-send", "\"Approve plan\"", "doc-mode-Edit", "doc-note-0"] {
         assert!(!tree.contains(gone), "{gone}: {tree}");
     }

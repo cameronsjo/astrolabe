@@ -57,7 +57,7 @@ async function open({ state = "open", kind = "plan", terminals = LIVE, store = n
   const tasks: Promise<any>[] = [];
   const cx: any = { notify() {}, timer: { every() {} }, spawn: (f: any) => { tasks.push(f(cx)); }, write_to_clipboard: (v: string) => { world.clip = v; } };
   const settle = async () => { while (tasks.length) await tasks.shift(); };
-  const view: any = { file: `/r/${id}/plan.md`, asDrawn: (s: string) => s, showReview: (...a: any[]) => { world.shown = a; }, selection: null, status: null, layout: "medium", button: (_t: any, id: string, text: string, _p: boolean, enabled: boolean, go: any) => { const b = el().id(id).child(text); return enabled ? b.on_click((_e: any, cx: any) => go(cx)) : b; } };
+  const view: any = { file: `/r/${id}/plan.md`, asDrawn: (s: string) => s, setMode() {}, showReview: (...a: any[]) => { world.shown = a; }, selection: null, status: null, layout: "medium", button: (_t: any, id: string, text: string, _p: boolean, enabled: boolean, go: any) => { const b = el().id(id).child(text); return enabled ? b.on_click((_e: any, cx: any) => go(cx)) : b; } };
   const review = new Review(view, { dir: "/r", id }, `/r/${id}/plan.md`, carried);
   await review.read(cx);
   review.start(cx);
@@ -227,6 +227,18 @@ test("doc review: everything the answer covers is drawn, front matter and commen
     expect(wholeText(code)).toBe(code);
     expect(wholeText(`${code}\n[a]: b`)).toBe(`${code}\n\\[a]: b`);
   }
+  // Deeper than its list item it is code already, so it opens nothing; under HTML a fence needs a gap.
+  expect(wholeText("    ```\n\n[a]: b")).toBe("    ```\n\n\\[a]: b");
+  expect(wholeText("1. Go\n    ```sh\n    [a]: b\n    ```\n[a]: b")).toBe("1. Go\n    ```sh\n    [a]: b\n    ```\n\\[a]: b");
+  expect(wholeText("<br>\n```\n\n[a]: b\n```")).toBe("<br>\n\n```\n\n[a]: b\n```");
+  expect(wholeText("Set:\n\n    [a]: b")).toBe("Set:\n\n    [a]: b");
+  // Text after an opening $$ is dropped as a math name.
+  expect(wholeText("$$ E = m\nn $$\n- $$$ Paid")).toBe("\\$\\$ E = m\nn $$\n- \\$\\$\\$ Paid");
+  // Each table has its own columns, and a list after one isn't its row.
+  expect(wholeText("> a | b | c\n> --|--|--\n>\n> a | b\n> --|--\n> 1 | 2 | 3")).toBe("> a | b | c\n> --|--|--\n>\n> a | b\n> --|--\n> 1 | 2 \\| 3");
+  expect(wholeText("| a |\n|---|\n- run `ps | grep x`")).toBe("| a |\n|---|\n- run `ps | grep x`");
+  // Source: every character, in one block nothing inside can close.
+  expect(plan.sourceText("---\na: b\n---\n````\n[x]: y")).toBe("`````\n---\na: b\n---\n````\n[x]: y\n`````");
   expect(wholeText("> ```\n[a]: b")).toBe("> ```\n\\[a]: b");
   expect(wholeText("- ```\n  x\n[a]: b")).toBe("- ```\n  x\n\\[a]: b");
 });
@@ -252,6 +264,14 @@ test("doc review: two panes on one item keep each other's notes, and words typed
   a.box.text = "typed, and more";
   await a.settle();
   expect(a.box.text).toBe("typed, and more");
+  // Words both panes hold in the box go from both once one adds them, and keep what they are on.
+  const both = new Map<string, string>(), c = await open({ store: both });
+  c.type("draft", "three times"); c.review.keep();
+  const e = await open({ store: both }), f = await open({ store: both });
+  expect(e.review.all()).toEqual([{ quote: "three times", text: "draft", range: { start: 8, end: 20 } }]);
+  e.review.add(e.cx);
+  f.review.poll(f.cx); await f.settle();
+  expect([f.box.text, f.review.all().map((n: any) => n.text)]).toEqual(["", ["draft"]]);
   // Answered from the card instead: these notes went nowhere, and the pane says so.
   b.type("late"); b.review.add(b.cx);
   expect(b.review.notes.map((n: any) => n.text)).toEqual(["late"]); // the sent ones are gone here too
@@ -380,7 +400,7 @@ test("doc versions: a quote is found again past the markdown that doesn't draw",
   const text = "1. Wrap `write_state` in a **retry** loop.\n2. See [the log](https://x.test/a).\n";
   for (const quote of ["Wrap write_state in a retry loop.", "See the log", "retry loop.\nSee the log"]) expect(`${quote}: ${noteFate({ quote }, text)}`).toBe(`${quote}: still there`);
   expect(noteFate({ quote: "three times" }, text)).toBe("changed");
-  for (const [quote, drawn] of [["list ls", "| Do | How |\n|---|---|\n| list | ls |"], ["a & b", "a &amp; b"], ["foo.bar", "foo\\.bar"], ["one\ntwo", "> one\n> two"]])
+  for (const [quote, drawn] of [["How\nlist", "| Do | How |\n|---|---|\n| list | ls |"], ["list ls", "| Do | How |\n|---|---|\n| list | ls |"], ["a & b", "a &amp; b"], ["foo.bar", "foo\\.bar"], ["one\ntwo", "> one\n> two"]])
     expect(`${quote}: ${noteFate({ quote }, drawn)}`).toBe(`${quote}: still there`);
 });
 
