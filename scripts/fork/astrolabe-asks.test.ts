@@ -648,8 +648,16 @@ test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait,
   expect(runs.pop()).toEqual(["astrolabe-asks.show", {}]);
   expect(toasts).toEqual([]);
   c.reviews = [];
-  // No Asks on this layout: its rows aren't counted, and nothing needs you.
+  // The same item on a layout without Asks: its badge counts it, so the jump opens the needs-you pane.
+  const opened: unknown[] = [];
+  c.openPane = (cx: unknown) => opened.push(cx);
   tree = { id: "root", children: [] };
+  c.reviews = [{ dir: "/r", id: "a", state: "open", kind: "plan", urgency: "fyi", title: "A" }];
+  c.jumpToOldest({ timer: { after() {} } });
+  expect(opened.length).toBe(1);
+  expect(toasts).toEqual([]);
+  c.reviews = [];
+  // No Asks on this layout: its rows aren't counted, and nothing needs you.
   c.jumpToOldest({ timer: { after() {} } });
   expect(runs.length).toBe(1);
   expect(toasts).toEqual([{ title: "Needs you", body: "Nothing needs you.", level: "info" }]);

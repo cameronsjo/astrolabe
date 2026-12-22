@@ -320,10 +320,10 @@ export default class Asks extends View {
       const urgent = apr > 0 || relay.unreadable;
       const away = changes > 0 && !urgent ? `${changes} ${changes === 1 ? "change" : "changes"} while away` : "";
       // The row is narrow and cuts its end, so what is listed but not counted goes before a note that
-      // can wait; the tooltip has it all.
+      // can wait; the tooltip has every note.
       const said = (urgent ? [why, rest] : [rest, away || why]).filter(Boolean).join(", ");
       const words = said ? `· ${said}` : "";
-      styled = row.when(said !== "", (el) => el.tooltip(`Needs you: ${said}`)).bg(open ? t.selected ?? t.hover : t.accent + "14").border_1().border_color(t.accent + "40")
+      styled = row.when(said !== "", (el) => el.tooltip(`Needs you: ${[why, rest, away].filter(Boolean).join(", ")}`)).bg(open ? t.selected ?? t.hover : t.accent + "14").border_1().border_color(t.accent + "40")
         .child(dot(n > 0))
         .child(div().flex_none().font_medium().text_color(t.foreground).child("Needs you"))
         .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.muted).child(words));

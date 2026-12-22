@@ -788,7 +788,7 @@ Changed 2026-12-22 (Cameron: Needs you should mean a session is waiting on me): 
 
 - **Count.** `countRows` and `inboxCount` take `arrange`'s blocking rows: relay approvals and forms, waiting agents, review items raised as `blocking` and questions their asker needs now. Ready PRs, staged scripts, held launches, other review items and other desk questions stay in the panel but leave the sidebar row's, rail's, tab bar's and Dock badge's number. This replaces the "forgectl rows" part of **One count** below.
 - **Words.** With nothing stopped, the row is quiet and says `10 to look at` (`restLine`), not `all clear`; an approval goes before it and any other note after it (`10 to look at, 3 changes while away`), with the whole text in the row's tooltip. The panel's heading still says `1 blocking · 3 for you`, so it holds more than the count.
-- **Jump.** `astrolabe-needs-you.oldest-ask` goes to a stopped item first; with none, it opens the panel when that lists any row, counted or not (`listed` in shared `astrolabe.asks`).
+- **Jump.** `astrolabe-needs-you.oldest-ask` goes to a stopped item first; with none, it opens the panel when that lists a row above the folded line, counted or not (`listed` in shared `astrolabe.asks`).
 - **Without Asks.** A layout with no Asks row or dock has nowhere to say `to look at`, so there every open review item still counts.
 - **Pairs with** the `herdr.attention` label (`docs/fork/attention.md`), which cadence's herdr-bridge sets when a Claude turn ends in a question.
 
