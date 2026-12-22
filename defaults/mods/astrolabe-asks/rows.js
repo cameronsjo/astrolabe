@@ -4,7 +4,8 @@
 //
 // The panel is the one attention inbox (Linear CAM-2797): the relay's approvals and forms, the
 // agents waiting on a prompt (as the background needs-you copy counted them), ready PRs, staged
-// scripts and desk asks. Its count is inboxCount, and the needs-you copy's pendingCount, which
+// scripts and desk asks. Its count is inboxCount, only what something is stopped on (never a ready
+// PR or a staged script), and the needs-you copy's pendingCount, which
 // the tab bar, the Dock badge and the sidebar draw, is the same sum over the same lists.
 // forgectl's own blocked-worker rows are left out: the agents list already names those.
 
@@ -181,8 +182,9 @@ export function complete(data) {
 // forgectl's rows in the order they matter: `blocking` (a question its asker needs now), `yours`
 // (the rest), each oldest first, and `later`, which folds into one line and counts nowhere: what
 // its asker called optional or coming up, and a script or question older than OLD_MS. A question
-// needed now and held launches never fold, however old: something is stopped on them. Nor does a
-// ready PR: its `at` is when forgectl last swept, never how long the PR has waited.
+// needed now never folds, however old: something is stopped on it. Held launches don't either: no
+// worker starts until they are released, though no session waits on them, so they don't count. Nor
+// does a ready PR: its `at` is when forgectl last swept, never how long the PR has waited.
 // debt: a snoozed question's `at` is when it was asked, so one snoozed past OLD_MS comes back
 // folded; measure from the snooze once forgectl sends it (cameronsjo/forgectl#1765).
 const NEVER_OLD = new Set(["drain", "pr"]);
@@ -200,10 +202,22 @@ export function arrange(rows, now = Date.now()) {
   return out;
 }
 
-// How many of forgectl's rows count as waiting on the person: all but the folded ones.
+// How many of forgectl's rows count in "Needs you": only what something is stopped on (Cameron,
+// 2026-12-22: the number means a session is waiting on me now). The rest are listed, not counted.
 export function countRows(raw, now = Date.now()) {
+  return arrange(asksFrom(raw), now).blocking.length;
+}
+
+// How many of forgectl's rows the panel lists above its folded line, counted or not: the jump
+// opens the panel for any of them.
+export function listedRows(raw, now = Date.now()) {
   const { blocking, yours } = arrange(asksFrom(raw), now);
   return blocking.length + yours.length;
+}
+
+// The sidebar row's words for what is listed but not counted: "10 to look at", or "" for none.
+export function restLine(n) {
+  return n > 0 ? `${n} to look at` : "";
 }
 
 // The folded line: "9 can wait, 3 are over 2 weeks old".
@@ -644,14 +658,14 @@ export function ageLabel(ms) {
   return h < 48 ? `${h} h` : `${Math.floor(h / 24)} d`;
 }
 
-// The one count (CAM-2797): every approval, form, waiting agent and forgectl row the inbox
-// lists (`rows`: none of the folded ones), plus one for a relay file that won't parse (something may be waiting in it). The
+// The one count (CAM-2797): every approval, form, waiting agent, blocking review item and forgectl
+// row something is stopped on (`rows`: `arrange`'s blocking ones), plus one for a relay file that won't parse (something may be waiting in it). The
 // needs-you copy's pendingCount is the same sum, so every surface shows this number.
 export function inboxCount(relay, waiting, rows, reviews = []) {
-  return relayCount(relay) + (Array.isArray(waiting) ? waiting.length : 0) + (Array.isArray(rows) ? rows.length : 0) + openReviews(reviews).length;
+  return relayCount(relay) + (Array.isArray(waiting) ? waiting.length : 0) + (Array.isArray(rows) ? rows.length : 0) + openReviews(reviews).filter((r) => r.blocking).length;
 }
 
-// The heading's words after "Needs you": "1 blocking · 3 for you".
+// The panel heading's words after "Needs you": "1 blocking · 3 for you". `n`: everything listed above the folded line.
 export function inboxLine(n, blocking) {
   const b = Math.min(n, Math.max(0, blocking));
   return [b ? `${b} blocking` : "", n - b ? `${n - b} for you` : ""].filter(Boolean).join(" · ") || "nothing waiting";

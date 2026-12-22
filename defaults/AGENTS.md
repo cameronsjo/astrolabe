@@ -1292,8 +1292,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `astrolabe-needs-you.oldest-ask`, in the palette as "Go to the oldest ask"
   and on `cmd-shift-j` (macOS) / `ctrl-shift-j` in a new `keys.json` or one still unedited
   since a release (`src/keys.rs` upgrades only those), opens the Asks panel (or, on a layout
-  without the Asks row, the needs-you pane) while a relay approval waits, else focuses
-  the blocked agent waiting longest, or toasts "Nothing needs you."; it only moves focus and
+  without the Asks row, the needs-you pane) while a relay approval or a blocking review item waits,
+  else focuses the blocked agent waiting longest, else opens it when it lists a row above the folded line, or toasts
+  "Nothing needs you."; it only moves focus and
   approves nothing, but on a terminal showing a permission prompt the next Enter answers that
   prompt), `outside-agents` (see below), `astrolabe-cost` (cost and limits, below),
   and `astrolabe-projects` (reads `<app home>/astrolabe/projects.json`, the projects the
@@ -1337,8 +1338,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   publishes the rows and their `count` as shared `astrolabe.asks`; `astrolabe-asks.open` opens
   or closes the Asks panel, titled Needs you, the same as a click on the sidebar's Needs you row; `astrolabe-asks.refresh` polls now; it
   also keeps the Since you left recap in shared `astrolabe.recap`. What something is stopped on is
-  listed first; optional questions, and scripts and questions over two weeks old, fold into one line that `count`
-  leaves out. Once an hour it runs `forgectl desk tidy`, which withdraws questions whose pull requests merged. It also lists the review items a session raised in
+  listed first, and `count` is those rows alone; `listed` adds the other rows shown (ready PRs, staged
+  scripts, held launches, questions for later). Optional questions, and scripts and questions over two
+  weeks old, fold into one line that neither number holds. Once an hour it runs `forgectl desk tidy`,
+  which withdraws questions whose pull requests merged. It also lists the review items a session raised in
   the folder its terminal's `review_dir` label names (docs/fork/review-items.md in the source):
   Approve, Resume and Clear write that item's answer file with `reviewAnswer`. A desk question
   opens in its row, and Send, Done and Snooze answer it through `askAnswer`, which no other mod

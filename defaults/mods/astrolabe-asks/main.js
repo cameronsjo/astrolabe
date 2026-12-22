@@ -24,7 +24,7 @@ import { View, div } from "gpui-kit";
 import { approvalCard } from "herdr-native";
 import { v_flex, h_flex, InputState, Input, ScrollHandle, TextView } from "gpui-base";
 import { agents, askAnswer, askAnswerReady, checking, closeOverlay, exec, layout, nextCommand, notify, openOverlay, panes, props, reviewAnswer, reviewFile, run, settings, setShared, shared, spaces, theme, window } from "herdr";
-import { arrange, countRows, laterLine, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, snapshot, recapLines, recapLine, awayLabel, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine, ageLabel, agentName, askView, askLinkConfirm, typedAnswer, answerHint, answerResult, tidied, clean, reviewRows, openReviews, changedReviews, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
+import { arrange, countRows, listedRows, restLine, laterLine, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, snapshot, recapLines, recapLine, awayLabel, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, waitingRows, inboxCount, inboxLine, ageLabel, agentName, askView, askLinkConfirm, typedAnswer, answerHint, answerResult, tidied, clean, reviewRows, openReviews, changedReviews, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 import { TEXT, RADIUS, rise, riseSoon, lift, sink, liftText, brighten, dimMore } from "./tokens.js";
 
@@ -200,13 +200,13 @@ export default class Asks extends View {
     this.polling = true;
     const was = shared(ASKS);
     // A failed poll keeps the rows it last read and says why; it never empties the list.
-    // `count`: the rows the panel lists above its folded line, which the needs-you copy adds to the one count (CAM-2797).
-    const failed = (failure) => { const raw = Array.isArray(was?.raw) ? was.raw : []; return { at: Date.now(), raw, count: countRows(raw), sources: null, failure }; };
+    // `count`: the rows something is stopped on, which the needs-you copy adds to the one count (CAM-2797).
+    const failed = (failure) => { const raw = Array.isArray(was?.raw) ? was.raw : []; return { at: Date.now(), raw, count: countRows(raw), listed: listedRows(raw), sources: null, failure }; };
     let next;
     try {
       const r = await exec("forgectl", ["attention", "list", "--json"], { timeout: FORGECTL_TIMEOUT_MS });
       const parsed = r.code === 0 ? parseAttention(r.stdout) : null;
-      next = parsed ? { at: Date.now(), raw: parsed.raw, count: countRows(parsed.raw), sources: parsed.sources, failure: null } : failed(r.code === 0 ? "its answer could not be read" : `it exited ${r.code}`);
+      next = parsed ? { at: Date.now(), raw: parsed.raw, count: countRows(parsed.raw), listed: listedRows(parsed.raw), sources: parsed.sources, failure: null } : failed(r.code === 0 ? "its answer could not be read" : `it exited ${r.code}`);
     } catch {
       next = failed("forgectl is not installed or did not answer");
     } finally {
@@ -269,20 +269,21 @@ export default class Asks extends View {
     const state = shared(RELAY);
     const relay = relayAsks(state);
     const waiting = waitingRows(state, spaces());
-    // The folded rows are listed under the rest and counted nowhere.
+    // Only the blocking rows count; `yours`, reviews that block nothing and the folded rows are listed.
     const { blocking, yours, later } = arrange(asksFrom(data?.raw));
-    const rows = [...blocking, ...yours];
     const names = new Map(agents().map((a) => [a.address, agentName(a)]));
     const { sent, cleared } = this.answered();
     const reviews = reviewRows(shared(REVIEWS), names, Date.now(), sent, cleared);
-    return { data, relay, waiting, blocking, yours, later, reviews, n: inboxCount(relay, waiting, rows, reviews) };
+    return { data, relay, waiting, blocking, yours, later, reviews, n: inboxCount(relay, waiting, blocking, reviews), uncounted: yours.length + openReviews(reviews).filter((r) => !r.blocking).length };
   }
 
   // The sidebar's Needs you row (CAM-2797): a dot, "Needs you" and the one count; "· N changes
-  // while away" after an absence; "· all clear" with nothing waiting. On the rail, the count alone.
+  // while away" after an absence; "· 10 to look at", quiet, when only uncounted rows are listed;
+  // "· all clear" with nothing listed above the folded line. On the rail, the count alone.
   row(t) {
     const recap = shared(RECAP);
-    const { data, relay, n } = this.inbox();
+    const { data, relay, uncounted, n } = this.inbox();
+    const rest = restLine(uncounted);
     // Before the relay's file is first read, or while it won't parse, nothing says "all clear".
     const known = complete(data) && relay.read && !relay.unreadable;
     const fresh = recap && Date.now() - Number(recap.backAt) < RECAP_TTL_MS;
@@ -292,12 +293,12 @@ export default class Asks extends View {
     const open = Boolean(panelOpen(shared(OPEN)));
     const apr = relay.approvals.length;
     // The row's words beyond the count: an approval times out as a deny, so it is named.
-    const why = relay.unreadable ? "relay state unreadable" : apr > 0 ? `${apr} ${apr === 1 ? "approval" : "approvals"} waiting` : !relay.read ? "reading…" : !known && n > 0 ? "partly read" : "";
+    const why = relay.unreadable ? "relay state unreadable" : apr > 0 ? `${apr} ${apr === 1 ? "approval" : "approvals"} waiting` : !relay.read ? "reading…" : !known && n + uncounted > 0 ? "partly read" : "";
     const ink = t.accent_foreground ?? t.background;
     const pill = (el) => el.child(div().id("asks-count").flex_none().h(18).px(8).rounded(RADIUS.card).flex().items_center().bg(t.accent).text_color(ink).text_size(TEXT.meta).font_semibold().child(String(n)));
 
     if (narrow) {
-      const tip = `Needs you: ${n}${why ? `, ${why}` : known && n === 0 ? ", all clear" : ""}`;
+      const tip = `Needs you: ${[n, why, rest || (!why && known && n === 0 ? "all clear" : "")].filter((w) => w !== "").join(", ")}`;
       return h_flex().size_full().bg(t.chrome).items_center().justify_center().child(
         div().id("asks-rail").size(22).rounded(RADIUS.control).flex().items_center().justify_center().cursor_pointer()
           .bg(n > 0 ? t.accent : t.raised).text_color(n > 0 ? ink : t.dim).text_size(TEXT.meta).font_semibold()
@@ -317,8 +318,12 @@ export default class Asks extends View {
       // Something waits, or changed while away: the mock's gold-edged row with the count.
       // An approval or an unreadable relay file outranks the away note: either may time out as a deny.
       const urgent = apr > 0 || relay.unreadable;
-      const words = changes > 0 && !urgent ? `· ${changes} ${changes === 1 ? "change" : "changes"} while away` : why ? `· ${why}` : "";
-      styled = row.bg(open ? t.selected ?? t.hover : t.accent + "14").border_1().border_color(t.accent + "40")
+      const away = changes > 0 && !urgent ? `${changes} ${changes === 1 ? "change" : "changes"} while away` : "";
+      // The row is narrow and cuts its end, so what is listed but not counted goes before a note that
+      // can wait; the tooltip has the count and the notes in full.
+      const said = (urgent ? [why, rest] : [rest, away || why]).filter(Boolean).join(", ");
+      const words = said ? `· ${said}` : "";
+      styled = row.when(said !== "", (el) => el.tooltip(`Needs you: ${[n, why, rest, away].filter(Boolean).join(", ")}`)).bg(open ? t.selected ?? t.hover : t.accent + "14").border_1().border_color(t.accent + "40")
         .child(dot(n > 0))
         .child(div().flex_none().font_medium().text_color(t.foreground).child("Needs you"))
         .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.muted).child(words));
@@ -327,11 +332,11 @@ export default class Asks extends View {
       // No full read: never "all clear".
       styled = row.when(open, (el) => el.bg(t.hover)).child(dot(false))
         .child(div().flex_none().font_medium().text_color(t.foreground).child("Needs you"))
-        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.muted).child(why ? `· ${why}` : data && relay.read ? "· could not read" : "· reading…"));
+        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.muted).child(why ? `· ${[rest, why].filter(Boolean).join(", ")}` : data && relay.read ? "· could not read" : "· reading…"));
     } else {
       styled = row.when(open, (el) => el.bg(t.hover)).child(dot(false))
         .child(div().flex_none().font_medium().text_color(t.muted).child("Needs you"))
-        .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child("· all clear"));
+        .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(rest ? `· ${rest}` : "· all clear"));
     }
     return v_flex().size_full().bg(t.chrome).px(8).pb(8).justify_end().child(styled);
   }
@@ -547,7 +552,9 @@ export default class Asks extends View {
   // Close (the layout option hides it).
   panel(t, docked = false) {
     const recap = shared(RECAP);
-    const { data, relay, waiting, blocking, yours, later, reviews, n } = this.inbox();
+    const { data, relay, waiting, blocking, yours, later, reviews, n, uncounted } = this.inbox();
+    // Everything listed above the folded line; the sidebar's count is `n` alone.
+    const total = n + uncounted;
     const changed = changedReviews(reviews);
     // A recap past its age is not drawn, even before the background copy drops it.
     const fresh = recap && Date.now() - Number(recap.backAt) < RECAP_TTL_MS;
@@ -572,13 +579,13 @@ export default class Asks extends View {
       .on_click(() => this.closePanel()).child("✕");
     // The dock sits right of the sheet's 8 px margin, on the chrome; its own 8 px keeps it off the window's edge.
     const placed = (el) => (docked ? v_flex().id("asks-dock").size_full().min_w(0).pr(8).pb(8).child(el) : el);
-    // "Needs you  1 blocking · 3 for you": the two add up to the sidebar row's count.
+    // "Needs you  1 blocking · 3 for you": everything listed above the folded line.
     const header = (line) => h_flex().flex_none().items_center().gap(12)
       .child(div().flex_none().text_size(TEXT.title).font_semibold().child("Needs you"))
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).text_color(t.muted).child(line))
       .when(!docked, (el) => el.child(close));
 
-    if (n === 0 && later.length === 0 && lines.length === 0 && changed.length === 0 && known && relay.read) {
+    if (total === 0 && later.length === 0 && lines.length === 0 && changed.length === 0 && known && relay.read) {
       return placed(frame.gap(16)
         .child(header("nothing waiting"))
         .child(v_flex().flex_1().items_center().justify_center().gap(24)
@@ -591,7 +598,7 @@ export default class Asks extends View {
     // The relay's approvals and forms (an unanswered approval is a deny) and its unreadable-file line
     // are in the first part, so nothing that can time out sits below or folds.
     const open = openReviews(reviews);
-    const stopped = relayCount(relay) + waiting.length + open.filter((r) => r.blocking).length + blocking.length;
+    const stopped = n;
     const rowOf = (r) => ({ key: r.key, el: r.open?.kind === "ask" ? this.askEl(t, r, docked) : this.rowEl(t, r, docked) });
     const plain = (els) => els.map((el) => ({ el }));
     const section = (text) => div().flex_none().mt(8).text_size(TEXT.meta).text_color(t.muted).child(text);
@@ -614,11 +621,11 @@ export default class Asks extends View {
     this.askAt = this.asking ? list.findIndex((x) => x.key === this.asking.key) : -1;
 
     return placed(frame
-      .child(header((known && relay.read) || n > 0 ? inboxLine(n, stopped) : ""))
+      .child(header((known && relay.read) || total > 0 ? inboxLine(total, stopped) : ""))
       // The dock can be short: there the recap scrolls with the list, after the relay's approvals,
       // so a long recap can't squeeze an approval out of sight (an unseen approval times out as a deny).
       .when(!docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)))
-      .when(n === 0 && !(known && relay.read), (el) => el.child(div().flex_none().text_color(t.muted).child(data ? "The asks could not be read." : "Reading the asks…")))
+      .when(total === 0 && !(known && relay.read), (el) => el.child(div().flex_none().text_color(t.muted).child(data ? "The asks could not be read." : "Reading the asks…")))
       .when(!relay.read, (el) => el.child(div().id("asks-relay-reading").flex_none().text_size(TEXT.meta).text_color(t.muted).child("Reading the relay's approvals…")))
       // In the dock the list fills its block; in the panel it takes its rows' height and
       // scrolls once the panel reaches PANEL_H.

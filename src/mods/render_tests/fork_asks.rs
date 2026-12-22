@@ -118,9 +118,10 @@ fn the_dock_lists_the_asks_without_a_close(cx: &mut TestAppContext) {
 fn the_row_counts_the_asks(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, ROWS, astrolabe_layout);
-    assert!(row.contains("asks-row") && row.contains("\"Needs you\"") && row.contains("\"3\""), "{row}");
-    // The desk could not be read: the count shows, and the row says the list is partial.
-    assert!(row.contains("· partly read"), "{row}");
+    // A ready PR, a staged script and a held launch stop nothing: named in words, with no count.
+    // The desk could not be read, so the row also says the list is partial.
+    assert!(row.contains("asks-row") && row.contains("\"Needs you\"") && !row.contains("asks-count"), "{row}");
+    assert!(row.contains("· 3 to look at, partly read"), "{row}");
     let empty = format!("setShared('astrolabe.asks', {{ at: 1, raw: [], sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, failure: null }}); {NO_RELAY}");
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &empty, astrolabe_layout);
     assert!(row.contains("· all clear"), "{row}");
@@ -134,7 +135,13 @@ fn the_row_counts_the_asks(cx: &mut TestAppContext) {
     assert!(row.contains("· could not read") && !row.contains("all clear"), "{row}");
     let away = format!("{ROWS} {{ const b = Date.now(); setShared('astrolabe.recap', {{ leftAt: b - 2820000, backAt: b, lines: [{{ address: 't1' }}, {{ address: 't2' }}, {{ address: 't3' }}] }}); }}");
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &away, astrolabe_layout);
-    assert!(row.contains("· 3 changes while away"), "{row}");
+    assert!(row.contains("· 3 to look at, 3 changes while away"), "the uncounted rows stay named: {row}");
+    // A full read with only uncounted rows: named, no count, and never all clear. The rail says the same.
+    let full = ROWS.replace("desk: 'error'", "desk: 'ok'");
+    let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &full, astrolabe_layout);
+    assert!(row.contains("\"· 3 to look at\"") && !row.contains("all clear") && !row.contains("asks-count"), "{row}");
+    let (rail, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 44, &full, astrolabe_layout);
+    assert!(rail.contains("asks-rail") && rail.contains("3 to look at") && !rail.contains("all clear"), "{rail}");
     let (rail, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 44, ROWS, astrolabe_layout);
     assert!(rail.contains("asks-rail") && !rail.contains("asks-row"), "{rail}");
 }
@@ -305,7 +312,15 @@ fn the_panel_lists_waiting_agents_with_a_verb(cx: &mut TestAppContext) {
     }
     assert!(tree.find("asks-agent-0-p7") < tree.find("Pull request"), "agents come before forgectl's rows: {tree}");
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &setup, astrolabe_layout);
-    assert!(row.contains("\"4\""), "the row shows the same count: {row}");
+    assert!(row.contains("asks-count") && row.contains("\"1\""), "the row counts the waiting agent alone: {row}");
+    assert!(row.contains("3 to look at"), "the rest stay named beside a count: {row}");
+    // A review item that stops nothing, alone: named, not counted, listed, and never all clear.
+    let review = format!("setShared('astrolabe.asks', {{ at: 1, failure: null, sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, raw: [] }}); {NO_RELAY} \
+        setShared('astrolabe.reviews', {{ rows: [{{ dir: '/r', id: 'a', terminal: 't1', waiting: true, state: 'open', kind: 'plan', urgency: 'fyi', title: 'Read the retry plan', file: '/r/a.md', raisedMs: 1 }}] }});");
+    let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &review, astrolabe_layout);
+    assert!(row.contains("· 1 to look at") && !row.contains("all clear") && !row.contains("asks-count"), "{row}");
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &review, astrolabe_layout);
+    assert!(tree.contains("Read the retry plan") && !tree.contains("Nothing is waiting on you."), "{tree}");
 }
 
 /// The row counts relay approvals and forms, and a relay file that won't parse is never
