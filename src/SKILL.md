@@ -291,6 +291,10 @@ only when asked.
 The person's zoom and responsive size are `browser.zoom` and `browser.viewport`;
 your own `agent-browser set viewport` / `set device` work too, and the last one
 set wins.
+`herdr-app ls` reports `"visible": true | false` for each browser pane. Browsers
+with agent access stay live and draw fresh frames in background tabs. Hidden
+pages that cannot draw return an explicit error on screenshots and input instead
+of stale frames or blind events.
 
 ## Problems and safety
 
