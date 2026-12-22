@@ -191,3 +191,31 @@ test("doc review: a folder past the reader's cap isn't called gone", async () =>
   p.review.poll(p.cx); await p.settle();
   expect(p.strip()).toContain("No longer waiting");
 });
+
+test("doc review: everything the answer covers is drawn, front matter and comments too", () => {
+  const { wholeText } = plan;
+  expect(wholeText("---\ntitle: Plan\nsteps:\n  - drop the table\n---\n# Go\n")).toBe("```yaml\ntitle: Plan\nsteps:\n  - drop the table\n```\n\n# Go\n");
+  // A fence inside can't close it early.
+  expect(wholeText("---\n````\nx\n---\n").split("\n")[0]).toBe("`````yaml");
+  expect(wholeText("# Go\r\n\n---\nrest")).toBe("# Go\n\n---\nrest");
+  expect(wholeText("---\nno end")).toBe("---\nno end");
+  expect(wholeText("[//]: # (also push)\n[docs]: https://x.test\n")).toBe("\\[//]: # (also push)\n[docs]: https://x.test\n");
+});
+
+test("doc review: two panes on one item keep each other's notes, and words typed while sending stay", async () => {
+  const store = new Map<string, string>();
+  const a = await open({ store }), b = await open({ store });
+  a.type("mine"); a.review.add(a.cx);
+  b.review.keep(); // closes with nothing written
+  expect(store.size).toBe(1);
+  a.type("typed");
+  a.review.answer("approve", a.cx);
+  a.box.text = "typed, and more";
+  await a.settle();
+  expect(a.box.text).toBe("typed, and more");
+  // Answered from the card instead: these notes went nowhere, and the pane says so.
+  b.type("late"); b.world.rows[0].state = "answered";
+  b.review.poll(b.cx); await b.settle();
+  await b.press("doc-notes-copy");
+  expect(b.world.clip).toBe("late");
+});

@@ -17,7 +17,7 @@ import {
 } from "./doc.js";
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { toHtml } from "./html.js";
-import { reviewItemOf } from "./plan.js";
+import { reviewItemOf, wholeText } from "./plan.js";
 import { Review } from "./review.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
@@ -511,7 +511,7 @@ export default class Doc extends View {
       this.heads = isEpub(this.file) ? outline(this.view) : [];
       return;
     }
-    const read = forReading(withWikilinks(text));
+    const read = forReading(withWikilinks(this.review?.holds(this.file) ? wholeText(text) : text));
     this.props = read.props;
     const key = this.diagramKey();
     // An untrusted file: a word joiner between every `!` and `[`, so no image is drawn, and its

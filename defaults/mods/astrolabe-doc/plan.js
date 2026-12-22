@@ -18,6 +18,21 @@ export function reviewItemOf(p) {
   return { dir, id };
 }
 
+// An item's markdown with everything in it drawn, since an answer covers all of it. Front matter
+// (which Read turns into a few cut chips) becomes a code block, and so does a section between two
+// rules at the very top, which reads the same. A link definition used as a comment
+// (`[//]: # (text)`), which draws as nothing, becomes a line of text.
+export function wholeText(text) {
+  const all = text.replace(/\r\n?/g, "\n").split("\n");
+  const end = all[0] === "---" ? all.indexOf("---", 1) : -1;
+  if (end > 0) {
+    const inner = all.slice(1, end);
+    const fence = "`".repeat(Math.max(3, ...inner.map((l) => (/^\s*(`+)/.exec(l)?.[1].length ?? 0) + 1)));
+    all.splice(0, end + 1, `${fence}yaml`, ...inner, fence, "");
+  }
+  return all.map((l) => l.replace(/^( {0,3})\[(?=[^\]]*\]:\s*<?#)/, "$1\\[")).join("\n");
+}
+
 // Whether a live terminal on this computer still names the item's folder (its `review_dir`
 // label): only then does an answer reach anyone. As astrolabe-needs-you's reviewDirs.
 export function isWaiting(list, dir) {
@@ -39,7 +54,7 @@ export function reviewStrip(state, { minutes = 0, version = 1, changes = 0, note
       : { level: "wait", title: "Waiting for your answer", detail: waited(minutes) };
     case "answered": return { level: "sent", title: notes ? `${sent} · ${many(notes, "note")}` : sent, detail: "Claude hasn't picked it up yet." };
     case "delivered": return { level: "sent", title: notes ? `${sent} · ${many(notes, "note")}` : sent, detail: "Claude has it." };
-    case "superseded": return { level: "wait", title: "The file changed", detail: "You are reading the older text, so it can't be answered. Claude has to raise it again." };
+    case "superseded": return { level: "wait", title: "The file changed", detail: "This isn't the text Claude asked about, so it can't be answered. Claude has to raise it again." };
     case "orphaned": return { level: "ended", title: "Claude's session ended", detail: "Nothing can be sent." };
     case "expired": return { level: "ended", title: "Claude stopped waiting", detail: "To act on it, ask Claude in its terminal." };
     case "closed": return { level: "ended", title: "Cleared from Needs you", detail: null };

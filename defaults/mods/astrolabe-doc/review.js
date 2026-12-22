@@ -68,12 +68,15 @@ export class Review {
 
   // The item's text, read once: { text } to draw, or a throw saying why not.
   async read() {
-    if (this.text === null) {
-      const { text, sha } = await reviewFile(this.dir, this.id);
-      this.text = text; this.sha = sha;
-      this.restore();
-    }
-    return this.text;
+    if (this.text !== null) return this.text;
+    return this.reading ??= this.readOnce().finally(() => { this.reading = null; });
+  }
+
+  async readOnce() {
+    const { text, sha } = await reviewFile(this.dir, this.id);
+    this.text = text; this.sha = sha;
+    this.restore();
+    return text;
   }
 
   // ---- notes ----
@@ -83,6 +86,7 @@ export class Review {
   restore() {
     try {
       const d = JSON.parse(localStorage.getItem(this.draftKey()) ?? "null");
+      this.drafted = d !== null;
       if (Array.isArray(d?.notes)) this.notes = d.notes.filter((n) => typeof n?.text === "string").slice(0, NOTES_MAX);
       if (typeof d?.typed === "string" && d.typed) this.input.set_value(d.typed);
     } catch { /* a draft that doesn't read is no draft */ }
@@ -91,8 +95,9 @@ export class Review {
     if (this.sha === null) return;
     const typed = this.input.value();
     try {
-      if (this.notes.length || typed.trim()) localStorage.setItem(this.draftKey(), JSON.stringify({ notes: this.notes, typed }));
-      else localStorage.removeItem(this.draftKey());
+      if (this.notes.length || typed.trim()) { localStorage.setItem(this.draftKey(), JSON.stringify({ notes: this.notes, typed })); this.drafted = true; }
+      // Another pane on the item may have its own notes there: only what this one put or found goes.
+      else if (this.drafted) localStorage.removeItem(this.draftKey());
     } catch { /* storage is a convenience */ }
   }
 
@@ -141,7 +146,7 @@ export class Review {
 
   answer(choice, cx) {
     if (this.busy || this.sha === null || this.cut || !canAnswer(this.state)) return;
-    const notes = choice === "resume" ? [] : this.all();
+    const notes = choice === "resume" ? [] : this.all(), typed = this.input.value();
     const why = this.tooMuch(notes);
     if (why) { this.tell("error", why, cx); return; }
     const fields = choice === "resume" ? { choice } : answerFields(choice === "approve" && notes.length ? "approve_notes" : choice, notes);
@@ -153,7 +158,8 @@ export class Review {
       try {
         await reviewAnswer(this.dir, this.id, "response", fields, { waiting: isWaiting(terminals(), this.dir), sha: this.sha });
         this.state = "answered"; this.choice = choice; this.sent = notes.length;
-        this.notes = []; this.input.set_value(""); this.view.selection = null;
+        this.notes = []; this.view.selection = null;
+        if (this.input.value() === typed) this.input.set_value(""); // words typed while it was sent stay
         this.keep();
       } catch (e) {
         this.view.status = { level: "error", text: `Not sent: ${visible(String(e?.message ?? e)).slice(0, 200)}. Your notes are still here.` };
@@ -201,9 +207,9 @@ export class Review {
         .hover(liftText(t)).active(sink).on_click((_e, cx) => this.remove(i, cx)).child("✕")));
   }
 
-  noteList(t, open) {
+  noteList(t, open, notes = this.notes) {
     return v_flex().id("doc-notes").flex_none().max_h(this.view.layout === "narrow" ? 84 : 132).overflow_y_scrollbar()
-      .children(this.notes.map((n, i) => this.noteRow(t, n, i, open)));
+      .children(notes.map((n, i) => this.noteRow(t, n, i, open)));
   }
 
   // The one gold button: what lets Claude go on.
@@ -223,9 +229,10 @@ export class Review {
       .when(narrow, (b) => b.pt(12).px(12).pb(12)).when(!narrow, (b) => b.pt(12).mx(32).mb(16)).children(el);
     const say = (text) => div().text_size(TEXT.meta).text_color(t.dim).child(text);
     if (!canAnswer(this.state)) {
-      if (this.state === null || this.state === "answered" || !this.notes.length) return null;
-      const copy = (cx) => { cx.write_to_clipboard(this.notes.map((n) => (n.quote ? `> ${n.quote.replace(/\s+/g, " ")}\n\n${n.text}` : n.text)).join("\n\n")); this.tell("info", "Your notes are on the clipboard.", cx); };
-      return box([this.noteList(t, false), h_flex().gap(12).items_center().child(div().flex_1().min_w(0).child(say("These notes were not sent."))).child(this.view.button(t, "doc-notes-copy", "Copy notes", false, true, copy))]);
+      const left = this.all(); // the item was answered elsewhere, or ended first
+      if (this.state === null || !left.length) return null;
+      const copy = (cx) => { cx.write_to_clipboard(left.map((n) => (n.quote ? `> ${n.quote.replace(/\s+/g, " ")}\n\n${n.text}` : n.text)).join("\n\n")); this.tell("info", "Your notes are on the clipboard.", cx); };
+      return box([this.noteList(t, false, left), h_flex().gap(12).items_center().child(div().flex_1().min_w(0).child(say("These notes were not sent."))).child(this.view.button(t, "doc-notes-copy", "Copy notes", false, true, copy))]);
     }
     if (this.cut) return box([say("This is too long to show whole, so it can't be answered here. Answer in Claude's terminal.")]);
     const ready = !this.busy && this.sha !== null;
