@@ -27,13 +27,21 @@ Fork-only enhancements to the Astrolabe Timeline pane (`src/fork/session_timelin
    - Added `expanded: HashSet<usize>` and `filter: Filter` (`All`, `Human`, `Output`, `Errors`); filter pills appear when `entries.len() > 3`.
    - Collapsed `Ask` rows show up to 2 lines plus muted outcome subtitle (`N files · N commits · 4m` / `reply_summary` preview) and clickable `https://` chips.
    - Expanded `Ask` rows show `full_text`, `reply_summary`, touched file basenames (`MONO`), commit SHAs + subjects, clickable `https://` chips, and a `Copy` button using `ClipboardItem::new_string`.
-   - For non-Claude and `auto:` sources, writes `<app_dir>/astrolabe/recaps/<session_key>.digest.txt` atomically (`0o600` on Unix) so the mod never reads raw transcripts.
+   - For non-Claude and `auto:` sources, writes `<app_dir>/astrolabe/recaps/<session_key>.digest.txt` atomically (`0o700` dir, `0o600` file, `O_NOFOLLOW`, `create_new`, unique per-write temp name with `AtomicU64` sequence counter, `sync_all` before rename, and temp cleanup on error on Unix) so the mod never reads raw transcripts.
+   - Resolves `resolve_source` asynchronously on `background_executor` inside `TimelineView` (keyed by `(WindowId, String)`), so `Materializer::materialize` never blocks the UI thread with directory scans or `sessions.json` reads.
 
 4. **Mod wiring & multi-harness recap (`defaults/mods/astrolabe-timeline/timeline.js`, `main.js`)**
    - `sourceOf` resolves in order: `props.session`, `transcript_path` label, `astrolabe.session` label, `agy-id` label, `auto:<harness>:<cwd>`.
    - Empty-state blocker copy names all 5 harnesses and retains the Claude Code status-line hint.
    - Preserves `--fork-session` for Claude Code transcripts; pipes the bounded sanitized digest (`digestFile`) via `exec` `stdin` option to tool-less `claude -p --no-session-persistence --tools "" --strict-mcp-config --disallowedTools "mcp__*" -- <prompt>` for non-Claude and `auto:` sources.
    - Keeps `scripts/fork-mods.test.ts` green without modifying it (3 `readTextFile` calls, 1 `exec` call with `timeout: RECAP_TIMEOUT`, no `watchFolder` or `fs/promises`).
+
+## Review Hardening (Round 1)
+
+- Fixed `dual_hash32` byte-wrapping parity (`b.wrapping_add(0x9e)`) between Rust and JS and locked both sides to shared golden vectors (`auto_pi_29af9eeebc224c62`, `auto_claude_15f1b3789d93c16c`).
+- Moved `resolve_source` off the UI thread into `TimelineView`'s background task (retrying unresolved specs every 5s while shown, parked when idle) and keyed `VIEWS` by `(WindowId, String)`.
+- Hardened `write_digest_file` with `ensure_private_dir` (`0o700`, symlink-rejecting), `create_new(true)`, `O_NOFOLLOW`, monotonic `AtomicU64` temp names, `sync_all`, and error cleanup; added Unix mode/overwrite/symlink-target unit test.
+- Added `libc::O_NOFOLLOW` to `open_regular` on Unix, removed unused `Reader::source()`, capped `Reader::pending` at `MAX_PENDING` (256, FIFO eviction), counted visited year/month/day dirs in `find_auto_codex` (and bounded `sorted_subdirs_desc`), and added `\u00ad`, `\u061c`, and `\u2060-\u206f` to JS `HIDDEN_RE`, `sanitizeDigest`, and `plain`.
 
 ## Verification
 

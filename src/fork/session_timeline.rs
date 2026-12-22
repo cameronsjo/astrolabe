@@ -28,7 +28,7 @@
 //! removed and links are `https://` only, but a reader still shows them as
 //! plain text, never as markup or a command.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
@@ -66,6 +66,8 @@ pub const DIGEST_BYTES: usize = 48 * 1024;
 const MAX_KEY_CHARS: usize = 72;
 /// Maximum length of a raw relay session id.
 const MAX_RELAY_ID_CHARS: usize = 64;
+/// Most unmatched tool calls tracked while waiting for their results.
+const MAX_PENDING: usize = 256;
 /// How many first bytes identify a file across polls.
 const HEAD_BYTES: usize = 256;
 
@@ -285,7 +287,7 @@ pub struct Reader {
     behind: bool,
     /// The timeline changed since the last poll.
     dirty: bool,
-    pending: HashMap<String, Pending>,
+    pending: VecDeque<(String, Pending)>,
     /// Unique commit SHAs seen across the session.
     seen_commits: HashSet<String>,
     /// Unique file basenames seen across the session.
@@ -329,17 +331,13 @@ impl Reader {
             head: Vec::new(),
             behind: false,
             dirty: false,
-            pending: HashMap::new(),
+            pending: VecDeque::new(),
             seen_commits: HashSet::new(),
             seen_files: HashSet::new(),
             relay_reply_buf: String::new(),
             last_codex_prompt: None,
             timeline,
         }
-    }
-
-    pub fn source(&self) -> &ResolvedSource {
-        &self.source
     }
 
     /// The last poll left bytes unread: poll again soon rather than waiting.
@@ -613,12 +611,18 @@ impl Reader {
         if let Some(id) = id
             && (made.is_some() || shell)
         {
-            self.pending.insert(id.to_owned(), Pending { made, shell, ask });
+            if let Some(pos) = self.pending.iter().position(|(k, _)| k == id) {
+                self.pending.remove(pos);
+            }
+            if self.pending.len() >= MAX_PENDING {
+                self.pending.pop_front();
+            }
+            self.pending.push_back((id.to_owned(), Pending { made, shell, ask }));
         }
     }
 
     fn record_tool_result_common(&mut self, id: &str, output: &str, is_error: bool, at: Option<i64>) {
-        let Some(pending) = self.pending.remove(id) else {
+        let Some(pending) = self.pending.iter().position(|(k, _)| k == id).and_then(|pos| self.pending.remove(pos)).map(|(_, p)| p) else {
             if is_error {
                 let ask = self.last_ask_index();
                 self.record_error(ask);
@@ -1386,7 +1390,7 @@ fn dual_hash32(bytes: &[u8]) -> (u32, u32) {
     for &b in bytes {
         h1 ^= u32::from(b);
         h1 = h1.wrapping_mul(0x0100_0193);
-        h2 ^= u32::from(b).wrapping_add(0x9e);
+        h2 ^= u32::from(b.wrapping_add(0x9e));
         h2 = h2.wrapping_mul(0x0100_0193);
     }
     (h1, h2)
@@ -1560,8 +1564,20 @@ fn find_auto_codex(home: &Path, cwd_norm: &str) -> Option<ResolvedSource> {
     let mut years = sorted_subdirs_desc(&root);
     years.truncate(16);
     'outer: for year in years {
+        scanned += 1;
+        if scanned > MAX_SCAN_ENTRIES {
+            break 'outer;
+        }
         for month in sorted_subdirs_desc(&year) {
+            scanned += 1;
+            if scanned > MAX_SCAN_ENTRIES {
+                break 'outer;
+            }
             for day in sorted_subdirs_desc(&month) {
+                scanned += 1;
+                if scanned > MAX_SCAN_ENTRIES {
+                    break 'outer;
+                }
                 let Ok(rd) = fs::read_dir(&day) else { continue };
                 for entry in rd.flatten() {
                     scanned += 1;
@@ -1651,6 +1667,7 @@ fn sorted_subdirs_desc(dir: &Path) -> Vec<PathBuf> {
     let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
     let mut dirs: Vec<PathBuf> = rd
         .flatten()
+        .take(MAX_SCAN_ENTRIES)
         .filter(|e| e.file_type().ok().is_some_and(|ft| ft.is_dir()))
         .map(|e| e.path())
         .collect();
@@ -1940,7 +1957,7 @@ fn open_regular(path: &Path) -> std::io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
     let file = options.open(path)?;
     if !file.metadata()?.is_file() {
@@ -2743,6 +2760,8 @@ mod tests {
         assert_eq!(short_model("claude-3-5-sonnet-20241022"), "sonnet-3.5");
         assert_eq!(short_model("openai/gpt-5-codex"), "gpt-5-codex");
         assert_eq!(auto_session_key(SourceKind::Pi, "/w/app/"), auto_session_key(SourceKind::Pi, "/w/app"));
+        assert_eq!(auto_session_key(SourceKind::Pi, "/w/app"), "auto_pi_29af9eeebc224c62");
+        assert_eq!(auto_session_key(SourceKind::ClaudeCode, "/tmp/café"), "auto_claude_15f1b3789d93c16c");
         assert!(is_safe_session_key(&auto_session_key(SourceKind::Codex, "/w/app")));
         assert_eq!(format_duration(900), None);
         assert_eq!(format_duration(12_000).as_deref(), Some("12s"));
@@ -2859,6 +2878,19 @@ mod tests {
         assert!(!github_url("https://github.com/.org/r/issues/4", MadeKind::Issue));
         assert_eq!(first_line("\u{200b}\nreal"), "real");
         assert_eq!(clean("a\u{2028}b\u{061c}c\u{e0041}d\u{ad}e", 10), "abcde");
+    }
+
+    #[test]
+    fn pending_is_capped_and_drops_oldest() {
+        let mut reader = Reader::new(PathBuf::new());
+        for i in 0..(MAX_PENDING + 20) {
+            reader.record_tool_use_common(None, Some(&format!("t-{i}")), "Bash", &json!({"command": "echo ok"}));
+        }
+        assert_eq!(reader.pending.len(), MAX_PENDING);
+        assert!(!reader.pending.iter().any(|(k, _)| k == "t-0"));
+        assert!(!reader.pending.iter().any(|(k, _)| k == "t-19"));
+        assert!(reader.pending.iter().any(|(k, _)| k == "t-20"));
+        assert!(reader.pending.iter().any(|(k, _)| k == &format!("t-{}", MAX_PENDING + 19)));
     }
 
     #[test]

@@ -12,7 +12,7 @@ const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0
 const RELAY_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const SAFE_STEM_RE = /^[A-Za-z0-9._-]{1,160}$/;
 const PI_PREFIX_RE = /^[0-9TZ:._-]+$/;
-const HIDDEN_RE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/;
+const HIDDEN_RE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
 
 // The agent's terminal entry, by its address.
 export const terminalOf = (terminals, address) => (address ? terminals.find((t) => t.address === address) ?? null : null);
@@ -290,7 +290,7 @@ export const fillArgv = (argv, { transcript, session }) =>
 export function sanitizeDigest(text, maxBytes = MAX_DIGEST_BYTES) {
   const cleaned = String(text ?? "")
     .replace(/\r\n?/g, "\n")
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, "");
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, "");
   const encoder = new TextEncoder();
   if (encoder.encode(cleaned).length <= maxBytes) return cleaned;
   let out = "";
@@ -326,7 +326,7 @@ export const withoutImages = (text) => String(text ?? "").replaceAll("<", "&lt;"
 
 // Markdown emphasis and code marks off, whitespace collapsed, cut to `max` characters.
 function plain(s, max) {
-  const t = s.replace(/\*\*|__|`/g, "").replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, " ").replace(/\s+/g, " ").trim();
+  const t = s.replace(/\*\*|__|`/g, "").replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, " ").replace(/\s+/g, " ").trim();
   return [...t].length > max ? `${[...t].slice(0, max - 1).join("")}…` : t;
 }
 

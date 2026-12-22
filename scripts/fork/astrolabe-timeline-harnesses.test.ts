@@ -112,7 +112,7 @@ test("recapPlan uses --fork-session for Claude and tool-less stdin digest for no
   expect(claudePlan.argv).toContain("--fork-session");
   expect(claudePlan.stdin).toBeUndefined();
 
-  const relayPlan = recapPlan({ source: "relay:pi-1", session: "relay_pi-1", argv: RECAP_DEFAULT, digest: "hi\u0007\u202e\nnext" });
+  const relayPlan = recapPlan({ source: "relay:pi-1", session: "relay_pi-1", argv: RECAP_DEFAULT, digest: "hi\u0007\u00ad\u061c\u202e\u206f\nnext" });
   expect(relayPlan.argv).toEqual(RECAP_DIGEST_DEFAULT);
   expect(relayPlan.argv).not.toContain("--fork-session");
   expect(relayPlan.argv).toContain("--tools");
@@ -134,6 +134,8 @@ test("auto_session_key matches Rust dual_hash32 formula", async () => {
   expect(rustSrc).toContain("0x811c_9dc5");
   expect(rustSrc).toContain("0x050c_5d1f");
   expect(rustSrc).toContain("0x0100_0193");
-  expect(autoSessionKey("pi", "/w/app")).toMatch(/^auto_pi_[0-9a-f]{16}$/);
+  expect(rustSrc).toContain("b.wrapping_add(0x9e)");
+  expect(autoSessionKey("pi", "/w/app")).toBe("auto_pi_29af9eeebc224c62");
+  expect(autoSessionKey("claude", "/tmp/café")).toBe("auto_claude_15f1b3789d93c16c");
   expect(autoSessionKey("pi", "/w/app/")).toBe(autoSessionKey("pi", "/w/app"));
 });

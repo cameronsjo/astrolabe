@@ -23,7 +23,10 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -37,7 +40,7 @@ use herdr_shell::{
 };
 
 use super::session_timeline::{
-    Ask, DIGEST_BYTES, Entry, Made, MadeKind, Reader, ResolvedSource, SourceKind, Timeline, build_digest, context_label,
+    Ask, DIGEST_BYTES, Entry, Made, MadeKind, Reader, SourceKind, Timeline, build_digest, context_label,
     format_duration, is_safe_session_key, resolve_source, short_model,
 };
 use super::tokens;
@@ -49,12 +52,17 @@ pub const COMPONENT: &str = "SessionTimeline";
 
 /// How often a shown timeline reads new bytes.
 const POLL: Duration = Duration::from_secs(2);
+/// How often an unresolved source spec is retried while the view is shown.
+const RESOLVE_RETRY: Duration = Duration::from_secs(5);
 /// A view nobody drew for this long stops polling until it is drawn again.
 const IDLE: Duration = Duration::from_secs(10);
 /// Most retained views per window; the least recently drawn goes first.
 const MAX_VIEWS: usize = 16;
 
-type ViewKey = (WindowId, PathBuf, Option<String>, String);
+/// Per-process monotonic counter so digest temp files never collide or use predictable names.
+static DIGEST_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+type ViewKey = (WindowId, String);
 
 thread_local! {
     /// Views by window and resolved source, so a mod re-render keeps the reader's place and state.
@@ -159,22 +167,11 @@ impl ComponentMaterializer for Materializer {
         let since = request.methods().filter(|m| m.name() == "since").filter_map(|m| m.payload().downcast_ref::<Since>().copied()).last();
         let _ = request.take_style();
         let body = request.take_children()?;
-        let Some(source) = resolve_source(&label) else {
-            let note = if label.trim().is_empty() {
-                "No transcript for this agent yet."
-            } else {
-                "That isn't a recognized Claude Code, Pi, Antigravity, Codex, or Relay session source."
-            };
-            return Ok(note_element(note));
-        };
-        let write_digest = source.kind != SourceKind::ClaudeCode || source.auto_discovered;
+        if label.trim().is_empty() {
+            return Ok(note_element("No transcript for this agent yet."));
+        }
         request.with_window_app(|window, cx| {
-            let key: ViewKey = (
-                window.window_handle().window_id(),
-                source.path.clone(),
-                source.relay_session_id.clone(),
-                source.session_key.clone(),
-            );
+            let key: ViewKey = (window.window_handle().window_id(), label.clone());
             if let Some(view) = VIEWS.with_borrow(|map| map.get(&key).cloned()) {
                 view.update(cx, |v, cx| {
                     if v.offset_min != offset_min {
@@ -194,12 +191,12 @@ impl ComponentMaterializer for Materializer {
                 });
                 CLOSE_HOOKS.with_borrow_mut(|hooks| hooks.insert(window_id, hook));
             }
-            let view = cx.new(|cx| TimelineView::new(source, write_digest, offset_min, window, cx));
+            let view = cx.new(|cx| TimelineView::new(label, offset_min, window, cx));
             VIEWS.with_borrow_mut(|map| {
-                if map.keys().filter(|(w, _, _, _)| *w == key.0).count() >= MAX_VIEWS {
+                if map.keys().filter(|(w, _)| *w == key.0).count() >= MAX_VIEWS {
                     let oldest = map
                         .iter()
-                        .filter(|((w, _, _, _), _)| *w == key.0)
+                        .filter(|((w, _), _)| *w == key.0)
                         .min_by_key(|(_, v)| v.read(cx).drawn)
                         .map(|(k, _)| k.clone());
                     if let Some(oldest) = oldest {
@@ -288,7 +285,33 @@ fn asks_after(t: &Timeline, at: i64) -> usize {
 
 /// Drops every retained view for a closed window.
 fn evict_window(window_id: WindowId) {
-    VIEWS.with_borrow_mut(|map| map.retain(|(w, _, _, _), _| *w != window_id));
+    VIEWS.with_borrow_mut(|map| map.retain(|(w, _), _| *w != window_id));
+}
+
+/// Creates `dir` with `0o700` on Unix, rejecting symlinks and tightening loose modes.
+fn ensure_private_dir(dir: &Path) -> bool {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    if builder.create(dir).is_err() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = std::fs::symlink_metadata(dir) else { return false };
+        if !meta.file_type().is_dir() {
+            return false;
+        }
+        if meta.permissions().mode() & 0o077 != 0 {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    true
 }
 
 /// Writes the sanitized bounded recap digest atomically for non-Claude/auto sources.
@@ -300,29 +323,33 @@ fn write_digest_file(recaps_dir: &Path, session_key: &str, timeline: &Timeline) 
     if digest.is_empty() {
         return;
     }
-    let _ = std::fs::create_dir_all(recaps_dir);
+    if !ensure_private_dir(recaps_dir) {
+        return;
+    }
     let target = recaps_dir.join(format!("{session_key}.digest.txt"));
-    let tmp = recaps_dir.join(format!(".tmp-{}-{session_key}.digest", std::process::id()));
+    let seq = DIGEST_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = recaps_dir.join(format!(".tmp-{}-{seq}-{session_key}.digest", std::process::id()));
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    if let Ok(mut f) = opts.open(&tmp) {
-        use std::io::Write as _;
-        if f.write_all(digest.as_bytes()).is_ok() {
-            let _ = std::fs::rename(&tmp, &target);
-        } else {
-            let _ = std::fs::remove_file(&tmp);
-        }
+    let Ok(mut f) = opts.open(&tmp) else { return };
+    use std::io::Write as _;
+    let ok = f.write_all(digest.as_bytes()).is_ok() && f.sync_all().is_ok();
+    drop(f);
+    if !ok || std::fs::rename(&tmp, &target).is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
 pub struct TimelineView {
     shown: Timeline,
     error: Option<String>,
+    resolving: bool,
+    unresolved: bool,
     offset_min: i64,
     expanded: HashSet<usize>,
     filter: Filter,
@@ -336,80 +363,113 @@ pub struct TimelineView {
 }
 
 impl TimelineView {
-    fn new(source: ResolvedSource, write_digest: bool, offset_min: i64, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let initial = Timeline {
-            facts: super::session_timeline::Facts { harness: Some(source.kind), ..Default::default() },
-            entries: Vec::new(),
-        };
-        let session_key = source.session_key.clone();
-        let recaps_dir = write_digest.then(|| crate::mods::app_dir().join("astrolabe").join("recaps"));
-        let reader = Arc::new(Mutex::new(Reader::for_source(source)));
+    fn new(label: String, offset_min: i64, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let base_recaps_dir = crate::mods::app_dir().join("astrolabe").join("recaps");
         let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
-        let poll = cx.spawn({
-            let reader = reader.clone();
-            async move |weak, cx| {
-                loop {
-                    let Ok(shown_recently) = weak.update(cx, |v: &mut Self, _cx| {
-                        let shown = v.drawn.elapsed() < IDLE;
-                        v.parked = !shown;
-                        shown
-                    }) else {
-                        break;
-                    };
-                    if !shown_recently {
-                        if wake_rx.recv().await.is_err() {
-                            break;
-                        }
-                        continue;
-                    }
-                    let reader = reader.clone();
-                    let recaps_dir = recaps_dir.clone();
-                    let session_key = session_key.clone();
-                    let read = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let mut r = reader.lock().unwrap_or_else(|e| e.into_inner());
-                            let polled = r.poll();
-                            let changed = matches!(polled, Ok(true));
-                            let next = changed.then(|| r.timeline().clone());
-                            if let (Some(dir), Some(t)) = (recaps_dir.as_deref(), next.as_ref()) {
-                                write_digest_file(dir, &session_key, t);
-                            }
-                            (polled.err().map(|e| e.to_string()), r.behind(), next)
-                        })
-                        .await;
-                    let behind = read.1 && read.0.is_none();
-                    let alive = weak.update(cx, |v, cx| {
-                        let mut redraw = v.error != read.0;
-                        v.error = read.0;
-                        if let Some(t) = read.2 {
-                            let grew = t.entries.len() > v.shown.entries.len();
-                            if t.entries.len() < v.shown.entries.len() {
-                                v.expanded.clear();
-                                v.copied = None;
-                            }
-                            if grew && v.filter == Filter::All && v.at_end() {
-                                v.scroll.scroll_to_bottom();
-                            }
-                            v.shown = t;
-                            redraw = true;
-                        }
-                        if redraw {
-                            cx.notify();
-                        }
-                    });
-                    if alive.is_err() {
+        let poll = cx.spawn(async move |weak, cx| {
+            let mut active: Option<(Arc<Mutex<Reader>>, Option<PathBuf>, String)> = None;
+            loop {
+                let Ok(shown_recently) = weak.update(cx, |v: &mut Self, _cx| {
+                    let shown = v.drawn.elapsed() < IDLE;
+                    v.parked = !shown;
+                    shown
+                }) else {
+                    break;
+                };
+                if !shown_recently {
+                    if wake_rx.recv().await.is_err() {
                         break;
                     }
-                    if !behind {
-                        cx.background_executor().timer(POLL).await;
+                    continue;
+                }
+                if active.is_none() {
+                    let spec = label.clone();
+                    let resolved = cx.background_executor().spawn(async move { resolve_source(&spec) }).await;
+                    match resolved {
+                        Some(source) => {
+                            let write_digest = source.kind != SourceKind::ClaudeCode || source.auto_discovered;
+                            let harness = source.kind;
+                            let session_key = source.session_key.clone();
+                            let recaps_dir = write_digest.then(|| base_recaps_dir.clone());
+                            let reader = Arc::new(Mutex::new(Reader::for_source(source)));
+                            active = Some((reader, recaps_dir, session_key));
+                            let alive = weak.update(cx, |v, cx| {
+                                v.resolving = false;
+                                v.unresolved = false;
+                                v.shown.facts.harness = Some(harness);
+                                cx.notify();
+                            });
+                            if alive.is_err() {
+                                break;
+                            }
+                        }
+                        None => {
+                            let alive = weak.update(cx, |v, cx| {
+                                let redraw = v.resolving || !v.unresolved;
+                                v.resolving = false;
+                                v.unresolved = true;
+                                if redraw {
+                                    cx.notify();
+                                }
+                            });
+                            if alive.is_err() {
+                                break;
+                            }
+                            cx.background_executor().timer(RESOLVE_RETRY).await;
+                            continue;
+                        }
                     }
+                }
+                let Some((reader, recaps_dir, session_key)) = active.as_ref() else { continue };
+                let reader = reader.clone();
+                let recaps_dir = recaps_dir.clone();
+                let session_key = session_key.clone();
+                let read = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut r = reader.lock().unwrap_or_else(|e| e.into_inner());
+                        let polled = r.poll();
+                        let changed = matches!(polled, Ok(true));
+                        let next = changed.then(|| r.timeline().clone());
+                        if let (Some(dir), Some(t)) = (recaps_dir.as_deref(), next.as_ref()) {
+                            write_digest_file(dir, &session_key, t);
+                        }
+                        (polled.err().map(|e| e.to_string()), r.behind(), next)
+                    })
+                    .await;
+                let behind = read.1 && read.0.is_none();
+                let alive = weak.update(cx, |v, cx| {
+                    let mut redraw = v.error != read.0;
+                    v.error = read.0;
+                    if let Some(t) = read.2 {
+                        let grew = t.entries.len() > v.shown.entries.len();
+                        if t.entries.len() < v.shown.entries.len() {
+                            v.expanded.clear();
+                            v.copied = None;
+                        }
+                        if grew && v.filter == Filter::All && v.at_end() {
+                            v.scroll.scroll_to_bottom();
+                        }
+                        v.shown = t;
+                        redraw = true;
+                    }
+                    if redraw {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+                if !behind {
+                    cx.background_executor().timer(POLL).await;
                 }
             }
         });
         Self {
-            shown: initial,
+            shown: Timeline::default(),
             error: None,
+            resolving: true,
+            unresolved: false,
             offset_min,
             expanded: HashSet::new(),
             filter: Filter::All,
@@ -761,6 +821,12 @@ impl Render for TimelineView {
             self.parked = false;
             let _ = self.wake_tx.try_send(());
         }
+        if self.unresolved {
+            return note_element("That isn't a recognized Claude Code, Pi, Antigravity, Codex, or Relay session source.");
+        }
+        if self.resolving {
+            return note_element("Loading transcript…");
+        }
         let dim = crate::settings::color("dim");
         let mut list = div()
             .id(("timeline-rows", cx.entity_id()))
@@ -806,7 +872,7 @@ impl Render for TimelineView {
                 list = list.child(div().px(px(8.)).py(px(6.)).text_size(tokens::text::META).text_color(dim).child("No rows match this filter."));
             }
         }
-        div().size_full().flex().flex_col().child(list)
+        div().size_full().flex().flex_col().child(list).into_any_element()
     }
 }
 
@@ -983,5 +1049,47 @@ mod tests {
         assert_eq!(far.downcast_ref::<Args>().unwrap().offset_min, 14 * 60);
         assert!(payload(&[ComponentArgument::String("/x".into()), ComponentArgument::Number(f64::NAN)]).is_err());
         assert!(payload(&[ComponentArgument::String("/x".into())]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn digest_file_is_private_and_overwrites_safely() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("st-digest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("recaps");
+        let make_timeline = |msg: &str| Timeline {
+            entries: vec![Entry::Ask(Ask::new(Some(1_000), msg.into(), msg.into(), false))],
+            ..Default::default()
+        };
+
+        write_digest_file(&dir, "relay_test-1", &make_timeline("first prompt"));
+        let dir_mode = std::fs::symlink_metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        let target = dir.join("relay_test-1.digest.txt");
+        let file_mode = std::fs::symlink_metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600);
+        assert!(std::fs::read_to_string(&target).unwrap().contains("first prompt"));
+        assert!(!std::fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".tmp-")));
+
+        // Loose existing dir is tightened; overwrite replaces contents and keeps 0o600.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_digest_file(&dir, "relay_test-1", &make_timeline("second prompt"));
+        assert_eq!(std::fs::symlink_metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::symlink_metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(std::fs::read_to_string(&target).unwrap().contains("second prompt"));
+
+        // Existing symlink at target is replaced atomically without modifying its destination.
+        let victim = base.join("victim.txt");
+        std::fs::write(&victim, "keep me").unwrap();
+        std::fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink(&victim, &target).unwrap();
+        write_digest_file(&dir, "relay_test-1", &make_timeline("third prompt"));
+        assert!(std::fs::symlink_metadata(&target).unwrap().file_type().is_file());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        assert!(std::fs::read_to_string(&target).unwrap().contains("third prompt"));
+        assert!(!std::fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".tmp-")));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
