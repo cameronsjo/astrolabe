@@ -1223,6 +1223,32 @@ async fn pi_confirm_cancel_option_denies() {
     live.finish().await;
 }
 
+#[tokio::test]
+async fn an_approve_after_pis_dialog_timeout_is_never_written() {
+    // Pi gives up after 50 ms; the approval stays claimable for the 250 ms TTL floor. An
+    // approve in that gap must queue nothing, or Pi could get an allow it already dropped.
+    let mut case = Case::pi("pi-confirm.jsonl", 0, "pi-3");
+    case.frames[0]["timeout"] = 50.into();
+    let live = Live::start("pilate", case).await;
+    let ids = live.wait_for_pending(1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let resp = live.approve(&ids[0], "confirm").await;
+    assert!(!resp.ok, "{resp:?}");
+    assert_eq!(resp.data.as_ref().unwrap()["resolvedBy"], "write_failed");
+    assert!(
+        resp.error.as_ref().unwrap().contains("already timed out"),
+        "{resp:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        live.answers().is_empty(),
+        "an answer past Pi's timeout was written: {:?}",
+        live.answers()
+    );
+    live.finish().await;
+}
+
 async fn egress_round_trip(live: &Live, answer: Option<&str>) -> EgressResponse {
     let (client, server) = UnixStream::pair().unwrap();
     tokio::spawn(relay::handle_egress_conn(server, Arc::clone(&live.state)));
