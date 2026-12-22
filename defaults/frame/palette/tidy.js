@@ -1,0 +1,436 @@
+// FORK(palette-tidy): the command palette on the astrolabe layout. fork.js and main.js
+// still collect the entries and run them; this file names, arranges and draws them. Off
+// that layout nothing here runs and the palette stays upstream's.
+//
+// - Nothing typed: Recent, This agent, Start an agent in (one row per project), Browse.
+//   A Browse row opens a category in place; Backspace in the empty field goes back.
+// - Typed: a word matches where a word starts, so "rate" finds "rate limit" and not
+//   "Quit". Scattered letters count only when no word does ("Closest matches").
+// - A project is one row: Enter starts it in a terminal, Cmd/Ctrl+Enter as a chat. Its
+//   right side is the grant's harness and mode first, so a long folder is what gets cut.
+
+import { div, image, svg } from "gpui-kit";
+import { h_flex, v_flex, Input } from "gpui-base";
+import { settings, shared, spaces, theme, window as win } from "herdr";
+
+export const on = () => shared("layout") === "astrolabe";
+
+const ROW_H = 32;
+const HEAD_H = 28;
+// The list's most, and what the field, the footer and the padding take beside it.
+const LIST_MAX = 560;
+const AROUND = 120;
+const RECENT_MAX = 3;
+const PROJECTS_MAX = 3;
+const CLOSEST_MAX = 8;
+
+const ICONS = {
+  tabs: "mods/workspace-chrome/layers.svg", pane: "mods/pane/split-right.svg", folder: "mods/workspace-chrome/folder.svg",
+  agents: "frame/welcome/bot.svg", hand: "mods/pane/forward.svg", move: "mods/pane/move.svg", tools: "frame/settings/bell.svg",
+  capture: "mods/workspace-chrome/square-pen.svg", web: "mods/pane/globe.svg", terminal: "mods/workspace-chrome/terminal.svg",
+  look: "frame/settings/palette.svg", app: "mods/workspace-chrome/settings.svg",
+};
+
+// The Browse rows. `projects` shows only when some projects don't fit on the first view.
+export const CATEGORIES = [
+  { cat: "projects", title: "All projects", icon: ICONS.folder },
+  { cat: "tabs", title: "Tabs, panes and spaces", icon: ICONS.tabs },
+  { cat: "agents", title: "Agents and tools", icon: ICONS.agents },
+  { cat: "web", title: "Browser and terminal", icon: ICONS.web },
+  { cat: "look", title: "Layouts and themes", icon: ICONS.look },
+  { cat: "app", title: "App", icon: ICONS.app },
+];
+
+// Each group's category and icon, in the order a category lists them. A group not named
+// here (a mod's own) joins "Agents and tools" under its own heading.
+const GROUPS = {
+  Tab: ["tabs", ICONS.tabs], Pane: ["tabs", ICONS.pane], Space: ["tabs", ICONS.folder],
+  Agent: ["agents", ICONS.agents], Tools: ["agents", ICONS.tools],
+  Browser: ["web", ICONS.web], Terminal: ["web", ICONS.terminal],
+  Layout: ["look", ICONS.look], Theme: ["look", ICONS.look],
+  App: ["app", ICONS.app], Window: ["app", ICONS.app],
+};
+
+// Plain names, by entry id without its empty arguments: [title, group, more words to find
+// it by]. A null title keeps the entry's own.
+const NAMES = {
+  "pane.rename": ["Rename pane", "Pane"],
+  "sheet-pane.focus-address": ["Focus the address bar", "Browser", "url"],
+  "browser.copy_url": ["Copy page address", "Browser", "url link"],
+  "browser.markdown": ["Copy page as markdown", "Browser"],
+  "browser.find": ["Find in page", "Browser", "search"],
+  "browser.open_external": ["Open in my browser", "Browser", "external safari chrome default"],
+  "browser.print": ["Print page", "Browser"],
+  "browser.extension_action": ["Open the browser extension", "Browser"],
+  "browser.agent_browser_setup": ["Set up agent browsing", "Browser", "agent-browser provider"],
+  "terminal.search": ["Search terminal", "Terminal", "find"],
+  "terminal.paste_image": ["Paste image", "Terminal", "clipboard screenshot"],
+  "terminal.select_all": ["Select all", "Terminal"],
+  "terminal.select": ["Start a selection", "Terminal"],
+  "terminal.clear_selection": ["Clear selection", "Terminal"],
+  "app.help": ["Keyboard shortcuts", "App", "keys keybindings help"],
+  "app.feedback": ["Send feedback", "App", "bug report"],
+  "app.check_updates": ["Check for updates", "App", "version"],
+  "app.download_update": ["Download update", "App", "version"],
+  "app.update": ["Restart to update", "App", "version install"],
+  "app.update_core": ["Update herdr-core", "App", "version"],
+  "app.restart": ["Restart", "App", "relaunch"],
+  "app.test_notification": ["Send a test notification", "App"],
+  "app.quit": ["Quit", "App", "exit herdr astrolabe"],
+  "open-folder.pick": ["Open folder…", "Space", "project directory"],
+  "space-groups.up": [null, "Space"],
+  "space-groups.down": [null, "Space"],
+  "astrolabe-projects.home": ["Home", "App", "projects start"],
+  "astrolabe-projects.main": ["Show tabs", "Tab", "home back"],
+  "astrolabe-needs-you.oldest-ask": ["Go to the oldest ask", "Agent", "jump needs you blocked waiting"],
+  "astrolabe-asks.open": ["Open Needs you", "Tools", "asks panel approvals"],
+  "astrolabe-asks.refresh": ["Refresh Needs you", "Tools", "asks panel reload"],
+  "astrolabe-needs-you.refresh": ["Rescan for reviews", "Tools", "needs you queue refresh"],
+  "astrolabe-cost.open": ["Open cost and limits", "Tools", "rate limit spend usage money tokens"],
+  "name-sync.follow": ["Follow the agent's name", "Tools", "sync tab rename"],
+  "threads.preview": ["Preview agent labels", "Tools", "threads show"],
+  "threads.relabel": ["Relabel agents from the rules", "Tools", "threads"],
+  "threads.on": ["Turn agent labels on", "Tools", "threads"],
+  "threads.off": ["Turn agent labels off", "Tools", "threads"],
+  "auto-sort.preview": ["Preview auto-sort", "Tools", "show move"],
+  "auto-sort.on": ["Turn auto-sort on", "Tools"],
+  "auto-sort.off": ["Turn auto-sort off", "Tools"],
+};
+
+// Commands that do nothing without an argument, as the choices they take.
+const CHOICES = {
+  "browser.zoom": [["Zoom page in", { step: "in" }, "bigger"], ["Zoom page out", { step: "out" }, "smaller"], ["Reset page zoom", { step: "reset" }, "100%"]],
+  "browser.viewport": [["Show page at phone size", { preset: "phone" }, "viewport mobile screen"], ["Show page at tablet size", { preset: "tablet" }, "viewport mobile screen"], ["Fit page to the pane", { preset: "fit" }, "viewport screen size reset"]],
+  "terminal.scroll": [["Scroll to the top", { to: "top" }, "history oldest"], ["Scroll to the bottom", { to: "bottom" }, "latest live"]],
+};
+
+const RECAP = "astrolabe-asks.open:recap";
+const capital = (s) => s.replace(/^./u, (c) => c.toUpperCase());
+
+// An entry as this palette shows it: `title`, `sub` (its group), `cat`, `icon`, `words`.
+// `id`, `name` and `args` never change, so Recent and what runs stay the same.
+function dress(e, title, sub, more = "") {
+  const [cat, icon] = Object.hasOwn(GROUPS, sub) ? GROUPS[sub] : ["agents", ICONS.tools];
+  const own = e.fork === "handoff" ? ICONS.hand : e.fork === "move" ? ICONS.move : e.name === "mod.open" && e.args?.name === "astrolabe-capture" ? ICONS.capture : icon;
+  // The old title stays findable; the app's long descriptions don't, once a name says it.
+  return { ...e, title, sub, cat, icon: own, words: `${title === e.title ? "" : e.title} ${more || e.words || ""}` };
+}
+
+export function arrange(all) {
+  const ids = new Set(all.map((e) => e.id));
+  const out = [];
+  for (const e of all) {
+    if (e.project || e.group === "Sessions") continue; // drawn by projects() and sessions()
+    // On this layout it opens the same panel as astrolabe-asks.open.
+    if (e.id === "astrolabe-needs-you.open:{}" && ids.has("astrolabe-asks.open:{}")) continue;
+    const bare = e.id === `${e.name}:{}`;
+    // A mod.json palette entry (`modArgs`) keeps the title its mod gave it.
+    const theirs = Object.hasOwn(e, "modArgs");
+    if (bare && !theirs && Object.hasOwn(CHOICES, e.name)) {
+      for (const [title, args, words] of CHOICES[e.name]) out.push(dress({ ...e, args, words, id: `${e.name}:${JSON.stringify(args)}` }, title, e.group));
+    } else if (bare && !theirs && Object.hasOwn(NAMES, e.name)) {
+      const [title, sub, more] = NAMES[e.name];
+      out.push(dress(e, title ?? e.title, sub, more));
+    } else if (e.name === "app.theme" && !theirs) out.push(dress(e, capital(e.title.replace(/^Theme: /, "")), "Theme", "theme colors look"));
+    else if (e.name === "layout.switch" && e.args?.name && !theirs) out.push(dress(e, e.title.replace(/^Layout: /, ""), "Layout", `layout ${e.words}`));
+    else out.push(dress(e, e.title, e.id === RECAP || e.group === "Mod" || e.group === "Mods" ? "Tools" : e.group === "This agent" ? "Agent" : e.group));
+  }
+  return out;
+}
+
+// One row per project: its terminal start, with its chat start on Cmd/Ctrl+Enter. A
+// project that only starts as a chat has just that.
+export function projects(all) {
+  const by = new Map();
+  for (const e of all) {
+    if (!e.project) continue;
+    const p = by.get(e.project.name) ?? {};
+    if (e.name === "session.start") p.chat ??= e;
+    else p.start ??= e;
+    by.set(e.project.name, p);
+  }
+  return [...by].map(([name, { start, chat }]) => {
+    const e = start ?? chat;
+    return { ...e, title: name, meta: e.project.meta, chat: start ? chat ?? null : null, chatOnly: !start, cat: "projects", words: `${e.words} ${e.project.meta}` };
+  });
+}
+
+const sessions = (all) => all.filter((e) => e.group === "Sessions").map((e) => ({ ...e, meta: e.agent?.meta ?? "" }));
+
+// ---- matching
+
+const fold = (s) => s.toLowerCase().replace(/[’‘]/g, "'");
+// The words of `s`: [word, where it starts].
+const wordsOf = (s) => [...fold(s).matchAll(/[^\s:.,\-_/()·"]+/g)].map((m) => [m[0], m.index]);
+
+// Where each typed word starts a word of `title`: [[start, length]…], or null.
+export function hitsIn(typed, title) {
+  const left = wordsOf(title);
+  const hits = [];
+  for (const w of typed) {
+    const i = left.findIndex(([word]) => word.startsWith(w));
+    if (i < 0) return null;
+    hits.push([left[i][1], w.length]);
+    left.splice(i, 1);
+  }
+  return hits.sort((a, b) => a[0] - b[0]);
+}
+
+// { tier, hits }: 0 the title starts with it, 1 the title has it, 2 its other words do.
+function match(typed, e) {
+  const hits = hitsIn(typed, e.title);
+  if (hits) return { tier: hits[0]?.[0] === 0 ? 0 : 1, hits };
+  const more = wordsOf(`${e.title} ${e.sub ?? ""} ${e.words ?? ""}`);
+  return typed.every((w) => more.some(([word]) => word.startsWith(w))) ? { tier: 2, hits: [] } : null;
+}
+
+// Consecutive positions as [[start, length]…], for the letters `fuzzy` matched.
+const runs = (at) => at.reduce((out, i) => {
+  const last = out.at(-1);
+  if (last && last[0] + last[1] === i) last[1]++;
+  else out.push([i, 1]);
+  return out;
+}, []);
+
+// ---- the rows: [{ e, head, hits, tag }]
+
+function home(view, all) {
+  const list = arrange(all);
+  const recentAt = (e) => {
+    const at = [e.id, e.chat?.id].map((id) => view.recent.indexOf(id)).filter((i) => i >= 0);
+    return at.length ? Math.min(...at) : Infinity;
+  };
+  const mine = list.filter((e) => e.group === "This agent");
+  const recent = view.recent.map((id) => list.find((e) => e.id === id && !mine.includes(e))).filter(Boolean).slice(0, RECENT_MAX);
+  // The ones started last come first; the rest keep the projects file's order.
+  const starts = projects(all).map((e, i) => ({ e, i, at: recentAt(e) })).sort((a, b) => (a.at === b.at ? a.i - b.i : a.at - b.at)).map((x) => x.e);
+  const browse = CATEGORIES.filter((c) => (c.cat === "projects" ? starts.length > PROJECTS_MAX : true)).map((c) => ({ ...c, id: `category:${c.cat}`, browse: true }));
+  const under = (head) => (e) => ({ e, head });
+  return [...recent.map(under("Recent")), ...mine.map(under("This agent")), ...starts.slice(0, PROJECTS_MAX).map(under("Start an agent in")), ...browse.map(under("Browse"))];
+}
+
+function category(all, cat) {
+  if (cat === "projects") return projects(all).map((e) => ({ e, head: "Start an agent in" }));
+  const list = arrange(all).filter((e) => e.cat === cat);
+  const order = Object.keys(GROUPS);
+  const at = (e) => (order.indexOf(e.sub) + 1 || order.length + 1);
+  // Groups stay together: the known ones in their order, then each mod's own as it came.
+  const subs = [...new Set([...list].sort((a, b) => at(a) - at(b)).map((e) => e.sub))];
+  return subs.flatMap((sub) => list.filter((e) => e.sub === sub).map((e) => ({ e, head: sub })));
+}
+
+function search(view, all, fuzzy) {
+  const typed = wordsOf(view.query).map(([w]) => w);
+  const recentAt = (e) => (view.recent.indexOf(e.id) + 1 || 99);
+  const pool = [...sessions(all), ...projects(all), ...arrange(all)].filter((e) => !view.cat || e.cat === view.cat);
+  const tagOf = (e) => e.sub ?? "";
+  let found = typed.length ? pool.map((e, i) => ({ e, i, ...match(typed, e) })).filter((r) => r.hits) : [];
+  // One or two letters start some describing word of nearly everything: names alone, if any match.
+  if (typed.join("").length < 3 && found.some((r) => r.tier < 2)) found = found.filter((r) => r.tier < 2);
+  if (!found.length) {
+    const q = fold(view.query).replace(/\s+/g, "");
+    return pool.map((e) => ({ e, m: fuzzy(q, e.title) })).filter((r) => r.m).sort((a, b) => b.m.score - a.m.score).slice(0, CLOSEST_MAX)
+      .map(({ e, m }) => ({ e, head: "Closest matches", hits: runs(m.hits), tag: tagOf(e) }));
+  }
+  // An agent's own Hand and Move rows repeat its name, so they follow the plain commands.
+  const rank = (r) => r.tier + (r.e.fork ? 3 : 0);
+  found.sort((a, b) => rank(a) - rank(b) || recentAt(a.e) - recentAt(b.e) || a.i - b.i);
+  const section = (head, keep) => found.filter(keep).map((r) => ({ e: r.e, head, hits: r.hits, tag: tagOf(r.e) }));
+  const session = (r) => r.e.group === "Sessions";
+  const project = (r) => Boolean(r.e.project);
+  return [
+    ...section("Sessions", (r) => session(r) && r.tier < 2),
+    ...section("Start an agent in", (r) => project(r) && r.tier < 2),
+    ...section("Commands", (r) => !session(r) && !project(r)),
+    ...section("Sessions by task", (r) => session(r) && r.tier === 2),
+    ...section("Projects by harness, mode or folder", (r) => project(r) && r.tier === 2),
+  ];
+}
+
+export function rows(view, all, fuzzy) {
+  if (view.query.trim()) return search(view, all, fuzzy);
+  return view.cat ? category(all, view.cat) : home(view, all);
+}
+
+// ---- moving in and out, and running
+
+function show(view, cat, at, cx) {
+  view.cat = cat;
+  view.query = "";
+  view.input.set_value("");
+  view.at = at;
+  view.scroll = 0;
+  view.input.focus();
+  cx.notify();
+}
+
+function leave(view, cx) {
+  const from = view.cat;
+  show(view, null, 0, cx);
+  view.at = Math.max(0, view.rows().findIndex((r) => r.e.browse && r.e.cat === from));
+}
+
+// Enter or a click on a row: a category opens; `chat` (Cmd/Ctrl) picks a project's chat start.
+export function choose(view, row, chat, cx) {
+  const e = row?.e;
+  if (!e) return;
+  if (e.browse) return show(view, e.cat, 0, cx);
+  view.go(chat && e.chat ? e.chat : e);
+}
+
+// ---- drawing
+
+function titleEl(t, text, hits, lit) {
+  const base = lit ? t.foreground : t.muted;
+  if (!hits?.length) return div().truncate().text_color(base).child(text);
+  const parts = [];
+  let at = 0;
+  for (const [start, n] of hits) {
+    if (start > at) parts.push([text.slice(at, start), false]);
+    parts.push([text.slice(start, start + n), true]);
+    at = start + n;
+  }
+  if (at < text.length) parts.push([text.slice(at), false]);
+  return h_flex().min_w(0).overflow_hidden().children(parts.map(([s, hit]) => div().flex_none().text_color(hit ? t.foreground : base).when(hit, (d) => d.font_semibold()).child(s.replace(/ /g, "\u00a0"))));
+}
+
+// The sidebar's marks for an agent's status.
+function statusEl(t, status) {
+  const slot = div().w(14).flex_none().flex().items_center().justify_center();
+  if (status === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").id("pl-spin").size(12).text_color(t.working ?? t.dim).spin(900));
+  if (status === "blocked") return slot.child(div().size(7).rounded(999).bg(t.accent));
+  if (status === "done") return slot.child(div().size(7).rounded(999).bg(t.done ?? t.dim));
+  if (status === "idle") return slot.child(div().size(7).rounded(999).border(1.5).border_color(t.idle ?? t.dim));
+  return slot;
+}
+
+function iconEl(t, e, colors) {
+  const slot = div().w(16).flex_none().flex().items_center().justify_center();
+  if (e.project) return slot.child(div().size(10).rounded(2).bg(colors.get(e.project.name) ?? t.dim));
+  const p = e.agent?.program;
+  if (p?.icon) return slot.child(p.tint ? svg(p.icon).size(15).text_color(t.foreground) : image(p.icon).w(15).h(15));
+  return slot.child(svg(e.agent ? ICONS.agents : e.icon).size(15).text_color(t.dim));
+}
+
+// A project's color is its space's, as the sidebar draws it (shared "space.colors").
+function projectColors(t) {
+  const kept = shared("space.colors") ?? {};
+  return new Map((spaces() ?? []).map((s) => {
+    const c = typeof kept[s.id] === "string" ? kept[s.id] : "ansi6"; // astrolabe-agents tree.js DEFAULT_COLOR
+    return [s.name, /^#[0-9a-f]{6}$/i.test(c) ? c : t[c] ?? t.dim];
+  }));
+}
+
+// The list's height: what the rows take, up to what fits the popup (85% of the window).
+export function listHeight(total, height, zoom) {
+  return Math.min(total, LIST_MAX, Math.max(ROW_H * 4, Math.floor((height * 0.85) / (zoom || 1)) - AROUND));
+}
+
+export function render(view, list, keyLabel) {
+  const t = theme();
+  view.at = Math.max(0, Math.min(view.at, list.length - 1));
+  // Each row and heading at a fixed y, placed from its edges as main.js does, so rounding
+  // can't drift the selection off the list.
+  const tops = [];
+  let y = 0;
+  list.forEach((r, i) => {
+    const head = i === 0 || r.head !== list[i - 1].head;
+    tops.push({ head, title: y, row: y + (head ? HEAD_H : 0) });
+    y += (head ? HEAD_H : 0) + ROW_H;
+  });
+  const high = listHeight(y, globalThis.window.viewport_size().height, settings().zoom);
+  view.maxScroll = Math.max(0, y - high);
+  const from = (i) => (tops[i].head ? tops[i].title : tops[i].row);
+  const sel = tops[view.at];
+  if (sel) {
+    if (from(view.at) < view.scroll) view.scroll = from(view.at);
+    if (sel.row + ROW_H > view.scroll + high) view.scroll = sel.row + ROW_H - high;
+  }
+  view.scroll = Math.max(0, Math.min(view.scroll, view.maxScroll));
+  const place = (el, start, end) => el.absolute().left(0).right(0).top(start - view.scroll).bottom(high - (end - view.scroll));
+  const visible = (start, end) => end > view.scroll && start < view.scroll + high;
+  const colors = list.some((r) => r.e.project) ? projectColors(t) : new Map();
+  // One icon down a whole category says nothing, so only projects keep theirs there.
+  const icons = !view.cat || Boolean(view.query.trim());
+
+  const drawn = [];
+  list.forEach((r, i) => {
+    const { head, title, row } = tops[i];
+    if (head && visible(title, row)) drawn.push(place(h_flex(), title, row).px(10).pb(4).items_end().text_size(12).text_color(t.dim).child(r.head));
+    if (!visible(row, row + ROW_H)) return;
+    const { e } = r;
+    const lit = i === view.at;
+    const key = e.browse ? "" : keyLabel(e);
+    const side = (text) => div().flex_none().text_size(12).text_color(t.dim).child(text);
+    drawn.push(
+      place(h_flex(), row, row + ROW_H).id(`pl-${i}`).px(10).gap(10).items_center().rounded(6).cursor_pointer().text_size(13)
+        .when(lit, (el) => el.bg(t.selected))
+        .hover((s) => s.bg(lit ? t.selected : t.hover))
+        .active((s) => s.bg("#00000033"))
+        .on_click((ev, cx) => choose(view, r, Boolean(ev?.modifiers?.platform || ev?.modifiers?.control), cx))
+        .when(icons || Boolean(e.project), (el) => el.child(iconEl(t, e, colors)))
+        // With a meta the name keeps its width and the meta is cut; else the title is.
+        .child(div().when(Boolean(e.meta), (d) => d.flex_none().max_w(320)).when(!e.meta, (d) => d.flex_1()).min_w(0).overflow_hidden().child(titleEl(t, e.title, r.hits, lit)))
+        .when(Boolean(e.meta), (el) => el.child(h_flex().flex_1().min_w(0).justify_end().child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child(e.meta))))
+        .when(Boolean(r.tag), (el) => el.child(side(r.tag)))
+        .when(Boolean(key), (el) => el.child(side(key)))
+        .when(Boolean(e.agent), (el) => el.child(statusEl(t, e.agent.status)))
+        .when(Boolean(e.browse), (el) => el.child(svg("mods/workspace-chrome/chevron-right.svg").size(12).flex_none().text_color(t.dim))),
+    );
+  });
+
+  const here = list[view.at]?.e;
+  const mac = win()?.platform === "macos";
+  const inside = CATEGORIES.find((c) => c.cat === view.cat);
+  const does = !here ? null : here.browse ? "open" : here.project ? (here.chatOnly ? "start as a chat" : "start in a terminal") : here.agent ? "go to it" : "run";
+  const hints = [does && ["↵", does], here?.chat && [mac ? "⌘↵" : "Ctrl ↵", "start as a chat"], inside && !view.query && ["⌫", "back"], ["Esc", "close"]].filter(Boolean);
+
+  return v_flex()
+    .id("palette")
+    .track_focus(view.handle)
+    .w_full()
+    .min_h(0)
+    .p(12)
+    .gap(4)
+    .bg(t.popover)
+    .on_key_down((ev, cx) => {
+      const k = ev.key;
+      const page = Math.max(1, Math.floor(high / ROW_H) - 1);
+      if (k === "escape") return view.close();
+      // The field passes Backspace on only when it is empty. A held one was deleting text.
+      if (k === "backspace" && view.cat && !view.query && !ev.is_held) leave(view, cx);
+      else if (k === "down") view.at = Math.max(0, Math.min(view.at + 1, list.length - 1));
+      else if (k === "up") view.at = Math.max(view.at - 1, 0);
+      else if (k === "pagedown") view.at = Math.max(0, Math.min(view.at + page, list.length - 1));
+      else if (k === "pageup") view.at = Math.max(view.at - page, 0);
+      else return;
+      cx.stop_propagation();
+      cx.notify();
+    })
+    .child(
+      h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(6).border_1().border_color(t.border).bg(t.background)
+        .when(!inside, (el) => el.child(svg("mods/workspace-chrome/search.svg").size(15).flex_none().text_color(t.dim)))
+        .when(Boolean(inside), (el) => el.child(
+          div().id("pl-back").flex_none().px(8).h(22).flex().items_center().rounded(6).bg(t.selected).text_size(12).text_color(t.foreground).cursor_pointer()
+            .hover((s) => s.bg(t.hover)).active((s) => s.bg("#00000033"))
+            .on_click((_ev, cx) => leave(view, cx)).child(inside.title)))
+        .child(Input.new(view.input).flex_1().h_full().text_size(13).text_color(t.foreground)),
+    )
+    .child(
+      list.length
+        ? div().id("palette-rows").relative().h(high).flex_none().overflow_hidden()
+            .on_scroll_wheel((ev, cx) => {
+              view.scroll = Math.max(0, Math.min(view.scroll - ev.delta.y, view.maxScroll));
+              // The selection stays on screen, so the next frame doesn't scroll back to it.
+              while (view.at < list.length - 1 && from(view.at) < view.scroll) view.at++;
+              while (view.at > 0 && tops[view.at].row + ROW_H > view.scroll + high) view.at--;
+              cx.notify();
+            })
+            .children(drawn)
+        : div().px(10).py(16).text_size(13).text_color(t.dim).child(`Nothing matches "${view.query}".`),
+    )
+    .child(
+      h_flex().flex_none().mt(4).pt(10).px(10).gap(16).border_t_1().border_color(t.border).text_size(12).text_color(t.dim)
+        .children(hints.map(([key, what]) => h_flex().gap(6).items_center().child(div().text_color(t.muted).child(key)).child(what))),
+    );
+}

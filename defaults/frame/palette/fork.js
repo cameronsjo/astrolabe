@@ -11,12 +11,11 @@
 // - Project starts (FORK(astrolabe-projects)): on the astrolabe layout, one
 //   "Start <harness> in <project>" row per startable project in a "Projects" group.
 // - Agents (FORK(astrolabe-palette), Linear CAM-2384): on the astrolabe layout, a
-//   "Sessions" row per agent while typing, ranked above actions when its name
-//   matched (`byTier`); "Hand <agent> to another agent…" (the astrolabe-projects
-//   dialog), "Move <agent> to its own tab" (move-pane) and "Arrange panes: side by
+//   "Sessions" row per agent while typing; "Hand <agent> to another agent…" (the astrolabe-projects
+//   dialog), "Move <agent> to its own tab" (move-pane) and "Arrange panes side by
 //   side" (tab.arrange). With nothing typed, the focused agent's rows are "This agent".
 //   Typing also offers "What happened while I was away" (the Asks panel). The field
-//   reads "Search or run" and a footer names the keys (`searchWords`, `keyHintsRow`).
+//   reads "Search or run" (`searchWords`). tidy.js arranges and draws all of it there.
 
 import { appHome, readTextFile, openOverlay, commands, exec, shared, window as win, agents, spaces, focused, terminals, panes } from "herdr";
 import * as fs from "fs/promises";
@@ -87,8 +86,10 @@ export function projectStarts(data, layoutName) {
     const last = folder?.split("/").filter(Boolean).pop();
     const where = folder && last !== name ? ` (${folder})` : "";
     const command = `astrolabe-projects.start:${name}:${p.grant}:${projectShown(p)}`;
+    // What tidy.js draws on the row: the fields the digest binds, harness and mode first.
+    const project = { name, meta: [harness, mode, model, last !== name ? folder : null].filter(Boolean).join(" · ") };
     out.push({
-      name: command, args: {}, group: "Projects",
+      name: command, args: {}, group: "Projects", project,
       title: `Start ${harness} in ${name}${where} · ${mode}${model ? ` · ${model}` : ""}`,
       words: `start project ${name} ${text(p.harness, 20) ?? ""} ${text(p.mode, 40) ?? ""} ${folder ?? ""}`,
       id: `${command}:{}`,
@@ -106,6 +107,7 @@ export function projectStarts(data, layoutName) {
           name: "session.start",
           args,
           group: "Projects",
+          project,
           title: `Start ${harness} in ${name}${where} (Chat) · ${mode}${model ? ` · ${model}` : ""}`,
           words: `start project chat session ${name} ${text(p.harness, 20) ?? ""} ${relayHarness} ${text(p.mode, 40) ?? ""} ${folder ?? ""}`,
           id: `session.start:${JSON.stringify(args)}`,
@@ -148,6 +150,7 @@ export function agentRows(s) {
       const args = { terminal: a.address };
       out.push({
         name: "agent.focus", args, group: "Sessions", title: name,
+        agent: { program: a.program ?? null, status: a.status ?? null, meta: [text(a.program?.name, 40), text(a.space_name, 40)].filter(Boolean).join(" · ") },
         words: `${text(a.title, 120) ?? ""} ${text(l.task, 200) ?? ""} ${text(l.topic, 200) ?? ""} ${text(a.tab_name, 40) ?? ""} ${a.status ?? ""}`,
         id: `agent.focus:${JSON.stringify(args)}`,
       });
@@ -166,29 +169,15 @@ export function agentRows(s) {
   const here = tabs.get(s.focused?.tab);
   if ((Number(here?.panes) || 0) >= 2) {
     const args = { how: "side-by-side" };
-    out.push({ name: "tab.arrange", args, group: "Pane", title: "Arrange panes: side by side", words: "arrange layout columns even equal", id: `tab.arrange:${JSON.stringify(args)}` });
+    out.push({ name: "tab.arrange", args, group: "Pane", title: "Arrange panes side by side", words: "arrange layout columns even equal", id: `tab.arrange:${JSON.stringify(args)}` });
   }
   return out;
 }
 
-// FORK(astrolabe-palette): on the astrolabe layout the field reads "Search or run" and a
-// footer names the keys that move, open and close. Off it both stay upstream's (null, []).
-export const KEY_HINTS = [["↑↓", "move"], ["↵", "open"], ["Esc", "close"]];
+// FORK(astrolabe-palette): on the astrolabe layout the field reads "Search or run"; off it
+// stays upstream's (null).
 export const searchWords = (layoutName) => (layoutName === "astrolabe" ? "Search or run" : null);
-export const keyHints = (layoutName) => (layoutName === "astrolabe" ? KEY_HINTS : []);
 export const liveSearchWords = () => searchWords(shared("layout"));
-// The footer as a list of zero or one rows; `ui` carries the palette's own element builders.
-export function keyHintsRow(t, ui) {
-  const hints = keyHints(shared("layout"));
-  if (!hints.length) return [];
-  const hint = ([key, what]) => ui.h_flex().gap(6).items_center().child(ui.div().px(5).rounded(4).bg(t.hover).text_color(t.muted).child(key)).child(what);
-  return [ui.h_flex().flex_none().gap(14).px(10).pt(8).border_t_1().border_color(t.border).text_size(11).text_color(t.dim).children(hints.map(hint))];
-}
-
-// Typed results, ranked: a "Sessions" row whose title matched comes first (tier 0);
-// everything else keeps upstream's order (the sort is stable).
-const tier = (r) => (r?.e?.group === "Sessions" && r.hits?.length ? 0 : 1);
-export const byTier = (a, b) => tier(a) - tier(b);
 
 // FORK(astrolabe-session): one-motion palette entry to flip the active pane between
 // Chat (`astrolabe-session`) and its backing Terminal when the active pane is an
@@ -408,6 +397,7 @@ function extraChatStartRows(data, layoutName) {
         name: "session.start",
         args,
         group: "Chat",
+        project: { name, meta: ["Codex", PROJECT_WORDS.codex.modes[p.mode], model, last !== name ? folder : null].filter(Boolean).join(" · ") },
         title: `Start Codex in ${name}${where} (Chat) · ${PROJECT_WORDS.codex.modes[p.mode]}${model ? ` · ${model}` : ""}`,
         words: `start chat codex ${name} ${p.mode} ${folder ?? ""}`,
         id: `session.start:${JSON.stringify(args)}`,
@@ -419,6 +409,7 @@ function extraChatStartRows(data, layoutName) {
         name: "session.start",
         args,
         group: "Chat",
+        project: { name, meta: [`ACP (${preset})`, last !== name ? folder : null].filter(Boolean).join(" · ") },
         title: `Start ACP (${preset}) in ${name}${where} (Chat)`,
         words: `start chat acp ${preset} ${name} ${folder ?? ""}`,
         id: `session.start:${JSON.stringify(args)}`,
