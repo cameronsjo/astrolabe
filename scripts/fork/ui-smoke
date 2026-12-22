@@ -184,15 +184,30 @@ step sidebar-by-project - click 181 65
 step sidebar-folded-project - click 242 103                                    # alpha's chevron: what a folded project says
 "$sandbox" click 242 103 >/dev/null 2>&1 || true
 # FORK(tab-batch): ⇧-click two rows (login fix's tab, then release notes: the run between), right-click
-# for the picks' menu, Enter for its Move dialog. A plain click on beta's row clears the picks.
+# for the picks' menu, its third item for the Move dialog. A plain click on beta's row clears the picks.
+# Then beta's lone agent: its tab's menu, the list of spaces in it, and Rename in the row.
 "$sandbox" hold Shift_L >/dev/null 2>&1 || true
 "$sandbox" click 140 129 >/dev/null 2>&1 || true
 step sidebar-picked - click 140 217
 "$sandbox" release Shift_L >/dev/null 2>&1 || true
+"$sandbox" click 230 65 >/dev/null 2>&1 || true
+step picked-by-state                                                           # boxes, Pick all on each heading, the strip
+"$sandbox" click 181 65 >/dev/null 2>&1 || true
 step picks-menu - click 140 217 3
+for k in Down Down; do "$sandbox" key "$k" >/dev/null 2>&1 || true; done
 step move-tabs - key Return
 close_overlays
 "$sandbox" click 140 277 >/dev/null 2>&1 || true
+sleep 1
+step tab-menu - click 140 277 3
+for k in Down Down Down Down; do "$sandbox" key "$k" >/dev/null 2>&1 || true; done
+step tab-menu-spaces - key Return
+"$sandbox" key Left >/dev/null 2>&1 || true
+for k in Up Up Up Up; do "$sandbox" key "$k" >/dev/null 2>&1 || true; done
+step rename-row - key Return
+"$sandbox" type "api reference" >/dev/null 2>&1 || true
+step renamed-row - key Return
+setup tab.rename '{"name":"api docs"}'
 step home astrolabe-projects.home                                              # the home view with the agents above (the next split lets go)
 step doc-pane pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$docs/$long\"")"   # 7, narrow
 setup pane.close
