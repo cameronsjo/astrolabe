@@ -482,7 +482,7 @@ impl Reader {
             && let Some(start) = ask.at_ms
             && at >= start
         {
-            let dur = at - start;
+            let dur = at.saturating_sub(start);
             if ask.duration_ms.is_none_or(|old| dur > old) {
                 ask.duration_ms = Some(dur);
                 self.dirty = true;
@@ -1035,7 +1035,7 @@ impl Reader {
             return false;
         }
         match (at, *prev_at) {
-            (Some(a), Some(b)) => (a - b).abs() <= 5_000,
+            (Some(a), Some(b)) => a.abs_diff(b) <= 5_000,
             _ => true,
         }
     }
@@ -1132,7 +1132,7 @@ impl Reader {
             }
             Some("turn.end") if !parent_tool => {
                 let ask = self.last_ask_index();
-                if let Some(dur) = ev.get("durationMs").or_else(|| ev.get("duration_ms")).and_then(Value::as_i64)
+                if let Some(dur) = ev.get("durationMs").or_else(|| ev.get("duration_ms")).and_then(Value::as_i64).filter(|&d| d >= 0)
                     && let Some(idx) = ask
                     && let Some(Entry::Ask(a)) = self.timeline.entries.get_mut(idx)
                 {
@@ -2932,6 +2932,26 @@ mod tests {
         assert_eq!(iso_ms("2024-02-29T00:00:00.5Z"), Some(1_709_164_800_500));
         for bad in ["", "2026-12-11 14:46:25Z", "2026-13-11T14:46:25Z", "2026-12-11T14:46:25+01:00", "2026-12-11T14:46:25.Z", "2026-02-31T00:00:00Z", "+026-12-11T14:46:25Z"] {
             assert_eq!(iso_ms(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn extreme_timestamps_do_not_overflow_or_falsely_dedup() {
+        let mut reader = Reader::new(PathBuf::new());
+        reader.push_ask("first", None, false, Some(i64::MIN));
+        reader.update_duration(Some(0), Some(i64::MAX));
+        match &reader.timeline.entries[0] {
+            Entry::Ask(ask) => assert_eq!(ask.duration_ms, Some(i64::MAX)),
+            other => panic!("expected ask, got {other:?}"),
+        }
+        reader.last_codex_prompt = Some(("repeat".into(), Some(i64::MIN)));
+        assert!(!reader.is_dup_codex_prompt("repeat", Some(i64::MAX)));
+        assert!(!reader.is_dup_codex_prompt("repeat", Some(i64::MIN + 5_001)));
+        assert!(reader.is_dup_codex_prompt("repeat", Some(i64::MIN + 5_000)));
+        reader.line_relay(br#"{"sessionId":"s1","event":{"type":"turn.end","durationMs":-42}}"#);
+        match &reader.timeline.entries[0] {
+            Entry::Ask(ask) => assert_eq!(ask.duration_ms, Some(i64::MAX)),
+            other => panic!("expected ask, got {other:?}"),
         }
     }
 }
