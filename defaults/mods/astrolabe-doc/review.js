@@ -326,7 +326,8 @@ export class Review {
       .when(Boolean(s.detail), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.muted).tooltip(s.detail).child(s.detail)))
       .when(!s.detail, (el) => el.child(div().flex_1()))
       .when(Boolean(this.next), (el) => el.child(act("doc-review-next", "Show new plan", (cx) => this.showNext(cx))))
-      .when(!this.next && Boolean(this.diff?.changes), (el) => el.child(act("doc-review-changes", this.showing ? "Show plan" : "Show changes", () => { this.showing = !this.showing; })));
+      // Open, the Changes view keeps its way back while a newer plan is offered.
+      .when((!this.next || this.showing) && Boolean(this.diff?.changes), (el) => el.child(act("doc-review-changes", this.showing ? "Show plan" : "Show changes", () => { this.showing = !this.showing; })));
   }
 
   // The Changes view, or null while Read shows: the notes sent last time and whether their words

@@ -19,7 +19,7 @@ export function parseRead(text) {
   let v = null;
   try { v = JSON.parse(text ?? "null"); } catch { /* starts over */ }
   return (Array.isArray(v?.dirs) ? v.dirs : []).filter((d) => typeof d?.dir === "string" && Array.isArray(d.reads))
-    .map((d) => ({ dir: d.dir, reads: d.reads.filter((r) => typeof r?.id === "string" && typeof r.text === "string").map((r) => ({ ...r, notes: Array.isArray(r.notes) ? r.notes.filter((n) => typeof n?.text === "string") : [] })) }));
+    .map((d) => ({ dir: d.dir, reads: d.reads.filter((r) => typeof r?.id === "string" && typeof r.text === "string").map((r) => ({ ...r, notes: Array.isArray(r.notes) ? r.notes.filter((n) => typeof n?.text === "string" && ["string", "undefined"].includes(typeof n.quote)) : [] })) }));
 }
 
 // The same, with plan `read` ({ id, text }, and once answered { choice, notes }) shown last.

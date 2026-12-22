@@ -344,6 +344,13 @@ test("doc versions: a revised plan says what changed, shows it, and checks the n
   expect(text).toContain("“Log each failure” | Keep the log. | still there");
   expect(text).toContain("1. Retry three times. | 1. Retry once after 50 ms.");
   expect(p.strip()).toContain("Show plan");
+  // A newer plan offered meanwhile leaves the way back, and only that.
+  p.review.next = { id: "plan-3", file: "/r/plan-3/plan.md" };
+  expect(p.strip()).toEndWith("Show new plan | Show plan");
+  find(p.review.strip({}), "doc-review-changes").click(null, p.cx);
+  expect([p.review.changes({}), p.strip().endsWith("| Show new plan")]).toEqual([null, true]);
+  p.review.next = null;
+  find(p.review.strip({}), "doc-review-changes").click(null, p.cx);
   // Answering from there works as from the plan.
   await p.press("doc-review-go");
   expect(p.world.sent[0][3]).toEqual({ choice: "approve" });
@@ -408,6 +415,11 @@ test("doc versions: a quote from Source with its marks still reads as there", as
   expect(p.world.sent[0][3].notes[0].quote).toBe("- add retry - log it"); // one line in the answer
   const next = await open({ id: "plan-2", text: text.replace("End.", "The end."), disk });
   expect(next.review.fates.slice(0, 3)).toEqual(["still there", "still there", "still there"]);
+});
+
+test("doc versions: a stored note that isn't one is dropped", () => {
+  const notes = [{ text: "a" }, { text: "b", quote: "q" }, { text: "c", quote: 5 }, { quote: "q" }, null];
+  expect(versions.parseRead(JSON.stringify({ dirs: [{ dir: "/r", reads: [{ id: "plan-1", text: "t", notes }] }] }))[0].reads[0].notes).toEqual([{ text: "a" }, { text: "b", quote: "q" }]);
 });
 
 test("doc versions: a long quote is cut between characters and still reads as there", async () => {
