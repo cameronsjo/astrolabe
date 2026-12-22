@@ -1044,7 +1044,7 @@ test("astrolabe-diff: a line that pushes code out of sight with blank columns ke
   // come from a fallback font at any width.
   expect(review.displayWidth("\u00e9\u0301\u0436")).toBe(25);
   expect(review.displayWidth("\u22d8\u01c4\ufdfd")).toBe(36);
-  expect(review.inkColumns(" a\tb ")).toBe(2);
+  expect(review.blanks(" a\tb ")).toEqual({ ink: 2, blank: 4 });
   expect(review.blankRun("x\t\ty")).toBe(7);
   const hide = (pad: string) => `diff --git a/src/a.ts b/src/a.ts\nindex 1..2 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n x\n+${pad}run()\n`;
   for (const [pad, cuts] of [["\t".repeat(40), true], ["\u3000".repeat(70), true], [" ".repeat(100), false]] as [string, boolean][]) {

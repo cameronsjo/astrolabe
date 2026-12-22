@@ -2,7 +2,11 @@
 // every rule here (what a note sends, who may get it, when Merge is allowed) is tested in bun.
 
 // Numbers each diff line once, so a frame only draws the rows on screen. From upstream's changes mod.
-export const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
+// Split, not matched: a pattern that starts at every character takes time by the line's length squared.
+export function untab(text) {
+  const parts = text.split("\t"), last = parts.pop();
+  return parts.map((s) => s.padEnd(s.length - s.length % 4 + 4)).join("") + last;
+}
 export function diffRows(lines) {
   let old = 0, next = 0;
   return lines.map((line) => {
@@ -273,35 +277,23 @@ const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\u{16fe4}\u{1d159}\u0
 // any width (a math operator or a spacing mark can draw over two columns, U+FDFD many), so it
 // counts as 12. The row's box is sized from this, and text painted past it can't be scrolled
 // to, so it must never come up short. Non-Latin text costs more, and a long line of it is cut.
-const ONE = /[\u0020-\u007e\u00a0-\u00ff]/u;
-const columns = (c) => ONE.test(c) ? 1 : 12;
+const ONE = /[\u0020-\u007e\u00a0-\u00ff]+/g, PAIR = /[\ud800-\udbff][\udc00-\udfff]/g;
+// Whole runs are matched, never one character at a time: these read every line of a diff, and the
+// pane's script is stopped after 500 ms. ONE holds no character outside the BMP.
+const runs = (text, pattern) => text.match(pattern) ?? [];
+const total = (list) => list.reduce((n, s) => n + s.length, 0);
+const characters = (text) => text.length - runs(text, PAIR).length;
+const columns = (text) => { const n = characters(text); return 12 * n - 11 * total(runs(text, ONE)); };
 // At most how many columns a line takes once its tabs are expanded.
-export function displayWidth(text) {
-  let w = 0;
-  for (const c of untab(String(text ?? ""))) w += columns(c);
-  return w;
+export const displayWidth = (text) => columns(untab(String(text ?? "")));
+// A line's blank columns at most, all runs together, and its ink at least: one column per
+// character that isn't blank (tabs, ideographic and other spaces).
+export function blanks(text) {
+  const s = untab(String(text ?? "")), gaps = s.replace(/\S+/g, "");
+  return { ink: characters(s) - gaps.length, blank: columns(gaps) };
 }
-// At least how many columns hold something other than blank: one per character.
-export function inkColumns(text) {
-  let n = 0;
-  for (const c of untab(String(text ?? ""))) if (!/\s/u.test(c)) n++;
-  return n;
-}
-// Blank columns in a line, all runs together.
-export function blankColumns(text) {
-  let w = 0;
-  for (const c of untab(String(text ?? ""))) if (/\s/u.test(c)) w += columns(c);
-  return w;
-}
-// The widest run of blank columns in a line (tabs, ideographic and other spaces): enough of
-// them pushes the rest of the line out of sight.
-export function blankRun(text) {
-  let run = 0, most = 0;
-  for (const c of untab(String(text ?? ""))) {
-    if (/\s/u.test(c)) { run += columns(c); if (run > most) most = run; } else run = 0;
-  }
-  return most;
-}
+// The widest run of blank columns in a line: enough of them pushes the rest of it out of sight.
+export const blankRun = (text) => runs(untab(String(text ?? "")), /\s+/g).reduce((most, s) => Math.max(most, columns(s)), 0);
 
 // Text that reaches a terminal as a paste, on one line. Control characters (ESC above all, which
 // could end a bracketed paste and type keys) and line breaks become spaces, because a terminal

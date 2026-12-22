@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
 import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
-import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, ownerFolders, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blankColumns, inkColumns, untab, SETTLED } from "./review.js";
+import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, ownerFolders, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blanks, untab, SETTLED } from "./review.js";
 import { TEXT, RADIUS, lift, brighten, sink, dimMore, quiet } from "./tokens.js";
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
@@ -48,9 +48,12 @@ function lineCuts(label, lines) {
   const shown = lines.slice(0, MAX_LINES).map((l) => visible(untab(l.slice(1))));
   // Rows draw at most 4000 characters. Width needs no cut: the row box is sized to its upper bound.
   if (lines.some((l) => l.length > 4000)) cut.push(`${label}: long lines cut`);
-  if (shown.some((l) => blankRun(l) > MAX_BLANK)) cut.push(`${label}: a line with ${MAX_BLANK}+ blank columns`);
+  // A line of at most MAX_BLANK columns trips neither blank rule, and few lines are blank enough to
+  // hold a wide run, so the slower measures read few of a file's lines.
+  const wide = shown.filter((l) => displayWidth(l) > MAX_BLANK).map((text) => ({ text, ...blanks(text) }));
+  if (wide.some((l) => l.blank > MAX_BLANK && blankRun(l.text) > MAX_BLANK)) cut.push(`${label}: a line with ${MAX_BLANK}+ blank columns`);
   // Blank columns at most, against ink at least: a few wide-counted characters can't dilute it.
-  if (shown.some((l) => { const b = blankColumns(l), ink = inkColumns(l); return b + ink > 160 && b > (b + ink) * 0.6; })) cut.push(`${label}: a long line that is mostly blank`);
+  if (wide.some(({ blank, ink }) => blank + ink > 160 && blank > (blank + ink) * 0.6)) cut.push(`${label}: a long line that is mostly blank`);
   if (shown.some((l) => /\p{M}{4}/u.test(l))) cut.push(`${label}: stacked combining marks`);
   return cut;
 }
