@@ -1747,6 +1747,7 @@ mod tests {
                     .chain(CLAUDE_PERMISSION_MODES.iter().copied().map(Some))
                     .collect(),
                 HarnessKind::Pi => vec![None],
+                HarnessKind::Codex | HarnessKind::Acp => vec![None],
             };
             for model in models {
                 for mode in &modes {
