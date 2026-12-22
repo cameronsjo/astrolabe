@@ -26,7 +26,7 @@ const CLOSEST_MAX = 8;
 
 const ICONS = {
   tabs: "mods/workspace-chrome/layers.svg", pane: "mods/pane/split-right.svg", folder: "mods/workspace-chrome/folder.svg",
-  agents: "frame/welcome/bot.svg", hand: "mods/pane/forward.svg", move: "mods/pane/move.svg", tools: "frame/settings/bell.svg",
+  agents: "frame/welcome/bot.svg", hand: "mods/pane/forward.svg", move: "mods/pane/move.svg", tools: "frame/palette/sliders.svg",
   capture: "mods/workspace-chrome/square-pen.svg", web: "mods/pane/globe.svg", terminal: "mods/workspace-chrome/terminal.svg",
   look: "frame/settings/palette.svg", app: "mods/workspace-chrome/settings.svg",
 };
@@ -235,7 +235,9 @@ function category(all, cat) {
   const at = (e) => (order.indexOf(e.sub) + 1 || order.length + 1);
   // Groups stay together: the known ones in their order, then each mod's own as it came.
   const subs = [...new Set([...list].sort((a, b) => at(a) - at(b)).map((e) => e.sub))];
-  return subs.flatMap((sub) => list.filter((e) => e.sub === sub).map((e) => ({ e, head: sub })));
+  // Layouts by name come before the commands about them.
+  const first = (e) => (e.name === "layout.switch" && e.args?.name ? 0 : 1);
+  return subs.flatMap((sub) => list.filter((e) => e.sub === sub).sort((a, b) => first(a) - first(b)).map((e) => ({ e, head: sub })));
 }
 
 function search(view, all, fuzzy) {

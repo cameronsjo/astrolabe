@@ -297,3 +297,15 @@ test("a small window or a big zoom scrolls the list and keeps the selection in i
   expect(tidy.listHeight(200, 820, 1)).toBe(200);
   expect(tidy.listHeight(5000, 2000, 1)).toBe(560);
 });
+
+test("every icon it draws ships, and layouts by name come first in their category", async () => {
+  const source = await Bun.file(new URL("../../defaults/frame/palette/tidy.js", import.meta.url)).text();
+  const icons = [...source.matchAll(/"([\w/-]+\.svg)"/g)].map((m) => m[1]);
+  expect(icons.length).toBeGreaterThan(10);
+  for (const icon of icons) expect([icon, await Bun.file(new URL(`../../defaults/${icon}`, import.meta.url)).exists()]).toEqual([icon, true]);
+  const view = open("");
+  view.cat = "look";
+  const names = titles(view);
+  expect(names.indexOf("Astrolabe")).toBeGreaterThanOrEqual(0);
+  expect(names.indexOf("Astrolabe")).toBeLessThan(names.indexOf("Next layout"));
+});
