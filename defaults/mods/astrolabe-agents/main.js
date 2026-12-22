@@ -10,7 +10,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines, keys, home } from "herdr";
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
-import { buildTree, urgencyList, runCounts, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, withUnder, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, updatedVersion, PICKS_KEY, livePicks, clickPicks, machineOfTab } from "./tree.js";
+import { buildTree, urgencyList, runCounts, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, withUnder, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, chatText, updatedVersion, PICKS_KEY, livePicks, clickPicks, machineOfTab } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
 import { TEXT, RADIUS, calm, lift, liftText, brighten, sink, dimMore } from "./tokens.js";
 import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
@@ -461,7 +461,7 @@ export default class Agents extends View {
     // helper has no pane to walk to. On the rail each has its own row.
     const listedKids = (address) => (kids.get(address) ?? []).map((k) => k.t.address).filter((k) => nested.has(k) && this.listed.has(k));
     // A crashed row is not a live agent, so the walk skips it (CAM-2391).
-    // The walk follows what is drawn: in the state view, run by run, skipping a folded Stale run. A
+    // The walk follows what is drawn: in the state view, run by run, skipping the over-8-hours run while folded. A
     // folded tab's agents are still walked, as a folded project's are.
     const walked = sections ? [{ groups: sections.filter((r) => r.status !== "stale" || this.staleOpen).flatMap((r) => r.items.map((x) => x.group)) }] : tree;
     const order = treeOrder(walked, listedKids).filter((x) => this.listed.has(x));
@@ -682,7 +682,7 @@ export default class Agents extends View {
         ? h_flex().size(small ? 14 : 18).flex_none().rounded(small ? 4 : 5).bg(m.strong ?? fill).items_center().justify_center().text_size(small ? 9 : 10.5).font_bold().text_color("#ffffff").child(m.letter)
         : div().size(small ? 8 : 12).flex_none().rounded(small ? 3 : 4).bg(fill).opacity(small || p.shown ? 1 : 0.75);
     };
-    // A project's menu (sheet-side's), from its row and from its State view label.
+    // A project's menu (sheet-side's), from its row.
     const spaceMenu = (p) => openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } });
     const agentsIn = (p) => p.groups.reduce((n, g) => n + g.members.length, 0);
     const holds = (p, status) => p.groups.reduce((n, g) => n + g.members.filter((a) => a.status === status).length, 0);
@@ -711,12 +711,12 @@ export default class Agents extends View {
         go({ kind: "project", id: p.space.id });
       })
       .on_mouse_down("right", () => spaceMenu(p))
-      .when(!p.open, (el) => el.tooltip([p.space.name, tailOf(p), p.space.machine].filter(Boolean).join(" · ")))
+      .when(!p.open, (el) => el.tooltip([p.space.name, tailOf(p), p.space.machine].map((x) => chatText(x)).filter(Boolean).join(" · ") || "Loading…"))
       .child(mark(p))
       .child(div().flex_1().min_w(0).truncate().font_medium().text_color(p.shown ? t.foreground : t.muted).child(p.space.name || ""))
       .when(Boolean(tailOf(p)), (el) => el.child(div().flex_none().max_w(90).truncate().text_size(TEXT.meta).text_color(t.dim).child(tailOf(p))))
       .when((p.open || p.needs === 0) && Boolean(p.space.machine), (el) => el.child(div().flex_none().when(!p.open, (m) => m.max_w(48).truncate()).text_size(TEXT.meta).text_color(t.dim).child(p.space.machine)))
-      .when(!p.open && p.needs > 0, (el) => el.child(div().id(`folded-needs-${p.space.id}`).flex_none().text_size(TEXT.meta).font_semibold().text_color(t.blocked).child("!")))
+      .when(!p.open && p.needs > 0, (el) => el.child(div().id(`folded-needs-${p.space.id}`).flex_none().text_size(TEXT.body).font_bold().text_color(t.blocked).child("!")))
       .when(!p.open && holds(p, "working") > 0, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.working ?? t.dim).child(`${holds(p, "working")} working`)))
       .when(agentsIn(p) > 0, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(String(agentsIn(p)))))
       .when(!p.open && holds(p, "done") > 0, (el) => el.child(div().id(`folded-done-${p.space.id}`).flex_none().child(this.status(t, { status: "done" }, true))))
@@ -820,7 +820,7 @@ export default class Agents extends View {
           .text_size(TEXT.meta)
           .child(div().flex_none().font_medium().text_color(color).child(HEADS[run.status]))
           .child(div().flex_none().text_color(color).child(String(count)))
-          .when(needs > 0, (el) => el.child(div().flex_none().text_color(t.blocked).child(`· ${needs} needs you`)));
+          .when(needs > 0, (el) => el.child(div().flex_none().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`)));
       };
       // A project's label in a run. It opens nothing, so it has no hover.
       const projectLabel = (run, p) => h_flex()

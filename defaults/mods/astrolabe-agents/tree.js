@@ -17,9 +17,9 @@ export const STRONG = { ansi6: "#1b8a7e", ansi3: "#c8653a", ansi4: "#3f74d9", an
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 
-// A folded project still shows the agents that must not hide in a count: a blocked one, one
+// A folded project still shows the agents that must not hide in a count: a blocked or crashed one, one
 // with a blocked helper (the helper's row hangs under it), and a pinned one.
-const needsYou = (a, urgent) => a.status === "blocked" || urgent.has(a.address);
+const needsYou = (a, urgent) => a.status === "blocked" || a.status === "crashed" || urgent.has(a.address);
 const keptWhenFolded = (a, urgent) => needsYou(a, urgent) || a.pinned === true;
 
 // The tree: `spaces` in their order (astrolabe-projects keeps them in the projects file's
@@ -108,8 +108,9 @@ export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
 // looked at), and Stale (a tab whose agents are all idle and last changed over `staleMs` ago,
 // unless it is the shown tab).
 // A tab takes its most urgent agent's run (a sub-agent drawn under its parent counts for the
-// parent's tab; a status the sidebar doesn't know counts as idle); in a run, projects go in tree
-// order, and in a project the more urgent tab first, then the newest status change, then tree order. Pinned agents leave their tab for the
+// parent's tab; a status the sidebar doesn't know counts as idle). In a run, projects go in tree
+// order; in a project the more urgent tab goes first, then the newest status change, then tree order.
+// Pinned agents leave their tab for the
 // Pinned run, in tree order; the tab's other agents stay where their state puts them. Empty runs
 // are left out.
 // → [{ status, items: [{ project, group }] }]
@@ -129,7 +130,7 @@ export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf 
   const rankOf = (a) => LIST_RANK[statusOf(a)] ?? LIST_RANK.idle;
   const runs = Object.fromEntries(RUNS.map((r) => [r, []]));
   const items = [];
-  for (const project of Array.isArray(tree) ? tree : []) {
+  for (const [p, project] of (Array.isArray(tree) ? tree : []).entries()) {
     for (const whole of project.groups) {
       const pins = whole.members.filter((a) => a.pinned === true);
       if (pins.length) runs.pinned.push({ project, group: part(whole, pins) });
@@ -138,11 +139,10 @@ export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf 
       const all = group.members.flatMap((a) => [a, ...(kidsOf(a) ?? [])]);
       const rank = all.reduce((m, a) => Math.max(m, rankOf(a)), 0);
       const at = all.filter((a) => rankOf(a) === rank).reduce((m, a) => Math.max(m, Number(sinceOf(a)) || 0), 0);
-      items.push({ project, group, rank, at, i: items.length });
+      items.push({ project, group, rank, at, p, i: items.length });
     }
   }
-  const place = new Map((Array.isArray(tree) ? tree : []).map((p, i) => [p, i]));
-  items.sort((a, b) => place.get(a.project) - place.get(b.project) || b.rank - a.rank || b.at - a.at || a.i - b.i);
+  items.sort((a, b) => a.p - b.p || b.rank - a.rank || b.at - a.at || a.i - b.i);
   for (const x of items) {
     // The shown tab never goes stale: it would hide in the folded run.
     const old = x.rank === LIST_RANK.idle && x.at > 0 && now - x.at > staleMs && x.group.shown !== true;
@@ -159,7 +159,7 @@ export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf 
 export function runCounts(run, kidsOf = () => []) {
   const groups = run.items.map((x) => x.group);
   const members = groups.flatMap((g) => g.members);
-  const needs = groups.reduce((n, g) => n + g.needing.length + g.members.filter((a) => a.status === "crashed" && !g.needing.includes(a)).length, 0);
+  const needs = groups.reduce((n, g) => n + g.needing.length, 0);
   if (run.status === "blocked") return { count: needs, needs: 0 };
   if (run.status === "working") return { count: members.flatMap((a) => [a, ...(kidsOf(a) ?? [])]).filter((a) => a.status === "working").length, needs: 0 };
   return { count: members.length, needs: run.status === "pinned" ? needs : 0 };

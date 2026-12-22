@@ -3335,6 +3335,10 @@ test("astrolabe-agents: a folded project shows a needs-you mark, how many work, 
   expect(text(work, "proj-s2")).toBe("Other 3");
   // No count reads 0.
   expect(text(await treeScene({ empty: "s2" }), "proj-s2")).toBe("Other");
+  // A crashed agent needs you too, as the State view counts it, and keeps its row.
+  const crash = await treeScene({ only: "s1", trouble: { crashed: { "p-zz": { pane: "p-zz", terminal: "zz", space: "s2", tab: "tP", name: "zz" } } }, extraPanes: [{ pane: "p-zz", terminal: "zz", tab: "tP", space: "s2" }] });
+  expect(text(crash, "proj-s2")).toBe("Other ! 1");
+  expect(has(crash, "ag-zz")).toBe(true);
   // The machine gives way to the mark, so the name keeps its room.
   expect(text(await treeScene({ otherMachine: "vps" }), "proj-s2")).toBe("Other ! 3");
   expect(text(await treeScene({ otherMachine: "vps", empty: "s2" }), "proj-s2")).toBe("Other vps");
