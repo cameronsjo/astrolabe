@@ -6169,6 +6169,10 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   expect(imports(files["html.js"])).toEqual([]);
   expect(imports(files["plan.js"])).toEqual([]);
   expect(Object.fromEntries(imports(files["link.js"]))).toEqual({ herdr: ["run"] });
+  // The app's script engine has no TextEncoder: a call throws, and the click does nothing.
+  for (const [f, s] of Object.entries(files)) expect(`${f}: ${s.includes("TextEncoder")}`).toBe(`${f}: false`);
+  const { byteLength } = await planModule();
+  for (const s of ["", "plain", "é—“q”", "😀 ok", "\ud83d"]) expect(byteLength(s)).toBe(new TextEncoder().encode(s).length);
   // review.js answers only through reviewAnswer: it runs no command and types into no terminal.
   expect(Object.fromEntries(imports(files["review.js"])).herdr.sort()).toEqual(["reviewAnswer", "reviewFile", "reviewItems", "terminals"]);
   const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
