@@ -3300,6 +3300,10 @@ const BASE: &str = r#"  /** A row. */
     set_auto_grow(min_rows: number, max_rows: number): void;
     /** Wraps long lines instead of scrolling sideways. Default is on. */
     set_soft_wrap(wrap: boolean): void;
+    /** Whether native spell checking is enabled. Default is on. */
+    spellcheck(): boolean;
+    /** Enables or disables native spell checking; turning it off clears underlines immediately. */
+    set_spellcheck(enabled: boolean): void;
     /** Moves the keyboard onto the textarea. */
     focus(): void;
     /**
@@ -3312,7 +3316,7 @@ const BASE: &str = r#"  /** A row. */
   }
 
   export const TextareaState: {
-    new: (options?: { placeholder?: string; value?: string; rows?: number }) => TextareaState;
+    new: (options?: { placeholder?: string; value?: string; rows?: number; spellcheck?: boolean }) => TextareaState;
   };
 
   /** The frame around retained multi-line text state. */

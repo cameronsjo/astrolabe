@@ -52,6 +52,39 @@ fn diagnostic_highlight_style(
     }
 }
 
+// FORK(spellcheck): subtle wavy error underline for misspelled words, separate
+// from code-editor LSP diagnostics.
+fn compose_spellcheck_styles(
+    mut styles: Vec<(Range<usize>, HighlightStyle)>,
+    misspelled: &[Range<usize>],
+    visible_byte_range: &Range<usize>,
+    color: Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let style = HighlightStyle {
+        underline: Some(UnderlineStyle {
+            color: Some(color),
+            thickness: px(1.),
+            wavy: true,
+        }),
+        ..Default::default()
+    };
+    let mut visible = misspelled
+        .iter()
+        .filter_map(|range| {
+            let clipped =
+                range.start.max(visible_byte_range.start)..range.end.min(visible_byte_range.end);
+            (!clipped.is_empty()).then_some((clipped, style))
+        })
+        .peekable();
+    if visible.peek().is_none() {
+        return styles;
+    }
+    if styles.is_empty() {
+        styles.push((visible_byte_range.clone(), HighlightStyle::default()));
+    }
+    combine_highlights(styles, visible)
+}
+
 const BOTTOM_MARGIN_ROWS: usize = 3;
 pub(super) const RIGHT_MARGIN: Pixels = px(10.);
 pub(super) const LINE_NUMBER_RIGHT_MARGIN: Pixels = px(6.);
@@ -3231,15 +3264,32 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 ..
             } => (highlighter.borrow_mut(), diagnostics),
             _ => {
-                return (!state.masked)
-                    .then(|| {
-                        compose_decoration_collections(
-                            Vec::new(),
-                            state.extras.decoration_layers().into_iter(),
-                            visible_byte_range,
-                        )
-                    })
-                    .flatten();
+                if state.masked {
+                    return None;
+                }
+                let styles = compose_decoration_collections(
+                    Vec::new(),
+                    state.extras.decoration_layers().into_iter(),
+                    visible_byte_range.clone(),
+                )
+                .unwrap_or_default();
+                // FORK(spellcheck): paint spelling underlines separately from
+                // code-editor diagnostics. `InputEditorStyle::resolved` leaves
+                // `diagnostics.error` unset, so fall back to theme destructive.
+                let color = if state.editor_style.diagnostics.error.a > 0. {
+                    state.editor_style.diagnostics.error
+                } else {
+                    let mut color = crate::Theme::global(cx).tokens.colors.destructive;
+                    color.a = 0.85;
+                    color
+                };
+                let styles = compose_spellcheck_styles(
+                    styles,
+                    state.extras.spellcheck_ranges(),
+                    &visible_byte_range,
+                    color,
+                );
+                return (!styles.is_empty()).then_some(styles);
             }
         };
         let Some(highlighter) = highlighter.as_mut() else {

@@ -427,6 +427,7 @@ impl EntityStore {
         placeholder: Option<String>,
         value: Option<String>,
         rows: Option<usize>,
+        spellcheck: Option<bool>,
         application: Option<Rc<ApplicationGeneration>>,
         window: &mut Window,
         cx: &mut App,
@@ -439,6 +440,10 @@ impl EntityStore {
             }
             if let Some(rows) = rows {
                 state = state.rows(rows);
+            }
+            // FORK(spellcheck): default on; honour explicit opt-out.
+            if let Some(enabled) = spellcheck {
+                state = state.spellcheck(enabled);
             }
             state.set_editor_style(editor_style());
             state
@@ -1591,7 +1596,9 @@ mod tests {
             .update(|window, cx| store.create_input(None, None, None, window, cx))
             .expect("room");
         let textarea = context
-            .update(|window, cx| store.create_textarea(None, None, Some(4), None, window, cx))
+            .update(|window, cx| {
+                store.create_textarea(None, None, Some(4), None, None, window, cx)
+            })
             .expect("room");
 
         assert!(store.textarea(input).is_none());

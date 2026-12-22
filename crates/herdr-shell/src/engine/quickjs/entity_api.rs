@@ -284,7 +284,8 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
             move |ctx: Ctx<'_>,
                   placeholder: Option<String>,
                   value: Option<String>,
-                  rows: Option<usize>|
+                  rows: Option<usize>,
+                  spellcheck: Option<bool>|
                   -> JsResult<EntityHandle> {
                 refuse_creation_in_render(&ctx, "TextareaState.new(...)")?;
 
@@ -296,6 +297,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
                             placeholder,
                             value,
                             rows,
+                            spellcheck,
                             scope::current_application_generation(),
                             window,
                             cx,
@@ -422,6 +424,33 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
                     state.update(cx, |state, cx| state.set_soft_wrap(wrap, window, cx));
                 })
                 .ok_or_else(|| needs_call(&ctx, "set_soft_wrap()"))
+            },
+        ),
+    )?;
+
+    // FORK(spellcheck): read and toggle spell checking on a textarea handle.
+    let read_spellcheck = runtime.clone();
+    globals.set(
+        "__textarea_spellcheck",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<bool> {
+                let state = live_textarea(&ctx, &read_spellcheck, handle)?;
+                scope::with_current_app(|cx| state.read(cx).is_spellcheck_enabled())
+                    .ok_or_else(|| needs_call(&ctx, "spellcheck()"))
+            },
+        ),
+    )?;
+
+    let write_spellcheck = runtime.clone();
+    globals.set(
+        "__textarea_set_spellcheck",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle, enabled: bool| -> JsResult<()> {
+                let state = live_textarea(&ctx, &write_spellcheck, handle)?;
+                scope::with_current_app(|cx| {
+                    state.update(cx, |state, cx| state.set_spellcheck(enabled, cx));
+                })
+                .ok_or_else(|| needs_call(&ctx, "set_spellcheck()"))
             },
         ),
     )?;
