@@ -236,7 +236,7 @@ setup pane.close
 step cost-pane astrolabe-cost.open                                             # 11
 step needs-you-pane astrolabe-needs-you.open                                   # opens the inbox (the Needs you panel)
 step asks-panel                                                                # 4, still open (astrolabe-asks.open would toggle it shut)
-step approve-card - click 337 255                                              # 3
+step approve-card - click 340 228                                              # 3
 "$sandbox" key Escape >/dev/null 2>&1 || true                                   # the card is not an overlay
 close_overlays
 close_overlays
@@ -247,7 +247,7 @@ for script in ok:script-detail old:script-old-forgectl gone:script-gone; do
   sleep 1  # the panel ignores an open within 400 ms of its last close (REOPEN_MS)
   setup astrolabe-asks.open
   sleep "$settle"
-  step "${script#*:}" - click 829 550
+  step "${script#*:}" - click 829 597
   close_overlays
 done
 rm -f "$root/bin/forgectl-mode"
@@ -256,14 +256,20 @@ rm -f "$root/bin/forgectl-mode"
 sleep 1
 setup astrolabe-asks.open
 sleep "$settle"
-step question-open - click 843 619
+step question-open - click 843 427
 step question-typed - type "cut it from next"
 step question-answered - key Return
 [[ $(cat "$root/bin/forgectl-answer" 2>/dev/null) == "desk respond --via app --json -- ask-0000000a reply cut it from next" ]] \
   || { failed=$((failed + 1)); printf 'check question-answered\tfailed\t\n' >>"$out/steps.tsv"; echo "the answer never reached forgectl: $(cat "$root/bin/forgectl-answer" 2>/dev/null)" >&2; }
 close_overlays
+# What can wait: Show on the folded line.
+sleep 1
+setup astrolabe-asks.open
+sleep "$settle"
+step later-open - click 850 656
+close_overlays
 # Review items (docs/fork/review-items.md): a stand-in in beta names a folder of items, and the
-# panel lists them under Approval, Taste and Hands, a blocking plan on top.
+# panel lists them, a blocking plan on top.
 review=$beta/.review
 python3 "$fixtures/review.py" "$review" "$beta/plan.md"
 setup tab.new "{\"name\":\"reviews\",\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"claude\",\"@idle\",\"--review=$review\",\"reviews\"]}"
