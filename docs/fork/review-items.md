@@ -103,11 +103,11 @@ On the astrolabe layout, the Asks panel (titled Needs you) lists review items wi
 With props `review_dir` and `review_id`, the Doc pane (`defaults/mods/astrolabe-doc/review.js`) answers the item in the tab that shows its `file`. Links open in other tabs, as plain untrusted docs.
 
 - A strip under the tabs says where the item stands, read with `reviewItems` every 4 s. A folder that is gone shows as no longer waiting.
-- The text is read once with `reviewFile` and then holds still, in Read only. If the file changes, the item is `superseded` and can't be answered. A text too long to show whole can't be answered either.
+- The text is read once with `reviewFile` and then holds still, in Read only. All of it is drawn: front matter shows as a code block, not as chips. If the file changes, the item is `superseded` and can't be answered. A text too long to show whole can't be answered either.
 - Notes collect in the foot. Each one is on the highlighted words, or on the whole text; Enter adds one and sends nothing. A note still in the box when a button is pressed goes too. Unsent notes are kept, by item and hash, until they are sent.
 - Approve sends `approve`, or `approve_notes` with the notes. Send feedback sends `feedback` with them. On a plan with no notes that button reads Keep planning. A handoff has Resume only.
-- A revised plan is compared with the plan read before it in the same `review_dir`. The pane keeps its own copy of what was read, with the answer and notes, in `<app home>/astrolabe/plans-read.json` (`versions.js`; 20 folders, two plans each), since the session removes a plan's folder when it raises the next. A plan after an approved one, or about something else, is a new plan. The strip counts the changes, Read tints them, and Show changes lists them, with each note sent before marked "changed" or "still there".
-- When a newer plan waits, the strip of the old one offers Show revised plan. It opens in the same tab, with any unsent notes.
+- A revised plan is compared with the plan read before it in the same `review_dir`. The pane keeps its own copy of what was read, with the answer and notes, in `<app home>/astrolabe/plans-read.json` (`versions.js`; 20 folders, two plans each), since the session removes a plan's folder when it raises the next. A plan after one approved in this pane, or about something else, is a new plan. The strip counts the changes, Read tints them, and Show changes lists them, with each note sent before marked "changed" or "still there".
+- When a newer plan waits, the strip of the old one offers Show new plan. It opens in the same tab, with any unsent notes.
 - An answer carries at most 50 notes of 2000 characters. Past that the pane says so and sends nothing.
 
 ## Changing the contract

@@ -8,7 +8,8 @@ export const readFileOf = (appHome) => `${appHome}/astrolabe/plans-read.json`;
 
 // Per folder, the plan shown last and the one before it: reopening the new one still has something
 // to compare with. The oldest folders go first past DIRS_MAX, or once the file would pass
-// FILE_MAX characters (the app writes at most 1 MiB). A plan past TEXT_MAX isn't kept.
+// FILE_MAX characters (the app writes at most 1 MiB). A plan past TEXT_MAX
+// isn't kept, and neither is what came before it: the next one has nothing to compare with.
 export const DIRS_MAX = 20;
 export const TEXT_MAX = 100000;
 export const FILE_MAX = 300000;
@@ -23,7 +24,7 @@ export function parseRead(text) {
 
 // The same, with plan `read` ({ id, text }, and once answered { choice, notes }) shown last.
 export function withRead(dirs, dir, read) {
-  if (read.text.length > TEXT_MAX) return dirs;
+  if (read.text.length > TEXT_MAX) return dirs.filter((d) => d.dir !== dir);
   const had = dirs.find((d) => d.dir === dir)?.reads ?? [];
   const same = had.find((r) => r.id === read.id);
   const reads = [...had.filter((r) => r.id !== read.id).slice(-1), { ...same, ...read }];
@@ -68,8 +69,26 @@ export function compare(before, after) {
   return { ...diff, ranges };
 }
 
+// The Changes view's lines from foldSame's rows, at most `max`: a run of changed lines reads as the
+// old text, then the new.
+export function changeLines(rows, max) {
+  const lines = [];
+  for (let i = 0; i < rows.length;) {
+    const r = rows[i];
+    if (r.kind === "fold" || r.kind === "same") { lines.push(r.kind === "fold" ? { id: `doc-change-${i}`, kind: "fold", count: r.count } : { id: `doc-change-${i}`, kind: "same", text: r.after }); i++; }
+    else {
+      let end = i; while (end < rows.length && !["same", "fold"].includes(rows[end].kind)) end++;
+      for (const [side, kind, tag] of [["before", "removed", "old"], ["after", "added", "new"]])
+        for (let k = i; k < end; k++) if (rows[k][side] !== null) lines.push({ id: `doc-change-${k}-${tag}`, kind, text: rows[k][side] });
+      i = end;
+    }
+    if (lines.length > max) return { lines: lines.slice(0, max), more: true };
+  }
+  return { lines, more: false };
+}
+
 // The newest plan raised after item `id` that still waits, from reviewItems' rows; or null.
 export function newerPlan(rows, id, raisedMs) {
-  return (Array.isArray(rows) ? rows : []).filter((r) => r?.kind === "plan" && r.state === "open" && r.id !== id && typeof r.file === "string" && r.file.startsWith("/") && Number.isFinite(r.raisedMs) && r.raisedMs > (raisedMs ?? 0))
+  return (Array.isArray(rows) ? rows : []).filter((r) => r?.kind === "plan" && r.state === "open" && r.id !== id && typeof r.file === "string" && r.file.startsWith("/") && !/\.(epub|pdf)$/i.test(r.file) && Number.isFinite(r.raisedMs) && r.raisedMs > (raisedMs ?? 0))
     .sort((a, b) => a.raisedMs - b.raisedMs).at(-1) ?? null;
 }

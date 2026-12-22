@@ -250,8 +250,7 @@ fn the_doc_pane_answers_a_review_item(cx: &mut TestAppContext) {
 /// A revised plan: the strip counts what changed, and Show changes lists it with the notes sent before.
 #[gpui::test]
 fn the_doc_pane_shows_what_changed_in_a_revised_plan(cx: &mut TestAppContext) {
-    let setup = "this.review.before = { id: 'plan-0', notes: [{ quote: 'three times', text: 'Once is enough.' }] }; this.review.text = '# P\\n\\nRetry once.\\n'; \
-        this.review.diff = { changes: 1, tooBig: false, ranges: [{ start: 5, end: 16 }], rows: [{ kind: 'same', before: '# P', after: '# P' }, { kind: 'changed', before: 'Retry three times.', after: 'Retry once.' }] };";
+    let setup = "this.review.text = '# P\\n\\nRetry once.\\n'; this.review.setBefore({ id: 'plan-0', text: '# P\\n\\nRetry three times.\\n', notes: [{ quote: 'three times', text: 'Once is enough.' }] });";
     let read = review(cx, setup);
     for want in ["Revised plan", "1 change since you read it", "\"Show changes\"", "doc-text"] {
         assert!(read.contains(want), "missing {want}: {read}");

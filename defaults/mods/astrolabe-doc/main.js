@@ -17,7 +17,7 @@ import {
 } from "./doc.js";
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { toHtml } from "./html.js";
-import { reviewItemOf } from "./plan.js";
+import { reviewItemOf, wholeText } from "./plan.js";
 import { Review } from "./review.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
@@ -513,12 +513,13 @@ export default class Doc extends View {
       this.heads = isEpub(this.file) ? outline(this.view) : [];
       return;
     }
-    const read = forReading(withWikilinks(text));
+    const source = this.review?.holds(this.file) ? wholeText(text) : text;
+    const read = forReading(withWikilinks(source));
     this.props = read.props;
     const key = this.diagramKey();
     // An untrusted file: a word joiner between every `!` and `[`, so no image is drawn, and its
     // diagrams stay code (a drawn diagram is an image made from the file's text).
-    this.view = this.untrusted ? this.asDrawn(text) : withDiagrams(read.text, (source) => this.diagrams.get(key + source));
+    this.view = this.untrusted ? this.asDrawn(source) : withDiagrams(read.text, (source) => this.diagrams.get(key + source));
     this.heads = outline(this.view);
     if (cx && !this.untrusted && this.mode !== "Edit" && this.wantedDiagram(read.text, key) != null) this.drawDiagrams(cx);
   }
@@ -668,12 +669,12 @@ export default class Doc extends View {
     return state;
   }
 
-  // Shows another item in this item's tab: the revised plan (review.js). Notes come along.
-  showReview(item, file, notes, cx) {
+  // Shows another item, already read, in this item's tab: the new plan (review.js showNext).
+  showReview(next, cx) {
     this.review.stop();
-    this.review = new Review(this, item, file, notes);
-    this.review.start(cx);
-    this.show(file, cx, "here");
+    this.review = next;
+    next.start(cx);
+    this.show(next.file, cx, "here");
   }
 
   // Shown in Read only: a book, a PDF, or a review item, whose answer is for the text as raised.

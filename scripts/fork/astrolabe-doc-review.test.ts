@@ -41,7 +41,7 @@ async function open({ state = "open", kind = "plan", terminals = LIVE, store = n
     InputState: { new: () => ({ on() {}, value: () => box.text, set_value: (v: string) => { box.text = v; } }) },
     terminals: () => terminals,
     reviewItems: async (dir: string, waiting: boolean) => { world.scans.push([dir, waiting]); return { rows: world.rows, more: world.more }; },
-    reviewFile: async () => { world.reads++; return { text, sha: "abc" }; },
+    reviewFile: async () => { if (world.unreadable) throw new Error(world.unreadable); world.reads++; return { text, sha: "abc" }; },
     reviewAnswer: async (...a: any[]) => { if (world.refuse) throw new Error(world.refuse); world.sent.push(a); world.rows[0].state = "answered"; return null; },
     localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
     appHome: () => "/app",
@@ -53,7 +53,7 @@ async function open({ state = "open", kind = "plan", terminals = LIVE, store = n
   const tasks: Promise<any>[] = [];
   const cx: any = { notify() {}, timer: { every() {} }, spawn: (f: any) => { tasks.push(f(cx)); }, write_to_clipboard: (v: string) => { world.clip = v; } };
   const settle = async () => { while (tasks.length) await tasks.shift(); };
-  const view: any = { asDrawn: (s: string) => s, showReview: (...a: any[]) => { world.shown = a; }, selection: null, status: null, layout: "medium", button: (_t: any, id: string, text: string, _p: boolean, enabled: boolean, go: any) => { const b = el().id(id).child(text); return enabled ? b.on_click((_e: any, cx: any) => go(cx)) : b; } };
+  const view: any = { file: `/r/${id}/plan.md`, asDrawn: (s: string) => s, showReview: (...a: any[]) => { world.shown = a; }, selection: null, status: null, layout: "medium", button: (_t: any, id: string, text: string, _p: boolean, enabled: boolean, go: any) => { const b = el().id(id).child(text); return enabled ? b.on_click((_e: any, cx: any) => go(cx)) : b; } };
   const review = new Review(view, { dir: "/r", id }, `/r/${id}/plan.md`, carried);
   await review.read(cx);
   review.start(cx);
@@ -197,6 +197,34 @@ test("doc review: a folder past the reader's cap isn't called gone", async () =>
   expect(p.strip()).toContain("No longer waiting");
 });
 
+test("doc review: everything the answer covers is drawn, front matter and comments too", () => {
+  const { wholeText } = plan;
+  expect(wholeText("---\ntitle: Plan\nsteps:\n  - drop the table\n---\n# Go\n")).toBe("```yaml\ntitle: Plan\nsteps:\n  - drop the table\n```\n\n# Go\n");
+  // A fence inside can't close it early.
+  expect(wholeText("---\n````\nx\n---\n").split("\n")[0]).toBe("`````yaml");
+  expect(wholeText("# Go\r\n\n---\nrest")).toBe("# Go\n\n---\nrest");
+  expect(wholeText("---\nno end")).toBe("---\nno end");
+  expect(wholeText("[//]: # (also push)\n[docs]: https://x.test\n")).toBe("\\[//]: # (also push)\n[docs]: https://x.test\n");
+});
+
+test("doc review: two panes on one item keep each other's notes, and words typed while sending stay", async () => {
+  const store = new Map<string, string>();
+  const a = await open({ store }), b = await open({ store });
+  a.type("mine"); a.review.add(a.cx);
+  b.review.keep(); // closes with nothing written
+  expect(store.size).toBe(1);
+  a.type("typed");
+  a.review.answer("approve", a.cx);
+  a.box.text = "typed, and more";
+  await a.settle();
+  expect(a.box.text).toBe("typed, and more");
+  // Answered from the card instead: these notes went nowhere, and the pane says so.
+  b.type("late"); b.world.rows[0].state = "answered";
+  b.review.poll(b.cx); await b.settle();
+  await b.press("doc-notes-copy");
+  expect(b.world.clip).toBe("late");
+});
+
 // Plan versions (CAM-3221).
 const V1 = "# Retry failed writes\n\n1. Retry three times.\n2. Log each failure.\n3. Add a test.\n";
 const V2 = "# Retry failed writes\n\n1. Retry once after 50 ms.\n2. Log each failure.\n3. Add a test.\n4. Show a lasting failure.\n";
@@ -223,7 +251,7 @@ test("doc versions: a plan revises the one read before it, unless that one was a
   let many: any[] = [];
   for (let i = 0; i < DIRS_MAX + 5; i++) many = withRead(many, `/r${i}`, { id: "plan-1", text: V1 });
   expect([many.length, many[0].dir]).toEqual([DIRS_MAX, "/r5"]);
-  expect(withRead(one, "/r", { id: "plan-2", text: "x".repeat(TEXT_MAX + 1) })).toBe(one);
+  expect(withRead(one, "/r", { id: "plan-2", text: "x".repeat(TEXT_MAX + 1) })).toEqual([]);
   let big: any[] = [];
   for (let i = 0; i < 6; i++) big = withRead(big, `/b${i}`, { id: "plan-1", text: "x".repeat(TEXT_MAX) });
   expect(readText(big).length).toBeLessThan(310000);
@@ -269,15 +297,33 @@ test("doc versions: the pane offers the revised plan in the same tab, with notes
   p.type("Keep the test.", "Add a test"); p.review.add(p.cx); p.type("And hurry.");
   p.world.rows = [{ folder: "plan-2", id: "plan-2", kind: "plan", state: "open", file: "/r/plan-2/plan.md", raisedMs: Date.now() }];
   p.review.poll(p.cx); await p.settle();
-  expect(p.strip()).toContain("Show revised plan");
-  find(p.review.strip({}), "doc-review-next").click(null, p.cx);
-  const [item, file, notes] = p.world.shown;
-  expect([item, file]).toEqual([{ dir: "/r", id: "plan-2" }, "/r/plan-2/plan.md"]);
-  expect(notes).toEqual([{ quote: "Add a test", text: "Keep the test." }, { text: "And hurry." }]);
+  expect(p.strip()).toContain("Show new plan");
+  const press = async () => { find(p.review.strip({}), "doc-review-next").click(null, p.cx); await p.settle(); };
+  // One that can't be read leaves the pane, and its notes, where they were.
+  p.world.unreadable = "gone";
+  await press();
+  expect([p.world.shown, p.view.status.text, p.review.notes.length]).toEqual([undefined, "The new plan didn't open: gone", 1]);
+  p.world.unreadable = null;
+  // Nor does it take the place of a tab picked meanwhile.
+  p.view.file = "/r/other.md"; await press(); expect(p.world.shown).toBeUndefined();
+  p.view.file = "/r/plan-1/plan.md"; await press();
+  const [shown] = p.world.shown;
+  expect([shown.id, shown.file, shown.sha]).toEqual(["plan-2", "/r/plan-2/plan.md", "abc"]);
+  const notes = [{ quote: "Add a test", text: "Keep the test." }, { text: "And hurry." }];
+  expect(shown.notes.map(({ range, ...n }: any) => n)).toEqual(notes);
   const next = await open({ id: "plan-2", text: V2, carried: notes });
   const at = V2.indexOf("Add a test");
   expect(next.review.notes).toEqual([{ ...notes[0], range: { start: at, end: at + 10 } }, notes[1]]);
-  // While this plan still waits, a second one is no revision of it; other kinds never are.
+  // Words that are there twice aren't marked, and notes past the limit stay until the person drops one.
+  const many = await open({ id: "plan-2", text: "again again", carried: [{ quote: "again", text: "x" }, ...Array.from({ length: 50 }, (_, i) => ({ text: `n${i}` }))] });
+  expect([many.review.notes.length, many.review.notes[0].range]).toEqual([51, undefined]);
+  many.review.answer("feedback", many.cx); await many.settle();
+  expect([many.world.sent, many.view.status.text.includes("up to 50 notes")]).toEqual([[], true]);
+  // While this plan still waits, no other is offered; another kind never is, nor an older plan.
+  const waits = await open({ text: V1 });
+  waits.world.rows.push({ folder: "plan-2", id: "plan-2", kind: "plan", state: "open", file: "/r/plan-2/plan.md", raisedMs: Date.now() });
+  waits.review.poll(waits.cx); await waits.settle();
+  expect(waits.review.next).toBeNull();
   const { newerPlan } = versions;
   expect(newerPlan([{ id: "s", kind: "slate", state: "open", file: "/f", raisedMs: 9 }, { id: "plan-0", kind: "plan", state: "open", file: "/f", raisedMs: 1 }], "plan-1", 5)).toBeNull();
 });
@@ -295,4 +341,20 @@ test("doc versions: a quote is found again past the markdown that doesn't draw",
   const text = "1. Wrap `write_state` in a **retry** loop.\n2. See [the log](https://x.test/a).\n";
   for (const quote of ["Wrap write_state in a retry loop.", "See the log", "retry loop.\nSee the log"]) expect(`${quote}: ${noteFate({ quote }, text)}`).toBe(`${quote}: still there`);
   expect(noteFate({ quote: "three times" }, text)).toBe("changed");
+});
+
+test("doc versions: the Changes view is bounded, and front matter counts as a change", async () => {
+  const { changeLines, compare } = versions;
+  const long = (w: string) => Array.from({ length: 1500 }, (_, i) => `${w} ${i}`).join("\n");
+  const cut = changeLines(plan.foldSame(compare(long("a"), long("b")).rows), 600);
+  expect([cut.lines.length, cut.more]).toEqual([600, true]);
+  const disk = { text: null } as any;
+  await open({ text: "---\nsteps:\n  - add a flag\n---\n# Go\n", disk });
+  const p = await open({ id: "plan-2", text: "---\nsteps:\n  - drop the table\n---\n# Go\n", disk });
+  expect(p.strip()).toContain("1 change since you read it");
+  expect(plan.reviewStrip("open", { changes: "many", minutes: 4 })).toEqual({ level: "wait", title: "Revised plan", detail: "too long to compare · 4 min" });
+  // A note's quote goes back to the plan from the Changes view.
+  p.review.showing = true;
+  p.review.jumpTo({ range: { start: 3, end: 5 } }, p.cx);
+  expect([p.review.showing, p.review.jump]).toEqual([false, { offset: 3, request: 1 }]);
 });
