@@ -71,8 +71,12 @@ final class ShellCoreTests: XCTestCase {
 
     func testSessionsComeFromTheRelaysStateFile() {
         let sessions = RelaySession.list(stateFile: fixtures.appendingPathComponent("state-sessions.json"))
-        XCTAssertEqual(sessions.first?.title, "Fix the login test")
-        XCTAssertEqual(sessions.first?.state, "working")
         XCTAssertGreaterThanOrEqual(sessions.count, 6)
+        let login = sessions.first { $0.id == "cc-5e6f7a8b" }
+        XCTAssertEqual(login?.title, "Fix the login test")
+        XCTAssertEqual(login?.state, "working")
+        // Newest first: the lockfile session is older.
+        let ids = sessions.map(\.id)
+        XCTAssertLessThan(ids.firstIndex(of: "cc-5e6f7a8b") ?? .max, ids.firstIndex(of: "cc-2b3c4d5e") ?? -1)
     }
 }

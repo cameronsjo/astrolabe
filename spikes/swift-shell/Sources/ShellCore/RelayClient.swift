@@ -92,7 +92,11 @@ public struct RelaySession: Identifiable, Equatable, Sendable {
         else { return [] }
         return sessions
             .map { id, s in (s["createdAtMs"] as? NSNumber, RelaySession(id: id, title: s["topic"] as? String ?? id, harness: s["harness"] as? String ?? "", state: s["state"] as? String ?? "unknown")) }
-            .sorted { ($0.0?.int64Value ?? 0) > ($1.0?.int64Value ?? 0) }
+            // Newest first. The id breaks a tie: a dictionary's order changes from one read to the next.
+            .sorted { a, b in
+                let (x, y) = (a.0?.int64Value ?? 0, b.0?.int64Value ?? 0)
+                return x == y ? a.1.id < b.1.id : x > y
+            }
             .map(\.1)
     }
 }
