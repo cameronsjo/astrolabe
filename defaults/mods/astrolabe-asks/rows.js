@@ -136,12 +136,12 @@ export function toAsk(row) {
     const from = clean(row.worker, 40);
     return { ...base, label: "Script", title: scriptName(row.tag), detail: `${from ? `from ${from}` : clean(row.text, 80) || "staged"} · runs in the desk`, worker: from, open: { kind: "script", name: row.tag } };
   }
-  // A desk ask is answered in the desk dashboard: its text is whatever the asker wrote, and
+  // A desk ask is answered in `forgectl desk ui`: its text is whatever the asker wrote, and
   // forgectl's pane for it is the asker's claim, so it never moves focus (a focused permission
-  // prompt takes the next Enter). The row opens the desk, as a staged script's does.
+  // prompt takes the next Enter). The row opens that screen in a tab.
   if (row.kind === "ask") {
     const bucket = clean(row.bucket, 12);
-    return { ...base, label: "Question", title: clean(row.text, 120) || "An ask", detail: `${bucket ? `${bucket} · ` : ""}answer in the desk`, open: { kind: "desk" } };
+    return { ...base, label: "Question", title: clean(row.text, 120) || "An ask", detail: `${bucket ? `${bucket} · ` : ""}answer in the desk`, open: { kind: "desk", asks: true } };
   }
   // drain: forgectl's text is fixed, so nothing a process wrote reaches it. Held launches are
   // released from the desk too.
@@ -229,15 +229,17 @@ export function rowVerb(row) {
 // The desk dashboard in a new terminal tab: where a staged script is run, by the person, in a
 // terminal (forgectl ADR-0016). Fixed argv; nothing from the item reaches it.
 export const DESK_TAB = { name: "Desk", argv: ["forgectl", "desk"] };
+// Questions are answered in `desk ui`: the dashboard above lists scripts only, never an ask.
+export const ASKS_TAB = { name: "Desk asks", argv: ["forgectl", "desk", "ui"] };
 
 // tab.new's args for the desk tab, in a space on this computer (the desk lives where forgectl
 // was read): the active space when it is local, else the first local one; null with none.
 // A tab.new with no space would follow the active space, which can be another machine's.
-export function deskTab(spaces) {
+export function deskTab(spaces, tab = DESK_TAB) {
   const list = Array.isArray(spaces) ? spaces : [];
   const local = (s) => s && typeof s.id === "string" && s.machine == null;
   const space = list.find((s) => local(s) && s.active) ?? list.find(local);
-  return space ? { ...DESK_TAB, space: space.id } : null;
+  return space ? { ...tab, space: space.id } : null;
 }
 
 // The "N more" row's words for the rows past the first few: "6 more: 2 PRs, 2 scripts".

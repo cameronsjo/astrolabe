@@ -47,7 +47,7 @@ test("astrolabe-asks: a blocked worker stays on its agent's row; asks and a held
   expect(R.toAsk({ key: key(5), kind: "worker", tag: "prompt", text: "blocked", at: "2026-12-06T09:00:00Z" })).toBeNull();
   // An ask never moves focus, even if a pane is named: its text is the asker's.
   const ask = R.toAsk({ key: key(6), kind: "ask", tag: "ask-1a2b3c4d", text: "Approve the deploy key", bucket: "now", pane: "p3", at: "2026-12-06T09:00:00Z" });
-  expect(ask).toMatchObject({ group: "other", label: "Question", title: "Approve the deploy key", detail: "now · answer in the desk", open: { kind: "desk" } });
+  expect(ask).toMatchObject({ group: "other", label: "Question", title: "Approve the deploy key", detail: "now · answer in the desk", open: { kind: "desk", asks: true } });
   expect(R.rowVerb(ask)).toBe("Answer");
   const drain = R.toAsk({ key: key(8), kind: "drain", tag: "slots-hold", text: "worker launches are held" });
   expect(drain).toMatchObject({ group: "other", open: { kind: "desk" } });
@@ -86,6 +86,8 @@ test("astrolabe-asks: every tab counts the rows it shows, and the button's count
   for (const r of rows) expect(r.open).not.toBeNull();
   // The desk tab is a fixed argv, with nothing from an item in it.
   expect(R.DESK_TAB).toEqual({ name: "Desk", argv: ["forgectl", "desk"] });
+  // Answer opens `desk ui`: the plain dashboard lists scripts only, so a question isn't there.
+  expect(R.deskTab([{ id: "l", machine: null }], R.ASKS_TAB)).toEqual({ name: "Desk asks", argv: ["forgectl", "desk", "ui"], space: "l" });
   // The desk tab opens on this computer: the active space if local, else the first local one.
   expect(R.deskTab([{ id: "r", machine: "box", active: true }, { id: "l", machine: null }])).toEqual({ name: "Desk", argv: ["forgectl", "desk"], space: "l" });
   expect(R.deskTab([{ id: "l1", machine: null }, { id: "l2", machine: null, active: true }])?.space).toBe("l2");
