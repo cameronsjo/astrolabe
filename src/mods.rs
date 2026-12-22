@@ -1465,7 +1465,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let clicks = std::cell::OnceCell::new();
     let click_mod = inst.name.clone();
     let (notify_as, withdraw_as) = (inst.name.clone(), inst.name.clone());
-    let (ready_mod, answer_mod) = (inst.name.clone(), inst.name.clone()); // FORK(ask-answer): only astrolabe-asks may answer
+    let (ready_mod, answer_mod) = (inst.name.clone(), inst.name.clone()); // FORK(ask-answer): ask_host.rs answers for one mod only
     let module = HostModule::new("herdr")
         .async_function("exec", |a| {
             let command = a.string(0)?.to_owned();

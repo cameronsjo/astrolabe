@@ -707,7 +707,7 @@ export default class Asks extends View {
       body
         .when(Boolean(who), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(who)))
         // The row above cuts a long title; the open question shows all of it.
-        .child(div().font_medium().whitespace_normal().child(r.title))
+        .when(!docked && Array.from(r.title).length > 60, (el) => el.child(div().font_medium().whitespace_normal().child(r.title)))
         .when(Boolean(v.steps), (el) => el.child(div().id("ask-steps").min_w(0).text_color(t.muted)
           .child(TextView.markdown(`ask-md-${v.id}`, v.steps).raw_html(false).selectable(true)
             .on_link_click((url) => { const l = askLink({ url }); if (l) run("browser.open", { url: l.url, place: "tab" }); }))))
