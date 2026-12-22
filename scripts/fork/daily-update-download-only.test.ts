@@ -647,6 +647,32 @@ test.skipIf(skip)("an app that does not quit is asked once, and a late quit stil
   expect(read(join(home, "open.log")).trim().split("\n").length).toBe(1);
 });
 
+test.skipIf(skip)("an owed reopen happens even when GitHub refuses the token, and is kept while the open fails", () => {
+  idle(600);
+  const env = { STUB_RUNNING: "1", STUB_NO_QUIT: "1", HERDR_DAILY_QUIT_WAIT: "1", STUB_LIST_HTTP: "" };
+  run(["check"], env);
+  writeFileSync(join(home, "quit"), "");
+  const openStub = readFileSync(join(home, ".cargo/bin/open"), "utf8");
+  stub("open", "exit 1");
+  const refused = { ...env, STUB_LIST_HTTP: "401" };
+  expect(run(["check"], refused).code).toBe(2);
+  expect(existsSync(join(state, "reopen"))).toBe(true);
+  writeFileSync(join(home, ".cargo/bin/open"), openStub);
+  expect(run(["check"], refused).code).toBe(2);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+  expect(existsSync(join(state, "reopen"))).toBe(false);
+});
+
+test.skipIf(skip)("a quit request that hangs is cut off", () => {
+  idle(600);
+  stub("osascript", `case " $* " in *" to quit "*) exec sleep 60 ;; esac`);
+  const started = Date.now();
+  const r = run(["check"], { STUB_RUNNING: "1", HERDR_DAILY_QUIT_WAIT: "1" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("it installs after you quit it");
+  expect(Date.now() - started).toBeLessThan(45_000);
+}, 60_000);
+
 test.skipIf(skip)("an app that stayed open after a quit request is not reopened when the person quits it later", () => {
   idle(600);
   const env = { STUB_RUNNING: "1", STUB_NO_QUIT: "1", HERDR_DAILY_QUIT_WAIT: "1" };

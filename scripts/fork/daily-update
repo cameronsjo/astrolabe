@@ -861,11 +861,17 @@ cmd_check_download_only() {
   if [[ -e $reopen_file ]]; then
     if running "$daily"; then rm -f "$reopen_file"; else owed=1; fi
   fi
-  check_download_only
-  if [[ -n $owed ]]; then
-    if ! running "$daily"; then open_daily || say "could not open $daily again; open it yourself"; fi
-    rm -f "$reopen_file"
-  fi
+  if [[ -z $owed ]]; then check_download_only; return 0; fi
+  # A subshell, as in apply: the check may exit (a refused token), and the app
+  # must open again all the same. The record goes only once it is open.
+  local rc=0
+  set +e
+  (set -e; check_download_only)
+  rc=$?
+  set -e
+  if running "$daily" || open_daily; then rm -f "$reopen_file"
+  else say "could not open $daily again; the next check tries again"; fi
+  [[ $rc -eq 0 ]] || exit "$rc"
 }
 
 check_download_only() {
@@ -1057,7 +1063,8 @@ open_daily() {
 }
 # Quit Astrolabe as a person would (AppleScript, by bundle path), wait for
 # it to go, install, and open it again whatever the install did. When it does
-# not quit in time, nothing is installed and the next check tries again.
+# not quit in time, nothing is installed; checkout mode tries again at the
+# next check.
 # Arguments: as install_bundle's (<sha> [<app> strict]). With strict
 # (download-only), a quit that does not come uses up the build's one restart
 # and is notified, because every try costs a download.
@@ -1075,6 +1082,7 @@ restart_and_install() {
   if running "$daily"; then
     if [[ -n $strict ]]; then
       printf '%s\n' "$sha" > "$restarted_file"
+      printf '%s\n' "$sha" > "$notified_file"
       say "${sha:0:8}: Astrolabe did not quit within ${quit_wait}s (a dialog may be open); it installs after you quit it"
       notify "Astrolabe ${sha:0:8} is ready, but Astrolabe did not quit (a dialog may be open). It installs at the first check after you quit it"
     else
@@ -1082,18 +1090,17 @@ restart_and_install() {
     fi
     return 0
   fi
-  # Only a quit that happened uses up this build's one restart.
+  # A quit that happened uses up this build's one restart.
   printf '%s\n' "$sha" > "$restarted_file" || say "could not record the restart in $restarted_file"
   if ! install_bundle "$@"; then
     say "${sha:0:8}: install failed; reopening the app that was there" || true  # a full disk must not stop the reopen
     notify "Build ${sha:0:8} did not install; see $log" || true
   fi
   if [[ -d $daily ]]; then
-    open_daily || say "could not open $daily again; open it yourself"
+    if open_daily; then rm -f "$reopen_file"; else say "could not open $daily again; open it yourself"; fi
   else
     say "no Astrolabe at $daily to open"
   fi
-  rm -f "$reopen_file"
 }
 
 # Download-only `apply`: install now, without waiting for the Mac to be idle. First the read-only half of that check (gate_release): with
