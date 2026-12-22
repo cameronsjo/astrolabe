@@ -2,7 +2,7 @@
 // (astrolabe-agents) picks rows with ⌘-click and ⇧-click; a row stands for its tab. Right-click
 // opens this mod as a popup menu (props { part: "menu", tabs, pane, name }; `pane`: the pane menu of a lone
 // agent's row, for "Pane actions…"). "Move to space" lists the spaces in the same popup; "Move to new
-// space…" opens this mod again as a dialog (props { part: "move", tabs }). Both move the whole tabs,
+// space…" opens this mod again as a dialog (props { part: "move", tabs, name }). Both move the whole tabs,
 // panes and running agents with them, to a space on the same machine (tab.move_to_space). Rename
 // hands the tab to the sidebar, which edits the name in its row (astrolabe-agents.rename:<tab>).
 // Once it acts, the tabs it acted on leave the picks (shared PICKS_KEY).
@@ -216,7 +216,7 @@ export default class TabBatch extends View {
     if (item.act === "back") return this.back(cx);
     if (item.act === "move-new") {
       this.dismiss();
-      openOverlay({ mod: "astrolabe-tab-batch", kind: "dialog", ...DIALOG, props: { part: "move", tabs: this.ids } });
+      openOverlay({ mod: "astrolabe-tab-batch", kind: "dialog", ...DIALOG, props: { part: "move", tabs: this.ids, name: this.name } });
       return;
     }
     if (item.act === "pane") {
@@ -391,7 +391,7 @@ export default class TabBatch extends View {
       .when(i === this.at, (el) => el.bg(t.selected))
       .hover(lift(t)).active(sink)
       .on_click((_e, cx) => { this.at = i; this.choose(cx); });
-    const names = batch.map((b) => b.name).join(", ");
+    const names = batch.length === 1 && this.name ? this.name : batch.map((b) => b.name).join(", ");
     return v_flex()
       .id("tab-batch-move")
       .track_focus(this.handle)

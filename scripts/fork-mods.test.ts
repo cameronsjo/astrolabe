@@ -7577,6 +7577,11 @@ test("astrolabe-agents: ⌘/⇧-click picks rows without opening them, a picked 
   // An agent alone in its tab stands for the tab: the tab's menu, with its pane's menu one item away.
   at(again.nodes, "ag-d1").handlers.on_mouse_down({}, cx);
   expect(scene.overlays.at(-1)).toMatchObject({ mod: "astrolabe-tab-batch", props: { part: "menu", tabs: ["tB"], pane: { mod: "astrolabe-menu", props: { tab: "pane", target: { pane: "p-d1", terminal: "d1" } } } } });
+  // The menu says what the row reads: here the pane's own name, not the tab's.
+  (scene.list.find((a: any) => a.address === "d1") as any).pane_name = "Docs pane";
+  at(scene.redraw().nodes, "ag-d1").handlers.on_mouse_down({}, cx);
+  expect((scene.overlays.at(-1) as any).props.name).toBe("Docs pane");
+  (scene.list.find((a: any) => a.address === "d1") as any).pane_name = undefined;
   // An unpicked tab row's right-click: the menu for that one tab.
   scene.written["astrolabe.picked"] = ["tA"];
   again = scene.redraw();
@@ -7967,6 +7972,19 @@ test("astrolabe-tab-batch: Esc leaves the menu and the dialog with the sidebar h
     }
     esc();
     expect([part, closed, ran]).toEqual([part, 1, ["astrolabe-agents.picked"]]);
+  }
+});
+
+test("astrolabe-tab-batch: the menu and the dialog call a lone tab what its row reads", async () => {
+  const w = batchWorld();
+  for (const part of ["menu", "move"]) {
+    const { TabBatch } = await tabBatch({
+      spaces: w.spaces, props: () => ({ part, tabs: ["t1"], name: "Row name" }), div: element, svg: element, v_flex: element, h_flex: element, Input: { new: element },
+      InputState: { new: () => ({ on() {}, focus() {}, value: () => "" }) },
+    });
+    const view = new TabBatch();
+    view.init({}, { focus_handle: () => ({ focus() {} }), timer: { every() {}, after() {} } });
+    expect(textOf(view.render({}).node)).toContain("Row name");
   }
 });
 
