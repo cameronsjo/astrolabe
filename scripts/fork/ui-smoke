@@ -195,28 +195,17 @@ close_overlays
 "$sandbox" click 140 277 >/dev/null 2>&1 || true
 step home astrolabe-projects.home                                              # the home view with the agents above (the next split lets go)
 step doc-pane pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$docs/$long\"")"   # 7, narrow
-step tmp-outline - click 791 97
-"$sandbox" key Escape >/dev/null 2>&1 || true
-step tmp-switcher - click 860 97
-"$sandbox" key Escape >/dev/null 2>&1 || true
 setup pane.close
-# Wide, with more tabs than the row holds: + lists the folder's docs, and each pick opens a tab.
-step tmp-wide tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/$long\"}}"
-step tmp-tooltip - move 380 200 400 97
-step tmp-picker - click 521 97
-"$sandbox" click 600 207 >/dev/null 2>&1; sleep 1
-step tmp-two-tabs
-"$sandbox" click 723 97 >/dev/null 2>&1; sleep 1; "$sandbox" click 600 241 >/dev/null 2>&1; sleep 1
-"$sandbox" click 815 97 >/dev/null 2>&1; sleep 1; "$sandbox" click 600 275 >/dev/null 2>&1; sleep 1
-step tmp-four-tabs
-"$sandbox" click 1017 97 >/dev/null 2>&1; sleep 1; "$sandbox" click 600 309 >/dev/null 2>&1; sleep 1
-step doc-tabs
-step tmp-tab-menu - click 400 97 3
-"$sandbox" key Escape >/dev/null 2>&1 || true
-step tmp-edit - click 1190 97
-step tmp-first-tab - click 330 97
-step tmp-split - click 1232 97
-step tmp-close - click 494 97
+# Wide, with more tabs than the row holds, in Split: + lists the folder's docs, and each pick opens a tab.
+setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/$long\"}}"
+sleep "$settle"
+for at in "521 207" "723 241" "815 275" "1017 309"; do  # the + button's x after each tab, the doc's row
+  "$sandbox" click "${at% *}" 97 >/dev/null 2>&1 || true
+  sleep 1
+  "$sandbox" click 600 "${at#* }" >/dev/null 2>&1 || true
+  sleep 1
+done
+step doc-tabs - click 1232 97
 setup tab.close
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
 # A click on the added line opens a note on it; what is typed ends up in its card under the diff.
