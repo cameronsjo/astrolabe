@@ -1280,7 +1280,8 @@ export default class Doc extends View {
     let view = TextView.markdown("doc-text", this.view).scrollable(true).selectable(true).size_full()
       .on_link_click((url, cx) => this.followLink(url, cx))
       .on_selection_change((s, cx) => { this.selection = s && s.text ? s : null; cx.notify(); });
-    if (this.untrusted || isEpub(this.file) || isPdf(this.file)) view = view.raw_html(false);
+    if (this.untrusted) view = view.raw_html(false);
+    if (isEpub(this.file) || isPdf(this.file)) view = view.raw_html(false);
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
     const props = this.props ?? [];
     const column = v_flex().id("doc-read").flex_1().min_w(0).min_h(0).gap(12)

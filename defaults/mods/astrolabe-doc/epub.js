@@ -332,16 +332,16 @@ def read_member(zf, index, path, xml_guard=True):
     if info.file_size > MAX_MEMBER_BYTES:
         fail(f"Zip member exceeds 4 MB uncompressed limit: {info.filename}")
     chunks = []
-    size = 0
+    member_bytes = 0
     try:
         with zf.open(info, "r") as fp:
             while True:
                 chunk = fp.read(CHUNK_SIZE)
                 if not chunk:
                     break
-                size += len(chunk)
+                member_bytes += len(chunk)
                 total_scanned += len(chunk)
-                if size > MAX_MEMBER_BYTES:
+                if member_bytes > MAX_MEMBER_BYTES:
                     fail(f"Zip member exceeds 4 MB uncompressed limit: {info.filename}")
                 if total_scanned > MAX_TOTAL_BYTES:
                     fail("EPUB total uncompressed bytes scanned exceeds 32 MB limit")
