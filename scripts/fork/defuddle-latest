@@ -11,10 +11,15 @@
 #        (default https://registry.npmjs.org) for the lookup.
 # Exit:  0 up to date, ahead of npm, or issue filed; 1 a lookup failed; 2 bad setup.
 set -euo pipefail
+export LC_ALL=C  # ASCII order for version comparisons, whatever the caller's locale
 cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 
 dry=''
-[[ ${1:-} == --dry-run ]] && dry=1
+case $# in
+  0) ;;
+  1) [[ $1 == --dry-run ]] || { echo "defuddle-latest: unknown argument '$1' (usage: defuddle-latest [--dry-run])" >&2; exit 2; }; dry=1 ;;
+  *) echo "usage: defuddle-latest [--dry-run]" >&2; exit 2 ;;
+esac
 registry=${DEFUDDLE_REGISTRY:-https://registry.npmjs.org}
 title_prefix='Vendored Defuddle is behind npm'
 
@@ -23,11 +28,13 @@ pinned=$(sed -n 's/.*`defuddle@\([0-9][0-9A-Za-z.+-]*\)`.*/\1/p' src/browser/def
 
 latest=$(curl -fsSL --max-time 30 "$registry/-/package/defuddle/dist-tags" | jq -r '.latest // empty') ||
   { echo "defuddle-latest: npm did not answer" >&2; exit 1; }
-# Only a plain version, at most 64 characters, goes into the issue text. A
+# Only a SemVer 2.0.0 version (no leading zeros, no empty or fourth numeric
+# part, no trailing - or +), at most 64 characters, goes into the issue text. A
 # rejected value is printed with every character outside letters, digits and
 # . + - turned into ?, so it cannot form a `::` or `##[` workflow command in
 # the Actions log.
-if ! [[ ${#latest} -le 64 && $latest =~ ^[0-9]+\.[0-9]+\.[0-9]+([.+-][0-9A-Za-z.+-]*)?$ ]]; then
+semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+if ! [[ ${#latest} -le 64 && $latest =~ $semver ]]; then
   shown=${latest:0:80}
   echo "defuddle-latest: npm's latest tag is not a version: '${shown//[^0-9A-Za-z.+-]/?}'" >&2
   exit 1
@@ -42,17 +49,29 @@ fi
 # prereleases compare dot-separated identifier by identifier (numeric ones as
 # numbers and below alphanumeric ones, alphanumeric ones in ASCII order, and a
 # shorter list below a longer one it prefixes). Build metadata is ignored.
+# num_cmp X Y: X > Y (0), X == Y (2) or X < Y (1) for digit strings of any
+# length, so no 64-bit arithmetic overflows: leading zeros dropped, then the
+# longer is larger, then ASCII order.
+num_cmp() {
+  local x=$1 y=$2
+  while [[ ${#x} -gt 1 && $x == 0* ]]; do x=${x#0}; done
+  while [[ ${#y} -gt 1 && $y == 0* ]]; do y=${y#0}; done
+  if (( ${#x} != ${#y} )); then (( ${#x} > ${#y} )) && return 0; return 1; fi
+  [[ $x == "$y" ]] && return 2
+  [[ $x > $y ]] && return 0
+  return 1
+}
 # version_at_least A B: A >= B.
 version_at_least() {
-  local a=${1%%+*} b=${2%%+*} ap='' bp='' i x y
-  local LC_ALL=C  # ASCII order for the [[ > ]] below
+  local a=${1%%+*} b=${2%%+*} ap='' bp='' i x y c
   local -a ac bc ai bi
   [[ $a == *-* ]] && ap=${a#*-}
   [[ $b == *-* ]] && bp=${b#*-}
   IFS=. read -ra ac <<< "${a%%-*}"; IFS=. read -ra bc <<< "${b%%-*}"
   for i in 0 1 2; do
-    (( 10#${ac[i]} > 10#${bc[i]} )) && return 0
-    (( 10#${ac[i]} < 10#${bc[i]} )) && return 1
+    c=0; num_cmp "${ac[i]:-0}" "${bc[i]:-0}" || c=$?
+    (( c == 0 )) && return 0
+    (( c == 1 )) && return 1
   done
   [[ -z $ap ]] && return 0
   [[ -z $bp ]] && return 1
@@ -60,7 +79,11 @@ version_at_least() {
   for (( i = 0; i < ${#ai[@]} && i < ${#bi[@]}; i++ )); do
     x=${ai[i]} y=${bi[i]}
     [[ $x == "$y" ]] && continue
-    if [[ $x =~ ^[0-9]+$ && $y =~ ^[0-9]+$ ]]; then (( 10#$x > 10#$y )); return; fi
+    if [[ $x =~ ^[0-9]+$ && $y =~ ^[0-9]+$ ]]; then
+      c=0; num_cmp "$x" "$y" || c=$?
+      (( c == 2 )) && continue
+      return "$c"
+    fi
     [[ $x =~ ^[0-9]+$ ]] && return 1
     [[ $y =~ ^[0-9]+$ ]] && return 0
     [[ $x > $y ]]; return

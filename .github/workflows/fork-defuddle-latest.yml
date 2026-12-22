@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# One run at a time, so two overlapping runs can't each file an issue.
+concurrency:
+  group: fork-defuddle-latest
+  cancel-in-progress: false
+
 jobs:
   check:
     if: github.repository == 'cameronsjo/herdr-app'

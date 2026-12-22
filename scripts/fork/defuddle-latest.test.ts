@@ -120,3 +120,29 @@ test.skipIf(skip)("npm not answering, or a tag that is not a version, fails and 
   // An over-long version is refused.
   expect(run({ NPM_JSON: `{"latest":"1.0.0-${"a".repeat(80)}"}` }).rc).toBe(1);
 });
+
+test.skipIf(skip)("only SemVer 2.0.0 passes: no fourth part, trailing - or +, or leading zero", () => {
+  for (const v of ["1.0.0.4", "1.0.0-", "1.0.0+", "01.0.0", "1.0.0-rc..1"]) {
+    const r = run({ NPM_JSON: `{"latest":"${v}"}` }, ["--dry-run"]);
+    expect(r.rc).toBe(1);
+    expect(r.out).toContain("not a version");
+  }
+  expect(run({ NPM_JSON: '{"latest":"1.0.0-rc.1+build.5"}' }, ["--dry-run"]).rc).toBe(0);
+});
+
+test.skipIf(skip)("numeric parts past the signed 64-bit range still compare", () => {
+  // 2^63 - 1 and 2^63: signed 64-bit arithmetic wraps the second below the first.
+  const big = "0.20.0-rc.9223372036854775807", bigger = "0.20.0-rc.9223372036854775808";
+  writeFileSync(join(repo, "src/browser/defuddle/SOURCE.md"), `| Package | \`defuddle@${big}\` (npm) |\n`);
+  expect(run({ NPM_JSON: `{"latest":"${bigger}"}` }, ["--dry-run"]).out).toContain(`behind: vendored ${big}`);
+  writeFileSync(join(repo, "src/browser/defuddle/SOURCE.md"), `| Package | \`defuddle@${bigger}\` (npm) |\n`);
+  expect(run({ NPM_JSON: `{"latest":"${big}"}` }, ["--dry-run"]).out).toContain(`ahead: vendored ${bigger}`);
+});
+
+test.skipIf(skip)("an unknown argument exits 2 and files nothing", () => {
+  for (const args of [["--dryrun"], ["--dry-run", "x"]]) {
+    const r = run({ NPM_JSON: '{"latest":"0.20.1"}' }, args);
+    expect(r.rc).toBe(2);
+    expect(r.log).toBe("");
+  }
+});
