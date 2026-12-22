@@ -325,6 +325,11 @@ export function recapPlan({ source, session, argv, digest }) {
   return { argv: RECAP_DIGEST_DEFAULT, stdin: sanitizeDigest(digest ?? "") };
 }
 
+// Where the recap command runs: the agent's folder, except for the shipped digest command. That one
+// gets all it needs on stdin, and `claude -p` skips the folder trust prompt, so in a folder the
+// person never trusted in Claude Code the folder's own settings and hooks would run.
+export const recapFolder = (plan, folder) => (plan.argv === RECAP_DIGEST_DEFAULT ? undefined : folder ?? undefined);
+
 // The answer as saved for the Doc pane, which loads a remote image as soon as it shows; the
 // answer is model-written from the session. Escaping every `<` and every `![` leaves no image
 // form at all (inline, reference, nested, HTML): they show as text or a plain link.

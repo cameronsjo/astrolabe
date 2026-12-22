@@ -105,7 +105,7 @@ test("blocker copy mentions all five harnesses and keeps Claude status-line hint
 });
 
 test("recapPlan uses --fork-session for Claude and tool-less stdin digest for non-Claude", async () => {
-  const { RECAP_DEFAULT, RECAP_DIGEST_DEFAULT, MAX_DIGEST_BYTES, recapPlan, sanitizeDigest, digestFile } = await timelineModule();
+  const { RECAP_DEFAULT, RECAP_DIGEST_DEFAULT, MAX_DIGEST_BYTES, recapFolder, recapPlan, sanitizeDigest, digestFile } = await timelineModule();
   const uuid = "0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718";
   const claude = `/u/.claude/projects/-w/${uuid}.jsonl`;
 
@@ -124,9 +124,15 @@ test("recapPlan uses --fork-session for Claude and tool-less stdin digest for no
   expect(new TextEncoder().encode(clamped).length).toBeLessThanOrEqual(MAX_DIGEST_BYTES);
   expect(digestFile("/h", "relay_pi-1")).toBe("/h/astrolabe/recaps/relay_pi-1.digest.txt");
 
+  // The digest is all the shipped command needs: it never runs in a folder the person may not have
+  // trusted in Claude Code. A Claude session's own recap and a custom command keep the folder.
+  expect(recapFolder(relayPlan, "/w/app")).toBeUndefined();
+  expect(recapFolder(claudePlan, "/w/app")).toBe("/w/app");
+
   const custom = ["my-recap", "{session}"];
   const customPlan = recapPlan({ source: "relay:pi-1", session: "relay_pi-1", argv: custom, digest: "body" });
   expect(customPlan).toEqual({ argv: ["my-recap", "relay_pi-1"], stdin: "body" });
+  expect(recapFolder(customPlan, "/w/app")).toBe("/w/app");
 });
 
 test("auto_session_key matches Rust dual_hash32 formula", async () => {
@@ -149,9 +155,15 @@ test("bytes are counted without TextEncoder, which the app's script engine doesn
     for (const b of new TextEncoder().encode(s)) { h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0; h2 = Math.imul(h2 ^ ((b + 0x9e) & 0xff), 0x01000193) >>> 0; }
     return [h1, h2].map((h) => (h >>> 0).toString(16).padStart(8, "0")).join("");
   };
-  for (const cwd of ["/w/app", "/w/é", "/w/日本", "/w/😀", "/w/\ud83d"]) expect(autoSessionKey("pi", cwd)).toBe(`auto_pi_${reference(`pi:${cwd}`)}`);
-  // Cut between characters, at the last one that fits whole.
-  for (const [max, out] of [[10, "aé日😀"], [9, "aé日"], [6, "aé日"], [5, "aé"], [3, "aé"], [2, "a"], [0, ""]] as const) expect(sanitizeDigest("aé日😀", max)).toBe(out);
+  const keys = ["/w/app", "/w/\x7f\x80", "/w/\u07ff\u0800", "/w/é", "/w/日本\uffff", "/w/😀\u{10ffff}", "/w/\ud83d", "/w/\ude00"].map((cwd) => [cwd, `auto_pi_${reference(`pi:${cwd}`)}`]);
+  // Bun has a TextEncoder; the app doesn't, so it goes while the mod's code runs.
+  const had = globalThis.TextEncoder;
+  try {
+    (globalThis as any).TextEncoder = undefined;
+    for (const [cwd, key] of keys) expect(autoSessionKey("pi", cwd)).toBe(key);
+    // Cut between characters, at the last one that fits whole.
+    for (const [max, out] of [[10, "aé日😀"], [9, "aé日"], [6, "aé日"], [5, "aé"], [3, "aé"], [2, "a"], [0, ""]] as const) expect(sanitizeDigest("aé日😀", max)).toBe(out);
+  } finally { globalThis.TextEncoder = had; }
   const root = fileURLToPath(new URL("../../defaults/", import.meta.url));
   const files = [...new Bun.Glob("**/*.js").scanSync(root)];
   expect(files.length).toBeGreaterThan(50);
