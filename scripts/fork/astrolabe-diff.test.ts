@@ -353,7 +353,7 @@ test("astrolabe-diff: a note written on other work is never sent, nor offered in
   p.view.notes = [note];
   expect(p.view.unsent()).toEqual([]);
   p.view.open = "a.ts"; p.view.range = null;
-  expect(p.view.listItems().some((it: any) => it.note)).toBe(false);
+  expect(p.view.fileNotes().notes).toEqual([]);
   p.view.send(review.noteMessage(note, null), [note], p.cx);
   await p.settle();
   expect(p.calls.hc).toEqual([]);
@@ -647,12 +647,27 @@ test("astrolabe-diff: notes show only in the range they were written in, and nam
   p.view.startNote(row, p.cx);
   p.view.input.value = () => "why?";
   p.view.saveNote(p.cx);
-  expect(p.view.listItems().filter((i: any) => i.note).length).toBe(1);
+  expect(p.view.fileNotes().notes.length).toBe(1);
   expect(p.view.notes[0].at).toBe(SHA_B.slice(0, 12));
   p.view.setMode("commits", p.cx);
   await p.settle();
   p.view.range = { from: SHA_C, to: SHA_B };
-  expect(p.view.listItems().filter((i: any) => i.note).length).toBe(0);
+  expect(p.view.fileNotes().notes.length).toBe(0);
+});
+
+test("astrolabe-diff: a click on a row opens a note on its line, and a click on lines since replaced does nothing", async () => {
+  const p = await pane({ exec: repoExec() });
+  p.view.init({}, p.cx);
+  await p.settle();
+  const i = p.view.rows.findIndex((r: any) => r.kind === "+"), gen = p.view.rowsGen;
+  p.view.clickRow(`${gen}:${i}`, p.cx);
+  expect(p.view.fileNotes().editing).toMatchObject({ line: p.view.rows[i].number, side: "new" });
+  p.view.editing = null;
+  p.view.clickRow(`${gen}:0`, p.cx); // the @@ row holds no line
+  expect(p.view.editing).toBeNull();
+  p.view.setLines(["@@ -1 +1 @@", "+x", "+y"]);
+  p.view.clickRow(`${gen}:${i}`, p.cx);
+  expect(p.view.editing).toBeNull();
 });
 
 // Every builder method render() calls is one gpui-kit declares, on every path: rows, notes, the
@@ -661,11 +676,13 @@ test("astrolabe-diff: render calls only gpui-kit's declared builders, on every p
   const dts = await readFile(new URL("../../api/gpui-kit.d.ts", import.meta.url), "utf8");
   const declared = new Set([...dts.matchAll(/^\s+(\w+)\s*(?:<[^>(]*>)?\s*\(/gm)].map((m) => m[1]));
   const unknown = new Set<string>();
-  let rowsDrawn = 0;
+  let rowsDrawn = 0, inRows = false;
   const el = (): any => new Proxy(() => {}, {
     get: (_t, k) => {
       if (typeof k !== "string") return undefined;
       if (!declared.has(k)) unknown.add(k);
+      // As the real list: a handler registered inside a row throws, and then no row draws at all.
+      if (inRows && k.startsWith("on_")) throw new Error(`${k} inside a virtual list's row`);
       if (k === "when") return (c: unknown, f: (e: any) => any) => (c ? f(el()) : el());
       if (k === "hover") return (f: (s: any) => any) => (f(el()), el());
       return () => el();
@@ -684,12 +701,15 @@ test("astrolabe-diff: render calls only gpui-kit's declared builders, on every p
   for (const n of v.notes) n.target = v.targetKey();
   v.setLines(["@@ -88,3 +88,4 @@ f()", " keep", "-old", "+new", "+more"]);
   // The view's state, drawn by a copy of the class whose builders are the strict ones.
-  const strict = await strictPane(el, (count: number, render: any) => { rowsDrawn += render({ start: 0, end: count }).length; });
+  const strict = await strictPane(el, (count: number, render: any) => {
+    inRows = true;
+    try { rowsDrawn += render({ start: 0, end: count }).length; } finally { inRows = false; }
+  });
   Object.setPrototypeOf(v, strict);
   v.render({ notify() {} });
   expect([...unknown]).toEqual([]);
-  // 5 diff rows, 2 notes, the editor.
-  expect(rowsDrawn).toBe(8);
+  // The list holds the diff's rows only; notes and the editor sit under it.
+  expect(rowsDrawn).toBe(5);
 });
 
 async function strictPane(el: () => any, list: (count: number, render: any) => void) {

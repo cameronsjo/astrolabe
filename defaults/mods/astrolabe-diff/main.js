@@ -30,7 +30,7 @@ const NOTE_MAX = 2000;
 const SHA = /^[0-9a-f]{40}$/, REPO = /^(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/;
 const LOOKS = "astrolabe-diff.looks", GITHUB_DOWN = "Couldn't reach GitHub; showing what was last read";
 const PR_POLL_MS = 60000;
-const MAX_LINES = 3000, MAX_FILES = 1000, MAX_COMMITS = 300, NOTE_H = 78, EDIT_H = 86, MAX_BLANK = 120;
+const MAX_LINES = 3000, MAX_FILES = 1000, MAX_COMMITS = 300, NOTES_MAX_H = 240, MAX_BLANK = 120;
 // A narrow pane: the diff keeps a floor and the file list gives up width to it, and the bottom bar wraps its
 // buttons to a second line instead of clipping them (the status text keeps a floor).
 const NAV_W = 250, NAV_MIN = 140, DIFF_MIN = 240, STATUS_MIN = 120;
@@ -350,6 +350,7 @@ export default class Diff extends View {
   }
 
   setLines(lines) {
+    this.rowsGen = (this.rowsGen ?? 0) + 1;
     this.rows = diffRows(lines).map((r) => ({ ...r, text: visible(r.text) }));
     // Columns as drawn (tabs expanded, wide characters two), so the row's box fits its text.
     this.longest = Math.max(0, ...this.rows.map((r) => displayWidth(r.text)));
@@ -518,41 +519,39 @@ export default class Diff extends View {
     cx.notify();
   }
 
-  // What the list draws: diff rows, each line's notes under it, and the open editor.
-  listItems() {
-    const key = this.rangeKey();
-    const target = this.targetKey();
-    const notes = this.notes.filter((n) => n.path === this.open && n.range === key && n.target === target);
-    const ed = this.editing && this.editing.path === this.open && this.editing.range === key ? this.editing : null;
-    const items = [];
-    for (const row of this.rows) {
-      items.push({ row });
-      if (row.number === undefined) continue;
-      for (const n of notes) if (n.line === row.number && n.side === row.side) items.push({ note: n });
-      if (ed && ed.line === row.number && ed.side === row.side) items.push({ edit: true });
-    }
-    return items;
+  // What the open file shows under its diff in this range: its notes, and the open editor.
+  fileNotes() {
+    const key = this.rangeKey(), target = this.targetKey();
+    const here = (n) => n.path === this.open && n.range === key && n.target === target;
+    return { notes: this.notes.filter(here), editing: this.editing && this.editing.path === this.open && this.editing.range === key ? this.editing : null };
+  }
+
+  // A click on a row. The list takes one handler for all rows (one inside a row throws, and then
+  // nothing draws), so the key says which row, and which lines it was drawn from.
+  clickRow(key, cx) {
+    const [gen, i] = key.split(":").map(Number);
+    if (gen === this.rowsGen && this.rows[i]) this.startNote(this.rows[i], cx);
   }
 
   gutter(size) { return Math.ceil(this.gutterChars * charWidth(size)) + 2; }
 
-  diffRow(row, t, size, i) {
+  diffRow(row, t, size, i, noted) {
     const height = rowHeight(size);
     if (row.kind === "@") return div().id(`r${i}`).w_full().px(16).h(height).flex_none().truncate().text_color(t.dim).child(row.text);
     const add = row.kind === "+", del = row.kind === "-";
     return h_flex().id(`r${i}`).w_full().h(height).flex_none().gap(12).px(4)
       .when(add, (e) => e.bg(t.ansi2 + "22").text_color(t.ansi2))
       .when(del, (e) => e.bg(t.ansi1 + "22").text_color(t.ansi1).line_through())
-      .when(row.number !== undefined, (e) => e.cursor_pointer().hover(lift(t)).active(sink).on_click((_e, cx) => this.startNote(row, cx)))
-      .child(div().w(this.gutter(size)).flex_none().text_right().text_color(t.dim).child(row.number === undefined ? "" : String(row.number)))
+      .when(row.number !== undefined, (e) => e.cursor_pointer().hover(lift(t)).active(sink))
+      .child(div().w(this.gutter(size)).flex_none().text_right().text_color(noted ? t.accent : t.dim).when(noted, (e) => e.font_medium()).child(row.number === undefined ? "" : String(row.number)))
       // No ellipsis: a cut-off tail would hide code. The row's box is sized to the widest line.
       .child(div().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().child(row.text));
   }
 
   noteCard(n, t, owner, block) {
     const where = n.side === "old" ? `removed line ${n.line}` : `line ${n.line}`;
-    return div().id(`note-${n.id}`).h(NOTE_H).flex_none().py(4).px(16).child(
-      v_flex().size_full().px(12).py(8).gap(8).rounded(RADIUS.card).border_1().border_color(t.input).bg(t.background).font_family(settings().ui_font ?? "Recursive").text_size(TEXT.body)
+    return div().id(`note-${n.id}`).flex_none().py(4).px(16).child(
+      v_flex().w_full().px(12).py(8).gap(8).rounded(RADIUS.card).border_1().border_color(t.input).bg(t.background).font_family(settings().ui_font ?? "Recursive").text_size(TEXT.body)
         .child(h_flex().gap(8).min_w(0).child(div().flex_none().font_semibold().child(`Your note on ${where}`)).child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(n.text)))
         .child(h_flex().gap(16)
           .child(n.sent ? div().text_color(t.dim).child(`Sent to ${agentName(owner)}`)
@@ -565,8 +564,8 @@ export default class Diff extends View {
 
   editor(t) {
     const where = this.editing.side === "old" ? `removed line ${this.editing.line}` : `line ${this.editing.line}`;
-    return div().id("note-editor").h(EDIT_H).flex_none().py(4).px(16).child(
-      v_flex().size_full().px(12).py(8).gap(8).rounded(RADIUS.card).border_1().border_color(t.accent).bg(t.background).font_family(settings().ui_font ?? "Recursive").text_size(TEXT.body)
+    return div().id("note-editor").flex_none().py(4).px(16).child(
+      v_flex().w_full().px(12).py(8).gap(8).rounded(RADIUS.card).border_1().border_color(t.accent).bg(t.background).font_family(settings().ui_font ?? "Recursive").text_size(TEXT.body)
         .on_key_down((e, cx) => { if (e.key === "escape") { this.editing = null; this.handle.focus(); cx.stop_propagation(); cx.notify(); } })
         .child(div().font_semibold().child(`Your note on ${where}`))
         .child(div().id("note-input").h(28).px(8).flex().items_center().rounded(RADIUS.control).border_1().border_color(this.typing ? t.accent : t.input)
@@ -587,11 +586,11 @@ export default class Diff extends View {
   render(cx) {
     const t = theme(), size = settings().font_size ?? 12;
     const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
-    const items = this.listItems(), { owner, block } = this.sendGate();
+    const { notes, editing } = this.fileNotes(), { owner, block } = this.sendGate();
     const unsent = this.unsent(), batch = fixBatch(unsent, this.pr);
     const mergeOff = this.mergeOff();
     const fixOff = this.busy ? "Busy" : !unsent.length ? "Add a note on a line first: click the line" : block;
-    const sizes = items.map((it) => it.note ? NOTE_H : it.edit ? EDIT_H : rowHeight(size));
+    const spot = (n) => `${n.side}:${n.line}`, noted = new Set([...notes, ...(editing ? [editing] : [])].map(spot));
     const modeLabel = (m) => m.key === "whole" && !this.pr ? "Whole branch" : m.label;
     const commit = this.mode === "commits" ? this.commits?.[this.commitIndex] : null;
     return v_flex().id("astrolabe-diff").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
@@ -627,19 +626,20 @@ export default class Diff extends View {
           .child(div().flex_1().min_h(0).relative().pt(12).font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
             .child(div().id("diff-x").size_full().overflow_x_scrollbar()
               .child(div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + this.gutter(size) + 40)).h_full()
-                .child(v_virtual_list("diff-rows", items.length, sizes.length ? sizes : rowHeight(size), (i) => {
-                  const it = items[i];
-                  return it.note ? `n${it.note.id}` : it.edit ? "edit" : `r${i}`;
-                }, (range) => items.slice(range.start, range.end).map((it, k) =>
-                  it.note ? this.noteCard(it.note, t, owner, block) : it.edit ? this.editor(t) : this.diffRow(it.row, t, size, range.start + k))).size_full())))
+                .child(v_virtual_list("diff-rows", this.rows.length, rowHeight(size), (i) => `${this.rowsGen}:${i}`,
+                  (range) => this.rows.slice(range.start, range.end).map((row, k) => this.diffRow(row, t, size, range.start + k, row.number !== undefined && noted.has(`${row.side}:${row.number}`))))
+                  .on_item_click((key, cx) => this.clickRow(key, cx)).size_full())))
             .child(Scrollbar.vertical("diff-rows").viewport_from_layout().absolute().inset_0())
-            .when(!items.length, (e) => e.child(div().absolute().inset_0().flex().font_family(settings().ui_font ?? "Recursive")
+            .when(!this.rows.length, (e) => e.child(div().absolute().inset_0().flex().font_family(settings().ui_font ?? "Recursive")
               .child(quiet(div, t, this.loading || this.pending > 0 ? { id: "diff-loading", title: "Loading…" }
                 : this.message ? { id: "diff-message", title: this.message }
                 : this.files.length ? { id: "diff-pick", title: "Pick a file", hint: "Its changes show here." }
                 : { id: "diff-none", title: "No changes" })))))
+          // The file's notes and the editor sit under the diff: a row of the list can't hold a button.
+          .when(notes.length > 0 || Boolean(editing), (e) => e.child(v_flex().id("diff-notes").flex_none().max_h(NOTES_MAX_H).overflow_y_scroll().py(8).border_t(1).border_color(t.border)
+            .when(Boolean(editing), (e) => e.child(this.editor(t))).children(notes.map((n) => this.noteCard(n, t, owner, block)))))
           .child(h_flex().flex_none().flex_wrap().gap(12).px(16).py(12).items_center().border_t(1).border_color(t.border)
-            .child(div().flex_1().min_w(STATUS_MIN).truncate().text_size(TEXT.meta).text_color(t.muted).child(this.status ?? (this.cut.length ? `Not all shown: ${this.cut.join("; ")}` : items.length ? this.message ?? "" : "")))
+            .child(div().flex_1().min_w(STATUS_MIN).truncate().text_size(TEXT.meta).text_color(t.muted).child(this.status ?? (this.cut.length ? `Not all shown: ${this.cut.join("; ")}` : this.rows.length ? this.message ?? "" : "")))
             .child(this.button(t, "ask-fix", "Ask agent to fix", { block: fixOff, onClick: (cx) => this.send(fixMessage(batch, this.pr), batch, cx, unsent.length - batch.length) }))
             .child(this.button(t, "open-github", "Open on GitHub", { block: githubUrl(this.pr?.url) ? null : "No PR for this branch", onClick: () => this.openOnGithub() }))
             .child(this.button(t, "merge", this.armed && Date.now() < this.armed.until ? `Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)}?` : "Merge", { primary: true, block: mergeOff, onClick: (cx) => this.merge(cx) })))));
