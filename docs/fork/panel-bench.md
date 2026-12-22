@@ -16,7 +16,7 @@ In CI, `.github/workflows/fork-panel-bench.yml` runs it on Linux and macOS when 
 gh workflow run fork-panel-bench.yml -R cameronsjo/herdr-app --ref <branch>
 ```
 
-The tables are in the run's summary. `results.json`, every frame's time and a shot of each panel are in its artifacts.
+The tables are in the run's summary, with the errors the app logged for each panel: a panel that can't draw its rows looks fast. `results.json`, every frame's time and a shot of each panel are in its artifacts.
 
 It uses a temporary app home and core session, as `scripts/bench.py` does. Keep the window on screen and leave the mouse alone while it runs (about 15 minutes; `--only doc,chat` is shorter). On macOS the terminal you run it from needs Accessibility permission, because the wheel events are real ones.
 

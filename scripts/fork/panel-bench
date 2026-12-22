@@ -225,7 +225,6 @@ exec '{shutil.which("git")}' "$@"
         for name in ("tracker", "forgectl", "git"):
             os.chmod(f"{self.root}/bin/{name}", 0o755)
         write(f"{self.root}/home/astrolabe/queue.json", '{"tracker":"Tracker","list":["tracker"]}\n')
-        write(f"{self.root}/home/astrolabe/projects.json", json.dumps({"projects": [{"name": "beta", "folder": self.repo}]}))  # without one a toast says so, over the panels
         write(f"{self.root}/home/shared.json", json.dumps({"frame.welcomed": "panel-bench", "layout": "astrolabe"}))
         write(f"{self.root}/home/settings.json", json.dumps({"appearance": "dark"}))
         # The relay's own state fixture, with nothing waiting: a toast or a badge would draw too.
@@ -418,6 +417,16 @@ exec '{shutil.which("git")}' "$@"
         elif panel == "cost":
             split("astrolabe-cost", view="pane")
 
+    def log_size(self):
+        return os.path.getsize(f"{self.root}/app.log")
+
+    def complaints(self, since):
+        """The app's own errors since then, each once: a panel that can't draw is fast for nothing."""
+        with open(f"{self.root}/app.log", errors="replace") as f:
+            f.seek(since)
+            lines = [re.sub(r"\x1b\[[0-9;]*m", "", line).split(" ERROR ", 1) for line in f if "ERROR" in line]
+        return list(dict.fromkeys(re.sub(r"\s+", " ", x[-1]).strip()[:260] for x in lines))[:3]
+
     def git_asked(self):
         with open(self.git_log) as f:
             return len(f.read().splitlines())
@@ -448,6 +457,7 @@ exec '{shutil.which("git")}' "$@"
         if panel == "chat" and not self.chat:
             return
         kind, what, phases = PANELS[panel]
+        log = self.log_size()
         self.open(panel)
         time.sleep(4)
         if repeat == 0:
@@ -480,13 +490,14 @@ exec '{shutil.which("git")}' "$@"
         self.close(panel)
         time.sleep(1)
         errors = json.loads(subprocess.run([self.bin, "status"], env=self.env(), capture_output=True, text=True).stdout or "{}").get("errors")
-        if errors:
-            self.notes.append(f"{panel}: the app reports {'; '.join(map(str, errors))[:300]}")
+        for said in [f"the app reports {e}"[:300] for e in errors or []] + [f"the app logged: {c}" for c in self.complaints(log)]:
+            if f"{panel}: {said}" not in self.notes:
+                self.notes.append(f"{panel}: {said}")
 
     def big_diff(self):
         """Does a 1,200-line file (1,800 lines of diff) open at all? The pane's script gets 500 ms
         at a time, and one that runs over is stopped without a word to the pane."""
-        asked, log = self.git_asked(), os.path.getsize(f"{self.root}/app.log")
+        asked, log = self.git_asked(), self.log_size()
         self.do("pane.split", direction="right", mod="astrolabe-diff", props={"bare": True, "folder": self.big_repo})
         answered = self.diff_loaded(asked)
         if not answered:
@@ -496,12 +507,9 @@ exec '{shutil.which("git")}' "$@"
         time.sleep(7)
         self.shot("diff-big")
         lines = rows_between(f"{self.root}/frames.jsonl.panels", lambda r: r["t"] / 1000 > answered + 0.5)  # a quarter second a line; the pane also draws just before the last answer
-        with open(f"{self.root}/app.log") as f:
-            f.seek(log)
-            said = [re.sub(r"\x1b\[[0-9;]*m", "", line).strip()[:300] for line in f if re.search("WARN|ERROR", line)]
         self.do("pane.close")
         time.sleep(1)
-        return {"drew": any("astrolabe-diff" in r["mods"] for r in lines), "app_log": said[:8]}
+        return {"drew": any("astrolabe-diff" in r["mods"] for r in lines), "app_log": self.complaints(log)}
 
     # ---- the relay's events ------------------------------------------------------------------------
     def relay_events(self):

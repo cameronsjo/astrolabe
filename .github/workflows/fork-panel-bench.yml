@@ -135,11 +135,3 @@ jobs:
           path: ${{ runner.temp }}/panel-bench
           if-no-files-found: ignore
           retention-days: 30
-      - name: Print the shots (temporary)
-        if: always()
-        run: |
-          cd "$RUNNER_TEMP/panel-bench"
-          for f in *.png; do
-            if [[ $RUNNER_OS == macOS ]]; then sips -Z 900 -s format jpeg -s formatOptions 45 "$f" --out s.jpg >/dev/null; else uv run -q --with pillow python -c "import sys;from PIL import Image;i=Image.open(sys.argv[1]).convert('RGB');i.thumbnail((900,900));i.save('s.jpg',quality=45)" "$f"; fi
-            echo "SHOT $f $(base64 < s.jpg | tr -d '\n')"
-          done
