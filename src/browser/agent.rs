@@ -57,11 +57,76 @@ pub fn loggable(url: &str) -> String {
     if url.chars().count() <= 80 { super::log_safe(&url) } else { format!("{}…", super::log_safe(&url.chars().take(77).collect::<String>())) }
 }
 
+/// Whether a CEF `on_before_browse` request may proceed: subframes pass
+/// through, while main-frame navigations MUST satisfy [`allowed_url`].
+pub fn main_frame_nav_allowed(is_main_frame: bool, url: &str) -> bool {
+    !is_main_frame || allowed_url(url)
+}
+
 /// Whether a popup (`window.open`, a target link) may navigate the pane: its
 /// url passes the gate, and a frame from another origin than the page needs
 /// the person's gesture (an ad iframe can't move the top page on its own).
 pub fn popup_allowed(target: &str, frame_url: &str, main_url: &str, is_main_frame: bool, user_gesture: bool) -> bool {
-    allowed_url(target) && (is_main_frame || user_gesture || origin(frame_url) == origin(main_url))
+    allowed_url(target) && (is_main_frame || user_gesture || same_popup_origin(frame_url, main_url))
+}
+
+/// Strict `(scheme, host, port)` tuple origin for popup same-origin checks.
+///
+/// Only `http` and `https` origins (including a single lowercase `blob:`
+/// wrapper via [`super::origin_authority`]) produce a comparable tuple.
+/// Empty URLs, opaque origins (`about:blank`, `data:`, `javascript:`, `file:`,
+/// `mailto:`, nested `blob:`), missing hosts, control/whitespace characters,
+/// and malformed ports all return `None` so they never compare equal.
+fn parse_comparable_origin(url: &str) -> Option<(String, String, u16)> {
+    let (scheme, authority) = super::origin_authority(url)?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" => 80u16,
+        "https" => 443u16,
+        _ => return None,
+    };
+    if authority.is_empty() || authority.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (host, port) = if authority.starts_with('[') {
+        let close = authority.find(']')?;
+        let host = &authority[..=close];
+        if host.len() <= 2 {
+            return None;
+        }
+        let rest = &authority[close + 1..];
+        let port = if rest.is_empty() {
+            default_port
+        } else {
+            let p = rest.strip_prefix(':')?;
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            p.parse::<u16>().ok()?
+        };
+        (host, port)
+    } else if let Some((h, p)) = authority.split_once(':') {
+        // Reject multiple colons outside brackets or non-numeric/empty ports.
+        if h.is_empty() || p.is_empty() || p.contains(':') || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        (h, p.parse::<u16>().ok()?)
+    } else {
+        (authority, default_port)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((scheme, host.to_ascii_lowercase(), port))
+}
+
+/// Returns `true` only when both `frame_url` and `main_url` parse to matching
+/// non-opaque `(scheme, host, port)` web origins.
+pub fn same_popup_origin(frame_url: &str, main_url: &str) -> bool {
+    matches!(
+        (parse_comparable_origin(frame_url), parse_comparable_origin(main_url)),
+        (Some(a), Some(b)) if a == b
+    )
 }
 
 /// `scheme://host[:port]` of a url's origin (`super::origin_authority`),
@@ -1433,19 +1498,39 @@ mod tests {
         // Unchanged.
         assert!(moves("https://A.test/f", main));
         assert!(moves("HTTPS://a.test/f", main));
-        assert!(moves("about:blank", "about:blank"));
         assert!(!moves("about:blank", main));
         assert!(!moves("data:text/html,x", main));
         assert!(!moves("https://b.test#@a.test", main));
         assert!(!moves("https://evil.test/@a.test", main));
+        // Default ports normalize; mismatched scheme/host/port never match.
+        assert!(moves("https://a.test:443/f", main));
+        assert!(moves("http://a.test:80/f", "http://a.test/"));
+        assert!(!moves("https://a.test:8443/f", main));
+        assert!(!moves("http://a.test/f", main));
+        assert!(!moves("http://a.test:443/f", main));
+        assert!(!moves("https://a.test:0/f", main));
+        assert!(!moves("https://a.test:/f", main));
+        assert!(!moves("https://a.test:abc/f", main));
+        assert!(!moves("https://a.test:99999/f", main));
+        // IPv6 literals compare host and port accurately.
+        assert!(moves("http://[::1]:8080/f", "http://[::1]:8080/"));
+        assert!(moves("http://[::1]:80/f", "http://[::1]/"));
+        assert!(!moves("http://[::1]:8080/f", "http://[::1]:9090/"));
+        assert!(!moves("http://[]/f", "http://[]/"));
+        // Empty URLs and opaque origins NEVER compare equal as same-site.
+        assert!(!moves("", ""));
+        assert!(!moves("", main));
+        assert!(!moves("about:blank", "about:blank"));
+        assert!(!moves("data:text/html,x", "data:text/html,x"));
+        assert!(!moves("file:///tmp/a.pdf", "file:///tmp/a.pdf"));
+        assert!(!moves("https:///path", "https:///path"));
+        assert!(!moves("javascript:alert(1)", "javascript:alert(1)"));
         // A blob inside a blob is opaque (no authority): two of them never match,
         // whatever their inner host, and never match the inner page.
         assert!(!moves("blob:blob://a.test/1", "blob:blob://a.test/2"));
         assert!(!moves("blob:BLOB:https://a.test/1", "blob:BLOB:https://a.test/2"));
         assert!(!moves("blob:blob://a.test/1", "blob://a.test/"));
-        // The table's no-authority rows, unchanged: such a url is its own origin
-        // (the whole url, lowercased), so two different ones never match and
-        // none matches an https page.
+        // No-authority URLs never match each other or an https page.
         assert!(!moves("data:text/html,x", "data:text/html,y"));
         assert!(!moves("data:text/html,x://y", main));
         assert!(!moves("mailto:x@a.test", main));
@@ -1454,9 +1539,19 @@ mod tests {
         // An invalid scheme has no authority either: no longer `1nvalid://a.test`.
         assert!(!moves("1nvalid://a.test/x", "1nvalid://a.test/y"));
         assert!(!moves("1nvalid://a.test/x", main));
-        // Pinned as it is: the same no-authority url on both sides compares
-        // equal (Chromium would call two opaque origins different).
-        assert!(moves("data:text/html,x", "data:text/html,x"));
+    }
+
+    #[test]
+    fn main_frame_nav_gate_cancels_disallowed_main_frame_urls_only() {
+        assert!(main_frame_nav_allowed(true, "https://example.com/"));
+        assert!(main_frame_nav_allowed(true, "http://127.0.0.1:8080/app"));
+        assert!(main_frame_nav_allowed(true, "about:blank"));
+        for bad in ["", "file:///etc/passwd", "file:///tmp/doc.pdf", "javascript:alert(1)", "data:text/html,x", "chrome://settings", "devtools://devtools/bundled/inspector.html"] {
+            assert!(!main_frame_nav_allowed(true, bad), "must block main-frame {bad:?}");
+        }
+        // Subframes pass through as with WKWebView's decide_action.
+        assert!(main_frame_nav_allowed(false, "data:text/html,subframe"));
+        assert!(main_frame_nav_allowed(false, "https://example.com/frame"));
     }
 
     /// The engine's error text can quote the failing url, path and query

@@ -184,6 +184,11 @@ pub fn has_loaded_extensions() -> bool {
     false
 }
 
+/// FORK(browser): CEF does not open local PDFs.
+pub fn has_local_pdf(_id: &str) -> bool {
+    false
+}
+
 /// CEF's DevTools opens in a window of its own: nothing to tell the person.
 pub const DEVTOOLS_NOTE: Option<&str> = None;
 /// CEF applies all of a viewport: size, mobile and pixel ratio.
@@ -659,6 +664,7 @@ fn create(id: &str, generation: u64, parent: &NSView, url: &str) {
         HerdrDisplay::new(id.clone(), generation),
         HerdrFocus::new(id.clone(), generation),
         HerdrDownloads::new(id.clone(), agent_profile),
+        HerdrRequest::new(id.clone()),
     );
     STATE.with_borrow_mut(|s| s.creating += 1);
     let asked = browser_host_create_browser(
@@ -842,6 +848,7 @@ wrap_client! {
         display: DisplayHandler,
         focus: FocusHandler,
         downloads: DownloadHandler,
+        request: RequestHandler,
     }
 
     impl Client {
@@ -863,6 +870,40 @@ wrap_client! {
 
         fn focus_handler(&self) -> Option<FocusHandler> {
             Some(self.focus.clone())
+        }
+
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(self.request.clone())
+        }
+    }
+}
+
+// FORK(browser): enforce the main-frame URL gate on every CEF navigation (CAM-2595).
+wrap_request_handler! {
+    struct HerdrRequest {
+        id: String,
+    }
+
+    impl RequestHandler {
+        fn on_before_browse(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _user_gesture: c_int,
+            _is_redirect: c_int,
+        ) -> c_int {
+            let is_main = frame.is_some_and(|f| f.is_main() != 0);
+            let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
+            if !agent::main_frame_nav_allowed(is_main, &url) {
+                tracing::warn!(
+                    "browser: {} blocked main-frame navigation to {}: only http, https and about:blank pages open",
+                    super::log_safe(&self.id),
+                    agent::loggable(&url)
+                );
+                return 1;
+            }
+            0
         }
     }
 }
