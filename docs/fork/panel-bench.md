@@ -35,6 +35,7 @@ It uses a temporary app home and core session, as `scripts/bench.py` does. Keep 
 - **Redraws, script renders, rebuilds**: counts. They don't depend on how fast the machine is, so compare these first when two runs disagree.
 - **What a relay write costs**: the background Needs you copy watches the relay's whole state folder, so every line the relay appends to `events.jsonl` can wake it. The last table counts those wakes and what each write adds to the main thread.
 - **How long the Diff pane took to open**: it draws nothing until its last git question is answered, so the bench waits for that before it measures. `diff_loads` in `results.json` has the time of each question.
+- **Whether a 1,200-line file opens in Diff at all.** The pane's script gets 500 ms at a time and is stopped without a word when it runs over, so a long diff can stay on "Loading…". `big_diff` has the answer and what the app logged.
 
 `no-chrome` and `none` are the floor: one terminal without and with the astrolabe layout around it.
 

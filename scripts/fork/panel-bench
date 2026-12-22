@@ -42,7 +42,7 @@ PANELS = {
     "sidebar": ("JS mod", f"the agents list (`astrolabe-agents`), {AGENTS + 1} agents", ("rest", "scroll", "stream", "both")),
     "chat": ("Rust", "the Chat pane, a 120-turn session", ("rest", "scroll", "stream", "both", "live")),
     "doc": ("JS mod", "the Doc pane, a 1,500-line plan", ("rest", "scroll", "stream", "both", "live")),
-    "diff": ("JS mod", "the Diff pane, 40 files, a 1,200-line file open", ("rest", "scroll", "stream", "both")),
+    "diff": ("JS mod", "the Diff pane, 40 files, a 150-line file open", ("rest", "scroll", "stream", "both")),
     "timeline": ("JS header, Rust list", "the Timeline pane, 300 asks", ("rest", "scroll", "stream", "both", "live")),
     "queue": ("JS mod", "the Work queue pane, 60 tasks", ("rest", "scroll", "stream", "both")),
     "cost": ("JS mod", f"the Cost pane, {AGENTS + 1} sessions", ("rest", "scroll", "stream", "both")),
@@ -82,11 +82,11 @@ def doc_text():
     return "\n".join(out)
 
 
-def repo(folder):
+def repo(folder, long_file):
     os.makedirs(folder)
     git = lambda *a: sh("git", "-C", folder, "-c", "user.name=bench", "-c", "user.email=bench@example.invalid", "-c", "commit.gpgsign=false", *a, stdout=subprocess.DEVNULL)
     line = lambda n, v: f"export const step{n} = (call) => withRetry(call, {{ tries: {v}, note: \"{words(n, 6)}\" }});\n"
-    files = {"api/a-client.js": 1200, **{f"src/part{n:02}.js": 40 for n in range(39)}}
+    files = {"api/a-client.js": long_file, **{f"src/part{n:02}.js": 40 for n in range(39)}}
     git("init", "-q", "-b", "main")
     for v in (1, 2):
         for name, lines in files.items():
@@ -205,7 +205,9 @@ class Bench:
             os.makedirs(d, exist_ok=True)
         self.doc = write(f"{self.user}/Projects/alpha/plan.md", doc_text())
         self.repo = f"{self.user}/Projects/beta"
-        repo(self.repo)
+        repo(self.repo, 150)
+        self.big_repo = f"{self.user}/Projects/gamma"
+        repo(self.big_repo, 1200)
         self.transcript = f"{self.user}/.claude/projects/-work-alpha/0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718.jsonl"
         write(self.transcript, "".join(json.dumps(r) + "\n" for r in transcript_rows()))
         states = ("ready", "in_progress", "in_review")
@@ -406,8 +408,7 @@ exec '{shutil.which("git")}' "$@"
         elif panel == "doc":
             split("astrolabe-doc", file=self.doc)
         elif panel == "diff":
-            with open(self.git_log) as f:
-                asked = len(f.read().splitlines())
+            asked = self.git_asked()
             split("astrolabe-diff")
             self.diff_loaded(asked)
         elif panel == "timeline":
@@ -416,6 +417,10 @@ exec '{shutil.which("git")}' "$@"
             split("astrolabe-queue")
         elif panel == "cost":
             split("astrolabe-cost", view="pane")
+
+    def git_asked(self):
+        with open(self.git_log) as f:
+            return len(f.read().splitlines())
 
     def diff_loaded(self, asked_before):
         """Waits for the open file's own diff, the last thing the Diff pane asks git for, and keeps
@@ -427,8 +432,9 @@ exec '{shutil.which("git")}' "$@"
             calls += [[round(time.time() - began, 2), line] for line in new]
             if any(line.endswith("-- api/a-client.js") for line in new):
                 self.diff_loads.append(calls)
+                answered = time.time()
                 time.sleep(3)
-                return
+                return answered
             time.sleep(0.05)
         self.notes.append(f"diff: still loading after 90 s, {len(calls)} git calls; the last was: {calls[-1][1] if calls else 'none'}")
 
@@ -476,6 +482,26 @@ exec '{shutil.which("git")}' "$@"
         errors = json.loads(subprocess.run([self.bin, "status"], env=self.env(), capture_output=True, text=True).stdout or "{}").get("errors")
         if errors:
             self.notes.append(f"{panel}: the app reports {'; '.join(map(str, errors))[:300]}")
+
+    def big_diff(self):
+        """Does a 1,200-line file (1,800 lines of diff) open at all? The pane's script gets 500 ms
+        at a time, and one that runs over is stopped without a word to the pane."""
+        asked, log = self.git_asked(), os.path.getsize(f"{self.root}/app.log")
+        self.do("pane.split", direction="right", mod="astrolabe-diff", props={"bare": True, "folder": self.big_repo})
+        answered = self.diff_loaded(asked)
+        if not answered:
+            self.do("pane.close")
+            return None
+        self.diff_loads.pop()
+        time.sleep(7)
+        self.shot("diff-big")
+        lines = rows_between(f"{self.root}/frames.jsonl.panels", lambda r: r["t"] / 1000 > answered + 0.5)  # a quarter second a line; the pane also draws just before the last answer
+        with open(f"{self.root}/app.log") as f:
+            f.seek(log)
+            said = [re.sub(r"\x1b\[[0-9;]*m", "", line).strip()[:300] for line in f if re.search("WARN|ERROR", line)]
+        self.do("pane.close")
+        time.sleep(1)
+        return {"drew": any("astrolabe-diff" in r["mods"] for r in lines), "app_log": said[:8]}
 
     # ---- the relay's events ------------------------------------------------------------------------
     def relay_events(self):
@@ -597,6 +623,8 @@ def summary(result):
     if result.get("diff_loads"):
         took = [calls[-1][0] for calls in result["diff_loads"]]
         out += [f"The Diff pane asked git {len(result['diff_loads'][0])} things, one after another, before it drew; the last {' and '.join(fmt(t) for t in took)} s after it opened.", ""]
+    if big := result.get("big_diff"):
+        out += [f"A 1,200-line file {'opened' if big['drew'] else 'never opened'} in the Diff pane" + (f"; the app's log: {' / '.join(big['app_log'])}" if big["app_log"] else "") + ".", ""]
     out += [f"- {n}" for n in result["notes"]]
     return "\n".join(out) + "\n"
 
@@ -620,7 +648,7 @@ def main():
     a.out = os.path.abspath(a.out)
     b = Bench(a)
     print(f"panel-bench: {b.root}", flush=True)
-    relay = []
+    relay, big_diff = [], None
     try:
         b.fixtures()
         b.start_chat()
@@ -631,10 +659,11 @@ def main():
             for panel in only if repeat % 2 == 0 else reversed(only):
                 b.panel(panel, repeat)
         if not a.only:
+            big_diff = b.big_diff()
             relay = b.relay_events()
     finally:
         version = subprocess.run([b.bin, "--version"], capture_output=True, text=True).stdout.strip()
-        result = {"platform": " ".join(os.uname()[i] for i in (0, 2, 4)), "app": version, "window": "x".join(getattr(b, "window", ["?"])), "seconds": a.seconds, "repeats": a.repeats, "rows": b.rows, "relay": relay, "diff_loads": b.diff_loads, "notes": b.notes}
+        result = {"platform": " ".join(os.uname()[i] for i in (0, 2, 4)), "app": version, "window": "x".join(getattr(b, "window", ["?"])), "seconds": a.seconds, "repeats": a.repeats, "rows": b.rows, "relay": relay, "diff_loads": b.diff_loads, "big_diff": big_diff, "notes": b.notes}
         write(f"{a.out}/results.json", json.dumps(result, indent=1))
         if b.rows:
             text = summary(result)
