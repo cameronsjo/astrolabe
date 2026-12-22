@@ -113,6 +113,58 @@ def compare(spike, gpui, state):
     return rows
 
 
+FLOOD = """import json, os, sys, time
+line = b"\\x1b[32mthe quick brown fox\\x1b[0m reads the diff and writes a careful patch for the failing test\\r\\n"
+time.sleep(3)
+block, left, began = line * 700, 40_000_000, time.monotonic()
+while left > 0 and time.monotonic() - began < 30:
+    left -= os.write(1, block)
+with open(sys.argv[1], "w") as f:
+    json.dump({"mb": round((40_000_000 - left) / 1e6, 1), "seconds": round(time.monotonic() - began, 2)}, f)
+time.sleep(600)
+"""
+
+
+def floods(spike, gpui, state):
+    """How fast a program can print 40 MB with each app showing it, and with no app at all."""
+    rows = {}
+    for which in ("no app", "swift", "gpui"):
+        fresh()
+        with open(f"{bench.ROOT}/flood.py", "w") as f:
+            f.write(FLOOD)
+        took = f"{bench.ROOT}/took.json"
+        argv = [sys.executable, "-u", f"{bench.ROOT}/flood.py", took]
+        log = open(f"{bench.ROOT}/app.log", "w")
+        app = None
+        if which == "swift":
+            app = subprocess.Popen([spike], env=spike_env(state, SPIKE_RUN=json.dumps(argv), SPIKE_PLAIN="1"), stdout=log, stderr=log)
+        elif which == "gpui":
+            app = subprocess.Popen([gpui], env=bench.env(), stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            for _ in range(100):
+                if subprocess.run([gpui, "status"], env=bench.env(), capture_output=True).returncode == 0:
+                    break
+                time.sleep(0.2)
+            bench.do(gpui, "space.new", {"name": "bench", "folder": bench.ROOT, "argv": argv})
+        else:
+            subprocess.run(["hc", "run", "--json", "--bg", "--no-notify", "--cwd", bench.ROOT, "--", *argv], env=bench.env(), check=True, capture_output=True)
+        for _ in range(450):
+            if os.path.exists(took) and os.path.getsize(took):
+                break
+            time.sleep(0.1)
+        try:
+            with open(took) as f:
+                rows[which] = json.load(f)
+        except (OSError, ValueError):
+            rows[which] = {"mb": None, "seconds": None}
+        print("flood", which, rows[which], flush=True)
+        if app:
+            end(app)
+        else:
+            bench.end_terminals()
+            subprocess.run(["hc", "server", "stop"], env=bench.env(), capture_output=True)
+    return rows
+
+
 def table(result):
     s, rows = result["self_test"], result["compare"]
     f = lambda x: " / ".join(str(x.get(k, "–")) for k in ("p50", "p95", "max")) if x else "–"
@@ -122,7 +174,7 @@ def table(result):
     lines.append(f"| Typing, 30 keys a second | – | {f(t.get('frame_main_ms'))} | {f(t.get('screen_wait_ms'))} | key to echo {f(t.get('key_to_echo_ms'))} ms; key to frame {f(t.get('key_to_frame_ms'))} ms; {t.get('answered')} of {t.get('keys')} keys seen |")
     for key, name in (("scroll", "Scrolling by the pixel"), ("flood", "40 MB flood"), ("resize", "Window resize")):
         r = s.get(key, {})
-        more = f"{r.get('mb')} MB at {r.get('mb_per_s')} MB/s" if key == "flood" else f"{r.get('window_sizes')} window sizes, {r.get('grid_sizes')} grid sizes" if key == "resize" else ""
+        more = f"{r.get('mb')} MB at {r.get('mb_per_s')} MB/s, in {r.get('chunks')} pieces, {r.get('parse_s')} s of it parsing" if key == "flood" else f"{r.get('window_sizes')} window sizes, {r.get('grid_sizes')} grid sizes" if key == "resize" else ""
         lines.append(f"| {name} | {r.get('frames_per_s')} | {f(r.get('frame_main_ms'))} | {f(r.get('screen_wait_ms'))} | main thread {r.get('main_ms_per_s')} ms/s; frame gap {f(r.get('presented_gap_ms'))} ms {more} |")
     lines += ["", "| SwiftUI transcript while a reply streams | Main thread ms/s | ms per delta | Gap between refreshes, p50 / p95 / max ms |", "|---|---:|---:|---:|"]
     for name, r in s.get("chat_stream", {}).items():
@@ -131,6 +183,8 @@ def table(result):
               f"| Same program, {SECONDS} s | App | CPU % | App user ms/s | App system ms/s | Memory MB | Wakeups/s |", "|---|---|---:|---:|---:|---:|---:|"]
     for r in rows:
         lines.append(f"| {r['scenario']} | {r['which']} | {r.get('app_cpu')} | {r.get('app_user_ms')} | {r.get('app_system_ms')} | {r.get('app_mb')} | {r.get('wakeups')} |")
+    lines += ["", "| Printing 40 MB | MB printed | Seconds |", "|---|---:|---:|"]
+    lines += [f"| {which} | {r['mb']} | {r['seconds']} |" for which, r in result["floods"].items()]
     lines += ["", f"Both show one terminal and nothing else, in a 1024 by 674 window. The self-test's window: {s.get('window')}."]
     return "\n".join(lines) + "\n"
 
@@ -173,6 +227,7 @@ def main():
         result["self_test"] = self_test(exe, state, out)
         bench.end_terminals()
         subprocess.run(["hc", "server", "stop"], env=bench.env(), capture_output=True)
+        result["floods"] = floods(own, os.path.abspath(a.app), tempfile.mkdtemp(prefix="none-", dir="/tmp"))
         result["compare"] = compare(own, os.path.abspath(a.app), tempfile.mkdtemp(prefix="none-", dir="/tmp"))
     finally:
         relay.terminate()

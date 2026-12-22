@@ -130,7 +130,7 @@ final class Bench {
         type("clear; yes $'\\e[32mthe quick brown fox\\e[0m reads the diff and writes a careful patch for the failing test' | head -c 40000000; echo done\r")
         begin()
         let cpu = mainCPU()
-        let (from, before) = (now(), grid.parsed)
+        let (from, before, work) = (now(), grid.parsed, grid.parseWork)
         while now() - from < 20, grid.parsed - before < 40_000_000 { await sleep(0.05) }
         let took = now() - from
         let used = mainCPU() - cpu
@@ -138,6 +138,7 @@ final class Bench {
         let log = end()
         var r = report(log, took: took, cpu: used)
         (r["mb"], r["mb_per_s"]) = (round2(mb), round2(mb / took))
+        (r["chunks"], r["parse_s"]) = (grid.parseWork.chunks - work.chunks, round2(grid.parseWork.seconds - work.seconds))
         results["flood"] = r
     }
 

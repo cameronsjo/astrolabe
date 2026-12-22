@@ -133,6 +133,7 @@ final class GridView: NSView, @preconcurrency NSTextInputClient {
     private var waitingKeys: [Double] = []
     private let echo = EchoClock()
     var parsed: Int { echo.total }
+    var parseWork: (chunks: Int, seconds: Double) { echo.work }
 
     init(core: HcClient) {
         self.core = core
@@ -252,13 +253,14 @@ final class GridView: NSView, @preconcurrency NSTextInputClient {
             case .data(let bytes):
                 // On the reader thread: the main thread never parses output.
                 // In pieces, so a frame never waits for a whole read to be parsed.
+                let began = now()
                 var answer = Data()
                 var rest = bytes[...]
                 while !rest.isEmpty {
                     answer += terminal.write(Data(rest.prefix(16 * 1024)))
                     rest = rest.dropFirst(16 * 1024)
                 }
-                echo.arrived(bytes.count)
+                echo.arrived(bytes.count, parsing: now() - began)
                 if let channel = ready.value {
                     core.credit(channel, bytes.count)
                     core.engineReply(channel, answer)
@@ -485,14 +487,20 @@ final class EchoClock: @unchecked Sendable {
     private var expecting = false
     private var at: Double?
     private var bytes = 0
+    private var chunks = 0
+    private var parsing = 0.0
     func expect() { lock.withLock { expecting = true } }
-    func arrived(_ count: Int) {
+    func arrived(_ count: Int, parsing seconds: Double) {
         lock.withLock {
             bytes += count
+            chunks += 1
+            parsing += seconds
             if expecting { (at, expecting) = (now(), false) }
         }
     }
     func take() -> Double? { lock.withLock { defer { at = nil }; return at } }
     /// Bytes parsed since the terminal opened.
     var total: Int { lock.withLock { bytes } }
+    /// How many pieces those bytes came in, and the seconds spent parsing them.
+    var work: (chunks: Int, seconds: Double) { lock.withLock { (chunks, parsing) } }
 }
