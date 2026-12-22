@@ -127,17 +127,23 @@ final class Bench {
 
     private func flood() async {
         // 40 MB of colored lines, faster than any screen can show.
-        type("clear; yes $'\\e[32mthe quick brown fox\\e[0m reads the diff and writes a careful patch for the failing test' | head -c 40000000; echo done\r")
+        type("clear; yes $'\\e[32mthe quick brown fox\\e[0m reads the diff and writes a careful patch for the failing test' | head -c 40000000; echo end$((40+2))\r")
         begin()
         let cpu = mainCPU()
         let (from, before, work) = (now(), grid.parsed, grid.parseWork)
-        while now() - from < 20, grid.parsed - before < 40_000_000 { await sleep(0.05) }
+        // The core sends a viewer that falls behind less than the program printed, so the last line
+        // on screen is the end, and not a count of bytes.
+        var ended = false
+        while !ended, now() - from < 20 {
+            await sleep(0.05)
+            ended = grid.terminal?.screen().lines.contains { $0.cells.map(\.text).joined().contains("end42") } ?? false
+        }
         let took = now() - from
         let used = mainCPU() - cpu
         let mb = Double(grid.parsed - before) / 1e6
         let log = end()
         var r = report(log, took: took, cpu: used)
-        (r["mb"], r["mb_per_s"]) = (round2(mb), round2(mb / took))
+        (r["ended"], r["seconds"], r["mb_received"]) = (ended, round2(took), round2(mb))
         (r["chunks"], r["parse_s"]) = (grid.parseWork.chunks - work.chunks, round2(grid.parseWork.seconds - work.seconds))
         results["flood"] = r
     }
