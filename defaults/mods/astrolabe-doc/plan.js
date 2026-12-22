@@ -19,7 +19,7 @@ export function reviewItemOf(p) {
 }
 
 // The mark for a code block that holds `lines` whatever fences they have themselves.
-const fenceFor = (lines) => "`".repeat(Math.max(3, ...lines.map((l) => (/`{3,}/.exec(l)?.[0].length ?? 0) + 1)));
+const fenceFor = (lines) => "`".repeat(lines.reduce((n, l) => Math.max(n, (/`{3,}/.exec(l)?.[0].length ?? 0) + 1), 3));
 // An item's text exactly as it was raised, drawn as one code block: the Source view.
 export function sourceText(text) {
   const all = text.replace(/\r\n?/g, "\n").split("\n");
@@ -38,7 +38,8 @@ const DEFINITION = new RegExp(`^(${NESTED})\\[(?=(?:\\\\.|[^\\]\\\\])+\\]:)`);
 const MATH = new RegExp(`^(${NESTED})(\\${"$"}{2,})`);
 const FENCE = new RegExp(`^(${NESTED})(`+"`{3,}|~{3,})(.*)$");
 const MARKS = new RegExp(`^${NESTED}`);
-const TABLE_RULE = /^[ \t>]*(?:\|[ \t]*)?:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+const RULE = /^[ \t>]*(?:\|[ \t]*)?:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?$/;
+const isRule = (line) => /[|:]/.test(line) && !/[^|:\->\s]/.test(line) && RULE.test(line.trimEnd());
 // The column a line's text starts in after `marks`, tabs stopping every 4.
 const width = (marks) => { let n = 0; for (const c of marks) n += c === "\t" ? 4 - (n % 4) : 1; return n; };
 // Where a table row splits into cells: its bare pipes, without the ones at its two ends.
@@ -80,7 +81,7 @@ export function wholeText(text) {
     }
     if (/^ {0,3}<[a-z/!?]/i.test(line)) html = true;
     if (/^#{1,6}\s/.test(line.slice(marks.length))) columns = 0;
-    if (/[|:]/.test(line) && TABLE_RULE.test(line) && all[i - 1]?.includes("|")) { const n = cellSplits(line).length + 1; columns = columns ? Math.min(columns, n) : n; }
+    if (isRule(line) && all[i - 1]?.includes("|")) { const n = cellSplits(line).length + 1; columns = columns ? Math.min(columns, n) : n; }
     else if (columns) {
       const extra = new Set(cellSplits(line).slice(columns - 1));
       if (extra.size) line = Array.from({ length: line.length }, (_, k) => (extra.has(k) ? "\\|" : line[k])).join("");
@@ -169,7 +170,7 @@ export function answerFields(choice, notes = []) {
 // the text is markdown, so marks that don't draw (emphasis, code ticks, link targets, table bars,
 // escapes, a line's list or quote mark) are ignored on both sides, and so is spacing.
 const ENTITY = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&nbsp;": " " };
-const squash = (s) => visible(s).split("\n").filter((l) => !(l.includes("|") && TABLE_RULE.test(l))).join("\n").replace(/\]\([^)\n]{0,2000}\)/g, "]").replace(/^[ \t>]*(?:(?:[-*+]|\d+[.)]|#{1,6})[ \t]+)?/gm, "")
+const squash = (s) => visible(s).split("\n").filter((l) => !isRule(l)).join("\n").replace(/\]\([^)\n]{0,2000}\)/g, "]").replace(/^[ \t>]*(?:(?:[-*+]|\d+[.)]|#{1,6})[ \t]+)?/gm, "")
   .replace(/&(?:amp|lt|gt|quot|nbsp);/g, (e) => ENTITY[e]).replace(/[`*_~=[\]\\|]/g, " ").replace(/\s+/g, "").toLowerCase();
 export function noteFates(notes, text) {
   const now = squash(text ?? "");

@@ -7,7 +7,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { reviewItems, reviewFile, reviewAnswer, terminals, appHome, readTextFile, writeTextFile } from "herdr";
-import { answerFields, canAnswer, reviewStrip, isWaiting, visible, noteFate, noteFates, foldSame, NOTES_MAX, NOTE_MAX } from "./plan.js";
+import { answerFields, canAnswer, reviewStrip, isWaiting, visible, noteFates, foldSame, NOTES_MAX, NOTE_MAX } from "./plan.js";
 import { readFileOf, parseRead, withRead, readText, previousRead, compare, changeLines, newerPlan, TEXT_MAX } from "./versions.js";
 import { TEXT, RADIUS, STATE, brighten, liftText, sink, dim, dimMore } from "./tokens.js";
 
@@ -185,11 +185,12 @@ export class Review {
     // a note whose words are gone says so. Past NOTES_MAX they all stay, and the answer says there are
     // too many.
     const drawn = this.view.asDrawn(this.text), had = new Set(this.notes.map(noteKey));
-    for (const n of this.carried) {
+    const fates = noteFates(this.carried, drawn);
+    for (const [i, n] of this.carried.entries()) {
       if (had.has(noteKey(n))) continue;
       const found = n.quote ? drawn.indexOf(n.quote) : -1;
       const at = found >= 0 && drawn.indexOf(n.quote, found + 1) < 0 ? found : -1; // twice in the text: which one isn't known
-      const gone = n.quote && found < 0 && noteFate(n, drawn) === "changed";
+      const gone = found < 0 && fates[i] === "changed";
       this.notes = [...this.notes, at >= 0 ? { ...n, range: { start: at, end: at + n.quote.length } } : gone ? { ...n, gone } : n];
     }
     this.carried = [];
@@ -201,11 +202,11 @@ export class Review {
     // Words another pane left in its box stay, unless this one has its own.
     const mine = this.input.value(), d = this.draft(), kept = d?.typed ?? "";
     const typed = mine.trim() || kept === this.wrote ? mine : kept;
-    if (typed === mine) this.wrote = mine;
     try {
       if (this.notes.length || typed.trim()) localStorage.setItem(this.draftKey(), JSON.stringify({ notes: this.notes, typed, pin: !typed.trim() ? null : typed === mine ? this.pin : d.pin }));
       else localStorage.removeItem(this.draftKey());
       this.saved = new Set(this.notes.map(noteKey)); this.dropped.clear();
+      if (typed === mine) this.wrote = mine;
     } catch { /* storage is a convenience */ }
   }
 
@@ -275,7 +276,8 @@ export class Review {
       try {
         await reviewAnswer(this.dir, this.id, "response", fields, { waiting: isWaiting(terminals(), this.dir), sha: this.sha });
         this.state = "answered"; this.choice = choice; this.sent = notes.length; this.showing = false;
-        this.remember(cx, { choice, notes: fields.notes ?? [] });
+        // With the quotes' own line breaks, which say where a list or heading mark stood.
+        this.remember(cx, { choice, notes: notes.map(({ quote, text }) => (quote ? { quote, text } : { text })) });
         for (const n of notes) this.dropped.add(noteKey(n));
         this.notes = []; this.pin = null; this.view.selection = null;
         if (this.input.value() === typed) this.input.set_value(""); // words typed while it was sent stay
@@ -346,7 +348,7 @@ export class Review {
         .children(notes.map((n, i) => {
           const fate = this.fates[i];
           return h_flex().id(`doc-was-${i}`).flex_none().min_w(0).px(8).py(2).gap(8).items_center().text_size(TEXT.meta)
-            .when(Boolean(n.quote), (x) => x.child(div().max_w("40%").min_w(0).flex_shrink(1).truncate().text_color(t.dim).tooltip(n.quote).child(`“${n.quote}”`)))
+            .when(Boolean(n.quote), (x) => x.child(div().max_w("40%").min_w(0).flex_shrink(1).truncate().text_color(t.dim).tooltip(n.quote).child(`“${n.quote.replace(/\s+/g, " ")}”`)))
             .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).tooltip(n.text).child(n.text))
             .child(div().flex_none().text_color(fate === "changed" ? t.done : t.dim).tooltip(fate === "changed" ? "The words you quoted are gone or reworded" : fate === "still there" ? "The words you quoted are still in the plan" : "This note was on the whole plan").child(FATE[fate]));
         })).child(div().flex_none().h(1).my(8).bg(t.border)))

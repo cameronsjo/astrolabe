@@ -237,8 +237,10 @@ test("doc review: everything the answer covers is drawn, front matter and commen
   // Each table has its own columns, and a list after one isn't its row.
   expect(wholeText("> a | b | c\n> --|--|--\n>\n> a | b\n> --|--\n> 1 | 2 | 3")).toBe("> a | b | c\n> --|--|--\n>\n> a | b\n> --|--\n> 1 | 2 \\| 3");
   expect(wholeText("| a |\n|---|\n- run `ps | grep x`")).toBe("| a |\n|---|\n- run `ps | grep x`");
+  expect(wholeText(`a|b\n-|-\n${" ".repeat(20000)}x`).length).toBe(20009); // and quickly
   // Source: every character, in one block nothing inside can close.
   expect(plan.sourceText("---\na: b\n---\n````\n[x]: y")).toBe("`````\n---\na: b\n---\n````\n[x]: y\n`````");
+  expect(plan.sourceText("\n".repeat(70000)).slice(0, 4)).toBe("```\n"); // more lines than a call takes arguments
   expect(wholeText("> ```\n[a]: b")).toBe("> ```\n\\[a]: b");
   expect(wholeText("- ```\n  x\n[a]: b")).toBe("- ```\n  x\n\\[a]: b");
 });
@@ -393,6 +395,17 @@ test("doc versions: another pane writing at the same moment loses nothing", asyn
   p.world.race = versions.readText(versions.withRead([], "/elsewhere", { id: "plan-1", text: V1 }));
   p.type("a"); await p.press("doc-review-back");
   expect(JSON.parse(disk.text).dirs.map((d: any) => d.dir)).toEqual(["/elsewhere", "/r"]);
+});
+
+test("doc versions: a quote from Source with its marks still reads as there", async () => {
+  const disk = { text: null } as any;
+  const text = "# Plan\n\n## Steps\n\n- add retry\n- log it\n\n| Do | How |\n|---|---|\n| a | b |\n\nEnd.\n";
+  const p = await open({ text, disk });
+  for (const quote of ["- add retry\n- log it", "## Steps\n\n- add retry", "| Do | How |\n|---|---|\n| a | b |"]) { p.type("x", quote); p.review.add(p.cx); }
+  await p.press("doc-review-back");
+  expect(p.world.sent[0][3].notes[0].quote).toBe("- add retry - log it"); // one line in the answer
+  const next = await open({ id: "plan-2", text: text.replace("End.", "The end."), disk });
+  expect(next.review.fates).toEqual(["still there", "still there", "still there"]);
 });
 
 test("doc versions: a quote is found again past the markdown that doesn't draw", () => {
