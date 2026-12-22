@@ -17,6 +17,7 @@ on:
       - scripts/bench.py
       - src/bench.rs
       - src/fork/panel_bench.rs
+      - crates/herdr-shell/src/fork_bench.rs
 
 permissions:
   contents: read

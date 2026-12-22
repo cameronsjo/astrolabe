@@ -70,6 +70,7 @@ int main(int argc, char **argv) {
   struct sockaddr_un at = {.sun_family = AF_UNIX};
   if (strlen(argv[1]) >= sizeof at.sun_path) { fprintf(stderr, "socket path too long\n"); return 1; }
   strcpy(at.sun_path, argv[1]);
+  umask(0177);  // the socket is the account's own from the moment it exists
   int s = socket(AF_UNIX, SOCK_STREAM, 0);
   if (s < 0 || bind(s, (struct sockaddr *)&at, sizeof at) || chmod(argv[1], 0600) || listen(s, 8)) { perror("session.sock"); return 1; }
   for (;;) {

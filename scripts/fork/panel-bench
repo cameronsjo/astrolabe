@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 import shutil
 import statistics
 import subprocess
@@ -163,6 +164,26 @@ def percentile(sorted_values, p):
     return sorted_values[min(len(sorted_values) - 1, int(len(sorted_values) * p))] if sorted_values else None
 
 
+def end(p):
+    """Stops a process the bench started, and waits until it is gone."""
+    if p.poll() is None:
+        p.terminate()
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+
+
+def print_plain(text):
+    """Prints text that holds the app's log, which GitHub Actions must not read as its own
+    commands (`::set-output`, or the older `##[...]` anywhere in a line)."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return print(text)
+    token = secrets.token_hex(16)
+    print(f"::stop-commands::{token}\n{text}\n::{token}::", flush=True)
+
+
 class Bench:
     def __init__(self, args):
         self.args = args
@@ -286,7 +307,7 @@ exec '{shutil.which("git")}' "$@"
                 if subprocess.run([self.bin, "status"], env=self.env(), capture_output=True, timeout=2).returncode == 0:
                     return
             time.sleep(0.2)
-        sys.exit(f"panel-bench: the app didn't come up; see {self.root}/app.log")
+        sys.exit(f"panel-bench: the app didn't come up; see {self.args.out}/app.log")
 
     def agents(self):
         agent = [sys.executable, "-u", f"{FIXTURES}/agent.py"]
@@ -353,7 +374,7 @@ exec '{shutil.which("git")}' "$@"
         if MAC:
             cmd = [self.scroller, str(self.app.pid), str(x), str(y), str(turns * 2), "60", "-24" if panel in UP_FIRST else "24"]  # an even hand on a trackpad: 1,440 px a second
         else:
-            cmd = ["uv", "run", "-q", "--with", "python-xlib", "python", f"{FIXTURES}/x-scroll.py", str(x), str(y), str(turns * 2), "-30" if panel in UP_FIRST else "30"]
+            cmd = ["uv", "run", "-q", "--with", "python-xlib==0.33", "--with", "six==1.17.0", "python", f"{FIXTURES}/x-scroll.py", str(x), str(y), str(turns * 2), "-30" if panel in UP_FIRST else "30"]
         p = subprocess.Popen(cmd, env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         ready = p.stdout.readline()
         if not ready.startswith("ready"):
@@ -366,7 +387,10 @@ exec '{shutil.which("git")}' "$@"
             yield sent
         finally:
             done = p.communicate()[0].split()  # "sent <events> <seconds>"
-            sent["wheel_per_s"] = round(int(done[1]) / float(done[2]), 1)
+            if len(done) >= 3 and float(done[2]) > 0:
+                sent["wheel_per_s"] = round(int(done[1]) / float(done[2]), 1)
+            else:  # raised here, it would hide the measurement's own error
+                self.notes.append(f"{panel}: the wheel events stopped early (exit {p.returncode}), so its scroll numbers may be low")
 
     @contextlib.contextmanager
     def live(self, panel):
@@ -479,7 +503,7 @@ exec '{shutil.which("git")}' "$@"
             if error:
                 note = f"{panel} {phase}: {error}"
                 self.notes.append(note)
-                print(note, flush=True)
+                print_plain(note)
                 continue
             if phase == "scroll" and repeat == 0:
                 time.sleep(0.5)
@@ -542,12 +566,13 @@ while True:
         for what, kind, rate in cases:
             write(state, json.dumps(self.state, indent=1))
             p = subprocess.Popen([sys.executable, script, kind, str(rate), self.relay_dir]) if kind else None
-            time.sleep(2)
-            m = self.measure(self.args.seconds)
+            try:
+                time.sleep(2)
+                m = self.measure(self.args.seconds)
+            finally:
+                if p:
+                    end(p)
             took = self.args.seconds
-            if p:
-                p.terminate()
-                p.wait()
             row = {"write": what, "writes_per_s": rate, "wakes_per_s": round(m["folder_batches"] / took, 1), "paths_per_s": round(m["folder_paths"] / took, 1), **m}
             if kind and out:
                 row["added_main_us_per_write"] = round(1000 * (m["main_ms_per_s"] - out[0]["main_ms_per_s"]) / rate)
@@ -556,25 +581,19 @@ while True:
         return out
 
     def stop(self):
-        with contextlib.suppress(Exception):
-            shutil.copy(f"{self.root}/app.log", f"{self.args.out}/app.log")
-            shutil.copy(f"{self.root}/frames.jsonl", f"{self.args.out}/totals.jsonl")
-            shutil.copy(f"{self.root}/frames.jsonl.panels", f"{self.args.out}/frames.jsonl")
-        if self.app and self.app.poll() is None:
-            self.app.terminate()
-            try:
-                self.app.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                self.app.kill()
-                self.app.wait()
+        for name, kept in (("app.log", "app.log"), ("weston.log", "weston.log"), ("frames.jsonl", "totals.jsonl"), ("frames.jsonl.panels", "frames.jsonl")):
+            with contextlib.suppress(OSError):
+                shutil.copy(f"{self.root}/{name}", f"{self.args.out}/{kept}")
         if self.app:
+            end(self.app)
             bench.end_terminals()
             subprocess.run(["hc", "server", "stop"], env=bench.env(), capture_output=True)
         for p in self.procs:
-            p.terminate()
+            end(p)
         for path in self.undo:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(path)
+        shutil.rmtree(self.root, ignore_errors=True)  # mkdtemp's own folder; the logs worth keeping are in --out
 
 
 # ---- the summary ------------------------------------------------------------------------------------
@@ -677,8 +696,13 @@ def main():
         if b.rows:
             text = summary(result)
             write(f"{a.out}/summary.md", text)
-            print(text)
-            print("::group::results.json\n" + json.dumps(result, separators=(",", ":")) + "\n::endgroup::" if os.environ.get("GITHUB_ACTIONS") == "true" else f"results: {a.out}")
+            print_plain(text)
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                print("::group::results.json", flush=True)
+                print_plain(json.dumps(result, separators=(",", ":")))
+                print("::endgroup::", flush=True)
+            else:
+                print(f"results: {a.out}")
         b.stop()
     if not b.rows:
         sys.exit("panel-bench: nothing was measured")
