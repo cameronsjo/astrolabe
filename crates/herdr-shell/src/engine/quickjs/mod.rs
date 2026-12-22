@@ -3471,11 +3471,13 @@ impl ShellRuntime {
                 (self.call_render(object, generation), policy)
             })
         };
+        let bench = crate::fork_bench::begin(); // FORK(panel-bench)
         let (root, policy) = if first_render {
             self.with_jit_suspended(|| Ok(render()))?
         } else {
             render()
         };
+        crate::fork_bench::end(bench, policy.application()); // FORK(panel-bench)
 
         let root = match root {
             Ok(root) => {
