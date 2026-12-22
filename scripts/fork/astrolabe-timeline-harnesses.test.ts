@@ -1,6 +1,7 @@
 // FORK(session-timeline): multi-harness discovery, source resolution, and bounded digest recap tests.
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 
 const timelineModule = () => import(new URL("../../defaults/mods/astrolabe-timeline/timeline.js", import.meta.url).href);
 
@@ -138,6 +139,23 @@ test("auto_session_key matches Rust dual_hash32 formula", async () => {
   expect(autoSessionKey("pi", "/w/app")).toBe("auto_pi_29af9eeebc224c62");
   expect(autoSessionKey("claude", "/tmp/café")).toBe("auto_claude_15f1b3789d93c16c");
   expect(autoSessionKey("pi", "/w/app/")).toBe(autoSessionKey("pi", "/w/app"));
+});
+
+test("bytes are counted without TextEncoder, which the app's script engine doesn't have", async () => {
+  const { autoSessionKey, sanitizeDigest } = await timelineModule();
+  // The same formula over TextEncoder's bytes, for characters of one to four bytes and half a pair.
+  const reference = (s: string) => {
+    let h1 = 0x811c9dc5, h2 = 0x050c5d1f;
+    for (const b of new TextEncoder().encode(s)) { h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0; h2 = Math.imul(h2 ^ ((b + 0x9e) & 0xff), 0x01000193) >>> 0; }
+    return [h1, h2].map((h) => (h >>> 0).toString(16).padStart(8, "0")).join("");
+  };
+  for (const cwd of ["/w/app", "/w/é", "/w/日本", "/w/😀", "/w/\ud83d"]) expect(autoSessionKey("pi", cwd)).toBe(`auto_pi_${reference(`pi:${cwd}`)}`);
+  // Cut between characters, at the last one that fits whole.
+  for (const [max, out] of [[10, "aé日😀"], [9, "aé日"], [6, "aé日"], [5, "aé"], [3, "aé"], [2, "a"], [0, ""]] as const) expect(sanitizeDigest("aé日😀", max)).toBe(out);
+  const root = fileURLToPath(new URL("../../defaults/", import.meta.url));
+  const files = [...new Bun.Glob("**/*.js").scanSync(root)];
+  expect(files.length).toBeGreaterThan(50);
+  for (const f of files) expect([f, /new Text(En|De)coder/.test(await readFile(root + f, "utf8"))]).toEqual([f, false]);
 });
 
 test("hidden-char regexes strip Cf, Cc, plane-14 tags, and line separators", async () => {
