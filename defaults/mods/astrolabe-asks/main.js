@@ -436,7 +436,9 @@ export default class Asks extends View {
               : "The hash could not be checked."))
           .when(Boolean(v.sha), (el) => el.child(div().font_family(mono).text_size(TEXT.mono).text_color(t.dim).child(`sha256 ${v.sha}`)))
           .when(v.hidden, (el) => el.child(div().text_color(t.ansi1 ?? t.foreground).child("It holds characters that don't show. Read it on the desk dashboard before you run it.")))))
-        .when(Boolean(v.note), (el) => el.child(div().id("script-note").flex_none().max_h(96).p(12).rounded(RADIUS.card).bg(t.canvas).text_size(TEXT.body).overflow_y_scrollbar().child(v.note)))
+        // No scroll box here: the window measures one by its text but draws it at its full max height,
+        // which pushed the buttons' line out of a window that hugs its body. The note is 600 characters at most.
+        .when(Boolean(v.note), (el) => el.child(div().id("script-note").flex_none().p(12).rounded(RADIUS.card).bg(t.canvas).text_size(TEXT.body).child(v.note)))
         .when(!v.partial, (el) => el.child(v_flex().id("script-lines").flex_1().min_h(0).p(12).rounded(RADIUS.card).bg(t.canvas)
           .font_family(mono).text_size(TEXT.mono).overflow_y_scrollbar()
           .children(v.lines.map((l) => h_flex().gap(12).items_start()
@@ -456,7 +458,7 @@ export default class Asks extends View {
             })
             : this.quiet(t, "script-ask", "Ask its agent about it", "The agent that staged it isn't open here, or it is waiting on a prompt."))
           .child(div().flex_1()))
-        .when(v.pending, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child("Open the desk starts forgectl desk in a new tab: pick this script there to run it. Skip drops it; the desk's u brings it back.")))
+        .when(v.pending, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child("Run it from the desk. Skip drops it; the desk's u key brings it back.")))
         .when(Boolean(this.said), (el) => el.child(div().text_size(TEXT.meta).text_color(t.muted).child(this.said)))
         .when(v.output !== null, (el) => el.child(v_flex().id("script-output").flex_none().max_h(160).p(12).rounded(RADIUS.card).bg(t.canvas)
           .font_family(mono).text_size(TEXT.mono).overflow_y_scrollbar()

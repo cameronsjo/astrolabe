@@ -200,6 +200,7 @@ close_overlays
 # forgectl answers as this file says: a script, a forgectl too old to send it, or a missing item.
 for script in ok:script-detail old:script-old-forgectl gone:script-gone; do
   echo "${script%%:*}" >"$root/bin/forgectl-mode"
+  sleep 1  # the panel ignores an open within 400 ms of its last close (REOPEN_MS)
   setup astrolabe-asks.open
   sleep "$settle"
   step "${script#*:}" - click 829 550
