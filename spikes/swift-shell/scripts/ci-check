@@ -40,7 +40,9 @@ def refused(spike, state):
     """The relay's answer to a program that is not the installed Astrolabe."""
     out = f"{state}/refusal"
     env = spike_env(state, SPIKE_PROBE=out)
-    subprocess.run([spike], env=env, timeout=30)
+    code = subprocess.run([spike], env=env, timeout=30).returncode
+    if not os.path.exists(out):
+        sys.exit(f"ci-check: the spike ended with {code} and didn't say what the relay answered")
     with open(out) as f:
         return f.read()
 

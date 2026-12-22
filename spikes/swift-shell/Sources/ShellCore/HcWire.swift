@@ -1,5 +1,11 @@
 import Foundation
 
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
+
 /// herdr-core's framing on `hc connect` once `hello` asked for it: a 4-byte channel, a 1-byte
 /// kind and a 4-byte length, little endian, then the payload (as `src/hc.rs`).
 public enum HcKind {
@@ -84,3 +90,7 @@ public struct LineSplitter {
         return lines
     }
 }
+
+/// A write to a closed socket or pipe ends the whole program unless SIGPIPE is ignored. The relay
+/// closes on any app it doesn't know, often before the first write, so both clients read this first.
+let brokenPipesAreErrors: Void = { signal(SIGPIPE, SIG_IGN) }()

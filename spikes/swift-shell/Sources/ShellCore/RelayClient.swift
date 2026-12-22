@@ -16,6 +16,7 @@ public final class RelayClient: @unchecked Sendable {
 
     /// `deliver` runs on the client's own thread; `nil` means the connection ended.
     public init(socket path: String, deliver: @escaping (RelayFrame?) -> Void) throws {
+        _ = brokenPipesAreErrors
         #if canImport(Darwin)
             let sock = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         #else

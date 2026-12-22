@@ -79,4 +79,32 @@ final class ShellCoreTests: XCTestCase {
         let ids = sessions.map(\.id)
         XCTAssertLessThan(ids.firstIndex(of: "cc-5e6f7a8b") ?? .max, ids.firstIndex(of: "cc-2b3c4d5e") ?? -1)
     }
+
+    /// The relay hangs up on an app it doesn't know, before that app has said a word.
+    func testARelayThatHangsUpIsAnAnswerAndNotACrash() throws {
+        let path = "/tmp/spike-\(getpid()).sock"
+        unlink(path)
+        #if canImport(Darwin)
+            let server = socket(AF_UNIX, SOCK_STREAM, 0)
+        #else
+            let server = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+        #endif
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(server, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        XCTAssertEqual(bound, 0)
+        listen(server, 1)
+        defer { close(server); unlink(path) }
+        let ended = expectation(description: "the connection ends")
+        let client = try RelayClient(socket: path) { if $0 == nil { ended.fulfill() } }
+        close(accept(server, nil, nil))
+        wait(for: [ended], timeout: 5)
+        // Written after the hang-up for certain.
+        client.send("s", "hello")
+        client.send("s", "hello again")
+        Thread.sleep(forTimeInterval: 0.2)
+    }
 }

@@ -48,6 +48,7 @@ public final class HcClient: @unchecked Sendable {
     private var down = false
 
     public init(executable: String, session: String?) throws {
+        _ = brokenPipesAreErrors
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = ["connect"]
         var env = ProcessInfo.processInfo.environment
