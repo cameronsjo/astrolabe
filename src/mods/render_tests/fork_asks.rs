@@ -118,9 +118,10 @@ fn the_dock_lists_the_asks_without_a_close(cx: &mut TestAppContext) {
 fn the_row_counts_the_asks(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, ROWS, astrolabe_layout);
-    assert!(row.contains("asks-row") && row.contains("\"Needs you\"") && row.contains("\"3\""), "{row}");
-    // The desk could not be read: the count shows, and the row says the list is partial.
-    assert!(row.contains("· partly read"), "{row}");
+    // A ready PR, a staged script and a held launch stop nothing: named in words, with no count.
+    // The desk could not be read, so the row also says the list is partial.
+    assert!(row.contains("asks-row") && row.contains("\"Needs you\"") && !row.contains("asks-count"), "{row}");
+    assert!(row.contains("· 3 to look at, partly read"), "{row}");
     let empty = format!("setShared('astrolabe.asks', {{ at: 1, raw: [], sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, failure: null }}); {NO_RELAY}");
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &empty, astrolabe_layout);
     assert!(row.contains("· all clear"), "{row}");
@@ -305,7 +306,7 @@ fn the_panel_lists_waiting_agents_with_a_verb(cx: &mut TestAppContext) {
     }
     assert!(tree.find("asks-agent-0-p7") < tree.find("Pull request"), "agents come before forgectl's rows: {tree}");
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &setup, astrolabe_layout);
-    assert!(row.contains("\"4\""), "the row shows the same count: {row}");
+    assert!(row.contains("asks-count") && row.contains("\"1\""), "the row counts the waiting agent alone: {row}");
 }
 
 /// The row counts relay approvals and forms, and a relay file that won't parse is never

@@ -771,6 +771,12 @@ Changed 2026-12-22 (part of moving the forgectl desk into Needs you): the panel 
 - **Gone.** The Approval, Taste and Hands tabs and the `N more` row. A review item's `ask` stays in its contract (`docs/fork/review-items.md`); the panel no longer groups by it.
 - Pins: `scripts/fork/astrolabe-asks.test.ts` (the order, the fold, and the count equal to the needs-you copy's), `src/mods/render_tests/fork_asks.rs`.
 
+Changed 2026-12-22 (Cameron: Needs you should mean a session is waiting on me): the number counts only what is stopped.
+
+- **Count.** `countRows` and `inboxCount` take `arrange`'s blocking rows: relay approvals and forms, waiting agents, open review items and questions their asker needs now. Ready PRs, staged scripts, held launches and other desk questions stay in the panel but leave the sidebar row's, rail's, tab bar's and Dock badge's number. This replaces the "forgectl rows" part of **One count** below.
+- **Words.** With nothing stopped, the row is quiet and says `10 to look at` (`restLine`), not `all clear`. The panel's heading still says `1 blocking · 3 for you`.
+- **Pairs with** the `herdr.attention` label (`docs/fork/attention.md`), which cadence's herdr-bridge sets when a Claude turn ends in a question.
+
 Added 2026-12-22 (`FORK(ask-answer)`, part of moving the forgectl desk into Needs you): answer a question in its row.
 
 - **Row.** Answer on a desk question opens it in place, in the panel and the dock: who asked and when, the whole title, the asker's steps (Markdown with no images or raw HTML), its links with their host named, a box with Send, and Done and Snooze a week where the ask takes them. A bare web address goes as a link when the ask takes one. One question is open at a time, scrolled into view with the box focused, since the person clicked Answer. The typed text stays until forgectl says it recorded it. An answered row says so until the next read drops it.

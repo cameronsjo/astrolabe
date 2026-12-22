@@ -196,10 +196,15 @@ export function arrange(rows, now = Date.now()) {
   return out;
 }
 
-// How many of forgectl's rows count as waiting on the person: all but the folded ones.
+// How many of forgectl's rows count in "Needs you": only what something is stopped on (Cameron,
+// 2026-12-22: the number means a session is waiting on me now). The rest are listed, not counted.
 export function countRows(raw, now = Date.now()) {
-  const { blocking, yours } = arrange(asksFrom(raw), now);
-  return blocking.length + yours.length;
+  return arrange(asksFrom(raw), now).blocking.length;
+}
+
+// The sidebar row's words for what is listed but not counted: "10 to look at", or "" for none.
+export function restLine(n) {
+  return n > 0 ? `${n} to look at` : "";
 }
 
 // The folded line: "9 can wait, 3 are over 2 weeks old".
@@ -640,14 +645,14 @@ export function ageLabel(ms) {
   return h < 48 ? `${h} h` : `${Math.floor(h / 24)} d`;
 }
 
-// The one count (CAM-2797): every approval, form, waiting agent and forgectl row the inbox
-// lists (`rows`: none of the folded ones), plus one for a relay file that won't parse (something may be waiting in it). The
+// The one count (CAM-2797): every approval, form, waiting agent, open review item and forgectl
+// row something is stopped on (`rows`: `arrange`'s blocking ones), plus one for a relay file that won't parse (something may be waiting in it). The
 // needs-you copy's pendingCount is the same sum, so every surface shows this number.
 export function inboxCount(relay, waiting, rows, reviews = []) {
   return relayCount(relay) + (Array.isArray(waiting) ? waiting.length : 0) + (Array.isArray(rows) ? rows.length : 0) + openReviews(reviews).length;
 }
 
-// The heading's words after "Needs you": "1 blocking · 3 for you".
+// The panel heading's words after "Needs you": "1 blocking · 3 for you". `n`: everything listed above the folded line.
 export function inboxLine(n, blocking) {
   const b = Math.min(n, Math.max(0, blocking));
   return [b ? `${b} blocking` : "", n - b ? `${n - b} for you` : ""].filter(Boolean).join(" · ") || "nothing waiting";

@@ -112,12 +112,14 @@ test("astrolabe-asks: what is blocking comes first, and what can wait folds into
   expect(keys(yours)).toEqual([key(9), key(1002), key(3), key(1)]);
   expect(keys(later)).toEqual([key(1008), key(7), key(4), key(5)]);
   expect(later[1].detail).toBe("when you have 10 minutes · 15 d");
-  expect(R.countRows(raw, now)).toBe(5);
+  // Counted: only what something is stopped on.
+  expect(R.countRows(raw, now)).toBe(1);
   expect(R.laterLine(later)).toBe("2 can wait, 2 are over 2 weeks old");
   expect(R.laterLine(later.slice(0, 1))).toBe("1 is over 2 weeks old");
   // Two weeks to the minute still counts; a row with no time never folds for its age.
-  expect(R.countRows([ask(1, "soon", 14)], now)).toBe(1);
-  expect(R.countRows([{ ...ask(1, "soon", 1), at: "" }], now)).toBe(1);
+  expect(R.arrange(R.asksFrom([ask(1, "soon", 14)]), now).yours.length).toBe(1);
+  expect(R.arrange(R.asksFrom([{ ...ask(1, "soon", 1), at: "" }]), now).yours.length).toBe(1);
+  expect([R.restLine(0), R.restLine(10)]).toEqual(["", "10 to look at"]);
   expect(R.arrange(undefined, now)).toEqual({ blocking: [], yours: [], later: [] });
   expect(R.inboxLine(4, 1)).toBe("1 blocking · 3 for you");
   expect(R.inboxLine(2, 2)).toBe("2 blocking");
@@ -502,10 +504,10 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
     { address: "t4", status: "blocked" },
   ];
   const tree = { id: "root", children: [{ id: "asks", content: { mod: "astrolabe-asks" } }] };
-  // The optional question folds: it is in neither count.
+  // Only the question its asker needs now counts: a ready PR, a staged script and an optional question are listed, not counted.
   const at = new Date().toISOString();
-  const raw = JSON.parse(answer([pr(1, { at }), desk(2, { at }), { key: key(3), kind: "ask", text: "x", at }, { key: key(4), kind: "ask", text: "y", bucket: "optional", at }])).rows;
-  const listed = (() => { const a = R.arrange(R.asksFrom(raw)); return [...a.blocking, ...a.yours]; })();
+  const raw = JSON.parse(answer([pr(1, { at }), desk(2, { at }), { key: key(3), kind: "ask", text: "x", bucket: "now", at }, { key: key(4), kind: "ask", text: "y", bucket: "optional", at }])).rows;
+  const listed = R.arrange(R.asksFrom(raw)).blocking;
   const published: Record<string, any> = {};
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
     agents: () => herdrAgents, layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? { raw, count: R.countRows(raw) } : undefined),
@@ -519,8 +521,8 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
   const state = published["astrolabe.state"];
   const n = R.inboxCount(R.relayAsks(state), R.waitingRows(state, []), listed);
   expect(state.pendingCount).toBe(n);
-  // Two approvals, one form, two waiting agents, three forgectl rows.
-  expect(n).toBe(8);
+  // Two approvals, one form, two waiting agents, the one blocking question.
+  expect(n).toBe(6);
   expect(R.waitingRows(state, []).map((r) => r.open)).toEqual([{ kind: "pane", pane: "p1" }, { kind: "pane", terminal: "t4" }]);
   // FORK(review-items): the review items waiting on the person count once, on both sides.
   const reviews = [
@@ -531,7 +533,7 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
   c.published = null;
   c.publish();
   expect(published["astrolabe.state"].pendingCount).toBe(R.inboxCount(R.relayAsks(state), R.waitingRows(state, []), listed, R.reviewRows({ rows: reviews })));
-  expect(published["astrolabe.state"].pendingCount).toBe(9);
+  expect(published["astrolabe.state"].pendingCount).toBe(7);
   c.reviews = [];
   // Off the astrolabe layout the needs-you pane is the list, with no forgectl rows in it.
   tree.children = [];
