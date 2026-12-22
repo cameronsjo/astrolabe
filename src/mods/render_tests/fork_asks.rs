@@ -135,13 +135,13 @@ fn the_row_counts_the_asks(cx: &mut TestAppContext) {
     assert!(row.contains("· could not read") && !row.contains("all clear"), "{row}");
     let away = format!("{ROWS} {{ const b = Date.now(); setShared('astrolabe.recap', {{ leftAt: b - 2820000, backAt: b, lines: [{{ address: 't1' }}, {{ address: 't2' }}, {{ address: 't3' }}] }}); }}");
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &away, astrolabe_layout);
-    assert!(row.contains("· 3 changes while away, 3 to look at"), "the uncounted rows stay named: {row}");
+    assert!(row.contains("· 3 to look at, 3 changes while away"), "the uncounted rows stay named: {row}");
     // A full read with only uncounted rows: named, no count, and never all clear. The rail says the same.
     let full = ROWS.replace("desk: 'error'", "desk: 'ok'");
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &full, astrolabe_layout);
     assert!(row.contains("\"· 3 to look at\"") && !row.contains("all clear") && !row.contains("asks-count"), "{row}");
     let (rail, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 44, &full, astrolabe_layout);
-    assert!(rail.contains("asks-rail") && !rail.contains("all clear"), "{rail}");
+    assert!(rail.contains("asks-rail") && rail.contains("3 to look at") && !rail.contains("all clear"), "{rail}");
     let (rail, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 44, ROWS, astrolabe_layout);
     assert!(rail.contains("asks-rail") && !rail.contains("asks-row"), "{rail}");
 }

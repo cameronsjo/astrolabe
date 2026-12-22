@@ -279,7 +279,7 @@ export default class Asks extends View {
 
   // The sidebar's Needs you row (CAM-2797): a dot, "Needs you" and the one count; "· N changes
   // while away" after an absence; "· 10 to look at", quiet, when only uncounted rows are listed;
-  // "· all clear" with nothing at all. On the rail, the count alone.
+  // "· all clear" with nothing listed above the folded line. On the rail, the count alone.
   row(t) {
     const recap = shared(RECAP);
     const { data, relay, uncounted, n } = this.inbox();
@@ -318,11 +318,12 @@ export default class Asks extends View {
       // Something waits, or changed while away: the mock's gold-edged row with the count.
       // An approval or an unreadable relay file outranks the away note: either may time out as a deny.
       const urgent = apr > 0 || relay.unreadable;
-      const lead = changes > 0 && !urgent ? `${changes} ${changes === 1 ? "change" : "changes"} while away` : why;
-      // What is listed but not counted is always named, whatever leads.
-      const said = [lead, rest].filter(Boolean).join(", ");
+      const away = changes > 0 && !urgent ? `${changes} ${changes === 1 ? "change" : "changes"} while away` : "";
+      // The row is narrow and cuts its end, so what is listed but not counted goes before a note that
+      // can wait; the tooltip has it all.
+      const said = (urgent ? [why, rest] : [rest, away || why]).filter(Boolean).join(", ");
       const words = said ? `· ${said}` : "";
-      styled = row.bg(open ? t.selected ?? t.hover : t.accent + "14").border_1().border_color(t.accent + "40")
+      styled = row.when(said !== "", (el) => el.tooltip(`Needs you: ${said}`)).bg(open ? t.selected ?? t.hover : t.accent + "14").border_1().border_color(t.accent + "40")
         .child(dot(n > 0))
         .child(div().flex_none().font_medium().text_color(t.foreground).child("Needs you"))
         .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.muted).child(words));
@@ -597,7 +598,7 @@ export default class Asks extends View {
     // The relay's approvals and forms (an unanswered approval is a deny) and its unreadable-file line
     // are in the first part, so nothing that can time out sits below or folds.
     const open = openReviews(reviews);
-    const stopped = relayCount(relay) + waiting.length + open.filter((r) => r.blocking).length + blocking.length;
+    const stopped = n;
     const rowOf = (r) => ({ key: r.key, el: r.open?.kind === "ask" ? this.askEl(t, r, docked) : this.rowEl(t, r, docked) });
     const plain = (els) => els.map((el) => ({ el }));
     const section = (text) => div().flex_none().mt(8).text_size(TEXT.meta).text_color(t.muted).child(text);

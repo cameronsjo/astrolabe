@@ -543,11 +543,11 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
   c.published = null;
   c.publish();
   expect(published["astrolabe.state"].pendingCount).toBe(5);
-  // There the needs-you pane lists the review items, so they still count.
+  // There the needs-you pane lists the review items and nothing says "to look at", so each open one counts.
   c.reviews = reviews;
   c.published = null;
   c.publish();
-  expect(published["astrolabe.state"].pendingCount).toBe(6);
+  expect(published["astrolabe.state"].pendingCount).toBe(7);
 });
 
 test("review items: off the astrolabe layout the agents needs-you pane lists the open ones, checked again", async () => {
@@ -610,8 +610,9 @@ test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait,
   let tree: any = { id: "root", children: [{ id: "asks-dock", content: { mod: "astrolabe-asks" } }] };
   // Nothing is stopped, two rows are listed: "2 to look at" on the sidebar.
   const asks = { count: 0, listed: 2 };
+  let waitingNow: any[] = [];
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
-    agents: () => [], layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? asks : undefined),
+    agents: () => waitingNow, layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? asks : undefined),
     run: (c: string, a: unknown) => runs.push([c, a]), notify: (n: unknown) => toasts.push(n), openCount: RV.openCount, paneReviews: RV.paneReviews,
   });
   const c = new NeedsYou();
@@ -619,6 +620,17 @@ test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait,
   c.snapshot = { needsYou: [], forms: [] };
   c.jumpToOldest({ timer: { after() {} } });
   expect(runs).toEqual([["astrolabe-asks.show", {}]]);
+  // A waiting agent goes before a review item that stops nothing; with no agent, the item opens the panel.
+  c.reviews = [{ dir: "/r", id: "a", state: "open", kind: "plan", urgency: "fyi", title: "A" }];
+  asks.listed = 0;
+  waitingNow = [{ address: "t1", pane: "p1", status: "blocked", since: 1 }];
+  c.jumpToOldest({ timer: { after() {} } });
+  expect((runs.pop() as unknown[])[0]).not.toBe("astrolabe-asks.show");
+  waitingNow = [];
+  c.jumpToOldest({ timer: { after() {} } });
+  expect(runs.pop()).toEqual(["astrolabe-asks.show", {}]);
+  expect(toasts).toEqual([]);
+  c.reviews = [];
   // No Asks on this layout: its rows aren't counted, and nothing needs you.
   tree = { id: "root", children: [] };
   c.jumpToOldest({ timer: { after() {} } });
@@ -713,7 +725,7 @@ test("review items: panel rows are cleaned and checked, since any mod can write 
   expect(rows.map((r) => [R.canApprove(r), R.canClear(r)])).toEqual([[true, true], [false, true], [false, true], [false, false]]);
   expect(R.reviewRows(undefined)).toEqual([]);
   // Only a review item its session can't go on without counts; the other open ones are listed.
-  expect(R.inboxCount(R.relayAsks(undefined), [], [], rows)).toBe(R.openReviews(rows).filter((r) => r.blocking).length);
+  expect(R.inboxCount(R.relayAsks(undefined), [], [], rows)).toBe(rows.filter((r) => r.state === "open" && r.blocking).length);
   expect(R.inboxCount(R.relayAsks(undefined), [], [], [{ state: "open", blocking: true }, { state: "open", blocking: false }])).toBe(1);
 });
 

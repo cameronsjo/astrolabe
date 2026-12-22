@@ -471,8 +471,9 @@ export default class NeedsYou extends View {
     // The asks count is the Asks copy's last poll; this tick republishes it within 2 s.
     // FORK(review-items): plus the review items a session can't go on without. The Asks panel lists them,
     // or, on a layout without it, the agents mod's needs-you pane (agents/fork.js reviewGroup).
-    // Checked as that pane checks them; one that blocks nothing is listed there and not counted.
-    const reviewsHere = paneReviews({ rows: this.reviews }).filter((r) => r.blocking).length;
+    // Checked as that pane checks them. One that blocks nothing counts only where Asks isn't drawn:
+    // Asks says "1 to look at" for it, and without Asks the number is all that would show it.
+    const reviewsHere = paneReviews({ rows: this.reviews }).filter((r) => r.blocking || !asksShown(typeof layout === "function" ? layout() : null)).length;
     const count = items.length + reviewsHere + (unreadable ? 1 : 0) + asksCount(typeof shared === "function" ? shared("astrolabe.asks") : null, typeof layout === "function" ? layout() : null);
     const waitKey = JSON.stringify(waiting);
     if (this.published && this.published.count === count && this.published.raw === this.raw && this.published.unreadable === unreadable && this.published.waitKey === waitKey) return;
@@ -542,7 +543,7 @@ export default class NeedsYou extends View {
   // prompt, the person's next Enter answers that prompt.
   jumpToOldest(cx) {
     // Forms are listed in Asks too.
-    const relay = dedupeNeedsYou(this.current()?.needsYou, this.current()?.forms, []).length > 0 || this.unreadable() || paneReviews({ rows: this.reviews }).length > 0; // FORK(review-items)
+    const relay = dedupeNeedsYou(this.current()?.needsYou, this.current()?.forms, []).length > 0 || this.unreadable() || paneReviews({ rows: this.reviews }).some((r) => r.blocking); // FORK(review-items)
     if (relay) {
       if (asksShown(layout())) return run("astrolabe-asks.show", {});
       return this.openPane(cx);
@@ -552,6 +553,8 @@ export default class NeedsYou extends View {
     // FORK(astrolabe-inbox): no agent waits, but the Asks panel lists rows, counted or not: open it,
     // so the jump never says "Nothing needs you" beside a count or "10 to look at".
     if (!cmd && asksListed(typeof shared === "function" ? shared("astrolabe.asks") : null, layout()) > 0) return run("astrolabe-asks.show", {});
+    // FORK(review-items): one no session is stopped on comes after a waiting agent.
+    if (!cmd && paneReviews({ rows: this.reviews }).length > 0) return asksShown(layout()) ? run("astrolabe-asks.show", {}) : this.openPane(cx);
     if (!cmd) return notify({ title: "Needs you", body: "Nothing needs you.", level: "info" });
     run(cmd.command, cmd.args);
   }
