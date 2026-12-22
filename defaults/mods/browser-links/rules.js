@@ -33,11 +33,12 @@ function plainPath(path) {
     const char = String.fromCharCode(parseInt(code.slice(1), 16));
     return /[\w.~-]/.test(char) ? char : code;
   });
-  for (const part of plain.split("/")) {
+  // As a browser does, `..` can take back an empty part (`/login//..` is `/login/`), so those go last.
+  for (const part of plain.split("/").slice(1)) {
     if (part === "..") out.pop();
-    else if (part && part !== ".") out.push(part);
+    else if (part !== ".") out.push(part);
   }
-  return `/${out.join("/")}`;
+  return `/${out.filter(Boolean).join("/")}`;
 }
 
 /** `{ host, path }` of an http(s) url, or null when it isn't one or its host isn't clear. */

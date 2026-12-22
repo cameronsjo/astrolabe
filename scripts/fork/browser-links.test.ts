@@ -46,7 +46,7 @@ test("a url can't pass for another host", () => {
   for (const url of ["https://evil.test\\@github.com/", "https://github.com\\@evil.test/", "https://%67ithub.com/", "https://git\u00adhub.com/", "http://evil.test:x.localhost/", "http://evil.test:80.localhost/", "http://[::1]x.localhost/", "https://github.com/a b"]) {
     expect([url, route({ ...defaults, other: "astrolabe" }, url)]).toEqual([url, "web"]);
   }
-  for (const path of ["/./login/x", "/x/../login", "/%2e/login", "/../login", "/a/%2E%2e/login", "//login", "/%6cogin", "/LOGIN/x"]) {
+  for (const path of ["/./login/x", "/x/../login", "/%2e/login", "/../login", "/a/%2E%2e/login", "//login", "/%6cogin", "/LOGIN/x", "/login//..", "/login//../oauth", "/login/x//../../oauth"]) {
     expect([path, route(defaults, `https://github.com${path}`)]).toEqual([path, "web"]);
   }
   expect(parts("https://evil.test#@github.com/")?.host).toBe("evil.test");
