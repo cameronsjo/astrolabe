@@ -694,9 +694,9 @@ mod tests {
             harness_deadline(now, Some(400)),
             Some(now + Duration::from_millis(400))
         );
-        // Whether `Instant` can hold now + u64::MAX ms depends on the platform: macOS
-        // overflows (no deadline), Linux does not (a deadline far past any write window).
-        // Either way it must not panic, and the write budget stays the ack window.
+        // Whether `Instant` can hold now + u64::MAX ms depends on the platform (Linux and
+        // macOS can). Overflow means no deadline; otherwise the deadline is far past any
+        // write window. Either way it must not panic, and the budget stays the ack window.
         let huge = harness_deadline(now, Some(u64::MAX));
         if let Some(deadline) = huge {
             assert!(deadline > now + Duration::from_secs(365 * 24 * 3600));
