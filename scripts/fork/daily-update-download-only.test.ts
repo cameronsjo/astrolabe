@@ -178,8 +178,9 @@ case "$*" in
   *"actions/runs?head_sha="*) printf '%b\\n' "\${STUB_RUNS:-.github/workflows/ci.yml success\\n.github/workflows/fork-browser.yml success}" ;;
   *) echo "gh stub: unexpected: $*" >&2; exit 3 ;;
 esac`);
+  // STUB_RELAUNCH: something starts Astrolabe again while the new app is copied in.
   stub("ditto", `
-if [ "$1" = -x ]; then mkdir -p "$4" && cd "$4" && unzip -q "$3"; else cp -R "$1" "$2"; fi`);
+if [ "$1" = -x ]; then mkdir -p "$4" && cd "$4" && unzip -q "$3"; else [ -z "\${STUB_RELAUNCH:-}" ] || rm -f "$HOME/quit"; cp -R "$1" "$2"; fi`);
   stub("codesign", `
 echo "codesign $*" >> "$HOME/codesign.log"
 case " $* " in *" --sign "*) exit 0 ;; esac
@@ -231,10 +232,11 @@ case " $* " in *" to quit "*)
   case " $* " in *"ignoring application responses"*) ;; *) sleep 20 ;; esac
   [ -n "\${STUB_NO_QUIT:-}" ] || touch "$HOME/quit" ;;
 esac`);
-  stub("open", `echo "open $*" >> "$HOME/open.log"`);
+  // STUB_OPEN_STARTS_RELAY: opening the app starts the relay, as the real app does.
+  stub("open", `echo "open $*" >> "$HOME/open.log"; [ -z "\${STUB_OPEN_STARTS_RELAY:-}" ] || touch "$HOME/relay-up"; echo "token=\${GH_TOKEN:+set} config=\${GH_CONFIG_DIR:-} host=\${GH_HOST:-}" >> "$HOME/open.env"`);
   // FORK(astrolabe): the relay runs while STUB_RELAY_RUNNING is set; file
   // calls every program an arm64 Mach-O unless STUB_FILE says otherwise.
-  stub("pgrep", `[ -n "\${STUB_RELAY_RUNNING:-}" ] && echo 777 && exit 0; exit 1`);
+  stub("pgrep", `{ [ -n "\${STUB_RELAY_RUNNING:-}" ] || [ -e "$HOME/relay-up" ]; } && echo 777 && exit 0; exit 1`);
   stub("file", `echo "\${STUB_FILE:-Mach-O 64-bit executable arm64}"`);
 });
 
@@ -535,7 +537,8 @@ test.skipIf(skip)("red CI installs nothing", () => {
   expect(existsSync(daily)).toBe(false);
 });
 
-test.skipIf(skip)("while Astrolabe runs, its app is not downloaded", () => {
+test.skipIf(skip)("while Astrolabe runs and the idle time is unknown, its app is not downloaded", () => {
+  stub("ioreg", "exit 1");
   const r = run(["check"], { STUB_RUNNING: "1" });
   expect(r.out).toContain("Astrolabe is running");
   // The relay is not the app: it may still come down (see the relay tests).
@@ -543,7 +546,183 @@ test.skipIf(skip)("while Astrolabe runs, its app is not downloaded", () => {
   expect(existsSync(join(state, "installed"))).toBe(false);
 });
 
+// ioreg reports each value in turn (the last one repeats): seconds of no input.
+function idle(...secs: number[]) {
+  writeFileSync(join(home, "idle"), secs.join("\n") + "\n");
+  stub("ioreg", `f="$HOME/idle"; s=$(head -1 "$f"); [ "$(wc -l < "$f")" -le 1 ] || { tail -n +2 "$f" > "$f.n"; /bin/mv -f "$f.n" "$f"; }
+printf '    | |   "HIDIdleTime" = %s\\n' "\${s}000000000"`);
+}
+const asset = "-p herdr-browser-webkit.zip";
+
+test.skipIf(skip)("an idle Mac restarts a running Astrolabe to install the release", () => {
+  idle(600);
+  const r = run(["check"], { STUB_RUNNING: "1" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("has been idle 600s, so it restarts to install it");
+  expect(notified()).toContain(`to quit -e end ignoring -e end run ${daily}`);
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+  expect(read(join(state, "built")).trim()).toBe(SHA);
+  expect(read(join(state, "staged/sha")).trim()).toBe(SHA);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+});
+
+test.skipIf(skip)("a Mac in use is left alone, with nothing downloaded and one notification", () => {
+  idle(30);
+  const r = run(["check"], { STUB_RUNNING: "1" });
+  expect(r.out).toContain("so it waits (in use: idle 30s of the 300s it waits for)");
+  expect(read(join(home, "gh.log"))).not.toContain(asset);
+  expect(notified()).toContain("installs once the Mac is idle 5 min");
+  const before = notified();
+  run(["check"], { STUB_RUNNING: "1" });
+  expect(notified()).toBe(before);
+  expect(notified()).not.toContain("to quit -e");
+});
+
+test.skipIf(skip)("someone back at the Mac during the download keeps the app open", () => {
+  idle(600, 2);
+  const r = run(["check"], { STUB_RUNNING: "1" });
+  expect(read(join(home, "gh.log"))).toContain(asset);
+  expect(r.out).toContain("so it waits (in use: idle 2s");
+  expect(notified()).not.toContain("to quit -e");
+  expect(existsSync(join(state, "installed"))).toBe(false);
+});
+
+test.skipIf(skip)("an unverified release never quits a running Astrolabe", () => {
+  idle(600);
+  const zip = join(fixtures, "assets/herdr-browser-webkit.zip");
+  const b = readFileSync(zip); b[b.length - 1] ^= 1; writeFileSync(zip, b);
+  const r = run(["check"], { STUB_RUNNING: "1" });
+  expect(r.out).toContain("did not verify");
+  expect(notified()).not.toContain("to quit -e");
+});
+
+test.skipIf(skip)("the reopened app does not get the updater's GitHub login", () => {
+  idle(600);
+  run(["check"], { STUB_RUNNING: "1" });
+  rmSync(join(home, "quit"));
+  rmSync(join(state, "installed"));
+  run(["apply"], { STUB_RUNNING: "1" });
+  expect(read(join(home, "open.env")).trim().split("\n")).toEqual(["token= config= host=", "token= config= host="]);
+});
+
+test.skipIf(skip)("a build that is not notarized never quits a running Astrolabe, and a good check later still restarts it", () => {
+  idle(600);
+  const first = run(["check"], { STUB_RUNNING: "1", STUB_SIGN: "stapler-invalid" });
+  expect(first.out).toContain("download-only installs only a notarized Developer ID build");
+  expect(notified()).not.toContain("to quit -e");
+  expect(existsSync(join(state, "installed"))).toBe(false);
+  expect(read(join(state, "staged/sha")).trim()).toBe(SHA);
+  const second = run(["check"], { STUB_RUNNING: "1" });
+  expect(second.out).toContain("so it restarts to install it");
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+});
+
+test.skipIf(skip)("a failed install reopens the app, stages the newer script, and restarts only once", () => {
+  idle(600);
+  mkdirSync(join(daily, "Contents/MacOS"), { recursive: true });
+  writeFileSync(join(daily, "Contents/MacOS/old"), "");
+  const env = { STUB_RUNNING: "1", STUB_MV_FAIL: "1" };
+  const first = run(["check"], env);
+  expect(first.out).toContain("install failed; reopening the app that was there");
+  expect(existsSync(join(daily, "Contents/MacOS/old"))).toBe(true);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+  expect(existsSync(join(state, "built"))).toBe(false);
+  expect(read(join(state, "staged/sha")).trim()).toBe(SHA);
+  rmSync(join(home, "quit"));  // it opened again: running
+  expect(run(["check"], env).out).toContain("so it waits (already restarted once for this build)");
+});
+
+test.skipIf(skip)("an app that does not quit is asked once, and a late quit still installs and reopens it", () => {
+  idle(600);
+  const env = { STUB_RUNNING: "1", STUB_NO_QUIT: "1", HERDR_DAILY_QUIT_WAIT: "1" };
+  const first = run(["check"], env);
+  expect(first.out).toContain("it installs after you quit it");
+  expect(notified()).toContain("but Astrolabe did not quit");
+  expect(existsSync(join(state, "installed"))).toBe(false);
+  expect(read(join(home, "open.log"))).toBe("");
+  writeFileSync(join(home, "quit"), "");  // the dialog was answered: it quit after all
+  run(["check"], env);
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+  // Paid off: a later quit by the person stays a quit.
+  run(["check"], env);
+  expect(read(join(home, "open.log")).trim().split("\n").length).toBe(1);
+});
+
+test.skipIf(skip)("an owed reopen happens even when GitHub refuses the token, and is kept while the open fails", () => {
+  idle(600);
+  const env = { STUB_RUNNING: "1", STUB_NO_QUIT: "1", HERDR_DAILY_QUIT_WAIT: "1", STUB_LIST_HTTP: "" };
+  run(["check"], env);
+  writeFileSync(join(home, "quit"), "");
+  const openStub = readFileSync(join(home, ".cargo/bin/open"), "utf8");
+  stub("open", "exit 1");
+  const refused = { ...env, STUB_LIST_HTTP: "401" };
+  expect(run(["check"], refused).code).toBe(2);
+  expect(existsSync(join(state, "reopen"))).toBe(true);
+  writeFileSync(join(home, ".cargo/bin/open"), openStub);
+  expect(run(["check"], refused).code).toBe(2);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+  expect(existsSync(join(state, "reopen"))).toBe(false);
+});
+
+test.skipIf(skip)("a quit request that hangs is cut off", () => {
+  idle(600);
+  stub("osascript", `case " $* " in *" to quit "*) exec sleep 60 ;; esac`);
+  const started = Date.now();
+  const r = run(["check"], { STUB_RUNNING: "1", HERDR_DAILY_QUIT_WAIT: "1" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("it installs after you quit it");
+  expect(Date.now() - started).toBeLessThan(45_000);
+}, 60_000);
+
+test.skipIf(skip)("an app that stayed open after a quit request is not reopened when the person quits it later", () => {
+  idle(600);
+  const env = { STUB_RUNNING: "1", STUB_NO_QUIT: "1", HERDR_DAILY_QUIT_WAIT: "1" };
+  run(["check"], env);
+  const second = run(["check"], env);
+  expect(second.out).toContain("so it waits (already restarted once for this build)");
+  expect(read(join(home, "gh.log")).split(asset).length).toBe(2);  // one download
+  writeFileSync(join(home, "quit"), "");
+  run(["check"], env);
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+  expect(read(join(home, "open.log"))).toBe("");
+});
+
+test.skipIf(skip)("no-auto-apply waits for a quit in download-only mode too", () => {
+  idle(600);
+  writeFileSync(join(state, "no-auto-apply"), "");
+  const r = run(["check"], { STUB_RUNNING: "1" });
+  expect(r.out).toContain("auto-apply is off");
+  expect(notified()).toContain("installs at the first check after you quit Astrolabe");
+  expect(notified()).not.toContain("to quit -e");
+});
+
 // apply in download-only mode: quit, check, reopen.
+test.skipIf(skip)("apply gates the release once: no second gate after the quit (#499)", () => {
+  const r = run(["apply"], { STUB_RUNNING: "1" });
+  expect(r.code).toBe(0);
+  // gate_release starts with the release list.
+  const gates = read(join(home, "gh.log")).split("\n").filter((l) => l.startsWith("gh release list")).length;
+  expect(gates).toBe(1);
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+});
+
+test.skipIf(skip)("apply restarts an Astrolabe started again during the install (#499)", () => {
+  const r = run(["apply"], { STUB_RUNNING: "1", STUB_RELAUNCH: "1" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("started again during the install");
+  expect(notified().split("to quit").length - 1).toBe(2);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+});
+
+test.skipIf(skip)("apply exits 1 when it quit Astrolabe and installed nothing (#499)", () => {
+  mkdirSync(join(daily, "Contents/MacOS"), { recursive: true });
+  const r = run(["apply"], { STUB_RUNNING: "1", STUB_SIGN: "adhoc" });
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("nothing new installed");
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+});
+
 test.skipIf(skip)("apply quits a running Astrolabe, installs the release, and opens it again", () => {
   const r = run(["apply"], { STUB_RUNNING: "1" });
   expect(r.code).toBe(0);
@@ -1035,6 +1214,16 @@ test.skipIf(skip)("an installed relay is kept as .prev when a new one goes in", 
     expect(read(join(bin(), `${b}.prev`))).toBe(`${b} old\n`);
     expect(existsSync(join(bin(), `${b}.next`))).toBe(false);
   }
+});
+
+test.skipIf(skip)("apply updates the relay before reopening the app that starts it", () => {
+  relayRelease();
+  const r = run(["apply"], { STUB_RUNNING: "1", STUB_OPEN_STARTS_RELAY: "1" });
+  expect(r.code).toBe(0);
+  expect(r.out).not.toContain("the relay is running");
+  for (const b of RELAY_BINS) expect(relayText(b)).toBe(`${b} new\n`);
+  expect(read(join(state, "relay-installed")).trim()).toBe(SHA);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
 });
 
 test.skipIf(skip)("a running relay is never replaced; a check after it exits installs it", () => {

@@ -211,6 +211,7 @@ fn new_session(harness: HarnessKind, folder: &Path) -> relay::NewSession {
         space: Some("demo".into()),
         model: None,
         permission_mode: None,
+        preset: None,
         worktree: false,
     }
 }
@@ -499,6 +500,7 @@ async fn session_new_on_the_operator_socket_is_gated_like_approve() {
         space: None,
         model: None,
         permission_mode: None,
+        preset: None,
         worktree: false,
     };
     let refused = [

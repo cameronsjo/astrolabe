@@ -1,0 +1,39 @@
+{
+  "item": {
+    "name": "01-s",
+    "number": 1,
+    "legacy": false,
+    "kind": "script",
+    "state": "waiting",
+    "what": "demo item",
+    "why": "demo",
+    "tty": false,
+    "after": [],
+    "sha256": "acff800343e6e7809a4819eb70666150b02b41aa568d9ab8aa853460ee95cbcd",
+    "added_at": "2026-12-22T01:49:21.880655625Z",
+    "started_at": null,
+    "ended_at": null,
+    "age_seconds": 104,
+    "duration_seconds": null,
+    "stale": false,
+    "exit_code": null,
+    "skip_reason": "",
+    "skip_note": "",
+    "skipped_by": "",
+    "skipped_at": null,
+    "refusal": "",
+    "hold": "",
+    "pid": 0,
+    "work": {
+      "status": "blocked",
+      "on": "operator",
+      "reason": "approve or skip"
+    }
+  },
+  "log": "/home/me/desk/done/01-s.log",
+  "events": "/home/me/desk/done/01-s.events",
+  "events_exists": false,
+  "steps": [],
+  "summary": null,
+  "record": null
+}

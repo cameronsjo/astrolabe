@@ -1,6 +1,6 @@
 use astrolabe_protocol::{
-    ApprovalKind, ApprovalOption, HarnessKind, NeedsYouItem, SHOWN_V3, SHOWN_VERSIONS, ShownText,
-    StateSnapshot,
+    ApprovalKind, ApprovalOption, ApprovalScope, HarnessKind, NeedsYouItem, SHOWN_V3,
+    SHOWN_VERSIONS, ShownText, StateSnapshot,
 };
 use serde_json::{Value, json};
 use std::collections::hash_map::RandomState;
@@ -20,7 +20,7 @@ pub struct ApprovalBinding {
     pub harness: HarnessKind,
     /// Spawn generation of the child that asked, so a respawned child never gets an old answer.
     pub generation: u64,
-    /// The id the harness put on the request (`request_id` for Claude, `id` for Pi).
+    /// The id the harness put on the request (`request_id` for Claude, `id` for Pi/ACP/Codex).
     pub harness_request_id: String,
     pub kind: ApprovalKind,
     /// Claude's original tool `input`, echoed back as `updatedInput` on allow.
@@ -29,6 +29,8 @@ pub struct ApprovalBinding {
     pub allow_option_ids: Vec<String>,
     /// For a Pi `select`: each option id and the choice text Pi gets back for it.
     pub select_values: Vec<(String, String)>,
+    /// Original JSON-RPC request `id` (integer or string) for ACP and Codex App Server replies.
+    pub rpc_id: Option<Value>,
 }
 
 impl ApprovalBinding {
@@ -41,6 +43,33 @@ impl ApprovalBinding {
         options: &[ApprovalOption],
         tool_input: Option<Value>,
     ) -> Self {
+        Self::with_rpc(
+            session_id,
+            harness,
+            generation,
+            harness_request_id,
+            kind,
+            options,
+            tool_input,
+            None,
+            None,
+        )
+    }
+
+    /// Creates a binding for JSON-RPC harnesses (ACP, Codex App Server), preserving the wire
+    /// `rpc_id` and any harness-derived allow option list.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_rpc(
+        session_id: &str,
+        harness: HarnessKind,
+        generation: u64,
+        harness_request_id: &str,
+        kind: ApprovalKind,
+        options: &[ApprovalOption],
+        tool_input: Option<Value>,
+        rpc_id: Option<Value>,
+        explicit_allow_ids: Option<Vec<String>>,
+    ) -> Self {
         Self {
             session_id: session_id.into(),
             harness,
@@ -48,7 +77,8 @@ impl ApprovalBinding {
             harness_request_id: harness_request_id.into(),
             kind,
             tool_input,
-            allow_option_ids: allow_option_ids_for(harness, kind, options),
+            allow_option_ids: explicit_allow_ids
+                .unwrap_or_else(|| allow_option_ids_for(harness, kind, options)),
             select_values: if kind == ApprovalKind::PiSelect {
                 options
                     .iter()
@@ -57,6 +87,7 @@ impl ApprovalBinding {
             } else {
                 Vec::new()
             },
+            rpc_id,
         }
     }
 }
@@ -70,6 +101,12 @@ pub fn allow_option_ids_for(
 ) -> Vec<String> {
     match (harness, kind) {
         (HarnessKind::ClaudeCode, ApprovalKind::Tool) => vec!["allow".into()],
+        (HarnessKind::Codex, ApprovalKind::Tool) => vec!["allow".into()],
+        (HarnessKind::Acp, ApprovalKind::Tool) => options
+            .iter()
+            .filter(|o| o.scope == Some(ApprovalScope::Once))
+            .map(|o| o.id.clone())
+            .collect(),
         (HarnessKind::Pi, ApprovalKind::PiConfirm) => vec!["confirm".into()],
         (HarnessKind::Pi, ApprovalKind::PiSelect) => options.iter().map(|o| o.id.clone()).collect(),
         _ => Vec::new(),
@@ -138,6 +175,20 @@ pub fn approval_response_frame(binding: &ApprovalBinding, option_id: &str) -> (S
                 "value": value,
             })
         }
+        (HarnessKind::Codex, ApprovalKind::Tool) => {
+            let rpc_id = binding
+                .rpc_id
+                .clone()
+                .unwrap_or_else(|| Value::String(binding.harness_request_id.clone()));
+            crate::codex_app::approval_accept_response(&rpc_id)
+        }
+        (HarnessKind::Acp, ApprovalKind::Tool) => {
+            let rpc_id = binding
+                .rpc_id
+                .clone()
+                .unwrap_or_else(|| Value::String(binding.harness_request_id.clone()));
+            crate::acp::permission_allow_response(&rpc_id, option_id)
+        }
         // allow_option_ids_for returns no allow ids for any other pair, so this is unreachable
         // through the guard above; answer it as a deny rather than trusting that.
         _ => return (deny_response_frame(binding), Decision::Deny),
@@ -151,8 +202,8 @@ pub fn deny_response_frame(binding: &ApprovalBinding) -> String {
 }
 
 /// The deny frame for `binding`, carrying the operator's `reason` (already checked by
-/// `deny_reason`) where the harness takes text: Claude's deny `message`. Pi's answers carry
-/// no text, so there it is dropped ([`deny_reason_delivered`]).
+/// `deny_reason`) where the harness takes text: Claude's deny `message`. Pi's, Codex's, and
+/// ACP's answers carry no text, so there it is dropped ([`deny_reason_delivered`]).
 pub fn deny_response_frame_with(binding: &ApprovalBinding, reason: Option<&str>) -> String {
     let frame = match (binding.harness, binding.kind) {
         (HarnessKind::ClaudeCode, _) => {
@@ -175,6 +226,20 @@ pub fn deny_response_frame_with(binding: &ApprovalBinding, reason: Option<&str>)
             "id": binding.harness_request_id,
             "cancelled": true,
         }),
+        (HarnessKind::Codex, _) => {
+            let rpc_id = binding
+                .rpc_id
+                .clone()
+                .unwrap_or_else(|| Value::String(binding.harness_request_id.clone()));
+            crate::codex_app::approval_decline_response(&rpc_id)
+        }
+        (HarnessKind::Acp, _) => {
+            let rpc_id = binding
+                .rpc_id
+                .clone()
+                .unwrap_or_else(|| Value::String(binding.harness_request_id.clone()));
+            crate::acp::permission_cancel_response(&rpc_id)
+        }
     };
     frame.to_string()
 }
@@ -636,19 +701,36 @@ mod tests {
             opt("opt-0"),
         ];
         let mut bindings = Vec::new();
-        for (n, harness) in [HarnessKind::ClaudeCode, HarnessKind::Pi].into_iter().enumerate() {
+        for (n, harness) in [
+            HarnessKind::ClaudeCode,
+            HarnessKind::Pi,
+            HarnessKind::Codex,
+            HarnessKind::Acp,
+        ]
+        .into_iter()
+        .enumerate()
+        {
             for (k, kind) in kinds.into_iter().enumerate() {
                 let mut item = sample_item();
                 item.harness = harness.into();
                 item.kind = kind;
-                item.options = options.clone();
+                let mut item_options = options.clone();
+                if harness == HarnessKind::Acp {
+                    item_options.push(ApprovalOption {
+                        allow: false,
+                        id: "acp-once".into(),
+                        label: "acp-once".into(),
+                        scope: Some(ApprovalScope::Once),
+                    });
+                }
+                item.options = item_options.clone();
                 let b = ApprovalBinding::new(
                     "s",
                     harness,
                     1,
                     &format!("r{n}-{k}"),
                     kind,
-                    &options,
+                    &item_options,
                     None,
                 );
                 bindings.push(b.clone());

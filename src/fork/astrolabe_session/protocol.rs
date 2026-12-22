@@ -28,6 +28,7 @@ pub fn is_safe_permission_mode(mode: &str) -> bool {
 pub enum SessionSocketRequest {
     Subscribe {
         session_id: String,
+        #[serde(default, alias = "after_seq")]
         last_seq: u64,
     },
     Send {
@@ -462,6 +463,9 @@ mod tests {
     fn session_socket_requests_serialize_with_exact_op_tags() {
         let sub = SessionSocketRequest::Subscribe { session_id: "s1".into(), last_seq: 42 };
         assert_eq!(serde_json::to_value(&sub).unwrap(), serde_json::json!({"op": "subscribe", "session_id": "s1", "last_seq": 42}));
+        let sub_alias: SessionSocketRequest =
+            serde_json::from_str(r#"{"op":"subscribe","session_id":"s1","after_seq":42}"#).unwrap();
+        assert_eq!(sub_alias, sub);
 
         let send = SessionSocketRequest::Send {
             session_id: "s1".into(),

@@ -30,7 +30,7 @@ test("needs-you reads the relay fixture: approvals, forms, and only the live ses
   expect(snap.sessions.map((s: any) => s.id).sort()).toEqual(live.map(([id]) => id).sort());
   // The values the mods know for each field. A value the relay adds shows up in the fixture
   // (astrolabe's protocol test requires every harness and state there) and fails here.
-  expect(new Set(Object.values(fixture.sessions as Record<string, any>).map((e) => e.harness))).toEqual(new Set(["claude-code", "pi"]));
+  expect(new Set(Object.values(fixture.sessions as Record<string, any>).map((e) => e.harness))).toEqual(new Set(["claude-code", "pi", "codex", "acp"]));
   for (const e of Object.values(fixture.sessions as Record<string, any>)) expect(["ui", "terminal", "detached"]).toContain(e.mode);
   for (const s of snap.sessions) {
     const e = fixture.sessions[s.id];
@@ -50,7 +50,7 @@ test("the sidebar's Chats section draws every live fixture session with a known 
   for (const r of rows) {
     const e = fixture.sessions[r.id];
     expect(`${e.state}: ${r.status}`).toBe(`${e.state}: ${want[e.state]}`);
-    expect(r.harness).toBe({ "claude-code": "Claude Code", pi: "Pi" }[e.harness as string]);
+    expect(r.harness).toBe({ "claude-code": "Claude Code", pi: "Pi", codex: "Codex", acp: "ACP" }[e.harness as string]);
     expect(r.title).toBe(e.topic ?? "New chat");
     expect(r.where).toBe(e.space === "work" ? "Work" : "");
     // A ui-mode session opens its Chat in a new tab.

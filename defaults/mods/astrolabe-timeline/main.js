@@ -1,22 +1,24 @@
-// FORK(session-timeline): the Timeline pane. What the person asked one Claude Code session, live:
-// one row per message, the PRs and issues each made, and compactions. Herdr draws the list
-// (`sessionTimeline` from `herdr-native`) and reads the transcript in Rust, so no transcript text
-// passes through this mod. This mod draws the header and finds the transcript: the agent
-// terminal's `transcript_path` label (timeline.js).
+// FORK(session-timeline): the Timeline pane. What the person asked an agent session (Claude Code,
+// Pi, Antigravity, Codex, or Astrolabe Relay), live: expandable rows with reply summaries, touched
+// files, commits, errors, duration, filter pills, Copy, PRs/issues, and compactions. Herdr draws
+// the list (`sessionTimeline` from `herdr-native`) and reads the source in Rust, so no raw
+// transcript text passes through this mod.
 //
-// Recap (on demand, uses the model): runs the recap command (timeline.js `parseConfig`) on a
-// throwaway copy of the session, saves its answer under `<app home>/astrolabe/recaps/`, and pins
-// the lead line and bullets above the list; Herdr marks how many asks came after it.
+// Recap (on demand, uses the model): for Claude Code transcripts, runs the recap command on a
+// throwaway `--fork-session` copy. For non-Claude (or `auto:`) sources, pipes Rust's bounded
+// sanitized digest (`<app home>/astrolabe/recaps/<session>.digest.txt`, <= 48 KB) via `exec`
+// `stdin` to tool-less `claude -p`. Saves the answer under `<app home>/astrolabe/recaps/` and
+// pins the lead line and bullets above the list; Herdr marks how many asks came after it.
 //
-// Open it with `pane.split {direction, pane, mod: "astrolabe-timeline", props: {agent, on?, folder?}}`;
+// Open it with `pane.split {direction, pane, mod: "astrolabe-timeline", props: {agent?, session?, on?, folder?}}`;
 // the tab row's Timeline toggle does.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { sessionTimeline } from "herdr-native";
 import { agents, appHome, exec, props, readTextFile, run, terminals, theme, writeTextFile } from "herdr";
 import {
-  agentName, blocker, configPath, fillArgv, withoutImages, parseConfig, parseRecap, readRecord, recapFiles, sessionOf, terminalOf,
-  transcriptOf, utcOffsetMinutes,
+  RECAP_DEFAULT, agentName, blocker, configPath, digestFile, isClaudeTranscript, parseConfig, parseRecap,
+  readRecord, recapFiles, recapPlan, sessionOf, sourceOf, terminalOf, utcOffsetMinutes, withoutImages,
 } from "./timeline.js";
 import { TEXT, RADIUS, dim, dimMore } from "./tokens.js";
 
@@ -59,9 +61,21 @@ export default class Timeline extends View {
         const fail = (text) => { if (this.session === session) this.error = text; };
         const config = parseConfig(await readTextFile(configPath(appHome())));
         if (config.error) { fail(config.error); return; }
-        const argv = fillArgv(config.argv, { transcript, session });
+        let digest = null;
+        if (!isClaudeTranscript(transcript)) {
+          digest = await loadOwnedFile(digestFile(appHome(), session));
+          if (!digest && config.argv === RECAP_DEFAULT) {
+            fail("No session digest ready yet; wait for the timeline to finish reading.");
+            return;
+          }
+        }
+        const plan = recapPlan({ source: transcript, session, argv: config.argv, digest });
         const at = Date.now();
-        const res = await exec(argv[0], argv.slice(1), { cwd: folder ?? undefined, timeout: RECAP_TIMEOUT });
+        const res = await exec(plan.argv[0], plan.argv.slice(1), {
+          cwd: folder ?? undefined,
+          timeout: RECAP_TIMEOUT,
+          ...(plan.stdin != null ? { stdin: plan.stdin } : {}),
+        });
         if (res.code !== 0) { fail(`The recap command failed: ${short(res.stderr || res.stdout) || `exit ${res.code}`}`); return; }
         const card = parseRecap(res.stdout);
         if (!card) { fail("The recap command printed nothing to show."); return; }
@@ -87,23 +101,28 @@ export default class Timeline extends View {
     const p = props() ?? {};
     const t = theme();
     const address = typeof p.agent === "string" && p.agent ? p.agent : null;
+    const propSession = typeof p.session === "string" && p.session ? p.session : null;
     const agent = address ? agents().find((a) => a.address === address) ?? null : null;
-    const path = transcriptOf(terminalOf(terminals(), address));
-    const stop = blocker({ agent, on: typeof p.on === "string" && p.on ? p.on : null, path });
+    const terminal = terminalOf(terminals(), address);
+    const folder = typeof p.folder === "string" && p.folder ? p.folder : null;
+    const cwd = folder ?? (typeof terminal?.cwd === "string" && terminal.cwd ? terminal.cwd : null);
+    const path = sourceOf({ props: p, agent, terminal, cwd });
+    const subject = agent ?? (propSession ? { address: propSession } : null);
+    const stop = blocker({ agent: subject, on: typeof p.on === "string" && p.on ? p.on : null, path });
     const session = stop ? null : sessionOf(path);
     this.load(session, cx);
     // A recap runs for one session at a time; another session's button waits with it.
     const busy = Boolean(this.running);
     const mine = this.running === session;
     const head = h_flex().id("timeline-head").h(44).flex_none().px(16).gap(8).items_center().border_b(1).border_color(t.border)
-      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_medium().child(agentName(agent, address)))
+      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_medium().child(agentName(agent, address ?? propSession)))
       .when(!stop, (el) => el.child(h_flex().flex_none().gap(8).items_center().text_size(TEXT.meta).text_color(t.done)
         .child(div().size(6).rounded(RADIUS.pill).bg(t.done)).child("Live")))
       .when(Boolean(session), (el) => el.child(h_flex().id("timeline-recap").flex_none().h(24).px(8).items_center().rounded(RADIUS.control)
         .border_1().border_color(t.border).text_size(TEXT.meta).font_medium().text_color(t.foreground)
         .when(busy, (b) => b.opacity(0.6))
         .when(!busy, (b) => b.cursor_pointer().hover(dim).active(dimMore)
-          .on_click((_e, cx) => this.recap(cx, { transcript: path, session, folder: typeof p.folder === "string" && p.folder ? p.folder : null })))
+          .on_click((_e, cx) => this.recap(cx, { transcript: path, session, folder })))
         .child(mine ? "Recapping…" : this.record ? "Recap again" : "Recap")));
     const root = v_flex().id("astrolabe-timeline").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).child(head);
     if (stop) {
@@ -112,7 +131,7 @@ export default class Timeline extends View {
         .child(div().text_color(t.dim).child(stop.body)));
     }
     let list = sessionTimeline(path, utcOffsetMinutes());
-    if (this.record) list = list.since(this.record.at).child(this.card(t, session, address));
+    if (this.record) list = list.since(this.record.at).child(this.card(t, session, address ?? propSession));
     return root
       .when(Boolean(this.error), (el) => el.child(div().id("timeline-error").flex_none().px(16).py(8).text_size(TEXT.meta).text_color(t.blocked).child(this.error)))
       .child(div().flex_1().min_h(0).child(list));
@@ -132,9 +151,14 @@ export default class Timeline extends View {
   }
 }
 
+// Reads one of this mod's own files under `<app home>/astrolabe/recaps/`.
+async function loadOwnedFile(file) {
+  return readTextFile(file).catch(() => null);
+}
+
 // Writes `text` over whatever is there now (compare-and-set against the current text).
 async function save(file, text) {
-  const now = await readTextFile(file).catch(() => null);
+  const now = await loadOwnedFile(file);
   await writeTextFile(file, text, now);
 }
 

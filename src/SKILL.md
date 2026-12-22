@@ -43,7 +43,13 @@ herdr-app do space.new --name eng-123 --folder ~/code/app/eng-123 --argv '["clau
 
 Pick an explicit, useful name for every new space and tab; don't rely on
 default names. Use IDs from `ls` rather than guessing or acting on the wrong
-focused pane.
+focused pane. <!-- FORK(caller) --> When run inside a Herdr terminal,
+`herdr-app do` defaults `tab.new`, `pane.split`, `terminal.open`,
+`terminal.keep` (`right`/`down`), and `browser.open` to the caller's pane and
+space (falling back to the focused pane when unavailable). For `browser.open
+--place tab` in the caller's space while another space is shown, `--focus`
+defaults to `false` so it does not yank focus; pass `--focus true` to switch
+there.
 Tabs opened from the + agent menu are unnamed. `ls` lists their position
 even when the tab bar shows the program or its session title.
 
@@ -277,7 +283,9 @@ capture or permissions. It needs a running window that has drawn a frame;
 
 Browser panes (macOS builds with the browser feature) show in `herdr-app ls`
 under `browsers`. You can drive one with `agent-browser` (`snapshot -i`,
-`click @e3`, `fill @e2 text`) only after the person turns on agent access
+`click @e3`, `fill @e2 text`) <!-- FORK(browser): install note --> (a separate
+CLI install: `brew install agent-browser` or `npm install -g agent-browser`;
+tested with `0.39.1`–`0.45.1`) only after the person turns on agent access
 (Allow in a macOS dialog the pane's header opens); you can't turn it on
 yourself. Ask them. If
 agent-browser says `Plugin 'herdr' returned success=false`, run
@@ -291,10 +299,15 @@ only when asked.
 The person's zoom and responsive size are `browser.zoom` and `browser.viewport`;
 your own `agent-browser set viewport` / `set device` work too, and the last one
 set wins.
+`herdr-app ls` reports `"visible": true | false` for each browser pane. Browsers
+with agent access stay live and draw fresh frames in background tabs. Hidden
+pages that cannot draw return an explicit error on screenshots and input instead
+of stale frames or blind events.
 
 ## Problems and safety
 
-If Herdr misbehaves, `herdr-app feedback "<what happened>"` drafts a report.
+If Herdr misbehaves, `herdr-app feedback "<what happened>"` drafts a report
+(run `herdr-app feedback --help` for usage). <!-- FORK(feedback) -->
 The person reviews and sends it; it does not silently send feedback.
 
 Never experiment with pointer/key automation on the person's real display.

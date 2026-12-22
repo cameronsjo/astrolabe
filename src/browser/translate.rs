@@ -89,6 +89,8 @@ pub fn plan(method: &str, params: &Value, ctx: &Ctx) -> Step {
         "Accessibility.getFullAXTree" => Step::AxTree,
         "DOM.resolveNode" => Step::World("resolveNode"),
         "DOM.getBoxModel" => Step::World("getBoxModel"),
+        "DOM.getContentQuads" => Step::World("getContentQuads"),
+        "DOM.getNodeForLocation" => Step::World("getNodeForLocation"),
         "DOM.scrollIntoViewIfNeeded" => Step::World("scrollIntoViewIfNeeded"),
         "DOM.getDocument" => Step::World("getDocument"),
         "DOM.querySelector" => Step::World("querySelector"),
@@ -546,6 +548,8 @@ mod tests {
         assert_eq!(plan("Runtime.callFunctionOn", &p, &c), Step::World("callFunctionOn"));
         assert_eq!(plan("DOM.resolveNode", &p, &c), Step::World("resolveNode"));
         assert_eq!(plan("DOM.getBoxModel", &p, &c), Step::World("getBoxModel"));
+        assert_eq!(plan("DOM.getContentQuads", &p, &c), Step::World("getContentQuads"));
+        assert_eq!(plan("DOM.getNodeForLocation", &p, &c), Step::World("getNodeForLocation"));
         assert_eq!(plan("Accessibility.getFullAXTree", &p, &c), Step::AxTree);
         assert_eq!(plan("Page.getLayoutMetrics", &p, &c), Step::World("layoutMetrics"));
         assert_eq!(plan("Input.insertText", &json!({ "text": "Ada" }), &c), Step::InsertText("Ada".into()));
@@ -807,3 +811,10 @@ mod tests {
         assert!(may_load("file:///x", None));
     }
 }
+
+#[cfg(all(test, target_os = "macos", feature = "browser-webkit"))]
+pub(super) const RUNTIME_FOR_TEST: &str = include_str!("webkit.js");
+
+#[cfg(all(test, target_os = "macos", feature = "browser-webkit"))]
+#[path = "cdp_dom_tests.rs"]
+mod cdp_dom_tests;

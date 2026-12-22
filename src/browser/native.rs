@@ -49,15 +49,227 @@ pub struct Browsers {
     /// Where each browser's running `browser.markdown` goes (the answer comes later).
     /// One at a time per browser; an entry older than `MARKDOWN_WAIT` is a lost answer.
     /// With `to: "agent"`, the projects command that starts the agent; then
-    /// the caller's `quiet` (no success toast, CAM-3202).
-    markdown_to: std::collections::HashMap<String, (super::markdown::Target, Option<String>, bool, std::time::Instant)>,
+    /// the caller's `quiet` (no success toast, CAM-3202), optional explicit
+    /// output path, and optional control-socket reply waiting for completion.
+    markdown_to: std::collections::HashMap<String, MarkdownJob>,
+    /// FORK(browser): `<app_home>/browser/` directory for session persistence and provider epoch.
+    browser_dir: std::path::PathBuf,
+    /// FORK(browser): debounced persisted browser session state (`url`, `zoom`, `profile`).
+    session_state: super::persist::SessionState,
+    session_saver: super::persist::SessionSaver,
+    /// FORK(browser): restored URLs waiting for `fork_after_sync` to mirror into the tab document.
+    restored_urls: Vec<(String, String)>,
+    /// FORK(browser): restored zoom levels waiting for engine view readiness.
+    pending_zoom: std::collections::HashMap<String, f64>,
+    /// FORK(browser): previous process epoch if `provider-epoch.json` predates this run.
+    previous_epoch: Option<super::persist::ProviderEpoch>,
+}
+
+/// FORK(browser): in-flight `browser.markdown` request state.
+struct MarkdownJob {
+    scope: super::markdown::Scope,
+    to: super::markdown::Target,
+    start: Option<String>,
+    quiet: bool,
+    custom_path: Option<std::path::PathBuf>,
+    pending_reply: Option<std::sync::mpsc::Sender<Value>>,
+    at: std::time::Instant,
+}
+
+impl Browsers {
+    /// Like `command("browser.markdown", ...)`, but when `reply` is `Some`
+    /// (control socket), validates synchronously and holds `reply` until
+    /// `Event::Markdown` finishes so the caller gets `path`, `words`, and `truncated`.
+    pub fn markdown_with_reply(
+        &mut self,
+        browser: &str,
+        args: &Value,
+        reply: &mut Option<std::sync::mpsc::Sender<Value>>,
+    ) -> Result<Value, String> {
+        if browser.is_empty() {
+            return Err("browser.markdown needs browser (an id from `herdr-app ls`), or a focused browser pane".to_owned());
+        }
+        if self.registry.get(browser).is_none() {
+            return Err(format!("no open browser {browser:?}: see `herdr-app ls`"));
+        }
+        let scope = super::markdown::Scope::from_args(args)?;
+        let to = super::markdown::Target::from_args(args)?;
+        let start = if to == super::markdown::Target::Agent {
+            Some(super::markdown::agent_command(args)?)
+        } else {
+            None
+        };
+        let quiet = super::quiet_arg("browser.markdown", args)?;
+        let raw_path = match args.get("path") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(_) => return Err("browser.markdown: path must be a string".to_owned()),
+        };
+        let custom_path = match raw_path {
+            None => None,
+            Some(p) => {
+                if !matches!(to, super::markdown::Target::File | super::markdown::Target::Doc) {
+                    return Err(format!("browser.markdown: path is only allowed with to \"file\" or \"doc\", not \"{}\"", to.name()));
+                }
+                let home = crate::fork::astrolabe::account_home()?;
+                super::markdown::resolve_output_path(Some(p), to, &home)?
+            }
+        };
+        // A second request before the first answers would take the first one's page.
+        if self.markdown_to.get(browser).is_some_and(|job| job.at.elapsed() < MARKDOWN_WAIT) {
+            return Err(format!("browser {browser} is still converting its page to markdown"));
+        }
+        if let Some(stale) = self.markdown_to.remove(browser)
+            && let Some(tx) = stale.pending_reply
+        {
+            let _ = tx.send(json!({ "error": "browser markdown timed out" }));
+        }
+        engine::markdown(browser, scope)?;
+        let pending_reply = reply.take();
+        self.markdown_to.insert(
+            browser.to_owned(),
+            MarkdownJob { scope, to, start, quiet, custom_path, pending_reply, at: std::time::Instant::now() },
+        );
+        Ok(json!({ "browser": browser, "scope": scope.name(), "to": to.name(), "started": true }))
+    }
+}
+
+impl Drop for Browsers {
+    fn drop(&mut self) {
+        self.flush_session_if_due(true);
+    }
+}
+
+/// Validates a URL passed to `browser.open` or `browser.navigate`.
+/// Keeps `registry::normalize_url` and `agent::allowed_url` unchanged while
+/// allowing a single verified local PDF file ONLY on person-profile WebKit panes.
+fn normalize_open_url(url: &str, agent_profile: bool) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
+        if agent_profile {
+            return Err("local PDF files are disabled on the agent profile".to_owned());
+        }
+        #[cfg(feature = "browser-webkit")]
+        {
+            return if super::pdf::allow_local_pdf_open(trimmed, false).is_some() {
+                Ok(trimmed.to_owned())
+            } else {
+                Err("local file URLs are only allowed for a single valid regular .pdf file on the person profile".to_owned())
+            };
+        }
+        #[cfg(not(feature = "browser-webkit"))]
+        {
+            return Err("local PDF files are only supported on the WebKit engine".to_owned());
+        }
+    }
+    registry::normalize_url(url)
+}
+
+fn parse_epoch_u32(raw: &Value, field: &str) -> Result<u32, String> {
+    let v = raw
+        .as_u64()
+        .ok_or_else(|| format!("invalid provider epoch {field}: expected non-negative integer"))?;
+    u32::try_from(v).map_err(|_| format!("invalid provider epoch {field}: integer out of range"))
+}
+
+fn parse_epoch_u64(raw: &Value, field: &str) -> Result<u64, String> {
+    raw.as_u64()
+        .ok_or_else(|| format!("invalid provider epoch {field}: expected non-negative integer"))
+}
+
+fn parse_attach_epoch_fields(req: &Value) -> Result<(Option<u32>, Option<u64>), String> {
+    let epoch_obj = match req.get("epoch").or_else(|| req.get("providerEpoch")) {
+        None | Some(Value::Null) => None,
+        Some(v) if v.is_object() => Some(v),
+        Some(_) => return Err("invalid provider epoch: expected object".to_owned()),
+    };
+    let pid_val = match epoch_obj.and_then(|e| e.get("pid")).or_else(|| req.get("provider_pid")) {
+        Some(v) => Some(parse_epoch_u32(v, "pid")?),
+        None => None,
+    };
+    let ts_val = match epoch_obj
+        .and_then(|e| e.get("started_at_ms"))
+        .or_else(|| req.get("provider_started_at_ms"))
+    {
+        Some(v) => Some(parse_epoch_u64(v, "started_at_ms")?),
+        None => None,
+    };
+    Ok((pid_val, ts_val))
 }
 
 impl Browsers {
     pub fn new() -> Self {
         let (tx, rx) = async_channel::unbounded();
         engine::set_events(tx);
-        Browsers { registry: Registry::default(), events: Some(rx), wanted: None, holder: None, error: None, asking: None, markdown_to: Default::default() }
+        let browser_dir = crate::mods::app_dir().join("browser");
+        let session_state = super::persist::load_session_state(&browser_dir);
+        let previous_epoch = super::persist::load_provider_epoch(&browser_dir)
+            .filter(|e| !super::persist::epoch_matches(e, std::process::id(), super::persist::process_started_at_ms()));
+        Browsers {
+            registry: Registry::default(),
+            events: Some(rx),
+            wanted: None,
+            holder: None,
+            error: None,
+            asking: None,
+            markdown_to: Default::default(),
+            browser_dir,
+            session_state,
+            session_saver: super::persist::SessionSaver::default(),
+            restored_urls: Vec::new(),
+            pending_zoom: Default::default(),
+            previous_epoch,
+        }
+    }
+
+    fn record_session_entry(&mut self, browser: &str, url: &str, zoom: f64) {
+        let Some(entry) = self.registry.get(browser) else { return };
+        let profile = if entry.agent_profile { "agent" } else { "person" };
+        let candidate = super::persist::SavedBrowser {
+            url: url.to_owned(),
+            zoom,
+            profile: profile.to_owned(),
+        };
+        let Some(clean) = super::persist::sanitize_entry(&candidate) else { return };
+        if self.session_state.browsers.get(browser) != Some(&clean) {
+            self.session_state.browsers.insert(browser.to_owned(), clean);
+            self.session_saver.mark_dirty();
+        }
+    }
+
+    pub fn flush_session_if_due(&mut self, force: bool) {
+        let now = std::time::Instant::now();
+        let should = if force {
+            self.session_saver.is_dirty()
+        } else {
+            self.session_saver.should_flush(now)
+        };
+        if !should {
+            return;
+        }
+        if let Err(e) = self.session_saver.flush(&self.browser_dir, &self.session_state, now) {
+            tracing::warn!("browser: could not persist session-state.json: {e}");
+        }
+    }
+
+    pub fn needs_session_flush(&self) -> bool {
+        self.session_saver.is_dirty()
+    }
+
+    pub fn take_restored_urls(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.restored_urls)
+    }
+
+    fn record_epoch(&self) {
+        let epoch = super::persist::current_epoch(proxy::active_agent_browsers());
+        if let Err(e) = super::persist::save_provider_epoch(&self.browser_dir, &epoch) {
+            tracing::warn!("browser: could not persist provider-epoch.json: {e}");
+        }
+    }
+
+    pub fn check_attach_epoch(&self, req: &Value, wanted: Option<&str>) -> Result<(), String> {
+        let (expected_pid, expected_started_at_ms) = parse_attach_epoch_fields(req)?;
+        proxy::check_provider_epoch(wanted, expected_pid, expected_started_at_ms)
     }
 
     pub fn events(&mut self) -> Option<async_channel::Receiver<Event>> {
@@ -68,7 +280,21 @@ impl Browsers {
         match event {
             Event::Page { browser, page } => {
                 let url = page.url.clone();
+                let zoom = page.zoom;
                 let moved = self.registry.page(&browser, page);
+                if let Some(&restore_zoom) = self.pending_zoom.get(&browser) {
+                    if (zoom - restore_zoom).abs() <= 0.5 || engine::set_zoom(&browser, restore_zoom).is_ok() {
+                        self.pending_zoom.remove(&browser);
+                    }
+                }
+                if !self.pending_zoom.contains_key(&browser)
+                    && let Some(entry) = self.registry.get(&browser)
+                {
+                    let live_url = entry.page.url.clone();
+                    let live_zoom = entry.page.zoom;
+                    self.record_session_entry(&browser, &live_url, live_zoom);
+                }
+                self.flush_session_if_due(false);
                 Update { url: moved.then_some(url), browser, ..Update::default() }
             }
             // Only a press in the page makes it the person's choice; CEF also
@@ -94,21 +320,33 @@ impl Browsers {
             Event::ExtensionsChanged => Update::default(),
             // The address in the front matter is Herdr's record of the page.
             Event::Markdown { browser, answer } => {
-                use super::markdown::{self, Target};
-                let (to, start, quiet) = self.markdown_to.remove(&browser).map_or((Target::Copy, None, false), |(t, s, q, _)| (t, s, q));
+                use super::markdown::{self, Scope, Target};
+                let (scope, to, start, quiet, custom_path, pending_reply) = self
+                    .markdown_to
+                    .remove(&browser)
+                    .map_or((Scope::Main, Target::Copy, None, false, None, None), |j| {
+                        (j.scope, j.to, j.start, j.quiet, j.custom_path, j.pending_reply)
+                    });
                 let url = self.registry.get(&browser).map(|e| e.page.url.clone()).unwrap_or_default();
                 let done = markdown::document(answer, &url).and_then(|c| match to {
                     Target::Copy => Ok((c, None)),
                     Target::File | Target::Doc | Target::Agent => {
-                        let home = crate::fork::astrolabe::account_home()?;
-                        let dir = markdown::clips_folder(super::prefs::get().clips_folder.as_deref(), &home)?;
-                        let path = markdown::save(&dir, &c.title, &c.text)?;
+                        let path = if let Some(explicit) = custom_path {
+                            markdown::save_at(&explicit, &c.text)?
+                        } else {
+                            let home = crate::fork::astrolabe::account_home()?;
+                            let dir = markdown::clips_folder(super::prefs::get().clips_folder.as_deref(), &home)?;
+                            markdown::save(&dir, &c.title, &c.text)?
+                        };
                         Ok((c, Some(path)))
                     }
                 });
                 let mut u = match done {
                     Ok((c, None)) => {
                         tracing::info!("browser: {} copied as markdown ({} words)", super::log_safe(&browser), c.words);
+                        if let Some(tx) = pending_reply {
+                            let _ = tx.send(json!({ "browser": browser, "scope": scope.name(), "to": "copy", "words": c.words, "truncated": c.truncated }));
+                        }
                         let note = markdown::copied_note(&c);
                         Update { browser, notice: Some(("Copied as markdown".to_owned(), note, false)), copy: Some(c.text), ..Update::default() }
                     }
@@ -116,18 +354,28 @@ impl Browsers {
                     Ok((c, Some(path))) if start.is_some() => {
                         tracing::info!("browser: {} saved as markdown for a new agent ({} words)", super::log_safe(&browser), c.words);
                         let path = path.to_string_lossy().into_owned();
+                        if let Some(tx) = pending_reply {
+                            let _ = tx.send(json!({ "browser": browser, "scope": scope.name(), "to": to.name(), "path": path, "words": c.words, "truncated": c.truncated }));
+                        }
                         let start = format!("{}:{}", start.unwrap_or_default(), markdown::path_check(&path));
                         Update { browser, agent: Some((start, path)), ..Update::default() }
                     }
                     Ok((c, Some(path))) => {
                         tracing::info!("browser: {} saved as markdown ({} words)", super::log_safe(&browser), c.words);
+                        let path_str = path.to_string_lossy().into_owned();
+                        if let Some(tx) = pending_reply {
+                            let _ = tx.send(json!({ "browser": browser, "scope": scope.name(), "to": to.name(), "path": path_str, "words": c.words, "truncated": c.truncated }));
+                        }
                         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         let note = format!("{name} · {}", markdown::copied_note(&c));
-                        let open_doc = (to == Target::Doc).then(|| path.to_string_lossy().into_owned());
+                        let open_doc = (to == Target::Doc).then_some(path_str);
                         Update { browser, notice: Some(("Saved to clips".to_owned(), note, false)), open_doc, ..Update::default() }
                     }
                     Err(e) => {
                         tracing::warn!("browser: {} markdown failed: {}", super::log_safe(&browser), super::log_escaped(&e));
+                        if let Some(tx) = pending_reply {
+                            let _ = tx.send(json!({ "error": e }));
+                        }
                         let title = if to == Target::Copy { "Couldn't copy as markdown" } else { "Couldn't save as markdown" };
                         Update { browser, notice: Some((title.to_owned(), e, true)), ..Update::default() }
                     }
@@ -139,8 +387,14 @@ impl Browsers {
     }
 
     /// A new browser's id and its normalized url.
+    #[allow(dead_code)]
     pub fn prepare_open(&mut self, url: &str, model: &Model, chrome: &Node) -> Result<(String, String), String> {
-        let url = registry::normalize_url(url)?;
+        self.prepare_open_for(url, false, model, chrome)
+    }
+
+    /// A new browser's id and its normalized url for the requested profile.
+    pub fn prepare_open_for(&mut self, url: &str, agent_profile: bool, model: &Model, chrome: &Node) -> Result<(String, String), String> {
+        let url = normalize_open_url(url, agent_profile)?;
         let blocks = registry::blocks(model, chrome);
         Ok((self.registry.issue(blocks.iter().map(|b| b.browser.as_str())), url))
     }
@@ -149,16 +403,31 @@ impl Browsers {
     /// layout), closes those whose block is gone.
     pub fn reconcile(&mut self, model: &Model, chrome: &Node, window: &mut Window, cx: &mut App) {
         let changes = self.registry.reconcile(&registry::blocks(model, chrome));
+        let changed_epoch = !changes.close.is_empty() || !changes.open.is_empty();
         for id in &changes.close {
             // Access on with no agent yet is logged off too.
             if proxy::close(id) {
                 tracing::info!("{}", super::access_line(false, id, Source::Close));
             }
             engine::close(id);
+            view::set_keep_drawing(id, false);
             view::remove(id);
             super::element::forget(id);
+            self.pending_zoom.remove(id);
+            if let Some(job) = self.markdown_to.remove(id)
+                && let Some(tx) = job.pending_reply
+            {
+                let _ = tx.send(json!({ "error": "browser closed before markdown finished" }));
+            }
+            if self.session_state.browsers.remove(id).is_some() {
+                self.session_saver.mark_dirty();
+            }
         }
         if changes.open.is_empty() {
+            if changed_epoch {
+                self.record_epoch();
+                self.flush_session_if_due(false);
+            }
             return;
         }
         if let Err(e) = engine::start(cx) {
@@ -169,16 +438,31 @@ impl Browsers {
         let auto_access = super::prefs::get().agent_access == super::prefs::AgentAccessMode::Auto;
         for (id, url) in changes.open {
             let agent_profile = self.registry.get(&id).is_some_and(|e| e.agent_profile);
+            let (restore_url, restore_zoom) = super::persist::resolve_restore(&self.session_state, &id, &url, agent_profile);
+            if restore_url != url {
+                self.registry.page(&id, Page { url: restore_url.clone(), loading: true, ..Page::default() });
+                self.restored_urls.push((id.clone(), restore_url.clone()));
+            }
+            if let Some(z) = restore_zoom {
+                self.pending_zoom.insert(id.clone(), z);
+            }
             match view::container(&id, window, cx) {
                 Ok(parent) => {
-                    engine::open(&id, parent, url, agent_profile);
-                    if agent_profile && auto_access {
+                    engine::open(&id, parent, restore_url.clone(), agent_profile);
+                    if let Some(z) = restore_zoom
+                        && engine::set_zoom(&id, z).is_ok()
+                    {
+                        self.pending_zoom.remove(&id);
+                    }
+                    if agent_profile && auto_access && !engine::has_local_pdf(&id) {
                         let _ = self.set_agent_access(&id, true, Source::AutoOpen);
                     }
                 }
                 Err(e) => tracing::error!("browser: no view for {id}: {e:#}", id = super::log_safe(&id)),
             }
         }
+        self.record_epoch();
+        self.flush_session_if_due(false);
         view::install_monitor();
     }
 
@@ -193,7 +477,7 @@ impl Browsers {
         match name {
             "browser.navigate" => {
                 let url = args.get("url").and_then(Value::as_str).unwrap_or_default();
-                let url = registry::normalize_url(url)?;
+                let url = normalize_open_url(url, self.agent_profile(browser))?;
                 engine::navigate(browser, &url)?;
                 Ok(json!({ "browser": browser, "url": url }))
             }
@@ -220,6 +504,10 @@ impl Browsers {
             "browser.zoom" => {
                 let percent = emulate::zoom_target(args, engine::zoom(browser)?)?;
                 let now = engine::set_zoom(browser, percent)?;
+                if let Some(live_url) = self.registry.get(browser).map(|e| e.page.url.clone()) {
+                    self.record_session_entry(browser, &live_url, now);
+                    self.flush_session_if_due(false);
+                }
                 Ok(json!({ "browser": browser, "zoom": emulate::shown(now) }))
             }
             "browser.viewport" => {
@@ -240,19 +528,7 @@ impl Browsers {
             }
             "browser.print" => engine::print(browser).map(|()| json!({ "browser": browser })),
             // The answer comes later as `Event::Markdown`: the clipboard and a toast.
-            "browser.markdown" => {
-                let scope = super::markdown::Scope::from_args(args)?;
-                let to = super::markdown::Target::from_args(args)?;
-                let start = if to == super::markdown::Target::Agent { Some(super::markdown::agent_command(args)?) } else { None };
-                let quiet = super::quiet_arg(name, args)?;
-                // A second request before the first answers would take the first one's page.
-                if self.markdown_to.get(browser).is_some_and(|(_, _, _, at)| at.elapsed() < MARKDOWN_WAIT) {
-                    return Err(format!("browser {browser} is still converting its page to markdown"));
-                }
-                engine::markdown(browser, scope)?;
-                self.markdown_to.insert(browser.to_owned(), (to, start, quiet, std::time::Instant::now()));
-                Ok(json!({ "browser": browser, "scope": scope.name(), "to": to.name(), "started": true }))
-            }
+            "browser.markdown" => self.markdown_with_reply(browser, args, &mut None),
             other => Err(format!("{other} is not a browser command")),
         }
     }
@@ -263,7 +539,7 @@ impl Browsers {
     }
 
     pub fn info(&self, browser: &str, focused: bool) -> Option<Value> {
-        self.registry.get(browser).map(|e| e.json(focused))
+        self.registry.get(browser).map(|e| e.json_with_visible(focused, view::is_visible(&e.browser)))
     }
 
     /// A page's whole url, from Herdr's own record, for the two Rust-only
@@ -275,7 +551,11 @@ impl Browsers {
     }
 
     pub fn list(&self, focused_pane: Option<&str>) -> Vec<Value> {
-        self.registry.list().iter().map(|e| e.json(e.pane.is_some() && e.pane.as_deref() == focused_pane)).collect()
+        self.registry
+            .list()
+            .iter()
+            .map(|e| e.json_with_visible(e.pane.is_some() && e.pane.as_deref() == focused_pane, view::is_visible(&e.browser)))
+            .collect()
     }
 
     /// Gives the keyboard to `page` (`super::keyboard_page`), or leaves it
@@ -351,13 +631,18 @@ impl Browsers {
         agent::may_set_access_with_mode(on, from, super::prefs::get().agent_access).map_err(str::to_owned)?;
         let e = self.registry.get(browser).ok_or_else(|| format!("no open browser {browser:?}: see `herdr-app ls`"))?;
         if on {
+            if engine::has_local_pdf(browser) || e.page.url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
+                return Err("agent access is refused while a browser pane holds a local PDF".to_owned());
+            }
             agent::needs_agent_profile(e.agent_profile).map_err(str::to_owned)?;
         }
         self.registry.set_access(browser, on);
         proxy::set_access(browser, on);
+        view::set_keep_drawing(browser, on);
         if !on {
             proxy::revoke(browser);
         }
+        self.record_epoch();
         tracing::info!("{}", super::access_line(on, browser, from));
         Ok(())
     }
@@ -379,16 +664,34 @@ impl Browsers {
                 access: e.agent_access,
             })
             .collect();
-        let (browser, how) = agent::select(&Caller { space, tab, wanted }, &candidates)?;
+        let (browser, how) = match agent::select(&Caller { space, tab, wanted }, &candidates) {
+            Ok(chosen) => chosen,
+            Err(e) => {
+                if let (Some(w), Some(prev)) = (wanted, &self.previous_epoch)
+                    && prev.active_agent_browsers.iter().any(|b| b == w)
+                {
+                    return Err(super::persist::restarted_message(Some(w), prev));
+                }
+                return Err(e);
+            }
+        };
         let chosen = candidates.iter().find(|c| c.browser == browser).ok_or("the browser went away")?;
         agent::ready(chosen)?;
+        if engine::has_local_pdf(browser) {
+            return Err("agent access is refused while a browser pane holds a local PDF".to_owned());
+        }
         let (browser, pane, space) = (browser.to_owned(), entries.iter().find(|(e, _)| e.browser == browser).and_then(|(e, _)| e.pane.clone()), chosen.space.map(str::to_owned));
+        let epoch = json!({
+            "pid": std::process::id(),
+            "started_at_ms": super::persist::process_started_at_ms(),
+        });
         if check {
-            return Ok(json!({ "browser": browser, "pane": pane, "space": space, "selection": how }));
+            return Ok(json!({ "browser": browser, "pane": pane, "space": space, "selection": how, "epoch": epoch }));
         }
         let url = proxy::attach(&browser)?;
         self.registry.attached(&browser, terminal);
-        Ok(json!({ "cdpUrl": url, "browser": browser, "pane": pane, "space": space, "selection": how }))
+        self.record_epoch();
+        Ok(json!({ "cdpUrl": url, "browser": browser, "pane": pane, "space": space, "selection": how, "epoch": epoch }))
     }
 
     /// The native dialog for "Allow agent…" on `browser`, if it may open now
@@ -397,6 +700,9 @@ impl Browsers {
     pub fn ask(&mut self, browser: &str) -> Result<super::Ask, String> {
         agent::may_ask(super::confirm::app_active(), self.asking.as_deref()).map_err(str::to_owned)?;
         let e = self.registry.get(browser).ok_or_else(|| format!("no open browser {browser:?}"))?;
+        if engine::has_local_pdf(browser) {
+            return Err("agent access is refused while a browser pane holds a local PDF".to_owned());
+        }
         agent::needs_agent_profile(e.agent_profile).map_err(str::to_owned)?;
         let site = agent::site(&e.page.url);
         let (title, body) = agent::consent_text(browser, &site).map_err(str::to_owned)?;
@@ -519,6 +825,53 @@ mod placeholder_tests {
         assert_eq!(page_text("https://b.test/", "Sign in MADEUPPATHTOKEN0001", url, false), (Some("Sign in ".to_owned()), "https://b.test".to_owned()));
         // An untitled page, titled with its url: the host.
         assert_eq!(page_text(url, "a.test/dl/MADEUPPATHTOKEN0001", "", false), (Some("a.test".to_owned()), "https://a.test".to_owned()));
+    }
+
+    #[test]
+    fn normalize_open_url_handles_multibyte_utf8_at_byte_5() {
+        for input in ["€€", "ééé", "  €€  ", "  ééé"] {
+            for agent_profile in [false, true] {
+                let res = super::normalize_open_url(input, agent_profile);
+                assert!(!res.as_ref().is_err_and(|e| e.contains("local PDF")), "misclassified {input:?}: {res:?}");
+            }
+        }
+        let err = super::normalize_open_url("file:///tmp/sample.pdf", true).unwrap_err();
+        assert!(err.contains("agent profile"), "{err}");
+    }
+
+    #[test]
+    fn parse_attach_epoch_fields_rejects_malformed_and_overflowing_values() {
+        use serde_json::json;
+
+        assert_eq!(super::parse_attach_epoch_fields(&json!({})).unwrap(), (None, None));
+        assert_eq!(super::parse_attach_epoch_fields(&json!({ "epoch": null })).unwrap(), (None, None));
+        assert_eq!(
+            super::parse_attach_epoch_fields(&json!({ "epoch": { "pid": 42, "started_at_ms": 1234 } })).unwrap(),
+            (Some(42), Some(1234))
+        );
+        assert_eq!(
+            super::parse_attach_epoch_fields(&json!({ "epoch": { "pid": u32::MAX } })).unwrap(),
+            (Some(u32::MAX), None)
+        );
+        assert_eq!(
+            super::parse_attach_epoch_fields(&json!({ "providerEpoch": { "pid": 7, "started_at_ms": 99 } })).unwrap(),
+            (Some(7), Some(99))
+        );
+
+        let rejected = [
+            json!({ "epoch": "bad" }),
+            json!({ "epoch": { "pid": 999_999_999_999_u64 } }),
+            json!({ "epoch": { "pid": "bad" } }),
+            json!({ "epoch": { "pid": -1 } }),
+            json!({ "epoch": { "pid": null } }),
+            json!({ "epoch": { "started_at_ms": "bad" } }),
+            json!({ "epoch": { "started_at_ms": -1 } }),
+            json!({ "provider_pid": 999_999_999_999_u64 }),
+            json!({ "provider_started_at_ms": "bad" }),
+        ];
+        for req in rejected {
+            assert!(super::parse_attach_epoch_fields(&req).is_err(), "must reject {req}");
+        }
     }
 }
 

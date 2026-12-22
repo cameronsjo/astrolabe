@@ -122,9 +122,11 @@ fn parse_new(args: &[String]) -> Result<OperatorRequest, String> {
     let harness = match harness.as_deref() {
         Some("claude") | Some("claude-code") => HarnessKind::ClaudeCode,
         Some("pi") => HarnessKind::Pi,
+        Some("codex") => HarnessKind::Codex,
+        Some("acp") => HarnessKind::Acp,
         Some(other) => {
             return Err(format!(
-                "--harness must be claude or pi, not {other:?}\n{NEW_USAGE}"
+                "--harness must be claude, pi, codex, or acp, not {other:?}\n{NEW_USAGE}"
             ));
         }
         None => return Err(format!("--harness is required\n{NEW_USAGE}")),
@@ -145,6 +147,7 @@ fn parse_new(args: &[String]) -> Result<OperatorRequest, String> {
         space,
         model,
         permission_mode: mode,
+        preset: None,
         worktree: false,
     })
 }
@@ -491,6 +494,7 @@ mod tests {
                 space: Some("demo".into()),
                 model: Some("opus".into()),
                 permission_mode: Some("acceptEdits".into()),
+                preset: None,
                 worktree: false,
             }
         );
@@ -502,11 +506,36 @@ mod tests {
                 space: None,
                 model: None,
                 permission_mode: None,
+                preset: None,
                 worktree: false,
             }
         );
         assert!(parse_args(&s(&["new"])).is_err(), "harness is required");
-        assert!(parse_args(&s(&["new", "--harness", "codex"])).is_err());
+        assert!(parse_args(&s(&["new", "--harness", "bogus"])).is_err());
+        assert_eq!(
+            parse_args(&s(&["new", "--harness", "codex"])).unwrap(),
+            OperatorRequest::SessionNew {
+                harness: HarnessKind::Codex,
+                folder: None,
+                space: None,
+                model: None,
+                permission_mode: None,
+                preset: None,
+                worktree: false,
+            }
+        );
+        assert_eq!(
+            parse_args(&s(&["new", "--harness", "acp"])).unwrap(),
+            OperatorRequest::SessionNew {
+                harness: HarnessKind::Acp,
+                folder: None,
+                space: None,
+                model: None,
+                permission_mode: None,
+                preset: None,
+                worktree: false,
+            }
+        );
         assert!(parse_args(&s(&["new", "--harness", "pi", "--model"])).is_err());
         assert!(parse_args(&s(&["new", "--harness", "pi", "--bogus", "x"])).is_err());
         assert!(
@@ -529,6 +558,7 @@ mod tests {
             space: None,
             model: None,
             permission_mode: None,
+            preset: None,
             worktree: false,
         };
         assert_eq!(
