@@ -687,14 +687,24 @@ mod tests {
     }
 
     #[test]
-    fn a_huge_harness_timeout_means_no_deadline_instead_of_a_panic() {
+    fn a_huge_harness_timeout_never_panics() {
         let now = Instant::now();
         assert_eq!(harness_deadline(now, None), None);
         assert_eq!(
             harness_deadline(now, Some(400)),
             Some(now + Duration::from_millis(400))
         );
-        assert_eq!(harness_deadline(now, Some(u64::MAX)), None);
+        // Whether `Instant` can hold now + u64::MAX ms depends on the platform: macOS
+        // overflows (no deadline), Linux does not (a deadline far past any write window).
+        // Either way it must not panic, and the write budget stays the ack window.
+        let huge = harness_deadline(now, Some(u64::MAX));
+        if let Some(deadline) = huge {
+            assert!(deadline > now + Duration::from_secs(365 * 24 * 3600));
+        }
+        let mut b = pi_confirm_binding();
+        b.harness_deadline = huge;
+        let ack = Duration::from_secs(2);
+        assert_eq!(b.write_budget(ack, now), ack);
     }
 
     fn pi_confirm_binding() -> ApprovalBinding {
