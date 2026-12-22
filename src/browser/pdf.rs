@@ -66,11 +66,17 @@ fn parse_local_pdf_url(url: &str) -> Option<PathBuf> {
         return None;
     }
 
+    // Reject empty segments (`//`), `.`, and `..` anywhere in the decoded path.
+    // `Path::components()` normalizes away interior `.` segments, so inspect raw segments.
+    let rel = path_str.strip_prefix('/')?;
+    if rel.split('/').any(|seg| matches!(seg, "" | "." | "..")) {
+        return None;
+    }
+
     let path = Path::new(&path_str);
     if !path.is_absolute() {
         return None;
     }
-    // Reject `.` and `..` traversal components after percent-decoding (catches `%2e%2e`, `.%2e`, etc.).
     for comp in path.components() {
         if matches!(comp, Component::CurDir | Component::ParentDir) {
             return None;
