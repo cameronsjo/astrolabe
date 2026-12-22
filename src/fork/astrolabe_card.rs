@@ -64,6 +64,9 @@ pub struct Choice {
     /// the relay answers as allow, absent on its "no" options (Pi `cancel`,
     /// Claude `deny`). Part of the fingerprint, so a change closes the modal.
     pub scope: Option<String>,
+    /// The relay's own mark that it answers this option as allow (`"allow": true`).
+    /// Read only when [`Card::option_allow`] is set; any value but `true` is false.
+    pub allow: bool,
 }
 
 /// One relay approval, every string exactly as `state.json` has it.
@@ -90,6 +93,9 @@ pub struct Card {
     pub shown_v3: bool,
     /// The relay passes a Deny's reason on (`state.json` `denyReason: true`, CAM-2385).
     pub deny_reason: bool,
+    /// The relay marks every option it answers as allow (`state.json` `optionAllow: true`),
+    /// so [`approves`] reads each option's `allow` instead of inferring it.
+    pub option_allow: bool,
     /// The item's `hook` object: a Claude Code hook asked (CAM-2611 H2).
     /// None on every other item. Untrusted; display only.
     pub hook: Option<Hook>,
@@ -134,10 +140,11 @@ fn choice_from(option: &Value) -> Result<Choice, String> {
     let field = |key: &str| string_field(option, key).map_err(|e| format!("an option: {e}"));
     // A scope of any other type is read as none: it can hide an Approve, never add one.
     let scope = option.get("scope").and_then(Value::as_str).map(str::to_owned);
-    Ok(Choice { id: field("id")?, label: field("label")?, scope })
+    let allow = option.get("allow").and_then(Value::as_bool) == Some(true);
+    Ok(Choice { id: field("id")?, label: field("label")?, scope, allow })
 }
 
-fn card_from(item: &Value, id: &str, shown_v3: bool, deny_reason: bool) -> Result<Card, String> {
+fn card_from(item: &Value, id: &str, shown_v3: bool, deny_reason: bool, option_allow: bool) -> Result<Card, String> {
     let options = item.get("options").and_then(Value::as_array).ok_or("its \"options\" is not a list")?.iter().map(choice_from).collect::<Result<Vec<_>, String>>()?;
     let hook = super::astrolabe_requester::hook_of(item);
     Ok(Card {
@@ -154,6 +161,7 @@ fn card_from(item: &Value, id: &str, shown_v3: bool, deny_reason: bool) -> Resul
         last_lines: super::astrolabe_context::last_lines_of(item),
         shown_v3,
         deny_reason,
+        option_allow,
         requester: hook.as_ref().map(|_| Requester::Unverified { reason: "not checked yet".into() }),
         hook,
     })
@@ -183,7 +191,8 @@ pub fn lookup(state_json: &str, id: &str) -> Lookup {
     // Any shape other than a list holding the number 3 reads as v2 only.
     let shown_v3 = state.get("shownVersions").and_then(Value::as_array).is_some_and(|vs| vs.iter().any(|v| v.as_u64() == Some(u64::from(astrolabe::SHOWN_V3))));
     let deny_reason = state.get("denyReason").and_then(Value::as_bool) == Some(true);
-    card_from(item, id, shown_v3, deny_reason).map_or_else(|e| Lookup::Malformed(format!("approval {id}: {e}")), Lookup::Found)
+    let option_allow = state.get("optionAllow").and_then(Value::as_bool) == Some(true);
+    card_from(item, id, shown_v3, deny_reason, option_allow).map_or_else(|e| Lookup::Malformed(format!("approval {id}: {e}")), Lookup::Found)
 }
 
 /// The relay's id for the "no" option it lists itself (Claude's Deny).
@@ -197,12 +206,17 @@ pub const HARNESS_CLAUDE: &str = "claude-code";
 /// Any other value, the empty string included, is not an allow mark.
 pub const ALLOW_SCOPES: [&str; 3] = ["once", "session", "space"];
 
-/// Whether the option at `index` is an approve choice: the relay marked it
-/// with one of its allow scopes ([`ALLOW_SCOPES`]), or the item is a Pi select (harness `pi`), where every
-/// option is an answer. Other options (Pi's `cancel`) are answered as deny by the relay, so
-/// they are not drawn as approve. This keeps the drawing honest; the relay's
-/// own allow set is what decides.
+/// Whether the option at `index` is an approve choice. When the relay marks its allow
+/// options (`optionAllow`), exactly the options with `allow: true`. For an older relay,
+/// the fallback rule: the relay marked it with one of its allow scopes ([`ALLOW_SCOPES`]),
+/// or the item is a Pi select (harness `pi`), where every option is an answer. Other
+/// options (Pi's `cancel`) are answered as deny by the relay, so they are not drawn as
+/// approve. This keeps the drawing honest; the relay's own allow set is what decides.
+/// An option with id `deny` never approves on either path.
 pub fn approves(card: &Card, index: usize) -> bool {
+    if card.option_allow {
+        return card.options.get(index).is_some_and(|o| o.id != DENY_ID && o.allow);
+    }
     let select = card.harness == HARNESS_PI && card.kind == KIND_PI_SELECT;
     let allow = |scope: &Option<String>| scope.as_deref().is_some_and(|s| ALLOW_SCOPES.contains(&s));
     card.options.get(index).is_some_and(|o| o.id != DENY_ID && (select || allow(&o.scope)))
@@ -406,7 +420,7 @@ pub fn outcome(answer: Result<Value, String>) -> Result<String, String> {
 pub fn fingerprint(card: &Card) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (&card.id, &card.session_id, &card.space_id, &card.harness, &card.kind, &card.title, &card.detail, &card.options, &card.cwd, &card.last_lines, card.shown_v3, card.deny_reason).hash(&mut h);
-    (&card.hook, &card.requester).hash(&mut h);
+    (&card.hook, &card.requester, card.option_allow).hash(&mut h);
     h.finish()
 }
 
@@ -444,6 +458,7 @@ impl ParsedState {
             .and_then(Value::as_array)
             .is_some_and(|vs| vs.iter().any(|v| v.as_u64() == Some(u64::from(astrolabe::SHOWN_V3))));
         let deny_reason = state.get("denyReason").and_then(Value::as_bool) == Some(true);
+        let option_allow = state.get("optionAllow").and_then(Value::as_bool) == Some(true);
         let mut by_id: HashMap<String, Lookup> = HashMap::with_capacity(items.len());
         for item in items {
             let Some(id) = item.get("id").and_then(Value::as_str) else {
@@ -456,7 +471,7 @@ impl ParsedState {
                 );
                 continue;
             }
-            let entry = card_from(item, id, shown_v3, deny_reason)
+            let entry = card_from(item, id, shown_v3, deny_reason, option_allow)
                 .map_or_else(|e| Lookup::Malformed(format!("approval {id}: {e}")), Lookup::Found);
             by_id.insert(id.to_owned(), entry);
         }
@@ -1337,6 +1352,47 @@ pub(super) mod tests {
         }
         // An option with id deny never approves, scope or not.
         assert_eq!(drawn("tool", serde_json::json!([{"id": "deny", "label": "Deny", "scope": "once"}])), [deny]);
+    }
+
+    /// A relay that lists `optionAllow: true` decides Approve per option by its `allow`
+    /// flag; one that does not keeps the scope-and-kind rule.
+    #[test]
+    fn approve_follows_the_relays_allow_flag_when_it_lists_one() {
+        let flagged = |options: Value, option_allow: Value| {
+            let mut it = item("x");
+            it["options"] = options;
+            let mut st: Value = serde_json::from_str(&state(serde_json::json!([it]))).unwrap();
+            st["optionAllow"] = option_allow;
+            let card = found(&st.to_string(), "apr_1");
+            (0..card.options.len()).map(|i| approves(&card, i)).collect::<Vec<_>>()
+        };
+        // With the flag: allow decides, scope does not.
+        let opts = serde_json::json!([
+            {"id": "allow", "label": "Allow once", "scope": "once", "allow": true},
+            {"id": "scoped", "label": "Scoped but not allow", "scope": "once"},
+            {"id": "bare", "label": "Allow with no scope", "allow": true},
+            {"id": "deny", "label": "Deny", "allow": true},
+            {"id": "odd", "label": "Not a bool", "scope": "once", "allow": "true"}
+        ]);
+        assert_eq!(flagged(opts.clone(), true.into()), [true, false, true, false, false]);
+        // Without it (an older relay, or a flag that is not `true`): the fallback rule.
+        for older in [Value::Null, false.into(), "true".into(), 1.into()] {
+            assert_eq!(flagged(opts.clone(), older.clone()), [true, true, false, false, true], "optionAllow {older:?}");
+        }
+        // The flag path covers a Pi select too: only the marked options approve.
+        let mut sel = item("x");
+        sel["harness"] = HARNESS_PI.into();
+        sel["kind"] = KIND_PI_SELECT.into();
+        sel["options"] = serde_json::json!([{"id": "a", "label": "a", "allow": true}, {"id": "b", "label": "b"}]);
+        let mut st: Value = serde_json::from_str(&state(serde_json::json!([sel]))).unwrap();
+        st["optionAllow"] = true.into();
+        let card = found(&st.to_string(), "apr_1");
+        assert!(approves(&card, 0) && !approves(&card, 1));
+        // A change to the flag closes an open modal.
+        let mut a: Value = serde_json::from_str(&state(serde_json::json!([item("x")]))).unwrap();
+        let before = fingerprint(&found(&a.to_string(), "apr_1"));
+        a["optionAllow"] = true.into();
+        assert_ne!(before, fingerprint(&found(&a.to_string(), "apr_1")));
     }
 
     /// The fingerprint covers each option's scope: a rewrite of it closes an open modal.

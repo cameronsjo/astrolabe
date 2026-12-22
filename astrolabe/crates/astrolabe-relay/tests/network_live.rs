@@ -105,6 +105,27 @@ async fn start_relay(dir: &Path, child: Child) -> Net {
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
 
     let me = std::env::current_exe().unwrap().canonicalize().unwrap();
+    // Respawn re-checks `check_folder` (shared `/tmp` with mode 1777 fails its ancestor check),
+    // so give the relay a private working folder under `CARGO_TARGET_TMPDIR` when needed.
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    let cwd_base = if astrolabe_relay::start_policy::check_private_dir(&std::env::temp_dir(), euid)
+        .is_ok()
+    {
+        std::env::temp_dir()
+    } else {
+        let b = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        fs::set_permissions(&b, fs::Permissions::from_mode(0o700)).unwrap();
+        b
+    };
+    let cwd_dir = cwd_base.join(format!(
+        "astro-net-cwd-{}-{}",
+        std::process::id(),
+        dir.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = fs::remove_dir_all(&cwd_dir);
+    fs::create_dir_all(&cwd_dir).unwrap();
+    let cwd_dir = cwd_dir.canonicalize().unwrap();
     let handles = relay::start(RelayConfig {
         state_dir: dir.to_path_buf(),
         port: 0,
@@ -115,8 +136,8 @@ async fn start_relay(dir: &Path, child: Child) -> Net {
             claude: wrapper,
             claude_config_dir: None,
         },
-        default_cwd: dir.to_path_buf(),
-        allowed_roots: Vec::new(),
+        default_cwd: cwd_dir.clone(),
+        allowed_roots: vec![cwd_dir],
         spawn_approval_ticker: true,
         warm_pi_pool: false,
         bind_session_sock: false,

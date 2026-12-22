@@ -566,7 +566,8 @@ export default class Decisions extends View {
     };
     const badge = () => div().px(6).py(1).rounded(5).bg(t.accent).text_color(t.accent_foreground).text_size(10.5).font_medium().child("Recommended");
     const toggle = (set) => (on) => { on ? set.add(d.id) : set.delete(d.id); };
-    const bar = h_flex().items_center().gap(8)
+    // Narrow, the switches go under the prompt, so neither is cut off at the pane's edge.
+    const bar = (this.wide ? h_flex().items_center() : v_flex().items_start()).gap(8)
       .child(div().flex_1().text_size(11.5).text_color(t.dim).child("Which would you rather have?"))
       .when(this.wide, (el) => el.child(this.segmented(t, `${d.id}:layout`,
         [["side", "Side by side", side], ["tabs", "One at a time", !side]], (k) => toggle(this.oneAtATime)(k === "tabs"))))
@@ -603,7 +604,8 @@ export default class Decisions extends View {
           .child(div().w(14).text_color(on ? t.accent : t.dim).child(on ? "◉" : "○"))
           .child(div().flex_1().min_w(0).truncate().font_medium().child(o.label))
           .when(o.recommended, (el) => el.child(badge()))
-          .child(div().text_size(11).text_color(t.dim).child(`${stat(i, true)} · ${letter(i)}`));
+          // Narrow, the tab keeps its label and letter; the word count shows only when there's room.
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(this.wide ? `${stat(i, true)} · ${letter(i)}` : letter(i)));
       }));
       shown = v_flex().gap(8).child(tabs).child(box(d.options[at], at, false));
     }

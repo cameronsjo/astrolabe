@@ -91,11 +91,13 @@ pub fn hook_request_to_needs_you(req: &HookRequest, requester: HookRequester) ->
         detail: req.tool_input.to_string(),
         options: vec![
             ApprovalOption {
+                allow: false,
                 id: "allow".into(),
                 label: "Allow once".into(),
                 scope: Some(ApprovalScope::Once),
             },
             ApprovalOption {
+                allow: false,
                 id: "deny".into(),
                 label: "Deny".into(),
                 scope: None,
@@ -128,9 +130,8 @@ pub fn hook_operator_response(
     requested: Option<&str>,
     reason: Option<&str>,
 ) -> (HookResponse, Decision) {
-    let listed = requested
-        .filter(|id| *id != "deny")
-        .is_some_and(|id| item.options.iter().any(|o| o.id == id));
+    let listed =
+        requested.is_some_and(|id| crate::approvals::unbound_option_allows(item, id));
     if listed {
         (
             HookResponse {

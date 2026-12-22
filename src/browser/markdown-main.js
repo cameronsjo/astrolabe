@@ -10,11 +10,15 @@
 // doubt falls back to the builtin converter on the live page.
 (lib, builtin) => {
   const LIMIT = 1000000;
-  // Extractors that build their answer from the page's visible DOM. Any other
-  // extractor (some read data attributes or page stores) must add no word the
-  // page doesn't show; these may add their own metadata: any number (dates,
-  // scores, ids) and up to 5% other words ("points", "comments").
-  const READS_PAGE = new Set(["wikipedia", "hackernews", "reddit", "github", "substack"]);
+  // Extractors that build their answer from the page's visible DOM, with the
+  // site each is for. Any other extractor (some read data attributes or page
+  // stores) must add no word the page doesn't show; these may add their own
+  // metadata: any number (dates, scores, ids) and up to 5% other words
+  // ("points", "comments"). Defuddle picks an extractor by a substring of the
+  // host, so news.ycombinator.com.example.net gets the HN one: the host must be
+  // the site or under it.
+  const READS_PAGE = new Map([["wikipedia", "wikipedia.org"], ["hackernews", "news.ycombinator.com"], ["reddit", "reddit.com"],
+    ["github", "github.com"], ["substack", "substack.com"]]);
   const SLACK = { generic: 0.01, readsPage: 0.05 };
   const SAFE_SCHEMES = new Set(["http:", "https:", "mailto:"]);
   const URL_ATTRS = new Set(["href", "src", "action", "formaction", "poster", "xlink:href", "data", "cite", "background",
@@ -121,7 +125,9 @@
   const ext = typeof res.extractorType === "string" ? res.extractorType : "";
   // Any other extractor may read page data the reader never sees (a store in
   // an attribute, link addresses, short tokens the word count can't weigh).
-  if (ext && !READS_PAGE.has(ext)) return builtin("main", "extractor " + ext);
+  const site = READS_PAGE.get(ext);
+  const host = location.hostname.toLowerCase();
+  if (ext && !(site && (host === site || host.endsWith("." + site)))) return builtin("main", "extractor " + ext);
   const slack = ext ? SLACK.readsPage : SLACK.generic;
   let total = 0, excess = 0;
   for (const [w, n] of counts(new DOMParser().parseFromString(res.content, "text/html").body)) {
@@ -135,11 +141,12 @@
   const doc = new DOMParser().parseFromString("<!doctype html><html><head></head><body></body></html>", "text/html");
   const body = doc.body;
   body.innerHTML = res.content;
-  const link = (el, href) => {
-    const label = (el.getAttribute("title") || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+  // An embed becomes a link labelled with its address: its title or
+  // aria-label is page text the seen-words check never counted.
+  const link = (href) => {
     const a = doc.createElement("a");
     a.setAttribute("href", href);
-    a.textContent = label || href;
+    a.textContent = href;
     const p = doc.createElement("p");
     p.appendChild(a);
     return p;
@@ -150,7 +157,7 @@
     if (EMBEDS.has(tag)) {
       const src = el.getAttribute("src") || el.getAttribute("data") || el.querySelector("source[src]")?.getAttribute("src");
       const href = safeUrl(src);
-      if (href) el.replaceWith(link(el, href)); else el.remove();
+      if (href) el.replaceWith(link(href)); else el.remove();
       continue;
     }
     if (DROP.has(tag) || el.namespaceURI === "http://www.w3.org/2000/svg") { el.remove(); continue; }
@@ -195,11 +202,21 @@
   let md = toMarkdown(body.innerHTML, location.href);
   if (typeof md !== "string" || md.startsWith("Partial conversion completed with errors")) return builtin("main", "conversion error");
 
-  // The cap comes first, so the check reads exactly what is handed over.
+  // 5. The same shape as the builtin's answer, finished before the check, so
+  // the check reads exactly what is handed over: nothing is added or cut after it.
+  // The title too: a hidden og:title or headline is not the page's.
+  const norm = (t) => String(t || "").toLowerCase().replace(/\s+/g, " ").trim();
+  const shown = (t) => { const n = norm(t); return !!n && (shownText.includes(n) || norm(document.title).includes(n)); };
+  let title = (res.title && shown(res.title) ? res.title : document.title || "").replace(/\s+/g, " ").trim();
+  if (typeof title.toWellFormed === "function") title = title.toWellFormed();
+  md = md.replace(/\n{3,}/g, "\n\n").trim();
+  if (title && !/^# /m.test(md)) md = "# " + title.replace(/([\\`*_[\]<>#])/g, "\\$1") + (md ? "\n\n" + md : "");
+  if (!md) return builtin("main", "empty");
   const truncated = md.length > LIMIT;
   if (truncated) md = md.slice(0, LIMIT);
+  if (typeof md.toWellFormed === "function") md = md.toWellFormed();
 
-  // 5. The final check, outside code: no tag but a bare <sup>, <sub> or <br>,
+  // 6. The final check, outside code: no tag but a bare <sup>, <sub> or <br>,
   // no comment or processing instruction, no URL we would not let through.
   // Code is found as CommonMark finds it: a backslash escapes the next
   // character (so \\< is a live <), and a backtick run is a code span only when
@@ -250,16 +267,5 @@
     if (!safeUrl(dest) || /^\s*[a-z][a-z0-9+.-]*:/i.test(dest) && !/^(https?|mailto):/i.test(dest)) return builtin("main", "check: url");
   }
 
-  // 6. The same shape as the builtin's answer.
-  // The title too: a hidden og:title or headline is not the page's.
-  const norm = (t) => String(t || "").toLowerCase().replace(/\s+/g, " ").trim();
-  const shown = (t) => { const n = norm(t); return !!n && (shownText.includes(n) || norm(document.title).includes(n)); };
-  let title = (res.title && shown(res.title) ? res.title : document.title || "").replace(/\s+/g, " ").trim();
-  if (typeof title.toWellFormed === "function") title = title.toWellFormed();
-  md = md.replace(/\n{3,}/g, "\n\n").trim();
-  if (title && !/^# /m.test(md)) md = "# " + title.replace(/([\\`*_[\]<>#])/g, "\\$1") + (md ? "\n\n" + md : "");
-  if (!md) return builtin("main", "empty");
-  if (md.length > LIMIT) md = md.slice(0, LIMIT);
-  if (typeof md.toWellFormed === "function") md = md.toWellFormed();
   return { title, markdown: md, truncated, via: "defuddle" };
 }

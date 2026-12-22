@@ -808,7 +808,16 @@ test("side by side starts at 620 px; tabs keep the letter, Recommended and pros"
   expect(find(h.draw(), "ab:scroll:b")).toBeUndefined();
   const tab = textOf(find(h.draw(), "ab:tab:b"));
   expect(tab).toContain("Recommended");
-  expect(tab).toContain("· B");
+  // Narrow, the tab keeps its label and letter; the word count would push the label out.
+  expect(tab).toContain("Answer B");
+  expect(tab).toMatch(/\bB$/);
+  expect(tab).not.toContain(" w ");
+  // Wide but one at a time, the word count comes back.
+  sizeBody(h, 900);
+  await h.click("ab:layout-tabs");
+  expect(textOf(find(h.draw(), "ab:tab:b"))).toContain("w · B");
+  await h.click("ab:layout-side");
+  sizeBody(h, 619);
   // Picking B (by key) opens its tab, pros and all.
   h.press("b");
   expect(textOf(find(h.draw(), "ab:scroll:b"))).toContain("+ Shorter");
