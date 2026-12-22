@@ -7623,8 +7623,18 @@ test("astrolabe-agents: Rename turns a tab's row into a field: ↵ and a click a
   expect(renames().slice(-2)).toEqual([["tab.rename", { id: "tB", name: "Docs pass" }], ["pane.rename", { pane: "p-d1", name: "Docs pass" }]]);
   // An agent that shares its tab doesn't read the tab's name: a double-click only opens it.
   at(scene.redraw().nodes, "ag-c1").handlers.on_click({ click_count: 2 }, cx);
-  scene.view.startRename("gone", cx);
   expect(scene.view.renaming).toBeNull();
+  // A tab no row draws: the app's own prompt asks for the name.
+  scene.view.startRename("gone", cx);
+  expect([scene.runs.at(-1), scene.view.renaming]).toEqual([["tab.rename", { id: "gone" }], null]);
+  // A row that folds away mid-edit saves nothing.
+  const before = renames().length;
+  scene.view.startRename("tA", cx);
+  scene.inputs.at(-1).text = "Half";
+  scene.view.fold("s1");
+  scene.redraw();
+  scene.inputs.at(-1).fire("blur", cx);
+  expect([renames().length, scene.view.renaming]).toEqual([before, null]);
 });
 
 async function tabBatch(env: Record<string, unknown> = {}) {
@@ -7653,7 +7663,7 @@ test("astrolabe-tab-batch: the batch, its count, the spaces it can go to and the
   // Several tabs: no Rename. No error to dismiss: no such item.
   expect(menuItems(batch, sps, ags, { picked: true, mac: true }).map((i: any) => [i.label, i.note ?? null])).toEqual([
     ["Pin all to top", null],
-    ["Clear picks", "esc"],
+    ["Clear picks", null],
     ["Move to new space…", null],
     ["Move to space", null],
     ["Put away", "still running"],
@@ -7820,6 +7830,7 @@ test("astrolabe-tab-batch: Rename, Pick, Pane actions and Move to space from the
   expect(opened).toEqual([{ ...pane, kind: "popup" }]);
   press(menu(), "pick");
   expect(store["astrolabe.picked"]).toEqual(["t2", "t3", "t1"]);
+  expect(w.ran.at(-1)).toEqual(["astrolabe-agents.picked", {}]);
   expect(closed).toBe(3);
   // The list of spaces opens in the same popup; its first row goes back.
   store["astrolabe.picked"] = ["t2"];

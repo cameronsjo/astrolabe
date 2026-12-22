@@ -181,11 +181,13 @@ export default class Agents extends View {
     // each drawn tab row reads (tab -> { text, pane }), which a rename starts from.
     this.renaming = null;
     this.names = new Map();
-    // The tab menu's Rename: astrolabe-agents.rename:<tab>.
+    // The tab menu's Rename (astrolabe-agents.rename:<tab>) and Pick (astrolabe-agents.picked: take the
+    // keyboard once the menu has closed and handed it to the pane, so Esc clears the picks).
     cx.spawn?.(async (cx) => {
       for (;;) {
         const text = String(await nextCommand());
         if (text.startsWith("rename:")) this.startRename(text.slice("rename:".length), cx);
+        else if (text === "picked") cx.timer.after(60, () => this.keyFocus?.focus());
       }
     });
     cx.timer.every(30000, (cx) => cx.notify());
@@ -204,20 +206,22 @@ export default class Agents extends View {
   // saves, Esc leaves it, and an empty name goes back to the tab's number (tab.rename).
   startRename(tab, cx) {
     const row = this.names.get(tab);
-    if (!row) return;
+    // No row draws its name now (a folded project or run, the rail): the app asks for it instead.
+    if (!row) return run("tab.rename", { id: tab });
     this.endRename();
     const input = InputState.new({ value: row.text });
     const mine = { tab, pane: row.pane, was: row.text, at: Date.now(), input };
     this.renaming = mine;
     const take = () => {
-      if (this.renaming !== mine) return;
-      input.focus();
+      if (this.renaming === mine && this.names.has(tab)) input.focus();
     };
     input.set_selected_range({ start: 0, end: row.text.length });
     input.on("submit", (_e, cx) => { if (this.renaming === mine) this.saveRename(cx); });
     input.on("blur", (_e, cx) => {
       if (this.renaming !== mine) return;
-      if (Date.now() - mine.at < RENAME_HOLD_MS) cx.timer.after(30, take);
+      // Its row went away (a fold, a closed tab): nobody finished the name, so nothing is saved.
+      if (!this.names.has(tab)) this.endRename();
+      else if (Date.now() - mine.at < RENAME_HOLD_MS) cx.timer.after(30, take);
       else this.saveRename(cx);
     });
     take();
@@ -578,6 +582,7 @@ export default class Agents extends View {
       if (this.renaming?.tab !== tab) return plain;
       return div().id(`rename-${tab}`).flex_1().min_w(0).h(24).px(4).flex().items_center().rounded(RADIUS.control).border_1().border_color(t.accent).bg(t.background)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_mouse_down("right", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => cx.stop_propagation())
         .on_key_down((e, cx) => {
           if (e.key !== "escape") return;
@@ -1026,6 +1031,9 @@ export default class Agents extends View {
     rows.push(...fork.outside(t, "tree", collapsed, shared("fork.outside-agents"), (a) => this.status(t, { status: a.status, reason: a.reason }))); // FORK(outside-agents)
     const note = collapsed ? null : offlineNote(trouble); // FORK(astrolabe-trouble): one note while a machine is offline
     if (note) rows.push(div().id("offline-note").mt(8).mx(2).p(8).flex_none().rounded(RADIUS.control).border_1().border_color(t.border).text_size(TEXT.meta).line_height("18px").text_color(t.muted).child(note));
+
+    // FORK(tab-batch): a rename whose row is no longer drawn is over, so its field never comes back later.
+    if (this.renaming && !this.names.has(this.renaming.tab)) this.renaming = null;
 
     // Scroll to the shown project when the shown space changes; the rail has no project rows, so
     // a change made there scrolls once the sidebar is wide again.

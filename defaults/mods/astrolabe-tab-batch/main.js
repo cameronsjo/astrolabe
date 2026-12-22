@@ -91,7 +91,7 @@ export function menuItems(batch, sps, ags, { picked = false, pane = false, mac =
       ? { label: one ? "Unpin" : "Unpin all", icon: "pin-off", act: "unpin" }
       : { label: one ? "Pin to top" : "Pin all to top", icon: "pin", act: "pin" }),
     picked
-      ? { label: "Clear picks", icon: "minus", act: "unpick", note: "esc" }
+      ? { label: "Clear picks", icon: "minus", act: "unpick" }
       : { label: "Pick", icon: "check", act: "pick", note: mac ? "⌘-click" : null },
     { label: "Move to new space…", icon: "folder-plus", act: "move-new", rule: true },
     targetsOf(batch, sps).length > 0 && { label: "Move to space", icon: "layers", act: "move-space", more: true },
@@ -227,7 +227,10 @@ export default class TabBatch extends View {
       // Picks stay on one machine: a row on another one starts afresh.
       const join = picks.length > 0 && picks[0].machine === mine[0]?.machine;
       setShared(PICKS_KEY, item.act === "pick" ? [...new Set([...(join ? picks : []), ...mine].map((b) => b.id))] : []);
-      return this.dismiss();
+      this.dismiss();
+      // The sidebar takes the keyboard, as on a ⌘-click, so Esc clears the picks and never reaches the agent.
+      if (item.act === "pick") run("astrolabe-agents.picked", {});
+      return;
     }
     const batch = this.batch();
     // Close ends terminals: the first press arms it for these tabs, a second one between
@@ -327,7 +330,7 @@ export default class TabBatch extends View {
           this.pickMenu(list[this.at], cx);
         }
         else if (e.key === "right" && list[this.at]?.more) this.pickMenu(list[this.at], cx);
-        else if (e.key === "left" && this.listing) this.back(cx);
+        else if (e.key === "left" && this.listing && !this.busy) this.back(cx);
         else if (e.key === "escape") {
           cx.stop_propagation?.();
           if (this.listing && !this.busy) this.back(cx);
