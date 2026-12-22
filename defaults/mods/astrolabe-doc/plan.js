@@ -20,8 +20,21 @@ export function reviewItemOf(p) {
 
 // An item's markdown with everything in it drawn, since an answer covers all of it. Front matter
 // (which Read turns into a few cut chips) becomes a code block, and so does a section between two
-// rules at the very top, which reads the same. A link definition used as a comment
-// (`[//]: # (text)`), which draws as nothing, becomes a line of text.
+// rules at the very top, which reads the same. What markdown leaves out becomes text too: link
+// definitions (`[//]: # (text)` is a common comment) and footnotes, whose links then read as
+// written, and table cells past the header's last column, which join that column.
+const NESTED = "(?:[ \\t]*(?:>|[-*+][ \\t]|\\d{1,9}[.)][ \\t]))*[ \\t]*"; // a line's quote and list marks
+const DEFINITION = new RegExp(`^(${NESTED})\\[(?=(?:\\\\.|[^\\]\\\\])+\\]:)`);
+const FENCE = new RegExp(`^(${NESTED})(`+"`{3,}|~{3,})(.*)$");
+const TABLE_RULE = /^[ \t>]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+// Where a table row splits into cells: its bare pipes, without the ones at its two ends.
+function cellSplits(line) {
+  const at = [];
+  for (let i = 0; i < line.length; i++) { if (line[i] === "\\") i++; else if (line[i] === "|") at.push(i); }
+  if (at.length && !line.slice(0, at[0]).replace(/>/g, "").trim()) at.shift();
+  if (at.length && !line.slice(at.at(-1) + 1).trim()) at.pop();
+  return at;
+}
 export function wholeText(text) {
   const all = text.replace(/\r\n?/g, "\n").split("\n");
   const end = all[0] === "---" ? all.indexOf("---", 1) : -1;
@@ -30,7 +43,30 @@ export function wholeText(text) {
     const fence = "`".repeat(Math.max(3, ...inner.map((l) => (/^\s*(`+)/.exec(l)?.[1].length ?? 0) + 1)));
     all.splice(0, end + 1, `${fence}yaml`, ...inner, fence, "");
   }
-  return all.map((l) => l.replace(/^( {0,3})\[(?=[^\]]*\]:\s*<?#)/, "$1\\[")).join("\n");
+  let fence = null, columns = 0; // the code block, or the table's columns, the line is in
+  return all.map((line, i) => {
+    const f = FENCE.exec(line);
+    if (fence) {
+      // It closes at its own mark, or where the quote or list item that holds it ends.
+      const left = line.trim() && (fence.quoted ? !/^\s*>/.test(line) : /^\s*/.exec(line)[0].length < fence.inset);
+      if (!left) {
+        if (f && /^[\s>]*$/.test(f[1]) && f[1].includes(">") === fence.quoted && f[2][0] === fence.mark[0] && f[2].length >= fence.mark.length && !f[3].trim()) fence = null;
+        return line;
+      }
+      fence = null;
+    }
+    if (f && !(f[2][0] === "`" && f[3].includes("`"))) {
+      fence = { mark: f[2], quoted: f[1].includes(">"), inset: f[1].trim() ? f[1].length : 0 };
+      columns = 0;
+      return line;
+    }
+    if (!line.trim()) columns = 0;
+    else if (columns) {
+      const extra = new Set(cellSplits(line).slice(columns - 1));
+      if (extra.size) line = Array.from({ length: line.length }, (_, k) => (extra.has(k) ? "\\|" : line[k])).join("");
+    } else if (line.includes("|") && TABLE_RULE.test(line) && all[i - 1]?.includes("|")) columns = cellSplits(line).length + 1;
+    return line.replace(DEFINITION, "$1\\[");
+  }).join("\n");
 }
 
 // Whether a live terminal on this computer still names the item's folder (its `review_dir`
@@ -95,7 +131,8 @@ export function answerFields(choice, notes = []) {
     if (!n || typeof n !== "object") continue;
     const text = typeof n.text === "string" ? cut(visible(n.text).trim(), NOTE_MAX) : "";
     if (!text) continue;
-    const quote = typeof n.quote === "string" ? cut(visible(n.quote).replace(/\s+/g, " ").trim(), QUOTE_MAX) : "";
+    const words = typeof n.quote === "string" ? visible(n.quote).replace(/\s+/g, " ").trim() : "";
+    const quote = Array.from(words).length > QUOTE_MAX ? `${cut(words, QUOTE_MAX - 1)}…` : words; // says it was cut
     const note = quote ? { quote, text } : { text };
     if (bytes([...kept, note]) > ANSWER_BYTES) break;
     kept.push(note);

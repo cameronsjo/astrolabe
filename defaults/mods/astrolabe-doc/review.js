@@ -15,13 +15,16 @@ const POLL_MS = 4000;
 // Nothing more happens to an item in one of these.
 const OVER = new Set(["delivered", "closed", "gone"]);
 
+// Two notes with the same words on the same quote are one.
+const noteKey = (n) => JSON.stringify([n.quote ?? "", n.text]);
+
 export class Review {
   // `view` is the Doc pane, `item` reviewItemOf's { dir, id }, `file` the tab that shows it.
   constructor(view, item, file) {
     Object.assign(this, { view, dir: item.dir, id: item.id, file });
     this.state = null; this.kind = "plan"; this.raisedMs = null; // unread until the first poll
     this.text = null; this.sha = null; this.cut = false;
-    this.notes = []; this.sent = 0; this.busy = false; this.reads = 0;
+    this.notes = []; this.saved = new Set(); this.dropped = new Set(); this.sent = 0; this.busy = false; this.reads = 0;
     this.input = InputState.new({ placeholder: "Add a note" });
     this.input.on("submit", (_e, cx) => this.add(cx));
     this.input.on("change", (_e, cx) => cx.notify()); // the buttons count what is typed
@@ -61,7 +64,8 @@ export class Review {
     this.state = state;
     if (row?.kind) this.kind = row.kind;
     if (Number.isFinite(row?.raisedMs)) this.raisedMs = row.raisedMs;
-    if (state !== before || minutes !== this.shownMinutes) cx.notify();
+    const notes = this.text !== null && this.gather();
+    if (notes || state !== before || minutes !== this.shownMinutes) cx.notify();
   }
 
   minutes() { return this.raisedMs ? Math.max(0, Math.floor((Date.now() - this.raisedMs) / 60000)) : 0; }
@@ -81,23 +85,42 @@ export class Review {
 
   // ---- notes ----
 
-  // Unsent notes outlive the pane, kept under the hash of the text they quote.
-  draftKey() { return `review:${this.id}:${this.sha}`; }
+  // Unsent notes outlive the pane, kept under the hash of the text they quote. Two panes on one
+  // item share them: what one adds, removes or sends shows in the other.
+  draftKey() { return `review:${this.dir}:${this.id}:${this.sha}`; }
+  draft() {
+    let d = null;
+    try { d = JSON.parse(localStorage.getItem(this.draftKey()) ?? "null"); } catch { return null; } // one that doesn't read says nothing
+    return { notes: (Array.isArray(d?.notes) ? d.notes : []).filter((n) => typeof n?.text === "string"), typed: typeof d?.typed === "string" ? d.typed : "" };
+  }
+  // Takes in what another pane added or took out since this one last looked; whether it did.
+  gather() {
+    const kept = this.draft()?.notes;
+    if (!kept) return false;
+    const there = new Set(kept.map(noteKey)), had = new Set(this.notes.map(noteKey));
+    const still = this.notes.filter((n) => there.has(noteKey(n)) || !this.saved.has(noteKey(n)));
+    const more = kept.filter((n) => !had.has(noteKey(n)) && !this.dropped.has(noteKey(n)));
+    const changed = more.length > 0 || still.length < this.notes.length;
+    if (changed) this.notes = [...still, ...more];
+    this.saved = there;
+    return changed;
+  }
   restore() {
-    try {
-      const d = JSON.parse(localStorage.getItem(this.draftKey()) ?? "null");
-      this.drafted = d !== null;
-      if (Array.isArray(d?.notes)) this.notes = d.notes.filter((n) => typeof n?.text === "string").slice(0, NOTES_MAX);
-      if (typeof d?.typed === "string" && d.typed) this.input.set_value(d.typed);
-    } catch { /* a draft that doesn't read is no draft */ }
+    this.gather();
+    this.wrote = this.draft()?.typed ?? "";
+    if (this.wrote) this.input.set_value(this.wrote);
   }
   keep() {
     if (this.sha === null) return;
-    const typed = this.input.value();
+    this.gather();
+    // Words another pane left in its box stay, unless this one has its own.
+    const mine = this.input.value(), kept = this.draft()?.typed ?? "";
+    const typed = mine.trim() || kept === this.wrote ? mine : kept;
+    if (typed === mine) this.wrote = mine;
     try {
-      if (this.notes.length || typed.trim()) { localStorage.setItem(this.draftKey(), JSON.stringify({ notes: this.notes, typed })); this.drafted = true; }
-      // Another pane on the item may have its own notes there: only what this one put or found goes.
-      else if (this.drafted) localStorage.removeItem(this.draftKey());
+      if (this.notes.length || typed.trim()) localStorage.setItem(this.draftKey(), JSON.stringify({ notes: this.notes, typed }));
+      else localStorage.removeItem(this.draftKey());
+      this.saved = new Set(this.notes.map(noteKey)); this.dropped.clear();
     } catch { /* storage is a convenience */ }
   }
 
@@ -128,6 +151,7 @@ export class Review {
     if (!note || this.busy || !canAnswer(this.state)) return;
     const why = this.tooMuch([...this.notes, note]);
     if (why) { this.tell("error", why, cx); return; }
+    this.dropped.delete(noteKey(note));
     this.notes = [...this.notes, note];
     this.input.set_value("");
     this.view.selection = null; this.view.status = null;
@@ -137,6 +161,7 @@ export class Review {
 
   remove(i, cx) {
     if (this.busy) return;
+    this.dropped.add(noteKey(this.notes[i]));
     this.notes = this.notes.filter((_n, k) => k !== i);
     this.keep();
     cx.notify();
@@ -146,6 +171,7 @@ export class Review {
 
   answer(choice, cx) {
     if (this.busy || this.sha === null || this.cut || !canAnswer(this.state)) return;
+    if (choice !== "resume" && this.gather()) { this.tell("error", "These notes changed in the other pane on this item. Read them, then send again.", cx); return; }
     const notes = choice === "resume" ? [] : this.all(), typed = this.input.value();
     const why = this.tooMuch(notes);
     if (why) { this.tell("error", why, cx); return; }
@@ -158,6 +184,7 @@ export class Review {
       try {
         await reviewAnswer(this.dir, this.id, "response", fields, { waiting: isWaiting(terminals(), this.dir), sha: this.sha });
         this.state = "answered"; this.choice = choice; this.sent = notes.length;
+        for (const n of notes) this.dropped.add(noteKey(n));
         this.notes = []; this.view.selection = null;
         if (this.input.value() === typed) this.input.set_value(""); // words typed while it was sent stay
         this.keep();

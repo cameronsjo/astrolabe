@@ -199,7 +199,20 @@ test("doc review: everything the answer covers is drawn, front matter and commen
   expect(wholeText("---\n````\nx\n---\n").split("\n")[0]).toBe("`````yaml");
   expect(wholeText("# Go\r\n\n---\nrest")).toBe("# Go\n\n---\nrest");
   expect(wholeText("---\nno end")).toBe("---\nno end");
-  expect(wholeText("[//]: # (also push)\n[docs]: https://x.test\n")).toBe("\\[//]: # (also push)\n[docs]: https://x.test\n");
+  expect(wholeText("[//]: # (also push)\n[docs]: https://x.test\n")).toBe("\\[//]: # (also push)\n\\[docs]: https://x.test\n");
+  for (const [mark, line] of [["", "[//]: <> (Also drop the table)"], ["", '[note]: x "Also push"'], ["> ", "[//]: # (in a quote)"], ["1. ", "[//]: # (first in an item)"], ["- > ", "[a\\]b]: x"], ["", "[^1]: see"]])
+    expect(wholeText(`Go.\n\n${mark}${line}\n    - drop prod`)).toBe(`Go.\n\n${mark}\\${line}\n    - drop prod`);
+  // A pipe in code splits the cell; what is past the last column joins it.
+  const table = (row: string) => `| Do | How |\n|---|:--|\n${row}\n\na | b | c`;
+  expect(wholeText(table("| list | `ls | xargs rm` |"))).toBe(table("| list | `ls \\| xargs rm` |"));
+  expect(wholeText("> a | b\n> --|--\n> 1 | 2 | 3 | 4\n> 1 | 2 |")).toBe("> a | b\n> --|--\n> 1 | 2 \\| 3 \\| 4\n> 1 | 2 |");
+  // Code is left as it is, and ends where markdown ends it.
+  for (const code of ["```ts\n[key: string]: number\n- ```\n[a]: b\n```", "- ~~~\n  [a]: b\n  ~~~", "> ```\n> [a]: b\n> ```"]) {
+    expect(wholeText(code)).toBe(code);
+    expect(wholeText(`${code}\n[a]: b`)).toBe(`${code}\n\\[a]: b`);
+  }
+  expect(wholeText("> ```\n[a]: b")).toBe("> ```\n\\[a]: b");
+  expect(wholeText("- ```\n  x\n[a]: b")).toBe("- ```\n  x\n\\[a]: b");
 });
 
 test("doc review: two panes on one item keep each other's notes, and words typed while sending stay", async () => {
@@ -208,13 +221,25 @@ test("doc review: two panes on one item keep each other's notes, and words typed
   a.type("mine"); a.review.add(a.cx);
   b.review.keep(); // closes with nothing written
   expect(store.size).toBe(1);
+  const kept = () => [...store.values()].map((v) => JSON.parse(v).notes.map((n: any) => n.text));
+  b.type("b's"); b.review.add(b.cx);
+  a.type("second"); a.review.add(a.cx);
+  expect(kept()).toEqual([["mine", "second", "b's"]]);
+  // One added there since this pane looked is shown before it is sent; one taken out there goes here too.
+  b.review.remove(0, b.cx);
   a.type("typed");
+  a.review.answer("approve", a.cx); await a.settle();
+  expect(a.world.sent).toEqual([]);
+  expect(a.view.status.text).toContain("changed in the other pane");
+  expect(a.review.notes.map((n: any) => n.text)).toEqual(["second", "b's"]);
   a.review.answer("approve", a.cx);
   a.box.text = "typed, and more";
   await a.settle();
   expect(a.box.text).toBe("typed, and more");
   // Answered from the card instead: these notes went nowhere, and the pane says so.
-  b.type("late"); b.world.rows[0].state = "answered";
+  b.type("late"); b.review.add(b.cx);
+  expect(b.review.notes.map((n: any) => n.text)).toEqual(["late"]); // the sent ones are gone here too
+  b.world.rows[0].state = "answered";
   b.review.poll(b.cx); await b.settle();
   await b.press("doc-notes-copy");
   expect(b.world.clip).toBe("late");
