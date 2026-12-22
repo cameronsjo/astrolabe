@@ -545,6 +545,17 @@ export function answerResult(r, id) {
   return { ok: false, why: forgectlError(r) || `forgectl exited ${Number(r?.code)}.` };
 }
 
+// How many questions `forgectl desk tidy --json` closed. It exits 1 when it could not read some, so
+// the exit code is not the answer; an older forgectl's error is none.
+export function tidied(r) {
+  try {
+    const gone = JSON.parse(String(r?.stdout ?? "")).withdrawn;
+    return Array.isArray(gone) ? gone.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
 // ── Relay approvals and forms (Linear CAM-2541) ──────────────────────────────
 // The relay's waiting approvals and forms, from shared "astrolabe.state" (the background
 // needs-you copy reads the relay's state.json on every layout and publishes it there). An

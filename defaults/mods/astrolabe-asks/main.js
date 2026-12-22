@@ -24,7 +24,7 @@ import { View, div } from "gpui-kit";
 import { approvalCard } from "herdr-native";
 import { v_flex, h_flex, InputState, Input, ScrollHandle, TextView } from "gpui-base";
 import { agents, askAnswer, askAnswerReady, checking, closeOverlay, exec, layout, nextCommand, notify, openOverlay, panes, props, reviewAnswer, reviewFile, run, settings, setShared, shared, spaces, theme, window } from "herdr";
-import { arrange, countRows, laterLine, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, snapshot, recapLines, recapLine, awayLabel, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine, ageLabel, agentName, askView, askLink, typedAnswer, answerHint, answerResult, clean, reviewRows, openReviews, changedReviews, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
+import { arrange, countRows, laterLine, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, snapshot, recapLines, recapLine, awayLabel, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine, ageLabel, agentName, askView, askLink, typedAnswer, answerHint, answerResult, tidied, clean, reviewRows, openReviews, changedReviews, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 import { TEXT, RADIUS, rise, riseSoon, lift, sink, liftText, brighten, dimMore } from "./tokens.js";
 
@@ -53,6 +53,9 @@ const DOCK_NODE = "asks-dock";
 // forgectl is polled this often while the astrolabe layout shows and the window is up.
 const POLL_MS = 30000;
 const FORGECTL_TIMEOUT_MS = 15000;
+// Questions whose pull requests have merged close by themselves: forgectl asks GitHub this often.
+const TIDY_MS = 60 * 60 * 1000;
+const TIDY_TIMEOUT_MS = 60000;
 // The away check runs this often; it reads two window flags and the agents list.
 const AWAY_TICK_MS = 5000;
 
@@ -184,6 +187,7 @@ export default class Asks extends View {
       }
     });
     cx.timer.every(POLL_MS, () => void this.poll(false));
+    cx.timer.every(TIDY_MS, () => void this.tidy());
     cx.timer.every(AWAY_TICK_MS, () => this.away());
     cx.spawn(async () => this.poll(false));
   }
@@ -209,6 +213,16 @@ export default class Asks extends View {
       this.polling = false;
     }
     if (JSON.stringify({ ...was, at: 0 }) !== JSON.stringify({ ...next, at: 0 })) setShared(ASKS, next);
+  }
+
+  // `desk tidy` withdraws each question whose named pull requests have all merged (closed, never
+  // answered). Best effort: a forgectl without it, or GitHub not answering, leaves the list as it is.
+  async tidy() {
+    if (!find(layout(), ROW_NODE) && !find(layout(), DOCK_NODE)) return;
+    try {
+      const r = await exec("forgectl", ["desk", "tidy", "--json"], { timeout: TIDY_TIMEOUT_MS });
+      if (tidied(r) > 0) await this.poll(true);
+    } catch {}
   }
 
   // Keeps the recap: the window going inactive or hidden starts an absence; coming back

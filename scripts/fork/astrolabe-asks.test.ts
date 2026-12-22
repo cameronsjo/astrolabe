@@ -418,7 +418,7 @@ test("astrolabe-asks: no mod hands `desk run` to exec, and the script detail has
       // Every forgectl call in a shipped mod names a literal verb from this list.
       for (const call of src.matchAll(/exec\(\s*["']forgectl["']\s*,\s*([^)]*)/g)) {
         const verb = /^\[\s*["']([a-z-]+)["']\s*,\s*["']([a-z-]+)["']/.exec(call[1].trim());
-        const ok = verb && ["attention list", "desk status", "desk asks"].includes(`${verb[1]} ${verb[2]}`);
+        const ok = verb && ["attention list", "desk status", "desk asks", "desk tidy"].includes(`${verb[1]} ${verb[2]}`);
         // The Asks detail's Skip passes skipArgv's literal argv.
         const skip = m === "astrolabe-asks" && call[1].trim().startsWith("argv");
         expect(Boolean(ok || skip), `${m}/${f}: exec("forgectl", ${call[1].slice(0, 60)})`).toBe(true);
@@ -799,6 +799,14 @@ test("astrolabe-asks: an answer counts only when forgectl's record says so", () 
   expect(R.answerResult({ code: 1, stdout: "", stderr: '{"error":"desk respond: ask: already answered or withdrawn: ask-1a2b3c4d","code":"failed"}' }, id)).toEqual({ ok: false, why: "desk respond: ask: already answered or withdrawn: ask-1a2b3c4d" });
   expect(R.answerResult({ code: 127, stdout: "", stderr: "env: forgectl: No such file or directory" }, id)).toEqual({ ok: false, why: "forgectl isn't installed where Astrolabe looks." });
   expect(R.answerResult({ code: 4, stdout: "", stderr: "" }, id)).toEqual({ ok: false, why: "forgectl exited 4." });
+});
+
+test("astrolabe-asks: tidy counts what closed, even when forgectl could not read every pull request", () => {
+  expect(R.tidied({ code: 0, stdout: '{"withdrawn":[{"ask":"ask-1"}],"waiting":2,"unread":[]}' })).toBe(1);
+  expect(R.tidied({ code: 1, stdout: '{"withdrawn":[{"ask":"ask-1"},{"ask":"ask-2"}],"waiting":0,"unread":["a/b#1"]}' })).toBe(2);
+  expect(R.tidied({ code: 2, stdout: "", stderr: '{"error":"unknown command \\"tidy\\""}' })).toBe(0);
+  expect(R.tidied({ code: 0, stdout: '{"withdrawn":"x"}' })).toBe(0);
+  expect(R.tidied(null)).toBe(0);
 });
 
 test("astrolabe-asks: a question is answered only by a click or Enter in its box, and only from this mod", async () => {
