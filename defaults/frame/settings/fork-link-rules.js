@@ -13,8 +13,11 @@ export const DEFAULTS = {
   outside: ["accounts.google.com", "appleid.apple.com", "github.com/login"],
 };
 
-// A backslash ends the host too: browsers read `https://a.test\@b.test` as a.test.
-const WEB = /^https?:\/\/([^/\\?#]*)([^?#]*)/i;
+const WEB = /^https?:\/\/([^/?#]+)([^?#]*)/i;
+// Parsers disagree on a backslash (`https://a.test\@b.test` is a.test to a browser and b.test to
+// macOS), and an escaped or non-ASCII host is spelled another way once loaded.
+const UNCLEAR = /[\s\\\x00-\x1f\x7f]/;
+const UNCLEAR_HOST = /[^\x21-\x7e]|%/;
 
 function hostOf(authority) {
   const host = authority.slice(authority.lastIndexOf("@") + 1).toLowerCase();
@@ -22,12 +25,22 @@ function hostOf(authority) {
   return bare.replace(/\.$/, "");
 }
 
-/** `{ host, path }` of an http(s) url, or null. */
+// `/a/../login` and `/%2e/login` load `/login`.
+function plainPath(path) {
+  const out = [];
+  for (const part of path.replace(/%2e/gi, ".").split("/")) {
+    if (part === "..") out.length > 1 && out.pop();
+    else if (part !== ".") out.push(part);
+  }
+  return out.join("/");
+}
+
+/** `{ host, path }` of an http(s) url, or null when it isn't one or its host isn't clear. */
 export function parts(url) {
-  if (typeof url !== "string" || /[\s\x00-\x1f\x7f]/.test(url)) return null;
+  if (typeof url !== "string" || UNCLEAR.test(url)) return null;
   const m = WEB.exec(url);
   const host = m && hostOf(m[1]);
-  return host ? { host, path: m[2].replace(/\\/g, "/") } : null;
+  return host && !UNCLEAR_HOST.test(host) ? { host, path: plainPath(m[2]) } : null;
 }
 
 /** What a person typed as a list entry (`host`, `*.host`, `host/path`, or a whole url), or null. */
@@ -68,7 +81,7 @@ export function linkSettings(person) {
 /** Where a link goes: "astrolabe", "web", or null when it isn't a web link. */
 export function route(links, url) {
   const p = parts(url);
-  if (!p) return null;
+  if (!p) return WEB.test(url) ? "web" : null; // an unclear host is on no list
   if (links.outside.some((rule) => matches(rule, p))) return "web";
   if (links.inside.some((rule) => matches(rule, p))) return "astrolabe";
   return links.other;

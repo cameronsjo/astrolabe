@@ -1176,7 +1176,11 @@ impl AppWindow {
                 self.require_document(machine.as_deref())?;
                 let new = self.model.fresh_id_on("p", machine.as_deref());
                 let axis = if place == "right" { Axis::Row } else { Axis::Column };
-                self.model.split_with(&target, axis, block(&new));
+                if focus == Some(false) {
+                    self.model.split_with_unfocused(&target, axis, block(&new));
+                } else {
+                    self.model.split_with(&target, axis, block(&new));
+                }
                 Ok(json!({ "browser": browser, "pane": new, "url": url }))
             }
             "tab" => {

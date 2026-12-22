@@ -21,11 +21,12 @@ export async function handleLink(click) {
 
   const all = panes();
   const tabOf = (pane) => all.find((p) => p.pane === pane)?.tab;
-  // A program working in a tab nobody is looking at doesn't take the person there.
-  const focus = !link.program || all.some((p) => p.focused && p.tab === source.tab);
+  // A program's link takes the keyboard only from its own terminal, never from where the person is.
+  const focus = !link.program || all.some((p) => p.focused && p.pane === source.pane);
   if (links.where === "space") {
     const open = browsers().filter((b) => b.space === source.space && b.pane && b.profile === "person");
-    const browser = open.find((b) => tabOf(b.pane) === source.tab) ?? open[0];
+    // Nor does it replace a page in another tab, which the person may be reading.
+    const browser = open.find((b) => tabOf(b.pane) === source.tab) ?? (link.program ? undefined : open[0]);
     if (browser) {
       run("browser.navigate", { browser: browser.browser, url: link.url });
       if (focus) run("pane.focus", { pane: browser.pane });
@@ -34,6 +35,6 @@ export async function handleLink(click) {
   }
   const pane = source.pane ? { pane: source.pane } : {};
   if (links.where === "tab" || !source.pane) run("browser.open", { url: link.url, place: "tab", ...pane, focus });
-  else run("browser.open", { url: link.url, place: "right", ...pane });
+  else run("browser.open", { url: link.url, place: "right", ...pane, focus });
   return "handled";
 }

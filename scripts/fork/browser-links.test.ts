@@ -42,7 +42,13 @@ test("default rules: dev servers and GitHub inside, sign-ins and the rest outsid
 
 test("a url can't pass for another host", () => {
   expect(parts("https://github.com@evil.test/")?.host).toBe("evil.test");
-  expect(parts("https://evil.test\\@github.com/")?.host).toBe("evil.test");
+  // Clear to no parser, or spelled another way once loaded: always the web browser.
+  for (const url of ["https://evil.test\\@github.com/", "https://github.com\\@evil.test/", "https://%67ithub.com/", "https://git\u00adhub.com/", "https://github.com/a b"]) {
+    expect([url, route({ ...defaults, other: "astrolabe" }, url)]).toEqual([url, "web"]);
+  }
+  for (const path of ["/./login/x", "/x/../login", "/%2e/login", "/../login", "/a/%2E%2e/login"]) {
+    expect([path, route(defaults, `https://github.com${path}`)]).toEqual([path, "web"]);
+  }
   expect(parts("https://evil.test#@github.com/")?.host).toBe("evil.test");
   expect(parts("https://evil.test?@github.com/")?.host).toBe("evil.test");
   expect(parts("https://a b/")).toBeNull();
@@ -91,7 +97,7 @@ const dev = "http://localhost:3000/";
 const page = (browser: string, pane: string, more = {}) => ({ browser, pane, space: "s1", profile: "person", ...more });
 
 test("a listed link opens right of its terminal; the rest go to the web browser", async () => {
-  expect(await click(dev)).toEqual({ answer: "handled", calls: [["browser.open", { url: dev, place: "right", pane: "p1" }]] });
+  expect(await click(dev)).toEqual({ answer: "handled", calls: [["browser.open", { url: dev, place: "right", pane: "p1", focus: true }]] });
   for (const [link, source, scene] of [
     ["https://example.com/", {}, {}],
     [dev, { machine: "box" }, {}],
@@ -114,18 +120,25 @@ test("the space's browser is reused: the one in the same tab first, never a test
   expect((await click(dev, {}, { browsers, panes, settings: { where: "right" } })).calls[0][1].place).toBe("right");
 });
 
-test("a program's link doesn't pull the person to a tab they aren't looking at", async () => {
+test("a program's link never takes the keyboard or the page from where the person is", async () => {
   const link = { kind: "url", raw: dev, url: dev, program: true };
   const away = [{ pane: "p1", tab: "t1", focused: false }, { pane: "p9", tab: "t9", focused: true }];
   expect((await click(link, {}, { browsers: [page("b1", "p1")], panes: away })).calls).toEqual([["browser.navigate", { browser: "b1", url: dev }]]);
   expect((await click(link, {}, { panes: away, settings: { where: "tab" } })).calls).toEqual([["browser.open", { url: dev, place: "tab", pane: "p1", focus: false }]]);
   expect((await click(link, {}, { settings: { where: "tab" } })).calls[0][1].focus).toBe(true);
+  // Typing in another pane of the same tab, and reading a page in another tab.
+  const beside = [{ pane: "p1", tab: "t1" }, { pane: "p2", tab: "t1", focused: true }];
+  expect((await click(link, {}, { panes: beside })).calls).toEqual([["browser.open", { url: dev, place: "right", pane: "p1", focus: false }]]);
+  const reading = [{ pane: "p1", tab: "t1" }, { pane: "p9", tab: "t9", focused: true }];
+  const browsers = [page("b1", "p9")];
+  expect((await click(link, {}, { panes: reading, browsers })).calls.map(([name]) => name)).toEqual(["browser.open"]);
+  expect((await click(dev, {}, { panes: reading, browsers })).calls[0]).toEqual(["browser.navigate", { browser: "b1", url: dev }]);
 });
 
 const any: any = new Proxy(() => any, { get: (_t, key) => (key === Symbol.toPrimitive ? () => "" : any), apply: () => any });
 mock.module("gpui-kit", () => ({ div: any, svg: any }));
 mock.module("gpui-base", () => ({ v_flex: any, h_flex: any, Input: any, InputState: { new: () => { let v = ""; return { on() {}, value: () => v, set_value(next: string) { v = next; } }; } } }));
-mock.module("herdr", () => ({ window: () => ({ platform: "macos" }) }));
+mock.module("herdr", () => ({ window: () => ({ platform: "macos" }), layout: () => ({}) }));
 
 test("Settings saves only what differs from the defaults and keeps other browser settings", async () => {
   const { linksPage, setLink } = await import(repo("defaults/frame/settings/fork-links.js").href);

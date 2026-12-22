@@ -70,7 +70,7 @@ pub fn script(exe: &str, home: &str) -> Option<String> {
     // Line 2 is all sh runs. To JavaScript it is a string and a comment.
     Some(format!(
         r#"#!/bin/sh
-":" //; for url; do :; done; [ -x {exe} ] && exec /usr/bin/env HERDR_APP_HOME={home} {exe} {VERB} "$url"; exec /usr/bin/open "$url"
+":" //; for url; do :; done; case "$url" in -*) exit 2;; esac; [ -x {exe} ] && exec /usr/bin/env HERDR_APP_HOME={home} {exe} {VERB} "$url"; exec /usr/bin/open "$url"
 // Written by Herdr for each new terminal: links from programs open where Settings > Browser says.
 import("node:child_process").then(({{ spawn }}) => {{
   spawn("/bin/sh", [process.argv[1], process.argv[process.argv.length - 1]], {{ stdio: "ignore" }});
@@ -104,9 +104,10 @@ pub fn install(exe: &str, home: &Path) -> Option<String> {
 }
 
 /// `BROWSER` for a new local terminal, unless Herdr itself was started with one.
+/// Another Herdr's script (this one was started in its terminal) doesn't count.
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
 pub fn terminal_env() -> Option<(String, String)> {
-    if std::env::var_os("BROWSER").is_some_and(|b| !b.is_empty()) {
+    if std::env::var_os("BROWSER").is_some_and(|b| !b.is_empty() && !Path::new(&b).ends_with("bin/open-link.js")) {
         return None;
     }
     let exe = std::env::current_exe().ok()?;
@@ -145,6 +146,8 @@ mod tests {
         let url = "http://localhost:5173/?a=1&b=$(touch no)'\"";
         assert!(std::process::Command::new(&script).args(["--open", url]).status().unwrap().success());
         assert_eq!(std::fs::read_to_string(&out).unwrap(), format!("{}|open-url|{url}|", home.display()));
+        // The script's own `open` must not read an option.
+        assert_eq!(std::process::Command::new(&script).arg("-aCalculator").status().unwrap().code(), Some(2));
         // A second terminal finds it as it is.
         assert_eq!(install(exe.to_str().unwrap(), &home).as_deref(), Some(script.as_str()));
         std::fs::remove_dir_all(&home).unwrap();

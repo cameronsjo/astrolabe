@@ -226,7 +226,7 @@ End a terminal and its sub-agents. Spare branches whose first sub-agent has a pa
 
 ## `browser.open`
 
-Open a web page (http, https or about:blank) in a browser pane (macOS builds with the browser feature): "right" (default) or "down" of a pane (default: the caller's pane when run via `herdr-app do` from a Herdr terminal, else the focused one), or as a new "tab" in its space. When opening a "tab" in the caller's space while another space is shown, `focus` defaults to false; otherwise true. profile "agent": a separate test profile, the only kind an agent can drive once the person allows it. chrome "full" (default); "none" (chromeless) is refused until a shipped surface needs it, and always with the person profile. Says its browser id and pane.
+Open a web page (http, https or about:blank) in a browser pane (macOS builds with the browser feature): "right" (default) or "down" of a pane (default: the caller's pane when run via `herdr-app do` from a Herdr terminal, else the focused one), or as a new "tab" in its space. When opening a "tab" in the caller's space while another space is shown, `focus` defaults to false; otherwise true. Beside a pane, `focus` false leaves the keyboard where it is. profile "agent": a separate test profile, the only kind an agent can drive once the person allows it. chrome "full" (default); "none" (chromeless) is refused until a shipped surface needs it, and always with the person profile. Says its browser id and pane.
 
 | Argument | Required |
 |---|---|

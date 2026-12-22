@@ -2,7 +2,7 @@
 // settings.json under `browser.links`, which `mods/browser-links/link.js` reads at each click.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { window } from "herdr";
+import { layout, window } from "herdr";
 
 import { MONO } from "./ui.js";
 import { DEFAULTS, entry, linkSettings, route } from "./fork-link-rules.js";
@@ -12,6 +12,12 @@ const LISTS = {
   outside: { title: "Always web browser", about: "Sign-ins that need passkeys or your saved logins.", add: "Add host or host/path…" },
 };
 const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+// Why the lists don't apply here, if they don't.
+function linksOff() {
+  if (window()?.platform !== "macos") return "Browser panes are on macOS only. Here every link opens in your web browser.";
+  if (!layout()?.link_handlers?.includes("browser-links")) return "This layout doesn't use these lists: every link opens in your web browser. Add \"browser-links\" to the layout's link_handlers to use them.";
+}
 
 /** Sets one field; a default is left out of the file, and so is an empty object. */
 export function setLink(person, key, value) {
@@ -123,7 +129,7 @@ export const linksPage = {
     ];
     return v_flex().w_full().gap(14)
       .child(this.group(t, "Links from terminals", rows,
-        window()?.platform === "macos" ? undefined : "Browser panes are on macOS only. Here every link opens in your web browser."))
+        linksOff()))
       .child(h_flex().w_full().gap(12).items_start().flex_wrap()
         .child(this.linkList(t, "inside", links.inside))
         .child(this.linkList(t, "outside", links.outside)))
