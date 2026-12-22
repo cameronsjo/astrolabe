@@ -13,7 +13,17 @@ case "$1 $2" in
 JSON
     ;;
   "desk status")
-    printf '{"name":"%s","state":"waiting","lines":["step 1 of 2: staged"]}\n' "$3"
+    # The three answers the script detail draws, in the shapes forgectl really prints
+    # (tests/fixtures/forgectl-desk). ui-smoke writes which one beside this file.
+    mode=$(cat "$(dirname "$0")/forgectl-mode" 2>/dev/null || echo ok)
+    case "$mode $*" in
+      old*--script*) echo '{"error":"unknown flag: --script","code":"usage_error","path":""}' >&2; exit 2 ;;
+      gone*) echo '{"error":"desk status: no item named '"$3"'; forgectl desk status lists every item","code":"failed","path":""}' >&2; exit 1 ;;
+    esac
+    sha=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    item='"item":{"name":"'$3'","kind":"script","state":"waiting","what":"Rotate the staging keys","why":"The old keys expire on Friday","sha256":"'$sha'"}'
+    if [ "$mode" = old ]; then printf '{%s}\n' "$item"; exit 0; fi
+    printf '{%s,"staged":{"folder":"/home/me/infra","terminal":"","pane":""},"hash_matches":true,"script_sha256":"%s","script_utf8":true,"script_hidden_runes":0,"output":null,"script":"#!/bin/bash\\nset -euo pipefail\\nrotate-keys --env staging\\n"}\n' "$item" "$sha"
     ;;
   *) echo "forgectl (ui-smoke stand-in): unknown command: $*" >&2; exit 2 ;;
 esac

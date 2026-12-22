@@ -205,6 +205,17 @@ step approve-card - click 337 255                                              #
 "$sandbox" key Escape >/dev/null 2>&1 || true                                   # the card is not an overlay
 close_overlays
 close_overlays
+# The script detail, opened as a person does: Read and run on the panel's Script row. The stand-in
+# forgectl answers as this file says: a script, a forgectl too old to send it, or a missing item.
+for script in ok:script-detail old:script-old-forgectl gone:script-gone; do
+  echo "${script%%:*}" >"$root/bin/forgectl-mode"
+  sleep 1  # the panel ignores an open within 400 ms of its last close (REOPEN_MS)
+  setup astrolabe-asks.open
+  sleep "$settle"
+  step "${script#*:}" - click 829 550
+  close_overlays
+done
+rm -f "$root/bin/forgectl-mode"
 # Review items (docs/fork/review-items.md): a stand-in in beta names a folder of items, and the
 # panel lists them under Approval, Taste and Hands, a blocking plan on top.
 review=$beta/.review
