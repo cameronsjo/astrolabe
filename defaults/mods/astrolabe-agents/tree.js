@@ -427,7 +427,7 @@ export function spacelessProjects(shown, spaces, panes, homeDir) {
 // → [{ id, title, status, harness, where, inTerminal, click }]
 export const CHATS_MAX = 12;
 const CHAT_STATUS = { starting: "working", working: "working", blocked: "blocked", done: "done", idle: "idle" };
-const HARNESS_NAMES = { "claude-code": "Claude Code", pi: "Pi" };
+const HARNESS_NAMES = { "claude-code": "Claude Code", pi: "Pi", codex: "Codex", acp: "ACP" };
 // One line with no control, format (bidi, zero-width, tag) or filler characters, cut to `max`.
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u180e\u3164\uffa0\u2028\u2029\u{e0000}-\u{e007f}]/gu;
 export function chatText(v, max = 80) {
