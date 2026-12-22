@@ -118,6 +118,8 @@ test("astrolabe-asks: what is blocking comes first, and what can wait folds into
   // Two weeks to the minute still counts; a row with no time never folds for its age.
   expect(R.countRows([ask(1, "soon", 14)], now)).toBe(1);
   expect(R.countRows([{ ...ask(1, "soon", 1), at: "" }], now)).toBe(1);
+  // A PR row's time is the last sweep, so an old sweep never folds the PRs it found.
+  expect(R.arrange(R.asksFrom([pr(1, { at: ago(15) })]), now)).toMatchObject({ yours: [{ kind: "pr" }], later: [] });
   expect(R.arrange(undefined, now)).toEqual({ blocking: [], yours: [], later: [] });
   expect(R.inboxLine(4, 1)).toBe("1 blocking · 3 for you");
   expect(R.inboxLine(2, 2)).toBe("2 blocking");
