@@ -592,7 +592,9 @@ export default class Agents extends View {
     const batchMenu = (tab, pane = null) => {
       // Only picks with a row in sight: a fold or the other view can hide one, and Close ends agents.
       const batch = isPicked(tab) ? picks.filter((id) => pickOrder.includes(id)) : [tab];
-      openOverlay({ mod: "astrolabe-tab-batch", kind: "popup", width: 250, height: BATCH_MENU_H, props: { part: "menu", tabs: batch, pane } });
+      // One tab's menu says the name its row reads, which can be its agent's rather than the tab's.
+      const name = batch.length === 1 ? this.names.get(batch[0])?.text ?? null : null;
+      openOverlay({ mod: "astrolabe-tab-batch", kind: "popup", width: 280, height: BATCH_MENU_H, props: { part: "menu", tabs: batch, pane, name } });
     };
     // A row's name, or the field that edits it. Presses in the field stay there: the row opens nothing.
     this.names.clear();

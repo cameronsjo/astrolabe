@@ -1,6 +1,6 @@
 // FORK(tab-batch): act on several sidebar rows at once (Cameron, 2026-12-18). The sidebar
 // (astrolabe-agents) picks rows with ⌘-click and ⇧-click; a row stands for its tab. Right-click
-// opens this mod as a popup menu (props { part: "menu", tabs, pane }; `pane`: the pane menu of a lone
+// opens this mod as a popup menu (props { part: "menu", tabs, pane, name }; `pane`: the pane menu of a lone
 // agent's row, for "Pane actions…"). "Move to space" lists the spaces in the same popup; "Move to new
 // space…" opens this mod again as a dialog (props { part: "move", tabs }). Both move the whole tabs,
 // panes and running agents with them, to a space on the same machine (tab.move_to_space). Rename
@@ -161,6 +161,7 @@ export default class TabBatch extends View {
     this.handle = cx.focus_handle();
     this.busy = false;
     this.pane = p.pane && typeof p.pane === "object" ? p.pane : null;
+    this.name = typeof p.name === "string" && p.name ? p.name : null; // what a lone tab's row reads
     // The menu's row, or the dialog's: 0 is New space, then each target space.
     this.at = 0;
     this.scroll = ScrollHandle.new?.() ?? null; // the list of spaces can be longer than the popup
@@ -347,7 +348,7 @@ export default class TabBatch extends View {
       })
       // One tab says its name, so the menu shows which row it is for.
       .when(!this.listing || !batch.length, (el) => el.child(h_flex().px(8).pt(4).pb(4).gap(4).text_color(t.dim)
-        .when(batch.length === 1, (h) => h.child(div().min_w(0).truncate().font_medium().text_color(t.muted).child(batch[0].name)))
+        .when(batch.length === 1, (h) => h.child(div().min_w(0).truncate().font_medium().text_color(t.muted).child(this.name ?? batch[0].name)))
         .child(div().flex_none().child(!batch.length ? "Those tabs have closed." : batch.length === 1 ? `· ${batch[0].agents ? plural(batch[0].agents, "agent") : "no agents"}` : countText(batch)))))
       .child(v_flex().id("tab-batch-items").min_h(0).max_h(MENU_LIST_H).overflow_y_scroll().when(Boolean(this.scroll), (el) => el.track_scroll(this.scroll)).children(list.map((it, i) => {
         const hot = it.act === "close" && armed;

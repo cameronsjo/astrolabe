@@ -4395,7 +4395,7 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect([...main.matchAll(/\bsetShared\(\s*([^,]+),/g)].map((m) => m[1].trim()).sort()).toEqual(['"fork.updated"', '"sidebar.collapsed"', '"space.colors"', "PICKS_KEY", "key"]);
   expect(main).toContain('const widthKey = () => JSON.stringify(["sidebar.width", shared("layout")]);');
   // The overlays: the picked tabs' menu (FORK(tab-batch)), sheet-side's space menu, the layout's pane menu, and astrolabe-projects' remove menu on a spaceless project's right-click (CAM-2610, herdr-app#235).
-  expect([...main.matchAll(/\bopenOverlay\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['{ mod: "astrolabe-tab-batch", kind: "popup", width: 250, height: BATCH_MENU_H, props: { part: "menu", tabs: batch, pane } }', '{ kind: "popup", ...paneMenu(a', '{ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }', '{ mod: "astrolabe-projects", kind: "popup", width: 200, height: 84, props: { part: "project-menu", name: q.name } }']);
+  expect([...main.matchAll(/\bopenOverlay\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['{ mod: "astrolabe-tab-batch", kind: "popup", width: 280, height: BATCH_MENU_H, props: { part: "menu", tabs: batch, pane, name } }', '{ kind: "popup", ...paneMenu(a', '{ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }', '{ mod: "astrolabe-projects", kind: "popup", width: 200, height: 84, props: { part: "project-menu", name: q.name } }']);
   // fork.js keeps exactly its imports: one native name, approvalCard, called with an id only.
   // FORK(review-items): agents and layout for the review items' group, which opens a file in the
   // Doc pane and focuses a terminal.
@@ -7573,7 +7573,7 @@ test("astrolabe-agents: ⌘/⇧-click picks rows without opening them, a picked 
   expect([checks("line-tab-tA"), checks("ag-c1"), checks("ag-d1")]).toEqual([1, 0, 0]);
   // A picked agent row opens the picks' menu; an unpicked one that shares its tab keeps its pane menu.
   at(again.nodes, "ag-o1").handlers.on_mouse_down({}, cx);
-  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-tab-batch", kind: "popup", width: 250, height: 460, props: { part: "menu", tabs: ["tA", "tE", "tP", "tO"], pane: null } });
+  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-tab-batch", kind: "popup", width: 280, height: 460, props: { part: "menu", tabs: ["tA", "tE", "tP", "tO"], pane: null, name: null } });
   // An agent alone in its tab stands for the tab: the tab's menu, with its pane's menu one item away.
   at(again.nodes, "ag-d1").handlers.on_mouse_down({}, cx);
   expect(scene.overlays.at(-1)).toMatchObject({ mod: "astrolabe-tab-batch", props: { part: "menu", tabs: ["tB"], pane: { mod: "astrolabe-menu", props: { tab: "pane", target: { pane: "p-d1", terminal: "d1" } } } } });
@@ -7581,7 +7581,7 @@ test("astrolabe-agents: ⌘/⇧-click picks rows without opening them, a picked 
   scene.written["astrolabe.picked"] = ["tA"];
   again = scene.redraw();
   at(again.nodes, "grp-tO").handlers.on_mouse_down({}, cx);
-  expect((scene.overlays.at(-1) as any).props).toEqual({ part: "menu", tabs: ["tO"], pane: null });
+  expect((scene.overlays.at(-1) as any).props).toEqual({ part: "menu", tabs: ["tO"], pane: null, name: "Queue" });
   at(again.nodes, "ag-o1").handlers.on_mouse_down({}, cx);
   expect((scene.overlays.at(-1) as any).mod).toBe("astrolabe-menu");
   // A plain click clears the picks and opens the row, as before.
