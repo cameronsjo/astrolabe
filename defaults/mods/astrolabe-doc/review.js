@@ -276,8 +276,9 @@ export class Review {
       try {
         await reviewAnswer(this.dir, this.id, "response", fields, { waiting: isWaiting(terminals(), this.dir), sha: this.sha });
         this.state = "answered"; this.choice = choice; this.sent = notes.length; this.showing = false;
-        // With the quotes' own line breaks, which say where a list or heading mark stood.
-        this.remember(cx, { choice, notes: notes.map(({ quote, text }) => (quote ? { quote, text } : { text })) });
+        // With the quotes' own line breaks, which say where a list or heading mark stood. A
+        // long one is cut with no "…", so it still reads as there.
+        this.remember(cx, { choice, notes: notes.map(({ quote, text }) => (quote ? { quote: quote.slice(0, 1000), text } : { text })) });
         for (const n of notes) this.dropped.add(noteKey(n));
         this.notes = []; this.pin = null; this.view.selection = null;
         if (this.input.value() === typed) this.input.set_value(""); // words typed while it was sent stay

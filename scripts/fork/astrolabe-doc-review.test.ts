@@ -402,10 +402,12 @@ test("doc versions: a quote from Source with its marks still reads as there", as
   const text = "# Plan\n\n## Steps\n\n- add retry\n- log it\n\n| Do | How |\n|---|---|\n| a | b |\n\nEnd.\n";
   const p = await open({ text, disk });
   for (const quote of ["- add retry\n- log it", "## Steps\n\n- add retry", "| Do | How |\n|---|---|\n| a | b |"]) { p.type("x", quote); p.review.add(p.cx); }
+  p.type("x", text + "z".repeat(5000)); p.review.add(p.cx);
   await p.press("doc-review-back");
+  expect(JSON.parse(disk.text).dirs[0].reads[0].notes.at(-1).quote.length).toBe(1000);
   expect(p.world.sent[0][3].notes[0].quote).toBe("- add retry - log it"); // one line in the answer
   const next = await open({ id: "plan-2", text: text.replace("End.", "The end."), disk });
-  expect(next.review.fates).toEqual(["still there", "still there", "still there"]);
+  expect(next.review.fates.slice(0, 3)).toEqual(["still there", "still there", "still there"]);
 });
 
 test("doc versions: a quote is found again past the markdown that doesn't draw", () => {
