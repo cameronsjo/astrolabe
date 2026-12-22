@@ -284,6 +284,8 @@ close_overlays
 for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"extra $i\"]}"; done
 step tab-overflow
 step settings app.settings
+# FORK(browser-links): Settings > Browser, where web links from terminals open.
+step settings-browser app.settings '{"section":"browser"}'
 # Settings is a window, which a bare overlay.close leaves open; it covered later shots.
 app "do" overlay.close '{"id":"settings"}' >/dev/null 2>&1 || true
 close_overlays
