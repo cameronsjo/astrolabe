@@ -145,6 +145,30 @@ async function loadDocClass(overrides: {
   return { view, cx, settle, store };
 }
 
+test("a highlight outlives a click into the comment box or Copy, until its ✕", async () => {
+  const sent: string[][] = [];
+  const { view, cx, settle } = await loadDocClass({ props: { file: "/r/a.md", agent: "t1" }, readTextFile: async () => "one two three", hc: async (args) => { sent.push(args); return { code: 0, stdout: "", stderr: "" }; }, agents: () => [{ address: "t1", name: "Pi", status: "idle" }] });
+  view.init({}, cx); await settle();
+  Object.assign(view, { view: { slice: (a: number, b: number) => "one two three".slice(a, b) } });
+  view.selected({ text: "two", range: { start: 4, end: 7 } }, cx);
+  // Any press outside the text ends its selection: the pane hears null.
+  view.selected(null, cx);
+  expect(view.selection).toEqual({ text: "two", range: { start: 4, end: 7 } });
+  expect(view.copySource()).toEqual({ markdown: "two", part: true });
+  // Another highlight takes its place, and the comment quotes that one, then lets it go.
+  view.selected({ text: "three", range: { start: 8, end: 13 } }, cx);
+  view.selected(null, cx);
+  view.comment.set_value("why?");
+  view.send(cx); await settle();
+  expect(sent[0]?.at(-1)).toContain("> three\n\nwhy?");
+  expect(view.selection).toBeNull();
+  // A review holds the words itself, so there the text's own selection still ends.
+  const held: unknown[] = [];
+  view.review = { holds: () => true, selected: (s: unknown) => held.push(s) };
+  view.selected({ text: "one", range: { start: 0, end: 3 } }, cx); view.selected(null, cx);
+  expect([view.selection, held.length]).toEqual([null, 2]);
+});
+
 describe("EPUB extractor: EPUB3 nav, EPUB2 NCX, spine fallbacks, and XHTML-to-Markdown", () => {
   test("parses EPUB3 <nav epub:type='toc'> metadata and converts rich XHTML to sanitized GFM", async () => {
     const dir = makeTmpDir();

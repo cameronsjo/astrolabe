@@ -17,7 +17,7 @@ import {
 } from "./doc.js";
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { toHtml } from "./html.js";
-import { byteLength, reviewItemOf, sourceText, wholeText } from "./plan.js";
+import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
 import { Review } from "./review.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
@@ -1325,10 +1325,29 @@ export default class Doc extends View {
       .bg(t.background).children(this.navRows(t));
   }
 
+  // The highlight stays until another is picked or its ✕ is pressed: any press outside the text, the
+  // comment box and Copy included, ends the text's own selection. A review holds its words itself.
+  selected(s, cx) {
+    const held = this.review?.holds(this.file);
+    if (s?.text) this.selection = s; else if (held) this.selection = null;
+    if (held) this.review.selected(s);
+    cx.notify();
+  }
+
+  // The comment box's label, with the highlighted words it will quote and a ✕ to let them go.
+  footLabel(t, label) {
+    const text = this.selection ? this.selection.text.replace(/\s+/g, " ") : "";
+    const line = div().id("doc-comment-on").min_w(0).text_size(TEXT.meta).text_color(t.dim).truncate();
+    if (!text) return line.child(label);
+    return h_flex().gap(4).items_center().child(line.child(`${label} · on “${cut(text, 60)}${cut(text, 60) === text ? "" : "…"}”`))
+      .child(div().id("doc-comment-off").flex_none().px(4).rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.dim).cursor_pointer().tooltip("Clear the highlight")
+        .hover(liftText(t)).active(sink).on_click((_e, cx) => { this.selection = null; cx.notify(); }).child("✕"));
+  }
+
   reader(t) {
     let view = TextView.markdown("doc-text", this.view).scrollable(true).selectable(true).size_full()
       .on_link_click((url, cx) => this.followLink(url, cx))
-      .on_selection_change((s, cx) => { this.selection = s && s.text ? s : null; if (this.review?.holds(this.file)) this.review.selected(s); cx.notify(); });
+      .on_selection_change((s, cx) => this.selected(s, cx));
     if (this.untrusted) view = view.raw_html(false);
     if (isEpub(this.file) || isPdf(this.file)) view = view.raw_html(false);
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
@@ -1362,8 +1381,7 @@ export default class Doc extends View {
     if (this.layout === "narrow") return this.narrowFoot(t, agent, refusal, plan, label);
     const foot = h_flex().id("doc-foot").flex_none().gap(10).items_end().pt(12).mx(32).mb(16).border_t(1).border_color(t.border)
       .child(v_flex().flex_1().min_w(0).gap(4)
-        .child(div().text_size(TEXT.meta).text_color(t.dim).truncate()
-          .child(this.selection ? `${label} · on "${this.selection.text.replace(/\s+/g, " ").slice(0, 60)}"` : label))
+        .child(this.footLabel(t, label))
         .child(h_flex().h(36).px(10).items_center().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.surface)
           .child(Input.new(this.comment).flex_1().text_size(TEXT.body).text_color(t.foreground))))
       .when(plan && Boolean(agent), (el) => el.child(this.button(t, "doc-approve", "Approve plan", false, !refusal && !this.sending, (cx) => this.approve(cx))))
@@ -1381,8 +1399,7 @@ export default class Doc extends View {
       .when(ok, (el) => el.cursor_pointer().hover(dim).active(dimMore).on_click((_e, cx) => this.send(cx)))
       .child("↑");
     return v_flex().id("doc-foot").flex_none().gap(8).pt(12).px(12).pb(12).border_t(1).border_color(t.border)
-      .when(Boolean(this.selection), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).truncate()
-        .child(`${label} · on "${this.selection.text.replace(/\s+/g, " ").slice(0, 60)}"`)))
+      .when(Boolean(this.selection), (el) => el.child(this.footLabel(t, label)))
       .child(h_flex().gap(8).items_center()
         .child(h_flex().flex_1().min_w(0).h(36).px(10).items_center().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.surface)
           .tooltip(label).child(Input.new(this.comment).flex_1().text_size(TEXT.body).text_color(t.foreground)))

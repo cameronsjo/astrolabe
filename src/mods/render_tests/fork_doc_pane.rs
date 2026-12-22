@@ -176,6 +176,18 @@ fn the_doc_pane_folds_its_rail_and_row_when_narrow(cx: &mut TestAppContext) {
     assert!(!tree.contains(":open[Bool(true)]"), "no menu opens by itself: {tree}");
 }
 
+/// The comment box names the highlighted words it will quote, with a ✕ to let them go, at every
+/// width; with nothing highlighted there is no ✕.
+#[gpui::test]
+fn the_doc_pane_names_the_highlight_a_comment_quotes(cx: &mut TestAppContext) {
+    for layout in ["narrow", "medium", "wide"] {
+        let none = doc(cx, "t2", &format!("this.layout = '{layout}';"));
+        assert!(!none.contains("doc-comment-off"), "{layout}: {none}");
+        let tree = doc(cx, "t2", &format!("this.layout = '{layout}'; this.selected({{ text: 'the refresh\\nrace', range: {{ start: 4, end: 20 }} }}, cx); this.selected(null, cx);"));
+        assert!(tree.contains("· on “the refresh race”") && tree.contains("doc-comment-off"), "{layout}: {tree}");
+    }
+}
+
 /// Narrow keeps Unsaved as a dot on the switcher, not a word in the row.
 #[gpui::test]
 fn the_doc_pane_marks_unsaved_with_a_dot_when_narrow(cx: &mut TestAppContext) {
