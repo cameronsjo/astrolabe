@@ -679,8 +679,9 @@ downloads; `Cookie`, `Set-Cookie`, `Authorization` and
 the page is allowed, so it still reads the page's non-HttpOnly cookies
 (`document.cookie`), and `Page.navigate` takes the pane to any http or
 https site. Page-scoped emulation is allowed (`Emulation.setDeviceMetricsOverride`,
-`setUserAgentOverride`, touch, media, locale, timezone): agent-browser 0.39.1's
-`set viewport 390 844` and `set device "iPhone 16 Pro"` work. Both also ask
+`setUserAgentOverride`, touch, media, locale, timezone): agent-browser 0.39.1–0.45.1
+(`DOM.getContentQuads` and `DOM.getNodeForLocation` are translated for WebKit;
+`set viewport 390 844` and `set device "iPhone 16 Pro"` work). Both also ask
 for `Browser.getWindowForTarget` (the native window's bounds), which stays
 refused; agent-browser carries on without it. (0.39.1 has no "iPhone 15 Pro"
 device; it says so itself.) The proxy refuses any upgrade with an `Origin` header or a
@@ -723,7 +724,8 @@ alive. Turning access off ends the connection at once.
 agent-browser hides a provider's error text (`Plugin 'herdr' returned
 success=false`); `agent-browser plugin run herdr herdr.check` says why
 (for example `agent access is off for b1: ask the person to turn on agent
-access for b1`). Terminals started before this build, or by `hc run`, don't
+access for b1`), and warns if a newer `agent-browser` version than the
+tested `0.45.1` is installed. Terminals started before this build, or by `hc run`, don't
 have the environment; `AGENT_BROWSER_PROVIDER=` opts a terminal out.
 agent-browser's daemon reads the provider's environment once, when its
 session starts, so to pick another browser run
