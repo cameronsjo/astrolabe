@@ -535,12 +535,85 @@ test.skipIf(skip)("red CI installs nothing", () => {
   expect(existsSync(daily)).toBe(false);
 });
 
-test.skipIf(skip)("while Astrolabe runs, its app is not downloaded", () => {
+test.skipIf(skip)("while Astrolabe runs and the idle time is unknown, its app is not downloaded", () => {
+  stub("ioreg", "exit 1");
   const r = run(["check"], { STUB_RUNNING: "1" });
   expect(r.out).toContain("Astrolabe is running");
   // The relay is not the app: it may still come down (see the relay tests).
   expect(read(join(home, "gh.log"))).not.toContain("-p herdr-browser-webkit.zip");
   expect(existsSync(join(state, "installed"))).toBe(false);
+});
+
+// ioreg reports each value in turn (the last one repeats): seconds of no input.
+function idle(...secs: number[]) {
+  writeFileSync(join(home, "idle"), secs.join("\n") + "\n");
+  stub("ioreg", `f="$HOME/idle"; s=$(head -1 "$f"); [ "$(wc -l < "$f")" -le 1 ] || { tail -n +2 "$f" > "$f.n"; /bin/mv -f "$f.n" "$f"; }
+printf '    | |   "HIDIdleTime" = %s\\n' "\${s}000000000"`);
+}
+const asset = "-p herdr-browser-webkit.zip";
+
+test.skipIf(skip)("an idle Mac restarts a running Astrolabe to install the release", () => {
+  idle(600);
+  const r = run(["check"], { STUB_RUNNING: "1" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("has been idle 600s, so it restarts to install it");
+  expect(notified()).toContain(`to quit -e end ignoring -e end run ${daily}`);
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+  expect(read(join(state, "built")).trim()).toBe(SHA);
+  expect(read(join(state, "staged/sha")).trim()).toBe(SHA);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+});
+
+test.skipIf(skip)("a Mac in use is left alone, with nothing downloaded and one notification", () => {
+  idle(30);
+  const r = run(["check"], { STUB_RUNNING: "1" });
+  expect(r.out).toContain("so it waits (in use: idle 30s of the 300s it waits for)");
+  expect(read(join(home, "gh.log"))).not.toContain(asset);
+  expect(notified()).toContain("installs once the Mac is idle 5 min");
+  const before = notified();
+  run(["check"], { STUB_RUNNING: "1" });
+  expect(notified()).toBe(before);
+  expect(notified()).not.toContain("to quit -e");
+});
+
+test.skipIf(skip)("someone back at the Mac during the download keeps the app open", () => {
+  idle(600, 2);
+  const r = run(["check"], { STUB_RUNNING: "1" });
+  expect(read(join(home, "gh.log"))).toContain(asset);
+  expect(r.out).toContain("so it waits (in use: idle 2s");
+  expect(notified()).not.toContain("to quit -e");
+  expect(existsSync(join(state, "installed"))).toBe(false);
+});
+
+test.skipIf(skip)("an unverified release never quits a running Astrolabe", () => {
+  idle(600);
+  const zip = join(fixtures, "assets/herdr-browser-webkit.zip");
+  const b = readFileSync(zip); b[b.length - 1] ^= 1; writeFileSync(zip, b);
+  const r = run(["check"], { STUB_RUNNING: "1" });
+  expect(r.out).toContain("did not verify");
+  expect(notified()).not.toContain("to quit -e");
+});
+
+test.skipIf(skip)("a build that is not notarized is refused, and the app restarts only once for it", () => {
+  idle(600);
+  const env = { STUB_RUNNING: "1", STUB_SIGN: "unnotarized" };
+  const first = run(["check"], env);
+  expect(first.out).toContain("so it restarts to install it");
+  expect(existsSync(join(state, "installed"))).toBe(false);
+  expect(existsSync(join(state, "built"))).toBe(false);
+  expect(read(join(home, "codesign.log"))).not.toContain("--sign");
+  rmSync(join(home, "quit"));  // it opened again: running
+  const second = run(["check"], env);
+  expect(second.out).toContain("so it waits (already restarted once for this build)");
+});
+
+test.skipIf(skip)("no-auto-apply waits for a quit in download-only mode too", () => {
+  idle(600);
+  writeFileSync(join(state, "no-auto-apply"), "");
+  const r = run(["check"], { STUB_RUNNING: "1" });
+  expect(r.out).toContain("auto-apply is off");
+  expect(notified()).toContain("installs at the first check after you quit Astrolabe");
+  expect(notified()).not.toContain("to quit -e");
 });
 
 // apply in download-only mode: quit, check, reopen.

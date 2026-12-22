@@ -135,7 +135,7 @@ agents keep running in `herdr-core`. An app that does not quit within 30
 seconds is left alone until the next check. It restarts the app at most once
 per build, so a build it holds back doesn't restart it again. To go back to waiting for you to
 quit it, `touch ~/.local/share/herdr-fork/no-auto-apply`; `status` says which
-is in effect. Download-only mode (below) never restarts it.
+is in effect. Download-only mode (below) does the same.
 
 The agent updates its own copy only from a commit that passed the CI check,
 right after checking it out and before any download or build. So when the
@@ -176,9 +176,10 @@ installed on `spctl`'s notarization result, with a log line saying so (the
 Signing paragraph under § Agents drive a page has the trade-off).
 Anything else is refused, logged, and notified once; a GitHub API that does
 not answer is logged and tried again at the next check. Like the main Mac,
-it installs only while Herdr Browser is not running; quit it and the next
-check installs, or run `apply` (below) to quit, install and reopen in one
-step.
+it installs into a running Herdr Browser once the Mac has been idle for 5
+minutes: it quits the app only after the download verified, and only if nobody
+came back meanwhile, then installs and opens it again. `apply` (below) does it
+right away.
 
 It does not update its own script on its own. A newer `daily-update` from a
 release is verified, staged and announced; `bash
