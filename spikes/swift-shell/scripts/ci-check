@@ -93,7 +93,7 @@ def compare(spike, gpui, state):
             argv = programs()[name]
             log = open(f"{bench.ROOT}/app.log", "w")
             if which == "swift":
-                app = subprocess.Popen([spike], env=spike_env(state, SPIKE_RUN=json.dumps(argv)), stdout=log, stderr=log)
+                app = subprocess.Popen([spike], env=spike_env(state, SPIKE_RUN=json.dumps(argv), SPIKE_PLAIN="1"), stdout=log, stderr=log)
                 time.sleep(5)
             else:
                 app = subprocess.Popen([gpui], env=bench.env(), stdin=subprocess.DEVNULL, stdout=log, stderr=log)
@@ -117,13 +117,13 @@ def table(result):
     s, rows = result["self_test"], result["compare"]
     f = lambda x: " / ".join(str(x.get(k, "–")) for k in ("p50", "p95", "max")) if x else "–"
     lines = ["### Swift shell spike (CAM-3350)", "", f"Display as the runner reports it: {s.get('display')}. herdr-core {s.get('core')}.", "",
-             "| Self-test | Frames/s | Main thread per frame, p50 / p95 / max ms | Other |", "|---|---:|---:|---|"]
+             "| Self-test | Frames/s | Main thread per frame, p50 / p95 / max ms | Of that, waiting for the screen | Other |", "|---|---:|---:|---:|---|"]
     t = s.get("typing", {})
-    lines.append(f"| Typing, 30 keys a second | – | {f(t.get('frame_main_ms'))} | key to echo {f(t.get('key_to_echo_ms'))} ms; key to frame {f(t.get('key_to_frame_ms'))} ms; {t.get('answered')} of {t.get('keys')} keys seen |")
+    lines.append(f"| Typing, 30 keys a second | – | {f(t.get('frame_main_ms'))} | {f(t.get('screen_wait_ms'))} | key to echo {f(t.get('key_to_echo_ms'))} ms; key to frame {f(t.get('key_to_frame_ms'))} ms; {t.get('answered')} of {t.get('keys')} keys seen |")
     for key, name in (("scroll", "Scrolling by the pixel"), ("flood", "40 MB flood"), ("resize", "Window resize")):
         r = s.get(key, {})
         more = f"{r.get('mb_per_s')} MB/s" if key == "flood" else f"{r.get('window_sizes')} window sizes, {r.get('grid_sizes')} grid sizes" if key == "resize" else ""
-        lines.append(f"| {name} | {r.get('frames_per_s')} | {f(r.get('frame_main_ms'))} | main thread {r.get('main_ms_per_s')} ms/s; frame gap {f(r.get('presented_gap_ms'))} ms {more} |")
+        lines.append(f"| {name} | {r.get('frames_per_s')} | {f(r.get('frame_main_ms'))} | {f(r.get('screen_wait_ms'))} | main thread {r.get('main_ms_per_s')} ms/s; frame gap {f(r.get('presented_gap_ms'))} ms {more} |")
     lines += ["", "| SwiftUI transcript while a reply streams | Main thread ms/s | ms per delta | Gap between refreshes, p50 / p95 / max ms |", "|---|---:|---:|---:|"]
     for name, r in s.get("chat_stream", {}).items():
         lines.append(f"| {name} | {r['main_ms_per_s']} | {r['main_ms_per_delta']} | {f(r['refresh_gap_ms'])} |")
@@ -131,7 +131,7 @@ def table(result):
               f"| Same program, {SECONDS} s | App | CPU % | App user ms/s | App system ms/s | Memory MB | Wakeups/s |", "|---|---|---:|---:|---:|---:|---:|"]
     for r in rows:
         lines.append(f"| {r['scenario']} | {r['which']} | {r.get('app_cpu')} | {r.get('app_user_ms')} | {r.get('app_system_ms')} | {r.get('app_mb')} | {r.get('wakeups')} |")
-    lines += ["", f"Window: Swift with its sidebar and chat open; GPUI in its bare `terminals` layout. {result.get('sizes', '')}"]
+    lines += ["", f"Both show one terminal and nothing else, in a 1024 by 674 window. The self-test's window: {s.get('window')}."]
     return "\n".join(lines) + "\n"
 
 
@@ -185,6 +185,7 @@ def main():
     s = result["self_test"]
     # What the spike claims to do, checked; the numbers are for a person to read.
     wrong = [text for ok, text in [
+        (s.get("window", {}).get("height", 0) > 600, f"the window opened too small: {s.get('window')}"),
         ("problem" not in s, f"the self-test stopped: {s.get('problem')}"),
         ("refused" in result["refused"], "the relay did not refuse a program at another path"),
         (s.get("relay", {}).get("reply") is True, "no reply came through the relay"),

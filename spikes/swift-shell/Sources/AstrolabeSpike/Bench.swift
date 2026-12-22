@@ -30,6 +30,7 @@ final class Bench {
         await sleep(1.5)
         openChat()
         await sleep(1)
+        results["window"] = ["width": shell.window.frame.width, "height": shell.window.frame.height, "cols": grid.terminal?.cols ?? 0, "rows": grid.terminal?.rows ?? 0]
         picture("01-window")
 
         await typing()
@@ -92,7 +93,7 @@ final class Bench {
         let log = end()
         results["typing"] = [
             "keys": 150, "answered": log.keyMs.count, "key_to_echo_ms": spread(log.echoMs), "key_to_frame_ms": spread(log.keyMs),
-            "frame_main_ms": spread(log.mainMs),
+            "frame_main_ms": spread(log.mainMs), "screen_wait_ms": spread(log.waitMs),
         ]
         type("\u{04}")
         press("\u{03}", code: 8)
@@ -232,7 +233,7 @@ final class Bench {
     private func report(_ log: FrameLog, took: Double, cpu: Double) -> [String: Any] {
         var r: [String: Any] = [
             "frames": log.starts.count, "frames_per_s": round2(Double(log.starts.count) / took), "frame_main_ms": spread(log.mainMs),
-            "main_ms_per_s": round2(cpu * 1000 / took),
+            "screen_wait_ms": spread(log.waitMs), "main_ms_per_s": round2(cpu * 1000 / took),
         ]
         if log.presented.count > 1 { r["presented_gap_ms"] = spread(zip(log.presented.dropFirst(), log.presented).map { ($0 - $1) * 1000 }) }
         return r

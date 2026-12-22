@@ -51,11 +51,15 @@ final class ShellWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             pane.leadingAnchor.constraint(equalTo: guide.leadingAnchor), pane.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
             note.centerXAnchor.constraint(equalTo: pane.centerXAnchor), note.bottomAnchor.constraint(equalTo: pane.bottomAnchor, constant: -16),
         ])
-        let side = NSSplitViewItem(sidebarWithViewController: NSHostingController(rootView: Sidebar(model: model)))
+        // SwiftUI's ideal height would otherwise shrink the window to a strip.
+        let sidebar = NSHostingController(rootView: Sidebar(model: model))
+        let transcript = NSHostingController(rootView: ChatPane(model: model))
+        (sidebar.sizingOptions, transcript.sizingOptions) = ([], [])
+        let side = NSSplitViewItem(sidebarWithViewController: sidebar)
         (side.minimumThickness, side.maximumThickness) = (200, 340)
         let middle = NSSplitViewItem(viewController: center)
         middle.minimumThickness = 320
-        let chat = NSSplitViewItem(inspectorWithViewController: NSHostingController(rootView: ChatPane(model: model)))
+        let chat = NSSplitViewItem(inspectorWithViewController: transcript)
         (chat.minimumThickness, chat.maximumThickness) = (300, 560)
         [side, middle, chat].forEach(split.addSplitViewItem)
 
@@ -68,9 +72,15 @@ final class ShellWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         bar.displayMode = .iconOnly
         window.toolbar = bar
         window.appearance = NSAppearance(named: .darkAqua)
+        window.contentMinSize = NSSize(width: 640, height: 320)
         window.setContentSize(NSSize(width: 1280, height: 820))
+        // SPIKE_PLAIN: one terminal in a 1024 by 674 window, as the shipped app opens it, to compare the two.
+        if env["SPIKE_PLAIN"] != nil {
+            (side.isCollapsed, chat.isCollapsed) = (true, true)
+            window.setFrame(NSRect(x: 0, y: 0, width: 1024, height: 674), display: false)
+        }
         window.center()
-        if env["SPIKE_BENCH"] == nil { window.setFrameAutosaveName("spike") }
+        if env["SPIKE_BENCH"] == nil, env["SPIKE_PLAIN"] == nil { window.setFrameAutosaveName("spike") }
         window.delegate = self
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()

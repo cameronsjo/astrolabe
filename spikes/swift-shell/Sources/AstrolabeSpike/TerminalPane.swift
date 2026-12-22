@@ -16,7 +16,9 @@ func now() -> Double { CACurrentMediaTime() }
 /// What the bench reads. Costs an append a frame.
 struct FrameLog {
     var starts: [Double] = []
+    /// The main thread's time in a frame, and the part of it spent waiting for the screen's next buffer.
     var mainMs: [Double] = []
+    var waitMs: [Double] = []
     var presented: [Double] = []
     /// Key pressed to: its echo reaching the engine, the frame holding it handed to the GPU.
     var echoMs: [Double] = []
@@ -249,7 +251,13 @@ final class GridView: NSView, @preconcurrency NSTextInputClient {
             switch item {
             case .data(let bytes):
                 // On the reader thread: the main thread never parses output.
-                let answer = terminal.write(bytes)
+                // In pieces, so a frame never waits for a whole read to be parsed.
+                var answer = Data()
+                var rest = bytes[...]
+                while !rest.isEmpty {
+                    answer += terminal.write(Data(rest.prefix(16 * 1024)))
+                    rest = rest.dropFirst(16 * 1024)
+                }
                 echo.arrived(bytes.count)
                 if let channel = ready.value {
                     core.credit(channel, bytes.count)
@@ -302,7 +310,9 @@ final class GridView: NSView, @preconcurrency NSTextInputClient {
         terminal.scroll(toRow: row)
         let screen = terminal.screen()
         metal.presentsWithTransaction = withTransaction
+        let asked = now()
         guard let drawable = metal.nextDrawable() else { return }
+        let waited = now() - asked
         let keys = echoed != nil ? waitingKeys : []
         if echoed != nil { waitingKeys = [] }
         let logging = recording
@@ -326,6 +336,7 @@ final class GridView: NSView, @preconcurrency NSTextInputClient {
         if logging {
             log.starts.append(began)
             log.mainMs.append((lastDraw - began) * 1000)
+            log.waitMs.append(waited * 1000)
             log.bytes += echo.drain()
             if let echoed { for key in keys { log.echoMs.append((echoed - key) * 1000) } }
             for key in keys { log.keyMs.append((lastDraw - key) * 1000) }
