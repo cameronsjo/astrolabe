@@ -1,0 +1,124 @@
+// FORK(astrolabe-doc): the Doc pane's layout: long names, more tabs than the row holds, Split's drawing side.
+// The app's Popover takes no styles and is as wide as its trigger, so a file name inside one shrinks
+// only when a box around the popover can. The stand-in elements here keep what each was given.
+import { test, expect } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { inlineTokens } from "./astrolabe-tokens-inline.ts";
+
+type El = { kind: string; key: string | null; calls: [string, any[]][]; kids: any[] };
+
+function el(kind: string, id: string | null = null): any {
+  const node: El = { kind, key: id, calls: [], kids: [] };
+  const proxy: any = new Proxy(node, {
+    get(_t, name: string) {
+      if (name in node) return (node as any)[name];
+      if (name === "toJSON" || name === "then") return undefined;
+      return (...args: any[]) => {
+        if (name === "id") node.key = args[0];
+        else if (name === "when") { if (args[0]) args[1](proxy); }
+        else if (name === "child" || name === "trigger" || name === "content") node.kids.push(args[0]);
+        else if (name === "children") node.kids.push(...args[0]);
+        else node.calls.push([name, args]);
+        return proxy;
+      };
+    },
+  });
+  return proxy;
+}
+
+const has = (n: El, name: string, ...args: any[]) => n.calls.some(([c, a]) => c === name && args.every((x, i) => a[i] === x));
+// The elements from `root` down to the first one with this id.
+function trail(root: any, id: string): El[] | null {
+  if (!root || typeof root !== "object") return null;
+  if (root.key === id) return [root];
+  for (const kid of root.kids ?? []) { const rest = trail(kid, id); if (rest) return [root, ...rest]; }
+  return null;
+}
+
+async function pane(tabs: string[], active: number, layout: string) {
+  const mods = new URL("../../defaults/mods/astrolabe-doc/", import.meta.url);
+  const source = inlineTokens(await readFile(new URL("main.js", mods), "utf8"))
+    .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
+  const revealed: number[] = [];
+  const env = {
+    View: class {}, div: () => el("div"), svg: () => el("svg"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"),
+    Popover: { new: (id: string) => el("Popover", id) }, Editor: { new: () => el("Editor") }, EditorState: {},
+    TextView: { markdown: (id: string) => el("TextView", id) }, Input: { new: () => el("Input") },
+    InputState: { new: () => ({ on() {} }) }, ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => { revealed.push(i); } }) },
+    props: () => ({}), home: () => "/h", agents: () => [], terminals: () => [], theme: () => ({}), settings: () => ({}), checking: () => true, run() {},
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    ...(await import(new URL("doc.js", mods).href)), ...(await import(new URL("epub.js", mods).href)),
+  };
+  const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
+  const view = new Doc();
+  view.init({}, { spawn() {}, notify() {}, timer: { every() {} } });
+  Object.assign(view, { tabs, active, file: tabs[active], text: "# A", view: "# A", heads: [], props: [], picking: false, layout });
+  return { view, revealed, head: () => view.header({}) };
+}
+
+const LONG = "/r/review_notes_3b7d20c4-8e15-4f6a-a2d9-6c01e5f8b394.md";
+
+test("astrolabe-doc: a long name shrinks inside its tab, so the close mark stays", async () => {
+  const { head } = await pane([LONG], 0, "wide");
+  const path = trail(head(), "doc-tab-open-0")!;
+  const pop = path.findIndex((n) => n.kind === "Popover");
+  const box = path[pop - 1];
+  expect(box.kind).toBe("div");
+  expect(has(box, "min_w", 0) && has(box, "flex_shrink", 1)).toBe(true);
+  expect(path[pop - 2].key).toBe("doc-tab-0");
+  // The close mark is the box's neighbor and keeps its size.
+  const close = trail(head(), "doc-tab-close-0")!;
+  expect(close.at(-2)!.key).toBe("doc-tab-0");
+  expect(has(close.at(-1)!, "flex_none")).toBe(true);
+});
+
+test("astrolabe-doc: narrow, a long name leaves room for the view menu and ⋯", async () => {
+  const { head } = await pane([LONG], 0, "narrow");
+  const row = head();
+  const path = trail(row, "doc-tab-switch")!;
+  const box = path[path.findIndex((n) => n.kind === "Popover") - 1];
+  expect(has(box, "min_w", 0) && has(box, "flex_shrink", 1)).toBe(true);
+  expect(row.kids).toContain(box);
+  expect(trail(row, "doc-mode")).not.toBeNull();
+  expect(trail(row, "doc-more")).not.toBeNull();
+});
+
+test("astrolabe-doc: the tab row scrolls, and the shown tab comes into view once per change", async () => {
+  const { view, revealed, head } = await pane(["/r/a.md", "/r/b.md", "/r/c.md"], 2, "wide");
+  const row = () => trail(head(), "doc-tabs")!.at(-1)!;
+  expect(has(row(), "overflow_x_scroll") && has(row(), "track_scroll", view.tabScroll)).toBe(true);
+  expect(revealed).toEqual([2]);
+  // A redraw alone leaves the person's own scroll where it is.
+  head();
+  expect(revealed).toEqual([2]);
+  view.active = 0; head();
+  view.tabs = ["/r/a.md", "/r/b.md"]; view.active = 1; head();
+  expect(revealed).toEqual([2, 0, 1]);
+  // A narrower row can push the shown tab out: it comes back.
+  row().calls.find(([c]) => c === "on_size_change")![1][0]({ width: 200, height: 26 }, { notify() {} });
+  head();
+  expect(revealed).toEqual([2, 0, 1, 1]);
+});
+
+// h_flex centers its children, so each side needs its own full height; the drawing side had none and drew nothing.
+test("astrolabe-doc: Split gives the editor and the drawing the pane's full height", async () => {
+  for (const layout of ["medium", "wide"]) {
+    const { view } = await pane(["/r/a.md"], 0, layout);
+    Object.assign(view, { mode: "Split", editor: {} });
+    const root = view.render({});
+    const edit = trail(root, "doc-edit")!, read = trail(root, "doc-read")!;
+    const row = edit.at(-2)!;
+    const side = read[read.indexOf(row) + 1];
+    expect(row.kind).toBe("h_flex");
+    expect(has(edit.at(-1)!, "h_full"), layout).toBe(true);
+    expect(side && has(side, "h_full"), layout).toBe(true);
+  }
+});
+
+test("astrolabe-doc: the narrow outline menu scrolls inside its box, so the box keeps its bottom edge", async () => {
+  const { head } = await pane([LONG], 0, "narrow");
+  const path = trail(head(), "doc-outline")!;
+  expect(has(path.at(-1)!, "overflow_y_scrollbar")).toBe(true);
+  expect(path.at(-2)!.key).toBe("doc-outline-box");
+  expect(has(path.at(-2)!, "overflow_y_scrollbar")).toBe(false);
+});

@@ -7,7 +7,7 @@
 // file is given, `on` the machine. The tab row's Doc toggle and a click on a markdown path in a
 // terminal (link.js) open it.
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popover } from "gpui-base";
+import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popover, ScrollHandle } from "gpui-base";
 import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run } from "herdr";
 import {
   outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
@@ -58,6 +58,7 @@ export default class Doc extends View {
     this.journal = null; // the agent's session journal, once found: the first tab, never closed
     this.remoteHome = undefined; // the home folder on `on`, asked once: undefined, then a path or null
     this.menuTab = null; // the tab whose right-click menu is open
+    this.tabScroll = ScrollHandle.new(); this.tabInView = null; // the tab row scrolls; the shown tab stays in view
     this.copyOpen = false; // the Copy menu
     // Mermaid drawings by colors + source (newest last, at most MAX_DIAGRAMS), and by image URL.
     this.diagrams = new Map(); this.diagramSources = new Map(); this.drawingDiagrams = false; this.typedAt = 0;
@@ -1010,6 +1011,10 @@ export default class Doc extends View {
       .child(text);
   }
 
+  // A popover's box takes no styles and is as wide as its trigger, so a long name in it would push
+  // what follows out of the row. This box around it can shrink, and the name in it then ends in "…".
+  shrinking(id, popover) { return div().id(id).min_w(0).flex_shrink(1).child(popover); }
+
   // One tab: the file's name, its path on hover, and a close mark.
   tab(t, file, i) {
     const on = i === this.active && !this.picking;
@@ -1018,14 +1023,14 @@ export default class Doc extends View {
     // The name and the close mark are siblings, so a click on the mark never also opens the tab.
     return h_flex().id(`doc-tab-${i}`).h(26).max_w(200).flex_none().pr(4).gap(2).items_center().rounded(RADIUS.control)
       .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover(lift(t)).active(sink))
-      .child(Popover.new(`doc-tab-pop-${i}`).anchor("top_left").mouse_button("right").open(this.menuTab === i)
+      .child(this.shrinking(`doc-tab-name-${i}`, Popover.new(`doc-tab-pop-${i}`).anchor("top_left").mouse_button("right").open(this.menuTab === i)
         // A right-click opens the menu; a press outside or Escape closes it.
         .on_open_change((open, cx) => { if (open) this.menuTab = i; else if (this.menuTab === i) this.menuTab = null; cx.notify(); })
         .trigger(div().id(`doc-tab-open-${i}`).min_w(0).h(26).pl(10).pr(4).flex().items_center().tooltip(shown(file, this.root))
           .when(!on, (el) => el.cursor_pointer().on_click((_e, cx) => this.open(file, cx, "new")))
           .when(journal, (el) => el.child(svg("mods/astrolabe-doc/journal.svg").size(12).flex_none().mr(6).text_color(t.accent)))
           .child(div().min_w(0).truncate().child(name)))
-        .content(this.tabMenu(t, file, i, journal)))
+        .content(this.tabMenu(t, file, i, journal))))
       .when(!journal, (el) => el.child(div().id(`doc-tab-close-${i}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
         .hover(liftText(t)).active(sink).on_click((_e, cx) => this.closeTab(i, cx)).child("✕")))
       .when(journal, (el) => el.pr(6));
@@ -1083,6 +1088,15 @@ export default class Doc extends View {
     return [this.vault ? `Vault: ${this.vault}` : null, agent ? `linked from ${agent.name}` : null].filter(Boolean).join(" · ");
   }
 
+  // Scrolls the tab row to the shown tab when that tab, its place or the row's width changed. The
+  // person's own scroll stays put otherwise.
+  revealTab() {
+    const at = this.active < 0 ? null : `${this.active}:${this.tabs.length}:${this.tabs[this.active]}`;
+    if (at === this.tabInView) return;
+    this.tabInView = at;
+    if (at !== null) this.tabScroll.scroll_to_item(this.active);
+  }
+
   // The rail button's look; narrow wraps it in the outline menu instead of a click.
   railIcon(t, on) {
     return h_flex().id("doc-rail").size(24).flex_none().items_center().justify_center().rounded(RADIUS.control).cursor_pointer()
@@ -1104,9 +1118,11 @@ export default class Doc extends View {
     const add = div().id("doc-tab-add").flex_none().px(6).py(2).rounded(RADIUS.control).cursor_pointer()
       .text_color(this.picking ? t.foreground : t.dim).when(this.picking, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
       .tooltip("Open another doc").on_click((_e, cx) => this.addTab(cx)).child("+");
+    this.revealTab();
     return h_flex().id("doc-head").h(36).flex_none().pl(10).pr(16).gap(4).items_center().text_size(TEXT.meta).font_medium()
       .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.child(railButton))
-      .child(h_flex().id("doc-tabs").flex_shrink(1).min_w(0).gap(2).items_center().overflow_hidden()
+      .child(h_flex().id("doc-tabs").flex_shrink(1).min_w(0).gap(2).items_center().overflow_x_scroll().track_scroll(this.tabScroll)
+        .on_size_change((_size, cx) => { this.tabInView = null; cx.notify(); })
         .children(this.tabs.map((f, i) => this.tab(t, f, i))))
       .when(this.tabs.length > 0, (el) => el.child(add))
       .when(this.tabs.length === 0, (el) => el.child(div().flex_none().text_color(t.foreground).child("Docs")))
@@ -1137,7 +1153,8 @@ export default class Doc extends View {
     return Popover.new("doc-outline-pop").anchor("top_left").open(this.outlineOpen)
       .on_open_change((open, cx) => { this.outlineOpen = open; cx.notify(); })
       .trigger(this.railIcon(t, this.outlineOpen).tooltip("Outline"))
-      .content(this.menuBox(t, "doc-outline", 240).max_h(420).p(12).gap(8).overflow_y_scrollbar().children(this.navRows(t)));
+      // The rows scroll inside the box: a box that scrolls itself loses its bottom edge to its top margin.
+      .content(this.menuBox(t, "doc-outline-box", 240).p(0).child(v_flex().id("doc-outline").max_h(420).p(12).gap(8).overflow_y_scrollbar().children(this.navRows(t))));
   }
 
   // The shown tab's name (or "Docs"), with the open tabs and "Open another doc" in its menu.
@@ -1159,13 +1176,13 @@ export default class Doc extends View {
       .child(div().min_w(0).truncate().child(name))
       .when(this.dirty, (el) => el.child(div().id("doc-unsaved-dot").size(6).flex_none().rounded(RADIUS.pill).bg(t.accent).tooltip("Unsaved")))
       .child(div().flex_none().text_color(t.dim).child("⌄"));
-    return Popover.new("doc-tab-switch-pop").anchor("top_left").open(this.tabsOpen)
+    return this.shrinking("doc-tab-switch-slot", Popover.new("doc-tab-switch-pop").anchor("top_left").open(this.tabsOpen)
       .on_open_change((open, cx) => { this.tabsOpen = open; cx.notify(); })
       .trigger(trigger)
       .content(this.menuBox(t, "doc-tab-list", 240)
         .children(this.tabs.map(row))
         .when(this.tabs.length > 0, (el) => el.child(this.menuRule(t, "doc-tab-rule")))
-        .child(this.menuItem(t, "doc-tab-add", "Open another doc", (cx) => { close(); this.addTab(cx); })));
+        .child(this.menuItem(t, "doc-tab-add", "Open another doc", (cx) => { close(); this.addTab(cx); }))));
   }
 
   modeMenu(t) {
@@ -1364,7 +1381,8 @@ export default class Doc extends View {
       : mode === "Split" && editing
         ? h_flex().flex_1().min_w(0).min_h(0)
           .child(div().id("doc-edit").flex_1().min_w(0).h_full().border_r(1).border_color(t.border).child(Editor.new(this.editor).size_full()))
-          .child(this.reader(t))
+          // A row centers its children: without its own full height the drawing side is 0 px tall.
+          .child(this.reader(t).h_full())
         : this.reader(t);
     return root
       .when(Boolean(this.status), (el) => el.child(div().id("doc-status").flex_none().px(16).py(6).text_size(TEXT.meta)
