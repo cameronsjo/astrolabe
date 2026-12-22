@@ -102,14 +102,14 @@ export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
   });
 }
 
-// The "By state" view as one list (Cameron, 2026-12-11; was five sections with a project label
-// each). Each tab with an agent goes in one run: Pinned, then Needs you (blocked, a crash, or a
+// The "By state" view: runs of tabs, each drawn under a heading, with its tabs grouped by project
+// (Cameron, 2026-12-21, from a mock; 2026-12-11's one flat list had neither). Each tab with an agent goes in one run: Pinned, then Needs you (blocked, a crash, or a
 // blocked helper), Working, Idle (done and idle together, done first: done is a finish nobody has
 // looked at), and Stale (a tab whose agents are all idle and last changed over `staleMs` ago,
 // unless it is the shown tab).
 // A tab takes its most urgent agent's run (a sub-agent drawn under its parent counts for the
-// parent's tab; a status the sidebar doesn't know counts as idle); in a run, the more urgent tab
-// first, then the newest status change, then tree order. Pinned agents leave their tab for the
+// parent's tab; a status the sidebar doesn't know counts as idle); in a run, projects go in tree
+// order, and in a project the more urgent tab first, then the newest status change, then tree order. Pinned agents leave their tab for the
 // Pinned run, in tree order; the tab's other agents stay where their state puts them. Empty runs
 // are left out.
 // → [{ status, items: [{ project, group }] }]
@@ -141,7 +141,8 @@ export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf 
       items.push({ project, group, rank, at, i: items.length });
     }
   }
-  items.sort((a, b) => b.rank - a.rank || b.at - a.at || a.i - b.i);
+  const place = new Map((Array.isArray(tree) ? tree : []).map((p, i) => [p, i]));
+  items.sort((a, b) => place.get(a.project) - place.get(b.project) || b.rank - a.rank || b.at - a.at || a.i - b.i);
   for (const x of items) {
     // The shown tab never goes stale: it would hide in the folded run.
     const old = x.rank === LIST_RANK.idle && x.at > 0 && now - x.at > staleMs && x.group.shown !== true;
@@ -149,6 +150,19 @@ export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf 
     runs[run].push({ project: x.project, group: x.group });
   }
   return RUNS.map((status) => ({ status, items: runs[status] })).filter((r) => r.items.length > 0);
+}
+
+// What a run's heading counts. A run holds whole tabs, so Needs you counts only its agents that need
+// you (a crashed one too) and Working only those working (a sub-agent drawn under its parent too);
+// the others count every agent they hold.
+// → { count, needs }: needs, for Pinned: its agents that need you, which never enter Needs you.
+export function runCounts(run, kidsOf = () => []) {
+  const groups = run.items.map((x) => x.group);
+  const members = groups.flatMap((g) => g.members);
+  const needs = groups.reduce((n, g) => n + g.needing.length + g.members.filter((a) => a.status === "crashed" && !g.needing.includes(a)).length, 0);
+  if (run.status === "blocked") return { count: needs, needs: 0 };
+  if (run.status === "working") return { count: members.flatMap((a) => [a, ...(kidsOf(a) ?? [])]).filter((a) => a.status === "working").length, needs: 0 };
+  return { count: members.length, needs: run.status === "pinned" ? needs : 0 };
 }
 
 // The rows a project draws under its own row: [{ kind: "group", group } | { kind: "agent", agent } | { kind: "empty" }].
