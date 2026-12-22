@@ -390,9 +390,34 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         None => (None, None),
     };
 
-    let sessions = SessionManager::load(config.state_dir.join("sessions.json"));
+    let live_holders = crate::holder::probe_live_holders_sync(&config.state_dir);
+    let live_ids: HashSet<String> = live_holders
+        .iter()
+        .map(|h| h.session_id.clone())
+        .collect();
+    let sessions = SessionManager::load_with_live(config.state_dir.join("sessions.json"), &live_ids);
+    for h in &live_holders {
+        if sessions.get(&h.session_id).is_some() {
+            let mut rt = match runtime.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if let Err(e) = rt.adopt_holder(&h.session_id, h.pid, h.socket_path.clone()) {
+                crate::relay_log!(
+                    "[astrolabe-relay] failed to re-adopt live holder. SessionId: {}, Error: {e}",
+                    h.session_id
+                );
+            }
+        }
+    }
     // Rows an earlier relay registered: their grant lists are unknown until respawned here.
-    let network = NetworkLedger::new(sessions.list().into_iter().map(|s| s.session_id));
+    let network = NetworkLedger::new(
+        sessions
+            .list()
+            .into_iter()
+            .filter(|s| !live_ids.contains(&s.session_id))
+            .map(|s| s.session_id),
+    );
     let state = Arc::new(Mutex::new(RelayState {
         approvals: ApprovalQueue::default(),
         sessions,
@@ -1251,6 +1276,38 @@ pub async fn handoff_to_ui(
         st.write_state_file();
     }
     if eager_resume {
+        let (default_cwd, allowed_roots) = {
+            let st = lock(state);
+            (st.default_cwd.clone(), st.allowed_roots.clone())
+        };
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        if let Err(e) =
+            crate::start_policy::check_folder(&sess.cwd, &default_cwd, &allowed_roots, euid)
+        {
+            crate::relay_log!(
+                "[astrolabe-relay] handoff_to_ui respawn refused by folder policy. SessionId: {session_id}, Reason: {e}"
+            );
+            {
+                let mut st = lock(state);
+                st.sessions.observe(session_id, Observed::Gone);
+                st.write_state_file();
+            }
+            emit_event(
+                state,
+                session_id,
+                RelayEvent::HandoffState {
+                    session_id: session_id.to_string(),
+                    target: "ui".into(),
+                    phase: "failed".into(),
+                    elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                },
+            );
+            return Err(RelayError::new(
+                ErrorCode::StartRefused,
+                format!("handoff_to_ui: {e}"),
+            ));
+        }
         emit_event(
             state,
             session_id,
@@ -1580,7 +1637,7 @@ async fn spawn_plan_for(
     runtime: &Arc<Mutex<SessionRuntime>>,
     session_id: &str,
 ) -> SpawnPlan {
-    let (session_file, harness_session_id, model, permission_mode, session_cwd) = {
+    let (session_file, harness_session_id, model, permission_mode, preset, session_cwd) = {
         let st = lock(state);
         match st.sessions.get(session_id) {
             Some(s) => (
@@ -1590,9 +1647,10 @@ async fn spawn_plan_for(
                     .filter(|id| crate::sessions::is_uuid(id)),
                 s.model.clone(),
                 s.permission_mode.clone(),
+                s.preset.clone(),
                 s.cwd.clone(),
             ),
-            None => (None, None, None, None, st.default_cwd.clone()),
+            None => (None, None, None, None, None, st.default_cwd.clone()),
         }
     };
     let mut plan = SpawnPlan {
@@ -1600,6 +1658,7 @@ async fn spawn_plan_for(
         harness_session_id,
         model,
         permission_mode,
+        preset,
         ..SpawnPlan::default()
     };
     if SessionRuntime::infer_harness(session_id) != HarnessKind::Pi {
@@ -1739,14 +1798,47 @@ async fn dispatch_client_command(
     .filter(|sid| !lock_runtime(&runtime).is_live(sid));
     // A session the relay is about to spawn is registered first (or marked starting again),
     // and its child runs in the folder the registry holds for it.
-    let cwd = match &spawning {
-        Some(sid) => track_spawn(state, sid, &default_cwd),
+    let (is_respawn, cwd) = match &spawning {
+        Some(sid) => {
+            let existed = lock(state).sessions.get(sid).is_some();
+            (existed, track_spawn(state, sid, &default_cwd))
+        }
         None => {
             let sid = command_session_id(&cmd);
-            sid.and_then(|sid| lock(state).sessions.get(sid).map(|s| s.cwd.clone()))
-                .unwrap_or(default_cwd)
+            let dir = sid
+                .and_then(|sid| lock(state).sessions.get(sid).map(|s| s.cwd.clone()))
+                .unwrap_or(default_cwd.clone());
+            (false, dir)
         }
     };
+    // Re-check folder policy whenever respawning an existing registered session so a changed
+    // allowed-roots file, symlink swap, or loosened permission cannot slip past start_policy.
+    if is_respawn && let Some(sid) = &spawning {
+        let allowed_roots = lock(state).allowed_roots.clone();
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        if let Err(e) =
+            crate::start_policy::check_folder(&cwd, &default_cwd, &allowed_roots, euid)
+        {
+            let msg = format!("respawn refused by folder policy: {e}");
+            crate::relay_log!("[astrolabe-relay] {msg}. SessionId: {sid}");
+            {
+                let mut st = lock(state);
+                st.sessions.observe(sid, Observed::Gone);
+                st.write_state_file();
+            }
+            let err_ev = RelayEvent::TurnDelta {
+                session_id: sid.clone(),
+                message_id: "relay-spawn-error".into(),
+                kind: "error".into(),
+                delta: format!("[error] {msg}"),
+                block_index: None,
+                parent_tool_use_id: None,
+            };
+            log_and_broadcast(&log, &fallback_seq, &events_tx, sid, err_ev);
+            return Err(RelayError::new(ErrorCode::StartRefused, msg));
+        }
+    }
     let plan = plan_spawn(state, &runtime, &cmd).await;
     #[cfg(any(test, feature = "test-seams"))]
     {
@@ -3070,6 +3162,7 @@ async fn handle_other_request(
             space,
             model,
             permission_mode,
+            preset,
             worktree,
         } => {
             let req = NewSession {
@@ -3078,6 +3171,7 @@ async fn handle_other_request(
                 space,
                 model,
                 permission_mode,
+                preset,
                 worktree,
             };
             match session_new(state, req).await {
@@ -3101,6 +3195,7 @@ pub struct NewSession {
     pub space: Option<String>,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
+    pub preset: Option<String>,
     pub worktree: bool,
 }
 
@@ -3135,8 +3230,10 @@ pub async fn session_new(
     // by name, never read as "none". Omit a field to get the default.
     let model = req.model;
     let permission_mode = req.permission_mode;
+    let preset = req.preset;
     let space = non_empty(req.space);
     crate::start_policy::check_start(req.harness, model.as_deref(), permission_mode.as_deref())
+        .and_then(|()| crate::start_policy::check_preset(req.harness, preset.as_deref()))
         .map_err(refused)?;
     let (default_cwd, allowed_roots) = {
         let st = lock(state);
@@ -3163,6 +3260,7 @@ pub async fn session_new(
             space: space.clone(),
             model,
             permission_mode,
+            preset,
             ..TrackedSession::new(&session_id, req.harness, cwd.clone())
         });
         st.write_state_file();

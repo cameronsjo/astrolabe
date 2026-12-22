@@ -1,0 +1,746 @@
+//! Detached child-holder mode (`astrolabe-relay __hold --session <id> --state-dir <dir>`).
+//!
+//! Keeps a harness child alive across relay restarts/crashes by owning its stdin/stdout
+//! pipes inside a detached `setsid()` process listening on
+//! `<state_dir>/holders/<session_id>.sock` (dir `0700`, socket `0600`, peer-UID checked).
+//! While no relay is attached, stdout lines are captured in a bounded ring buffer
+//! ([`MAX_BUFFER_LINES`] lines / [`MAX_BUFFER_BYTES`] bytes) and replayed on re-attach.
+
+use crate::peer_auth;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::fs;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::process::Command;
+use tokio::sync::{Mutex, broadcast, oneshot};
+
+/// Subdirectory under `<state_dir>` containing holder Unix sockets.
+pub const HOLDERS_DIR: &str = "holders";
+
+/// Maximum number of lines retained while detached.
+pub const MAX_BUFFER_LINES: usize = 256;
+
+/// Maximum total bytes retained while detached (1 MiB).
+pub const MAX_BUFFER_BYTES: usize = 1024 * 1024;
+
+/// Path to a session's detached holder socket.
+pub fn holder_socket_path(state_dir: &Path, session_id: &str) -> PathBuf {
+    state_dir.join(HOLDERS_DIR).join(format!("{session_id}.sock"))
+}
+
+/// Launch specification passed to `__hold` as one JSON line on stdin before detaching.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HolderLaunchSpec {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    #[serde(default)]
+    pub env_changes: Vec<(String, Option<String>)>,
+}
+
+/// Client -> Holder NDJSON request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum HolderRequest {
+    Attach,
+    Stdin { line: String },
+    Status,
+    Kill,
+}
+
+/// Holder -> Client NDJSON event.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum HolderEvent {
+    Line { line: String },
+    Live { pid: Option<u32>, alive: bool },
+    Status {
+        pid: Option<u32>,
+        alive: bool,
+        buffered: usize,
+    },
+    Ack {
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    Exited {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<i32>,
+    },
+    Error { error: String },
+}
+
+/// Bounded FIFO ring buffer enforcing both line-count and byte-size caps.
+#[derive(Debug)]
+pub struct RingBuffer {
+    lines: VecDeque<String>,
+    bytes: usize,
+    max_lines: usize,
+    max_bytes: usize,
+}
+
+impl Default for RingBuffer {
+    fn default() -> Self {
+        Self::new(MAX_BUFFER_LINES, MAX_BUFFER_BYTES)
+    }
+}
+
+impl RingBuffer {
+    pub fn new(max_lines: usize, max_bytes: usize) -> Self {
+        Self {
+            lines: VecDeque::new(),
+            bytes: 0,
+            max_lines,
+            max_bytes,
+        }
+    }
+
+    pub fn push(&mut self, mut line: String) {
+        if self.max_lines == 0 || self.max_bytes == 0 {
+            return;
+        }
+        if line.len() > self.max_bytes {
+            let mut end = self.max_bytes;
+            while end > 0 && !line.is_char_boundary(end) {
+                end -= 1;
+            }
+            line.truncate(end);
+        }
+        while !self.lines.is_empty()
+            && (self.lines.len() >= self.max_lines || self.bytes + line.len() > self.max_bytes)
+        {
+            if let Some(old) = self.lines.pop_front() {
+                self.bytes = self.bytes.saturating_sub(old.len());
+            }
+        }
+        self.bytes += line.len();
+        self.lines.push_back(line);
+    }
+
+    pub fn snapshot(&self) -> Vec<String> {
+        self.lines.iter().cloned().collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    pub fn byte_len(&self) -> usize {
+        self.bytes
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+}
+
+/// Reads the peer's effective UID from a connected Unix domain socket.
+#[cfg(target_os = "macos")]
+pub fn peer_uid<T: AsRawFd>(stream: &T) -> std::io::Result<u32> {
+    let mut euid: libc::uid_t = 0;
+    let mut egid: libc::gid_t = 0;
+    // SAFETY: `euid` and `egid` are valid writable out-parameters and `stream` owns a live fd.
+    let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut euid, &mut egid) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(euid)
+}
+
+#[cfg(target_os = "linux")]
+pub fn peer_uid<T: AsRawFd>(stream: &T) -> std::io::Result<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` is a valid ucred and `len` is its exact size.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast::<libc::c_void>(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(cred.uid)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn peer_uid<T: AsRawFd>(_stream: &T) -> std::io::Result<u32> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "peer uid check is not supported on this platform",
+    ))
+}
+
+fn verify_same_uid(stream: &UnixStream) -> std::io::Result<()> {
+    let got = peer_uid(stream)?;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let want = unsafe { libc::geteuid() };
+    if got != want {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("holder peer uid {got} does not match holder uid {want}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Information returned when probing a live holder socket on relay startup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveHolderInfo {
+    pub session_id: String,
+    pub socket_path: PathBuf,
+    pub pid: Option<u32>,
+    pub buffered: usize,
+}
+
+/// Synchronous variant of [`probe_live_holders`] for relay startup (`relay::start`).
+pub fn probe_live_holders_sync(state_dir: &Path) -> Vec<LiveHolderInfo> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream as StdUnixStream;
+    use std::time::Duration;
+
+    let dir = state_dir.join(HOLDERS_DIR);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut live = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("sock") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !crate::relay::is_valid_session_id(stem) {
+            continue;
+        }
+        let Ok(mut stream) = StdUnixStream::connect(&path) else {
+            continue;
+        };
+        let Ok(got_uid) = peer_uid(&stream) else {
+            continue;
+        };
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let want_uid = unsafe { libc::geteuid() };
+        if got_uid != want_uid {
+            continue;
+        }
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let Ok(req) = serde_json::to_string(&HolderRequest::Status) else {
+            continue;
+        };
+        if stream.write_all(format!("{req}\n").as_bytes()).is_err() {
+            continue;
+        }
+        let mut line = String::new();
+        if BufReader::new(stream).read_line(&mut line).is_err() {
+            continue;
+        }
+        if let Ok(HolderEvent::Status {
+            pid,
+            alive: true,
+            buffered,
+        }) = serde_json::from_str::<HolderEvent>(line.trim())
+        {
+            live.push(LiveHolderInfo {
+                session_id: stem.to_string(),
+                socket_path: path,
+                pid,
+                buffered,
+            });
+        }
+    }
+    live.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    live
+}
+
+/// Scans `<state_dir>/holders/*.sock` and returns sockets whose holder reports `alive: true`.
+pub async fn probe_live_holders(state_dir: &Path) -> Vec<LiveHolderInfo> {
+    let dir = state_dir.join(HOLDERS_DIR);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut live = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("sock") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !crate::relay::is_valid_session_id(stem) {
+            continue;
+        }
+        if let Ok(HolderEvent::Status {
+            pid,
+            alive: true,
+            buffered,
+        }) = query_holder_status(&path).await
+        {
+            live.push(LiveHolderInfo {
+                session_id: stem.to_string(),
+                socket_path: path,
+                pid,
+                buffered,
+            });
+        }
+    }
+    live.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    live
+}
+
+/// Sends a single `status` request to a holder socket.
+pub async fn query_holder_status(sock_path: &Path) -> std::io::Result<HolderEvent> {
+    let mut stream = UnixStream::connect(sock_path).await?;
+    verify_same_uid(&stream)?;
+    write_event(&mut stream, &serde_json::to_value(HolderRequest::Status)?).await?;
+    let mut reader = BufReader::new(stream).lines();
+    let line = reader
+        .next_line()
+        .await?
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "holder closed"))?;
+    serde_json::from_str(line.trim())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// Sends a single `kill` request to a holder socket.
+pub async fn kill_holder(sock_path: &Path) -> std::io::Result<()> {
+    let mut stream = UnixStream::connect(sock_path).await?;
+    verify_same_uid(&stream)?;
+    write_event(&mut stream, &serde_json::to_value(HolderRequest::Kill)?).await?;
+    let mut reader = BufReader::new(stream).lines();
+    let _ = reader.next_line().await?;
+    Ok(())
+}
+
+async fn write_event<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    value: &serde_json::Value,
+) -> std::io::Result<()> {
+    let mut line = serde_json::to_string(value)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    line.push('\n');
+    writer.write_all(line.as_bytes()).await?;
+    writer.flush().await
+}
+
+async fn write_holder_event<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    event: &HolderEvent,
+) -> std::io::Result<()> {
+    let mut line = serde_json::to_string(event)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    line.push('\n');
+    writer.write_all(line.as_bytes()).await?;
+    writer.flush().await
+}
+
+struct HolderShared {
+    buffer: RingBuffer,
+    pid: Option<u32>,
+    alive: bool,
+    exit_code: Option<i32>,
+}
+
+/// Entrypoint for `astrolabe-relay __hold --session <id> --state-dir <dir>`.
+/// Reads one JSON [`HolderLaunchSpec`] line from stdin, calls `setsid()`, binds
+/// `<state_dir>/holders/<session_id>.sock` (0600 inside 0700 dir), and serves until killed.
+pub async fn run_holder_cli(session_id: &str, state_dir: &Path) -> std::io::Result<()> {
+    if !crate::relay::is_valid_session_id(session_id) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("invalid session id: {}", crate::relay::log_text(session_id)),
+        ));
+    }
+    let mut stdin_lines = BufReader::new(tokio::io::stdin()).lines();
+    let spec_line = stdin_lines.next_line().await?.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "holder expected a launch spec JSON line on stdin",
+        )
+    })?;
+    let spec: HolderLaunchSpec = serde_json::from_str(spec_line.trim())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+
+    // Detach into a new session so closing or restarting the parent relay does not signal us.
+    // SAFETY: setsid has no preconditions; EPERM merely means we are already a session leader.
+    unsafe {
+        libc::setsid();
+    }
+    run_holder(session_id, state_dir, spec, None).await
+}
+
+/// Runs the holder loop directly (also called by integration tests).
+/// When `ready_tx` is provided, sends the bound socket path once listening.
+pub async fn run_holder(
+    session_id: &str,
+    state_dir: &Path,
+    spec: HolderLaunchSpec,
+    ready_tx: Option<oneshot::Sender<PathBuf>>,
+) -> std::io::Result<()> {
+    let holders_dir = state_dir.join(HOLDERS_DIR);
+    fs::create_dir_all(&holders_dir)?;
+    fs::set_permissions(&holders_dir, fs::Permissions::from_mode(0o700))?;
+    let sock_path = holder_socket_path(state_dir, session_id);
+    if sock_path.exists() {
+        let _ = fs::remove_file(&sock_path);
+    }
+    let listener = UnixListener::bind(&sock_path)?;
+    fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600))?;
+    peer_auth::verify_private_socket(&sock_path)?;
+
+    let mut cmd = Command::new(&spec.program);
+    cmd.args(&spec.args)
+        .current_dir(&spec.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for (k, v) in &spec.env_changes {
+        match v {
+            Some(val) => {
+                cmd.env(k, val);
+            }
+            None => {
+                cmd.env_remove(k);
+            }
+        }
+    }
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    let mut child_stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("missing child stdin"))?;
+    let child_stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("missing child stdout"))?;
+
+    let shared = Arc::new(Mutex::new(HolderShared {
+        buffer: RingBuffer::default(),
+        pid,
+        alive: true,
+        exit_code: None,
+    }));
+    let (ev_tx, _) = broadcast::channel::<HolderEvent>(MAX_BUFFER_LINES);
+    let (stdin_tx, mut stdin_rx) =
+        tokio::sync::mpsc::unbounded_channel::<(String, oneshot::Sender<Result<(), String>>)>();
+    let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
+    let kill_tx = Arc::new(Mutex::new(Some(kill_tx)));
+
+    let writer_task = tokio::spawn(async move {
+        while let Some((mut line, ack)) = stdin_rx.recv().await {
+            line.push('\n');
+            let res = match child_stdin.write_all(line.as_bytes()).await {
+                Ok(()) => child_stdin.flush().await.map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            let failed = res.is_err();
+            let _ = ack.send(res);
+            if failed {
+                break;
+            }
+        }
+    });
+
+    let shared_for_reader = Arc::clone(&shared);
+    let ev_tx_for_reader = ev_tx.clone();
+    let (done_tx, mut done_rx) = oneshot::channel::<()>();
+    let reader_task = tokio::spawn(async move {
+        let mut lines = BufReader::new(child_stdout).lines();
+        loop {
+            tokio::select! {
+                _ = &mut kill_rx => {
+                    let _ = child.start_kill();
+                    break;
+                }
+                next = lines.next_line() => match next {
+                    Ok(Some(line)) => {
+                        {
+                            let mut st = shared_for_reader.lock().await;
+                            st.buffer.push(line.clone());
+                        }
+                        let _ = ev_tx_for_reader.send(HolderEvent::Line { line });
+                    }
+                    Ok(None) | Err(_) => break,
+                }
+            }
+        }
+        let code = child.wait().await.ok().and_then(|s| s.code());
+        {
+            let mut st = shared_for_reader.lock().await;
+            st.alive = false;
+            st.exit_code = code;
+        }
+        let _ = ev_tx_for_reader.send(HolderEvent::Exited { code });
+        let _ = done_tx.send(());
+    });
+
+    if let Some(tx) = ready_tx {
+        let _ = tx.send(sock_path.clone());
+    }
+
+    loop {
+        tokio::select! {
+            _ = &mut done_rx => {
+                // Child exited or was killed; remove the socket and stop cleanly.
+                break;
+            }
+            accepted = listener.accept() => {
+                let Ok((stream, _)) = accepted else { continue };
+                if verify_same_uid(&stream).is_err() {
+                    continue;
+                }
+                let shared = Arc::clone(&shared);
+                let ev_tx = ev_tx.clone();
+                let stdin_tx = stdin_tx.clone();
+                let kill_tx = Arc::clone(&kill_tx);
+                tokio::spawn(async move {
+                    let (r, mut w) = stream.into_split();
+                    let mut lines = BufReader::new(r).lines();
+                    while let Ok(Some(raw)) = lines.next_line().await {
+                        let Ok(req) = serde_json::from_str::<HolderRequest>(raw.trim()) else {
+                            let _ = write_holder_event(&mut w, &HolderEvent::Error { error: "invalid request".into() }).await;
+                            continue;
+                        };
+                        match req {
+                            HolderRequest::Status => {
+                                let st = shared.lock().await;
+                                let _ = write_holder_event(
+                                    &mut w,
+                                    &HolderEvent::Status {
+                                        pid: st.pid,
+                                        alive: st.alive,
+                                        buffered: st.buffer.len(),
+                                    },
+                                ).await;
+                                break;
+                            }
+                            HolderRequest::Stdin { line } => {
+                                let (tx, rx) = oneshot::channel();
+                                if stdin_tx.send((line, tx)).is_err() {
+                                    let _ = write_holder_event(&mut w, &HolderEvent::Ack { ok: false, error: Some("child stdin closed".into()) }).await;
+                                } else {
+                                    match rx.await {
+                                        Ok(Ok(())) => {
+                                            let _ = write_holder_event(&mut w, &HolderEvent::Ack { ok: true, error: None }).await;
+                                        }
+                                        Ok(Err(e)) => {
+                                            let _ = write_holder_event(&mut w, &HolderEvent::Ack { ok: false, error: Some(e) }).await;
+                                        }
+                                        Err(_) => {
+                                            let _ = write_holder_event(&mut w, &HolderEvent::Ack { ok: false, error: Some("holder writer dropped".into()) }).await;
+                                        }
+                                    }
+                                }
+                            }
+                            HolderRequest::Kill => {
+                                if let Some(tx) = kill_tx.lock().await.take() {
+                                    let _ = tx.send(());
+                                }
+                                let _ = write_holder_event(&mut w, &HolderEvent::Ack { ok: true, error: None }).await;
+                                break;
+                            }
+                            HolderRequest::Attach => {
+                                // Subscribe before snapshotting buffer to avoid gaps.
+                                let mut rx = ev_tx.subscribe();
+                                let (replay, pid, alive, code) = {
+                                    let st = shared.lock().await;
+                                    (st.buffer.snapshot(), st.pid, st.alive, st.exit_code)
+                                };
+                                for line in replay {
+                                    if write_holder_event(&mut w, &HolderEvent::Line { line }).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                if write_holder_event(&mut w, &HolderEvent::Live { pid, alive }).await.is_err() {
+                                    return;
+                                }
+                                if !alive {
+                                    let _ = write_holder_event(&mut w, &HolderEvent::Exited { code }).await;
+                                    return;
+                                }
+                                loop {
+                                    tokio::select! {
+                                        ev = rx.recv() => match ev {
+                                            Ok(event @ HolderEvent::Exited { .. }) => {
+                                                let _ = write_holder_event(&mut w, &event).await;
+                                                return;
+                                            }
+                                            Ok(event) => {
+                                                if write_holder_event(&mut w, &event).await.is_err() {
+                                                    return;
+                                                }
+                                            }
+                                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                                            Err(broadcast::error::RecvError::Closed) => return,
+                                        },
+                                        cmd = lines.next_line() => match cmd {
+                                            Ok(Some(raw)) => match serde_json::from_str::<HolderRequest>(raw.trim()) {
+                                                Ok(HolderRequest::Stdin { line }) => {
+                                                    let (tx, ack_rx) = oneshot::channel();
+                                                    let ok_err = if stdin_tx.send((line, tx)).is_err() {
+                                                        Err("child stdin closed".into())
+                                                    } else {
+                                                        ack_rx.await.unwrap_or_else(|_| Err("holder writer dropped".into()))
+                                                    };
+                                                    let ev = match ok_err {
+                                                        Ok(()) => HolderEvent::Ack { ok: true, error: None },
+                                                        Err(e) => HolderEvent::Ack { ok: false, error: Some(e) },
+                                                    };
+                                                    if write_holder_event(&mut w, &ev).await.is_err() {
+                                                        return;
+                                                    }
+                                                }
+                                                Ok(HolderRequest::Kill) => {
+                                                    if let Some(tx) = kill_tx.lock().await.take() {
+                                                        let _ = tx.send(());
+                                                    }
+                                                    let _ = write_holder_event(&mut w, &HolderEvent::Ack { ok: true, error: None }).await;
+                                                    return;
+                                                }
+                                                _ => {}
+                                            },
+                                            Ok(None) | Err(_) => return,
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    let _ = fs::remove_file(&sock_path);
+    writer_task.abort();
+    let _ = reader_task.await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn ring_buffer_caps_lines_and_bytes() {
+        let mut rb = RingBuffer::new(3, 10);
+        rb.push("aaaa".into());
+        rb.push("bbbb".into());
+        rb.push("cc".into());
+        assert_eq!(rb.snapshot(), vec!["aaaa", "bbbb", "cc"]);
+        assert_eq!(rb.byte_len(), 10);
+        // Adding "ddd" drops "aaaa" to stay within byte cap and line cap.
+        rb.push("ddd".into());
+        assert_eq!(rb.snapshot(), vec!["bbbb", "cc", "ddd"]);
+        // A line longer than max_bytes is truncated on a UTF-8 char boundary.
+        rb.push("éééééé".into()); // 12 bytes
+        assert!(rb.byte_len() <= 10);
+        assert_eq!(rb.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn holder_buffers_while_detached_replays_on_reconnect_and_kills_cleanly() {
+        let dir = PathBuf::from(format!("/tmp/astro-hold-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let spec = HolderLaunchSpec {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "echo boot; while IFS= read -r l; do echo \"echo:$l\"; done".into(),
+            ],
+            cwd: dir.clone(),
+            env_changes: Vec::new(),
+        };
+        let state_dir = dir.clone();
+        let holder_task = tokio::spawn(async move {
+            let _ = run_holder("cc-hold1", &state_dir, spec, Some(ready_tx)).await;
+        });
+        let sock = tokio::time::timeout(Duration::from_secs(5), ready_rx)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let status = query_holder_status(&sock).await.unwrap();
+        assert!(matches!(status, HolderEvent::Status { alive: true, .. }));
+        let found = probe_live_holders(&dir).await;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].session_id, "cc-hold1");
+
+        // Send stdin while detached, disconnect, wait for output to buffer, then reconnect.
+        {
+            let mut s = UnixStream::connect(&sock).await.unwrap();
+            write_event(
+                &mut s,
+                &serde_json::to_value(HolderRequest::Stdin { line: "one".into() }).unwrap(),
+            )
+            .await
+            .unwrap();
+            let mut lines = BufReader::new(s).lines();
+            let ack: HolderEvent = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert!(matches!(ack, HolderEvent::Ack { ok: true, .. }));
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Ok(HolderEvent::Status { buffered, .. }) = query_holder_status(&sock).await
+                && buffered >= 2
+            {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // Attach and verify replay contains both "boot" and "echo:one".
+        let mut s = UnixStream::connect(&sock).await.unwrap();
+        write_event(&mut s, &serde_json::to_value(HolderRequest::Attach).unwrap())
+            .await
+            .unwrap();
+        let mut lines = BufReader::new(s).lines();
+        let mut replayed = Vec::new();
+        loop {
+            let ev: HolderEvent =
+                serde_json::from_str(&tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.unwrap().unwrap().unwrap()).unwrap();
+            match ev {
+                HolderEvent::Line { line } => replayed.push(line),
+                HolderEvent::Live { alive: true, .. } => break,
+                other => panic!("unexpected event during replay: {other:?}"),
+            }
+        }
+        assert!(replayed.contains(&"boot".to_string()), "{replayed:?}");
+        assert!(replayed.contains(&"echo:one".to_string()), "{replayed:?}");
+
+        // Clean kill removes the socket and ends the holder task.
+        kill_holder(&sock).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), holder_task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!sock.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

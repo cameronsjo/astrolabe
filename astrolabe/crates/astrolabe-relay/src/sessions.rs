@@ -41,9 +41,12 @@ pub struct TrackedSession {
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Claude Code `--permission-mode` the session was started with.
+    /// Claude Code `--permission-mode` or Codex sandbox mode the session was started with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
+    /// Optional ACP preset name (for `harness: "acp"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     pub state: SessionState,
     /// Claude Code's own session id, from its first `system/init` stream event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,6 +75,7 @@ impl TrackedSession {
             cwd,
             model: None,
             permission_mode: None,
+            preset: None,
             state: SessionState::Starting,
             harness_session_id: None,
             session_file: None,
@@ -223,11 +227,19 @@ impl SessionManager {
     ///   rows are kept and the original file is set aside whole;
     /// - set-aside failed: runs read-only, so the file is never overwritten.
     pub fn load(path: PathBuf) -> Self {
-        Self::load_with(path, set_aside)
+        Self::load_with_live(path, &std::collections::HashSet::new())
+    }
+
+    /// Loads the registry from `path`, preserving the state of any session whose id is in
+    /// `live_ids` (re-adopted from a live detached holder socket on startup). All other
+    /// loaded sessions are marked `Exited`.
+    pub fn load_with_live(path: PathBuf, live_ids: &std::collections::HashSet<String>) -> Self {
+        Self::load_with(path, live_ids, set_aside)
     }
 
     fn load_with(
         path: PathBuf,
+        live_ids: &std::collections::HashSet<String>,
         set_aside: impl FnOnce(&Path, &[u8]) -> std::io::Result<PathBuf>,
     ) -> Self {
         let mut mgr = Self::default();
@@ -286,7 +298,9 @@ impl SessionManager {
             }
         }
         for mut s in sessions {
-            s.state = next_state(s.state, Observed::Restored);
+            if !live_ids.contains(&s.session_id) {
+                s.state = next_state(s.state, Observed::Restored);
+            }
             mgr.sessions.insert(s.session_id.clone(), s);
         }
         if persistent {
@@ -345,12 +359,14 @@ impl SessionManager {
     }
 
     /// A session id for `harness` that no registered session uses: `cc-<8 hex>` for Claude
-    /// Code (the runtime picks the harness from that prefix), `pi-<8 hex>` for Pi.
+    /// Code, `pi-<8 hex>` for Pi, `cx-<8 hex>` for Codex, `acp-<8 hex>` for ACP.
     pub fn mint_session_id(&self, harness: HarnessKind) -> String {
         use std::hash::{BuildHasher, Hasher};
         let prefix = match harness {
             HarnessKind::ClaudeCode => "cc",
             HarnessKind::Pi => "pi",
+            HarnessKind::Codex => "cx",
+            HarnessKind::Acp => "acp",
         };
         loop {
             let mut h = std::collections::hash_map::RandomState::new().build_hasher();
@@ -510,6 +526,13 @@ impl SessionManager {
                     .into());
                 }
                 vec!["claude".into(), "--resume".into(), id.clone()]
+            }
+            HarnessKind::Codex | HarnessKind::Acp => {
+                return Err(format!(
+                    "terminal handoff is not yet supported for {:?}",
+                    sess.harness
+                )
+                .into());
             }
         };
 
@@ -882,9 +905,11 @@ mod tests {
         let dir = scratch("aside-fails");
         let path = dir.join("sessions.json");
         fs::write(&path, "{not json").unwrap();
-        let mut mgr = SessionManager::load_with(path.clone(), |_, _| {
-            Err(std::io::Error::other("disk full"))
-        });
+        let mut mgr = SessionManager::load_with(
+            path.clone(),
+            &std::collections::HashSet::new(),
+            |_, _| Err(std::io::Error::other("disk full")),
+        );
         assert!(!mgr.is_persistent());
         mgr.register(TrackedSession::new("pi-1", HarnessKind::Pi, "/w".into()));
         assert_eq!(fs::read_to_string(&path).unwrap(), "{not json");

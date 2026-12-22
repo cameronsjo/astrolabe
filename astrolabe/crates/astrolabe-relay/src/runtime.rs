@@ -1,8 +1,10 @@
+use crate::acp;
 use crate::adapters::{
     claude_stream_args, claude_tool_input, normalize_claude_frame, normalize_pi_frame,
     pi_dialog_timeout_ms, pi_rpc_args,
 };
 use crate::approvals::ApprovalBinding;
+use crate::codex_app;
 use crate::event_log::{EventBus, EventLog, emit_event};
 use crate::pool::{WarmPool, WarmProcess};
 use crate::sessions::{HarnessIdentity, SessionState};
@@ -108,6 +110,77 @@ pub fn encode_client_command(harness: HarnessKind, cmd: &ClientCommand) -> Optio
             })
             .to_string(),
         ),
+        _ => None,
+    }
+}
+
+/// Per-session state for JSON-RPC harnesses (Codex App Server and ACP).
+#[derive(Debug)]
+pub struct RpcSessionState {
+    pub remote_session_id: Option<String>,
+    pub active_turn_id: Option<String>,
+    pub pending_prompt: Option<(String, Option<String>)>,
+    pub next_id: u64,
+}
+
+impl Default for RpcSessionState {
+    fn default() -> Self {
+        Self {
+            remote_session_id: None,
+            active_turn_id: None,
+            pending_prompt: None,
+            next_id: 10,
+        }
+    }
+}
+
+impl RpcSessionState {
+    fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        id
+    }
+}
+
+/// Encodes a `ClientCommand` for JSON-RPC harnesses (Codex App Server or ACP) using their
+/// live remote thread/session id and active turn id.
+pub fn encode_rpc_command(
+    harness: HarnessKind,
+    cmd: &ClientCommand,
+    rpc: &mut RpcSessionState,
+) -> Option<String> {
+    match (harness, cmd) {
+        (HarnessKind::Codex, ClientCommand::PromptSend { text, behavior, .. }) => {
+            let Some(thread_id) = rpc.remote_session_id.clone() else {
+                rpc.pending_prompt = Some((text.clone(), behavior.clone()));
+                return None;
+            };
+            let id = rpc.alloc_id();
+            if behavior.as_deref() == Some("steer")
+                && let Some(turn_id) = rpc.active_turn_id.clone()
+            {
+                return Some(codex_app::turn_steer_request(id, &thread_id, &turn_id, text));
+            }
+            Some(codex_app::turn_start_request(id, &thread_id, text))
+        }
+        (HarnessKind::Codex, ClientCommand::TurnAbort { .. }) => {
+            let thread_id = rpc.remote_session_id.clone()?;
+            let turn_id = rpc.active_turn_id.clone()?;
+            let id = rpc.alloc_id();
+            Some(codex_app::turn_interrupt_request(id, &thread_id, &turn_id))
+        }
+        (HarnessKind::Acp, ClientCommand::PromptSend { text, behavior, .. }) => {
+            let Some(acp_sid) = rpc.remote_session_id.clone() else {
+                rpc.pending_prompt = Some((text.clone(), behavior.clone()));
+                return None;
+            };
+            let id = rpc.alloc_id();
+            Some(acp::session_prompt_request(id, &acp_sid, text))
+        }
+        (HarnessKind::Acp, ClientCommand::TurnAbort { .. }) => {
+            let acp_sid = rpc.remote_session_id.clone()?;
+            Some(acp::session_cancel_notification(&acp_sid))
+        }
         _ => None,
     }
 }
@@ -289,6 +362,22 @@ pub fn harness_identity(harness: HarnessKind, frame: &Value) -> Option<HarnessId
             };
             (id != HarnessIdentity::default()).then_some(id)
         }
+        HarnessKind::Codex => {
+            let tid = codex_app::extract_thread_id(frame)?;
+            Some(HarnessIdentity {
+                harness_session_id: Some(tid),
+                session_file: None,
+                model: None,
+            })
+        }
+        HarnessKind::Acp => {
+            let sid = acp::extract_session_id(frame)?;
+            Some(HarnessIdentity {
+                harness_session_id: Some(sid),
+                session_file: None,
+                model: None,
+            })
+        }
     }
 }
 
@@ -354,8 +443,10 @@ pub struct SpawnPlan {
     pub cold_reason: Option<String>,
     /// `--model` for a cold spawn (both harnesses).
     pub model: Option<String>,
-    /// Claude Code `--permission-mode` for a cold spawn.
+    /// Claude Code `--permission-mode` or Codex sandbox mode for a cold spawn.
     pub permission_mode: Option<String>,
+    /// Optional ACP preset name (for `HarnessKind::Acp`).
+    pub preset: Option<String>,
 }
 
 /// The environment changes for a cold spawn of `harness`: for Claude, `CLAUDE_CONFIG_DIR`
@@ -367,19 +458,20 @@ pub fn harness_env(
 ) -> Vec<(&'static str, Option<PathBuf>)> {
     match harness {
         HarnessKind::ClaudeCode => vec![("CLAUDE_CONFIG_DIR", bins.claude_config_dir.clone())],
-        HarnessKind::Pi => Vec::new(),
+        HarnessKind::Pi | HarnessKind::Codex | HarnessKind::Acp => Vec::new(),
     }
 }
 
-/// The argv for a cold spawn of `harness` under `plan`. The model and permission mode are
-/// checked again here (`start_policy`), so a respawn from a registry row gets the same
-/// refusals as a new start; each value goes as its own argument after its flag.
+/// The argv for a cold spawn of `harness` under `plan`. The model, permission mode, and
+/// preset are checked again here (`start_policy`), so a respawn from a registry row gets
+/// the same refusals as a new start; each value goes as its own argument after its flag.
 pub fn cold_spawn_args(harness: HarnessKind, plan: &SpawnPlan) -> Result<Vec<String>, String> {
     crate::start_policy::check_start(
         harness,
         plan.model.as_deref(),
         plan.permission_mode.as_deref(),
     )?;
+    crate::start_policy::check_preset(harness, plan.preset.as_deref())?;
     let mut args = match harness {
         HarnessKind::Pi => pi_rpc_args(plan.session_file.as_deref()),
         HarnessKind::ClaudeCode => {
@@ -389,8 +481,16 @@ pub fn cold_spawn_args(harness: HarnessKind, plan: &SpawnPlan) -> Result<Vec<Str
                 .filter(|id| crate::sessions::is_uuid(id));
             claude_stream_args(resume)
         }
+        HarnessKind::Codex => codex_app::codex_app_server_args(),
+        HarnessKind::Acp => acp::resolve_preset(plan.preset.as_deref())?
+            .args
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
     };
-    if let Some(model) = &plan.model {
+    if matches!(harness, HarnessKind::ClaudeCode | HarnessKind::Pi)
+        && let Some(model) = &plan.model
+    {
         args.push("--model".into());
         args.push(model.clone());
     }
@@ -423,6 +523,8 @@ pub struct LiveSessionHandle {
     pub exited: Arc<AtomicBool>,
     /// Set by the reader task once the killed child was reaped (or its reap timed out).
     pub reaped: Arc<AtomicBool>,
+    /// Shared JSON-RPC state for Codex App Server and ACP sessions.
+    pub rpc: Arc<Mutex<RpcSessionState>>,
 }
 
 impl LiveSessionHandle {
@@ -596,6 +698,10 @@ impl SessionRuntime {
     pub fn infer_harness(session_id: &str) -> HarnessKind {
         if session_id.starts_with("claude") || session_id.starts_with("cc-") {
             HarnessKind::ClaudeCode
+        } else if session_id.starts_with("codex") || session_id.starts_with("cx-") {
+            HarnessKind::Codex
+        } else if session_id.starts_with("acp-") {
+            HarnessKind::Acp
         } else {
             HarnessKind::Pi
         }
@@ -633,12 +739,16 @@ impl SessionRuntime {
             plan.model.as_deref(),
             plan.permission_mode.as_deref(),
         )
+        .and_then(|()| crate::start_policy::check_preset(harness, plan.preset.as_deref()))
         .map_err(|e| {
             crate::relay_log!("[astrolabe-relay] spawn refused. SessionId: {session_id}, Reason: {e}");
             std::io::Error::other(e)
         })?;
         // A Pi child resumed from a known session file is not asked for it again.
         let ask_pi_state = harness == HarnessKind::Pi && plan.session_file.is_none();
+        let rpc_init_model = plan.model.clone();
+        let rpc_init_mode = plan.permission_mode.clone();
+        let rpc_resume_id = plan.harness_session_id.clone();
         let generation = self.next_generation;
         self.next_generation += 1;
 
@@ -659,6 +769,12 @@ impl SessionRuntime {
                 let bin = match harness {
                     HarnessKind::Pi => self.bins.pi.clone(),
                     HarnessKind::ClaudeCode => self.bins.claude.clone(),
+                    HarnessKind::Codex => PathBuf::from("codex"),
+                    HarnessKind::Acp => {
+                        let (p, _) = acp::resolve_preset_on_path(plan.preset.as_deref())
+                            .map_err(std::io::Error::other)?;
+                        p
+                    }
                 };
                 let args = cold_spawn_args(harness, &plan).map_err(|e| {
                     crate::relay_log!(
@@ -820,6 +936,12 @@ impl SessionRuntime {
         emit_event(&log_clone, &fallback_seq, &ev_tx, &sid, init_ev);
 
         let fallback_seq_clone = Arc::clone(&fallback_seq);
+        let rpc_state = Arc::new(Mutex::new(RpcSessionState {
+            remote_session_id: rpc_resume_id.clone(),
+            ..RpcSessionState::default()
+        }));
+        let rpc_for_reader = Arc::clone(&rpc_state);
+        let stdin_for_reader = stdin_tx.clone();
         tokio::spawn(async move {
             let mut reader = child_stdout.lines();
             let mut turn_seq: u64 = 1;
@@ -834,6 +956,49 @@ impl SessionRuntime {
                         match line_res {
                             Ok(Some(line)) => {
                                 if let Ok(frame) = serde_json::from_str::<Value>(line.trim()) {
+                                    if harness == HarnessKind::Codex {
+                                        let flush_prompt = {
+                                            let mut rpc = rpc_for_reader.lock().unwrap_or_else(|p| p.into_inner());
+                                            if let Some(tid) = codex_app::extract_thread_id(&frame) {
+                                                rpc.remote_session_id = Some(tid);
+                                            }
+                                            if let Some(turn_id) = codex_app::extract_turn_id(&frame) {
+                                                rpc.active_turn_id = Some(turn_id);
+                                            }
+                                            if frame.get("method").and_then(Value::as_str) == Some("turn/completed") {
+                                                rpc.active_turn_id = None;
+                                            }
+                                            if let Some(tid) = rpc.remote_session_id.clone()
+                                                && let Some((text, _)) = rpc.pending_prompt.take()
+                                            {
+                                                let id = rpc.alloc_id();
+                                                Some(codex_app::turn_start_request(id, &tid, &text))
+                                            } else {
+                                                None
+                                            }
+                                        };
+                                        if let Some(line) = flush_prompt {
+                                            let _ = stdin_for_reader.send(QueuedLine::fire_and_forget(line));
+                                        }
+                                    } else if harness == HarnessKind::Acp {
+                                        let flush_prompt = {
+                                            let mut rpc = rpc_for_reader.lock().unwrap_or_else(|p| p.into_inner());
+                                            if let Some(acp_sid) = acp::extract_session_id(&frame) {
+                                                rpc.remote_session_id = Some(acp_sid);
+                                            }
+                                            if let Some(acp_sid) = rpc.remote_session_id.clone()
+                                                && let Some((text, _)) = rpc.pending_prompt.take()
+                                            {
+                                                let id = rpc.alloc_id();
+                                                Some(acp::session_prompt_request(id, &acp_sid, &text))
+                                            } else {
+                                                None
+                                            }
+                                        };
+                                        if let Some(line) = flush_prompt {
+                                            let _ = stdin_for_reader.send(QueuedLine::fire_and_forget(line));
+                                        }
+                                    }
                                     if let Some(identity) = harness_identity(harness, &frame) {
                                         let _ = notice_tx.send(RuntimeNotice::Identity {
                                             session_id: sid.clone(),
@@ -870,19 +1035,34 @@ impl SessionRuntime {
                                     let normalized = match harness {
                                         HarnessKind::Pi => normalize_pi_frame(&sid, "default", false, &frame),
                                         HarnessKind::ClaudeCode => normalize_claude_frame(&sid, "default", false, &frame),
+                                        HarnessKind::Codex => codex_app::normalize_codex_frame(&sid, "default", false, &frame),
+                                        HarnessKind::Acp => acp::normalize_acp_frame(&sid, "default", false, &frame),
                                     };
                                     for mut ev in normalized {
                                         if let RelayEvent::ApprovalRequest { id, kind, options, .. } = &ev {
                                             let tool_input = match harness {
                                                 HarnessKind::ClaudeCode => claude_tool_input(&frame),
-                                                HarnessKind::Pi => None,
+                                                _ => None,
                                             };
                                             let harness_timeout_ms = match harness {
                                                 HarnessKind::Pi => pi_dialog_timeout_ms(&frame),
-                                                HarnessKind::ClaudeCode => None,
+                                                _ => None,
                                             };
-                                            let binding = ApprovalBinding::new(
-                                                &sid, harness, generation, id, *kind, options, tool_input,
+                                            let (rpc_id, explicit_allow) = match harness {
+                                                HarnessKind::Codex => (codex_app::approval_rpc_id(&frame), None),
+                                                HarnessKind::Acp => (acp::permission_rpc_id(&frame), Some(acp::allow_option_ids(&frame))),
+                                                _ => (None, None),
+                                            };
+                                            let binding = ApprovalBinding::with_rpc(
+                                                &sid,
+                                                harness,
+                                                generation,
+                                                id,
+                                                *kind,
+                                                options,
+                                                tool_input,
+                                                rpc_id,
+                                                explicit_allow,
                                             );
                                             let id = id.clone();
                                             if notice_tx
@@ -994,6 +1174,38 @@ impl SessionRuntime {
             let state_req = json!({ "id": PI_STATE_REQ_ID, "type": "get_state" }).to_string();
             let _ = stdin_tx.send(QueuedLine::fire_and_forget(state_req));
         }
+        // Codex App Server handshake: initialize -> initialized -> thread/start|thread/resume.
+        if harness == HarnessKind::Codex {
+            let _ = stdin_tx.send(QueuedLine::fire_and_forget(codex_app::initialize_request(1)));
+            let _ = stdin_tx.send(QueuedLine::fire_and_forget(codex_app::initialized_notification()));
+            let thread_req = match rpc_resume_id.as_deref() {
+                Some(tid) => codex_app::thread_resume_request(
+                    2,
+                    tid,
+                    &cwd,
+                    rpc_init_model.as_deref(),
+                    rpc_init_mode.as_deref(),
+                ),
+                None => codex_app::thread_start_request(
+                    2,
+                    &cwd,
+                    rpc_init_model.as_deref(),
+                    rpc_init_mode.as_deref(),
+                ),
+            };
+            if let Ok(line) = thread_req {
+                let _ = stdin_tx.send(QueuedLine::fire_and_forget(line));
+            }
+        }
+        // ACP v1 handshake: initialize -> session/new|session/load.
+        if harness == HarnessKind::Acp {
+            let _ = stdin_tx.send(QueuedLine::fire_and_forget(acp::initialize_request(1)));
+            let sess_req = match rpc_resume_id.as_deref() {
+                Some(acp_sid) => acp::session_load_request(2, acp_sid, &cwd),
+                None => acp::session_new_request(2, &cwd),
+            };
+            let _ = stdin_tx.send(QueuedLine::fire_and_forget(sess_req));
+        }
 
         self.live.insert(
             session_id.to_string(),
@@ -1006,6 +1218,117 @@ impl SessionRuntime {
                 kill_tx: Some(kill_tx),
                 exited,
                 reaped,
+                rpc: rpc_state,
+            },
+        );
+        self.spawned.insert(session_id.to_string());
+        Ok(stdin_tx)
+    }
+
+    /// Re-adopts a live session hosted by a detached `astrolabe-relay __hold` socket so it
+    /// keeps streaming after a relay restart instead of being marked `Exited`.
+    pub fn adopt_holder(
+        &mut self,
+        session_id: &str,
+        pid: Option<u32>,
+        socket_path: PathBuf,
+    ) -> std::io::Result<SessionWriter> {
+        let harness = Self::infer_harness(session_id);
+        let generation = self.next_generation;
+        self.next_generation += 1;
+        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<QueuedLine>();
+        let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_flag = Arc::clone(&exited);
+        let reaped = Arc::new(AtomicBool::new(false));
+        let reaped_flag = Arc::clone(&reaped);
+        let notice_tx = self.notice_tx.clone();
+        let sid = session_id.to_string();
+
+        tokio::spawn(async move {
+            let stream = match tokio::net::UnixStream::connect(&socket_path).await {
+                Ok(s) => s,
+                Err(_) => {
+                    exited_flag.store(true, Ordering::SeqCst);
+                    reaped_flag.store(true, Ordering::SeqCst);
+                    let _ = notice_tx.send(RuntimeNotice::Ended {
+                        session_id: sid,
+                        generation,
+                    });
+                    return;
+                }
+            };
+            let (r, mut w) = stream.into_split();
+            let attach = serde_json::to_string(&crate::holder::HolderRequest::Attach)
+                .unwrap_or_else(|_| "{\"op\":\"attach\"}".into());
+            let _ = w.write_all(format!("{attach}\n").as_bytes()).await;
+            let _ = w.flush().await;
+            let mut lines = BufReader::new(r).lines();
+            loop {
+                tokio::select! {
+                    _ = &mut kill_rx => {
+                        let kill = serde_json::to_string(&crate::holder::HolderRequest::Kill)
+                            .unwrap_or_else(|_| "{\"op\":\"kill\"}".into());
+                        let _ = w.write_all(format!("{kill}\n").as_bytes()).await;
+                        let _ = w.flush().await;
+                        break;
+                    }
+                    queued = stdin_rx.recv() => match queued {
+                        Some(QueuedLine { line, ack, gate }) => {
+                            if let Some(gate) = &gate && !gate.begin_write() {
+                                if let Some(ack) = ack {
+                                    let _ = ack.send(Err(std::io::Error::other("frame cancelled")));
+                                }
+                                continue;
+                            }
+                            let req = serde_json::to_string(&crate::holder::HolderRequest::Stdin { line });
+                            let res = match req {
+                                Ok(raw) => match w.write_all(format!("{raw}\n").as_bytes()).await {
+                                    Ok(()) => w.flush().await,
+                                    Err(e) => Err(e),
+                                },
+                                Err(e) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+                            };
+                            if let Some(ack) = ack {
+                                let _ = ack.send(res);
+                            }
+                        }
+                        None => break,
+                    },
+                    next = lines.next_line() => match next {
+                        Ok(Some(raw)) => {
+                            if let Ok(crate::holder::HolderEvent::Exited { .. }) =
+                                serde_json::from_str::<crate::holder::HolderEvent>(raw.trim())
+                            {
+                                break;
+                            }
+                        }
+                        Ok(None) | Err(_) => break,
+                    }
+                }
+            }
+            exited_flag.store(true, Ordering::SeqCst);
+            reaped_flag.store(true, Ordering::SeqCst);
+            let _ = notice_tx.send(RuntimeNotice::Ended {
+                session_id: sid,
+                generation,
+            });
+        });
+
+        self.live.insert(
+            session_id.to_string(),
+            LiveSessionHandle {
+                harness,
+                spawn_path: SpawnPath::Cold {
+                    reason: Some("adopted-holder".into()),
+                },
+                pid,
+                generation,
+                stdin_tx: stdin_tx.clone(),
+                kill_tx: Some(kill_tx),
+                exited,
+                reaped,
+                rpc: Arc::new(Mutex::new(RpcSessionState::default())),
             },
         );
         self.spawned.insert(session_id.to_string());
@@ -1046,8 +1369,13 @@ impl SessionRuntime {
             }
             ClientCommand::PromptSend { session_id, .. } => {
                 let harness = Self::infer_harness(session_id);
-                let Some(encoded) = encode_client_command(harness, cmd) else {
-                    return Err(format!("could not encode prompt for session {session_id}"));
+                let is_rpc = matches!(harness, HarnessKind::Codex | HarnessKind::Acp);
+                let encoded = if is_rpc {
+                    None
+                } else {
+                    Some(encode_client_command(harness, cmd).ok_or_else(|| {
+                        format!("could not encode prompt for session {session_id}")
+                    })?)
                 };
                 match self.ensure_session(
                     session_id,
@@ -1071,7 +1399,17 @@ impl SessionRuntime {
                         if let Some(ev) = pre_write_event {
                             emit_event(&event_log, &fallback_seq, &events_tx, session_id, ev);
                         }
-                        if tx.send(QueuedLine::fire_and_forget(encoded)).is_err() {
+                        let to_send = if is_rpc {
+                            self.live.get(session_id).and_then(|h| {
+                                let mut rpc = h.rpc.lock().unwrap_or_else(|p| p.into_inner());
+                                encode_rpc_command(harness, cmd, &mut rpc)
+                            })
+                        } else {
+                            encoded
+                        };
+                        if let Some(line) = to_send
+                            && tx.send(QueuedLine::fire_and_forget(line)).is_err()
+                        {
                             let msg = format!(
                                 "session writer closed; prompt dropped for {session_id}"
                             );
@@ -1102,16 +1440,23 @@ impl SessionRuntime {
                 // Never cold-spawn a harness child just to service an abort/interrupt:
                 // only forward to an already-live child.
                 let harness = Self::infer_harness(session_id);
-                if let Some(encoded) = encode_client_command(harness, cmd)
-                    && let Some(existing) = self.live.get(session_id)
-                    && existing
-                        .stdin_tx
-                        .send(QueuedLine::fire_and_forget(encoded))
-                        .is_err()
-                {
-                    crate::relay_log!(
-                        "[astrolabe-relay] session writer closed; abort dropped. SessionId: {session_id}"
-                    );
+                if let Some(existing) = self.live.get(session_id) {
+                    let encoded = if matches!(harness, HarnessKind::Codex | HarnessKind::Acp) {
+                        let mut rpc = existing.rpc.lock().unwrap_or_else(|p| p.into_inner());
+                        encode_rpc_command(harness, cmd, &mut rpc)
+                    } else {
+                        encode_client_command(harness, cmd)
+                    };
+                    if let Some(encoded) = encoded
+                        && existing
+                            .stdin_tx
+                            .send(QueuedLine::fire_and_forget(encoded))
+                            .is_err()
+                    {
+                        crate::relay_log!(
+                            "[astrolabe-relay] session writer closed; abort dropped. SessionId: {session_id}"
+                        );
+                    }
                 }
                 Ok(())
             }
