@@ -162,6 +162,75 @@ pub fn file_stem(title: &str) -> String {
     if out.is_empty() { "page".to_owned() } else { out.to_owned() }
 }
 
+/// Validates an optional explicit output path for `browser.markdown` (`to: "file"` or `"doc"`).
+/// Expands `~/` against `home`, rejects bare `~`, relative paths, `..`, control chars,
+/// and any extension other than `.md` or `.markdown` (case-insensitive).
+pub fn resolve_output_path(raw: Option<&str>, to: Target, home: &Path) -> Result<Option<PathBuf>, String> {
+    let Some(raw) = raw else { return Ok(None) };
+    if !matches!(to, Target::File | Target::Doc) {
+        return Err(format!("browser.markdown: path is only allowed with to \"file\" or \"doc\", not \"{}\"", to.name()));
+    }
+    if raw.is_empty() || raw.chars().any(char::is_control) {
+        return Err("browser.markdown: path must be a non-empty path without control characters".to_owned());
+    }
+    if raw == "~" {
+        return Err("browser.markdown: path must be a .md or .markdown file, not bare \"~\"".to_owned());
+    }
+    let (expanded, rel_check) = match raw.strip_prefix("~/") {
+        Some(rest) if !rest.is_empty() => (home.join(rest), Path::new(rest)),
+        Some(_) => return Err("browser.markdown: path after ~/ must not be empty".to_owned()),
+        None => (PathBuf::from(raw), Path::new(raw)),
+    };
+    if !expanded.is_absolute() {
+        return Err(format!("browser.markdown: path {raw:?} must be absolute or start with ~/"));
+    }
+    if rel_check.components().any(|c| matches!(c, std::path::Component::ParentDir))
+        || expanded.components().any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("browser.markdown: path {raw:?} must not contain '..'"));
+    }
+    if raw.ends_with('/') || raw.ends_with('\\') {
+        return Err(format!("browser.markdown: path {raw:?} must name a .md or .markdown file"));
+    }
+    let ext_ok = expanded
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
+    if !ext_ok || expanded.file_stem().is_none_or(|s| s.is_empty()) {
+        return Err(format!("browser.markdown: path {raw:?} must end in .md or .markdown"));
+    }
+    Ok(Some(expanded))
+}
+
+/// Writes `text` to the explicit file `path`, creating parent directories (`0o700` on unix),
+/// refusing symlinks and existing files (`create_new(true)`, `O_NOFOLLOW`, `0o600` on unix).
+pub fn save_at(path: &Path, text: &str) -> Result<PathBuf, String> {
+    use std::io::Write as _;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| format!("browser.markdown: path {} has no parent directory", path.display()))?;
+    let mut folder = std::fs::DirBuilder::new();
+    folder.recursive(true);
+    let mut file = std::fs::OpenOptions::new();
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+        folder.mode(0o700);
+        file.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    folder.create(parent).map_err(|e| format!("couldn't make folder {}: {e}", parent.display()))?;
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => return Err(format!("couldn't write {}: file already exists", path.display())),
+        Err(e) => return Err(format!("couldn't check {}: {e}", path.display())),
+    }
+    let mut f = file.open(path).map_err(|e| format!("couldn't write {}: {e}", path.display()))?;
+    f.write_all(text.as_bytes()).map_err(|e| format!("couldn't write {}: {e}", path.display()))?;
+    Ok(path.to_path_buf())
+}
+
 /// Writes `text` to a new file in `dir` named after `title`, never over
 /// another file: `name.md`, `name-2.md`, … Makes `dir` first.
 pub fn save(dir: &Path, title: &str, text: &str) -> Result<PathBuf, String> {
@@ -456,5 +525,55 @@ mod tests {
         let c = Converted { text: String::new(), title: String::new(), words: 1240, truncated: false };
         assert_eq!(copied_note(&c), "1240 words");
         assert_eq!(copied_note(&Converted { words: 1, ..c }), "1 word");
+    }
+
+    #[test]
+    fn resolve_output_path_validates_target_and_shape() {
+        let home = Path::new("/Users/me");
+        if cfg!(windows) {
+            return;
+        }
+        assert_eq!(resolve_output_path(None, Target::Copy, home), Ok(None));
+        assert_eq!(resolve_output_path(Some("/tmp/out.md"), Target::File, home), Ok(Some(PathBuf::from("/tmp/out.md"))));
+        assert_eq!(resolve_output_path(Some("~/notes/out.MARKDOWN"), Target::Doc, home), Ok(Some(PathBuf::from("/Users/me/notes/out.MARKDOWN"))));
+        assert!(resolve_output_path(Some("/tmp/out.md"), Target::Copy, home).is_err());
+        assert!(resolve_output_path(Some("/tmp/out.md"), Target::Agent, home).is_err());
+        assert!(resolve_output_path(Some("relative.md"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("~"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("~/"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("/tmp/../out.md"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("~/../out.md"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("/tmp/out.txt"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("/tmp/.md"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("/tmp/out\n.md"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("/tmp/dir/"), Target::File, home).is_err());
+    }
+
+    #[test]
+    fn save_at_creates_private_new_file_and_refuses_existing_or_symlink() {
+        let dir = std::env::temp_dir().join(format!("herdr-save-at-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let nested = dir.join("sub").join("clip.md");
+        let saved = save_at(&nested, "hello").unwrap();
+        assert_eq!(saved, nested);
+        assert_eq!(std::fs::read_to_string(&nested).unwrap(), "hello");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&nested).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        // Existing file refused.
+        assert!(save_at(&nested, "overwrite").is_err());
+        assert_eq!(std::fs::read_to_string(&nested).unwrap(), "hello");
+        // Symlink refused (including dangling symlink).
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.md");
+            std::os::unix::fs::symlink(dir.join("target.md"), &link).unwrap();
+            assert!(save_at(&link, "via link").is_err());
+            assert!(!dir.join("target.md").exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
