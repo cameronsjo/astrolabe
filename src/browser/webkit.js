@@ -57,9 +57,39 @@
   const text = (s) => (s || "").replace(INVISIBLE, "").replace(/\s+/g, " ").trim();
   let hiddenCache = null, zeroFontCache = null;
   const hidden = (el) => {
+    if (!el || el.nodeType !== 1) return false;
     if (hiddenCache && hiddenCache.has(el)) return hiddenCache.get(el);
-    const res = el.localName === "option" ? !!el.closest("[hidden],[aria-hidden=true]") : el.hidden || el.getAttribute("aria-hidden") === "true" || ["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "HEAD", "SVG"].includes(el.tagName) ||
-      (el.checkVisibility ? !el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : (() => { const cs = getComputedStyle(el); return cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0; })());
+    let res;
+    if (el.localName === "option") {
+      res = !!el.closest("[hidden],[aria-hidden=true]");
+    } else if (
+      el.hidden ||
+      el.getAttribute("aria-hidden") === "true" ||
+      ["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "HEAD", "SVG"].includes(el.tagName)
+    ) {
+      res = true;
+    } else if (el.checkVisibility) {
+      if (el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) {
+        res = false;
+      } else {
+        const cs = getComputedStyle(el);
+        if (cs.display === "contents") {
+          // WebKit's checkVisibility() returns false for display:contents (no own box).
+          const p = el.parentElement || el.parentNode?.host || null;
+          res = cs.visibility !== "visible" || (p && p !== el ? hidden(p) : false);
+        } else {
+          res = true;
+        }
+      }
+    } else {
+      const cs = getComputedStyle(el);
+      if (cs.display === "contents") {
+        const p = el.parentElement || el.parentNode?.host || null;
+        res = cs.visibility !== "visible" || (p && p !== el ? hidden(p) : false);
+      } else {
+        res = cs.display === "none" || cs.visibility !== "visible" || parseFloat(cs.opacity) === 0;
+      }
+    }
     if (hiddenCache) hiddenCache.set(el, res);
     return res;
   };
@@ -195,6 +225,10 @@
     return null;
   };
 
+  const toQuads = (rects) => [...rects]
+    .filter((r) => r && r.width > 0 && r.height > 0)
+    .map((r) => [r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom]);
+
   globalThis.__cdp = {
     getFullAXTree: () => axTree(),
     resolveNode: (p) => ({ object: remote(pick(p), false) }),
@@ -213,6 +247,70 @@
       if (!r.width && !r.height) throw new Error("Could not compute box model.");
       const q = [r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom];
       return { model: { content: q, padding: q, border: q, margin: q, width: Math.round(r.width), height: Math.round(r.height) } };
+    },
+    getContentQuads: (p) => {
+      const n = pick(p);
+      let quads = [];
+      if (n.nodeType === 3) {
+        const range = document.createRange();
+        range.selectNodeContents(n);
+        quads = toQuads(range.getClientRects());
+      } else if (n.nodeType === 1) {
+        if (n.getClientRects) quads = toQuads(n.getClientRects());
+        if (!quads.length && n.getBoundingClientRect) quads = toQuads([n.getBoundingClientRect()]);
+        if (!quads.length && n.childNodes) {
+          const prevHidden = hiddenCache;
+          const prevZeroFont = zeroFontCache;
+          if (!hiddenCache) hiddenCache = new WeakMap();
+          if (!zeroFontCache) zeroFontCache = new WeakMap();
+          try {
+            if (!hidden(n)) {
+              const collect = (dom) => {
+                if (dom.nodeType === 3) {
+                  if (!dom.data.trim() || textHidden(dom)) return;
+                  const range = document.createRange();
+                  range.selectNodeContents(dom);
+                  for (const q of toQuads(range.getClientRects())) quads.push(q);
+                } else if (dom.nodeType === 1) {
+                  if (hidden(dom)) return;
+                  const cq = dom.getClientRects ? toQuads(dom.getClientRects()) : [];
+                  if (cq.length) {
+                    for (const q of cq) quads.push(q);
+                    return;
+                  }
+                  if (dom.childNodes) {
+                    for (const child of dom.childNodes) collect(child);
+                  }
+                }
+              };
+              for (const child of n.childNodes) collect(child);
+            }
+          } finally {
+            hiddenCache = prevHidden;
+            zeroFontCache = prevZeroFont;
+          }
+        }
+      }
+      return { quads };
+    },
+    // Note: in CSSOM View, both elementFromPoint and elementsFromPoint still
+    // skip pointer-events: none elements; ignorePointerEventsNone cannot bypass
+    // that from isolated-world DOM APIs alone.
+    getNodeForLocation: (p) => {
+      const x = +p.x || 0, y = +p.y || 0;
+      let el = p.ignorePointerEventsNone === true && document.elementsFromPoint
+        ? document.elementsFromPoint(x, y)[0] || null
+        : document.elementFromPoint(x, y);
+      const seen = new Set();
+      while (el && el.shadowRoot && el.shadowRoot.elementFromPoint) {
+        seen.add(el);
+        const inner = el.shadowRoot.elementFromPoint(x, y);
+        if (!inner || seen.has(inner)) break;
+        el = inner;
+      }
+      if (!el) throw new Error("No node found at given location");
+      const id = idOf(el);
+      return { backendNodeId: id, frameId: "F1", nodeId: id };
     },
     layoutMetrics: () => {
       const se = document.scrollingElement || document.documentElement;
