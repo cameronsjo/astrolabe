@@ -3473,7 +3473,7 @@ test("astrolabe-agents: the header switches to the state view, headed groups who
 test("astrolabe-agents: every row under a project sits in a level, so a lone agent never reads as a project", async () => {
   const { nodes } = await treeScene({ folded: [] });
   // A tab's name row starts after its line's 16 px check box slot (FORK(tab-batch)).
-  const line = (id: string) => nodes.find((n) => n.id === `line-${id}`);
+  const line = (id: string) => nodes.find((n) => n.id === `line-${id.replace("grp-", "tab-")}`);
   const ml = (id: string) => (line(id) ? line(id).css.ml + 16 : nodes.find((n) => n.id === id)?.css.ml ?? 0);
   // Projects at the edge; a lone agent and a tab's group row one level in; a tab's agents two.
   expect(["proj-s1", "ag-d1", "grp-tA", "ag-c1", "ag-x1", "grp-tE", "proj-s2", "ag-p1"].map((id) => `${id}:${ml(id)}`))
@@ -7570,7 +7570,7 @@ test("astrolabe-agents: ⌘/⇧-click picks rows without opening them, a picked 
   again = scene.redraw();
   // A picked tab's first row carries the check; its agents under it take the edge and fill alone.
   const checks = (id: string) => JSON.stringify(at(again.nodes, id)).split("check.svg").length - 1;
-  expect([checks("line-grp-tA"), checks("ag-c1"), checks("ag-d1")]).toEqual([1, 0, 0]);
+  expect([checks("line-tab-tA"), checks("ag-c1"), checks("ag-d1")]).toEqual([1, 0, 0]);
   // A picked agent row opens the picks' menu; an unpicked one that shares its tab keeps its pane menu.
   at(again.nodes, "ag-o1").handlers.on_mouse_down({}, cx);
   expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-tab-batch", kind: "popup", width: 250, height: 460, props: { part: "menu", tabs: ["tA", "tE", "tP", "tO"], pane: null } });
@@ -7634,11 +7634,11 @@ test("astrolabe-agents: a row's icon is its check box, a strip counts the picks,
   expect(picked()).toEqual([]);
   // In the Projects view a shared tab's name row has its box in the margin, shown from anywhere on it.
   scene.view.setView("projects");
-  const line = () => JSON.stringify(at(draw(), "box-grp-tA"));
+  const line = () => JSON.stringify(at(draw(), "box-tab-tA"));
   const bare = line();
-  at(draw(), "line-grp-tA").handlers.on_hover(true, cx);
+  at(draw(), "line-tab-tA").handlers.on_hover(true, cx);
   expect(line()).not.toBe(bare);
-  at(draw(), "box-grp-tA").handlers.on_click({}, cx);
+  at(draw(), "box-tab-tA").handlers.on_click({}, cx);
   expect(picked()).toEqual(["tA"]);
   // An agent under it: its icon stands for the same box.
   at(draw(), "box-ag-c1").handlers.on_click({}, cx);
@@ -7710,6 +7710,13 @@ test("astrolabe-agents: with rows picked, ↵ or Esc in a name gives the sidebar
   expect(took).toBe(1);
   enter();
   expect(took).toBe(2);
+  // A rename that starts before the sidebar takes the keyboard keeps it.
+  const later: any[] = [];
+  scene.view.takeKeys({ timer: { after: (_ms: number, f: any) => later.push(f) } });
+  scene.view.startRename("tA", cx);
+  later.forEach((f) => f());
+  expect(took).toBe(2);
+  scene.view.endRename();
   const root = scene.redraw().nodes[0];
   root.handlers.on_key_down({ key: "escape", is_held: true }, cx);
   expect(scene.written["astrolabe.picked"]).toEqual(["tB"]);
@@ -7946,11 +7953,18 @@ test("astrolabe-tab-batch: Esc leaves the menu and the dialog with the sidebar h
     });
     const view = new TabBatch();
     view.init({}, { focus_handle: () => ({ focus() {} }), timer: { every() {}, after() {} } });
-    const esc = () => nodesOf(view.render({}).node)[0].handlers.on_key_down({ key: "escape" }, { notify() {}, stop_propagation() {} });
+    const esc = (is_held = false) => nodesOf(view.render({}).node)[0].handlers.on_key_down({ key: "escape", is_held }, { notify() {}, stop_propagation() {} });
     view.busy = true;
     esc();
     expect([part, closed, ran]).toEqual([part, 0, []]);
     view.busy = false;
+    if (part === "menu") {
+      // Held from the list of spaces, Esc goes back once and closes nothing.
+      view.listing = true;
+      esc();
+      esc(true);
+      expect([view.listing, closed]).toEqual([false, 0]);
+    }
     esc();
     expect([part, closed, ran]).toEqual([part, 1, ["astrolabe-agents.picked"]]);
   }

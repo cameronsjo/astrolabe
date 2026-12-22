@@ -338,7 +338,7 @@ export default class TabBatch extends View {
         else if (e.key === "left" && this.listing && !this.busy) this.back(cx);
         else if (e.key === "escape") {
           cx.stop_propagation?.();
-          if (this.busy) return; // closing would cut the move short
+          if (this.busy || e.is_held) return; // closing would cut the move short; a held Esc steps back once
           if (this.listing) this.back(cx);
           else this.leave();
         }

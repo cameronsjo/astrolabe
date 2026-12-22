@@ -771,7 +771,7 @@ export default class Agents extends View {
     // A tab with two or more agents, or none: the tab's name; the shown tab has a fill and a faint gold outline.
     // depth: its level. A tab of two or more agents has a chevron that folds it; folded, it shows how
     // many agents it holds and their most urgent mark.
-    const groupRow = (g, depth = 1, folded = false) => gutter(g.tab.id, `grp-${g.tab.id}`, depth, (drawn(g.tab.id), h_flex())
+    const groupRow = (g, depth = 1, folded = false) => gutter(g.tab.id, `tab-${g.tab.id}`, depth, (drawn(g.tab.id), h_flex())
       .id(`grp-${g.tab.id}`)
       .px(8)
       .h(26)
