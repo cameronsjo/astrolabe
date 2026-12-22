@@ -197,7 +197,7 @@ pub fn client(args: &[String]) -> i32 {
             }
             Err(e) => return fail(&e),
         },
-        _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] | herdr-app pointer <move|click|drag> ... | herdr-app do <command> [--arg value ... | json]"),
+        _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] | herdr-app pointer <move|click|drag> ... | herdr-app do <command> [--arg value ... | json]"), // FORK(test-pointer)
     };
     let mut stream = match UnixStream::connect(socket()) {
         Ok(s) => s,

@@ -358,7 +358,9 @@ pub fn parse_request(raw: &Value) -> Result<PointerAction, String> {
 }
 
 fn non_empty_os(value: Option<&OsStr>) -> Option<&OsStr> {
-    value.filter(|v| !v.is_empty() && v.to_str().is_none_or(|s| !s.trim().is_empty()))
+    // Match `app_home::resolve_app_dir` / `mods::app_dir`: non-empty only, no trimming,
+    // so a whitespace-only ASTROLABE_HOME never silently falls through to HERDR_APP_HOME.
+    value.filter(|v| !v.is_empty())
 }
 
 fn lexical_normalize(path: &Path) -> PathBuf {
@@ -366,11 +368,14 @@ fn lexical_normalize(path: &Path) -> PathBuf {
     for component in path.components() {
         match component {
             Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push(component);
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
                 }
-            }
+                // Drop `..` directly after root/prefix (`/..` is `/`).
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(component),
+            },
             other => out.push(other),
         }
     }
@@ -387,35 +392,58 @@ fn normalize_for_compare(path: &Path) -> Option<PathBuf> {
         return Some(canonical);
     }
     // Path does not exist yet: normalize `.` / `..` first (Path::file_name returns
-    // None for `..`), then canonicalize the deepest existing ancestor so symlinks
-    // above it (e.g. /var -> /private/var on macOS) match.
-    let norm = lexical_normalize(&abs);
-    if let Ok(canonical) = std::fs::canonicalize(&norm) {
-        return Some(canonical);
-    }
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    let mut cursor = norm.as_path();
-    loop {
-        if let Ok(canonical) = std::fs::canonicalize(cursor) {
-            let mut joined = canonical;
-            for part in tail.into_iter().rev() {
-                joined.push(part);
-            }
-            return Some(lexical_normalize(&joined));
+    // None for `..`), then walk up ancestors to canonicalize existing prefixes
+    // (e.g. /var -> /private/var on macOS) and resolve dangling symlinks via
+    // `read_link` with a hop cap (loops fail closed).
+    let mut current = lexical_normalize(&abs);
+    let mut remaining_hops = 16usize;
+    'resolve: loop {
+        if let Ok(canonical) = std::fs::canonicalize(&current) {
+            return Some(canonical);
         }
-        let Some(name) = cursor.file_name() else {
-            return Some(norm);
-        };
-        tail.push(name.to_os_string());
-        let Some(parent) = cursor.parent() else {
-            return Some(norm);
-        };
-        cursor = parent;
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        let mut cursor = current.as_path();
+        loop {
+            if let Ok(canonical) = std::fs::canonicalize(cursor) {
+                let mut joined = canonical;
+                for part in tail.into_iter().rev() {
+                    joined.push(part);
+                }
+                return Some(lexical_normalize(&joined));
+            }
+            if std::fs::symlink_metadata(cursor).is_ok_and(|m| m.file_type().is_symlink()) {
+                if remaining_hops == 0 {
+                    return None;
+                }
+                remaining_hops -= 1;
+                let target = std::fs::read_link(cursor).ok()?;
+                let mut next = if target.is_absolute() {
+                    target
+                } else {
+                    cursor.parent().unwrap_or_else(|| Path::new("/")).join(target)
+                };
+                for part in tail.into_iter().rev() {
+                    next.push(part);
+                }
+                current = lexical_normalize(&next);
+                continue 'resolve;
+            }
+            let Some(name) = cursor.file_name() else {
+                return Some(lexical_normalize(&current));
+            };
+            tail.push(name.to_os_string());
+            let Some(parent) = cursor.parent() else {
+                return Some(lexical_normalize(&current));
+            };
+            cursor = parent;
+        }
     }
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
     if cfg!(target_os = "macos") {
+        // Note: existing dirs are canonicalized by APFS; Unicode NFC/NFD folding
+        // is not performed for nonexistent paths.
         let a_str = a.to_string_lossy().to_lowercase();
         let b_str = b.to_string_lossy().to_lowercase();
         a_str == b_str
@@ -563,6 +591,8 @@ pub fn dispatch(window: &mut gpui::Window, cx: &mut gpui::App, action: &PointerA
             mods,
         } => {
             window.dispatch_event(mouse_move(x0, y0, None, mods), cx);
+            // Redraw after hovering start so hover-revealed drag handles expose hitboxes.
+            window.draw(cx).clear(cx);
             window.dispatch_event(mouse_down(x0, y0, button, 1, mods), cx);
             let steps = steps.max(1);
             let mut drew_after_drag = false;
@@ -580,6 +610,9 @@ pub fn dispatch(window: &mut gpui::Window, cx: &mut gpui::App, action: &PointerA
             window.dispatch_event(mouse_up(x1, y1, button, 1, mods), cx);
         }
     }
+    // Redraw immediately so hitboxes reflect resulting menus/state before replying,
+    // then mark dirty so the compositor schedules a present; `AnyWindowHandle::update`
+    // flushes queued GPUI effects on return.
     window.refresh();
     window.draw(cx).clear(cx);
     window.refresh();
@@ -869,6 +902,46 @@ mod tests {
             None,
             Some(&user_home),
         ));
+        // Whitespace-only ASTROLABE_HOME does NOT fall through to HERDR_APP_HOME.
+        assert!(is_test_copy_allowed(
+            Some(OsStr::new("smoke")),
+            None,
+            Some(OsStr::new(" ")),
+            Some(real_astrolabe.as_os_str()),
+            None,
+            Some(&user_home),
+        ));
+        // Leading `..` after root normalizes to `/` instead of `/..`.
+        assert_eq!(lexical_normalize(Path::new("/../../tmp/a")), PathBuf::from("/tmp/a"));
+        // Dangling leaf symlink pointing to a nonexistent default dir fails closed.
+        #[cfg(unix)]
+        {
+            let ghost_user = root.join("ghost-user");
+            let ghost_default = ghost_user.join(".config/astrolabe");
+            let dangling = root.join("dangling-astrolabe");
+            std::os::unix::fs::symlink(&ghost_default, &dangling).unwrap();
+            assert!(!is_test_copy_allowed(
+                Some(OsStr::new("smoke")),
+                None,
+                None,
+                Some(dangling.as_os_str()),
+                None,
+                Some(&ghost_user),
+            ));
+            // Symlink loop fails closed.
+            let loop_a = root.join("loop-a");
+            let loop_b = root.join("loop-b");
+            std::os::unix::fs::symlink(&loop_b, &loop_a).unwrap();
+            std::os::unix::fs::symlink(&loop_a, &loop_b).unwrap();
+            assert!(!is_test_copy_allowed(
+                Some(OsStr::new("smoke")),
+                None,
+                None,
+                Some(loop_a.as_os_str()),
+                None,
+                Some(&user_home),
+            ));
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

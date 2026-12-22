@@ -29,16 +29,20 @@ settle=${UI_SMOKE_SETTLE:-2}
 
 # The same environment scripts/sandbox gives the window, so `do`, `shot` and `status` reach it.
 app() {
-  env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
+  env -u ASTROLABE_HOME -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
     HERDR_APP_SANDBOX=$HERDR_APP_SANDBOX HERDR_APP_HOME=$root/home HC_SESSION=herdr-app-$HERDR_APP_SANDBOX XDG_STATE_HOME=$root/state "$bin" "$@"
 }
 
 # FORK(test-pointer): route move/click/drag through `herdr-app pointer` on macOS.
 pointer_or_sandbox() {
   if [[ $is_macos == true && ${1:-} =~ ^(move|click|drag)$ ]]; then
-    local op=$1; shift
+    local op=$1 out
+    shift
     if [[ $op == move && $# -eq 4 ]]; then
-      app pointer move "$1" "$2" >/dev/null
+      if ! out=$(app pointer move "$1" "$2" 2>&1); then
+        printf '%s\n' "$out" >&2
+        return 1
+      fi
       app pointer move "$3" "$4"
       return
     fi

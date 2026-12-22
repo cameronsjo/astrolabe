@@ -37,7 +37,7 @@ fi
 bin=${HERDR_APP_BIN:-$here/../target/debug/herdr-app}
 export HERDR_APP_SANDBOX=$name # FORK(test-pointer): gates `herdr-app pointer` in the window process
 export HC_SESSION=herdr-app-$name HERDR_APP_HOME=$root/home
-unset HC_SOCKET HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE # FORK(dev-scratch): hc picks the core to stop from these; a terminal inside Herdr names the real one (CAM-2421)
+unset ASTROLABE_HOME HC_SOCKET HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE # FORK(dev-scratch,test-pointer): ASTROLABE_HOME beats HERDR_APP_HOME; hc picks the core from HC_* (CAM-2421)
 # The core's state (machines, terminals) lives and dies with the sandbox:
 # a machine added in one run must not follow the next one there.
 export XDG_STATE_HOME=$root/state
@@ -50,11 +50,20 @@ if [[ -f $root/display ]]; then
   export DISPLAY
 fi
 
-ours() {
+ours() { # FORK(test-pointer): macOS has no /proc; verify binary identity and env (not argv)
   if [[ $is_macos == true ]]; then
-    local escaped
+    local comm args full env_part escaped
+    comm=$(ps -p "$1" -o comm= 2>/dev/null) || return 1
+    case $comm in
+      "$bin" | herdr-app | */herdr-app) ;;
+      *) return 1 ;;
+    esac
+    args=$(ps -p "$1" -o args= 2>/dev/null) || return 1
+    full=$(ps eww -p "$1" -o command= 2>/dev/null) || return 1
+    [[ $full == "$args "* ]] || return 1
+    env_part=${full#"$args "}
     escaped=$(printf '%s' "$HERDR_APP_HOME" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
-    ps eww -p "$1" -o command= 2>/dev/null | grep -Eq "(^| )HERDR_APP_HOME=$escaped( |$)"
+    printf '%s\n' "$env_part" | grep -Eq "(^| )HERDR_APP_HOME=$escaped( |$)"
   else
     { tr '\0' '\n' <"/proc/$1/environ"; } 2>/dev/null | grep -qx "HERDR_APP_HOME=$HERDR_APP_HOME"
   fi
@@ -127,11 +136,15 @@ start_window() {
 }
 
 macos_pointer() { # FORK(test-pointer)
-  local op=$1; shift
+  local op=$1 out
+  shift
   case $op in
     move)
       if (($# == 4)); then
-        "$bin" pointer move "$1" "$2" >/dev/null
+        if ! out=$("$bin" pointer move "$1" "$2" 2>&1); then
+          printf '%s\n' "$out" >&2
+          return 1
+        fi
         exec "$bin" pointer move "$3" "$4"
       fi
       exec "$bin" pointer move "$@"
@@ -152,10 +165,10 @@ case ${1:-} in
     rm -rf "$root"
     echo "sandbox $name is gone"
     ;;
-  do | status | pointer) exec "$bin" "$@" ;;
+  do | status | pointer) exec "$bin" "$@" ;; # FORK(test-pointer)
   shot)
     out=${2:-$root/shot.png}
-    if [[ $is_macos == true ]]; then
+    if [[ $is_macos == true ]]; then # FORK(test-pointer)
       exec "$bin" shot "$out"
     else
       import -display "$DISPLAY" -window Herdr "$root/full.png"
@@ -163,14 +176,14 @@ case ${1:-} in
       echo "$out"
     fi
     ;;
-  move | click | drag)
+  move | click | drag) # FORK(test-pointer)
     if [[ $is_macos == true ]]; then
       macos_pointer "$@"
     else
       input "$@"
     fi
     ;;
-  type | key | hold | release | sequence)
+  type | key | hold | release | sequence) # FORK(test-pointer)
     if [[ $is_macos == true ]]; then
       echo "sandbox: '$1' requires Linux Xwayland/XTest (macOS supports move, click, drag via herdr-app pointer)" >&2
       exit 2
