@@ -63,6 +63,15 @@ for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
   printf 'export const retries = 2;\nexport const timeoutMs = 8000;\nexport const backoff = "linear";\n' >config.js
   printf '# Retry plan\n\n## Goal\n\nRetry a failed token refresh once.\n\n## Steps\n\n1. Add a retry count.\n2. Back off between tries.\n\n## Open questions\n\n- Should a 401 retry?\n' >plan.md
 )
+# Docs with long names for the Doc pane, newest first in this order (the picker sorts by time).
+docs=$user/Projects/alpha/docs long=review_notes_3b7d20c4-8e15-4f6a-a2d9-6c01e5f8b394.md
+mkdir -p "$docs"
+printf '# Review notes\n\nWhat the review found, in the order it matters. The `withRetry` helper is right about counts and wrong about time, so a slow server still gets three calls at once.\n\n## Findings\n\n| Where | What | Severity |\n|---|---|---|\n| `retry.js` | No wait between tries | High |\n| `config.js` | The timeout is longer than the caller waits | Medium |\n\n## Fix\n\n```js\nconst wait = Math.min(1000 * 2 ** attempt, 8000) + Math.random() * 250; // spread retries so callers do not line up\n```\n\n- [x] Count tries\n- [ ] Wait between tries\n\n> A retry with no wait is a second outage.\n' >"$docs/$long"
+i=0
+for doc in "$long" 2026-12-07-retry-plan-review.md ideas.md release-notes-draft-for-the-next-version.md session-tokens.md; do
+  [[ -e $docs/$doc ]] || printf '# %s\n\nA short note.\n' "${doc%.md}" >"$docs/$doc"
+  touch -d "-$((++i)) minutes" "$docs/$doc"
+done
 # The sandbox puts $root/bin first on the window's PATH.
 cp "$fixtures/forgectl" "$root/bin/"
 for agent in claude codex pi; do cp "$fixtures/fake-agent" "$root/bin/$agent"; done
@@ -185,8 +194,30 @@ step move-tabs - key Return
 close_overlays
 "$sandbox" click 140 277 >/dev/null 2>&1 || true
 step home astrolabe-projects.home                                              # the home view with the agents above (the next split lets go)
-step doc-pane pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$beta/plan.md\"")"   # 7
+step doc-pane pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$docs/$long\"")"   # 7, narrow
+step tmp-outline - click 791 97
+"$sandbox" key Escape >/dev/null 2>&1 || true
+step tmp-switcher - click 860 97
+"$sandbox" key Escape >/dev/null 2>&1 || true
 setup pane.close
+# Wide, with more tabs than the row holds: + lists the folder's docs, and each pick opens a tab.
+step tmp-wide tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/$long\"}}"
+step tmp-tooltip - move 380 200 400 97
+step tmp-picker - click 521 97
+"$sandbox" click 600 207 >/dev/null 2>&1; sleep 1
+step tmp-two-tabs
+"$sandbox" click 723 97 >/dev/null 2>&1; sleep 1; "$sandbox" click 600 241 >/dev/null 2>&1; sleep 1
+"$sandbox" click 925 97 >/dev/null 2>&1; sleep 1; "$sandbox" click 600 275 >/dev/null 2>&1; sleep 1
+step tmp-four-tabs
+"$sandbox" click 1034 97 >/dev/null 2>&1; sleep 1; "$sandbox" click 600 309 >/dev/null 2>&1; sleep 1
+step doc-tabs
+step tmp-tab-menu - click 400 97 3
+"$sandbox" key Escape >/dev/null 2>&1 || true
+step tmp-edit - click 1190 97
+step tmp-split - click 1232 97
+step tmp-first-tab - click 380 97
+step tmp-close - click 494 97
+setup tab.close
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
 # A click on the added line opens a note on it; what is typed ends up in its card under the diff.
 "$sandbox" click 1140 271 >/dev/null 2>&1 || true
