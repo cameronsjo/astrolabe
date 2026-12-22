@@ -24,7 +24,7 @@ export class Review {
     Object.assign(this, { view, dir: item.dir, id: item.id, file });
     this.state = null; this.kind = "plan"; this.raisedMs = null; // unread until the first poll
     this.text = null; this.sha = null; this.cut = false;
-    this.notes = []; this.saved = new Set(); this.dropped = new Set(); this.sent = 0; this.busy = false; this.reads = 0;
+    this.notes = []; this.pin = null; this.saved = new Set(); this.dropped = new Set(); this.sent = 0; this.busy = false; this.reads = 0;
     this.input = InputState.new({ placeholder: "Add a note" });
     this.input.on("submit", (_e, cx) => this.add(cx));
     this.input.on("change", (_e, cx) => cx.notify()); // the buttons count what is typed
@@ -124,11 +124,16 @@ export class Review {
     } catch { /* storage is a convenience */ }
   }
 
-  // What is in the box as a note, on the highlighted words if there are any; null when empty.
+  // The words the next note goes on: the last ones highlighted. Any press outside the text, the
+  // note box's too, clears the highlight itself, so they are held here until the note is added.
+  selected(s) { if (s?.text) this.pin = { text: s.text, range: s.range ?? null }; }
+  unpin(cx) { this.pin = null; this.view.selection = null; cx.notify(); }
+
+  // What is in the box as a note, on the pinned words if there are any; null when empty.
   typed() {
     const text = visible(this.input.value()).trim();
     if (!text) return null;
-    const s = this.view.selection;
+    const s = this.pin;
     const quote = s?.text ? visible(s.text).trim() : "";
     return quote ? { quote, text, ...(s.range ? { range: { start: s.range.start, end: s.range.end } } : {}) } : { text };
   }
@@ -154,7 +159,7 @@ export class Review {
     this.dropped.delete(noteKey(note));
     this.notes = [...this.notes, note];
     this.input.set_value("");
-    this.view.selection = null; this.view.status = null;
+    this.pin = null; this.view.selection = null; this.view.status = null;
     this.keep();
     cx.notify();
   }
@@ -185,7 +190,7 @@ export class Review {
         await reviewAnswer(this.dir, this.id, "response", fields, { waiting: isWaiting(terminals(), this.dir), sha: this.sha });
         this.state = "answered"; this.choice = choice; this.sent = notes.length;
         for (const n of notes) this.dropped.add(noteKey(n));
-        this.notes = []; this.view.selection = null;
+        this.notes = []; this.pin = null; this.view.selection = null;
         if (this.input.value() === typed) this.input.set_value(""); // words typed while it was sent stay
         this.keep();
       } catch (e) {
@@ -200,8 +205,9 @@ export class Review {
 
   // ---- drawing ----
 
-  // Marks the words each note is pinned to, and goes to the ones just asked for.
+  // Marks the words each note is pinned to, and the next one's, and goes to the ones just asked for.
   mark(text, t) {
+    if (this.pin?.range && !this.view.selection) text = text.highlight_range(this.pin.range.start, this.pin.range.end, t.accent + "40");
     for (const n of this.notes) if (Number.isInteger(n.range?.start) && Number.isInteger(n.range?.end)) text = text.highlight_range(n.range.start, n.range.end, t.accent + "30");
     return this.jump ? text.scroll_to_offset(this.jump.offset, "center", this.jump.request) : text;
   }
@@ -265,13 +271,15 @@ export class Review {
     const ready = !this.busy && this.sha !== null;
     if (this.kind === "handoff") return box([h_flex().child(div().flex_1()).child(this.go(t, this.busy ? "Sending…" : "Resume", ready, (cx) => this.answer("resume", cx)))]);
     const n = this.all().length, plan = this.kind === "plan";
-    const quote = this.view.selection?.text ? visible(this.view.selection.text).replace(/\s+/g, " ").trim() : "";
+    const quote = this.pin ? visible(this.pin.text).replace(/\s+/g, " ").trim() : "";
     const approve = this.go(t, this.busy ? "Sending…" : n ? `Approve with ${n} note${n === 1 ? "" : "s"}` : "Approve", ready, (cx) => this.answer("approve", cx));
     // With no note, a plan can still be turned down: Claude keeps planning. Anything else needs a word on why.
     const back = this.view.button(t, "doc-review-back", n || !plan ? "Send feedback" : "Keep planning", false, ready && (n > 0 || plan), (cx) => this.answer("feedback", cx));
     return box([
       ...(this.notes.length ? [this.noteList(t, true)] : []),
-      say(quote ? `Note on “${quote.slice(0, 60)}${quote.length > 60 ? "…" : ""}”` : `Note on the whole ${plan ? "plan" : "document"} · select text to pin it`).id("doc-note-on").truncate(),
+      h_flex().gap(4).items_center().child(say(quote ? `Note on “${quote.slice(0, 60)}${quote.length > 60 ? "…" : ""}”` : `Note on the whole ${plan ? "plan" : "document"} · select text to pin it`).id("doc-note-on").min_w(0).truncate())
+        .when(Boolean(quote), (el) => el.child(div().id("doc-note-unpin").flex_none().px(4).rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.dim).cursor_pointer().tooltip("Note on the whole text instead")
+          .hover(liftText(t)).active(sink).on_click((_e, cx) => this.unpin(cx)).child("✕"))),
       h_flex().h(36).pl(10).pr(4).gap(8).items_center().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.surface)
         .child(Input.new(this.input).flex_1().text_size(TEXT.body).text_color(t.foreground))
         .when(this.typed() !== null, (el) => el.child(div().id("doc-note-add").flex_none().px(8).py(4).rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.accent).cursor_pointer()

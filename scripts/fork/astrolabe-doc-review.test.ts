@@ -55,7 +55,10 @@ async function open({ state = "open", kind = "plan", terminals = LIVE, store = n
   await settle();
   const t = { accent: "#aaaaaa", done: "#bbbbbb", dim: "#cccccc" };
   const press = async (id: string) => { const b = find(review.foot(t), id); expect(`${id}: ${Boolean(b?.click)}`).toBe(`${id}: true`); b.click(null, cx); await settle(); };
-  return { review, view, world, box, cx, settle, store, press, foot: () => review.foot(t), strip: () => words(review.strip(t)), type: (text: string, quote?: string) => { box.text = text; view.selection = quote ? { text: quote, range: { start: 8, end: 20 } } : null; } };
+  return { review, view, world, box, cx, settle, store, press, foot: () => review.foot(t), strip: () => words(review.strip(t)), type: (text: string, quote?: string) => { 
+    // As in the app: pressing the note box clears the highlight before a word is typed.
+    if (quote) { review.selected({ text: quote, range: { start: 8, end: 20 } }); review.selected(null); }
+    box.text = text; } };
 }
 
 test("doc review: props name an item only as the contract writes them", () => {
@@ -84,7 +87,11 @@ test("doc review: notes collect, a note still in the box goes too, and Enter alo
   const p = await open();
   p.type("Once is enough.", "three times");
   p.review.add(p.cx);
-  expect([p.world.sent.length, p.box.text, p.view.selection]).toEqual([0, "", null]);
+  expect([p.world.sent.length, p.box.text, p.review.pin]).toEqual([0, "", null]);
+  p.review.selected({ text: "three", range: null });
+  expect(words(p.foot())).toContain("Note on “three”");
+  await p.press("doc-note-unpin");
+  expect(words(p.foot())).toContain("Note on the whole plan");
   p.type("Also log it.");
   expect(words(find(p.foot(), "doc-review-go"))).toBe("Approve with 2 notes");
   expect(words(find(p.foot(), "doc-review-back"))).toBe("Send feedback");
