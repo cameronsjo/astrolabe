@@ -623,6 +623,38 @@ test("astrolabe-asks: each poll publishes the count and every listed row, a fail
   expect(kept["astrolabe.asks"]).toMatchObject({ count: 1, listed: 3, sources: null, failure: "it exited 1" });
 });
 
+test("astrolabe-asks: the background copy publishes the panel's own count, and tidies once an hour only where the list shows", async () => {
+  const kept: Record<string, any> = {};
+  const timers = new Map<number, () => unknown>();
+  const ran: string[][] = [];
+  let tree: any = { id: "root", children: [{ id: "asks" }] };
+  const at = new Date().toISOString();
+  const rows = answer([pr(1, { at }), { key: key(2), kind: "ask", text: "q", bucket: "optional", at }]);
+  const { Asks, TIDY_MS } = await load("astrolabe-asks", ["Asks", "TIDY_MS"], {
+    ...R, layout: () => tree, window: () => ({ visible: true }), checking: () => false, props: () => ({ background: true }),
+    nextCommand: () => new Promise(() => {}), ScrollHandle: { new: () => ({}) }, agents: () => [], settings: () => ({}), spaces: () => [], theme: () => ({}),
+    exec: async (_: string, argv: string[]) => { ran.push(argv); return argv[1] === "tidy" ? { code: 0, stdout: '{"withdrawn":[{"ask":"ask-1"}],"waiting":0,"unread":[]}' } : { code: 0, stdout: rows }; },
+    shared: (k: string) => kept[k], setShared: (k: string, v: unknown) => { kept[k] = v; },
+  });
+  const c = new Asks();
+  c.init(undefined, { spawn: (f: (cx: unknown) => unknown) => void f({ notify() {} }), timer: { every: (ms: number, f: () => unknown) => timers.set(ms, f), after() {} } });
+  await new Promise((r) => setTimeout(r, 0));
+  // The optional question folds, so it is in no count: what the badge reads is what the panel says.
+  expect(kept["astrolabe.asks"].count).toBe(R.countRows(kept["astrolabe.asks"].raw));
+  expect(kept["astrolabe.asks"].count).toBeLessThan(2);
+  expect(TIDY_MS).toBe(3600000);
+  ran.length = 0;
+  timers.get(TIDY_MS)!();
+  await new Promise((r) => setTimeout(r, 0));
+  // One was withdrawn, so the list is read again.
+  expect(ran).toEqual([["desk", "tidy", "--json"], ["attention", "list", "--json"]]);
+  tree = { id: "root", children: [] };
+  ran.length = 0;
+  timers.get(TIDY_MS)!();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(ran).toEqual([]);
+});
+
 test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait, never 'Nothing needs you' under a count", async () => {
   const runs: unknown[] = [];
   const toasts: unknown[] = [];
