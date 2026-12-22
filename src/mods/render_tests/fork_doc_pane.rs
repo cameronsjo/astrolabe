@@ -250,7 +250,8 @@ fn the_doc_pane_answers_a_review_item(cx: &mut TestAppContext) {
 /// A revised plan: the strip counts what changed, and Show changes lists it with the notes sent before.
 #[gpui::test]
 fn the_doc_pane_shows_what_changed_in_a_revised_plan(cx: &mut TestAppContext) {
-    let setup = "this.review.text = '# P\\n\\nRetry once.\\n'; this.review.setBefore({ id: 'plan-0', text: '# P\\n\\nRetry three times.\\n', notes: [{ quote: 'three times', text: 'Once is enough.' }] });";
+    // The stand-ins read no files, so the pane doesn't look up or store what was read.
+    let setup = "this.review.remember = async () => {}; this.review.text = '# P\\n\\nRetry once.\\n'; this.review.setBefore({ id: 'plan-0', text: '# P\\n\\nRetry three times.\\n', notes: [{ quote: 'three times', text: 'Once is enough.' }] });";
     let read = review(cx, setup);
     for want in ["Revised plan", "1 change since you read it", "\"Show changes\"", "doc-text"] {
         assert!(read.contains(want), "missing {want}: {read}");
