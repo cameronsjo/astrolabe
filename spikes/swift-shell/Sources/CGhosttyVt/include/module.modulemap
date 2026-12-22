@@ -1,0 +1,4 @@
+module CGhosttyVt {
+    header "CGhosttyVt.h"
+    export *
+}

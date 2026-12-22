@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""A stand-in for astrolabe-relay's session.sock, for `run --replay`: the real relay answers
+only the installed Astrolabe app, so it refuses the spike on a person's Mac (as it should).
+Usage: fake-relay <state folder>"""
+import json
+import os
+import socket
+import sys
+import threading
+import time
+
+folder = sys.argv[1]
+SESSIONS = {"cc-replay01": "Why do the parser tests fail?", "pi-replay02": "Summarize the changelog"}
+REPLY = ("Two tests fail, and both for the same reason. `parse_offset` reads the length **before** the read has "
+         "finished, so a line split across two reads starts again from the wrong place.\n\nThe fix is one line.")
+logs = {s: [] for s in SESSIONS}
+listeners = {s: [] for s in SESSIONS}
+lock = threading.Lock()
+
+
+def record(session, event):
+    with lock:
+        logged = {"seq": len(logs[session]) + 1, "tsMs": int(time.time() * 1000), "sessionId": session, "event": dict(event, sessionId=session)}
+        logs[session].append(logged)
+        for conn in list(listeners[session]):
+            try:
+                conn.sendall((json.dumps({"frame": "event", "event": logged}) + "\n").encode())
+            except OSError:
+                listeners[session].remove(conn)
+
+
+def turn(session, text, client, pace):
+    n = len(logs[session])
+    record(session, {"type": "user.message", "messageId": f"u{n}", "text": text, "clientId": client})
+    record(session, {"type": "session.state", "status": "working"})
+    record(session, {"type": "tool.call", "toolUseId": f"t{n}", "name": "Bash", "input": {"command": "cargo test parser"}})
+    time.sleep(pace * 20)
+    record(session, {"type": "tool.result", "toolUseId": f"t{n}", "output": "2 failed", "isError": True})
+    for word in REPLY.split(" "):
+        record(session, {"type": "turn.delta", "messageId": f"m{n}", "kind": "text", "delta": word + " ", "blockIndex": 0})
+        time.sleep(pace)
+    record(session, {"type": "turn.end", "isError": False})
+    record(session, {"type": "session.state", "status": "idle"})
+
+
+def serve(conn):
+    send = lambda frame: conn.sendall((json.dumps(frame) + "\n").encode())
+    try:
+        for line in conn.makefile():
+            ask = json.loads(line)
+            op, session = ask.get("op"), ask.get("session_id")
+            if op == "hello":
+                send({"frame": "hello", "protocol": 1, "min_client": 0, "relay_version": "replay", "features": []})
+            elif session not in logs:
+                send({"frame": "error", "op": op, "error": "no such session"})
+            elif op == "subscribe":
+                with lock:
+                    send({"frame": "seed", "session_id": session, "earliest_seq": 1, "latest_seq": len(logs[session]), "events": logs[session]})
+                    send({"frame": "live", "session_id": session, "seq": len(logs[session])})
+                    listeners[session].append(conn)
+            elif op == "send":
+                send({"frame": "ack", "op": "send"})
+                threading.Thread(target=turn, args=(session, ask["text"], ask.get("client_id"), 0.03), daemon=True).start()
+            else:
+                send({"frame": "ack", "op": op})
+    except (OSError, ValueError):
+        pass
+
+
+for i, (session, topic) in enumerate(SESSIONS.items()):
+    turn(session, topic, f"seed{i}", 0)
+with open(f"{folder}/state.json", "w") as f:
+    json.dump({"sessions": {s: {"harness": "claude-code" if s.startswith("cc") else "pi", "topic": t, "state": "idle", "createdAtMs": 1764880000000 - i}
+                            for i, (s, t) in enumerate(SESSIONS.items())}}, f)
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(f"{folder}/session.sock")
+os.chmod(f"{folder}/session.sock", 0o600)
+server.listen()
+while True:
+    threading.Thread(target=serve, args=(server.accept()[0],), daemon=True).start()
