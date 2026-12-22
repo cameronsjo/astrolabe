@@ -8,7 +8,7 @@ name: fork-app-latest
 run-name: ${{ format('app-latest {0}', github.event.workflow_run.head_sha || github.sha) }}
 
 on:
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers] runs master's script, never the commit under check
     workflows: [ci, fork-browser, fork-mac-build]
     types: [completed]
     branches: [master]

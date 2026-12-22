@@ -246,6 +246,10 @@ No upstream renames or deletions of fork-touched files. 18 conflict hunks in 10 
 | `Cargo.lock` | | | upstream's, then `cargo metadata` |
 | `THIRD-PARTY-NOTICES` | | | upstream's, then `bun scripts/notices.ts` (cargo-about 0.9.3 needs `--features cli` to install the binary) |
 
+## Workflow rules check (`FORK(zizmor)`)
+
+Added 2026-12-22. `.github/workflows/fork-zizmor.yml` (fork-only) runs `zizmor`, a linter for GitHub Actions, on `fork-*.yml` and fails a PR on five rules: unpinned actions, token permissions, script injection, `secrets: inherit` and risky triggers. It calls the shared workflow in `cameronsjo/cadence-hooks`, pinned to a commit. Upstream's workflows are left out, so a sync never fails on them. `fork-app-latest.yml` and `fork-sync-paths.yml` use a risky trigger on purpose, and each says why on that line.
+
 ## Threat model (`FORK(threat-model)`, #407)
 
 Added 2026-12-19 as a draft. `THREAT_MODEL.md` at the repo root names the fork's assets, trust boundaries (syncs, `master`, CI jobs, the Mac updater, the relay's path trust, mods, untrusted content reaching agents), the attacker classes in and out of scope, and the known gaps, so security reviews grade against one model. A fork-only file: no seam. The attacker classes and the relay's path-trust boundary wait on Cameron's sign-off.
