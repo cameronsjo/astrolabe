@@ -259,6 +259,18 @@ for _ in $(seq 1 30); do grep -q 'review:retry-plan@' "$root/home/shared.json" 2
 grep -q 'review:retry-plan@' "$root/home/shared.json" 2>/dev/null || { failed=$((failed + 1)); printf 'setup review-rows\tfailed\t\n' >>"$out/steps.tsv"; echo "review items: no rows published in 15 s" >&2; }
 step review-items astrolabe-asks.open
 close_overlays
+# FORK(astrolabe-doc): the plan as Review plan opens it, in a tab of its own: the strip and the answer
+# foot, a note on a word (a double-click picks it), then Send feedback. The answer must be on disk.
+setup tab.new "{\"name\":\"plan\",\"mod\":\"astrolabe-doc\",\"props\":{\"file\":\"$beta/plan.md\",\"untrusted\":true,\"review_dir\":\"$review\",\"review_id\":\"retry-plan\"}}"
+sleep 4  # the pane reads the item, then its state
+step plan-review
+"$sandbox" click 800 738 >/dev/null 2>&1 || true
+"$sandbox" type "once is enough" >/dev/null 2>&1 || true
+step plan-review-note - key Return
+step plan-review-sent - click 960 780
+grep -q '"text":"once is enough"' "$review/retry-plan/response.json" 2>/dev/null \
+  || { failed=$((failed + 1)); printf 'check plan-review-sent\tfailed\t\n' >>"$out/steps.tsv"; echo "the plan's answer was not written: $(cat "$review/retry-plan/response.json" 2>&1)" >&2; }
+setup tab.close
 step capture mod.open '{"name":"astrolabe-capture"}'                           # 5
 close_overlays
 step palette-hotkey - key p Control_L Shift_L                                  # 13
@@ -395,10 +407,6 @@ app ls >"$out/ls.json" 2>&1 || true
 # Last: on the main layout (no Asks panel) the Needs you pane lists the review items as cards.
 setup layout.switch '{"name":"main"}'
 step review-items-main astrolabe-needs-you.open
-# FORK(astrolabe-doc): the plan opened from its card: the strip and the answer foot, a note typed and
-# added, then Approve with it. The answer must be on disk, with the note in it.
-plan_props() { printf '{"file":"%s","untrusted":true,"review_dir":"%s","review_id":"%s"}' "$1" "$2" "$3"; }
-step plan-review tab.new "{\"name\":\"plan\",\"mod\":\"astrolabe-doc\",\"props\":$(plan_props "$beta/plan.md" "$review" retry-plan)}"
 app status >"$out/status.json" 2>&1 || true
 
 echo "ui-smoke: $n steps, $failed with problems; shots in $out"
