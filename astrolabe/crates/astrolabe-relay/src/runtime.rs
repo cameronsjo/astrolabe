@@ -562,6 +562,7 @@ struct LineProcessor {
     /// assistant message replaces it once that message has text of its own.
     last_text: String,
     fresh_message: bool,
+    last_reported_remote_id: Option<String>,
 }
 
 impl LineProcessor {
@@ -613,11 +614,20 @@ impl LineProcessor {
             }
         }
         if let Some(identity) = harness_identity(self.harness, &frame) {
-            let _ = self.notice_tx.send(RuntimeNotice::Identity {
-                session_id: self.sid.clone(),
-                generation: self.generation,
-                identity,
-            });
+            let remote_id_unchanged = identity.harness_session_id.is_some()
+                && identity.harness_session_id == self.last_reported_remote_id
+                && identity.session_file.is_none()
+                && identity.model.is_none();
+            if !remote_id_unchanged {
+                if let Some(rid) = &identity.harness_session_id {
+                    self.last_reported_remote_id = Some(rid.clone());
+                }
+                let _ = self.notice_tx.send(RuntimeNotice::Identity {
+                    session_id: self.sid.clone(),
+                    generation: self.generation,
+                    identity,
+                });
+            }
         }
         if self.harness == HarnessKind::ClaudeCode
             && frame.get("type").and_then(Value::as_str) == Some("result")
@@ -1158,6 +1168,7 @@ impl SessionRuntime {
             turn_seq: 1,
             last_text: String::new(),
             fresh_message: false,
+            last_reported_remote_id: None,
         };
         tokio::spawn(async move {
             let mut reader = child_stdout.lines();
@@ -1327,12 +1338,19 @@ impl SessionRuntime {
             turn_seq: 1,
             last_text: String::new(),
             fresh_message: false,
+            last_reported_remote_id: None,
         };
 
         tokio::spawn(async move {
-            let stream = match tokio::net::UnixStream::connect(&socket_path).await {
+            let stream = match tokio::net::UnixStream::connect(&socket_path)
+                .await
+                .and_then(|s| crate::holder::verify_same_uid(&s).map(|()| s))
+            {
                 Ok(s) => s,
-                Err(_) => {
+                Err(e) => {
+                    crate::relay_log!(
+                        "[astrolabe-relay] holder connect or peer uid check failed; marking ended. SessionId: {sid}, Error: {e}"
+                    );
                     exited_flag.store(true, Ordering::SeqCst);
                     reaped_flag.store(true, Ordering::SeqCst);
                     if let Some(p) = pid {

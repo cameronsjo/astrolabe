@@ -158,14 +158,34 @@ fn registry_version(bytes: &[u8]) -> Option<u32> {
 }
 
 /// True for the 8-4-4-4-12 hex form Claude Code uses for its session ids. Nothing else is
-/// recorded as a harness session id or put in a handoff argv, where a value starting with
-/// `-` would be read as a flag.
+/// recorded as a Claude/Pi harness session id or put in a handoff argv, where a value starting
+/// with `-` would be read as a flag.
 pub fn is_uuid(s: &str) -> bool {
     s.len() == 36
         && s.char_indices().all(|(i, c)| match i {
             8 | 13 | 18 | 23 => c == '-',
             _ => c.is_ascii_hexdigit(),
         })
+}
+
+/// Validates a persisted opaque remote session/thread id for ACP and Codex App Server:
+/// 1..=128 ASCII chars from `[A-Za-z0-9._:-]`, no leading `-`, no `..`, no control/bidi/whitespace/slashes.
+pub(crate) fn is_valid_opaque_remote_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && !id.starts_with('-')
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+/// Preserves strict UUID validation for Claude Code and Pi, while accepting validated
+/// opaque remote session/thread IDs for ACP and Codex App Server.
+pub(crate) fn filter_harness_session_id(harness: HarnessKind, id: &str) -> bool {
+    match harness {
+        HarnessKind::ClaudeCode | HarnessKind::Pi => is_uuid(id),
+        HarnessKind::Codex | HarnessKind::Acp => is_valid_opaque_remote_id(id),
+    }
 }
 
 /// How many set-aside names to try before giving up (they carry the time, so two tries
@@ -422,23 +442,26 @@ impl SessionManager {
         true
     }
 
-    /// Records what the harness said about itself; a field it did not report is kept, and a
-    /// harness session id that is not a UUID is dropped. Saves only when something changed.
-    /// False for an unknown id.
+    /// Records what the harness said about itself; a field it did not report is kept, a
+    /// Claude/Pi harness session id must be a UUID, and a Codex/ACP id must satisfy
+    /// [`is_valid_opaque_remote_id`]. Saves and returns `true` only when something changed
+    /// (returns `false` for an unknown session id or a no-op update).
     pub fn set_identity(&mut self, session_id: &str, id: HarnessIdentity) -> bool {
         let Some(s) = self.sessions.get_mut(session_id) else {
             return false;
         };
         let mut changed = false;
         match id.harness_session_id {
-            Some(hid) if is_uuid(&hid) => {
+            Some(hid) if filter_harness_session_id(s.harness, &hid) => {
                 if s.harness_session_id.as_deref() != Some(hid.as_str()) {
                     s.harness_session_id = Some(hid);
                     changed = true;
                 }
             }
             Some(hid) => crate::relay_log!(
-                "[astrolabe-relay] harness session id is not a UUID; not recorded. SessionId: {session_id}, HarnessSessionId: {hid:?}"
+                "[astrolabe-relay] harness session id rejected for {:?}; not recorded. SessionId: {session_id}, HarnessSessionId: {}",
+                s.harness,
+                crate::relay::log_text(&hid)
             ),
             None => {}
         }
@@ -457,7 +480,7 @@ impl SessionManager {
         if changed {
             self.save();
         }
-        true
+        changed
     }
 
     /// Records or clears the transcript byte watermark for terminal-to-UI backfill.
@@ -1006,6 +1029,89 @@ mod tests {
         let err = mgr.handoff_to_terminal("cc-2", "t".into()).unwrap_err();
         assert!(err.message.contains("not a UUID"), "{err}");
         assert_eq!(mgr.get("cc-2").unwrap().mode, SessionMode::Ui);
+    }
+
+    #[test]
+    fn set_identity_accepts_valid_opaque_ids_for_acp_and_codex_only() {
+        let mut mgr = SessionManager::default();
+        mgr.register(TrackedSession::new("acp-1", HarnessKind::Acp, "/w".into()));
+        mgr.register(TrackedSession::new("cx-1", HarnessKind::Codex, "/w".into()));
+        mgr.register(TrackedSession::new("cc-1", HarnessKind::ClaudeCode, "/w".into()));
+        mgr.register(TrackedSession::new("pi-1", HarnessKind::Pi, "/w".into()));
+
+        assert!(!mgr.set_identity(
+            "unknown",
+            HarnessIdentity {
+                harness_session_id: Some("acp-sess-1".into()),
+                ..Default::default()
+            },
+        ));
+        assert!(mgr.set_identity(
+            "acp-1",
+            HarnessIdentity {
+                harness_session_id: Some("acp-sess-1".into()),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(mgr.get("acp-1").unwrap().harness_session_id.as_deref(), Some("acp-sess-1"));
+        assert!(!mgr.set_identity(
+            "acp-1",
+            HarnessIdentity {
+                harness_session_id: Some("acp-sess-1".into()),
+                ..Default::default()
+            },
+        ));
+
+        assert!(mgr.set_identity(
+            "cx-1",
+            HarnessIdentity {
+                harness_session_id: Some("thr_abc-1".into()),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(mgr.get("cx-1").unwrap().harness_session_id.as_deref(), Some("thr_abc-1"));
+
+        for bad in ["../bad", "bad\nid", "\n", "-flag", "a..b"] {
+            crate::logline::capture::start();
+            assert!(!mgr.set_identity(
+                "acp-1",
+                HarnessIdentity {
+                    harness_session_id: Some(bad.into()),
+                    ..Default::default()
+                },
+            ));
+            let logged = crate::logline::capture::take();
+            assert!(
+                logged.iter().all(|l| !l.contains('\n')),
+                "rejected id must be escaped in logs: {logged:?}"
+            );
+            assert!(!mgr.set_identity(
+                "cx-1",
+                HarnessIdentity {
+                    harness_session_id: Some(bad.into()),
+                    ..Default::default()
+                },
+            ));
+        }
+        assert_eq!(mgr.get("acp-1").unwrap().harness_session_id.as_deref(), Some("acp-sess-1"));
+        assert_eq!(mgr.get("cx-1").unwrap().harness_session_id.as_deref(), Some("thr_abc-1"));
+
+        assert!(!mgr.set_identity(
+            "cc-1",
+            HarnessIdentity {
+                harness_session_id: Some("acp-sess-1".into()),
+                ..Default::default()
+            },
+        ));
+        assert!(!mgr.set_identity(
+            "pi-1",
+            HarnessIdentity {
+                harness_session_id: Some("thr_abc-1".into()),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(mgr.get("cc-1").unwrap().harness_session_id, None);
+        assert_eq!(mgr.get("pi-1").unwrap().harness_session_id, None);
     }
 
     #[test]

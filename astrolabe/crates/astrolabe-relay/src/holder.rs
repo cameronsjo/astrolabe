@@ -15,6 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::process::Command;
@@ -146,6 +147,13 @@ impl RingBuffer {
         (self.last_seq, self.snapshot())
     }
 
+    /// Drains all buffered lines and resets byte accounting while keeping `last_seq` monotonic.
+    pub fn drain_with_seq(&mut self) -> (u64, Vec<String>) {
+        let lines = self.lines.drain(..).map(|(_, line)| line).collect();
+        self.bytes = 0;
+        (self.last_seq, lines)
+    }
+
     pub fn last_seq(&self) -> u64 {
         self.last_seq
     }
@@ -208,7 +216,7 @@ pub fn peer_uid<T: AsRawFd>(_stream: &T) -> std::io::Result<u32> {
     ))
 }
 
-fn verify_same_uid(stream: &UnixStream) -> std::io::Result<()> {
+pub(crate) fn verify_same_uid<T: AsRawFd>(stream: &T) -> std::io::Result<()> {
     let got = peer_uid(stream)?;
     // SAFETY: geteuid has no preconditions and cannot fail.
     let want = unsafe { libc::geteuid() };
@@ -219,6 +227,19 @@ fn verify_same_uid(stream: &UnixStream) -> std::io::Result<()> {
         ));
     }
     Ok(())
+}
+
+fn verify_private_holders_dir(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return false;
+    }
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let want_uid = unsafe { libc::geteuid() };
+    meta.uid() == want_uid && (meta.mode() & 0o077 == 0)
 }
 
 /// Information returned when probing a live holder socket on relay startup.
@@ -237,6 +258,9 @@ pub fn probe_live_holders_sync(state_dir: &Path) -> Vec<LiveHolderInfo> {
     use std::time::Duration;
 
     let dir = state_dir.join(HOLDERS_DIR);
+    if !verify_private_holders_dir(&dir) {
+        return Vec::new();
+    }
     let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
     };
@@ -296,6 +320,9 @@ pub fn probe_live_holders_sync(state_dir: &Path) -> Vec<LiveHolderInfo> {
 /// Scans `<state_dir>/holders/*.sock` and returns sockets whose holder reports `alive: true`.
 pub async fn probe_live_holders(state_dir: &Path) -> Vec<LiveHolderInfo> {
     let dir = state_dir.join(HOLDERS_DIR);
+    if !verify_private_holders_dir(&dir) {
+        return Vec::new();
+    }
     let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
     };
@@ -382,6 +409,14 @@ struct HolderShared {
     exit_code: Option<i32>,
 }
 
+struct AttachGuard(Arc<AtomicUsize>);
+
+impl Drop for AttachGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Entrypoint for `astrolabe-relay __hold --session <id> --state-dir <dir>`.
 /// Reads one JSON [`HolderLaunchSpec`] line from stdin, calls `setsid()`, binds
 /// `<state_dir>/holders/<session_id>.sock` (0600 inside 0700 dir), and serves until killed.
@@ -411,7 +446,7 @@ pub async fn run_holder_cli(session_id: &str, state_dir: &Path) -> std::io::Resu
 }
 
 fn ensure_private_holders_dir(holders_dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     match fs::symlink_metadata(holders_dir) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
@@ -440,7 +475,10 @@ fn ensure_private_holders_dir(holders_dir: &Path) -> std::io::Result<()> {
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir_all(holders_dir)?;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(holders_dir)?;
             let meta = fs::symlink_metadata(holders_dir)?;
             if meta.file_type().is_symlink() || !meta.is_dir() {
                 return Err(std::io::Error::new(
@@ -563,6 +601,7 @@ pub async fn run_holder(
         alive: true,
         exit_code: None,
     }));
+    let attached = Arc::new(AtomicUsize::new(0));
     // Carry a monotonic sequence number internally so Attach deduplicates replay vs live
     // without changing the NDJSON wire format of HolderEvent.
     let (ev_tx, _) = broadcast::channel::<(u64, HolderEvent)>(MAX_BUFFER_LINES);
@@ -587,6 +626,7 @@ pub async fn run_holder(
     });
 
     let shared_for_reader = Arc::clone(&shared);
+    let attached_for_reader = Arc::clone(&attached);
     let ev_tx_for_reader = ev_tx.clone();
     let (done_tx, mut done_rx) = oneshot::channel::<()>();
     let reader_task = tokio::spawn(async move {
@@ -600,7 +640,11 @@ pub async fn run_holder(
                 next = lines.next_line() => match next {
                     Ok(Some(line)) => {
                         let mut st = shared_for_reader.lock().await;
-                        let seq = st.buffer.push_sequenced(line.clone());
+                        let seq = if attached_for_reader.load(Ordering::SeqCst) == 0 {
+                            st.buffer.push_sequenced(line.clone())
+                        } else {
+                            st.buffer.alloc_seq()
+                        };
                         let _ = ev_tx_for_reader.send((seq, HolderEvent::Line { line }));
                     }
                     Ok(None) | Err(_) => break,
@@ -634,6 +678,7 @@ pub async fn run_holder(
                     continue;
                 }
                 let shared = Arc::clone(&shared);
+                let attached = Arc::clone(&attached);
                 let ev_tx = ev_tx.clone();
                 let stdin_tx = stdin_tx.clone();
                 let kill_tx = Arc::clone(&kill_tx);
@@ -684,14 +729,18 @@ pub async fn run_holder(
                                 break;
                             }
                             HolderRequest::Attach => {
-                                // Subscribe before snapshotting buffer so no event is missed,
-                                // then skip any broadcast event with seq <= last_seq to prevent
-                                // duplicate replay lines.
+                                // Subscribe before draining the buffer so no event is missed,
+                                // mark attached under the same lock so subsequent lines stream
+                                // live without re-entering the buffer, and skip any broadcast
+                                // event with seq <= last_seq to prevent duplicates.
                                 let mut rx = ev_tx.subscribe();
                                 let ((last_seq, replay), pid, alive, code) = {
-                                    let st = shared.lock().await;
-                                    (st.buffer.snapshot_with_seq(), st.pid, st.alive, st.exit_code)
+                                    let mut st = shared.lock().await;
+                                    let drained = st.buffer.drain_with_seq();
+                                    attached.fetch_add(1, Ordering::SeqCst);
+                                    (drained, st.pid, st.alive, st.exit_code)
                                 };
+                                let _attach_guard = AttachGuard(Arc::clone(&attached));
                                 for line in replay {
                                     if write_holder_event(&mut w, &HolderEvent::Line { line }).await.is_err() {
                                         return;
@@ -1028,6 +1077,130 @@ mod tests {
         }
         let expected: Vec<String> = (1..=60).map(|i| format!("n:{i}")).collect();
         assert_eq!(seen, expected, "replay + live stream must be exact and duplicate-free");
+        tokio::time::timeout(Duration::from_secs(5), holder_task)
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn holder_replays_only_lines_emitted_while_detached() {
+        let dir = PathBuf::from(format!("/tmp/ah-det-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let spec = HolderLaunchSpec {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "while IFS= read -r l; do echo \"$l\"; done".into(),
+            ],
+            cwd: dir.clone(),
+            env_changes: Vec::new(),
+        };
+        let d1 = dir.clone();
+        let holder_task = tokio::spawn(async move {
+            let _ = run_holder("cc-det", &d1, spec, Some(ready_tx)).await;
+        });
+        let sock = tokio::time::timeout(Duration::from_secs(5), ready_rx)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // First attach: receives line "a" live, which must not be buffered.
+        let mut s1 = UnixStream::connect(&sock).await.unwrap();
+        write_event(&mut s1, &serde_json::to_value(HolderRequest::Attach).unwrap())
+            .await
+            .unwrap();
+        let mut lines1 = BufReader::new(s1).lines();
+        let live_ev: HolderEvent = serde_json::from_str(
+            &tokio::time::timeout(Duration::from_secs(5), lines1.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(live_ev, HolderEvent::Live { alive: true, .. }));
+
+        {
+            let mut tx = UnixStream::connect(&sock).await.unwrap();
+            write_event(
+                &mut tx,
+                &serde_json::to_value(HolderRequest::Stdin { line: "a".into() }).unwrap(),
+            )
+            .await
+            .unwrap();
+            let mut ack_lines = BufReader::new(tx).lines();
+            let ack: HolderEvent =
+                serde_json::from_str(&ack_lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert!(matches!(ack, HolderEvent::Ack { ok: true, .. }));
+        }
+        let got_a: HolderEvent = serde_json::from_str(
+            &tokio::time::timeout(Duration::from_secs(5), lines1.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(got_a, HolderEvent::Line { ref line } if line == "a"), "{got_a:?}");
+
+        // Disconnect client 1, then emit line "b" while detached.
+        drop(lines1);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        {
+            let mut tx = UnixStream::connect(&sock).await.unwrap();
+            write_event(
+                &mut tx,
+                &serde_json::to_value(HolderRequest::Stdin { line: "b".into() }).unwrap(),
+            )
+            .await
+            .unwrap();
+            let mut ack_lines = BufReader::new(tx).lines();
+            let ack: HolderEvent =
+                serde_json::from_str(&ack_lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert!(matches!(ack, HolderEvent::Ack { ok: true, .. }));
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Ok(HolderEvent::Status { buffered, .. }) = query_holder_status(&sock).await
+                && buffered >= 1
+            {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // Re-attach: must replay "b" ONLY, never "a".
+        let mut s2 = UnixStream::connect(&sock).await.unwrap();
+        write_event(&mut s2, &serde_json::to_value(HolderRequest::Attach).unwrap())
+            .await
+            .unwrap();
+        let mut lines2 = BufReader::new(s2).lines();
+        let mut replayed = Vec::new();
+        loop {
+            let ev: HolderEvent = serde_json::from_str(
+                &tokio::time::timeout(Duration::from_secs(5), lines2.next_line())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+            match ev {
+                HolderEvent::Line { line } => replayed.push(line),
+                HolderEvent::Live { alive: true, .. } => break,
+                other => panic!("unexpected event during detached replay: {other:?}"),
+            }
+        }
+        assert_eq!(replayed, vec!["b".to_string()]);
+
+        kill_holder(&sock).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), holder_task)
             .await
             .unwrap()

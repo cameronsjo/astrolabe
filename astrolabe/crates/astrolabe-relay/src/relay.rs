@@ -422,11 +422,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
     }
     // Rows an earlier relay registered: their grant lists are unknown until respawned here.
     let network = NetworkLedger::new(
-        sessions
-            .list()
-            .into_iter()
-            .filter(|s| !live_ids.contains(&s.session_id))
-            .map(|s| s.session_id),
+        sessions.list().into_iter().map(|s| s.session_id),
     );
     let state = Arc::new(Mutex::new(RelayState {
         approvals: ApprovalQueue::default(),
@@ -890,8 +886,9 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
             } => {
                 if is_current_child(&state, &session_id, generation, false) {
                     let mut st = lock(&state);
-                    st.sessions.set_identity(&session_id, identity);
-                    st.write_state_file();
+                    if st.sessions.set_identity(&session_id, identity) {
+                        st.write_state_file();
+                    }
                 }
             }
         }
@@ -1640,26 +1637,6 @@ async fn plan_spawn(
     spawn_plan_for(state, runtime, session_id).await
 }
 
-/// Validates a persisted opaque remote session/thread id for ACP and Codex App Server:
-/// 1..=128 ASCII chars from `[A-Za-z0-9._:-]`, no leading `-`, no `..`, no control/bidi/whitespace/slashes.
-fn is_valid_remote_id(id: &str) -> bool {
-    (1..=128).contains(&id.len())
-        && !id.starts_with('-')
-        && !id.contains("..")
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
-}
-
-/// Preserves strict UUID validation for Claude Code and Pi, while accepting validated
-/// opaque remote session/thread IDs for ACP and Codex App Server.
-fn filter_harness_session_id(harness: HarnessKind, id: &str) -> bool {
-    match harness {
-        HarnessKind::ClaudeCode | HarnessKind::Pi => crate::sessions::is_uuid(id),
-        HarnessKind::Codex | HarnessKind::Acp => is_valid_remote_id(id),
-    }
-}
-
 /// The spawn plan for `session_id`: its model, permission mode, and validated remote session
 /// id from the registry, and for a Pi session with a known session file (and matching cwd), a
 /// warm process already switched to that file.
@@ -1675,7 +1652,7 @@ async fn spawn_plan_for(
                 s.session_file.clone(),
                 s.harness_session_id
                     .clone()
-                    .filter(|id| filter_harness_session_id(s.harness, id)),
+                    .filter(|id| crate::sessions::filter_harness_session_id(s.harness, id)),
                 s.model.clone(),
                 s.permission_mode.clone(),
                 s.preset.clone(),
@@ -4202,11 +4179,11 @@ mod tests {
                 .as_deref(),
             Some("0b9e1c7a-4d2f-4e8a-9c3b-5f6a7d8e9f01")
         );
-        assert!(!is_valid_remote_id(""));
-        assert!(!is_valid_remote_id("-flag"));
-        assert!(!is_valid_remote_id("a..b"));
-        assert!(!is_valid_remote_id("a b"));
-        assert!(!is_valid_remote_id(&"a".repeat(129)));
+        assert!(!crate::sessions::is_valid_opaque_remote_id(""));
+        assert!(!crate::sessions::is_valid_opaque_remote_id("-flag"));
+        assert!(!crate::sessions::is_valid_opaque_remote_id("a..b"));
+        assert!(!crate::sessions::is_valid_opaque_remote_id("a b"));
+        assert!(!crate::sessions::is_valid_opaque_remote_id(&"a".repeat(129)));
         finish_relay(dir, handles).await;
     }
 }

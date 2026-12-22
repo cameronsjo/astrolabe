@@ -189,12 +189,22 @@ pub fn rpc_id_key(id_val: &Value) -> Option<String> {
     }
 }
 
-/// Extracts a Codex `threadId` from `thread/start`, `thread/resume`, or `thread/started`.
+/// Extracts a Codex `threadId` from lifecycle frames (`thread/start` / `thread/resume`
+/// results, or `thread/started` notifications) rather than streaming `item/*` deltas.
 pub fn extract_thread_id(frame: &Value) -> Option<String> {
-    frame
+    let candidate = frame
         .pointer("/result/thread/id")
-        .or_else(|| frame.pointer("/params/thread/id"))
-        .or_else(|| frame.pointer("/params/threadId"))
+        .or_else(|| frame.pointer("/result/threadId"))
+        .or_else(|| {
+            (frame.get("method").and_then(Value::as_str) == Some("thread/started"))
+                .then(|| {
+                    frame
+                        .pointer("/params/thread/id")
+                        .or_else(|| frame.pointer("/params/threadId"))
+                })
+                .flatten()
+        });
+    candidate
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(String::from)
@@ -593,6 +603,19 @@ mod tests {
             "method": "item/agentMessage/delta",
             "params": { "itemId": "i1", "threadId": "t1", "turnId": "u1", "delta": "hello" }
         });
+        assert_eq!(extract_thread_id(&delta), None);
+        assert_eq!(
+            extract_thread_id(&json!({ "id": 2, "result": { "thread": { "id": "t1" } } })),
+            Some("t1".into())
+        );
+        assert_eq!(
+            extract_thread_id(&json!({ "id": 2, "result": { "threadId": "t2" } })),
+            Some("t2".into())
+        );
+        assert_eq!(
+            extract_thread_id(&json!({ "method": "thread/started", "params": { "thread": { "id": "t3" } } })),
+            Some("t3".into())
+        );
         assert!(matches!(
             normalize_codex_frame("cx-1", "w", false, &delta).as_slice(),
             [RelayEvent::TurnDelta { kind, delta, .. }] if kind == "text" && delta == "hello"
