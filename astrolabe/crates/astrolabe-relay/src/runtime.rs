@@ -828,9 +828,10 @@ impl LineProcessor {
                     explicit_allow,
                 );
                 // Counted from here, as close to Pi's own clock start as the relay sees.
-                binding.harness_deadline = harness_timeout_ms.map(|t| {
-                    std::time::Instant::now() + std::time::Duration::from_millis(t)
-                });
+                binding.harness_deadline = crate::approvals::harness_deadline(
+                    std::time::Instant::now(),
+                    harness_timeout_ms,
+                );
                 let id = id.clone();
                 if self
                     .notice_tx

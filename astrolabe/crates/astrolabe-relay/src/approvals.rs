@@ -106,6 +106,12 @@ impl ApprovalBinding {
     }
 }
 
+/// When a harness dialog read at `now` gives up, from its timeout in ms. `None` when it
+/// never does, or when the timeout is too large to add to `now` (a harness-sent number).
+pub fn harness_deadline(now: Instant, timeout_ms: Option<u64>) -> Option<Instant> {
+    timeout_ms.and_then(|t| now.checked_add(Duration::from_millis(t)))
+}
+
 /// The option ids that mean allow for a request of this harness and kind. Kinds the
 /// relay cannot answer as allow get an empty list, so every answer to them is a deny.
 pub fn allow_option_ids_for(
@@ -678,6 +684,17 @@ mod tests {
             b.write_budget(ack, now + Duration::from_millis(10)),
             Duration::ZERO
         );
+    }
+
+    #[test]
+    fn a_huge_harness_timeout_means_no_deadline_instead_of_a_panic() {
+        let now = Instant::now();
+        assert_eq!(harness_deadline(now, None), None);
+        assert_eq!(
+            harness_deadline(now, Some(400)),
+            Some(now + Duration::from_millis(400))
+        );
+        assert_eq!(harness_deadline(now, Some(u64::MAX)), None);
     }
 
     fn pi_confirm_binding() -> ApprovalBinding {

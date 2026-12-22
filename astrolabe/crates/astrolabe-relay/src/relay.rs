@@ -2978,18 +2978,25 @@ async fn resolve_by_operator(
             // Never past the harness deadline: an allow written after Pi gave up on its
             // dialog would be recorded `allow` while Pi already applied its default.
             let budget = binding.write_budget(OPERATOR_WRITE_ACK_TIMEOUT, Instant::now());
-            match write_frames(
-                vec![OutFrame {
-                    writer,
-                    line,
-                    cancel_on_timeout: decision == Decision::Allow,
-                }],
-                budget,
-            )
-            .await
-            .pop()
-            .unwrap_or_else(|| Err("no write result".into()))
-            {
+            // Past the deadline already: queue nothing, or the stdin writer could still
+            // deliver the frame before the ack wait notices the deadline.
+            let result = if budget.is_zero() {
+                reason_delivered = false;
+                Err("the harness dialog already timed out".to_string())
+            } else {
+                write_frames(
+                    vec![OutFrame {
+                        writer,
+                        line,
+                        cancel_on_timeout: decision == Decision::Allow,
+                    }],
+                    budget,
+                )
+                .await
+                .pop()
+                .unwrap_or_else(|| Err("no write result".into()))
+            };
+            match result {
                 Ok(()) => (decision, ResolvedBy::Operator, None),
                 Err(e) => {
                     crate::relay_log!(
