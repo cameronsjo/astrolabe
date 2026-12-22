@@ -2003,7 +2003,10 @@ fn extract_agy_workspace(raw: &str) -> Option<String> {
         }
         let item = trimmed.strip_prefix("- ")?;
         let candidate = item.trim();
-        if Path::new(candidate).is_absolute() && !Path::new(candidate).components().any(|c| matches!(c, Component::ParentDir)) {
+        let is_abs = candidate.starts_with('/') || Path::new(candidate).is_absolute();
+        let has_parent = candidate.split(['/', '\\']).any(|seg| seg == "..")
+            || Path::new(candidate).components().any(|c| matches!(c, Component::ParentDir));
+        if is_abs && !has_parent {
             return Some(candidate.to_owned());
         }
         break;
