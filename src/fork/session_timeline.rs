@@ -1,35 +1,52 @@
-//! FORK(session-timeline): a live list of what the person asked a Claude Code
-//! session, read from the session's transcript (`<config>/projects/<folder>/<id>.jsonl`).
+//! FORK(session-timeline): a live list of what the person asked an agent
+//! session, read from the session's transcript or Astrolabe Relay event log.
+//!
+//! Supported sources:
+//! - Claude Code: `.../projects/<folder>/<uuid>.jsonl`
+//! - Pi: `.../.pi/agent/sessions/<folder>/<ts>_<uuid>.jsonl`
+//! - Antigravity (`agy`): `.../antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`
+//!   or `agy:<uuid>`
+//! - Codex: `.../.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`
+//! - Astrolabe Relay: `relay:<session_id>` (follows `sessions.json` `sessionFile` /
+//!   `harnessSessionId`, or filters `<state_dir>/events.jsonl` by `sessionId`)
+//! - Bounded auto-discovery: `auto:<harness>:<cwd>` (scans only that harness's
+//!   standard root, no `..`, regular files only)
 //!
 //! No model runs here. Each row is one thing the person typed (or another
-//! session sent), with its time and the pull requests and issues the session
-//! created before the next row. Compactions get their own row. The facts line
-//! holds the start time, folder, branch and counts.
+//! session sent), with its time, reply summary, touched files, commits, errors,
+//! duration, and the pull requests and issues created during the turn.
+//! Compactions get their own row. The facts line holds the harness, model,
+//! start time, branch or worktree folder (never bare `HEAD`), and counts.
 //!
 //! Transcripts grow to tens of megabytes, past what a mod may read, so
 //! [`Reader`] keeps its place: each [`Reader::poll`] parses only the bytes
-//! written since the last one. A file that got shorter was replaced, so the
-//! reader starts over.
-//!
-//! The pane finds the transcript through the terminal's `transcript_path`
-//! label, which the person's status-line script sets (Claude Code hands the
-//! status line `transcript_path`). Any process can set a label, so
-//! [`transcript_from_label`] takes only an absolute `.../projects/<folder>/<uuid>.jsonl`.
+//! written since the last one. A file that got shorter or changed its opening
+//! bytes was replaced, so the reader starts over.
 //!
 //! Every string in a [`Timeline`] is display text from the transcript, which
 //! holds what the model and its tools wrote. Control and bidi characters are
 //! removed and links are `https://` only, but a reader still shows them as
 //! plain text, never as markup or a command.
 
-use std::collections::HashMap;
-use std::fs::File;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-/// Most of a row's text kept: the first line, cut to this many characters.
-const ASK_CHARS: usize = 240;
+/// Most of a row's collapsed headline kept: the first line, cut to this many characters.
+pub const ASK_CHARS: usize = 240;
+/// Most of an ask's full cleaned text kept for expanded view and copy.
+pub const FULL_ASK_CHARS: usize = 4000;
+/// Most of an assistant reply summary kept per turn.
+pub const REPLY_SUMMARY_CHARS: usize = 240;
+/// Most characters of a commit subject kept.
+const SUBJECT_CHARS: usize = 120;
+/// Most deduped file basenames kept per ask.
+pub const MAX_FILES_TOUCHED: usize = 16;
+/// Most commit refs kept per ask.
+const MAX_COMMITS_PER_ASK: usize = 32;
 /// Most characters of a folder path kept.
 const PATH_CHARS: usize = 1024;
 /// Most bytes one poll reads. A longer backlog takes several polls, so the
@@ -37,11 +54,26 @@ const PATH_CHARS: usize = 1024;
 const POLL_BYTES: u64 = 16 * 1024 * 1024;
 /// A line longer than this (a huge tool result) is skipped unread.
 const LINE_BYTES: usize = 32 * 1024 * 1024;
+/// Most bytes read when peeking a registry file (`sessions.json`).
+const REGISTRY_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// Most bytes read when peeking a candidate transcript during `auto:` discovery.
+const PEEK_BYTES: u64 = 64 * 1024;
+/// Most directory entries inspected during bounded `auto:` discovery.
+const MAX_SCAN_ENTRIES: usize = 512;
+/// Maximum UTF-8 byte length of a sanitized non-Claude recap digest.
+pub const DIGEST_BYTES: usize = 48 * 1024;
+/// Maximum length of a safe relay session id or sanitized session key.
+const MAX_KEY_CHARS: usize = 72;
+/// Maximum length of a raw relay session id.
+const MAX_RELAY_ID_CHARS: usize = 64;
+/// How many first bytes identify a file across polls.
+const HEAD_BYTES: usize = 256;
+
 /// Envelopes that mark a message from another session or agent, not the person.
 const PEER_OPENINGS: &[&str] = &["<hc ", "<hc>", "<relay", "<teammate-message", "<cross-session-message", "<agent-message"];
 /// Wrapper tags around a peer's text; only these come off a peer row.
 const PEER_TAGS: &[&str] = &["hc", "relay", "teammate-message", "cross-session-message", "agent-message"];
-/// Text Claude Code writes as a user row that nobody typed.
+/// Text harnesses write as a user row that nobody typed.
 const INJECTED: &[&str] = &[
     "This session is being continued",
     "[Request interrupted",
@@ -52,7 +84,90 @@ const INJECTED: &[&str] = &[
     "<user-prompt-submit-hook",
     "<bash-stdout",
     "<bash-stderr",
+    "<environment_context",
+    "<user_instructions",
+    "<permissions",
+    "# AGENTS.md instructions",
 ];
+
+/// Which agent harness or relay produced a timeline source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SourceKind {
+    ClaudeCode,
+    Pi,
+    Antigravity,
+    Codex,
+    Relay,
+}
+
+impl SourceKind {
+    /// Short display label shown in the facts bar badge.
+    pub fn label(self) -> &'static str {
+        match self {
+            SourceKind::ClaudeCode => "Claude",
+            SourceKind::Pi => "Pi",
+            SourceKind::Antigravity => "Antigravity",
+            SourceKind::Codex => "Codex",
+            SourceKind::Relay => "Relay",
+        }
+    }
+
+    /// Stable lowercase key used for `auto:` session keys and digests.
+    pub fn slug(self) -> &'static str {
+        match self {
+            SourceKind::ClaudeCode => "claude",
+            SourceKind::Pi => "pi",
+            SourceKind::Antigravity => "antigravity",
+            SourceKind::Codex => "codex",
+            SourceKind::Relay => "relay",
+        }
+    }
+}
+
+/// A validated transcript file or relay event log source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedSource {
+    pub kind: SourceKind,
+    pub path: PathBuf,
+    /// When reading a shared relay `events.jsonl`, keep only events matching this id.
+    pub relay_session_id: Option<String>,
+    /// Safe filename stem matching `timeline.js` `sessionOf(spec)`.
+    pub session_key: String,
+    /// True when resolved via `auto:<harness>:<cwd>` (JS only sees the `auto:` spec).
+    pub auto_discovered: bool,
+}
+
+/// Roots used for `agy:`, `relay:`, and `auto:` discovery (injectable in tests).
+#[derive(Clone, Debug, Default)]
+pub struct SourceRoots {
+    pub home: Option<PathBuf>,
+    pub relay_state_dir: Option<PathBuf>,
+}
+
+impl SourceRoots {
+    pub fn system() -> Self {
+        #[cfg(unix)]
+        {
+            Self {
+                home: super::astrolabe::account_home().ok(),
+                relay_state_dir: super::astrolabe::state_dir().ok(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+            let relay_state_dir = home.as_ref().map(|h| h.join(".local/state/astrolabe"));
+            Self { home, relay_state_dir }
+        }
+    }
+}
+
+/// A git commit observed in tool output during an ask turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitRef {
+    pub sha: String,
+    pub subject: String,
+}
 
 /// The measured facts about a session.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -63,9 +178,17 @@ pub struct Facts {
     /// Folder and branch the session started in.
     pub cwd: Option<String>,
     pub branch: Option<String>,
+    /// Harness that produced this timeline.
+    pub harness: Option<SourceKind>,
+    /// Raw or last observed model identifier.
+    pub model: Option<String>,
     pub asks: usize,
     pub compactions: usize,
-    /// Pull request URLs Claude Code linked to the session, first seen first.
+    /// Unique commits observed across the session.
+    pub commits: usize,
+    /// Unique file basenames touched across the session.
+    pub files_touched: usize,
+    /// Pull request URLs linked to or opened by the session, first seen first.
     pub prs: Vec<String>,
 }
 
@@ -98,9 +221,39 @@ pub struct Ask {
     pub at_ms: Option<i64>,
     /// First line, cut to [`ASK_CHARS`]; a slash command shows as `/name args`.
     pub text: String,
+    /// Full cleaned prompt text (preserving newlines), cut to [`FULL_ASK_CHARS`].
+    pub full_text: String,
+    /// Short summary of the assistant's reply for this turn, cut to [`REPLY_SUMMARY_CHARS`].
+    pub reply_summary: Option<String>,
     /// Sent by another session or agent, not typed by the person.
     pub from_peer: bool,
     pub made: Vec<Made>,
+    pub commits: Vec<CommitRef>,
+    /// Deduped basenames of files modified during this turn (at most [`MAX_FILES_TOUCHED`]).
+    pub files_touched: Vec<String>,
+    pub tool_calls: usize,
+    pub errors: usize,
+    /// Turn duration in milliseconds when measurable.
+    pub duration_ms: Option<i64>,
+}
+
+impl Ask {
+    /// Creates a minimal `Ask` populated from `text` (used by parsers and tests).
+    pub fn new(at_ms: Option<i64>, text: String, full_text: String, from_peer: bool) -> Self {
+        Self {
+            at_ms,
+            text,
+            full_text,
+            reply_summary: None,
+            from_peer,
+            made: Vec::new(),
+            commits: Vec::new(),
+            files_touched: Vec::new(),
+            tool_calls: 0,
+            errors: 0,
+            duration_ms: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -109,19 +262,19 @@ pub struct Timeline {
     pub entries: Vec<Entry>,
 }
 
-/// A tool call waiting for its result, kept only when it can create something.
+/// A tool call waiting for its result.
 struct Pending {
-    kind: MadeKind,
-    title: Option<String>,
-    /// A tracker tool, whose result holds the new item's id or URL.
-    tracker: bool,
-    /// The row the call was made under: a result can arrive after a newer row.
+    /// Present when the call can create a PR or issue.
+    made: Option<(MadeKind, Option<String>, bool)>,
+    /// True when the call ran a shell command whose stdout may contain git commits.
+    shell: bool,
+    /// The ask row the call was made under: a result can arrive after a newer row.
     ask: Option<usize>,
 }
 
-/// Reads one transcript, a little more on each poll.
+/// Reads one transcript or relay event log, a little more on each poll.
 pub struct Reader {
-    path: PathBuf,
+    source: ResolvedSource,
     offset: u64,
     partial: Vec<u8>,
     /// Inside a line too long to keep: drop bytes until its newline.
@@ -133,16 +286,43 @@ pub struct Reader {
     /// The timeline changed since the last poll.
     dirty: bool,
     pending: HashMap<String, Pending>,
+    /// Unique commit SHAs seen across the session.
+    seen_commits: HashSet<String>,
+    /// Unique file basenames seen across the session.
+    seen_files: HashSet<String>,
+    /// Accumulated streaming text buffer for relay `turn.delta` events.
+    relay_reply_buf: String,
+    /// Last user prompt text + timestamp to avoid double-counting Codex `event_msg` + `response_item`.
+    last_codex_prompt: Option<(String, Option<i64>)>,
     timeline: Timeline,
 }
 
-/// How many first bytes identify a file across polls.
-const HEAD_BYTES: usize = 256;
-
 impl Reader {
+    /// Creates a Claude Code reader for `path` (backward-compatible helper).
     pub fn new(path: PathBuf) -> Self {
-        Self {
+        let source = ResolvedSource {
+            kind: SourceKind::ClaudeCode,
             path,
+            relay_session_id: None,
+            session_key: String::new(),
+            auto_discovered: false,
+        };
+        Self::with_source_inner(source, None)
+    }
+
+    /// Creates a reader configured for a resolved multi-harness source.
+    pub fn for_source(source: ResolvedSource) -> Self {
+        let harness = source.kind;
+        Self::with_source_inner(source, Some(harness))
+    }
+
+    fn with_source_inner(source: ResolvedSource, harness: Option<SourceKind>) -> Self {
+        let timeline = Timeline {
+            facts: Facts { harness, ..Facts::default() },
+            entries: Vec::new(),
+        };
+        Self {
+            source,
             offset: 0,
             partial: Vec::new(),
             skipping: false,
@@ -150,8 +330,16 @@ impl Reader {
             behind: false,
             dirty: false,
             pending: HashMap::new(),
-            timeline: Timeline::default(),
+            seen_commits: HashSet::new(),
+            seen_files: HashSet::new(),
+            relay_reply_buf: String::new(),
+            last_codex_prompt: None,
+            timeline,
         }
+    }
+
+    pub fn source(&self) -> &ResolvedSource {
+        &self.source
     }
 
     /// The last poll left bytes unread: poll again soon rather than waiting.
@@ -167,7 +355,7 @@ impl Reader {
     /// timeline changed. A missing file is an empty timeline, not an error;
     /// anything but a regular file (a pipe would block the read) is an error.
     pub fn poll(&mut self) -> std::io::Result<bool> {
-        let mut file = match open_regular(&self.path) {
+        let mut file = match open_regular(&self.source.path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let had = self.offset > 0;
@@ -179,8 +367,7 @@ impl Reader {
         let len = file.metadata()?.len();
         let mut head = Vec::new();
         (&mut file).take(HEAD_BYTES as u64).read_to_end(&mut head)?;
-        // Shorter, or different first bytes: a new file at the same path. Claude Code
-        // only appends to a transcript, so a same-head rewrite isn't looked for.
+        // Shorter, or different first bytes: a new file at the same path.
         let replaced = len < self.offset || !(head.starts_with(&self.head) || self.head.starts_with(&head));
         if replaced {
             self.reset();
@@ -201,8 +388,9 @@ impl Reader {
     }
 
     fn reset(&mut self) {
-        let path = std::mem::take(&mut self.path);
-        *self = Self::new(path);
+        let source = self.source.clone();
+        let harness = self.timeline.facts.harness;
+        *self = Self::with_source_inner(source, harness);
     }
 
     /// Parses whole lines from `bytes`, keeping a trailing part line for the next call.
@@ -235,9 +423,243 @@ impl Reader {
     }
 
     fn line(&mut self, line: &[u8]) {
-        if line.len() > LINE_BYTES {
+        if line.len() > LINE_BYTES || line.iter().all(|b| b.is_ascii_whitespace()) {
             return;
         }
+        match self.source.kind {
+            SourceKind::ClaudeCode => self.line_claude(line),
+            SourceKind::Pi => self.line_pi(line),
+            SourceKind::Antigravity => self.line_antigravity(line),
+            SourceKind::Codex => self.line_codex(line),
+            SourceKind::Relay => self.line_relay(line),
+        }
+    }
+
+    fn touch_time(&mut self, at: Option<i64>) {
+        if let Some(at) = at {
+            let facts = &mut self.timeline.facts;
+            let started = Some(facts.started_ms.map_or(at, |s| s.min(at)));
+            let last = Some(facts.last_ms.map_or(at, |l| l.max(at)));
+            if (started, last) != (facts.started_ms, facts.last_ms) {
+                facts.started_ms = started;
+                facts.last_ms = last;
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn set_cwd_branch(&mut self, cwd: Option<&str>, branch: Option<&str>) {
+        if self.timeline.facts.cwd.is_none()
+            && let Some(cwd) = cwd.filter(|c| !c.trim().is_empty())
+        {
+            self.timeline.facts.cwd = Some(clean(cwd, PATH_CHARS));
+            if let Some(b) = branch.filter(|b| !b.trim().is_empty()) {
+                self.timeline.facts.branch = Some(clean(b, ASK_CHARS));
+            }
+            self.dirty = true;
+        } else if self.timeline.facts.branch.is_none()
+            && let Some(b) = branch.filter(|b| !b.trim().is_empty())
+        {
+            self.timeline.facts.branch = Some(clean(b, ASK_CHARS));
+            self.dirty = true;
+        }
+    }
+
+    fn set_model(&mut self, model: Option<&str>) {
+        let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) else { return };
+        let cleaned = clean(m, ASK_CHARS);
+        if self.timeline.facts.model.as_deref() != Some(cleaned.as_str()) {
+            self.timeline.facts.model = Some(cleaned);
+            self.dirty = true;
+        }
+    }
+
+    fn last_ask_index(&self) -> Option<usize> {
+        self.timeline.entries.iter().rposition(|e| matches!(e, Entry::Ask(_)))
+    }
+
+    fn update_duration(&mut self, ask_idx: Option<usize>, at: Option<i64>) {
+        let (Some(idx), Some(at)) = (ask_idx, at) else { return };
+        if let Some(Entry::Ask(ask)) = self.timeline.entries.get_mut(idx)
+            && let Some(start) = ask.at_ms
+            && at >= start
+        {
+            let dur = at - start;
+            if ask.duration_ms.is_none_or(|old| dur > old) {
+                ask.duration_ms = Some(dur);
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn set_reply_summary(&mut self, ask_idx: Option<usize>, text: &str) {
+        let Some(idx) = ask_idx else { return };
+        let summary = first_line_with_limit(text, REPLY_SUMMARY_CHARS);
+        if summary.is_empty() {
+            return;
+        }
+        if let Some(Entry::Ask(ask)) = self.timeline.entries.get_mut(idx)
+            && ask.reply_summary.as_deref() != Some(summary.as_str())
+        {
+            ask.reply_summary = Some(summary);
+            self.dirty = true;
+        }
+    }
+
+    fn record_tool_call(&mut self, ask_idx: Option<usize>) {
+        if let Some(idx) = ask_idx
+            && let Some(Entry::Ask(ask)) = self.timeline.entries.get_mut(idx)
+        {
+            ask.tool_calls += 1;
+            self.dirty = true;
+        }
+    }
+
+    fn record_error(&mut self, ask_idx: Option<usize>) {
+        if let Some(idx) = ask_idx
+            && let Some(Entry::Ask(ask)) = self.timeline.entries.get_mut(idx)
+        {
+            ask.errors += 1;
+            self.dirty = true;
+        }
+    }
+
+    fn record_file(&mut self, ask_idx: Option<usize>, raw_path: &str) {
+        let Some(name) = basename(raw_path) else { return };
+        let cleaned = clean(&name, 128);
+        if cleaned.is_empty() {
+            return;
+        }
+        if self.seen_files.insert(cleaned.clone()) {
+            self.timeline.facts.files_touched = self.seen_files.len();
+            self.dirty = true;
+        }
+        if let Some(idx) = ask_idx
+            && let Some(Entry::Ask(ask)) = self.timeline.entries.get_mut(idx)
+            && ask.files_touched.len() < MAX_FILES_TOUCHED
+            && !ask.files_touched.iter().any(|f| f == &cleaned)
+        {
+            ask.files_touched.push(cleaned);
+            self.dirty = true;
+        }
+    }
+
+    fn record_commits_from_output(&mut self, ask_idx: Option<usize>, output: &str) {
+        let commits = parse_commits(output);
+        if commits.is_empty() {
+            return;
+        }
+        for c in commits {
+            if self.seen_commits.insert(c.sha.clone()) {
+                self.timeline.facts.commits = self.seen_commits.len();
+                self.dirty = true;
+            }
+            if let Some(idx) = ask_idx
+                && let Some(Entry::Ask(ask)) = self.timeline.entries.get_mut(idx)
+                && ask.commits.len() < MAX_COMMITS_PER_ASK
+                && !ask.commits.iter().any(|existing| existing.sha == c.sha)
+            {
+                ask.commits.push(c);
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn push_compacted(&mut self, at: Option<i64>) {
+        self.timeline.facts.compactions += 1;
+        self.timeline.entries.push(Entry::Compacted { at_ms: at });
+        self.dirty = true;
+    }
+
+    fn push_ask(&mut self, raw: &str, origin: Option<&str>, meta: bool, at: Option<i64>) {
+        let raw = raw.trim();
+        let command = slash_command(raw);
+        let full_command = slash_command_full(raw);
+        let peer = origin == Some("peer") || PEER_OPENINGS.iter().any(|p| raw.starts_with(p));
+        let typed = match origin {
+            Some("human") | Some("peer") => true,
+            Some(_) => false,
+            None => !meta && (command.is_some() || peer || !injected(raw)),
+        };
+        let body = if peer { peer_body(raw) } else { raw };
+        let text = command.unwrap_or_else(|| first_line(body));
+        if !typed || text.is_empty() {
+            return;
+        }
+        let full_text = full_command.unwrap_or_else(|| clean_multiline(body, FULL_ASK_CHARS));
+        self.relay_reply_buf.clear();
+        self.timeline.facts.asks += 1;
+        self.timeline.entries.push(Entry::Ask(Ask::new(at, text, full_text, peer)));
+        self.dirty = true;
+    }
+
+    fn record_tool_use_common(&mut self, ask: Option<usize>, id: Option<&str>, name: &str, input: &Value) {
+        self.record_tool_call(ask);
+        for path in tool_files_touched(name, input) {
+            self.record_file(ask, &path);
+        }
+        let shell = is_shell_tool(name);
+        let made = if name.ends_with("save_issue") || name.ends_with("create_issue") {
+            if input.get("id").is_some_and(|v| !v.is_null()) {
+                None
+            } else {
+                Some((MadeKind::Issue, input["title"].as_str().map(|t| clean(t, ASK_CHARS)), true))
+            }
+        } else if shell {
+            shell_command(input).and_then(|cmd| gh_create(cmd).map(|kind| (kind, flag_title(cmd), false)))
+        } else {
+            None
+        };
+        if let Some(id) = id
+            && (made.is_some() || shell)
+        {
+            self.pending.insert(id.to_owned(), Pending { made, shell, ask });
+        }
+    }
+
+    fn record_tool_result_common(&mut self, id: &str, output: &str, is_error: bool, at: Option<i64>) {
+        let Some(pending) = self.pending.remove(id) else {
+            if is_error {
+                let ask = self.last_ask_index();
+                self.record_error(ask);
+                self.update_duration(ask, at);
+            }
+            return;
+        };
+        self.update_duration(pending.ask, at);
+        if is_error {
+            self.record_error(pending.ask);
+            return;
+        }
+        if pending.shell {
+            self.record_commits_from_output(pending.ask, output);
+        }
+        let Some((kind, title, tracker)) = pending.made else { return };
+        let references: Vec<String> = if tracker {
+            tracker_ref(output).into_iter().collect()
+        } else {
+            output.lines().map(str::trim).filter(|l| github_url(l, kind)).map(str::to_owned).collect()
+        };
+        if kind == MadeKind::PullRequest {
+            for reference in &references {
+                if !self.timeline.facts.prs.contains(reference) {
+                    self.timeline.facts.prs.push(reference.clone());
+                    self.dirty = true;
+                }
+            }
+        }
+        let Some(Entry::Ask(ask)) = pending.ask.and_then(|i| self.timeline.entries.get_mut(i)) else { return };
+        for reference in references {
+            if !ask.made.iter().any(|m| m.reference == reference) {
+                ask.made.push(Made { kind, reference, title: title.clone() });
+                self.dirty = true;
+            }
+        }
+    }
+
+    // ---- Claude Code ------------------------------------------------------------------------
+
+    fn line_claude(&mut self, line: &[u8]) {
         // Zero-DOM borrowed header peek: skips full `serde_json::Value` allocation for
         // `isSidechain: true` rows and ignored types (`progress`, `file-history-snapshot`, etc.)
         // while still updating session `started_ms`/`last_ms`/`cwd`/`branch`.
@@ -261,26 +683,11 @@ impl Reader {
             return;
         }
         let at = peek.timestamp.as_deref().and_then(iso_ms);
-        if let Some(at) = at {
-            let facts = &mut self.timeline.facts;
-            let (started, last) = (Some(facts.started_ms.map_or(at, |s| s.min(at))), Some(facts.last_ms.map_or(at, |l| l.max(at))));
-            if (started, last) != (facts.started_ms, facts.last_ms) {
-                (facts.started_ms, facts.last_ms) = (started, last);
-                self.dirty = true;
-            }
-        }
-        if self.timeline.facts.cwd.is_none()
-            && let Some(cwd) = peek.cwd.as_deref()
-        {
-            self.timeline.facts.cwd = Some(clean(cwd, PATH_CHARS));
-            self.timeline.facts.branch = peek.git_branch.as_deref().filter(|b| !b.is_empty()).map(|b| clean(b, ASK_CHARS));
-            self.dirty = true;
-        }
+        self.touch_time(at);
+        self.set_cwd_branch(peek.cwd.as_deref(), peek.git_branch.as_deref());
         match peek.typ.as_deref() {
             Some("system") if peek.subtype.as_deref() == Some("compact_boundary") => {
-                self.timeline.facts.compactions += 1;
-                self.timeline.entries.push(Entry::Compacted { at_ms: at });
-                self.dirty = true;
+                self.push_compacted(at);
                 return;
             }
             Some("pr-link" | "assistant" | "user" | "attachment") => {}
@@ -297,119 +704,448 @@ impl Reader {
                     self.dirty = true;
                 }
             }
-            Some("assistant") => self.assistant(&row),
-            Some("user") => self.user(&row, at),
+            Some("assistant") => self.claude_assistant(&row, at),
+            Some("user") => self.claude_user(&row, at),
             Some("attachment") => {
-                // A message typed or sent while Claude was working.
                 let a = &row["attachment"];
                 if a["type"] == "queued_command"
                     && a["commandMode"] == "prompt"
                     && let Some(text) = a.get("prompt").map(typed_text)
                 {
                     let origin = a.get("origin").and_then(|o| o.get("kind")).and_then(Value::as_str);
-                    self.ask(&text, origin, a["isMeta"] == true, at);
+                    self.push_ask(&text, origin, a["isMeta"] == true, at);
                 }
             }
             _ => {}
         }
     }
 
-    fn assistant(&mut self, row: &Value) {
-        let ask = self.timeline.entries.iter().rposition(|e| matches!(e, Entry::Ask(_)));
+    fn claude_assistant(&mut self, row: &Value, at: Option<i64>) {
+        if let Some(model) = row.pointer("/message/model").and_then(Value::as_str) {
+            self.set_model(Some(model));
+        }
+        let ask = self.last_ask_index();
+        self.update_duration(ask, at);
         let Some(parts) = row.pointer("/message/content").and_then(Value::as_array) else { return };
         for part in parts {
-            if part["type"] != "tool_use" {
-                continue;
-            }
-            let (Some(id), Some(name)) = (part["id"].as_str(), part["name"].as_str()) else { continue };
-            let input = &part["input"];
-            let pending = if name.ends_with("save_issue") || name.ends_with("create_issue") {
-                // `save_issue` with an id updates an issue; only a new one counts.
-                if input.get("id").is_some_and(|v| !v.is_null()) {
-                    continue;
+            match part["type"].as_str() {
+                Some("text") => {
+                    if let Some(t) = part["text"].as_str() {
+                        self.set_reply_summary(ask, t);
+                    }
                 }
-                Pending { kind: MadeKind::Issue, title: input["title"].as_str().map(|t| clean(t, ASK_CHARS)), tracker: true, ask }
-            } else if name == "Bash" {
-                let Some(command) = input["command"].as_str() else { continue };
-                let Some(kind) = gh_create(command) else { continue };
-                Pending { kind, title: flag_title(command), tracker: false, ask }
-            } else {
-                continue;
-            };
-            self.pending.insert(id.to_owned(), pending);
+                Some("tool_use") => {
+                    let Some(name) = part["name"].as_str() else { continue };
+                    let id = part["id"].as_str();
+                    self.record_tool_use_common(ask, id, name, &part["input"]);
+                }
+                _ => {}
+            }
         }
     }
 
-    fn user(&mut self, row: &Value, at: Option<i64>) {
+    fn claude_user(&mut self, row: &Value, at: Option<i64>) {
         let content = row.pointer("/message/content").unwrap_or(&Value::Null);
         if let Some(parts) = content.as_array()
             && parts.iter().any(|p| p["type"] == "tool_result")
         {
             for part in parts.iter().filter(|p| p["type"] == "tool_result") {
-                self.result(part, row.get("toolUseResult"));
+                let Some(id) = part["tool_use_id"].as_str() else { continue };
+                let is_error = part["is_error"] == true;
+                let output = {
+                    let text = text_of(&part["content"]);
+                    if text.trim().is_empty() {
+                        row.get("toolUseResult").map(stored_text).unwrap_or_default()
+                    } else {
+                        text
+                    }
+                };
+                self.record_tool_result_common(id, &output, is_error, at);
             }
             return;
         }
         let origin = row.get("origin").and_then(|o| o.get("kind")).and_then(Value::as_str);
-        self.ask(&typed_text(content), origin, row["isMeta"] == true, at);
+        self.push_ask(&typed_text(content), origin, row["isMeta"] == true, at);
     }
 
-    fn result(&mut self, part: &Value, stored: Option<&Value>) {
-        let Some(id) = part["tool_use_id"].as_str() else { return };
-        let Some(pending) = self.pending.remove(id) else { return };
-        if part["is_error"] == true {
+    // ---- Pi ---------------------------------------------------------------------------------
+
+    fn line_pi(&mut self, line: &[u8]) {
+        let Ok(row) = serde_json::from_slice::<Value>(line) else { return };
+        let at = row.get("timestamp").and_then(json_ms);
+        self.touch_time(at);
+        match row["type"].as_str() {
+            Some("session") => {
+                self.set_cwd_branch(row["cwd"].as_str(), row["branch"].as_str());
+            }
+            Some("model_change") => {
+                self.set_model(row["modelId"].as_str().or_else(|| row["model"].as_str()));
+            }
+            Some("compaction") => {
+                self.push_compacted(at);
+            }
+            Some("message") => {
+                let msg = &row["message"];
+                let role = msg["role"].as_str().unwrap_or_default();
+                let content = &msg["content"];
+                match role {
+                    "user" => {
+                        self.push_ask(&typed_text(content), None, false, at);
+                    }
+                    "assistant" => {
+                        self.set_model(msg["model"].as_str().or_else(|| msg["modelId"].as_str()));
+                        let ask = self.last_ask_index();
+                        self.update_duration(ask, at);
+                        if let Some(parts) = content.as_array() {
+                            for part in parts {
+                                match part["type"].as_str() {
+                                    Some("text") => {
+                                        if let Some(t) = part["text"].as_str() {
+                                            self.set_reply_summary(ask, t);
+                                        }
+                                    }
+                                    Some("toolCall" | "tool_use") => {
+                                        let Some(name) = part["name"].as_str() else { continue };
+                                        let id = part["id"].as_str();
+                                        let args = if part.get("arguments").is_some() { &part["arguments"] } else { &part["input"] };
+                                        self.record_tool_use_common(ask, id, name, args);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        } else if let Some(s) = content.as_str() {
+                            self.set_reply_summary(ask, s);
+                        }
+                    }
+                    "toolResult" | "tool_result" => {
+                        let id = msg["toolCallId"].as_str().or_else(|| msg["tool_use_id"].as_str()).unwrap_or_default();
+                        let is_error = msg["isError"] == true || msg["is_error"] == true;
+                        let output = text_of(content);
+                        if !id.is_empty() {
+                            self.record_tool_result_common(id, &output, is_error, at);
+                        } else if is_error {
+                            let ask = self.last_ask_index();
+                            self.record_error(ask);
+                            self.update_duration(ask, at);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- Antigravity (agy) ------------------------------------------------------------------
+
+    fn line_antigravity(&mut self, line: &[u8]) {
+        let Ok(row) = serde_json::from_slice::<Value>(line) else { return };
+        let at = row
+            .get("timestamp")
+            .or_else(|| row.get("created_at"))
+            .or_else(|| row.get("ts"))
+            .and_then(json_ms);
+        self.touch_time(at);
+        self.set_cwd_branch(row["cwd"].as_str(), row["branch"].as_str());
+        self.set_model(row["model"].as_str().or_else(|| row.pointer("/message/model").and_then(Value::as_str)));
+
+        let typ = row["type"].as_str().unwrap_or_default();
+        let role = row["role"].as_str().or_else(|| row.pointer("/message/role").and_then(Value::as_str)).unwrap_or_default();
+
+        if typ == "compaction" || typ == "compact_boundary" {
+            self.push_compacted(at);
             return;
         }
-        let output = {
-            let text = text_of(&part["content"]);
-            if text.trim().is_empty() { stored.map(stored_text).unwrap_or_default() } else { text }
-        };
-        let references: Vec<String> = if pending.tracker {
-            tracker_ref(&output).into_iter().collect()
-        } else {
-            output.lines().map(str::trim).filter(|l| github_url(l, pending.kind)).map(str::to_owned).collect()
-        };
-        // A pull request the session opened counts in the facts as Claude Code's own link does,
-        // whether or not a row asked for it.
-        if pending.kind == MadeKind::PullRequest {
-            for reference in &references {
-                if !self.timeline.facts.prs.contains(reference) {
-                    self.timeline.facts.prs.push(reference.clone());
-                    self.dirty = true;
+        if matches!(typ, "tool_call" | "function_call") {
+            let ask = self.last_ask_index();
+            let name = row["name"].as_str().or_else(|| row["tool_name"].as_str()).unwrap_or_default();
+            let id = row["id"].as_str().or_else(|| row["call_id"].as_str());
+            let args_val = parse_maybe_json(row.get("arguments").or_else(|| row.get("args")).or_else(|| row.get("input")));
+            self.record_tool_use_common(ask, id, name, &args_val);
+            return;
+        }
+        if matches!(typ, "tool_result" | "function_response") {
+            let id = row["call_id"].as_str().or_else(|| row["id"].as_str()).or_else(|| row["tool_use_id"].as_str()).unwrap_or_default();
+            let is_error = row["is_error"] == true || row["error"].is_string() || row["exit_code"].as_i64().is_some_and(|c| c != 0);
+            let output = text_of(row.get("output").or_else(|| row.get("content")).or_else(|| row.get("result")).unwrap_or(&Value::Null));
+            if !id.is_empty() {
+                self.record_tool_result_common(id, &output, is_error, at);
+            } else if is_error {
+                let ask = self.last_ask_index();
+                self.record_error(ask);
+                self.update_duration(ask, at);
+            }
+            return;
+        }
+
+        let is_user = matches!(typ, "user" | "user_message" | "USER_INPUT") || role == "user";
+        let is_assistant = matches!(typ, "assistant" | "assistant_message" | "MODEL_RESPONSE") || matches!(role, "assistant" | "model");
+        let content_val = row
+            .get("content")
+            .or_else(|| row.get("text"))
+            .or_else(|| row.pointer("/message/content"))
+            .unwrap_or(&Value::Null);
+
+        if is_user {
+            let raw = typed_text(content_val);
+            if self.timeline.facts.cwd.is_none()
+                && let Some(ws) = extract_agy_workspace(&raw)
+            {
+                self.set_cwd_branch(Some(&ws), None);
+            }
+            let stripped = strip_agy_wrappers(&raw);
+            if !stripped.trim().is_empty() {
+                self.push_ask(&stripped, None, false, at);
+            }
+        } else if is_assistant {
+            let ask = self.last_ask_index();
+            self.update_duration(ask, at);
+            let text = text_of(content_val);
+            if !text.trim().is_empty() {
+                self.set_reply_summary(ask, &text);
+            }
+            if let Some(parts) = content_val.as_array() {
+                for part in parts {
+                    if matches!(part["type"].as_str(), Some("tool_use" | "tool_call" | "function_call")) {
+                        let Some(name) = part["name"].as_str() else { continue };
+                        let id = part["id"].as_str().or_else(|| part["call_id"].as_str());
+                        let args_val = parse_maybe_json(part.get("input").or_else(|| part.get("arguments")).or_else(|| part.get("args")));
+                        self.record_tool_use_common(ask, id, name, &args_val);
+                    }
+                }
+            }
+            if let Some(calls) = row.get("tool_calls").and_then(Value::as_array) {
+                for call in calls {
+                    let Some(name) = call["name"].as_str().or_else(|| call.pointer("/function/name").and_then(Value::as_str)) else { continue };
+                    let id = call["id"].as_str().or_else(|| call["call_id"].as_str());
+                    let args_val = parse_maybe_json(
+                        call.get("arguments")
+                            .or_else(|| call.get("args"))
+                            .or_else(|| call.get("input"))
+                            .or_else(|| call.pointer("/function/arguments")),
+                    );
+                    self.record_tool_use_common(ask, id, name, &args_val);
                 }
             }
         }
-        let Some(Entry::Ask(ask)) = pending.ask.and_then(|i| self.timeline.entries.get_mut(i)) else { return };
-        for reference in references {
-            if !ask.made.iter().any(|m| m.reference == reference) {
-                ask.made.push(Made { kind: pending.kind, reference, title: pending.title.clone() });
-                self.dirty = true;
+    }
+
+    // ---- Codex ------------------------------------------------------------------------------
+
+    fn line_codex(&mut self, line: &[u8]) {
+        let Ok(row) = serde_json::from_slice::<Value>(line) else { return };
+        let at = row.get("timestamp").and_then(json_ms);
+        self.touch_time(at);
+        let payload = &row["payload"];
+        match row["type"].as_str() {
+            Some("session_meta") => {
+                let branch = payload.pointer("/git/branch").and_then(Value::as_str);
+                self.set_cwd_branch(payload["cwd"].as_str(), branch);
+                self.set_model(payload["model"].as_str());
             }
+            Some("turn_context") => {
+                self.set_cwd_branch(payload["cwd"].as_str(), None);
+                self.set_model(payload["model"].as_str());
+            }
+            Some("compacted") => {
+                self.push_compacted(at);
+            }
+            Some("event_msg") => match payload["type"].as_str() {
+                Some("user_message") => {
+                    if let Some(msg) = payload["message"].as_str() {
+                        let trimmed = msg.trim();
+                        if !trimmed.is_empty() && !self.is_dup_codex_prompt(trimmed, at) {
+                            self.last_codex_prompt = Some((trimmed.to_owned(), at));
+                            self.push_ask(trimmed, None, false, at);
+                        }
+                    }
+                }
+                Some("agent_message") => {
+                    let ask = self.last_ask_index();
+                    self.update_duration(ask, at);
+                    if let Some(msg) = payload["message"].as_str() {
+                        self.set_reply_summary(ask, msg);
+                    }
+                }
+                Some("context_compacted" | "compacted") => {
+                    self.push_compacted(at);
+                }
+                _ => {}
+            },
+            Some("response_item") => match payload["type"].as_str() {
+                Some("message") => {
+                    let role = payload["role"].as_str().unwrap_or_default();
+                    let text = typed_text(&payload["content"]);
+                    match role {
+                        "user" => {
+                            let trimmed = text.trim();
+                            if !trimmed.is_empty() && !injected(trimmed) && !self.is_dup_codex_prompt(trimmed, at) {
+                                self.last_codex_prompt = Some((trimmed.to_owned(), at));
+                                self.push_ask(trimmed, None, false, at);
+                            }
+                        }
+                        "assistant" => {
+                            let ask = self.last_ask_index();
+                            self.update_duration(ask, at);
+                            self.set_reply_summary(ask, &text);
+                        }
+                        _ => {}
+                    }
+                }
+                Some("function_call" | "custom_tool_call") => {
+                    let ask = self.last_ask_index();
+                    let name = payload["name"].as_str().unwrap_or_default();
+                    let id = payload["call_id"].as_str().or_else(|| payload["id"].as_str());
+                    let raw_args = payload.get("arguments").or_else(|| payload.get("input"));
+                    let args_val = parse_maybe_json(raw_args);
+                    if name == "apply_patch"
+                        && let Some(patch_text) = raw_args.and_then(Value::as_str)
+                    {
+                        for p in patch_files(patch_text) {
+                            self.record_file(ask, &p);
+                        }
+                    }
+                    self.record_tool_use_common(ask, id, name, &args_val);
+                }
+                Some("function_call_output" | "custom_tool_call_output") => {
+                    let id = payload["call_id"].as_str().or_else(|| payload["id"].as_str()).unwrap_or_default();
+                    let output = text_of(&payload["output"]);
+                    let is_error = payload["is_error"] == true || codex_output_is_error(&output);
+                    if !id.is_empty() {
+                        self.record_tool_result_common(id, &output, is_error, at);
+                    } else if is_error {
+                        let ask = self.last_ask_index();
+                        self.record_error(ask);
+                        self.update_duration(ask, at);
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
         }
     }
 
-    /// Adds a row when `raw` is something a person or another session sent.
-    fn ask(&mut self, raw: &str, origin: Option<&str>, meta: bool, at: Option<i64>) {
-        let raw = raw.trim();
-        let command = slash_command(raw);
-        let peer = origin == Some("peer") || PEER_OPENINGS.iter().any(|p| raw.starts_with(p));
-        let typed = match origin {
-            Some("human") | Some("peer") => true,
-            Some(_) => false,
-            None => !meta && (command.is_some() || peer || !injected(raw)),
-        };
-        let text = command.unwrap_or_else(|| first_line(if peer { peer_body(raw) } else { raw }));
-        if !typed || text.is_empty() {
+    fn is_dup_codex_prompt(&self, text: &str, at: Option<i64>) -> bool {
+        let Some((prev, prev_at)) = &self.last_codex_prompt else { return false };
+        if prev != text {
+            return false;
+        }
+        match (at, *prev_at) {
+            (Some(a), Some(b)) => (a - b).abs() <= 5_000,
+            _ => true,
+        }
+    }
+
+    // ---- Astrolabe Relay --------------------------------------------------------------------
+
+    fn line_relay(&mut self, line: &[u8]) {
+        let Ok(row) = serde_json::from_slice::<Value>(line) else { return };
+        let session_id = row
+            .get("sessionId")
+            .or_else(|| row.get("session_id"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if let Some(want) = self.source.relay_session_id.as_deref()
+            && session_id != want
+        {
             return;
         }
-        self.timeline.facts.asks += 1;
-        self.timeline.entries.push(Entry::Ask(Ask { at_ms: at, text, from_peer: peer, made: Vec::new() }));
-        self.dirty = true;
+        let at = row
+            .get("tsMs")
+            .or_else(|| row.get("ts_ms"))
+            .or_else(|| row.get("timestamp"))
+            .and_then(json_ms);
+        self.touch_time(at);
+        let ev = &row["event"];
+        let parent_tool = ev
+            .get("parentToolUseId")
+            .or_else(|| ev.get("parent_tool_use_id"))
+            .and_then(Value::as_str)
+            .is_some();
+        match ev["type"].as_str() {
+            Some("session.state") => {
+                self.set_cwd_branch(ev["cwd"].as_str(), ev["branch"].as_str());
+                self.set_model(ev["model"].as_str());
+            }
+            Some("session.capabilities" | "usage.update") => {
+                self.set_model(ev["model"].as_str());
+            }
+            Some("user.message") if !parent_tool => {
+                if let Some(text) = ev["text"].as_str() {
+                    self.push_ask(text, None, false, at);
+                }
+            }
+            Some("turn.delta") if !parent_tool => {
+                let channel = ev.get("kind").or_else(|| ev.get("channel")).and_then(Value::as_str).unwrap_or("text");
+                if channel == "text"
+                    && let Some(delta) = ev.get("delta").or_else(|| ev.get("text")).and_then(Value::as_str)
+                {
+                    if self.relay_reply_buf.chars().count() < REPLY_SUMMARY_CHARS * 2 {
+                        self.relay_reply_buf.push_str(delta);
+                    }
+                    let ask = self.last_ask_index();
+                    self.update_duration(ask, at);
+                    let buf = self.relay_reply_buf.clone();
+                    self.set_reply_summary(ask, &buf);
+                }
+            }
+            Some("turn.summary") => {
+                let ask = self.last_ask_index();
+                if let Some(summary) = ev["summary"].as_str() {
+                    self.set_reply_summary(ask, summary);
+                }
+                if let Some(files) = ev.get("filesChanged").or_else(|| ev.get("files_changed")).and_then(Value::as_array) {
+                    for f in files.iter().filter_map(Value::as_str) {
+                        self.record_file(ask, f);
+                    }
+                }
+            }
+            Some("tool.call") if !parent_tool => {
+                let ask = self.last_ask_index();
+                let name = ev.get("name").or_else(|| ev.get("toolName")).or_else(|| ev.get("tool_name")).and_then(Value::as_str).unwrap_or_default();
+                let id = ev.get("toolUseId").or_else(|| ev.get("tool_use_id")).or_else(|| ev.get("id")).and_then(Value::as_str);
+                self.record_tool_use_common(ask, id, name, &ev["input"]);
+            }
+            Some("tool.result") if !parent_tool => {
+                let id = ev.get("toolUseId").or_else(|| ev.get("tool_use_id")).or_else(|| ev.get("id")).and_then(Value::as_str).unwrap_or_default();
+                let is_error = ev.get("isError").or_else(|| ev.get("is_error")).and_then(Value::as_bool).unwrap_or(false);
+                let output = ev["output"].as_str().unwrap_or_default();
+                if !id.is_empty() {
+                    self.record_tool_result_common(id, output, is_error, at);
+                } else if is_error {
+                    let ask = self.last_ask_index();
+                    self.record_error(ask);
+                }
+            }
+            Some("turn.end") if !parent_tool => {
+                let ask = self.last_ask_index();
+                if let Some(dur) = ev.get("durationMs").or_else(|| ev.get("duration_ms")).and_then(Value::as_i64)
+                    && let Some(idx) = ask
+                    && let Some(Entry::Ask(a)) = self.timeline.entries.get_mut(idx)
+                {
+                    a.duration_ms = Some(dur);
+                    self.dirty = true;
+                }
+                if ev.get("isError").or_else(|| ev.get("is_error")).and_then(Value::as_bool).unwrap_or(false) {
+                    self.record_error(ask);
+                }
+                self.relay_reply_buf.clear();
+            }
+            Some("system.notice") => {
+                if ev["subtype"].as_str().is_some_and(|s| s.contains("compact")) {
+                    self.push_compacted(at);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
+// ---- Source resolution ----------------------------------------------------------------------
+
 /// The transcript a terminal's `transcript_path` label names, if it looks like
-/// one: absolute, `.../projects/<folder>/<uuid>.jsonl`, with no `..`.
+/// a Claude Code transcript: absolute, `.../projects/<folder>/<uuid>.jsonl`, with no `..`.
+/// Kept backward-compatible; multi-harness callers should use [`resolve_source`].
 pub fn transcript_from_label(label: &str) -> Option<PathBuf> {
     let path = Path::new(label.trim());
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -424,9 +1160,777 @@ pub fn transcript_from_label(label: &str) -> Option<PathBuf> {
     (folder.parent()?.file_name()? == "projects").then(|| path.to_path_buf())
 }
 
+/// Resolves a transcript path or source spec (`relay:<id>`, `agy:<uuid>`,
+/// `auto:<harness>:<cwd>`) against the system's standard harness roots.
+pub fn resolve_source(spec: &str) -> Option<ResolvedSource> {
+    resolve_source_with_roots(spec, &SourceRoots::system())
+}
+
+/// Resolves a source spec using explicit `roots` (used by [`resolve_source`] and tests).
+pub fn resolve_source_with_roots(spec: &str, roots: &SourceRoots) -> Option<ResolvedSource> {
+    let spec = spec.trim();
+    if spec.is_empty() || spec.chars().any(hidden) {
+        return None;
+    }
+    if let Some(id) = spec.strip_prefix("relay:") {
+        return resolve_relay(id, roots);
+    }
+    if let Some(id) = spec.strip_prefix("agy:") {
+        if !is_uuid(id) {
+            return None;
+        }
+        let home = roots.home.as_ref()?;
+        let uuid = id.to_ascii_lowercase();
+        let path = home.join(".gemini/antigravity-cli/brain").join(&uuid).join(".system_generated/logs/transcript.jsonl");
+        if path.components().any(|c| matches!(c, Component::ParentDir)) {
+            return None;
+        }
+        return Some(ResolvedSource {
+            kind: SourceKind::Antigravity,
+            path,
+            relay_session_id: None,
+            session_key: uuid,
+            auto_discovered: false,
+        });
+    }
+    if let Some(rest) = spec.strip_prefix("auto:") {
+        return resolve_auto(rest, roots);
+    }
+    classify_transcript_path(spec)
+}
+
+/// Validates an absolute path against recognized harness transcript directory shapes.
+fn classify_transcript_path(spec: &str) -> Option<ResolvedSource> {
+    let path = Path::new(spec);
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return None;
+    }
+    let file_name = path.file_name()?.to_str()?;
+
+    // Antigravity: .../antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl
+    if file_name == "transcript.jsonl"
+        && let Some(logs) = path.parent()
+        && logs.file_name().and_then(|n| n.to_str()) == Some("logs")
+        && let Some(sysgen) = logs.parent()
+        && sysgen.file_name().and_then(|n| n.to_str()) == Some(".system_generated")
+        && let Some(uuid_dir) = sysgen.parent()
+        && let Some(uuid) = uuid_dir.file_name().and_then(|n| n.to_str())
+        && is_uuid(uuid)
+        && let Some(brain) = uuid_dir.parent()
+        && brain.file_name().and_then(|n| n.to_str()) == Some("brain")
+        && let Some(cli) = brain.parent()
+        && cli.file_name().and_then(|n| n.to_str()) == Some("antigravity-cli")
+    {
+        return Some(ResolvedSource {
+            kind: SourceKind::Antigravity,
+            path: path.to_path_buf(),
+            relay_session_id: None,
+            session_key: uuid.to_ascii_lowercase(),
+            auto_discovered: false,
+        });
+    }
+
+    let stem = file_name.strip_suffix(".jsonl")?;
+
+    // Codex: .../.codex/sessions/YYYY/MM/DD/rollout-*.jsonl
+    if let Some(rest) = stem.strip_prefix("rollout-")
+        && !rest.is_empty()
+        && is_safe_filename_stem(stem)
+        && let Some(day_dir) = path.parent()
+        && let Some(day) = day_dir.file_name().and_then(|n| n.to_str())
+        && is_digits_in(day, 2, 1..=31)
+        && let Some(month_dir) = day_dir.parent()
+        && let Some(month) = month_dir.file_name().and_then(|n| n.to_str())
+        && is_digits_in(month, 2, 1..=12)
+        && let Some(year_dir) = month_dir.parent()
+        && let Some(year) = year_dir.file_name().and_then(|n| n.to_str())
+        && is_digits_in(year, 4, 1970..=2999)
+        && let Some(sessions_dir) = year_dir.parent()
+        && sessions_dir.file_name().and_then(|n| n.to_str()) == Some("sessions")
+        && let Some(codex_dir) = sessions_dir.parent()
+        && codex_dir.file_name().and_then(|n| n.to_str()) == Some(".codex")
+    {
+        return Some(ResolvedSource {
+            kind: SourceKind::Codex,
+            path: path.to_path_buf(),
+            relay_session_id: None,
+            session_key: sanitize_key(stem),
+            auto_discovered: false,
+        });
+    }
+
+    // Pi: .../.pi/agent/sessions/<folder>/<ts>_<uuid>.jsonl (or <uuid>.jsonl)
+    if let Some(uuid) = pi_session_uuid(stem)
+        && let Some(folder) = path.parent()
+        && folder.file_name().is_some()
+        && let Some(sessions_dir) = folder.parent()
+        && sessions_dir.file_name().and_then(|n| n.to_str()) == Some("sessions")
+        && let Some(agent_dir) = sessions_dir.parent()
+        && agent_dir.file_name().and_then(|n| n.to_str()) == Some("agent")
+        && let Some(pi_dir) = agent_dir.parent()
+        && pi_dir.file_name().and_then(|n| n.to_str()) == Some(".pi")
+    {
+        return Some(ResolvedSource {
+            kind: SourceKind::Pi,
+            path: path.to_path_buf(),
+            relay_session_id: None,
+            session_key: uuid.to_ascii_lowercase(),
+            auto_discovered: false,
+        });
+    }
+
+    // Claude Code: .../projects/<folder>/<uuid>.jsonl
+    if is_uuid(stem)
+        && let Some(folder) = path.parent()
+        && folder.file_name().is_some()
+        && let Some(projects) = folder.parent()
+        && projects.file_name().and_then(|n| n.to_str()) == Some("projects")
+    {
+        return Some(ResolvedSource {
+            kind: SourceKind::ClaudeCode,
+            path: path.to_path_buf(),
+            relay_session_id: None,
+            session_key: stem.to_ascii_lowercase(),
+            auto_discovered: false,
+        });
+    }
+
+    None
+}
+
+fn resolve_relay(id: &str, roots: &SourceRoots) -> Option<ResolvedSource> {
+    if !is_relay_session_id(id) {
+        return None;
+    }
+    let state_dir = roots.relay_state_dir.as_ref()?;
+    let session_key = format!("relay_{id}");
+
+    // Try following `sessions.json` to the underlying harness transcript when it exists and validates.
+    if let Some(sessions) = read_relay_sessions(state_dir)
+        && let Some(entry) = sessions.iter().find(|v| v["sessionId"].as_str() == Some(id))
+    {
+        if let Some(sf) = entry["sessionFile"].as_str()
+            && let Some(mut resolved) = classify_transcript_path(sf)
+            && is_regular_file(&resolved.path)
+        {
+            resolved.session_key = session_key;
+            return Some(resolved);
+        }
+        if let Some(hid) = entry["harnessSessionId"].as_str()
+            && is_uuid(hid)
+            && let Some(home) = roots.home.as_ref()
+            && let Some(path) = find_claude_uuid(home, hid)
+        {
+            return Some(ResolvedSource {
+                kind: SourceKind::ClaudeCode,
+                path,
+                relay_session_id: None,
+                session_key,
+                auto_discovered: false,
+            });
+        }
+    }
+
+    Some(ResolvedSource {
+        kind: SourceKind::Relay,
+        path: state_dir.join("events.jsonl"),
+        relay_session_id: Some(id.to_owned()),
+        session_key,
+        auto_discovered: false,
+    })
+}
+
+fn resolve_auto(rest: &str, roots: &SourceRoots) -> Option<ResolvedSource> {
+    let (harness_raw, cwd_raw) = rest.split_once(':')?;
+    let kind = match harness_raw.trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" | "claude_code" => SourceKind::ClaudeCode,
+        "pi" => SourceKind::Pi,
+        "antigravity" | "agy" => SourceKind::Antigravity,
+        "codex" => SourceKind::Codex,
+        "relay" => SourceKind::Relay,
+        _ => return None,
+    };
+    let cwd = cwd_raw.trim();
+    let cwd_path = Path::new(cwd);
+    if cwd.is_empty() || !cwd_path.is_absolute() || cwd_path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return None;
+    }
+    let cwd_norm = normalize_cwd(cwd);
+    let key = auto_session_key(kind, cwd);
+
+    let found = match kind {
+        SourceKind::ClaudeCode => roots.home.as_deref().and_then(|h| find_auto_claude(h, &cwd_norm)),
+        SourceKind::Pi => roots.home.as_deref().and_then(|h| find_auto_pi(h, &cwd_norm)),
+        SourceKind::Antigravity => roots.home.as_deref().and_then(|h| find_auto_agy(h, &cwd_norm)),
+        SourceKind::Codex => roots.home.as_deref().and_then(|h| find_auto_codex(h, &cwd_norm)),
+        SourceKind::Relay => roots.relay_state_dir.as_deref().and_then(|s| find_auto_relay(s, &cwd_norm, roots)),
+    }?;
+    Some(ResolvedSource {
+        session_key: key,
+        auto_discovered: true,
+        ..found
+    })
+}
+
+/// Deterministic key shared with `defaults/mods/astrolabe-timeline/timeline.js`.
+/// Uses two 32-bit FNV-1a hashes so JS matches with plain `Math.imul`.
+pub fn auto_session_key(kind: SourceKind, cwd: &str) -> String {
+    let input = format!("{}:{}", kind.slug(), normalize_cwd(cwd));
+    let (h1, h2) = dual_hash32(input.as_bytes());
+    format!("auto_{}_{h1:08x}{h2:08x}", kind.slug())
+}
+
+fn dual_hash32(bytes: &[u8]) -> (u32, u32) {
+    let mut h1: u32 = 0x811c_9dc5;
+    let mut h2: u32 = 0x050c_5d1f;
+    for &b in bytes {
+        h1 ^= u32::from(b);
+        h1 = h1.wrapping_mul(0x0100_0193);
+        h2 ^= u32::from(b).wrapping_add(0x9e);
+        h2 = h2.wrapping_mul(0x0100_0193);
+    }
+    (h1, h2)
+}
+
+fn normalize_cwd(cwd: &str) -> String {
+    let trimmed = cwd.trim();
+    if trimmed == "/" {
+        "/".to_owned()
+    } else {
+        trimmed.trim_end_matches('/').to_owned()
+    }
+}
+
+fn read_relay_sessions(state_dir: &Path) -> Option<Vec<Value>> {
+    let path = state_dir.join("sessions.json");
+    let file = open_regular(&path).ok()?;
+    let mut raw = String::new();
+    file.take(REGISTRY_MAX_BYTES).read_to_string(&mut raw).ok()?;
+    let doc: Value = serde_json::from_str(&raw).ok()?;
+    match doc.get("sessions") {
+        Some(Value::Array(arr)) => Some(arr.clone()),
+        Some(Value::Object(map)) => Some(
+            map.iter()
+                .map(|(k, v)| {
+                    let mut row = v.clone();
+                    if let Value::Object(ref mut obj) = row {
+                        obj.entry("sessionId".to_owned()).or_insert_with(|| Value::String(k.clone()));
+                    }
+                    row
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+fn find_claude_uuid(home: &Path, uuid: &str) -> Option<PathBuf> {
+    let root = home.join(".claude/projects");
+    let mut scanned = 0usize;
+    for entry in fs::read_dir(&root).ok()?.flatten() {
+        scanned += 1;
+        if scanned > MAX_SCAN_ENTRIES {
+            break;
+        }
+        let candidate = entry.path().join(format!("{uuid}.jsonl"));
+        if is_regular_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn find_auto_claude(home: &Path, cwd_norm: &str) -> Option<ResolvedSource> {
+    let root = home.join(".claude/projects");
+    let encoded: String = cwd_norm.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let encoded_alt = cwd_norm.replace('/', "-");
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for candidate_dir in [root.join(&encoded), root.join(&encoded_alt)] {
+        if candidate_dir.is_dir() && !dirs.contains(&candidate_dir) {
+            dirs.push(candidate_dir);
+        }
+    }
+    if dirs.is_empty() {
+        let mut scanned = 0usize;
+        for entry in fs::read_dir(&root).ok()?.flatten() {
+            scanned += 1;
+            if scanned > MAX_SCAN_ENTRIES {
+                break;
+            }
+            if entry.file_type().ok().is_some_and(|ft| ft.is_dir()) {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    let mut scanned_files = 0usize;
+    for dir in dirs {
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for entry in rd.flatten() {
+            scanned_files += 1;
+            if scanned_files > MAX_SCAN_ENTRIES {
+                break;
+            }
+            let path = entry.path();
+            if !entry.file_type().ok().is_some_and(|ft| ft.is_file()) {
+                continue;
+            }
+            let Some(stem) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".jsonl")) else { continue };
+            if !is_uuid(stem) {
+                continue;
+            }
+            let matches_dir = dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == encoded || n == encoded_alt);
+            if !matches_dir && !peek_matches_cwd(&path, cwd_norm) {
+                continue;
+            }
+            let mtime = entry.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+            if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
+                best = Some((mtime, path));
+            }
+        }
+    }
+    best.map(|(_, path)| ResolvedSource {
+        kind: SourceKind::ClaudeCode,
+        path,
+        relay_session_id: None,
+        session_key: String::new(),
+        auto_discovered: true,
+    })
+}
+
+fn find_auto_pi(home: &Path, cwd_norm: &str) -> Option<ResolvedSource> {
+    let root = home.join(".pi/agent/sessions");
+    let encoded = format!("--{}--", cwd_norm.trim_matches('/').replace('/', "-"));
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let exact = root.join(&encoded);
+    if exact.is_dir() {
+        dirs.push(exact);
+    } else {
+        let mut scanned = 0usize;
+        for entry in fs::read_dir(&root).ok()?.flatten() {
+            scanned += 1;
+            if scanned > MAX_SCAN_ENTRIES {
+                break;
+            }
+            if entry.file_type().ok().is_some_and(|ft| ft.is_dir()) {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    let mut scanned_files = 0usize;
+    for dir in dirs {
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for entry in rd.flatten() {
+            scanned_files += 1;
+            if scanned_files > MAX_SCAN_ENTRIES {
+                break;
+            }
+            let path = entry.path();
+            if !entry.file_type().ok().is_some_and(|ft| ft.is_file()) {
+                continue;
+            }
+            let Some(stem) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".jsonl")) else { continue };
+            if pi_session_uuid(stem).is_none() {
+                continue;
+            }
+            let matches_dir = dir.file_name().and_then(|n| n.to_str()) == Some(encoded.as_str());
+            if !matches_dir && !peek_matches_cwd(&path, cwd_norm) {
+                continue;
+            }
+            let mtime = entry.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+            if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
+                best = Some((mtime, path));
+            }
+        }
+    }
+    best.map(|(_, path)| ResolvedSource {
+        kind: SourceKind::Pi,
+        path,
+        relay_session_id: None,
+        session_key: String::new(),
+        auto_discovered: true,
+    })
+}
+
+fn find_auto_codex(home: &Path, cwd_norm: &str) -> Option<ResolvedSource> {
+    let root = home.join(".codex/sessions");
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    let mut scanned = 0usize;
+    let mut years = sorted_subdirs_desc(&root);
+    years.truncate(16);
+    'outer: for year in years {
+        for month in sorted_subdirs_desc(&year) {
+            for day in sorted_subdirs_desc(&month) {
+                let Ok(rd) = fs::read_dir(&day) else { continue };
+                for entry in rd.flatten() {
+                    scanned += 1;
+                    if scanned > MAX_SCAN_ENTRIES {
+                        break 'outer;
+                    }
+                    let path = entry.path();
+                    if !entry.file_type().ok().is_some_and(|ft| ft.is_file()) {
+                        continue;
+                    }
+                    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+                    if !name.starts_with("rollout-") || !name.ends_with(".jsonl") {
+                        continue;
+                    }
+                    if !peek_matches_cwd(&path, cwd_norm) {
+                        continue;
+                    }
+                    let mtime = entry.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                    if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
+                        best = Some((mtime, path));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, path)| ResolvedSource {
+        kind: SourceKind::Codex,
+        path,
+        relay_session_id: None,
+        session_key: String::new(),
+        auto_discovered: true,
+    })
+}
+
+fn find_auto_agy(home: &Path, cwd_norm: &str) -> Option<ResolvedSource> {
+    let root = home.join(".gemini/antigravity-cli/brain");
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    let mut scanned = 0usize;
+    for entry in fs::read_dir(&root).ok()?.flatten() {
+        scanned += 1;
+        if scanned > MAX_SCAN_ENTRIES {
+            break;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        if !is_uuid(&name) {
+            continue;
+        }
+        let path = entry.path().join(".system_generated/logs/transcript.jsonl");
+        if !is_regular_file(&path) {
+            continue;
+        }
+        if !peek_matches_cwd(&path, cwd_norm) {
+            continue;
+        }
+        let mtime = fs::metadata(&path).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+        if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
+            best = Some((mtime, path));
+        }
+    }
+    best.map(|(_, path)| ResolvedSource {
+        kind: SourceKind::Antigravity,
+        path,
+        relay_session_id: None,
+        session_key: String::new(),
+        auto_discovered: true,
+    })
+}
+
+fn find_auto_relay(state_dir: &Path, cwd_norm: &str, roots: &SourceRoots) -> Option<ResolvedSource> {
+    let sessions = read_relay_sessions(state_dir)?;
+    let best = sessions
+        .into_iter()
+        .filter(|v| v["cwd"].as_str().is_some_and(|c| normalize_cwd(c) == cwd_norm))
+        .filter_map(|v| {
+            let id = v["sessionId"].as_str()?.to_owned();
+            if !is_relay_session_id(&id) {
+                return None;
+            }
+            let created = v["createdAtMs"].as_i64().unwrap_or(0);
+            Some((created, id))
+        })
+        .max_by_key(|(ts, _)| *ts)?;
+    resolve_relay(&best.1, roots)
+}
+
+fn sorted_subdirs_desc(dir: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
+    let mut dirs: Vec<PathBuf> = rd
+        .flatten()
+        .filter(|e| e.file_type().ok().is_some_and(|ft| ft.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    dirs.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    dirs
+}
+
+fn peek_matches_cwd(path: &Path, cwd_norm: &str) -> bool {
+    let Ok(file) = open_regular(path) else { return false };
+    let mut buf = Vec::new();
+    if file.take(PEEK_BYTES).read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&buf);
+    for line in text.lines().take(20) {
+        if let Ok(v) = serde_json::from_str::<Value>(line) {
+            for candidate in [
+                v.get("cwd").and_then(Value::as_str),
+                v.pointer("/payload/cwd").and_then(Value::as_str),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if normalize_cwd(candidate) == cwd_norm {
+                    return true;
+                }
+            }
+            if let Some(content) = v.get("content").or_else(|| v.pointer("/message/content")) {
+                let raw = typed_text(content);
+                if extract_agy_workspace(&raw).is_some_and(|ws| normalize_cwd(&ws) == cwd_norm) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+// ---- Display helpers ------------------------------------------------------------------------
+
+/// Context label for the facts bar: returns `branch` when set and not bare `"HEAD"`,
+/// otherwise falls back to the basename of `cwd`.
+pub fn context_label(branch: Option<&str>, cwd: Option<&str>) -> Option<String> {
+    if let Some(b) = branch.map(str::trim).filter(|b| !b.is_empty() && *b != "HEAD") {
+        return Some(b.to_owned());
+    }
+    cwd.and_then(basename)
+}
+
+/// Shortens model identifiers for the facts bar (strips provider prefixes, date stamps,
+/// and `claude-` prefix, turning `claude-opus-4-6` into `opus-4.6`).
+pub fn short_model(model: &str) -> String {
+    let mut s = clean(model.trim(), 120);
+    for prefix in ["anthropic/", "openai/", "google/", "vertex/", "bedrock/"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_owned();
+            break;
+        }
+    }
+    // Strip trailing `-YYYYMMDD` or `-YYYY-MM-DD` snapshot suffix without panicking on UTF-8.
+    let bytes = s.as_bytes();
+    if bytes.len() > 9 && bytes[bytes.len() - 9] == b'-' && bytes[bytes.len() - 8..].iter().all(u8::is_ascii_digit) {
+        s.truncate(bytes.len() - 9);
+    } else if bytes.len() > 11
+        && bytes[bytes.len() - 11] == b'-'
+        && bytes[bytes.len() - 10..bytes.len() - 6].iter().all(u8::is_ascii_digit)
+        && bytes[bytes.len() - 6] == b'-'
+        && bytes[bytes.len() - 5..bytes.len() - 3].iter().all(u8::is_ascii_digit)
+        && bytes[bytes.len() - 3] == b'-'
+        && bytes[bytes.len() - 2..].iter().all(u8::is_ascii_digit)
+    {
+        s.truncate(bytes.len() - 11);
+    }
+    if let Some(rest) = s.strip_prefix("claude-") {
+        let parts: Vec<&str> = rest.split('-').collect();
+        s = match parts.as_slice() {
+            [family, major, minor]
+                if (*family == "opus" || *family == "sonnet" || *family == "haiku")
+                    && major.bytes().all(|b| b.is_ascii_digit())
+                    && minor.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                format!("{family}-{major}.{minor}")
+            }
+            [major, minor, family]
+                if (*family == "opus" || *family == "sonnet" || *family == "haiku")
+                    && major.bytes().all(|b| b.is_ascii_digit())
+                    && minor.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                format!("{family}-{major}.{minor}")
+            }
+            _ => rest.to_owned(),
+        };
+    }
+    clean(&s, 32)
+}
+
+/// Formats a compact human duration (`45s`, `4m`, `1h 5m`) for turn outcomes.
+pub fn format_duration(ms: i64) -> Option<String> {
+    if ms < 1_000 {
+        return None;
+    }
+    let total_secs = ms / 1_000;
+    if total_secs < 60 {
+        return Some(format!("{total_secs}s"));
+    }
+    let mins = total_secs / 60;
+    if mins < 60 {
+        return Some(format!("{mins}m"));
+    }
+    let hours = mins / 60;
+    let rem_mins = mins % 60;
+    if rem_mins == 0 {
+        Some(format!("{hours}h"))
+    } else {
+        Some(format!("{hours}h {rem_mins}m"))
+    }
+}
+
+/// Builds a bounded, sanitized plain-text digest of `timeline` for non-Claude recap stdin.
+/// Always valid UTF-8 and at most `max_bytes` bytes.
+pub fn build_digest(timeline: &Timeline, max_bytes: usize) -> String {
+    if max_bytes == 0 {
+        return String::new();
+    }
+    let facts = &timeline.facts;
+    let mut header_parts = Vec::new();
+    if let Some(h) = facts.harness {
+        header_parts.push(format!("Harness: {}", h.label()));
+    }
+    if let Some(m) = facts.model.as_deref() {
+        header_parts.push(format!("Model: {}", short_model(m)));
+    }
+    if let Some(ctx) = context_label(facts.branch.as_deref(), facts.cwd.as_deref()) {
+        header_parts.push(format!("Context: {ctx}"));
+    }
+    header_parts.push(format!("Asks: {}", facts.asks));
+    if facts.compactions > 0 {
+        header_parts.push(format!("Compactions: {}", facts.compactions));
+    }
+    if facts.commits > 0 {
+        header_parts.push(format!("Commits: {}", facts.commits));
+    }
+    if facts.files_touched > 0 {
+        header_parts.push(format!("Files: {}", facts.files_touched));
+    }
+    if !facts.prs.is_empty() {
+        header_parts.push(format!("PRs: {}", facts.prs.join(", ")));
+    }
+    let header = format!("Session Digest\n{}\n\n", header_parts.join(" | "));
+    let blocks: Vec<String> = timeline.entries.iter().map(format_digest_entry).collect();
+    let full = format!("{header}{}", blocks.join("\n"));
+    if full.len() <= max_bytes {
+        return full;
+    }
+
+    // Over budget: keep header, first turn (original goal), and as many latest turns as fit.
+    let mut head = truncate_utf8(&header, max_bytes).to_owned();
+    let mut remaining = max_bytes.saturating_sub(head.len());
+    if let Some(first) = blocks.first() {
+        let first_line = truncate_utf8(first, remaining.min(2048));
+        if blocks.len() == 1 {
+            head.push_str(first_line);
+            return truncate_utf8(&head, max_bytes).to_owned();
+        }
+        let sep = "\n... (earlier turns omitted) ...\n\n";
+        let needed = first_line.len() + sep.len();
+        if needed <= remaining {
+            head.push_str(first_line);
+            head.push_str(sep);
+            remaining -= needed;
+        }
+        let mut tail: Vec<&str> = Vec::new();
+        for block in blocks[1..].iter().rev() {
+            let cost = block.len() + usize::from(!tail.is_empty());
+            if cost <= remaining {
+                tail.push(block.as_str());
+                remaining -= cost;
+            } else {
+                break;
+            }
+        }
+        tail.reverse();
+        if !tail.is_empty() {
+            head.push_str(&tail.join("\n"));
+        } else if let Some(last) = blocks.last() {
+            head.push_str(truncate_utf8(last, remaining));
+        }
+    }
+    truncate_utf8(&head, max_bytes).to_owned()
+}
+
+fn format_digest_entry(entry: &Entry) -> String {
+    match entry {
+        Entry::Compacted { .. } => "[compacted]\n".to_owned(),
+        Entry::Ask(ask) => {
+            let role = if ask.from_peer { "Peer" } else { "User" };
+            let prompt = if ask.full_text.is_empty() { &ask.text } else { &ask.full_text };
+            let mut out = format!("{role}: {}\n", clean_multiline(prompt, 1200));
+            if let Some(reply) = ask.reply_summary.as_deref() {
+                out.push_str(&format!("Reply: {}\n", clean(reply, REPLY_SUMMARY_CHARS)));
+            }
+            if !ask.files_touched.is_empty() {
+                out.push_str(&format!("Files: {}\n", ask.files_touched.join(", ")));
+            }
+            if !ask.commits.is_empty() {
+                let commits: Vec<String> = ask.commits.iter().map(|c| format!("{} {}", c.sha, c.subject)).collect();
+                out.push_str(&format!("Commits: {}\n", commits.join("; ")));
+            }
+            if !ask.made.is_empty() {
+                let made: Vec<String> = ask.made.iter().map(|m| m.reference.clone()).collect();
+                out.push_str(&format!("Made: {}\n", made.join(", ")));
+            }
+            if ask.errors > 0 {
+                out.push_str(&format!("Errors: {}\n", ask.errors));
+            }
+            out
+        }
+    }
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+// ---- Parsing helpers ------------------------------------------------------------------------
+
 fn is_uuid(s: &str) -> bool {
     s.len() == 36
         && s.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
+fn pi_session_uuid(stem: &str) -> Option<&str> {
+    if is_uuid(stem) {
+        return Some(stem);
+    }
+    let (prefix, uuid) = stem.rsplit_once('_')?;
+    if !is_uuid(uuid) || prefix.is_empty() {
+        return None;
+    }
+    prefix
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b':' | b'.' | b'T' | b'Z' | b'_'))
+        .then_some(uuid)
+}
+
+fn is_relay_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_RELAY_ID_CHARS
+        && id != "unattributed"
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn is_safe_filename_stem(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 160 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn is_digits_in(s: &str, len: usize, range: std::ops::RangeInclusive<u32>) -> bool {
+    s.len() == len && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u32>().is_ok_and(|n| range.contains(&n))
+}
+
+pub fn is_safe_session_key(s: &str) -> bool {
+    !s.is_empty() && s.len() <= MAX_KEY_CHARS && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn sanitize_key(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c } else { '-' })
+        .take(MAX_KEY_CHARS)
+        .collect()
+}
+
+fn is_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
 }
 
 /// Opens `path` only when it is a regular file, without blocking on a pipe.
@@ -445,20 +1949,157 @@ fn open_regular(path: &Path) -> std::io::Result<File> {
     Ok(file)
 }
 
-/// Text Claude Code put in a user row that nobody typed.
+/// Strips `<USER_REQUEST>...</USER_REQUEST>` wrapper and removes `<ADDITIONAL_METADATA>...</ADDITIONAL_METADATA>`.
+fn strip_agy_wrappers(raw: &str) -> String {
+    let mut s = raw.to_owned();
+    while let Some(start) = s.find("<ADDITIONAL_METADATA>") {
+        if let Some(rel_end) = s[start..].find("</ADDITIONAL_METADATA>") {
+            let end = start + rel_end + "</ADDITIONAL_METADATA>".len();
+            s.replace_range(start..end, "");
+        } else {
+            s.truncate(start);
+            break;
+        }
+    }
+    if let Some(inner) = between(&s, "<USER_REQUEST>", "</USER_REQUEST>") {
+        return inner.trim().to_owned();
+    }
+    s.trim().to_owned()
+}
+
+fn extract_agy_workspace(raw: &str) -> Option<String> {
+    let idx = raw.find("Active Workspaces:")?;
+    let after = &raw[idx + "Active Workspaces:".len()..];
+    for line in after.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let item = trimmed.strip_prefix("- ")?;
+        let candidate = item.trim();
+        if Path::new(candidate).is_absolute() && !Path::new(candidate).components().any(|c| matches!(c, Component::ParentDir)) {
+            return Some(candidate.to_owned());
+        }
+        break;
+    }
+    None
+}
+
+fn parse_maybe_json(val: Option<&Value>) -> Value {
+    match val {
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s).unwrap_or_else(|_| Value::String(s.clone())),
+        Some(other) => other.clone(),
+        None => Value::Null,
+    }
+}
+
+fn is_shell_tool(name: &str) -> bool {
+    matches!(name, "Bash" | "bash" | "run_command" | "shell" | "shell_command" | "exec_command" | "local_shell")
+}
+
+fn shell_command(input: &Value) -> Option<&str> {
+    input["command"]
+        .as_str()
+        .or_else(|| input["CommandLine"].as_str())
+        .or_else(|| input["cmd"].as_str())
+        .or_else(|| input.as_str())
+}
+
+fn tool_files_touched(name: &str, input: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let is_file_tool = matches!(
+        name,
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "edit" | "write" | "edit_file" | "write_file" | "replace_file_content" | "write_to_file"
+    );
+    if is_file_tool {
+        for key in ["file_path", "path", "Path", "TargetFile", "notebook_path"] {
+            if let Some(p) = input.get(key).and_then(Value::as_str) {
+                out.push(p.to_owned());
+            }
+        }
+    }
+    if name == "apply_patch"
+        && let Some(patch) = input.as_str().or_else(|| input["patch"].as_str()).or_else(|| input["input"].as_str())
+    {
+        out.extend(patch_files(patch));
+    }
+    out
+}
+
+fn patch_files(patch: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in patch.lines() {
+        for prefix in ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: "] {
+            if let Some(path) = line.strip_prefix(prefix) {
+                let trimmed = path.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn codex_output_is_error(output: &str) -> bool {
+    output.lines().any(|line| {
+        let t = line.trim();
+        t.strip_prefix("Exit code:")
+            .or_else(|| t.strip_prefix("exit_code:"))
+            .and_then(|rest| rest.trim().parse::<i64>().ok())
+            .is_some_and(|code| code != 0)
+    })
+}
+
+fn basename(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let name = trimmed.rsplit(['/', '\\']).next()?;
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    Some(clean(name, 128))
+}
+
+/// Parses `[branch abc1234] subject` lines from git commit tool output.
+fn parse_commits(output: &str) -> Vec<CommitRef> {
+    let mut commits = Vec::new();
+    for line in output.lines() {
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix('[') else { continue };
+        let Some((head, subject_raw)) = rest.split_once(']') else { continue };
+        let Some(sha) = head.split_whitespace().last() else { continue };
+        if !(7..=12).contains(&sha.len()) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let subject = clean(subject_raw.trim(), SUBJECT_CHARS);
+        if subject.is_empty() {
+            continue;
+        }
+        let sha_low = sha.to_ascii_lowercase();
+        if !commits.iter().any(|c: &CommitRef| c.sha == sha_low) {
+            commits.push(CommitRef { sha: sha_low, subject });
+        }
+    }
+    commits
+}
+
+/// Text a harness put in a user row that nobody typed.
 fn injected(text: &str) -> bool {
     INJECTED.iter().any(|p| text.starts_with(p))
 }
 
 /// What the sender wrote in a user row: a string, or the text blocks of a
-/// list, leaving out blocks Claude Code added (a reminder before the prompt).
+/// list, leaving out blocks the harness added (a reminder before the prompt).
 fn typed_text(content: &Value) -> String {
     match content {
         Value::Array(parts) => parts
             .iter()
             .filter_map(|p| match p {
                 Value::String(s) => Some(s.as_str()),
-                Value::Object(_) if p["type"] == "text" => p["text"].as_str(),
+                Value::Object(_) if matches!(p["type"].as_str(), Some("text" | "input_text")) => p["text"].as_str(),
                 _ => None,
             })
             .filter(|t| !injected(t.trim_start()))
@@ -476,7 +2117,7 @@ fn text_of(content: &Value) -> String {
             .iter()
             .filter_map(|p| match p {
                 Value::String(s) => Some(s.as_str()),
-                Value::Object(_) if p["type"] == "text" => p["text"].as_str(),
+                Value::Object(_) if matches!(p["type"].as_str(), Some("text" | "input_text" | "output_text")) => p["text"].as_str(),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -493,7 +2134,7 @@ fn stored_text(stored: &Value) -> String {
     }
 }
 
-/// `/name args` for a slash command row.
+/// `/name args` (first line, cut to [`ASK_CHARS`]) for a slash command row.
 fn slash_command(raw: &str) -> Option<String> {
     let name = between(raw, "<command-name>", "</command-name>")?.trim();
     if !name.starts_with('/') {
@@ -501,6 +2142,15 @@ fn slash_command(raw: &str) -> Option<String> {
     }
     let args = between(raw, "<command-args>", "</command-args>").map(str::trim).unwrap_or("");
     Some(cut(format!("{name} {}", first_line(args)).trim_end()))
+}
+
+fn slash_command_full(raw: &str) -> Option<String> {
+    let name = between(raw, "<command-name>", "</command-name>")?.trim();
+    if !name.starts_with('/') {
+        return None;
+    }
+    let args = between(raw, "<command-args>", "</command-args>").map(str::trim).unwrap_or("");
+    Some(clean_multiline(format!("{name} {args}").trim_end(), FULL_ASK_CHARS))
 }
 
 fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
@@ -528,7 +2178,11 @@ fn peer_body(raw: &str) -> &str {
 }
 
 fn first_line(s: &str) -> String {
-    s.lines().map(|l| cut(l.trim())).map(|l| l.trim().to_owned()).find(|l| !l.is_empty()).unwrap_or_default()
+    first_line_with_limit(s, ASK_CHARS)
+}
+
+fn first_line_with_limit(s: &str, max: usize) -> String {
+    s.lines().map(|l| clean(l.trim(), max)).map(|l| l.trim().to_owned()).find(|l| !l.is_empty()).unwrap_or_default()
 }
 
 fn cut(s: &str) -> String {
@@ -537,7 +2191,7 @@ fn cut(s: &str) -> String {
 
 /// `s` without control, format or bidi characters (terminal escapes, a
 /// right-to-left override), cut to `max` characters with an ellipsis.
-fn clean(s: &str, max: usize) -> String {
+pub fn clean(s: &str, max: usize) -> String {
     let mut out = String::new();
     for (n, c) in s.chars().filter(|c| !hidden(*c)).enumerate() {
         if n == max {
@@ -549,8 +2203,38 @@ fn clean(s: &str, max: usize) -> String {
     out
 }
 
+/// Like [`clean`], preserving newlines (`\r\n` and `\r` normalized to `\n`) and
+/// collapsing runs of more than two blank lines.
+pub fn clean_multiline(s: &str, max: usize) -> String {
+    let norm = s.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut newlines = 0usize;
+    for c in norm.chars() {
+        if c == '\n' {
+            newlines += 1;
+            if newlines > 2 {
+                continue;
+            }
+        } else if hidden(c) {
+            continue;
+        } else {
+            newlines = 0;
+        }
+        if count == max {
+            out.push('…');
+            break;
+        }
+        out.push(c);
+        count += 1;
+    }
+    out.trim().to_owned()
+}
+
 fn hidden(c: char) -> bool {
-    c.is_control() || unicode_properties::UnicodeGeneralCategory::general_category(c) == unicode_properties::GeneralCategory::Format || matches!(c, '\u{2028}' | '\u{2029}')
+    c.is_control()
+        || unicode_properties::UnicodeGeneralCategory::general_category(c) == unicode_properties::GeneralCategory::Format
+        || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
 /// `gh pr create` or `gh issue create` run as a command (not quoted in a search).
@@ -629,8 +2313,16 @@ fn is_tracker_id(id: &str) -> bool {
         && number.bytes().all(|b| b.is_ascii_digit())
 }
 
+fn json_ms(v: &Value) -> Option<i64> {
+    match v {
+        Value::String(s) => iso_ms(s),
+        Value::Number(n) => n.as_i64(),
+        _ => None,
+    }
+}
+
 /// Milliseconds since the Unix epoch for `YYYY-MM-DDTHH:MM:SS[.fff]Z`, the
-/// form Claude Code writes. Anything else is `None`.
+/// form harnesses write. Anything else is `None`.
 fn iso_ms(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || *b.last()? != b'Z' {
@@ -687,6 +2379,19 @@ mod tests {
         reader.timeline
     }
 
+    fn read_kind(kind: SourceKind, relay_session_id: Option<&str>, rows: &[Value]) -> Timeline {
+        let source = ResolvedSource {
+            kind,
+            path: PathBuf::new(),
+            relay_session_id: relay_session_id.map(str::to_owned),
+            session_key: "test".into(),
+            auto_discovered: false,
+        };
+        let mut reader = Reader::for_source(source);
+        reader.feed(lines(rows).as_bytes());
+        reader.timeline
+    }
+
     fn user(text: &str, at: &str) -> Value {
         json!({"type": "user", "timestamp": at, "cwd": "/w/app", "gitBranch": "main", "message": {"role": "user", "content": text}})
     }
@@ -699,11 +2404,15 @@ mod tests {
     fn typed_rows_become_asks_with_facts() {
         let t = read(&[
             user("Add issue trailers\nto PR bodies", "2026-12-11T13:05:00.000Z"),
-            json!({"type": "assistant", "timestamp": "2026-12-11T13:06:00Z", "message": {"content": [{"type": "text", "text": "ok"}]}}),
+            json!({"type": "assistant", "timestamp": "2026-12-11T13:06:00Z", "message": {"model": "claude-opus-4-6-20260101", "content": [{"type": "text", "text": "Added trailers to PR bodies."}]}}),
             user("go", "2026-12-11T13:22:00.500Z"),
         ]);
         let a = asks(&t);
         assert_eq!(a.iter().map(|a| a.text.as_str()).collect::<Vec<_>>(), ["Add issue trailers", "go"]);
+        assert_eq!(a[0].full_text, "Add issue trailers\nto PR bodies");
+        assert_eq!(a[0].reply_summary.as_deref(), Some("Added trailers to PR bodies."));
+        assert_eq!(a[0].duration_ms, Some(60_000));
+        assert_eq!(t.facts.model.as_deref(), Some("claude-opus-4-6-20260101"));
         assert_eq!(t.facts.asks, 2);
         assert_eq!(t.facts.cwd.as_deref(), Some("/w/app"));
         assert_eq!(t.facts.branch.as_deref(), Some("main"));
@@ -740,7 +2449,6 @@ mod tests {
         assert_eq!(a[1].text, "review findings");
         assert_eq!(a[3].text, "also fix the test");
         assert!(!a[3].from_peer);
-        // A peer's text that only starts with an ordinary tag keeps it.
         let t = read(&[json!({"type": "user", "origin": {"kind": "peer"}, "message": {"content": "<Button disabled> remains clickable"}})]);
         assert_eq!(asks(&t)[0].text, "<Button disabled> remains clickable");
     }
@@ -764,10 +2472,34 @@ mod tests {
                 {"type": "tool_result", "tool_use_id": "e", "is_error": true, "content": "https://github.com/o/r/issues/10"},
             ]}}),
         ]);
-        let made = &asks(&t)[0].made;
+        let ask = asks(&t)[0];
+        let made = &ask.made;
         assert_eq!(made.len(), 2, "{made:?}");
         assert_eq!(made[0], Made { kind: MadeKind::PullRequest, reference: "https://github.com/o/r/pull/12".into(), title: Some("Add issue trailers".into()) });
         assert_eq!(made[1], Made { kind: MadeKind::Issue, reference: "CAM-2731".into(), title: Some("Toast link".into()) });
+        assert_eq!(ask.tool_calls, 5);
+        assert_eq!(ask.errors, 1);
+    }
+
+    #[test]
+    fn commits_and_files_touched_are_extracted_and_deduped() {
+        let t = read(&[
+            user("fix parser", "2026-12-11T13:00:00Z"),
+            json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "e1", "name": "Edit", "input": {"file_path": "/w/app/src/parser.rs"}},
+                {"type": "tool_use", "id": "e2", "name": "Write", "input": {"file_path": "/w/app/src/parser.rs"}},
+                {"type": "tool_use", "id": "e3", "name": "Edit", "input": {"file_path": "/w/app/src/view.rs"}},
+                {"type": "tool_use", "id": "c1", "name": "Bash", "input": {"command": "git commit -m 'fix parser'"}},
+            ]}}),
+            json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "c1", "content": "[main abc1234] fix parser\n 2 files changed\n"},
+            ]}}),
+        ]);
+        let a = asks(&t)[0];
+        assert_eq!(a.files_touched, ["parser.rs", "view.rs"]);
+        assert_eq!(a.commits, [CommitRef { sha: "abc1234".into(), subject: "fix parser".into() }]);
+        assert_eq!(t.facts.files_touched, 2);
+        assert_eq!(t.facts.commits, 1);
     }
 
     #[test]
@@ -824,6 +2556,7 @@ mod tests {
         let a = asks(&reader.timeline);
         assert_eq!(a[0].text.chars().count(), ASK_CHARS + 1);
         assert!(a[0].text.ends_with('…'));
+        assert_eq!(a[0].full_text.chars().count(), 500);
     }
 
     #[test]
@@ -838,7 +2571,6 @@ mod tests {
         assert!(reader.poll().unwrap());
         assert!(!reader.poll().unwrap(), "nothing new");
 
-        // Half a line waits for its end.
         let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         let (head, tail) = second.split_at(20);
         f.write_all(head.as_bytes()).unwrap();
@@ -847,7 +2579,6 @@ mod tests {
         assert!(reader.poll().unwrap());
         assert_eq!(asks(reader.timeline()).len(), 2);
 
-        // Replaced by a shorter file: start over.
         std::fs::write(&path, lines(&[user("fresh", "2026-12-11T15:00:00Z")])).unwrap();
         assert!(reader.poll().unwrap());
         assert_eq!(asks(reader.timeline()).iter().map(|a| a.text.as_str()).collect::<Vec<_>>(), ["fresh"]);
@@ -860,22 +2591,175 @@ mod tests {
 
     #[test]
     fn label_must_name_a_transcript() {
-        // An absolute path on this OS (a Unix path is relative on Windows).
-        let ok = std::env::temp_dir().join(".claude/projects/-Users-a-app/0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b.jsonl");
+        let ok = std::env::temp_dir().join(".claude/projects/-app/0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b.jsonl");
         let ok = ok.to_str().unwrap();
         assert_eq!(transcript_from_label(ok), Some(PathBuf::from(ok)));
         assert_eq!(transcript_from_label(&format!(" {ok}\n")), Some(PathBuf::from(ok)));
         for bad in [
             "",
             "relative/projects/x/0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b.jsonl",
-            "/Users/a/.claude/projects/x/notes.jsonl",
-            "/Users/a/.claude/projects/x/0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b.json",
-            "/Users/a/.claude/other/x/0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b.jsonl",
-            "/Users/a/.claude/projects/0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b.jsonl",
-            "/Users/a/.claude/projects/x/../../../etc/0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b.jsonl",
+            "/tmp/a/.claude/projects/x/notes.jsonl",
+            "/tmp/a/.claude/projects/x/0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b.json",
+            "/tmp/a/.claude/other/x/0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b.jsonl",
+            "/tmp/a/.claude/projects/0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b.jsonl",
+            "/tmp/a/.claude/projects/x/../../../etc/0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b.jsonl",
         ] {
             assert_eq!(transcript_from_label(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn resolve_source_recognizes_all_five_harnesses_and_rejects_traversal() {
+        let base = std::env::temp_dir().join(format!("st-resolve-{}", std::process::id()));
+        let home = base.join("home");
+        let state = base.join("state");
+        fs::create_dir_all(&state).unwrap();
+        let uuid = "0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+
+        let claude = home.join(format!(".claude/projects/-w-app/{uuid}.jsonl"));
+        let pi = home.join(format!(".pi/agent/sessions/--w-app--/2026-12-21T10-00-00_{uuid}.jsonl"));
+        let agy = home.join(format!(".gemini/antigravity-cli/brain/{uuid}/.system_generated/logs/transcript.jsonl"));
+        let codex = home.join(".codex/sessions/2026/12/21/rollout-2026-12-21T10-00-00-abc.jsonl");
+        let roots = SourceRoots { home: Some(home.clone()), relay_state_dir: Some(state.clone()) };
+
+        assert_eq!(resolve_source_with_roots(claude.to_str().unwrap(), &roots).unwrap().kind, SourceKind::ClaudeCode);
+        assert_eq!(resolve_source_with_roots(pi.to_str().unwrap(), &roots).unwrap().kind, SourceKind::Pi);
+        assert_eq!(resolve_source_with_roots(agy.to_str().unwrap(), &roots).unwrap().kind, SourceKind::Antigravity);
+        assert_eq!(resolve_source_with_roots(codex.to_str().unwrap(), &roots).unwrap().kind, SourceKind::Codex);
+        assert_eq!(resolve_source_with_roots(&format!("agy:{uuid}"), &roots).unwrap().path, agy);
+
+        let relay = resolve_source_with_roots("relay:pi-1a2b3c4d", &roots).unwrap();
+        assert_eq!(relay.kind, SourceKind::Relay);
+        assert_eq!(relay.relay_session_id.as_deref(), Some("pi-1a2b3c4d"));
+        assert_eq!(relay.session_key, "relay_pi-1a2b3c4d");
+
+        // Follow sessions.json sessionFile when it points to a valid regular transcript.
+        fs::create_dir_all(pi.parent().unwrap()).unwrap();
+        fs::write(&pi, "").unwrap();
+        fs::write(
+            state.join("sessions.json"),
+            json!({"version": 1, "sessions": [{"sessionId": "pi-linked", "sessionFile": pi.to_str().unwrap(), "cwd": "/w/app", "createdAtMs": 10}]}).to_string(),
+        )
+        .unwrap();
+        let followed = resolve_source_with_roots("relay:pi-linked", &roots).unwrap();
+        assert_eq!(followed.kind, SourceKind::Pi);
+        assert_eq!(followed.path, pi);
+        assert_eq!(followed.session_key, "relay_pi-linked");
+
+        for bad in [
+            "relay:unattributed",
+            "relay:../bad",
+            "relay:",
+            "agy:not-a-uuid",
+            "auto:claude:relative/path",
+            "auto:claude:/w/../etc",
+            "auto:unknown:/w/app",
+            "/etc/passwd",
+            "/tmp/evil.jsonl",
+            "/tmp/.codex/sessions/2026/13/01/rollout-x.jsonl",
+            "/tmp/.pi/agent/sessions/../x/0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b.jsonl",
+        ] {
+            assert_eq!(resolve_source_with_roots(bad, &roots), None, "{bad}");
+        }
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn parses_pi_antigravity_codex_and_relay_rows() {
+        let pi = read_kind(
+            SourceKind::Pi,
+            None,
+            &[
+                json!({"type": "session", "cwd": "/w/pi-app", "timestamp": "2026-12-21T10:00:00Z"}),
+                json!({"type": "model_change", "modelId": "anthropic/claude-sonnet-4-5"}),
+                json!({"type": "message", "timestamp": "2026-12-21T10:01:00Z", "message": {"role": "user", "content": [{"type": "text", "text": "Fix bug"}]}}),
+                json!({"type": "message", "timestamp": "2026-12-21T10:01:30Z", "message": {"role": "assistant", "content": [{"type": "toolCall", "id": "tc1", "name": "edit", "arguments": {"path": "/w/pi-app/main.ts"}}, {"type": "text", "text": "Patched main.ts"}]}}),
+                json!({"type": "message", "timestamp": "2026-12-21T10:01:40Z", "message": {"role": "toolResult", "toolCallId": "tc1", "content": "ok", "isError": false}}),
+                json!({"type": "compaction", "timestamp": "2026-12-21T10:02:00Z"}),
+            ],
+        );
+        assert_eq!(pi.facts.harness, Some(SourceKind::Pi));
+        assert_eq!(pi.facts.model.as_deref(), Some("anthropic/claude-sonnet-4-5"));
+        assert_eq!(pi.facts.compactions, 1);
+        assert_eq!(asks(&pi)[0].files_touched, ["main.ts"]);
+        assert_eq!(asks(&pi)[0].reply_summary.as_deref(), Some("Patched main.ts"));
+
+        let agy = read_kind(
+            SourceKind::Antigravity,
+            None,
+            &[
+                json!({"type": "user", "timestamp": "2026-12-21T10:00:00Z", "content": "<USER_REQUEST>\nBuild feature\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nActive Workspaces:\n- /w/agy-app\n</ADDITIONAL_METADATA>"}),
+                json!({"type": "assistant", "timestamp": "2026-12-21T10:02:00Z", "model": "gemini-2.5-pro", "content": "Done building.", "tool_calls": [{"id": "a1", "name": "edit_file", "arguments": {"Path": "/w/agy-app/lib.rs"}}]}),
+            ],
+        );
+        assert_eq!(agy.facts.cwd.as_deref(), Some("/w/agy-app"));
+        assert_eq!(asks(&agy)[0].text, "Build feature");
+        assert!(!asks(&agy)[0].full_text.contains("ADDITIONAL_METADATA"));
+        assert_eq!(asks(&agy)[0].files_touched, ["lib.rs"]);
+        assert_eq!(asks(&agy)[0].reply_summary.as_deref(), Some("Done building."));
+
+        let codex = read_kind(
+            SourceKind::Codex,
+            None,
+            &[
+                json!({"type": "session_meta", "timestamp": "2026-12-21T10:00:00Z", "payload": {"cwd": "/w/codex", "git": {"branch": "HEAD"}}}),
+                json!({"type": "turn_context", "payload": {"model": "gpt-5-codex"}}),
+                json!({"type": "event_msg", "timestamp": "2026-12-21T10:00:10Z", "payload": {"type": "user_message", "message": "Ship tests"}}),
+                json!({"type": "response_item", "timestamp": "2026-12-21T10:00:10Z", "payload": {"type": "message", "role": "user", "content": "Ship tests"}}),
+                json!({"type": "response_item", "timestamp": "2026-12-21T10:00:20Z", "payload": {"type": "function_call", "call_id": "fc1", "name": "shell", "arguments": "{\"command\":\"git commit -m test\"}"}}),
+                json!({"type": "response_item", "timestamp": "2026-12-21T10:00:25Z", "payload": {"type": "function_call_output", "call_id": "fc1", "output": "[main deadbeef] ship tests"}}),
+                json!({"type": "event_msg", "timestamp": "2026-12-21T10:00:30Z", "payload": {"type": "agent_message", "message": "All green."}}),
+            ],
+        );
+        assert_eq!(asks(&codex).len(), 1, "dedups event_msg + response_item");
+        assert_eq!(asks(&codex)[0].commits[0].sha, "deadbeef");
+        assert_eq!(context_label(codex.facts.branch.as_deref(), codex.facts.cwd.as_deref()).as_deref(), Some("codex"));
+
+        let relay = read_kind(
+            SourceKind::Relay,
+            Some("cc-1"),
+            &[
+                json!({"seq": 1, "tsMs": 1000, "sessionId": "other", "event": {"type": "user.message", "text": "wrong session"}}),
+                json!({"seq": 2, "tsMs": 2000, "sessionId": "cc-1", "event": {"type": "session.state", "cwd": "/w/relay", "model": "claude-opus-4-6"}}),
+                json!({"seq": 3, "tsMs": 3000, "sessionId": "cc-1", "event": {"type": "user.message", "text": "Run check"}}),
+                json!({"seq": 4, "tsMs": 4000, "sessionId": "cc-1", "event": {"type": "turn.delta", "kind": "text", "delta": "Running now."}}),
+                json!({"seq": 5, "tsMs": 5000, "sessionId": "cc-1", "event": {"type": "turn.summary", "summary": "Checks passed", "filesChanged": ["src/a.rs"]}}),
+                json!({"seq": 6, "tsMs": 6000, "sessionId": "cc-1", "event": {"type": "turn.end", "durationMs": 3000, "isError": false}}),
+            ],
+        );
+        assert_eq!(asks(&relay).len(), 1);
+        assert_eq!(asks(&relay)[0].text, "Run check");
+        assert_eq!(asks(&relay)[0].reply_summary.as_deref(), Some("Checks passed"));
+        assert_eq!(asks(&relay)[0].files_touched, ["a.rs"]);
+        assert_eq!(asks(&relay)[0].duration_ms, Some(3000));
+    }
+
+    #[test]
+    fn context_label_short_model_and_digest_stay_clean() {
+        assert_eq!(context_label(Some("HEAD"), Some("/w/worktrees/swarm-timeline/")).as_deref(), Some("swarm-timeline"));
+        assert_eq!(context_label(None, Some("/w/app")).as_deref(), Some("app"));
+        assert_eq!(context_label(Some("feat/x"), Some("/w/app")).as_deref(), Some("feat/x"));
+        assert_eq!(short_model("anthropic/claude-opus-4-6-20260101"), "opus-4.6");
+        assert_eq!(short_model("claude-3-5-sonnet-20241022"), "sonnet-3.5");
+        assert_eq!(short_model("openai/gpt-5-codex"), "gpt-5-codex");
+        assert_eq!(auto_session_key(SourceKind::Pi, "/w/app/"), auto_session_key(SourceKind::Pi, "/w/app"));
+        assert!(is_safe_session_key(&auto_session_key(SourceKind::Codex, "/w/app")));
+        assert_eq!(format_duration(900), None);
+        assert_eq!(format_duration(12_000).as_deref(), Some("12s"));
+        assert_eq!(format_duration(240_000).as_deref(), Some("4m"));
+        assert_eq!(format_duration(3_900_000).as_deref(), Some("1h 5m"));
+
+        let mut t = Timeline::default();
+        t.facts.harness = Some(SourceKind::Pi);
+        t.facts.model = Some("anthropic/claude-opus-4-6".into());
+        for i in 0..40 {
+            t.facts.asks += 1;
+            t.entries.push(Entry::Ask(Ask::new(Some(i * 1000), format!("ask {i}"), "word ".repeat(300), false)));
+        }
+        let d = build_digest(&t, 4096);
+        assert!(d.len() <= 4096);
+        assert!(d.contains("Harness: Pi"));
+        assert!(d.contains("earlier turns omitted"));
     }
 
     #[test]

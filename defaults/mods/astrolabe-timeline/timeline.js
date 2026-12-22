@@ -5,6 +5,14 @@
 //   hc label "$HC_TERMINAL_ID" transcript_path="$(jq -r .transcript_path)"
 // Any process can set a label; the native list checks the path's shape before reading it.
 export const LABEL = "transcript_path";
+export const RELAY_LABEL = "astrolabe.session";
+export const AGY_LABEL = "agy-id";
+
+const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const RELAY_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const SAFE_STEM_RE = /^[A-Za-z0-9._-]{1,160}$/;
+const PI_PREFIX_RE = /^[0-9TZ:._-]+$/;
+const HIDDEN_RE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/;
 
 // The agent's terminal entry, by its address.
 export const terminalOf = (terminals, address) => (address ? terminals.find((t) => t.address === address) ?? null : null);
@@ -13,6 +21,67 @@ export const terminalOf = (terminals, address) => (address ? terminals.find((t) 
 export function transcriptOf(terminal) {
   const v = terminal?.labels?.[LABEL];
   return typeof v === "string" ? v.trim() : "";
+}
+
+// Validates a relay session id (1..=64 [A-Za-z0-9_-], never "unattributed").
+export function validRelayId(id) {
+  if (typeof id !== "string") return null;
+  const trimmed = id.trim();
+  if (!trimmed || trimmed === "unattributed" || !RELAY_ID_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+// Validates a UUID string.
+export function validUuid(id) {
+  if (typeof id !== "string") return null;
+  const trimmed = id.trim();
+  return UUID_RE.test(trimmed) ? trimmed : null;
+}
+
+// Normalizes a harness identifier reported by `agent.app` or `program.key`.
+export function harnessOf(agent, terminal) {
+  const raw = String(agent?.app ?? agent?.program?.key ?? terminal?.program?.key ?? "").trim().toLowerCase();
+  if (!raw) return null;
+  if (raw === "claude" || raw === "claude-code" || raw === "claude_code") return "claude";
+  if (raw === "pi") return "pi";
+  if (raw === "antigravity" || raw === "agy") return "antigravity";
+  if (raw === "codex") return "codex";
+  if (raw === "relay" || raw === "astrolabe-relay") return "relay";
+  return null;
+}
+
+function validAbsoluteCwd(cwd) {
+  if (typeof cwd !== "string") return null;
+  const trimmed = cwd.trim();
+  if (!trimmed || HIDDEN_RE.test(trimmed) || !/^(\/|[A-Za-z]:[\\/])/.test(trimmed)) return null;
+  if (trimmed.split(/[\\/]/).includes("..")) return null;
+  return trimmed;
+}
+
+// Resolves a timeline source spec in order:
+//   1. props.session (`relay:<id>`)
+//   2. terminal `transcript_path` label
+//   3. terminal `astrolabe.session` label (`relay:<id>`)
+//   4. terminal `agy-id` label (`agy:<uuid>`)
+//   5. `auto:<harness>:<cwd>`
+export function sourceOf({ props, agent, terminal, cwd } = {}) {
+  const propSession = validRelayId(props?.session);
+  if (propSession) return `relay:${propSession}`;
+
+  const labeledPath = transcriptOf(terminal);
+  if (labeledPath) return labeledPath;
+
+  const relayLabel = validRelayId(terminal?.labels?.[RELAY_LABEL]);
+  if (relayLabel) return `relay:${relayLabel}`;
+
+  const agyLabel = validUuid(terminal?.labels?.[AGY_LABEL]);
+  if (agyLabel) return `agy:${agyLabel.toLowerCase()}`;
+
+  const harness = harnessOf(agent, terminal);
+  const resolvedCwd = validAbsoluteCwd(props?.folder ?? cwd ?? terminal?.cwd);
+  if (harness && resolvedCwd) return `auto:${harness}:${resolvedCwd}`;
+
+  return "";
 }
 
 // The pane's heading: the agent's pane name, else its tab's name unless that is only its number,
@@ -25,12 +94,17 @@ export function agentName(agent, address) {
 
 // Why the list can't show, or null when it can.
 export function blocker({ agent, on, path }) {
-  if (!agent) return { title: "No agent in this tab", body: "Open the Timeline from a tab that has a Claude agent." };
+  if (!agent) {
+    return {
+      title: "No agent in this tab",
+      body: "Open the Timeline from a tab with a Claude Code, Pi, Antigravity, Codex, or Astrolabe Relay session.",
+    };
+  }
   if (on) return { title: "Only on this Mac", body: "The Timeline reads transcripts on this Mac; this agent runs on another machine." };
   if (!path) {
     return {
       title: "No transcript for this agent yet",
-      body: `Your Claude Code status line sets it. Add: hc label "$HC_TERMINAL_ID" ${LABEL}="$(jq -r .transcript_path)"`,
+      body: `Supports Claude Code, Pi, Antigravity, Codex, and Astrolabe Relay. For Claude Code, add to your status line: hc label "$HC_TERMINAL_ID" ${LABEL}="$(jq -r .transcript_path)"`,
     };
   }
   return null;
@@ -43,9 +117,10 @@ export const utcOffsetMinutes = (date = new Date()) => -date.getTimezoneOffset()
 
 // The recap command, from `<app home>/astrolabe/timeline.json` `{"recap": [argv...]}`, else this.
 // `{transcript}` and `{session}` in an argument become the transcript path and session id.
-// It resumes a copy of the session (Claude Code's `--fork-session`) that is never saved
-// (`--no-session-persistence`), so the session itself gets no new turn, and with no tools and
-// no configured MCP servers, so the copy can only answer: it can't carry on the session's work.
+// For Claude Code transcripts it resumes a copy (`--fork-session`) that is never saved
+// (`--no-session-persistence`), with no tools and no configured MCP servers.
+// For non-Claude (or `auto:`) sources it pipes a bounded, sanitized digest over stdin to
+// tool-less `claude -p --no-session-persistence --tools "" --strict-mcp-config --disallowedTools "mcp__*" --`.
 export const RECAP_PROMPT =
   "Recap this session for the person who ran it. First line: one plain sentence on where it stands. " +
   "Then at most four bullets, each \"Label: detail\": side quests, detours, findings, what is left. No preamble.";
@@ -53,18 +128,136 @@ export const RECAP_DEFAULT = [
   "claude", "-p", "--resume", "{transcript}", "--fork-session", "--no-session-persistence",
   "--tools", "", "--strict-mcp-config", "--disallowedTools", "mcp__*", "--", RECAP_PROMPT,
 ];
+export const RECAP_DIGEST_DEFAULT = [
+  "claude", "-p", "--no-session-persistence",
+  "--tools", "", "--strict-mcp-config", "--disallowedTools", "mcp__*", "--", RECAP_PROMPT,
+];
+export const MAX_DIGEST_BYTES = 48 * 1024;
 const MAX_ARGS = 32;
 const MAX_ARG = 8192;
 
-// The session id: the transcript file's stem (a UUID), or null. The native list's shape
-// (`transcript_from_label`): an absolute `.../projects/<folder>/<uuid>.jsonl` with no `..`, so the
-// path can't read as a command-line option where the recap command puts it. Either separator
-// counts, as on Windows; elsewhere a `\` path passes here and the list shows its note instead.
-export function sessionOf(path) {
-  if (typeof path !== "string" || !/^(\/|[A-Za-z]:[\\/])/.test(path)) return null;
+// Dual 32-bit FNV-1a hash matching `dual_hash32` in `src/fork/session_timeline.rs`.
+function dualHash32(str) {
+  const bytes = new TextEncoder().encode(str);
+  let h1 = 0x811c9dc5 >>> 0;
+  let h2 = 0x050c5d1f >>> 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ ((b + 0x9e) & 0xff), 0x01000193) >>> 0;
+  }
+  return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
+}
+
+function normalizeCwd(cwd) {
+  const t = cwd.trim();
+  return t === "/" ? "/" : t.replace(/\/+$/, "");
+}
+
+function normalizeHarnessSlug(raw) {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (s === "claude" || s === "claude-code" || s === "claude_code") return "claude";
+  if (s === "pi") return "pi";
+  if (s === "antigravity" || s === "agy") return "antigravity";
+  if (s === "codex") return "codex";
+  if (s === "relay") return "relay";
+  return null;
+}
+
+// Deterministic session key for `auto:<harness>:<cwd>`, matching Rust `auto_session_key`.
+export function autoSessionKey(harnessSlug, cwd) {
+  return `auto_${harnessSlug}_${dualHash32(`${harnessSlug}:${normalizeCwd(cwd)}`)}`;
+}
+
+// True only for an absolute Claude Code transcript path `.../projects/<folder>/<uuid>.jsonl`.
+export function isClaudeTranscript(path) {
+  if (typeof path !== "string" || !/^(\/|[A-Za-z]:[\\/])/.test(path)) return false;
   const parts = path.split(/[\\/]/);
-  if (parts.includes("..") || parts.length < 4 || parts.at(-3) !== "projects" || !parts.at(-2)) return null;
+  if (parts.includes("..") || parts.length < 4 || parts.at(-3) !== "projects" || !parts.at(-2)) return false;
   const m = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$/.exec(parts.at(-1));
+  return Boolean(m);
+}
+
+// The safe session key matching Rust `resolve_source`, or null when invalid.
+export function sessionOf(spec) {
+  if (typeof spec !== "string") return null;
+  const s = spec.trim();
+  if (!s || HIDDEN_RE.test(s)) return null;
+
+  if (s.startsWith("relay:")) {
+    const id = validRelayId(s.slice(6));
+    return id ? `relay_${id}` : null;
+  }
+  if (s.startsWith("agy:")) {
+    const id = validUuid(s.slice(4));
+    return id ? id.toLowerCase() : null;
+  }
+  if (s.startsWith("auto:")) {
+    const rest = s.slice(5);
+    const colon = rest.indexOf(":");
+    if (colon <= 0) return null;
+    const slug = normalizeHarnessSlug(rest.slice(0, colon));
+    const cwd = validAbsoluteCwd(rest.slice(colon + 1));
+    return slug && cwd ? autoSessionKey(slug, cwd) : null;
+  }
+
+  if (!/^(\/|[A-Za-z]:[\\/])/.test(s)) return null;
+  const parts = s.split(/[\\/]/);
+  if (parts.includes("..")) return null;
+  const file = parts.at(-1) ?? "";
+
+  // Antigravity: .../antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl
+  if (
+    file === "transcript.jsonl" &&
+    parts.length >= 6 &&
+    parts.at(-2) === "logs" &&
+    parts.at(-3) === ".system_generated" &&
+    UUID_RE.test(parts.at(-4) ?? "") &&
+    parts.at(-5) === "brain" &&
+    parts.at(-6) === "antigravity-cli"
+  ) {
+    return parts.at(-4).toLowerCase();
+  }
+
+  if (!file.endsWith(".jsonl")) return null;
+  const stem = file.slice(0, -6);
+
+  // Codex: .../.codex/sessions/YYYY/MM/DD/rollout-*.jsonl
+  if (
+    stem.startsWith("rollout-") &&
+    stem.length > 8 &&
+    SAFE_STEM_RE.test(stem) &&
+    parts.length >= 6 &&
+    /^(0[1-9]|[12]\d|3[01])$/.test(parts.at(-2) ?? "") &&
+    /^(0[1-9]|1[0-2])$/.test(parts.at(-3) ?? "") &&
+    /^(19[7-9]\d|2\d{3})$/.test(parts.at(-4) ?? "") &&
+    parts.at(-5) === "sessions" &&
+    parts.at(-6) === ".codex"
+  ) {
+    return stem.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 72);
+  }
+
+  // Pi: .../.pi/agent/sessions/<folder>/<ts>_<uuid>.jsonl (or <uuid>.jsonl)
+  if (
+    parts.length >= 5 &&
+    parts.at(-3) === "sessions" &&
+    parts.at(-4) === "agent" &&
+    parts.at(-5) === ".pi" &&
+    parts.at(-2)
+  ) {
+    if (UUID_RE.test(stem)) return stem.toLowerCase();
+    const under = stem.lastIndexOf("_");
+    if (under > 0) {
+      const prefix = stem.slice(0, under);
+      const uuid = stem.slice(under + 1);
+      if (PI_PREFIX_RE.test(prefix) && UUID_RE.test(uuid)) return uuid.toLowerCase();
+    }
+    return null;
+  }
+
+  // Claude Code: .../projects/<folder>/<uuid>.jsonl (preserve original casing for existing tests).
+  if (parts.length < 4 || parts.at(-3) !== "projects" || !parts.at(-2)) return null;
+  const m = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$/.exec(file);
   return m ? m[1] : null;
 }
 
@@ -73,6 +266,8 @@ export const recapFiles = (home, session) => ({
   record: `${home}/astrolabe/recaps/${session}.json`,
   full: `${home}/astrolabe/recaps/${session}.md`,
 });
+// Rust-written sanitized bounded digest for non-Claude (and `auto:`) recap stdin.
+export const digestFile = (home, session) => `${home}/astrolabe/recaps/${session}.digest.txt`;
 export const configPath = (home) => `${home}/astrolabe/timeline.json`;
 
 // timeline.json's text (null: no file) → { argv } or { error }.
@@ -90,6 +285,39 @@ export function parseConfig(text) {
 // The command with `{transcript}` and `{session}` filled in.
 export const fillArgv = (argv, { transcript, session }) =>
   argv.map((a) => a.replace(/\{(transcript|session)\}/g, (_, k) => (k === "transcript" ? transcript : session)));
+
+// Strips control/format/bidi characters (preserving newlines) and clamps strictly to `maxBytes` UTF-8 bytes.
+export function sanitizeDigest(text, maxBytes = MAX_DIGEST_BYTES) {
+  const cleaned = String(text ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, "");
+  const encoder = new TextEncoder();
+  if (encoder.encode(cleaned).length <= maxBytes) return cleaned;
+  let out = "";
+  let used = 0;
+  for (const ch of cleaned) {
+    const n = encoder.encode(ch).length;
+    if (used + n > maxBytes) break;
+    out += ch;
+    used += n;
+  }
+  return out;
+}
+
+// Builds `{ argv, stdin }` for running Recap: `--fork-session` for Claude transcripts,
+// or tool-less `claude -p` piped a bounded sanitized digest via stdin for non-Claude sources.
+export function recapPlan({ source, session, argv, digest }) {
+  if (isClaudeTranscript(source)) {
+    return { argv: fillArgv(argv, { transcript: source, session }), stdin: undefined };
+  }
+  if (argv !== RECAP_DEFAULT) {
+    return {
+      argv: fillArgv(argv, { transcript: source, session }),
+      stdin: digest != null ? sanitizeDigest(digest) : undefined,
+    };
+  }
+  return { argv: RECAP_DIGEST_DEFAULT, stdin: sanitizeDigest(digest ?? "") };
+}
 
 // The answer as saved for the Doc pane, which loads a remote image as soon as it shows; the
 // answer is model-written from the session. Escaping every `<` and every `![` leaves no image
