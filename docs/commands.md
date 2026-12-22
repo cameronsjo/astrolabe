@@ -60,7 +60,7 @@ Move a space to a position (1 = first).
 
 ## `tab.new`
 
-Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).
+Make a tab in a space (default: the caller's space when run via `herdr-app do` from a Herdr terminal, else the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).
 
 | Argument | Required |
 |---|---|
@@ -152,7 +152,7 @@ Start a new local Astrolabe relay session (`claude-code` or `pi`) in `folder` an
 
 ## `pane.split`
 
-Split a pane (default: the focused one) "right" or "down" with a new terminal, or with a mod (`mod`, its `props`) beside it.
+Split a pane (default: the caller's pane when run via `herdr-app do` from a Herdr terminal, else the focused one) "right" or "down" with a new terminal, or with a mod (`mod`, its `props`) beside it.
 
 | Argument | Required |
 |---|---|
@@ -172,7 +172,7 @@ Close a pane and end its terminal.
 
 ## `terminal.open`
 
-Start a terminal: as a new tab (place "tab", default), or "right"/"down" of the focused pane.
+Start a terminal: as a new tab (place "tab", default) in the caller's space (when run via `herdr-app do` from a Herdr terminal) or the selected space, or "right"/"down" of the caller's or focused pane.
 
 | Argument | Required |
 |---|---|
@@ -183,7 +183,7 @@ Start a terminal: as a new tab (place "tab", default), or "right"/"down" of the 
 
 ## `terminal.keep`
 
-Give a running terminal without a pane (a sub-agent) a pane: a new tab, or "right"/"down".
+Give a running terminal without a pane (a sub-agent) a pane: a new tab, or "right"/"down" of the caller's pane (when run via `herdr-app do` from a Herdr terminal) or the focused pane.
 
 | Argument | Required |
 |---|---|
@@ -226,7 +226,7 @@ End a terminal and its sub-agents. Spare branches whose first sub-agent has a pa
 
 ## `browser.open`
 
-Open a web page (http, https or about:blank) in a browser pane (macOS builds with the browser feature): "right" (default) or "down" of a pane (default: the focused one), or as a new "tab" in its space. profile "agent": a separate test profile, the only kind an agent can drive once the person allows it. chrome "full" (default); "none" (chromeless) is refused until a shipped surface needs it, and always with the person profile. Says its browser id and pane.
+Open a web page (http, https or about:blank) in a browser pane (macOS builds with the browser feature): "right" (default) or "down" of a pane (default: the caller's pane when run via `herdr-app do` from a Herdr terminal, else the focused one), or as a new "tab" in its space. When opening a "tab" in the caller's space while another space is shown, `focus` defaults to false; otherwise true. Beside a pane, `focus` false leaves the keyboard where it is. profile "agent": a separate test profile, the only kind an agent can drive once the person allows it. chrome "full" (default); "none" (chromeless) is refused until a shipped surface needs it, and always with the person profile. Says its browser id and pane.
 
 | Argument | Required |
 |---|---|
@@ -235,6 +235,15 @@ Open a web page (http, https or about:blank) in a browser pane (macOS builds wit
 | `pane` | no |
 | `profile` | no |
 | `chrome` | no |
+| `focus` | no |
+
+## `browser.open_link`
+
+Open a web link (http or https) where the person's link rules say (Settings > Browser): a browser pane or the default web browser. What $BROWSER runs in Herdr's terminals; the calling terminal's space gets the pane. To open a browser pane whatever the rules say, use browser.open.
+
+| Argument | Required |
+|---|---|
+| `url` | yes |
 
 ## `browser.navigate`
 
@@ -364,7 +373,7 @@ Open the macOS print dialog for a person-profile WebKit browser pane (unsupporte
 
 ## `browser.markdown`
 
-A browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". to "copy" (default: the clipboard), "file" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips), "doc" (that file, opened in the Doc pane beside the page) or "agent" (that file, handed to a new agent in a projects.json project: `project`, `grant` and `shown` as the markdown menu's project row gives them; astrolabe-projects starts it; never on the control socket). A toast says how many words; quiet true skips it for a batch run (an error still shows). The control socket converts only agent-profile (test) pages.
+A browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". to "copy" (default: the clipboard), "file" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips, or at `path`), "doc" (that file, opened in the Doc pane beside the page) or "agent" (that file, handed to a new agent in a projects.json project: `project`, `grant` and `shown` as the markdown menu's project row gives them; astrolabe-projects starts it; never on the control socket). `path` (only with to "file" or "doc"): an absolute or ~/… path ending in .md or .markdown; never overwrites an existing file. Over the control socket, waits for completion and returns `path` (for file/doc), `words`, and `truncated`. A toast says how many words; quiet true skips it for a batch run (an error still shows). The control socket converts only agent-profile (test) pages.
 
 | Argument | Required |
 |---|---|
@@ -372,6 +381,7 @@ A browser's page as markdown, with front matter (title, address, date), on the W
 | `browser` | no |
 | `scope` | no |
 | `to` | no |
+| `path` | no |
 | `project` | no |
 | `grant` | no |
 | `shown` | no |
@@ -768,7 +778,7 @@ No arguments.
 
 ## `app.settings`
 
-Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboard (macOS only).
+Open Settings. Sections are look, machines, alerts, browser, updates, privacy, and keyboard (macOS only).
 
 | Argument | Required |
 |---|---|

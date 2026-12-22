@@ -116,8 +116,54 @@ fn the_row_counts_the_asks(cx: &mut TestAppContext) {
     assert!(rail.contains("asks-rail") && !rail.contains("asks-row"), "{rail}");
 }
 
-// `forgectl desk status NAME --json --script` for the script detail's two fixtures: one
-// whose hash matches, and one changed after it was staged. None for anything else.
+// `forgectl desk asks ID --json` for the open question's fixtures: one that takes every answer, and
+// one already answered. None for anything else.
+pub(super) fn desk_ask(args: Option<Value>) -> Option<Value> {
+    let args = args?;
+    let args = args.as_array()?;
+    if args.first() != Some(&json!("desk")) || args.get(1) != Some(&json!("asks")) || args.get(3) != Some(&json!("--json")) {
+        return None;
+    }
+    let id = args.get(2)?.as_str()?;
+    let state = if id == "ask-000000a2" { "answered" } else { "open" };
+    let ask = json!({
+        "id": id, "at": "2026-12-06T10:00:00Z", "title": "Name the release", "bucket": "soon", "from": "relay-fix",
+        "steps": "1. Open the settings\n2. Pick a name", "links": [{ "label": "Settings", "url": "https://example.com/keys" }],
+        "allow": ["done", "reply", "link", "snooze"],
+    });
+    Some(json!({ "code": 0, "stdout": json!({ "ask": ask, "state": state }).to_string(), "stderr": "" }))
+}
+
+const QUESTION: &str = "setShared('astrolabe.asks', { at: 1, failure: null, count: 1, \
+    sources: { desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }, raw: [\
+    { key: '00000000000000e1', kind: 'ask', tag: 'ask-000000a1', text: 'Name the release', bucket: 'soon', at: '2026-12-06T10:00:00Z' }] }); \
+    setShared('astrolabe.state', { pendingCount: 0, unreadable: false, needsYou: [], forms: [] });";
+
+/// FORK(ask-answer): a desk question lists with Answer; opened, it draws the asker's steps and links,
+/// a box with Send, Done and Snooze a week, and answers nothing by itself.
+#[gpui::test]
+fn a_question_opens_in_its_row_with_a_box_and_its_answers(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, QUESTION, astrolabe_layout);
+    assert!(tree.contains("Name the release") && tree.contains("when you have 10 minutes") && tree.contains("\"Answer\""), "{tree}");
+    assert!(!tree.contains("ask-answer") && effects.is_empty(), "closed until the click: {tree} {effects:?}");
+    let open = format!("{QUESTION} this.ask({{ key: '00000000000000e1', open: {{ kind: 'ask', id: 'ask-000000a1' }} }}, cx);");
+    for props in [json!({ "overlay": "o1" }), json!({ "part": "dock" })] {
+        let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", props, 268, &open, astrolabe_layout);
+        for want in ["from relay-fix", "ask-steps", "Settings · example.com", "ask-answer", "ask-send", "Send", "ask-done", "Done", "Snooze a week", "Close"] {
+            assert!(tree.contains(want), "missing {want}: {tree}");
+        }
+        assert!(!tree.contains("too old"), "{tree}");
+    }
+    // Answered meanwhile: it says so and offers nothing to send.
+    let gone = format!("{QUESTION} this.ask({{ key: '00000000000000e1', open: {{ kind: 'ask', id: 'ask-000000a2' }} }}, cx);");
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &gone, astrolabe_layout);
+    assert!(tree.contains("It is answered now") && !tree.contains("ask-send"), "{tree}");
+}
+
+// `forgectl desk status NAME --json --script` for the script detail's fixtures: one whose hash
+// matches, one changed after it was staged, one read by a forgectl with no --script (0.72.0's own
+// refusal, then its answer without the flag), and one that is gone. None for anything else.
 pub(super) fn desk_status(args: Option<Value>) -> Option<Value> {
     let args = args?;
     let args = args.as_array()?;
@@ -126,13 +172,23 @@ pub(super) fn desk_status(args: Option<Value>) -> Option<Value> {
     }
     let name = args.get(2)?.as_str()?.to_owned();
     let sha = "a".repeat(64);
+    if name == "19-old.sh" {
+        if args.contains(&json!("--script")) {
+            return Some(json!({ "code": 2, "stdout": "", "stderr": "{\"error\":\"unknown flag: --script\",\"code\":\"usage_error\",\"path\":\"\"}" }));
+        }
+        let detail = json!({ "item": { "name": name, "state": "waiting", "sha256": sha, "what": "Rotate", "why": "The token expires today" } });
+        return Some(json!({ "code": 0, "stdout": detail.to_string(), "stderr": "" }));
+    }
+    if name == "20-gone.sh" {
+        return Some(json!({ "code": 1, "stdout": "", "stderr": "{\"error\":\"desk status: no item named 20-gone.sh; forgectl desk status lists every item\"}" }));
+    }
     let (hash_matches, script_sha) = match name.as_str() {
         "17-rotate-token.sh" => (true, sha.clone()),
         "18-prune.sh" => (false, "b".repeat(64)),
         _ => return None,
     };
     let detail = json!({
-        "item": { "name": name, "state": "pending", "sha256": sha, "what": "Rotate", "why": "The token expires today" },
+        "item": { "name": name, "state": "waiting", "sha256": sha, "what": "Rotate", "why": "The token expires today" },
         "staged": { "folder": "/Users/c/src/relay", "terminal": "t9", "pane": "p9" },
         "hash_matches": hash_matches, "script_sha256": script_sha, "script_utf8": true, "script_hidden_runes": 0,
         "script": "#!/bin/sh\nset -e\nrotate-token\n", "output": null,
@@ -152,6 +208,30 @@ fn the_script_detail_shows_the_script_and_its_hash_with_no_run(cx: &mut TestAppC
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     assert!(!tree.contains("\"Run\""), "no Run control: {tree}");
+}
+
+/// A forgectl too old to send the script: the item is still drawn, with what to do instead.
+#[gpui::test]
+fn an_older_forgectl_still_draws_the_script_detail(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let props = json!({ "overlay": "o2", "part": "script", "name": "19-old.sh" });
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", props, 268, ROWS, astrolabe_layout);
+    for want in ["old.sh", "The token expires today", "Your forgectl is too old to show the script here", "script-desk", "Open the desk", "script-skip"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    assert!(!tree.contains("script-lines") && !tree.contains("The hash could not be checked"), "{tree}");
+}
+
+/// A read that fails says what happened and what to press, never a bare exit code.
+#[gpui::test]
+fn a_failed_script_read_shows_the_error_and_a_next_step(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let props = json!({ "overlay": "o2", "part": "script", "name": "20-gone.sh" });
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", props, 268, ROWS, astrolabe_layout);
+    for want in ["This script is no longer on the desk.", "no item named 20-gone.sh", "script-desk", "script-retry", "script-close"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    assert!(!tree.contains("exited"), "{tree}");
 }
 
 /// A script whose bytes changed after it was staged says so.

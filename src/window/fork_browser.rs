@@ -262,6 +262,13 @@ pub(super) fn validate_open_chrome(chrome: Option<&str>, profile: Option<&str>, 
     }
 }
 
+/// Whether `browser.open_link` takes `url`: http or https, and no blanks or control
+/// characters, so the system's opener can only read it as one web address.
+fn is_web_link(url: &str) -> bool {
+    let scheme = url.split_once("://").filter(|(_, rest)| !rest.is_empty()).map(|(scheme, _)| scheme);
+    scheme.is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https")) && !url.contains(|c: char| c.is_whitespace() || c.is_control())
+}
+
 /// Whether a command changes the tab document (`dispatch`'s structural list).
 pub(super) fn structural(name: &str) -> bool {
     matches!(name, "browser.open" | "browser.close")
@@ -1149,7 +1156,7 @@ impl AppWindow {
     /// `chrome`: `"full"` (default); `"none"` (chromeless) is refused until a
     /// shipped surface needs it, and always with the person profile
     /// (`block::chromeless_refusal`).
-    fn open_browser(&mut self, url: &str, place: &str, pane: Option<String>, profile: Option<&str>, chrome: Option<&str>) -> Result<Value, String> {
+    fn open_browser(&mut self, url: &str, place: &str, pane: Option<String>, profile: Option<&str>, chrome: Option<&str>, focus: Option<bool>) -> Result<Value, String> {
         let profile = match profile {
             None | Some("person") => None,
             Some("agent") => Some("agent".to_owned()),
@@ -1157,7 +1164,7 @@ impl AppWindow {
         };
         let (browser, url) = self.fork.browsers.prepare_open_for(url, profile.is_some(), &self.model, &self.chrome)?;
         let chrome = validate_open_chrome(chrome, profile.as_deref(), &url)?;
-        let target = pane.or_else(|| self.model.focused_pane());
+        let target = pane.or_else(|| self.default_placement_pane()); // FORK(caller)
         let block = |id: &str| Node::block(id, block::content_with_chrome(&browser, &url, profile.as_deref(), chrome.as_deref()));
         match place {
             "right" | "down" => {
@@ -1169,7 +1176,11 @@ impl AppWindow {
                 self.require_document(machine.as_deref())?;
                 let new = self.model.fresh_id_on("p", machine.as_deref());
                 let axis = if place == "right" { Axis::Row } else { Axis::Column };
-                self.model.split_with(&target, axis, block(&new));
+                if focus == Some(false) {
+                    self.model.split_with_unfocused(&target, axis, block(&new));
+                } else {
+                    self.model.split_with(&target, axis, block(&new));
+                }
                 Ok(json!({ "browser": browser, "pane": new, "url": url }))
             }
             "tab" => {
@@ -1178,27 +1189,58 @@ impl AppWindow {
                 let machine = self.machine_of(&space);
                 self.require_document(machine.as_deref())?;
                 let (tab, new) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
-                self.model.add_tab(&space, Tab::with_pane(&tab, "", block(&new)));
-                self.model.active = Some(space.clone());
+                // FORK(caller): don't yank focus out of another space unless explicitly asked.
+                let effective_focus = match focus {
+                    Some(explicit) => explicit,
+                    None => !(self.caller_pane.is_some() && self.model.active.as_deref() != Some(space.as_str())),
+                };
+                self.add_new_tab(&space, Tab::with_pane(&tab, "", block(&new)), effective_focus);
                 Ok(json!({ "browser": browser, "pane": new, "tab": tab, "space": space, "url": url }))
             }
             other => Err(format!("browser.open place is \"right\", \"down\" or \"tab\", not {other:?}")),
         }
     }
 
+    /// Hands a program's link to the layout's `browser-links` handler as a click in the
+    /// calling terminal (else the focused pane); with none, or when it passes, the link
+    /// opens in the default web browser. `program` in the link tells the handler apart
+    /// from a click. Other link handlers never see it: they were written for clicks.
+    fn open_program_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        if !is_web_link(url) {
+            return Err("browser.open_link opens http and https links".into());
+        }
+        let handlers: crate::links::Handlers = self.link_handlers.borrow().iter().filter(|(id, _)| id == fork_mods::BROWSER_LINKS).cloned().collect();
+        let mut click = crate::links::resolve(url, None, false).click(&handlers).ok_or("browser.open_link: not a link")?;
+        for (_, link) in &mut click.handlers {
+            link["program"] = true.into();
+        }
+        let pane = self.default_placement_pane().unwrap_or_default();
+        let address = self.model.address_of(&pane).unwrap_or_default();
+        self.handle_link(&pane, &address, &click, window, cx);
+        Ok(json!({ "ok": true }))
+    }
+
     /// `browser.*` commands. Returns whether `dispatch` returns at once
     /// (every command but `browser.open`, which goes on through dispatch's
     /// common tail, as `terminal.open` does).
-    pub(super) fn fork_dispatch(&mut self, name: &str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn fork_dispatch(&mut self, name: &str, a: &Value, person: bool, reply: &mut Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match name {
             "browser.open" => {
-                let r = self.open_browser(
-                    Self::arg(a, "url").unwrap_or_default(),
-                    Self::arg(a, "place").unwrap_or("right"),
-                    Self::owned(a, "pane"),
-                    Self::arg(a, "profile"),
-                    Self::arg(a, "chrome"),
-                );
+                let focus = match a.get("focus") {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(Value::Bool(b)) => Ok(Some(*b)),
+                    Some(_) => Err("browser.open focus is true or false".to_owned()),
+                };
+                let r = focus.and_then(|focus| {
+                    self.open_browser(
+                        Self::arg(a, "url").unwrap_or_default(),
+                        Self::arg(a, "place").unwrap_or("right"),
+                        Self::owned(a, "pane"),
+                        Self::arg(a, "profile"),
+                        Self::arg(a, "chrome"),
+                        focus,
+                    )
+                });
                 self.answer(r);
                 return false;
             }
@@ -1228,13 +1270,18 @@ impl AppWindow {
             "browser.close" => {
                 let b = Self::arg(a, "browser").unwrap_or_default();
                 if let Some(pane) = self.browser_pane(b) {
-                    self.dispatch("pane.close", &json!({ "pane": pane }), person, window, cx);
+                    self.dispatch("pane.close", &json!({ "pane": pane }), person, reply, window, cx);
                     return true;
                 }
                 let r = match self.chrome.walk().into_iter().find(|n| n.browser() == Some(b)) {
                     Some(n) => Err(format!("browser {b} is a block of the shown layout (node {:?}): hide it with layout.hide, or edit the layout", n.id)),
                     None => Err(format!("no browser {b:?}: see `herdr-app ls`")),
                 };
+                self.answer(r);
+            }
+            // FORK(browser-links): a program's link takes the way a click on it takes.
+            "browser.open_link" => {
+                let r = self.open_program_link(Self::arg(a, "url").unwrap_or_default(), window, cx);
                 self.answer(r);
             }
             "browser.agent_browser_setup" => self.answer(crate::browser::agent_browser_setup()),
@@ -1279,6 +1326,16 @@ impl AppWindow {
                 }
                 let r = if name == "browser.find" && should_open_find_bar(a) {
                     self.open_browser_find(&b, window, cx)
+                } else if name == "browser.markdown" {
+                    #[cfg(all(target_os = "macos", feature = "browser-pane"))]
+                    {
+                        self.fork.browsers.markdown_with_reply(&b, a, reply)
+                    }
+                    #[cfg(not(all(target_os = "macos", feature = "browser-pane")))]
+                    {
+                        let _ = &reply;
+                        self.fork.browsers.command(name, &b, a)
+                    }
                 } else {
                     self.fork.browsers.command(name, &b, a)
                 };
@@ -1554,7 +1611,7 @@ mod tests {
     // Not `super::*`: it brings `gpui::test`, which shadows `#[test]`.
     use super::{
         CHROMELESS_HEADER, FindBarKey, FindBarState, browser_status, classify_find_bar_key, find_bar_command_args,
-        header_over, needs_model_pane, should_hide_chrome, should_open_find_bar, should_show_agent_bar,
+        header_over, is_web_link, needs_model_pane, should_hide_chrome, should_open_find_bar, should_show_agent_bar,
         should_show_person_bar, structural, validate_open_chrome,
     };
     use crate::browser::block;
@@ -1592,6 +1649,14 @@ mod tests {
         assert!(!needs_model_pane("browser.open", &json!({ "place": "tab" })));
         assert!(!needs_model_pane("browser.open", &json!({ "pane": "p1" })));
         assert!(!needs_model_pane("browser.close", &json!({})));
+    }
+
+    #[test]
+    fn open_link_takes_only_whole_web_addresses() {
+        assert!(is_web_link("https://example.com/a?b#c") && is_web_link("HTTP://localhost:3000"));
+        for no in ["", "https://", "file:///etc/passwd", "javascript:alert(1)", "-a Calculator", "https://a.test/b c", "https://a.test/\n"] {
+            assert!(!is_web_link(no), "{no:?}");
+        }
     }
 
     #[test]

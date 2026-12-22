@@ -115,6 +115,9 @@ pub struct RelayState {
     /// How long `egress.sock` waits for a request line ([`EGRESS_REQUEST_DEADLINE`]; a test
     /// may shorten it).
     pub egress_request_deadline: Duration,
+    /// How long `operator.sock` waits for a request line ([`OPERATOR_REQUEST_DEADLINE`]; a
+    /// test may shorten it).
+    pub operator_request_deadline: Duration,
     /// Session grants the relay delivered, per child life. In memory only.
     pub network: NetworkLedger,
     /// The last snapshot handed to the `state.json` writer, countdowns zeroed. A write that
@@ -441,6 +444,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         egress_waiters: HashMap::new(),
         stopping: false,
         egress_request_deadline: EGRESS_REQUEST_DEADLINE,
+        operator_request_deadline: OPERATOR_REQUEST_DEADLINE,
         blocked_pids,
         shutdown_tx: Some(shutdown_tx),
         last_activity: Instant::now(),
@@ -689,6 +693,8 @@ pub const HARNESS_TTL_FLOOR: Duration = Duration::from_millis(250);
 /// at that timeout minus the write-ack window, so an approve claimed just before expiry is
 /// written (or recorded undelivered) before the harness gives up on the dialog and drops
 /// late answers. Floored at [`HARNESS_TTL_FLOOR`]; `cap` (tests, debug builds) applies last.
+/// Under the floor the ack window no longer fits, so the answer path also cuts its write
+/// budget to the harness deadline ([`ApprovalBinding::write_budget`]).
 pub fn approval_ttl(
     awake_ttl_ms: u64,
     harness_timeout_ms: Option<u64>,
@@ -2132,6 +2138,11 @@ impl EgressPeer {
 /// connection that sends nothing is closed rather than held while pids move on.
 pub const EGRESS_REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 
+/// How long `operator.sock` waits for a request line. The app and `astrolabe-ctl` write it
+/// on connect; an idle same-user connection is closed rather than held with up to
+/// [`REQUEST_LINE_MAX`] bytes buffered.
+pub const OPERATOR_REQUEST_DEADLINE: Duration = Duration::from_secs(10);
+
 /// The session life an egress ask belongs to, decided under the state lock: the connecting
 /// pid must be exactly an un-exited Pi child of this relay (`attribute_peer`), and the
 /// exact process that connected (its audit token) must still exist. An un-exited child's
@@ -2714,7 +2725,20 @@ pub async fn handle_operator_conn(stream: UnixStream, state: SharedRelay) -> std
     let identity = peer_auth::peer_identity(&stream);
 
     let (read_half, mut write_half) = stream.into_split();
-    let mut resp = match read_request_line(BufReader::new(read_half), REQUEST_LINE_MAX).await? {
+    let deadline = lock(&state).operator_request_deadline;
+    let read = tokio::time::timeout(
+        deadline,
+        read_request_line(BufReader::new(read_half), REQUEST_LINE_MAX),
+    )
+    .await;
+    let Ok(read) = read else {
+        eprintln!(
+            "[astrolabe-relay] operator request line not sent within {} ms; closing. PeerPid: {peer}",
+            deadline.as_millis()
+        );
+        return Ok(());
+    };
+    let mut resp = match read? {
         RequestLine::Closed => return Ok(()),
         RequestLine::TooLong => {
             crate::relay_log!(
@@ -2973,18 +2997,28 @@ async fn resolve_by_operator(
                 ),
             };
             reason_delivered = reason.is_some() && deny_reason_delivered(binding);
-            match write_frames(
-                vec![OutFrame {
-                    writer,
-                    line,
-                    cancel_on_timeout: decision == Decision::Allow,
-                }],
-                OPERATOR_WRITE_ACK_TIMEOUT,
-            )
-            .await
-            .pop()
-            .unwrap_or_else(|| Err("no write result".into()))
-            {
+            // Never past the harness deadline: an allow written after Pi gave up on its
+            // dialog would be recorded `allow` while Pi already applied its default.
+            let budget = binding.write_budget(OPERATOR_WRITE_ACK_TIMEOUT, Instant::now());
+            // Past the deadline already: queue nothing, or the stdin writer could still
+            // deliver the frame before the ack wait notices the deadline.
+            let result = if budget.is_zero() {
+                reason_delivered = false;
+                Err("the harness dialog already timed out".to_string())
+            } else {
+                write_frames(
+                    vec![OutFrame {
+                        writer,
+                        line,
+                        cancel_on_timeout: decision == Decision::Allow,
+                    }],
+                    budget,
+                )
+                .await
+                .pop()
+                .unwrap_or_else(|| Err("no write result".into()))
+            };
+            match result {
                 Ok(()) => (decision, ResolvedBy::Operator, None),
                 Err(e) => {
                     crate::relay_log!(

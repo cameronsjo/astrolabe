@@ -271,10 +271,14 @@ same release choice and checks (tag, downgrade floor, CI) as `check`, without
 downloading; when nothing would install, it says so and leaves Herdr Browser
 alone. Otherwise it asks Herdr Browser to quit (terminals keep running in
 `herdr-core`; the request does not wait for a reply), waits up to 30 seconds
-for it to go (`HERDR_DAILY_QUIT_WAIT=<seconds>` sets another wait), runs
-`check`, and opens Herdr Browser again whether or not `check` installed
-anything. When it does not quit in time (a dialog is open, say), `apply`
-installs nothing and exits 1.
+for it to go (`HERDR_DAILY_QUIT_WAIT=<seconds>` sets another wait), downloads
+and installs the release it chose (no second round of checks, so an agent
+terminal that starts the app again has only the install to fall into),
+updates the relay, and opens Herdr Browser again whether or not the install
+worked. If Herdr Browser was started again during the install, it may be the
+old build, so `apply` quits it once more before opening it. When it does not
+quit in time (a dialog is open, say), `apply` installs nothing and exits 1;
+it also exits 1 when it quit the app and installed nothing.
 
 `daily-update verify <file> <sha>` checks any file against the same pins.
 Remove the agent with `daily-update uninstall`; the Keychain item stays until
@@ -679,10 +683,11 @@ downloads; `Cookie`, `Set-Cookie`, `Authorization` and
 the page is allowed, so it still reads the page's non-HttpOnly cookies
 (`document.cookie`), and `Page.navigate` takes the pane to any http or
 https site. Page-scoped emulation is allowed (`Emulation.setDeviceMetricsOverride`,
-`setUserAgentOverride`, touch, media, locale, timezone): agent-browser 0.39.1's
+`setUserAgentOverride`, touch, media, locale, timezone): agent-browser 0.39.1–0.45.1's
 `set viewport 390 844` and `set device "iPhone 16 Pro"` work. Both also ask
 for `Browser.getWindowForTarget` (the native window's bounds), which stays
-refused; agent-browser carries on without it. (0.39.1 has no "iPhone 15 Pro"
+refused; agent-browser carries on without it. `DOM.getContentQuads` and
+`DOM.getNodeForLocation` are translated for WebKit. (0.39.1 has no "iPhone 15 Pro"
 device; it says so itself.) The proxy refuses any upgrade with an `Origin` header or a
 `Host` other than `127.0.0.1:<port>` or `localhost:<port>`, and answers
 anything but an upgrade with a bare 404. Turning access off, a
@@ -723,7 +728,8 @@ alive. Turning access off ends the connection at once.
 agent-browser hides a provider's error text (`Plugin 'herdr' returned
 success=false`); `agent-browser plugin run herdr herdr.check` says why
 (for example `agent access is off for b1: ask the person to turn on agent
-access for b1`). Terminals started before this build, or by `hc run`, don't
+access for b1`), and warns if a newer `agent-browser` version than the
+tested `0.45.1` is installed. Terminals started before this build, or by `hc run`, don't
 have the environment; `AGENT_BROWSER_PROVIDER=` opts a terminal out.
 agent-browser's daemon reads the provider's environment once, when its
 session starts, so to pick another browser run

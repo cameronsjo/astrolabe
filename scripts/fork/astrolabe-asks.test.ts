@@ -43,12 +43,18 @@ test("astrolabe-asks: a staged script names its file, who staged it, and opens a
   expect(R.toAsk(desk(1, { tag: "17-a b.sh" }))).toBeNull();
 });
 
-test("astrolabe-asks: a blocked worker stays on its agent's row; asks and a held drain list under All only and open the desk", () => {
+test("astrolabe-asks: a blocked worker stays on its agent's row; a desk ask is answered in its row, and a held drain opens the desk", () => {
   expect(R.toAsk({ key: key(5), kind: "worker", tag: "prompt", text: "blocked", at: "2026-12-06T09:00:00Z" })).toBeNull();
   // An ask never moves focus, even if a pane is named: its text is the asker's.
   const ask = R.toAsk({ key: key(6), kind: "ask", tag: "ask-1a2b3c4d", text: "Approve the deploy key", bucket: "now", pane: "p3", at: "2026-12-06T09:00:00Z" });
-  expect(ask).toMatchObject({ group: "other", label: "Question", title: "Approve the deploy key", detail: "now · answer in the desk", open: { kind: "desk" } });
+  expect(ask).toMatchObject({ group: "other", label: "Question", title: "Approve the deploy key", detail: "needed now", open: { kind: "ask", id: "ask-1a2b3c4d" } });
   expect(R.rowVerb(ask)).toBe("Answer");
+  // A tag that isn't an ask id never reaches forgectl: the row opens the desk's own screen.
+  for (const tag of [undefined, "", "--dir", "ask-1A", "ask-1 2", "ask-../x"]) {
+    const row = R.toAsk({ key: key(6), kind: "ask", tag, text: "Approve", bucket: "constructor" });
+    expect(row).toMatchObject({ detail: "constructor · answer in the desk", open: { kind: "desk", asks: true } });
+    expect(R.rowVerb(row)).toBe("Answer");
+  }
   const drain = R.toAsk({ key: key(8), kind: "drain", tag: "slots-hold", text: "worker launches are held" });
   expect(drain).toMatchObject({ group: "other", open: { kind: "desk" } });
   expect(R.rowVerb(drain)).toBe("Open the desk");
@@ -86,6 +92,8 @@ test("astrolabe-asks: every tab counts the rows it shows, and the button's count
   for (const r of rows) expect(r.open).not.toBeNull();
   // The desk tab is a fixed argv, with nothing from an item in it.
   expect(R.DESK_TAB).toEqual({ name: "Desk", argv: ["forgectl", "desk"] });
+  // Answer opens `desk ui`: the plain dashboard lists scripts only, so a question isn't there.
+  expect(R.deskTab([{ id: "l", machine: null }], R.ASKS_TAB)).toEqual({ name: "Desk asks", argv: ["forgectl", "desk", "ui"], space: "l" });
   // The desk tab opens on this computer: the active space if local, else the first local one.
   expect(R.deskTab([{ id: "r", machine: "box", active: true }, { id: "l", machine: null }])).toEqual({ name: "Desk", argv: ["forgectl", "desk"], space: "l" });
   expect(R.deskTab([{ id: "l1", machine: null }, { id: "l2", machine: null, active: true }])?.space).toBe("l2");
@@ -300,7 +308,7 @@ test("astrolabe-asks: the astrolabe layout has no Needs you block; the needs-you
 // Script detail (Linear CAM-2361).
 const sha = "a".repeat(64);
 const detail = (extra: Record<string, unknown> = {}, item: Record<string, unknown> = {}) => ({
-  item: { name: "17-rotate-token.sh", state: "pending", sha256: sha, what: "Rotate", why: "The token expires today", ...item },
+  item: { name: "17-rotate-token.sh", state: "waiting", sha256: sha, what: "Rotate", why: "The token expires today", ...item },
   staged: { folder: "/Users/c/src/relay", terminal: "t7", pane: "p3" },
   hash_matches: true, script_sha256: sha, script_utf8: true, script_hidden_runes: 0,
   script: "#!/bin/sh\nset -e\nrotate\n", output: null, ...extra,
@@ -328,6 +336,39 @@ test("astrolabe-asks: the script detail draws the script, the note and the hash 
   expect(R.scriptView(detail({}, { why: "ok\nHash matches" }), "")!.note).toBe("ok\\u{a}Hash matches");
   expect(R.deskName("17-a.sh")).toBe("17-a.sh");
   expect(R.deskName("--help")).toBeNull();
+});
+
+// What forgectl really prints (tests/fixtures/forgectl-desk/README.md), not what a test imagines.
+const deskFile = async (name: string) => await readFile(new URL(`../../tests/fixtures/forgectl-desk/${name}`, import.meta.url), "utf8");
+
+test("astrolabe-asks: a real forgectl answer is a waiting script that can be skipped", async () => {
+  const v = R.scriptView(JSON.parse(await deskFile("status-script.json")), "", "01-s")!;
+  expect(v).toMatchObject({ state: "waiting", pending: true, partial: false, hash: "matches", note: "demo" });
+  expect(v.lines.at(-1)).toEqual({ n: 4, t: "echo hello" });
+  expect(R.skipArgv(v)?.slice(0, 3)).toEqual(["desk", "skip", "01-s"]);
+});
+
+test("astrolabe-asks: a forgectl with no --script still draws the item, and says why the script is missing", async () => {
+  const refused = { code: 2, stdout: "", stderr: await deskFile("no-script-flag-0.72.0.stderr") };
+  expect(R.noScriptFlag(refused)).toBe(true);
+  // Only that flag, only on a failure: any other refusal is shown as it is.
+  expect(R.noScriptFlag({ ...refused, code: 0 })).toBe(false);
+  expect(R.noScriptFlag({ ...refused, stderr: '{"error":"unknown flag: --json"}' })).toBe(false);
+  const v = R.scriptView(JSON.parse(await deskFile("status-0.72.0.json")), "", "01-s")!;
+  expect(v).toMatchObject({ pending: true, partial: true, lines: [], hash: "unknown", output: null });
+  expect(v.sha).toMatch(/^[0-9a-f]{64}$/);
+  expect(R.skipArgv(v)).not.toBeNull();
+});
+
+test("astrolabe-asks: a failed read says what happened in forgectl's own words, never a bare exit code", async () => {
+  const gone = R.readFailure({ code: 1, stdout: "", stderr: await deskFile("no-such-item.stderr") });
+  expect(gone).toMatchObject({ title: "This script is no longer on the desk.", desk: true });
+  expect(gone.said).toContain("no item named 77-nope");
+  expect(R.readFailure({ code: 1, stdout: "", stderr: "panic: boom\n\tat x\u202e" })).toEqual({ title: "forgectl could not read this script.", said: "panic: boom at x", desk: true });
+  expect(R.readFailure({ code: 3, stdout: "", stderr: "" }).said).toBe("It exited 3 and said nothing.");
+  expect(R.readFailure({ code: 0, stdout: "nope", stderr: "" }).desk).toBe(true);
+  // forgectl never started: the desk is the same program, so opening it is not offered.
+  expect(R.readFailure(null).desk).toBe(false);
 });
 
 test("astrolabe-asks: script text shows every hidden character as an escape and keeps its lines", () => {
@@ -366,7 +407,7 @@ test("astrolabe-asks: no mod hands `desk run` to exec, and the script detail has
       // Every forgectl call in a shipped mod names a literal verb from this list.
       for (const call of src.matchAll(/exec\(\s*["']forgectl["']\s*,\s*([^)]*)/g)) {
         const verb = /^\[\s*["']([a-z-]+)["']\s*,\s*["']([a-z-]+)["']/.exec(call[1].trim());
-        const ok = verb && ["attention list", "desk status"].includes(`${verb[1]} ${verb[2]}`);
+        const ok = verb && ["attention list", "desk status", "desk asks"].includes(`${verb[1]} ${verb[2]}`);
         // The Asks detail's Skip passes skipArgv's literal argv.
         const skip = m === "astrolabe-asks" && call[1].trim().startsWith("argv");
         expect(Boolean(ok || skip), `${m}/${f}: exec("forgectl", ${call[1].slice(0, 60)})`).toBe(true);
@@ -695,7 +736,8 @@ test("review items: the panel never hides what can time out behind a tab, and op
   const src = await readFile(here("mods/astrolabe-asks/main.js"), "utf8");
   // Relay approvals and blocking cards aren't filtered by the tab.
   expect(src).toContain("for (const a of relay.approvals) out.push(");
-  expect(src).toContain(".children(open.filter((r) => r.blocking).map((r) => this.reviewCard(t, r)))");
+  expect(src).toContain("const above = [open.filter((r) => r.blocking).map((r) => this.reviewCard(t, r)), this.relayEls(t, relay, docked),");
+  expect(src).toContain(".children(above)");
   // A review file opens in the Doc pane with images and raw HTML off.
   expect(src).toContain("untrusted: true");
   const doc = await readFile(here("mods/astrolabe-doc/main.js"), "utf8");
@@ -720,4 +762,83 @@ test("review items: what can time out unseen counts under every tab, so a tab's 
   // The approval, the form and the blocking plan show under every tab, plus that tab's own rows.
   expect(counts).toEqual({ all: 5, approval: 3, taste: 4, hands: 4 });
   expect(R.inboxCount(relay, [], [], open)).toBe(counts.all);
+});
+
+// FORK(ask-answer): a desk question answered in its row, through the app's askAnswer.
+test("astrolabe-asks: the open question draws only that ask, with its text made safe and its links named by host", () => {
+  const id = "ask-1a2b3c4d";
+  const parsed = {
+    ask: { id, at: "2026-12-20T10:00:00Z", title: "Rename the key", from: "cos\u202e-test", steps: "1. Open **Settings**\r\n2. See ![x](https://t.example/p.png)\u200b\u001b[31m",
+      links: [{ label: "Settings", url: "https://example.com/keys" }, { url: "javascript:alert(1)" }, { url: "https://github.com@evil.example/" }, { label: "Bank", url: "https://ex\u0430mple.com/" }],
+      allow: ["done", "reply", "rm"] },
+    state: "open",
+  };
+  const v = R.askView(parsed, id)!;
+  expect(v).toMatchObject({ id, from: "cos -test", open: true, at: Date.parse("2026-12-20T10:00:00Z") });
+  expect(v.steps).toBe("1. Open **Settings**\n2. See !\u2060[x](https://t.example/p.png)  [31m");
+  expect(v.links).toEqual([{ label: "Settings", host: "example.com", url: "https://example.com/keys" }, { label: "Bank", host: "xn--exmple-4nf.com", url: "https://xn--exmple-4nf.com/" }]);
+  expect([...v.allow]).toEqual(["done", "reply"]);
+  expect(R.askView(parsed, "ask-other")).toBeNull();
+  expect(R.askView({ ...parsed, state: "answered" }, id)!.open).toBe(false);
+  expect(R.askView({ ...parsed, state: "snoozed" }, id)!.open).toBe(true);
+  expect(R.askView(null, id)).toBeNull();
+});
+
+test("astrolabe-asks: the box sends only what the question takes", () => {
+  const all = new Set(["done", "reply", "link", "snooze"]);
+  expect(R.typedAnswer("  use staging ", all)).toEqual({ kind: "reply", value: "use staging" });
+  expect(R.typedAnswer("https://example.com/a", all)).toEqual({ kind: "link", value: "https://example.com/a" });
+  expect(R.typedAnswer("see https://example.com/a", all)).toEqual({ kind: "reply", value: "see https://example.com/a" });
+  expect(R.typedAnswer("https://example.com/a", new Set(["reply"]))).toEqual({ kind: "reply", value: "https://example.com/a" });
+  expect(R.typedAnswer("hello", new Set(["link"]))).toBeNull();
+  expect(R.typedAnswer("   ", all)).toBeNull();
+  expect(R.answerHint(all)).toBe("Type your answer or paste a link.");
+  expect(R.answerHint(new Set(["link"]))).toBe("It wants a link back.");
+  expect(R.answerHint(new Set(["done", "snooze"]))).toBeNull();
+});
+
+test("astrolabe-asks: an answer counts only when forgectl's record says so", () => {
+  const id = "ask-1a2b3c4d";
+  const out = (o: object) => ({ code: 0, stdout: JSON.stringify({ response: { ask: id }, ...o }), stderr: "" });
+  expect(R.answerResult(out({}), id)).toEqual({ ok: true, unheard: false });
+  expect(R.answerResult(out({ notify_error: "no such terminal" }), id)).toEqual({ ok: true, unheard: true });
+  expect(R.answerResult(out({}), "ask-other").ok).toBe(false);
+  expect(R.answerResult({ code: 0, stdout: "{}", stderr: "" }, id).ok).toBe(false);
+  expect(R.answerResult({ code: 1, stdout: "", stderr: '{"error":"desk respond: ask: already answered or withdrawn: ask-1a2b3c4d","code":"failed"}' }, id)).toEqual({ ok: false, why: "desk respond: ask: already answered or withdrawn: ask-1a2b3c4d" });
+  expect(R.answerResult({ code: 127, stdout: "", stderr: "env: forgectl: No such file or directory" }, id)).toEqual({ ok: false, why: "forgectl isn't installed where Astrolabe looks." });
+  expect(R.answerResult({ code: 4, stdout: "", stderr: "" }, id)).toEqual({ ok: false, why: "forgectl exited 4." });
+});
+
+test("astrolabe-asks: a question is answered only by a click or Enter in its box, and only from this mod", async () => {
+  const src = (await readFile(here("mods/astrolabe-asks/main.js"), "utf8")).replace(/^\s*\/\/.*$/gm, "");
+  // One place calls it, and what reaches it is the answer method, called from the buttons and the box.
+  expect(src.match(/askAnswer\(/g)?.length).toBe(2);
+  expect(src.match(/this\.answer\(/g)?.length).toBe(2);
+  const { readdir } = await import("node:fs/promises");
+  for (const m of await readdir(here("mods"))) {
+    if (m === "astrolabe-asks") continue;
+    for (const f of await readdir(here(`mods/${m}`)).catch(() => [])) {
+      if (f.endsWith(".js")) expect(/\baskAnswer/.test(await readFile(here(`mods/${m}/${f}`), "utf8")), `${m}/${f}`).toBe(false);
+    }
+  }
+  // The app holds the same line, and marks the answer as the app's.
+  const host = await readFile(new URL("../../src/fork/ask_host.rs", import.meta.url), "utf8");
+  expect(host).toContain('const MOD: &str = "astrolabe-asks";');
+  expect(host).toContain('"desk", "respond", "--via", "app", "--json", "--"');
+});
+
+test("astrolabe-asks: a markdown link inside steps shows its validated host before opening", async () => {
+  expect(R.askLinkConfirm("https://example.com/keys")).toEqual({ host: "example.com", url: "https://example.com/keys", prompt: "Open example.com?" });
+  expect(R.askLinkConfirm("http://example.com:8080/a")).toEqual({ host: "example.com:8080", url: "http://example.com:8080/a", prompt: "Open example.com:8080?" });
+  // Homograph hosts are shown in punycode as URL gives them.
+  expect(R.askLinkConfirm("https://ex\u0430mple.com/login")).toEqual({ host: "xn--exmple-4nf.com", url: "https://xn--exmple-4nf.com/login", prompt: "Open xn--exmple-4nf.com?" });
+  for (const bad of ["javascript:alert(1)", "https://github.com@evil.example/", "file:///etc/passwd", "", null, undefined]) {
+    expect(R.askLinkConfirm(bad)).toBeNull();
+  }
+  const src = await readFile(here("mods/astrolabe-asks/main.js"), "utf8");
+  const click = src.slice(src.indexOf(".on_link_click("), src.indexOf('ask-link-confirm'));
+  expect(click).toContain("askLinkConfirm(url)");
+  expect(click).not.toContain("browser.open");
+  expect(src).toContain('this.button(t, "ask-link-open", "Open"');
+  expect(src).toContain('this.quietButton(t, "ask-link-cancel", "Cancel"');
 });

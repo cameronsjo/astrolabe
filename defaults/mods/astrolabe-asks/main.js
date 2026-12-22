@@ -13,17 +13,18 @@
 // - the script detail (an overlay, props {part: "script", name}, CAM-2361): a staged desk
 //   script, its hash and Skip. It has no Run: see rows.js.
 //
-// Every row opens where the yes happens (a PR in the Diff pane, which has its own Merge); nothing
-// here approves, runs or merges anything. A relay approval is the app's native card (Review and
+// Every row opens where the yes happens (a PR in the Diff pane, which has its own Merge); a desk
+// question is answered in its row, on a click, through the app's askAnswer (FORK(ask-answer)).
+// Nothing here approves, runs or merges anything else. A relay approval is the app's native card (Review and
 // Deny), named by id: Approve is only in the review window the app draws itself.
 // The script detail's Skip, on a click, is the one action, and the desk dashboard undoes it.
 // forgectl reads its sources without writing, and so does this mod.
 
 import { View, div } from "gpui-kit";
 import { approvalCard } from "herdr-native";
-import { v_flex, h_flex } from "gpui-base";
-import { agents, checking, closeOverlay, exec, layout, nextCommand, notify, openOverlay, panes, props, reviewAnswer, reviewFile, run, settings, setShared, shared, spaces, theme, window } from "herdr";
-import { FIRST_ROWS, chipsShown, rowVerb, deskTab, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine, ageLabel, agentName, clean, reviewRows, openReviews, changedReviews, alwaysListed, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
+import { v_flex, h_flex, InputState, Input, ScrollHandle, TextView } from "gpui-base";
+import { agents, askAnswer, askAnswerReady, checking, closeOverlay, exec, layout, nextCommand, notify, openOverlay, panes, props, reviewAnswer, reviewFile, run, settings, setShared, shared, spaces, theme, window } from "herdr";
+import { FIRST_ROWS, chipsShown, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine, ageLabel, agentName, askView, askLinkConfirm, typedAnswer, answerHint, answerResult, clean, reviewRows, openReviews, changedReviews, alwaysListed, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 import { TEXT, RADIUS, rise, riseSoon, lift, sink, liftText, brighten, dimMore } from "./tokens.js";
 
@@ -44,6 +45,8 @@ const RELAY = "astrolabe.state";
 const REVIEWS = "astrolabe.reviews";
 // How long an answered row shows as Sent before the background copy's read must say so (it reads every 4 s).
 const SENT_HOLD_MS = 15000;
+// The same for an answered question: forgectl is polled every 30 s, and once right after the answer.
+const ANSWERED_HOLD_MS = 45000;
 const ROW_NODE = "asks";
 const DOCK_NODE = "asks-dock";
 
@@ -136,8 +139,8 @@ function openRow(row) {
   if (o.kind === "pr") { const split = prPane(o, panes(), spaces()); if (split) run("pane.split", split); else run("browser.open", { url: o.url, place: "tab" }); }
   else if (o.kind === "pane") run("pane.focus", { pane: o.pane });
   else if (o.kind === "script") openScript(o.name);
-  // A desk ask or held launches: the desk dashboard, in a new tab on this computer.
-  else if (o.kind === "desk") { const args = deskTab(spaces()); if (args) run("tab.new", args); }
+  // A desk ask or held launches: the desk's own screen for it, in a new tab on this computer.
+  else if (o.kind === "desk") { const args = deskTab(spaces(), o.asks ? ASKS_TAB : DESK_TAB); if (args) run("tab.new", args); }
 }
 
 // The script detail, in the panel's place.
@@ -153,11 +156,12 @@ export default class Asks extends View {
     if (this.role === "panel" || this.role === "script") riseSoon(this, cx);
     this.chip = "all";
     this.all = false; // the panel shows every row, not the first few
+    this.rowsAt = ScrollHandle.new(); // so an opened question is scrolled into view
     if (checking()) return;
     if (this.role === "script") {
       this.sel = String(props().name ?? "");
       this.view = null;
-      this.why = null; // why the detail could not be read
+      this.why = null; // why the detail could not be read: readFailure's { title, said, desk }
       this.busy = false;
       this.said = null; // what Skip answered
       this.handle = cx.focus_handle();
@@ -333,21 +337,22 @@ export default class Asks extends View {
     // Any mod can open this overlay with any props: only a desk item name reaches forgectl.
     if (!deskName(name)) {
       this.view = null;
-      this.why = "That is not a desk item.";
+      this.why = { title: "That is not a desk item.", said: "", desk: false };
       return;
     }
     const row = this.scripts().find((r) => r.open.name === name);
     try {
-      const r = await exec("forgectl", ["desk", "status", name, "--json", "--script"], { timeout: STATUS_TIMEOUT_MS });
+      let r = await exec("forgectl", ["desk", "status", name, "--json", "--script"], { timeout: STATUS_TIMEOUT_MS });
+      if (noScriptFlag(r)) r = await exec("forgectl", ["desk", "status", name, "--json"], { timeout: STATUS_TIMEOUT_MS });
       if (name !== this.sel) return;
       let parsed = null;
       try { parsed = r.code === 0 ? JSON.parse(r.stdout) : null; } catch { parsed = null; }
       this.view = parsed ? scriptView(parsed, row?.worker, name) : null;
-      this.why = this.view ? null : r.code === 0 ? "forgectl's answer could not be read." : `forgectl exited ${r.code}.`;
+      this.why = this.view ? null : readFailure(r);
     } catch {
       if (name !== this.sel) return;
       this.view = null;
-      this.why = "forgectl is not installed or did not answer.";
+      this.why = readFailure(null);
     }
   }
 
@@ -372,7 +377,7 @@ export default class Asks extends View {
       let said;
       try {
         const r = await exec("forgectl", argv, { timeout: STATUS_TIMEOUT_MS });
-        said = r.code === 0 ? "Skipped. The desk dashboard's u brings it back." : `Skip failed: forgectl exited ${r.code}.`;
+        said = r.code === 0 ? "Skipped. The desk dashboard's u brings it back." : `Skip failed: ${forgectlError(r) || `forgectl exited ${r.code}.`}`;
       } catch {
         said = "Skip failed: forgectl did not answer.";
       }
@@ -411,7 +416,7 @@ export default class Asks extends View {
 
     const body = v_flex().id("script-detail").flex_1().min_w(0).min_h(0).gap(12).pl(24);
     if (!v) {
-      body.child(div().text_color(t.muted).child(this.why ?? "Reading the script…"));
+      body.child(this.why ? this.failure(t, this.why) : div().text_color(t.muted).child("Reading the script…"));
     } else {
       const ask = askTarget(v, agents());
       const canSkip = Boolean(skipArgv(v)) && !this.busy;
@@ -419,35 +424,34 @@ export default class Asks extends View {
         .child(h_flex().items_center().gap(8)
           .child(div().flex_1().min_w(0).text_size(TEXT.title).font_semibold().truncate().child(v.title))
           .child(this.button(t, "script-close", "Close", () => this.closePanel())))
-        .child(div().text_size(TEXT.meta).text_color(t.muted).child(`${v.who ? `Staged by ${v.who} · ` : ""}from ${v.folder || "an unknown folder"} (as the stager reported) · runs in your home folder`))
+        .when(!v.partial, (el) => el.child(div().text_size(TEXT.meta).text_color(t.muted).child(`${v.who ? `Staged by ${v.who} · ` : ""}from ${v.folder || "an unknown folder"} (as the stager reported) · runs in your home folder`)))
         // What finishing looks like, in one line: the ask is done once the script is run or skipped.
         .when(v.pending, (el) => el.child(div().id("script-next").text_color(t.foreground).child("To finish: read it, then run it in the desk, or skip it.")))
-        .child(v_flex().id("script-hash").flex_none().gap(2).p(12).rounded(RADIUS.card).bg(t.canvas)
+        // An older forgectl can't send the script: say so and what to do, not a hash warning.
+        .when(v.partial, (el) => el.child(v_flex().id("script-partial").flex_none().gap(4).p(12).rounded(RADIUS.card).bg(t.canvas)
+          .child(div().font_medium().child("Your forgectl is too old to show the script here"))
+          .child(div().text_color(t.muted).child("Open the desk to read it and run it. A newer forgectl shows it in this window."))
+          .when(Boolean(v.sha), (box) => box.child(div().font_family(mono).text_size(TEXT.mono).text_color(t.dim).child(`sha256 ${v.sha}`)))))
+        .when(!v.partial, (el) => el.child(v_flex().id("script-hash").flex_none().gap(2).p(12).rounded(RADIUS.card).bg(t.canvas)
           .when(v.hash !== "matches" || v.hidden, (el) => el.border_1().border_color(t.ansi1 ?? t.border))
           .child(div().text_color(v.hash === "matches" ? t.foreground : t.ansi1 ?? t.foreground).child(
             v.hash === "matches" ? "Hash matches the one recorded when it was queued"
               : v.hash === "changed" ? "This script changed after it was staged. It can't be run. Ask for it to be staged again."
               : "The hash could not be checked."))
           .when(Boolean(v.sha), (el) => el.child(div().font_family(mono).text_size(TEXT.mono).text_color(t.dim).child(`sha256 ${v.sha}`)))
-          .when(v.hidden, (el) => el.child(div().text_color(t.ansi1 ?? t.foreground).child("It holds characters that don't show. Read it on the desk dashboard before you run it."))))
-        .when(Boolean(v.note), (el) => el.child(div().id("script-note").flex_none().max_h(96).p(12).rounded(RADIUS.card).bg(t.canvas).text_size(TEXT.body).overflow_y_scrollbar().child(v.note)))
-        .child(v_flex().id("script-lines").flex_1().min_h(0).p(12).rounded(RADIUS.card).bg(t.canvas)
+          .when(v.hidden, (el) => el.child(div().text_color(t.ansi1 ?? t.foreground).child("It holds characters that don't show. Read it on the desk dashboard before you run it.")))))
+        // No scroll box here: the window measures one by its text but draws it at its full max height,
+        // which pushed the buttons' line out of a window that hugs its body. The note is 600 characters at most.
+        .when(Boolean(v.note), (el) => el.child(div().id("script-note").flex_none().p(12).rounded(RADIUS.card).bg(t.canvas).text_size(TEXT.body).child(v.note)))
+        .when(!v.partial, (el) => el.child(v_flex().id("script-lines").flex_1().min_h(0).p(12).rounded(RADIUS.card).bg(t.canvas)
           .font_family(mono).text_size(TEXT.mono).overflow_y_scrollbar()
           .children(v.lines.map((l) => h_flex().gap(12).items_start()
             .child(div().w(32).flex_none().text_color(t.dim).child(String(l.n)))
             .child(div().flex_1().min_w(0).child(l.t || " "))))
-          .when(v.more > 0, (el) => el.child(div().pt(8).text_color(t.dim).child(`${v.more} more lines: read them on the desk dashboard.`))))
+          .when(v.more > 0, (el) => el.child(div().pt(8).text_color(t.dim).child(`${v.more} more lines: read them on the desk dashboard.`)))))
         .when(!v.pending, (el) => el.child(div().text_color(t.muted).child(`It is ${v.state || "not waiting"} now.`)))
         .child(h_flex().flex_none().gap(8).items_center()
-          // Run happens in the desk dashboard, in a terminal tab the person drives; this only opens it.
-          .child(v.pending && deskTab(spaces()) ? this.button(t, "script-desk", "Open the desk", () => {
-              // Again at the click: the active space may have changed since the draw.
-              const args = deskTab(spaces());
-              if (!args) return;
-              this.closePanel();
-              run("tab.new", args);
-            })
-            : this.quiet(t, "script-desk", "Open the desk", v.pending ? "Open a space on this computer first: the desk runs here." : "Only a waiting script is run from the desk."))
+          .child(v.pending ? this.deskButton(t) : this.quiet(t, "script-desk", "Open the desk", "Only a waiting script is run from the desk."))
           .child(canSkip ? this.button(t, "script-skip", "Skip", (_e, cx) => this.skip(cx)) : this.quiet(t, "script-skip", "Skip", "Only a waiting script can be skipped."))
           .child(ask ? this.button(t, "script-ask", `Ask ${ask.name || "its agent"} about it`, () => {
               // Again at the click: an agent that turned blocked since the draw takes no focus.
@@ -458,7 +462,7 @@ export default class Asks extends View {
             })
             : this.quiet(t, "script-ask", "Ask its agent about it", "The agent that staged it isn't open here, or it is waiting on a prompt."))
           .child(div().flex_1()))
-        .when(v.pending, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child("Open the desk starts forgectl desk in a new tab: pick this script there to run it. Skip drops it; the desk's u brings it back.")))
+        .when(v.pending, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child("Run it from the desk. Skip drops it; the desk's u key brings it back.")))
         .when(Boolean(this.said), (el) => el.child(div().text_size(TEXT.meta).text_color(t.muted).child(this.said)))
         .when(v.output !== null, (el) => el.child(v_flex().id("script-output").flex_none().max_h(160).p(12).rounded(RADIUS.card).bg(t.canvas)
           .font_family(mono).text_size(TEXT.mono).overflow_y_scrollbar()
@@ -466,7 +470,10 @@ export default class Asks extends View {
           .child(div().child(v.output))));
     }
 
-    return h_flex().id("asks-script").track_focus(this.handle).w(SCRIPT_W).h(PANEL_H).p(24)
+    // As tall as its body, up to PANEL_H: only a drawn script needs the full height. h_flex centers
+    // its children, which left a short message floating halfway down an empty window.
+    const full = Boolean(v) && !v.partial;
+    return h_flex().id("asks-script").track_focus(this.handle).w(SCRIPT_W).max_h(PANEL_H).when(full, (el) => el.h(PANEL_H)).items_stretch().p(24)
       .bg(t.popover).border_1().border_color(ring(t)).rounded(RADIUS.card).shadow_md()
       .text_size(TEXT.body).text_color(t.foreground)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -478,6 +485,34 @@ export default class Asks extends View {
       })
       .child(side)
       .child(body);
+  }
+
+  // A read that failed: what happened, forgectl's own words, and what to press next.
+  failure(t, why) {
+    return v_flex().id("script-failure").flex_1().min_w(0).gap(12)
+      .child(h_flex().items_center().gap(8)
+        .child(div().flex_1().min_w(0).text_size(TEXT.title).font_semibold().child(why.title))
+        .child(this.button(t, "script-close", "Close", () => this.closePanel())))
+      .when(Boolean(why.said), (el) => el.child(div().id("script-said").p(12).rounded(RADIUS.card).bg(t.canvas).text_color(t.muted).child(why.said)))
+      .child(h_flex().flex_none().gap(8).items_center()
+        .when(why.desk, (el) => el.child(this.deskButton(t)))
+        .child(this.button(t, "script-retry", "Try again", (_e, cx) => {
+          this.why = null;
+          cx.notify();
+          cx.spawn(async (cx) => { await this.load(); cx.notify(); });
+        })));
+  }
+
+  // Opens the desk dashboard in a terminal tab the person drives: scripts run there, never here.
+  deskButton(t) {
+    if (!deskTab(spaces())) return this.quiet(t, "script-desk", "Open the desk", "Open a space on this computer first: the desk runs here.");
+    return this.button(t, "script-desk", "Open the desk", () => {
+      // Again at the click: the active space may have changed since the draw.
+      const args = deskTab(spaces());
+      if (!args) return;
+      this.closePanel();
+      run("tab.new", args);
+    });
   }
 
   // A disabled button: drawn, not clickable, with why in its tooltip.
@@ -552,6 +587,12 @@ export default class Asks extends View {
     const firstRows = lines.length > 0 ? FIRST_ROWS - 1 : FIRST_ROWS;
     const first = this.all ? shown : shown.slice(0, firstRows);
     const hidden = this.all ? [] : shown.slice(firstRows);
+    // The open question's place among the list's children, for ask() to scroll to.
+    const above = [open.filter((r) => r.blocking).map((r) => this.reviewCard(t, r)), this.relayEls(t, relay, docked),
+      inTab(waiting).map((r) => this.rowEl(t, r, docked)), inTab(open.filter((r) => !r.blocking)).map((r) => this.reviewEl(t, r, docked)),
+      docked && lines.length > 0 ? [this.recap(t, recap, lines)] : []].flat();
+    const at = first.findIndex((r) => r.key === this.asking?.key);
+    this.askAt = at < 0 ? -1 : above.length + at;
     const section = (text) => div().flex_none().mt(8).text_size(TEXT.meta).text_color(t.muted).child(text);
 
     return placed(frame
@@ -565,14 +606,10 @@ export default class Asks extends View {
       .when(chips.length > 0, (el) => el.child(h_flex().flex_none().gap(16).flex_wrap().border_b(1).border_color(t.border).children(chips.map((c) => this.chipEl(t, c, c.n)))))
       // In the dock the list fills its block; in the panel it takes its rows' height and
       // scrolls once the panel reaches PANEL_H.
-      .child(v_flex().id("asks-rows").gap(4).when(docked, (el) => el.flex_1()).when(!docked, (el) => el.flex_shrink(1)).min_h(0).overflow_y_scrollbar()
+      .child(v_flex().id("asks-rows").gap(4).when(docked, (el) => el.flex_1()).when(!docked, (el) => el.flex_shrink(1)).min_h(0).overflow_y_scrollbar().track_scroll(this.rowsAt)
         // FORK(review-items): a review item the session can't go on without is a card on top.
-        .children(open.filter((r) => r.blocking).map((r) => this.reviewCard(t, r)))
-        .children(this.relayEls(t, relay, docked))
-        .children(inTab(waiting).map((r) => this.rowEl(t, r, docked)))
-        .children(inTab(open.filter((r) => !r.blocking)).map((r) => this.reviewEl(t, r, docked)))
-        .when(docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)))
-        .children(first.map((r) => this.rowEl(t, r, docked)))
+        .children(above)
+        .children(first.map((r) => (r.open?.kind === "ask" ? this.askEl(t, r, docked) : this.rowEl(t, r, docked))))
         .when(hidden.length > 0, (el) => el.child(
           h_flex().id("asks-more").flex_none().py(12).px(12).gap(12).items_center()
             .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(moreLine(hidden)))
@@ -634,17 +671,169 @@ export default class Asks extends View {
   // It holds the kind, the ask as a title over who asked and where, and one verb. Every row has a verb (CAM-2797); one that can't act here is drawn
   // quiet with why. `verb`: { label, click } or { label, why }, else rowVerb's for the row.
   // `docked`: the narrow dock stacks the kind over the words, so the title keeps its width.
-  rowEl(t, r, docked = false, verb = null) {
+  // `plain`: inside a card that draws its own fill.
+  rowEl(t, r, docked = false, verb = null, plain = false) {
     const act = verb ?? this.rowAction(r);
     const words = v_flex().flex_1().min_w(0).gap(2)
       .when(docked, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label)))
       .child(div().min_w(0).font_medium().when(docked, (el) => el.whitespace_normal()).when(!docked, (el) => el.truncate()).child(r.title))
       .when(Boolean(r.detail), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(r.detail)));
     const id = `asks-open-${r.key}`;
-    return h_flex().id(`asks-${r.key}`).flex_none().gap(12).items_center().py(12).px(12).rounded(RADIUS.card).bg(fill(t))
+    return h_flex().id(`asks-${r.key}`).flex_none().gap(12).items_center().py(12).px(12).rounded(RADIUS.card)
+      .when(!plain, (el) => el.bg(fill(t)))
       .when(!docked, (el) => el.child(div().w(84).flex_none().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label)))
       .child(words)
       .child(act.click ? this.button(t, id, act.label, act.click) : this.quiet(t, id, act.label, act.why));
+  }
+
+  // FORK(ask-answer): a desk question. Answer opens it in place: the asker's steps and links, a box,
+  // and only the answers the ask takes. One is open at a time; its draft stays while the panel is up.
+  askEl(t, r, docked) {
+    const sent = this.answeredAsks?.get(r.key);
+    if (sent && Date.now() - sent.at < ANSWERED_HOLD_MS) return this.rowEl(t, { ...r, detail: sent.said }, docked, { label: "Answered", why: "forgectl has it. The row leaves at the next read." });
+    if (this.asking?.key !== r.key) return this.rowEl(t, r, docked, { label: rowVerb(r), click: (_e, cx) => this.ask(r, cx) });
+    const a = this.asking;
+    const v = a.view;
+    const body = v_flex().id(`ask-body-${r.key}`).min_w(0).gap(12).pb(12).pr(12)
+      .pl(docked ? 12 : 108); // grid-exempt: lines up with the row's words (12, the 84 px kind, 12)
+    if (!v) {
+      body.child(a.why
+        ? v_flex().id("ask-failed").gap(8).child(div().child(a.why.title))
+          .when(Boolean(a.why.said), (el) => el.child(div().text_size(TEXT.meta).text_color(t.muted).child(a.why.said)))
+          .child(h_flex().gap(8).child(this.button(t, "ask-again", "Try again", (_e, cx) => this.ask(r, cx, true))).child(this.askDesk(t)))
+        : div().text_color(t.muted).child("Reading the question…"));
+    } else {
+      const who = [v.from ? `from ${v.from}` : "", v.at ? `asked ${ageLabel(Date.now() - v.at)}${Date.now() - v.at < 60000 ? "" : " ago"}` : ""].filter(Boolean).join(" · ");
+      body
+        .when(Boolean(who), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(who)))
+        // The row above cuts a long title; the open question shows all of it.
+        .when(!docked && Array.from(r.title).length > 60, (el) => el.child(div().font_medium().whitespace_normal().child(r.title)))
+        .when(Boolean(v.steps), (el) => el.child(div().id("ask-steps").min_w(0).text_color(t.muted)
+          .child(TextView.markdown(`ask-md-${v.id}`, v.steps).raw_html(false).selectable(true)
+            .on_link_click((url, cx) => { if (this.asking !== a) return; a.pendingLink = askLinkConfirm(url); cx.notify(); }))))
+        .when(Boolean(a.pendingLink), (el) => el.child(h_flex().id("ask-link-confirm").px(8).py(4).gap(8).items_center().rounded(RADIUS.control).bg(t.background)
+          .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.muted).child(a.pendingLink.prompt))
+          .child(this.button(t, "ask-link-open", "Open", (_e, cx) => {
+            if (this.asking !== a || !a.pendingLink) return;
+            const target = a.pendingLink;
+            a.pendingLink = null;
+            cx.notify();
+            run("browser.open", { url: target.url, place: "tab" });
+          }))
+          .child(this.quietButton(t, "ask-link-cancel", "Cancel", (_e, cx) => {
+            if (this.asking !== a) return;
+            a.pendingLink = null;
+            cx.notify();
+          }))))
+        .when(v.links.length > 0, (el) => el.child(h_flex().gap(8).flex_wrap().children(v.links.map((l, i) =>
+          this.quietButton(t, `ask-link-${i}`, l.label && l.label !== l.host ? `${l.label} · ${l.host}` : l.host, () => run("browser.open", { url: l.url, place: "tab" }))))))
+        .child(this.answerEl(t, r, a, v));
+    }
+    return v_flex().id(`ask-${r.key}`).flex_none().rounded(RADIUS.card).bg(fill(t))
+      .child(this.rowEl(t, r, docked, { label: "Close", click: (_e, cx) => this.ask(null, cx) }, true))
+      .child(body);
+  }
+
+  // The answers the ask takes: the box with Send, Done, Snooze a week.
+  answerEl(t, r, a, v) {
+    if (!v.open) return div().id("ask-closed").text_color(t.muted).child(`It is ${v.state || "closed"} now, so it takes no answer.`);
+    // An older forgectl can't record an answer from the app as the person's: say so before they type.
+    if (this.canAnswer === false) return v_flex().id("ask-old").gap(8)
+      .child(div().text_color(t.muted).child("Your forgectl is too old to take an answer here. Answer it on the desk, or update forgectl."))
+      .child(h_flex().child(this.askDesk(t)));
+    const act = (id, label, kind, value) => (a.busy ? this.quiet(t, id, label, "The answer is being sent.") : this.button(t, id, label, (_e, cx) => this.answer(r, kind, value, cx)));
+    const send = (_e, cx) => this.sendTyped(r, cx);
+    const hint = answerHint(v.allow);
+    return v_flex().id("ask-answer").gap(8)
+      .when(Boolean(hint), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(hint)).child(h_flex().gap(8).items_center()
+        .child(Input.new(a.box).flex_1().min_w(0).h(32).px(8).rounded(RADIUS.control).border(1).border_color(t.input ?? t.border).focus((s) => s.border_color(t.ring ?? t.accent)).bg(t.background).text_size(TEXT.body).text_color(t.foreground))
+        .child(a.busy ? this.quiet(t, "ask-send", "Sending…", "The answer is being sent.") : this.button(t, "ask-send", "Send", send))))
+      .child(h_flex().gap(8).items_center()
+        .when(v.allow.has("done"), (el) => el.child(act("ask-done", "Done", "done")))
+        .when(v.allow.has("snooze"), (el) => el.child(act("ask-snooze", "Snooze a week", "snooze", "7d"))))
+      .when(Boolean(a.said), (el) => el.child(div().id("ask-said").text_size(TEXT.meta).text_color(t.ansi1 ?? t.foreground).child(a.said)));
+  }
+
+  askDesk(t) {
+    const tab = deskTab(spaces(), ASKS_TAB);
+    return tab ? this.quietButton(t, "ask-desk", "Open the desk", () => { this.closePanel(); run("tab.new", tab); })
+      : this.quiet(t, "ask-desk", "Open the desk", "Open a space on this computer first: the desk runs here.");
+  }
+
+  // Opens a question in its row and reads it, or closes the open one (`r` null).
+  ask(r, cx, again = false) {
+    const was = this.asking;
+    this.drafts ??= new Map();
+    if (was) this.drafts.set(was.key, was.box.value());
+    if (!r || (was?.key === r.key && !again)) { this.asking = null; cx.notify(); return; }
+    const a = { key: r.key, view: null, why: null, busy: false, said: null, pendingLink: null,
+      box: InputState.new({ value: this.drafts.get(r.key) ?? "", placeholder: "Your answer" }) };
+    a.box.on("submit", (_e, cx) => this.sendTyped(r, cx));
+    this.asking = a;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const [read, ready] = await Promise.all([
+          exec("forgectl", ["desk", "asks", r.open.id, "--json"], { timeout: STATUS_TIMEOUT_MS }),
+          this.canAnswer === true ? true : askAnswerReady().catch(() => false),
+        ]);
+        this.canAnswer = ready === true;
+        let parsed = null;
+        try { parsed = read.code === 0 ? JSON.parse(read.stdout) : null; } catch { parsed = null; }
+        a.view = parsed ? askView(parsed, r.open.id) : null;
+        if (!a.view) a.why = { title: "The question could not be read.", said: forgectlError(read) };
+      } catch {
+        a.why = { title: "forgectl did not answer.", said: "It isn't installed where Astrolabe looks, or it took too long." };
+      }
+      if (this.asking !== a) return;
+      cx.notify();
+      // Once it is drawn: the whole question in view, and, since the person clicked Answer, the box takes the keys.
+      cx.timer.after(60, () => {
+        if (this.asking !== a) return;
+        if (this.askAt >= 0) this.rowsAt.scroll_to_item(this.askAt);
+        if (a.view?.open && this.canAnswer && answerHint(a.view.allow)) a.box.focus();
+      });
+    });
+  }
+
+  sendTyped(r, cx) {
+    const a = this.asking;
+    if (a?.key !== r.key || !a.view || a.busy) return;
+    const typed = typedAnswer(a.box.value(), a.view.allow);
+    if (typed) return this.answer(r, typed.kind, typed.value, cx);
+    if (!a.box.value().trim()) return;
+    a.said = "This question takes a link that starts with http:// or https://.";
+    cx.notify();
+  }
+
+  // Answers the question on screen, once. The typed text stays until forgectl says it has it.
+  answer(r, kind, value, cx) {
+    const a = this.asking;
+    if (a?.key !== r.key || !a.view?.open || a.busy || !a.view.allow.has(kind)) return;
+    a.busy = true;
+    a.said = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let done;
+      try {
+        done = answerResult(await (value === undefined ? askAnswer(a.view.id, kind) : askAnswer(a.view.id, kind, value)), a.view.id);
+      } catch (e) {
+        done = { ok: false, why: clean(String(e?.message ?? e), 200) || "forgectl did not answer." };
+      }
+      a.busy = false;
+      if (done.ok) {
+        this.answeredAsks ??= new Map();
+        const said = kind === "snooze" ? "Snoozed for a week" : kind === "done" ? "Marked done" : "Answer sent";
+        this.answeredAsks.set(r.key, { at: Date.now(), said: done.unheard ? `${said}. Its agent could not be told right away.` : said });
+        this.drafts?.delete(r.key);
+        if (this.asking === a) this.asking = null;
+        run("astrolabe-asks.refresh", {});
+      } else {
+        a.said = `Not sent: ${done.why}`;
+        if (this.asking !== a) notify({ title: "Needs you", body: `The answer was not sent: ${done.why}`, level: "warning" });
+      }
+      cx.notify();
+    });
   }
 
   // FORK(review-items): a review item the session waits on, as a card over the list: kind, title,

@@ -27,6 +27,8 @@ pub const VERB: &str = "__agent-browser-provider";
 /// agent-browser hides a provider's error text on launch (it prints only
 /// "Plugin 'herdr' returned success=false"); `plugin run` shows it.
 pub const CHECK: &str = "herdr.check";
+/// Latest `agent-browser` release Herdr's WebKit CDP translator was tested against.
+pub const TESTED_AGENT_BROWSER: &str = "0.45.1";
 /// Largest websocket frame from an agent, and largest provider request.
 pub const MAX_FRAME: usize = 1 << 20;
 /// Requests an agent may have waiting on the page (DevTools runs on the main thread).
@@ -938,7 +940,7 @@ fn private_socket(_path: &std::path::Path) -> bool {
     false
 }
 
-/// `AGENT_BROWSER_*` for a new local terminal (`hc.rs` `Core::run`): Herdr as
+/// `BROWSER` (`open_url`) and `AGENT_BROWSER_*` for a new local terminal (`hc.rs` `Core::run`): Herdr as
 /// agent-browser's provider, pinned to this app's socket, and a session of its
 /// own (the terminal's id is the core's to give, after it starts).
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
@@ -948,7 +950,9 @@ pub fn local_terminal_env() -> Vec<(String, String)> {
     let inherited = std::env::var("AGENT_BROWSER_PLUGINS").ok();
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
     let session = format!("herdr-{:x}{:08x}", std::process::id(), nanos as u32);
-    plugin_env(&exe, &socket, inherited.as_deref(), &session)
+    let mut env = plugin_env(&exe, &socket, inherited.as_deref(), &session);
+    env.extend(super::open_url::terminal_env());
+    env
 }
 
 /// The environment `run()` gives local terminals: agent-browser uses Herdr
@@ -988,10 +992,50 @@ pub fn with_herdr_plugin(existing: &str, exe: &str, socket: &str) -> Result<Stri
     serde_json::to_string_pretty(&config).map(|s| s + "\n").map_err(|e| e.to_string())
 }
 
+/// Parses an optional leading `"agent-browser "` prefix and returns
+/// `(raw_token, (major, minor, patch))`, preserving any `-prerelease`/`+build`
+/// suffix on `raw_token` while comparing only the numeric triple.
+fn parse_semver(raw: &str) -> Option<(&str, (u64, u64, u64))> {
+    let trimmed = raw.trim();
+    let ver = trimmed.strip_prefix("agent-browser").map(str::trim_start).unwrap_or(trimmed);
+    let token = ver.split_whitespace().next()?;
+    let core = token.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((token, (major, minor, patch)))
+}
+
+/// Returns a warning string when `installed` parses as a higher semver than `tested`.
+pub fn agent_browser_version_warning(installed: &str, tested: &str) -> Option<String> {
+    let (inst_raw, inst) = parse_semver(installed)?;
+    let (test_raw, test) = parse_semver(tested)?;
+    (inst > test).then(|| {
+        format!(
+            "agent-browser {inst_raw} is newer than tested {test_raw}; WebKit CDP translation may need updates"
+        )
+    })
+}
+
 /// The provider's answer to one agent-browser request. `attach` asks the
 /// window (`{ attach: { terminal, session, browser } }`); it is never
 /// called outside a Herdr terminal. Panes are never created here.
 pub fn respond(request: &Value, env: &dyn Fn(&str) -> Option<String>, attach: impl FnOnce(Value) -> Result<Value, String>) -> Value {
+    respond_with_version(request, env, None, attach)
+}
+
+/// Like [`respond`], attaching a warning to [`CHECK`] answers when
+/// `installed_agent_browser` is newer than [`TESTED_AGENT_BROWSER`].
+pub fn respond_with_version(
+    request: &Value,
+    env: &dyn Fn(&str) -> Option<String>,
+    installed_agent_browser: Option<&str>,
+    attach: impl FnOnce(Value) -> Result<Value, String>,
+) -> Value {
     let fail = |e: String| json!({ "protocol": PROTOCOL, "success": false, "error": e });
     if request.get("protocol").and_then(Value::as_str) != Some(PROTOCOL) {
         return fail("unsupported plugin protocol".into());
@@ -1003,11 +1047,29 @@ pub fn respond(request: &Value, env: &dyn Fn(&str) -> Option<String>, attach: im
         Some("browser.close") => json!({ "protocol": PROTOCOL, "success": true, "data": {} }),
         // The same checks as a launch, with no token issued.
         Some(CHECK) => {
-            let Some(terminal) = env("HC_TERMINAL_ID").filter(|t| !t.is_empty()) else { return fail(not_in_herdr()) };
+            let warning = installed_agent_browser.and_then(|v| agent_browser_version_warning(v, TESTED_AGENT_BROWSER));
+            let Some(terminal) = env("HC_TERMINAL_ID").filter(|t| !t.is_empty()) else {
+                let mut e = not_in_herdr();
+                if let Some(w) = warning {
+                    e.push_str(&format!("\nwarning: {w}"));
+                }
+                return fail(e);
+            };
             let browser = env("HERDR_BROWSER").filter(|b| !b.is_empty());
             match attach(json!({ "terminal": terminal, "session": null, "browser": browser, "check": true })) {
-                Ok(r) => json!({ "protocol": PROTOCOL, "success": true, "data": { "browser": r["browser"], "selection": r["selection"], "ready": true } }),
-                Err(e) => fail(e),
+                Ok(r) => {
+                    let mut data = json!({ "browser": r["browser"], "selection": r["selection"], "ready": true });
+                    if let Some(w) = warning {
+                        data["warning"] = json!(w);
+                    }
+                    json!({ "protocol": PROTOCOL, "success": true, "data": data })
+                }
+                Err(mut e) => {
+                    if let Some(w) = warning {
+                        e.push_str(&format!("\nwarning: {w}"));
+                    }
+                    fail(e)
+                }
             }
         }
         Some("browser.launch") => {
@@ -1161,6 +1223,53 @@ fn ask_app(mut stream: &std::os::unix::net::UnixStream, attach: &Value, terminal
     }
 }
 
+/// Reads `agent-browser --version` with a short timeout (for `herdr.check` only).
+#[cfg(unix)]
+fn probe_agent_browser_version() -> Option<String> {
+    use std::io::Read;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut child = crate::spawn::command("agent-browser")
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.take(256).read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let Ok(bytes) = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 /// `herdr-app __agent-browser-provider [--socket <path>]`: one request on
 /// stdin (at most 1 MiB), one answer on stdout. Never starts CEF or a window.
 ///
@@ -1185,26 +1294,32 @@ pub fn provider_main(args: &[String]) -> i32 {
         Err(e) => Err(format!("cannot read the plugin request: {e}")),
     };
     let answer = match request {
-        Ok(request) => respond(&request, &|k| std::env::var(k).ok(), |mut attach| {
-            // Terminal ids are per core; the app compares this with its own.
-            let (core, labeled) = caller_facts(attach["terminal"].as_str());
-            attach["core"] = core.map_or(Value::Null, Value::String);
-            let labeled = labeled.filter(|s| private_socket(std::path::Path::new(s)));
-            let sockets = provider_sockets(labeled.as_deref(), pinned.as_deref(), &default);
-            // A socket that isn't this user's listener is skipped: the path
-            // checks above can race a swapped symlink, the peer's uid can't.
-            let terminal = attach["terminal"].as_str().unwrap_or_default().to_owned();
-            ask_in_turn(&sockets, |s| {
-                let Ok(stream) = std::os::unix::net::UnixStream::connect(s) else { return Asked::Unreachable(None) };
-                if !crate::browser::socket::same_user(&stream) {
-                    tracing::warn!("browser: skipping {}: its listener runs as another user", crate::browser::log_safe(s));
-                    // No path: a labeled one is the core's text, not this app's.
-                    return Asked::Unreachable(Some("a Herdr socket for this terminal belongs to another user".to_owned()));
-                }
-                ask_app(&stream, &attach, &terminal)
+        Ok(request) => {
+            let installed = (request.get("protocol").and_then(Value::as_str) == Some(PROTOCOL)
+                && request.get("type").and_then(Value::as_str) == Some(CHECK))
+                .then(probe_agent_browser_version)
+                .flatten();
+            respond_with_version(&request, &|k| std::env::var(k).ok(), installed.as_deref(), |mut attach| {
+                // Terminal ids are per core; the app compares this with its own.
+                let (core, labeled) = caller_facts(attach["terminal"].as_str());
+                attach["core"] = core.map_or(Value::Null, Value::String);
+                let labeled = labeled.filter(|s| private_socket(std::path::Path::new(s)));
+                let sockets = provider_sockets(labeled.as_deref(), pinned.as_deref(), &default);
+                // A socket that isn't this user's listener is skipped: the path
+                // checks above can race a swapped symlink, the peer's uid can't.
+                let terminal = attach["terminal"].as_str().unwrap_or_default().to_owned();
+                ask_in_turn(&sockets, |s| {
+                    let Ok(stream) = std::os::unix::net::UnixStream::connect(s) else { return Asked::Unreachable(None) };
+                    if !crate::browser::socket::same_user(&stream) {
+                        tracing::warn!("browser: skipping {}: its listener runs as another user", crate::browser::log_safe(s));
+                        // No path: a labeled one is the core's text, not this app's.
+                        return Asked::Unreachable(Some("a Herdr socket for this terminal belongs to another user".to_owned()));
+                    }
+                    ask_app(&stream, &attach, &terminal)
+                })
+                .map_err(|e| e.unwrap_or_else(|| not_running(pinned.as_deref(), &default)))
             })
-            .map_err(|e| e.unwrap_or_else(|| not_running(pinned.as_deref(), &default)))
-        }),
+        }
         Err(e) => json!({ "protocol": PROTOCOL, "success": false, "error": e }),
     };
     let mut out = std::io::stdout().lock();
@@ -1875,7 +1990,8 @@ mod tests {
         let mut next = 0;
         for method in [
             "Page.enable", "Runtime.enable", "Runtime.runIfWaitingForDebugger", "Network.enable", "WebMCP.enable",
-            "Accessibility.getFullAXTree", "DOM.getDocument", "DOM.resolveNode", "DOM.getBoxModel", "Runtime.evaluate",
+            "Accessibility.getFullAXTree", "DOM.getDocument", "DOM.resolveNode", "DOM.getBoxModel", "DOM.getContentQuads",
+            "DOM.getNodeForLocation", "Runtime.evaluate",
             "Runtime.callFunctionOn", "Page.getFrameTree", "Page.captureScreenshot", "Page.createIsolatedWorld",
             "Input.dispatchMouseEvent", "Input.insertText", "Emulation.setDeviceMetricsOverride", "Browser.getVersion",
             "Target.getTargetInfo",
@@ -2236,6 +2352,38 @@ mod tests {
         let out = respond(&check, &env, |_| Ok(json!({ "browser": "b1", "selection": "tab" })));
         assert_eq!(out, json!({ "protocol": PROTOCOL, "success": true, "data": { "browser": "b1", "selection": "tab", "ready": true } }));
         assert_eq!(respond(&check, &|_| None, |_| panic!())["error"], not_in_herdr());
+    }
+
+    #[test]
+    fn agent_browser_version_warning_flags_only_newer_semver() {
+        assert!(agent_browser_version_warning("agent-browser 0.45.1", "0.45.1").is_none());
+        assert!(agent_browser_version_warning("0.45.1", "0.45.1").is_none());
+        assert!(agent_browser_version_warning("agent-browser 0.39.1", "0.45.1").is_none());
+        assert!(agent_browser_version_warning("0.44.9", "0.45.1").is_none());
+        assert!(agent_browser_version_warning("", "0.45.1").is_none());
+        assert!(agent_browser_version_warning("agent-browser dev", "0.45.1").is_none());
+        assert!(agent_browser_version_warning("0.45", "0.45.1").is_none());
+        assert!(agent_browser_version_warning("0.45.1.2", "0.45.1").is_none());
+        let w = agent_browser_version_warning("agent-browser 0.46.0\n", "0.45.1").expect("newer patch/minor must warn");
+        assert!(w.contains("0.46.0") && w.contains("0.45.1"), "{w}");
+        let w = agent_browser_version_warning("1.0.0-beta.1", "0.45.1").expect("newer major must warn");
+        assert!(w.contains("1.0.0-beta.1") && w.contains("0.45.1"), "{w}");
+    }
+
+    #[test]
+    fn herdr_check_includes_version_warning_when_newer_installed() {
+        let check = json!({ "protocol": PROTOCOL, "type": "herdr.check", "capability": "herdr.check", "request": {} });
+        let env = |k: &str| (k == "HC_TERMINAL_ID").then(|| "t3".to_owned());
+        let out = respond_with_version(&check, &env, Some("agent-browser 0.46.0"), |_| Ok(json!({ "browser": "b1", "selection": "tab" })));
+        assert_eq!(out["success"], true);
+        assert!(out["data"]["warning"].as_str().is_some_and(|w| w.contains("0.46.0") && w.contains(TESTED_AGENT_BROWSER)), "{out}");
+
+        let out = respond_with_version(&check, &env, Some("agent-browser 0.46.0"), |_| Err(access_off("b1")));
+        assert_eq!(out["success"], false);
+        assert!(out["error"].as_str().is_some_and(|e| e.starts_with(&access_off("b1")) && e.contains("\nwarning: ") && e.contains("0.46.0")), "{out}");
+
+        let out = respond_with_version(&check, &env, Some("agent-browser 0.45.1"), |_| Ok(json!({ "browser": "b1", "selection": "tab" })));
+        assert!(out["data"].get("warning").is_none(), "{out}");
     }
 
     #[test]

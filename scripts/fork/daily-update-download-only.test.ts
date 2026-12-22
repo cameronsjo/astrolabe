@@ -178,8 +178,9 @@ case "$*" in
   *"actions/runs?head_sha="*) printf '%b\\n' "\${STUB_RUNS:-.github/workflows/ci.yml success\\n.github/workflows/fork-browser.yml success}" ;;
   *) echo "gh stub: unexpected: $*" >&2; exit 3 ;;
 esac`);
+  // STUB_RELAUNCH: something starts Astrolabe again while the new app is copied in.
   stub("ditto", `
-if [ "$1" = -x ]; then mkdir -p "$4" && cd "$4" && unzip -q "$3"; else cp -R "$1" "$2"; fi`);
+if [ "$1" = -x ]; then mkdir -p "$4" && cd "$4" && unzip -q "$3"; else [ -z "\${STUB_RELAUNCH:-}" ] || rm -f "$HOME/quit"; cp -R "$1" "$2"; fi`);
   stub("codesign", `
 echo "codesign $*" >> "$HOME/codesign.log"
 case " $* " in *" --sign "*) exit 0 ;; esac
@@ -231,10 +232,11 @@ case " $* " in *" to quit "*)
   case " $* " in *"ignoring application responses"*) ;; *) sleep 20 ;; esac
   [ -n "\${STUB_NO_QUIT:-}" ] || touch "$HOME/quit" ;;
 esac`);
-  stub("open", `echo "open $*" >> "$HOME/open.log"; echo "token=\${GH_TOKEN:+set} config=\${GH_CONFIG_DIR:-} host=\${GH_HOST:-}" >> "$HOME/open.env"`);
+  // STUB_OPEN_STARTS_RELAY: opening the app starts the relay, as the real app does.
+  stub("open", `echo "open $*" >> "$HOME/open.log"; [ -z "\${STUB_OPEN_STARTS_RELAY:-}" ] || touch "$HOME/relay-up"; echo "token=\${GH_TOKEN:+set} config=\${GH_CONFIG_DIR:-} host=\${GH_HOST:-}" >> "$HOME/open.env"`);
   // FORK(astrolabe): the relay runs while STUB_RELAY_RUNNING is set; file
   // calls every program an arm64 Mach-O unless STUB_FILE says otherwise.
-  stub("pgrep", `[ -n "\${STUB_RELAY_RUNNING:-}" ] && echo 777 && exit 0; exit 1`);
+  stub("pgrep", `{ [ -n "\${STUB_RELAY_RUNNING:-}" ] || [ -e "$HOME/relay-up" ]; } && echo 777 && exit 0; exit 1`);
   stub("file", `echo "\${STUB_FILE:-Mach-O 64-bit executable arm64}"`);
 });
 
@@ -696,6 +698,31 @@ test.skipIf(skip)("no-auto-apply waits for a quit in download-only mode too", ()
 });
 
 // apply in download-only mode: quit, check, reopen.
+test.skipIf(skip)("apply gates the release once: no second gate after the quit (#499)", () => {
+  const r = run(["apply"], { STUB_RUNNING: "1" });
+  expect(r.code).toBe(0);
+  // gate_release starts with the release list.
+  const gates = read(join(home, "gh.log")).split("\n").filter((l) => l.startsWith("gh release list")).length;
+  expect(gates).toBe(1);
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+});
+
+test.skipIf(skip)("apply restarts an Astrolabe started again during the install (#499)", () => {
+  const r = run(["apply"], { STUB_RUNNING: "1", STUB_RELAUNCH: "1" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("started again during the install");
+  expect(notified().split("to quit").length - 1).toBe(2);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+});
+
+test.skipIf(skip)("apply exits 1 when it quit Astrolabe and installed nothing (#499)", () => {
+  mkdirSync(join(daily, "Contents/MacOS"), { recursive: true });
+  const r = run(["apply"], { STUB_RUNNING: "1", STUB_SIGN: "adhoc" });
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("nothing new installed");
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+});
+
 test.skipIf(skip)("apply quits a running Astrolabe, installs the release, and opens it again", () => {
   const r = run(["apply"], { STUB_RUNNING: "1" });
   expect(r.code).toBe(0);
@@ -1187,6 +1214,16 @@ test.skipIf(skip)("an installed relay is kept as .prev when a new one goes in", 
     expect(read(join(bin(), `${b}.prev`))).toBe(`${b} old\n`);
     expect(existsSync(join(bin(), `${b}.next`))).toBe(false);
   }
+});
+
+test.skipIf(skip)("apply updates the relay before reopening the app that starts it", () => {
+  relayRelease();
+  const r = run(["apply"], { STUB_RUNNING: "1", STUB_OPEN_STARTS_RELAY: "1" });
+  expect(r.code).toBe(0);
+  expect(r.out).not.toContain("the relay is running");
+  for (const b of RELAY_BINS) expect(relayText(b)).toBe(`${b} new\n`);
+  expect(read(join(state, "relay-installed")).trim()).toBe(SHA);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
 });
 
 test.skipIf(skip)("a running relay is never replaced; a check after it exits installs it", () => {

@@ -917,7 +917,7 @@ The main ones:
 - Browsers (macOS builds with the `browser` feature; elsewhere a placeholder):
   `browser.open {url, place?, pane?, profile?, chrome?}` (place `"right"` default, `"down"`, `"tab"`;
   chrome `"full"`; `"none"` (chromeless) is refused until a shipped surface needs it, and always with the person profile, and a saved block asking for it opens with full chrome;
-  says `{browser, pane}`), `browser.navigate {browser, url, quiet?}`, `browser.back {browser}`,
+  says `{browser, pane}`), `browser.open_link {url}` (a web link where the person's rules say, a browser pane or their web browser: `browser.links` below), `browser.navigate {browser, url, quiet?}`, `browser.back {browser}`,
   `browser.forward {browser}`, `browser.reload {browser}`, `browser.close {browser}`,
   `browser.open_external {browser?}` (the page in the default web browser; http and https only),
   `browser.copy_url` (the focused browser's whole page address to the clipboard; only from its key, `cmd-shift-c` while a page has the keyboard, or the palette; the control socket and another mod's plain `run()` are refused, a guard against accidents, not against a mod that replaces a shared builtin: `docs/browser-prototype.md`, the copy's R3),
@@ -939,7 +939,12 @@ The main ones:
   blocks third-party trackers via WebKit content rules), and `extensions` (list of
   `{path, native_origin?}` unpacked WebExtension directories loaded on person-profile
   WebKit panes alongside `~/.config/herdr/extensions/*/`), and `clips_folder` (where
-  `browser.markdown` saves pages: absolute or `~/…`, default `~/Documents/Clips`). An agent-profile
+  `browser.markdown` saves pages: absolute or `~/…`, default `~/Documents/Clips`), and `links` (Settings > Browser: where web links from local
+  terminals open: `enabled` (`true` default: links clicked), `programs` (`true` default: links a program opens through
+  `$BROWSER`, which new terminals get; `herdr-app open-url <url>` is what it runs), `inside` and `outside` (lists of `host`,
+  `*.host` or `host/path`; `outside` wins; a list replaces the default one), `other` (`"web"` default or `"astrolabe"`: hosts
+  on neither list), `where` (`"space"` default: the space's open browser, else right of the terminal; `"right"`; `"tab"`)).
+  The astrolabe layout's `link_handlers` name the mod that applies them, `browser-links`; another layout opts in the same way. An agent-profile
   browser needs an id shaped like Herdr's (`b` and 1-9 digits): a layout block with another id
   doesn't open. Only the shape is checked; any such id opens.
   `browser.agent_access {browser, on: false}` turns it off; the control socket and mods
@@ -953,7 +958,7 @@ The main ones:
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name, props?}` (`props` add to its mod.json props; again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}` (open or raise the movable Settings window and optionally select a section)
-  (sections: `look`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
+  (sections: `look`, `machines`, `alerts`, `browser`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do). <!-- FORK(browser-links): browser -->
   `app.check_updates` (check on demand, including when automatic checks are off), `app.download_update` (stage a release reported by `updates().app.available`), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
@@ -1334,8 +1339,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   also keeps the Since you left recap in shared `astrolabe.recap`. Its tabs are the person's
   three questions: Approval, Taste, Hands. It also lists the review items a session raised in
   the folder its terminal's `review_dir` label names (docs/fork/review-items.md in the source):
-  Approve, Resume and Clear write that item's answer file with `reviewAnswer`. Nothing else in
-  it runs or answers an item: a row opens the place where that happens. A script row opens the script
+  Approve, Resume and Clear write that item's answer file with `reviewAnswer`. A desk question
+  opens in its row, and Send, Done and Snooze answer it through `askAnswer`, which no other mod
+  may call. Nothing else in it runs or answers an item: a row opens the place where that happens. A script row opens the script
   detail, which reads the item with `forgectl desk status` and can Skip it on a click; it has
   no Run, and no mod may pass `desk run` to `exec` (forgectl ADR-0016)). Its block copy, the
   sidebar's Asks row, reads no commands.
@@ -1399,9 +1405,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `"cmd-shift-t": "mod.open:parked"` lists parked terminals to give one a pane again; End on the
   selected row (or Backspace), pressed twice, ends it with `terminal.kill`. No keys are bound by default.
 <!-- FORK(tab-batch): moving several tabs at once. -->
-- Move several tabs: in the astrolabe sidebar, ⌘-click rows (⇧-click for a run) and right-click
-  one for Move to new space…, Move to space…, Put away, Dismiss errors or Close (`astrolabe-tab-batch`);
-  each row stands for its whole tab. The picked tab ids are in shared `astrolabe.picked`.
+- Act on tabs from the astrolabe sidebar: right-click a row for Rename, Pin, Pick, Move to new space…,
+  Move to space, Put away, Dismiss errors or Close (`astrolabe-tab-batch`). ⌘-click rows (⇧-click for
+  a run) first to act on several; each row stands for its whole tab. The picked tab ids are in shared
+  `astrolabe.picked`. `astrolabe-agents.rename:<tab id>` edits a tab's name in its row.
 <!-- FORK(astrolabe-capture): the Capture box, in one block. -->
 - Capture a thought: `mod.open:astrolabe-capture` (`cmd-shift-k` on macOS, `ctrl-shift-i`
   elsewhere, in a new or unedited `keys.json`; also in the palette) opens a box that files one

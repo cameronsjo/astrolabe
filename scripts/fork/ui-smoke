@@ -63,6 +63,15 @@ for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
   printf 'export const retries = 2;\nexport const timeoutMs = 8000;\nexport const backoff = "linear";\n' >config.js
   printf '# Retry plan\n\n## Goal\n\nRetry a failed token refresh once.\n\n## Steps\n\n1. Add a retry count.\n2. Back off between tries.\n\n## Open questions\n\n- Should a 401 retry?\n' >plan.md
 )
+# Docs with long names for the Doc pane, newest first in this order (the picker sorts by time).
+docs=$user/Projects/alpha/docs long=review_notes_3b7d20c4-8e15-4f6a-a2d9-6c01e5f8b394.md
+mkdir -p "$docs"
+printf '# Review notes\n\nWhat the review found, in the order it matters. The `withRetry` helper is right about counts and wrong about time, so a slow server still gets three calls at once.\n\n## Findings\n\n| Where | What | Severity |\n|---|---|---|\n| `retry.js` | No wait between tries | High |\n| `config.js` | The timeout is longer than the caller waits | Medium |\n\n## Fix\n\n```js\nconst wait = Math.min(1000 * 2 ** attempt, 8000) + Math.random() * 250; // spread retries so callers do not line up\n```\n\n- [x] Count tries\n- [ ] Wait between tries\n\n> A retry with no wait is a second outage.\n' >"$docs/$long"
+i=0
+for doc in "$long" 2026-12-07-retry-plan-review.md ideas.md release-notes-draft-for-the-next-version.md session-tokens.md; do
+  [[ -e $docs/$doc ]] || printf '# %s\n\nA short note.\n' "${doc%.md}" >"$docs/$doc"
+  touch -d "-$((++i)) minutes" "$docs/$doc"
+done
 # The sandbox puts $root/bin first on the window's PATH.
 cp "$fixtures/forgectl" "$root/bin/"
 for agent in claude codex pi; do cp "$fixtures/fake-agent" "$root/bin/$agent"; done
@@ -175,18 +184,44 @@ step sidebar-by-project - click 181 65
 step sidebar-folded-project - click 242 103                                    # alpha's chevron: what a folded project says
 "$sandbox" click 242 103 >/dev/null 2>&1 || true
 # FORK(tab-batch): ⇧-click two rows (login fix's tab, then release notes: the run between), right-click
-# for the picks' menu, Enter for its Move dialog. A plain click on beta's row clears the picks.
+# for the picks' menu, its third item for the Move dialog. A plain click on beta's row clears the picks.
+# Then beta's lone agent: its tab's menu, the list of spaces in it, and Rename in the row.
 "$sandbox" hold Shift_L >/dev/null 2>&1 || true
 "$sandbox" click 140 129 >/dev/null 2>&1 || true
 step sidebar-picked - click 140 217
 "$sandbox" release Shift_L >/dev/null 2>&1 || true
+"$sandbox" click 230 65 >/dev/null 2>&1 || true
+step picked-by-state                                                           # boxes, Pick all on each heading, the strip
+"$sandbox" click 181 65 >/dev/null 2>&1 || true
 step picks-menu - click 140 217 3
+for k in Down Down; do "$sandbox" key "$k" >/dev/null 2>&1 || true; done
 step move-tabs - key Return
 close_overlays
 "$sandbox" click 140 277 >/dev/null 2>&1 || true
+sleep 1
+step tab-menu - click 140 277 3
+for k in Down Down Down Down; do "$sandbox" key "$k" >/dev/null 2>&1 || true; done
+step tab-menu-spaces - key Return
+"$sandbox" key Left >/dev/null 2>&1 || true
+for k in Up Up Up Up; do "$sandbox" key "$k" >/dev/null 2>&1 || true; done
+step rename-row - key Return
+"$sandbox" type "api reference" >/dev/null 2>&1 || true
+step renamed-row - key Return
+setup tab.rename '{"name":"api docs"}'
 step home astrolabe-projects.home                                              # the home view with the agents above (the next split lets go)
-step doc-pane pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$beta/plan.md\"")"   # 7
+step doc-pane pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$docs/$long\"")"   # 7, narrow
 setup pane.close
+# Wide, with more tabs than the row holds, in Split: + lists the folder's docs, and each pick opens a tab.
+setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/$long\"}}"
+sleep "$settle"
+for at in "521 207" "723 241" "815 275" "1017 309"; do  # the + button's x after each tab, the doc's row
+  "$sandbox" click "${at% *}" 97 >/dev/null 2>&1 || true
+  sleep 1
+  "$sandbox" click 600 "${at#* }" >/dev/null 2>&1 || true
+  sleep 1
+done
+step doc-tabs - click 1232 97
+setup tab.close
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
 # A click on the added line opens a note on it; what is typed ends up in its card under the diff.
 "$sandbox" click 1140 271 >/dev/null 2>&1 || true
@@ -204,6 +239,28 @@ step asks-panel                                                                #
 step approve-card - click 337 255                                              # 3
 "$sandbox" key Escape >/dev/null 2>&1 || true                                   # the card is not an overlay
 close_overlays
+close_overlays
+# The script detail, opened as a person does: Read and run on the panel's Script row. The stand-in
+# forgectl answers as this file says: a script, a forgectl too old to send it, or a missing item.
+for script in ok:script-detail old:script-old-forgectl gone:script-gone; do
+  echo "${script%%:*}" >"$root/bin/forgectl-mode"
+  sleep 1  # the panel ignores an open within 400 ms of its last close (REOPEN_MS)
+  setup astrolabe-asks.open
+  sleep "$settle"
+  step "${script#*:}" - click 829 550
+  close_overlays
+done
+rm -f "$root/bin/forgectl-mode"
+# FORK(ask-answer): Answer on the Question row opens it in place with the box focused; typing and Enter
+# sends it through the app, which the stand-in forgectl writes down.
+sleep 1
+setup astrolabe-asks.open
+sleep "$settle"
+step question-open - click 843 619
+step question-typed - type "cut it from next"
+step question-answered - key Return
+[[ $(cat "$root/bin/forgectl-answer" 2>/dev/null) == "desk respond --via app --json -- ask-0000000a reply cut it from next" ]] \
+  || { failed=$((failed + 1)); printf 'check question-answered\tfailed\t\n' >>"$out/steps.tsv"; echo "the answer never reached forgectl: $(cat "$root/bin/forgectl-answer" 2>/dev/null)" >&2; }
 close_overlays
 # Review items (docs/fork/review-items.md): a stand-in in beta names a folder of items, and the
 # panel lists them under Approval, Taste and Hands, a blocking plan on top.
@@ -227,6 +284,8 @@ close_overlays
 for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"extra $i\"]}"; done
 step tab-overflow
 step settings app.settings
+# FORK(browser-links): Settings > Browser, where web links from terminals open.
+step settings-browser app.settings '{"section":"browser"}'
 # Settings is a window, which a bare overlay.close leaves open; it covered later shots.
 app "do" overlay.close '{"id":"settings"}' >/dev/null 2>&1 || true
 close_overlays
