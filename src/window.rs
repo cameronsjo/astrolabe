@@ -3634,7 +3634,7 @@ impl AppWindow {
         if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") || fork_browser::structural(name) || matches!(name, "session.flip" | "session.start") { // FORK(browser, astrolabe-session)
             let node = ["id", "space", "space_id", "pane"].into_iter().find_map(|k| Self::arg(&args, k)); // FORK(astrolabe-session): space_id for session.start
             let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id)))
-                .or_else(|| if matches!(name, "tab.new" | "pane.split" | "terminal.keep" | "browser.open" | "terminal.open") {
+                .or_else(|| if matches!(name, "tab.new" | "pane.split" | "terminal.keep" | "browser.open") {
                     self.caller_pane.as_deref().and_then(|id| self.model.space_of(id)) // FORK(caller)
                 } else {
                     None
@@ -3711,7 +3711,9 @@ impl AppWindow {
                         let title = Self::arg(args, "name")
                             .or_else(|| argv.as_ref()?.first().map(|p| p.rsplit('/').next().unwrap_or(p)))
                             .unwrap_or("shell").to_owned();
-                        self.prepare_tab(None, &title, folder, argv, None, true, window)?
+                        // FORK(caller): don't yank focus out of another space when opening a tab in the caller's space.
+                        let focus = !(self.caller_pane.is_some() && self.default_placement_space().as_deref() != self.model.active.as_deref());
+                        self.prepare_tab(None, &title, folder, argv, None, focus, window)?
                     }
                 }
             }
@@ -11844,6 +11846,7 @@ export default class Picker extends View { render() { return div().child("picker
             view.update_in(cx, |this, _, _| {
                 if place == "tab" {
                     assert_eq!(r["space"], "s_a");
+                    assert_eq!(this.model.active.as_deref(), Some("s_b"), "terminal.open tab must not yank focus out of space B");
                 } else {
                     let new_pane = r["pane"].as_str().unwrap();
                     assert_eq!(this.model.space_of(new_pane).map(|s| s.id.as_str()), Some("s_a"));

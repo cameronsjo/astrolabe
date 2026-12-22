@@ -177,7 +177,12 @@ pub fn resolve_output_path(raw: Option<&str>, to: Target, home: &Path) -> Result
         return Err("browser.markdown: path must be a .md or .markdown file, not bare \"~\"".to_owned());
     }
     let (expanded, rel_check) = match raw.strip_prefix("~/") {
-        Some(rest) if !rest.is_empty() => (home.join(rest), Path::new(rest)),
+        Some(rest) if !rest.is_empty() => {
+            if rest.starts_with('/') || rest.starts_with('\\') || Path::new(rest).is_absolute() {
+                return Err(format!("browser.markdown: path {raw:?} must not start with an absolute path after ~/"));
+            }
+            (home.join(rest), Path::new(rest))
+        }
         Some(_) => return Err("browser.markdown: path after ~/ must not be empty".to_owned()),
         None => (PathBuf::from(raw), Path::new(raw)),
     };
@@ -203,7 +208,9 @@ pub fn resolve_output_path(raw: Option<&str>, to: Target, home: &Path) -> Result
 }
 
 /// Writes `text` to the explicit file `path`, creating parent directories (`0o700` on unix),
-/// refusing symlinks and existing files (`create_new(true)`, `O_NOFOLLOW`, `0o600` on unix).
+/// refusing final-component symlinks (`symlink_metadata` + `O_NOFOLLOW` on unix) and existing files
+/// (`create_new(true)`, `0o600` on unix). System-prefix symlinked ancestors such as macOS
+/// `/tmp` -> `/private/tmp` are intentionally allowed.
 pub fn save_at(path: &Path, text: &str) -> Result<PathBuf, String> {
     use std::io::Write as _;
     let parent = path
@@ -227,7 +234,11 @@ pub fn save_at(path: &Path, text: &str) -> Result<PathBuf, String> {
         Err(e) => return Err(format!("couldn't check {}: {e}", path.display())),
     }
     let mut f = file.open(path).map_err(|e| format!("couldn't write {}: {e}", path.display()))?;
-    f.write_all(text.as_bytes()).map_err(|e| format!("couldn't write {}: {e}", path.display()))?;
+    if let Err(e) = f.write_all(text.as_bytes()) {
+        drop(f);
+        let _ = std::fs::remove_file(path);
+        return Err(format!("couldn't write {}: {e}", path.display()));
+    }
     Ok(path.to_path_buf())
 }
 
@@ -541,6 +552,7 @@ mod tests {
         assert!(resolve_output_path(Some("relative.md"), Target::File, home).is_err());
         assert!(resolve_output_path(Some("~"), Target::File, home).is_err());
         assert!(resolve_output_path(Some("~/"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("~//tmp/out.md"), Target::File, home).is_err());
         assert!(resolve_output_path(Some("/tmp/../out.md"), Target::File, home).is_err());
         assert!(resolve_output_path(Some("~/../out.md"), Target::File, home).is_err());
         assert!(resolve_output_path(Some("/tmp/out.txt"), Target::File, home).is_err());

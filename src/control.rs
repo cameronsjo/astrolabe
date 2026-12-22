@@ -23,9 +23,9 @@ fn reply_timeout(cmd: &Value) -> Duration {
             // Two folders, each with a possible shell fallback, at up to 10s per call.
             return Duration::from_secs(45);
         }
-        // FORK(browser): wait for browser.markdown's converter to finish and report its saved path.
+        // FORK(browser): wait for browser.markdown's converter (MARKDOWN_WAIT = 30s) to finish and report its saved path.
         if action == "browser.markdown" {
-            return Duration::from_secs(20);
+            return Duration::from_secs(35);
         }
     }
     Duration::from_secs(5)
@@ -55,7 +55,8 @@ fn caller_info() -> Option<Value> {
         let mut stdin = child.stdin.take()?;
         let stdout = child.stdout.take()?;
         let (tx, rx) = std::sync::mpsc::channel();
-        let reader = std::thread::spawn(move || {
+        // Detach the reader so a stalled grandchild holding stdout can never hang `herdr-app do`.
+        std::thread::spawn(move || {
             let mut line = String::new();
             let _ = BufReader::new(stdout).read_line(&mut line);
             let _ = tx.send(line);
@@ -68,9 +69,6 @@ fn caller_info() -> Option<Value> {
             None
         };
         drop(stdin);
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = reader.join();
         let hello: Value = serde_json::from_str(line.as_deref()?).ok()?;
         let core = core_id_from_hello(&hello)?;
         Some(json!({ "terminal": terminal, "core": core }))
@@ -80,10 +78,11 @@ fn caller_info() -> Option<Value> {
     result
 }
 
-// FORK(feedback): handle --help/-h and refuse flag-like feedback messages.
+// FORK(feedback): handle --help/-h and refuse flag-like or blank feedback messages.
 fn parse_feedback_args(rest: &[String]) -> Result<Option<&str>, &'static str> {
     match rest {
         [flag] if flag == "--help" || flag == "-h" => Ok(None),
+        [msg] if msg.trim().is_empty() => Err("usage: herdr-app feedback \"<message>\""),
         [msg] if msg.starts_with('-') => Err("feedback message must not start with '-': pass a plain message string"),
         [msg] => Ok(Some(msg.as_str())),
         _ => Err("usage: herdr-app feedback \"<message>\""),
@@ -313,6 +312,8 @@ mod tests {
         assert_eq!(parse_feedback_args(&s(&["-h"])), Ok(None));
         assert!(parse_feedback_args(&s(&["-x"])).is_err());
         assert!(parse_feedback_args(&s(&["--flag"])).is_err());
+        assert!(parse_feedback_args(&s(&[""])).is_err());
+        assert!(parse_feedback_args(&s(&["   "])).is_err());
         assert!(parse_feedback_args(&s(&[])).is_err());
         assert!(parse_feedback_args(&s(&["one", "two"])).is_err());
         assert_eq!(parse_feedback_args(&s(&["something broke"])), Ok(Some("something broke")));
