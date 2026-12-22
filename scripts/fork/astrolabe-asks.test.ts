@@ -604,6 +604,23 @@ test("review items: off the astrolabe layout the agents needs-you pane lists the
   expect(F.reviewGroup()).toBeNull();
 });
 
+test("astrolabe-asks: each poll publishes the count and every listed row, a failed one from the rows it kept", async () => {
+  const kept: Record<string, any> = {};
+  let answered: unknown = { code: 0, stdout: "" };
+  const { Asks } = await load("astrolabe-asks", ["Asks"], {
+    ...R, layout: () => ({ id: "root", children: [] }), window: () => ({ visible: true }), exec: async () => answered,
+    shared: (k: string) => kept[k], setShared: (k: string, v: unknown) => { kept[k] = v; },
+  });
+  const c = new Asks();
+  const at = new Date().toISOString();
+  answered = { code: 0, stdout: answer([pr(1, { at }), desk(2, { at }), { key: key(3), kind: "ask", text: "x", bucket: "now", at }]) };
+  await c.poll(true);
+  expect(kept["astrolabe.asks"]).toMatchObject({ count: 1, listed: 3, failure: null });
+  answered = { code: 1, stdout: "" };
+  await c.poll(true);
+  expect(kept["astrolabe.asks"]).toMatchObject({ count: 1, listed: 3, sources: null, failure: "it exited 1" });
+});
+
 test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait, never 'Nothing needs you' under a count", async () => {
   const runs: unknown[] = [];
   const toasts: unknown[] = [];

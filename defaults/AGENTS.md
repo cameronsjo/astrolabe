@@ -1287,8 +1287,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `astrolabe-needs-you.oldest-ask`, in the palette as "Astrolabe: Jump to the oldest ask"
   and on `cmd-shift-j` (macOS) / `ctrl-shift-j` in a new `keys.json` or one still unedited
   since a release (`src/keys.rs` upgrades only those), opens the Asks panel (or, on a layout
-  without the Asks row, the needs-you pane) while a relay approval waits, else focuses
-  the blocked agent waiting longest, or toasts "Nothing needs you."; it only moves focus and
+  without the Asks row, the needs-you pane) while a relay approval or a blocking review item waits,
+  else focuses the blocked agent waiting longest, else opens it when it lists anything, or toasts
+  "Nothing needs you."; it only moves focus and
   approves nothing, but on a terminal showing a permission prompt the next Enter answers that
   prompt), `outside-agents` (see below), `astrolabe-cost` (cost and limits, below),
   and `astrolabe-projects` (reads `<app home>/astrolabe/projects.json`, the projects the
