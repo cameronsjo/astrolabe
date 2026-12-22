@@ -521,11 +521,53 @@ fn prepare_holder_socket(sock_path: &Path) -> std::io::Result<()> {
                 ));
             }
             match std::os::unix::net::UnixStream::connect(sock_path) {
-                Ok(_) => {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::AddrInUse,
-                        format!("holder socket already live: {}", sock_path.display()),
-                    ));
+                Ok(mut stream) => {
+                    use std::io::{BufRead, BufReader, Write};
+                    use std::time::Duration;
+                    // On macOS, a dropped listener fd briefly inherited across a concurrent fork
+                    // can still accept connect() until exec closes it; confirm a live peer answers
+                    // status (and fail closed on foreign UID or timeout).
+                    verify_same_uid(&stream)?;
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+                    let dead = match stream.write_all(b"{\"op\":\"status\"}\n") {
+                        Ok(()) => {
+                            let mut line = String::new();
+                            match BufReader::new(stream).read_line(&mut line) {
+                                Ok(0) => true,
+                                Ok(_) => false,
+                                Err(e)
+                                    if matches!(
+                                        e.kind(),
+                                        std::io::ErrorKind::UnexpectedEof
+                                            | std::io::ErrorKind::ConnectionReset
+                                            | std::io::ErrorKind::BrokenPipe
+                                    ) =>
+                                {
+                                    true
+                                }
+                                Err(_) => false,
+                            }
+                        }
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::BrokenPipe
+                                    | std::io::ErrorKind::ConnectionReset
+                            ) =>
+                        {
+                            true
+                        }
+                        Err(_) => false,
+                    };
+                    if dead {
+                        let _ = fs::remove_file(sock_path);
+                    } else {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::AddrInUse,
+                            format!("holder socket already live: {}", sock_path.display()),
+                        ));
+                    }
                 }
                 Err(e)
                     if matches!(
