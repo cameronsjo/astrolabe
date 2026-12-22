@@ -105,6 +105,27 @@ async fn start_relay(dir: &Path, child: Child) -> Net {
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
 
     let me = std::env::current_exe().unwrap().canonicalize().unwrap();
+    // Respawn re-checks `check_folder` (shared `/tmp` with mode 1777 fails its ancestor check),
+    // so give the relay a private working folder under `CARGO_TARGET_TMPDIR` when needed.
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    let cwd_base = if astrolabe_relay::start_policy::check_private_dir(&std::env::temp_dir(), euid)
+        .is_ok()
+    {
+        std::env::temp_dir()
+    } else {
+        let b = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        fs::set_permissions(&b, fs::Permissions::from_mode(0o700)).unwrap();
+        b
+    };
+    let cwd_dir = cwd_base.join(format!(
+        "astro-net-cwd-{}-{}",
+        std::process::id(),
+        dir.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = fs::remove_dir_all(&cwd_dir);
+    fs::create_dir_all(&cwd_dir).unwrap();
+    let cwd_dir = cwd_dir.canonicalize().unwrap();
     let handles = relay::start(RelayConfig {
         state_dir: dir.to_path_buf(),
         port: 0,
@@ -115,8 +136,8 @@ async fn start_relay(dir: &Path, child: Child) -> Net {
             claude: wrapper,
             claude_config_dir: None,
         },
-        default_cwd: dir.to_path_buf(),
-        allowed_roots: Vec::new(),
+        default_cwd: cwd_dir.clone(),
+        allowed_roots: vec![cwd_dir],
         spawn_approval_ticker: true,
         warm_pi_pool: false,
         bind_session_sock: false,
@@ -860,6 +881,27 @@ async fn a_gone_connector_with_a_live_childs_pid_is_not_attributed() {
             Some("pi-a".to_string())
         );
     }
+    net.finish().await;
+}
+
+/// `operator.sock` closes a connection that sends no request line by its deadline, so an
+/// idle same-user connection cannot be held open.
+#[tokio::test]
+async fn an_operator_connection_that_sends_nothing_is_closed_at_the_deadline() {
+    let net = Net::new("opdeadline", Child::default()).await;
+    net.state.lock().unwrap().operator_request_deadline = Duration::from_millis(200);
+    let stream = UnixStream::connect(&net.op_sock).await.unwrap();
+    let (read, _write) = stream.into_split();
+    // Hold the write half open and send nothing: the relay closes the connection itself.
+    let mut out = String::new();
+    let n = tokio::time::timeout(
+        Duration::from_secs(3),
+        BufReader::new(read).read_line(&mut out),
+    )
+    .await
+    .expect("the relay held a silent operator connection past its request deadline")
+    .unwrap();
+    assert_eq!(n, 0, "closed with no reply: {out}");
     net.finish().await;
 }
 

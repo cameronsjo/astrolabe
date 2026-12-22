@@ -95,7 +95,7 @@ impl Entry {
     /// (`public_title`), whether agent access is on or off: this json can't
     /// tell a mod from the CLI, and an attached agent reads the page's url
     /// over CDP (CAM-2398).
-    pub fn json(&self, focused: bool) -> Value {
+    pub fn json_with_visible(&self, focused: bool, visible: bool) -> Value {
         let (url, title) = (super::public_url(&self.page.url), super::public_title_after(&self.page.title, &self.page.url, &self.prev_url));
         json!({
             "browser": self.browser, "url": url, "title": title, "profile": if self.agent_profile { "agent" } else { "person" },
@@ -103,8 +103,13 @@ impl Entry {
             "last_agent": self.last_agent,
             "loading": self.page.loading, "can_go_back": self.page.can_go_back, "can_go_forward": self.page.can_go_forward,
             "space": self.space, "pane": self.pane, "agent_access": self.agent_access, "focused": focused,
+            "visible": visible,
             "zoom": super::emulate::shown(self.page.zoom), "viewport": self.page.viewport.as_ref().map(super::emulate::Viewport::json),
         })
+    }
+
+    pub fn json(&self, focused: bool) -> Value {
+        self.json_with_visible(focused, true)
     }
 }
 
@@ -392,6 +397,17 @@ mod tests {
         let e = r.get("b1").unwrap().json(false);
         assert_eq!(e["zoom"], 67);
         assert_eq!(e["viewport"], serde_json::json!({ "width": 390, "height": 844, "mobile": true, "preset": "phone" }));
+    }
+
+    #[test]
+    fn ls_reports_visible_state() {
+        let mut r = Registry::default();
+        r.reconcile(&[block("b1", "https://a/", "p1", Some("sp1"))]);
+        let entry = r.get("b1").unwrap();
+        assert_eq!(entry.json(false)["visible"], true);
+        assert_eq!(entry.json_with_visible(false, true)["visible"], true);
+        assert_eq!(entry.json_with_visible(true, false)["visible"], false);
+        assert_eq!(entry.json_with_visible(true, false)["focused"], true);
     }
 
     #[test]

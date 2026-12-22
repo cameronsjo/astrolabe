@@ -216,6 +216,44 @@ pub fn set_access(browser: &str, on: bool) {
     }
 }
 
+/// Sorted list of browser ids with an active agent token, connection, or access switch.
+#[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
+pub fn active_agent_browsers() -> Vec<String> {
+    let h = hub();
+    let mut all = h.tokens.browsers();
+    all.extend(h.conns.keys().cloned());
+    all.extend(h.access_on.iter().cloned());
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// Verifies an optional caller-supplied provider epoch against the running process.
+/// Returns an explicit actionable restart/reattach error on mismatch.
+#[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
+pub fn check_provider_epoch(
+    browser: Option<&str>,
+    expected_pid: Option<u32>,
+    expected_started_at_ms: Option<u64>,
+) -> Result<(), String> {
+    if expected_pid.is_none() && expected_started_at_ms.is_none() {
+        return Ok(());
+    }
+    let pid = std::process::id();
+    let started_at_ms = super::persist::process_started_at_ms();
+    let pid_ok = expected_pid.is_none_or(|p| p == pid);
+    let ts_ok = expected_started_at_ms.is_none_or(|t| t == started_at_ms);
+    if pid_ok && ts_ok {
+        return Ok(());
+    }
+    let prev = super::persist::ProviderEpoch {
+        pid: expected_pid.unwrap_or(0),
+        started_at_ms: expected_started_at_ms.unwrap_or(0),
+        active_agent_browsers: Vec::new(),
+    };
+    Err(super::persist::restarted_message(browser, &prev))
+}
+
 /// `browser` closed: its token and connection end. True when access was
 /// on or something was live (the caller logs the off).
 pub fn close(browser: &str) -> bool {
@@ -772,5 +810,19 @@ mod tests {
         assert!(!connected("t-flood"), "the queue grew past its limit");
         assert_eq!(resets("t-flood"), 1);
         assert_eq!(connect(&url).err(), Some(403));
+    }
+
+    #[test]
+    fn provider_epoch_check_rejects_stale_handles_with_actionable_error() {
+        let pid = std::process::id();
+        let started = super::super::persist::process_started_at_ms();
+        assert!(check_provider_epoch(Some("b1"), None, None).is_ok());
+        assert!(check_provider_epoch(Some("b1"), Some(pid), Some(started)).is_ok());
+
+        let err_pid = check_provider_epoch(Some("b1"), Some(pid.wrapping_add(1)), Some(started)).unwrap_err();
+        assert!(err_pid.contains("Astrolabe restarted") && err_pid.contains("reattach") && err_pid.contains("b1"), "{err_pid}");
+
+        let err_ts = check_provider_epoch(Some("b2"), Some(pid), Some(started.wrapping_add(1))).unwrap_err();
+        assert!(err_ts.contains("Astrolabe restarted") && err_ts.contains("reattach") && err_ts.contains("b2"), "{err_ts}");
     }
 }

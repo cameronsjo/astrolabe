@@ -397,6 +397,26 @@ async fn send_interrupt_permission_mode_and_claude_resume_handoff_work_end_to_en
     ];
     let (wrapper, stdin_log, argv_log) = write_fake_wrapper(&dir, &frames);
 
+    let cwd_dir = {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        let base = if astrolabe_relay::start_policy::check_private_dir(
+            &std::env::temp_dir(),
+            euid,
+        )
+        .is_ok()
+        {
+            std::env::temp_dir()
+        } else {
+            let b = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+            fs::set_permissions(&b, fs::Permissions::from_mode(0o700)).unwrap();
+            b
+        };
+        let p = base.join(format!("astro-ss-cwd-live-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p.canonicalize().unwrap()
+    };
     let handles = relay::start(RelayConfig {
         state_dir: dir.clone(),
         port: 0,
@@ -406,8 +426,8 @@ async fn send_interrupt_permission_mode_and_claude_resume_handoff_work_end_to_en
             claude: wrapper,
             ..HarnessBins::default()
         },
-        default_cwd: dir.clone(),
-        allowed_roots: vec![dir.clone()],
+        default_cwd: cwd_dir.clone(),
+        allowed_roots: vec![cwd_dir],
         spawn_approval_ticker: false,
         warm_pi_pool: false,
         bind_session_sock: true,
@@ -630,6 +650,26 @@ async fn pi_terminal_to_ui_handoff_backfills_new_jsonl_turns_over_session_sock()
     }
     let initial_len = fs::metadata(&session_file).unwrap().len();
 
+    let cwd_dir = {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        let base = if astrolabe_relay::start_policy::check_private_dir(
+            &std::env::temp_dir(),
+            euid,
+        )
+        .is_ok()
+        {
+            std::env::temp_dir()
+        } else {
+            let b = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+            fs::set_permissions(&b, fs::Permissions::from_mode(0o700)).unwrap();
+            b
+        };
+        let p = base.join(format!("astro-ss-cwd-bf-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p.canonicalize().unwrap()
+    };
     let (wrapper, _stdin_log, _argv_log) = write_fake_wrapper(&dir, &[]);
     let handles = relay::start(RelayConfig {
         state_dir: dir.clone(),
@@ -640,8 +680,8 @@ async fn pi_terminal_to_ui_handoff_backfills_new_jsonl_turns_over_session_sock()
             pi: wrapper,
             ..HarnessBins::default()
         },
-        default_cwd: dir.clone(),
-        allowed_roots: vec![dir.clone()],
+        default_cwd: cwd_dir.clone(),
+        allowed_roots: vec![cwd_dir.clone()],
         spawn_approval_ticker: false,
         warm_pi_pool: false,
         bind_session_sock: true,
@@ -653,7 +693,7 @@ async fn pi_terminal_to_ui_handoff_backfills_new_jsonl_turns_over_session_sock()
         let mut st = handles.state.lock().unwrap();
         st.sessions.register(TrackedSession {
             session_file: Some(session_file.clone()),
-            ..TrackedSession::new("pi-bf", HarnessKind::Pi, dir.clone())
+            ..TrackedSession::new("pi-bf", HarnessKind::Pi, cwd_dir)
         });
     }
 

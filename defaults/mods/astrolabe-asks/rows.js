@@ -136,12 +136,12 @@ export function toAsk(row) {
     const from = clean(row.worker, 40);
     return { ...base, label: "Script", title: scriptName(row.tag), detail: `${from ? `from ${from}` : clean(row.text, 80) || "staged"} · runs in the desk`, worker: from, open: { kind: "script", name: row.tag } };
   }
-  // A desk ask is answered in the desk dashboard: its text is whatever the asker wrote, and
+  // A desk ask is answered in `forgectl desk ui`: its text is whatever the asker wrote, and
   // forgectl's pane for it is the asker's claim, so it never moves focus (a focused permission
-  // prompt takes the next Enter). The row opens the desk, as a staged script's does.
+  // prompt takes the next Enter). The row opens that screen in a tab.
   if (row.kind === "ask") {
     const bucket = clean(row.bucket, 12);
-    return { ...base, label: "Question", title: clean(row.text, 120) || "An ask", detail: `${bucket ? `${bucket} · ` : ""}answer in the desk`, open: { kind: "desk" } };
+    return { ...base, label: "Question", title: clean(row.text, 120) || "An ask", detail: `${bucket ? `${bucket} · ` : ""}answer in the desk`, open: { kind: "desk", asks: true } };
   }
   // drain: forgectl's text is fixed, so nothing a process wrote reaches it. Held launches are
   // released from the desk too.
@@ -229,15 +229,17 @@ export function rowVerb(row) {
 // The desk dashboard in a new terminal tab: where a staged script is run, by the person, in a
 // terminal (forgectl ADR-0016). Fixed argv; nothing from the item reaches it.
 export const DESK_TAB = { name: "Desk", argv: ["forgectl", "desk"] };
+// Questions are answered in `desk ui`: the dashboard above lists scripts only, never an ask.
+export const ASKS_TAB = { name: "Desk asks", argv: ["forgectl", "desk", "ui"] };
 
 // tab.new's args for the desk tab, in a space on this computer (the desk lives where forgectl
 // was read): the active space when it is local, else the first local one; null with none.
 // A tab.new with no space would follow the active space, which can be another machine's.
-export function deskTab(spaces) {
+export function deskTab(spaces, tab = DESK_TAB) {
   const list = Array.isArray(spaces) ? spaces : [];
   const local = (s) => s && typeof s.id === "string" && s.machine == null;
   const space = list.find((s) => local(s) && s.active) ?? list.find(local);
-  return space ? { ...DESK_TAB, space: space.id } : null;
+  return space ? { ...tab, space: space.id } : null;
 }
 
 // The "N more" row's words for the rows past the first few: "6 more: 2 PRs, 2 scripts".
@@ -381,8 +383,34 @@ export function visible(text, max = 20000, oneLine = false) {
   return chars.length > max ? chars.slice(0, max - 1).join("") + "…" : shown;
 }
 
+// Why a `forgectl desk` call failed, in words a person can act on. With --json forgectl prints
+// {"error","code"} on stderr; an older one, or a crash, prints plain text. Cleaned to one line.
+export function forgectlError(r) {
+  const raw = String(r?.stderr ?? "");
+  let said = null;
+  try { said = JSON.parse(raw)?.error; } catch { said = null; }
+  return clean(typeof said === "string" ? said : raw, 240);
+}
+
+// forgectl 0.72 and older have no `desk status --script`: the call exits 2 on the unknown flag, so
+// the detail reads the item again without it and draws all but the script.
+export function noScriptFlag(r) {
+  return r?.code !== 0 && /unknown flag: --script\b/.test(forgectlError(r));
+}
+
+// The detail's failure, as { title, said, desk }: what happened, forgectl's own words, and whether
+// opening the desk could help. `r`: exec's result, or null when forgectl did not start or answer.
+export function readFailure(r) {
+  if (!r) return { title: "forgectl did not answer.", said: "It isn't installed where Astrolabe looks, or it took too long.", desk: false };
+  if (r.code === 0) return { title: "Astrolabe could not read forgectl's answer.", said: "The two may be different versions. The desk reads the script itself.", desk: true };
+  const said = forgectlError(r);
+  if (/\bno item named\b/.test(said)) return { title: "This script is no longer on the desk.", said, desk: true };
+  return { title: "forgectl could not read this script.", said: said || `It exited ${Number(r.code)} and said nothing.`, desk: true };
+}
+
 // `forgectl desk status NAME --json --script` as the detail draws it, or null when it is not
-// one item. `worker`: the attention row's worker, a label only.
+// one item. `worker`: the attention row's worker, a label only. `partial`: the answer has no
+// `script` key at all, as an older forgectl's (noScriptFlag) doesn't.
 export function scriptView(detail, worker, name = detail?.item?.name) {
   const item = detail?.item;
   if (!item || typeof item !== "object" || !DESK_NAME.test(String(item.name ?? "")) || item.name !== name) return null;
@@ -398,7 +426,9 @@ export function scriptView(detail, worker, name = detail?.item?.name) {
     name: item.name,
     title: scriptName(item.name),
     state: clean(item.state, 20),
-    pending: item.state === "pending",
+    // forgectl's word for an item in pending/ that can be run or skipped now (desk.StateWaiting).
+    pending: item.state === "waiting",
+    partial: !Object.hasOwn(detail, "script"),
     who: clean(worker, 60),
     folder: visible(staged.folder, 300, true),
     terminal: PANE.test(String(staged.terminal ?? "")) ? staged.terminal : null,

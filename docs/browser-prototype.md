@@ -127,7 +127,8 @@ CEF, `webkit.rs` for WebKit. On WebKit:
   (0.30 MB gzipped). The `.app` is 62 MB either way, against 387 MB for CEF.
   WebKit is part of macOS, so Herdr ships, signs and patches no engine, and
   none of CEF's app-class hook, message pump or helper apps.
-- **Agents.** agent-browser 0.39.1 speaks CDP, and WebKit doesn't, so
+- **Agents.** agent-browser 0.39.1–0.45.1 speaks CDP (including
+  `DOM.getContentQuads` and `DOM.getNodeForLocation`), and WebKit doesn't, so
   `src/browser/translate.rs` maps the CDP calls agent-browser makes onto
   WKWebView's own calls. Methods outside its table are refused. The demo
   ran end to end inside Herdr with trusted (`isTrusted`) input: snapshot,
@@ -349,7 +350,8 @@ Smaller ones are in [browser-dev.md](browser-dev.md#known-gaps).
 ## Try it
 
 Needs macOS on Apple silicon, `cmake` and `ninja`, and for the agent part
-`agent-browser` (tested with 0.39.1). Steps: [Try it](browser-dev.md#try-it)
+`agent-browser` (tested with 0.39.1–0.45.1; `agent-browser plugin run herdr herdr.check`
+warns if a newer version is installed). Steps: [Try it](browser-dev.md#try-it)
 and [Agents drive a page](browser-dev.md#agents-drive-a-page-agent-access)
 in `docs/browser-dev.md`; show it on `just browser-dev --release`. The
 WebKit engine needs no CEF download: `scripts/browser-dev-run --webkit`

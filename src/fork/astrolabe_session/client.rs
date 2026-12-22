@@ -416,6 +416,20 @@ fn greet(
     }
 }
 
+/// Computes exponential reconnect backoff (200 ms .. 5 s) with deterministic jitter
+/// up to ±25% so multiple session panes never thunder-herd a restarting relay.
+#[cfg(unix)]
+fn jittered_backoff(attempt: u32, seed: u64) -> std::time::Duration {
+    let base_ms = (200u64 << attempt.min(5)).min(5000);
+    let span = (base_ms / 2).max(1);
+    let mixed = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(u64::from(attempt).wrapping_mul(1442695040888963407));
+    let offset = mixed % span;
+    let ms = base_ms.saturating_sub(span / 2).saturating_add(offset).max(50).min(5000);
+    std::time::Duration::from_millis(ms)
+}
+
 #[cfg(unix)]
 fn run_reader_loop(
     session_id: String,
@@ -439,7 +453,14 @@ fn run_reader_loop(
 
     let last_seq = AtomicU64::new(0);
     let mut attempt: u32 = 0;
-    let backoff = |attempt: u32| Duration::from_millis((200u64 << attempt.min(5)).min(5000));
+    let jitter_seed = {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64)
+            .unwrap_or(0);
+        nanos ^ (std::process::id() as u64)
+    };
+    let backoff = |attempt: u32| jittered_backoff(attempt, jitter_seed);
 
     while !is_shutdown(&stream_state) {
         match UnixStream::connect(&sock) {
@@ -723,6 +744,18 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&path);
         path
+    }
+
+    #[test]
+    fn jittered_backoff_stays_bounded_and_varies_with_seed() {
+        for attempt in 0..10 {
+            let d = jittered_backoff(attempt, 42);
+            assert!(d >= Duration::from_millis(50) && d <= Duration::from_millis(5000));
+        }
+        let samples: std::collections::HashSet<_> = (0..16)
+            .map(|seed| jittered_backoff(2, seed))
+            .collect();
+        assert!(samples.len() > 1, "expected jitter variation across seeds");
     }
 
     #[test]

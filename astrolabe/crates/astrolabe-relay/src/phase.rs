@@ -138,6 +138,30 @@ mod tests {
     }
 
     #[test]
+    fn spawned_moves_to_idle_only_from_starting() {
+        let ev = Observed::Spawned {
+            after_handoff: false,
+        };
+        assert_eq!(next_state(S::Starting, ev), S::Idle);
+        for other in [S::Working, S::Blocked, S::Done, S::Exited] {
+            assert_eq!(
+                next_state(other, ev),
+                other,
+                "Spawned must not overwrite {other:?}"
+            );
+        }
+        assert_eq!(
+            next_state(
+                S::Exited,
+                Observed::Spawned {
+                    after_handoff: true
+                }
+            ),
+            S::Idle
+        );
+    }
+
+    #[test]
     fn a_prompt_marks_working_unless_exited_or_waiting() {
         for from in ALL {
             for bits in 0..8 {
