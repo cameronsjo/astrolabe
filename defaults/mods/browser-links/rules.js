@@ -15,9 +15,10 @@ export const DEFAULTS = {
 
 const WEB = /^https?:\/\/([^/?#]+)([^?#]*)/i;
 // Parsers disagree on a backslash (`https://a.test\@b.test` is a.test to a browser and b.test to
-// macOS), and an escaped or non-ASCII host is spelled another way once loaded.
+// macOS) and on a port that isn't a number (`http://b.test:x.localhost`), and an escaped or non-ASCII
+// host is spelled another way once loaded.
 const UNCLEAR = /[\s\\\x00-\x1f\x7f]/;
-const UNCLEAR_HOST = /[^\x21-\x7e]|%/;
+const CLEAR_HOST = /^(?:\[[0-9a-f:.]+\]|[!-$&-9;-Z^-~]+)$/;
 
 function hostOf(authority) {
   const host = authority.slice(authority.lastIndexOf("@") + 1).toLowerCase();
@@ -25,14 +26,18 @@ function hostOf(authority) {
   return bare.replace(/\.$/, "");
 }
 
-// `/a/../login` and `/%2e/login` load `/login`.
+// Many servers read `/a/../login`, `//login` and `/%6cogin` as `/login`.
 function plainPath(path) {
   const out = [];
-  for (const part of path.replace(/%2e/gi, ".").split("/")) {
-    if (part === "..") out.length > 1 && out.pop();
-    else if (part !== ".") out.push(part);
+  const plain = path.replace(/%[2-7][0-9a-f]/gi, (code) => {
+    const char = String.fromCharCode(parseInt(code.slice(1), 16));
+    return /[\w.~-]/.test(char) ? char : code;
+  });
+  for (const part of plain.split("/")) {
+    if (part === "..") out.pop();
+    else if (part && part !== ".") out.push(part);
   }
-  return out.join("/");
+  return `/${out.join("/")}`;
 }
 
 /** `{ host, path }` of an http(s) url, or null when it isn't one or its host isn't clear. */
@@ -40,7 +45,7 @@ export function parts(url) {
   if (typeof url !== "string" || UNCLEAR.test(url)) return null;
   const m = WEB.exec(url);
   const host = m && hostOf(m[1]);
-  return host && !UNCLEAR_HOST.test(host) ? { host, path: plainPath(m[2]) } : null;
+  return host && CLEAR_HOST.test(host) ? { host, path: plainPath(m[2]) } : null;
 }
 
 /** What a person typed as a list entry (`host`, `*.host`, `host/path`, or a whole url), or null. */
@@ -53,13 +58,14 @@ export function entry(text) {
   return (wild ? "*." : "") + p.host + p.path.replace(/\/+$/, "");
 }
 
-/** `*.host` covers the host itself and everything under it; `host/path` covers that path and below. */
+/** `*.host` covers the host itself and everything under it; `host/path` covers that path and below, in any case. */
 export function matches(rule, { host, path }) {
   const slash = rule.indexOf("/");
   const name = slash < 0 ? rule : rule.slice(0, slash);
-  const under = slash < 0 ? "" : rule.slice(slash);
+  const under = slash < 0 ? "" : rule.slice(slash).toLowerCase();
+  const at = path.toLowerCase();
   const hostOk = name.startsWith("*.") ? host === name.slice(2) || host.endsWith(name.slice(1)) : host === name;
-  return hostOk && (!under || path === under || path.startsWith(`${under}/`));
+  return hostOk && (!under || at === under || at.startsWith(`${under}/`));
 }
 
 const list = (value, fallback) => (Array.isArray(value) ? value.map(entry).filter(Boolean) : fallback);

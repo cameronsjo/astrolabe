@@ -25,8 +25,9 @@ export async function handleLink(click) {
   const focus = !link.program || all.some((p) => p.focused && p.pane === source.pane);
   if (links.where === "space") {
     const open = browsers().filter((b) => b.space === source.space && b.pane && b.profile === "person");
-    // Nor does it replace a page in another tab, which the person may be reading.
-    const browser = open.find((b) => tabOf(b.pane) === source.tab) ?? (link.program ? undefined : open[0]);
+    // Nor does it replace a page the person is on, or one in another tab, which they may be reading.
+    const inUse = (pane) => link.program && all.some((p) => p.focused && p.pane === pane);
+    const browser = open.find((b) => tabOf(b.pane) === source.tab && !inUse(b.pane)) ?? (link.program ? undefined : open[0]);
     if (browser) {
       run("browser.navigate", { browser: browser.browser, url: link.url });
       if (focus) run("pane.focus", { pane: browser.pane });

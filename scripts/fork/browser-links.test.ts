@@ -43,10 +43,10 @@ test("default rules: dev servers and GitHub inside, sign-ins and the rest outsid
 test("a url can't pass for another host", () => {
   expect(parts("https://github.com@evil.test/")?.host).toBe("evil.test");
   // Clear to no parser, or spelled another way once loaded: always the web browser.
-  for (const url of ["https://evil.test\\@github.com/", "https://github.com\\@evil.test/", "https://%67ithub.com/", "https://git\u00adhub.com/", "https://github.com/a b"]) {
+  for (const url of ["https://evil.test\\@github.com/", "https://github.com\\@evil.test/", "https://%67ithub.com/", "https://git\u00adhub.com/", "http://evil.test:x.localhost/", "http://evil.test:80.localhost/", "http://[::1]x.localhost/", "https://github.com/a b"]) {
     expect([url, route({ ...defaults, other: "astrolabe" }, url)]).toEqual([url, "web"]);
   }
-  for (const path of ["/./login/x", "/x/../login", "/%2e/login", "/../login", "/a/%2E%2e/login"]) {
+  for (const path of ["/./login/x", "/x/../login", "/%2e/login", "/../login", "/a/%2E%2e/login", "//login", "/%6cogin", "/LOGIN/x"]) {
     expect([path, route(defaults, `https://github.com${path}`)]).toEqual([path, "web"]);
   }
   expect(parts("https://evil.test#@github.com/")?.host).toBe("evil.test");
@@ -129,6 +129,9 @@ test("a program's link never takes the keyboard or the page from where the perso
   // Typing in another pane of the same tab, and reading a page in another tab.
   const beside = [{ pane: "p1", tab: "t1" }, { pane: "p2", tab: "t1", focused: true }];
   expect((await click(link, {}, { panes: beside })).calls).toEqual([["browser.open", { url: dev, place: "right", pane: "p1", focus: false }]]);
+  // The person is on the page beside the terminal.
+  const onPage = [{ pane: "p1", tab: "t1" }, { pane: "p2", tab: "t1", focused: true }];
+  expect((await click(link, {}, { panes: onPage, browsers: [page("b1", "p2")] })).calls).toEqual([["browser.open", { url: dev, place: "right", pane: "p1", focus: false }]]);
   const reading = [{ pane: "p1", tab: "t1" }, { pane: "p9", tab: "t9", focused: true }];
   const browsers = [page("b1", "p9")];
   expect((await click(link, {}, { panes: reading, browsers })).calls.map(([name]) => name)).toEqual(["browser.open"]);
