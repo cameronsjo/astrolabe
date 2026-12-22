@@ -6076,6 +6076,10 @@ test("astrolabe-doc plan: line changes pair removed lines with added ones and co
   const t0 = performance.now();
   expect(lineChanges(long.join("\n"), edited.join("\n")).changes).toBe(4);
   expect(performance.now() - t0).toBeLessThan(1500);
+  // So does one rewritten whole; one where every line repeats is said to be too long.
+  expect(lineChanges(long.join("\n"), long.map((l) => `new ${l}`).join("\n")).changes).toBe(1);
+  const repeats = (n: number) => Array.from({ length: 1000 }, (_, i) => `row ${i % n}`).join("\n");
+  expect(lineChanges(repeats(7), repeats(9)).tooBig).toBe(true);
   // Long same runs fold, keeping one line of context next to a change.
   const rows = lineChanges("1\n2\n3\n4\n5\nx\n6\n7\n8\n9", "1\n2\n3\n4\n5\ny\n6\n7\n8\n9").rows;
   expect(foldSame(rows).map((x: any) => x.kind === "fold" ? `fold ${x.count}` : x.kind)).toEqual(["fold 4", "same", "changed", "same", "fold 3"]);
@@ -6113,8 +6117,9 @@ test("astrolabe-doc plan: the strip names each state, and only an open plan take
   expect(reviewStrip("open", { minutes: 4 })).toEqual({ level: "wait", title: "Waiting for your answer", detail: "4 min" });
   expect([90, 60 * 50].map((minutes) => reviewStrip("open", { minutes }).detail)).toEqual(["1 h", "2 d"]);
   expect(reviewStrip("open", { minutes: 0.2 }).detail).toBe("just now");
-  expect(reviewStrip("open", { version: 2, changes: 3 })).toEqual({ level: "wait", title: "Revised plan · v2", detail: "3 changes since you read v1" });
-  expect(reviewStrip("open", { version: 3, changes: 1 }).detail).toBe("1 change since you read v2");
+  expect(reviewStrip("open", { changes: 3 })).toEqual({ level: "wait", title: "Revised plan", detail: "3 changes since you read it · just now" });
+  expect(reviewStrip("open", { changes: 1, minutes: 3 }).detail).toBe("1 change since you read it · 3 min");
+  expect(reviewStrip("open", { changes: 0 }).detail).toBe("nothing changed since you read it · just now");
   expect(reviewStrip("answered", { notes: 2, choice: "approve" }).title).toBe("Approved · 2 notes");
   expect(reviewStrip("answered", { choice: "feedback" }).title).toBe("Feedback sent");
   expect(reviewStrip("answered").title).toBe("Answered"); // from another pane
@@ -6133,7 +6138,7 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-doc/" + p, import.meta.url), "utf8");
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
-  for (const f of ["main.js", "doc.js", "link.js", "html.js", "plan.js", "review.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "doc.js", "link.js", "html.js", "plan.js", "review.js", "versions.js"]) files[f] = code(await read(f));
   const imports = (src: string) => [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"([^"]+)"/g)].map((m) => [m[2], m[1].split(",").map((x) => x.trim()).filter(Boolean)]);
   expect(imports(files["doc.js"])).toEqual([]);
   expect(imports(files["html.js"])).toEqual([]);
@@ -6144,7 +6149,8 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   const { byteLength } = await planModule();
   for (const s of ["", "plain", "é—“q”", "😀 ok", "\ud83d"]) expect(byteLength(s)).toBe(new TextEncoder().encode(s).length);
   // review.js answers only through reviewAnswer: it runs no command and types into no terminal.
-  expect(Object.fromEntries(imports(files["review.js"])).herdr.sort()).toEqual(["reviewAnswer", "reviewFile", "reviewItems", "terminals"]);
+  expect(Object.fromEntries(imports(files["review.js"])).herdr.sort()).toEqual(["appHome", "readTextFile", "reviewAnswer", "reviewFile", "reviewItems", "terminals", "writeTextFile"]);
+  expect(imports(files["versions.js"])).toEqual([["./plan.js", ["lineChanges"]]]);
   const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
   expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "mermaidSvg", "props", "readTextFile", "run", "settings", "terminals", "theme", "watchFolder", "writeTextFile"]);
   const runs = Object.entries(files).flatMap(([f, s]) => [...s.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => `${f}:${m[1]}`));

@@ -467,7 +467,7 @@ export default class Doc extends View {
     cx.spawn(async (cx) => {
       let text, error = null;
       // A review item's text is read once, with its hash, and holds still while it is answered.
-      try { text = this.review?.holds(file) ? await this.review.read() : await readTextFile(file, { on: this.on }); }
+      try { text = this.review?.holds(file) ? await this.review.read(cx) : await readTextFile(file, { on: this.on }); }
       catch (e) { error = `Cannot read this file: ${e}`; }
       if (read !== this.reads || file !== this.file) return;
       if (!error && text === null) error = "This file is no longer available";
@@ -504,6 +504,8 @@ export default class Doc extends View {
   // The doc's text, and what Read and the outline draw from it.
   // The view comes first: a text is never there to answer over what was drawn before it.
   adopt(text, cx) { if (text !== this.text) this.selection = null; this.preview(text, cx); this.text = text; }
+  // A review item's markdown as Read draws it: no image, and no link into a vault it doesn't have.
+  asDrawn(text) { return forReading(wholeText(text)).text.replace(/!(?=\[)/g, "!\u2060"); }
   preview(text, cx) {
     this.previewed = text;
     if (isEpub(this.file) || isPdf(this.file)) {
@@ -521,7 +523,7 @@ export default class Doc extends View {
     // An untrusted file: a word joiner between every `!` and `[`, so no image is drawn, and its
     // diagrams stay code (a drawn diagram is an image made from the file's text).
     this.view = this.untrusted ? read.text.replace(/!(?=\[)/g, "!\u2060") : withDiagrams(read.text, (source) => this.diagrams.get(key + source));
-    this.heads = outline(this.view);
+    if (!item || this.mode !== "Source") this.heads = outline(this.view); // Source keeps Read's outline
     if (cx && !this.untrusted && this.mode !== "Edit" && this.wantedDiagram(read.text, key) != null) this.drawDiagrams(cx);
   }
 
@@ -670,6 +672,14 @@ export default class Doc extends View {
     return state;
   }
 
+  // Shows another item, already read, in this item's tab: the new plan (review.js showNext).
+  showReview(next, cx) {
+    this.review.stop();
+    this.review = next;
+    next.start(cx);
+    this.show(next.file, cx, "here");
+  }
+
   // Never edited: a book, a PDF, or a review item, whose answer is for the text as raised.
   readOnly() { return isEpub(this.file) || isPdf(this.file) || Boolean(this.review?.holds(this.file)); }
 
@@ -680,6 +690,7 @@ export default class Doc extends View {
     if (!this.modes().includes(mode)) return;
     if (mode === this.mode || (mode === "Split" && !this.splitRoom)) return;
     this.selection = null;
+    if (this.review?.holds(this.file)) this.review.showing = false;
     if (this.dirty) { this.save(cx); this.preview(this.editor.value(), cx); }
     this.mode = mode;
     if (mode !== "Read" && !this.readOnly() && !this.editor && this.text !== null) this.editor = this.makeEditor();
@@ -1403,6 +1414,7 @@ export default class Doc extends View {
     if (this.text === null) return root.child(this.error ? failed() : quiet(div, t, { id: "doc-loading", title: "Loading…" }));
     const mode = this.shownMode();
     const editing = mode !== "Read" && this.editor;
+    const changes = this.review?.holds(this.file) ? this.review.changes(t) : null;
     const body = mode === "Edit" && editing
       ? div().id("doc-edit").flex_1().min_w(0).min_h(0).child(Editor.new(this.editor).size_full())
       : mode === "Split" && editing
@@ -1410,7 +1422,7 @@ export default class Doc extends View {
           .child(div().id("doc-edit").flex_1().min_w(0).h_full().border_r(1).border_color(t.border).child(Editor.new(this.editor).size_full()))
           // A row centers its children: without its own full height the drawing side is 0 px tall.
           .child(this.reader(t).h_full())
-        : this.reader(t);
+        : changes ? this.capped(changes) : this.reader(t);
     const strip = this.review?.holds(this.file) ? this.review.strip(t) : null;
     return root
       .when(Boolean(strip), (el) => el.child(strip))
