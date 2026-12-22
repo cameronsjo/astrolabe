@@ -36,6 +36,7 @@ pub mod review_host;
 pub mod session_timeline;
 pub mod session_timeline_view;
 pub mod spaces;
+pub mod test_pointer; // FORK(test-pointer)
 pub mod tokens;
 pub mod untrusted;
 pub mod update;

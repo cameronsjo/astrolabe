@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # A throwaway Herdr app on its own core, home and display, so changes get tried
-# without touching the real one. The display is a headless Weston with
+# without touching the real one. On Linux the display is a headless Weston with
 # Xwayland: nothing shows on the desktop, frames never stall, and screenshots
 # and fake mouse input stay inside it (no portal prompt, the real pointer
-# never moves).
+# never moves). On macOS no Weston/Xwayland is started and pointer input goes
+# through `herdr-app pointer` (space-independent GPUI events).
 #
 #   scripts/sandbox up            build, start the display, the core and the window
 #   scripts/sandbox restart       rebuild and restart the window (terminals live on)
 #   scripts/sandbox do <action> [json]   / status   drive it (herdr-app do / status)
 #   scripts/sandbox shot [file]   screenshot of the window
+#   scripts/sandbox pointer ...   drive pointer input (test copies only: move, click, drag)
 #   scripts/sandbox move|click|drag|type|key|hold|release ...   fake input (window px, see sandbox-input.py)
 #   scripts/sandbox log           the window's log
 #   scripts/sandbox opened        links the window asked to open (logged, never opened)
@@ -21,6 +23,8 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+is_macos=false
+[[ $(uname -s) == Darwin ]] && is_macos=true
 name=${HERDR_APP_SANDBOX:-sandbox}
 root=/var/tmp/herdr-app-$name
 # A worktree can have the same name as its sandbox. In particular, down
@@ -31,6 +35,7 @@ if [[ -e $root/.git ]]; then
   exit 1
 fi
 bin=${HERDR_APP_BIN:-$here/../target/debug/herdr-app}
+export HERDR_APP_SANDBOX=$name # FORK(test-pointer): gates `herdr-app pointer` in the window process
 export HC_SESSION=herdr-app-$name HERDR_APP_HOME=$root/home
 unset HC_SOCKET HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE # FORK(dev-scratch): hc picks the core to stop from these; a terminal inside Herdr names the real one (CAM-2421)
 # The core's state (machines, terminals) lives and dies with the sandbox:
@@ -40,12 +45,24 @@ export XDG_STATE_HOME=$root/state
 export HERDR_APP_NO_SOUND=1
 
 # The private X display, once started (Weston picks the number).
-if [[ -f $root/display ]]; then export DISPLAY=$(cat "$root/display"); fi
+if [[ -f $root/display ]]; then
+  DISPLAY=$(cat "$root/display")
+  export DISPLAY
+fi
 
-ours() { { tr '\0' '\n' <"/proc/$1/environ"; } 2>/dev/null | grep -qx "HERDR_APP_HOME=$HERDR_APP_HOME"; }
+ours() {
+  if [[ $is_macos == true ]]; then
+    local escaped
+    escaped=$(printf '%s' "$HERDR_APP_HOME" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
+    ps eww -p "$1" -o command= 2>/dev/null | grep -Eq "(^| )HERDR_APP_HOME=$escaped( |$)"
+  else
+    { tr '\0' '\n' <"/proc/$1/environ"; } 2>/dev/null | grep -qx "HERDR_APP_HOME=$HERDR_APP_HOME"
+  fi
+}
 
 start_display() {
   mkdir -p "$root"
+  if [[ $is_macos == true ]]; then return 0; fi # FORK(test-pointer): macOS uses native GPUI pointer/shot without Weston/Xwayland
   if [[ -f $root/xpid ]] && kill -0 "$(cat "$root/xpid")" 2>/dev/null; then return 0; fi
   rm -f "$root/weston.log" "$root/display"
   weston --backend=headless --xwayland --socket="herdr-app-$name" --width=1400 --height=900 \
@@ -86,15 +103,42 @@ start_window() {
     printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>%q\n' "$root/opened" >"$root/bin/$opener"
     chmod +x "$root/bin/$opener"
   done
-  HOME=${HERDR_APP_SANDBOX_USER_HOME:-$HOME} PATH=$root/bin:$PATH WAYLAND_DISPLAY= setsid "$bin" >"$root/app.log" 2>&1 </dev/null &
+  if [[ $is_macos == true ]]; then
+    HOME=${HERDR_APP_SANDBOX_USER_HOME:-$HOME} PATH=$root/bin:$PATH \
+      nohup "$bin" >"$root/app.log" 2>&1 </dev/null &
+  else
+    HOME=${HERDR_APP_SANDBOX_USER_HOME:-$HOME} PATH=$root/bin:$PATH WAYLAND_DISPLAY='' setsid "$bin" >"$root/app.log" 2>&1 </dev/null &
+  fi
   echo $! >"$root/pid"
   for _ in $(seq 100); do
-    "$bin" status >/dev/null 2>&1 && { echo "sandbox $name is up on $DISPLAY (log: $root/app.log)"; return 0; }
+    if "$bin" status >/dev/null 2>&1; then
+      if [[ $is_macos == true ]]; then
+        echo "sandbox $name is up (pointer input via herdr-app pointer; log: $root/app.log)"
+      else
+        echo "sandbox $name is up on $DISPLAY (log: $root/app.log)"
+      fi
+      return 0
+    fi
     ours "$(cat "$root/pid")" || { cat "$root/app.log"; echo "sandbox $name died" >&2; return 1; }
     sleep 0.2
   done
   echo "sandbox $name did not answer; see $root/app.log" >&2
   return 1
+}
+
+macos_pointer() { # FORK(test-pointer)
+  local op=$1; shift
+  case $op in
+    move)
+      if (($# == 4)); then
+        "$bin" pointer move "$1" "$2" >/dev/null
+        exec "$bin" pointer move "$3" "$4"
+      fi
+      exec "$bin" pointer move "$@"
+      ;;
+    click) exec "$bin" pointer click "$@" ;;
+    drag) exec "$bin" pointer drag "$@" ;;
+  esac
 }
 
 input() { uv run -q --with python-xlib python "$here/sandbox-input.py" "$@"; }
@@ -108,14 +152,31 @@ case ${1:-} in
     rm -rf "$root"
     echo "sandbox $name is gone"
     ;;
-  do | status) exec "$bin" "$@" ;;
+  do | status | pointer) exec "$bin" "$@" ;;
   shot)
     out=${2:-$root/shot.png}
-    import -display "$DISPLAY" -window Herdr "$root/full.png"
-    magick "$root/full.png" -resize '1100x>' "$out"
-    echo "$out"
+    if [[ $is_macos == true ]]; then
+      exec "$bin" shot "$out"
+    else
+      import -display "$DISPLAY" -window Herdr "$root/full.png"
+      magick "$root/full.png" -resize '1100x>' "$out"
+      echo "$out"
+    fi
     ;;
-  move | click | drag | type | key | hold | release | sequence) input "$@" ;;
+  move | click | drag)
+    if [[ $is_macos == true ]]; then
+      macos_pointer "$@"
+    else
+      input "$@"
+    fi
+    ;;
+  type | key | hold | release | sequence)
+    if [[ $is_macos == true ]]; then
+      echo "sandbox: '$1' requires Linux Xwayland/XTest (macOS supports move, click, drag via herdr-app pointer)" >&2
+      exit 2
+    fi
+    input "$@"
+    ;;
   log) cat "$root/app.log" ;;
   opened) cat "$root/opened" 2>/dev/null || true ;;
   hc) shift; exec hc "$@" ;;

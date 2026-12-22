@@ -868,6 +868,14 @@ impl AppWindow {
                             let _ = reply.send(body);
                             continue;
                         }
+                        if let Some(pointer) = cmd.get("pointer") { // FORK(test-pointer)
+                            if this.upgrade().is_none() {
+                                break;
+                            }
+                            let body = crate::fork::test_pointer::handle_control(cx.window_handle(), cx, pointer);
+                            let _ = reply.send(body);
+                            continue;
+                        }
                         Request::Control { cmd, reply }
                     }
                     other => other,
