@@ -41,9 +41,12 @@ pub struct TrackedSession {
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Claude Code `--permission-mode` the session was started with.
+    /// Claude Code `--permission-mode` or Codex sandbox mode the session was started with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
+    /// Optional ACP preset name (for `harness: "acp"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     pub state: SessionState,
     /// Claude Code's own session id, from its first `system/init` stream event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,6 +75,7 @@ impl TrackedSession {
             cwd,
             model: None,
             permission_mode: None,
+            preset: None,
             state: SessionState::Starting,
             harness_session_id: None,
             session_file: None,
@@ -154,14 +158,34 @@ fn registry_version(bytes: &[u8]) -> Option<u32> {
 }
 
 /// True for the 8-4-4-4-12 hex form Claude Code uses for its session ids. Nothing else is
-/// recorded as a harness session id or put in a handoff argv, where a value starting with
-/// `-` would be read as a flag.
+/// recorded as a Claude/Pi harness session id or put in a handoff argv, where a value starting
+/// with `-` would be read as a flag.
 pub fn is_uuid(s: &str) -> bool {
     s.len() == 36
         && s.char_indices().all(|(i, c)| match i {
             8 | 13 | 18 | 23 => c == '-',
             _ => c.is_ascii_hexdigit(),
         })
+}
+
+/// Validates a persisted opaque remote session/thread id for ACP and Codex App Server:
+/// 1..=128 ASCII chars from `[A-Za-z0-9._:-]`, no leading `-`, no `..`, no control/bidi/whitespace/slashes.
+pub(crate) fn is_valid_opaque_remote_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && !id.starts_with('-')
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+/// Preserves strict UUID validation for Claude Code and Pi, while accepting validated
+/// opaque remote session/thread IDs for ACP and Codex App Server.
+pub(crate) fn filter_harness_session_id(harness: HarnessKind, id: &str) -> bool {
+    match harness {
+        HarnessKind::ClaudeCode | HarnessKind::Pi => is_uuid(id),
+        HarnessKind::Codex | HarnessKind::Acp => is_valid_opaque_remote_id(id),
+    }
 }
 
 /// How many set-aside names to try before giving up (they carry the time, so two tries
@@ -223,11 +247,19 @@ impl SessionManager {
     ///   rows are kept and the original file is set aside whole;
     /// - set-aside failed: runs read-only, so the file is never overwritten.
     pub fn load(path: PathBuf) -> Self {
-        Self::load_with(path, set_aside)
+        Self::load_with_live(path, &std::collections::HashSet::new())
+    }
+
+    /// Loads the registry from `path`, preserving the state of any `Ui`-mode session whose
+    /// id is in `live_ids` (re-adopted from a live detached holder socket on startup). All
+    /// other loaded sessions (including `Terminal`-mode sessions) are marked `Exited`.
+    pub fn load_with_live(path: PathBuf, live_ids: &std::collections::HashSet<String>) -> Self {
+        Self::load_with(path, live_ids, set_aside)
     }
 
     fn load_with(
         path: PathBuf,
+        live_ids: &std::collections::HashSet<String>,
         set_aside: impl FnOnce(&Path, &[u8]) -> std::io::Result<PathBuf>,
     ) -> Self {
         let mut mgr = Self::default();
@@ -239,7 +271,7 @@ impl SessionManager {
                 return mgr;
             }
             Err(e) => {
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] session registry unreadable; running read-only, the file is left as it is. Path: {}, Error: {e}",
                     path.display()
                 );
@@ -250,7 +282,7 @@ impl SessionManager {
         if let Some(v) = registry_version(&bytes)
             && v != REGISTRY_VERSION
         {
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] session registry has a version this build does not know; running read-only, the file is left as it is. Path: {}, Version: {v}, Known: {REGISTRY_VERSION}",
                 path.display()
             );
@@ -270,14 +302,14 @@ impl SessionManager {
         };
         if let Some(problem) = problem {
             match set_aside(&path, &bytes) {
-                Ok(aside) => eprintln!(
+                Ok(aside) => crate::relay_log!(
                     "[astrolabe-relay] session registry partly unreadable; original set aside, readable rows kept. Path: {}, SetAside: {}, KeptRows: {}, Problem: {problem}",
                     path.display(),
                     aside.display(),
                     sessions.len()
                 ),
                 Err(e) => {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] session registry partly unreadable and could not be set aside; running read-only, the file is left as it is. Path: {}, Error: {e}, Problem: {problem}",
                         path.display()
                     );
@@ -286,7 +318,9 @@ impl SessionManager {
             }
         }
         for mut s in sessions {
-            s.state = next_state(s.state, Observed::Restored);
+            if !(s.mode == SessionMode::Ui && live_ids.contains(&s.session_id)) {
+                s.state = next_state(s.state, Observed::Restored);
+            }
             mgr.sessions.insert(s.session_id.clone(), s);
         }
         if persistent {
@@ -307,7 +341,7 @@ impl SessionManager {
         let Some(writer) = &self.writer else { return };
         match registry_bytes(&self.list()) {
             Ok(bytes) => writer.post(bytes),
-            Err(e) => eprintln!(
+            Err(e) => crate::relay_log!(
                 "[astrolabe-relay] session registry not saved: could not serialize it. Path: {}, Error: {e}",
                 writer.path().display()
             ),
@@ -345,12 +379,14 @@ impl SessionManager {
     }
 
     /// A session id for `harness` that no registered session uses: `cc-<8 hex>` for Claude
-    /// Code (the runtime picks the harness from that prefix), `pi-<8 hex>` for Pi.
+    /// Code, `pi-<8 hex>` for Pi, `cx-<8 hex>` for Codex, `acp-<8 hex>` for ACP.
     pub fn mint_session_id(&self, harness: HarnessKind) -> String {
         use std::hash::{BuildHasher, Hasher};
         let prefix = match harness {
             HarnessKind::ClaudeCode => "cc",
             HarnessKind::Pi => "pi",
+            HarnessKind::Codex => "cx",
+            HarnessKind::Acp => "acp",
         };
         loop {
             let mut h = std::collections::hash_map::RandomState::new().build_hasher();
@@ -406,23 +442,26 @@ impl SessionManager {
         true
     }
 
-    /// Records what the harness said about itself; a field it did not report is kept, and a
-    /// harness session id that is not a UUID is dropped. Saves only when something changed.
-    /// False for an unknown id.
+    /// Records what the harness said about itself; a field it did not report is kept, a
+    /// Claude/Pi harness session id must be a UUID, and a Codex/ACP id must satisfy
+    /// [`is_valid_opaque_remote_id`]. Saves and returns `true` only when something changed
+    /// (returns `false` for an unknown session id or a no-op update).
     pub fn set_identity(&mut self, session_id: &str, id: HarnessIdentity) -> bool {
         let Some(s) = self.sessions.get_mut(session_id) else {
             return false;
         };
         let mut changed = false;
         match id.harness_session_id {
-            Some(hid) if is_uuid(&hid) => {
+            Some(hid) if filter_harness_session_id(s.harness, &hid) => {
                 if s.harness_session_id.as_deref() != Some(hid.as_str()) {
                     s.harness_session_id = Some(hid);
                     changed = true;
                 }
             }
-            Some(hid) => eprintln!(
-                "[astrolabe-relay] harness session id is not a UUID; not recorded. SessionId: {session_id}, HarnessSessionId: {hid:?}"
+            Some(hid) => crate::relay_log!(
+                "[astrolabe-relay] harness session id rejected for {:?}; not recorded. SessionId: {session_id}, HarnessSessionId: {}",
+                s.harness,
+                crate::relay::log_text(&hid)
             ),
             None => {}
         }
@@ -441,7 +480,7 @@ impl SessionManager {
         if changed {
             self.save();
         }
-        true
+        changed
     }
 
     /// Records or clears the transcript byte watermark for terminal-to-UI backfill.
@@ -510,6 +549,13 @@ impl SessionManager {
                     .into());
                 }
                 vec!["claude".into(), "--resume".into(), id.clone()]
+            }
+            HarnessKind::Codex | HarnessKind::Acp => {
+                return Err(format!(
+                    "terminal handoff is not yet supported for {:?}",
+                    sess.harness
+                )
+                .into());
             }
         };
 
@@ -842,7 +888,7 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
         if fs::read(&path).is_ok() {
             // Running as root: mode 000 does not stop reads, so there is nothing to test.
-            eprintln!("skipped: mode 000 file is still readable (running as root?)");
+            crate::relay_log!("skipped: mode 000 file is still readable (running as root?)");
             let _ = fs::remove_dir_all(&dir);
             return;
         }
@@ -882,9 +928,11 @@ mod tests {
         let dir = scratch("aside-fails");
         let path = dir.join("sessions.json");
         fs::write(&path, "{not json").unwrap();
-        let mut mgr = SessionManager::load_with(path.clone(), |_, _| {
-            Err(std::io::Error::other("disk full"))
-        });
+        let mut mgr = SessionManager::load_with(
+            path.clone(),
+            &std::collections::HashSet::new(),
+            |_, _| Err(std::io::Error::other("disk full")),
+        );
         assert!(!mgr.is_persistent());
         mgr.register(TrackedSession::new("pi-1", HarnessKind::Pi, "/w".into()));
         assert_eq!(fs::read_to_string(&path).unwrap(), "{not json");
@@ -981,6 +1029,89 @@ mod tests {
         let err = mgr.handoff_to_terminal("cc-2", "t".into()).unwrap_err();
         assert!(err.message.contains("not a UUID"), "{err}");
         assert_eq!(mgr.get("cc-2").unwrap().mode, SessionMode::Ui);
+    }
+
+    #[test]
+    fn set_identity_accepts_valid_opaque_ids_for_acp_and_codex_only() {
+        let mut mgr = SessionManager::default();
+        mgr.register(TrackedSession::new("acp-1", HarnessKind::Acp, "/w".into()));
+        mgr.register(TrackedSession::new("cx-1", HarnessKind::Codex, "/w".into()));
+        mgr.register(TrackedSession::new("cc-1", HarnessKind::ClaudeCode, "/w".into()));
+        mgr.register(TrackedSession::new("pi-1", HarnessKind::Pi, "/w".into()));
+
+        assert!(!mgr.set_identity(
+            "unknown",
+            HarnessIdentity {
+                harness_session_id: Some("acp-sess-1".into()),
+                ..Default::default()
+            },
+        ));
+        assert!(mgr.set_identity(
+            "acp-1",
+            HarnessIdentity {
+                harness_session_id: Some("acp-sess-1".into()),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(mgr.get("acp-1").unwrap().harness_session_id.as_deref(), Some("acp-sess-1"));
+        assert!(!mgr.set_identity(
+            "acp-1",
+            HarnessIdentity {
+                harness_session_id: Some("acp-sess-1".into()),
+                ..Default::default()
+            },
+        ));
+
+        assert!(mgr.set_identity(
+            "cx-1",
+            HarnessIdentity {
+                harness_session_id: Some("thr_abc-1".into()),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(mgr.get("cx-1").unwrap().harness_session_id.as_deref(), Some("thr_abc-1"));
+
+        for bad in ["../bad", "bad\nid", "\n", "-flag", "a..b"] {
+            crate::logline::capture::start();
+            assert!(!mgr.set_identity(
+                "acp-1",
+                HarnessIdentity {
+                    harness_session_id: Some(bad.into()),
+                    ..Default::default()
+                },
+            ));
+            let logged = crate::logline::capture::take();
+            assert!(
+                logged.iter().all(|l| !l.contains('\n')),
+                "rejected id must be escaped in logs: {logged:?}"
+            );
+            assert!(!mgr.set_identity(
+                "cx-1",
+                HarnessIdentity {
+                    harness_session_id: Some(bad.into()),
+                    ..Default::default()
+                },
+            ));
+        }
+        assert_eq!(mgr.get("acp-1").unwrap().harness_session_id.as_deref(), Some("acp-sess-1"));
+        assert_eq!(mgr.get("cx-1").unwrap().harness_session_id.as_deref(), Some("thr_abc-1"));
+
+        assert!(!mgr.set_identity(
+            "cc-1",
+            HarnessIdentity {
+                harness_session_id: Some("acp-sess-1".into()),
+                ..Default::default()
+            },
+        ));
+        assert!(!mgr.set_identity(
+            "pi-1",
+            HarnessIdentity {
+                harness_session_id: Some("thr_abc-1".into()),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(mgr.get("cc-1").unwrap().harness_session_id, None);
+        assert_eq!(mgr.get("pi-1").unwrap().harness_session_id, None);
     }
 
     #[test]

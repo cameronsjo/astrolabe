@@ -215,7 +215,7 @@ test.skipIf(skip)("zig 0.16.1 on PATH builds for a 0.16.0 pin, with no mise", ()
   expect(r.rc).toBe(0);
 });
 
-test.skipIf(skip)("cargo only in ~/.cargo/bin gets the PATH note and the PATH= hint for just build", () => {
+test.skipIf(skip)("cargo only in ~/.cargo/bin gets the PATH note, fork-build and the PATH= hint for a bare just build", () => {
   rmSync(join(stubs, "cargo"));
   rmSync(join(stubs, "rustup"));
   exe(join(home, ".cargo/bin/cargo"), "exit 0");
@@ -223,6 +223,39 @@ test.skipIf(skip)("cargo only in ~/.cargo/bin gets the PATH note and the PATH= h
   exe(join(stubs, "zig"), `[ "$1" = version ] && echo 0.16.0`);
   const r = run(["--check"]);
   expect(r.out).toContain("is not on this shell's PATH");
-  expect(r.out).toContain(`PATH="${home}/.cargo/bin:$PATH" just build`);
+  expect(r.out).toContain("just fork-build, just fork-test");
+  expect(r.out).toContain(`PATH="${home}/.cargo/bin:$PATH"`);
   expect(r.rc).toBe(0);
+});
+
+// with-toolchain: what `just fork-build` and `just fork-test` run.
+function withToolchain(args: string[], env: Record<string, string> = {}) {
+  copyFileSync(join(HERE, "with-toolchain"), join(repo, "scripts/fork/with-toolchain"));
+  const r = spawnSync(BASH, [join(repo, "scripts/fork/with-toolchain"), ...args], {
+    env: { PATH: `${stubs}:/usr/bin:/bin`, HOME: home, HOMEBREW_PREFIX: join(root, "brew"), ...env }, encoding: "utf8",
+  });
+  return { rc: r.status, out: `${r.stdout}${r.stderr}` };
+}
+
+test.skipIf(skip)("with-toolchain runs the command with cargo's dir on PATH and CI's Zig in ZIG", () => {
+  rmSync(join(stubs, "cargo"));
+  exe(join(home, ".cargo/bin/cargo"), "exit 0");
+  const r = withToolchain(["sh", "-c", 'echo "ZIG=$ZIG"; echo "PATH=$PATH"; exit 7']);
+  expect(r.out).toContain(`ZIG=${miseZig}/bin/zig`);
+  expect(r.out).toContain(`PATH=${home}/.cargo/bin:`);
+  expect(r.rc).toBe(7);
+});
+
+test.skipIf(skip)("with-toolchain exits 2 and runs nothing when no Zig of CI's version exists", () => {
+  rmSync(join(root, "mise"), { recursive: true });
+  const r = withToolchain(["sh", "-c", `echo ran >> "${log}"`]);
+  expect(r.rc).toBe(2);
+  expect(r.out).toContain("run: just bootstrap");
+  expect(readFileSync(log, "utf8")).not.toContain("ran");
+});
+
+test.skipIf(skip)("with-toolchain with no command prints usage and exits 2", () => {
+  const r = withToolchain([]);
+  expect(r.rc).toBe(2);
+  expect(r.out).toContain("usage:");
 });

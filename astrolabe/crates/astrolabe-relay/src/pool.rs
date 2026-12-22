@@ -288,7 +288,7 @@ impl WarmPool {
             }
             Ok(_) => {}
             Err(e) => {
-                eprintln!("[astrolabe-relay] warm pi refill failed: {e}");
+                crate::relay_log!("[astrolabe-relay] warm pi refill failed: {e}");
                 self.note_failure(now);
             }
         }

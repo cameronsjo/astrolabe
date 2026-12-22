@@ -9,18 +9,23 @@ pub enum HarnessKind {
     #[serde(alias = "claude")]
     ClaudeCode,
     Pi,
+    /// Codex App Server (`codex app-server --listen stdio://`).
+    Codex,
+    /// Agent Client Protocol v1 over stdio (`agy`, `gemini`, `claude-agent-acp`, `codex-acp`, `pi-acp`, `opencode`).
+    Acp,
 }
 
 /// The harness an approval item names (`NeedsYouItem::harness`, `approval.resolved`): every
-/// [`HarnessKind`] the relay runs, plus agents that only reach it through `hook.sock`. Kept
-/// apart from [`HarnessKind`] so no session can be started or registered as one of those.
+/// [`HarnessKind`] the relay runs, plus agents that only reach it through `hook.sock`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ApprovalHarness {
     ClaudeCode,
     Pi,
-    /// A Codex CLI `PermissionRequest` hook item (CAM-2611 H6). Never a relay session.
+    /// A Codex App Server or Codex CLI `PermissionRequest` hook item.
     Codex,
+    /// An ACP client session (`session/request_permission`).
+    Acp,
 }
 
 impl From<HarnessKind> for ApprovalHarness {
@@ -28,6 +33,8 @@ impl From<HarnessKind> for ApprovalHarness {
         match h {
             HarnessKind::ClaudeCode => Self::ClaudeCode,
             HarnessKind::Pi => Self::Pi,
+            HarnessKind::Codex => Self::Codex,
+            HarnessKind::Acp => Self::Acp,
         }
     }
 }
@@ -101,6 +108,12 @@ pub struct ApprovalOption {
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ApprovalScope>,
+    /// In `state.json`: the relay answers this option as allow. Set only in the snapshot,
+    /// from the same rule the relay answers with, so a client draws Approve from it instead
+    /// of guessing from `scope` and the kind. Read only when [`StateSnapshot::option_allow`]
+    /// is true; absent means false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -563,7 +576,7 @@ pub struct LoggedEvent {
 pub enum SessionSocketRequest {
     Subscribe {
         session_id: String,
-        #[serde(default)]
+        #[serde(default, alias = "after_seq")]
         last_seq: u64,
     },
     Send {
@@ -760,9 +773,12 @@ pub enum OperatorRequest {
         space: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
-        /// Claude Code `--permission-mode`. Refused for Pi.
+        /// Claude Code `--permission-mode` or Codex sandbox mode (`read-only`, `workspace-write`). Refused for Pi and ACP.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         permission_mode: Option<String>,
+        /// Optional named ACP preset (for `harness: "acp"`, e.g. `agy`, `gemini`, `claude-acp`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset: Option<String>,
         /// Always refused when true: the relay makes no git worktree. A caller that wants one
         /// creates it and passes its folder.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1370,6 +1386,10 @@ pub struct StateSnapshot {
     /// so a client offers a reason field only when this is true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deny_reason: bool,
+    /// This relay marks each option it answers as allow with `allow: true`. An older relay
+    /// lists no flags, so a client falls back to its own rule only when this is false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub option_allow: bool,
 }
 
 #[cfg(test)]
@@ -1417,18 +1437,20 @@ mod tests {
     }
 
     #[test]
-    fn an_item_harness_serializes_as_the_session_harness_and_codex_is_hook_only() {
-        for h in [HarnessKind::ClaudeCode, HarnessKind::Pi] {
+    fn an_item_harness_serializes_as_the_session_harness() {
+        for h in [
+            HarnessKind::ClaudeCode,
+            HarnessKind::Pi,
+            HarnessKind::Codex,
+            HarnessKind::Acp,
+        ] {
             assert_eq!(
                 serde_json::to_value(ApprovalHarness::from(h)).unwrap(),
                 serde_json::to_value(h).unwrap()
             );
         }
-        assert_eq!(
-            serde_json::to_value(ApprovalHarness::Codex).unwrap(),
-            "codex"
-        );
-        assert!(serde_json::from_str::<HarnessKind>("\"codex\"").is_err());
+        assert_eq!(serde_json::to_value(HarnessKind::Codex).unwrap(), "codex");
+        assert_eq!(serde_json::to_value(HarnessKind::Acp).unwrap(), "acp");
         assert_eq!(
             serde_json::from_str::<HookHarness>("\"codex\"").unwrap(),
             HookHarness::Codex
@@ -1538,11 +1560,13 @@ mod tests {
             detail: "npm install".into(),
             options: vec![
                 ApprovalOption {
+                    allow: false,
                     id: "once".into(),
                     label: "Allow once".into(),
                     scope: Some(ApprovalScope::Once),
                 },
                 ApprovalOption {
+                    allow: false,
                     id: "deny".into(),
                     label: "Deny".into(),
                     scope: None,
@@ -1701,9 +1725,17 @@ mod tests {
                 "fixture has no session in state {phase:?}"
             );
         }
-        for harness in [HarnessKind::ClaudeCode, HarnessKind::Pi] {
+        for harness in [
+            HarnessKind::ClaudeCode,
+            HarnessKind::Pi,
+            HarnessKind::Codex,
+            HarnessKind::Acp,
+        ] {
             match harness {
-                HarnessKind::ClaudeCode | HarnessKind::Pi => {}
+                HarnessKind::ClaudeCode
+                | HarnessKind::Pi
+                | HarnessKind::Codex
+                | HarnessKind::Acp => {}
             }
             assert!(
                 entries.iter().any(|e| e.harness == harness),
@@ -1776,6 +1808,17 @@ mod tests {
                 .expect("subscribe parses");
         assert_eq!(
             sub,
+            SessionSocketRequest::Subscribe {
+                session_id: "cc-1".into(),
+                last_seq: 42,
+            }
+        );
+
+        let sub_alias: SessionSocketRequest =
+            serde_json::from_str(r#"{"op":"subscribe","session_id":"cc-1","after_seq":42}"#)
+                .expect("subscribe with after_seq parses");
+        assert_eq!(
+            sub_alias,
             SessionSocketRequest::Subscribe {
                 session_id: "cc-1".into(),
                 last_seq: 42,

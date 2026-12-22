@@ -169,7 +169,11 @@ setup space.new "{\"name\":\"beta\",\"folder\":\"$beta\",\"argv\":[\"pi\",\"@idl
 sleep 2  # the release notes stand-in works 1.5 s before it finishes (fake-agent)
 step busy-day                                                                  # 1
 step sidebar-by-state - click 230 65
+step sidebar-state-folded - click 100 107                                      # the Needs you heading folds its group
+"$sandbox" click 100 107 >/dev/null 2>&1 || true
 step sidebar-by-project - click 181 65
+step sidebar-folded-project - click 242 103                                    # alpha's chevron: what a folded project says
+"$sandbox" click 242 103 >/dev/null 2>&1 || true
 # FORK(tab-batch): ⇧-click two rows (login fix's tab, then release notes: the run between), right-click
 # for the picks' menu, Enter for its Move dialog. A plain click on beta's row clears the picks.
 "$sandbox" hold Shift_L >/dev/null 2>&1 || true
@@ -318,7 +322,14 @@ json.dump({"title": "Model check", "mode": "wait", "decisions": [
         {"id": "first", "label": "Answer A", "content": a},
         {"id": "second", "label": "Answer B", "content": b}]}]}, open(sys.argv[1], "w"))
 PY
+# Closing the first Decisions pane gives the compare card the room it had (narrow: one answer at a
+# time, in tabs); a tab of its own shows the wide layout (side by side).
+setup pane.close
 step decisions-compare pane.split "{\"direction\":\"right\",\"mod\":\"decisions\",\"props\":{\"dir\":\"$compare\",\"run\":\"ui-smoke\"}}"
+setup pane.close
+step decisions-compare-wide tab.new "{\"name\":\"compare\",\"mod\":\"decisions\",\"props\":{\"dir\":\"$compare\",\"run\":\"ui-smoke-wide\"}}"
+# Close it again, so later shots show the tabs they showed before.
+setup tab.close
 
 # A session opened in alpha that says its repo is beta moves into beta's project by itself
 # (auto-sort looks every 2 s). The same title in alpha means it never moved.

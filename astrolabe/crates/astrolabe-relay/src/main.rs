@@ -27,7 +27,7 @@ fn approval_ttl_override() -> Option<Duration> {
     match raw.parse::<u64>() {
         Ok(ms) if ms > 0 => Some(Duration::from_millis(ms)),
         _ => {
-            eprintln!(
+            astrolabe_relay::relay_log!(
                 "[astrolabe-relay] ignoring ASTROLABE_APPROVAL_TTL_MS={raw:?}: expected a positive integer"
             );
             None
@@ -77,7 +77,7 @@ impl Drop for CloseWritersOnDrop {
         if !writer::close_all(&self.0, WRITERS_WAIT) {
             // Keep `relay.lock` held: a writer still running could land over a new relay's
             // files once the lock goes.
-            eprintln!(
+            astrolabe_relay::relay_log!(
                 "[astrolabe-relay] a state file writer did not stop within {} s; exiting with the lock held",
                 WRITERS_WAIT.as_secs()
             );
@@ -117,19 +117,19 @@ async fn wait_for_instance_lock(
     loop {
         if let Some(lock) = acquire_single_instance_lock(dir)? {
             if waited {
-                eprintln!("[astrolabe-relay] the stopping relay let go of relay.lock; starting");
+                astrolabe_relay::relay_log!("[astrolabe-relay] the stopping relay let go of relay.lock; starting");
             }
             return Ok(Some(lock));
         }
         if serving(op_sock) {
-            eprintln!(
+            astrolabe_relay::relay_log!(
                 "[astrolabe-relay] relay already running (lock held on {}); exiting",
                 dir.join("relay.lock").display()
             );
             return Ok(None);
         }
         if Instant::now() >= deadline {
-            eprintln!(
+            astrolabe_relay::relay_log!(
                 "[astrolabe-relay] relay.lock is still held after {} s and nothing answers on {}; exiting. Find the holder with `lsof {}`",
                 wait.as_secs(),
                 op_sock.display(),
@@ -138,7 +138,7 @@ async fn wait_for_instance_lock(
             return Ok(None);
         }
         if !waited {
-            eprintln!(
+            astrolabe_relay::relay_log!(
                 "[astrolabe-relay] relay.lock is held but nothing answers on {}; waiting up to {} s for the stopping relay",
                 op_sock.display(),
                 wait.as_secs()
@@ -153,12 +153,12 @@ async fn wait_for_instance_lock(
 /// connection, fd or memory pressure) backs off briefly and the relay keeps serving.
 async fn accept_failed(socket: &str, err: &std::io::Error) -> bool {
     if relay::accept_error_is_fatal(err) {
-        eprintln!(
+        astrolabe_relay::relay_log!(
             "[astrolabe-relay] accept on {socket} failed fatally; shutting down. Error: {err}"
         );
         return true;
     }
-    eprintln!("[astrolabe-relay] accept on {socket} failed; retrying in 100 ms. Error: {err}");
+    astrolabe_relay::relay_log!("[astrolabe-relay] accept on {socket} failed; retrying in 100 ms. Error: {err}");
     tokio::time::sleep(Duration::from_millis(100)).await;
     false
 }
@@ -205,7 +205,54 @@ enum Cli {
     Run,
     Help,
     Version,
+    Hold {
+        session_id: String,
+        state_dir: PathBuf,
+    },
     Bad,
+}
+
+fn parse_hold_args(args: &[std::ffi::OsString]) -> Cli {
+    let mut session_id: Option<String> = None;
+    let mut state_dir: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let Some(arg) = args[i].to_str() else {
+            return Cli::Bad;
+        };
+        if arg == "--session" {
+            let Some(val) = args.get(i + 1).and_then(|v| v.to_str()) else {
+                return Cli::Bad;
+            };
+            session_id = Some(val.to_string());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--session=") {
+            session_id = Some(val.to_string());
+            i += 1;
+        } else if arg == "--state-dir" {
+            let Some(val) = args.get(i + 1) else {
+                return Cli::Bad;
+            };
+            state_dir = Some(PathBuf::from(val));
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--state-dir=") {
+            state_dir = Some(PathBuf::from(val));
+            i += 1;
+        } else {
+            return Cli::Bad;
+        }
+    }
+    match (session_id, state_dir) {
+        (Some(sid), Some(dir))
+            if relay::is_valid_session_id(&sid) && !dir.as_os_str().is_empty() =>
+        {
+            Cli::Hold {
+                session_id: sid,
+                state_dir: dir,
+            }
+        }
+        _ => Cli::Bad,
+    }
 }
 
 fn parse_cli<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Cli {
@@ -214,13 +261,24 @@ fn parse_cli<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Cli {
         [] => Cli::Run,
         [one] if one == "--help" || one == "-h" => Cli::Help,
         [one] if one == "--version" => Cli::Version,
+        [first, rest @ ..] if first == "__hold" => parse_hold_args(rest),
         _ => Cli::Bad,
     }
+}
+
+#[tokio::main]
+async fn run_hold(session_id: String, state_dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+    astrolabe_relay::holder::run_holder_cli(&session_id, &state_dir).await?;
+    Ok(())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     match parse_cli(std::env::args_os().skip(1)) {
         Cli::Run => run(),
+        Cli::Hold {
+            session_id,
+            state_dir,
+        } => run_hold(session_id, state_dir),
         Cli::Version => {
             println!(
                 "astrolabe-relay {} ({})",
@@ -243,6 +301,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[tokio::main]
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let dir = state_dir();
+    // Signal handlers go in before anything else: a signal that lands while the relay is still
+    // starting (after its sockets exist, before the serve loop) is queued for the loop instead
+    // of killing the process with the default action and leaving stale sockets behind.
+    // A hangup (the terminal that started the relay closed) shuts down cleanly too.
+    let mut sigint = signal(SignalKind::interrupt())?;
+    let mut sigterm = signal(SignalKind::terminate())?;
+    let mut sighup = signal(SignalKind::hangup())?;
+    // First line of every run, before the lock: says which process and build wrote what follows.
+    astrolabe_relay::relay_log!(
+        "[astrolabe-relay] starting. Pid: {}, Version: {} ({}), StateDir: {}",
+        std::process::id(),
+        env!("CARGO_PKG_VERSION"),
+        env!("ASTROLABE_RELAY_REV"),
+        dir.display()
+    );
     fs::create_dir_all(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
 
@@ -281,10 +354,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let l = UnixListener::bind(&hook_sock)?;
         fs::set_permissions(&hook_sock, fs::Permissions::from_mode(0o600))?;
         astrolabe_relay::peer_auth::verify_private_socket(&hook_sock)?;
-        eprintln!("[astrolabe-relay] hook.sock on: {}", hook_sock.display());
+        astrolabe_relay::relay_log!("[astrolabe-relay] hook.sock on: {}", hook_sock.display());
         Some(l)
     } else {
-        eprintln!("[astrolabe-relay] hook.sock off (set ASTROLABE_HOOK_SOCK=1 to serve it)");
+        astrolabe_relay::relay_log!("[astrolabe-relay] hook.sock off (set ASTROLABE_HOOK_SOCK=1 to serve it)");
         None
     };
 
@@ -318,7 +391,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let conns = handles.conns;
     {
         let st = state.lock().unwrap();
-        eprintln!(
+        astrolabe_relay::relay_log!(
             "[astrolabe-relay] approver policy: approve/deny only from {:?}",
             st.approver_policy.allowed_exes()
         );
@@ -354,7 +427,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let http_task = tokio::spawn(async move {
         if let Err(e) = axum::serve(tcp_listener, router).await {
-            eprintln!("[astrolabe-relay] http server error: {e}");
+            astrolabe_relay::relay_log!("[astrolabe-relay] http server error: {e}");
         }
     });
 
@@ -365,7 +438,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    eprintln!(
+    astrolabe_relay::relay_log!(
         "[astrolabe-relay] listening on http://{addr}, {}, {}, and {} (idle_exit={}s)",
         op_sock.display(),
         egress_sock.display(),
@@ -375,22 +448,25 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut idle_tick = tokio::time::interval(Duration::from_secs(30));
     idle_tick.tick().await;
-    let mut sigterm = signal(SignalKind::terminate())?;
 
     // Every way out of this loop falls through to relay::shutdown below, so pending
     // approvals are always resolved (child_exit, deny) and recorded before exit.
     let reason = loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                eprintln!("[astrolabe-relay] shutting down (SIGINT)");
+            _ = sigint.recv() => {
+                astrolabe_relay::relay_log!("[astrolabe-relay] shutting down (SIGINT)");
                 break ExitReason::Signal;
             }
             _ = sigterm.recv() => {
-                eprintln!("[astrolabe-relay] shutting down (SIGTERM)");
+                astrolabe_relay::relay_log!("[astrolabe-relay] shutting down (SIGTERM)");
+                break ExitReason::Signal;
+            }
+            _ = sighup.recv() => {
+                astrolabe_relay::relay_log!("[astrolabe-relay] shutting down (SIGHUP)");
                 break ExitReason::Signal;
             }
             _ = &mut shutdown_rx => {
-                eprintln!("[astrolabe-relay] shutting down (operator stop)");
+                astrolabe_relay::relay_log!("[astrolabe-relay] shutting down (operator stop)");
                 break ExitReason::OperatorStop;
             }
             _ = idle_tick.tick(), if idle_exit_secs > 0 => {
@@ -401,7 +477,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     live == 0 && pending == 0 && st.last_activity.elapsed().as_secs() >= idle_exit_secs
                 };
                 if should_exit {
-                    eprintln!("[astrolabe-relay] idle for {idle_exit_secs}s with 0 live sessions; exiting cleanly");
+                    astrolabe_relay::relay_log!("[astrolabe-relay] idle for {idle_exit_secs}s with 0 live sessions; exiting cleanly");
                     break ExitReason::Idle;
                 }
             }
@@ -418,7 +494,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let st = Arc::clone(&state);
                 conns.spawn(async move {
                     if let Err(e) = relay::handle_operator_conn(stream, st).await {
-                        eprintln!("[astrolabe-relay] operator conn error: {e}");
+                        astrolabe_relay::relay_log!("[astrolabe-relay] operator conn error: {e}");
                     }
                 });
             }
@@ -440,7 +516,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let st = Arc::clone(&state);
                 conns.spawn(async move {
                     if let Err(e) = relay::handle_hook_conn(stream, st).await {
-                        eprintln!("[astrolabe-relay] hook conn error: {e}");
+                        astrolabe_relay::relay_log!("[astrolabe-relay] hook conn error: {e}");
                     }
                 });
             }
@@ -457,7 +533,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let st = Arc::clone(&state);
                 conns.spawn(async move {
                     if let Err(e) = relay::handle_egress_conn(stream, st).await {
-                        eprintln!("[astrolabe-relay] egress conn error: {e}");
+                        astrolabe_relay::relay_log!("[astrolabe-relay] egress conn error: {e}");
                     }
                 });
             }
@@ -482,7 +558,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let killed = relay::shutdown(&state).await;
     if killed > 0 {
-        eprintln!(
+        astrolabe_relay::relay_log!(
             "[astrolabe-relay] terminated {killed} leaf session(s) in {} ms",
             started.elapsed().as_millis()
         );
@@ -516,14 +592,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .await
             .unwrap_or(false);
     if finished.is_ok() && !writers_closed {
-        eprintln!(
+        astrolabe_relay::relay_log!(
             "[astrolabe-relay] a state file writer did not stop within {} s; exiting anyway",
             WRITERS_WAIT.as_secs()
         );
     }
     if finished.is_err() || !writers_closed {
         if finished.is_err() {
-            eprintln!(
+            astrolabe_relay::relay_log!(
                 "[astrolabe-relay] a task did not stop within {} s; exiting anyway",
                 TASKS_WAIT.as_secs()
             );
@@ -532,7 +608,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         // `relay.lock` while the stuck task's thread lives on, and dropping the runtime
         // waits for that thread.
         if let Err(e) = exit_status(&reason) {
-            eprintln!("[astrolabe-relay] {e}");
+            astrolabe_relay::relay_log!("[astrolabe-relay] {e}");
             std::process::exit(1);
         }
         std::process::exit(0);
@@ -566,9 +642,26 @@ mod tests {
             &["--help", "--version"],
             &["--version", "x"],
             &[""],
+            &["__hold"],
+            &["__hold", "--session", "bad id", "--state-dir", "/tmp"],
+            &["__hold", "--session", "cc-1"],
         ] {
             assert_eq!(cli(bad), Cli::Bad, "{bad:?}");
         }
+        assert_eq!(
+            cli(&["__hold", "--session", "cc-1", "--state-dir", "/tmp/st"]),
+            Cli::Hold {
+                session_id: "cc-1".into(),
+                state_dir: PathBuf::from("/tmp/st"),
+            }
+        );
+        assert_eq!(
+            cli(&["__hold", "--session=cc-2", "--state-dir=/tmp/st"]),
+            Cli::Hold {
+                session_id: "cc-2".into(),
+                state_dir: PathBuf::from("/tmp/st"),
+            }
+        );
     }
 
     #[tokio::test]

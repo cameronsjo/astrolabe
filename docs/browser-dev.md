@@ -135,7 +135,9 @@ agents keep running in `herdr-core`. An app that does not quit within 30
 seconds is left alone until the next check. It restarts the app at most once
 per build, so a build it holds back doesn't restart it again. To go back to waiting for you to
 quit it, `touch ~/.local/share/herdr-fork/no-auto-apply`; `status` says which
-is in effect. Download-only mode (below) restarts it the same way.
+is in effect. Download-only mode (below) does the same, except
+that it asks a build's app to quit only once: when the app stays open, it
+notifies you and installs after you quit it.
 
 The agent updates its own copy only from a commit that passed the CI check,
 right after checking it out and before any download or build. So when the
@@ -176,10 +178,10 @@ installed on `spctl`'s notarization result, with a log line saying so (the
 Signing paragraph under § Agents drive a page has the trade-off).
 Anything else is refused, logged, and notified once; a GitHub API that does
 not answer is logged and tried again at the next check. Like the main Mac,
-it installs only while Herdr Browser is not running: quit it and the next
-check installs, let the Mac sit idle and a check restarts it to install
-(`no-auto-apply` turns that off, as above), or run `apply` (below) to quit,
-install and reopen in one step.
+it installs into a running Herdr Browser once the Mac has been idle for 5
+minutes: it quits the app only after the download verified, and only if nobody
+came back meanwhile, then installs and opens it again. `apply` (below) does it
+right away.
 
 It does not update its own script on its own. A newer `daily-update` from a
 release is verified, staged and announced; `bash
@@ -269,10 +271,14 @@ same release choice and checks (tag, downgrade floor, CI) as `check`, without
 downloading; when nothing would install, it says so and leaves Herdr Browser
 alone. Otherwise it asks Herdr Browser to quit (terminals keep running in
 `herdr-core`; the request does not wait for a reply), waits up to 30 seconds
-for it to go (`HERDR_DAILY_QUIT_WAIT=<seconds>` sets another wait), runs
-`check`, and opens Herdr Browser again whether or not `check` installed
-anything. When it does not quit in time (a dialog is open, say), `apply`
-installs nothing and exits 1.
+for it to go (`HERDR_DAILY_QUIT_WAIT=<seconds>` sets another wait), downloads
+and installs the release it chose (no second round of checks, so an agent
+terminal that starts the app again has only the install to fall into),
+updates the relay, and opens Herdr Browser again whether or not the install
+worked. If Herdr Browser was started again during the install, it may be the
+old build, so `apply` quits it once more before opening it. When it does not
+quit in time (a dialog is open, say), `apply` installs nothing and exits 1;
+it also exits 1 when it quit the app and installed nothing.
 
 `daily-update verify <file> <sha>` checks any file against the same pins.
 Remove the agent with `daily-update uninstall`; the Keychain item stays until
@@ -345,6 +351,19 @@ herdr-app do browser.zoom --browser b1 --step in
 herdr-app do browser.viewport --browser b1 --preset phone
 herdr-app do browser.open_external --browser b1
 herdr-app do browser.close --browser b2
+```
+
+An agent's batch run (hundreds of pages) can pass `--quiet true` to
+`browser.markdown`, `browser.devtools` and `browser.navigate` so the actions
+it started don't each post a toast: it skips only the success toast (the
+markdown word count, WebKit's Web Inspector note), and the reply still says
+what happened. Errors, permission dialogs and the agent-access prompt always
+show. `browser.navigate` shows no toast; it takes `quiet` so a loop can pass
+the same flags to every browser command.
+
+```sh
+herdr-app do browser.navigate --browser b1 --url https://example.com/ --quiet true
+herdr-app do browser.markdown --browser b1 --to file --quiet true
 ```
 
 `scripts/browser-test-page.html` has what to try by hand: typing with dead

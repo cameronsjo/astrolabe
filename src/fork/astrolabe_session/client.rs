@@ -416,6 +416,20 @@ fn greet(
     }
 }
 
+/// Computes exponential reconnect backoff (200 ms .. 5 s) with deterministic jitter
+/// up to ±25% so multiple session panes never thunder-herd a restarting relay.
+#[cfg(unix)]
+fn jittered_backoff(attempt: u32, seed: u64) -> std::time::Duration {
+    let base_ms = (200u64 << attempt.min(5)).min(5000);
+    let span = (base_ms / 2).max(1);
+    let mixed = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(u64::from(attempt).wrapping_mul(1442695040888963407));
+    let offset = mixed % span;
+    let ms = base_ms.saturating_sub(span / 2).saturating_add(offset).max(50).min(5000);
+    std::time::Duration::from_millis(ms)
+}
+
 #[cfg(unix)]
 fn run_reader_loop(
     session_id: String,
@@ -439,7 +453,14 @@ fn run_reader_loop(
 
     let last_seq = AtomicU64::new(0);
     let mut attempt: u32 = 0;
-    let backoff = |attempt: u32| Duration::from_millis((200u64 << attempt.min(5)).min(5000));
+    let jitter_seed = {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64)
+            .unwrap_or(0);
+        nanos ^ (std::process::id() as u64)
+    };
+    let backoff = |attempt: u32| jittered_backoff(attempt, jitter_seed);
 
     while !is_shutdown(&stream_state) {
         match UnixStream::connect(&sock) {
@@ -726,6 +747,18 @@ mod tests {
     }
 
     #[test]
+    fn jittered_backoff_stays_bounded_and_varies_with_seed() {
+        for attempt in 0..10 {
+            let d = jittered_backoff(attempt, 42);
+            assert!(d >= Duration::from_millis(50) && d <= Duration::from_millis(5000));
+        }
+        let samples: std::collections::HashSet<_> = (0..16)
+            .map(|seed| jittered_backoff(2, seed))
+            .collect();
+        assert!(samples.len() > 1, "expected jitter variation across seeds");
+    }
+
+    #[test]
     fn session_socket_is_under_accounts_passwd_home() {
         let sock = session_socket_path().unwrap();
         assert!(sock.is_absolute());
@@ -987,6 +1020,99 @@ mod tests {
         });
         assert_eq!(received.len(), MAX_OFFLINE_SENDS, "got {received:?}");
         assert!(received.iter().all(|l| !l.contains("before-stop") && !l.contains("after-cancel")), "got {received:?}");
+    }
+
+    /// A stream slot that is online on `generation`, with the peer end returned
+    /// non-blocking so a test can tell whether anything was written.
+    fn online_state(generation: u64, offline_epoch: u64) -> (Arc<(Mutex<StreamSlot>, Condvar)>, std::os::unix::net::UnixStream) {
+        let (ours, peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let state = Arc::new((
+            Mutex::new(StreamSlot {
+                stream: Some(ours),
+                generation,
+                shutdown: false,
+                offline_sends: 0,
+                offline_epoch,
+            }),
+            Condvar::new(),
+        ));
+        (state, peer)
+    }
+
+    /// What the peer end has received so far, without waiting.
+    fn written(peer: &mut std::os::unix::net::UnixStream) -> String {
+        use std::io::Read;
+        let mut buf = [0u8; 4096];
+        match peer.read(&mut buf) {
+            Ok(n) => String::from_utf8_lossy(&buf[..n]).into_owned(),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => String::new(),
+            Err(e) => panic!("peer read failed: {e}"),
+        }
+    }
+
+    #[test]
+    fn online_stop_discards_a_message_queued_before_it() {
+        // Made online in epoch 0; a Stop since then moved the slot to epoch 1.
+        let (ev_tx, ev_rx) = async_channel::unbounded();
+        let (state, mut peer) = online_state(1, 1);
+        let send = SessionSocketRequest::Send {
+            session_id: "s-on".into(),
+            text: "queued-before-stop".into(),
+            behavior: None,
+            client_id: None,
+        };
+        assert!(write_one(&send, Some(1), 0, &ev_tx, &state));
+        assert_eq!(written(&mut peer), "", "a message from before the Stop was written");
+        assert!(ev_rx.try_recv().is_err(), "a dropped message is not a notice");
+
+        // A message from the current epoch still goes out on the live stream.
+        let after = SessionSocketRequest::Send {
+            session_id: "s-on".into(),
+            text: "after-stop".into(),
+            behavior: None,
+            client_id: None,
+        };
+        assert!(write_one(&after, Some(1), 1, &ev_tx, &state));
+        assert!(written(&mut peer).contains("after-stop"));
+    }
+
+    #[test]
+    fn online_send_through_the_client_counts_as_online_and_stop_bumps_the_epoch() {
+        // SessionClient::send on a live stream: a Stop discards what is waiting
+        // (bumps the epoch) and a Send made online is not counted against the
+        // offline cap.
+        let (state, _peer) = online_state(3, 0);
+        let (cmd_tx, cmd_rx) = async_channel::unbounded();
+        let (_ev_tx, events) = async_channel::unbounded();
+        let client = SessionClient { cmd_tx, events, stream_state: state.clone(), handles: Vec::new() };
+        assert!(client.send(SessionSocketRequest::Send {
+            session_id: "s-on".into(),
+            text: "online".into(),
+            behavior: None,
+            client_id: None,
+        }));
+        assert!(client.send(SessionSocketRequest::Stop { session_id: "s-on".into() }));
+        let guard = state.0.lock().unwrap();
+        assert_eq!(guard.offline_epoch, 1, "a Stop made online must discard waiting messages too");
+        assert_eq!(guard.offline_sends, 0);
+        drop(guard);
+        let first = cmd_rx.try_recv().unwrap();
+        assert_eq!(first.made_on, Some(3));
+        assert_eq!(first.epoch, 0);
+        let stop = cmd_rx.try_recv().unwrap();
+        assert_eq!(stop.made_on, Some(3));
+        assert_eq!(stop.epoch, 1);
+    }
+
+    #[test]
+    fn online_interrupt_from_an_old_connection_is_dropped_without_a_notice() {
+        let (ev_tx, ev_rx) = async_channel::unbounded();
+        let (state, mut peer) = online_state(2, 0);
+        let interrupt = SessionSocketRequest::Interrupt { session_id: "s-on".into(), cancel_queued: false };
+        assert!(write_one(&interrupt, Some(1), 0, &ev_tx, &state));
+        assert_eq!(written(&mut peer), "", "a request from generation 1 went out on generation 2");
+        assert!(ev_rx.try_recv().is_err(), "only a dropped Stop gets a notice");
     }
 
     #[test]
