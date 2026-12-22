@@ -83,7 +83,17 @@ jobs:
         if: always()
         run: |
           f=$RUNNER_TEMP/spike/summary.md
-          [[ ! -f $f ]] || cat "$f" >>"$GITHUB_STEP_SUMMARY"
+          [[ ! -f $f ]] || tee -a "$GITHUB_STEP_SUMMARY" <"$f"
+      - name: Print the pictures (temporary)
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/spike" 2>/dev/null || exit 0
+          for f in *.json; do echo "JSON $f $(tr -d '\n' <"$f")"; done
+          for f in *.png; do
+            sips -Z 1100 -s format jpeg -s formatOptions 50 "$f" --out s.jpg >/dev/null
+            echo "SHOT $f $(base64 <s.jpg | tr -d '\n')"
+          done
+          rm -f s.jpg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

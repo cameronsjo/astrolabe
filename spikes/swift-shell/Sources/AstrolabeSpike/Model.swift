@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import ShellCore
 import SwiftUI
@@ -75,11 +76,11 @@ final class ShellModel: ObservableObject {
 
     /// The relay replaces state.json, so the folder is watched and not the file.
     private func watchState() {
-        let fd = open(stateDir.path, O_EVTONLY)
+        let fd = Darwin.open(stateDir.path, O_EVTONLY)
         guard fd >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
         source.setEventHandler { [weak self] in self?.refreshSessions() }
-        source.setCancelHandler { close(fd) }
+        source.setCancelHandler { Darwin.close(fd) }
         source.resume()
         stateWatch = source
     }
