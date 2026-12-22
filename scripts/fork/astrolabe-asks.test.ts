@@ -300,7 +300,7 @@ test("astrolabe-asks: the astrolabe layout has no Needs you block; the needs-you
 // Script detail (Linear CAM-2361).
 const sha = "a".repeat(64);
 const detail = (extra: Record<string, unknown> = {}, item: Record<string, unknown> = {}) => ({
-  item: { name: "17-rotate-token.sh", state: "pending", sha256: sha, what: "Rotate", why: "The token expires today", ...item },
+  item: { name: "17-rotate-token.sh", state: "waiting", sha256: sha, what: "Rotate", why: "The token expires today", ...item },
   staged: { folder: "/Users/c/src/relay", terminal: "t7", pane: "p3" },
   hash_matches: true, script_sha256: sha, script_utf8: true, script_hidden_runes: 0,
   script: "#!/bin/sh\nset -e\nrotate\n", output: null, ...extra,
@@ -328,6 +328,39 @@ test("astrolabe-asks: the script detail draws the script, the note and the hash 
   expect(R.scriptView(detail({}, { why: "ok\nHash matches" }), "")!.note).toBe("ok\\u{a}Hash matches");
   expect(R.deskName("17-a.sh")).toBe("17-a.sh");
   expect(R.deskName("--help")).toBeNull();
+});
+
+// What forgectl really prints (tests/fixtures/forgectl-desk/README.md), not what a test imagines.
+const deskFile = async (name: string) => await readFile(new URL(`../../tests/fixtures/forgectl-desk/${name}`, import.meta.url), "utf8");
+
+test("astrolabe-asks: a real forgectl answer is a waiting script that can be skipped", async () => {
+  const v = R.scriptView(JSON.parse(await deskFile("status-script.json")), "", "01-s")!;
+  expect(v).toMatchObject({ state: "waiting", pending: true, partial: false, hash: "matches", note: "demo" });
+  expect(v.lines.at(-1)).toEqual({ n: 4, t: "echo hello" });
+  expect(R.skipArgv(v)?.slice(0, 3)).toEqual(["desk", "skip", "01-s"]);
+});
+
+test("astrolabe-asks: a forgectl with no --script still draws the item, and says why the script is missing", async () => {
+  const refused = { code: 2, stdout: "", stderr: await deskFile("no-script-flag-0.72.0.stderr") };
+  expect(R.noScriptFlag(refused)).toBe(true);
+  // Only that flag, only on a failure: any other refusal is shown as it is.
+  expect(R.noScriptFlag({ ...refused, code: 0 })).toBe(false);
+  expect(R.noScriptFlag({ ...refused, stderr: '{"error":"unknown flag: --json"}' })).toBe(false);
+  const v = R.scriptView(JSON.parse(await deskFile("status-0.72.0.json")), "", "01-s")!;
+  expect(v).toMatchObject({ pending: true, partial: true, lines: [], hash: "unknown", output: null });
+  expect(v.sha).toMatch(/^[0-9a-f]{64}$/);
+  expect(R.skipArgv(v)).not.toBeNull();
+});
+
+test("astrolabe-asks: a failed read says what happened in forgectl's own words, never a bare exit code", async () => {
+  const gone = R.readFailure({ code: 1, stdout: "", stderr: await deskFile("no-such-item.stderr") });
+  expect(gone).toMatchObject({ title: "This script is no longer on the desk.", desk: true });
+  expect(gone.said).toContain("no item named 77-nope");
+  expect(R.readFailure({ code: 1, stdout: "", stderr: "panic: boom\n\tat x\u202e" })).toEqual({ title: "forgectl could not read this script.", said: "panic: boom at x", desk: true });
+  expect(R.readFailure({ code: 3, stdout: "", stderr: "" }).said).toBe("It exited 3 and said nothing.");
+  expect(R.readFailure({ code: 0, stdout: "nope", stderr: "" }).desk).toBe(true);
+  // forgectl never started: the desk is the same program, so opening it is not offered.
+  expect(R.readFailure(null).desk).toBe(false);
 });
 
 test("astrolabe-asks: script text shows every hidden character as an escape and keeps its lines", () => {

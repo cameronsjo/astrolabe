@@ -196,6 +196,11 @@ step approve-card - click 337 255                                              #
 "$sandbox" key Escape >/dev/null 2>&1 || true                                   # the card is not an overlay
 close_overlays
 close_overlays
+# The script detail: a script read, one from a forgectl too old to send it, and one that is gone.
+for script in 01-rotate-keys:script-detail 02-old-forgectl:script-old-forgectl 03-gone:script-gone; do
+  step "${script#*:}" mod.open "{\"name\":\"astrolabe-asks\",\"props\":{\"part\":\"script\",\"name\":\"${script%%:*}\"}}"
+  close_overlays
+done
 # Review items (docs/fork/review-items.md): a stand-in in beta names a folder of items, and the
 # panel lists them under Approval, Taste and Hands, a blocking plan on top.
 review=$beta/.review

@@ -23,7 +23,7 @@ import { View, div } from "gpui-kit";
 import { approvalCard } from "herdr-native";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, closeOverlay, exec, layout, nextCommand, notify, openOverlay, panes, props, reviewAnswer, reviewFile, run, settings, setShared, shared, spaces, theme, window } from "herdr";
-import { FIRST_ROWS, chipsShown, rowVerb, deskTab, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine, ageLabel, agentName, clean, reviewRows, openReviews, changedReviews, alwaysListed, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
+import { FIRST_ROWS, chipsShown, rowVerb, deskTab, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine, ageLabel, agentName, clean, reviewRows, openReviews, changedReviews, alwaysListed, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 import { TEXT, RADIUS, rise, riseSoon, lift, sink, liftText, brighten, dimMore } from "./tokens.js";
 
@@ -157,7 +157,7 @@ export default class Asks extends View {
     if (this.role === "script") {
       this.sel = String(props().name ?? "");
       this.view = null;
-      this.why = null; // why the detail could not be read
+      this.why = null; // why the detail could not be read: readFailure's { title, said, desk }
       this.busy = false;
       this.said = null; // what Skip answered
       this.handle = cx.focus_handle();
@@ -333,21 +333,22 @@ export default class Asks extends View {
     // Any mod can open this overlay with any props: only a desk item name reaches forgectl.
     if (!deskName(name)) {
       this.view = null;
-      this.why = "That is not a desk item.";
+      this.why = { title: "That is not a desk item.", said: "", desk: false };
       return;
     }
     const row = this.scripts().find((r) => r.open.name === name);
     try {
-      const r = await exec("forgectl", ["desk", "status", name, "--json", "--script"], { timeout: STATUS_TIMEOUT_MS });
+      let r = await exec("forgectl", ["desk", "status", name, "--json", "--script"], { timeout: STATUS_TIMEOUT_MS });
+      if (noScriptFlag(r)) r = await exec("forgectl", ["desk", "status", name, "--json"], { timeout: STATUS_TIMEOUT_MS });
       if (name !== this.sel) return;
       let parsed = null;
       try { parsed = r.code === 0 ? JSON.parse(r.stdout) : null; } catch { parsed = null; }
       this.view = parsed ? scriptView(parsed, row?.worker, name) : null;
-      this.why = this.view ? null : r.code === 0 ? "forgectl's answer could not be read." : `forgectl exited ${r.code}.`;
+      this.why = this.view ? null : readFailure(r);
     } catch {
       if (name !== this.sel) return;
       this.view = null;
-      this.why = "forgectl is not installed or did not answer.";
+      this.why = readFailure(null);
     }
   }
 
@@ -372,7 +373,7 @@ export default class Asks extends View {
       let said;
       try {
         const r = await exec("forgectl", argv, { timeout: STATUS_TIMEOUT_MS });
-        said = r.code === 0 ? "Skipped. The desk dashboard's u brings it back." : `Skip failed: forgectl exited ${r.code}.`;
+        said = r.code === 0 ? "Skipped. The desk dashboard's u brings it back." : `Skip failed: ${forgectlError(r) || `forgectl exited ${r.code}.`}`;
       } catch {
         said = "Skip failed: forgectl did not answer.";
       }
@@ -411,7 +412,7 @@ export default class Asks extends View {
 
     const body = v_flex().id("script-detail").flex_1().min_w(0).min_h(0).gap(12).pl(24);
     if (!v) {
-      body.child(div().text_color(t.muted).child(this.why ?? "Reading the script…"));
+      body.child(this.why ? this.failure(t, this.why) : div().text_color(t.muted).child("Reading the script…"));
     } else {
       const ask = askTarget(v, agents());
       const canSkip = Boolean(skipArgv(v)) && !this.busy;
@@ -419,35 +420,32 @@ export default class Asks extends View {
         .child(h_flex().items_center().gap(8)
           .child(div().flex_1().min_w(0).text_size(TEXT.title).font_semibold().truncate().child(v.title))
           .child(this.button(t, "script-close", "Close", () => this.closePanel())))
-        .child(div().text_size(TEXT.meta).text_color(t.muted).child(`${v.who ? `Staged by ${v.who} · ` : ""}from ${v.folder || "an unknown folder"} (as the stager reported) · runs in your home folder`))
+        .when(!v.partial, (el) => el.child(div().text_size(TEXT.meta).text_color(t.muted).child(`${v.who ? `Staged by ${v.who} · ` : ""}from ${v.folder || "an unknown folder"} (as the stager reported) · runs in your home folder`)))
         // What finishing looks like, in one line: the ask is done once the script is run or skipped.
         .when(v.pending, (el) => el.child(div().id("script-next").text_color(t.foreground).child("To finish: read it, then run it in the desk, or skip it.")))
-        .child(v_flex().id("script-hash").flex_none().gap(2).p(12).rounded(RADIUS.card).bg(t.canvas)
+        // An older forgectl can't send the script: say so and what to do, not a hash warning.
+        .when(v.partial, (el) => el.child(v_flex().id("script-partial").flex_none().gap(4).p(12).rounded(RADIUS.card).bg(t.canvas)
+          .child(div().font_medium().child("Your forgectl is too old to show the script here"))
+          .child(div().text_color(t.muted).child("Open the desk to read it and run it. A newer forgectl shows it in this window."))
+          .when(Boolean(v.sha), (box) => box.child(div().font_family(mono).text_size(TEXT.mono).text_color(t.dim).child(`sha256 ${v.sha}`)))))
+        .when(!v.partial, (el) => el.child(v_flex().id("script-hash").flex_none().gap(2).p(12).rounded(RADIUS.card).bg(t.canvas)
           .when(v.hash !== "matches" || v.hidden, (el) => el.border_1().border_color(t.ansi1 ?? t.border))
           .child(div().text_color(v.hash === "matches" ? t.foreground : t.ansi1 ?? t.foreground).child(
             v.hash === "matches" ? "Hash matches the one recorded when it was queued"
               : v.hash === "changed" ? "This script changed after it was staged. It can't be run. Ask for it to be staged again."
               : "The hash could not be checked."))
           .when(Boolean(v.sha), (el) => el.child(div().font_family(mono).text_size(TEXT.mono).text_color(t.dim).child(`sha256 ${v.sha}`)))
-          .when(v.hidden, (el) => el.child(div().text_color(t.ansi1 ?? t.foreground).child("It holds characters that don't show. Read it on the desk dashboard before you run it."))))
+          .when(v.hidden, (el) => el.child(div().text_color(t.ansi1 ?? t.foreground).child("It holds characters that don't show. Read it on the desk dashboard before you run it.")))))
         .when(Boolean(v.note), (el) => el.child(div().id("script-note").flex_none().max_h(96).p(12).rounded(RADIUS.card).bg(t.canvas).text_size(TEXT.body).overflow_y_scrollbar().child(v.note)))
-        .child(v_flex().id("script-lines").flex_1().min_h(0).p(12).rounded(RADIUS.card).bg(t.canvas)
+        .when(!v.partial, (el) => el.child(v_flex().id("script-lines").flex_1().min_h(0).p(12).rounded(RADIUS.card).bg(t.canvas)
           .font_family(mono).text_size(TEXT.mono).overflow_y_scrollbar()
           .children(v.lines.map((l) => h_flex().gap(12).items_start()
             .child(div().w(32).flex_none().text_color(t.dim).child(String(l.n)))
             .child(div().flex_1().min_w(0).child(l.t || " "))))
-          .when(v.more > 0, (el) => el.child(div().pt(8).text_color(t.dim).child(`${v.more} more lines: read them on the desk dashboard.`))))
+          .when(v.more > 0, (el) => el.child(div().pt(8).text_color(t.dim).child(`${v.more} more lines: read them on the desk dashboard.`)))))
         .when(!v.pending, (el) => el.child(div().text_color(t.muted).child(`It is ${v.state || "not waiting"} now.`)))
         .child(h_flex().flex_none().gap(8).items_center()
-          // Run happens in the desk dashboard, in a terminal tab the person drives; this only opens it.
-          .child(v.pending && deskTab(spaces()) ? this.button(t, "script-desk", "Open the desk", () => {
-              // Again at the click: the active space may have changed since the draw.
-              const args = deskTab(spaces());
-              if (!args) return;
-              this.closePanel();
-              run("tab.new", args);
-            })
-            : this.quiet(t, "script-desk", "Open the desk", v.pending ? "Open a space on this computer first: the desk runs here." : "Only a waiting script is run from the desk."))
+          .child(v.pending ? this.deskButton(t) : this.quiet(t, "script-desk", "Open the desk", "Only a waiting script is run from the desk."))
           .child(canSkip ? this.button(t, "script-skip", "Skip", (_e, cx) => this.skip(cx)) : this.quiet(t, "script-skip", "Skip", "Only a waiting script can be skipped."))
           .child(ask ? this.button(t, "script-ask", `Ask ${ask.name || "its agent"} about it`, () => {
               // Again at the click: an agent that turned blocked since the draw takes no focus.
@@ -466,7 +464,10 @@ export default class Asks extends View {
           .child(div().child(v.output))));
     }
 
-    return h_flex().id("asks-script").track_focus(this.handle).w(SCRIPT_W).h(PANEL_H).p(24)
+    // As tall as its body, up to PANEL_H: only a drawn script needs the full height. h_flex centers
+    // its children, which left a short message floating halfway down an empty window.
+    const full = Boolean(v) && !v.partial;
+    return h_flex().id("asks-script").track_focus(this.handle).w(SCRIPT_W).max_h(PANEL_H).when(full, (el) => el.h(PANEL_H)).items_stretch().p(24)
       .bg(t.popover).border_1().border_color(ring(t)).rounded(RADIUS.card).shadow_md()
       .text_size(TEXT.body).text_color(t.foreground)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -478,6 +479,34 @@ export default class Asks extends View {
       })
       .child(side)
       .child(body);
+  }
+
+  // A read that failed: what happened, forgectl's own words, and what to press next.
+  failure(t, why) {
+    return v_flex().id("script-failure").flex_1().min_w(0).gap(12)
+      .child(h_flex().items_center().gap(8)
+        .child(div().flex_1().min_w(0).text_size(TEXT.title).font_semibold().child(why.title))
+        .child(this.button(t, "script-close", "Close", () => this.closePanel())))
+      .when(Boolean(why.said), (el) => el.child(div().id("script-said").p(12).rounded(RADIUS.card).bg(t.canvas).text_color(t.muted).child(why.said)))
+      .child(h_flex().flex_none().gap(8).items_center()
+        .when(why.desk, (el) => el.child(this.deskButton(t)))
+        .child(this.button(t, "script-retry", "Try again", (_e, cx) => {
+          this.why = null;
+          cx.notify();
+          cx.spawn(async (cx) => { await this.load(); cx.notify(); });
+        })));
+  }
+
+  // Opens the desk dashboard in a terminal tab the person drives: scripts run there, never here.
+  deskButton(t) {
+    if (!deskTab(spaces())) return this.quiet(t, "script-desk", "Open the desk", "Open a space on this computer first: the desk runs here.");
+    return this.button(t, "script-desk", "Open the desk", () => {
+      // Again at the click: the active space may have changed since the draw.
+      const args = deskTab(spaces());
+      if (!args) return;
+      this.closePanel();
+      run("tab.new", args);
+    });
   }
 
   // A disabled button: drawn, not clickable, with why in its tooltip.
