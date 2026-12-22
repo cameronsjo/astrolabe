@@ -266,6 +266,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("reviewItems", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
     module = module.async_function("reviewFile", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
     module = module.async_function("reviewAnswer", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
+    module = module.async_function("askAnswerReady", |_| Ok(async { Ok(HostValue::Bool(true)) })); // FORK(ask-answer)
+    module = module.async_function("askAnswer", |_| Ok(async { Ok(HostValue::Null) })); // FORK(ask-answer)
     module = module.async_function("nextCommand", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.async_function("nextSystemNotificationClick", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
@@ -305,6 +307,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                 }
                 // FORK(astrolabe-asks): the script detail reads one desk item from forgectl.
                 "exec" if first == "forgectl" && fork_asks::desk_status(a.get(1).map(from_host)).is_some() => fork_asks::desk_status(a.get(1).map(from_host)),
+                // FORK(ask-answer): the open question reads one desk ask from forgectl.
+                "exec" if first == "forgectl" && fork_asks::desk_ask(a.get(1).map(from_host)).is_some() => fork_asks::desk_ask(a.get(1).map(from_host)),
                 // FORK(palette): the palette lists mods/ with ls when the app home is outside home.
                 "exec" if first == "ls" && a.get(1).map(from_host) == Some(json!(["-1A", "--", "/fixture/app/mods"])) => Some(json!({"code":0,"stdout":"","stderr":""})),
                 // The files panel lists a folder with sh: kind and name pairs.

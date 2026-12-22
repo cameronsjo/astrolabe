@@ -1465,6 +1465,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let clicks = std::cell::OnceCell::new();
     let click_mod = inst.name.clone();
     let (notify_as, withdraw_as) = (inst.name.clone(), inst.name.clone());
+    let (ready_mod, answer_mod) = (inst.name.clone(), inst.name.clone()); // FORK(ask-answer): ask_host.rs answers for one mod only
     let module = HostModule::new("herdr")
         .async_function("exec", |a| {
             let command = a.string(0)?.to_owned();
@@ -1475,6 +1476,11 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .async_function("reviewItems", |a| Ok(crate::fork::review_host::items_future(a.string(0)?.to_owned(), a.boolean(1)?))) // FORK(review-items): src/fork/review_host.rs
         .async_function("reviewFile", |a| Ok(crate::fork::review_host::file_future(a.string(0)?.to_owned(), a.string(1)?.to_owned()))) // FORK(review-items)
         .async_function("reviewAnswer", |a| Ok(crate::fork::review_host::answer_future(a.string(0)?.to_owned(), a.string(1)?.to_owned(), a.string(2)?.to_owned(), a.get(3).map(from_host).unwrap_or(Value::Null), a.get(4).map(from_host).unwrap_or(Value::Null)))) // FORK(review-items)
+        .async_function("askAnswerReady", move |_| Ok(crate::fork::ask_host::ready_future(ready_mod.clone()))) // FORK(ask-answer): src/fork/ask_host.rs
+        .async_function("askAnswer", move |a| { // FORK(ask-answer)
+            let value = match a.get(2) { Some(HostValue::Str(s)) => Some(s.to_string()), _ => None };
+            Ok(crate::fork::ask_host::answer_future(answer_mod.clone(), a.string(0)?.to_owned(), a.string(1)?.to_owned(), value))
+        })
         .async_function("readTextFile", |a| {
             let path = a.string(0)?.to_owned();
             let on = opt_str(a.get(1), "on");

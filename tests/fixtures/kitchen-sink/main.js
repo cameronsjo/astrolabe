@@ -112,6 +112,8 @@ import {
   reviewItems, // FORK(review-items)
   reviewFile, // FORK(review-items)
   reviewAnswer, // FORK(review-items)
+  askAnswerReady, // FORK(ask-answer)
+  askAnswer, // FORK(ask-answer)
   spaces,
   agents,
   panes,
@@ -501,6 +503,8 @@ export default class KitchenSink extends View {
       await reviewItems("/fixture/review", true); // FORK(review-items)
       await reviewFile("/fixture/review", "retry-plan"); // FORK(review-items)
       await reviewAnswer("/fixture/review", "retry-plan", "closed", {}, { waiting: true }); // FORK(review-items)
+      await askAnswerReady(); // FORK(ask-answer)
+      await askAnswer("ask-1a2b3c4d", "reply", "main"); // FORK(ask-answer)
       await readTextFile("/fixture/app/settings.json");
       await writeTextFile("/fixture/app/ks.txt", "ok", null);
       await knownAgents();
