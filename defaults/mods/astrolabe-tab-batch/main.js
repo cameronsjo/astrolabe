@@ -184,6 +184,13 @@ export default class TabBatch extends View {
     if (id) closeOverlay(id);
   }
 
+  // Closes the menu with the picks as they are. While there are any, the sidebar takes the keyboard,
+  // as on a ⌘-click, so Esc clears them and never reaches the agent.
+  leave() {
+    this.dismiss();
+    if (batchOf(shared(PICKS_KEY), spaces(), []).length) run("astrolabe-agents.picked", {});
+  }
+
   batch() {
     return batchOf(this.ids, spaces(), agents());
   }
@@ -227,10 +234,7 @@ export default class TabBatch extends View {
       // Picks stay on one machine: a row on another one starts afresh.
       const join = picks.length > 0 && picks[0].machine === mine[0]?.machine;
       setShared(PICKS_KEY, item.act === "pick" ? [...new Set([...(join ? picks : []), ...mine].map((b) => b.id))] : []);
-      this.dismiss();
-      // The sidebar takes the keyboard, as on a ⌘-click, so Esc clears the picks and never reaches the agent.
-      if (item.act === "pick") run("astrolabe-agents.picked", {});
-      return;
+      return this.leave();
     }
     const batch = this.batch();
     // Close ends terminals: the first press arms it for these tabs, a second one between
@@ -249,7 +253,7 @@ export default class TabBatch extends View {
     for (const [name, args] of actCommands(item.act, batch, agents())) run(name, args);
     // Pinning moves no tab and ends nothing: the picks stay for the next action.
     if (item.act !== "pin" && item.act !== "unpin") this.unpick(this.ids);
-    this.dismiss();
+    this.leave();
   }
 
   // From the list of spaces to the menu, on the item that opened it.
@@ -334,7 +338,7 @@ export default class TabBatch extends View {
         else if (e.key === "escape") {
           cx.stop_propagation?.();
           if (this.listing && !this.busy) this.back(cx);
-          else this.dismiss();
+          else this.leave();
         }
         else return;
         cx.notify();

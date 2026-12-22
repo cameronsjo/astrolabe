@@ -3472,7 +3472,9 @@ test("astrolabe-agents: the header switches to the state view, headed groups who
 
 test("astrolabe-agents: every row under a project sits in a level, so a lone agent never reads as a project", async () => {
   const { nodes } = await treeScene({ folded: [] });
-  const ml = (id: string) => nodes.find((n) => n.id === id)?.css.ml ?? 0;
+  // A tab's name row starts after its line's 16 px check box slot (FORK(tab-batch)).
+  const line = (id: string) => nodes.find((n) => n.id === `line-${id}`);
+  const ml = (id: string) => (line(id) ? line(id).css.ml + 16 : nodes.find((n) => n.id === id)?.css.ml ?? 0);
   // Projects at the edge; a lone agent and a tab's group row one level in; a tab's agents two.
   expect(["proj-s1", "ag-d1", "grp-tA", "ag-c1", "ag-x1", "grp-tE", "proj-s2", "ag-p1"].map((id) => `${id}:${ml(id)}`))
     .toEqual(["proj-s1:0", "ag-d1:12", "grp-tA:12", "ag-c1:24", "ag-x1:24", "grp-tE:12", "proj-s2:0", "ag-p1:12"]);
@@ -7568,7 +7570,7 @@ test("astrolabe-agents: ⌘/⇧-click picks rows without opening them, a picked 
   again = scene.redraw();
   // A picked tab's first row carries the check; its agents under it take the edge and fill alone.
   const checks = (id: string) => JSON.stringify(at(again.nodes, id)).split("check.svg").length - 1;
-  expect([checks("grp-tA"), checks("ag-c1"), checks("ag-d1")]).toEqual([1, 0, 0]);
+  expect([checks("line-grp-tA"), checks("ag-c1"), checks("ag-d1")]).toEqual([1, 0, 0]);
   // A picked agent row opens the picks' menu; an unpicked one that shares its tab keeps its pane menu.
   at(again.nodes, "ag-o1").handlers.on_mouse_down({}, cx);
   expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-tab-batch", kind: "popup", width: 250, height: 460, props: { part: "menu", tabs: ["tA", "tE", "tP", "tO"], pane: null } });
@@ -7622,7 +7624,24 @@ test("astrolabe-agents: a row's icon is its check box, a strip counts the picks,
   // A folded heading's rows are out of sight: no Pick all.
   at(draw(), "run-working").handlers.on_click({}, cx);
   expect(at(draw(), "pick-all-working")).toBeUndefined();
+  // A picked tab with no row in sight is said to be hidden, and the menu never acts on it.
+  scene.written["astrolabe.picked"] = ["tB", "tE"]; // tE has no agent: no row in the State view
+  nodes = draw();
+  expect(textOf(at(nodes, "picks-strip"))).toContain("1 picked · 1 hidden");
+  at(nodes, "picks-actions").handlers.on_click({}, cx);
+  expect((scene.overlays.at(-1) as any).props.tabs).toEqual(["tB"]);
   at(draw(), "picks-clear").handlers.on_click({}, cx);
+  expect(picked()).toEqual([]);
+  // In the Projects view a shared tab's name row has its box in the margin, shown from anywhere on it.
+  scene.view.setView("projects");
+  const line = () => JSON.stringify(at(draw(), "box-grp-tA"));
+  const bare = line();
+  at(draw(), "line-grp-tA").handlers.on_hover(true, cx);
+  expect(line()).not.toBe(bare);
+  at(draw(), "box-grp-tA").handlers.on_click({}, cx);
+  expect(picked()).toEqual(["tA"]);
+  // An agent under it: its icon stands for the same box.
+  at(draw(), "box-ag-c1").handlers.on_click({}, cx);
   expect(picked()).toEqual([]);
 });
 
