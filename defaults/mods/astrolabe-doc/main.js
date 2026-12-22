@@ -285,6 +285,7 @@ export default class Doc extends View {
     this.epubLoading = false;
     this.error = null;
     this.mode = "Read";
+    this.selection = null; // another chapter may hold the same words
     this.status = anchor ? { level: "info", text: `Opened Chapter ${chapter.index + 1} (#${clean(anchor)}).` } : null;
     const text = chapter.markdown.length > LIMIT ? chapter.markdown.slice(0, LIMIT) + "\n\n… (chapter truncated)" : chapter.markdown;
     this.truncated = chapter.markdown.length > LIMIT;
@@ -503,7 +504,20 @@ export default class Doc extends View {
 
   // The doc's text, and what Read and the outline draw from it.
   // The view comes first: a text is never there to answer over what was drawn before it.
-  adopt(text, cx) { if (text !== this.text) this.selection = null; this.preview(text, cx); this.text = text; }
+  adopt(text, cx) { this.preview(text, cx); this.text = text; }
+
+  // What Read draws. A highlight follows its words to where they now stand; if they are gone, or
+  // there more than once, it goes, since its range would point at other words.
+  draws(next) {
+    const old = this.view, s = this.selection;
+    this.view = next;
+    if (!s || old === next) return;
+    const part = s.range && typeof old === "string" ? old.slice(s.range.start, s.range.end) : "";
+    const at = part.trim() ? next.indexOf(part) : -1;
+    if (at >= 0 && next.indexOf(part, at + 1) < 0) { this.selection = { ...s, range: { start: at, end: at + part.length } }; return; }
+    this.selection = null;
+    if (!this.status && this.comment?.value().trim()) this.status = { level: "info", text: "The highlighted words changed, so the comment no longer quotes them." };
+  }
   // A review item's markdown as Read draws it: no image, and no link into a vault it doesn't have.
   asDrawn(text) { return forReading(wholeText(text)).text.replace(/!(?=\[)/g, "!\u2060"); }
   preview(text, cx) {
@@ -511,7 +525,7 @@ export default class Doc extends View {
     if (isEpub(this.file) || isPdf(this.file)) {
       this.props = [];
       // Book and extracted PDF text stay untrusted: neutralize image syntax so no remote fetches fire.
-      this.view = String(text ?? "").replace(/!(?=\[)/g, "!\u2060");
+      this.draws(String(text ?? "").replace(/!(?=\[)/g, "!\u2060"));
       this.heads = isEpub(this.file) ? outline(this.view) : [];
       return;
     }
@@ -522,7 +536,7 @@ export default class Doc extends View {
     const key = this.diagramKey();
     // An untrusted file: a word joiner between every `!` and `[`, so no image is drawn, and its
     // diagrams stay code (a drawn diagram is an image made from the file's text).
-    this.view = this.untrusted ? read.text.replace(/!(?=\[)/g, "!\u2060") : withDiagrams(read.text, (source) => this.diagrams.get(key + source));
+    this.draws(this.untrusted ? read.text.replace(/!(?=\[)/g, "!\u2060") : withDiagrams(read.text, (source) => this.diagrams.get(key + source)));
     if (!item || this.mode !== "Source") this.heads = outline(this.view); // Source keeps Read's outline
     if (cx && !this.untrusted && this.mode !== "Edit" && this.wantedDiagram(read.text, key) != null) this.drawDiagrams(cx);
   }
@@ -571,8 +585,6 @@ export default class Doc extends View {
             this.diagrams.delete(k);
             if (old.url) this.diagramSources.delete(old.url);
           }
-          // The view's text changed under any highlight: its range no longer points at the same words.
-          this.selection = null;
           this.preview(this.previewed);
           cx.notify();
         }
@@ -831,7 +843,8 @@ export default class Doc extends View {
       : this.path();
     const message = commentMessage(targetPath, quote, this.comment.value());
     if (!message) return;
-    this.deliver(message, cx, () => { this.comment.set_value(""); this.selection = null; });
+    const words = this.selection?.text;
+    this.deliver(message, cx, () => { this.comment.set_value(""); if (this.selection?.text === words) this.selection = null; });
   }
 
   // The journal of the agent's Claude Code session, named by its terminal's `transcript_path`
@@ -1326,10 +1339,11 @@ export default class Doc extends View {
   }
 
   // The highlight stays until another is picked or its ✕ is pressed: any press outside the text, the
-  // comment box and Copy included, ends the text's own selection. A review holds its words itself.
+  // comment box and Copy included, ends the text's own selection. One with no range can't be drawn or
+  // followed (the text was being replaced), so it ends then. A review holds its words itself.
   selected(s, cx) {
     const held = this.review?.holds(this.file);
-    if (s?.text) this.selection = s; else if (held) this.selection = null;
+    if (s?.text) this.selection = s; else if (held || !this.selection?.range) this.selection = null;
     if (held) this.review.selected(s);
     cx.notify();
   }

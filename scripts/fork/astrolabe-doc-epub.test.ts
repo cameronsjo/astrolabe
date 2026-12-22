@@ -70,6 +70,7 @@ async function loadDocClass(overrides: {
   terminals?: () => any[];
   run?: (cmd: string, args: unknown) => unknown;
   storage?: Map<string, string>;
+  ui?: Record<string, unknown>;
 } = {}) {
   const doc = await docMod();
   const epub = await epubMod();
@@ -129,7 +130,8 @@ async function loadDocClass(overrides: {
       },
     },
   };
-  const env = { ...ui, ...herdr, ...doc, ...epub, localStorage };
+  const plan = await import(new URL("../../defaults/mods/astrolabe-doc/plan.js", import.meta.url).href);
+  const env = { ...ui, ...overrides.ui, ...herdr, ...doc, ...epub, cut: plan.cut, localStorage };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
   const view = new Doc();
   const pending: Promise<unknown>[] = [];
@@ -145,28 +147,71 @@ async function loadDocClass(overrides: {
   return { view, cx, settle, store };
 }
 
-test("a highlight outlives a click into the comment box or Copy, until its ✕", async () => {
-  const sent: string[][] = [];
-  const { view, cx, settle } = await loadDocClass({ props: { file: "/r/a.md", agent: "t1" }, readTextFile: async () => "one two three", hc: async (args) => { sent.push(args); return { code: 0, stdout: "", stderr: "" }; }, agents: () => [{ address: "t1", name: "Pi", status: "idle" }] });
-  view.init({}, cx); await settle();
-  Object.assign(view, { view: { slice: (a: number, b: number) => "one two three".slice(a, b) } });
-  view.selected({ text: "two", range: { start: 4, end: 7 } }, cx);
-  // Any press outside the text ends its selection: the pane hears null.
-  view.selected(null, cx);
+// A Doc pane on `text`, tied to an agent that takes messages. `disk.text` is the file; `reload`
+// reads it again.
+async function docOn(text: string) {
+  // An element that takes any call; `click` runs the last on_click under it.
+  const el = (): any => {
+    let click: any = null; const kids: any[] = [];
+    const p: any = new Proxy({}, { get: (_, k) => k === "find" ? () => click ?? kids.map((c) => c?.find?.()).find(Boolean)
+      : k === "words" ? () => kids.map((c) => typeof c === "string" ? c : c?.words?.() ?? "").join("")
+      : (...a: any[]) => { if (k === "child") kids.push(a[0]); if (k === "on_click") click = a[0]; return p; } });
+    return p;
+  };
+  const sent: string[][] = [], disk = { text };
+  const d = await loadDocClass({
+    props: { file: "/r/a.md", agent: "t1" }, readTextFile: async () => disk.text, ui: { div: el, h_flex: el, v_flex: el },
+    hc: async (args) => { sent.push(args); return { code: 0, stdout: "", stderr: "" }; }, agents: () => [{ address: "t1", name: "Pi", status: "idle" }],
+  });
+  d.view.init({}, d.cx); await d.settle();
+  const pick = (words: string) => { const start = d.view.view.indexOf(words); d.view.selected({ text: words, range: { start, end: start + words.length } }, d.cx); d.view.selected(null, d.cx); };
+  const reload = async (next: string) => { disk.text = next; d.view.load(d.cx); await d.settle(); };
+  return { ...d, sent, disk, pick, reload };
+}
+
+test("a highlight outlives a press outside the text, until another, a send or its ✕", async () => {
+  const { view, cx, settle, sent, pick } = await docOn("one two three");
+  pick("two"); // the pane hears null right after, as when the comment box or Copy is pressed
   expect(view.selection).toEqual({ text: "two", range: { start: 4, end: 7 } });
   expect(view.copySource()).toEqual({ markdown: "two", part: true });
-  // Another highlight takes its place, and the comment quotes that one, then lets it go.
-  view.selected({ text: "three", range: { start: 8, end: 13 } }, cx);
-  view.selected(null, cx);
-  view.comment.set_value("why?");
-  view.send(cx); await settle();
+  const label = view.footLabel({}, "Comment to Pi");
+  expect(label.words()).toBe("Comment to Pi · on “two”✕");
+  label.find()(null, cx);
+  expect(view.selection).toBeNull();
+  expect(view.footLabel({}, "Comment to Pi").words()).toBe("Comment to Pi");
+  // Another takes its place, and the comment quotes that one, then lets it go.
+  pick("two"); pick("three");
+  view.comment.set_value("why?"); view.send(cx); await settle();
   expect(sent[0]?.at(-1)).toContain("> three\n\nwhy?");
   expect(view.selection).toBeNull();
+  // One picked while a comment is on its way isn't part of it: it stays.
+  pick("one"); view.comment.set_value("and?"); view.send(cx); pick("two"); await settle();
+  expect([sent.length, view.selection?.text]).toEqual([2, "two"]);
+  // One with no range can't be drawn or followed: it ends with the text's own selection.
+  view.selected({ text: "two" }, cx); expect(view.selection?.text).toBe("two");
+  view.selected(null, cx); expect(view.selection).toBeNull();
   // A review holds the words itself, so there the text's own selection still ends.
   const held: unknown[] = [];
   view.review = { holds: () => true, selected: (s: unknown) => held.push(s) };
-  view.selected({ text: "one", range: { start: 0, end: 3 } }, cx); view.selected(null, cx);
+  pick("one");
   expect([view.selection, held.length]).toEqual([null, 2]);
+});
+
+test("a highlight follows its words when the text changes, and never points at others", async () => {
+  const { view, cx, settle, pick, reload } = await docOn("one two three");
+  pick("two");
+  await reload("zero one two three");
+  expect(view.selection).toEqual({ text: "two", range: { start: 9, end: 12 } });
+  expect(view.copySource().markdown).toBe("two");
+  // Gone, or there twice: the highlight goes, and a comment being written says so.
+  await reload("two two"); expect([view.selection, view.status]).toEqual([null, null]);
+  await reload("one two"); pick("two"); view.comment.set_value("why?");
+  await reload("one"); expect(view.selection).toBeNull();
+  expect(view.status.text).toContain("no longer quotes them");
+  // Another view or another tab starts with none, though the same words are there.
+  await reload("one two"); pick("two"); view.setMode("Edit", cx); expect(view.selection).toBeNull();
+  view.setMode("Read", cx); pick("two"); view.open("/r/b.md", cx); await settle();
+  expect([view.file, view.selection]).toEqual(["/r/b.md", null]);
 });
 
 describe("EPUB extractor: EPUB3 nav, EPUB2 NCX, spine fallbacks, and XHTML-to-Markdown", () => {
@@ -697,6 +742,11 @@ describe("Doc pane runtime: EPUB reader & PDF handoff", () => {
     expect(view.epubChapter.title).toBe("Deep Dive");
     expect(execCalls.length).toBe(beforeCalls);
     expect(view.readSavedEpubChapter("/books/sample.epub")).toBe(1);
+
+    // A highlight doesn't cross into another chapter, even where the same words stand.
+    view.selection = { text: "a", range: { start: view.view.indexOf("e"), end: view.view.indexOf("e") + 1 } };
+    view.applyEpubChapter(view.epubChapter, cx);
+    expect(view.selection).toBeNull();
 
     // Comment uses chapter prefix and strips word joiner
     view.selection = { text: "!\u2060[x] quote", range: { start: 0, end: 5 } };
