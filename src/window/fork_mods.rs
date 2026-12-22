@@ -17,9 +17,18 @@
 use super::*;
 
 /// Shipped fork mods whose `link_handlers` apply only on a layout that names them (the
-/// astrolabe layout names `astrolabe-doc`): never enrolled into a person's own layouts, so a
+/// astrolabe layout names `astrolabe-doc` and `browser-links`): never enrolled into a person's own layouts, so a
 /// cloned or personal layout keeps its own opener for markdown clicks (Linear CAM-2389).
-pub(super) const LINKS_WHERE_NAMED: &[&str] = &["astrolabe-doc"];
+pub(super) const LINKS_WHERE_NAMED: &[&str] = &["astrolabe-doc", BROWSER_LINKS];
+
+/// FORK(browser-links): the mod that opens listed web links in a browser pane.
+pub(super) const BROWSER_LINKS: &str = "browser-links";
+
+/// Whether a layout's link handler applies in this build: `browser-links` only where there is a
+/// browser pane, so elsewhere a link goes straight to the default web browser.
+pub(super) fn handles_links(id: &str) -> bool {
+    id != BROWSER_LINKS || crate::browser::AVAILABLE
+}
 
 /// The shipped fork mods that run in the background (`defaults/mods/<name>/`).
 pub(super) const BACKGROUND: &[&str] = &["open-folder", "space-groups", "name-sync", "auto-sort", "threads", "outside-agents", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-cost", "astrolabe-trouble", "astrolabe-asks", "parked-end"];

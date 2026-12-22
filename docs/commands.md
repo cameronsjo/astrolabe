@@ -237,6 +237,14 @@ Open a web page (http, https or about:blank) in a browser pane (macOS builds wit
 | `chrome` | no |
 | `focus` | no |
 
+## `browser.open_link`
+
+Open a web link (http or https) where the person's link rules say (Settings > Browser): a browser pane or the default web browser. What $BROWSER runs in Herdr's terminals; the calling terminal's space gets the pane. To open a browser pane whatever the rules say, use browser.open.
+
+| Argument | Required |
+|---|---|
+| `url` | yes |
+
 ## `browser.navigate`
 
 Show another page in a browser (an id from `herdr-app ls`). quiet: accepted so a batch run can pass it to every browser command; navigating shows no toast.
@@ -770,7 +778,7 @@ No arguments.
 
 ## `app.settings`
 
-Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboard (macOS only).
+Open Settings. Sections are look, machines, alerts, browser, updates, privacy, and keyboard (macOS only).
 
 | Argument | Required |
 |---|---|

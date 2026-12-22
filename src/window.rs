@@ -1823,7 +1823,7 @@ impl AppWindow {
     }
 
     fn refresh_link_handlers(&self) {
-        *self.link_handlers.borrow_mut() = self.chrome.link_handlers.iter().filter_map(|id| {
+        *self.link_handlers.borrow_mut() = self.chrome.link_handlers.iter().filter(|id| fork_mods::handles_links(id)).filter_map(|id| { // FORK(browser-links): not in a build without browser panes
             let rules = &self.folders.get(id)?.link_rules;
             (!rules.is_empty()).then(|| (id.clone(), rules.clone()))
         }).collect();

@@ -6189,7 +6189,7 @@ test("astrolabe-doc: only the astrolabe layout routes markdown clicks to the Doc
   for (const name of layouts) {
     let json: any;
     try { json = JSON.parse(await readFile(new URL(`../defaults/layouts/${name}.json`, import.meta.url), "utf8")); } catch { continue; }
-    expect(`${name}: ${JSON.stringify(json.link_handlers ?? [])}`).toBe(`${name}: ${name === "astrolabe" ? '["astrolabe-doc"]' : "[]"}`);
+    expect(`${name}: ${JSON.stringify(json.link_handlers ?? [])}`).toBe(`${name}: ${name === "astrolabe" ? '["astrolabe-doc","browser-links"]' : "[]"}`);
   }
   const manifest = JSON.parse(await readFile(new URL("../defaults/mods/astrolabe-doc/mod.json", import.meta.url), "utf8"));
   expect(manifest.link_handlers).toEqual([{ kind: "file", pattern: "(?i)\\.(md|markdown)$" }]);
@@ -6623,7 +6623,7 @@ test("astrolabe-doc: link enrollment skips the Doc pane (the window.rs seam)", a
   const forkMods = await readFile(new URL("../src/window/fork_mods.rs", import.meta.url), "utf8");
   const fn = window.slice(window.indexOf("fn unseen_link_handlers"), window.indexOf("fn enroll_link_handlers"));
   expect(fn).toContain("!fork_mods::LINKS_WHERE_NAMED.contains(&id.as_str())");
-  expect(forkMods).toContain('pub(super) const LINKS_WHERE_NAMED: &[&str] = &["astrolabe-doc"];');
+  expect(forkMods).toContain('pub(super) const LINKS_WHERE_NAMED: &[&str] = &["astrolabe-doc", BROWSER_LINKS];');
 });
 
 // FORK(astrolabe-queue): the Work queue pane's rules (CAM-2388).
