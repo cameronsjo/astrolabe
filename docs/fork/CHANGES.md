@@ -246,6 +246,10 @@ No upstream renames or deletions of fork-touched files. 18 conflict hunks in 10 
 | `Cargo.lock` | | | upstream's, then `cargo metadata` |
 | `THIRD-PARTY-NOTICES` | | | upstream's, then `bun scripts/notices.ts` (cargo-about 0.9.3 needs `--features cli` to install the binary) |
 
+## Threat model (`FORK(threat-model)`, #407)
+
+Added 2026-12-19 as a draft. `THREAT_MODEL.md` at the repo root names the fork's assets, trust boundaries (syncs, `master`, CI jobs, the Mac updater, the relay's path trust, mods, untrusted content reaching agents), the attacker classes in and out of scope, and the known gaps, so security reviews grade against one model. A fork-only file: no seam. The attacker classes and the relay's path-trust boundary wait on Cameron's sign-off.
+
 ## TextView scrolls to an offset and reports where it is (`FORK(textview-scroll)`, CAM-3212)
 
 Added 2026-12-18. Mods' `TextView` had no way to scroll to a place in its text or to say where it was scrolled, which an outline jump, find in a document, following a growing journal or a live edit cursor all need. Two builder calls, declarative like upstream's `highlight_range` and `on_selection_change` (a `TextView` keeps its state inside the view, so there is no handle to hang an imperative `scroll_to` on, as `ScrollHandle` does for plain scroll areas):
