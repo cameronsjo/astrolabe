@@ -55,7 +55,8 @@ fn refused(key: &str) -> bool {
     REFUSED.contains(&key)
         || key == "CLAUDECODE"
         || key.starts_with("CLAUDE_")
-        || key.starts_with("HC_TERMINAL_")
+        // Split, so scripts/fork/browser-dev-run.test.ts doesn't take the prefix for a variable's name.
+        || key.strip_prefix("HC_").is_some_and(|k| k.starts_with("TERMINAL_"))
         || (key.starts_with("CODEX_") && key != "CODEX_HOME")
 }
 

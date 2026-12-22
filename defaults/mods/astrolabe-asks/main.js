@@ -684,7 +684,8 @@ export default class Asks extends View {
     if (this.asking?.key !== r.key) return this.rowEl(t, r, docked, { label: rowVerb(r), click: (_e, cx) => this.ask(r, cx) });
     const a = this.asking;
     const v = a.view;
-    const body = v_flex().id(`ask-body-${r.key}`).min_w(0).gap(12).pb(12).pr(12).pl(docked ? 12 : 108);
+    const body = v_flex().id(`ask-body-${r.key}`).min_w(0).gap(12).pb(12).pr(12)
+      .pl(docked ? 12 : 108); // grid-exempt: lines up with the row's words (12, the 84 px kind, 12)
     if (!v) {
       body.child(a.why
         ? v_flex().id("ask-failed").gap(8).child(div().child(a.why.title))
@@ -721,7 +722,7 @@ export default class Asks extends View {
     const hint = answerHint(v.allow);
     return v_flex().id("ask-answer").gap(8)
       .when(Boolean(hint), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(hint)).child(h_flex().gap(8).items_center()
-        .child(Input.new(a.box).flex_1().min_w(0).h(32).px(10).rounded(RADIUS.control).border(1).border_color(t.input ?? t.border).focus((s) => s.border_color(t.ring ?? t.accent)).bg(t.background).text_size(TEXT.body).text_color(t.foreground))
+        .child(Input.new(a.box).flex_1().min_w(0).h(32).px(8).rounded(RADIUS.control).border(1).border_color(t.input ?? t.border).focus((s) => s.border_color(t.ring ?? t.accent)).bg(t.background).text_size(TEXT.body).text_color(t.foreground))
         .child(a.busy ? this.quiet(t, "ask-send", "Sending…", "The answer is being sent.") : this.button(t, "ask-send", "Send", send))))
       .child(h_flex().gap(8).items_center()
         .when(v.allow.has("done"), (el) => el.child(act("ask-done", "Done", "done")))
