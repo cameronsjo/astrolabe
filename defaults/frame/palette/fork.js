@@ -44,8 +44,11 @@ export const PROJECT_WORDS = {
 };
 
 // `astrolabe-projects/projects.js` grant(): FNV-1a of the grant's fields (a test pins the two equal).
+// Includes `preset` whenever present so tampering with an ACP preset invalidates the digest.
 export function projectGrant(p) {
-  const s = JSON.stringify([p?.harness ?? null, p?.model ?? null, p?.mode ?? null, p?.folder ?? null, p?.machine ?? null]);
+  const fields = [p?.harness ?? null, p?.model ?? null, p?.mode ?? null, p?.folder ?? null, p?.machine ?? null];
+  if (p?.preset != null) fields.push(p.preset);
+  const s = JSON.stringify(fields);
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i);

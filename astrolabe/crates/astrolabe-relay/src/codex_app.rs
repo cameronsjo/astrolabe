@@ -232,6 +232,22 @@ pub fn normalize_codex_frame(
                 block_index: None,
                 parent_tool_use_id: None,
             });
+            out.push(RelayEvent::TurnEnd {
+                session_id: session_id.into(),
+                duration_ms: None,
+                cost_usd: None,
+                is_error: true,
+            });
+            out.push(RelayEvent::SessionState {
+                session_id: session_id.into(),
+                harness: HarnessKind::Codex,
+                mode: SessionMode::Ui,
+                status: SessionStatus::Idle,
+                model: None,
+                cwd: String::new(),
+                worktree: None,
+                thread_child,
+            });
         }
         return out;
     };
@@ -622,6 +638,20 @@ mod tests {
             approval_decline_response(&json!(11)),
             json!({ "id": 11, "result": { "decision": "decline" } })
         );
+
+        let err_resp = json!({
+            "id": 9,
+            "error": { "code": -32000, "message": "boom" }
+        });
+        let err_evs = normalize_codex_frame("cx-1", "w", false, &err_resp);
+        assert!(matches!(
+            err_evs.as_slice(),
+            [
+                RelayEvent::TurnDelta { kind, delta, .. },
+                RelayEvent::TurnEnd { is_error: true, .. },
+                RelayEvent::SessionState { harness: HarnessKind::Codex, status: SessionStatus::Idle, .. },
+            ] if kind == "error" && delta.contains("boom")
+        ));
     }
 
     #[tokio::test]

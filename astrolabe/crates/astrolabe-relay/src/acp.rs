@@ -88,6 +88,9 @@ fn find_in_path_env(bin_name: &str, path_var: &std::ffi::OsStr) -> Option<PathBu
         return None;
     }
     for dir in std::env::split_paths(path_var) {
+        if dir.as_os_str().is_empty() || !dir.is_absolute() {
+            continue;
+        }
         let candidate = dir.join(bin_name);
         if is_executable_file(&candidate) {
             return Some(candidate);
@@ -241,17 +244,54 @@ pub fn permission_rpc_id(frame: &Value) -> Option<Value> {
     frame.get("id").filter(|v| !v.is_null()).cloned()
 }
 
-/// Returns the only option ids that resolve to allow for an ACP `session/request_permission`:
-/// strictly options whose ACP `kind` is `"allow_once"`. `allow_always`, `reject_once`,
-/// `reject_always`, and unknown kinds never resolve to allow (harness scope is always once).
-pub fn allow_option_ids(frame: &Value) -> Vec<String> {
+/// Parses ACP `session/request_permission` options, skipping empty `optionId` strings
+/// and excluding any `optionId` that appears multiple times with conflicting `kind`s
+/// (fail-closed: a conflicting option id is neither listed nor allowed).
+fn parse_permission_options(frame: &Value) -> Vec<(String, String, Option<String>)> {
     let Some(options) = frame.pointer("/params/options").and_then(Value::as_array) else {
         return Vec::new();
     };
-    options
-        .iter()
-        .filter(|o| o.get("kind").and_then(Value::as_str) == Some("allow_once"))
-        .filter_map(|o| o.get("optionId").and_then(Value::as_str).map(String::from))
+    let mut kinds: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
+    let mut conflicting: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut raw = Vec::new();
+    for o in options {
+        let Some(opt_id) = o
+            .get("optionId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let kind = o.get("kind").and_then(Value::as_str).map(String::from);
+        if let Some(prev) = kinds.get(opt_id) {
+            if *prev != kind {
+                conflicting.insert(opt_id.to_string());
+            }
+            continue;
+        }
+        let label = o
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(opt_id)
+            .to_string();
+        kinds.insert(opt_id.to_string(), kind.clone());
+        raw.push((opt_id.to_string(), label, kind));
+    }
+    raw.into_iter()
+        .filter(|(id, _, _)| !conflicting.contains(id))
+        .collect()
+}
+
+/// Returns the only option ids that resolve to allow for an ACP `session/request_permission`:
+/// strictly options whose ACP `kind` is `"allow_once"`. `allow_always`, `reject_once`,
+/// `reject_always`, unknown kinds, empty ids, and conflicting duplicate ids never resolve
+/// to allow (harness scope is always once).
+pub fn allow_option_ids(frame: &Value) -> Vec<String> {
+    parse_permission_options(frame)
+        .into_iter()
+        .filter(|(_, _, kind)| kind.as_deref() == Some("allow_once"))
+        .map(|(id, _, _)| id)
         .collect()
 }
 
@@ -487,30 +527,19 @@ pub fn normalize_acp_frame(
                     .and_then(|t| t.get("title").or_else(|| t.get("kind")))
                     .and_then(Value::as_str)
                     .map(String::from);
-                let options = frame
-                    .pointer("/params/options")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|o| {
-                                let opt_id = o.get("optionId")?.as_str()?.to_string();
-                                let label = o
-                                    .get("name")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or(&opt_id)
-                                    .to_string();
-                                let kind = o.get("kind").and_then(Value::as_str);
-                                let scope = (kind == Some("allow_once")).then_some(ApprovalScope::Once);
-                                Some(ApprovalOption {
-                                    allow: false,
-                                    id: opt_id,
-                                    label,
-                                    scope,
-                                })
-                            })
-                            .collect()
+                let options = parse_permission_options(frame)
+                    .into_iter()
+                    .map(|(opt_id, label, kind)| {
+                        let scope =
+                            (kind.as_deref() == Some("allow_once")).then_some(ApprovalScope::Once);
+                        ApprovalOption {
+                            allow: false,
+                            id: opt_id,
+                            label,
+                            scope,
+                        }
                     })
-                    .unwrap_or_default();
+                    .collect();
                 out.push(RelayEvent::ApprovalRequest {
                     id,
                     session_id: session_id.into(),
@@ -730,6 +759,83 @@ mod tests {
             normalize_acp_frame("acp-1", "w", false, &cmds).as_slice(),
             [RelayEvent::SessionCapabilities { slash_commands, .. }] if slash_commands.len() == 1 && slash_commands[0].name == "review"
         ));
+    }
+
+    #[test]
+    fn find_in_path_env_skips_empty_and_relative_entries() {
+        let dir = std::env::temp_dir().join(format!("astro-acp-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("mock-acp-bin");
+        std::fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let canon_dir = std::fs::canonicalize(&dir).unwrap();
+        let canon_cwd = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        let mut rel_to_dir = PathBuf::new();
+        for _ in canon_cwd.components().skip(1) {
+            rel_to_dir.push("..");
+        }
+        for c in canon_dir.components().skip(1) {
+            rel_to_dir.push(c);
+        }
+        assert!(rel_to_dir.is_relative());
+        assert!(
+            is_executable_file(&rel_to_dir.join("mock-acp-bin")),
+            "relative path must actually resolve to executable so the test proves it was skipped"
+        );
+        let rel_only = std::env::join_paths([
+            Path::new(""),
+            Path::new("."),
+            rel_to_dir.as_path(),
+        ])
+        .unwrap();
+        assert_eq!(find_in_path_env("mock-acp-bin", &rel_only), None);
+
+        let with_abs = std::env::join_paths([
+            Path::new(""),
+            Path::new("."),
+            rel_to_dir.as_path(),
+            canon_dir.as_path(),
+        ])
+        .unwrap();
+        assert_eq!(
+            find_in_path_env("mock-acp-bin", &with_abs),
+            Some(canon_dir.join("mock-acp-bin"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn permission_request_skips_empty_and_conflicting_duplicate_option_ids() {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "session/request_permission",
+            "params": {
+                "toolCall": { "title": "Bash", "rawInput": { "command": "ls" } },
+                "options": [
+                    { "optionId": "", "name": "Empty", "kind": "allow_once" },
+                    { "optionId": "dup-conflict", "name": "Allow", "kind": "allow_once" },
+                    { "optionId": "dup-conflict", "name": "Reject", "kind": "reject_once" },
+                    { "optionId": "dup-same", "name": "Allow once", "kind": "allow_once" },
+                    { "optionId": "dup-same", "name": "Allow once again", "kind": "allow_once" },
+                    { "optionId": "reject-1", "name": "Reject", "kind": "reject_once" }
+                ]
+            }
+        });
+        assert_eq!(allow_option_ids(&req), vec!["dup-same"]);
+        let evs = normalize_acp_frame("acp-1", "work", false, &req);
+        match evs.as_slice() {
+            [RelayEvent::ApprovalRequest { options, .. }] => {
+                let ids: Vec<&str> = options.iter().map(|o| o.id.as_str()).collect();
+                assert_eq!(ids, vec!["dup-same", "reject-1"]);
+            }
+            other => panic!("unexpected events: {other:?}"),
+        }
     }
 
     #[test]

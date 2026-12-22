@@ -10,7 +10,7 @@ use crate::pool::{WarmPool, WarmProcess};
 use crate::sessions::{HarnessIdentity, SessionState};
 use astrolabe_protocol::{ClientCommand, HarnessKind, RelayEvent, SessionMode, SessionStatus};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -544,6 +544,208 @@ pub struct LiveSessionInfo {
     pub pid: Option<u32>,
 }
 
+/// Per-child stdout line processor shared between direct spawns (`ensure_session`)
+/// and re-adopted detached holders (`adopt_holder`).
+struct LineProcessor {
+    harness: HarnessKind,
+    sid: String,
+    cwd_str: String,
+    generation: u64,
+    events_tx: EventBus,
+    event_log: Option<Arc<Mutex<EventLog>>>,
+    fallback_seq: Arc<AtomicU64>,
+    notice_tx: mpsc::UnboundedSender<RuntimeNotice>,
+    rpc: Arc<Mutex<RpcSessionState>>,
+    stdin_tx: SessionWriter,
+    turn_seq: u64,
+    /// The child's latest assistant text, for the approval card's last lines. A new
+    /// assistant message replaces it once that message has text of its own.
+    last_text: String,
+    fresh_message: bool,
+}
+
+impl LineProcessor {
+    fn handle_line(&mut self, line: &str) {
+        let Ok(frame) = serde_json::from_str::<Value>(line.trim()) else {
+            return;
+        };
+        if self.harness == HarnessKind::Codex {
+            let flush_prompt = {
+                let mut rpc = self.rpc.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(tid) = codex_app::extract_thread_id(&frame) {
+                    rpc.remote_session_id = Some(tid);
+                }
+                if let Some(turn_id) = codex_app::extract_turn_id(&frame) {
+                    rpc.active_turn_id = Some(turn_id);
+                }
+                if frame.get("method").and_then(Value::as_str) == Some("turn/completed") {
+                    rpc.active_turn_id = None;
+                }
+                if let Some(tid) = rpc.remote_session_id.clone()
+                    && let Some((text, _)) = rpc.pending_prompt.take()
+                {
+                    let id = rpc.alloc_id();
+                    Some(codex_app::turn_start_request(id, &tid, &text))
+                } else {
+                    None
+                }
+            };
+            if let Some(line) = flush_prompt {
+                let _ = self.stdin_tx.send(QueuedLine::fire_and_forget(line));
+            }
+        } else if self.harness == HarnessKind::Acp {
+            let flush_prompt = {
+                let mut rpc = self.rpc.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(acp_sid) = acp::extract_session_id(&frame) {
+                    rpc.remote_session_id = Some(acp_sid);
+                }
+                if let Some(acp_sid) = rpc.remote_session_id.clone()
+                    && let Some((text, _)) = rpc.pending_prompt.take()
+                {
+                    let id = rpc.alloc_id();
+                    Some(acp::session_prompt_request(id, &acp_sid, &text))
+                } else {
+                    None
+                }
+            };
+            if let Some(line) = flush_prompt {
+                let _ = self.stdin_tx.send(QueuedLine::fire_and_forget(line));
+            }
+        }
+        if let Some(identity) = harness_identity(self.harness, &frame) {
+            let _ = self.notice_tx.send(RuntimeNotice::Identity {
+                session_id: self.sid.clone(),
+                generation: self.generation,
+                identity,
+            });
+        }
+        if self.harness == HarnessKind::ClaudeCode
+            && frame.get("type").and_then(Value::as_str) == Some("result")
+            && !has_parent_tool_use_id(&frame)
+        {
+            let _ = self.notice_tx.send(RuntimeNotice::State {
+                session_id: self.sid.clone(),
+                generation: self.generation,
+                state: SessionState::Idle,
+            });
+        }
+        if frame.get("type").and_then(Value::as_str) == Some("message_start")
+            && frame.pointer("/message/role").and_then(Value::as_str) == Some("assistant")
+        {
+            self.turn_seq += 1;
+            self.fresh_message = true;
+        } else if frame.get("type").and_then(Value::as_str) == Some("extension_error") {
+            crate::relay_log!("[astrolabe-relay] [{} extension_error] {frame}", self.sid);
+        }
+        // Claude streams its message_start inside a stream_event.
+        if starts_assistant_message(&frame) {
+            self.turn_seq += 1;
+            self.fresh_message = true;
+        }
+        // A subagent's stream (Claude's parent_tool_use_id) is not
+        // what the session's own agent last said.
+        let own_text = !has_parent_tool_use_id(&frame);
+        let normalized = match self.harness {
+            HarnessKind::Pi => normalize_pi_frame(&self.sid, "default", false, &frame),
+            HarnessKind::ClaudeCode => normalize_claude_frame(&self.sid, "default", false, &frame),
+            HarnessKind::Codex => {
+                codex_app::normalize_codex_frame(&self.sid, "default", false, &frame)
+            }
+            HarnessKind::Acp => acp::normalize_acp_frame(&self.sid, "default", false, &frame),
+        };
+        for mut ev in normalized {
+            if let RelayEvent::ApprovalRequest {
+                id, kind, options, ..
+            } = &ev
+            {
+                let tool_input = match self.harness {
+                    HarnessKind::ClaudeCode => claude_tool_input(&frame),
+                    _ => None,
+                };
+                let harness_timeout_ms = match self.harness {
+                    HarnessKind::Pi => pi_dialog_timeout_ms(&frame),
+                    _ => None,
+                };
+                let (rpc_id, explicit_allow) = match self.harness {
+                    HarnessKind::Codex => (codex_app::approval_rpc_id(&frame), None),
+                    HarnessKind::Acp => (
+                        acp::permission_rpc_id(&frame),
+                        Some(acp::allow_option_ids(&frame)),
+                    ),
+                    _ => (None, None),
+                };
+                let binding = ApprovalBinding::with_rpc(
+                    &self.sid,
+                    self.harness,
+                    self.generation,
+                    id,
+                    *kind,
+                    options,
+                    tool_input,
+                    rpc_id,
+                    explicit_allow,
+                );
+                let id = id.clone();
+                if self
+                    .notice_tx
+                    .send(RuntimeNotice::Approval {
+                        binding: Box::new(binding),
+                        event: Box::new(ev),
+                        harness_timeout_ms,
+                        cwd: self.cwd_str.clone(),
+                        last_lines: astrolabe_protocol::last_lines(&self.last_text),
+                    })
+                    .is_err()
+                {
+                    crate::relay_log!(
+                        "[astrolabe-relay] relay core gone; approval request dropped (harness waits, fail closed). SessionId: {}, HarnessRequestId: {}",
+                        self.sid,
+                        crate::relay::log_text(&id)
+                    );
+                }
+                continue;
+            }
+            if let RelayEvent::SessionState { status, .. } = &ev {
+                let _ = self.notice_tx.send(RuntimeNotice::State {
+                    session_id: self.sid.clone(),
+                    generation: self.generation,
+                    state: (*status).into(),
+                });
+            }
+            if let RelayEvent::TurnDelta { kind, delta, .. } = &ev
+                && kind == "text"
+                && own_text
+            {
+                if self.fresh_message {
+                    self.last_text.clear();
+                    self.fresh_message = false;
+                }
+                keep_tail(&mut self.last_text, delta);
+            }
+            match &mut ev {
+                RelayEvent::TurnDelta { message_id, .. }
+                | RelayEvent::BlockStart { message_id, .. }
+                | RelayEvent::BlockStop { message_id, .. }
+                    if message_id == "pi-stream" || message_id == "claude-stream" =>
+                {
+                    *message_id = format!("{message_id}-{}", self.turn_seq);
+                }
+                RelayEvent::SessionState { cwd, .. } if cwd.is_empty() => {
+                    *cwd = self.cwd_str.clone();
+                }
+                _ => {}
+            }
+            emit_event(
+                &self.event_log,
+                &self.fallback_seq,
+                &self.events_tx,
+                &self.sid,
+                ev,
+            );
+        }
+    }
+}
+
 pub struct SessionRuntime {
     live: HashMap<String, LiveSessionHandle>,
     /// Every session this runtime has started a child for, in this relay's life.
@@ -942,180 +1144,29 @@ impl SessionRuntime {
         }));
         let rpc_for_reader = Arc::clone(&rpc_state);
         let stdin_for_reader = stdin_tx.clone();
+        let mut processor = LineProcessor {
+            harness,
+            sid: sid.clone(),
+            cwd_str,
+            generation,
+            events_tx: ev_tx,
+            event_log: log_clone,
+            fallback_seq: fallback_seq_clone,
+            notice_tx: notice_tx.clone(),
+            rpc: rpc_for_reader,
+            stdin_tx: stdin_for_reader,
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+        };
         tokio::spawn(async move {
             let mut reader = child_stdout.lines();
-            let mut turn_seq: u64 = 1;
-            // The child's latest assistant text, for the approval card's last lines. A new
-            // assistant message replaces it once that message has text of its own.
-            let mut last_text = String::new();
-            let mut fresh_message = false;
             loop {
                 tokio::select! {
                     _ = &mut kill_rx => break,
                     line_res = reader.next_line() => {
                         match line_res {
-                            Ok(Some(line)) => {
-                                if let Ok(frame) = serde_json::from_str::<Value>(line.trim()) {
-                                    if harness == HarnessKind::Codex {
-                                        let flush_prompt = {
-                                            let mut rpc = rpc_for_reader.lock().unwrap_or_else(|p| p.into_inner());
-                                            if let Some(tid) = codex_app::extract_thread_id(&frame) {
-                                                rpc.remote_session_id = Some(tid);
-                                            }
-                                            if let Some(turn_id) = codex_app::extract_turn_id(&frame) {
-                                                rpc.active_turn_id = Some(turn_id);
-                                            }
-                                            if frame.get("method").and_then(Value::as_str) == Some("turn/completed") {
-                                                rpc.active_turn_id = None;
-                                            }
-                                            if let Some(tid) = rpc.remote_session_id.clone()
-                                                && let Some((text, _)) = rpc.pending_prompt.take()
-                                            {
-                                                let id = rpc.alloc_id();
-                                                Some(codex_app::turn_start_request(id, &tid, &text))
-                                            } else {
-                                                None
-                                            }
-                                        };
-                                        if let Some(line) = flush_prompt {
-                                            let _ = stdin_for_reader.send(QueuedLine::fire_and_forget(line));
-                                        }
-                                    } else if harness == HarnessKind::Acp {
-                                        let flush_prompt = {
-                                            let mut rpc = rpc_for_reader.lock().unwrap_or_else(|p| p.into_inner());
-                                            if let Some(acp_sid) = acp::extract_session_id(&frame) {
-                                                rpc.remote_session_id = Some(acp_sid);
-                                            }
-                                            if let Some(acp_sid) = rpc.remote_session_id.clone()
-                                                && let Some((text, _)) = rpc.pending_prompt.take()
-                                            {
-                                                let id = rpc.alloc_id();
-                                                Some(acp::session_prompt_request(id, &acp_sid, &text))
-                                            } else {
-                                                None
-                                            }
-                                        };
-                                        if let Some(line) = flush_prompt {
-                                            let _ = stdin_for_reader.send(QueuedLine::fire_and_forget(line));
-                                        }
-                                    }
-                                    if let Some(identity) = harness_identity(harness, &frame) {
-                                        let _ = notice_tx.send(RuntimeNotice::Identity {
-                                            session_id: sid.clone(),
-                                            generation,
-                                            identity,
-                                        });
-                                    }
-                                    if harness == HarnessKind::ClaudeCode
-                                        && frame.get("type").and_then(Value::as_str) == Some("result")
-                                        && !has_parent_tool_use_id(&frame)
-                                    {
-                                        let _ = notice_tx.send(RuntimeNotice::State {
-                                            session_id: sid.clone(),
-                                            generation,
-                                            state: SessionState::Idle,
-                                        });
-                                    }
-                                    if frame.get("type").and_then(Value::as_str) == Some("message_start")
-                                        && frame.pointer("/message/role").and_then(Value::as_str) == Some("assistant")
-                                    {
-                                        turn_seq += 1;
-                                        fresh_message = true;
-                                    } else if frame.get("type").and_then(Value::as_str) == Some("extension_error") {
-                                        crate::relay_log!("[astrolabe-relay] [{sid} extension_error] {frame}");
-                                    }
-                                    // Claude streams its message_start inside a stream_event.
-                                    if starts_assistant_message(&frame) {
-                                        turn_seq += 1;
-                                        fresh_message = true;
-                                    }
-                                    // A subagent's stream (Claude's parent_tool_use_id) is not
-                                    // what the session's own agent last said.
-                                    let own_text = !has_parent_tool_use_id(&frame);
-                                    let normalized = match harness {
-                                        HarnessKind::Pi => normalize_pi_frame(&sid, "default", false, &frame),
-                                        HarnessKind::ClaudeCode => normalize_claude_frame(&sid, "default", false, &frame),
-                                        HarnessKind::Codex => codex_app::normalize_codex_frame(&sid, "default", false, &frame),
-                                        HarnessKind::Acp => acp::normalize_acp_frame(&sid, "default", false, &frame),
-                                    };
-                                    for mut ev in normalized {
-                                        if let RelayEvent::ApprovalRequest { id, kind, options, .. } = &ev {
-                                            let tool_input = match harness {
-                                                HarnessKind::ClaudeCode => claude_tool_input(&frame),
-                                                _ => None,
-                                            };
-                                            let harness_timeout_ms = match harness {
-                                                HarnessKind::Pi => pi_dialog_timeout_ms(&frame),
-                                                _ => None,
-                                            };
-                                            let (rpc_id, explicit_allow) = match harness {
-                                                HarnessKind::Codex => (codex_app::approval_rpc_id(&frame), None),
-                                                HarnessKind::Acp => (acp::permission_rpc_id(&frame), Some(acp::allow_option_ids(&frame))),
-                                                _ => (None, None),
-                                            };
-                                            let binding = ApprovalBinding::with_rpc(
-                                                &sid,
-                                                harness,
-                                                generation,
-                                                id,
-                                                *kind,
-                                                options,
-                                                tool_input,
-                                                rpc_id,
-                                                explicit_allow,
-                                            );
-                                            let id = id.clone();
-                                            if notice_tx
-                                                .send(RuntimeNotice::Approval {
-                                                    binding: Box::new(binding),
-                                                    event: Box::new(ev),
-                                                    harness_timeout_ms,
-                                                    cwd: cwd_str.clone(),
-                                                    last_lines: astrolabe_protocol::last_lines(&last_text),
-                                                })
-                                                .is_err()
-                                            {
-                                                crate::relay_log!(
-                                                    "[astrolabe-relay] relay core gone; approval request dropped (harness waits, fail closed). SessionId: {sid}, HarnessRequestId: {}",
-                                                    crate::relay::log_text(&id)
-                                                );
-                                            }
-                                            continue;
-                                        }
-                                        if let RelayEvent::SessionState { status, .. } = &ev {
-                                            let _ = notice_tx.send(RuntimeNotice::State {
-                                                session_id: sid.clone(),
-                                                generation,
-                                                state: (*status).into(),
-                                            });
-                                        }
-                                        if let RelayEvent::TurnDelta { kind, delta, .. } = &ev
-                                            && kind == "text"
-                                            && own_text
-                                        {
-                                            if fresh_message {
-                                                last_text.clear();
-                                                fresh_message = false;
-                                            }
-                                            keep_tail(&mut last_text, delta);
-                                        }
-                                        match &mut ev {
-                                            RelayEvent::TurnDelta { message_id, .. }
-                                            | RelayEvent::BlockStart { message_id, .. }
-                                            | RelayEvent::BlockStop { message_id, .. }
-                                                if message_id == "pi-stream" || message_id == "claude-stream" =>
-                                            {
-                                                *message_id = format!("{message_id}-{turn_seq}");
-                                            }
-                                            RelayEvent::SessionState { cwd, .. } if cwd.is_empty() => {
-                                                *cwd = cwd_str.clone();
-                                            }
-                                            _ => {}
-                                        }
-                                        emit_event(&log_clone, &fallback_seq_clone, &ev_tx, &sid, ev);
-                                    }
-                                }
-                            }
+                            Ok(Some(line)) => processor.handle_line(&line),
                             Ok(None) => {
                                 crate::relay_log!("[astrolabe-relay] session {sid} child stdout closed");
                                 break;
@@ -1227,23 +1278,56 @@ impl SessionRuntime {
 
     /// Re-adopts a live session hosted by a detached `astrolabe-relay __hold` socket so it
     /// keeps streaming after a relay restart instead of being marked `Exited`.
+    #[allow(clippy::too_many_arguments)]
     pub fn adopt_holder(
         &mut self,
         session_id: &str,
+        cwd: PathBuf,
         pid: Option<u32>,
         socket_path: PathBuf,
+        remote_session_id: Option<String>,
+        events_tx: EventBus,
+        event_log: Option<Arc<Mutex<EventLog>>>,
+        fallback_seq: Arc<AtomicU64>,
+        blocked_pids: Arc<Mutex<HashSet<u32>>>,
     ) -> std::io::Result<SessionWriter> {
         let harness = Self::infer_harness(session_id);
         let generation = self.next_generation;
         self.next_generation += 1;
+        if let Some(p) = pid {
+            blocked_pids
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(p);
+        }
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<QueuedLine>();
         let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
         let exited = Arc::new(AtomicBool::new(false));
         let exited_flag = Arc::clone(&exited);
         let reaped = Arc::new(AtomicBool::new(false));
         let reaped_flag = Arc::clone(&reaped);
+        let pids_clone = Arc::clone(&blocked_pids);
         let notice_tx = self.notice_tx.clone();
         let sid = session_id.to_string();
+        let rpc_state = Arc::new(Mutex::new(RpcSessionState {
+            remote_session_id,
+            ..RpcSessionState::default()
+        }));
+        let mut processor = LineProcessor {
+            harness,
+            sid: sid.clone(),
+            cwd_str: cwd.display().to_string(),
+            generation,
+            events_tx,
+            event_log,
+            fallback_seq,
+            notice_tx: notice_tx.clone(),
+            rpc: Arc::clone(&rpc_state),
+            stdin_tx: stdin_tx.clone(),
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+        };
 
         tokio::spawn(async move {
             let stream = match tokio::net::UnixStream::connect(&socket_path).await {
@@ -1251,6 +1335,12 @@ impl SessionRuntime {
                 Err(_) => {
                     exited_flag.store(true, Ordering::SeqCst);
                     reaped_flag.store(true, Ordering::SeqCst);
+                    if let Some(p) = pid {
+                        pids_clone
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&p);
+                    }
                     let _ = notice_tx.send(RuntimeNotice::Ended {
                         session_id: sid,
                         generation,
@@ -1264,6 +1354,7 @@ impl SessionRuntime {
             let _ = w.write_all(format!("{attach}\n").as_bytes()).await;
             let _ = w.flush().await;
             let mut lines = BufReader::new(r).lines();
+            let mut pending_acks: VecDeque<Option<StdinAck>> = VecDeque::new();
             loop {
                 tokio::select! {
                     _ = &mut kill_rx => {
@@ -1289,26 +1380,58 @@ impl SessionRuntime {
                                 },
                                 Err(e) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
                             };
-                            if let Some(ack) = ack {
-                                let _ = ack.send(res);
+                            match res {
+                                Ok(()) => pending_acks.push_back(ack),
+                                Err(e) => {
+                                    if let Some(ack) = ack {
+                                        let _ = ack.send(Err(e));
+                                    }
+                                    break;
+                                }
                             }
                         }
                         None => break,
                     },
                     next = lines.next_line() => match next {
-                        Ok(Some(raw)) => {
-                            if let Ok(crate::holder::HolderEvent::Exited { .. }) =
-                                serde_json::from_str::<crate::holder::HolderEvent>(raw.trim())
-                            {
-                                break;
+                        Ok(Some(raw)) => match serde_json::from_str::<crate::holder::HolderEvent>(raw.trim()) {
+                            Ok(crate::holder::HolderEvent::Line { line }) => {
+                                processor.handle_line(&line);
                             }
-                        }
+                            Ok(crate::holder::HolderEvent::Ack { ok, error }) => {
+                                if let Some(Some(ack)) = pending_acks.pop_front() {
+                                    let res = if ok {
+                                        Ok(())
+                                    } else {
+                                        Err(std::io::Error::other(
+                                            error.unwrap_or_else(|| "holder write failed".into()),
+                                        ))
+                                    };
+                                    let _ = ack.send(res);
+                                }
+                            }
+                            Ok(crate::holder::HolderEvent::Error { error }) => {
+                                crate::relay_log!(
+                                    "[astrolabe-relay] session {sid} holder error: {}",
+                                    crate::relay::log_text(&error)
+                                );
+                            }
+                            Ok(crate::holder::HolderEvent::Exited { .. }) => break,
+                            Ok(crate::holder::HolderEvent::Live { .. })
+                            | Ok(crate::holder::HolderEvent::Status { .. })
+                            | Err(_) => {}
+                        },
                         Ok(None) | Err(_) => break,
                     }
                 }
             }
             exited_flag.store(true, Ordering::SeqCst);
             reaped_flag.store(true, Ordering::SeqCst);
+            if let Some(p) = pid {
+                pids_clone
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&p);
+            }
             let _ = notice_tx.send(RuntimeNotice::Ended {
                 session_id: sid,
                 generation,
@@ -1328,7 +1451,7 @@ impl SessionRuntime {
                 kill_tx: Some(kill_tx),
                 exited,
                 reaped,
-                rpc: Arc::new(Mutex::new(RpcSessionState::default())),
+                rpc: rpc_state,
             },
         );
         self.spawned.insert(session_id.to_string());
@@ -1882,5 +2005,96 @@ mod from_state_dir_tests {
         assert!(res.is_ok());
         assert!(!rt.is_live("cc-idle"));
         assert!(rt.spawned_sessions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn adopt_holder_feeds_streamed_lines_into_line_processor() {
+        let dir = PathBuf::from(format!("/tmp/ah-rt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let line_text = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "acp-s1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "from-holder" }
+                }
+            }
+        })
+        .to_string();
+        let line_perm = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "acp-s1",
+                "toolCall": { "title": "Bash", "rawInput": { "command": "echo hi" } },
+                "options": [
+                    { "optionId": "allow-1", "name": "Allow once", "kind": "allow_once" },
+                    { "optionId": "deny-1", "name": "Reject", "kind": "reject_once" }
+                ]
+            }
+        })
+        .to_string();
+        let script = format!(
+            "import sys\nprint({line_text:?}, flush=True)\nprint({line_perm:?}, flush=True)\nsys.stdin.read()\n"
+        );
+        let spec = crate::holder::HolderLaunchSpec {
+            program: "python3".into(),
+            args: vec!["-u".into(), "-c".into(), script],
+            cwd: dir.clone(),
+            env_changes: Vec::new(),
+        };
+        let d = dir.clone();
+        let holder_task = tokio::spawn(async move {
+            let _ = crate::holder::run_holder("acp-adp", &d, spec, Some(ready_tx)).await;
+        });
+        let sock = tokio::time::timeout(std::time::Duration::from_secs(5), ready_rx)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let (notice_tx, mut notice_rx) = mpsc::unbounded_channel();
+        let mut rt = SessionRuntime::new(HarnessBins::default(), notice_tx);
+        let events_tx = EventBus::new(16);
+        let mut ev_rx = events_tx.subscribe("acp-adp");
+        let _writer = rt
+            .adopt_holder(
+                "acp-adp",
+                dir.clone(),
+                Some(99999),
+                sock.clone(),
+                Some("acp-s1".into()),
+                events_tx,
+                None,
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(Mutex::new(HashSet::new())),
+            )
+            .unwrap();
+
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(5), ev_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            &ev.event,
+            RelayEvent::TurnDelta { kind, delta, .. } if kind == "text" && delta == "from-holder"
+        ));
+        let notice = tokio::time::timeout(std::time::Duration::from_secs(5), notice_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            notice,
+            RuntimeNotice::Approval { ref binding, .. }
+                if binding.session_id == "acp-adp" && binding.harness == HarnessKind::Acp
+        ));
+
+        rt.kill_session("acp-adp");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), holder_task).await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

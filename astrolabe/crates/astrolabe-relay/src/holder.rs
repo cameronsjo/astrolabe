@@ -77,13 +77,15 @@ pub enum HolderEvent {
     Error { error: String },
 }
 
-/// Bounded FIFO ring buffer enforcing both line-count and byte-size caps.
+/// Bounded FIFO ring buffer enforcing both line-count and byte-size caps,
+/// assigning a monotonic sequence number to every pushed line / event.
 #[derive(Debug)]
 pub struct RingBuffer {
-    lines: VecDeque<String>,
+    lines: VecDeque<(u64, String)>,
     bytes: usize,
     max_lines: usize,
     max_bytes: usize,
+    last_seq: u64,
 }
 
 impl Default for RingBuffer {
@@ -99,12 +101,19 @@ impl RingBuffer {
             bytes: 0,
             max_lines,
             max_bytes,
+            last_seq: 0,
         }
     }
 
-    pub fn push(&mut self, mut line: String) {
+    pub fn alloc_seq(&mut self) -> u64 {
+        self.last_seq = self.last_seq.saturating_add(1);
+        self.last_seq
+    }
+
+    pub fn push_sequenced(&mut self, mut line: String) -> u64 {
+        let seq = self.alloc_seq();
         if self.max_lines == 0 || self.max_bytes == 0 {
-            return;
+            return seq;
         }
         if line.len() > self.max_bytes {
             let mut end = self.max_bytes;
@@ -116,16 +125,29 @@ impl RingBuffer {
         while !self.lines.is_empty()
             && (self.lines.len() >= self.max_lines || self.bytes + line.len() > self.max_bytes)
         {
-            if let Some(old) = self.lines.pop_front() {
+            if let Some((_, old)) = self.lines.pop_front() {
                 self.bytes = self.bytes.saturating_sub(old.len());
             }
         }
         self.bytes += line.len();
-        self.lines.push_back(line);
+        self.lines.push_back((seq, line));
+        seq
+    }
+
+    pub fn push(&mut self, line: String) {
+        let _ = self.push_sequenced(line);
     }
 
     pub fn snapshot(&self) -> Vec<String> {
-        self.lines.iter().cloned().collect()
+        self.lines.iter().map(|(_, line)| line.clone()).collect()
+    }
+
+    pub fn snapshot_with_seq(&self) -> (u64, Vec<String>) {
+        (self.last_seq, self.snapshot())
+    }
+
+    pub fn last_seq(&self) -> u64 {
+        self.last_seq
     }
 
     pub fn len(&self) -> usize {
@@ -388,6 +410,110 @@ pub async fn run_holder_cli(session_id: &str, state_dir: &Path) -> std::io::Resu
     run_holder(session_id, state_dir, spec, None).await
 }
 
+fn ensure_private_holders_dir(holders_dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    match fs::symlink_metadata(holders_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("holders dir {} must not be a symlink", holders_dir.display()),
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("holders path {} is not a directory", holders_dir.display()),
+                ));
+            }
+            // SAFETY: geteuid has no preconditions and cannot fail.
+            let want_uid = unsafe { libc::geteuid() };
+            if meta.uid() != want_uid {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "holders dir {} owned by uid {}, expected {want_uid}",
+                        holders_dir.display(),
+                        meta.uid()
+                    ),
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(holders_dir)?;
+            let meta = fs::symlink_metadata(holders_dir)?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "holders path {} must be a real directory",
+                        holders_dir.display()
+                    ),
+                ));
+            }
+            // SAFETY: geteuid has no preconditions and cannot fail.
+            let want_uid = unsafe { libc::geteuid() };
+            if meta.uid() != want_uid {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "holders dir {} owned by uid {}, expected {want_uid}",
+                        holders_dir.display(),
+                        meta.uid()
+                    ),
+                ));
+            }
+        }
+        Err(e) => return Err(e),
+    }
+    fs::set_permissions(holders_dir, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+fn prepare_holder_socket(sock_path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(sock_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "holder socket path {} must not be a symlink",
+                        sock_path.display()
+                    ),
+                ));
+            }
+            match std::os::unix::net::UnixStream::connect(sock_path) {
+                Ok(_) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::AddrInUse,
+                        format!("holder socket already live: {}", sock_path.display()),
+                    ));
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                    ) =>
+                {
+                    let _ = fs::remove_file(sock_path);
+                }
+                Err(e) => {
+                    return Err(std::io::Error::new(
+                        e.kind(),
+                        format!(
+                            "cannot probe existing holder socket {}: {e}",
+                            sock_path.display()
+                        ),
+                    ));
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Runs the holder loop directly (also called by integration tests).
 /// When `ready_tx` is provided, sends the bound socket path once listening.
 pub async fn run_holder(
@@ -397,12 +523,9 @@ pub async fn run_holder(
     ready_tx: Option<oneshot::Sender<PathBuf>>,
 ) -> std::io::Result<()> {
     let holders_dir = state_dir.join(HOLDERS_DIR);
-    fs::create_dir_all(&holders_dir)?;
-    fs::set_permissions(&holders_dir, fs::Permissions::from_mode(0o700))?;
+    ensure_private_holders_dir(&holders_dir)?;
     let sock_path = holder_socket_path(state_dir, session_id);
-    if sock_path.exists() {
-        let _ = fs::remove_file(&sock_path);
-    }
+    prepare_holder_socket(&sock_path)?;
     let listener = UnixListener::bind(&sock_path)?;
     fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600))?;
     peer_auth::verify_private_socket(&sock_path)?;
@@ -440,7 +563,9 @@ pub async fn run_holder(
         alive: true,
         exit_code: None,
     }));
-    let (ev_tx, _) = broadcast::channel::<HolderEvent>(MAX_BUFFER_LINES);
+    // Carry a monotonic sequence number internally so Attach deduplicates replay vs live
+    // without changing the NDJSON wire format of HolderEvent.
+    let (ev_tx, _) = broadcast::channel::<(u64, HolderEvent)>(MAX_BUFFER_LINES);
     let (stdin_tx, mut stdin_rx) =
         tokio::sync::mpsc::unbounded_channel::<(String, oneshot::Sender<Result<(), String>>)>();
     let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
@@ -474,11 +599,9 @@ pub async fn run_holder(
                 }
                 next = lines.next_line() => match next {
                     Ok(Some(line)) => {
-                        {
-                            let mut st = shared_for_reader.lock().await;
-                            st.buffer.push(line.clone());
-                        }
-                        let _ = ev_tx_for_reader.send(HolderEvent::Line { line });
+                        let mut st = shared_for_reader.lock().await;
+                        let seq = st.buffer.push_sequenced(line.clone());
+                        let _ = ev_tx_for_reader.send((seq, HolderEvent::Line { line }));
                     }
                     Ok(None) | Err(_) => break,
                 }
@@ -489,8 +612,9 @@ pub async fn run_holder(
             let mut st = shared_for_reader.lock().await;
             st.alive = false;
             st.exit_code = code;
+            let seq = st.buffer.alloc_seq();
+            let _ = ev_tx_for_reader.send((seq, HolderEvent::Exited { code }));
         }
-        let _ = ev_tx_for_reader.send(HolderEvent::Exited { code });
         let _ = done_tx.send(());
     });
 
@@ -560,11 +684,13 @@ pub async fn run_holder(
                                 break;
                             }
                             HolderRequest::Attach => {
-                                // Subscribe before snapshotting buffer to avoid gaps.
+                                // Subscribe before snapshotting buffer so no event is missed,
+                                // then skip any broadcast event with seq <= last_seq to prevent
+                                // duplicate replay lines.
                                 let mut rx = ev_tx.subscribe();
-                                let (replay, pid, alive, code) = {
+                                let ((last_seq, replay), pid, alive, code) = {
                                     let st = shared.lock().await;
-                                    (st.buffer.snapshot(), st.pid, st.alive, st.exit_code)
+                                    (st.buffer.snapshot_with_seq(), st.pid, st.alive, st.exit_code)
                                 };
                                 for line in replay {
                                     if write_holder_event(&mut w, &HolderEvent::Line { line }).await.is_err() {
@@ -581,16 +707,28 @@ pub async fn run_holder(
                                 loop {
                                     tokio::select! {
                                         ev = rx.recv() => match ev {
-                                            Ok(event @ HolderEvent::Exited { .. }) => {
+                                            Ok((seq, _)) if seq <= last_seq => continue,
+                                            Ok((_, event @ HolderEvent::Exited { .. })) => {
                                                 let _ = write_holder_event(&mut w, &event).await;
                                                 return;
                                             }
-                                            Ok(event) => {
+                                            Ok((_, event)) => {
                                                 if write_holder_event(&mut w, &event).await.is_err() {
                                                     return;
                                                 }
                                             }
-                                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                                            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                                                let _ = write_holder_event(
+                                                    &mut w,
+                                                    &HolderEvent::Error {
+                                                        error: format!(
+                                                            "holder stream lagged: skipped {skipped} event(s)"
+                                                        ),
+                                                    },
+                                                )
+                                                .await;
+                                                return;
+                                            }
                                             Err(broadcast::error::RecvError::Closed) => return,
                                         },
                                         cmd = lines.next_line() => match cmd {
@@ -741,6 +879,155 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!sock.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn holder_refuses_symlink_holders_dir() {
+        let dir = PathBuf::from(format!("/tmp/ah-sym-{}", std::process::id()));
+        let real = PathBuf::from(format!("/tmp/ah-symr-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&real);
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, dir.join(HOLDERS_DIR)).unwrap();
+
+        let spec = HolderLaunchSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "exit 0".into()],
+            cwd: dir.clone(),
+            env_changes: Vec::new(),
+        };
+        let err = run_holder("cc-sym", &dir, spec, None).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains("symlink"), "{err}");
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&real);
+    }
+
+    #[tokio::test]
+    async fn holder_refuses_live_socket_and_replaces_stale_socket() {
+        let dir = PathBuf::from(format!("/tmp/ah-live-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let spec = HolderLaunchSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "cat".into()],
+            cwd: dir.clone(),
+            env_changes: Vec::new(),
+        };
+        let d1 = dir.clone();
+        let holder_task = tokio::spawn(async move {
+            let _ = run_holder("cc-live", &d1, spec, Some(ready_tx)).await;
+        });
+        let sock = tokio::time::timeout(Duration::from_secs(5), ready_rx)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Attempting to start a second holder on the same live socket must fail without clobbering.
+        let spec2 = HolderLaunchSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "cat".into()],
+            cwd: dir.clone(),
+            env_changes: Vec::new(),
+        };
+        let err = run_holder("cc-live", &dir, spec2, None).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+        assert!(err.to_string().contains("already live"), "{err}");
+        assert!(matches!(
+            query_holder_status(&sock).await.unwrap(),
+            HolderEvent::Status { alive: true, .. }
+        ));
+
+        kill_holder(&sock).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), holder_task)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Create a stale socket file by binding and dropping a listener without unlinking.
+        let stale_path = holder_socket_path(&dir, "cc-stale");
+        {
+            let _l = std::os::unix::net::UnixListener::bind(&stale_path).unwrap();
+        }
+        assert!(stale_path.exists());
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let spec3 = HolderLaunchSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "cat".into()],
+            cwd: dir.clone(),
+            env_changes: Vec::new(),
+        };
+        let d3 = dir.clone();
+        let stale_task = tokio::spawn(async move {
+            let _ = run_holder("cc-stale", &d3, spec3, Some(ready_tx)).await;
+        });
+        let new_sock = tokio::time::timeout(Duration::from_secs(5), ready_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        kill_holder(&new_sock).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), stale_task)
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn holder_attach_replay_is_duplicate_free_with_concurrent_output() {
+        let dir = PathBuf::from(format!("/tmp/ah-dup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let spec = HolderLaunchSpec {
+            program: "python3".into(),
+            args: vec![
+                "-u".into(),
+                "-c".into(),
+                "import time\nfor i in range(1, 61):\n    print(f'n:{i}', flush=True)\n    time.sleep(0.005)\n".into(),
+            ],
+            cwd: dir.clone(),
+            env_changes: Vec::new(),
+        };
+        let d1 = dir.clone();
+        let holder_task = tokio::spawn(async move {
+            let _ = run_holder("cc-dup", &d1, spec, Some(ready_tx)).await;
+        });
+        let sock = tokio::time::timeout(Duration::from_secs(5), ready_rx)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Wait briefly so some lines are already in the ring buffer while more are still emitted.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let mut s = UnixStream::connect(&sock).await.unwrap();
+        write_event(&mut s, &serde_json::to_value(HolderRequest::Attach).unwrap())
+            .await
+            .unwrap();
+        let mut lines = BufReader::new(s).lines();
+        let mut seen = Vec::new();
+        while let Ok(Some(raw)) =
+            tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+                .await
+                .unwrap()
+        {
+            match serde_json::from_str::<HolderEvent>(raw.trim()).unwrap() {
+                HolderEvent::Line { line } => seen.push(line),
+                HolderEvent::Live { .. } => continue,
+                HolderEvent::Exited { .. } => break,
+                other => panic!("unexpected event during duplicate-free attach: {other:?}"),
+            }
+        }
+        let expected: Vec<String> = (1..=60).map(|i| format!("n:{i}")).collect();
+        assert_eq!(seen, expected, "replay + live stream must be exact and duplicate-free");
+        tokio::time::timeout(Duration::from_secs(5), holder_task)
+            .await
+            .unwrap()
+            .unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 }
