@@ -493,10 +493,11 @@ export default class Doc extends View {
         if (next === this.text && !this.error) { if (cleared) cx.notify(); return; }
         this.truncated = text.length > LIMIT;
         if (this.review?.holds(file)) this.review.cut = this.truncated;
-        this.adopt(next, cx); this.error = null;
         // An unsaved edit wins over the disk: its save meets the stale check and says so.
+        if (this.dirty) { this.preview(this.editor.value(), cx); this.text = next; }
+        else this.adopt(next, cx);
+        this.error = null;
         if (this.editor && !this.dirty) { this.saved = next; this.editor.set_value(next); this.dirty = false; }
-        else if (this.dirty) this.preview(this.editor.value(), cx);
       }
       cx.notify();
     });
@@ -506,17 +507,21 @@ export default class Doc extends View {
   // The view comes first: a text is never there to answer over what was drawn before it.
   adopt(text, cx) { this.preview(text, cx); this.text = text; }
 
-  // What Read draws. A highlight follows its words to where they now stand; if they are gone, or
-  // there more than once, it goes, since its range would point at other words.
+  // What Read draws. A highlight stays on its words when the change is all after them, or all before
+  // them (then it moves along). Otherwise its range may point at other words, so it goes.
   draws(next) {
     const old = this.view, s = this.selection;
     this.view = next;
     if (!s || old === next) return;
-    const part = s.range && typeof old === "string" ? old.slice(s.range.start, s.range.end) : "";
-    const at = part.trim() ? next.indexOf(part) : -1;
-    if (at >= 0 && next.indexOf(part, at + 1) < 0) { this.selection = { ...s, range: { start: at, end: at + part.length } }; return; }
+    if (s.range && typeof old === "string") {
+      const { start, end } = s.range, by = next.length - old.length;
+      // One character more on the changed side, so a word that grew or shrank isn't taken as unchanged.
+      if (old.slice(0, end + 1) === next.slice(0, end + 1)) return;
+      const from = Math.max(0, start - 1);
+      if (from + by >= 0 && old.slice(from) === next.slice(from + by)) { this.selection = { ...s, range: { start: start + by, end: end + by } }; return; }
+    }
     this.selection = null;
-    if (!this.status && this.comment?.value().trim()) this.status = { level: "info", text: "The highlighted words changed, so the comment no longer quotes them." };
+    if (!this.status && this.comment?.value().trim()) this.status = { level: "info", text: "The doc changed around the highlight, so the comment no longer quotes it." };
   }
   // A review item's markdown as Read draws it: no image, and no link into a vault it doesn't have.
   asDrawn(text) { return forReading(wholeText(text)).text.replace(/!(?=\[)/g, "!\u2060"); }
@@ -663,7 +668,6 @@ export default class Doc extends View {
       this.dirty = value !== this.saved;
       this.foldRefused = false;
       if (this.mode === "Split") {
-        this.selection = null;
         this.typedAt = Date.now();
         if (cx?.timer?.after) {
           const gen = ++this.previewGen;
@@ -1338,7 +1342,7 @@ export default class Doc extends View {
       .bg(t.background).children(this.navRows(t));
   }
 
-  // The highlight stays until another is picked or its ✕ is pressed: any press outside the text, the
+  // The highlight stays until another is picked, it is sent or its ✕ is pressed (see also `draws`): any press outside the text, the
   // comment box and Copy included, ends the text's own selection. One with no range can't be drawn or
   // followed (the text was being replaced), so it ends then. A review holds its words itself.
   selected(s, cx) {

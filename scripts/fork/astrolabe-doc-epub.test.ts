@@ -197,21 +197,43 @@ test("a highlight outlives a press outside the text, until another, a send or it
   expect([view.selection, held.length]).toEqual([null, 2]);
 });
 
-test("a highlight follows its words when the text changes, and never points at others", async () => {
-  const { view, cx, settle, pick, reload } = await docOn("one two three");
-  pick("two");
-  await reload("zero one two three");
-  expect(view.selection).toEqual({ text: "two", range: { start: 9, end: 12 } });
-  expect(view.copySource().markdown).toBe("two");
-  // Gone, or there twice: the highlight goes, and a comment being written says so.
-  await reload("two two"); expect([view.selection, view.status]).toEqual([null, null]);
-  await reload("one two"); pick("two"); view.comment.set_value("why?");
-  await reload("one"); expect(view.selection).toBeNull();
-  expect(view.status.text).toContain("no longer quotes them");
+test("a highlight stays on its words when the text changes elsewhere, and never points at others", async () => {
+  const { view, cx, settle, pick, reload } = await docOn("a test and a test.");
+  const at = () => view.selection && [view.selection.text, view.view.slice(view.selection.range.start, view.selection.range.end), view.selection.range.start];
+  const second = () => { view.selected({ text: "test", range: { start: 13, end: 17 } }, cx); view.selected(null, cx); };
+  second(); await reload("a test and a test. More."); expect(at()).toEqual(["test", "test", 13]);
+  await reload("Now a test and a test. More."); expect(at()).toEqual(["test", "test", 17]);
+  // The highlighted one is gone: it doesn't jump to the other. Nobody was writing, so nothing is said.
+  await reload("Now a test and a cat. More."); expect([view.selection, view.status]).toEqual([null, null]);
+  // A word that grew, at either end, isn't the same word; a comment being written says so.
+  for (const [from, to, words] of [["we can do", "we cannot do", "can"], ["a test", "a pretest", "test"], ["one two", "one", "two"]]) {
+    await reload(from); view.status = null; view.comment.set_value(""); pick(words); view.comment.set_value("why?");
+    await reload(to); expect([to, view.selection, view.status?.text]).toEqual([to, null, "The doc changed around the highlight, so the comment no longer quotes it."]);
+  }
+  // A failure already on the status line isn't written over.
+  await reload("one two"); pick("two"); view.status = { level: "error", text: "Not saved" };
+  await reload("one"); expect(view.status.text).toBe("Not saved");
+  // Text drawn again as it was keeps it, a repeated word included.
+  view.status = null; await reload("a test and a test."); second(); view.preview("a test and a test.", cx); expect(at()).toEqual(["test", "test", 13]);
   // Another view or another tab starts with none, though the same words are there.
-  await reload("one two"); pick("two"); view.setMode("Edit", cx); expect(view.selection).toBeNull();
-  view.setMode("Read", cx); pick("two"); view.open("/r/b.md", cx); await settle();
+  view.setMode("Edit", cx); expect(view.selection).toBeNull();
+  view.setMode("Read", cx); second(); view.open("/r/b.md", cx); await settle();
   expect([view.file, view.selection]).toEqual(["/r/b.md", null]);
+});
+
+test("a highlight in Split outlives typing elsewhere, a change on disk under an edit, and a drawing", async () => {
+  const { view, cx, pick, reload } = await docOn("one two three");
+  view.splitRoom = true; view.setMode("Split", cx);
+  view.editor.type("one two three four", cx); pick("two");
+  view.editor.type("zero one two three four", cx);
+  expect([view.dirty, view.selection.range]).toEqual([true, { start: 9, end: 12 }]);
+  await reload("something else");
+  expect([view.text, view.view, view.selection?.range, view.status]).toEqual(["something else", "zero one two three four", { start: 9, end: 12 }, null]);
+  // A drawn diagram puts an image, whose address can hold the same words, where its text was.
+  const d = await docOn("the path here\n\n```mermaid\ngraph TD\n```\n");
+  d.pick("path");
+  d.view.draws(d.view.view.replace(/```mermaid[^`]*```/, "![](data:image/svg+xml,path)"));
+  expect(d.view.selection).toEqual({ text: "path", range: { start: 4, end: 8 } });
 });
 
 describe("EPUB extractor: EPUB3 nav, EPUB2 NCX, spine fallbacks, and XHTML-to-Markdown", () => {
