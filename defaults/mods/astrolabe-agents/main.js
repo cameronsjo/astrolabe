@@ -7,17 +7,19 @@
 // The tree's shape, order and clicks are pure functions in tree.js; this file draws them.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines, keys, home } from "herdr";
+import { v_flex, h_flex, ScrollHandle, InputState, Input } from "gpui-base";
+import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines, keys, home, nextCommand } from "herdr";
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
 import { buildTree, urgencyList, runCounts, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, withUnder, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, chatText, updatedVersion, PICKS_KEY, livePicks, clickPicks, machineOfTab } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
 import { TEXT, RADIUS, calm, lift, liftText, brighten, sink, dimMore } from "./tokens.js";
 import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
 
-// FORK(tab-batch): the picks' menu popup height (with a few px spare): its count line, five 31 px
-// items, two 9 px rules, its 4 px padding and the popup's border (that mod's mod.json says the same).
-const BATCH_MENU_H = 212;
+// FORK(tab-batch): the most the tab menu's popup takes; it is as tall as its items (that mod's mod.json says the same).
+const BATCH_MENU_H = 460;
+// FORK(tab-batch): a rename field keeps the keyboard this long after it opens, while the menu that
+// asked for it closes and the app hands the keyboard back to the pane.
+const RENAME_HOLD_MS = 500;
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
 const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
@@ -175,6 +177,17 @@ export default class Agents extends View {
     // focus, taken on a pick so Esc can clear the picks.
     this.anchor = null;
     this.keyFocus = cx.focus_handle?.() ?? null;
+    // FORK(tab-batch): the row whose name is being edited, { tab, pane, was, at }, or null, and what
+    // each drawn tab row reads (tab -> { text, pane }), which a rename starts from.
+    this.renaming = null;
+    this.names = new Map();
+    // The tab menu's Rename: astrolabe-agents.rename:<tab>.
+    cx.spawn?.(async (cx) => {
+      for (;;) {
+        const text = String(await nextCommand());
+        if (text.startsWith("rename:")) this.startRename(text.slice("rename:".length), cx);
+      }
+    });
     cx.timer.every(30000, (cx) => cx.notify());
     // A Needs you chip breathes for BREATHE_FOR after it appears, then holds still: when any
     // chip's breath ends, one more render stills it (render can't start a timer of its own).
@@ -185,6 +198,51 @@ export default class Agents extends View {
       for (const end of this.breaths) if (end <= now) { this.breaths.delete(end); ended = true; }
       if (ended) cx.notify();
     });
+  }
+
+  // FORK(tab-batch): turns a tab's row into a field holding its name, selected. ↵ or a click elsewhere
+  // saves, Esc leaves it, and an empty name goes back to the tab's number (tab.rename).
+  startRename(tab, cx) {
+    const row = this.names.get(tab);
+    if (!row) return;
+    this.endRename();
+    const input = InputState.new({ value: row.text });
+    const mine = { tab, pane: row.pane, was: row.text, at: Date.now(), input };
+    this.renaming = mine;
+    const take = () => {
+      if (this.renaming !== mine) return;
+      input.focus();
+    };
+    input.set_selected_range({ start: 0, end: row.text.length });
+    input.on("submit", (_e, cx) => { if (this.renaming === mine) this.saveRename(cx); });
+    input.on("blur", (_e, cx) => {
+      if (this.renaming !== mine) return;
+      if (Date.now() - mine.at < RENAME_HOLD_MS) cx.timer.after(30, take);
+      else this.saveRename(cx);
+    });
+    take();
+    cx.timer.after(60, take); // once the field is drawn
+    cx.notify();
+  }
+
+  saveRename(cx) {
+    const { tab, pane, was, input } = this.renaming;
+    const name = input.value().trim();
+    this.endRename();
+    if (name !== was) {
+      run("tab.rename", { id: tab, name });
+      // The row reads its pane's own name first, so that one follows.
+      if (pane) run("pane.rename", { pane, name });
+    }
+    cx.notify();
+  }
+
+  // Lets go of the field; the app hands the keyboard back to the pane.
+  endRename() {
+    const input = this.renaming?.input;
+    this.renaming = null;
+    input?.blur();
+    input?.release?.();
   }
 
   // Whether this blocked agent's chip still breathes: for BREATHE_FOR after its state changed,
@@ -489,8 +547,11 @@ export default class Agents extends View {
     const firstCheck = (tab) => !checked.has(tab) && Boolean(checked.add(tab));
     const setPicks = (next) => setShared(PICKS_KEY, next);
     // A row's click: with ⌘ or ⇧ it picks; a plain one clears the picks and opens the row, as before.
-    const rowClick = (tab, open) => (e, cx) => {
+    // named: the tab whose name this row reads, or null.
+    const rowClick = (named, tab, open) => (e, cx) => {
       const m = e?.modifiers ?? {};
+      // A double-click on a row that reads its tab's name renames it, as on the tab bar.
+      if (e?.click_count === 2 && !m.platform && !m.shift && named) return this.startRename(named, cx);
       if ((m.platform || m.shift) && tab) {
         cx?.stop_propagation?.();
         // A ⇧-click runs only from an anchor that is still picked (cleared picks leave none).
@@ -505,10 +566,26 @@ export default class Agents extends View {
       if (picks.length) setPicks([]);
       open();
     };
-    // The picks' menu, or this one tab's when the row isn't picked.
-    const batchMenu = (tab) => {
+    // The picks' menu, or this one tab's when the row isn't picked. pane: a lone agent's pane menu.
+    const batchMenu = (tab, pane = null) => {
       const batch = isPicked(tab) ? picks : [tab];
-      openOverlay({ mod: "astrolabe-tab-batch", kind: "popup", width: 240, height: BATCH_MENU_H, props: { part: "menu", tabs: batch } });
+      openOverlay({ mod: "astrolabe-tab-batch", kind: "popup", width: 250, height: BATCH_MENU_H, props: { part: "menu", tabs: batch, pane } });
+    };
+    // A row's name, or the field that edits it. Presses in the field stay there: the row opens nothing.
+    this.names.clear();
+    const nameOr = (tab, text, pane, plain) => {
+      this.names.set(tab, { text, pane });
+      if (this.renaming?.tab !== tab) return plain;
+      return div().id(`rename-${tab}`).flex_1().min_w(0).h(24).px(4).flex().items_center().rounded(RADIUS.control).border_1().border_color(t.accent).bg(t.background)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => cx.stop_propagation())
+        .on_key_down((e, cx) => {
+          if (e.key !== "escape") return;
+          cx.stop_propagation();
+          this.endRename();
+          cx.notify();
+        })
+        .child(Input.new(this.renaming.input).flex_1().h_full().text_size(TEXT.body).text_color(t.foreground));
     };
     // A picked row: the accent's faint fill, and a check where its project mark would be.
     const pickFill = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}1f` : t.selected);
@@ -570,6 +647,7 @@ export default class Agents extends View {
       const when = this.since(a);
       const idle = a.status === "idle" && !a.focused;
       const chat = chatActionFor(a, all); // FORK(astrolabe-session): one-motion Flip/Open in Chat
+      const plainName = div().flex_1().min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(name);
       const row = h_flex()
         .id(`ag-${a.address}`)
         .px(8)
@@ -584,15 +662,16 @@ export default class Agents extends View {
         .when(foreign(a.tab), (el) => el.opacity(0.45)) // FORK(tab-batch)
         .cursor_pointer()
         .hover(lift(t)).active(sink)
-        .on_click(rowClick(a.tab, () => go({ kind: "agent", pane: a.pane })))
-        // Pin, move, rename and close are in the pane's menu, here as on the pane (CAM-2610).
-        // FORK(tab-batch): a picked row's right-click opens the picks' menu instead.
-        .when(Boolean(a.pane) || isPicked(a.tab), (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); isPicked(a.tab) ? batchMenu(a.tab) : paneMenu(a); }))
+        .on_click(rowClick(alone ? a.tab : null, a.tab, () => go({ kind: "agent", pane: a.pane })))
+        // FORK(tab-batch): an agent alone in its tab stands for the tab, so its row opens the tab's menu
+        // (its pane's is under "Pane actions…"), as a picked row does. One that shares its tab opens its
+        // pane's menu: rename, pin, move and close there act on that pane alone (CAM-2610).
+        .when(Boolean(a.pane) || isPicked(a.tab), (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); alone || isPicked(a.tab) ? batchMenu(a.tab, alone && a.pane ? paneMenu(a) : null) : openOverlay({ kind: "popup", ...paneMenu(a) }); }))
         .when(isPicked(a.tab) && firstCheck(a.tab), (el) => el.child(pickCheck()))
         // project: the State view's row, when two or more projects hold agents, leads with its project's mark.
         .when(Boolean(project) && !isPicked(a.tab), (el) => el.child(mark(project, true)))
         .when(Boolean(pic), (el) => el.child(pic))
-        .child(div().flex_1().min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(name))
+        .child(alone ? nameOr(a.tab, name, clean(a.pane_name) ? a.pane : null, plainName) : plainName)
         .when(Boolean(machine), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(machine)))
         .when(Boolean(chat), (el) => el.child(
           div()
@@ -652,10 +731,10 @@ export default class Agents extends View {
       .when(isPicked(g.tab.id), (el) => el.bg(pickFill(t))) // FORK(tab-batch)
       .when(foreign(g.tab.id), (el) => el.opacity(0.45)) // FORK(tab-batch)
       .hover(lift(t)).active(sink)
-      .on_click(rowClick(g.tab.id, () => go({ kind: "group", id: g.tab.id })))
+      .on_click(rowClick(g.tab.id, g.tab.id, () => go({ kind: "group", id: g.tab.id })))
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); batchMenu(g.tab.id); }) // FORK(tab-batch)
       .when(isPicked(g.tab.id) && firstCheck(g.tab.id), (el) => el.child(pickCheck()))
-      .child(div().flex_1().min_w(0).truncate().text_color(g.shown ? t.foreground : t.muted).child(g.tab.name || ""))
+      .child(nameOr(g.tab.id, g.tab.name || "", null, div().flex_1().min_w(0).truncate().text_color(g.shown ? t.foreground : t.muted).child(g.tab.name || "")))
       .when(folded, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(String(g.members.length))))
       .when(folded && Boolean(g.top), (el) => el.child(this.status(t, { status: g.top }, true)))
       .when(g.members.length > 1, (el) => el.child(div()
@@ -784,11 +863,11 @@ export default class Agents extends View {
         .when(isPicked(g.tab.id), (el) => el.bg(pickFill(t))) // FORK(tab-batch)
         .when(foreign(g.tab.id), (el) => el.opacity(0.45)) // FORK(tab-batch)
         .hover(lift(t)).active(sink)
-        .on_click(rowClick(g.tab.id, () => go({ kind: "group", id: g.tab.id })))
+        .on_click(rowClick(g.tab.id, g.tab.id, () => go({ kind: "group", id: g.tab.id })))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); batchMenu(g.tab.id); }) // FORK(tab-batch)
         .when(isPicked(g.tab.id) && firstCheck(g.tab.id), (el) => el.child(pickCheck()))
         .child(h_flex().flex_none().items_center().gap(2).children([...new Map(g.members.map((a) => [a.program?.key ?? a.program?.name, a.program])).values()].slice(0, 3).map((p) => icon(p, 16, t.foreground)).filter(Boolean)))
-        .child(div().flex_1().min_w(0).truncate().text_color(g.top === "idle" ? t.muted : t.foreground).child(g.tab.name || label(g.members[0])))
+        .child(nameOr(g.tab.id, g.tab.name || label(g.members[0]), null, div().flex_1().min_w(0).truncate().text_color(g.top === "idle" ? t.muted : t.foreground).child(g.tab.name || label(g.members[0]))))
         .child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(String(g.members.length)))
         .when(Boolean(g.top), (el) => el.child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, { status: g.top, address: `grp-${g.tab.id}` }, true))))
         .child(div()
@@ -1120,12 +1199,12 @@ function cacheShown(a, when, all, now) {
   return (Number.isFinite(Number(raw)) && Number(raw) > 0) || key === "claude";
 }
 
-// The pane's own menu: the layout's terminal menu, with the pane's own props. Sized for
+// The pane's own menu, as openOverlay takes it: the layout's terminal menu, with the pane's own props. Sized for
 // astrolabe-menu (its mod.json height); the host's right-click reads that file, a mod can't.
 // FORK(attention): `dismissable` offers Dismiss for an error or attention note (agent.dismiss).
 function paneMenu(a) {
   const name = layout()?.terminal_menu || "menu";
   const dismissable = a.status === "blocked" && (a.reason === "error" || a.reason === "attention");
   const target = { pane: a.pane, terminal: a.address, ...(dismissable ? { dismissable: true } : {}) };
-  openOverlay({ mod: name, kind: "popup", width: 220, height: 373, props: { tab: "pane", target } });
+  return { mod: name, width: 220, height: 373, props: { tab: "pane", target } };
 }
