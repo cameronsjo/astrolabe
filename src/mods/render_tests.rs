@@ -132,6 +132,8 @@ impl Staged {
         for folder in ["mods", "frame"] {
             for entry in std::fs::read_dir(self.0.join(folder)).unwrap() {
                 let entry = entry.unwrap();
+                // FORK(browser-links): a link handler alone has no view to describe.
+                if entry.path().join("link.js").is_file() && !entry.path().join("main.js").is_file() { continue; }
                 assert!(entry.path().join("main.js").is_file(), "missing main.js: {:?}", entry.path());
                 entries.push(format!("{folder}/{}", entry.file_name().to_str().unwrap()));
             }
