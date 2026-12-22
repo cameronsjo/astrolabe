@@ -4,7 +4,8 @@
 //   mac-scroll <pid> <x> <y> <seconds> <events per second> <px per event>
 //
 // x and y are fractions of the window, or points when above 1. Scrolls down for two seconds, up
-// for two, and so on. Prints "ready <x> <y> <width> <height>" once the pointer is there, and "sent <events> <seconds>" at the end. Exits 3
+// for two, and so on; up first when the px are below 0. Prints "ready <x> <y> <width> <height>"
+// once the pointer is there, and "sent <events> <seconds>" at the end. Exits 3
 // when this terminal may not post events (System Settings > Privacy & Security > Accessibility).
 #include <ApplicationServices/ApplicationServices.h>
 #include <pthread.h>

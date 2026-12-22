@@ -47,6 +47,7 @@ PANELS = {
     "queue": ("JS mod", "the Work queue pane, 60 tasks", ("rest", "scroll", "stream", "both")),
     "cost": ("JS mod", f"the Cost pane, {AGENTS + 1} sessions", ("rest", "scroll", "stream", "both")),
 }
+UP_FIRST = ("terminal", "chat", "timeline")  # these open at their end, so down would scroll nothing
 LIVE = {"chat": f"the chat itself streams, {CHAT_RATE} events/s", "doc": "the file gains a line a second", "timeline": "the transcript gains two lines a second"}
 
 
@@ -171,7 +172,7 @@ class Bench:
         self.user = f"{self.root}/user"
         self.relay_dir = f"{self.user}/.local/state/astrolabe"
         self.flags = f"{self.root}/flags"
-        self.rows, self.notes, self.procs, self.undo = [], [], [], []
+        self.rows, self.notes, self.procs, self.undo, self.diff_loads = [], [], [], [], []
         self.app = None
         self.chat = None
         self.shots = 0
@@ -212,9 +213,17 @@ class Bench:
         write(f"{self.root}/tasks.json", json.dumps({"tasks": tasks}))
         write(f"{self.root}/bin/tracker", f"#!/bin/sh\ncat '{self.root}/tasks.json'\n")
         shutil.copy(f"{HERE}/ui-smoke-fixtures/forgectl", f"{self.root}/bin/forgectl")
-        for name in ("tracker", "forgectl"):
+        # The Diff pane asks git one question at a time and says nothing until all are answered, so
+        # this notes when each was asked: its rows are measured, not its "Loading…".
+        self.git_log = write(f"{self.root}/git.log", "")
+        write(f"{self.root}/bin/git", f"""#!/bin/sh
+printf '%s\\t%s\\n' "$PWD" "$*" >>'{self.git_log}'
+exec '{shutil.which("git")}' "$@"
+""")
+        for name in ("tracker", "forgectl", "git"):
             os.chmod(f"{self.root}/bin/{name}", 0o755)
         write(f"{self.root}/home/astrolabe/queue.json", '{"tracker":"Tracker","list":["tracker"]}\n')
+        write(f"{self.root}/home/astrolabe/projects.json", json.dumps({"projects": [{"name": "beta", "folder": self.repo}]}))  # without one a toast says so, over the panels
         write(f"{self.root}/home/shared.json", json.dumps({"frame.welcomed": "panel-bench", "layout": "astrolabe"}))
         write(f"{self.root}/home/settings.json", json.dumps({"appearance": "dark"}))
         # The relay's own state fixture, with nothing waiting: a toast or a badge would draw too.
@@ -341,9 +350,9 @@ class Bench:
         turns = int((seconds + 2) // 2) + 1
         turns += turns % 2 == 0
         if MAC:
-            cmd = [self.scroller, str(self.app.pid), str(x), str(y), str(turns * 2), "60", "24"]  # an even hand on a trackpad: 1,440 px a second
+            cmd = [self.scroller, str(self.app.pid), str(x), str(y), str(turns * 2), "60", "-24" if panel in UP_FIRST else "24"]  # an even hand on a trackpad: 1,440 px a second
         else:
-            cmd = ["uv", "run", "-q", "--with", "python-xlib", "python", f"{FIXTURES}/x-scroll.py", str(x), str(y), str(turns * 2), "30"]
+            cmd = ["uv", "run", "-q", "--with", "python-xlib", "python", f"{FIXTURES}/x-scroll.py", str(x), str(y), str(turns * 2), "-30" if panel in UP_FIRST else "30"]
         p = subprocess.Popen(cmd, env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         ready = p.stdout.readline()
         if not ready.startswith("ready"):
@@ -397,13 +406,31 @@ class Bench:
         elif panel == "doc":
             split("astrolabe-doc", file=self.doc)
         elif panel == "diff":
+            with open(self.git_log) as f:
+                asked = len(f.read().splitlines())
             split("astrolabe-diff")
+            self.diff_loaded(asked)
         elif panel == "timeline":
             split("astrolabe-timeline", agent=self.transcript_terminal)
         elif panel == "queue":
             split("astrolabe-queue")
         elif panel == "cost":
             split("astrolabe-cost", view="pane")
+
+    def diff_loaded(self, asked_before):
+        """Waits for the open file's own diff, the last thing the Diff pane asks git for, and keeps
+        when each call was seen."""
+        began, calls = time.time(), []
+        while time.time() - began < 90:
+            with open(self.git_log) as f:
+                new = f.read().splitlines()[asked_before + len(calls):]
+            calls += [[round(time.time() - began, 2), line] for line in new]
+            if any(line.endswith("-- api/a-client.js") for line in new):
+                self.diff_loads.append(calls)
+                time.sleep(3)
+                return
+            time.sleep(0.05)
+        self.notes.append(f"diff: still loading after 90 s, {len(calls)} git calls; the last was: {calls[-1][1] if calls else 'none'}")
 
     def close(self, panel):
         if panel == "no-chrome":
@@ -567,6 +594,9 @@ def summary(result):
         out += ["**What a relay write costs** (no panel open, the background Needs you copy watching the folder):", "", "| Write | Writes/s | Mod wakes/s | Main ms/s | Added main µs per write | Script renders/s | Redraws/s |", "|---|---:|---:|---:|---:|---:|---:|"]
         out += [f"| {r['write']} | {r['writes_per_s']} | {r['wakes_per_s']} | {r['main_ms_per_s']} | {r.get('added_main_us_per_write', '–')} | {fmt(r['scripts_per_s'])} | {r['frames_per_s']} |" for r in result["relay"]]
         out.append("")
+    if result.get("diff_loads"):
+        took = [calls[-1][0] for calls in result["diff_loads"]]
+        out += [f"The Diff pane asked git {len(result['diff_loads'][0])} things, one after another, before it drew; the last {' and '.join(fmt(t) for t in took)} s after it opened.", ""]
     out += [f"- {n}" for n in result["notes"]]
     return "\n".join(out) + "\n"
 
@@ -604,7 +634,7 @@ def main():
             relay = b.relay_events()
     finally:
         version = subprocess.run([b.bin, "--version"], capture_output=True, text=True).stdout.strip()
-        result = {"platform": " ".join(os.uname()[i] for i in (0, 2, 4)), "app": version, "window": "x".join(getattr(b, "window", ["?"])), "seconds": a.seconds, "repeats": a.repeats, "rows": b.rows, "relay": relay, "notes": b.notes}
+        result = {"platform": " ".join(os.uname()[i] for i in (0, 2, 4)), "app": version, "window": "x".join(getattr(b, "window", ["?"])), "seconds": a.seconds, "repeats": a.repeats, "rows": b.rows, "relay": relay, "diff_loads": b.diff_loads, "notes": b.notes}
         write(f"{a.out}/results.json", json.dumps(result, indent=1))
         if b.rows:
             text = summary(result)

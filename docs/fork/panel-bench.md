@@ -25,7 +25,7 @@ It uses a temporary app home and core session, as `scripts/bench.py` does. Keep 
 | Phase | What happens |
 |---|---|
 | `rest` | Nothing. A panel that costs anything here burns battery for no reason. |
-| `scroll` | Wheel events over the panel, 2 s down, 2 s up. |
+| `scroll` | Wheel events over the panel, 2 s down, 2 s up (up first where the panel opens at its end). |
 | `stream` | The agent in the pane beside it prints 20 lines a second under a spinner and updates its cost labels every 2 s. |
 | `both` | Scroll while that agent streams: the closest to a busy day. |
 | `live` | The panel's own content grows (Chat, Doc and Timeline only). |
@@ -34,6 +34,7 @@ It uses a temporary app home and core session, as `scripts/bench.py` does. Keep 
 - **Frame p50 / p95 / max**: from the window's render to the end of its paint, per frame. 8.3 ms is the whole budget at 120 Hz, 16.6 ms at 60 Hz.
 - **Redraws, script renders, rebuilds**: counts. They don't depend on how fast the machine is, so compare these first when two runs disagree.
 - **What a relay write costs**: the background Needs you copy watches the relay's whole state folder, so every line the relay appends to `events.jsonl` can wake it. The last table counts those wakes and what each write adds to the main thread.
+- **How long the Diff pane took to open**: it draws nothing until its last git question is answered, so the bench waits for that before it measures. `diff_loads` in `results.json` has the time of each question.
 
 `no-chrome` and `none` are the floor: one terminal without and with the astrolabe layout around it.
 
