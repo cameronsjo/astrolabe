@@ -128,8 +128,9 @@ export default class Doc extends View {
     this.watch?.cancel?.(); this.watch = null; this.watching = false;
     this.load(cx);
     if (checking()) return;
+    if (this.review?.holds(file)) { this.root = null; this.vault = null; cx.notify(); return; } // a session's copy: in no vault, nothing links to it, and its text holds still
     this.locate(cx);
-    if (!this.on && !isEpub(file) && !isPdf(file) && !this.review?.holds(file)) this.follow(cx);
+    if (!this.on && !isEpub(file) && !isPdf(file)) this.follow(cx);
     cx.notify();
   }
 
