@@ -116,7 +116,7 @@ export function sourceNotes(sources, failure, now = Date.now()) {
 
 // One forgectl row as a panel row, or null when it doesn't belong here or is malformed.
 // → { key, kind, group, label, title, detail, at, open }
-//   open: { kind: "pr", url, repo, n } | { kind: "script", name } | { kind: "pane", pane } | { kind: "desk" }
+//   open: { kind: "pr", url, repo, n } | { kind: "script", name } | { kind: "ask", id } | { kind: "pane", pane } | { kind: "desk" }
 export function toAsk(row) {
   if (!row || typeof row !== "object") return null;
   const group = KINDS[row.kind];
@@ -136,12 +136,14 @@ export function toAsk(row) {
     const from = clean(row.worker, 40);
     return { ...base, label: "Script", title: scriptName(row.tag), detail: `${from ? `from ${from}` : clean(row.text, 80) || "staged"} · runs in the desk`, worker: from, open: { kind: "script", name: row.tag } };
   }
-  // A desk ask is answered in `forgectl desk ui`: its text is whatever the asker wrote, and
+  // A desk ask is answered in its row (FORK(ask-answer)): its text is whatever the asker wrote, and
   // forgectl's pane for it is the asker's claim, so it never moves focus (a focused permission
-  // prompt takes the next Enter). The row opens that screen in a tab.
+  // prompt takes the next Enter). With no usable id the row opens `forgectl desk ui` instead.
   if (row.kind === "ask") {
-    const bucket = clean(row.bucket, 12);
-    return { ...base, label: "Question", title: clean(row.text, 120) || "An ask", detail: `${bucket ? `${bucket} · ` : ""}answer in the desk`, open: { kind: "desk", asks: true } };
+    const id = askId(row.tag);
+    const when = Object.hasOwn(BUCKETS, String(row.bucket)) ? BUCKETS[row.bucket] : clean(row.bucket, 12);
+    const detail = [when, id ? "" : "answer in the desk"].filter(Boolean).join(" · ");
+    return { ...base, label: "Question", title: clean(row.text, 120) || "An ask", detail, open: id ? { kind: "ask", id } : { kind: "desk", asks: true } };
   }
   // drain: forgectl's text is fixed, so nothing a process wrote reaches it. Held launches are
   // released from the desk too.
@@ -221,6 +223,7 @@ export function rowVerb(row) {
   const o = row?.open;
   if (o?.kind === "pr") return "Review diff";
   if (o?.kind === "script") return "Read and run";
+  if (o?.kind === "ask") return "Answer";
   if (o?.kind === "desk") return row?.kind === "drain" ? "Open the desk" : "Answer";
   if (o?.kind === "pane" || row?.kind === "agent") return PANE_VERBS[row?.reason] ?? "Answer";
   return "Go to";
@@ -478,6 +481,84 @@ export function awaySpend(atLeave, atReturn, leftAt, backAt) {
 // A spend from shared state, or null: any mod can write the recap.
 export function spendShown(v) {
   return Number.isFinite(v) && v >= 0 && v < 1e7 ? v : null;
+}
+
+// ── Answer a question in its row (FORK(ask-answer)) ──────────────────────────
+// The row reads the ask with `forgectl desk asks ID --json` and answers through the app's
+// askAnswer (src/fork/ask_host.rs), which records the answer as the person's.
+
+const ASK_ID = /^ask-[a-z0-9]{1,28}$/;
+// An ask's id, or null: the only ids the row reads or answers.
+export function askId(tag) {
+  return ASK_ID.test(String(tag ?? "")) ? String(tag) : null;
+}
+
+// forgectl's buckets, in the words `desk ui` groups them under.
+const BUCKETS = { now: "needed now", soon: "when you have 10 minutes", optional: "optional", coming: "coming up" };
+
+// An asker's link as { label, host, url }, or null: http(s) only, no user part. The host is always
+// drawn beside the label (punycode, as URL gives it), since the label is the asker's.
+export function askLink(l) {
+  let u;
+  try { u = new URL(String(l?.url ?? "")); } catch { return null; }
+  if ((u.protocol !== "https:" && u.protocol !== "http:") || u.username || u.password || !u.host) return null;
+  return { label: clean(l?.label, 60), host: u.host, url: u.href };
+}
+
+// The asker's steps as Markdown to draw: control, bidi and zero-width characters gone, line breaks
+// kept, and no image (a word joiner splits each `![`, as the Doc pane does for an untrusted file).
+export function askSteps(text, max = 12000) {
+  const s = String(text ?? "").replace(/\r\n/g, "\n").split("\n").map((l) => l.replace(/\t/g, "    ").replace(UNSAFE, " ")).join("\n").trim();
+  const chars = Array.from(s);
+  return (chars.length > max ? `${chars.slice(0, max).join("")}…` : s).replace(/!(?=\[)/g, "!\u2060");
+}
+
+const ALLOW = ["done", "reply", "link", "snooze"];
+// `forgectl desk asks ID --json` as the row draws it, or null when it is not that ask.
+// → { id, from, at, steps, links, open, state, allow: Set }
+export function askView(parsed, id) {
+  const a = parsed?.ask;
+  if (!a || typeof a !== "object" || a.id !== id || !askId(id)) return null;
+  const at = Date.parse(a.at ?? "");
+  const state = clean(parsed.state, 20);
+  return {
+    id,
+    from: clean(a.from, 60),
+    at: Number.isFinite(at) ? at : null,
+    steps: askSteps(a.steps),
+    links: (Array.isArray(a.links) ? a.links : []).slice(0, 10).map(askLink).filter(Boolean),
+    state,
+    open: state === "open" || state === "snoozed",
+    allow: new Set((Array.isArray(a.allow) ? a.allow : []).filter((k) => ALLOW.includes(k))),
+  };
+}
+
+// What Send sends for the text in the box: a bare http(s) address goes as a link where the ask
+// takes one, anything else as a reply. Null when there is nothing to send or the ask takes neither.
+export function typedAnswer(text, allow) {
+  const value = String(text ?? "").trim();
+  if (!value) return null;
+  if (allow?.has("link") && !/\s/.test(value) && askLink({ url: value })) return { kind: "link", value };
+  return allow?.has("reply") ? { kind: "reply", value } : null;
+}
+
+// The line over the box, by what the ask takes; null draws no box.
+export function answerHint(allow) {
+  if (allow?.has("reply")) return allow.has("link") ? "Type your answer or paste a link." : "Type your answer.";
+  return allow?.has("link") ? "It wants a link back." : null;
+}
+
+// What an answer came to: { ok: true, notified } or { ok: false, why }. `r`: askAnswer's result.
+// The answer counts only when forgectl's own record says so.
+export function answerResult(r, id) {
+  if (r?.code === 0) {
+    let parsed = null;
+    try { parsed = JSON.parse(r.stdout); } catch { parsed = null; }
+    if (parsed?.response?.ask === id) return { ok: true, unheard: Boolean(parsed.notify_error) };
+    return { ok: false, why: "forgectl's reply could not be read. Check the desk before you answer again." };
+  }
+  if (r?.code === 127) return { ok: false, why: "forgectl isn't installed where Astrolabe looks." };
+  return { ok: false, why: forgectlError(r) || `forgectl exited ${Number(r?.code)}.` };
 }
 
 // ── Relay approvals and forms (Linear CAM-2541) ──────────────────────────────

@@ -207,6 +207,17 @@ for script in ok:script-detail old:script-old-forgectl gone:script-gone; do
   close_overlays
 done
 rm -f "$root/bin/forgectl-mode"
+# FORK(ask-answer): Answer on the Question row opens it in place with the box focused; typing and Enter
+# sends it through the app, which the stand-in forgectl writes down.
+sleep 1
+setup astrolabe-asks.open
+sleep "$settle"
+step question-open - click 843 619
+step question-typed - type "cut it from next"
+step question-answered - key Return
+[[ $(cat "$root/bin/forgectl-answer" 2>/dev/null) == "desk respond --via app --json -- ask-0000000a reply cut it from next" ]] \
+  || { failed=$((failed + 1)); printf 'check question-answered\tfailed\t\n' >>"$out/steps.tsv"; echo "the answer never reached forgectl: $(cat "$root/bin/forgectl-answer" 2>/dev/null)" >&2; }
+close_overlays
 # Review items (docs/fork/review-items.md): a stand-in in beta names a folder of items, and the
 # panel lists them under Approval, Taste and Hands, a blocking plan on top.
 review=$beta/.review

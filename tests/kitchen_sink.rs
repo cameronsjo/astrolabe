@@ -372,6 +372,8 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("reviewItems", json!({ "rows": [], "more": false })), // FORK(review-items)
         ("reviewFile", json!({ "text": "# Plan\n", "sha": "0" })), // FORK(review-items)
         ("reviewAnswer", Value::Null), // FORK(review-items)
+        ("askAnswerReady", json!(true)), // FORK(ask-answer)
+        ("askAnswer", json!({ "code": 0, "stdout": "{}", "stderr": "" })), // FORK(ask-answer)
         ("readTextFile", json!("{}")),
         ("writeTextFile", Value::Null),
         ("knownAgents", json!([])),
