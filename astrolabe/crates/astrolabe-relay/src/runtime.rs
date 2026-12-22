@@ -2395,7 +2395,7 @@ mod from_state_dir_tests {
             &json!({ "id": 999, "error": { "code": -32000, "message": "turn failed" } })
                 .to_string(),
         );
-        assert!(matches!(ev_rx.try_recv().unwrap().event, RelayEvent::TurnDelta { kind, .. } if kind == "error"));
+        assert!(matches!(&ev_rx.try_recv().unwrap().event, RelayEvent::TurnDelta { kind, .. } if kind == "error"));
         assert!(matches!(ev_rx.try_recv().unwrap().event, RelayEvent::TurnEnd { is_error: true, .. }));
         assert!(matches!(ev_rx.try_recv().unwrap().event, RelayEvent::SessionState { status: SessionStatus::Idle, .. }));
     }
