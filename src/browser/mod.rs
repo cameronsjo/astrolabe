@@ -37,6 +37,9 @@ pub mod address;
 pub mod element;
 /// Fork browser preferences from `settings.json`'s `"browser"` section.
 pub mod prefs;
+/// Links programs in a terminal open (`$BROWSER`).
+#[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
+pub mod open_url;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]
 pub mod privacy;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
@@ -47,6 +50,10 @@ pub mod emulate;
 pub mod keys;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod markdown;
+#[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
+pub mod pdf;
+#[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
+pub mod persist;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod registry;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]

@@ -8,22 +8,115 @@ export const QUOTE_MAX = 400;
 export const NOTE_MAX = 2000;
 export const NOTES_MAX = 50;
 
-// The strip under the tabs, by the item's state (docs/fork/review-items.md § States). `level`
-// picks the color: wait (gold), sent (green), ended (red). Null: no strip.
-export function reviewStrip(state, { minutes = 0, version = 1, changes = 0, notes = 0 } = {}) {
-  const ago = !Number.isFinite(minutes) || minutes < 1 ? "just now" : `${Math.round(minutes)} min`;
+// The review item this pane shows, from its props: { dir, id }, or null when it was opened on a
+// plain doc or the props aren't an item's (the rules of decisions/slate.js reviewItemOf).
+const REVIEW_ID = /^[a-z0-9-]{1,64}$/;
+export function reviewItemOf(p) {
+  const dir = p?.review_dir, id = p?.review_id;
+  if (typeof dir !== "string" || !dir.startsWith("/") || /^\/[\\/]/.test(dir) || dir.length > 4096 || dir.split(/[\\/]/).includes("..")) return null;
+  if (typeof id !== "string" || !REVIEW_ID.test(id)) return null;
+  return { dir, id };
+}
+
+// The mark for a code block that holds `lines` whatever fences they have themselves.
+const fenceFor = (lines) => "`".repeat(Math.max(3, ...lines.map((l) => (/`{3,}/.exec(l)?.[0].length ?? 0) + 1)));
+// An item's text exactly as it was raised, drawn as one code block: the Source view.
+export function sourceText(text) {
+  const all = text.replace(/\r\n?/g, "\n").split("\n");
+  const mark = fenceFor(all);
+  return [mark, ...all, mark].join("\n");
+}
+
+// An item's markdown for Read, with what Read would leave out drawn as text, since an answer covers
+// all of it. Front matter (which Read turns into a few cut chips) becomes a code block, and so does
+// a section between two rules at the very top, which reads the same. Link definitions
+// (`[//]: # (text)` is a common comment) and footnotes show as written, and so do links by name and
+// `$$` math; table cells past the header's last column join that column. This reads lines, not
+// markdown, so a rare form can still slip by: the Source view shows every character.
+const NESTED = "(?:[ \\t]*(?:>|[-*+][ \\t]|\\d{1,9}[.)][ \\t]))*[ \\t]*"; // a line's quote and list marks
+const DEFINITION = new RegExp(`^(${NESTED})\\[(?=(?:\\\\.|[^\\]\\\\])+\\]:)`);
+const MATH = new RegExp(`^(${NESTED})(\\${"$"}{2,})`);
+const FENCE = new RegExp(`^(${NESTED})(`+"`{3,}|~{3,})(.*)$");
+const MARKS = new RegExp(`^${NESTED}`);
+const TABLE_RULE = /^[ \t>]*(?:\|[ \t]*)?:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+// The column a line's text starts in after `marks`, tabs stopping every 4.
+const width = (marks) => { let n = 0; for (const c of marks) n += c === "\t" ? 4 - (n % 4) : 1; return n; };
+// Where a table row splits into cells: its bare pipes, without the ones at its two ends.
+function cellSplits(line) {
+  const at = [];
+  for (let i = 0; i < line.length; i++) { if (line[i] === "\\") i++; else if (line[i] === "|") at.push(i); }
+  if (at.length && !line.slice(0, at[0]).replace(/>/g, "").trim()) at.shift();
+  if (at.length && !line.slice(at.at(-1) + 1).trim()) at.pop();
+  return at;
+}
+export function wholeText(text) {
+  const all = text.replace(/\r\n?/g, "\n").split("\n");
+  const end = all[0] === "---" ? all.indexOf("---", 1) : -1;
+  if (end > 0) {
+    const inner = all.slice(1, end), mark = fenceFor(inner);
+    all.splice(0, end + 1, `${mark}yaml`, ...inner, mark, "");
+  }
+  // What the line is in: a code block, a table's columns, a list item's text column, an HTML block.
+  let fence = null, columns = 0, item = 0, html = false;
+  return all.map((line, i) => {
+    const marks = MARKS.exec(line)[0], at = width(marks), listed = /[^\s>]/.test(marks), quoted = marks.includes(">");
+    if (fence && line.trim() && (fence.quoted ? !/^\s*>/.test(line) : at < fence.inset && !quoted && !listed || (quoted || listed) && width(/^\s*/.exec(line)[0]) < fence.inset)) fence = null; // what held it ended
+    if (fence) {
+      const f = FENCE.exec(line);
+      if (f && !listed && quoted === fence.quoted && at < fence.at + 4 && f[2][0] === fence.mark[0] && f[2].length >= fence.mark.length && !f[3].trim()) fence = null;
+      return line;
+    }
+    const blank = !line.slice(marks.length).trim();
+    if (blank) { columns = 0; html = false; if (!listed) return line; }
+    if (listed) { item = at; columns = 0; }
+    else if (quoted ? width(/^\s*/.exec(line)[0]) < item : at < item) item = quoted || at < 2 ? 0 : at;
+    const f = FENCE.exec(line);
+    // Indented further than its list item, it is no fence but code already.
+    if (f && !(f[2][0] === "`" && f[3].includes("`")) && (listed || quoted || at < item + 4)) {
+      fence = { mark: f[2], quoted, inset: quoted ? 0 : item, at: listed || quoted ? at : item };
+      columns = 0;
+      const apart = html; html = false;
+      return apart ? `\n${line}` : line; // right under HTML it would be HTML too
+    }
+    if (/^ {0,3}<[a-z/!?]/i.test(line)) html = true;
+    if (/^#{1,6}\s/.test(line.slice(marks.length))) columns = 0;
+    if (/[|:]/.test(line) && TABLE_RULE.test(line) && all[i - 1]?.includes("|")) { const n = cellSplits(line).length + 1; columns = columns ? Math.min(columns, n) : n; }
+    else if (columns) {
+      const extra = new Set(cellSplits(line).slice(columns - 1));
+      if (extra.size) line = Array.from({ length: line.length }, (_, k) => (extra.has(k) ? "\\|" : line[k])).join("");
+    }
+    if (!listed && !quoted && at >= item + 4) return line; // code by its indent
+    return line.replace(DEFINITION, "$1\\[").replace(MATH, (_all, before, run) => before + "\\$".repeat(run.length));
+  }).join("\n");
+}
+
+// Whether a live terminal on this computer still names the item's folder (its `review_dir`
+// label): only then does an answer reach anyone. As astrolabe-needs-you's reviewDirs.
+export function isWaiting(list, dir) {
+  return (Array.isArray(list) ? list : []).some((x) => x?.state === "live" && typeof x.address === "string" && !x.address.includes("/") && x.labels?.review_dir === dir);
+}
+
+// How long ago, for the strip.
+const waited = (m) => !Number.isFinite(m) || m < 1 ? "just now" : m < 60 ? `${Math.floor(m)} min` : m < 2880 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 1440)} d`;
+
+// The strip under the tabs, by the item's state (docs/fork/review-items.md § States; "gone": its
+// folder is no longer there). `level` picks the color: wait (gold), sent (green), ended (gray).
+// Null: no strip. `choice` is what this pane sent, when it was this pane.
+export function reviewStrip(state, { minutes = 0, version = 1, changes = 0, notes = 0, choice = null } = {}) {
+  const many = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const sent = { approve: "Approved", feedback: "Feedback sent", resume: "Resumed" }[choice] ?? "Answered";
   switch (state) {
-    case "open":
-      return version > 1
-        ? { level: "sent", title: `Revised plan · v${version}`, detail: changes ? `${changes} change${changes === 1 ? "" : "s"} since you read v${version - 1} · Claude is waiting` : "Claude is waiting" }
-        : { level: "wait", title: "Claude is waiting", detail: `for your answer · ${ago}` };
-    case "answered": return { level: "sent", title: notes ? `Sent · with ${notes} note${notes === 1 ? "" : "s"}` : "Sent", detail: "Claude hasn't taken it yet" };
-    case "delivered": return { level: "sent", title: "Claude took your answer", detail: null };
-    case "superseded": return { level: "wait", title: "This plan changed while you read", detail: "Answers are off. Show the new version to answer it." };
+    case "open": return version > 1
+      ? { level: "wait", title: `Revised plan · v${version}`, detail: changes ? `${many(changes, "change")} since you read v${version - 1}` : `Waiting for your answer · ${waited(minutes)}` }
+      : { level: "wait", title: "Waiting for your answer", detail: waited(minutes) };
+    case "answered": return { level: "sent", title: notes ? `${sent} · ${many(notes, "note")}` : sent, detail: "Claude hasn't picked it up yet." };
+    case "delivered": return { level: "sent", title: notes ? `${sent} · ${many(notes, "note")}` : sent, detail: "Claude has it." };
+    case "superseded": return { level: "wait", title: "The file changed", detail: "This isn't the text Claude asked about, so it can't be answered. Claude has to raise it again." };
     case "orphaned": return { level: "ended", title: "Claude's session ended", detail: "Nothing can be sent." };
-    case "expired": return { level: "ended", title: "Claude stopped waiting", detail: "To act, ask Claude in its terminal." };
-    case "closed": return { level: "ended", title: "Cleared", detail: null };
-    case "stuck": return { level: "ended", title: "This plan can't take an answer", detail: "Claude has to raise it again." };
+    case "expired": return { level: "ended", title: "Claude stopped waiting", detail: "To act on it, ask Claude in its terminal." };
+    case "closed": return { level: "ended", title: "Cleared from Needs you", detail: null };
+    case "gone": return { level: "ended", title: "No longer waiting", detail: "Claude took it back or raised a new one." };
+    case "stuck": case "refused": return { level: "ended", title: "This can't take an answer", detail: "Claude has to raise it again." };
     default: return null;
   }
 }
@@ -40,7 +133,13 @@ export const visible = (s) => s.replace(/\r\n?/g, "\n").replace(HIDDEN, "");
 const cut = (s, n) => { const c = Array.from(s); return c.length > n ? c.slice(0, n).join("").trimEnd() : s; };
 // The app refuses an answer over 64 KiB; notes stop short of that, leaving room for the stamp.
 export const ANSWER_BYTES = 60000;
-const bytes = (v) => new TextEncoder().encode(JSON.stringify(v)).length;
+// UTF-8 bytes in a string, counted by hand: the app's script engine has no TextEncoder.
+export function byteLength(s) {
+  let n = 0;
+  for (const c of s) { const p = c.codePointAt(0); n += p < 0x80 ? 1 : p < 0x800 ? 2 : p < 0x10000 ? 3 : 4; }
+  return n;
+}
+const bytes = (v) => byteLength(JSON.stringify(v));
 
 // The fields of an answer (the app adds v, run, sha and the time). Notes lose hidden characters
 // and are cut to the bridge's limits; notes with no text are dropped, and so are the last ones
@@ -53,7 +152,8 @@ export function answerFields(choice, notes = []) {
     if (!n || typeof n !== "object") continue;
     const text = typeof n.text === "string" ? cut(visible(n.text).trim(), NOTE_MAX) : "";
     if (!text) continue;
-    const quote = typeof n.quote === "string" ? cut(visible(n.quote).replace(/\s+/g, " ").trim(), QUOTE_MAX) : "";
+    const words = typeof n.quote === "string" ? visible(n.quote).replace(/\s+/g, " ").trim() : "";
+    const quote = Array.from(words).length > QUOTE_MAX ? `${cut(words, QUOTE_MAX - 1)}…` : words; // says it was cut
     const note = quote ? { quote, text } : { text };
     if (bytes([...kept, note]) > ANSWER_BYTES) break;
     kept.push(note);

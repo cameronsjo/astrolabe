@@ -11,12 +11,16 @@ const PLAN: &str = "# Fix the refresh race\\n\\n## Problem\\n\\nTwo refreshes ca
 /// A Doc pane showing a plan in the Work vault, tied to agent `agent` (`t1` is blocked in the
 /// fixture, `t2` is done).
 fn doc(cx: &mut TestAppContext, agent: &str, extra: &str) -> String {
+    doc_with(cx, json!({}), agent, extra)
+}
+
+fn doc_with(cx: &mut TestAppContext, props: Value, agent: &str, extra: &str) -> String {
     cx.update(herdr_shell::init);
     let setup = format!(
         "this.error = null; this.file = '/fixture/Work/plans/auth-fix.md'; this.tabs = ['/fixture/Notes/ideas.md', this.file]; this.active = 1; this.adopt('{PLAN}'); this.root = '/fixture/Work'; this.vault = 'Work'; this.agent = '{agent}'; \
          this.linksIn = ['/fixture/Work/notes/session-tokens.md', '/fixture/Work/adr/ADR-014 token storage.md']; {extra}"
     );
-    let (tree, _, _) = draw_with(cx, "mods/astrolabe-doc", json!({}), 268, &setup, |values| {
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-doc", props, 268, &setup, |values| {
         astrolabe_layout(values);
     });
     tree
@@ -212,4 +216,35 @@ fn the_doc_pane_caps_the_text_column_when_wide(cx: &mut TestAppContext) {
     assert!(subtree(&tree, "doc-read").join("\n").contains(".max_w[Number(680"), "{tree}");
     let narrow = doc(cx, "t2", "this.layout = 'narrow';");
     assert!(!subtree(&narrow, "doc-read").join("\n").contains(".max_w["), "{narrow}");
+}
+
+/// A pane opened on a review item. The host stand-ins read nothing, so the setup drops the read
+/// `init` began (`reads`) and gives the item its state and hash.
+fn review(cx: &mut TestAppContext, extra: &str) -> String {
+    let props = json!({ "file": "/fixture/Work/plans/auth-fix.md", "untrusted": true, "review_dir": "/fixture/r", "review_id": "plan-1", "agent": "t2" });
+    doc_with(cx, props, "t2", &format!("this.reads++; this.review.state = 'open'; this.review.sha = 'abc'; {extra}"))
+}
+
+/// A review item: the strip, one box for notes, and the answer buttons in place of the comment box
+/// and the view links.
+#[gpui::test]
+fn the_doc_pane_answers_a_review_item(cx: &mut TestAppContext) {
+    let tree = review(cx, "");
+    for want in ["\"doc-review\"", "Waiting for your answer", "just now", "doc-review-foot", "doc-note-on", "doc-review-back", "\"Keep planning\"", "doc-review-go", "\"Approve\"", "doc-mode-Read", "doc-mode-Source"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    let source = review(cx, "this.setMode('Source', { notify() {} });");
+    assert!(source.contains("doc-text") && source.contains("doc-review-go"), "{source}");
+    for gone in ["doc-foot", "doc-send", "\"Approve plan\"", "doc-mode-Edit", "doc-note-0"] {
+        assert!(!tree.contains(gone), "{gone}: {tree}");
+    }
+    let notes = review(cx, "this.review.notes = [{ quote: 'Two refreshes', text: 'Say which.', range: { start: 34, end: 47 } }, { text: 'Smaller steps.' }]; this.layout = 'narrow';");
+    for want in ["doc-note-0", "\"“Two refreshes”\"", "\"Say which.\"", "doc-note-drop-1", "\"Approve with 2 notes\"", "\"Send feedback\""] {
+        assert!(notes.contains(want), "missing {want}: {notes}");
+    }
+    let sent = review(cx, "this.review.state = 'answered'; this.review.choice = 'approve'; this.review.sent = 2;");
+    assert!(sent.contains("Approved · 2 notes") && !sent.contains("doc-review-foot"), "{sent}");
+    // Another tab in the same pane is a plain doc.
+    let other = review(cx, "this.file = '/fixture/Notes/ideas.md'; this.active = 0;");
+    assert!(!other.contains("\"doc-review\"") && other.contains("doc-foot"), "{other}");
 }

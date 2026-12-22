@@ -11,12 +11,11 @@
 // - Project starts (FORK(astrolabe-projects)): on the astrolabe layout, one
 //   "Start <harness> in <project>" row per startable project in a "Projects" group.
 // - Agents (FORK(astrolabe-palette), Linear CAM-2384): on the astrolabe layout, a
-//   "Sessions" row per agent while typing, ranked above actions when its name
-//   matched (`byTier`); "Hand <agent> to another agent…" (the astrolabe-projects
-//   dialog), "Move <agent> to its own tab" (move-pane) and "Arrange panes: side by
+//   "Sessions" row per agent while typing; "Hand <agent> to another agent…" (the astrolabe-projects
+//   dialog), "Move <agent> to its own tab" (move-pane) and "Arrange panes side by
 //   side" (tab.arrange). With nothing typed, the focused agent's rows are "This agent".
 //   Typing also offers "What happened while I was away" (the Asks panel). The field
-//   reads "Search or run" and a footer names the keys (`searchWords`, `keyHintsRow`).
+//   reads "Search or run" (`searchWords`). tidy.js arranges and draws all of it there.
 
 import { appHome, readTextFile, openOverlay, commands, exec, shared, window as win, agents, spaces, focused, terminals, panes } from "herdr";
 import * as fs from "fs/promises";
@@ -43,7 +42,7 @@ export const PROJECT_WORDS = {
   pi: { label: "Pi", modes: {}, unrestricted: "no permission control" },
 };
 
-// `astrolabe-projects/projects.js` grant(): FNV-1a of the grant's fields (a test pins the two equal).
+// `astrolabe-projects/projects.js` grant(): FNV-1a of the grant's 5 fields (a test pins the two equal).
 export function projectGrant(p) {
   const s = JSON.stringify([p?.harness ?? null, p?.model ?? null, p?.mode ?? null, p?.folder ?? null, p?.machine ?? null]);
   let h = 0x811c9dc5;
@@ -58,6 +57,13 @@ export function projectGrant(p) {
 // shows, which the start compares exactly (a test pins the two equal). The grant alone can't
 // bind them: any mod can write the published list and aim FNV-1a at a real grant.
 export const projectShown = (p) => `=${encodeURIComponent(JSON.stringify([p?.harness ?? null, p?.mode ?? null, p?.model ?? null, p?.folder ?? null]))}`;
+
+// FORK(palette-tidy): what tidy.js draws and joins a record's starts by. `key` holds every field
+// that decides what starts, so a terminal start and a chat start join only when they agree.
+const projectOf = (p, name, meta) => ({
+  key: JSON.stringify([name, p.harness ?? null, p.mode ?? null, p.model ?? null, p.folder ?? null, p.machine ?? null]),
+  name, folder: text(p.folder, 80), meta: meta.filter(Boolean).join(" · "),
+});
 
 // FORK(astrolabe-session): harnesses and safe Claude Code permission modes that
 // support one-step Chat starts via `session.start` (local machine only; never
@@ -87,8 +93,10 @@ export function projectStarts(data, layoutName) {
     const last = folder?.split("/").filter(Boolean).pop();
     const where = folder && last !== name ? ` (${folder})` : "";
     const command = `astrolabe-projects.start:${name}:${p.grant}:${projectShown(p)}`;
+    // What tidy.js draws on the row: the fields the digest binds, harness and mode first.
+    const project = projectOf(p, name, [harness, mode, model, last !== name ? folder : null]);
     out.push({
-      name: command, args: {}, group: "Projects",
+      name: command, args: {}, group: "Projects", project,
       title: `Start ${harness} in ${name}${where} · ${mode}${model ? ` · ${model}` : ""}`,
       words: `start project ${name} ${text(p.harness, 20) ?? ""} ${text(p.mode, 40) ?? ""} ${folder ?? ""}`,
       id: `${command}:{}`,
@@ -106,6 +114,7 @@ export function projectStarts(data, layoutName) {
           name: "session.start",
           args,
           group: "Projects",
+          project,
           title: `Start ${harness} in ${name}${where} (Chat) · ${mode}${model ? ` · ${model}` : ""}`,
           words: `start project chat session ${name} ${text(p.harness, 20) ?? ""} ${relayHarness} ${text(p.mode, 40) ?? ""} ${folder ?? ""}`,
           id: `session.start:${JSON.stringify(args)}`,
@@ -148,6 +157,7 @@ export function agentRows(s) {
       const args = { terminal: a.address };
       out.push({
         name: "agent.focus", args, group: "Sessions", title: name,
+        agent: { program: a.program ?? null, status: a.status ?? null, meta: [text(a.program?.name, 40), text(a.space_name, 40)].filter(Boolean).join(" · ") },
         words: `${text(a.title, 120) ?? ""} ${text(l.task, 200) ?? ""} ${text(l.topic, 200) ?? ""} ${text(a.tab_name, 40) ?? ""} ${a.status ?? ""}`,
         id: `agent.focus:${JSON.stringify(args)}`,
       });
@@ -166,29 +176,15 @@ export function agentRows(s) {
   const here = tabs.get(s.focused?.tab);
   if ((Number(here?.panes) || 0) >= 2) {
     const args = { how: "side-by-side" };
-    out.push({ name: "tab.arrange", args, group: "Pane", title: "Arrange panes: side by side", words: "arrange layout columns even equal", id: `tab.arrange:${JSON.stringify(args)}` });
+    out.push({ name: "tab.arrange", args, group: "Pane", title: "Arrange panes side by side", words: "arrange layout columns even equal", id: `tab.arrange:${JSON.stringify(args)}` });
   }
   return out;
 }
 
-// FORK(astrolabe-palette): on the astrolabe layout the field reads "Search or run" and a
-// footer names the keys that move, open and close. Off it both stay upstream's (null, []).
-export const KEY_HINTS = [["↑↓", "move"], ["↵", "open"], ["Esc", "close"]];
+// FORK(astrolabe-palette): on the astrolabe layout the field reads "Search or run"; off it
+// stays upstream's (null).
 export const searchWords = (layoutName) => (layoutName === "astrolabe" ? "Search or run" : null);
-export const keyHints = (layoutName) => (layoutName === "astrolabe" ? KEY_HINTS : []);
 export const liveSearchWords = () => searchWords(shared("layout"));
-// The footer as a list of zero or one rows; `ui` carries the palette's own element builders.
-export function keyHintsRow(t, ui) {
-  const hints = keyHints(shared("layout"));
-  if (!hints.length) return [];
-  const hint = ([key, what]) => ui.h_flex().gap(6).items_center().child(ui.div().px(5).rounded(4).bg(t.hover).text_color(t.muted).child(key)).child(what);
-  return [ui.h_flex().flex_none().gap(14).px(10).pt(8).border_t_1().border_color(t.border).text_size(11).text_color(t.dim).children(hints.map(hint))];
-}
-
-// Typed results, ranked: a "Sessions" row whose title matched comes first (tier 0);
-// everything else keeps upstream's order (the sort is stable).
-const tier = (r) => (r?.e?.group === "Sessions" && r.hits?.length ? 0 : 1);
-export const byTier = (a, b) => tier(a) - tier(b);
 
 // FORK(astrolabe-session): one-motion palette entry to flip the active pane between
 // Chat (`astrolabe-session`) and its backing Terminal when the active pane is an
@@ -382,13 +378,62 @@ function shippedCopyUrl(e, fromMods) {
 // row among the first five available `recent` ids stays too, so Recent can show
 // it; Recent shows those five (main.js rows() skips ids with no entry), so it
 // never also lands in its group.
+// FORK(astrolabe-session): safe local Codex and ACP (default agy) Chat starts in their own
+// "Chat" palette group (keeps `projectStarts()` and the "Projects" group contract intact).
+// `projectGrant()` stays strictly equal to the 5-field `astrolabe-projects/projects.js` grant(),
+// so ACP rows refuse any unhashed `p.preset` override and always start the fixed `agy` preset.
+const SAFE_CODEX_CHAT_MODES = new Set(["read-only", "workspace-write"]);
+
+function extraChatStartRows(data, layoutName) {
+  if (layoutName !== "astrolabe") return [];
+  const out = [];
+  for (const p of (Array.isArray(data?.projects) ? data.projects : []).slice(0, 50)) {
+    if (p?.startable !== true || p.machine != null || typeof p.folder !== "string" || !p.folder.trim()) continue;
+    if (typeof p.grant !== "string" || !/^[0-9a-f]{8}$/.test(p.grant) || projectGrant(p) !== p.grant) continue;
+    const name = text(p.name, 40);
+    if (!name || name !== p.name || name.includes(":")) continue;
+    const cut = (v, n) => (v && v.length > n ? `${v.slice(0, n - 1)}…` : v);
+    const model = cut(text(p.model, 80), 24);
+    const folder = text(p.folder, 80);
+    const last = folder?.split("/").filter(Boolean).pop();
+    const where = folder && last !== name ? ` (${folder})` : "";
+    if (p.harness === "codex" && typeof p.mode === "string" && SAFE_CODEX_CHAT_MODES.has(p.mode)) {
+      const args = { harness: "codex", folder: p.folder, permission_mode: p.mode };
+      if (typeof p.model === "string" && p.model.trim()) args.model = p.model;
+      out.push({
+        name: "session.start",
+        args,
+        group: "Chat",
+        project: projectOf(p, name, ["Codex", PROJECT_WORDS.codex.modes[p.mode], model, last !== name ? folder : null]),
+        title: `Start Codex in ${name}${where} (Chat) · ${PROJECT_WORDS.codex.modes[p.mode]}${model ? ` · ${model}` : ""}`,
+        words: `start chat codex ${name} ${p.mode} ${folder ?? ""}`,
+        id: `session.start:${JSON.stringify(args)}`,
+      });
+    } else if (p.harness === "acp" && p.mode == null && p.preset == null) {
+      const preset = "agy";
+      const args = { harness: "acp", folder: p.folder, preset };
+      out.push({
+        name: "session.start",
+        args,
+        group: "Chat",
+        project: projectOf(p, name, [`ACP (${preset})`, last !== name ? folder : null]),
+        title: `Start ACP (${preset}) in ${name}${where} (Chat)`,
+        words: `start chat acp ${preset} ${name} ${folder ?? ""}`,
+        id: `session.start:${JSON.stringify(args)}`,
+      });
+    }
+  }
+  return out;
+}
+
 export function entries(list, query, recent = []) {
   const fromMods = listed.filter((m) => !list.some((e) => e.name === m.name));
   const layoutName = shared("layout");
+  const projects = shared("astrolabe.projects");
   const base = layoutName === "astrolabe"
     ? list.filter((e) => !(e?.name === "session.flip" && Object.keys(e?.args ?? {}).length === 0))
     : list;
-  const all = [...base, ...fromMods, ...projectStarts(shared("astrolabe.projects"), layoutName), ...liveAgentRows(Boolean(query.trim())), ...liveSessionFlipRow()].filter((e) => shippedCopyUrl(e, fromMods));
+  const all = [...base, ...fromMods, ...projectStarts(projects, layoutName), ...extraChatStartRows(projects, layoutName), ...liveAgentRows(Boolean(query.trim())), ...liveSessionFlipRow()].filter((e) => shippedCopyUrl(e, fromMods));
   if (query.trim()) return all;
   // An id is available when an entry has it, or it is a family row with a member listed.
   const available = (id) => all.some((e) => e.id === id || (e.args?.direction && id === `${e.name}:family` && FAMILIES.some((f) => f.name === e.name)));

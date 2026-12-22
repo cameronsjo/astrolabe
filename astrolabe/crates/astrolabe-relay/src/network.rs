@@ -256,7 +256,10 @@ pub fn unknown_reason(
 ) -> Option<UnknownReason> {
     if session.mode == SessionMode::Terminal {
         Some(UnknownReason::InTerminal)
-    } else if session.harness == HarnessKind::ClaudeCode {
+    } else if matches!(
+        session.harness,
+        HarnessKind::ClaudeCode | HarnessKind::Codex | HarnessKind::Acp
+    ) {
         Some(UnknownReason::NotSandboxed)
     } else if ledger.loaded_at_start.contains(&session.session_id)
         && !ledger.spawned_this_life.contains(&session.session_id)

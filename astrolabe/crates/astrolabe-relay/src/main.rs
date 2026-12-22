@@ -205,7 +205,54 @@ enum Cli {
     Run,
     Help,
     Version,
+    Hold {
+        session_id: String,
+        state_dir: PathBuf,
+    },
     Bad,
+}
+
+fn parse_hold_args(args: &[std::ffi::OsString]) -> Cli {
+    let mut session_id: Option<String> = None;
+    let mut state_dir: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let Some(arg) = args[i].to_str() else {
+            return Cli::Bad;
+        };
+        if arg == "--session" {
+            let Some(val) = args.get(i + 1).and_then(|v| v.to_str()) else {
+                return Cli::Bad;
+            };
+            session_id = Some(val.to_string());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--session=") {
+            session_id = Some(val.to_string());
+            i += 1;
+        } else if arg == "--state-dir" {
+            let Some(val) = args.get(i + 1) else {
+                return Cli::Bad;
+            };
+            state_dir = Some(PathBuf::from(val));
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--state-dir=") {
+            state_dir = Some(PathBuf::from(val));
+            i += 1;
+        } else {
+            return Cli::Bad;
+        }
+    }
+    match (session_id, state_dir) {
+        (Some(sid), Some(dir))
+            if relay::is_valid_session_id(&sid) && !dir.as_os_str().is_empty() =>
+        {
+            Cli::Hold {
+                session_id: sid,
+                state_dir: dir,
+            }
+        }
+        _ => Cli::Bad,
+    }
 }
 
 fn parse_cli<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Cli {
@@ -214,13 +261,24 @@ fn parse_cli<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Cli {
         [] => Cli::Run,
         [one] if one == "--help" || one == "-h" => Cli::Help,
         [one] if one == "--version" => Cli::Version,
+        [first, rest @ ..] if first == "__hold" => parse_hold_args(rest),
         _ => Cli::Bad,
     }
+}
+
+#[tokio::main]
+async fn run_hold(session_id: String, state_dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+    astrolabe_relay::holder::run_holder_cli(&session_id, &state_dir).await?;
+    Ok(())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     match parse_cli(std::env::args_os().skip(1)) {
         Cli::Run => run(),
+        Cli::Hold {
+            session_id,
+            state_dir,
+        } => run_hold(session_id, state_dir),
         Cli::Version => {
             println!(
                 "astrolabe-relay {} ({})",
@@ -584,9 +642,26 @@ mod tests {
             &["--help", "--version"],
             &["--version", "x"],
             &[""],
+            &["__hold"],
+            &["__hold", "--session", "bad id", "--state-dir", "/tmp"],
+            &["__hold", "--session", "cc-1"],
         ] {
             assert_eq!(cli(bad), Cli::Bad, "{bad:?}");
         }
+        assert_eq!(
+            cli(&["__hold", "--session", "cc-1", "--state-dir", "/tmp/st"]),
+            Cli::Hold {
+                session_id: "cc-1".into(),
+                state_dir: PathBuf::from("/tmp/st"),
+            }
+        );
+        assert_eq!(
+            cli(&["__hold", "--session=cc-2", "--state-dir=/tmp/st"]),
+            Cli::Hold {
+                session_id: "cc-2".into(),
+                state_dir: PathBuf::from("/tmp/st"),
+            }
+        );
     }
 
     #[tokio::test]
