@@ -555,6 +555,10 @@ Added 2026-12-05 (cameronsjo/herdr-app#159). The mod runtime cuts off a render o
 - Seam: the `render` field of `Budgets::default` picks 400 ms when `herdr-shell`'s `render-test-support` feature is on, marked `FORK(render-test-budget)`. That feature comes only from `herdr-app`'s `[dev-dependencies]`, so release and install builds (resolver 2) never see it; a dev binary from `cargo build --all-targets` does.
 - If upstream changes its budgets or measures CPU time instead of wall-clock time, take upstream's and drop the seam.
 
+## Panel bench (`FORK(panel-bench)`)
+
+Added 2026-12-22 (Linear CAM-3349). `scripts/fork/panel-bench` opens each Astrolabe panel beside an agent and measures the main thread at rest, while scrolling and while that agent streams, then counts what a relay write costs. How to run and read it: `docs/fork/panel-bench.md`. Fork-only files: `scripts/fork/panel-bench`, `scripts/fork/panel-bench-fixtures/`, `src/fork/panel_bench.rs`, `.github/workflows/fork-panel-bench.yml`. The script reuses `scripts/bench.py` (its CPU, core and `do` helpers), so an upstream change to those names breaks it, not the app. Seams, three one-line calls that do nothing unless `HERDR_APP_BENCH` is set: two in `src/bench.rs` (each frame's time, the writer's start), one in `src/files.rs` `next_change` (a watch woke).
+
 ## UI smoke run (`FORK(ui-smoke)`)
 
 Added 2026-12-10 (cameronsjo/herdr-app#261). `fork-ui-smoke.yml` runs the app in the headless sandbox with fixture state, shoots each scripted step, and comments the shots on the PR (`docs/fork/ui-smoke.md`). Fork-only files: `.github/workflows/fork-ui-smoke.yml`, `scripts/fork/ui-smoke`, `scripts/fork/ui-smoke-fixtures/`. No seams.
