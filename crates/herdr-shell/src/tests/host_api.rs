@@ -114,6 +114,62 @@ fn javascript_round_trips_text_through_the_host_clipboard(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn javascript_reads_clipboard_files_and_images(cx: &mut TestAppContext) {
+    let probe = r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+
+export default class Probe extends View {
+  render(cx) {
+    const files = cx.read_clipboard_files();
+    const image = cx.read_clipboard_image();
+    const imgText = image ? `${image.format}:${Array.from(image.bytes).join(",")}` : "none";
+    return v_flex().child(`files=${files.join(";")}|img=${imgText}`);
+  }
+}
+"#;
+    let (runtime, mut context, view) = script_view(
+        cx,
+        Capabilities::new().clipboard_read(true),
+        "clipboard-media.js",
+        probe,
+    );
+    let _keep_runtime_alive = runtime;
+
+    // External file paths on clipboard.
+    context.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+                smallvec::smallvec![
+                    std::path::PathBuf::from("/tmp/alpha.png"),
+                    std::path::PathBuf::from("/tmp/beta.txt"),
+                ],
+            ))],
+        });
+        view.update(cx, |v, cx| v.refresh(cx));
+    });
+    draw(&mut context, &view);
+    let files_rendered = snapshot_text(&mut context, &view);
+    assert!(
+        files_rendered.contains("files=/tmp/alpha.png;/tmp/beta.txt|img=none"),
+        "unexpected clipboard files output: {files_rendered}"
+    );
+
+    // Image on clipboard.
+    context.update(|_, cx| {
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Jpeg, vec![9, 8, 7]);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+        view.update(cx, |v, cx| v.refresh(cx));
+    });
+    draw(&mut context, &view);
+    let img_rendered = snapshot_text(&mut context, &view);
+    assert!(
+        img_rendered.contains("files=|img=jpeg:9,8,7"),
+        "unexpected clipboard image output: {img_rendered}"
+    );
+}
+
+#[gpui::test]
 fn cancelling_a_javascript_timer_prevents_its_callback(cx: &mut TestAppContext) {
     let (runtime, mut context, view) = script_view(
         cx,

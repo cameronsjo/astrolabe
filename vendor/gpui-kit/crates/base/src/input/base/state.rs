@@ -623,6 +623,9 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) silent_replace_text: bool,
     /// A flag to indicate if we should emit InputEvents.
     pub(super) emit_events: bool,
+    /// FORK(on-paste-hook): optional pre-insertion paste interceptor.
+    /// Returning `true` consumes the paste before text insertion or `PasteWithoutText`.
+    on_paste_handler: Option<Rc<dyn Fn(&mut Window, &mut App) -> bool>>,
 
     _subscriptions: Vec<Subscription>,
 
@@ -1107,6 +1110,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             overlay_action_handler: None,
             silent_replace_text: false,
             emit_events: true,
+            on_paste_handler: None,
             _subscriptions,
             _pending_update: false,
             cursor_line_end_affinity: false,
@@ -1288,6 +1292,24 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) {
         self.placeholder = placeholder.into();
         cx.notify();
+    }
+
+    /// FORK(dynamic-placeholder): update placeholder text without requiring a Window handle.
+    pub fn set_placeholder_value(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.placeholder = placeholder.into();
+        cx.notify();
+    }
+
+    /// FORK(on-paste-hook): install or clear a pre-insertion paste interceptor.
+    pub fn set_on_paste(
+        &mut self,
+        handler: Option<Rc<dyn Fn(&mut Window, &mut App) -> bool>>,
+    ) {
+        self.on_paste_handler = handler;
     }
 
     /// Find which line and sub-line the given offset belongs to, along with the position within that sub-line.
@@ -3497,6 +3519,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // FORK(on-paste-hook): let script intercept paste before text insertion or PasteWithoutText.
+        if let Some(handler) = self.on_paste_handler.clone() {
+            if handler(window, cx) {
+                return;
+            }
+        }
         let Some(mut new_text) = clipboard.text().filter(|text| !text.is_empty()) else {
             // HERDR: let the host inspect non-text clipboard items (e.g. images).
             cx.emit(InputEvent::PasteWithoutText);
