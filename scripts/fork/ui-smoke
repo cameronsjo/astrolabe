@@ -190,6 +190,9 @@ step sidebar-folded-project - click 242 103                                    #
 "$sandbox" click 140 129 >/dev/null 2>&1 || true
 step sidebar-picked - click 140 217
 "$sandbox" release Shift_L >/dev/null 2>&1 || true
+"$sandbox" click 230 65 >/dev/null 2>&1 || true
+step picked-by-state                                                           # boxes, Pick all on each heading, the strip
+"$sandbox" click 181 65 >/dev/null 2>&1 || true
 step picks-menu - click 140 217 3
 for k in Down Down; do "$sandbox" key "$k" >/dev/null 2>&1 || true; done
 step move-tabs - key Return

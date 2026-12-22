@@ -181,6 +181,9 @@ export default class Agents extends View {
     // each drawn tab row reads (tab -> { text, pane }), which a rename starts from.
     this.renaming = null;
     this.names = new Map();
+    // FORK(tab-batch): the row whose icon, and the heading, the pointer is on: they offer picking.
+    this.overBox = null;
+    this.overRun = null;
     // The tab menu's Rename (astrolabe-agents.rename:<tab>) and Pick (astrolabe-agents.picked: take the
     // keyboard once the menu has closed and handed it to the pane, so Esc clears the picks).
     cx.spawn?.(async (cx) => {
@@ -546,27 +549,35 @@ export default class Agents extends View {
     const isPicked = (tab) => picks.includes(tab);
     const foreign = (tab) => picks.length > 0 && machineOfTab(sp, tab) !== pickMachine;
     const drawn = (tab) => { if (tab && !pickOrder.includes(tab)) pickOrder.push(tab); };
-    // A picked tab's check goes on its first drawn row only (its agents under it take the fill alone).
-    const checked = new Set();
-    const firstCheck = (tab) => !checked.has(tab) && Boolean(checked.add(tab));
+    // A tab's check box goes on its first drawn row only (its agents under it take the fill alone).
+    const boxed = new Set();
+    const firstBox = (tab) => Boolean(tab) && !boxed.has(tab) && Boolean(boxed.add(tab));
     const setPicks = (next) => setShared(PICKS_KEY, next);
+    // Adds or drops a tab, or (range) adds the run to it. The sidebar takes the keyboard, so Esc clears.
+    const pickRow = (tab, range, cx) => {
+      cx?.stop_propagation?.();
+      // A ⇧-click runs only from an anchor that is still picked (cleared picks leave none).
+      const anchor = picks.includes(this.anchor) ? this.anchor : null;
+      const next = clickPicks(picks, anchor, pickOrder, tab, { range, same: (id) => !foreign(id) });
+      this.anchor = next.anchor;
+      setPicks(next.picks);
+      this.keyFocus?.focus();
+      cx?.notify?.();
+    };
+    // Clears the picks and hands the keyboard back to the shown pane.
+    const clearPicks = (cx) => {
+      setPicks([]);
+      const f = focused();
+      if (f?.pane) run("pane.focus", { pane: f.pane });
+      cx?.notify?.();
+    };
     // A row's click: with ⌘ or ⇧ it picks; a plain one clears the picks and opens the row, as before.
     // named: the tab whose name this row reads, or null.
     const rowClick = (named, tab, open) => (e, cx) => {
       const m = e?.modifiers ?? {};
       // A double-click on a row that reads its tab's name renames it, as on the tab bar.
       if (e?.click_count === 2 && !m.platform && !m.shift && named) return this.startRename(named, cx);
-      if ((m.platform || m.shift) && tab) {
-        cx?.stop_propagation?.();
-        // A ⇧-click runs only from an anchor that is still picked (cleared picks leave none).
-        const anchor = picks.includes(this.anchor) ? this.anchor : null;
-        const next = clickPicks(picks, anchor, pickOrder, tab, { range: m.shift === true && m.platform !== true, same: (id) => !foreign(id) });
-        this.anchor = next.anchor;
-        setPicks(next.picks);
-        this.keyFocus?.focus();
-        cx?.notify?.();
-        return;
-      }
+      if ((m.platform || m.shift) && tab) return pickRow(tab, m.shift === true && m.platform !== true, cx);
       if (picks.length) setPicks([]);
       open();
     };
@@ -592,10 +603,26 @@ export default class Agents extends View {
         })
         .child(Input.new(this.renaming.input).flex_1().h_full().text_size(TEXT.body).text_color(t.foreground));
     };
-    // A picked row: the accent's faint fill, and a check where its project mark would be.
-    const pickFill = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}1f` : t.selected);
-    const pickCheck = () => h_flex().size(14).flex_none().items_center().justify_center().rounded(RADIUS.mark).bg(t.accent).text_color(t.chrome)
-      .child(svg("mods/workspace-chrome/check.svg").size(10).flex_none().text_color(t.chrome));
+    // A picked row: the accent's faint fill and edge, stronger than the shown row's outline.
+    const hex = /^#[0-9a-f]{6}$/i.test(t.accent ?? "");
+    const pickedLook = (el) => el.bg(hex ? `${t.accent}22` : t.selected).px(7).border_1().border_color(hex ? `${t.accent}66` : t.accent); // grid-exempt: 7 + the 1 px edge keeps the row still
+    const pickBox = (on) => (on
+      ? h_flex().size(14).flex_none().items_center().justify_center().rounded(RADIUS.mark).bg(t.accent).child(svg("mods/workspace-chrome/check.svg").size(10).flex_none().text_color(t.chrome))
+      : div().size(14).flex_none().rounded(RADIUS.mark).border(1.5).border_color(t.dim));
+    // The start of a row: its icon, which turns into the tab's check box under the pointer, and on
+    // every row once one is picked, so nothing moves sideways. A click there picks, with no ⌘ held.
+    const lead = (tab, key, pic) => {
+      if (!firstBox(tab) || foreign(tab) || (!pic && !picks.length)) return pic;
+      const over = this.overBox === key;
+      return h_flex().id(`box-${key}`).size(16).flex_none().items_center().justify_center().cursor_pointer()
+        .on_hover((on, cx) => {
+          if (on) this.overBox = key;
+          else if (this.overBox === key) this.overBox = null;
+          cx.notify();
+        })
+        .on_click((e, cx) => pickRow(tab, e?.modifiers?.shift === true, cx))
+        .child(picks.length || over || !pic ? pickBox(isPicked(tab)) : pic);
+    };
     const agentTitles = new Map(all.map((x) => [x.address, typeof x?.labels?.["agent-title"] === "string" ? x.labels["agent-title"].trim() : ""]));
     // Tabs named like their program on purpose (name-sync's list; display only, any mod can write it).
     const keptRaw = shared("name-sync.kept");
@@ -638,7 +665,7 @@ export default class Agents extends View {
     // and faint gold outline; depth: its level (1 under its project, 2 under a tab's group row; one more in the State view).
     const agentRow = (a, { edge = false, depth = 0, folded = false, project = null } = {}) => {
       drawn(a.tab);
-      const pic = icon(a.program, 16, t.foreground);
+      const start = lead(a.tab, `ag-${a.address}`, icon(a.program, 16, t.foreground)); // FORK(tab-batch)
       const alone = tabCounts.get(a.tab) === 1;
       const own = label(a);
       const more = fork.detailOf(all, a.address, tabs.get(a.tab)?.named && alone, /^\d+$/.test(own) ? null : own); // FORK(agents)
@@ -663,7 +690,7 @@ export default class Agents extends View {
         .gap(9) // grid-exempt: 8 + 16 + 9 = 33, where upstream's task line (fork.js) starts under the name
         .when(edge, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t))) // grid-exempt: 7 + the 1 px outline keeps the row still
         .when(a.focused && !edge, (el) => el.bg(t.selected))
-        .when(isPicked(a.tab), (el) => el.bg(pickFill(t))) // FORK(tab-batch)
+        .when(isPicked(a.tab), pickedLook) // FORK(tab-batch)
         .when(foreign(a.tab), (el) => el.opacity(0.45)) // FORK(tab-batch)
         .cursor_pointer()
         .hover(lift(t)).active(sink)
@@ -672,10 +699,9 @@ export default class Agents extends View {
         // (its pane's is under "Pane actions…"), as a picked row does. One that shares its tab opens its
         // pane's menu: rename, pin, move and close there act on that pane alone (CAM-2610).
         .when(Boolean(a.pane) || isPicked(a.tab), (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); alone || isPicked(a.tab) ? batchMenu(a.tab, alone && a.pane ? paneMenu(a) : null) : openOverlay({ kind: "popup", ...paneMenu(a) }); }))
-        .when(isPicked(a.tab) && firstCheck(a.tab), (el) => el.child(pickCheck()))
         // project: the State view's row, when two or more projects hold agents, leads with its project's mark.
-        .when(Boolean(project) && !isPicked(a.tab), (el) => el.child(mark(project, true)))
-        .when(Boolean(pic), (el) => el.child(pic))
+        .when(Boolean(project), (el) => el.child(mark(project, true)))
+        .when(Boolean(start), (el) => el.child(start))
         .child(alone ? nameOr(a.tab, name, clean(a.pane_name) ? a.pane : null, plainName) : plainName)
         .when(Boolean(machine), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(machine)))
         .when(Boolean(chat), (el) => el.child(
@@ -733,12 +759,12 @@ export default class Agents extends View {
       .text_size(TEXT.meta)
       .cursor_pointer()
       .when(g.shown, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t))) // grid-exempt: 7 + the 1 px outline keeps the row still
-      .when(isPicked(g.tab.id), (el) => el.bg(pickFill(t))) // FORK(tab-batch)
+      .when(isPicked(g.tab.id), pickedLook) // FORK(tab-batch)
       .when(foreign(g.tab.id), (el) => el.opacity(0.45)) // FORK(tab-batch)
       .hover(lift(t)).active(sink)
       .on_click(rowClick(g.tab.id, g.tab.id, () => go({ kind: "group", id: g.tab.id })))
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); batchMenu(g.tab.id); }) // FORK(tab-batch)
-      .when(isPicked(g.tab.id) && firstCheck(g.tab.id), (el) => el.child(pickCheck()))
+      .children([lead(g.tab.id, `grp-${g.tab.id}`, null)].filter(Boolean))
       .child(nameOr(g.tab.id, g.tab.name || "", null, div().flex_1().min_w(0).truncate().text_color(g.shown ? t.foreground : t.muted).child(g.tab.name || "")))
       .when(folded, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(String(g.members.length))))
       .when(folded && Boolean(g.top), (el) => el.child(this.status(t, { status: g.top }, true)))
@@ -854,6 +880,11 @@ export default class Agents extends View {
       const many = tree.filter((p) => p.groups.some((g) => g.members.length > 0)).length > 1;
       // A tab of two or more agents is one row (its harness marks, name, count, most urgent mark),
       // folded until opened; folded, it still shows its agents that need you.
+      // Its harness marks, the first one doubling as its check box.
+      const starts = (g) => {
+        const pics = [...new Map(g.members.map((a) => [a.program?.key ?? a.program?.name, a.program])).values()].slice(0, 3).map((p) => icon(p, 16, t.foreground)).filter(Boolean);
+        return [lead(g.tab.id, `grp-${g.tab.id}`, pics[0] ?? null), ...pics.slice(1)].filter(Boolean);
+      };
       const tabRow = (g, open, depth) => (drawn(g.tab.id), h_flex())
         .id(`grp-${g.tab.id}`)
         .when(depth > 0, (el) => el.ml(INDENT * depth))
@@ -865,13 +896,12 @@ export default class Agents extends View {
         .gap(8)
         .cursor_pointer()
         .when(g.shown, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t))) // grid-exempt: 7 + the 1 px outline keeps the row still
-        .when(isPicked(g.tab.id), (el) => el.bg(pickFill(t))) // FORK(tab-batch)
+        .when(isPicked(g.tab.id), pickedLook) // FORK(tab-batch)
         .when(foreign(g.tab.id), (el) => el.opacity(0.45)) // FORK(tab-batch)
         .hover(lift(t)).active(sink)
         .on_click(rowClick(g.tab.id, g.tab.id, () => go({ kind: "group", id: g.tab.id })))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); batchMenu(g.tab.id); }) // FORK(tab-batch)
-        .when(isPicked(g.tab.id) && firstCheck(g.tab.id), (el) => el.child(pickCheck()))
-        .child(h_flex().flex_none().items_center().gap(2).children([...new Map(g.members.map((a) => [a.program?.key ?? a.program?.name, a.program])).values()].slice(0, 3).map((p) => icon(p, 16, t.foreground)).filter(Boolean)))
+        .child(h_flex().flex_none().items_center().gap(2).children(starts(g)))
         .child(nameOr(g.tab.id, g.tab.name || label(g.members[0]), null, div().flex_1().min_w(0).truncate().text_color(g.top === "idle" ? t.muted : t.foreground).child(g.tab.name || label(g.members[0]))))
         .child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(String(g.members.length)))
         .when(Boolean(g.top), (el) => el.child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, { status: g.top, address: `grp-${g.tab.id}` }, true))))
@@ -898,6 +928,12 @@ export default class Agents extends View {
       const heading = (run) => {
         const folded = this.runsFolded.has(run.status);
         const { count, needs } = runCounts(run, kidsOf);
+        // FORK(tab-batch): Pick all, under the pointer or once a row is picked; never for rows out of sight.
+        const ids = [...new Set(run.items.map((x) => x.group.tab.id))];
+        const first = picks.length ? pickMachine : machineOfTab(sp, ids[0]);
+        const mine = ids.filter((id) => machineOfTab(sp, id) === first);
+        const all = mine.length > 0 && mine.every(isPicked);
+        const offer = !folded && mine.length > 0 && (picks.length > 0 || this.overRun === run.status);
         const color = run.status === "blocked" ? t.blocked : run.status === "working" ? t.working ?? t.dim : t.dim;
         return h_flex()
           .id(`run-${run.status}`)
@@ -911,6 +947,11 @@ export default class Agents extends View {
           .rounded(RADIUS.card)
           .cursor_pointer()
           .hover(lift(t)).active(sink)
+          .on_hover((on, cx) => {
+            if (on) this.overRun = run.status;
+            else if (this.overRun === run.status) this.overRun = null;
+            cx.notify();
+          })
           .on_click((_e, cx) => {
             if (!this.runsFolded.delete(run.status)) this.runsFolded.add(run.status);
             localStorage.setItem("runsFolded", JSON.stringify([...this.runsFolded]));
@@ -920,6 +961,14 @@ export default class Agents extends View {
           .child(div().flex_none().text_color(color).child(String(count)))
           .when(needs > 0, (el) => el.child(div().flex_none().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`)))
           .child(div().flex_1())
+          .when(offer, (el) => el.child(div().id(`pick-all-${run.status}`).flex_none().h(18).px(8).flex().items_center().rounded(RADIUS.control).border_1().border_color(t.border).text_color(t.dim).hover(liftText(t)).active(sink)
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              setPicks(all ? picks.filter((id) => !mine.includes(id)) : [...new Set([...picks, ...mine])]);
+              this.keyFocus?.focus();
+              cx.notify();
+            })
+            .child(all ? "Unpick all" : "Pick all")))
           // Folded, Idle still says that something in it finished.
           .when(folded && run.status === "idle" && run.items.some((x) => x.group.members.some((a) => a.status === "done")), (el) => el.child(div().id("folded-done-idle").flex_none().child(this.status(t, { status: "done" }, true))))
           .child(h_flex().size(18).flex_none().items_center().justify_center().text_color(t.dim)
@@ -1063,10 +1112,7 @@ export default class Agents extends View {
       .when(Boolean(this.keyFocus), (el) => el.track_focus(this.keyFocus).on_key_down((e, cx) => {
         if (e.key !== "escape" || !picks.length) return;
         cx.stop_propagation();
-        setPicks([]);
-        const f = focused();
-        if (f?.pane) run("pane.focus", { pane: f.pane });
-        cx.notify();
+        clearPicks(cx);
       }))
       // The field's row takes the top edge's place: the rule went where nothing sat above the tree.
       .when(!search, (el) => el.border_t(1).border_color(t.border))
@@ -1130,6 +1176,14 @@ export default class Agents extends View {
             .child(label)))),
       ))
       .child(v_flex().id("ag-list").flex_1().min_h(0).pt(collapsed ? 0 : 8).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").track_scroll(this.scroll).children(rows))
+      // FORK(tab-batch): while rows are picked, how many, what can be done with them, and the way out.
+      .when(!collapsed && picks.length > 0, (el) => {
+        const button = (id, act) => h_flex().id(id).flex_none().h(24).px(8).gap(4).items_center().rounded(RADIUS.control).border_1().border_color(t.border).text_color(t.muted).cursor_pointer().hover(liftText(t)).active(sink).on_click(act);
+        return el.child(h_flex().id("picks-strip").mx(8).my(4).pl(12).pr(4).h(32).flex_none().gap(4).items_center().rounded(RADIUS.card).bg(t.raised).border_1().border_color(t.border).text_size(TEXT.meta)
+          .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(`${picks.length} picked`))
+          .child(button("picks-actions", () => batchMenu(picks[0])).child("Actions…"))
+          .child(button("picks-clear", (_e, cx) => clearPicks(cx)).child("Clear").child(div().text_color(t.dim).child("esc"))));
+      })
       .when(parked > 0, (el) => el.child(
         h_flex()
           .id("parked-row")

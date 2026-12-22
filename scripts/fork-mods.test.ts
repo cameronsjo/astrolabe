@@ -7566,7 +7566,7 @@ test("astrolabe-agents: ⌘/⇧-click picks rows without opening them, a picked 
   expect(scene.written["astrolabe.picked"]).toEqual(["tA", "tE", "tP", "tO"]);
   expect(scene.runs.length).toBe(runsBefore);
   again = scene.redraw();
-  // A picked tab's first row carries the check; its agents under it take the fill alone.
+  // A picked tab's first row carries the check; its agents under it take the edge and fill alone.
   const checks = (id: string) => JSON.stringify(at(again.nodes, id)).split("check.svg").length - 1;
   expect([checks("grp-tA"), checks("ag-c1"), checks("ag-d1")]).toEqual([1, 0, 0]);
   // A picked agent row opens the picks' menu; an unpicked one that shares its tab keeps its pane menu.
@@ -7586,6 +7586,44 @@ test("astrolabe-agents: ⌘/⇧-click picks rows without opening them, a picked 
   at(again.nodes, "ag-d1").handlers.on_click({}, cx);
   expect(scene.written["astrolabe.picked"]).toEqual([]);
   expect(scene.runs.length).toBeGreaterThan(runsBefore);
+});
+
+test("astrolabe-agents: a row's icon is its check box, a strip counts the picks, and Pick all takes a heading's tabs", async () => {
+  const cx = { stop_propagation() {}, notify() {} };
+  const at = (nodes: any[], id: string) => nodes.find((n) => n.id === id);
+  const scene = await treeScene({ folded: [], stored: { view: "state", runsFolded: "[]" } });
+  const picked = () => scene.written["astrolabe.picked"];
+  const draw = () => scene.redraw().nodes;
+  for (const a of scene.list) (a as any).program = { ...(a as any).program, icon: "claude.svg", tint: true };
+  // Nothing picked: no strip and no Pick all. The box waits under the pointer.
+  let nodes = draw();
+  expect([at(nodes, "picks-strip"), nodes.some((n) => /^pick-all-/.test(n.id))]).toEqual([undefined, false]);
+  const box = () => at(draw(), "box-ag-d1");
+  const icon = JSON.stringify(box());
+  box().handlers.on_hover(true, cx);
+  expect(JSON.stringify(box())).not.toBe(icon);
+  box().handlers.on_hover(false, cx);
+  expect(JSON.stringify(box())).toBe(icon);
+  // A plain click on the box picks and opens nothing; the others then show empty boxes.
+  const runs = scene.runs.length;
+  box().handlers.on_click({}, cx);
+  expect([picked(), scene.runs.length]).toEqual([["tB"], runs]);
+  nodes = draw();
+  expect(textOf(at(nodes, "picks-strip"))).toContain("1 picked");
+  expect(JSON.stringify(box())).toContain("check.svg");
+  at(nodes, "picks-actions").handlers.on_click({}, cx);
+  expect((scene.overlays.at(-1) as any).props.tabs).toEqual(["tB"]);
+  // Pick all adds a heading's tabs, then takes just those out again.
+  const all = nodes.find((n) => n.id === "pick-all-working");
+  all.handlers.on_click({}, cx);
+  expect(picked()).toEqual(["tB", "tA"]);
+  at(draw(), "pick-all-working").handlers.on_click({}, cx);
+  expect(picked()).toEqual(["tB"]);
+  // A folded heading's rows are out of sight: no Pick all.
+  at(draw(), "run-working").handlers.on_click({}, cx);
+  expect(at(draw(), "pick-all-working")).toBeUndefined();
+  at(draw(), "picks-clear").handlers.on_click({}, cx);
+  expect(picked()).toEqual([]);
 });
 
 test("astrolabe-agents: Rename turns a tab's row into a field: ↵ and a click away save, Esc and an unchanged name don't", async () => {
