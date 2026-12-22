@@ -358,9 +358,7 @@ impl Browsers {
                         self.pending_zoom.remove(&id);
                     }
                     if agent_profile && auto_access && !engine::has_local_pdf(&id) {
-                        if self.set_agent_access(&id, true, Source::AutoOpen).is_ok() {
-                            view::set_keep_drawing(&id, true);
-                        }
+                        let _ = self.set_agent_access(&id, true, Source::AutoOpen);
                     }
                 }
                 Err(e) => tracing::error!("browser: no view for {id}: {e:#}", id = super::log_safe(&id)),

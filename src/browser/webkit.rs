@@ -379,6 +379,7 @@ fn shutdown() {
     for id in ids {
         close(&id);
     }
+    super::view::release_host_if_empty();
     super::webkit_extensions::shutdown();
 }
 
@@ -575,6 +576,7 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
         }
         web
     };
+    super::view::reset_parked(id);
     parent.addSubview(&web);
     let page = Page { url: url.clone(), loading: true, ..Page::default() };
     STATE.with_borrow_mut(|s| {
@@ -900,6 +902,9 @@ fn place_page_in(id: &str, room: Option<NSSize>) {
     let frame = NSRect::new(origin, NSSize::new(w, h));
     let had = web.frame();
     if had.origin != frame.origin || had.size != frame.size {
+        if parked {
+            super::view::ensure_host_size(frame.size);
+        }
         web.setFrame(frame);
     }
     STATE.with_borrow_mut(|s| {
@@ -1052,22 +1057,26 @@ fn emit(id: &str, event: &Value) {
 
 fn hidden_pane_error(id: &str) -> String {
     format!(
-        "browser {id} is in a hidden tab or window and is not drawing: show its tab (or check `visible` in `herdr-app ls`) before sending input or taking screenshots"
+        "browser {} is in a hidden tab or window and is not drawing: show its tab (or check `visible` in `herdr-app ls`) before sending input or taking screenshots",
+        super::log_safe(id)
     )
 }
 
-fn is_web_hidden(web: &WKWebView) -> bool {
+fn is_web_hidden(id: &str, web: &WKWebView) -> bool {
     if web.isHiddenOrHasHiddenAncestor() {
         return true;
     }
     let Some(window) = web.window() else {
         return true;
     };
-    window.isMiniaturized() || !window.isVisible()
+    if window.isMiniaturized() || !window.isVisible() {
+        return true;
+    }
+    !super::view::container_window_visible_if_parked(id)
 }
 
 fn hidden_error_for_step(id: &str, web: &WKWebView, step: &Step) -> Option<String> {
-    if matches!(step, Step::Screenshot(_) | Step::Mouse(_) | Step::Key(_) | Step::InsertText(_)) && is_web_hidden(web) {
+    if matches!(step, Step::Screenshot(_) | Step::Mouse(_) | Step::Key(_) | Step::InsertText(_)) && is_web_hidden(id, web) {
         Some(hidden_pane_error(id))
     } else {
         None
@@ -1530,7 +1539,11 @@ fn screenshot(id: &str, web: &WKWebView, shot: Shot, done: impl FnOnce(Result<Va
     let restore = shot.grow_to((view.width / zoom, view.height / zoom)).map(|(w, h)| {
         STATE.with_borrow_mut(|s| s.pages.get_mut(id).map(|p| p.growing = true));
         let old = web.frame();
-        web.setFrame(NSRect::new(old.origin, NSSize::new(w * zoom, h * zoom)));
+        let target = NSSize::new(w * zoom, h * zoom);
+        if super::view::is_parked(id) {
+            super::view::ensure_host_size(target);
+        }
+        web.setFrame(NSRect::new(old.origin, target));
         old
     });
     // SAFETY: a main-thread WebKit constructor and setters.
@@ -3030,6 +3043,8 @@ mod background_visibility_tests {
             err,
             "browser b7 is in a hidden tab or window and is not drawing: show its tab (or check `visible` in `herdr-app ls`) before sending input or taking screenshots"
         );
+        let dirty = hidden_pane_error("b7\nfake");
+        assert!(!dirty.contains('\n'), "id must be log_safe: {dirty:?}");
     }
 
     #[test]
@@ -3145,7 +3160,7 @@ mod background_visibility_tests {
         assert!(!view::is_visible(id));
         assert!(!view::is_parked(id));
         assert!(web.isHiddenOrHasHiddenAncestor());
-        assert!(is_web_hidden(&web));
+        assert!(is_web_hidden(id, &web));
         assert!(!view::host_window_exists_for_test(), "offscreen host must be released when empty");
 
         let steps = [
