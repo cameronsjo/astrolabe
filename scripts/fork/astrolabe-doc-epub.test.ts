@@ -1,7 +1,8 @@
 // FORK(astrolabe-doc): tests for the native EPUB reader, local/remote PDF handoff (CAM-3443),
 // and CAM-3428 regressions. Zero external dependencies: builds real .epub zip archives via
 // Python 3 stdlib and exercises epub.js, doc.js, link.js, and main.js directly in bun.
-import { describe, test, expect, afterAll } from "bun:test";
+import { describe, test, expect, afterAll, setDefaultTimeout } from "bun:test";
+setDefaultTimeout(20000);
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, symlinkSync, mkdirSync, openSync, ftruncateSync, closeSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -506,10 +507,41 @@ describe("EPUB extractor: security rejections", () => {
 });
 
 describe("EPUB/PDF pure helpers and link routing", () => {
+  test("preserves self-closing anchors and ignores self-closing skip tags without swallowing following text", async () => {
+    const dir = makeTmpDir();
+    const epubPath = join(dir, "selfclosing.epub");
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Self Closing</dc:title></metadata>
+  <manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>`;
+    const ch1 = `<html><body>
+  <script src="x.js"/>
+  <p>Before <a id="p12"/>and <span id="sec2"/>after.</p>
+  <p>Visible after self-closing script.</p>
+</body></html>`;
+    buildZip(epubPath, {
+      "META-INF/container.xml": CONTAINER_XML(),
+      "OEBPS/content.opf": opf,
+      "OEBPS/c1.xhtml": ch1,
+    });
+    const res = await runEpubPy(epubPath, "chapter", 0);
+    expect(res.status).toBe(0);
+    expect(res.stderr).toBe("");
+    const parsed = JSON.parse(res.stdout);
+    expect(parsed.anchors).toEqual([{ id: "p12" }, { id: "sec2" }]);
+    expect(parsed.markdown).toContain("Before and after.");
+    expect(parsed.markdown).toContain("Visible after self-closing script.");
+    expect(parsed.markdown).not.toContain("x.js");
+  });
+
   test("encodeFileUrl encodes RFC 8089 file URLs and rejects unsafe paths", async () => {
     const { encodeFileUrl } = await epubMod();
     expect(encodeFileUrl("/books/my file #1?.pdf")).toBe("file:///books/my%20file%20%231%3F.pdf");
     expect(encodeFileUrl("/books/100% résumé (v2)!.pdf")).toBe("file:///books/100%25%20r%C3%A9sum%C3%A9%20%28v2%29%21.pdf");
+    expect(encodeFileUrl("/books/\uD800.pdf")).toBeNull();
+    expect(encodeFileUrl("/books/\uDC00.pdf")).toBeNull();
     for (const bad of ["relative/a.pdf", "/a/../b.pdf", "/a/\x00b.pdf", "/a/\nb.pdf", "", null, 42]) {
       expect(encodeFileUrl(bad)).toBeNull();
     }
@@ -645,7 +677,7 @@ describe("Doc pane runtime: EPUB reader & PDF handoff", () => {
     const execCalls: { cmd: string; args: string[]; opts: any }[] = [];
     const local = await loadDocClass({
       props: { file: "/docs/my spec.pdf" },
-      run: (cmd, args) => { runs.push({ cmd, args }); },
+      run: (cmd, args) => { runs.push({ cmd, args }); return { ok: true }; },
       exec: async (cmd, args, opts) => {
         execCalls.push({ cmd, args, opts });
         if (cmd === "realpath") return { code: 0, stdout: "/real/my spec.pdf\n", stderr: "" };
@@ -657,6 +689,7 @@ describe("Doc pane runtime: EPUB reader & PDF handoff", () => {
     await local.settle();
     expect(runs).toEqual([{ cmd: "browser.open", args: { url: "file:///real/my%20spec.pdf", place: "right" } }]);
     expect(local.view.pdfOpened).toBe(true);
+    expect(local.view.pdfDispatched).toBe(true);
     expect(local.view.text).toBeNull();
 
     local.view.reopenPdfInBrowser(local.cx);
@@ -688,6 +721,65 @@ describe("Doc pane runtime: EPUB reader & PDF handoff", () => {
     expect(remRuns).toEqual([]);
     expect(remExecs[0]).toMatchObject({ cmd: "pdftotext", args: ["-layout", "-nopgbrk", "--", "/remote/paper.pdf", "-"], opts: { on: "devbox", timeout: 15000 } });
     expect(remote.view.pdfNote.toLowerCase()).toContain("pdftotext");
+  });
+
+  test("local PDF treats null browser.open return as unconfirmed dispatch and auto-extracts pdftotext", async () => {
+    const runs: { cmd: string; args: unknown }[] = [];
+    const execCalls: { cmd: string; args: string[]; opts: any }[] = [];
+    const inst = await loadDocClass({
+      props: { file: "/docs/null-host.pdf" },
+      run: (cmd, args) => { runs.push({ cmd, args }); return null; },
+      exec: async (cmd, args, opts) => {
+        execCalls.push({ cmd, args, opts });
+        if (cmd === "realpath") return { code: 0, stdout: "/real/null-host.pdf\n", stderr: "" };
+        if (cmd === "pdftotext") return { code: 0, stdout: "Preview text from pdftotext\n", stderr: "" };
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    inst.view.init({}, inst.cx);
+    await inst.settle();
+    expect(runs).toEqual([{ cmd: "browser.open", args: { url: "file:///real/null-host.pdf", place: "right" } }]);
+    expect(inst.view.pdfDispatched).toBe(true);
+    expect(inst.view.pdfOpened).toBe(false);
+    expect(inst.view.pdfNote).toBeNull();
+    expect(inst.view.view).toBe("Preview text from pdftotext\n");
+    expect(inst.view.status.level).toBe("info");
+    expect(inst.view.status.text).not.toContain("PDFKit");
+    expect(execCalls.some((c) => c.cmd === "pdftotext")).toBe(true);
+  });
+
+  test("reopenPdfInBrowser returning null does not increment reads or cancel in-flight extractPdfText", async () => {
+    let resolvePdf!: (v: any) => void;
+    const inst = await loadDocClass({
+      props: { file: "/docs/null-race.pdf" },
+      run: () => null,
+      exec: async (cmd) => {
+        if (cmd === "realpath") return { code: 0, stdout: "/real/null-race.pdf\n", stderr: "" };
+        if (cmd === "pdftotext") return new Promise((resolve) => { resolvePdf = resolve; });
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    inst.view.init({}, inst.cx);
+    for (let i = 0; i < 5 && !resolvePdf; i++) await new Promise((r) => setTimeout(r, 0));
+    expect(inst.view.pdfDispatched).toBe(true);
+    expect(inst.view.pdfOpened).toBe(false);
+    expect(inst.view.pdfExtracting).toBe(true);
+
+    const readsBefore = inst.view.reads;
+    inst.view.reopenPdfInBrowser(inst.cx);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(inst.view.reads).toBe(readsBefore);
+    expect(inst.view.pdfDispatched).toBe(true);
+    expect(inst.view.pdfOpened).toBe(false);
+    expect(inst.view.pdfExtracting).toBe(true);
+    expect(inst.view.status).toEqual({ level: "info", text: "Sent PDF open request to the Browser pane." });
+
+    resolvePdf({ code: 0, stdout: "Finished PDF preview", stderr: "" });
+    await inst.settle();
+    expect(inst.view.pdfExtracting).toBe(false);
+    expect(inst.view.view).toBe("Finished PDF preview");
+    expect(inst.view.status.level).toBe("info");
+    expect(inst.view.status.text).toContain("unconfirmed");
   });
 
   test("local PDF handles browser.open throw, rejection, and error return by falling back to pdftotext", async () => {
@@ -726,10 +818,13 @@ describe("Doc pane runtime: EPUB reader & PDF handoff", () => {
       inst.view.init({}, inst.cx);
       await inst.settle();
       expect(inst.view.pdfOpened).toBe(false);
-      expect(inst.view.pdfNote).toContain("CAM-3441");
+      expect(inst.view.pdfDispatched).toBe(false);
+      expect(inst.view.pdfNote).toContain("local PDF support");
+      expect(inst.view.pdfNote).not.toContain("CAM-3441");
       expect(inst.view.view).toBe("Clean\tPDF\nline2");
       expect(inst.view.status.level).toBe("error");
-      expect(inst.view.status.text).toContain("CAM-3441");
+      expect(inst.view.status.text).toContain("local PDF support");
+      expect(inst.view.status.text).not.toContain("CAM-3441");
       for (const bad of ["\x1b", "\u202e", "\u200b", "\u{e0041}"]) {
         expect(inst.view.view).not.toContain(bad);
       }

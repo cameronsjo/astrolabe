@@ -32,8 +32,12 @@ export function encodeFileUrl(absPath) {
   if (typeof absPath !== "string" || !absPath.startsWith("/") || URL_CTRL_RE.test(absPath)) return null;
   const parts = absPath.split("/");
   if (parts.includes("..")) return null;
-  const encoded = parts.map((seg) => encodeURIComponent(seg).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase()));
-  return "file://" + encoded.join("/");
+  try {
+    const encoded = parts.map((seg) => encodeURIComponent(seg).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase()));
+    return "file://" + encoded.join("/");
+  } catch {
+    return null;
+  }
 }
 
 // Parses an internal `epub-chapter:<index>#<anchor>` URL. Returns `{ index, anchor }` or null.
@@ -912,8 +916,11 @@ class MarkdownConverter(HTMLParser):
         t = tag.lower()
         if t in ("br", "hr"):
             self.handle_starttag(tag, attrs)
-        elif t == "img":
+        elif t == "img" or t in self.SKIP_TAGS:
             return
+        else:
+            self.handle_starttag(tag, attrs)
+            self.handle_endtag(tag)
 
     def get_markdown(self):
         if self.in_li:
