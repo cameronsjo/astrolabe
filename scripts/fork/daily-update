@@ -853,8 +853,22 @@ gate_release() {
   gate_sha=$sha
 }
 
+# A check, and then the reopen an earlier restart still owes: one that was cut
+# short after its quit, or whose quit came later than it waited.
 cmd_check_download_only() {
   lock
+  local owed=''
+  if [[ -e $reopen_file ]]; then
+    if running "$daily"; then rm -f "$reopen_file"; else owed=1; fi
+  fi
+  check_download_only
+  if [[ -n $owed ]]; then
+    if ! running "$daily"; then open_daily || say "could not open $daily again; open it yourself"; fi
+    rm -f "$reopen_file"
+  fi
+}
+
+check_download_only() {
   # shellcheck disable=SC2154  # trap_rc is assigned inside the trap string
   trap 'trap_rc=$?; say "check failed at line $LINENO: $BASH_COMMAND (exit $trap_rc)"; notify "The daily update check failed; see $log"; exit 1' ERR
   local tag sha dir="$state_dir/download" rc=0 restart=''
@@ -891,17 +905,25 @@ cmd_check_download_only() {
     rm -rf "$dir"; refuse "$sha" "$asset holds no Herdr Dev.app"; return 0
   fi
   xattr -dr com.apple.quarantine "$dir/unpacked/Herdr Dev.app" 2>/dev/null || true
-  # The app is quit only now, with a verified build in hand, and only if nobody
-  # came back during the download.
+  # The app is quit only now, with a build that passed every check in hand
+  # (install_bundle checks the signature again), and only if nobody came back
+  # during the download.
+  if [[ -n $restart ]] && ! running "$daily"; then restart=''; fi
   if [[ -n $restart ]]; then
+    rc=0; genuine_devid "$dir/unpacked/Herdr Dev.app" || rc=$?
+    if [[ $rc -ne 0 ]]; then
+      rm -rf "$dir"
+      refuse "$sha" "$devid_why (download-only installs only a notarized Developer ID build)"
+      stage_script "$sha"
+      return 0
+    fi
     if ! auto_apply_ready "$sha"; then
       say "${sha:0:8} is ready; Astrolabe is running, so it waits ($apply_wait_why)"
       rm -rf "$dir"; return 0
     fi
     say "${sha:0:8} is ready; Astrolabe is running and the Mac has been idle ${idle_secs}s, so it restarts to install it"
     restart_and_install "$sha" "$dir/unpacked/Herdr Dev.app" strict
-    if [[ "$(state_of "$installed_file")" != "$sha" ]]; then rm -rf "$dir"; return 0; fi
-    printf '%s\n' "$sha" > "$built_file"
+    if [[ "$(state_of "$installed_file")" == "$sha" ]]; then printf '%s\n' "$sha" > "$built_file"; fi
   elif install_bundle "$sha" "$dir/unpacked/Herdr Dev.app" strict; then
     printf '%s\n' "$sha" > "$built_file"
   fi
@@ -1008,6 +1030,9 @@ auto_apply_off="$state_dir/no-auto-apply"
 # The build a check last restarted the app for: at most one restart per build,
 # so a build install_bundle holds or fails on doesn't bounce the app every check.
 restarted_file="$state_dir/restarted"
+# There while a download-only restart has asked the app to quit and has not
+# opened it again.
+reopen_file="$state_dir/reopen"
 idle_secs=
 apply_wait_why=
 # Seconds since the last keyboard or mouse input (IOHIDSystem's HIDIdleTime,
@@ -1025,38 +1050,53 @@ auto_apply_ready() {
     apply_wait_why="in use: idle ${idle_secs}s of the ${idle_min}s it waits for"; return 1
   fi
 }
+# Open Astrolabe without the updater's own GitHub login (use_scoped_token):
+# an opened app inherits the environment, and its mods run `gh` as the person.
+open_daily() {
+  env -u GH_TOKEN -u GH_HOST -u GH_CONFIG_DIR -u GH_PROMPT_DISABLED open "$daily"
+}
 # Quit Astrolabe as a person would (AppleScript, by bundle path), wait for
 # it to go, install, and open it again whatever the install did. When it does
 # not quit in time, nothing is installed and the next check tries again.
-# Arguments: as install_bundle's (<sha> [<app> strict]).
+# Arguments: as install_bundle's (<sha> [<app> strict]). With strict
+# (download-only), a quit that does not come uses up the build's one restart
+# and is notified, because every try costs a download.
+quit_request_max=10   # seconds; a macOS permission prompt would block osascript for good
 restart_and_install() {
-  local sha=$1 waited=0
+  local sha=$1 strict=${3:-} waited=0
   # quit_wait is set at the top level further down (with download-only apply),
   # which runs before any command does.
   [[ $quit_wait =~ ^[0-9]{1,3}$ ]] || quit_wait=30
-  osascript -e 'on run argv' -e 'ignoring application responses' -e 'tell application (item 1 of argv) to quit' \
+  if [[ -n $strict ]]; then : > "$reopen_file"; fi
+  perl -e 'alarm shift; exec @ARGV' "$quit_request_max" osascript -e 'on run argv' -e 'ignoring application responses' -e 'tell application (item 1 of argv) to quit' \
     -e 'end ignoring' -e 'end run' "$daily" >/dev/null 2>&1 ||
     say "the quit request failed; waiting for it to quit anyway"
   while running "$daily" && (( waited < 10#$quit_wait )); do sleep 1; waited=$((waited + 1)); done
   if running "$daily"; then
-    say "${sha:0:8}: Astrolabe did not quit within ${quit_wait}s (a dialog may be open); the next check tries again"
+    if [[ -n $strict ]]; then
+      printf '%s\n' "$sha" > "$restarted_file"
+      say "${sha:0:8}: Astrolabe did not quit within ${quit_wait}s (a dialog may be open); it installs after you quit it"
+      notify "Astrolabe ${sha:0:8} is ready, but Astrolabe did not quit (a dialog may be open). It installs at the first check after you quit it"
+    else
+      say "${sha:0:8}: Astrolabe did not quit within ${quit_wait}s (a dialog may be open); the next check tries again"
+    fi
     return 0
   fi
   # Only a quit that happened uses up this build's one restart.
   printf '%s\n' "$sha" > "$restarted_file" || say "could not record the restart in $restarted_file"
   if ! install_bundle "$@"; then
-    say "${sha:0:8}: install failed; reopening the app that was there"
-    notify "Build ${sha:0:8} did not install; see $log"
+    say "${sha:0:8}: install failed; reopening the app that was there" || true  # a full disk must not stop the reopen
+    notify "Build ${sha:0:8} did not install; see $log" || true
   fi
   if [[ -d $daily ]]; then
-    open "$daily" || say "could not open $daily again; open it yourself"
+    open_daily || say "could not open $daily again; open it yourself"
   else
     say "no Astrolabe at $daily to open"
   fi
+  rm -f "$reopen_file"
 }
 
-# Download-only `apply`: a check installs only while Astrolabe is not
-# running. First the read-only half of that check (gate_release): with
+# Download-only `apply`: install now, without waiting for the Mac to be idle. First the read-only half of that check (gate_release): with
 # nothing to install, Astrolabe is left alone. Otherwise quit it (by its
 # bundle path, through AppleScript, as a person would; terminals keep running
 # in herdr-core), wait for it to go, run the check, and open it again
@@ -1106,7 +1146,7 @@ cmd_apply_download_only() {
   if [[ -n $after && $after != "$before" ]]; then echo "installed browser-${after:0:8}"
   else echo "nothing new installed (check exit $rc; see $log)"; fi
   if [[ -d $daily ]]; then
-    open "$daily" || { echo "daily-update: could not open $daily" >&2; exit 1; }
+    open_daily || { echo "daily-update: could not open $daily" >&2; exit 1; }
   else
     echo "daily-update: no Astrolabe at $daily to open" >&2
   fi

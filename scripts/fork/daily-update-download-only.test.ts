@@ -231,7 +231,7 @@ case " $* " in *" to quit "*)
   case " $* " in *"ignoring application responses"*) ;; *) sleep 20 ;; esac
   [ -n "\${STUB_NO_QUIT:-}" ] || touch "$HOME/quit" ;;
 esac`);
-  stub("open", `echo "open $*" >> "$HOME/open.log"`);
+  stub("open", `echo "open $*" >> "$HOME/open.log"; echo "token=\${GH_TOKEN:+set} config=\${GH_CONFIG_DIR:-} host=\${GH_HOST:-}" >> "$HOME/open.env"`);
   // FORK(astrolabe): the relay runs while STUB_RELAY_RUNNING is set; file
   // calls every program an arm64 Mach-O unless STUB_FILE says otherwise.
   stub("pgrep", `[ -n "\${STUB_RELAY_RUNNING:-}" ] && echo 777 && exit 0; exit 1`);
@@ -594,17 +594,70 @@ test.skipIf(skip)("an unverified release never quits a running Astrolabe", () =>
   expect(notified()).not.toContain("to quit -e");
 });
 
-test.skipIf(skip)("a build that is not notarized is refused, and the app restarts only once for it", () => {
+test.skipIf(skip)("the reopened app does not get the updater's GitHub login", () => {
   idle(600);
-  const env = { STUB_RUNNING: "1", STUB_SIGN: "unnotarized" };
-  const first = run(["check"], env);
-  expect(first.out).toContain("so it restarts to install it");
+  run(["check"], { STUB_RUNNING: "1" });
+  rmSync(join(home, "quit"));
+  rmSync(join(state, "installed"));
+  run(["apply"], { STUB_RUNNING: "1" });
+  expect(read(join(home, "open.env")).trim().split("\n")).toEqual(["token= config= host=", "token= config= host="]);
+});
+
+test.skipIf(skip)("a build that is not notarized never quits a running Astrolabe, and a good check later still restarts it", () => {
+  idle(600);
+  const first = run(["check"], { STUB_RUNNING: "1", STUB_SIGN: "stapler-invalid" });
+  expect(first.out).toContain("download-only installs only a notarized Developer ID build");
+  expect(notified()).not.toContain("to quit -e");
   expect(existsSync(join(state, "installed"))).toBe(false);
+  expect(read(join(state, "staged/sha")).trim()).toBe(SHA);
+  const second = run(["check"], { STUB_RUNNING: "1" });
+  expect(second.out).toContain("so it restarts to install it");
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+});
+
+test.skipIf(skip)("a failed install reopens the app, stages the newer script, and restarts only once", () => {
+  idle(600);
+  mkdirSync(join(daily, "Contents/MacOS"), { recursive: true });
+  writeFileSync(join(daily, "Contents/MacOS/old"), "");
+  const env = { STUB_RUNNING: "1", STUB_MV_FAIL: "1" };
+  const first = run(["check"], env);
+  expect(first.out).toContain("install failed; reopening the app that was there");
+  expect(existsSync(join(daily, "Contents/MacOS/old"))).toBe(true);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
   expect(existsSync(join(state, "built"))).toBe(false);
-  expect(read(join(home, "codesign.log"))).not.toContain("--sign");
+  expect(read(join(state, "staged/sha")).trim()).toBe(SHA);
   rmSync(join(home, "quit"));  // it opened again: running
+  expect(run(["check"], env).out).toContain("so it waits (already restarted once for this build)");
+});
+
+test.skipIf(skip)("an app that does not quit is asked once, and a late quit still installs and reopens it", () => {
+  idle(600);
+  const env = { STUB_RUNNING: "1", STUB_NO_QUIT: "1", HERDR_DAILY_QUIT_WAIT: "1" };
+  const first = run(["check"], env);
+  expect(first.out).toContain("it installs after you quit it");
+  expect(notified()).toContain("but Astrolabe did not quit");
+  expect(existsSync(join(state, "installed"))).toBe(false);
+  expect(read(join(home, "open.log"))).toBe("");
+  writeFileSync(join(home, "quit"), "");  // the dialog was answered: it quit after all
+  run(["check"], env);
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+  // Paid off: a later quit by the person stays a quit.
+  run(["check"], env);
+  expect(read(join(home, "open.log")).trim().split("\n").length).toBe(1);
+});
+
+test.skipIf(skip)("an app that stayed open after a quit request is not reopened when the person quits it later", () => {
+  idle(600);
+  const env = { STUB_RUNNING: "1", STUB_NO_QUIT: "1", HERDR_DAILY_QUIT_WAIT: "1" };
+  run(["check"], env);
   const second = run(["check"], env);
   expect(second.out).toContain("so it waits (already restarted once for this build)");
+  expect(read(join(home, "gh.log")).split(asset).length).toBe(2);  // one download
+  writeFileSync(join(home, "quit"), "");
+  run(["check"], env);
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+  expect(read(join(home, "open.log"))).toBe("");
 });
 
 test.skipIf(skip)("no-auto-apply waits for a quit in download-only mode too", () => {
