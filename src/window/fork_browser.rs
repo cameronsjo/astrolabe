@@ -151,6 +151,16 @@ impl FindBarState {
     }
 }
 
+/// Whether dismissing the inline find bar should call `restore_focus`:
+/// - always when `find_input` itself holds focus;
+/// - also when the browser page originally held focus (`restore_page`), focus
+///   has not moved to another control, overlay, or pane (`!other_focused`), and
+///   the same browser pane is still active (`same_browser`), such as when
+///   dismissing from a find-bar button.
+pub(super) fn should_restore_find_focus(find_focused: bool, restore_page: bool, other_focused: bool, same_browser: bool) -> bool {
+    find_focused || (restore_page && !other_focused && same_browser)
+}
+
 /// Whether `browser.find` arguments represent an interactive find-bar open
 /// (e.g. `Cmd+F` or command palette with no explicit `query` or `clear`).
 pub(super) fn should_open_find_bar(args: &Value) -> bool {
@@ -752,11 +762,17 @@ impl AppWindow {
             .find_input
             .as_ref()
             .is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(window));
-        let (browser, _restore_page) = self.fork.find_state.dismiss();
+        let (browser, restore_page) = self.fork.find_state.dismiss();
+        let other_focused = !find_focused
+            && (window.focused(cx).is_some_and(|f| f != self.focus && !self.fork.browsers.is_page_focus(&f, cx))
+                || self.overlays.iter().any(|o| o.focus.contains_focused(window, cx))
+                || self.fork.control_focus.as_ref().is_some_and(|f| f.is_focused(window))
+                || self.focused_block.is_some());
+        let same_browser = browser.is_some() && browser.as_deref() == self.focused_browser().as_deref();
         if let Some(browser) = browser {
             let _ = self.fork.browsers.command("browser.find", &browser, &json!({ "clear": true }));
         }
-        if find_focused {
+        if should_restore_find_focus(find_focused, restore_page, other_focused, same_browser) {
             self.restore_focus(window, cx);
         }
         self.sync_browser_keys(window, cx);
@@ -1693,6 +1709,12 @@ mod tests {
         assert!(!state.previous_focus_was_page);
         assert_eq!(state.dismiss(), (Some("b2".to_owned()), false));
         assert_eq!(state.dismiss(), (None, false));
+
+        assert!(super::should_restore_find_focus(true, false, true, false));
+        assert!(super::should_restore_find_focus(false, true, false, true));
+        assert!(!super::should_restore_find_focus(false, true, true, true));
+        assert!(!super::should_restore_find_focus(false, true, false, false));
+        assert!(!super::should_restore_find_focus(false, false, false, true));
     }
 }
 

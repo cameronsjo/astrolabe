@@ -34,4 +34,4 @@ Summary of fork changes delivered on `cam-3441-featbrowser-webkit-kvocdp-efficie
 ## Verification Notes
 
 - Local JS tests (`scripts/fork/browser-dev-run.test.ts`, `scripts/fork/browser-daily-pages.test.ts`, `scripts/fork/browser-daily-running.test.ts`) and `bash scripts/fork/seams` run locally; `scripts/fork/browser-markdown.test.ts` requires `happy-dom` (not installed in the worktree).
-- Rust builds and unit tests (`cargo test` for default and `browser-webkit` features, plus `browser` check) are deferred to the remote macOS builders.
+- Rust builds and unit tests passed on remote M1 verification (`283` WebKit / `263` default); follow-up review fixes await remote re-verification.

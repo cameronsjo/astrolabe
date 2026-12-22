@@ -146,8 +146,10 @@ pub fn epoch_matches(saved: &ProviderEpoch, pid: u32, started_at_ms: u64) -> boo
 pub fn restarted_message(browser: Option<&str>, prev: &ProviderEpoch) -> String {
     match browser.filter(|b| !b.is_empty()) {
         Some(b) => format!(
-            "Astrolabe restarted (previous process pid {} started at {}ms); stale handle for {b} is no longer valid — reattach to get a fresh session",
-            prev.pid, prev.started_at_ms
+            "Astrolabe restarted (previous process pid {} started at {}ms); stale handle for {} is no longer valid — reattach to get a fresh session",
+            prev.pid,
+            prev.started_at_ms,
+            super::log_safe(b)
         ),
         None => format!(
             "Astrolabe restarted (previous process pid {} started at {}ms); stale handle or token is no longer valid — reattach to get a fresh session",
@@ -159,7 +161,10 @@ pub fn restarted_message(browser: Option<&str>, prev: &ProviderEpoch) -> String 
 /// Actionable error message when a browser handle/token is no longer live.
 pub fn stale_token_message(browser: Option<&str>) -> String {
     match browser.filter(|b| !b.is_empty()) {
-        Some(b) => format!("Astrolabe restarted or revoked the session token for {b}; reattach to get a fresh handle"),
+        Some(b) => format!(
+            "Astrolabe restarted or revoked the session token for {}; reattach to get a fresh handle",
+            super::log_safe(b)
+        ),
         None => "Astrolabe restarted or revoked this session token; reattach to get a fresh handle".to_owned(),
     }
 }
@@ -420,6 +425,11 @@ mod tests {
 
         let token_msg = stale_token_message(Some("b1"));
         assert!(token_msg.contains("Astrolabe restarted") && token_msg.contains("reattach"), "{token_msg}");
+
+        let dirty_restart = restarted_message(Some("b1\nforged"), &loaded);
+        assert!(!dirty_restart.contains('\n') && dirty_restart.contains("\\n"), "{dirty_restart:?}");
+        let dirty_token = stale_token_message(Some("b1\u{202e}spoof"));
+        assert!(!dirty_token.contains('\u{202e}') && dirty_token.contains("\\u{202e}"), "{dirty_token:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

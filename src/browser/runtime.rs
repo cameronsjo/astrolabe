@@ -878,7 +878,7 @@ wrap_client! {
     }
 }
 
-// FORK(browser): enforce the main-frame URL gate on every CEF navigation (CAM-2595).
+// FORK(browser): enforce the main-frame URL gate on every CEF navigation.
 wrap_request_handler! {
     struct HerdrRequest {
         id: String,
@@ -893,7 +893,7 @@ wrap_request_handler! {
             _user_gesture: c_int,
             _is_redirect: c_int,
         ) -> c_int {
-            let is_main = frame.is_some_and(|f| f.is_main() != 0);
+            let is_main = frame.map_or(true, |f| f.is_main() != 0);
             let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
             if !agent::main_frame_nav_allowed(is_main, &url) {
                 tracing::warn!(

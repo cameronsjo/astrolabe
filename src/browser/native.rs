@@ -75,7 +75,7 @@ impl Drop for Browsers {
 /// allowing a single verified local PDF file ONLY on person-profile WebKit panes.
 fn normalize_open_url(url: &str, agent_profile: bool) -> Result<String, String> {
     let trimmed = url.trim();
-    if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("file:") {
+    if trimmed.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
         if agent_profile {
             return Err("local PDF files are disabled on the agent profile".to_owned());
         }
@@ -93,6 +93,38 @@ fn normalize_open_url(url: &str, agent_profile: bool) -> Result<String, String> 
         }
     }
     registry::normalize_url(url)
+}
+
+fn parse_epoch_u32(raw: &Value, field: &str) -> Result<u32, String> {
+    let v = raw
+        .as_u64()
+        .ok_or_else(|| format!("invalid provider epoch {field}: expected non-negative integer"))?;
+    u32::try_from(v).map_err(|_| format!("invalid provider epoch {field}: integer out of range"))
+}
+
+fn parse_epoch_u64(raw: &Value, field: &str) -> Result<u64, String> {
+    raw.as_u64()
+        .ok_or_else(|| format!("invalid provider epoch {field}: expected non-negative integer"))
+}
+
+fn parse_attach_epoch_fields(req: &Value) -> Result<(Option<u32>, Option<u64>), String> {
+    let epoch_obj = match req.get("epoch").or_else(|| req.get("providerEpoch")) {
+        None | Some(Value::Null) => None,
+        Some(v) if v.is_object() => Some(v),
+        Some(_) => return Err("invalid provider epoch: expected object".to_owned()),
+    };
+    let pid_val = match epoch_obj.and_then(|e| e.get("pid")).or_else(|| req.get("provider_pid")) {
+        Some(v) => Some(parse_epoch_u32(v, "pid")?),
+        None => None,
+    };
+    let ts_val = match epoch_obj
+        .and_then(|e| e.get("started_at_ms"))
+        .or_else(|| req.get("provider_started_at_ms"))
+    {
+        Some(v) => Some(parse_epoch_u64(v, "started_at_ms")?),
+        None => None,
+    };
+    Ok((pid_val, ts_val))
 }
 
 impl Browsers {
@@ -166,16 +198,7 @@ impl Browsers {
     }
 
     pub fn check_attach_epoch(&self, req: &Value, wanted: Option<&str>) -> Result<(), String> {
-        let epoch_obj = req.get("epoch").or_else(|| req.get("providerEpoch"));
-        let expected_pid = epoch_obj
-            .and_then(|e| e.get("pid"))
-            .or_else(|| req.get("provider_pid"))
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok());
-        let expected_started_at_ms = epoch_obj
-            .and_then(|e| e.get("started_at_ms"))
-            .or_else(|| req.get("provider_started_at_ms"))
-            .and_then(Value::as_u64);
+        let (expected_pid, expected_started_at_ms) = parse_attach_epoch_fields(req)?;
         proxy::check_provider_epoch(wanted, expected_pid, expected_started_at_ms)
     }
 
@@ -711,6 +734,53 @@ mod placeholder_tests {
         assert_eq!(page_text("https://b.test/", "Sign in MADEUPPATHTOKEN0001", url, false), (Some("Sign in ".to_owned()), "https://b.test".to_owned()));
         // An untitled page, titled with its url: the host.
         assert_eq!(page_text(url, "a.test/dl/MADEUPPATHTOKEN0001", "", false), (Some("a.test".to_owned()), "https://a.test".to_owned()));
+    }
+
+    #[test]
+    fn normalize_open_url_handles_multibyte_utf8_at_byte_5() {
+        for input in ["€€", "ééé", "  €€  ", "  ééé"] {
+            for agent_profile in [false, true] {
+                let res = super::normalize_open_url(input, agent_profile);
+                assert!(!res.as_ref().is_err_and(|e| e.contains("local PDF")), "misclassified {input:?}: {res:?}");
+            }
+        }
+        let err = super::normalize_open_url("file:///tmp/sample.pdf", true).unwrap_err();
+        assert!(err.contains("agent profile"), "{err}");
+    }
+
+    #[test]
+    fn parse_attach_epoch_fields_rejects_malformed_and_overflowing_values() {
+        use serde_json::json;
+
+        assert_eq!(super::parse_attach_epoch_fields(&json!({})).unwrap(), (None, None));
+        assert_eq!(super::parse_attach_epoch_fields(&json!({ "epoch": null })).unwrap(), (None, None));
+        assert_eq!(
+            super::parse_attach_epoch_fields(&json!({ "epoch": { "pid": 42, "started_at_ms": 1234 } })).unwrap(),
+            (Some(42), Some(1234))
+        );
+        assert_eq!(
+            super::parse_attach_epoch_fields(&json!({ "epoch": { "pid": u32::MAX } })).unwrap(),
+            (Some(u32::MAX), None)
+        );
+        assert_eq!(
+            super::parse_attach_epoch_fields(&json!({ "providerEpoch": { "pid": 7, "started_at_ms": 99 } })).unwrap(),
+            (Some(7), Some(99))
+        );
+
+        let rejected = [
+            json!({ "epoch": "bad" }),
+            json!({ "epoch": { "pid": 999_999_999_999_u64 } }),
+            json!({ "epoch": { "pid": "bad" } }),
+            json!({ "epoch": { "pid": -1 } }),
+            json!({ "epoch": { "pid": null } }),
+            json!({ "epoch": { "started_at_ms": "bad" } }),
+            json!({ "epoch": { "started_at_ms": -1 } }),
+            json!({ "provider_pid": 999_999_999_999_u64 }),
+            json!({ "provider_started_at_ms": "bad" }),
+        ];
+        for req in rejected {
+            assert!(super::parse_attach_epoch_fields(&req).is_err(), "must reject {req}");
+        }
     }
 }
 

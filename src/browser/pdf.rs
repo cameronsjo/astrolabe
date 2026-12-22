@@ -103,6 +103,12 @@ fn decode_hex_pair(hi: u8, lo: u8) -> Option<u8> {
 /// FIFOs, directories, and devices via `symlink_metadata`, opens with
 /// `O_NONBLOCK | O_NOFOLLOW` on Unix, re-verifies `metadata.is_file()` on the
 /// open descriptor, and confirms the first 5 bytes equal `b"%PDF-"`.
+///
+/// Note on TOCTOU: `WKWebView::loadFileURL:allowingReadAccessToURL:` accepts an
+/// `NSURL` path rather than an open file descriptor, so there is an inherent
+/// time-of-check-to-time-of-use window between descriptor validation here and
+/// WebKit reopening the path. A local process with write access to the file's
+/// parent directory could replace the entry during that window.
 pub fn local_pdf_path(url: &str) -> Option<PathBuf> {
     let path = parse_local_pdf_url(url)?;
     let meta = std::fs::symlink_metadata(&path).ok()?;

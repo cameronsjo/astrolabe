@@ -65,7 +65,6 @@ use super::native::Event;
 use super::proxy;
 use super::registry::{BLANK, Page};
 use super::translate::{self, Button, Key, Mods, Mouse, MouseKind, Shot, Step};
-use super::view;
 use super::webkit_helpers::{self, MediaCaptureKind};
 
 /// The isolated world's CDP helper.

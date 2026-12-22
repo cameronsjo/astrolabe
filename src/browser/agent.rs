@@ -114,7 +114,7 @@ fn parse_comparable_origin(url: &str) -> Option<(String, String, u16)> {
     } else {
         (authority, default_port)
     };
-    if host.is_empty() {
+    if host.is_empty() || port == 0 {
         return None;
     }
     Some((scheme, host.to_ascii_lowercase(), port))
@@ -1509,6 +1509,9 @@ mod tests {
         assert!(!moves("http://a.test/f", main));
         assert!(!moves("http://a.test:443/f", main));
         assert!(!moves("https://a.test:0/f", main));
+        assert!(!moves("https://a.test:0/", "https://a.test:0/"));
+        assert!(!same_popup_origin("https://a.test:0/", "https://a.test:0/"));
+        assert!(!moves("http://[::1]:0/", "http://[::1]:0/"));
         assert!(!moves("https://a.test:/f", main));
         assert!(!moves("https://a.test:abc/f", main));
         assert!(!moves("https://a.test:99999/f", main));
