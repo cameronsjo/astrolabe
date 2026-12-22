@@ -67,7 +67,7 @@ async function loadDocClass(overrides: {
   hc?: (args: string[]) => Promise<any>;
   agents?: () => any[];
   terminals?: () => any[];
-  run?: (cmd: string, args: unknown) => void;
+  run?: (cmd: string, args: unknown) => unknown;
   storage?: Map<string, string>;
 } = {}) {
   const doc = await docMod();
@@ -413,6 +413,74 @@ describe("EPUB extractor: security rejections", () => {
     expect(r2.status).not.toBe(0);
     expect(r2.stderr.toLowerCase()).toContain("regular file");
   });
+
+  test("percent-encodes controls/whitespace in http(s) URLs and escapes brackets in anchor text", async () => {
+    const dir = makeTmpDir();
+    const epubPath = join(dir, "links-spoof.epub");
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Links</dc:title></metadata>
+  <manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>`;
+    const ch1 = `<html><body>
+  <p><a href="https://ok.com/a&#13;&#10;&#9;b c\x07d&#8238;e">ctrl link</a></p>
+  <p><a href="https://ok.com">a](https://evil.com)</a></p>
+  <p><a href="https://ok.com">[quoted]</a></p>
+  <p><a href="/abs.xhtml">abs link</a> and <a href="../../escape.xhtml">esc link</a></p>
+</body></html>`;
+    buildZip(epubPath, {
+      "META-INF/container.xml": CONTAINER_XML(),
+      "OEBPS/content.opf": opf,
+      "OEBPS/c1.xhtml": ch1,
+    });
+    const res = await runEpubPy(epubPath, "chapter", 0);
+    expect(res.status).toBe(0);
+    expect(res.stderr).toBe("");
+    const { markdown } = JSON.parse(res.stdout);
+    expect(markdown).toContain("[ctrl link](https://ok.com/a%0D%0A%09b%20c%07de)");
+    expect(markdown).toContain("[a\\](https://evil.com)](https://ok.com)");
+    expect(markdown).toContain("[\\[quoted\\]](https://ok.com)");
+    expect(markdown).toContain("abs link and esc link");
+    expect(markdown).not.toContain("/abs.xhtml");
+    expect(markdown).not.toContain("escape.xhtml");
+  });
+
+  test("strips control, C1, bidi, zero-width, and Unicode tag chars from EPUB body, pre, code, lists, and links while keeping tabs/newlines", async () => {
+    const dir = makeTmpDir();
+    const epubPath = join(dir, "sanitize.epub");
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Sanitize</dc:title></metadata>
+  <manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>`;
+    const evil = "\x07\x1b\x7f\u0085\u061c\u200b\u202a\u202e\u2066\u2069\u{e0001}\u{e007f}";
+    const ch1 = `<html><body>
+  <p>Body${evil} text</p>
+  <p>Inline <code>a\tb${evil}c</code></p>
+  <pre>line1${evil}\n\tline2\r\nline3</pre>
+  <ul><li>item${evil} one</li></ul>
+  <p><a href="https://ok.com">label${evil}</a></p>
+</body></html>`;
+    buildZip(epubPath, {
+      "META-INF/container.xml": CONTAINER_XML(),
+      "OEBPS/content.opf": opf,
+      "OEBPS/c1.xhtml": ch1,
+    });
+    const res = await runEpubPy(epubPath, "chapter", 0);
+    expect(res.status).toBe(0);
+    expect(res.stderr).toBe("");
+    const { markdown } = JSON.parse(res.stdout);
+    expect(markdown).toContain("Body text");
+    expect(markdown).toContain("`a\tbc`");
+    expect(markdown).toContain("```\nline1\n\tline2\nline3\n```");
+    expect(markdown).toContain("- item one");
+    expect(markdown).toContain("[label](https://ok.com)");
+    for (const ch of evil) {
+      expect(markdown).not.toContain(ch);
+    }
+  });
 });
 
 describe("EPUB/PDF pure helpers and link routing", () => {
@@ -570,6 +638,7 @@ describe("Doc pane runtime: EPUB reader & PDF handoff", () => {
     expect(local.view.text).toBeNull();
 
     local.view.reopenPdfInBrowser(local.cx);
+    await local.settle();
     expect(runs.length).toBe(2);
 
     local.view.extractPdfText(local.cx);
@@ -597,6 +666,79 @@ describe("Doc pane runtime: EPUB reader & PDF handoff", () => {
     expect(remRuns).toEqual([]);
     expect(remExecs[0]).toMatchObject({ cmd: "pdftotext", args: ["-layout", "-nopgbrk", "--", "/remote/paper.pdf", "-"], opts: { on: "devbox", timeout: 15000 } });
     expect(remote.view.pdfNote.toLowerCase()).toContain("pdftotext");
+  });
+
+  test("local PDF handles browser.open throw, rejection, and error return by falling back to pdftotext", async () => {
+    const scenarios = [
+      {
+        name: "throw",
+        run: () => { throw new Error("file:// URLs are not allowed"); },
+      },
+      {
+        name: "reject",
+        run: () => Promise.reject(new Error("rejected file scheme")),
+      },
+      {
+        name: "error-object",
+        run: () => ({ ok: false, error: "unsupported scheme" }),
+      },
+      {
+        name: "error-string",
+        run: () => "browser refused file URL",
+      },
+    ];
+    for (const sc of scenarios) {
+      const inst = await loadDocClass({
+        props: { file: "/docs/fallback.pdf" },
+        run: sc.run,
+        exec: async (cmd) => {
+          if (cmd === "realpath") return { code: 0, stdout: "/real/fallback.pdf\n", stderr: "" };
+          if (cmd === "pdftotext") return { code: 0, stdout: "Clean\x1b\u202e\u200b\u{e0041}\tPDF\nline2", stderr: "" };
+          return { code: 0, stdout: "", stderr: "" };
+        },
+      });
+      inst.view.init({}, inst.cx);
+      await inst.settle();
+      expect(inst.view.pdfOpened).toBe(false);
+      expect(inst.view.pdfNote).toContain("CAM-3441");
+      expect(inst.view.view).toBe("Clean\tPDF\nline2");
+      expect(inst.view.status.level).toBe("error");
+      expect(inst.view.status.text).toContain("CAM-3441");
+      for (const bad of ["\x1b", "\u202e", "\u200b", "\u{e0041}"]) {
+        expect(inst.view.view).not.toContain(bad);
+      }
+      // Retry via reopenPdfInBrowser keeps pdfOpened false when still refused
+      inst.view.reopenPdfInBrowser(inst.cx);
+      await inst.settle();
+      expect(inst.view.pdfOpened).toBe(false);
+      expect(inst.view.status.level).toBe("error");
+    }
+  });
+
+  test("loadEpubChapter handles non-object JSON payloads gracefully and resets epubLoading", async () => {
+    const metaOut = JSON.stringify({
+      title: "JSON Edge Book",
+      creator: "Tester",
+      chapters: [
+        { index: 0, title: "One", href: "c0.xhtml", id: "c0" },
+        { index: 1, title: "Two", href: "c1.xhtml", id: "c1" },
+      ],
+    });
+    for (const badPayload of ["null", "[]", "42", '"hello"']) {
+      const inst = await loadDocClass({
+        props: { file: "/books/edge.epub" },
+        exec: async (cmd, args) => {
+          if (cmd === "python3" && args[4] === "meta") return { code: 0, stdout: metaOut, stderr: "" };
+          if (cmd === "python3" && args[4] === "chapter") return { code: 0, stdout: badPayload, stderr: "" };
+          return { code: 0, stdout: "", stderr: "" };
+        },
+      });
+      inst.view.init({}, inst.cx);
+      await inst.settle();
+      expect(inst.view.epubLoading).toBe(false);
+      expect(inst.view.error).toContain("invalid chapter data");
+      expect(inst.view.epubChapter).toBeNull();
+    }
   });
 });
 
@@ -656,9 +798,14 @@ describe("CAM-3428 regressions", () => {
       `/h/.local/state/cadence/sessions/${id}/journal.md`,
       `/h/.claude/cadence/sessions/${id}/journal.md`,
     ]);
-    const badChars = [0x00, 0x07, 0x09, 0x0d, 0x1b, 0x7f, 0x85, 0x9b, 0x061c, 0x200e, 0x200f, 0x202a, 0x202e, 0x2066, 0x2069];
+    const badChars = [
+      0x00, 0x07, 0x09, 0x0d, 0x1b, 0x7f, 0x85, 0x9b,
+      0x00ad, 0x061c, 0x180e, 0x200b, 0x200e, 0x200f,
+      0x2028, 0x2029, 0x202a, 0x202e, 0x2060, 0x2066,
+      0x2069, 0x3164, 0xfeff, 0xe0001, 0xe007f,
+    ];
     for (const code of badChars) {
-      const ch = String.fromCharCode(code);
+      const ch = String.fromCodePoint(code);
       expect(journalsOf(`${ch}${good}`, "/h")).toEqual([]);
       expect(journalsOf(`/h/.claude/projects/r${ch}/${id}.jsonl`, "/h")).toEqual([]);
       expect(journalsOf(`${good}${ch}`, "/h")).toEqual([]);

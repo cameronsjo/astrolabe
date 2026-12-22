@@ -10,7 +10,7 @@ export const EPUB_MAX_MEMBER_BYTES = 4 * 1024 * 1024;
 export const EPUB_MAX_TOTAL_BYTES = 32 * 1024 * 1024;
 
 // Strips terminal control bytes, DEL, C1, invisible marks, bidi overrides, and Unicode tag chars.
-const UNSAFE_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\u{e0000}-\u{e007f}]/gu;
+const UNSAFE_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\u{e0000}-\u{e007f}]/gu;
 const URL_CTRL_RE = /[\u0000-\u001f\u007f]/;
 
 export const stripUnsafe = (text) => String(text ?? "").replace(UNSAFE_RE, "");
@@ -62,7 +62,7 @@ export function parseEpubMeta(raw) {
   if (typeof raw === "string") {
     try { obj = JSON.parse(raw); } catch { return null; }
   }
-  if (!obj || typeof obj !== "object" || !Array.isArray(obj.chapters)) return null;
+  if (!obj || typeof obj !== "object" || Array.isArray(obj) || !Array.isArray(obj.chapters)) return null;
   const chapters = [];
   for (let i = 0; i < obj.chapters.length; i++) {
     const c = obj.chapters[i];
@@ -149,10 +149,14 @@ MAX_TOTAL_BYTES = 32 * 1024 * 1024
 CHUNK_SIZE = 65536
 XML_EXTS = (".xml", ".opf", ".ncx", ".xhtml", ".html", ".htm", ".nav")
 
+INVISIBLE_RE = re.compile(
+    r"[\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\U000e0000-\U000e007f]"
+)
 UNSAFE_RE = re.compile(
-    r"[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u180e"
+    r"[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e"
     r"\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\U000e0000-\U000e007f]"
 )
+URL_ENCODE_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\s<>()]")
 DOCTYPE_RE = re.compile(r"<!\s*DOCTYPE\b", re.IGNORECASE)
 ENTITY_RE = re.compile(r"<!\s*ENTITY\b", re.IGNORECASE)
 RAW_ENTITY_RE = re.compile(rb"<!\s*ENTITY\b", re.IGNORECASE)
@@ -167,13 +171,23 @@ def fail(msg):
     sys.exit(1)
 
 
+def clean_text(s):
+    if s is None:
+        return ""
+    return UNSAFE_RE.sub("", str(s))
+
+
 def clean_line(s):
     if s is None:
         return ""
-    out = UNSAFE_RE.sub("", str(s))
+    out = clean_text(s)
     out = re.sub(r"[\r\n\t]+", " ", out)
     out = re.sub(r"\s{2,}", " ", out)
     return out.strip()
+
+
+def encode_url_char(match):
+    return "".join(f"%{b:02X}" for b in match.group(0).encode("utf-8"))
 
 
 def local_tag(tag):
@@ -224,12 +238,12 @@ def norm_zip_path(base_dir, href):
     if not raw_href:
         return ""
     if raw_href.startswith("/") or raw_href.startswith("\\") or "\\" in raw_href:
-        fail("EPUB internal path must not be absolute or contain backslashes")
+        raise ValueError("EPUB internal path must not be absolute or contain backslashes")
     if len(raw_href) >= 2 and raw_href[1] == ":":
-        fail("EPUB internal path must not contain drive prefix")
+        raise ValueError("EPUB internal path must not contain drive prefix")
     joined = posixpath.normpath(posixpath.join(base_dir, raw_href) if base_dir else raw_href)
     if joined == ".." or joined.startswith("../") or "/../" in joined or joined.startswith("/"):
-        fail("EPUB internal path escapes archive root")
+        raise ValueError("EPUB internal path escapes archive root")
     return joined
 
 
@@ -395,7 +409,7 @@ class NavTocParser(HTMLParser):
                                 self.toc_entries.append((norm, label))
                             else:
                                 self.fallback_entries.append((norm, label))
-                    except SystemExit:
+                    except ValueError:
                         pass
             self.in_a = False
             self.cur_href = ""
@@ -448,7 +462,7 @@ def parse_ncx(raw, text, ncx_path):
                             norm = norm_zip_path(base_dir, raw_path)
                             if norm:
                                 toc.setdefault(norm.lower(), label)
-                        except SystemExit:
+                        except ValueError:
                             pass
                 walk(child)
             else:
@@ -547,32 +561,27 @@ class MarkdownConverter(HTMLParser):
         if not raw:
             return None
         if raw.startswith("#"):
-            frag = urllib.parse.unquote(raw[1:]).strip()
+            frag = clean_text(urllib.parse.unquote(raw[1:])).strip()
             if not frag:
                 return None
             return f"epub-chapter:{self.current_index}#{urllib.parse.quote(frag, safe='A-Za-z0-9._:-')}"
         lower = raw.lower()
         if lower.startswith("http://") or lower.startswith("https://"):
-            if re.search(r"[\s<>()]", raw):
-                return (
-                    raw.replace(" ", "%20")
-                    .replace("<", "%3C")
-                    .replace(">", "%3E")
-                    .replace("(", "%28")
-                    .replace(")", "%29")
-                )
-            return raw
+            cleaned_url = INVISIBLE_RE.sub("", raw)
+            return URL_ENCODE_RE.sub(encode_url_char, cleaned_url)
         if re.match(r"^[a-z][a-z0-9+.-]*:", lower):
             return None
         path_part, frag = split_href(raw)
         try:
             target_path = norm_zip_path(self.chapter_dir, path_part)
-        except SystemExit:
+        except ValueError:
             return None
         if target_path and target_path.lower() in self.href_to_index:
             t_idx = self.href_to_index[target_path.lower()]
             if frag:
-                return f"epub-chapter:{t_idx}#{urllib.parse.quote(frag, safe='A-Za-z0-9._:-')}"
+                safe_frag = clean_text(frag).strip()
+                if safe_frag:
+                    return f"epub-chapter:{t_idx}#{urllib.parse.quote(safe_frag, safe='A-Za-z0-9._:-')}"
             return f"epub-chapter:{t_idx}"
         return None
 
@@ -594,7 +603,7 @@ class MarkdownConverter(HTMLParser):
     def _flush_li(self):
         if not self.in_li:
             return
-        content = "".join(self.li_buf).strip()
+        content = clean_text("".join(self.li_buf)).strip()
         content = re.sub(r"\n{2,}", "\n", content)
         self.li_buf = []
         self.in_li = False
@@ -768,7 +777,7 @@ class MarkdownConverter(HTMLParser):
                 self.in_title = False
             return
         if t == "pre" and self.in_pre:
-            body = "".join(self.pre_buf).replace("\r\n", "\n").replace("\r", "\n")
+            body = clean_text("".join(self.pre_buf).replace("\r\n", "\n").replace("\r", "\n"))
             if body.endswith("\n"):
                 body = body[:-1]
             bt = chr(96)
@@ -802,7 +811,7 @@ class MarkdownConverter(HTMLParser):
                 self.out.append("\n\n" + line + "\n\n")
             return
         if t == "code" and self.in_code:
-            code_txt = "".join(self.code_buf).replace("\n", " ")
+            code_txt = clean_text("".join(self.code_buf).replace("\r\n", "\n").replace("\r", "\n").replace("\n", " "))
             self.in_code = False
             self.code_buf = []
             bt = chr(96)
@@ -822,10 +831,11 @@ class MarkdownConverter(HTMLParser):
             return
         if t == "a" and self.link_stack:
             item = self.link_stack.pop()
-            label = "".join(item["buf"]).strip()
+            label = clean_text("".join(item["buf"])).strip()
             href = item["href"]
             if href and label:
-                self._emit_raw(f"[{label}]({href})")
+                safe_label = label.replace("[", "\\[").replace("]", "\\]")
+                self._emit_raw(f"[{safe_label}]({href})")
             elif label:
                 self._emit_raw(label)
             return
@@ -884,15 +894,15 @@ class MarkdownConverter(HTMLParser):
             return
         if self.in_head:
             if self.in_title:
-                self.html_title.append(data)
+                self.html_title.append(clean_text(data))
             return
         if self.in_pre:
-            self.pre_buf.append(data)
+            self.pre_buf.append(clean_text(data.replace("\r\n", "\n").replace("\r", "\n")))
             return
         if self.in_code:
-            self.code_buf.append(data)
+            self.code_buf.append(clean_text(data.replace("\r\n", "\n").replace("\r", "\n")))
             return
-        cleaned = data.replace("\r\n", "\n").replace("\r", "\n")
+        cleaned = clean_text(data.replace("\r\n", "\n").replace("\r", "\n"))
         if self.in_cell or self.in_heading:
             cleaned = re.sub(r"\s+", " ", cleaned)
         else:
@@ -913,7 +923,7 @@ class MarkdownConverter(HTMLParser):
             self._flush_li()
         if self.in_table:
             self._flush_table()
-        raw = "".join(self.out).replace("\r\n", "\n").replace("\r", "\n")
+        raw = clean_text("".join(self.out).replace("\r\n", "\n").replace("\r", "\n"))
         lines = [ln.rstrip() for ln in raw.split("\n")]
         # Drop stray empty blockquote markers at edges and collapse excessive blank lines.
         cleaned_lines = []
@@ -945,7 +955,10 @@ def load_book(zf, index):
                 break
     if not opf_path:
         fail("EPUB container.xml missing rootfile full-path")
-    opf_path = norm_zip_path("", opf_path)
+    try:
+        opf_path = norm_zip_path("", opf_path)
+    except ValueError as exc:
+        fail(str(exc))
     opf_raw, opf_text = read_member(zf, index, opf_path)
     if opf_raw is None:
         fail(f"EPUB missing OPF package: {opf_path}")
@@ -976,7 +989,10 @@ def load_book(zf, index):
             mtype = el.attrib.get("media-type", "").strip().lower()
             props = el.attrib.get("properties", "").strip().lower().split()
             if iid and href:
-                full = norm_zip_path(opf_dir, href)
+                try:
+                    full = norm_zip_path(opf_dir, href)
+                except ValueError as exc:
+                    fail(str(exc))
                 manifest[iid] = {"id": iid, "href": full, "media_type": mtype, "properties": props}
                 if "nav" in props and not nav_path:
                     nav_path = full

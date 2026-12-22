@@ -248,6 +248,12 @@ export default class Doc extends View {
         if (this.text === null) this.error = msg; else this.status = { level: "error", text: msg };
         cx.notify(); return;
       }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        this.epubLoading = false;
+        const msg = "EPUB extractor returned invalid chapter data.";
+        if (this.text === null) this.error = msg; else this.status = { level: "error", text: msg };
+        cx.notify(); return;
+      }
       const chapter = {
         index: Number.isInteger(parsed.index) && parsed.index >= 0 ? parsed.index : index,
         title: clean(parsed.title || meta.chapters[index]?.title || `Chapter ${index + 1}`),
@@ -285,6 +291,7 @@ export default class Doc extends View {
         const r = await exec("python3", ["-I", "-c", EPUB_PY, file, "chapter", String(next)], { on: this.on, timeout: 15000 });
         if (file !== this.file || r.code !== 0) return;
         const parsed = JSON.parse(r.stdout);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
         this.epubCache.set(key, {
           index: Number.isInteger(parsed.index) && parsed.index >= 0 ? parsed.index : next,
           title: clean(parsed.title || meta.chapters[next]?.title || `Chapter ${next + 1}`),
@@ -318,8 +325,17 @@ export default class Doc extends View {
       this.pdfRealPath = realPath;
       this.pdfUrl = encodeFileUrl(realPath);
       if (this.pdfUrl) {
-        this.openBrowser(this.pdfUrl);
-        this.pdfOpened = true;
+        const res = await this.openBrowser(this.pdfUrl);
+        if (read !== this.reads || file !== this.file) return;
+        if (res.ok) {
+          this.pdfOpened = true;
+        } else {
+          this.pdfOpened = false;
+          this.pdfNote = `Browser could not open local PDF (${res.error}). Browser PDFKit support ships in CAM-3441; falling back to text extraction.`;
+          cx.notify();
+          this.extractPdfText(cx, { preserveNote: true });
+          return;
+        }
       } else {
         this.pdfNote = "Cannot build a file URL for this PDF path.";
       }
@@ -329,53 +345,71 @@ export default class Doc extends View {
 
   reopenPdfInBrowser(cx) {
     if (this.on || !this.pdfUrl) return;
-    this.openBrowser(this.pdfUrl);
-    this.pdfOpened = true;
-    this.status = { level: "info", text: "Opened PDF in the Browser pane." };
-    cx.notify();
+    const file = this.file, read = this.reads;
+    cx.spawn(async (cx) => {
+      const res = await this.openBrowser(this.pdfUrl);
+      if (read !== this.reads || file !== this.file) return;
+      if (res.ok) {
+        this.pdfOpened = true;
+        this.pdfNote = null;
+        this.status = { level: "info", text: "Opened PDF in the Browser pane." };
+      } else {
+        this.pdfOpened = false;
+        this.pdfNote = `Browser could not open local PDF (${res.error}). Browser PDFKit support ships in CAM-3441.`;
+        this.status = { level: "error", text: this.pdfNote };
+        if (this.text === null) this.extractPdfText(cx, { preserveNote: true });
+      }
+      cx.notify();
+    });
   }
 
-  extractPdfText(cx) {
+  extractPdfText(cx, { preserveNote = false } = {}) {
     const file = this.file, read = this.reads;
     if (this.pdfExtracting) return;
     const target = this.pdfRealPath ?? file;
+    const priorNote = preserveNote ? this.pdfNote : null;
     this.pdfExtracting = true;
-    this.pdfNote = null;
+    if (!preserveNote) this.pdfNote = null;
     cx.notify();
     cx.spawn(async (cx) => {
+      const joinNote = (msg) => priorNote ? `${priorNote} ${msg}` : msg;
       let r;
       try {
         r = await exec("pdftotext", ["-layout", "-nopgbrk", "--", target, "-"], { on: this.on, timeout: 15000 });
       } catch (e) {
         if (read !== this.reads || file !== this.file) return;
         this.pdfExtracting = false;
-        this.pdfNote = this.on
+        this.pdfNote = joinNote(this.on
           ? `Cannot run pdftotext on ${this.on}: ${clean(String(e))}`
-          : `pdftotext is not available (${clean(String(e))}). Install poppler to extract text here.`;
+          : `pdftotext is not available (${clean(String(e))}). Install poppler to extract text here.`);
         cx.notify(); return;
       }
       if (read !== this.reads || file !== this.file) return;
       this.pdfExtracting = false;
       if (r.code !== 0) {
         const why = clean((r.stderr || r.stdout || "").trim());
-        this.pdfNote = /not found|enoent/i.test(why)
+        this.pdfNote = joinNote(/not found|enoent/i.test(why)
           ? "pdftotext is not installed on this machine. Install poppler to extract text here."
-          : `Could not extract PDF text: ${why || `exit ${r.code}`}`;
+          : `Could not extract PDF text: ${why || `exit ${r.code}`}`);
         cx.notify(); return;
       }
       if (r.stdout.includes("\0")) {
-        this.pdfNote = "Extracted output contained binary data and was rejected.";
+        this.pdfNote = joinNote("Extracted output contained binary data and was rejected.");
         cx.notify(); return;
       }
-      const trimmed = r.stdout.trim();
+      const sanitized = clean(r.stdout.replace(/\r\n?/g, "\n"));
+      const trimmed = sanitized.trim();
       if (!trimmed) {
-        this.pdfNote = "No extractable text found in this PDF (it may contain scanned images).";
+        this.pdfNote = joinNote("No extractable text found in this PDF (it may contain scanned images).");
         cx.notify(); return;
       }
-      const next = r.stdout.length > LIMIT ? r.stdout.slice(0, LIMIT) + "\n\n… (file truncated)" : r.stdout;
-      this.truncated = r.stdout.length > LIMIT;
+      const next = sanitized.length > LIMIT ? sanitized.slice(0, LIMIT) + "\n\n… (file truncated)" : sanitized;
+      this.truncated = sanitized.length > LIMIT;
       this.adopt(next, cx);
-      this.status = { level: "info", text: "Showing extracted PDF text (read-only)." };
+      this.status = {
+        level: priorNote ? "error" : "info",
+        text: priorNote ? `${priorNote} Showing extracted PDF text (read-only).` : "Showing extracted PDF text (read-only).",
+      };
       cx.notify();
     });
   }
@@ -626,9 +660,20 @@ export default class Doc extends View {
     return done;
   }
 
-  // Opens one URL in the right-hand Browser pane.
-  openBrowser(url) {
-    run("browser.open", { url, place: "right" });
+  // Opens one URL in the right-hand Browser pane. Returns `{ ok: true, error: null }` when
+  // dispatched, or `{ ok: false, error }` if `browser.open` throws, rejects, or returns an error.
+  async openBrowser(url) {
+    try {
+      const res = await run("browser.open", { url, place: "right" });
+      if (typeof res === "string" && res.trim()) return { ok: false, error: clean(res.trim()) };
+      if (res && typeof res === "object" && (res.ok === false || res.error)) {
+        const msg = typeof res.error === "string" ? res.error : res.message ?? "Browser refused the URL.";
+        return { ok: false, error: clean(String(msg)) };
+      }
+      return { ok: true, error: null };
+    } catch (e) {
+      return { ok: false, error: clean(String(e?.message ?? e)) || "Browser refused the URL." };
+    }
   }
 
   // A link in the doc: another note under the root opens here; a web address opens outside.
@@ -636,7 +681,16 @@ export default class Doc extends View {
     const target = linkTarget(url, this.file);
     if (!target) return;
     if (target.chapter != null) { if (this.epubMeta) this.loadEpubChapter(target.chapter, cx, target.anchor); return; }
-    if (target.url) { this.openBrowser(target.url); return; }
+    if (target.url) {
+      cx.spawn(async (cx) => {
+        const res = await this.openBrowser(target.url);
+        if (!res.ok) {
+          this.status = { level: "error", text: `Could not open link in Browser: ${res.error}` };
+          cx.notify();
+        }
+      });
+      return;
+    }
     const root = this.root ?? this.file.replace(/\/[^/]*$/, "");
     cx.spawn(async (cx) => {
       let hit = target.file ?? null;
@@ -1161,7 +1215,7 @@ export default class Doc extends View {
       ? "Remote PDF — local Browser handoff is unavailable over SSH."
       : this.pdfOpened
         ? "Opened in the Browser pane using PDFKit."
-        : "Open this PDF in the Browser pane, or extract its text here.";
+        : "Open this PDF in the Browser pane (requires PDFKit support, CAM-3441), or extract its text here.";
     return v_flex().id("doc-pdf-panel").flex_1().min_h(0).items_center().justify_center().p(32).gap(12).text_size(TEXT.body)
       .child(div().font_semibold().text_color(t.foreground).child(name))
       .child(div().text_size(TEXT.meta).text_color(t.dim).child(desc))
