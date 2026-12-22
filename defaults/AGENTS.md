@@ -1339,8 +1339,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   or closes the Asks panel, titled Needs you, the same as a click on the sidebar's Needs you row; `astrolabe-asks.refresh` polls now; it
   also keeps the Since you left recap in shared `astrolabe.recap`. What something is stopped on is
   listed first, and `count` is those rows alone; `listed` adds the other rows shown (ready PRs, staged
-  scripts, held launches, questions for later). Optional questions and rows over two weeks old fold
-  into one line that neither number holds. It also lists the review items a session raised in
+  scripts, held launches, questions for later). Optional questions, and scripts and questions over two
+  weeks old, fold into one line that neither number holds. Once an hour it runs `forgectl desk tidy`,
+  which withdraws questions whose pull requests merged. It also lists the review items a session raised in
   the folder its terminal's `review_dir` label names (docs/fork/review-items.md in the source):
   Approve, Resume and Clear write that item's answer file with `reviewAnswer`. A desk question
   opens in its row, and Send, Done and Snooze answer it through `askAnswer`, which no other mod

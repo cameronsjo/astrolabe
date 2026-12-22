@@ -17,8 +17,8 @@
 // question is answered in its row, on a click, through the app's askAnswer (FORK(ask-answer)).
 // Nothing here approves, runs or merges anything else. A relay approval is the app's native card (Review and
 // Deny), named by id: Approve is only in the review window the app draws itself.
-// The script detail's Skip, on a click, is the one action, and the desk dashboard undoes it.
-// forgectl reads its sources without writing, and so does this mod.
+// The script detail's Skip, on a click, is undone in the desk dashboard. Without a click it makes one
+// write: `forgectl desk tidy`, once an hour, withdraws questions whose pull requests have merged.
 
 import { View, div } from "gpui-kit";
 import { approvalCard } from "herdr-native";
@@ -621,7 +621,7 @@ export default class Asks extends View {
     this.askAt = this.asking ? list.findIndex((x) => x.key === this.asking.key) : -1;
 
     return placed(frame
-      .child(header(known || total > 0 ? inboxLine(total, stopped) : ""))
+      .child(header((known && relay.read) || total > 0 ? inboxLine(total, stopped) : ""))
       // The dock can be short: there the recap scrolls with the list, after the relay's approvals,
       // so a long recap can't squeeze an approval out of sight (an unseen approval times out as a deny).
       .when(!docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)))

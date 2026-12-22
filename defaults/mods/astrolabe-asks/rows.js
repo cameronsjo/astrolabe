@@ -181,16 +181,20 @@ export function complete(data) {
 
 // forgectl's rows in the order they matter: `blocking` (a question its asker needs now), `yours`
 // (the rest), each oldest first, and `later`, which folds into one line and counts nowhere: what
-// its asker called optional or coming up, and anything older than OLD_MS. A question needed now
-// never folds, however old: something is stopped on it. Held launches don't either: no worker
-// starts until they are released, though no session waits on them, so they don't count.
+// its asker called optional or coming up, and a script or question older than OLD_MS. A question
+// needed now never folds, however old: something is stopped on it. Held launches don't either: no
+// worker starts until they are released, though no session waits on them, so they don't count. Nor
+// does a ready PR: its `at` is when forgectl last swept, never how long the PR has waited.
+// debt: a snoozed question's `at` is when it was asked, so one snoozed past OLD_MS comes back
+// folded; measure from the snooze once forgectl sends it (cameronsjo/forgectl#1765).
+const NEVER_OLD = new Set(["drain", "pr"]);
 export function arrange(rows, now = Date.now()) {
   const out = { blocking: [], yours: [], later: [] };
   for (const r of Array.isArray(rows) ? rows : []) {
     const old = Number.isFinite(r?.at) && now - r.at > OLD_MS;
     if (r?.blocking) out.blocking.push(r);
     // A folded row says how long it has been there.
-    else if (r?.canWait || (old && r?.kind !== "drain")) out.later.push({ ...r, detail: [r.detail, Number.isFinite(r.at) ? ageLabel(now - r.at) : ""].filter(Boolean).join(" · ") });
+    else if (r?.canWait || (old && !NEVER_OLD.has(r?.kind))) out.later.push({ ...r, detail: [r.detail, Number.isFinite(r.at) ? ageLabel(now - r.at) : ""].filter(Boolean).join(" · ") });
     else out.yours.push(r);
   }
   const at = (r) => (Number.isFinite(r.at) ? r.at : Infinity);
