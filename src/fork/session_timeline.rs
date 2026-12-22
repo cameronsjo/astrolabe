@@ -1084,13 +1084,22 @@ impl Reader {
                 if channel == "text"
                     && let Some(delta) = ev.get("delta").or_else(|| ev.get("text")).and_then(Value::as_str)
                 {
-                    if self.relay_reply_buf.chars().count() < REPLY_SUMMARY_CHARS * 2 {
-                        self.relay_reply_buf.push_str(delta);
+                    let used = self.relay_reply_buf.chars().count();
+                    let cap = REPLY_SUMMARY_CHARS * 2;
+                    let mut appended = false;
+                    if used < cap {
+                        let end = delta.char_indices().nth(cap - used).map_or(delta.len(), |(idx, _)| idx);
+                        if end > 0 {
+                            self.relay_reply_buf.push_str(&delta[..end]);
+                            appended = true;
+                        }
                     }
                     let ask = self.last_ask_index();
                     self.update_duration(ask, at);
-                    let buf = self.relay_reply_buf.clone();
-                    self.set_reply_summary(ask, &buf);
+                    if appended {
+                        let buf = self.relay_reply_buf.clone();
+                        self.set_reply_summary(ask, &buf);
+                    }
                 }
             }
             Some("turn.summary") => {
@@ -1468,12 +1477,12 @@ fn find_auto_claude(home: &Path, cwd_norm: &str) -> Option<ResolvedSource> {
         }
     }
     let mut scanned_files = 0usize;
-    for dir in dirs {
+    'outer: for dir in dirs {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for entry in rd.flatten() {
             scanned_files += 1;
             if scanned_files > MAX_SCAN_ENTRIES {
-                break;
+                break 'outer;
             }
             let path = entry.path();
             if !entry.file_type().ok().is_some_and(|ft| ft.is_file()) {
@@ -1523,12 +1532,12 @@ fn find_auto_pi(home: &Path, cwd_norm: &str) -> Option<ResolvedSource> {
         }
     }
     let mut scanned_files = 0usize;
-    for dir in dirs {
+    'outer: for dir in dirs {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for entry in rd.flatten() {
             scanned_files += 1;
             if scanned_files > MAX_SCAN_ENTRIES {
-                break;
+                break 'outer;
             }
             let path = entry.path();
             if !entry.file_type().ok().is_some_and(|ft| ft.is_file()) {
@@ -2749,6 +2758,29 @@ mod tests {
         assert_eq!(asks(&relay)[0].reply_summary.as_deref(), Some("Checks passed"));
         assert_eq!(asks(&relay)[0].files_touched, ["a.rs"]);
         assert_eq!(asks(&relay)[0].duration_ms, Some(3000));
+    }
+
+    #[test]
+    fn relay_turn_delta_truncates_before_pushing_to_buffer() {
+        let source = ResolvedSource {
+            kind: SourceKind::Relay,
+            path: PathBuf::new(),
+            relay_session_id: Some("r-big".into()),
+            session_key: "relay_r-big".into(),
+            auto_discovered: false,
+        };
+        let mut reader = Reader::for_source(source);
+        let huge = "é".repeat(REPLY_SUMMARY_CHARS * 10);
+        let rows = [
+            json!({"seq": 1, "tsMs": 1000, "sessionId": "r-big", "event": {"type": "user.message", "text": "go"}}),
+            json!({"seq": 2, "tsMs": 2000, "sessionId": "r-big", "event": {"type": "turn.delta", "kind": "text", "delta": huge}}),
+            json!({"seq": 3, "tsMs": 3000, "sessionId": "r-big", "event": {"type": "turn.delta", "kind": "text", "delta": "ignored"}}),
+        ];
+        reader.feed(lines(&rows).as_bytes());
+        assert_eq!(reader.relay_reply_buf.chars().count(), REPLY_SUMMARY_CHARS * 2);
+        let summary = asks(reader.timeline())[0].reply_summary.as_deref().unwrap();
+        assert_eq!(summary.chars().count(), REPLY_SUMMARY_CHARS + 1);
+        assert!(summary.ends_with('…'));
     }
 
     #[test]

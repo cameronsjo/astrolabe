@@ -10,7 +10,7 @@
 //! `render` wakes it), so a closed pane's retained view costs nothing. New rows
 //! scroll into view when the list was at its end.
 //!
-//! For non-Claude (or `auto:`) sources, updates also write a bounded, sanitized
+//! For non-Claude, `relay:`, or `auto:` sources, updates also write a bounded, sanitized
 //! digest (`<= DIGEST_BYTES`) atomically to `<app dir>/astrolabe/recaps/<key>.digest.txt`
 //! so the mod's Recap button can pipe it to a tool-less `claude -p` over stdin without
 //! reading the raw transcript.
@@ -40,7 +40,7 @@ use herdr_shell::{
 };
 
 use super::session_timeline::{
-    Ask, DIGEST_BYTES, Entry, Made, MadeKind, Reader, SourceKind, Timeline, build_digest, context_label,
+    Ask, DIGEST_BYTES, Entry, Made, MadeKind, Reader, ResolvedSource, SourceKind, Timeline, build_digest, context_label,
     format_duration, is_safe_session_key, resolve_source, short_model,
 };
 use super::tokens;
@@ -307,14 +307,27 @@ fn ensure_private_dir(dir: &Path) -> bool {
         if !meta.file_type().is_dir() {
             return false;
         }
-        if meta.permissions().mode() & 0o077 != 0 {
-            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        if meta.permissions().mode() & 0o077 != 0
+            && std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).is_err()
+        {
+            return false;
         }
     }
     true
 }
 
-/// Writes the sanitized bounded recap digest atomically for non-Claude/auto sources.
+/// Whether the view should emit a sanitized recap digest file for `label` / `source`.
+/// Every non-Claude, `auto:`, or `relay:` source (including `relay:<id>` backed by a
+/// Claude Code transcript via `sessions.json`) emits a digest because the mod checks
+/// `isClaudeTranscript(spec)` on the source spec string.
+fn should_write_digest(label: &str, source: &ResolvedSource) -> bool {
+    source.kind != SourceKind::ClaudeCode
+        || source.auto_discovered
+        || label.trim().starts_with("relay:")
+        || source.session_key.starts_with("relay_")
+}
+
+/// Writes the sanitized bounded recap digest atomically for non-Claude, `relay:`, or `auto:` sources.
 fn write_digest_file(recaps_dir: &Path, session_key: &str, timeline: &Timeline) {
     if !is_safe_session_key(session_key) {
         return;
@@ -387,7 +400,7 @@ impl TimelineView {
                     let resolved = cx.background_executor().spawn(async move { resolve_source(&spec) }).await;
                     match resolved {
                         Some(source) => {
-                            let write_digest = source.kind != SourceKind::ClaudeCode || source.auto_discovered;
+                            let write_digest = should_write_digest(&label, &source);
                             let harness = source.kind;
                             let session_key = source.session_key.clone();
                             let recaps_dir = write_digest.then(|| base_recaps_dir.clone());
@@ -1049,6 +1062,31 @@ mod tests {
         assert_eq!(far.downcast_ref::<Args>().unwrap().offset_min, 14 * 60);
         assert!(payload(&[ComponentArgument::String("/x".into()), ComponentArgument::Number(f64::NAN)]).is_err());
         assert!(payload(&[ComponentArgument::String("/x".into())]).is_err());
+    }
+
+    #[test]
+    fn should_write_digest_covers_relay_backed_by_claude_and_plain_claude() {
+        let uuid = "0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+        let claude_path = format!("/w/.claude/projects/-app/{uuid}.jsonl");
+        let make = |kind, session_key: &str, auto_discovered| ResolvedSource {
+            kind,
+            path: PathBuf::from(&claude_path),
+            relay_session_id: None,
+            session_key: session_key.to_owned(),
+            auto_discovered,
+        };
+
+        // relay:<id> backed by a Claude Code transcript (auto_discovered: false) MUST emit a digest.
+        assert!(should_write_digest("relay:sess-1", &make(SourceKind::ClaudeCode, "relay_sess-1", false)));
+        assert!(should_write_digest("  relay:sess-1  ", &make(SourceKind::ClaudeCode, uuid, false)));
+        assert!(should_write_digest(&claude_path, &make(SourceKind::ClaudeCode, "relay_sess-1", false)));
+
+        // Plain Claude Code transcript path uses --fork-session and does NOT emit a digest.
+        assert!(!should_write_digest(&claude_path, &make(SourceKind::ClaudeCode, uuid, false)));
+
+        // auto: and non-Claude sources emit digests.
+        assert!(should_write_digest("auto:claude:/w/app", &make(SourceKind::ClaudeCode, "auto_claude_0123", true)));
+        assert!(should_write_digest("/w/.pi/agent/sessions/--app--/x.jsonl", &make(SourceKind::Pi, uuid, false)));
     }
 
     #[cfg(unix)]

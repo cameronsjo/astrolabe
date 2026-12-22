@@ -112,7 +112,7 @@ test("recapPlan uses --fork-session for Claude and tool-less stdin digest for no
   expect(claudePlan.argv).toContain("--fork-session");
   expect(claudePlan.stdin).toBeUndefined();
 
-  const relayPlan = recapPlan({ source: "relay:pi-1", session: "relay_pi-1", argv: RECAP_DEFAULT, digest: "hi\u0007\u00ad\u061c\u202e\u206f\nnext" });
+  const relayPlan = recapPlan({ source: "relay:pi-1", session: "relay_pi-1", argv: RECAP_DEFAULT, digest: "hi\u0007\u00ad\u061c\u202e\u206f\u{e0041}\u{e007f}\u2028\u2029\ufeff\nnext" });
   expect(relayPlan.argv).toEqual(RECAP_DIGEST_DEFAULT);
   expect(relayPlan.argv).not.toContain("--fork-session");
   expect(relayPlan.argv).toContain("--tools");
@@ -138,4 +138,14 @@ test("auto_session_key matches Rust dual_hash32 formula", async () => {
   expect(autoSessionKey("pi", "/w/app")).toBe("auto_pi_29af9eeebc224c62");
   expect(autoSessionKey("claude", "/tmp/café")).toBe("auto_claude_15f1b3789d93c16c");
   expect(autoSessionKey("pi", "/w/app/")).toBe(autoSessionKey("pi", "/w/app"));
+});
+
+test("hidden-char regexes strip Cf, Cc, plane-14 tags, and line separators", async () => {
+  const { sanitizeDigest, sessionOf, parseRecap } = await timelineModule();
+  expect(sanitizeDigest("a\t\u0000\u00ad\u061c\u200b\u2028\u2029\u{e0001}\u{e007f}\ufeffb\nc")).toBe("ab\nc");
+  expect(sessionOf(`auto:pi:/w/a\u{e0041}b`)).toBeNull();
+  expect(parseRecap("ok\u{e0041}\u2028line\n- Item: val\u061c\u{e007f}ue")).toEqual({
+    lead: "ok line",
+    items: [{ label: "Item", text: "val ue" }],
+  });
 });
