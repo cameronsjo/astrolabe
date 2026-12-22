@@ -382,13 +382,54 @@ function shippedCopyUrl(e, fromMods) {
 // row among the first five available `recent` ids stays too, so Recent can show
 // it; Recent shows those five (main.js rows() skips ids with no entry), so it
 // never also lands in its group.
+// FORK(astrolabe-session): safe local Codex and ACP (agy) Chat starts in their own
+// "Chat" palette group (keeps `projectStarts()` and the "Projects" group contract intact).
+const SAFE_CODEX_CHAT_MODES = new Set(["read-only", "workspace-write"]);
+const SAFE_ACP_PRESETS = new Set(["agy", "gemini", "claude-acp", "codex-acp", "pi-acp", "opencode"]);
+
+function extraChatStartRows(data, layoutName) {
+  if (layoutName !== "astrolabe") return [];
+  const out = [];
+  for (const p of (Array.isArray(data?.projects) ? data.projects : []).slice(0, 50)) {
+    if (p?.startable !== true || p.machine != null || typeof p.folder !== "string" || !p.folder.trim()) continue;
+    if (typeof p.grant !== "string" || !/^[0-9a-f]{8}$/.test(p.grant) || projectGrant(p) !== p.grant) continue;
+    const name = text(p.name, 40);
+    if (!name || name !== p.name || name.includes(":")) continue;
+    if (p.harness === "codex" && typeof p.mode === "string" && SAFE_CODEX_CHAT_MODES.has(p.mode)) {
+      const args = { harness: "codex", folder: p.folder, permission_mode: p.mode };
+      if (typeof p.model === "string" && p.model.trim()) args.model = p.model;
+      out.push({
+        name: "session.start",
+        args,
+        group: "Chat",
+        title: `Start Codex in ${name} (Chat) · ${PROJECT_WORDS.codex.modes[p.mode]}`,
+        words: `start chat codex ${name} ${p.mode} ${p.folder}`,
+        id: `session.start:${JSON.stringify(args)}`,
+      });
+    } else if (p.harness === "acp" && p.mode == null && (p.preset == null || SAFE_ACP_PRESETS.has(p.preset))) {
+      const preset = typeof p.preset === "string" ? p.preset : "agy";
+      const args = { harness: "acp", folder: p.folder, preset };
+      out.push({
+        name: "session.start",
+        args,
+        group: "Chat",
+        title: `Start ACP (${preset}) in ${name} (Chat)`,
+        words: `start chat acp ${preset} ${name} ${p.folder}`,
+        id: `session.start:${JSON.stringify(args)}`,
+      });
+    }
+  }
+  return out;
+}
+
 export function entries(list, query, recent = []) {
   const fromMods = listed.filter((m) => !list.some((e) => e.name === m.name));
   const layoutName = shared("layout");
+  const projects = shared("astrolabe.projects");
   const base = layoutName === "astrolabe"
     ? list.filter((e) => !(e?.name === "session.flip" && Object.keys(e?.args ?? {}).length === 0))
     : list;
-  const all = [...base, ...fromMods, ...projectStarts(shared("astrolabe.projects"), layoutName), ...liveAgentRows(Boolean(query.trim())), ...liveSessionFlipRow()].filter((e) => shippedCopyUrl(e, fromMods));
+  const all = [...base, ...fromMods, ...projectStarts(projects, layoutName), ...extraChatStartRows(projects, layoutName), ...liveAgentRows(Boolean(query.trim())), ...liveSessionFlipRow()].filter((e) => shippedCopyUrl(e, fromMods));
   if (query.trim()) return all;
   // An id is available when an entry has it, or it is a family row with a member listed.
   const available = (id) => all.some((e) => e.id === id || (e.args?.direction && id === `${e.name}:family` && FAMILIES.some((f) => f.name === e.name)));
