@@ -47,6 +47,11 @@ export function withWikilinks(markdown) {
 
 const dir = (path) => path.replace(/[\\/][^\\/]*$/, "") || "/";
 const MD = /\.(md|markdown)$/i;
+const DOC = /\.(md|markdown|epub|pdf)$/i;
+const EPUB_CHAPTER = "epub-chapter:";
+const BAD_PATH_CHAR = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\u{e0000}-\u{e007f}]/u;
+
+export { EPUB, PDF, EPUB_SCHEME, EPUB_CACHE_CAP, isEpub, isPdf, encodeFileUrl, epubChapterTarget, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 
 // Folds "." and ".." out of an absolute POSIX path.
 export function normal(path) {
@@ -63,6 +68,20 @@ export function normal(path) {
 // an http(s) address outside ({url}). Anything else does nothing (null).
 export function linkTarget(url, file) {
   if (typeof url !== "string" || !url) return null;
+  if (url.startsWith(EPUB_CHAPTER)) {
+    const rest = url.slice(EPUB_CHAPTER.length);
+    const hash = rest.indexOf("#");
+    const idxPart = hash >= 0 ? rest.slice(0, hash) : rest;
+    if (!/^\d+$/.test(idxPart)) return null;
+    const chapter = Number(idxPart);
+    if (!Number.isSafeInteger(chapter) || chapter < 0) return null;
+    let anchor = null;
+    if (hash >= 0 && rest.slice(hash + 1)) {
+      try { anchor = decodeURIComponent(rest.slice(hash + 1)); } catch { anchor = rest.slice(hash + 1); }
+      anchor = clean(anchor).trim() || null;
+    }
+    return { chapter, anchor };
+  }
   if (url.startsWith(WIKI)) {
     let note;
     try { note = decodeURIComponent(url.slice(WIKI.length)); } catch { return null; }
@@ -75,7 +94,7 @@ export function linkTarget(url, file) {
   else if (/^[a-z][a-z0-9+.-]*:/i.test(path)) return null;
   path = path.replace(/[?#].*$/, "");
   try { path = decodeURI(path); } catch { return null; }
-  if (!path || !MD.test(path)) return null;
+  if (!path || !DOC.test(path)) return null;
   return { file: normal(path.startsWith("/") ? path : `${dir(file)}/${path}`) };
 }
 
@@ -157,7 +176,7 @@ export function sendRefusal(agent) {
 // Text a doc puts into a message goes into an agent's terminal as a paste: drop control bytes
 // (an ESC could end the paste and type keys), DEL, C1 and invisible or direction-changing marks.
 // Tag characters (U+E0000 to U+E007F) go too: they can hide words a model reads.
-export const clean = (text) => String(text ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\u{e0000}-\u{e007f}]/gu, "");
+export const clean = (text) => String(text ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\u{e0000}-\u{e007f}]/gu, "");
 
 // One line, quoted: a selection's lines each start with "> ".
 const quote = (text) => text.trim().split("\n").map((l) => `> ${l}`.trimEnd()).join("\n");
@@ -178,7 +197,7 @@ export function recentDocs(stdout, limit = 40) {
   return stdout.split("\n").filter(Boolean).map((row) => {
     const at = row.indexOf(" ");
     return { time: Number(row.slice(0, at)), file: row.slice(at + 1) };
-  }).filter((r) => Number.isFinite(r.time) && MD.test(r.file)).sort((a, b) => b.time - a.time).slice(0, limit).map((r) => r.file);
+  }).filter((r) => Number.isFinite(r.time) && DOC.test(r.file)).sort((a, b) => b.time - a.time).slice(0, limit).map((r) => r.file);
 }
 
 // Tabs: the docs open in one pane, as absolute paths, and which one shows. `where` is "here"
@@ -213,15 +232,17 @@ export function placeTab(tabs, active, file, where, max = MAX_TABS, pinned = nul
 // Code and this pane's agents run); mods can't import across folders.
 export function journalsOf(transcript, home) {
   if (typeof transcript !== "string") return [];
+  // Reject control, C1, and direction-changing characters before parsing (preserving one trailing LF).
+  if (BAD_PATH_CHAR.test(transcript.replace(/^ +/, "").replace(/\n$/, ""))) return [];
   const path = transcript.trim();
-  if (!path.startsWith("/") || path.includes("\n")) return [];
+  if (!path.startsWith("/") || path.includes("\n") || BAD_PATH_CHAR.test(path)) return [];
   const parts = path.split("/");
   if (parts.includes("..") || parts.length < 5 || parts.at(-3) !== "projects" || !parts.at(-2)) return [];
   const m = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$/.exec(parts.at(-1));
   if (!m) return [];
   const old = `${parts.slice(0, -3).join("/")}/cadence/sessions/${m[1]}/journal.md`;
   // A home from another machine is untrusted text: no control or direction-changing characters, bounded length.
-  if (typeof home !== "string" || home.length > 1024 || /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(home)) return [old];
+  if (typeof home !== "string" || home.length > 1024 || BAD_PATH_CHAR.test(home)) return [old];
   const base = home.replace(/\/+$/, "");
   if (!base.startsWith("/") || base.includes("\n") || base.split("/").includes("..")) return [old];
   return [`${base}/.local/state/cadence/sessions/${m[1]}/journal.md`, old];

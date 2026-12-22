@@ -917,7 +917,7 @@ export default class Asks extends View {
     // A slate opens in the Decisions pane, which answers it with reviewAnswer.
     if (v.kind === "slate") return run("pane.split", { direction: "right", ...(a?.pane ? { pane: a.pane } : {}), mod: "decisions", props: { review_dir: v.dir, review_id: v.id, review_waiting: v.waiting !== false } });
     // untrusted: the Doc pane draws it with images and raw HTML off (docs/fork/review-items.md).
-    run("pane.split", { direction: "right", ...(a?.pane ? { pane: a.pane } : {}), mod: "astrolabe-doc", props: { file: v.file, untrusted: true, ...(a ? { agent: v.terminal } : {}) } });
+    run("pane.split", { direction: "right", ...(a?.pane ? { pane: a.pane } : {}), mod: "astrolabe-doc", props: { file: v.file, untrusted: true, review_dir: v.dir, review_id: v.id, ...(a ? { agent: v.terminal } : {}) } });
   }
 
   // The rows this panel answered, until the background copy's read shows them answered or the

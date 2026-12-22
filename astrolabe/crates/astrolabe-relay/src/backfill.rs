@@ -55,6 +55,7 @@ pub fn resolve_transcript_path(
 ) -> Option<PathBuf> {
     match session.harness {
         HarnessKind::Pi => session.session_file.clone(),
+        HarnessKind::Codex | HarnessKind::Acp => None,
         HarnessKind::ClaudeCode => {
             let hid = session.harness_session_id.as_deref()?;
             if !is_uuid(hid) {
@@ -215,6 +216,7 @@ fn read_backfill_events_with_cap(
                 (Some("user" | "assistant"), _) | (Some("system"), Some("compact_boundary"))
             ),
             HarnessKind::Pi => matches!(peek.typ.as_deref(), Some("message" | "compaction")),
+            HarnessKind::Codex | HarnessKind::Acp => false,
         };
         if !relevant {
             continue;
@@ -225,6 +227,7 @@ fn read_backfill_events_with_cap(
         match harness {
             HarnessKind::ClaudeCode => normalize_claude_transcript_line(session_id, &frame, &mut out),
             HarnessKind::Pi => normalize_pi_transcript_line(session_id, &frame, &mut out),
+            HarnessKind::Codex | HarnessKind::Acp => {}
         }
     }
     out

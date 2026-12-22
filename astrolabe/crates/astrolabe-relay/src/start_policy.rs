@@ -21,16 +21,30 @@ pub const PERMISSION_SKIPPING_FLAGS: &[&str] = &[
     "bypassPermissions",
 ];
 
-/// Checks a requested permission mode for `harness`. Pi has no permission mode at all.
+/// Checks a requested permission mode for `harness`.
+/// - Claude Code: [`CLAUDE_PERMISSION_MODES`].
+/// - Codex: [`crate::codex_app::CODEX_SANDBOX_MODES`] (`read-only`, `workspace-write`).
+/// - Pi and ACP: no `permission_mode` accepted.
 pub fn check_permission_mode(harness: HarnessKind, mode: Option<&str>) -> Result<(), String> {
     let Some(mode) = mode else { return Ok(()) };
     match harness {
         HarnessKind::Pi => Err("permission_mode is Claude Code only; Pi has none".into()),
+        HarnessKind::Acp => Err("permission_mode is not allowed for ACP sessions".into()),
+        HarnessKind::Codex => crate::codex_app::check_sandbox_mode(Some(mode)).map(|_| ()),
         HarnessKind::ClaudeCode if CLAUDE_PERMISSION_MODES.contains(&mode) => Ok(()),
         HarnessKind::ClaudeCode => Err(format!(
             "permission_mode {mode:?} is not allowed; allowed: {}",
             CLAUDE_PERMISSION_MODES.join(", ")
         )),
+    }
+}
+
+/// Checks an optional ACP preset name against the fixed allowlist.
+pub fn check_preset(harness: HarnessKind, preset: Option<&str>) -> Result<(), String> {
+    let Some(preset) = preset else { return Ok(()) };
+    match harness {
+        HarnessKind::Acp => crate::acp::resolve_preset(Some(preset)).map(|_| ()),
+        _ => Err(format!("preset is only allowed for ACP sessions, not {harness:?}")),
     }
 }
 
@@ -319,6 +333,30 @@ mod tests {
     fn pi_takes_no_permission_mode() {
         assert!(check_permission_mode(HarnessKind::Pi, Some("plan")).is_err());
         assert_eq!(check_permission_mode(HarnessKind::Pi, None), Ok(()));
+    }
+
+    #[test]
+    fn codex_and_acp_enforce_safe_modes_and_presets() {
+        assert_eq!(check_permission_mode(HarnessKind::Codex, None), Ok(()));
+        assert_eq!(
+            check_permission_mode(HarnessKind::Codex, Some("read-only")),
+            Ok(())
+        );
+        assert_eq!(
+            check_permission_mode(HarnessKind::Codex, Some("workspace-write")),
+            Ok(())
+        );
+        for bad in ["danger-full-access", "never", "acceptEdits", "manual", ""] {
+            assert!(
+                check_permission_mode(HarnessKind::Codex, Some(bad)).is_err(),
+                "{bad:?} must be refused for Codex"
+            );
+        }
+        assert!(check_permission_mode(HarnessKind::Acp, Some("plan")).is_err());
+        assert_eq!(check_permission_mode(HarnessKind::Acp, None), Ok(()));
+        assert_eq!(check_preset(HarnessKind::Acp, Some("agy")), Ok(()));
+        assert!(check_preset(HarnessKind::Acp, Some("bogus")).is_err());
+        assert!(check_preset(HarnessKind::ClaudeCode, Some("agy")).is_err());
     }
 
     #[test]

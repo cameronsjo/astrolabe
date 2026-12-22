@@ -137,6 +137,25 @@ impl AppWindow {
                 })));
             }
             Ok(FlipOutcome::ToTerminal { terminal, evicted_session }) => {
+                // Ensure the backing terminal carries `astrolabe.session=<id>` so flipping back
+                // to Chat works even when the terminal was not opened via `open_handoff_terminal`.
+                if let Some(sid) = evicted_session
+                    .as_deref()
+                    .filter(|id| crate::fork::astrolabe_session::is_valid_session_id(id))
+                {
+                    let core = self.core.clone();
+                    let params = json!({
+                        "terminal": terminal,
+                        "labels": { "astrolabe.session": sid },
+                    });
+                    _cx.background_executor()
+                        .spawn(async move {
+                            if let Err(e) = core.call("terminal.label", params) {
+                                tracing::warn!("session.flip: failed to stamp astrolabe.session label: {e:#}");
+                            }
+                        })
+                        .detach();
+                }
                 // Another pane in this window may still show the session; it shares the
                 // retained view, so keep it.
                 let still_shown = evicted_session.as_deref().is_some_and(|id| session_shown(&self.model, id));
@@ -325,6 +344,7 @@ fn parse_start_args(
 
     let model = optional_str("model")?;
     let permission_mode = optional_str("permission_mode")?;
+    let preset = optional_str("preset")?;
     let space_id = optional_str("space_id")?;
 
     let req = crate::fork::astrolabe::StartSessionRequest {
@@ -333,6 +353,7 @@ fn parse_start_args(
         space: space_id.clone(),
         model,
         permission_mode,
+        preset,
     };
     crate::fork::astrolabe::validate_start_request(&req)
         .map_err(|e| format!("session.start: {e}"))?;
@@ -793,9 +814,41 @@ mod tests {
             .unwrap_err();
             assert!(err.contains("permission_mode"), "{err}");
         }
+        // Safe Codex and ACP (agy) sessions are accepted; unsafe modes/presets are refused.
+        let (cx_req, _) = super::parse_start_args(
+            &json!({ "harness": "codex", "folder": work, "permission_mode": "read-only" }),
+            Some(home),
+        )
+        .unwrap();
+        assert_eq!(cx_req.harness, "codex");
+        assert_eq!(cx_req.permission_mode.as_deref(), Some("read-only"));
+        for bad in ["danger-full-access", "never", "acceptEdits"] {
+            assert!(
+                super::parse_start_args(
+                    &json!({ "harness": "codex", "folder": work, "permission_mode": bad }),
+                    Some(home),
+                )
+                .is_err(),
+                "codex mode {bad:?} must be refused"
+            );
+        }
+        let (acp_req, _) = super::parse_start_args(
+            &json!({ "harness": "acp", "folder": work, "preset": "agy" }),
+            Some(home),
+        )
+        .unwrap();
+        assert_eq!(acp_req.harness, "acp");
+        assert_eq!(acp_req.preset.as_deref(), Some("agy"));
         assert!(
             super::parse_start_args(
-                &json!({ "harness": "codex", "folder": work }),
+                &json!({ "harness": "acp", "folder": work, "preset": "bogus" }),
+                Some(home),
+            )
+            .is_err()
+        );
+        assert!(
+            super::parse_start_args(
+                &json!({ "harness": "acp", "folder": work, "permission_mode": "plan" }),
                 Some(home),
             )
             .is_err()

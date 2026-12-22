@@ -18,8 +18,11 @@ use block2::RcBlock;
 use gpui::{App, FocusHandle, Focusable as _, Hsla, NativeView, Pixels, Size, Window};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSResponder, NSView};
+use objc2::{MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSBackingStoreType, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSResponder, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSWindowOrderingMode, NSWindowStyleMask,
+};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::keys::{self, Native, Press};
@@ -62,8 +65,110 @@ define_class!(
                 pass_to_page(self);
             });
         }
+
+        /// Tab hidden: if agent access keeps this page drawing, park its view
+        /// in the offscreen host window so WebKit keeps rendering live frames.
+        #[unsafe(method(viewDidHide))]
+        fn view_did_hide(&self) {
+            guard::quiet("view_did_hide", || {
+                // SAFETY: NSView defines viewDidHide with no arguments.
+                unsafe {
+                    let _: () = msg_send![super(self), viewDidHide];
+                }
+                if let Some(id) = id_of_container(self) {
+                    sync_parking(&id);
+                }
+            });
+        }
+
+        /// Tab shown again: move a parked page back into its container.
+        #[unsafe(method(viewDidUnhide))]
+        fn view_did_unhide(&self) {
+            guard::quiet("view_did_unhide", || {
+                // SAFETY: NSView defines viewDidUnhide with no arguments.
+                unsafe {
+                    let _: () = msg_send![super(self), viewDidUnhide];
+                }
+                if let Some(id) = id_of_container(self) {
+                    sync_parking(&id);
+                }
+            });
+        }
+
+        /// Container attached to or detached from a window.
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn view_did_move_to_window(&self) {
+            guard::quiet("view_did_move_to_window", || {
+                // SAFETY: NSView defines viewDidMoveToWindow with no arguments.
+                unsafe {
+                    let _: () = msg_send![super(self), viewDidMoveToWindow];
+                }
+                if let Some(id) = id_of_container(self) {
+                    sync_parking(&id);
+                }
+            });
+        }
     }
 );
+
+define_class!(
+    // SAFETY: NSWindow has no subclassing requirements; OffscreenHost has no
+    // ivars and no Drop.
+    #[unsafe(super(NSWindow, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "HerdrBrowserOffscreenHost"]
+    struct OffscreenHost;
+
+    impl OffscreenHost {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key_window(&self) -> bool {
+            guard::run("can_become_key_window", || false, || false)
+        }
+
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main_window(&self) -> bool {
+            guard::run("can_become_main_window", || false, || false)
+        }
+    }
+);
+
+impl OffscreenHost {
+    fn new(mtm: MainThreadMarker, size: NSSize, alpha: f64) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        let rect = NSRect::new(NSPoint::new(HOST_ORIGIN, HOST_ORIGIN), size);
+        // SAFETY: NSWindow's designated initializer, called on the main thread.
+        let win: Retained<Self> = unsafe {
+            let win: Retained<Self> = msg_send![
+                super(this),
+                initWithContentRect: rect,
+                styleMask: NSWindowStyleMask::Borderless,
+                backing: NSBackingStoreType::Buffered,
+                defer: false
+            ];
+            // Prevent double-release when `Retained<OffscreenHost>` drops after `close()`.
+            win.setReleasedWhenClosed(false);
+            win
+        };
+        win.setIgnoresMouseEvents(true);
+        win.setExcludedFromWindowsMenu(true);
+        win.setHasShadow(false);
+        win.setOpaque(false);
+        win.setAlphaValue(alpha);
+        win.setCollectionBehavior(
+            NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::IgnoresCycle
+                | NSWindowCollectionBehavior::Transient,
+        );
+        win.orderWindow_relativeTo(NSWindowOrderingMode::Below, 0);
+        win
+    }
+}
+
+/// Offscreen coordinates for the non-activating host window.
+const HOST_ORIGIN: f64 = -16000.0;
+/// Near-zero non-zero alpha keeps WindowServer/WebKit treating the host window
+/// as drawable without visible artifacts.
+const DEFAULT_HOST_ALPHA: f64 = 0.01;
 
 impl PageContainer {
     fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
@@ -77,6 +182,9 @@ impl PageContainer {
 /// the engine put in it) takes the keyboard. The window lets it: the page is
 /// inside the native view GPUI has focused.
 fn pass_to_page(container: &NSView) {
+    if container.isHiddenOrHasHiddenAncestor() || is_parked_container(container) {
+        return;
+    }
     let Some(window) = container.window() else { return };
     let holds = window.firstResponder().is_some_and(|r| std::ptr::eq(Retained::as_ptr(&r).cast::<AnyObject>(), (container as *const NSView).cast::<AnyObject>()));
     if !holds {
@@ -95,15 +203,21 @@ fn pass_to_page(container: &NSView) {
 
 struct Container {
     view: Retained<PageContainer>,
-    native: NativeView,
+    native: Option<NativeView>,
     /// The size its page was last fitted to.
     size: Option<NSSize>,
     /// The background color last applied to `native`.
     surface: Option<Hsla>,
+    /// Keep the page drawing offscreen when its tab/container hides (agent access on).
+    keep_drawing: bool,
+    /// True while the engine's page view is parked in `OFFSCREEN_HOST`.
+    parked: bool,
 }
 
 thread_local! {
     static VIEWS: RefCell<HashMap<String, Container>> = RefCell::new(HashMap::new());
+    static OFFSCREEN_HOST: RefCell<Option<Retained<OffscreenHost>>> = const { RefCell::new(None) };
+    static HOST_ALPHA: RefCell<f64> = const { RefCell::new(DEFAULT_HOST_ALPHA) };
     static BINDINGS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
     static MONITOR: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
     /// The page the last mouse press landed in, and when.
@@ -111,6 +225,262 @@ thread_local! {
     /// The page the window last gave the keyboard (inner None: Herdr);
     /// None until it first decided. CEF's focus requests are checked against it.
     static WANTED: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+}
+
+fn id_of_container(container: &PageContainer) -> Option<String> {
+    let ptr = container as *const PageContainer;
+    VIEWS.with_borrow(|views| views.iter().find(|(_, c)| Retained::as_ptr(&c.view) == ptr).map(|(id, _)| id.clone()))
+}
+
+fn is_parked_container(container: &NSView) -> bool {
+    let ptr = (container as *const NSView).cast::<PageContainer>();
+    VIEWS.with_borrow(|views| views.values().any(|c| Retained::as_ptr(&c.view) == ptr && c.parked))
+}
+
+fn ensure_offscreen_host(size: NSSize) -> Option<Retained<NSView>> {
+    let mtm = MainThreadMarker::new()?;
+    if objc2_app_kit::NSApp(mtm).isHidden() {
+        return None;
+    }
+    let existing = OFFSCREEN_HOST.with_borrow(|h| h.clone());
+    let host = match existing {
+        Some(h) => h,
+        None => {
+            let alpha = HOST_ALPHA.with_borrow(|a| *a);
+            let h = OffscreenHost::new(mtm, size, alpha);
+            OFFSCREEN_HOST.with_borrow_mut(|slot| *slot = Some(h.clone()));
+            h
+        }
+    };
+    let content = host.contentView()?;
+    let current = content.bounds().size;
+    let needed = NSSize::new(current.width.max(size.width), current.height.max(size.height));
+    if needed.width > current.width || needed.height > current.height {
+        host.setContentSize(needed);
+    }
+    if !host.isVisible() {
+        host.orderWindow_relativeTo(NSWindowOrderingMode::Below, 0);
+    }
+    Some(content)
+}
+
+/// Ensures the offscreen host window is at least `size` so parked pages and
+/// full-page (`beyond: true`) screenshots are not clipped.
+#[cfg_attr(not(feature = "browser-webkit"), allow(dead_code))]
+pub fn ensure_host_size(size: NSSize) {
+    let Some(host) = OFFSCREEN_HOST.with_borrow(|h| h.clone()) else { return };
+    let Some(content) = host.contentView() else { return };
+    let current = content.bounds().size;
+    let needed = NSSize::new(current.width.max(size.width), current.height.max(size.height));
+    if needed.width > current.width || needed.height > current.height {
+        host.setContentSize(needed);
+    }
+}
+
+/// Orders out and closes the offscreen host window once no page remains parked.
+#[cfg_attr(not(feature = "browser-webkit"), allow(dead_code))]
+pub fn release_host_if_empty() {
+    let any_parked = VIEWS.with_borrow(|views| views.values().any(|c| c.parked));
+    if any_parked {
+        return;
+    }
+    let host = OFFSCREEN_HOST.with_borrow_mut(Option::take);
+    if let Some(host) = host {
+        host.orderOut(None);
+        host.close();
+    }
+}
+
+/// Ensures `id`'s page view is parked in `OFFSCREEN_HOST` when `keep_drawing`
+/// is on, the app and pane's window are shown, and the container itself is hidden;
+/// or back in its container otherwise. Drops all `VIEWS` borrows before calling
+/// AppKit methods to avoid re-entrancy.
+fn sync_parking(id: &str) {
+    let Some((view, keep_drawing, parked, last_size)) = VIEWS.with_borrow(|v| {
+        let c = v.get(id)?;
+        Some((c.view.clone(), c.keep_drawing, c.parked, c.size))
+    }) else {
+        return;
+    };
+    let app_hidden = MainThreadMarker::new().is_some_and(|mtm| objc2_app_kit::NSApp(mtm).isHidden());
+    let container_window_shown = view.window().is_some_and(|w| !w.isMiniaturized() && w.isVisible());
+    let should_park = keep_drawing && !app_hidden && container_window_shown && view.isHiddenOrHasHiddenAncestor();
+    if should_park == parked {
+        return;
+    }
+
+    if should_park {
+        let Some(page_ptr) = engine::page_view(id) else {
+            return;
+        };
+        // SAFETY: main-thread retain of the live page view returned by the engine.
+        let page = unsafe { page_ptr.as_ref() }.retain();
+        let page_size = page.frame().size;
+        let container_size = view.bounds().size;
+        let target_size = last_size
+            .filter(|s| s.width > 0.0 && s.height > 0.0)
+            .or_else(|| (container_size.width > 0.0 && container_size.height > 0.0).then_some(container_size))
+            .or_else(|| (page_size.width > 0.0 && page_size.height > 0.0).then_some(page_size))
+            .unwrap_or(NSSize::new(800.0, 600.0));
+        let Some(host_content) = ensure_offscreen_host(target_size) else {
+            return;
+        };
+        let marked = VIEWS.with_borrow_mut(|v| {
+            let Some(c) = v.get_mut(id) else { return false };
+            if c.parked || !c.keep_drawing {
+                return false;
+            }
+            c.parked = true;
+            true
+        });
+        if !marked {
+            release_host_if_empty();
+            return;
+        }
+        host_content.addSubview(&page);
+        page.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), target_size));
+        tracing::debug!(
+            "browser: {id} parked offscreen ({}x{}) to stay live while hidden",
+            target_size.width,
+            target_size.height,
+            id = super::log_safe(id)
+        );
+    } else {
+        let unmarked = VIEWS.with_borrow_mut(|v| {
+            let Some(c) = v.get_mut(id) else { return false };
+            if !c.parked {
+                return false;
+            }
+            c.parked = false;
+            true
+        });
+        if !unmarked {
+            return;
+        }
+        if let Some(page_ptr) = engine::page_view(id) {
+            // SAFETY: main-thread retain of the live page view returned by the engine.
+            let page = unsafe { page_ptr.as_ref() }.retain();
+            view.addSubview(&page);
+            let bounds_size = view.bounds().size;
+            let restore_size = last_size
+                .filter(|s| s.width > 0.0 && s.height > 0.0)
+                .unwrap_or(bounds_size);
+            page.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), restore_size));
+            engine::fit(id, restore_size, true);
+            tracing::debug!("browser: {id} returned from offscreen host to its container", id = super::log_safe(id));
+        }
+        release_host_if_empty();
+    }
+}
+
+/// Whether the browser pane's container is currently shown in a visible,
+/// unminimized Herdr window (independent of offscreen parking for background
+/// agent drawing).
+pub fn is_visible(id: &str) -> bool {
+    VIEWS.with_borrow(|v| {
+        v.get(id).is_some_and(|c| {
+            !c.view.isHiddenOrHasHiddenAncestor()
+                && c.view.window().is_some_and(|w| !w.isMiniaturized() && w.isVisible())
+        })
+    })
+}
+
+/// For a parked page, checks that the app is not hidden and the pane's host
+/// Herdr window is still visible and unminimized.
+#[cfg_attr(not(feature = "browser-webkit"), allow(dead_code))]
+pub fn container_window_visible_if_parked(id: &str) -> bool {
+    if MainThreadMarker::new().is_some_and(|mtm| objc2_app_kit::NSApp(mtm).isHidden()) {
+        return false;
+    }
+    VIEWS.with_borrow(|v| {
+        let Some(c) = v.get(id) else { return true };
+        if !c.parked {
+            return true;
+        }
+        c.view.window().is_some_and(|w| !w.isMiniaturized() && w.isVisible())
+    })
+}
+
+/// Clears parked state when the engine replaces/reopens `id`'s page view.
+#[cfg_attr(not(feature = "browser-webkit"), allow(dead_code))]
+pub fn reset_parked(id: &str) {
+    let was_parked = VIEWS.with_borrow_mut(|v| {
+        let Some(c) = v.get_mut(id) else { return false };
+        let was = c.parked;
+        c.parked = false;
+        was
+    });
+    if was_parked {
+        release_host_if_empty();
+    }
+}
+
+/// Whether `id`'s page view is currently parked in the offscreen host window.
+#[cfg_attr(not(feature = "browser-webkit"), allow(dead_code))]
+pub fn is_parked(id: &str) -> bool {
+    VIEWS.with_borrow(|v| v.get(id).is_some_and(|c| c.parked))
+}
+
+/// The last container size recorded for `id`.
+#[cfg_attr(not(feature = "browser-webkit"), allow(dead_code))]
+pub fn container_size(id: &str) -> Option<NSSize> {
+    VIEWS.with_borrow(|v| v.get(id).and_then(|c| c.size))
+}
+
+/// Keeps `id`'s page drawing in an offscreen host window while its tab/container
+/// is hidden (enabled when agent access is turned on).
+pub fn set_keep_drawing(id: &str, on: bool) {
+    let changed = VIEWS.with_borrow_mut(|v| {
+        let Some(c) = v.get_mut(id) else { return false };
+        let changed = c.keep_drawing != on;
+        c.keep_drawing = on;
+        changed
+    });
+    if changed || on {
+        sync_parking(id);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn create_container_for_test(id: &str, frame: NSRect) -> Result<Retained<NSView>, String> {
+    let mtm = MainThreadMarker::new().ok_or_else(|| "not on the main thread".to_owned())?;
+    let view = PageContainer::new(mtm, frame);
+    let ns: Retained<NSView> = view.clone().into_super();
+    VIEWS.with_borrow_mut(|v| {
+        v.insert(
+            id.to_owned(),
+            Container {
+                view,
+                native: None,
+                size: Some(frame.size),
+                surface: None,
+                keep_drawing: false,
+                parked: false,
+            },
+        );
+    });
+    Ok(ns)
+}
+
+#[cfg(test)]
+pub(super) fn host_window_exists_for_test() -> bool {
+    OFFSCREEN_HOST.with_borrow(Option::is_some)
+}
+
+#[cfg(test)]
+pub(super) fn set_host_alpha_for_test(alpha: f64) {
+    HOST_ALPHA.with_borrow_mut(|a| *a = alpha);
+    let host = OFFSCREEN_HOST.with_borrow(|h| h.clone());
+    if let Some(host) = host {
+        host.setAlphaValue(alpha);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn host_window_stats_for_test() -> Option<(bool, u64, f64)> {
+    OFFSCREEN_HOST.with_borrow(|h| {
+        h.as_ref().map(|w| (w.isVisible(), w.occlusionState().bits() as u64, w.alphaValue()))
+    })
 }
 
 /// How long after a press in a page CEF's "got focus" still counts as that click.
@@ -130,7 +500,12 @@ pub fn container(id: &str, window: &mut Window, cx: &mut App) -> anyhow::Result<
     // state and order from here, and nothing here touches them again.
     let native = unsafe { NativeView::new(NonNull::from(&*view).cast(), window, cx) }?;
     let ns: Retained<NSView> = view.clone().into_super();
-    VIEWS.with_borrow_mut(|v| v.insert(id.to_owned(), Container { view, native, size: None, surface: None }));
+    VIEWS.with_borrow_mut(|v| {
+        v.insert(
+            id.to_owned(),
+            Container { view, native: Some(native), size: None, surface: None, keep_drawing: false, parked: false },
+        )
+    });
     Ok(ns)
 }
 
@@ -139,11 +514,12 @@ pub fn container(id: &str, window: &mut Window, cx: &mut App) -> anyhow::Result<
 pub fn native_with_surface(id: &str, surface: Hsla, cx: &mut App) -> Option<NativeView> {
     let (native, changed) = VIEWS.with_borrow_mut(|v| {
         let c = v.get_mut(id)?;
+        let native = c.native.as_ref()?.clone();
         let changed = c.surface != Some(surface);
         if changed {
             c.surface = Some(surface);
         }
-        Some((c.native.clone(), changed))
+        Some((native, changed))
     })?;
     if changed {
         native.set_background(surface, cx);
@@ -176,15 +552,14 @@ pub fn fit(id: &str, size: Size<Pixels>) {
 /// hides the view it put the container in, which this leaves alone).
 #[cfg_attr(not(feature = "browser"), allow(dead_code))] // CEF only
 pub fn page_created(id: &str) {
-    VIEWS.with_borrow(|views| {
-        let Some(c) = views.get(id) else { return };
-        if !c.view.isHiddenOrHasHiddenAncestor() {
-            return;
-        }
-        c.view.setHidden(true);
-        c.view.setHidden(false);
-        tracing::debug!("browser: {id}'s page was born hidden (its block isn't shown); told it it's hidden", id = super::log_safe(id));
+    let view = VIEWS.with_borrow(|views| {
+        let c = views.get(id)?;
+        c.view.isHiddenOrHasHiddenAncestor().then(|| c.view.clone())
     });
+    let Some(view) = view else { return };
+    view.setHidden(true);
+    view.setHidden(false);
+    tracing::debug!("browser: {id}'s page was born hidden (its block isn't shown); told it it's hidden", id = super::log_safe(id));
 }
 
 /// The container a browser already has (a reopen keeps it).
@@ -195,13 +570,25 @@ pub fn existing(id: &str) -> Option<Retained<NSView>> {
 /// The browser closed: its container goes too (the engine removed the page
 /// first). GPUI detaches it as its native view drops.
 pub fn remove(id: &str) {
-    drop(VIEWS.with_borrow_mut(|v| v.remove(id)));
+    let was_parked = VIEWS.with_borrow_mut(|v| v.remove(id).is_some_and(|c| c.parked));
+    if was_parked {
+        if let Some(page_ptr) = engine::page_view(id) {
+            // SAFETY: main-thread detach from the offscreen host view.
+            unsafe { page_ptr.as_ref() }.removeFromSuperview();
+        }
+    }
+    release_host_if_empty();
 }
 
 /// The page takes the keyboard: GPUI focuses its native view, and the page
 /// inside becomes first responder. False while the page doesn't exist yet.
 pub fn give_keys(id: &str, window: &mut Window, cx: &mut App) -> bool {
-    let Some((view, native)) = VIEWS.with_borrow(|v| v.get(id).map(|c| (c.view.clone(), c.native.clone()))) else { return false };
+    let Some((view, native)) = VIEWS.with_borrow(|v| {
+        let c = v.get(id)?;
+        Some((c.view.clone(), c.native.as_ref()?.clone()))
+    }) else {
+        return false;
+    };
     if engine::page_view(id).is_none() {
         tracing::debug!("browser: {id} can't take the keyboard yet: no page view", id = super::log_safe(id));
         return false;
@@ -216,7 +603,12 @@ pub fn give_keys(id: &str, window: &mut Window, cx: &mut App) -> bool {
 
 /// The page whose native view this focus handle is.
 pub fn page_of_focus(handle: &FocusHandle, cx: &App) -> Option<String> {
-    VIEWS.with_borrow(|views| views.iter().find(|(_, c)| c.native.focus_handle(cx) == *handle).map(|(id, _)| id.clone()))
+    VIEWS.with_borrow(|views| {
+        views
+            .iter()
+            .find(|(_, c)| c.native.as_ref().is_some_and(|n| n.focus_handle(cx) == *handle))
+            .map(|(id, _)| id.clone())
+    })
 }
 
 /// Who has the keyboard: a page (GPUI's focus is on its native view, so
