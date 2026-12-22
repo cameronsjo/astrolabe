@@ -550,6 +550,8 @@ pub struct AppWindow {
     divider_window_hovered: bool,
     model: Model,
     fork: fork_browser::ForkBrowser, // FORK(browser)
+    /// FORK(caller): pane of the calling terminal for the current `Request::Control` command only.
+    caller_pane: Option<String>,
     /// Terminal views by block id (panes and chrome terminal blocks).
     terms: HashMap<String, Term>,
     /// Mod copies by slot (block id, `<stack>#header`, or `overlay:<id>`).
@@ -699,6 +701,7 @@ impl AppWindow {
             divider_window_hovered: true,
             model: Model::default(),
             fork: fork_browser::ForkBrowser::new(), // FORK(browser)
+            caller_pane: None, // FORK(caller)
             terms: HashMap::new(),
             copies: HashMap::new(),
             overlays: Vec::new(),
@@ -3200,9 +3203,22 @@ impl AppWindow {
         }
     }
 
-    /// A tab in a space (default: the shown one), shown at once unless focus is false.
+    // FORK(caller): default placement targets prefer the calling terminal's pane/space.
+    pub(super) fn default_placement_pane(&self) -> Option<String> {
+        self.caller_pane.clone().or_else(|| self.model.focused_pane())
+    }
+
+    pub(super) fn default_placement_space(&self) -> Option<String> {
+        self.caller_pane
+            .as_deref()
+            .and_then(|p| self.model.space_of(p))
+            .or_else(|| self.model.active_space())
+            .map(|s| s.id.clone())
+    }
+
+    /// A tab in a space (default: the caller's or shown one), shown at once unless focus is false.
     fn prepare_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, focus: bool, window: &Window) -> Result<TerminalLaunch, String> {
-        let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).ok_or("no space yet: make one first (space.new)")?;
+        let space = space.or_else(|| self.default_placement_space()).ok_or("no space yet: make one first (space.new)")?; // FORK(caller)
         if self.model.space(&space).is_none() {
             return Err(format!("no space {space:?}"));
         }
@@ -3232,7 +3248,7 @@ impl AppWindow {
 
     /// A tab whose only pane is a mod (a file, a board), shown at once unless focus is false.
     fn new_mod_tab(&mut self, space: Option<String>, name: &str, m: String, props: Value, focus: bool) -> Result<Value, String> {
-        let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).ok_or("no space yet: make one first (space.new)")?;
+        let space = space.or_else(|| self.default_placement_space()).ok_or("no space yet: make one first (space.new)")?; // FORK(caller)
         if self.model.space(&space).is_none() {
             return Err(format!("no space {space:?}"));
         }
@@ -3251,7 +3267,7 @@ impl AppWindow {
     }
 
     fn prepare_split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, folder: Option<String>, window: &Window) -> Result<TerminalLaunch, String> {
-        let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
+        let target = pane.or_else(|| self.default_placement_pane()).ok_or("no pane to split")?; // FORK(caller)
         let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else { return Err(format!("no pane {target:?}")) };
         let (space, ctx, fallback) = (p.id.clone(), c.id.clone(), p.folder.clone());
         let target_addr = self.model.address_of(&target);
@@ -3272,7 +3288,7 @@ impl AppWindow {
 
     /// A mod as a pane beside the target (a viewer next to the shell).
     fn split_mod(&mut self, pane: Option<String>, axis: Axis, name: String, props: Value) -> Result<Value, String> {
-        let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
+        let target = pane.or_else(|| self.default_placement_pane()).ok_or("no pane to split")?; // FORK(caller)
         if self.model.tab_of(&target).is_none() {
             return Err(format!("no pane {target:?}"));
         }
@@ -3343,13 +3359,18 @@ impl AppWindow {
         }
         if !self.live.contains_key(addr) { return Err(format!("no running terminal {addr:?}")); }
         if self.changing_terminals.contains(addr) { return Err("This terminal already has a pane change in progress.".into()); }
-        let space = keep_space(&self.model, &self.live, addr, place).ok_or("no space to keep it in")?.id.clone();
+        // FORK(caller): right/down splits target the caller's pane and derive space/machine/tab from it.
+        let target = matches!(place, "right" | "down").then(|| self.default_placement_pane()).flatten();
+        let space = if matches!(place, "right" | "down") {
+            target.as_deref().and_then(|p| self.model.space_of(p)).or_else(|| keep_space(&self.model, &self.live, addr, place))
+        } else {
+            keep_space(&self.model, &self.live, addr, place)
+        }.ok_or("no space to keep it in")?.id.clone();
         let machine = self.machine_of(&space);
         if addr.split_once('/').map(|(m, _)| m) != machine.as_deref() {
             return Err("A terminal's pane must stay on its own machine.".into());
         }
         self.require_document(machine.as_deref())?;
-        let target = matches!(place, "right" | "down").then(|| self.model.focused_pane()).flatten();
         let ctx = target.as_deref().and_then(|p| self.model.tab_of(p)).map(|t| t.id.clone())
             .unwrap_or_else(|| self.model.fresh_id_on("tb", machine.as_deref()));
         let pane = self.model.fresh_id_on("p", machine.as_deref());
@@ -3591,6 +3612,7 @@ impl AppWindow {
         if terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_some()
             && needs_model_pane(name, &args)
             && !(name == "pane.go" && self.focused_block.is_some())
+            && !(self.caller_pane.is_some() && matches!(name, "pane.split" | "terminal.open" | "terminal.keep" | "browser.open")) // FORK(caller)
         {
             return json!({ "error": "a terminal layout block is focused, not a pane; focus a pane or pass an explicit pane id" });
         }
@@ -3611,7 +3633,13 @@ impl AppWindow {
         }
         if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") || fork_browser::structural(name) || matches!(name, "session.flip" | "session.start") { // FORK(browser, astrolabe-session)
             let node = ["id", "space", "space_id", "pane"].into_iter().find_map(|k| Self::arg(&args, k)); // FORK(astrolabe-session): space_id for session.start
-            let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id))).or_else(|| self.model.active_space());
+            let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id)))
+                .or_else(|| if matches!(name, "tab.new" | "pane.split" | "terminal.keep" | "browser.open") {
+                    self.caller_pane.as_deref().and_then(|id| self.model.space_of(id)) // FORK(caller)
+                } else {
+                    None
+                })
+                .or_else(|| self.model.active_space());
             let machine = if name == "space.new" { Self::arg(&args, "machine") }
                 else if matches!(name, "terminal.keep" | "terminal.park") { Self::arg(&args, "terminal").and_then(|a| a.split_once('/').map(|(m, _)| m)) }
                 else { target.and_then(|s| s.machine.as_deref()) };
@@ -3633,7 +3661,7 @@ impl AppWindow {
             Err(error) => return json!({"error": error}),
         }
         self.reply = None;
-        self.dispatch(name, &args, person, window, cx);
+        self.dispatch(name, &args, person, reply, window, cx);
         self.flush_documents(false, window, cx);
         self.reply.take().unwrap_or_else(|| json!({ "ok": true }))
     }
@@ -3683,7 +3711,9 @@ impl AppWindow {
                         let title = Self::arg(args, "name")
                             .or_else(|| argv.as_ref()?.first().map(|p| p.rsplit('/').next().unwrap_or(p)))
                             .unwrap_or("shell").to_owned();
-                        self.prepare_tab(None, &title, folder, argv, None, true, window)?
+                        // FORK(caller): don't yank focus out of another space when opening a tab in the caller's space.
+                        let focus = !(self.caller_pane.is_some() && self.default_placement_space().as_deref() != self.model.active.as_deref());
+                        self.prepare_tab(None, &title, folder, argv, None, focus, window)?
                     }
                 }
             }
@@ -3728,7 +3758,7 @@ impl AppWindow {
         self.open_overlay("rename".into(), spec, window, cx);
     }
 
-    fn dispatch(&mut self, name: &str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn dispatch(&mut self, name: &str, a: &Value, person: bool, reply: &mut Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
         let active_ctx = self.model.active_tab().map(|c| c.id.clone());
         match name {
             // ---- spaces
@@ -3789,7 +3819,7 @@ impl AppWindow {
                 if p.tabs.len() == 1 {
                     let mut args = json!({ "id": p.id });
                     args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
-                    return self.dispatch("space.close", &args, person, window, cx);
+                    return self.dispatch("space.close", &args, person, reply, window, cx);
                 }
                 let (addrs, _) = self.model.remove_tab(&id);
                 self.close_terminals(addrs, cx);
@@ -3870,7 +3900,7 @@ impl AppWindow {
                 }
                 if c.root.panes().len() == 1 {
                     let id = c.id.clone();
-                    return self.dispatch("tab.close", &json!({ "id": id }), person, window, cx);
+                    return self.dispatch("tab.close", &json!({ "id": id }), person, reply, window, cx);
                 }
                 let addr = self.model.address_of(&pane);
                 self.model.remove_pane(&pane);
@@ -4046,7 +4076,7 @@ impl AppWindow {
                 }
                 return;
             }
-            n if n.starts_with("browser.") => if self.fork_dispatch(n, a, person, window, cx) { return }, // FORK(browser)
+            n if n.starts_with("browser.") => if self.fork_dispatch(n, a, person, reply, window, cx) { return }, // FORK(browser)
             "tab.move_to_space" | "space.merge" => self.fork_spaces(name, a, active_ctx, cx), // FORK(spaces)
             "tab.arrange" => self.fork_arrange(a, active_ctx, cx), // FORK(arrange)
             "agent.dismiss" => self.fork_dismiss(a, window, cx), // FORK(attention)
@@ -4839,7 +4869,12 @@ impl AppWindow {
                 let mut reply = Some(reply);
                 let value = if let Some(name) = cmd.get("do").and_then(Value::as_str) {
                     let args = cmd.get("args").cloned().unwrap_or(Value::Null);
-                    self.run_command(name, args, false, &mut reply, window, cx)
+                    // FORK(caller): scope default placement to the calling terminal for this command only.
+                    let our_core = crate::control::core_id_from_hello(&self.core.hello);
+                    self.caller_pane = resolve_caller_pane(cmd.get("caller"), our_core.as_deref(), &self.model, &self.live);
+                    let result = self.run_command(name, args, false, &mut reply, window, cx);
+                    self.caller_pane = None;
+                    result
                 } else {
                     self.control(cmd, window, cx)
                 };
@@ -6475,6 +6510,39 @@ fn legacy_terminal_core(address: &str, hello: &Value, documents: &BTreeMap<Strin
     }
 }
 
+/// FORK(caller): resolves a `herdr-app do` caller (`{terminal, core}`) to a pane
+/// on this core, walking `parent` links (with cycle guard) for sub-agents.
+fn resolve_caller_pane(
+    caller: Option<&Value>,
+    our_core: Option<&str>,
+    model: &Model,
+    live: &HashMap<String, Value>,
+) -> Option<String> {
+    let caller = caller?;
+    let terminal = caller.get("terminal").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+    let core = caller.get("core").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+    let our_core = our_core.filter(|s| !s.is_empty())?;
+    if core != our_core {
+        return None;
+    }
+    if let Some(pane) = model.pane_of(terminal) {
+        return Some(pane);
+    }
+    let mut seen = HashSet::new();
+    seen.insert(terminal);
+    let mut cur = terminal;
+    while let Some(parent) = live.get(cur).and_then(|r| r["parent"].as_str()).filter(|s| !s.is_empty()) {
+        if !seen.insert(parent) {
+            break;
+        }
+        if let Some(pane) = model.pane_of(parent) {
+            return Some(pane);
+        }
+        cur = parent;
+    }
+    None
+}
+
 /// A new tab follows the nearest ancestor with a pane on this terminal's
 /// machine. Splits still target the focused pane.
 fn keep_space<'a>(model: &'a Model, live: &HashMap<String, Value>, addr: &str, place: &str) -> Option<&'a model::Space> {
@@ -7752,7 +7820,7 @@ export default class Probe extends View {
         assert_eq!(crate::mods::shared("init.meter"), Some(json!(["root", true, true])));
         view.update_in(cx, |this, window, cx| {
             for name in ["layout.show", "layout.hide", "layout.toggle", "layout.resize"] {
-                this.dispatch(name, &json!({"id":"meter","px":150}), false, window, cx);
+                this.dispatch(name, &json!({"id":"meter","px":150}), false, &mut None, window, cx);
                 assert!(this.reply.take().unwrap()["error"].as_str().unwrap().contains("layout option"));
             }
             assert!(this.resizable_divider(this.shown_chrome(), 0).is_none());
@@ -7785,7 +7853,7 @@ export default class Probe extends View {
             this.sync(window, cx);
             assert!(this.shown_chrome().find("meter").unwrap().hidden);
             for name in ["layout.show", "layout.hide", "layout.toggle"] {
-                this.dispatch(name, &json!({"id":"meter"}), false, window, cx);
+                this.dispatch(name, &json!({"id":"meter"}), false, &mut None, window, cx);
                 assert_eq!(this.reply.take().unwrap()["error"], "\"meter\" needs the mod meter-probe");
             }
             assert_eq!(super::read_state("test").nodes["meter"].hidden, Some(false));
@@ -9643,7 +9711,7 @@ export default class TestSettings extends Settings {
             this.model.add_space("s2", "two", "", crate::model::Tab::new("c", "c", "pc", "t3"));
             this.model.select_tab("a");
             this.sync(window, cx);
-            this.dispatch("terminal.search", &json!({}), true, window, cx);
+            this.dispatch("terminal.search", &json!({}), true, &mut None, window, cx);
         }));
         cx.run_until_parked();
         cx.simulate_keystrokes("n e e d l e");
@@ -9654,7 +9722,7 @@ export default class TestSettings extends Settings {
             ("space.select", json!({"id": "s1"})),
         ] {
             cx.update(|window, cx| view.update(cx, |this, cx| {
-                this.dispatch(action, &args, true, window, cx);
+                this.dispatch(action, &args, true, &mut None, window, cx);
             }));
             cx.run_until_parked();
             if args["id"] == "a" || args["id"] == "s1" {
@@ -11604,5 +11672,258 @@ export default class Picker extends View { render() { return div().child("picker
             window.draw(app).clear(app);
             assert_eq!(window.simulate_next_frame(app), 0);
         });
+    }
+
+    // FORK(caller)
+    #[test]
+    fn resolve_caller_pane_matches_core_and_walks_parents_with_cycle_guard() {
+        use serde_json::json;
+        let mut model = super::Model::default();
+        model.add_space("s_a", "A", "", crate::model::Tab::new("tb_a", "", "p_a", "t_a"));
+        model.add_space("s_b", "B", "", crate::model::Tab::new("tb_b", "", "p_b", "t_b"));
+        let mut live = super::HashMap::new();
+        live.insert("t_sub".to_owned(), json!({ "parent": "t_a" }));
+        live.insert("t_grand".to_owned(), json!({ "parent": "t_sub" }));
+        live.insert("t_cyc1".to_owned(), json!({ "parent": "t_cyc2" }));
+        live.insert("t_cyc2".to_owned(), json!({ "parent": "t_cyc1" }));
+
+        let caller = |term: &str, core: &str| json!({ "terminal": term, "core": core });
+        assert_eq!(super::resolve_caller_pane(Some(&caller("t_a", "c1")), Some("c1"), &model, &live).as_deref(), Some("p_a"));
+        assert_eq!(super::resolve_caller_pane(Some(&caller("t_sub", "c1")), Some("c1"), &model, &live).as_deref(), Some("p_a"));
+        assert_eq!(super::resolve_caller_pane(Some(&caller("t_grand", "c1")), Some("c1"), &model, &live).as_deref(), Some("p_a"));
+        assert_eq!(super::resolve_caller_pane(Some(&caller("t_cyc1", "c1")), Some("c1"), &model, &live), None);
+        assert_eq!(super::resolve_caller_pane(Some(&caller("t_a", "other")), Some("c1"), &model, &live), None);
+        assert_eq!(super::resolve_caller_pane(Some(&caller("t_a", "c1")), None, &model, &live), None);
+        assert_eq!(super::resolve_caller_pane(Some(&caller("t_unknown", "c1")), Some("c1"), &model, &live), None);
+        assert_eq!(super::resolve_caller_pane(Some(&caller("", "c1")), Some("c1"), &model, &live), None);
+        assert_eq!(super::resolve_caller_pane(None, Some("c1"), &model, &live), None);
+    }
+
+    // FORK(caller)
+    #[test]
+    fn caller_placement_defaults_to_caller_pane_and_space() {
+        in_own_process("window_caller_placement_defaults_to_caller_pane_and_space");
+    }
+
+    #[gpui::test]
+    fn window_caller_placement_defaults_to_caller_pane_and_space(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("window_caller_placement_defaults_to_caller_pane_and_space") {
+            return;
+        }
+        let layout = json!({
+            "id": "root",
+            "type": "row",
+            "children": [
+                { "id": "term_block", "type": "block", "content": { "terminal": "t_block" } },
+                { "id": "tabs", "type": "block", "content": { "tab": "active" } }
+            ]
+        });
+        let (view, cx) = open_window(
+            cx,
+            "caller-mod",
+            "import { View, div } from \"gpui-kit\"; export default class M extends View { render() { return div(); } }",
+            layout,
+        );
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter_rpc = counter.clone();
+        let mut core = crate::hc::with_test_rpc(move |request| {
+            match request["method"].as_str() {
+                Some("terminal.run") => {
+                    let n = counter_rpc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some(Ok(json!({ "address": format!("t_new_{n}") })))
+                }
+                _ => Some(Ok(json!({}))),
+            }
+        });
+        std::sync::Arc::get_mut(&mut core).unwrap().hello = json!({ "core": { "id": "core-test" } });
+
+        let caller_a = json!({ "terminal": "t_a", "core": "core-test" });
+        let caller_sub = json!({ "terminal": "t_sub", "core": "core-test" });
+        let caller_wrong = json!({ "terminal": "t_a", "core": "core-other" });
+        let caller_unknown = json!({ "terminal": "t_missing", "core": "core-test" });
+
+        let send_ctrl = |this: &mut super::AppWindow, cmd: serde_json::Value, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            this.handle(super::Request::Control { cmd, reply: tx }, window, cx);
+            rx
+        };
+
+        let reset = |this: &mut super::AppWindow| {
+            this.model = super::Model::default();
+            this.model.add_space("s_a", "A", "", crate::model::Tab::new("tb_a", "", "p_a", "t_a"));
+            this.model.add_space("s_b", "B", "", crate::model::Tab::new("tb_b", "", "p_b", "t_b"));
+            this.model.active = Some("s_b".into());
+            this.focused_pane = None;
+            this.pending_launches.clear();
+            this.changing_terminals.clear();
+            this.pending_terminals.clear();
+            this.live.clear();
+            this.live.insert("t_a".into(), json!({ "state": "live" }));
+            this.live.insert("t_b".into(), json!({ "state": "live" }));
+            this.live.insert("t_sub".into(), json!({ "state": "live", "parent": "t_a" }));
+            this.live.insert("t_keep".into(), json!({ "state": "live", "parent": "t_a" }));
+        };
+
+        view.update_in(cx, |this, _window, _cx| {
+            this.core = core.clone();
+            this.documents.entry(String::new()).or_default().available = true;
+            reset(this);
+        });
+
+        // 1. tab.new (mod) for direct caller and sub-agent lands in s_a; caller_pane resets afterward.
+        for caller in [&caller_a, &caller_sub] {
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "tab.new", "args": { "mod": "caller-mod", "focus": false }, "caller": caller }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert_eq!(r["space"], "s_a", "{r}");
+            view.update_in(cx, |this, _, _| assert_eq!(this.caller_pane, None));
+        }
+
+        // 2. tab.new (terminal) lands in s_a; explicit space overrides to s_b; wrong/unknown/missing caller fall back to s_b.
+        for (cmd, expected_space) in [
+            (json!({ "do": "tab.new", "args": { "argv": ["sh"], "focus": false }, "caller": caller_a }), "s_a"),
+            (json!({ "do": "tab.new", "args": { "argv": ["sh"], "focus": false, "space": "s_b" }, "caller": caller_a }), "s_b"),
+            (json!({ "do": "tab.new", "args": { "argv": ["sh"], "focus": false }, "caller": caller_wrong }), "s_b"),
+            (json!({ "do": "tab.new", "args": { "argv": ["sh"], "focus": false }, "caller": caller_unknown }), "s_b"),
+            (json!({ "do": "tab.new", "args": { "argv": ["sh"], "focus": false } }), "s_b"),
+        ] {
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, cmd, window, cx)
+            });
+            cx.run_until_parked();
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert_eq!(r["space"], expected_space, "{r}");
+        }
+
+        // 3. pane.split (mod & terminal) target p_a in s_a; explicit pane overrides to p_b.
+        {
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "pane.split", "args": { "direction": "right", "mod": "caller-mod" }, "caller": caller_sub }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert!(r.get("error").is_none(), "{r}");
+            view.update_in(cx, |this, _, _| {
+                let new_pane = r["pane"].as_str().unwrap();
+                assert_eq!(this.model.space_of(new_pane).map(|s| s.id.as_str()), Some("s_a"));
+            });
+
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "pane.split", "args": { "direction": "down", "argv": ["sh"] }, "caller": caller_a }), window, cx)
+            });
+            cx.run_until_parked();
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            view.update_in(cx, |this, _, _| {
+                let new_pane = r["pane"].as_str().unwrap();
+                assert_eq!(this.model.space_of(new_pane).map(|s| s.id.as_str()), Some("s_a"));
+            });
+
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "pane.split", "args": { "direction": "right", "pane": "p_b", "mod": "caller-mod" }, "caller": caller_a }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            view.update_in(cx, |this, _, _| {
+                let new_pane = r["pane"].as_str().unwrap();
+                assert_eq!(this.model.space_of(new_pane).map(|s| s.id.as_str()), Some("s_b"));
+            });
+        }
+
+        // 4. terminal.open (right, down, tab) land in caller's space s_a.
+        for place in ["right", "down", "tab"] {
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "terminal.open", "args": { "place": place, "argv": ["sh"] }, "caller": caller_a }), window, cx)
+            });
+            cx.run_until_parked();
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert!(r.get("error").is_none(), "{place}: {r}");
+            view.update_in(cx, |this, _, _| {
+                if place == "tab" {
+                    assert_eq!(r["space"], "s_a");
+                    assert_eq!(this.model.active.as_deref(), Some("s_b"), "terminal.open tab must not yank focus out of space B");
+                } else {
+                    let new_pane = r["pane"].as_str().unwrap();
+                    assert_eq!(this.model.space_of(new_pane).map(|s| s.id.as_str()), Some("s_a"));
+                }
+            });
+        }
+
+        // 5. terminal.keep (right/down) targets caller's pane p_a / tab tb_a in s_a.
+        for place in ["right", "down"] {
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "terminal.keep", "args": { "terminal": "t_keep", "place": place }, "caller": caller_sub }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert_eq!(r["tab"], "tb_a", "{place}: {r}");
+            cx.run_until_parked();
+        }
+
+        // 6. terminal_block pre-check does NOT block a caller-targeted split.
+        {
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                this.focused_pane = Some("term_block".into());
+                send_ctrl(this, json!({ "do": "pane.split", "args": { "direction": "right", "mod": "caller-mod" }, "caller": caller_a }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert!(r.get("error").is_none(), "caller-targeted split must bypass terminal_block guard: {r}");
+            // Without caller, terminal_block guard still blocks.
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                this.focused_pane = Some("term_block".into());
+                send_ctrl(this, json!({ "do": "pane.split", "args": { "direction": "right", "mod": "caller-mod" } }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert!(r["error"].as_str().is_some_and(|e| e.contains("terminal layout block")), "{r}");
+        }
+
+        // 7. browser.open (right, down, tab default focus=false when another space is active, tab explicit focus=true).
+        if crate::browser::AVAILABLE {
+            for place in ["right", "down"] {
+                let rx = view.update_in(cx, |this, window, cx| {
+                    reset(this);
+                    send_ctrl(this, json!({ "do": "browser.open", "args": { "url": "about:blank", "place": place }, "caller": caller_a }), window, cx)
+                });
+                let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+                assert!(r.get("error").is_none(), "{place}: {r}");
+                view.update_in(cx, |this, _, _| {
+                    let new_pane = r["pane"].as_str().unwrap();
+                    assert_eq!(this.model.space_of(new_pane).map(|s| s.id.as_str()), Some("s_a"));
+                });
+            }
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "browser.open", "args": { "url": "about:blank", "place": "tab" }, "caller": caller_a }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert_eq!(r["space"], "s_a", "{r}");
+            view.update_in(cx, |this, _, _| {
+                assert_eq!(this.model.active.as_deref(), Some("s_b"), "must not yank focus out of space B");
+            });
+
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "browser.open", "args": { "url": "about:blank", "place": "tab", "focus": true }, "caller": caller_a }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert_eq!(r["space"], "s_a", "{r}");
+            view.update_in(cx, |this, _, _| {
+                assert_eq!(this.model.active.as_deref(), Some("s_a"), "explicit focus: true switches to space A");
+            });
+
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "browser.open", "args": { "url": "about:blank", "place": "tab", "focus": "yes" }, "caller": caller_a }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert!(r["error"].as_str().is_some_and(|e| e.contains("focus")), "{r}");
+        }
     }
 }

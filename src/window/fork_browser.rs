@@ -1149,7 +1149,7 @@ impl AppWindow {
     /// `chrome`: `"full"` (default); `"none"` (chromeless) is refused until a
     /// shipped surface needs it, and always with the person profile
     /// (`block::chromeless_refusal`).
-    fn open_browser(&mut self, url: &str, place: &str, pane: Option<String>, profile: Option<&str>, chrome: Option<&str>) -> Result<Value, String> {
+    fn open_browser(&mut self, url: &str, place: &str, pane: Option<String>, profile: Option<&str>, chrome: Option<&str>, focus: Option<bool>) -> Result<Value, String> {
         let profile = match profile {
             None | Some("person") => None,
             Some("agent") => Some("agent".to_owned()),
@@ -1157,7 +1157,7 @@ impl AppWindow {
         };
         let (browser, url) = self.fork.browsers.prepare_open_for(url, profile.is_some(), &self.model, &self.chrome)?;
         let chrome = validate_open_chrome(chrome, profile.as_deref(), &url)?;
-        let target = pane.or_else(|| self.model.focused_pane());
+        let target = pane.or_else(|| self.default_placement_pane()); // FORK(caller)
         let block = |id: &str| Node::block(id, block::content_with_chrome(&browser, &url, profile.as_deref(), chrome.as_deref()));
         match place {
             "right" | "down" => {
@@ -1178,8 +1178,12 @@ impl AppWindow {
                 let machine = self.machine_of(&space);
                 self.require_document(machine.as_deref())?;
                 let (tab, new) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
-                self.model.add_tab(&space, Tab::with_pane(&tab, "", block(&new)));
-                self.model.active = Some(space.clone());
+                // FORK(caller): don't yank focus out of another space unless explicitly asked.
+                let effective_focus = match focus {
+                    Some(explicit) => explicit,
+                    None => !(self.caller_pane.is_some() && self.model.active.as_deref() != Some(space.as_str())),
+                };
+                self.add_new_tab(&space, Tab::with_pane(&tab, "", block(&new)), effective_focus);
                 Ok(json!({ "browser": browser, "pane": new, "tab": tab, "space": space, "url": url }))
             }
             other => Err(format!("browser.open place is \"right\", \"down\" or \"tab\", not {other:?}")),
@@ -1189,16 +1193,24 @@ impl AppWindow {
     /// `browser.*` commands. Returns whether `dispatch` returns at once
     /// (every command but `browser.open`, which goes on through dispatch's
     /// common tail, as `terminal.open` does).
-    pub(super) fn fork_dispatch(&mut self, name: &str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn fork_dispatch(&mut self, name: &str, a: &Value, person: bool, reply: &mut Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match name {
             "browser.open" => {
-                let r = self.open_browser(
-                    Self::arg(a, "url").unwrap_or_default(),
-                    Self::arg(a, "place").unwrap_or("right"),
-                    Self::owned(a, "pane"),
-                    Self::arg(a, "profile"),
-                    Self::arg(a, "chrome"),
-                );
+                let focus = match a.get("focus") {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(Value::Bool(b)) => Ok(Some(*b)),
+                    Some(_) => Err("browser.open focus is true or false".to_owned()),
+                };
+                let r = focus.and_then(|focus| {
+                    self.open_browser(
+                        Self::arg(a, "url").unwrap_or_default(),
+                        Self::arg(a, "place").unwrap_or("right"),
+                        Self::owned(a, "pane"),
+                        Self::arg(a, "profile"),
+                        Self::arg(a, "chrome"),
+                        focus,
+                    )
+                });
                 self.answer(r);
                 return false;
             }
@@ -1228,7 +1240,7 @@ impl AppWindow {
             "browser.close" => {
                 let b = Self::arg(a, "browser").unwrap_or_default();
                 if let Some(pane) = self.browser_pane(b) {
-                    self.dispatch("pane.close", &json!({ "pane": pane }), person, window, cx);
+                    self.dispatch("pane.close", &json!({ "pane": pane }), person, reply, window, cx);
                     return true;
                 }
                 let r = match self.chrome.walk().into_iter().find(|n| n.browser() == Some(b)) {
@@ -1279,6 +1291,16 @@ impl AppWindow {
                 }
                 let r = if name == "browser.find" && should_open_find_bar(a) {
                     self.open_browser_find(&b, window, cx)
+                } else if name == "browser.markdown" {
+                    #[cfg(all(target_os = "macos", feature = "browser-pane"))]
+                    {
+                        self.fork.browsers.markdown_with_reply(&b, a, reply)
+                    }
+                    #[cfg(not(all(target_os = "macos", feature = "browser-pane")))]
+                    {
+                        let _ = &reply;
+                        self.fork.browsers.command(name, &b, a)
+                    }
                 } else {
                     self.fork.browsers.command(name, &b, a)
                 };

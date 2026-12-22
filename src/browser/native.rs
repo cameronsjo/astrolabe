@@ -49,8 +49,9 @@ pub struct Browsers {
     /// Where each browser's running `browser.markdown` goes (the answer comes later).
     /// One at a time per browser; an entry older than `MARKDOWN_WAIT` is a lost answer.
     /// With `to: "agent"`, the projects command that starts the agent; then
-    /// the caller's `quiet` (no success toast, CAM-3202).
-    markdown_to: std::collections::HashMap<String, (super::markdown::Target, Option<String>, bool, std::time::Instant)>,
+    /// the caller's `quiet` (no success toast, CAM-3202), optional explicit
+    /// output path, and optional control-socket reply waiting for completion.
+    markdown_to: std::collections::HashMap<String, MarkdownJob>,
     /// FORK(browser): `<app_home>/browser/` directory for session persistence and provider epoch.
     browser_dir: std::path::PathBuf,
     /// FORK(browser): debounced persisted browser session state (`url`, `zoom`, `profile`).
@@ -62,6 +63,75 @@ pub struct Browsers {
     pending_zoom: std::collections::HashMap<String, f64>,
     /// FORK(browser): previous process epoch if `provider-epoch.json` predates this run.
     previous_epoch: Option<super::persist::ProviderEpoch>,
+}
+
+/// FORK(browser): in-flight `browser.markdown` request state.
+struct MarkdownJob {
+    scope: super::markdown::Scope,
+    to: super::markdown::Target,
+    start: Option<String>,
+    quiet: bool,
+    custom_path: Option<std::path::PathBuf>,
+    pending_reply: Option<std::sync::mpsc::Sender<Value>>,
+    at: std::time::Instant,
+}
+
+impl Browsers {
+    /// Like `command("browser.markdown", ...)`, but when `reply` is `Some`
+    /// (control socket), validates synchronously and holds `reply` until
+    /// `Event::Markdown` finishes so the caller gets `path`, `words`, and `truncated`.
+    pub fn markdown_with_reply(
+        &mut self,
+        browser: &str,
+        args: &Value,
+        reply: &mut Option<std::sync::mpsc::Sender<Value>>,
+    ) -> Result<Value, String> {
+        if browser.is_empty() {
+            return Err("browser.markdown needs browser (an id from `herdr-app ls`), or a focused browser pane".to_owned());
+        }
+        if self.registry.get(browser).is_none() {
+            return Err(format!("no open browser {browser:?}: see `herdr-app ls`"));
+        }
+        let scope = super::markdown::Scope::from_args(args)?;
+        let to = super::markdown::Target::from_args(args)?;
+        let start = if to == super::markdown::Target::Agent {
+            Some(super::markdown::agent_command(args)?)
+        } else {
+            None
+        };
+        let quiet = super::quiet_arg("browser.markdown", args)?;
+        let raw_path = match args.get("path") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(_) => return Err("browser.markdown: path must be a string".to_owned()),
+        };
+        let custom_path = match raw_path {
+            None => None,
+            Some(p) => {
+                if !matches!(to, super::markdown::Target::File | super::markdown::Target::Doc) {
+                    return Err(format!("browser.markdown: path is only allowed with to \"file\" or \"doc\", not \"{}\"", to.name()));
+                }
+                let home = crate::fork::astrolabe::account_home()?;
+                super::markdown::resolve_output_path(Some(p), to, &home)?
+            }
+        };
+        // A second request before the first answers would take the first one's page.
+        if self.markdown_to.get(browser).is_some_and(|job| job.at.elapsed() < MARKDOWN_WAIT) {
+            return Err(format!("browser {browser} is still converting its page to markdown"));
+        }
+        if let Some(stale) = self.markdown_to.remove(browser)
+            && let Some(tx) = stale.pending_reply
+        {
+            let _ = tx.send(json!({ "error": "browser markdown timed out" }));
+        }
+        engine::markdown(browser, scope)?;
+        let pending_reply = reply.take();
+        self.markdown_to.insert(
+            browser.to_owned(),
+            MarkdownJob { scope, to, start, quiet, custom_path, pending_reply, at: std::time::Instant::now() },
+        );
+        Ok(json!({ "browser": browser, "scope": scope.name(), "to": to.name(), "started": true }))
+    }
 }
 
 impl Drop for Browsers {
@@ -250,21 +320,33 @@ impl Browsers {
             Event::ExtensionsChanged => Update::default(),
             // The address in the front matter is Herdr's record of the page.
             Event::Markdown { browser, answer } => {
-                use super::markdown::{self, Target};
-                let (to, start, quiet) = self.markdown_to.remove(&browser).map_or((Target::Copy, None, false), |(t, s, q, _)| (t, s, q));
+                use super::markdown::{self, Scope, Target};
+                let (scope, to, start, quiet, custom_path, pending_reply) = self
+                    .markdown_to
+                    .remove(&browser)
+                    .map_or((Scope::Main, Target::Copy, None, false, None, None), |j| {
+                        (j.scope, j.to, j.start, j.quiet, j.custom_path, j.pending_reply)
+                    });
                 let url = self.registry.get(&browser).map(|e| e.page.url.clone()).unwrap_or_default();
                 let done = markdown::document(answer, &url).and_then(|c| match to {
                     Target::Copy => Ok((c, None)),
                     Target::File | Target::Doc | Target::Agent => {
-                        let home = crate::fork::astrolabe::account_home()?;
-                        let dir = markdown::clips_folder(super::prefs::get().clips_folder.as_deref(), &home)?;
-                        let path = markdown::save(&dir, &c.title, &c.text)?;
+                        let path = if let Some(explicit) = custom_path {
+                            markdown::save_at(&explicit, &c.text)?
+                        } else {
+                            let home = crate::fork::astrolabe::account_home()?;
+                            let dir = markdown::clips_folder(super::prefs::get().clips_folder.as_deref(), &home)?;
+                            markdown::save(&dir, &c.title, &c.text)?
+                        };
                         Ok((c, Some(path)))
                     }
                 });
                 let mut u = match done {
                     Ok((c, None)) => {
                         tracing::info!("browser: {} copied as markdown ({} words)", super::log_safe(&browser), c.words);
+                        if let Some(tx) = pending_reply {
+                            let _ = tx.send(json!({ "browser": browser, "scope": scope.name(), "to": "copy", "words": c.words, "truncated": c.truncated }));
+                        }
                         let note = markdown::copied_note(&c);
                         Update { browser, notice: Some(("Copied as markdown".to_owned(), note, false)), copy: Some(c.text), ..Update::default() }
                     }
@@ -272,18 +354,28 @@ impl Browsers {
                     Ok((c, Some(path))) if start.is_some() => {
                         tracing::info!("browser: {} saved as markdown for a new agent ({} words)", super::log_safe(&browser), c.words);
                         let path = path.to_string_lossy().into_owned();
+                        if let Some(tx) = pending_reply {
+                            let _ = tx.send(json!({ "browser": browser, "scope": scope.name(), "to": to.name(), "path": path, "words": c.words, "truncated": c.truncated }));
+                        }
                         let start = format!("{}:{}", start.unwrap_or_default(), markdown::path_check(&path));
                         Update { browser, agent: Some((start, path)), ..Update::default() }
                     }
                     Ok((c, Some(path))) => {
                         tracing::info!("browser: {} saved as markdown ({} words)", super::log_safe(&browser), c.words);
+                        let path_str = path.to_string_lossy().into_owned();
+                        if let Some(tx) = pending_reply {
+                            let _ = tx.send(json!({ "browser": browser, "scope": scope.name(), "to": to.name(), "path": path_str, "words": c.words, "truncated": c.truncated }));
+                        }
                         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         let note = format!("{name} · {}", markdown::copied_note(&c));
-                        let open_doc = (to == Target::Doc).then(|| path.to_string_lossy().into_owned());
+                        let open_doc = (to == Target::Doc).then_some(path_str);
                         Update { browser, notice: Some(("Saved to clips".to_owned(), note, false)), open_doc, ..Update::default() }
                     }
                     Err(e) => {
                         tracing::warn!("browser: {} markdown failed: {}", super::log_safe(&browser), super::log_escaped(&e));
+                        if let Some(tx) = pending_reply {
+                            let _ = tx.send(json!({ "error": e }));
+                        }
                         let title = if to == Target::Copy { "Couldn't copy as markdown" } else { "Couldn't save as markdown" };
                         Update { browser, notice: Some((title.to_owned(), e, true)), ..Update::default() }
                     }
@@ -322,6 +414,11 @@ impl Browsers {
             view::remove(id);
             super::element::forget(id);
             self.pending_zoom.remove(id);
+            if let Some(job) = self.markdown_to.remove(id)
+                && let Some(tx) = job.pending_reply
+            {
+                let _ = tx.send(json!({ "error": "browser closed before markdown finished" }));
+            }
             if self.session_state.browsers.remove(id).is_some() {
                 self.session_saver.mark_dirty();
             }
@@ -431,19 +528,7 @@ impl Browsers {
             }
             "browser.print" => engine::print(browser).map(|()| json!({ "browser": browser })),
             // The answer comes later as `Event::Markdown`: the clipboard and a toast.
-            "browser.markdown" => {
-                let scope = super::markdown::Scope::from_args(args)?;
-                let to = super::markdown::Target::from_args(args)?;
-                let start = if to == super::markdown::Target::Agent { Some(super::markdown::agent_command(args)?) } else { None };
-                let quiet = super::quiet_arg(name, args)?;
-                // A second request before the first answers would take the first one's page.
-                if self.markdown_to.get(browser).is_some_and(|(_, _, _, at)| at.elapsed() < MARKDOWN_WAIT) {
-                    return Err(format!("browser {browser} is still converting its page to markdown"));
-                }
-                engine::markdown(browser, scope)?;
-                self.markdown_to.insert(browser.to_owned(), (to, start, quiet, std::time::Instant::now()));
-                Ok(json!({ "browser": browser, "scope": scope.name(), "to": to.name(), "started": true }))
-            }
+            "browser.markdown" => self.markdown_with_reply(browser, args, &mut None),
             other => Err(format!("{other} is not a browser command")),
         }
     }
