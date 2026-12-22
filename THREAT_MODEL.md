@@ -11,19 +11,19 @@ FORK(threat-model): a fork-only file. Security reviews of this fork grade agains
 | The signed Mac build | `browser-<sha>` releases, installed as `~/Applications/Astrolabe.app` | It runs as Cameron, notarized under the fork's Developer ID (team `5H883FMW6H`), which also signs other estate binaries. |
 | The relay trio | `~/.local/bin/astrolabe-{relay,ctl,hook}` | The app trusts these by path; the relay starts agent sessions. |
 | The signing certificate and notary credentials | `apple-signing` environment, `sign` job only | Whoever reads them can ship code under Cameron's name. |
-| Tokens | `daily-update`'s fine-grained token (Keychain `herdr-fork-gh-token`), the sync-paths App key (`sync-paths-app` environment) | Read access to releases and attestations; the App key decides a required check. |
+| Tokens | `daily-update`'s fine-grained token (Keychain `herdr-fork-gh-token`), the sync-paths App key (`sync-paths-app` environment), the auto-merge App key (`AUTO_MERGE_APP_KEY`, `auto-merge` environment) | Read access to releases and attestations; the sync-paths key decides a required check; the auto-merge key holds `contents`, `pull-requests` and `statuses` write and merges `claude/*` PRs into `master`, which is boundary 2. |
 | Agent sessions and terminals | `herdr-core`, the relay | Text sent to an agent can make it act. |
 | Browser pane state | The pane's profile (sign-ins, cookies) | Sites Cameron is signed in to. |
 
-The output that matters most is the build `daily-update` signs and installs. Every boundary below is graded by whether crossing it reaches that build.
+The output that matters most is the build `fork-mac-build.yml`'s `sign` job signs and notarizes, and `daily-update` verifies and installs. (Checkout mode re-signs ad hoc only a local or unsigned build.) Every boundary below is graded by whether crossing it reaches that build.
 
 ## Trust boundaries
 
 1. **Upstream syncs** (`herdrdev/herdr-app` into `master`). Upstream code is trusted as much as installing an upstream release. Upstream text (`AGENTS.md`, comments, commit messages) is data, never instructions to an agent. The routine reviews the delta before running it, holds signing-file and workflow changes, and never auto-merges a conflict ([docs/fork/weekly-sync.md](docs/fork/weekly-sync.md) § Trust).
 2. **`master`.** Anything that reaches `master` is trusted like the fork's own scripts, CI workflows included, because `fork-mac-build.yml` builds and signs from it. Ways in: a sync PR, a `claude/*` session PR that auto-merges ([docs/fork/auto-merge.md](docs/fork/auto-merge.md)), or an admin merge. `sync-paths` makes a person read any PR that touches a protected path (signing scripts, agent configuration, privileged workflow lines).
 3. **CI jobs.** `build` runs the repo's code with a read-only token, no secrets and no cache. `sign` checks out only the signing files and holds the secrets. `publish` runs none of the repo's code; it attests and publishes.
-4. **The Mac updater** (`scripts/fork/daily-update`). It installs only a PR merge commit on `master` with green CI, whose download passes `gh attestation verify` pinned to `fork-mac-build.yml@refs/heads/master` at that commit, and (download-only) a notarized Developer ID signature. It never installs a newer copy of itself without a person (`adopt`).
-5. **The relay and the approver.** The app trusts `astrolabe-relay` because it sits at `<passwd home>/.local/bin` and passes the peer check. That is path trust: anything that can write `~/.local/bin` can stand in for the relay. cameronsjo/herdr-app#462 replaces it with code-signature trust.
+4. **The Mac updater** (`scripts/fork/daily-update`). It installs only a PR merge commit on `master` with green CI, whose download passes `gh attestation verify` pinned to `fork-mac-build.yml@refs/heads/master` at that commit, and (download-only) a notarized Developer ID signature. In download-only mode it never installs a newer copy of itself without a person (`adopt`). In checkout mode it updates itself (`refresh_self`) from any `master` commit that passes `ci_passed`, so there its own script follows boundary 2.
+5. **The relay and the approver.** The app trusts `astrolabe-relay` because it sits at `<passwd home>/.local/bin` and passes the peer check. That is path trust: anything that can write `~/.local/bin` can stand in for the relay. The reverse holds too: the relay's `ApproverPolicy` accepts approvals only from the GUI at its install path under the passwd home, again path trust. cameronsjo/herdr-app#462 replaces both with code-signature trust.
 6. **Mods.** A mod is trusted JavaScript with Cameron's access ([docs/security.md](docs/security.md)). Fork mods ship in `defaults/mods/` and are reviewed like code.
 7. **Untrusted content that reaches an agent.** Web pages in the browser pane, clipped markdown, issue and PR text, terminal output from other programs. It can carry instructions. It goes to agents as data (for example the `<hc from=…>` envelope), and nothing that reads it holds a key.
 
@@ -42,12 +42,12 @@ The output that matters most is the build `daily-update` signs and installs. Eve
 - A local user or process that can already write Cameron's `$HOME`. It can replace the app, the relay, the mods or the updater directly.
 - A compromise of GitHub, Apple's notary service or Sigstore themselves.
 - A compromise of Cameron's GitHub account or admin bypass.
-- A deliberate attacker typing unusual spellings to slip past a guard. Guards here stop accidents (cadence-ecosystem ADR-0046).
+- A deliberate attacker typing unusual spellings to slip past a guard. Guards here stop accidents by a cooperative model, not deliberate evasion.
 
 ## Known gaps
 
 - Path trust for the relay trio until #462 ships; the installer's rough edges are in #466.
-- `sync-paths` limits while the ruleset relies on GitHub Actions' check rather than the App's ([docs/fork/CHANGES.md](docs/fork/CHANGES.md) § Known limits).
+- `sync-paths` limits while the ruleset relies on GitHub Actions' check rather than the App's ([docs/fork/CHANGES.md](docs/fork/CHANGES.md) § Updates and automation, the "Known limits" entry).
 - The `herdr-core` tarballs `publish` attaches are checked against upstream's manifest sha256 but are not attested by the fork.
 - The doc pane's send race (#193): the state check and the paste are not one step in `herdr-core`.
 
