@@ -395,6 +395,10 @@ app ls >"$out/ls.json" 2>&1 || true
 # Last: on the main layout (no Asks panel) the Needs you pane lists the review items as cards.
 setup layout.switch '{"name":"main"}'
 step review-items-main astrolabe-needs-you.open
+# FORK(astrolabe-doc): the plan opened from its card: the strip and the answer foot, a note typed and
+# added, then Approve with it. The answer must be on disk, with the note in it.
+plan_props() { printf '{"file":"%s","untrusted":true,"review_dir":"%s","review_id":"%s"}' "$1" "$2" "$3"; }
+step plan-review tab.new "{\"name\":\"plan\",\"mod\":\"astrolabe-doc\",\"props\":$(plan_props "$beta/plan.md" "$review" retry-plan)}"
 app status >"$out/status.json" 2>&1 || true
 
 echo "ui-smoke: $n steps, $failed with problems; shots in $out"

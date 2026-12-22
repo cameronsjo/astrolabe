@@ -42,7 +42,7 @@ Each item is one folder inside it, named by the item's `id`. The app follows the
 
 Numbers are written as integers (`1`, never `1.0`), below 2^64. Hidden characters are controls, format and bidi marks, line separators, fillers and blanks (U+115F, U+1160, U+2800, U+3164, U+FFA0), variation selectors and tag characters: the list is `hidden` in `src/fork/review.rs`. It is a blocklist of the common invisible characters, not every one Unicode has.
 
-The kind decides the pane and its buttons. Everything the pane shows comes from `file` (a plan's markdown, a slate's `slate.json`). `reviewFile` returns the text and the hash of the same bytes, from one read, and the app takes an answer only while that hash equals `sha`. Markdown from an item is drawn with images and raw HTML off, so nothing outside those bytes is fetched. The Doc pane, which v1 opens items in, reads the file itself (see In Needs you).
+The kind decides the pane and its buttons. Everything the pane shows comes from `file` (a plan's markdown, a slate's `slate.json`). `reviewFile` returns the text and the hash of the same bytes, from one read, and the app takes an answer only while that hash equals `sha`. Markdown from an item is drawn with images and raw HTML off, so nothing outside those bytes is fetched. The Doc pane reads an item with `reviewFile` too, once, and answers with that hash (see In the Doc pane).
 
 A folder is raised once: `item.json` is never rewritten. To ask again, the session writes a new folder with a new `id` and removes the old one.
 
@@ -91,12 +91,22 @@ Mods read a folder with `reviewItems(dir, waiting)`, draw an item's file with `r
 On the astrolabe layout, the Asks panel (titled Needs you) lists review items with everything else that waits on the person. The background `astrolabe-needs-you` copy reads every folder a terminal's `review_dir` label names, every 4 s, and publishes up to 64 rows, waiting ones first, as shared `astrolabe.reviews` (`defaults/mods/astrolabe-needs-you/reviews.js`). It reads only labels on this computer's terminals, at most 16 folders. A folder whose terminal is no longer live is read with `waiting` false, so its items show as ended. When two live terminals name one folder, its items name no agent.
 
 - The panel's tabs are the three questions: All, Approval, Taste, Hands. Every row answers one: a review item by its `ask`, a permission prompt is Approval, a question is Taste, a staged script, a sign-in and an error are Hands, a PR and held launches are Approval. What can time out unseen lists under every tab: the relay's approvals and forms, and a blocking review item.
-- A `blocking` item that is `open` is a card above the list. Its verb opens `file` in the Doc pane beside the session's agent, drawn with images, diagrams and raw HTML off (props `untrusted: true`). The Doc pane reads the file itself, apart from the hash. A plan's card also has Approve, a fast path: it reads the file once more and answers `{ "choice": "approve" }` bound to that hash, so a file that changed since it was raised is refused. The person approves by the title; notes and feedback go from the Doc pane.
+- A `blocking` item that is `open` is a card above the list. Its verb opens `file` in the Doc pane beside the session's agent, drawn with images, diagrams and raw HTML off (props `untrusted: true`, `review_dir`, `review_id`). A plan's card also has Approve, a fast path: it reads the file once more and answers `{ "choice": "approve" }` bound to that hash, so a file that changed since it was raised is refused. The person approves by the title; notes and feedback go from the Doc pane.
 - Other open items are rows. A handoff's verb is Resume (`{ "choice": "resume" }`). A slate opens in the Decisions pane, on the item (props `review_dir`, `review_id`): it reads `slate.json` with `reviewFile`, Send answers `{ "choice": "answer", "slate": ... }` bound to the hash it drew, and Close without sending closes the item as `dismissed`. Closing that pane, or a slate it can't show, leaves the item open. Every other kind opens its file in the Doc pane.
 - Under "Changed since you looked": `answered` and `delivered` rows say Sent (a delivered one for 5 minutes after this app first saw it, again after a restart), `superseded` says Changed and opens the new version, `expired`, `orphaned` and `stuck` say why. Clear writes `closed.json`; it isn't offered on Sent or `stuck` rows (an answer file is already there).
 - A row this panel just answered shows as Sent, and one it cleared is gone, until the next read says so.
 - Open items count once, in the same count as the Dock badge and the sidebar's Needs you row.
 - On a layout without the Asks panel (the main layout), the agents mod's Needs you pane and panel list the open items as a Review items group above the approvals (`reviewGroup` in `defaults/mods/agents/fork.js`), read back from `astrolabe.reviews` and checked again with the same rules the count uses. Review opens `file` in the Doc pane, untrusted, with props `review_dir` and `review_id` naming the item (a slate opens in the Decisions pane, as above); Jump to terminal focuses the session. This pane writes no answer.
+
+## In the Doc pane
+
+With props `review_dir` and `review_id`, the Doc pane (`defaults/mods/astrolabe-doc/review.js`) answers the item in the tab that shows its `file`. Links open in other tabs, as plain untrusted docs.
+
+- A strip under the tabs says where the item stands, read with `reviewItems` every 4 s. A folder that is gone shows as no longer waiting.
+- The text is read once with `reviewFile` and then holds still, in Read only. If the file changes, the item is `superseded` and can't be answered. A text too long to show whole can't be answered either.
+- Notes collect in the foot. Each one is on the highlighted words, or on the whole text; Enter adds one and sends nothing. A note still in the box when a button is pressed goes too. Unsent notes are kept, by item and hash, until they are sent.
+- Approve sends `approve`, or `approve_notes` with the notes. Send feedback sends `feedback` with them. On a plan with no notes that button reads Keep planning. A handoff has Resume only.
+- An answer carries at most 50 notes of 2000 characters. Past that the pane says so and sends nothing.
 
 ## Changing the contract
 

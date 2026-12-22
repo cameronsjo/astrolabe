@@ -8,22 +8,43 @@ export const QUOTE_MAX = 400;
 export const NOTE_MAX = 2000;
 export const NOTES_MAX = 50;
 
-// The strip under the tabs, by the item's state (docs/fork/review-items.md § States). `level`
-// picks the color: wait (gold), sent (green), ended (red). Null: no strip.
-export function reviewStrip(state, { minutes = 0, version = 1, changes = 0, notes = 0 } = {}) {
-  const ago = !Number.isFinite(minutes) || minutes < 1 ? "just now" : `${Math.round(minutes)} min`;
+// The review item this pane shows, from its props: { dir, id }, or null when it was opened on a
+// plain doc or the props aren't an item's (the rules of decisions/slate.js reviewItemOf).
+const REVIEW_ID = /^[a-z0-9-]{1,64}$/;
+export function reviewItemOf(p) {
+  const dir = p?.review_dir, id = p?.review_id;
+  if (typeof dir !== "string" || !dir.startsWith("/") || /^\/[\\/]/.test(dir) || dir.length > 4096 || dir.split(/[\\/]/).includes("..")) return null;
+  if (typeof id !== "string" || !REVIEW_ID.test(id)) return null;
+  return { dir, id };
+}
+
+// Whether a live terminal on this computer still names the item's folder (its `review_dir`
+// label): only then does an answer reach anyone. As astrolabe-needs-you's reviewDirs.
+export function isWaiting(list, dir) {
+  return (Array.isArray(list) ? list : []).some((x) => x?.state === "live" && typeof x.address === "string" && !x.address.includes("/") && x.labels?.review_dir === dir);
+}
+
+// How long ago, for the strip.
+const waited = (m) => !Number.isFinite(m) || m < 1 ? "just now" : m < 60 ? `${Math.floor(m)} min` : m < 2880 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 1440)} d`;
+
+// The strip under the tabs, by the item's state (docs/fork/review-items.md § States; "gone": its
+// folder is no longer there). `level` picks the color: wait (gold), sent (green), ended (gray).
+// Null: no strip. `choice` is what this pane sent, when it was this pane.
+export function reviewStrip(state, { minutes = 0, version = 1, changes = 0, notes = 0, choice = null } = {}) {
+  const many = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const sent = { approve: "Approved", feedback: "Feedback sent", resume: "Resumed" }[choice] ?? "Answered";
   switch (state) {
-    case "open":
-      return version > 1
-        ? { level: "sent", title: `Revised plan · v${version}`, detail: changes ? `${changes} change${changes === 1 ? "" : "s"} since you read v${version - 1} · Claude is waiting` : "Claude is waiting" }
-        : { level: "wait", title: "Claude is waiting", detail: `for your answer · ${ago}` };
-    case "answered": return { level: "sent", title: notes ? `Sent · with ${notes} note${notes === 1 ? "" : "s"}` : "Sent", detail: "Claude hasn't taken it yet" };
-    case "delivered": return { level: "sent", title: "Claude took your answer", detail: null };
-    case "superseded": return { level: "wait", title: "This plan changed while you read", detail: "Answers are off. Show the new version to answer it." };
+    case "open": return version > 1
+      ? { level: "wait", title: `Revised plan · v${version}`, detail: changes ? `${many(changes, "change")} since you read v${version - 1}` : `Waiting for your answer · ${waited(minutes)}` }
+      : { level: "wait", title: "Waiting for your answer", detail: waited(minutes) };
+    case "answered": return { level: "sent", title: notes ? `${sent} · ${many(notes, "note")}` : sent, detail: "Claude hasn't picked it up yet." };
+    case "delivered": return { level: "sent", title: notes ? `${sent} · ${many(notes, "note")}` : sent, detail: "Claude has it." };
+    case "superseded": return { level: "wait", title: "The file changed", detail: "You are reading the older text, so it can't be answered. Claude has to raise it again." };
     case "orphaned": return { level: "ended", title: "Claude's session ended", detail: "Nothing can be sent." };
-    case "expired": return { level: "ended", title: "Claude stopped waiting", detail: "To act, ask Claude in its terminal." };
-    case "closed": return { level: "ended", title: "Cleared", detail: null };
-    case "stuck": return { level: "ended", title: "This plan can't take an answer", detail: "Claude has to raise it again." };
+    case "expired": return { level: "ended", title: "Claude stopped waiting", detail: "To act on it, ask Claude in its terminal." };
+    case "closed": return { level: "ended", title: "Cleared from Needs you", detail: null };
+    case "gone": return { level: "ended", title: "No longer waiting", detail: "Claude took it back or raised a new one." };
+    case "stuck": case "refused": return { level: "ended", title: "This can't take an answer", detail: "Claude has to raise it again." };
     default: return null;
   }
 }
