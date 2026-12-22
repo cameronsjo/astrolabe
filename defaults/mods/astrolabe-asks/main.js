@@ -24,7 +24,7 @@ import { View, div } from "gpui-kit";
 import { approvalCard } from "herdr-native";
 import { v_flex, h_flex, InputState, Input, ScrollHandle, TextView } from "gpui-base";
 import { agents, askAnswer, askAnswerReady, checking, closeOverlay, exec, layout, nextCommand, notify, openOverlay, panes, props, reviewAnswer, reviewFile, run, settings, setShared, shared, spaces, theme, window } from "herdr";
-import { FIRST_ROWS, chipsShown, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine, ageLabel, agentName, askView, askLink, typedAnswer, answerHint, answerResult, clean, reviewRows, openReviews, changedReviews, alwaysListed, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
+import { FIRST_ROWS, chipsShown, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine, ageLabel, agentName, askView, askLinkConfirm, typedAnswer, answerHint, answerResult, clean, reviewRows, openReviews, changedReviews, alwaysListed, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 import { TEXT, RADIUS, rise, riseSoon, lift, sink, liftText, brighten, dimMore } from "./tokens.js";
 
@@ -710,7 +710,21 @@ export default class Asks extends View {
         .when(!docked && Array.from(r.title).length > 60, (el) => el.child(div().font_medium().whitespace_normal().child(r.title)))
         .when(Boolean(v.steps), (el) => el.child(div().id("ask-steps").min_w(0).text_color(t.muted)
           .child(TextView.markdown(`ask-md-${v.id}`, v.steps).raw_html(false).selectable(true)
-            .on_link_click((url) => { const l = askLink({ url }); if (l) run("browser.open", { url: l.url, place: "tab" }); }))))
+            .on_link_click((url, cx) => { if (this.asking !== a) return; a.pendingLink = askLinkConfirm(url); cx.notify(); }))))
+        .when(Boolean(a.pendingLink), (el) => el.child(h_flex().id("ask-link-confirm").px(8).py(4).gap(8).items_center().rounded(RADIUS.control).bg(t.background)
+          .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.muted).child(a.pendingLink.prompt))
+          .child(this.button(t, "ask-link-open", "Open", (_e, cx) => {
+            if (this.asking !== a || !a.pendingLink) return;
+            const target = a.pendingLink;
+            a.pendingLink = null;
+            cx.notify();
+            run("browser.open", { url: target.url, place: "tab" });
+          }))
+          .child(this.quietButton(t, "ask-link-cancel", "Cancel", (_e, cx) => {
+            if (this.asking !== a) return;
+            a.pendingLink = null;
+            cx.notify();
+          }))))
         .when(v.links.length > 0, (el) => el.child(h_flex().gap(8).flex_wrap().children(v.links.map((l, i) =>
           this.quietButton(t, `ask-link-${i}`, l.label && l.label !== l.host ? `${l.label} · ${l.host}` : l.host, () => run("browser.open", { url: l.url, place: "tab" }))))))
         .child(this.answerEl(t, r, a, v));
@@ -752,7 +766,7 @@ export default class Asks extends View {
     this.drafts ??= new Map();
     if (was) this.drafts.set(was.key, was.box.value());
     if (!r || (was?.key === r.key && !again)) { this.asking = null; cx.notify(); return; }
-    const a = { key: r.key, view: null, why: null, busy: false, said: null,
+    const a = { key: r.key, view: null, why: null, busy: false, said: null, pendingLink: null,
       box: InputState.new({ value: this.drafts.get(r.key) ?? "", placeholder: "Your answer" }) };
     a.box.on("submit", (_e, cx) => this.sendTyped(r, cx));
     this.asking = a;
