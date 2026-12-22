@@ -115,6 +115,9 @@ pub struct RelayState {
     /// How long `egress.sock` waits for a request line ([`EGRESS_REQUEST_DEADLINE`]; a test
     /// may shorten it).
     pub egress_request_deadline: Duration,
+    /// How long `operator.sock` waits for a request line ([`OPERATOR_REQUEST_DEADLINE`]; a
+    /// test may shorten it).
+    pub operator_request_deadline: Duration,
     /// Session grants the relay delivered, per child life. In memory only.
     pub network: NetworkLedger,
     /// The last snapshot handed to the `state.json` writer, countdowns zeroed. A write that
@@ -441,6 +444,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         egress_waiters: HashMap::new(),
         stopping: false,
         egress_request_deadline: EGRESS_REQUEST_DEADLINE,
+        operator_request_deadline: OPERATOR_REQUEST_DEADLINE,
         blocked_pids,
         shutdown_tx: Some(shutdown_tx),
         last_activity: Instant::now(),
@@ -2132,6 +2136,11 @@ impl EgressPeer {
 /// connection that sends nothing is closed rather than held while pids move on.
 pub const EGRESS_REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 
+/// How long `operator.sock` waits for a request line. The app and `astrolabe-ctl` write it
+/// on connect; an idle same-user connection is closed rather than held with up to
+/// [`REQUEST_LINE_MAX`] bytes buffered.
+pub const OPERATOR_REQUEST_DEADLINE: Duration = Duration::from_secs(10);
+
 /// The session life an egress ask belongs to, decided under the state lock: the connecting
 /// pid must be exactly an un-exited Pi child of this relay (`attribute_peer`), and the
 /// exact process that connected (its audit token) must still exist. An un-exited child's
@@ -2714,7 +2723,20 @@ pub async fn handle_operator_conn(stream: UnixStream, state: SharedRelay) -> std
     let identity = peer_auth::peer_identity(&stream);
 
     let (read_half, mut write_half) = stream.into_split();
-    let mut resp = match read_request_line(BufReader::new(read_half), REQUEST_LINE_MAX).await? {
+    let deadline = lock(&state).operator_request_deadline;
+    let read = tokio::time::timeout(
+        deadline,
+        read_request_line(BufReader::new(read_half), REQUEST_LINE_MAX),
+    )
+    .await;
+    let Ok(read) = read else {
+        eprintln!(
+            "[astrolabe-relay] operator request line not sent within {} ms; closing. PeerPid: {peer}",
+            deadline.as_millis()
+        );
+        return Ok(());
+    };
+    let mut resp = match read? {
         RequestLine::Closed => return Ok(()),
         RequestLine::TooLong => {
             crate::relay_log!(
