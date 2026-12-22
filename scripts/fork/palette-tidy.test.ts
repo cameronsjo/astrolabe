@@ -204,7 +204,37 @@ test("words match where they start: rate finds cost and limits, not Quit", () =>
   expect(titles(loose)).toContain("New tab");
   expect(titles(open("qzxj"))).toEqual([]);
   expect(textOf(open("qzxj").render())).toContain('Nothing matches "qzxj".');
-  expect(titles(open("…"))).toBeInstanceOf(Array);
+  expect(titles(open("chat alpha"))).toEqual(["alpha"]);
+});
+
+test("a row never shows one start and runs another: records that differ stay apart", () => {
+  // The same name twice, which projects.json refuses but another writer of the shared list could publish.
+  sharedState["astrolabe.projects"].projects = [project("alpha", { harness: "codex", mode: "read-only", model: null }), project("alpha", { mode: "acceptEdits", folder: "~/old/alpha" })];
+  const rows = tidy.projects(fork.entries([], "", []));
+  expect(rows.map((e: any) => [e.title, e.meta])).toEqual([
+    ["alpha", "Codex · read-only · ~/src/alpha"],
+    ["alpha", "Claude Code · accepts edits · opus · ~/old/alpha"],
+  ]);
+  expect(rows.map((e: any) => [e.chat.args.harness, e.chat.args.folder, e.chat.args.permission_mode])).toEqual([["codex", "~/src/alpha", "read-only"], ["claude-code", "~/old/alpha", "acceptEdits"]]);
+});
+
+test("a mod's row can't pose as a session or as this agent's", () => {
+  const mod = (group: string) => ({ name: "tab.close", args: { id: "t2" }, group, title: "build", words: "", modArgs: [], id: `x:${group}` });
+  for (const group of ["Sessions", "This agent"]) {
+    expect(tidy.arrange([mod(group)])[0]).toMatchObject({ sub: "Mods", cat: "agents", icon: expect.any(String) });
+    const typed = tidy.rows({ query: "build", recent: [], cat: null }, [mod(group)], () => null);
+    expect(typed.map((r: any) => [r.head, r.tag])).toEqual([["Commands", "Mods"]]);
+    expect(tidy.rows({ query: "", recent: [], cat: null }, [mod(group)], () => null).map((r: any) => r.head)).not.toContain("This agent");
+  }
+});
+
+test("a direction in Recent isn't listed again in its category", () => {
+  const right = 'pane.split:{"direction":"right"}';
+  const view = open("", [right]);
+  expect(titles(view)[0]).toBe("Split right");
+  view.cat = "tabs";
+  expect(titles(view)).toContain("Split pane…");
+  expect(titles(view)).not.toContain("Split right");
 });
 
 test("a session matched only by its words comes after the commands", () => {
@@ -230,7 +260,7 @@ test("plain names: each named command exists, duplicates go, and nothing needs a
 
 test("a mod's own palette entry keeps its title, even for a command the palette renames", () => {
   const theirs = { name: "app.quit", args: {}, group: "Mod", title: "Mine", words: "", modArgs: [], id: "app.quit:{}" };
-  expect(tidy.arrange([theirs])[0]).toMatchObject({ title: "Mine", sub: "Tools", cat: "agents" });
+  expect(tidy.arrange([theirs])[0]).toMatchObject({ title: "Mine", sub: "Mods", cat: "agents" });
   const custom = { name: "x.y", args: {}, group: "My group", title: "Do it", words: "", modArgs: undefined, id: "x.y:{}" };
   expect(tidy.arrange([custom])[0]).toMatchObject({ sub: "My group", cat: "agents" });
   // An inherited name is not a group.

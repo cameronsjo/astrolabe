@@ -1455,7 +1455,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   A sandboxed agent needs write access to that folder only, never the app home above it.
 - The palette (`app.palette`) also lists mods' own commands: a mod names them in its
   `mod.json`, `"commands": [{"command": "my-mod.refresh", "title": "Refresh my board", "words": "reload"}]`,
-  only `<its folder>.<command>`, and they show under "Mods", or in "Agents and tools" on the `astrolabe` layout (read when the palette opens).
+  only `<its folder>.<command>`, and they show under "Mods", inside "Agents and tools" on the `astrolabe` layout (read when the palette opens).
   As with a `keys.json` binding, the mod must be loaded (shown, or a background mod) to run one.
   "Split pane…", "Focus pane…" and "Swap pane…" are one row each until you type; choosing
   one asks for the direction (an arrow key).

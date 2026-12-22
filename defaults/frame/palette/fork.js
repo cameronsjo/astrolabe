@@ -58,6 +58,13 @@ export function projectGrant(p) {
 // bind them: any mod can write the published list and aim FNV-1a at a real grant.
 export const projectShown = (p) => `=${encodeURIComponent(JSON.stringify([p?.harness ?? null, p?.mode ?? null, p?.model ?? null, p?.folder ?? null]))}`;
 
+// FORK(palette-tidy): what tidy.js draws and joins a record's starts by. `key` holds every field
+// that decides what starts, so a terminal start and a chat start join only when they agree.
+const projectOf = (p, name, meta) => ({
+  key: JSON.stringify([name, p.harness ?? null, p.mode ?? null, p.model ?? null, p.folder ?? null, p.machine ?? null]),
+  name, folder: text(p.folder, 80), meta: meta.filter(Boolean).join(" · "),
+});
+
 // FORK(astrolabe-session): harnesses and safe Claude Code permission modes that
 // support one-step Chat starts via `session.start` (local machine only; never
 // bypassPermissions or dontAsk).
@@ -87,7 +94,7 @@ export function projectStarts(data, layoutName) {
     const where = folder && last !== name ? ` (${folder})` : "";
     const command = `astrolabe-projects.start:${name}:${p.grant}:${projectShown(p)}`;
     // What tidy.js draws on the row: the fields the digest binds, harness and mode first.
-    const project = { name, meta: [harness, mode, model, last !== name ? folder : null].filter(Boolean).join(" · ") };
+    const project = projectOf(p, name, [harness, mode, model, last !== name ? folder : null]);
     out.push({
       name: command, args: {}, group: "Projects", project,
       title: `Start ${harness} in ${name}${where} · ${mode}${model ? ` · ${model}` : ""}`,
@@ -397,7 +404,7 @@ function extraChatStartRows(data, layoutName) {
         name: "session.start",
         args,
         group: "Chat",
-        project: { name, meta: ["Codex", PROJECT_WORDS.codex.modes[p.mode], model, last !== name ? folder : null].filter(Boolean).join(" · ") },
+        project: projectOf(p, name, ["Codex", PROJECT_WORDS.codex.modes[p.mode], model, last !== name ? folder : null]),
         title: `Start Codex in ${name}${where} (Chat) · ${PROJECT_WORDS.codex.modes[p.mode]}${model ? ` · ${model}` : ""}`,
         words: `start chat codex ${name} ${p.mode} ${folder ?? ""}`,
         id: `session.start:${JSON.stringify(args)}`,
@@ -409,7 +416,7 @@ function extraChatStartRows(data, layoutName) {
         name: "session.start",
         args,
         group: "Chat",
-        project: { name, meta: [`ACP (${preset})`, last !== name ? folder : null].filter(Boolean).join(" · ") },
+        project: projectOf(p, name, [`ACP (${preset})`, last !== name ? folder : null]),
         title: `Start ACP (${preset}) in ${name}${where} (Chat)`,
         words: `start chat acp ${preset} ${name} ${folder ?? ""}`,
         id: `session.start:${JSON.stringify(args)}`,

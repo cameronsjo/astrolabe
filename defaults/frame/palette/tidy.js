@@ -45,7 +45,7 @@ export const CATEGORIES = [
 // here (a mod's own) joins "Agents and tools" under its own heading.
 const GROUPS = {
   Tab: ["tabs", ICONS.tabs], Pane: ["tabs", ICONS.pane], Space: ["tabs", ICONS.folder],
-  Agent: ["agents", ICONS.agents], Tools: ["agents", ICONS.tools],
+  Agent: ["agents", ICONS.agents], Tools: ["agents", ICONS.tools], Mods: ["agents", ICONS.tools],
   Browser: ["web", ICONS.web], Terminal: ["web", ICONS.terminal],
   Layout: ["look", ICONS.look], Theme: ["look", ICONS.look],
   App: ["app", ICONS.app], Window: ["app", ICONS.app],
@@ -104,6 +104,7 @@ const CHOICES = {
   "terminal.scroll": [["Scroll to the top", { to: "top" }, "history oldest"], ["Scroll to the bottom", { to: "bottom" }, "latest live"]],
 };
 
+const CAPTURE = 'mod.open:{"name":"astrolabe-capture"}';
 const RECAP = "astrolabe-asks.open:recap";
 const capital = (s) => s.replace(/^./u, (c) => c.toUpperCase());
 
@@ -111,16 +112,24 @@ const capital = (s) => s.replace(/^./u, (c) => c.toUpperCase());
 // `id`, `name` and `args` never change, so Recent and what runs stay the same.
 function dress(e, title, sub, more = "") {
   const [cat, icon] = Object.hasOwn(GROUPS, sub) ? GROUPS[sub] : ["agents", ICONS.tools];
-  const own = e.fork === "handoff" ? ICONS.hand : e.fork === "move" ? ICONS.move : e.name === "mod.open" && e.args?.name === "astrolabe-capture" ? ICONS.capture : icon;
+  const own = e.fork === "handoff" ? ICONS.hand : e.fork === "move" ? ICONS.move : e.id === CAPTURE ? ICONS.capture : icon;
   // The old title stays findable; the app's long descriptions don't, once a name says it.
   return { ...e, title, sub, cat, icon: own, words: `${title === e.title ? "" : e.title} ${more || e.words || ""}` };
+}
+
+// The group a row not named above belongs to. fork.js's own rows carry `fork`; a mod can
+// write any group text, so "Sessions" or "This agent" from one is just a mod's row.
+function groupOf(e) {
+  if (e.id === RECAP || e.id === CAPTURE) return "Tools";
+  if (e.fork) return "Agent";
+  return ["Mod", "Mods", "Sessions", "This agent"].includes(e.group) ? "Mods" : e.group;
 }
 
 export function arrange(all) {
   const ids = new Set(all.map((e) => e.id));
   const out = [];
   for (const e of all) {
-    if (e.project || e.group === "Sessions") continue; // drawn by projects() and sessions()
+    if (e.project || e.agent) continue; // drawn by projects() and sessions()
     // On this layout it opens the same panel as astrolabe-asks.open.
     if (e.id === "astrolabe-needs-you.open:{}" && ids.has("astrolabe-asks.open:{}")) continue;
     const bare = e.id === `${e.name}:{}`;
@@ -133,29 +142,35 @@ export function arrange(all) {
       out.push(dress(e, title ?? e.title, sub, more));
     } else if (e.name === "app.theme" && !theirs) out.push(dress(e, capital(e.title.replace(/^Theme: /, "")), "Theme", "theme colors look"));
     else if (e.name === "layout.switch" && e.args?.name && !theirs) out.push(dress(e, e.title.replace(/^Layout: /, ""), "Layout", `layout ${e.words}`));
-    else out.push(dress(e, e.title, e.id === RECAP || e.group === "Mod" || e.group === "Mods" ? "Tools" : e.group === "This agent" ? "Agent" : e.group));
+    else out.push(dress(e, e.title, groupOf(e)));
   }
   return out;
 }
 
 // One row per project: its terminal start, with its chat start on Cmd/Ctrl+Enter. A
-// project that only starts as a chat has just that.
+// project that only starts as a chat has just that. Two starts join only when every field
+// that decides what runs agrees (`project.key`), so the row shows what either key starts.
 export function projects(all) {
   const by = new Map();
   for (const e of all) {
     if (!e.project) continue;
-    const p = by.get(e.project.name) ?? {};
+    const p = by.get(e.project.key) ?? {};
     if (e.name === "session.start") p.chat ??= e;
     else p.start ??= e;
-    by.set(e.project.name, p);
+    by.set(e.project.key, p);
   }
-  return [...by].map(([name, { start, chat }]) => {
+  const list = [...by.values()];
+  return list.map(({ start, chat }) => {
     const e = start ?? chat;
-    return { ...e, title: name, meta: e.project.meta, chat: start ? chat ?? null : null, chatOnly: !start, cat: "projects", words: `${e.words} ${e.project.meta}` };
+    const { name, folder } = e.project;
+    // Two records of one name: say which folder, even when it ends in the name.
+    const twin = list.filter((x) => (x.start ?? x.chat).project.name === name).length > 1;
+    const meta = twin && folder && !e.project.meta.endsWith(folder) ? `${e.project.meta} · ${folder}` : e.project.meta;
+    return { ...e, title: name, meta, chat: start ? chat ?? null : null, chatOnly: !start, cat: "projects", words: `${e.words} ${chat?.words ?? ""} ${meta}` };
   });
 }
 
-const sessions = (all) => all.filter((e) => e.group === "Sessions").map((e) => ({ ...e, meta: e.agent?.meta ?? "" }));
+const sessions = (all) => all.filter((e) => e.agent).map((e) => ({ ...e, meta: e.agent?.meta ?? "" }));
 
 // ---- matching
 
@@ -194,16 +209,18 @@ const runs = (at) => at.reduce((out, i) => {
 
 // ---- the rows: [{ e, head, hits, tag }]
 
+// Where an entry, or a project's chat start, is in Recent; Infinity when it isn't.
+function recency(view, e) {
+  const at = [e.id, e.chat?.id].map((id) => view.recent.indexOf(id)).filter((i) => i >= 0);
+  return at.length ? Math.min(...at) : Infinity;
+}
+
 function home(view, all) {
   const list = arrange(all);
-  const recentAt = (e) => {
-    const at = [e.id, e.chat?.id].map((id) => view.recent.indexOf(id)).filter((i) => i >= 0);
-    return at.length ? Math.min(...at) : Infinity;
-  };
-  const mine = list.filter((e) => e.group === "This agent");
+  const mine = list.filter((e) => e.fork);
   const recent = view.recent.map((id) => list.find((e) => e.id === id && !mine.includes(e))).filter(Boolean).slice(0, RECENT_MAX);
   // The ones started last come first; the rest keep the projects file's order.
-  const starts = projects(all).map((e, i) => ({ e, i, at: recentAt(e) })).sort((a, b) => (a.at === b.at ? a.i - b.i : a.at - b.at)).map((x) => x.e);
+  const starts = projects(all).map((e, i) => ({ e, i, at: recency(view, e) })).sort((a, b) => (a.at === b.at ? a.i - b.i : a.at - b.at)).map((x) => x.e);
   const browse = CATEGORIES.filter((c) => (c.cat === "projects" ? starts.length > PROJECTS_MAX : true)).map((c) => ({ ...c, id: `category:${c.cat}`, browse: true }));
   const under = (head) => (e) => ({ e, head });
   return [...recent.map(under("Recent")), ...mine.map(under("This agent")), ...starts.slice(0, PROJECTS_MAX).map(under("Start an agent in")), ...browse.map(under("Browse"))];
@@ -211,7 +228,9 @@ function home(view, all) {
 
 function category(all, cat) {
   if (cat === "projects") return projects(all).map((e) => ({ e, head: "Start an agent in" }));
-  const list = arrange(all).filter((e) => e.cat === cat);
+  // A direction kept for Recent ("Split right") is already in its family's row here.
+  const families = new Set(all.filter((e) => e.family).map((e) => e.name));
+  const list = arrange(all).filter((e) => e.cat === cat && (e.family || !families.has(e.name)));
   const order = Object.keys(GROUPS);
   const at = (e) => (order.indexOf(e.sub) + 1 || order.length + 1);
   // Groups stay together: the known ones in their order, then each mod's own as it came.
@@ -221,7 +240,7 @@ function category(all, cat) {
 
 function search(view, all, fuzzy) {
   const typed = wordsOf(view.query).map(([w]) => w);
-  const recentAt = (e) => (view.recent.indexOf(e.id) + 1 || 99);
+  const recentAt = (e) => Math.min(recency(view, e), 99);
   const pool = [...sessions(all), ...projects(all), ...arrange(all)].filter((e) => !view.cat || e.cat === view.cat);
   const tagOf = (e) => e.sub ?? "";
   let found = typed.length ? pool.map((e, i) => ({ e, i, ...match(typed, e) })).filter((r) => r.hits) : [];
@@ -236,7 +255,7 @@ function search(view, all, fuzzy) {
   const rank = (r) => r.tier + (r.e.fork ? 3 : 0);
   found.sort((a, b) => rank(a) - rank(b) || recentAt(a.e) - recentAt(b.e) || a.i - b.i);
   const section = (head, keep) => found.filter(keep).map((r) => ({ e: r.e, head, hits: r.hits, tag: tagOf(r.e) }));
-  const session = (r) => r.e.group === "Sessions";
+  const session = (r) => Boolean(r.e.agent);
   const project = (r) => Boolean(r.e.project);
   return [
     ...section("Sessions", (r) => session(r) && r.tier < 2),
@@ -369,8 +388,8 @@ export function render(view, list, keyLabel) {
         .active((s) => s.bg("#00000033"))
         .on_click((ev, cx) => choose(view, r, Boolean(ev?.modifiers?.platform || ev?.modifiers?.control), cx))
         .when(icons || Boolean(e.project), (el) => el.child(iconEl(t, e, colors)))
-        // With a meta the name keeps its width and the meta is cut; else the title is.
-        .child(div().when(Boolean(e.meta), (d) => d.flex_none().max_w(320)).when(!e.meta, (d) => d.flex_1()).min_w(0).overflow_hidden().child(titleEl(t, e.title, r.hits, lit)))
+        // A long name is cut before the meta's harness and mode are (240 of the row's 540 px).
+        .child(div().when(Boolean(e.meta), (d) => d.flex_none().max_w(240)).when(!e.meta, (d) => d.flex_1()).min_w(0).overflow_hidden().child(titleEl(t, e.title, r.hits, lit)))
         .when(Boolean(e.meta), (el) => el.child(h_flex().flex_1().min_w(0).justify_end().child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child(e.meta))))
         .when(Boolean(r.tag), (el) => el.child(side(r.tag)))
         .when(Boolean(key), (el) => el.child(side(key)))
