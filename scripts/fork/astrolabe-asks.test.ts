@@ -113,8 +113,8 @@ test("astrolabe-asks: what is blocking comes first, and what can wait folds into
   expect(keys(later)).toEqual([key(1008), key(7), key(4), key(5)]);
   expect(later[1].detail).toBe("when you have 10 minutes · 15 d");
   expect(R.countRows(raw, now)).toBe(5);
-  expect(R.laterLine(later)).toBe("4 more: 2 can wait, 2 are over 2 weeks old");
-  expect(R.laterLine(later.slice(0, 1))).toBe("1 more: 1 is over 2 weeks old");
+  expect(R.laterLine(later)).toBe("2 can wait, 2 are over 2 weeks old");
+  expect(R.laterLine(later.slice(0, 1))).toBe("1 is over 2 weeks old");
   // Two weeks to the minute still counts; a row with no time never folds for its age.
   expect(R.countRows([ask(1, "soon", 14)], now)).toBe(1);
   expect(R.countRows([{ ...ask(1, "soon", 1), at: "" }], now)).toBe(1);

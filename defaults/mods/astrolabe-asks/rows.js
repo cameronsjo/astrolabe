@@ -202,12 +202,12 @@ export function countRows(raw, now = Date.now()) {
   return blocking.length + yours.length;
 }
 
-// The folded line: "12 more: 9 can wait, 3 are over 2 weeks old".
+// The folded line: "9 can wait, 3 are over 2 weeks old".
 export function laterLine(later) {
   const list = Array.isArray(later) ? later : [];
   const wait = list.filter((r) => r?.canWait).length;
   const old = list.length - wait;
-  return `${list.length} more: ${[wait ? `${wait} can wait` : "", old ? `${old} ${old === 1 ? "is" : "are"} over 2 weeks old` : ""].filter(Boolean).join(", ")}`;
+  return [wait ? `${wait} can wait` : "", old ? `${old} ${old === 1 ? "is" : "are"} over 2 weeks old` : ""].filter(Boolean).join(", ");
 }
 
 // The verb on a row's button: the outcome the click leads to, never a bare "Open". Every row

@@ -60,7 +60,7 @@ fn what_can_wait_folds_into_one_line(cx: &mut TestAppContext) {
         {{ key: '00000000000000c2', kind: 'desk', tag: '18-old.sh', text: 'Old', at: new Date(Date.now() - 23 * 86400000).toISOString() }}] }}); {NO_RELAY}"
     );
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &setup, astrolabe_layout);
-    for want in ["nothing waiting", "asks-later", "2 more: 1 can wait, 1 is over 2 weeks old", "Show"] {
+    for want in ["nothing waiting", "asks-later", "1 can wait, 1 is over 2 weeks old", "Show"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     assert!(!tree.contains("Pick a color") && !tree.contains("old.sh"), "folded: {tree}");
