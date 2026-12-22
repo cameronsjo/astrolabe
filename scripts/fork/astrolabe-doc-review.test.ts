@@ -410,6 +410,20 @@ test("doc versions: a quote from Source with its marks still reads as there", as
   expect(next.review.fates.slice(0, 3)).toEqual(["still there", "still there", "still there"]);
 });
 
+test("doc versions: a long quote is cut between characters and still reads as there", async () => {
+  const disk = { text: null } as any;
+  const long = "z".repeat(59) + "\u{1F600}" + "y".repeat(939) + "\u{1F600}" + "x".repeat(50); // a pair at each cut
+  const p = await open({ text: `# Plan\n\n${long}\n\nEnd.\n`, disk });
+  p.type("x", long);
+  expect(words(p.foot())).toContain(`Note on “${"z".repeat(59)}\u{1F600}…”`);
+  p.review.add(p.cx);
+  await p.press("doc-review-back");
+  const { quote } = JSON.parse(disk.text).dirs[0].reads[0].notes[0];
+  expect([Array.from(quote).length, quote.endsWith("\u{1F600}"), quote.isWellFormed()]).toEqual([1000, true, true]);
+  const next = await open({ id: "plan-2", text: `# Plan\n\n${long}\n\nThe end.\n`, disk });
+  expect(next.review.fates).toEqual(["still there"]);
+});
+
 test("doc versions: a quote is found again past the markdown that doesn't draw", () => {
   const { noteFate } = plan;
   const text = "1. Wrap `write_state` in a **retry** loop.\n2. See [the log](https://x.test/a).\n";

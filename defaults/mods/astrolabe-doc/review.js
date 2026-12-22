@@ -7,7 +7,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { reviewItems, reviewFile, reviewAnswer, terminals, appHome, readTextFile, writeTextFile } from "herdr";
-import { answerFields, canAnswer, reviewStrip, isWaiting, visible, noteFates, foldSame, NOTES_MAX, NOTE_MAX } from "./plan.js";
+import { answerFields, canAnswer, reviewStrip, isWaiting, visible, cut, noteFates, foldSame, NOTES_MAX, NOTE_MAX } from "./plan.js";
 import { readFileOf, parseRead, withRead, readText, previousRead, compare, changeLines, newerPlan, TEXT_MAX } from "./versions.js";
 import { TEXT, RADIUS, STATE, brighten, liftText, sink, dim, dimMore } from "./tokens.js";
 
@@ -278,7 +278,7 @@ export class Review {
         this.state = "answered"; this.choice = choice; this.sent = notes.length; this.showing = false;
         // With the quotes' own line breaks, which say where a list or heading mark stood. A
         // long one is cut with no "…", so it still reads as there.
-        this.remember(cx, { choice, notes: notes.map(({ quote, text }) => (quote ? { quote: quote.slice(0, 1000), text } : { text })) });
+        this.remember(cx, { choice, notes: notes.map(({ quote, text }) => (quote ? { quote: cut(quote, 1000), text } : { text })) });
         for (const n of notes) this.dropped.add(noteKey(n));
         this.notes = []; this.pin = null; this.view.selection = null;
         if (this.input.value() === typed) this.input.set_value(""); // words typed while it was sent stay
@@ -405,7 +405,7 @@ export class Review {
     const back = this.view.button(t, "doc-review-back", n || !plan ? "Send feedback" : "Keep planning", false, ready && (n > 0 || plan), (cx) => this.answer("feedback", cx));
     return box([
       ...(this.notes.length ? [this.noteList(t, true)] : []),
-      h_flex().gap(4).items_center().child(say(quote ? `Note on “${quote.slice(0, 60)}${quote.length > 60 ? "…" : ""}”` : `Note on the whole ${plan ? "plan" : "document"} · select text to pin it`).id("doc-note-on").min_w(0).truncate())
+      h_flex().gap(4).items_center().child(say(quote ? `Note on “${cut(quote, 60)}${cut(quote, 60) === quote ? "" : "…"}”` : `Note on the whole ${plan ? "plan" : "document"} · select text to pin it`).id("doc-note-on").min_w(0).truncate())
         .when(Boolean(quote), (el) => el.child(div().id("doc-note-unpin").flex_none().px(4).rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.dim).cursor_pointer().tooltip("Note on the whole text instead")
           .hover(liftText(t)).active(sink).on_click((_e, cx) => this.unpin(cx)).child("✕"))),
       h_flex().h(36).pl(10).pr(4).gap(8).items_center().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.surface)

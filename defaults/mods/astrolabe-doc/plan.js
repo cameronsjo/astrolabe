@@ -131,8 +131,9 @@ export const canAnswer = (state) => state === "open";
 // so they don't go back to Claude as the person's words.
 const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
 export const visible = (s) => s.replace(/\r\n?/g, "\n").replace(HIDDEN, "");
-// Cut by characters, never inside a surrogate pair.
-const cut = (s, n) => { const c = Array.from(s); return c.length > n ? c.slice(0, n).join("").trimEnd() : s; };
+// Cut by characters, never inside a surrogate pair: the app can't draw half of one. Only as much
+// of `s` is split up as n characters can take.
+export const cut = (s, n) => { const c = Array.from(s.slice(0, 2 * n + 2)); return c.length > n ? c.slice(0, n).join("").trimEnd() : s; };
 // The app refuses an answer over 64 KiB; notes stop short of that, leaving room for the stamp.
 export const ANSWER_BYTES = 60000;
 // UTF-8 bytes in a string, counted by hand: the app's script engine has no TextEncoder.
