@@ -163,6 +163,30 @@ impl Live {
         .unwrap();
         fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
 
+        let cwd_dir = if case.warm.is_some() {
+            // Warm-pool tests pre-register the session, so respawn re-checks `check_folder`
+            // (a shared `/tmp` with mode 1777 fails its ancestor check).
+            // SAFETY: geteuid has no preconditions and cannot fail.
+            let euid = unsafe { libc::geteuid() };
+            let base = if astrolabe_relay::start_policy::check_private_dir(
+                &std::env::temp_dir(),
+                euid,
+            )
+            .is_ok()
+            {
+                std::env::temp_dir()
+            } else {
+                let b = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+                fs::set_permissions(&b, fs::Permissions::from_mode(0o700)).unwrap();
+                b
+            };
+            let p = base.join(format!("astro-cwd-{}-{}", std::process::id(), name));
+            let _ = fs::remove_dir_all(&p);
+            fs::create_dir_all(&p).unwrap();
+            p.canonicalize().unwrap()
+        } else {
+            dir.clone()
+        };
         let handles = relay::start(RelayConfig {
             state_dir: dir.clone(),
             port: 0,
@@ -173,8 +197,12 @@ impl Live {
                 claude: wrapper.clone(),
                 claude_config_dir: None,
             },
-            default_cwd: dir.clone(),
-            allowed_roots: Vec::new(),
+            default_cwd: cwd_dir.clone(),
+            allowed_roots: if case.warm.is_some() {
+                vec![cwd_dir.clone()]
+            } else {
+                Vec::new()
+            },
             spawn_approval_ticker: case.ticker,
             warm_pi_pool: case.warm.is_some(),
             bind_session_sock: false,
@@ -183,11 +211,11 @@ impl Live {
         let state = handles.state;
         if case.warm.is_some() {
             // A Terminal -> Rich UI handoff of a Pi session: the relay knows its session file.
-            let session_file = dir.join("session.jsonl");
+            let session_file = cwd_dir.join("session.jsonl");
             fs::write(&session_file, "{\"type\":\"session\",\"version\":3}\n").unwrap();
             state.lock().unwrap().sessions.register(TrackedSession {
                 session_file: Some(session_file),
-                ..TrackedSession::new(case.session_id, HarnessKind::Pi, dir.clone())
+                ..TrackedSession::new(case.session_id, HarnessKind::Pi, cwd_dir)
             });
             let st = Arc::clone(&state);
             wait_until(move || pool_warm_pid(&st).is_some()).await;

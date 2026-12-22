@@ -431,6 +431,15 @@ export function cacheUntil(terminal, now) {
   return ms - now <= 86400000 ? ms : null;
 }
 
+// Whether a finished row's prompt cache ran out: exactly when timeColumn draws the `❄`.
+export function cacheCold(a, when, now, all = []) {
+  if (a.status !== "done" && a.status !== "idle") return false;
+  const until = cacheUntil(byAddress(all).get(a.address), now);
+  if (until !== null) return until <= now;
+  const ttl = ttlFor(a.program?.key);
+  return ttl !== null && Boolean(when) && !cacheLeft(when, now, ttl);
+}
+
 // The row's time column. A finished row (done or idle) shows the time left on
 // its prompt cache instead of its age: `⏱ 42m`, green while warm, yellow (ansi3)
 // under 10 minutes, a dim `❄` once it ran out; a tooltip says which and where

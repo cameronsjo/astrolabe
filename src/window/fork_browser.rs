@@ -59,10 +59,13 @@ pub(super) struct ForkBrowser {
     /// Whether the Astrolabe review modal was open in this window at the
     /// last render: a change syncs the keyboard (`fork_astrolabe_layer`).
     modal_open: bool,
-    /// Person-profile browser whose inline `Cmd+F` find bar is currently open.
-    find_browser: Option<String>,
+    /// Inline `Cmd+F` browser find-bar state.
+    find_state: FindBarState,
     /// Shared GPUI input state for the inline `Cmd+F` browser find bar.
     find_input: Option<Entity<InputState>>,
+    /// Whether a debounced `session-state.json` flush timer is already queued.
+    #[cfg(all(target_os = "macos", feature = "browser-pane"))]
+    session_flush_scheduled: bool,
 }
 
 impl ForkBrowser {
@@ -81,10 +84,81 @@ impl ForkBrowser {
             taken_checked: None,
             prototype_edited: prototype_edited(),
             modal_open: false,
-            find_browser: None,
+            find_state: FindBarState::default(),
             find_input: None,
+            #[cfg(all(target_os = "macos", feature = "browser-pane"))]
+            session_flush_scheduled: false,
         }
     }
+}
+
+/// Action resolved from a keystroke pressed inside the inline `Cmd+F` find bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FindBarKey {
+    Dismiss,
+    Next,
+    Previous,
+    Ignore,
+}
+
+/// Classifies a keystroke pressed inside the inline `Cmd+F` browser find bar:
+/// - `Escape` dismisses the bar and restores focus
+/// - `Enter` / `Return` steps forward (`Next`)
+/// - `Shift+Enter` / `Shift+Return` steps backward (`Previous`)
+pub(super) fn classify_find_bar_key(key: &str, shift: bool) -> FindBarKey {
+    match key.to_ascii_lowercase().as_str() {
+        "escape" => FindBarKey::Dismiss,
+        "enter" | "return" if shift => FindBarKey::Previous,
+        "enter" | "return" => FindBarKey::Next,
+        _ => FindBarKey::Ignore,
+    }
+}
+
+/// Builds the JSON payload sent to `browser.find` for an inline find-bar query or step.
+pub(super) fn find_bar_command_args(query: &str, backwards: Option<bool>) -> Value {
+    if query.is_empty() {
+        return json!({ "clear": true });
+    }
+    match backwards {
+        Some(back) => json!({ "query": query, "backwards": back }),
+        None => json!({ "query": query }),
+    }
+}
+
+/// Pure focus-transition state for the inline `Cmd+F` browser find bar.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct FindBarState {
+    pub(super) active_browser: Option<String>,
+    pub(super) previous_focus_was_page: bool,
+}
+
+impl FindBarState {
+    pub(super) fn open(&mut self, browser: &str, was_page_focused: bool) {
+        if self.active_browser.as_deref() != Some(browser) {
+            self.previous_focus_was_page = was_page_focused;
+        }
+        self.active_browser = Some(browser.to_owned());
+    }
+
+    pub(super) fn dismiss(&mut self) -> (Option<String>, bool) {
+        let browser = self.active_browser.take();
+        let restore_page = std::mem::take(&mut self.previous_focus_was_page);
+        (browser, restore_page)
+    }
+
+    pub(super) fn is_open_for(&self, browser: &str) -> bool {
+        self.active_browser.as_deref() == Some(browser)
+    }
+}
+
+/// Whether dismissing the inline find bar should call `restore_focus`:
+/// - always when `find_input` itself holds focus;
+/// - also when the browser page originally held focus (`restore_page`), focus
+///   has not moved to another control, overlay, or pane (`!other_focused`), and
+///   the same browser pane is still active (`same_browser`), such as when
+///   dismissing from a find-bar button.
+pub(super) fn should_restore_find_focus(find_focused: bool, restore_page: bool, other_focused: bool, same_browser: bool) -> bool {
+    find_focused || (restore_page && !other_focused && same_browser)
 }
 
 /// Whether `browser.find` arguments represent an interactive find-bar open
@@ -423,6 +497,11 @@ impl AppWindow {
         // `shown_chrome()` by its fields, so `fork.browsers` can still be borrowed mutably.
         let shown = self.option_projection.as_ref().map_or(&self.chrome, |p| &p.tree);
         self.fork.browsers.reconcile(&self.model, shown, window, cx);
+        for (browser, url) in self.fork.browsers.take_restored_urls() {
+            self.save_browser_url(&browser, &url);
+        }
+        self.fork.browsers.flush_session_if_due(false);
+        let shown = self.option_projection.as_ref().map_or(&self.chrome, |p| &p.tree);
         crate::fork::astrolabe_session::reconcile_window(window.window_handle().window_id(), &self.model, shown);
         self.sync_browser_keys(window, cx);
     }
@@ -465,12 +544,12 @@ impl AppWindow {
         let control = control || self.overlays.iter().any(|o| o.focus.contains_focused(window, cx));
         // The inline person-profile find bar keeps keyboard focus while focused
         // so typing reaches the find field instead of the WKWebView below it.
-        if let Some(b) = self.fork.find_browser.as_deref()
+        if let Some(b) = self.fork.find_state.active_browser.as_deref()
             && self.fork.browsers.info(b, false).is_none()
         {
-            self.fork.find_browser = None;
+            self.fork.find_state.dismiss();
         }
-        let find_focused = self.fork.find_browser.is_some()
+        let find_focused = self.fork.find_state.active_browser.is_some()
             && self
                 .fork
                 .find_input
@@ -517,6 +596,18 @@ impl AppWindow {
     /// A page changed, took the keyboard or asked to close.
     fn browser_event(&mut self, event: crate::browser::Event, window: &mut Window, cx: &mut Context<Self>) {
         let u = self.fork.browsers.apply(event);
+        #[cfg(all(target_os = "macos", feature = "browser-pane"))]
+        if self.fork.browsers.needs_session_flush() && !self.fork.session_flush_scheduled {
+            self.fork.session_flush_scheduled = true;
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(crate::browser::persist::SAVE_DEBOUNCE).await;
+                let _ = this.update(cx, |this, _| {
+                    this.fork.session_flush_scheduled = false;
+                    this.fork.browsers.flush_session_if_due(true);
+                });
+            })
+            .detach();
+        }
         if u.clicked_herdr {
             // A click on Herdr: a layout block's page lets go (a pane's page
             // keeps it until the click moves the focused pane).
@@ -613,7 +704,8 @@ impl AppWindow {
         if self.fork.browsers.is_chromeless(browser) == Some(true) {
             return Err("browser find bar is disabled on chromeless panes".to_owned());
         }
-        let reopening = self.fork.find_browser.as_deref() != Some(browser);
+        let reopening = !self.fork.find_state.is_open_for(browser);
+        let was_page_focused = self.focused_browser().as_deref() == Some(browser);
         let input = if let Some(input) = self.fork.find_input.clone() {
             input
         } else {
@@ -621,12 +713,8 @@ impl AppWindow {
             cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
                     let query = input.read(cx).value().to_string();
-                    if let Some(b) = this.fork.find_browser.clone() {
-                        let args = if query.is_empty() {
-                            json!({ "clear": true })
-                        } else {
-                            json!({ "query": query })
-                        };
+                    if let Some(b) = this.fork.find_state.active_browser.clone() {
+                        let args = find_bar_command_args(&query, None);
                         let _ = this.fork.browsers.command("browser.find", &b, &args);
                     }
                 }
@@ -640,7 +728,7 @@ impl AppWindow {
             input
         };
         input.update(cx, |state, _| state.set_editor_style(browser_find_input_style()));
-        self.fork.find_browser = Some(browser.to_owned());
+        self.fork.find_state.open(browser, was_page_focused);
         input.update(cx, |state, cx| {
             state.focus(window, cx);
             if reopening && !state.value().is_empty() {
@@ -655,23 +743,37 @@ impl AppWindow {
     /// Steps to the next (`backwards == false`) or previous (`backwards == true`)
     /// match for the active inline browser find bar.
     fn run_browser_find_step(&mut self, backwards: bool, cx: &mut Context<Self>) {
-        let Some(browser) = self.fork.find_browser.clone() else { return };
+        let Some(browser) = self.fork.find_state.active_browser.clone() else { return };
         let Some(input) = self.fork.find_input.as_ref() else { return };
         let query = input.read(cx).value().to_string();
         if query.is_empty() {
             return;
         }
-        let _ = self
-            .fork
-            .browsers
-            .command("browser.find", &browser, &json!({ "query": query, "backwards": backwards }));
+        let args = find_bar_command_args(&query, Some(backwards));
+        let _ = self.fork.browsers.command("browser.find", &browser, &args);
     }
 
     /// Closes the inline browser find bar, clears the active find highlight, and
-    /// returns keyboard focus to the browser pane.
+    /// returns keyboard focus to the browser pane (or GPUI's prior focus if no
+    /// browser pane holds the keyboard).
     fn close_browser_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(browser) = self.fork.find_browser.take() {
+        let find_focused = self
+            .fork
+            .find_input
+            .as_ref()
+            .is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(window));
+        let (browser, restore_page) = self.fork.find_state.dismiss();
+        let other_focused = !find_focused
+            && (window.focused(cx).is_some_and(|f| f != self.focus && !self.fork.browsers.is_page_focus(&f, cx))
+                || self.overlays.iter().any(|o| o.focus.contains_focused(window, cx))
+                || self.fork.control_focus.as_ref().is_some_and(|f| f.is_focused(window))
+                || self.focused_block.is_some());
+        let same_browser = browser.is_some() && browser.as_deref() == self.focused_browser().as_deref();
+        if let Some(browser) = browser {
             let _ = self.fork.browsers.command("browser.find", &browser, &json!({ "clear": true }));
+        }
+        if should_restore_find_focus(find_focused, restore_page, other_focused, same_browser) {
+            self.restore_focus(window, cx);
         }
         self.sync_browser_keys(window, cx);
         cx.notify();
@@ -701,13 +803,25 @@ impl AppWindow {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
         if let Some(input) = find_input {
+            let input_key = input.clone();
             let input_prev = input.clone();
             let input_next = input.clone();
             strip = strip
-                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                    if ev.keystroke.key == "escape" {
-                        this.close_browser_find(window, cx);
-                        cx.stop_propagation();
+                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                    match classify_find_bar_key(&ev.keystroke.key, ev.keystroke.modifiers.shift) {
+                        FindBarKey::Dismiss => {
+                            this.close_browser_find(window, cx);
+                            cx.stop_propagation();
+                        }
+                        FindBarKey::Next if !input_key.read(cx).focus_handle(cx).is_focused(window) => {
+                            this.run_browser_find_step(false, cx);
+                            cx.stop_propagation();
+                        }
+                        FindBarKey::Previous if !input_key.read(cx).focus_handle(cx).is_focused(window) => {
+                            this.run_browser_find_step(true, cx);
+                            cx.stop_propagation();
+                        }
+                        _ => {}
                     }
                 }))
                 .child(div().flex_1().min_w(settings::z(80.0)).max_w(settings::z(360.0)).child(Input::new(&input)))
@@ -1006,6 +1120,7 @@ impl AppWindow {
         }
         let (space, tab) = (space.id.clone(), self.model.tab_of(&pane).map(|t| t.id.clone()).unwrap_or_default());
         let wanted = req.get("browser").and_then(Value::as_str);
+        self.fork.browsers.check_attach_epoch(req, wanted)?;
         let tab_of = |p: &str| self.model.tab_of(p).map(|t| t.id.clone());
         let check = req.get("check").and_then(Value::as_bool).unwrap_or(false);
         let r = self.fork.browsers.attach(terminal, &space, &tab, wanted, check, &tab_of);
@@ -1040,7 +1155,7 @@ impl AppWindow {
             Some("agent") => Some("agent".to_owned()),
             Some(other) => return Err(format!("browser.open profile is \"agent\" or \"person\", not {other:?}")),
         };
-        let (browser, url) = self.fork.browsers.prepare_open(url, &self.model, &self.chrome)?;
+        let (browser, url) = self.fork.browsers.prepare_open_for(url, profile.is_some(), &self.model, &self.chrome)?;
         let chrome = validate_open_chrome(chrome, profile.as_deref(), &url)?;
         let target = pane.or_else(|| self.model.focused_pane());
         let block = |id: &str| Node::block(id, block::content_with_chrome(&browser, &url, profile.as_deref(), chrome.as_deref()));
@@ -1369,7 +1484,7 @@ impl AppWindow {
             .and_then(block::block_ref)
             .is_some_and(|b| should_hide_chrome_ref(b, self.fork.browsers.is_chromeless(browser)));
         let show_agent_bar = has_agent && !chromeless;
-        let find_open = self.fork.find_browser.as_deref() == Some(browser);
+        let find_open = self.fork.find_state.is_open_for(browser);
         let has_extensions = self.fork.browsers.has_loaded_extensions();
         let bar = if show_agent_bar {
             Some(self.agent_bar(&n.id, browser, cx))
@@ -1438,8 +1553,9 @@ impl AppWindow {
 mod tests {
     // Not `super::*`: it brings `gpui::test`, which shadows `#[test]`.
     use super::{
-        CHROMELESS_HEADER, browser_status, header_over, needs_model_pane, should_hide_chrome, should_open_find_bar,
-        should_show_agent_bar, should_show_person_bar, structural, validate_open_chrome,
+        CHROMELESS_HEADER, FindBarKey, FindBarState, browser_status, classify_find_bar_key, find_bar_command_args,
+        header_over, needs_model_pane, should_hide_chrome, should_open_find_bar, should_show_agent_bar,
+        should_show_person_bar, structural, validate_open_chrome,
     };
     use crate::browser::block;
     use crate::layout::Content;
@@ -1560,6 +1676,45 @@ mod tests {
         // Agent profile and chromeless panes NEVER show the person bar.
         assert!(!should_show_person_bar(true, false, true, true));
         assert!(!should_show_person_bar(false, true, true, true));
+    }
+
+    #[test]
+    fn find_bar_keys_commands_and_focus_state_behave_consistently() {
+        assert_eq!(classify_find_bar_key("escape", false), FindBarKey::Dismiss);
+        assert_eq!(classify_find_bar_key("Escape", true), FindBarKey::Dismiss);
+        assert_eq!(classify_find_bar_key("enter", false), FindBarKey::Next);
+        assert_eq!(classify_find_bar_key("return", false), FindBarKey::Next);
+        assert_eq!(classify_find_bar_key("enter", true), FindBarKey::Previous);
+        assert_eq!(classify_find_bar_key("Return", true), FindBarKey::Previous);
+        assert_eq!(classify_find_bar_key("a", false), FindBarKey::Ignore);
+
+        assert_eq!(find_bar_command_args("", None), json!({ "clear": true }));
+        assert_eq!(find_bar_command_args("", Some(true)), json!({ "clear": true }));
+        assert_eq!(find_bar_command_args("needle", None), json!({ "query": "needle" }));
+        assert_eq!(find_bar_command_args("needle", Some(false)), json!({ "query": "needle", "backwards": false }));
+        assert_eq!(find_bar_command_args("needle", Some(true)), json!({ "query": "needle", "backwards": true }));
+
+        let mut state = FindBarState::default();
+        assert!(!state.is_open_for("b1"));
+        state.open("b1", true);
+        assert!(state.is_open_for("b1"));
+        assert!(state.previous_focus_was_page);
+        // Re-opening on the same pane preserves the original focus origin.
+        state.open("b1", false);
+        assert!(state.previous_focus_was_page);
+        // Switching to another pane updates the focus origin.
+        state.open("b2", false);
+        assert!(!state.is_open_for("b1"));
+        assert!(state.is_open_for("b2"));
+        assert!(!state.previous_focus_was_page);
+        assert_eq!(state.dismiss(), (Some("b2".to_owned()), false));
+        assert_eq!(state.dismiss(), (None, false));
+
+        assert!(super::should_restore_find_focus(true, false, true, false));
+        assert!(super::should_restore_find_focus(false, true, false, true));
+        assert!(!super::should_restore_find_focus(false, true, true, true));
+        assert!(!super::should_restore_find_focus(false, true, false, false));
+        assert!(!super::should_restore_find_focus(false, false, false, true));
     }
 }
 

@@ -30,8 +30,27 @@ impl Browsers {
         match event {}
     }
 
+    #[allow(dead_code)]
     pub fn prepare_open(&mut self,_url: &str, _model: &Model, _chrome: &Node) -> Result<(String, String), String> {
         Err(UNAVAILABLE.into())
+    }
+
+    pub fn prepare_open_for(&mut self, _url: &str, _agent_profile: bool, _model: &Model, _chrome: &Node) -> Result<(String, String), String> {
+        Err(UNAVAILABLE.into())
+    }
+
+    pub fn flush_session_if_due(&mut self, _force: bool) {}
+
+    pub fn needs_session_flush(&self) -> bool {
+        false
+    }
+
+    pub fn take_restored_urls(&mut self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    pub fn check_attach_epoch(&self, _req: &Value, _wanted: Option<&str>) -> Result<(), String> {
+        Ok(())
     }
 
     pub fn reconcile(&mut self, _model: &Model, _chrome: &Node, _window: &mut Window, _cx: &mut App) {}

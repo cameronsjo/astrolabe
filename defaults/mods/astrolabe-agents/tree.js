@@ -105,8 +105,9 @@ export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
 // The "By state" view: runs of tabs, each drawn under a heading, with its tabs grouped by project
 // (Cameron, 2026-12-21, from a mock; 2026-12-11's one flat list had neither). Each tab with an agent goes in one run: Pinned, then Needs you (blocked, a crash, or a
 // blocked helper), Working, Idle (done and idle together, done first: done is a finish nobody has
-// looked at), and Stale (a tab whose agents are all idle and last changed over `staleMs` ago,
-// unless it is the shown tab).
+// looked at), then two for tabs whose agents are all idle: Frozen (each has a cold prompt cache, the
+// row's snowflake; Cameron, 2026-12-21) and Stale (last changed over `staleMs` ago, cold or not).
+// The shown tab and a finish nobody has looked at go in neither.
 // A tab takes its most urgent agent's run (a sub-agent drawn under its parent counts for the
 // parent's tab; a status the sidebar doesn't know counts as idle). In a run, projects go in tree
 // order; in a project the more urgent tab goes first, then the newest status change, then tree order.
@@ -115,10 +116,10 @@ export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
 // are left out.
 // → [{ status, items: [{ project, group }] }]
 export const STALE_MS = 8 * 3600000;
-export const RUNS = ["pinned", "blocked", "working", "idle", "stale"];
+export const RUNS = ["pinned", "blocked", "working", "idle", "frozen", "stale"];
 const LIST_RANK = { blocked: 4, crashed: 4, working: 3, done: 2, idle: 1 };
 const RUN_OF = { 4: "blocked", 3: "working", 2: "idle", 1: "idle" };
-export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => [], { now = Date.now(), staleMs = STALE_MS } = {}) {
+export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => [], { now = Date.now(), staleMs = STALE_MS, isCold = () => false } = {}) {
   const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
   // A split group's own top and needing, so a folded tab describes only the agents it holds here.
   const part = (whole, members) => ({
@@ -139,14 +140,15 @@ export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf 
       const all = group.members.flatMap((a) => [a, ...(kidsOf(a) ?? [])]);
       const rank = all.reduce((m, a) => Math.max(m, rankOf(a)), 0);
       const at = all.filter((a) => rankOf(a) === rank).reduce((m, a) => Math.max(m, Number(sinceOf(a)) || 0), 0);
-      items.push({ project, group, rank, at, p, i: items.length });
+      items.push({ project, group, rank, at, p, all, i: items.length });
     }
   }
   items.sort((a, b) => a.p - b.p || b.rank - a.rank || b.at - a.at || a.i - b.i);
   for (const x of items) {
-    // The shown tab never goes stale: it would hide in the folded run.
-    const old = x.rank === LIST_RANK.idle && x.at > 0 && now - x.at > staleMs && x.group.shown !== true;
-    const run = old ? "stale" : RUN_OF[x.rank] ?? "idle";
+    // The shown tab never leaves Idle: it would hide in a folded run.
+    const resting = x.rank === LIST_RANK.idle && x.group.shown !== true;
+    const old = x.at > 0 && now - x.at > staleMs;
+    const run = resting && old ? "stale" : resting && x.all.every(isCold) ? "frozen" : RUN_OF[x.rank] ?? "idle";
     runs[run].push({ project: x.project, group: x.group });
   }
   return RUNS.map((status) => ({ status, items: runs[status] })).filter((r) => r.items.length > 0);
@@ -427,7 +429,7 @@ export function spacelessProjects(shown, spaces, panes, homeDir) {
 // → [{ id, title, status, harness, where, inTerminal, click }]
 export const CHATS_MAX = 12;
 const CHAT_STATUS = { starting: "working", working: "working", blocked: "blocked", done: "done", idle: "idle" };
-const HARNESS_NAMES = { "claude-code": "Claude Code", pi: "Pi" };
+const HARNESS_NAMES = { "claude-code": "Claude Code", pi: "Pi", codex: "Codex", acp: "ACP" };
 // One line with no control, format (bidi, zero-width, tag) or filler characters, cut to `max`.
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u180e\u3164\uffa0\u2028\u2029\u{e0000}-\u{e007f}]/gu;
 export function chatText(v, max = 80) {
