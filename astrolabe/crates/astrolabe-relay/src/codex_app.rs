@@ -220,6 +220,83 @@ pub fn extract_turn_id(frame: &Value) -> Option<String> {
         .map(String::from)
 }
 
+fn non_empty_str(val: Option<&Value>) -> Option<String> {
+    val.and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+fn command_execution_detail(params: &Value) -> String {
+    if let Some(cmd) = params.get("command") {
+        if let Some(s) = cmd.as_str() {
+            if !s.is_empty() {
+                return s.to_string();
+            }
+        } else if let Some(arr) = cmd.as_array() {
+            let parts: Vec<&str> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !parts.is_empty() {
+                return parts.join(" ");
+            }
+            let raw = cmd.to_string();
+            if !raw.is_empty() && raw != "[]" {
+                return raw;
+            }
+        } else if !cmd.is_null() {
+            let raw = cmd.to_string();
+            if !raw.is_empty() {
+                return raw;
+            }
+        }
+    }
+    non_empty_str(params.get("reason"))
+        .or_else(|| non_empty_str(params.get("cwd")))
+        .unwrap_or_else(|| params.to_string())
+}
+
+fn file_change_detail(params: &Value) -> String {
+    let mut parts = Vec::new();
+    if let Some(reason) = non_empty_str(params.get("reason")) {
+        parts.push(reason);
+    }
+    if let Some(grant_root) = non_empty_str(params.get("grantRoot")) {
+        parts.push(format!("grantRoot: {grant_root}"));
+    }
+    if let Some(changes) = params.get("changes") {
+        let mut paths = Vec::new();
+        if let Some(arr) = changes.as_array() {
+            for entry in arr {
+                if let Some(p) = non_empty_str(entry.get("path"))
+                    .or_else(|| non_empty_str(entry.get("filePath")))
+                {
+                    paths.push(p);
+                }
+            }
+        } else if let Some(obj) = changes.as_object() {
+            for (k, v) in obj {
+                if let Some(p) = non_empty_str(v.get("path"))
+                    .or_else(|| non_empty_str(v.get("filePath")))
+                {
+                    paths.push(p);
+                } else if !k.is_empty() {
+                    paths.push(k.clone());
+                }
+            }
+        }
+        if !paths.is_empty() {
+            parts.push(paths.join(", "));
+        }
+    }
+    if parts.is_empty() {
+        params.to_string()
+    } else {
+        parts.join(" — ")
+    }
+}
+
 /// Normalizes a Codex App Server JSON-RPC frame into zero or more [`RelayEvent`]s.
 pub fn normalize_codex_frame(
     session_id: &str,
@@ -475,12 +552,7 @@ pub fn normalize_codex_frame(
             let Some(id) = frame.get("id").and_then(rpc_id_key) else {
                 return out;
             };
-            let detail = params
-                .get("command")
-                .and_then(Value::as_str)
-                .or_else(|| params.get("reason").and_then(Value::as_str))
-                .unwrap_or("")
-                .to_string();
+            let detail = command_execution_detail(params);
             out.push(RelayEvent::ApprovalRequest {
                 id,
                 session_id: session_id.into(),
@@ -516,12 +588,7 @@ pub fn normalize_codex_frame(
             let Some(id) = frame.get("id").and_then(rpc_id_key) else {
                 return out;
             };
-            let detail = params
-                .get("reason")
-                .and_then(Value::as_str)
-                .or_else(|| params.get("grantRoot").and_then(Value::as_str))
-                .unwrap_or("")
-                .to_string();
+            let detail = file_change_detail(params);
             out.push(RelayEvent::ApprovalRequest {
                 id,
                 session_id: session_id.into(),
@@ -674,6 +741,69 @@ mod tests {
                 RelayEvent::TurnEnd { is_error: true, .. },
                 RelayEvent::SessionState { harness: HarnessKind::Codex, status: SessionStatus::Idle, .. },
             ] if kind == "error" && delta.contains("boom")
+        ));
+    }
+
+    #[test]
+    fn approval_details_are_never_empty_for_command_and_file_change() {
+        let argv_cmd = json!({
+            "id": 21,
+            "method": "item/commandExecution/requestApproval",
+            "params": { "command": ["git", "status", "--short"] }
+        });
+        assert!(matches!(
+            normalize_codex_frame("cx-1", "w", false, &argv_cmd).as_slice(),
+            [RelayEvent::ApprovalRequest { detail, .. }] if detail == "git status --short"
+        ));
+
+        let missing_cmd = json!({
+            "id": 22,
+            "method": "item/commandExecution/requestApproval",
+            "params": { "cwd": "/w/repo" }
+        });
+        assert!(matches!(
+            normalize_codex_frame("cx-1", "w", false, &missing_cmd).as_slice(),
+            [RelayEvent::ApprovalRequest { detail, .. }] if detail == "/w/repo"
+        ));
+
+        let empty_cmd_params = json!({
+            "id": 23,
+            "method": "item/commandExecution/requestApproval",
+            "params": { "itemId": "i9" }
+        });
+        assert!(matches!(
+            normalize_codex_frame("cx-1", "w", false, &empty_cmd_params).as_slice(),
+            [RelayEvent::ApprovalRequest { detail, .. }] if !detail.is_empty() && detail.contains("i9")
+        ));
+
+        let file_arr = json!({
+            "id": 24,
+            "method": "item/fileChange/requestApproval",
+            "params": { "changes": [{ "path": "src/a.rs" }, { "filePath": "src/b.rs" }] }
+        });
+        assert!(matches!(
+            normalize_codex_frame("cx-1", "w", false, &file_arr).as_slice(),
+            [RelayEvent::ApprovalRequest { detail, .. }] if detail == "src/a.rs, src/b.rs"
+        ));
+
+        let file_obj = json!({
+            "id": 25,
+            "method": "item/fileChange/requestApproval",
+            "params": { "changes": { "README.md": { "kind": "update" } } }
+        });
+        assert!(matches!(
+            normalize_codex_frame("cx-1", "w", false, &file_obj).as_slice(),
+            [RelayEvent::ApprovalRequest { detail, .. }] if detail == "README.md"
+        ));
+
+        let file_empty = json!({
+            "id": 26,
+            "method": "item/fileChange/requestApproval",
+            "params": { "itemId": "f1" }
+        });
+        assert!(matches!(
+            normalize_codex_frame("cx-1", "w", false, &file_empty).as_slice(),
+            [RelayEvent::ApprovalRequest { detail, .. }] if !detail.is_empty() && detail.contains("f1")
         ));
     }
 

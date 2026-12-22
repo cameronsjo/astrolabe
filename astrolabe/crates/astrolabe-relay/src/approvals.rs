@@ -701,19 +701,36 @@ mod tests {
             opt("opt-0"),
         ];
         let mut bindings = Vec::new();
-        for (n, harness) in [HarnessKind::ClaudeCode, HarnessKind::Pi].into_iter().enumerate() {
+        for (n, harness) in [
+            HarnessKind::ClaudeCode,
+            HarnessKind::Pi,
+            HarnessKind::Codex,
+            HarnessKind::Acp,
+        ]
+        .into_iter()
+        .enumerate()
+        {
             for (k, kind) in kinds.into_iter().enumerate() {
                 let mut item = sample_item();
                 item.harness = harness.into();
                 item.kind = kind;
-                item.options = options.clone();
+                let mut item_options = options.clone();
+                if harness == HarnessKind::Acp {
+                    item_options.push(ApprovalOption {
+                        allow: false,
+                        id: "acp-once".into(),
+                        label: "acp-once".into(),
+                        scope: Some(ApprovalScope::Once),
+                    });
+                }
+                item.options = item_options.clone();
                 let b = ApprovalBinding::new(
                     "s",
                     harness,
                     1,
                     &format!("r{n}-{k}"),
                     kind,
-                    &options,
+                    &item_options,
                     None,
                 );
                 bindings.push(b.clone());

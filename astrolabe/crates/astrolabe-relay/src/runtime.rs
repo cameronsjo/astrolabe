@@ -119,7 +119,10 @@ pub fn encode_client_command(harness: HarnessKind, cmd: &ClientCommand) -> Optio
 pub struct RpcSessionState {
     pub remote_session_id: Option<String>,
     pub active_turn_id: Option<String>,
-    pub pending_prompt: Option<(String, Option<String>)>,
+    pub pending_prompts: VecDeque<(String, Option<String>)>,
+    /// JSON-RPC request ids for Codex non-turn requests (`turn/steer`, `turn/interrupt`)
+    /// whose error responses must not end an active turn or mark the session `Idle`.
+    pub non_turn_request_ids: HashSet<u64>,
     pub next_id: u64,
 }
 
@@ -128,7 +131,8 @@ impl Default for RpcSessionState {
         Self {
             remote_session_id: None,
             active_turn_id: None,
-            pending_prompt: None,
+            pending_prompts: VecDeque::new(),
+            non_turn_request_ids: HashSet::new(),
             next_id: 10,
         }
     }
@@ -152,13 +156,15 @@ pub fn encode_rpc_command(
     match (harness, cmd) {
         (HarnessKind::Codex, ClientCommand::PromptSend { text, behavior, .. }) => {
             let Some(thread_id) = rpc.remote_session_id.clone() else {
-                rpc.pending_prompt = Some((text.clone(), behavior.clone()));
+                rpc.pending_prompts
+                    .push_back((text.clone(), behavior.clone()));
                 return None;
             };
             let id = rpc.alloc_id();
             if behavior.as_deref() == Some("steer")
                 && let Some(turn_id) = rpc.active_turn_id.clone()
             {
+                rpc.non_turn_request_ids.insert(id);
                 return Some(codex_app::turn_steer_request(id, &thread_id, &turn_id, text));
             }
             Some(codex_app::turn_start_request(id, &thread_id, text))
@@ -167,11 +173,13 @@ pub fn encode_rpc_command(
             let thread_id = rpc.remote_session_id.clone()?;
             let turn_id = rpc.active_turn_id.clone()?;
             let id = rpc.alloc_id();
+            rpc.non_turn_request_ids.insert(id);
             Some(codex_app::turn_interrupt_request(id, &thread_id, &turn_id))
         }
         (HarnessKind::Acp, ClientCommand::PromptSend { text, behavior, .. }) => {
             let Some(acp_sid) = rpc.remote_session_id.clone() else {
-                rpc.pending_prompt = Some((text.clone(), behavior.clone()));
+                rpc.pending_prompts
+                    .push_back((text.clone(), behavior.clone()));
                 return None;
             };
             let id = rpc.alloc_id();
@@ -562,6 +570,8 @@ struct LineProcessor {
     /// assistant message replaces it once that message has text of its own.
     last_text: String,
     fresh_message: bool,
+    /// Set when ACP finishes a turn so the next ACP chunk bumps `turn_seq` and clears `last_text`.
+    acp_after_turn_end: bool,
     last_reported_remote_id: Option<String>,
 }
 
@@ -570,11 +580,34 @@ impl LineProcessor {
         let Ok(frame) = serde_json::from_str::<Value>(line.trim()) else {
             return;
         };
+        let mut suppress_turn_end = false;
         if self.harness == HarnessKind::Codex {
-            let flush_prompt = {
+            let flush_prompts = {
                 let mut rpc = self.rpc.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(id) = frame.get("id").and_then(Value::as_u64)
+                    && frame.get("method").is_none()
+                {
+                    if frame.get("error").is_some() {
+                        if matches!(id, 1 | 2) {
+                            rpc.pending_prompts.clear();
+                        }
+                        if rpc.non_turn_request_ids.remove(&id) {
+                            suppress_turn_end = true;
+                        }
+                    } else if frame.get("result").is_some() {
+                        rpc.non_turn_request_ids.remove(&id);
+                    }
+                }
                 if let Some(tid) = codex_app::extract_thread_id(&frame) {
-                    rpc.remote_session_id = Some(tid);
+                    if crate::sessions::is_valid_opaque_remote_id(&tid) {
+                        rpc.remote_session_id = Some(tid);
+                    } else {
+                        crate::relay_log!(
+                            "[astrolabe-relay] ignoring invalid Codex thread id. SessionId: {}, ThreadId: {}",
+                            self.sid,
+                            crate::relay::log_text(&tid)
+                        );
+                    }
                 }
                 if let Some(turn_id) = codex_app::extract_turn_id(&frame) {
                     rpc.active_turn_id = Some(turn_id);
@@ -582,35 +615,79 @@ impl LineProcessor {
                 if frame.get("method").and_then(Value::as_str) == Some("turn/completed") {
                     rpc.active_turn_id = None;
                 }
-                if let Some(tid) = rpc.remote_session_id.clone()
-                    && let Some((text, _)) = rpc.pending_prompt.take()
-                {
-                    let id = rpc.alloc_id();
-                    Some(codex_app::turn_start_request(id, &tid, &text))
-                } else {
-                    None
+                let mut out = Vec::new();
+                if let Some(tid) = rpc.remote_session_id.clone() {
+                    while let Some((text, behavior)) = rpc.pending_prompts.pop_front() {
+                        let id = rpc.alloc_id();
+                        let encoded = if behavior.as_deref() == Some("steer")
+                            && let Some(turn_id) = rpc.active_turn_id.clone()
+                        {
+                            rpc.non_turn_request_ids.insert(id);
+                            codex_app::turn_steer_request(id, &tid, &turn_id, &text)
+                        } else {
+                            codex_app::turn_start_request(id, &tid, &text)
+                        };
+                        out.push(encoded);
+                    }
                 }
+                out
             };
-            if let Some(line) = flush_prompt {
-                let _ = self.stdin_tx.send(QueuedLine::fire_and_forget(line));
+            for line in flush_prompts {
+                if self.stdin_tx.send(QueuedLine::fire_and_forget(line)).is_err() {
+                    crate::relay_log!(
+                        "[astrolabe-relay] session writer closed; queued prompt dropped. SessionId: {}",
+                        self.sid
+                    );
+                }
+            }
+            if frame.get("method").and_then(Value::as_str) == Some("turn/started") {
+                self.turn_seq += 1;
+                self.fresh_message = true;
             }
         } else if self.harness == HarnessKind::Acp {
-            let flush_prompt = {
+            let flush_prompts = {
                 let mut rpc = self.rpc.lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(acp_sid) = acp::extract_session_id(&frame) {
-                    rpc.remote_session_id = Some(acp_sid);
-                }
-                if let Some(acp_sid) = rpc.remote_session_id.clone()
-                    && let Some((text, _)) = rpc.pending_prompt.take()
+                if let Some(id) = frame.get("id").and_then(Value::as_u64)
+                    && frame.get("method").is_none()
                 {
-                    let id = rpc.alloc_id();
-                    Some(acp::session_prompt_request(id, &acp_sid, &text))
-                } else {
-                    None
+                    if frame.get("error").is_some() {
+                        if matches!(id, 1 | 2) {
+                            rpc.pending_prompts.clear();
+                        }
+                        if rpc.non_turn_request_ids.remove(&id) {
+                            suppress_turn_end = true;
+                        }
+                    } else if frame.get("result").is_some() {
+                        rpc.non_turn_request_ids.remove(&id);
+                    }
                 }
+                if let Some(acp_sid) = acp::extract_session_id(&frame) {
+                    if crate::sessions::is_valid_opaque_remote_id(&acp_sid) {
+                        rpc.remote_session_id = Some(acp_sid);
+                    } else {
+                        crate::relay_log!(
+                            "[astrolabe-relay] ignoring invalid ACP session id. SessionId: {}, AcpSessionId: {}",
+                            self.sid,
+                            crate::relay::log_text(&acp_sid)
+                        );
+                    }
+                }
+                let mut out = Vec::new();
+                if let Some(acp_sid) = rpc.remote_session_id.clone() {
+                    while let Some((text, _)) = rpc.pending_prompts.pop_front() {
+                        let id = rpc.alloc_id();
+                        out.push(acp::session_prompt_request(id, &acp_sid, &text));
+                    }
+                }
+                out
             };
-            if let Some(line) = flush_prompt {
-                let _ = self.stdin_tx.send(QueuedLine::fire_and_forget(line));
+            for line in flush_prompts {
+                if self.stdin_tx.send(QueuedLine::fire_and_forget(line)).is_err() {
+                    crate::relay_log!(
+                        "[astrolabe-relay] session writer closed; queued prompt dropped. SessionId: {}",
+                        self.sid
+                    );
+                }
             }
         }
         if let Some(identity) = harness_identity(self.harness, &frame) {
@@ -664,6 +741,18 @@ impl LineProcessor {
             HarnessKind::Acp => acp::normalize_acp_frame(&self.sid, "default", false, &frame),
         };
         for mut ev in normalized {
+            if suppress_turn_end
+                && matches!(
+                    ev,
+                    RelayEvent::TurnEnd { .. }
+                        | RelayEvent::SessionState {
+                            status: SessionStatus::Idle,
+                            ..
+                        }
+                )
+            {
+                continue;
+            }
             if let RelayEvent::ApprovalRequest {
                 id, kind, options, ..
             } = &ev
@@ -723,20 +812,31 @@ impl LineProcessor {
                 });
             }
             if let RelayEvent::TurnDelta { kind, delta, .. } = &ev
-                && kind == "text"
-                && own_text
+                && (kind == "text" || kind == "thinking")
             {
-                if self.fresh_message {
-                    self.last_text.clear();
-                    self.fresh_message = false;
+                if self.harness == HarnessKind::Acp && self.acp_after_turn_end {
+                    self.turn_seq += 1;
+                    self.fresh_message = true;
+                    self.acp_after_turn_end = false;
                 }
-                keep_tail(&mut self.last_text, delta);
+                if kind == "text" && own_text {
+                    if self.fresh_message {
+                        self.last_text.clear();
+                        self.fresh_message = false;
+                    }
+                    keep_tail(&mut self.last_text, delta);
+                }
+            }
+            if self.harness == HarnessKind::Acp && matches!(ev, RelayEvent::TurnEnd { .. }) {
+                self.acp_after_turn_end = true;
             }
             match &mut ev {
                 RelayEvent::TurnDelta { message_id, .. }
                 | RelayEvent::BlockStart { message_id, .. }
                 | RelayEvent::BlockStop { message_id, .. }
-                    if message_id == "pi-stream" || message_id == "claude-stream" =>
+                    if message_id == "pi-stream"
+                        || message_id == "claude-stream"
+                        || message_id == "acp-stream" =>
                 {
                     *message_id = format!("{message_id}-{}", self.turn_seq);
                 }
@@ -1168,6 +1268,7 @@ impl SessionRuntime {
             turn_seq: 1,
             last_text: String::new(),
             fresh_message: false,
+            acp_after_turn_end: false,
             last_reported_remote_id: None,
         };
         tokio::spawn(async move {
@@ -1338,6 +1439,7 @@ impl SessionRuntime {
             turn_seq: 1,
             last_text: String::new(),
             fresh_message: false,
+            acp_after_turn_end: false,
             last_reported_remote_id: None,
         };
 
@@ -2114,5 +2216,244 @@ mod from_state_dir_tests {
         rt.kill_session("acp-adp");
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), holder_task).await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn codex_pending_prompts_flush_fifo_and_preserve_steer_and_clear_on_handshake_error() {
+        let (notice_tx, _notice_rx) = mpsc::unbounded_channel();
+        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<QueuedLine>();
+        let events_tx = EventBus::new(16);
+        let rpc = Arc::new(Mutex::new(RpcSessionState::default()));
+
+        {
+            let mut r = rpc.lock().unwrap();
+            assert!(
+                encode_rpc_command(
+                    HarnessKind::Codex,
+                    &ClientCommand::PromptSend {
+                        session_id: "cx-fifo".into(),
+                        text: "first".into(),
+                        behavior: None,
+                    },
+                    &mut r,
+                )
+                .is_none()
+            );
+            assert!(
+                encode_rpc_command(
+                    HarnessKind::Codex,
+                    &ClientCommand::PromptSend {
+                        session_id: "cx-fifo".into(),
+                        text: "second".into(),
+                        behavior: Some("steer".into()),
+                    },
+                    &mut r,
+                )
+                .is_none()
+            );
+            assert_eq!(r.pending_prompts.len(), 2);
+        }
+
+        let mut proc = LineProcessor {
+            harness: HarnessKind::Codex,
+            sid: "cx-fifo".into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx,
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx,
+            rpc: Arc::clone(&rpc),
+            stdin_tx,
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+        };
+
+        // Invalid thread id must be ignored.
+        proc.handle_line(&json!({ "id": 2, "result": { "thread": { "id": "../bad" } } }).to_string());
+        assert!(rpc.lock().unwrap().remote_session_id.is_none());
+        assert_eq!(rpc.lock().unwrap().pending_prompts.len(), 2);
+
+        // Valid thread id + active turn id flushes FIFO, preserving steer on the second prompt.
+        rpc.lock().unwrap().active_turn_id = Some("turn-1".into());
+        proc.handle_line(&json!({ "id": 2, "result": { "thread": { "id": "thr-1" } } }).to_string());
+        let first: Value = serde_json::from_str(&stdin_rx.try_recv().unwrap().line).unwrap();
+        let second: Value = serde_json::from_str(&stdin_rx.try_recv().unwrap().line).unwrap();
+        assert!(stdin_rx.try_recv().is_err());
+        assert_eq!(first["method"], "turn/start");
+        assert_eq!(first["params"]["input"][0]["text"], "first");
+        assert_eq!(second["method"], "turn/steer");
+        assert_eq!(second["params"]["expectedTurnId"], "turn-1");
+        assert_eq!(second["params"]["input"][0]["text"], "second");
+        let steer_id = second["id"].as_u64().unwrap();
+        assert!(rpc.lock().unwrap().non_turn_request_ids.contains(&steer_id));
+
+        // Handshake error clears queued prompts.
+        {
+            let mut r = rpc.lock().unwrap();
+            r.remote_session_id = None;
+            r.pending_prompts.push_back(("dropped".into(), None));
+        }
+        proc.handle_line(
+            &json!({ "id": 2, "error": { "code": -32000, "message": "init failed" } }).to_string(),
+        );
+        assert!(rpc.lock().unwrap().pending_prompts.is_empty());
+    }
+
+    #[test]
+    fn failed_codex_turn_steer_and_interrupt_do_not_emit_turn_end_or_idle() {
+        let (notice_tx, mut notice_rx) = mpsc::unbounded_channel();
+        let (stdin_tx, _stdin_rx) = mpsc::unbounded_channel::<QueuedLine>();
+        let events_tx = EventBus::new(16);
+        let mut ev_rx = events_tx.subscribe("cx-err");
+        let rpc = Arc::new(Mutex::new(RpcSessionState {
+            remote_session_id: Some("thr-1".into()),
+            active_turn_id: Some("turn-1".into()),
+            ..RpcSessionState::default()
+        }));
+
+        let steer_id = {
+            let mut r = rpc.lock().unwrap();
+            let line = encode_rpc_command(
+                HarnessKind::Codex,
+                &ClientCommand::PromptSend {
+                    session_id: "cx-err".into(),
+                    text: "pivot".into(),
+                    behavior: Some("steer".into()),
+                },
+                &mut r,
+            )
+            .unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            v["id"].as_u64().unwrap()
+        };
+        let interrupt_id = {
+            let mut r = rpc.lock().unwrap();
+            let line = encode_rpc_command(
+                HarnessKind::Codex,
+                &ClientCommand::TurnAbort {
+                    session_id: "cx-err".into(),
+                    cancel_queued: false,
+                },
+                &mut r,
+            )
+            .unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            v["id"].as_u64().unwrap()
+        };
+
+        let mut proc = LineProcessor {
+            harness: HarnessKind::Codex,
+            sid: "cx-err".into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx,
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx,
+            rpc: Arc::clone(&rpc),
+            stdin_tx,
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+        };
+
+        // Failed steer error must keep error delta, suppress TurnEnd & Idle, and remove id.
+        proc.handle_line(
+            &json!({ "id": steer_id, "error": { "code": -32000, "message": "cannot steer" } })
+                .to_string(),
+        );
+        assert!(!rpc.lock().unwrap().non_turn_request_ids.contains(&steer_id));
+        let ev = ev_rx.try_recv().unwrap();
+        assert!(matches!(&ev.event, RelayEvent::TurnDelta { kind, delta, .. } if kind == "error" && delta.contains("cannot steer")));
+        assert!(ev_rx.try_recv().is_err());
+        assert!(notice_rx.try_recv().is_err());
+
+        // Failed interrupt behaves identically.
+        proc.handle_line(
+            &json!({ "id": interrupt_id, "error": { "code": -32000, "message": "cannot interrupt" } })
+                .to_string(),
+        );
+        assert!(
+            !rpc.lock()
+                .unwrap()
+                .non_turn_request_ids
+                .contains(&interrupt_id)
+        );
+        let ev = ev_rx.try_recv().unwrap();
+        assert!(matches!(&ev.event, RelayEvent::TurnDelta { kind, delta, .. } if kind == "error" && delta.contains("cannot interrupt")));
+        assert!(ev_rx.try_recv().is_err());
+        assert!(notice_rx.try_recv().is_err());
+
+        // Unknown / turn/start error still emits TurnEnd { is_error: true } + Idle.
+        proc.handle_line(
+            &json!({ "id": 999, "error": { "code": -32000, "message": "turn failed" } })
+                .to_string(),
+        );
+        assert!(matches!(ev_rx.try_recv().unwrap().event, RelayEvent::TurnDelta { kind, .. } if kind == "error"));
+        assert!(matches!(ev_rx.try_recv().unwrap().event, RelayEvent::TurnEnd { is_error: true, .. }));
+        assert!(matches!(ev_rx.try_recv().unwrap().event, RelayEvent::SessionState { status: SessionStatus::Idle, .. }));
+    }
+
+    #[test]
+    fn acp_stream_message_id_and_turn_seq_bump_after_turn_end() {
+        let (notice_tx, _notice_rx) = mpsc::unbounded_channel();
+        let (stdin_tx, _stdin_rx) = mpsc::unbounded_channel::<QueuedLine>();
+        let events_tx = EventBus::new(16);
+        let mut ev_rx = events_tx.subscribe("acp-seq");
+        let mut proc = LineProcessor {
+            harness: HarnessKind::Acp,
+            sid: "acp-seq".into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx,
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx,
+            rpc: Arc::new(Mutex::new(RpcSessionState::default())),
+            stdin_tx,
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+        };
+
+        let chunk = |text: &str| {
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": text }
+                    }
+                }
+            })
+            .to_string()
+        };
+        proc.handle_line(&chunk("first"));
+        assert!(matches!(
+            &ev_rx.try_recv().unwrap().event,
+            RelayEvent::TurnDelta { message_id, delta, .. } if message_id == "acp-stream-1" && delta == "first"
+        ));
+        proc.handle_line(
+            &json!({ "jsonrpc": "2.0", "id": 10, "result": { "stopReason": "end_turn" } })
+                .to_string(),
+        );
+        assert!(matches!(ev_rx.try_recv().unwrap().event, RelayEvent::TurnEnd { .. }));
+        assert!(matches!(ev_rx.try_recv().unwrap().event, RelayEvent::SessionState { status: SessionStatus::Idle, .. }));
+
+        proc.handle_line(&chunk("second"));
+        assert!(matches!(
+            &ev_rx.try_recv().unwrap().event,
+            RelayEvent::TurnDelta { message_id, delta, .. } if message_id == "acp-stream-2" && delta == "second"
+        ));
+        assert_eq!(proc.last_text, "second");
     }
 }

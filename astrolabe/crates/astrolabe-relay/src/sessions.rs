@@ -250,9 +250,9 @@ impl SessionManager {
         Self::load_with_live(path, &std::collections::HashSet::new())
     }
 
-    /// Loads the registry from `path`, preserving the state of any session whose id is in
-    /// `live_ids` (re-adopted from a live detached holder socket on startup). All other
-    /// loaded sessions are marked `Exited`.
+    /// Loads the registry from `path`, preserving the state of any `Ui`-mode session whose
+    /// id is in `live_ids` (re-adopted from a live detached holder socket on startup). All
+    /// other loaded sessions (including `Terminal`-mode sessions) are marked `Exited`.
     pub fn load_with_live(path: PathBuf, live_ids: &std::collections::HashSet<String>) -> Self {
         Self::load_with(path, live_ids, set_aside)
     }
@@ -318,7 +318,7 @@ impl SessionManager {
             }
         }
         for mut s in sessions {
-            if !live_ids.contains(&s.session_id) {
+            if !(s.mode == SessionMode::Ui && live_ids.contains(&s.session_id)) {
                 s.state = next_state(s.state, Observed::Restored);
             }
             mgr.sessions.insert(s.session_id.clone(), s);

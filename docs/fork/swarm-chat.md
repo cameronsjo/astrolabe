@@ -17,7 +17,8 @@ This note records fork changes landed on the Chat swarm branch (advancing CAM-33
 3. **Detached Child-Holder Mode (`CAM-2817`)**
    - Added `astrolabe/crates/astrolabe-relay/src/holder.rs` implementing `astrolabe-relay __hold --session <id> --state-dir <dir>` with `setsid()`, `0700` holders dir, `0600` socket, peer-UID verification (`getpeereid` on macOS, `SO_PEERCRED` on Linux), bounded ring buffer (`256` lines / `1 MiB`), attach replay, stdin forwarding, and clean kill.
    - Dispatched `__hold` in `astrolabe/crates/astrolabe-relay/src/main.rs` before `relay.lock` / listener setup while preserving `--help`, `-h`, `--version`, and unknown-arg handling.
-   - Added `SessionManager::load_with_live`, `probe_live_holders_sync`, and `SessionRuntime::adopt_holder` so live holder sessions survive relay restarts instead of being marked `Exited`.
+   - Added `SessionManager::load_with_live`, `probe_live_holders_sync`, and `SessionRuntime::adopt_holder` so live `Ui`-mode holder sessions survive relay restarts instead of being marked `Exited` (`Terminal`-mode sessions are never re-adopted, and remote ids are filtered through `sessions::filter_harness_session_id`).
+   - Note: `astrolabe-relay __hold` and startup re-adoption of live `Ui`-mode holders are wired and tested; routing default `ensure_session` child spawns through `__hold` is deferred to follow-up work.
    - Added ring-buffer and mock subprocess disconnect -> buffer -> reconnect replay -> kill tests.
 
 4. **Chat Connectivity, Label Flip, Delta Reconnect & Leftovers (`CAM-2824`, `CAM-2594`, `CAM-2561`)**

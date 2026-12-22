@@ -397,17 +397,23 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         .collect();
     let sessions = SessionManager::load_with_live(config.state_dir.join("sessions.json"), &live_ids);
     for h in &live_holders {
-        if let Some(sess) = sessions.get(&h.session_id) {
+        if let Some(sess) = sessions.get(&h.session_id)
+            && sess.mode == SessionMode::Ui
+        {
             let mut rt = match runtime.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
+            let remote_id = sess
+                .harness_session_id
+                .clone()
+                .filter(|id| crate::sessions::filter_harness_session_id(sess.harness, id));
             if let Err(e) = rt.adopt_holder(
                 &h.session_id,
                 sess.cwd.clone(),
                 h.pid,
                 h.socket_path.clone(),
-                sess.harness_session_id.clone(),
+                remote_id,
                 events_tx.clone(),
                 event_log.clone(),
                 Arc::clone(&fallback_seq),
