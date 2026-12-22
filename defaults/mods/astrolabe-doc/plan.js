@@ -77,7 +77,13 @@ export const visible = (s) => s.replace(/\r\n?/g, "\n").replace(HIDDEN, "");
 const cut = (s, n) => { const c = Array.from(s); return c.length > n ? c.slice(0, n).join("").trimEnd() : s; };
 // The app refuses an answer over 64 KiB; notes stop short of that, leaving room for the stamp.
 export const ANSWER_BYTES = 60000;
-const bytes = (v) => new TextEncoder().encode(JSON.stringify(v)).length;
+// UTF-8 bytes in a string, counted by hand: the app's script engine has no TextEncoder.
+export function byteLength(s) {
+  let n = 0;
+  for (const c of s) { const p = c.codePointAt(0); n += p < 0x80 ? 1 : p < 0x800 ? 2 : p < 0x10000 ? 3 : 4; }
+  return n;
+}
+const bytes = (v) => byteLength(JSON.stringify(v));
 
 // The fields of an answer (the app adds v, run, sha and the time). Notes lose hidden characters
 // and are cut to the bridge's limits; notes with no text are dropped, and so are the last ones

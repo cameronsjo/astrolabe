@@ -17,7 +17,7 @@ import {
 } from "./doc.js";
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { toHtml } from "./html.js";
-import { reviewItemOf, wholeText } from "./plan.js";
+import { byteLength, reviewItemOf, wholeText } from "./plan.js";
 import { Review } from "./review.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
@@ -939,8 +939,8 @@ export default class Doc extends View {
     const isDrawing = (url) => this.diagramSources.has(url);
     let html = toHtml(withDiagrams(markdown.replace(/\r\n?/g, "\n"), drawn), isDrawing);
     if (how === "html") { cx.write_to_clipboard(html); this.status = { level: "info", text: `${what} is on the clipboard as HTML.` }; return; }
-    if (new TextEncoder().encode(html).length > COPY_LIMIT) html = toHtml(markdown);
-    if (new TextEncoder().encode(html).length > COPY_LIMIT) { this.status = { level: "error", text: "Too long to copy as formatted text. Copy as HTML instead." }; return; }
+    if (byteLength(html) > COPY_LIMIT) html = toHtml(markdown);
+    if (byteLength(html) > COPY_LIMIT) { this.status = { level: "error", text: "Too long to copy as formatted text. Copy as HTML instead." }; return; }
     cx.spawn(async (cx) => {
       let ok = false, why = "";
       try {
