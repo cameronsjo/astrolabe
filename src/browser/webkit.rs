@@ -884,14 +884,20 @@ fn place_page_in(id: &str, room: Option<NSSize>) {
     }
     // SAFETY: main-thread reads of the view tree.
     let Some(parent) = (unsafe { web.superview() }) else { return };
-    let room = room.unwrap_or_else(|| parent.bounds().size);
+    let parked = super::view::is_parked(id);
+    let room = if parked {
+        room.or_else(|| super::view::container_size(id)).unwrap_or_else(|| parent.bounds().size)
+    } else {
+        room.unwrap_or_else(|| parent.bounds().size)
+    };
     // SAFETY: a main-thread read of a live view.
     let zoom = unsafe { web.pageZoom() };
-    if size.is_some() && !clips(&parent) {
+    if !parked && size.is_some() && !clips(&parent) {
         set_clips(&parent);
     }
     let (x, y, w, h) = translate::page_frame((room.width, room.height), size, zoom);
-    let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+    let origin = if parked { NSPoint::new(0.0, 0.0) } else { NSPoint::new(x, y) };
+    let frame = NSRect::new(origin, NSSize::new(w, h));
     let had = web.frame();
     if had.origin != frame.origin || had.size != frame.size {
         web.setFrame(frame);
@@ -1044,9 +1050,36 @@ fn emit(id: &str, event: &Value) {
     proxy::from_page_value(id, event.clone());
 }
 
+fn hidden_pane_error(id: &str) -> String {
+    format!(
+        "browser {id} is in a hidden tab or window and is not drawing: show its tab (or check `visible` in `herdr-app ls`) before sending input or taking screenshots"
+    )
+}
+
+fn is_web_hidden(web: &WKWebView) -> bool {
+    if web.isHiddenOrHasHiddenAncestor() {
+        return true;
+    }
+    let Some(window) = web.window() else {
+        return true;
+    };
+    window.isMiniaturized() || !window.isVisible()
+}
+
+fn hidden_error_for_step(id: &str, web: &WKWebView, step: &Step) -> Option<String> {
+    if matches!(step, Step::Screenshot(_) | Step::Mouse(_) | Step::Key(_) | Step::InsertText(_)) && is_web_hidden(web) {
+        Some(hidden_pane_error(id))
+    } else {
+        None
+    }
+}
+
 fn run(id: &str, generation: u64, web: &WKWebView, pid: i64, step: Step, params: &Value) {
     let owned = id.to_owned();
     let done = move |r: Result<Value, String>| reply(&owned, pid, r);
+    if let Some(err) = hidden_error_for_step(id, web, &step) {
+        return done(Err(err));
+    }
     // A script's answer counts only if the document it ran in is still the
     // page's: a navigation commits a new one (`loader`), and the old one's
     // answer would describe a page the agent can no longer see.
@@ -2919,4 +2952,218 @@ fn user_agent(id: &str, generation: u64, web: &WKWebView) {
     });
     // SAFETY: a main-thread call on a live view.
     unsafe { web.evaluateJavaScript_completionHandler(&ns("navigator.userAgent"), Some(&block)) };
+}
+
+#[cfg(all(test, target_os = "macos", feature = "browser-webkit"))]
+mod background_visibility_tests {
+    use super::*;
+    use crate::browser::view;
+    use base64::Engine as _;
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::{NSDate, NSRunLoop};
+    use std::rc::Rc;
+    use std::time::Instant;
+
+    fn pump_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        let rl = NSRunLoop::mainRunLoop();
+        while !done() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            let next = NSDate::dateWithTimeIntervalSinceNow(0.01);
+            rl.runUntilDate(&next);
+        }
+        true
+    }
+
+    fn eval_js(web: &WKWebView, js: &str) -> Result<Value, String> {
+        let mtm = mtm()?;
+        let world = unsafe { WKContentWorld::pageWorld(mtm) };
+        let out: Rc<RefCell<Option<Result<Value, String>>>> = Rc::new(RefCell::new(None));
+        let slot = out.clone();
+        let body = format!("const __v = await ({js}); return JSON.stringify(__v === undefined ? null : __v);");
+        call_js(web, &body, &world, move |r| {
+            *slot.borrow_mut() = Some(r);
+        });
+        assert!(
+            pump_until(Duration::from_secs(5), || out.borrow().is_some()),
+            "JS eval timed out: {js}"
+        );
+        out.borrow_mut().take().unwrap()
+    }
+
+    fn snap_mean_rgb(id: &str, web: &WKWebView) -> (f64, f64, f64) {
+        let out: Rc<RefCell<Option<Result<Value, String>>>> = Rc::new(RefCell::new(None));
+        let slot = out.clone();
+        screenshot(
+            id,
+            web,
+            Shot { jpeg: false, beyond: false, clip: None },
+            move |r| {
+                *slot.borrow_mut() = Some(r);
+            },
+        );
+        assert!(
+            pump_until(Duration::from_secs(5), || out.borrow().is_some()),
+            "takeSnapshot timed out for {id}"
+        );
+        let val = out.borrow_mut().take().unwrap().expect("screenshot succeeded");
+        let b64 = val["data"].as_str().expect("base64 data field");
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).expect("valid base64");
+        let img = image::load_from_memory(&bytes).expect("valid PNG").to_rgb8();
+        let (mut r_sum, mut g_sum, mut b_sum, mut n) = (0u64, 0u64, 0u64, 0u64);
+        for p in img.pixels() {
+            r_sum += u64::from(p[0]);
+            g_sum += u64::from(p[1]);
+            b_sum += u64::from(p[2]);
+            n += 1;
+        }
+        assert!(n > 0, "screenshot image has zero pixels");
+        (r_sum as f64 / n as f64, g_sum as f64 / n as f64, b_sum as f64 / n as f64)
+    }
+
+    #[test]
+    fn hidden_pane_error_names_browser_and_visible_flag() {
+        let err = hidden_pane_error("b7");
+        assert_eq!(
+            err,
+            "browser b7 is in a hidden tab or window and is not drawing: show its tab (or check `visible` in `herdr-app ls`) before sending input or taking screenshots"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires OS main thread for AppKit/WKWebView; libtest runs #[test] on a worker thread"]
+    fn background_tab_stays_live_and_fails_closed_when_keep_drawing_off() {
+        let mtm = MainThreadMarker::new().expect("AppKit/WKWebView test must run on OS main thread");
+        let _app = NSApplication::sharedApplication(mtm);
+        let id = "test-bg-vis";
+        let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(240.0, 180.0));
+        // SAFETY: main-thread NSWindow and view creation for test isolation.
+        let (window, wrapper) = unsafe {
+            let win = NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                NSRect::new(NSPoint::new(100.0, 100.0), NSSize::new(240.0, 180.0)),
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                false,
+            );
+            win.setReleasedWhenClosed(false);
+            let wrapper = NSView::initWithFrame(NSView::alloc(mtm), rect);
+            win.setContentView(Some(&wrapper));
+            win.orderWindow_relativeTo(objc2_app_kit::NSWindowOrderingMode::Below, 0);
+            (win, wrapper)
+        };
+
+        let container = view::create_container_for_test(id, rect).expect("container created");
+        wrapper.addSubview(&container);
+        open(id, container.clone(), BLANK.to_owned(), true);
+        let web = web(id).expect("WKWebView created");
+        view::set_keep_drawing(id, true);
+
+        // Load solid red HTML.
+        let html = "<!doctype html><html><body style='margin:0;width:100vw;height:100vh;background:#ff0000;'></body></html>";
+        unsafe {
+            let _ = web.loadHTMLString_baseURL(&ns(html), None);
+        }
+        assert!(
+            pump_until(Duration::from_secs(5), || !unsafe { web.isLoading() }),
+            "initial HTML load timed out"
+        );
+        // Settle initial paint.
+        let _ = eval_js(&web, "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(document.visibilityState))))");
+        let (r0, g0, b0) = snap_mean_rgb(id, &web);
+        eprintln!("visible red baseline RGB=({r0:.1}, {g0:.1}, {b0:.1})");
+        assert!(r0 > 200.0 && g0 < 55.0, "expected red baseline, got ({r0:.1}, {g0:.1}, {b0:.1})");
+
+        // Probe alphaValue candidates empirically while hidden.
+        for (idx, (alpha, hex, expect_green)) in [(0.01_f64, "#00ff00", true), (0.0_f64, "#0000ff", false), (1.0_f64, "#00ff00", true)]
+            .into_iter()
+            .enumerate()
+        {
+            view::set_host_alpha_for_test(alpha);
+            container.setHidden(true);
+            assert!(!view::is_visible(id), "container hidden => is_visible must be false");
+            assert!(view::is_parked(id), "keep_drawing=true => must park in offscreen host");
+            assert!(!web.isHiddenOrHasHiddenAncestor(), "parked WKWebView must not be hidden");
+            assert!(web.window().is_some(), "parked WKWebView must have a window");
+
+            let stats = view::host_window_stats_for_test();
+            let vis = eval_js(
+                &web,
+                &format!(
+                    "new Promise(r => requestAnimationFrame(() => {{ document.documentElement.style.background='{hex}'; document.body.style.background='{hex}'; requestAnimationFrame(() => requestAnimationFrame(() => r(document.visibilityState))); }}))"
+                ),
+            )
+            .expect("rAF eval succeeded");
+            let (r, g, b) = snap_mean_rgb(id, &web);
+            eprintln!("probe[{idx}] alpha={alpha} host_stats={stats:?} visibilityState={vis} hex={hex} RGB=({r:.1}, {g:.1}, {b:.1})");
+
+            // Check hidden_error_for_step allows screenshots & input while parked.
+            assert!(
+                hidden_error_for_step(id, &web, &Step::Screenshot(Shot { jpeg: false, beyond: false, clip: None })).is_none(),
+                "parked page must remain screenshot-able"
+            );
+
+            if alpha == 0.01 {
+                assert_eq!(vis.as_str(), Some("visible"), "alpha=0.01 must report document.visibilityState === 'visible'");
+                assert!(g > 200.0 && r < 55.0, "alpha=0.01 must render fresh green frame, got ({r:.1}, {g:.1}, {b:.1})");
+            } else if expect_green {
+                assert_eq!(vis.as_str(), Some("visible"), "alpha={alpha} must report visible");
+                assert!(g > 200.0 && r < 55.0, "alpha={alpha} must render fresh green frame, got ({r:.1}, {g:.1}, {b:.1})");
+            }
+
+            // Reset to red while visible between probes.
+            container.setHidden(false);
+            assert!(view::is_visible(id), "unhidden container => is_visible must be true");
+            assert!(!view::is_parked(id), "unhidden container => must unpark");
+            let superview = unsafe { web.superview() }.expect("web has superview");
+            assert!(
+                std::ptr::eq(Retained::as_ptr(&superview), Retained::as_ptr(&container)),
+                "unhidden web must return to PageContainer"
+            );
+            let _ = eval_js(&web, "new Promise(r => { document.documentElement.style.background='#ff0000'; document.body.style.background='#ff0000'; requestAnimationFrame(() => requestAnimationFrame(() => r(true))); })");
+        }
+
+        // Restore default alpha.
+        view::set_host_alpha_for_test(0.01);
+
+        // Verify ancestor hide (how GPUI hides a tab) also parks the page.
+        wrapper.setHidden(true);
+        let ancestor_parked = view::is_parked(id);
+        let ancestor_visible = view::is_visible(id);
+        eprintln!("ancestor hide: is_visible={ancestor_visible} is_parked={ancestor_parked}");
+        assert!(!ancestor_visible, "ancestor hidden => is_visible must be false");
+        assert!(ancestor_parked, "ancestor hidden => viewDidHide must park page");
+        wrapper.setHidden(false);
+        assert!(view::is_visible(id), "ancestor unhidden => is_visible must be true");
+        assert!(!view::is_parked(id), "ancestor unhidden => must unpark");
+
+        // Negative control: keep_drawing=false + hidden => fails closed, no host window left.
+        view::set_keep_drawing(id, false);
+        container.setHidden(true);
+        assert!(!view::is_visible(id));
+        assert!(!view::is_parked(id));
+        assert!(web.isHiddenOrHasHiddenAncestor());
+        assert!(is_web_hidden(&web));
+        assert!(!view::host_window_exists_for_test(), "offscreen host must be released when empty");
+
+        let steps = [
+            Step::Screenshot(Shot { jpeg: false, beyond: false, clip: None }),
+            Step::Mouse(Mouse { kind: MouseKind::Down, x: 10.0, y: 10.0, button: Button::Left, clicks: 1, mods: Mods::default(), dx: 0.0, dy: 0.0 }),
+            Step::Key(Key { up: false, code: 0, chars: "a".into(), plain: "a".into(), mods: Mods::default() }),
+            Step::InsertText("hello".into()),
+        ];
+        for step in &steps {
+            let err = hidden_error_for_step(id, &web, step).expect("hidden page must fail closed");
+            assert!(err.contains("hidden tab or window"), "unexpected error: {err}");
+        }
+
+        // Cleanup.
+        close(id);
+        view::remove(id);
+        assert!(!view::host_window_exists_for_test(), "offscreen host must not linger after cleanup");
+        window.orderOut(None);
+        window.close();
+    }
 }

@@ -318,6 +318,7 @@ impl Browsers {
                 tracing::info!("{}", super::access_line(false, id, Source::Close));
             }
             engine::close(id);
+            view::set_keep_drawing(id, false);
             view::remove(id);
             super::element::forget(id);
             self.pending_zoom.remove(id);
@@ -357,7 +358,9 @@ impl Browsers {
                         self.pending_zoom.remove(&id);
                     }
                     if agent_profile && auto_access && !engine::has_local_pdf(&id) {
-                        let _ = self.set_agent_access(&id, true, Source::AutoOpen);
+                        if self.set_agent_access(&id, true, Source::AutoOpen).is_ok() {
+                            view::set_keep_drawing(&id, true);
+                        }
                     }
                 }
                 Err(e) => tracing::error!("browser: no view for {id}: {e:#}", id = super::log_safe(&id)),
@@ -453,7 +456,7 @@ impl Browsers {
     }
 
     pub fn info(&self, browser: &str, focused: bool) -> Option<Value> {
-        self.registry.get(browser).map(|e| e.json(focused))
+        self.registry.get(browser).map(|e| e.json_with_visible(focused, view::is_visible(&e.browser)))
     }
 
     /// A page's whole url, from Herdr's own record, for the two Rust-only
@@ -465,7 +468,11 @@ impl Browsers {
     }
 
     pub fn list(&self, focused_pane: Option<&str>) -> Vec<Value> {
-        self.registry.list().iter().map(|e| e.json(e.pane.is_some() && e.pane.as_deref() == focused_pane)).collect()
+        self.registry
+            .list()
+            .iter()
+            .map(|e| e.json_with_visible(e.pane.is_some() && e.pane.as_deref() == focused_pane, view::is_visible(&e.browser)))
+            .collect()
     }
 
     /// Gives the keyboard to `page` (`super::keyboard_page`), or leaves it
@@ -548,6 +555,7 @@ impl Browsers {
         }
         self.registry.set_access(browser, on);
         proxy::set_access(browser, on);
+        view::set_keep_drawing(browser, on);
         if !on {
             proxy::revoke(browser);
         }
