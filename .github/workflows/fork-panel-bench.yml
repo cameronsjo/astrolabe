@@ -75,6 +75,8 @@ jobs:
       # mods, whose runtime is always optimized. No browser feature: no browser pane is measured.
       - name: Build
         if: steps.app.outputs.cache-hit != 'true'
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
         run: |
           for try in 1 2 3; do
             rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && break
@@ -85,6 +87,13 @@ jobs:
             # As in fork-mac-build.yml: Xcode 26 ships the Metal compiler separately.
             xcrun metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
           fi
+          # Nothing is cached here, so the git dependencies are fetched every time, and GitHub
+          # now and then refuses one.
+          for try in 1 2 3; do
+            cargo "+$RUST_TOOLCHAIN" fetch --locked && break
+            (( try < 3 )) || exit 1
+            sleep 30
+          done
           cargo "+$RUST_TOOLCHAIN" build --release --locked --bin herdr-app
       # Upstream's herdr-core release, checked against the sha256 its manifest gives.
       - name: Install herdr-core
@@ -126,3 +135,11 @@ jobs:
           path: ${{ runner.temp }}/panel-bench
           if-no-files-found: ignore
           retention-days: 30
+      - name: Print the shots (temporary)
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/panel-bench"
+          for f in *.png; do
+            if [[ $RUNNER_OS == macOS ]]; then sips -Z 900 -s format jpeg -s formatOptions 45 "$f" --out s.jpg >/dev/null; else uv run -q --with pillow python -c "import sys;from PIL import Image;i=Image.open(sys.argv[1]).convert('RGB');i.thumbnail((900,900));i.save('s.jpg',quality=45)" "$f"; fi
+            echo "SHOT $f $(base64 < s.jpg | tr -d '\n')"
+          done

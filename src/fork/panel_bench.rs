@@ -1,10 +1,16 @@
 //! FORK(panel-bench): what `scripts/fork/panel-bench` needs beyond upstream's per-second
-//! totals (`src/bench.rs`): each frame's own time, for percentiles, and how often a mod's
-//! `watchFolder` woke. Off unless `HERDR_APP_BENCH=<file>` is set; then one JSON line per
-//! quarter second goes to `<file>.panels`:
+//! totals (`src/bench.rs`): each frame's own time, for percentiles, each mod's script renders
+//! (`herdr_shell::fork_bench`), and how often a mod's `watchFolder` woke. Off unless
+//! `HERDR_APP_BENCH=<file>` is set; then one JSON line per quarter second goes to `<file>.panels`:
 //!
-//! `{"frames":[[<end, µs since the epoch>, <render to end of paint, µs>], …],"folder_batches":n,"folder_paths":n}`
+//! ```text
+//! {"t":<ms since the epoch>,
+//!  "frames":[[<end, µs since the epoch>, <render to end of paint, µs>, <script renders since the last frame, µs>], …],
+//!  "mods":{"<mod>":[<script renders>, <total µs>, <longest µs>], …},
+//!  "folder_batches":n,"folder_paths":n}
+//! ```
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::Write;
 use std::sync::Mutex;
@@ -12,7 +18,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static ON: AtomicBool = AtomicBool::new(false);
-static FRAMES: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+static FRAMES: Mutex<Vec<[u64; 3]>> = Mutex::new(Vec::new());
+/// Script time already given to an earlier frame.
+static SCRIPT_SEEN: AtomicU64 = AtomicU64::new(0);
 static FOLDER_BATCHES: AtomicU64 = AtomicU64::new(0);
 static FOLDER_PATHS: AtomicU64 = AtomicU64::new(0);
 
@@ -25,8 +33,13 @@ pub fn frame(started: Instant) {
         return;
     }
     let took = started.elapsed().as_micros() as u64;
-    let end = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
-    FRAMES.lock().unwrap_or_else(|e| e.into_inner()).push((end, took));
+    let scripts = herdr_shell::fork_bench::total_us();
+    let scripts = scripts.saturating_sub(SCRIPT_SEEN.swap(scripts, Relaxed));
+    FRAMES.lock().unwrap_or_else(|e| e.into_inner()).push([now().as_micros() as u64, took, scripts]);
+}
+
+fn now() -> Duration {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
 }
 
 /// A mod's `watchFolder` got a batch of `paths` changes.
@@ -43,18 +56,19 @@ pub fn start(bench: &OsStr) {
     path.push(".panels");
     let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else { return };
     ON.store(true, Relaxed);
+    herdr_shell::fork_bench::start();
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(EVERY);
             let frames = std::mem::take(&mut *FRAMES.lock().unwrap_or_else(|e| e.into_inner()));
-            let _ = writeln!(file, "{}", line(&frames, FOLDER_BATCHES.swap(0, Relaxed), FOLDER_PATHS.swap(0, Relaxed)));
+            let mods = herdr_shell::fork_bench::take().into_iter().map(|(name, r)| (name, [r.count, r.total_us, r.max_us])).collect();
+            let _ = writeln!(file, "{}", line(&frames, &mods, FOLDER_BATCHES.swap(0, Relaxed), FOLDER_PATHS.swap(0, Relaxed)));
         }
     });
 }
 
-fn line(frames: &[(u64, u64)], batches: u64, paths: u64) -> String {
-    let frames: Vec<String> = frames.iter().map(|(end, took)| format!("[{end},{took}]")).collect();
-    format!(r#"{{"frames":[{}],"folder_batches":{batches},"folder_paths":{paths}}}"#, frames.join(","))
+fn line(frames: &[[u64; 3]], mods: &BTreeMap<String, [u64; 3]>, batches: u64, paths: u64) -> serde_json::Value {
+    serde_json::json!({ "t": now().as_millis() as u64, "frames": frames, "mods": mods, "folder_batches": batches, "folder_paths": paths })
 }
 
 #[cfg(test)]
@@ -62,11 +76,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_line_is_json() {
-        let v: serde_json::Value = serde_json::from_str(&line(&[(10, 2), (20, 3)], 1, 4)).unwrap();
-        assert_eq!(v, serde_json::json!({ "frames": [[10, 2], [20, 3]], "folder_batches": 1, "folder_paths": 4 }));
-        let v: serde_json::Value = serde_json::from_str(&line(&[], 0, 0)).unwrap();
-        assert_eq!(v["frames"], serde_json::json!([]));
+    fn a_line_holds_the_frames_and_the_mods() {
+        let mut v = line(&[[10, 2, 0], [20, 3, 1]], &BTreeMap::from([("astrolabe-doc".to_owned(), [1, 5, 5])]), 1, 4);
+        assert!(v.as_object_mut().unwrap().remove("t").is_some_and(|t| t.is_u64()));
+        assert_eq!(v, serde_json::json!({ "frames": [[10, 2, 0], [20, 3, 1]], "mods": { "astrolabe-doc": [1, 5, 5] }, "folder_batches": 1, "folder_paths": 4 }));
     }
 
     #[test]

@@ -4,7 +4,8 @@
 #   x-scroll.py <x> <y> <seconds> <notches per second>
 #
 # x and y are fractions of the window, or px when above 1. Down for two seconds, up for two, and
-# so on. Prints "ready <x> <y> <width> <height>" once the pointer is there.
+# so on. Prints "ready <x> <y> <width> <height>" once the pointer is there, and
+# "sent <notches> <seconds>" at the end.
 import sys
 import time
 
@@ -38,10 +39,12 @@ for nudge in (3, 0):
     d.sync()
     time.sleep(0.05)
 print("ready", int(x), int(y), size.width, size.height, flush=True)
-turn = int(2 * rate)
-for i in range(int(seconds * rate)):
-    button = 5 if (i // turn) % 2 == 0 else 4
+began, sent = time.monotonic(), 0
+while (t := time.monotonic() - began) < seconds:
+    button = 5 if int(t / 2) % 2 == 0 else 4
     xtest.fake_input(d, X.ButtonPress, button)
     xtest.fake_input(d, X.ButtonRelease, button)
     d.sync()
-    time.sleep(1 / rate)
+    sent += 1
+    time.sleep(max(0, began + sent / rate - time.monotonic()))
+print("sent", sent, round(seconds, 2), flush=True)

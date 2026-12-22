@@ -309,9 +309,18 @@ class Bench:
         time.sleep(1.1)  # the last totals and frames reach their files
         totals = rows_between(f"{self.root}/frames.jsonl", lambda r: start < r["t"] <= end)
         per_second = lambda k: round(statistics.fmean(r[k] for r in totals), 1) if totals else None
-        panels = rows_between(f"{self.root}/frames.jsonl.panels", lambda r: True)
-        inside = [(at / 1e6, us / 1000) for r in panels for at, us in r["frames"] if start <= at / 1e6 <= end]
-        frames = sorted(ms for _, ms in inside)
+        # Totals come a second at a time and the app's lines a quarter second, so both windows are
+        # those lines' own; frames carry their own times.
+        lines = rows_between(f"{self.root}/frames.jsonl.panels", lambda r: start <= r["t"] / 1000 <= end + 0.5)
+        inside = [f for r in lines for f in r["frames"] if start <= f[0] / 1e6 <= end]
+        frames = sorted(us / 1000 for _, us, _ in inside)
+        scripted = sorted(us / 1000 for _, us, script in inside if script > 0)
+        mods = {}
+        for name, (count, us, longest) in (kv for r in lines if r["t"] / 1000 <= end for kv in r["mods"].items()):
+            had = mods.setdefault(name, {"renders": 0, "ms": 0, "longest_ms": 0})
+            had["renders"] += count
+            had["ms"] = round(had["ms"] + us / 1000, 2)
+            had["longest_ms"] = max(had["longest_ms"], us / 1000)
         return {
             "main_ms_per_s": round(1000 * (main2 - main) / took, 1),
             "app_cpu_pct": round(100 * (cpu2 - cpu) / took, 1),
@@ -319,6 +328,9 @@ class Bench:
             "frame_p50_ms": percentile(frames, 0.5), "frame_p95_ms": percentile(frames, 0.95), "frame_max_ms": frames[-1] if frames else None,
             "over_8ms_pct": round(100 * sum(f > 8.3 for f in frames) / len(frames), 1) if frames else None,
             "over_16ms_pct": round(100 * sum(f > 16.6 for f in frames) / len(frames), 1) if frames else None,
+            "script_frames": len(scripted), "script_frame_p50_ms": percentile(scripted, 0.5), "script_frame_max_ms": scripted[-1] if scripted else None,
+            "mods": mods,
+            "folder_batches": sum(r["folder_batches"] for r in lines), "folder_paths": sum(r["folder_paths"] for r in lines),
             **{f"{k}_per_s": per_second(k) for k in ("scripts", "script_ms", "materialize", "materialize_ms", "window", "terminal", "grid", "rows")},
         }
 
@@ -326,10 +338,10 @@ class Bench:
     def scrolling(self, panel, seconds):
         """Wheel events over the panel for the whole measurement; ends scrolled down."""
         x, y = (120, 0.5) if panel == "sidebar" else (0.8, 0.6)
-        turns = int((seconds + 1.5) // 2) + 1
+        turns = int((seconds + 2) // 2) + 1
         turns += turns % 2 == 0
         if MAC:
-            cmd = [self.scroller, str(self.app.pid), str(x), str(y), str(turns * 2), "60", "24"]
+            cmd = [self.scroller, str(self.app.pid), str(x), str(y), str(turns * 2), "60", "24"]  # an even hand on a trackpad: 1,440 px a second
         else:
             cmd = ["uv", "run", "-q", "--with", "python-xlib", "python", f"{FIXTURES}/x-scroll.py", str(x), str(y), str(turns * 2), "30"]
         p = subprocess.Popen(cmd, env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -339,10 +351,12 @@ class Bench:
             raise RuntimeError(p.stderr.read().strip() or f"no wheel events (exit {p.returncode})")
         self.window = ready.split()[3:]
         time.sleep(0.5)
+        sent = {}
         try:
-            yield
+            yield sent
         finally:
-            p.wait()
+            done = p.communicate()[0].split()  # "sent <events> <seconds>"
+            sent["wheel_per_s"] = round(int(done[1]) / float(done[2]), 1)
 
     @contextlib.contextmanager
     def live(self, panel):
@@ -409,11 +423,11 @@ class Bench:
             if phase == "live" and panel == "chat" and self.args.chat_session:
                 continue
             self.stream(phase in ("stream", "both"))
-            error = None
+            error, sent = None, {}
             with contextlib.ExitStack() as stack:
                 try:
                     if phase in ("scroll", "both"):
-                        stack.enter_context(self.scrolling(panel, self.args.seconds))
+                        sent = stack.enter_context(self.scrolling(panel, self.args.seconds))
                     if phase == "live":
                         stack.enter_context(self.live(panel))
                 except RuntimeError as e:
@@ -427,7 +441,7 @@ class Bench:
             if phase == "scroll" and repeat == 0:
                 time.sleep(0.5)
                 self.shot(f"{panel}-scrolled")
-            self.rows.append({"panel": panel, "phase": phase, "repeat": repeat, **m})
+            self.rows.append({"panel": panel, "phase": phase, "repeat": repeat, **sent, **m})
             print(f"{panel:10} {phase:7} #{repeat + 1}  main {m['main_ms_per_s']:7} ms/s  frames {m['frames_per_s']:5}/s  p50 {m['frame_p50_ms']}  p95 {m['frame_p95_ms']}  max {m['frame_max_ms']}  scripts {m['scripts_per_s']}/s", flush=True)
         self.stream(False)
         self.close(panel)
@@ -467,15 +481,12 @@ while True:
             write(state, json.dumps(self.state, indent=1))
             p = subprocess.Popen([sys.executable, script, kind, str(rate), self.relay_dir]) if kind else None
             time.sleep(2)
-            began = time.time()
-            before = rows_between(f"{self.root}/frames.jsonl.panels", lambda r: True)
             m = self.measure(self.args.seconds)
-            took = time.time() - began
-            after = rows_between(f"{self.root}/frames.jsonl.panels", lambda r: True)[len(before):]
+            took = self.args.seconds
             if p:
                 p.terminate()
                 p.wait()
-            row = {"write": what, "writes_per_s": rate, "wakes_per_s": round(sum(r["folder_batches"] for r in after) / took, 1), "paths_per_s": round(sum(r["folder_paths"] for r in after) / took, 1), **m}
+            row = {"write": what, "writes_per_s": rate, "wakes_per_s": round(m["folder_batches"] / took, 1), "paths_per_s": round(m["folder_paths"] / took, 1), **m}
             if kind and out:
                 row["added_main_us_per_write"] = round(1000 * (m["main_ms_per_s"] - out[0]["main_ms_per_s"]) / rate)
             out.append(row)
@@ -520,11 +531,11 @@ def summary(result):
     panels = [p for p in PANELS if any(r["panel"] == p for r in rows)]
     base = {phase: cell("none", phase, "main_ms_per_s")[0] for phase in ("rest", "stream")}
     out = [f"### Panel bench: {result['platform']}", "", f"`{result['app']}`, window {result['window']}, {result['seconds']} s a phase, median of {result['repeats']} rounds. A frame is render to end of paint on the main thread, no GPU time.", ""]
-    out += ["| Panel | Drawn by | Rest: main ms/s | Scroll: frames/s | Scroll: frame p50 / p95 / max ms | Stream beside: main ms/s | Stream + scroll: frame p50 / p95 / max ms | Its own content live: main ms/s, frame p95 |", "|---|---|---:|---:|---:|---:|---:|---:|"]
+    out += ["| Panel | Drawn by | Rest: main ms/s | Scroll: frames/s (wheel events/s) | Scroll: frame p50 / p95 / max ms | Stream beside: main ms/s | Stream + scroll: frame p50 / p95 / max ms | Its own content live: main ms/s, frame p95 |", "|---|---|---:|---:|---:|---:|---:|---:|"]
     trio = lambda p, phase: " / ".join(fmt(cell(p, phase, f"frame_{k}_ms")[0]) for k in ("p50", "p95", "max"))
     for p in panels:
         live = f"{fmt(cell(p, 'live', 'main_ms_per_s')[0], 0)}, {fmt(cell(p, 'live', 'frame_p95_ms')[0])}" if "live" in PANELS[p][2] else "–"
-        out.append(f"| {p} | {PANELS[p][0]} | {fmt(cell(p, 'rest', 'main_ms_per_s')[0], 0)} | {fmt(cell(p, 'scroll', 'frames_per_s')[0], 0)} | {trio(p, 'scroll')} | {fmt(cell(p, 'stream', 'main_ms_per_s')[0], 0)} | {trio(p, 'both')} | {live} |")
+        out.append(f"| {p} | {PANELS[p][0]} | {fmt(cell(p, 'rest', 'main_ms_per_s')[0], 0)} | {fmt(cell(p, 'scroll', 'frames_per_s')[0], 0)} ({fmt(cell(p, 'scroll', 'wheel_per_s')[0], 0)}) | {trio(p, 'scroll')} | {fmt(cell(p, 'stream', 'main_ms_per_s')[0], 0)} | {trio(p, 'both')} | {live} |")
     out += ["", "**Work per second** (redraws, script renders, native rebuilds):", "", "| Panel | Phase | Redraws/s | Script renders/s | Script ms/s | Rebuilds/s | Rebuild ms/s | Main ms/s added over no panel |", "|---|---|---:|---:|---:|---:|---:|---:|"]
     for p in panels:
         for phase in PANELS[p][2]:
@@ -533,6 +544,17 @@ def summary(result):
                 continue
             ref = base["stream" if phase in ("stream", "both") else "rest"]
             out.append(f"| {p} | {phase} | " + " | ".join(fmt(v[k]) for k in list(v)[:5]) + f" | {fmt(v['main_ms_per_s'] - ref, 0) if ref is not None else '–'} |")
+    beside = [r for r in rows if r["panel"] == "none" and r["phase"] == "stream"]
+    if beside and beside[0]["mods"]:
+        time_in = {}
+        for r in beside:
+            for name, m in r["mods"].items():
+                had = time_in.setdefault(name, [0, 0, 0])
+                time_in[name] = [had[0] + m["renders"], had[1] + m["ms"], max(had[2], m["longest_ms"])]
+        secs = result["seconds"] * len(beside)
+        out += ["", "**The layout's own mods while an agent streams** (no panel open):", "", "| Mod | Renders/s | Script ms/s | Longest render ms |", "|---|---:|---:|---:|"]
+        out += [f"| {name} | {n / secs:.1f} | {ms / secs:.1f} | {longest:.1f} |" for name, (n, ms, longest) in sorted(time_in.items(), key=lambda kv: -kv[1][1])]
+        out += ["", f"Frames that ran a mod's script then took {fmt(cell('none', 'stream', 'script_frame_p50_ms')[0])} ms at the median and {fmt(cell('none', 'stream', 'script_frame_max_ms')[0])} ms at most; all frames, {fmt(cell('none', 'stream', 'frame_p50_ms')[0])} ms."]
     # Lag is felt on a frame that comes late: rank by the slow frames of the hardest phase.
     real = [p for p in panels if p not in ("no-chrome", "none")]
     score = {p: max((cell(p, phase, "frame_p95_ms")[0] or 0) for phase in ("scroll", "both", "live")) for p in real}
@@ -588,6 +610,7 @@ def main():
             text = summary(result)
             write(f"{a.out}/summary.md", text)
             print(text)
+            print("::group::results.json\n" + json.dumps(result, separators=(",", ":")) + "\n::endgroup::" if os.environ.get("GITHUB_ACTIONS") == "true" else f"results: {a.out}")
         b.stop()
     if not b.rows:
         sys.exit("panel-bench: nothing was measured")

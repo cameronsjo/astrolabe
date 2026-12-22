@@ -51,6 +51,7 @@ elif kind == "transcript":
             f.write(terminal)
 elif kind == "stream":
     flag, n, step, working = sys.argv[2], int(sys.argv[3]), 0, None
+    due = None
     cost(n)
     spin = itertools.cycle("|/-\\")
     while True:
@@ -61,11 +62,14 @@ elif kind == "stream":
         if not on:
             time.sleep(0.1)
             continue
+        now = time.monotonic()
+        due = now if due is None or now - due > 0.5 else due
         step += 1
         out.write(f"\r\033[K{text(step)} {step}\n\033[2m{next(spin)} working {step // 20}s\033[0m")
         out.flush()
         if step % 40 == 0:
             cost(n + step // 40)
-        time.sleep(0.05)
+        due += 0.05  # by the clock: a sleep on a busy machine overshoots
+        time.sleep(max(0, due - time.monotonic()))
 while True:
     time.sleep(3600)

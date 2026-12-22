@@ -4,9 +4,10 @@
 //   mac-scroll <pid> <x> <y> <seconds> <events per second> <px per event>
 //
 // x and y are fractions of the window, or points when above 1. Scrolls down for two seconds, up
-// for two, and so on. Prints "ready <x> <y> <width> <height>" once the pointer is there. Exits 3
+// for two, and so on. Prints "ready <x> <y> <width> <height>" once the pointer is there, and "sent <events> <seconds>" at the end. Exits 3
 // when this terminal may not post events (System Settings > Privacy & Security > Accessibility).
 #include <ApplicationServices/ApplicationServices.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -42,14 +43,20 @@ int main(int argc, char **argv) {
   CFRelease(move);
   printf("ready %.0f %.0f %.0f %.0f\n", at.x, at.y, w.size.width, w.size.height);
   fflush(stdout);
-  long total = (long)(seconds * rate), turn = (long)(2 * rate);
-  for (long i = 0; i < total; i++) {
-    int down = (i / turn) % 2 == 0;
+  // Timed by the clock, not by counting sleeps: macOS stretches a background process's sleeps.
+  pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+  double began = CFAbsoluteTimeGetCurrent(), t;
+  long sent = 0;
+  while ((t = CFAbsoluteTimeGetCurrent() - began) < seconds) {
+    if (t < sent / rate) { usleep(500); continue; }
+    if (t > (sent + 6) / rate) began += t - sent / rate;  // Never a burst to catch up.
+    int down = (long)(t / 2) % 2 == 0;
     CGEventRef e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, down ? -px : px);
     CGEventSetLocation(e, at);
     CGEventPost(kCGHIDEventTap, e);
     CFRelease(e);
-    usleep((useconds_t)(1e6 / rate));
+    sent++;
   }
+  printf("sent %ld %.2f\n", sent, seconds);
   return 0;
 }
