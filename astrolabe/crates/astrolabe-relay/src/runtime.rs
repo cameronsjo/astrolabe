@@ -118,7 +118,12 @@ pub fn encode_client_command(harness: HarnessKind, cmd: &ClientCommand) -> Optio
 #[derive(Debug)]
 pub struct RpcSessionState {
     pub remote_session_id: Option<String>,
+    /// Remote id sent in a cold `thread/resume` or `session/load` (`id=2`) request; promoted
+    /// to `remote_session_id` only after `id=2` returns a `result` without error.
+    pub pending_resume_id: Option<String>,
     pub active_turn_id: Option<String>,
+    /// Recently completed Codex turn ids so a late `turn/start` response cannot revive them.
+    pub completed_turn_ids: VecDeque<String>,
     pub pending_prompts: VecDeque<(String, Option<String>)>,
     /// JSON-RPC request ids for Codex non-turn requests (`turn/steer`, `turn/interrupt`)
     /// whose error responses must not end an active turn or mark the session `Idle`.
@@ -130,7 +135,9 @@ impl Default for RpcSessionState {
     fn default() -> Self {
         Self {
             remote_session_id: None,
+            pending_resume_id: None,
             active_turn_id: None,
+            completed_turn_ids: VecDeque::new(),
             pending_prompts: VecDeque::new(),
             non_turn_request_ids: HashSet::new(),
             next_id: 10,
@@ -589,6 +596,7 @@ impl LineProcessor {
                 {
                     if frame.get("error").is_some() {
                         if matches!(id, 1 | 2) {
+                            rpc.pending_resume_id = None;
                             rpc.pending_prompts.clear();
                         }
                         if rpc.non_turn_request_ids.remove(&id) {
@@ -596,10 +604,20 @@ impl LineProcessor {
                         }
                     } else if frame.get("result").is_some() {
                         rpc.non_turn_request_ids.remove(&id);
+                        if id == 2 {
+                            let resumed = rpc.pending_resume_id.take();
+                            if rpc.remote_session_id.is_none()
+                                && let Some(rid) =
+                                    resumed.filter(|r| crate::sessions::is_valid_opaque_remote_id(r))
+                            {
+                                rpc.remote_session_id = Some(rid);
+                            }
+                        }
                     }
                 }
                 if let Some(tid) = codex_app::extract_thread_id(&frame) {
                     if crate::sessions::is_valid_opaque_remote_id(&tid) {
+                        rpc.pending_resume_id = None;
                         rpc.remote_session_id = Some(tid);
                     } else {
                         crate::relay_log!(
@@ -609,11 +627,25 @@ impl LineProcessor {
                         );
                     }
                 }
-                if let Some(turn_id) = codex_app::extract_turn_id(&frame) {
-                    rpc.active_turn_id = Some(turn_id);
-                }
                 if frame.get("method").and_then(Value::as_str) == Some("turn/completed") {
+                    if let Some(done_id) = frame
+                        .pointer("/params/turn/id")
+                        .or_else(|| frame.pointer("/params/turnId"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        && !rpc.completed_turn_ids.iter().any(|c| c == done_id)
+                    {
+                        if rpc.completed_turn_ids.len() >= 64 {
+                            rpc.completed_turn_ids.pop_front();
+                        }
+                        rpc.completed_turn_ids.push_back(done_id.to_string());
+                    }
                     rpc.active_turn_id = None;
+                }
+                if let Some(turn_id) = codex_app::extract_turn_id(&frame)
+                    && !rpc.completed_turn_ids.iter().any(|c| c == &turn_id)
+                {
+                    rpc.active_turn_id = Some(turn_id);
                 }
                 let mut out = Vec::new();
                 if let Some(tid) = rpc.remote_session_id.clone() {
@@ -652,6 +684,7 @@ impl LineProcessor {
                 {
                     if frame.get("error").is_some() {
                         if matches!(id, 1 | 2) {
+                            rpc.pending_resume_id = None;
                             rpc.pending_prompts.clear();
                         }
                         if rpc.non_turn_request_ids.remove(&id) {
@@ -659,10 +692,20 @@ impl LineProcessor {
                         }
                     } else if frame.get("result").is_some() {
                         rpc.non_turn_request_ids.remove(&id);
+                        if id == 2 {
+                            let resumed = rpc.pending_resume_id.take();
+                            if rpc.remote_session_id.is_none()
+                                && let Some(rid) =
+                                    resumed.filter(|r| crate::sessions::is_valid_opaque_remote_id(r))
+                            {
+                                rpc.remote_session_id = Some(rid);
+                            }
+                        }
                     }
                 }
                 if let Some(acp_sid) = acp::extract_session_id(&frame) {
                     if crate::sessions::is_valid_opaque_remote_id(&acp_sid) {
+                        rpc.pending_resume_id = None;
                         rpc.remote_session_id = Some(acp_sid);
                     } else {
                         crate::relay_log!(
@@ -1249,7 +1292,7 @@ impl SessionRuntime {
 
         let fallback_seq_clone = Arc::clone(&fallback_seq);
         let rpc_state = Arc::new(Mutex::new(RpcSessionState {
-            remote_session_id: rpc_resume_id.clone(),
+            pending_resume_id: rpc_resume_id.clone(),
             ..RpcSessionState::default()
         }));
         let rpc_for_reader = Arc::clone(&rpc_state);
@@ -2455,5 +2498,132 @@ mod from_state_dir_tests {
             RelayEvent::TurnDelta { message_id, delta, .. } if message_id == "acp-stream-2" && delta == "second"
         ));
         assert_eq!(proc.last_text, "second");
+    }
+
+    #[test]
+    fn cold_resume_waits_for_id2_response_and_late_turn_start_does_not_revive_completed_turn() {
+        let (notice_tx, _notice_rx) = mpsc::unbounded_channel();
+        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<QueuedLine>();
+        let events_tx = EventBus::new(16);
+        let rpc = Arc::new(Mutex::new(RpcSessionState {
+            pending_resume_id: Some("acp-res-1".into()),
+            ..RpcSessionState::default()
+        }));
+        {
+            let mut g = rpc.lock().unwrap();
+            assert!(
+                encode_rpc_command(
+                    HarnessKind::Acp,
+                    &ClientCommand::PromptSend {
+                        session_id: "acp-r".into(),
+                        text: "queued-before-resume".into(),
+                        behavior: None,
+                    },
+                    &mut g,
+                )
+                .is_none()
+            );
+            assert_eq!(g.pending_prompts.len(), 1);
+            assert!(g.remote_session_id.is_none());
+        }
+        let mut acp_proc = LineProcessor {
+            harness: HarnessKind::Acp,
+            sid: "acp-r".into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx: events_tx.clone(),
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx: notice_tx.clone(),
+            rpc: Arc::clone(&rpc),
+            stdin_tx: stdin_tx.clone(),
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+        };
+        acp_proc.handle_line(&json!({ "jsonrpc": "2.0", "id": 2, "result": {} }).to_string());
+        assert_eq!(
+            rpc.lock().unwrap().remote_session_id.as_deref(),
+            Some("acp-res-1")
+        );
+        let sent = stdin_rx.try_recv().unwrap();
+        assert!(sent.line.contains("\"session/prompt\""));
+        assert!(sent.line.contains("\"queued-before-resume\""));
+
+        // An id=2 error on cold resume clears pending_prompts and keeps remote_session_id None.
+        let err_rpc = Arc::new(Mutex::new(RpcSessionState {
+            pending_resume_id: Some("acp-res-2".into()),
+            ..RpcSessionState::default()
+        }));
+        err_rpc
+            .lock()
+            .unwrap()
+            .pending_prompts
+            .push_back(("drop-me".into(), None));
+        let mut err_proc = LineProcessor {
+            harness: HarnessKind::Acp,
+            sid: "acp-r2".into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx: events_tx.clone(),
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx: notice_tx.clone(),
+            rpc: Arc::clone(&err_rpc),
+            stdin_tx: stdin_tx.clone(),
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+        };
+        err_proc.handle_line(
+            &json!({ "jsonrpc": "2.0", "id": 2, "error": { "code": -32000, "message": "not found" } })
+                .to_string(),
+        );
+        assert!(err_rpc.lock().unwrap().pending_prompts.is_empty());
+        assert!(err_rpc.lock().unwrap().remote_session_id.is_none());
+
+        // Late Codex turn/start response arriving after turn/completed must not revive active_turn_id.
+        let cx_rpc = Arc::new(Mutex::new(RpcSessionState {
+            remote_session_id: Some("thr-1".into()),
+            ..RpcSessionState::default()
+        }));
+        let mut cx_proc = LineProcessor {
+            harness: HarnessKind::Codex,
+            sid: "cx-r".into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx,
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx,
+            rpc: Arc::clone(&cx_rpc),
+            stdin_tx,
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+        };
+        cx_proc.handle_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "turn/completed",
+                "params": { "turn": { "id": "turn-done-1", "status": "completed" } }
+            })
+            .to_string(),
+        );
+        cx_proc.handle_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "result": { "turn": { "id": "turn-done-1" } }
+            })
+            .to_string(),
+        );
+        assert!(cx_rpc.lock().unwrap().active_turn_id.is_none());
     }
 }

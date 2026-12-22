@@ -382,10 +382,11 @@ function shippedCopyUrl(e, fromMods) {
 // row among the first five available `recent` ids stays too, so Recent can show
 // it; Recent shows those five (main.js rows() skips ids with no entry), so it
 // never also lands in its group.
-// FORK(astrolabe-session): safe local Codex and ACP (agy) Chat starts in their own
+// FORK(astrolabe-session): safe local Codex and ACP (default agy) Chat starts in their own
 // "Chat" palette group (keeps `projectStarts()` and the "Projects" group contract intact).
+// `projectGrant()` stays strictly equal to the 5-field `astrolabe-projects/projects.js` grant(),
+// so ACP rows refuse any unhashed `p.preset` override and always start the fixed `agy` preset.
 const SAFE_CODEX_CHAT_MODES = new Set(["read-only", "workspace-write"]);
-const SAFE_ACP_PRESETS = new Set(["agy", "gemini", "claude-acp", "codex-acp", "pi-acp", "opencode"]);
 
 function extraChatStartRows(data, layoutName) {
   if (layoutName !== "astrolabe") return [];
@@ -395,6 +396,11 @@ function extraChatStartRows(data, layoutName) {
     if (typeof p.grant !== "string" || !/^[0-9a-f]{8}$/.test(p.grant) || projectGrant(p) !== p.grant) continue;
     const name = text(p.name, 40);
     if (!name || name !== p.name || name.includes(":")) continue;
+    const cut = (v, n) => (v && v.length > n ? `${v.slice(0, n - 1)}…` : v);
+    const model = cut(text(p.model, 80), 24);
+    const folder = text(p.folder, 80);
+    const last = folder?.split("/").filter(Boolean).pop();
+    const where = folder && last !== name ? ` (${folder})` : "";
     if (p.harness === "codex" && typeof p.mode === "string" && SAFE_CODEX_CHAT_MODES.has(p.mode)) {
       const args = { harness: "codex", folder: p.folder, permission_mode: p.mode };
       if (typeof p.model === "string" && p.model.trim()) args.model = p.model;
@@ -402,19 +408,19 @@ function extraChatStartRows(data, layoutName) {
         name: "session.start",
         args,
         group: "Chat",
-        title: `Start Codex in ${name} (Chat) · ${PROJECT_WORDS.codex.modes[p.mode]}`,
-        words: `start chat codex ${name} ${p.mode} ${p.folder}`,
+        title: `Start Codex in ${name}${where} (Chat) · ${PROJECT_WORDS.codex.modes[p.mode]}${model ? ` · ${model}` : ""}`,
+        words: `start chat codex ${name} ${p.mode} ${folder ?? ""}`,
         id: `session.start:${JSON.stringify(args)}`,
       });
-    } else if (p.harness === "acp" && p.mode == null && (p.preset == null || SAFE_ACP_PRESETS.has(p.preset))) {
-      const preset = typeof p.preset === "string" ? p.preset : "agy";
+    } else if (p.harness === "acp" && p.mode == null && p.preset == null) {
+      const preset = "agy";
       const args = { harness: "acp", folder: p.folder, preset };
       out.push({
         name: "session.start",
         args,
         group: "Chat",
-        title: `Start ACP (${preset}) in ${name} (Chat)`,
-        words: `start chat acp ${preset} ${name} ${p.folder}`,
+        title: `Start ACP (${preset}) in ${name}${where} (Chat)`,
+        words: `start chat acp ${preset} ${name} ${folder ?? ""}`,
         id: `session.start:${JSON.stringify(args)}`,
       });
     }

@@ -522,7 +522,7 @@ fn prepare_holder_socket(sock_path: &Path) -> std::io::Result<()> {
             }
             match std::os::unix::net::UnixStream::connect(sock_path) {
                 Ok(mut stream) => {
-                    use std::io::{BufRead, BufReader, Write};
+                    use std::io::{BufRead, BufReader, Read, Write};
                     use std::time::Duration;
                     // On macOS, a dropped listener fd briefly inherited across a concurrent fork
                     // can still accept connect() until exec closes it; confirm a live peer answers
@@ -533,7 +533,7 @@ fn prepare_holder_socket(sock_path: &Path) -> std::io::Result<()> {
                     let dead = match stream.write_all(b"{\"op\":\"status\"}\n") {
                         Ok(()) => {
                             let mut line = String::new();
-                            match BufReader::new(stream).read_line(&mut line) {
+                            match BufReader::new(stream.take(4096)).read_line(&mut line) {
                                 Ok(0) => true,
                                 Ok(_) => false,
                                 Err(e)
@@ -602,6 +602,12 @@ pub async fn run_holder(
     spec: HolderLaunchSpec,
     ready_tx: Option<oneshot::Sender<PathBuf>>,
 ) -> std::io::Result<()> {
+    if !crate::relay::is_valid_session_id(session_id) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid session id",
+        ));
+    }
     let holders_dir = state_dir.join(HOLDERS_DIR);
     ensure_private_holders_dir(&holders_dir)?;
     let sock_path = holder_socket_path(state_dir, session_id);
