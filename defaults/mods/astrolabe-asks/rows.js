@@ -489,6 +489,13 @@ export function askLink(l) {
   return { label: clean(l?.label, 60), host: u.host, url: u.href };
 }
 
+// Confirmation state for a link clicked inside an asker's Markdown steps: shows the validated
+// host (punycode, as URL gives it) before navigation, since link text is the asker's.
+export function askLinkConfirm(url) {
+  const l = askLink({ url });
+  return l ? { host: l.host, url: l.url, prompt: `Open ${l.host}?` } : null;
+}
+
 // The asker's steps as Markdown to draw: control, bidi and zero-width characters gone, line breaks
 // kept, and no image (a word joiner splits each `![`, as the Doc pane does for an untrusted file).
 export function askSteps(text, max = 12000) {

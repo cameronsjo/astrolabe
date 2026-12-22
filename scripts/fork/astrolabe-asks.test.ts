@@ -826,3 +826,19 @@ test("astrolabe-asks: a question is answered only by a click or Enter in its box
   expect(host).toContain('const MOD: &str = "astrolabe-asks";');
   expect(host).toContain('"desk", "respond", "--via", "app", "--json", "--"');
 });
+
+test("astrolabe-asks: a markdown link inside steps shows its validated host before opening", async () => {
+  expect(R.askLinkConfirm("https://example.com/keys")).toEqual({ host: "example.com", url: "https://example.com/keys", prompt: "Open example.com?" });
+  expect(R.askLinkConfirm("http://example.com:8080/a")).toEqual({ host: "example.com:8080", url: "http://example.com:8080/a", prompt: "Open example.com:8080?" });
+  // Homograph hosts are shown in punycode as URL gives them.
+  expect(R.askLinkConfirm("https://ex\u0430mple.com/login")).toEqual({ host: "xn--exmple-4nf.com", url: "https://xn--exmple-4nf.com/login", prompt: "Open xn--exmple-4nf.com?" });
+  for (const bad of ["javascript:alert(1)", "https://github.com@evil.example/", "file:///etc/passwd", "", null, undefined]) {
+    expect(R.askLinkConfirm(bad)).toBeNull();
+  }
+  const src = await readFile(here("mods/astrolabe-asks/main.js"), "utf8");
+  const click = src.slice(src.indexOf(".on_link_click("), src.indexOf('ask-link-confirm'));
+  expect(click).toContain("askLinkConfirm(url)");
+  expect(click).not.toContain("browser.open");
+  expect(src).toContain('this.button(t, "ask-link-open", "Open"');
+  expect(src).toContain('this.quietButton(t, "ask-link-cancel", "Cancel"');
+});
