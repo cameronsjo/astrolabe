@@ -6106,6 +6106,10 @@ test("astrolabe-doc plan: line changes pair removed lines with added ones and co
   const t0 = performance.now();
   expect(lineChanges(long.join("\n"), edited.join("\n")).changes).toBe(4);
   expect(performance.now() - t0).toBeLessThan(1500);
+  // So does one rewritten whole; one where every line repeats is said to be too long.
+  expect(lineChanges(long.join("\n"), long.map((l) => `new ${l}`).join("\n")).changes).toBe(1);
+  const repeats = (n: number) => Array.from({ length: 1000 }, (_, i) => `row ${i % n}`).join("\n");
+  expect(lineChanges(repeats(7), repeats(9)).tooBig).toBe(true);
   // Long same runs fold, keeping one line of context next to a change.
   const rows = lineChanges("1\n2\n3\n4\n5\nx\n6\n7\n8\n9", "1\n2\n3\n4\n5\ny\n6\n7\n8\n9").rows;
   expect(foldSame(rows).map((x: any) => x.kind === "fold" ? `fold ${x.count}` : x.kind)).toEqual(["fold 4", "same", "changed", "same", "fold 3"]);

@@ -33,7 +33,11 @@ const words = (root: any): string => typeof root === "string" ? root : (root?.ki
 const TEXT = "# Plan\n\nRetry three times.";
 const LIVE = [{ address: "t1", state: "live", labels: { review_dir: "/r" } }];
 async function open({ state = "open", kind = "plan", terminals = LIVE, store = new Map<string, string>(), id = "plan-1", text = TEXT, disk = { text: null }, carried = [] }: any = {}) {
-  const source = inlineTokens(await readFile(new URL("review.js", mods), "utf8")).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
+  const raw = await readFile(new URL("review.js", mods), "utf8");
+  // Only what the file imports is in scope, as in the app: a missing import fails here too.
+  const imported = new Set([...raw.matchAll(/^import \{([^}]*)\} from/gm)].flatMap((m) => m[1].split(",").map((n) => n.trim())));
+  const rules = Object.fromEntries(Object.entries({ ...plan, ...versions }).filter(([name]) => imported.has(name)));
+  const source = inlineTokens(raw).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
   const world: any = { rows: [{ folder: id, id, state, kind, raisedMs: Date.now() - 4 * 60000 }], more: false, sent: [], refuse: null, reads: 0, scans: [] };
   const box = { text: "" };
   const env = {
@@ -47,7 +51,7 @@ async function open({ state = "open", kind = "plan", terminals = LIVE, store = n
     appHome: () => "/app",
     readTextFile: async (p: string) => { world.path = p; return disk.text; },
     writeTextFile: async (_p: string, next: string, was: string | null) => { if (world.race) { disk.text = world.race; world.race = null; } if (was !== disk.text) throw new Error("stale"); disk.text = next; },
-    ...plan, ...versions,
+    ...rules,
   };
   const Review = new Function(...Object.keys(env), `${source}; return Review;`)(...Object.values(env));
   const tasks: Promise<any>[] = [];
@@ -60,7 +64,10 @@ async function open({ state = "open", kind = "plan", terminals = LIVE, store = n
   await settle();
   const t = { accent: "#aaaaaa", done: "#bbbbbb", dim: "#cccccc" };
   const press = async (id: string) => { const b = find(review.foot(t), id); expect(`${id}: ${Boolean(b?.click)}`).toBe(`${id}: true`); b.click(null, cx); await settle(); };
-  return { review, view, world, box, cx, settle, store, press, foot: () => review.foot(t), strip: () => words(review.strip(t)), type: (text: string, quote?: string) => { box.text = text; view.selection = quote ? { text: quote, range: { start: 8, end: 20 } } : null; } };
+  return { review, view, world, box, cx, settle, store, press, foot: () => review.foot(t), strip: () => words(review.strip(t)), type: (text: string, quote?: string) => { 
+    // As in the app: pressing the note box clears the highlight before a word is typed.
+    if (quote) { review.selected({ text: quote, range: { start: 8, end: 20 } }); review.selected(null); }
+    box.text = text; } };
 }
 
 test("doc review: props name an item only as the contract writes them", () => {
@@ -89,7 +96,11 @@ test("doc review: notes collect, a note still in the box goes too, and Enter alo
   const p = await open();
   p.type("Once is enough.", "three times");
   p.review.add(p.cx);
-  expect([p.world.sent.length, p.box.text, p.view.selection]).toEqual([0, "", null]);
+  expect([p.world.sent.length, p.box.text, p.review.pin]).toEqual([0, "", null]);
+  p.review.selected({ text: "three", range: null });
+  expect(words(p.foot())).toContain("Note on “three”");
+  await p.press("doc-note-unpin");
+  expect(words(p.foot())).toContain("Note on the whole plan");
   p.type("Also log it.");
   expect(words(find(p.foot(), "doc-review-go"))).toBe("Approve with 2 notes");
   expect(words(find(p.foot(), "doc-review-back"))).toBe("Send feedback");
@@ -204,7 +215,20 @@ test("doc review: everything the answer covers is drawn, front matter and commen
   expect(wholeText("---\n````\nx\n---\n").split("\n")[0]).toBe("`````yaml");
   expect(wholeText("# Go\r\n\n---\nrest")).toBe("# Go\n\n---\nrest");
   expect(wholeText("---\nno end")).toBe("---\nno end");
-  expect(wholeText("[//]: # (also push)\n[docs]: https://x.test\n")).toBe("\\[//]: # (also push)\n[docs]: https://x.test\n");
+  expect(wholeText("[//]: # (also push)\n[docs]: https://x.test\n")).toBe("\\[//]: # (also push)\n\\[docs]: https://x.test\n");
+  for (const [mark, line] of [["", "[//]: <> (Also drop the table)"], ["", '[note]: x "Also push"'], ["> ", "[//]: # (in a quote)"], ["1. ", "[//]: # (first in an item)"], ["- > ", "[a\\]b]: x"], ["", "[^1]: see"]])
+    expect(wholeText(`Go.\n\n${mark}${line}\n    - drop prod`)).toBe(`Go.\n\n${mark}\\${line}\n    - drop prod`);
+  // A pipe in code splits the cell; what is past the last column joins it.
+  const table = (row: string) => `| Do | How |\n|---|:--|\n${row}\n\na | b | c`;
+  expect(wholeText(table("| list | `ls | xargs rm` |"))).toBe(table("| list | `ls \\| xargs rm` |"));
+  expect(wholeText("> a | b\n> --|--\n> 1 | 2 | 3 | 4\n> 1 | 2 |")).toBe("> a | b\n> --|--\n> 1 | 2 \\| 3 \\| 4\n> 1 | 2 |");
+  // Code is left as it is, and ends where markdown ends it.
+  for (const code of ["```ts\n[key: string]: number\n- ```\n[a]: b\n```", "- ~~~\n  [a]: b\n  ~~~", "> ```\n> [a]: b\n> ```"]) {
+    expect(wholeText(code)).toBe(code);
+    expect(wholeText(`${code}\n[a]: b`)).toBe(`${code}\n\\[a]: b`);
+  }
+  expect(wholeText("> ```\n[a]: b")).toBe("> ```\n\\[a]: b");
+  expect(wholeText("- ```\n  x\n[a]: b")).toBe("- ```\n  x\n\\[a]: b");
 });
 
 test("doc review: two panes on one item keep each other's notes, and words typed while sending stay", async () => {
@@ -213,13 +237,25 @@ test("doc review: two panes on one item keep each other's notes, and words typed
   a.type("mine"); a.review.add(a.cx);
   b.review.keep(); // closes with nothing written
   expect(store.size).toBe(1);
+  const kept = () => [...store.values()].map((v) => JSON.parse(v).notes.map((n: any) => n.text));
+  b.type("b's"); b.review.add(b.cx);
+  a.type("second"); a.review.add(a.cx);
+  expect(kept()).toEqual([["mine", "second", "b's"]]);
+  // One added there since this pane looked is shown before it is sent; one taken out there goes here too.
+  b.review.remove(0, b.cx);
   a.type("typed");
+  a.review.answer("approve", a.cx); await a.settle();
+  expect(a.world.sent).toEqual([]);
+  expect(a.view.status.text).toContain("changed in the other pane");
+  expect(a.review.notes.map((n: any) => n.text)).toEqual(["second", "b's"]);
   a.review.answer("approve", a.cx);
   a.box.text = "typed, and more";
   await a.settle();
   expect(a.box.text).toBe("typed, and more");
   // Answered from the card instead: these notes went nowhere, and the pane says so.
-  b.type("late"); b.world.rows[0].state = "answered";
+  b.type("late"); b.review.add(b.cx);
+  expect(b.review.notes.map((n: any) => n.text)).toEqual(["late"]); // the sent ones are gone here too
+  b.world.rows[0].state = "answered";
   b.review.poll(b.cx); await b.settle();
   await b.press("doc-notes-copy");
   expect(b.world.clip).toBe("late");
@@ -314,6 +350,9 @@ test("doc versions: the pane offers the revised plan in the same tab, with notes
   const next = await open({ id: "plan-2", text: V2, carried: notes });
   const at = V2.indexOf("Add a test");
   expect(next.review.notes).toEqual([{ ...notes[0], range: { start: at, end: at + 10 } }, notes[1]]);
+  // A note whose words are gone says so.
+  const gone = await open({ id: "plan-2", text: V2, carried: [{ quote: "not in there", text: "x" }] });
+  expect(words(gone.foot())).toContain("from the last version");
   // Words that are there twice aren't marked, and notes past the limit stay until the person drops one.
   const many = await open({ id: "plan-2", text: "again again", carried: [{ quote: "again", text: "x" }, ...Array.from({ length: 50 }, (_, i) => ({ text: `n${i}` }))] });
   expect([many.review.notes.length, many.review.notes[0].range]).toEqual([51, undefined]);
@@ -341,6 +380,8 @@ test("doc versions: a quote is found again past the markdown that doesn't draw",
   const text = "1. Wrap `write_state` in a **retry** loop.\n2. See [the log](https://x.test/a).\n";
   for (const quote of ["Wrap write_state in a retry loop.", "See the log", "retry loop.\nSee the log"]) expect(`${quote}: ${noteFate({ quote }, text)}`).toBe(`${quote}: still there`);
   expect(noteFate({ quote: "three times" }, text)).toBe("changed");
+  for (const [quote, drawn] of [["list ls", "| Do | How |\n|---|---|\n| list | ls |"], ["a & b", "a &amp; b"], ["foo.bar", "foo\\.bar"], ["one\ntwo", "> one\n> two"]])
+    expect(`${quote}: ${noteFate({ quote }, drawn)}`).toBe(`${quote}: still there`);
 });
 
 test("doc versions: the Changes view is bounded, and front matter counts as a change", async () => {

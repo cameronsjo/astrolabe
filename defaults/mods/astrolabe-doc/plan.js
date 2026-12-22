@@ -20,8 +20,21 @@ export function reviewItemOf(p) {
 
 // An item's markdown with everything in it drawn, since an answer covers all of it. Front matter
 // (which Read turns into a few cut chips) becomes a code block, and so does a section between two
-// rules at the very top, which reads the same. A link definition used as a comment
-// (`[//]: # (text)`), which draws as nothing, becomes a line of text.
+// rules at the very top, which reads the same. What markdown leaves out becomes text too: link
+// definitions (`[//]: # (text)` is a common comment) and footnotes, whose links then read as
+// written, and table cells past the header's last column, which join that column.
+const NESTED = "(?:[ \\t]*(?:>|[-*+][ \\t]|\\d{1,9}[.)][ \\t]))*[ \\t]*"; // a line's quote and list marks
+const DEFINITION = new RegExp(`^(${NESTED})\\[(?=(?:\\\\.|[^\\]\\\\])+\\]:)`);
+const FENCE = new RegExp(`^(${NESTED})(`+"`{3,}|~{3,})(.*)$");
+const TABLE_RULE = /^[ \t>]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+// Where a table row splits into cells: its bare pipes, without the ones at its two ends.
+function cellSplits(line) {
+  const at = [];
+  for (let i = 0; i < line.length; i++) { if (line[i] === "\\") i++; else if (line[i] === "|") at.push(i); }
+  if (at.length && !line.slice(0, at[0]).replace(/>/g, "").trim()) at.shift();
+  if (at.length && !line.slice(at.at(-1) + 1).trim()) at.pop();
+  return at;
+}
 export function wholeText(text) {
   const all = text.replace(/\r\n?/g, "\n").split("\n");
   const end = all[0] === "---" ? all.indexOf("---", 1) : -1;
@@ -30,7 +43,30 @@ export function wholeText(text) {
     const fence = "`".repeat(Math.max(3, ...inner.map((l) => (/^\s*(`+)/.exec(l)?.[1].length ?? 0) + 1)));
     all.splice(0, end + 1, `${fence}yaml`, ...inner, fence, "");
   }
-  return all.map((l) => l.replace(/^( {0,3})\[(?=[^\]]*\]:\s*<?#)/, "$1\\[")).join("\n");
+  let fence = null, columns = 0; // the code block, or the table's columns, the line is in
+  return all.map((line, i) => {
+    const f = FENCE.exec(line);
+    if (fence) {
+      // It closes at its own mark, or where the quote or list item that holds it ends.
+      const left = line.trim() && (fence.quoted ? !/^\s*>/.test(line) : /^\s*/.exec(line)[0].length < fence.inset);
+      if (!left) {
+        if (f && /^[\s>]*$/.test(f[1]) && f[1].includes(">") === fence.quoted && f[2][0] === fence.mark[0] && f[2].length >= fence.mark.length && !f[3].trim()) fence = null;
+        return line;
+      }
+      fence = null;
+    }
+    if (f && !(f[2][0] === "`" && f[3].includes("`"))) {
+      fence = { mark: f[2], quoted: f[1].includes(">"), inset: f[1].trim() ? f[1].length : 0 };
+      columns = 0;
+      return line;
+    }
+    if (!line.trim()) columns = 0;
+    else if (columns) {
+      const extra = new Set(cellSplits(line).slice(columns - 1));
+      if (extra.size) line = Array.from({ length: line.length }, (_, k) => (extra.has(k) ? "\\|" : line[k])).join("");
+    } else if (line.includes("|") && TABLE_RULE.test(line) && all[i - 1]?.includes("|")) columns = cellSplits(line).length + 1;
+    return line.replace(DEFINITION, "$1\\[");
+  }).join("\n");
 }
 
 // Whether a live terminal on this computer still names the item's folder (its `review_dir`
@@ -96,7 +132,8 @@ export function answerFields(choice, notes = []) {
     if (!n || typeof n !== "object") continue;
     const text = typeof n.text === "string" ? cut(visible(n.text).trim(), NOTE_MAX) : "";
     if (!text) continue;
-    const quote = typeof n.quote === "string" ? cut(visible(n.quote).replace(/\s+/g, " ").trim(), QUOTE_MAX) : "";
+    const words = typeof n.quote === "string" ? visible(n.quote).replace(/\s+/g, " ").trim() : "";
+    const quote = Array.from(words).length > QUOTE_MAX ? `${cut(words, QUOTE_MAX - 1)}…` : words; // says it was cut
     const note = quote ? { quote, text } : { text };
     if (bytes([...kept, note]) > ANSWER_BYTES) break;
     kept.push(note);
@@ -107,52 +144,88 @@ export function answerFields(choice, notes = []) {
   return null;
 }
 
-// Whether an old note's quote still reads in the new text. The quote is what the pane drew and the
-// text is markdown, so marks that don't draw (emphasis, code ticks, link targets, a line's list or
-// quote mark) are ignored on both sides, and so is spacing.
-const squash = (s) => visible(s).replace(/\]\([^)\n]{0,2000}\)/g, "]").replace(/^[ \t>]*(?:[-*+]|\d+[.)]|#{1,6})[ \t]+/gm, "").replace(/[`*_~=[\]]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
-export function noteFate(note, text) {
-  const quote = typeof note?.quote === "string" ? squash(note.quote) : "";
-  if (!quote) return "general";
-  return squash(text ?? "").includes(quote) ? "still there" : "changed";
+// Whether each old note's quote still reads in the new text. The quote is what the pane drew and
+// the text is markdown, so marks that don't draw (emphasis, code ticks, link targets, table bars,
+// escapes, a line's list or quote mark) are ignored on both sides, and so is spacing.
+const ENTITY = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&nbsp;": " " };
+const squash = (s) => visible(s).replace(/\]\([^)\n]{0,2000}\)/g, "]").replace(/^[ \t>]*(?:(?:[-*+]|\d+[.)]|#{1,6})[ \t]+)?/gm, "")
+  .replace(/&(?:amp|lt|gt|quot|nbsp);/g, (e) => ENTITY[e]).replace(/[`*_~=[\]\\|]/g, " ").replace(/\s+/g, "").toLowerCase();
+export function noteFates(notes, text) {
+  const now = squash(text ?? "");
+  return notes.map((n) => {
+    const quote = typeof n?.quote === "string" ? squash(n.quote) : "";
+    return !quote ? "general" : now.includes(quote) ? "still there" : "changed";
+  });
+}
+export const noteFate = (note, text) => noteFates([note], text)[0];
+
+// Line changes from `before` to `after` (trailing spaces ignored; indentation counts, since in
+// markdown it moves a step or makes code). Returns one mark per line of `after`: "same", "changed"
+// (paired with a line removed at that spot) or "added" (past the lines removed there);
+// side-by-side rows for the Changes view; and `changes`, the number of places that differ (a place
+// where only blank lines moved doesn't count). A final newline is no line.
+//
+// Lines that are there once on both sides, in the same order, hold still; the stretches between
+// them are compared by longest common subsequence. Past LINES_MAX lines on either side, or
+// PAIRS_MAX pairs of lines to weigh in those stretches, it marks nothing (`tooBig`), so the caller
+// says the plan is too long to compare: the app stops a mod's step after 500 ms.
+export const LINES_MAX = 2000;
+export const PAIRS_MAX = 750000;
+const lines = (s) => { const l = typeof s === "string" && s ? s.split(/\r\n?|\n/) : []; if (l.at(-1) === "") l.pop(); return l; };
+
+// Where each line that is there once in both `a` and `b` stands, as [i, j] pairs rising on both
+// sides: the longest such run.
+function anchors(a, b) {
+  const once = (list) => { const at = new Map(); list.forEach((x, i) => at.set(x, at.has(x) ? -1 : i)); return at; };
+  const inA = once(a), inB = once(b), ends = []; // ends[k]: the pair that closes the best run of k + 1
+  a.forEach((x, i) => {
+    const j = inA.get(x) === i ? inB.get(x) ?? -1 : -1;
+    if (j < 0) return;
+    let lo = 0, hi = ends.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (ends[mid].j < j) lo = mid + 1; else hi = mid; }
+    ends[lo] = { i, j, prev: ends[lo - 1] ?? null };
+  });
+  const out = [];
+  for (let p = ends.at(-1) ?? null; p; p = p.prev) out.push([p.i, p.j]);
+  return out.reverse();
 }
 
-// Line changes from `before` to `after`, by longest common subsequence of lines (trailing
-// spaces ignored; indentation counts, since in markdown it moves a step or makes code). Returns
-// one mark per line of `after`: "same", "changed" (paired with a line removed at that spot) or
-// "added" (past the lines removed there); side-by-side rows for the Changes view; and
-// `changes`, the number of places that differ (a place where only blank lines moved doesn't
-// count). A final newline is no line. Past LINES_MAX lines on either side it marks nothing
-// (`tooBig`), so the caller says the plan is too long to compare.
-export const LINES_MAX = 2000;
-const lines = (s) => { const l = typeof s === "string" && s ? s.split(/\r\n?|\n/) : []; if (l.at(-1) === "") l.pop(); return l; };
 export function lineChanges(before, after) {
   const a = lines(before), b = lines(after);
-  if (a.length > LINES_MAX || b.length > LINES_MAX) return { marks: b.map(() => "same"), rows: [], changes: 0, tooBig: true };
+  const tooBig = () => ({ marks: b.map(() => "same"), rows: [], changes: 0, tooBig: true });
+  if (a.length > LINES_MAX || b.length > LINES_MAX) return tooBig();
   const ka = a.map((x) => x.trimEnd()), kb = b.map((x) => x.trimEnd());
-  // The same head and tail cost nothing: only the middle gets the table.
-  let head = 0; while (head < a.length && head < b.length && ka[head] === kb[head]) head++;
-  let tail = 0; while (tail < a.length - head && tail < b.length - head && ka[a.length - 1 - tail] === kb[b.length - 1 - tail]) tail++;
-  const n = a.length - tail, m = b.length - tail;
-  // lcs[i - head][j - head]: common length of a[i..n) and b[j..m).
-  const lcs = Array.from({ length: n - head + 1 }, () => new Uint16Array(m - head + 1));
-  for (let i = n - 1; i >= head; i--) for (let j = m - 1; j >= head; j--)
-    lcs[i - head][j - head] = ka[i] === kb[j] ? lcs[i - head + 1][j - head + 1] + 1 : Math.max(lcs[i - head + 1][j - head], lcs[i - head][j - head + 1]);
-  const L = (i, j) => lcs[i - head][j - head];
   const rows = [], marks = new Array(b.length).fill("same");
-  for (let k = 0; k < head; k++) rows.push({ kind: "same", before: a[k], after: b[k] });
-  let i = head, j = head, changes = 0;
-  while (i < n || j < m) {
-    if (i < n && j < m && ka[i] === kb[j]) { rows.push({ kind: "same", before: a[i], after: b[j] }); i++; j++; continue; }
-    // The lines removed and added before the next common one, paired in order.
-    const del = [], add = [];
-    while (i < n && (j >= m || L(i + 1, j) >= L(i, j + 1)) && !(j < m && ka[i] === kb[j])) del.push(a[i++]);
-    while (j < m && (i >= n || L(i, j + 1) > L(i + 1, j)) && !(i < n && ka[i] === kb[j])) { marks[j] = add.length < del.length ? "changed" : "added"; add.push(b[j++]); }
-    if (![...del, ...add].every((l) => !l.trim())) changes++;
-    for (let k = 0; k < Math.max(del.length, add.length); k++)
-      rows.push({ kind: k < del.length && k < add.length ? "changed" : k < del.length ? "removed" : "added", before: del[k] ?? null, after: add[k] ?? null });
+  let i = 0, j = 0, changes = 0, pairs = 0;
+  for (const [toI, toJ] of [...anchors(ka, kb), [a.length, b.length]]) {
+    // The same head and tail cost nothing: only the middle gets the table.
+    const same = () => rows.push({ kind: "same", before: a[i++], after: b[j++] });
+    while (i < toI && j < toJ && ka[i] === kb[j]) same();
+    let n = toI, m = toJ;
+    while (n > i && m > j && ka[n - 1] === kb[m - 1]) { n--; m--; }
+    const top = i, left = j, here = new Set(kb.slice(j, m));
+    let L = () => 0; // the common length of a[i..n) and b[j..m); none when they share no line
+    if (ka.slice(i, n).some((x) => here.has(x))) {
+      pairs += (n - i) * (m - j);
+      if (pairs > PAIRS_MAX) return tooBig();
+      const lcs = Array.from({ length: n - top + 1 }, () => new Uint16Array(m - left + 1));
+      for (let y = n - top - 1; y >= 0; y--) for (let x = m - left - 1; x >= 0; x--)
+        lcs[y][x] = ka[top + y] === kb[left + x] ? lcs[y + 1][x + 1] + 1 : Math.max(lcs[y + 1][x], lcs[y][x + 1]);
+      L = (y, x) => lcs[y - top][x - left];
+    }
+    while (i < n || j < m) {
+      if (i < n && j < m && ka[i] === kb[j]) { same(); continue; }
+      // The lines removed and added before the next common one, paired in order.
+      const del = [], add = [];
+      while (i < n && (j >= m || L(i + 1, j) >= L(i, j + 1)) && !(j < m && ka[i] === kb[j])) del.push(a[i++]);
+      while (j < m && (i >= n || L(i, j + 1) > L(i + 1, j)) && !(i < n && ka[i] === kb[j])) { marks[j] = add.length < del.length ? "changed" : "added"; add.push(b[j++]); }
+      if (![...del, ...add].every((l) => !l.trim())) changes++;
+      for (let k = 0; k < Math.max(del.length, add.length); k++)
+        rows.push({ kind: k < del.length && k < add.length ? "changed" : k < del.length ? "removed" : "added", before: del[k] ?? null, after: add[k] ?? null });
+    }
+    while (i < toI) same(); // the same tail
+    if (i < a.length && j < b.length) same(); // the anchor itself
   }
-  for (let k = tail; k > 0; k--) rows.push({ kind: "same", before: a[a.length - k], after: b[b.length - k] });
   return { marks, rows, changes, tooBig: false };
 }
 

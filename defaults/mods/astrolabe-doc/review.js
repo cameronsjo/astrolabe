@@ -7,8 +7,8 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { reviewItems, reviewFile, reviewAnswer, terminals, appHome, readTextFile, writeTextFile } from "herdr";
-import { answerFields, canAnswer, reviewStrip, isWaiting, visible, noteFate, wholeText, foldSame, NOTES_MAX, NOTE_MAX } from "./plan.js";
-import { readFileOf, parseRead, withRead, readText, previousRead, compare, newerPlan } from "./versions.js";
+import { answerFields, canAnswer, reviewStrip, isWaiting, visible, noteFate, noteFates, wholeText, foldSame, NOTES_MAX, NOTE_MAX } from "./plan.js";
+import { readFileOf, parseRead, withRead, readText, previousRead, compare, changeLines, newerPlan } from "./versions.js";
 import { TEXT, RADIUS, STATE, brighten, liftText, sink, dim, dimMore } from "./tokens.js";
 
 // How often the item's state is read: as often as Needs you reads it.
@@ -17,6 +17,9 @@ const POLL_MS = 4000;
 const OVER = new Set(["delivered", "closed", "gone"]);
 // The Changes view draws at most this many rows; past it, it says how many are left.
 const ROWS_MAX = 600;
+
+// Two notes with the same words on the same quote are one.
+const noteKey = (n) => JSON.stringify([n.quote ?? "", n.text]);
 
 export class Review {
   // `view` is the Doc pane, `item` reviewItemOf's { dir, id }, `file` the tab that shows it,
@@ -28,7 +31,7 @@ export class Review {
     this.carried = carried; this.stopped = false;
     this.before = null; this.diff = null; this.showing = false; // the plan read before, and the Changes view
     this.next = null; // a newer plan that waits
-    this.notes = []; this.sent = 0; this.busy = false; this.reads = 0;
+    this.notes = []; this.pin = null; this.saved = new Set(); this.dropped = new Set(); this.sent = 0; this.busy = false; this.reads = 0;
     this.input = InputState.new({ placeholder: "Add a note" });
     this.input.on("submit", (_e, cx) => this.add(cx));
     this.input.on("change", (_e, cx) => cx.notify()); // the buttons count what is typed
@@ -53,7 +56,10 @@ export class Review {
       try {
         const scan = await reviewItems(this.dir, isWaiting(terminals(), this.dir));
         // An answer written meanwhile knows better than a read that began before it.
-        if (read === this.reads && !this.stopped) { this.took(scan, cx); await this.remember(cx); }
+        if (read !== this.reads || this.stopped) return;
+        this.took(scan, cx);
+        this.polling = false; // comparing long plans may be cut off; the state is still read after that
+        await this.remember(cx);
       } catch { /* the last state stays; the next poll asks again */ }
       finally { this.polling = false; }
     });
@@ -73,7 +79,8 @@ export class Review {
     const next = this.kind === "plan" && state !== "open" ? newerPlan(scan.rows, this.id, this.raisedMs) : null;
     const came = next?.id !== this.next?.id;
     this.next = next;
-    if (came || state !== before || minutes !== this.shownMinutes) cx.notify();
+    const notes = this.text !== null && this.gather();
+    if (came || notes || state !== before || minutes !== this.shownMinutes) cx.notify();
   }
 
   minutes() { return this.raisedMs ? Math.max(0, Math.floor((Date.now() - this.raisedMs) / 60000)) : 0; }
@@ -121,7 +128,7 @@ export class Review {
     if (!before) return;
     const now = this.drawn(this.text);
     this.diff = compare(this.drawn(before.text), now);
-    this.fates = before.notes.map((n) => noteFate(n, now));
+    this.fates = noteFates(before.notes, now);
     this.lines = changeLines(foldSame(this.diff.rows), ROWS_MAX);
   }
 
@@ -144,42 +151,69 @@ export class Review {
 
   // ---- notes ----
 
-  // Unsent notes outlive the pane, kept under the hash of the text they quote.
-  draftKey() { return `review:${this.id}:${this.sha}`; }
+  // Unsent notes outlive the pane, kept under the hash of the text they quote. Two panes on one
+  // item share them: what one adds, removes or sends shows in the other.
+  draftKey() { return `review:${this.dir}:${this.id}:${this.sha}`; }
+  draft() {
+    let d = null;
+    try { d = JSON.parse(localStorage.getItem(this.draftKey()) ?? "null"); } catch { return null; } // one that doesn't read says nothing
+    return { notes: (Array.isArray(d?.notes) ? d.notes : []).filter((n) => typeof n?.text === "string"), typed: typeof d?.typed === "string" ? d.typed : "" };
+  }
+  // Takes in what another pane added or took out since this one last looked; whether it did.
+  gather() {
+    const kept = this.draft()?.notes;
+    if (!kept) return false;
+    const there = new Set(kept.map(noteKey)), had = new Set(this.notes.map(noteKey));
+    const still = this.notes.filter((n) => there.has(noteKey(n)) || !this.saved.has(noteKey(n)));
+    const more = kept.filter((n) => !had.has(noteKey(n)) && !this.dropped.has(noteKey(n)));
+    const changed = more.length > 0 || still.length < this.notes.length;
+    if (changed) this.notes = [...still, ...more];
+    this.saved = there;
+    return changed;
+  }
   restore() {
-    try {
-      const d = JSON.parse(localStorage.getItem(this.draftKey()) ?? "null");
-      this.drafted = d !== null;
-      if (Array.isArray(d?.notes)) this.notes = d.notes.filter((n) => typeof n?.text === "string").slice(0, NOTES_MAX);
-      if (typeof d?.typed === "string" && d.typed) this.input.set_value(d.typed);
-    } catch { /* a draft that doesn't read is no draft */ }
-    // A carried note keeps its quote; its words are marked again where they still read the same.
-    // Past NOTES_MAX they all stay, and the answer says there are too many.
-    const drawn = this.carried.length ? this.drawn(this.text) : "";
-    const had = new Set(this.notes.map((n) => JSON.stringify([n.quote, n.text])));
+    this.gather();
+    this.wrote = this.draft()?.typed ?? "";
+    if (this.wrote) this.input.set_value(this.wrote);
+    if (!this.carried.length) return;
+    // A carried note keeps its quote; its words are marked again where they still read the same, and
+    // a note whose words are gone says so. Past NOTES_MAX they all stay, and the answer says there are
+    // too many.
+    const drawn = this.drawn(this.text), had = new Set(this.notes.map(noteKey));
     for (const n of this.carried) {
-      if (had.has(JSON.stringify([n.quote, n.text]))) continue;
+      if (had.has(noteKey(n))) continue;
       const found = n.quote ? drawn.indexOf(n.quote) : -1;
       const at = found >= 0 && drawn.indexOf(n.quote, found + 1) < 0 ? found : -1; // twice in the text: which one isn't known
-      this.notes = [...this.notes, at < 0 ? n : { ...n, range: { start: at, end: at + n.quote.length } }];
+      const gone = n.quote && found < 0 && noteFate(n, drawn) === "changed";
+      this.notes = [...this.notes, at >= 0 ? { ...n, range: { start: at, end: at + n.quote.length } } : gone ? { ...n, gone } : n];
     }
     this.carried = [];
+    this.keep(); // the plan they were written on is going away
   }
   keep() {
     if (this.sha === null) return;
-    const typed = this.input.value();
+    this.gather();
+    // Words another pane left in its box stay, unless this one has its own.
+    const mine = this.input.value(), kept = this.draft()?.typed ?? "";
+    const typed = mine.trim() || kept === this.wrote ? mine : kept;
+    if (typed === mine) this.wrote = mine;
     try {
-      if (this.notes.length || typed.trim()) { localStorage.setItem(this.draftKey(), JSON.stringify({ notes: this.notes, typed })); this.drafted = true; }
-      // Another pane on the item may have its own notes there: only what this one put or found goes.
-      else if (this.drafted) localStorage.removeItem(this.draftKey());
+      if (this.notes.length || typed.trim()) localStorage.setItem(this.draftKey(), JSON.stringify({ notes: this.notes, typed }));
+      else localStorage.removeItem(this.draftKey());
+      this.saved = new Set(this.notes.map(noteKey)); this.dropped.clear();
     } catch { /* storage is a convenience */ }
   }
 
-  // What is in the box as a note, on the highlighted words if there are any; null when empty.
+  // The words the next note goes on: the last ones highlighted. Any press outside the text, the
+  // note box's too, clears the highlight itself, so they are held here until the note is added.
+  selected(s) { if (s?.text) this.pin = { text: s.text, range: s.range ?? null }; }
+  unpin(cx) { this.pin = null; this.view.selection = null; cx.notify(); }
+
+  // What is in the box as a note, on the pinned words if there are any; null when empty.
   typed() {
     const text = visible(this.input.value()).trim();
     if (!text) return null;
-    const s = this.view.selection;
+    const s = this.pin;
     const quote = s?.text ? visible(s.text).trim() : "";
     return quote ? { quote, text, ...(s.range ? { range: { start: s.range.start, end: s.range.end } } : {}) } : { text };
   }
@@ -202,15 +236,17 @@ export class Review {
     if (!note || this.busy || !canAnswer(this.state)) return;
     const why = this.tooMuch([...this.notes, note]);
     if (why) { this.tell("error", why, cx); return; }
+    this.dropped.delete(noteKey(note));
     this.notes = [...this.notes, note];
     this.input.set_value("");
-    this.view.selection = null; this.view.status = null;
+    this.pin = null; this.view.selection = null; this.view.status = null;
     this.keep();
     cx.notify();
   }
 
   remove(i, cx) {
     if (this.busy) return;
+    this.dropped.add(noteKey(this.notes[i]));
     this.notes = this.notes.filter((_n, k) => k !== i);
     this.keep();
     cx.notify();
@@ -220,6 +256,7 @@ export class Review {
 
   answer(choice, cx) {
     if (this.busy || this.sha === null || this.cut || !canAnswer(this.state)) return;
+    if (choice !== "resume" && this.gather()) { this.tell("error", "These notes changed in the other pane on this item. Read them, then send again.", cx); return; }
     const notes = choice === "resume" ? [] : this.all(), typed = this.input.value();
     const why = this.tooMuch(notes);
     if (why) { this.tell("error", why, cx); return; }
@@ -233,7 +270,8 @@ export class Review {
         await reviewAnswer(this.dir, this.id, "response", fields, { waiting: isWaiting(terminals(), this.dir), sha: this.sha });
         this.state = "answered"; this.choice = choice; this.sent = notes.length; this.showing = false;
         this.remember(cx, { choice, notes: fields.notes ?? [] });
-        this.notes = []; this.view.selection = null;
+        for (const n of notes) this.dropped.add(noteKey(n));
+        this.notes = []; this.pin = null; this.view.selection = null;
         if (this.input.value() === typed) this.input.set_value(""); // words typed while it was sent stay
         this.keep();
       } catch (e) {
@@ -248,10 +286,11 @@ export class Review {
 
   // ---- drawing ----
 
-  // Marks what changed since the plan read before and the words each note is pinned to, and goes
-  // to the note just asked for.
+  // Marks what changed since the plan read before, the words each note is pinned to and the next
+  // one's, and goes to the note just asked for.
   mark(text, t) {
     for (const r of this.diff?.ranges ?? []) text = text.highlight_range(r.start, r.end, t.done + "26");
+    if (this.pin?.range && !this.view.selection) text = text.highlight_range(this.pin.range.start, this.pin.range.end, t.accent + "40");
     for (const n of this.notes) if (Number.isInteger(n.range?.start) && Number.isInteger(n.range?.end)) text = text.highlight_range(n.range.start, n.range.end, t.accent + "30");
     return this.jump ? text.scroll_to_offset(this.jump.offset, "center", this.jump.request) : text;
   }
@@ -313,6 +352,7 @@ export class Review {
         .when(Number.isInteger(n.range?.start), (q) => q.cursor_pointer().hover(brighten(t)).active(dimMore).on_click((_e, cx) => this.jumpTo(n, cx)))
         .child(`“${n.quote.replace(/\s+/g, " ")}”`)))
       .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).tooltip(n.text).child(n.text))
+      .when(Boolean(n.gone), (el) => el.child(div().flex_none().text_color(t.dim).tooltip("The words you quoted aren't in this version").child("from the last version")))
       .when(open, (el) => el.child(div().id(`doc-note-drop-${i}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer().tooltip("Remove this note")
         .hover(liftText(t)).active(sink).on_click((_e, cx) => this.remove(i, cx)).child("✕")));
   }
@@ -348,13 +388,15 @@ export class Review {
     const ready = !this.busy && this.sha !== null;
     if (this.kind === "handoff") return box([h_flex().child(div().flex_1()).child(this.go(t, this.busy ? "Sending…" : "Resume", ready, (cx) => this.answer("resume", cx)))]);
     const n = this.all().length, plan = this.kind === "plan";
-    const quote = this.view.selection?.text ? visible(this.view.selection.text).replace(/\s+/g, " ").trim() : "";
+    const quote = this.pin ? visible(this.pin.text).replace(/\s+/g, " ").trim() : "";
     const approve = this.go(t, this.busy ? "Sending…" : n ? `Approve with ${n} note${n === 1 ? "" : "s"}` : "Approve", ready, (cx) => this.answer("approve", cx));
     // With no note, a plan can still be turned down: Claude keeps planning. Anything else needs a word on why.
     const back = this.view.button(t, "doc-review-back", n || !plan ? "Send feedback" : "Keep planning", false, ready && (n > 0 || plan), (cx) => this.answer("feedback", cx));
     return box([
       ...(this.notes.length ? [this.noteList(t, true)] : []),
-      say(quote ? `Note on “${quote.slice(0, 60)}${quote.length > 60 ? "…" : ""}”` : `Note on the whole ${plan ? "plan" : "document"} · select text to pin it`).id("doc-note-on").truncate(),
+      h_flex().gap(4).items_center().child(say(quote ? `Note on “${quote.slice(0, 60)}${quote.length > 60 ? "…" : ""}”` : `Note on the whole ${plan ? "plan" : "document"} · select text to pin it`).id("doc-note-on").min_w(0).truncate())
+        .when(Boolean(quote), (el) => el.child(div().id("doc-note-unpin").flex_none().px(4).rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.dim).cursor_pointer().tooltip("Note on the whole text instead")
+          .hover(liftText(t)).active(sink).on_click((_e, cx) => this.unpin(cx)).child("✕"))),
       h_flex().h(36).pl(10).pr(4).gap(8).items_center().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.surface)
         .child(Input.new(this.input).flex_1().text_size(TEXT.body).text_color(t.foreground))
         .when(this.typed() !== null, (el) => el.child(div().id("doc-note-add").flex_none().px(8).py(4).rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.accent).cursor_pointer()
