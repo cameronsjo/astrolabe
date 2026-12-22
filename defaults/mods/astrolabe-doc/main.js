@@ -12,8 +12,9 @@ import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec
 import {
   outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalsOf, withJournal, forReading,
-  mermaidBlocks, withDiagrams, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, widthLayout, splitFits,
+  mermaidBlocks, withDiagrams, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, widthLayout, splitFits, clean,
 } from "./doc.js";
+import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { toHtml } from "./html.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
@@ -47,7 +48,9 @@ export default class Doc extends View {
     this.untrusted = p.untrusted === true;
     this.mode = "Read";
     this.text = null; this.error = null; this.reads = 0;
-    this.selection = null; this.status = null; this.sending = false;
+    this.selection = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.sending = false;
+    this.epubCache = createChapterCache(); this.epubMeta = null; this.epubChapter = null; this.epubIndex = 0; this.epubLoading = false; this.epubReq = 0;
+    this.pdfMode = false; this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfExtracting = false; this.pdfNote = null;
     this.root = null; this.vault = null; this.linksIn = []; this.recent = null;
     this.editor = null; this.saved = null; this.dirty = false; this.previewGen = 0; this.watching = false;
     // The docs open in this pane, one tab each; `active` is the shown one (-1: none).
@@ -80,7 +83,7 @@ export default class Doc extends View {
     this.pollTicks = 0;
     cx.timer.every(this.on ? 5000 : 10000, (cx) => {
       this.pollTicks = (this.pollTicks + 1) % 6;
-      if (this.file && (this.on || !this.watching || this.pollTicks === 0)) this.load(cx);
+      if (this.file && !isEpub(this.file) && !isPdf(this.file) && (this.on || !this.watching || this.pollTicks === 0)) this.load(cx);
       this.findJournal(cx);
     });
   }
@@ -108,13 +111,15 @@ export default class Doc extends View {
 
   show(file, cx, where = "here") {
     ({ tabs: this.tabs, active: this.active } = placeTab(this.tabs, this.active, file, where, undefined, this.journal));
-    this.file = file; this.text = null; this.error = null; this.selection = null; this.status = null; this.mode = "Read";
+    this.file = file; this.text = null; this.error = null; this.selection = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.mode = "Read";
+    this.epubMeta = null; this.epubChapter = null; this.epubIndex = 0; this.epubLoading = false; this.epubReq = (this.epubReq ?? 0) + 1;
+    this.pdfMode = isPdf(file); this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfExtracting = false; this.pdfNote = null;
     this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];
     this.watch?.cancel?.(); this.watch = null; this.watching = false;
     this.load(cx);
     if (checking()) return;
     this.locate(cx);
-    if (!this.on) this.follow(cx);
+    if (!this.on && !isEpub(file) && !isPdf(file)) this.follow(cx);
     cx.notify();
   }
 
@@ -148,7 +153,304 @@ export default class Doc extends View {
     });
   }
 
+  epubStorageKey(file) {
+    const raw = `epub-ch:${this.on ?? ""}:${file}`;
+    if (raw.length <= 512) return raw;
+    let h = 2166136261;
+    for (let i = 0; i < raw.length; i++) { h ^= raw.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return `epub-ch:${(h >>> 0).toString(16)}`;
+  }
+
+  readSavedEpubChapter(file) {
+    try {
+      const raw = localStorage.getItem(this.epubStorageKey(file));
+      if (!raw) return 0;
+      const parsed = JSON.parse(raw);
+      return Number.isInteger(parsed?.chapter) && parsed.chapter >= 0 ? parsed.chapter : 0;
+    } catch { return 0; }
+  }
+
+  saveEpubChapter(file, index) {
+    try {
+      localStorage.setItem(this.epubStorageKey(file), JSON.stringify({ chapter: index }));
+    } catch { /* ignore storage quota or unavailability */ }
+  }
+
+  epubCacheKey(file, index) {
+    return `${this.on ?? "local"}:${file}#${index}`;
+  }
+
+  loadEpub(cx) {
+    const file = this.file, read = ++this.reads;
+    this.epubLoading = true;
+    cx.spawn(async (cx) => {
+      let r;
+      try {
+        r = await exec("python3", ["-I", "-c", EPUB_PY, file, "meta"], { on: this.on, timeout: 15000 });
+      } catch (e) {
+        if (read !== this.reads || file !== this.file) return;
+        this.epubLoading = false; this.error = `Cannot read EPUB: ${clean(String(e))}`; this.text = null; cx.notify(); return;
+      }
+      if (read !== this.reads || file !== this.file) return;
+      if (r.code !== 0) {
+        this.epubLoading = false; this.error = clean((r.stderr || r.stdout || "").trim()) || `Cannot read EPUB (exit ${r.code})`; this.text = null; cx.notify(); return;
+      }
+      const meta = parseEpubMeta(r.stdout);
+      if (!meta || !meta.chapters.length) {
+        this.epubLoading = false; this.error = "This EPUB has no readable chapters."; this.text = null; cx.notify(); return;
+      }
+      this.epubMeta = meta;
+      const saved = this.readSavedEpubChapter(file);
+      const start = Math.min(Math.max(0, saved), meta.chapters.length - 1);
+      this.epubIndex = start;
+      cx.notify();
+      this.loadEpubChapter(start, cx);
+    });
+  }
+
+  loadEpubChapter(index, cx, anchor = null) {
+    const file = this.file, meta = this.epubMeta;
+    if (!meta || !Number.isInteger(index) || index < 0 || index >= meta.chapters.length) return;
+    const req = ++this.epubReq;
+    const key = this.epubCacheKey(file, index);
+    this.epubIndex = index;
+    this.saveEpubChapter(file, index);
+    const cached = this.epubCache.get(key);
+    if (cached) {
+      this.applyEpubChapter(cached, cx, anchor);
+      this.preloadNextEpubChapter(cx);
+      return;
+    }
+    this.epubLoading = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let r;
+      try {
+        r = await exec("python3", ["-I", "-c", EPUB_PY, file, "chapter", String(index)], { on: this.on, timeout: 15000 });
+      } catch (e) {
+        if (file !== this.file || req !== this.epubReq) return;
+        this.epubLoading = false;
+        const msg = `Cannot extract chapter: ${clean(String(e))}`;
+        if (this.text === null) this.error = msg; else this.status = { level: "error", text: msg };
+        cx.notify(); return;
+      }
+      if (file !== this.file || req !== this.epubReq) return;
+      if (r.code !== 0) {
+        this.epubLoading = false;
+        const msg = clean((r.stderr || r.stdout || "").trim()) || `Cannot extract chapter (exit ${r.code})`;
+        if (this.text === null) this.error = msg; else this.status = { level: "error", text: msg };
+        cx.notify(); return;
+      }
+      let parsed;
+      try { parsed = JSON.parse(r.stdout); } catch {
+        this.epubLoading = false;
+        const msg = "EPUB extractor returned invalid chapter data.";
+        if (this.text === null) this.error = msg; else this.status = { level: "error", text: msg };
+        cx.notify(); return;
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        this.epubLoading = false;
+        const msg = "EPUB extractor returned invalid chapter data.";
+        if (this.text === null) this.error = msg; else this.status = { level: "error", text: msg };
+        cx.notify(); return;
+      }
+      const chapter = {
+        index: Number.isInteger(parsed.index) && parsed.index >= 0 ? parsed.index : index,
+        title: clean(parsed.title || meta.chapters[index]?.title || `Chapter ${index + 1}`),
+        href: clean(parsed.href || meta.chapters[index]?.href || ""),
+        markdown: typeof parsed.markdown === "string" ? parsed.markdown : "",
+        anchors: Array.isArray(parsed.anchors) ? parsed.anchors : [],
+      };
+      this.epubCache.set(key, chapter);
+      this.applyEpubChapter(chapter, cx, anchor);
+      this.preloadNextEpubChapter(cx);
+    });
+  }
+
+  applyEpubChapter(chapter, cx, anchor = null) {
+    this.epubChapter = chapter;
+    this.epubIndex = chapter.index;
+    this.epubLoading = false;
+    this.error = null;
+    this.mode = "Read";
+    this.status = anchor ? { level: "info", text: `Opened Chapter ${chapter.index + 1} (#${clean(anchor)}).` } : null;
+    const text = chapter.markdown.length > LIMIT ? chapter.markdown.slice(0, LIMIT) + "\n\n… (chapter truncated)" : chapter.markdown;
+    this.truncated = chapter.markdown.length > LIMIT;
+    this.adopt(text, cx);
+    cx.notify();
+  }
+
+  preloadNextEpubChapter(cx) {
+    const file = this.file, meta = this.epubMeta, read = this.reads;
+    const next = this.epubIndex + 1;
+    if (!meta || next >= meta.chapters.length) return;
+    const key = this.epubCacheKey(file, next);
+    if (this.epubCache.has(key)) return;
+    cx.spawn(async () => {
+      try {
+        const r = await exec("python3", ["-I", "-c", EPUB_PY, file, "chapter", String(next)], { on: this.on, timeout: 15000 });
+        if (read !== this.reads || file !== this.file || r.code !== 0) return;
+        const parsed = JSON.parse(r.stdout);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+        this.epubCache.set(key, {
+          index: Number.isInteger(parsed.index) && parsed.index >= 0 ? parsed.index : next,
+          title: clean(parsed.title || meta.chapters[next]?.title || `Chapter ${next + 1}`),
+          href: clean(parsed.href || meta.chapters[next]?.href || ""),
+          markdown: typeof parsed.markdown === "string" ? parsed.markdown : "",
+          anchors: Array.isArray(parsed.anchors) ? parsed.anchors : [],
+        });
+      } catch { /* silent background preload */ }
+    });
+  }
+
+  stepEpubChapter(delta, cx) {
+    if (!this.epubMeta) return;
+    const next = this.epubIndex + delta;
+    if (next < 0 || next >= this.epubMeta.chapters.length) return;
+    this.loadEpubChapter(next, cx);
+  }
+
+  loadPdf(cx) {
+    const file = this.file, read = ++this.reads;
+    this.pdfMode = true; this.mode = "Read"; this.error = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfNote = null;
+    if (this.on) {
+      this.pdfNote = "Remote PDF — local Browser handoff is unavailable over SSH.";
+      cx.notify();
+      this.extractPdfText(cx);
+      return;
+    }
+    cx.spawn(async (cx) => {
+      const realPath = (await this.real(file)) ?? file;
+      if (read !== this.reads || file !== this.file) return;
+      this.pdfRealPath = realPath;
+      this.pdfUrl = encodeFileUrl(realPath);
+      if (this.pdfUrl) {
+        const res = await this.openBrowser(this.pdfUrl);
+        if (read !== this.reads || file !== this.file) return;
+        if (res.ok && res.confirmed) {
+          this.pdfOpened = true;
+          this.pdfDispatched = true;
+        } else if (res.ok) {
+          this.pdfDispatched = true;
+          this.pdfOpened = false;
+          this.pdfNote = "Sent to the Browser pane; extracting inline text preview…";
+          cx.notify();
+          this.extractPdfText(cx, { preserveNote: true });
+          return;
+        } else {
+          this.pdfOpened = false;
+          this.pdfDispatched = false;
+          this.pdfNote = `Browser could not open local PDF (${res.error}). This requires local PDF support in the Browser pane; falling back to text extraction.`;
+          cx.notify();
+          this.extractPdfText(cx, { preserveNote: true });
+          return;
+        }
+      } else {
+        this.pdfNote = "Cannot build a file URL for this PDF path.";
+      }
+      cx.notify();
+    });
+  }
+
+  reopenPdfInBrowser(cx) {
+    if (this.on || !this.pdfUrl) return;
+    const file = this.file, read = this.reads;
+    cx.spawn(async (cx) => {
+      const res = await this.openBrowser(this.pdfUrl);
+      if (read !== this.reads || file !== this.file) return;
+      if (res.ok && res.confirmed) {
+        this.reads += 1;
+        this.pdfExtracting = false;
+        this.pdfOpened = true;
+        this.pdfDispatched = true;
+        this.pdfNote = null;
+        this.status = { level: "info", text: "Opened PDF in the Browser pane." };
+      } else if (res.ok) {
+        this.pdfDispatched = true;
+        this.pdfOpened = false;
+        this.status = { level: "info", text: "Sent PDF open request to the Browser pane." };
+      } else {
+        this.pdfOpened = false;
+        this.pdfDispatched = false;
+        this.pdfNote = `Browser could not open local PDF (${res.error}). This requires local PDF support in the Browser pane.`;
+        this.status = { level: "error", text: this.pdfNote };
+        if (this.text === null) this.extractPdfText(cx, { preserveNote: true });
+      }
+      cx.notify();
+    });
+  }
+
+  extractPdfText(cx, { preserveNote = false } = {}) {
+    const file = this.file, read = this.reads;
+    if (this.pdfExtracting) return;
+    const target = this.pdfRealPath ?? file;
+    const priorNote = preserveNote ? this.pdfNote : null;
+    const unconfirmedDispatch = this.pdfDispatched && !this.pdfOpened;
+    this.pdfExtracting = true;
+    if (!preserveNote) this.pdfNote = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const joinNote = (msg) => {
+        if (this.pdfDispatched && !this.pdfOpened) return `Sent to the Browser pane (unconfirmed). ${msg}`;
+        return priorNote ? `${priorNote} ${msg}` : msg;
+      };
+      let r;
+      try {
+        r = await exec("pdftotext", ["-layout", "-nopgbrk", "--", target, "-"], { on: this.on, timeout: 15000 });
+      } catch (e) {
+        if (read !== this.reads || file !== this.file) return;
+        this.pdfExtracting = false;
+        this.pdfNote = joinNote(this.on
+          ? `Cannot run pdftotext on ${this.on}: ${clean(String(e))}`
+          : `pdftotext is not available (${clean(String(e))}). Install poppler to extract text here.`);
+        cx.notify(); return;
+      }
+      if (read !== this.reads || file !== this.file) return;
+      this.pdfExtracting = false;
+      if (r.code !== 0) {
+        const why = clean((r.stderr || r.stdout || "").trim());
+        this.pdfNote = joinNote(/not found|enoent/i.test(why)
+          ? "pdftotext is not installed on this machine. Install poppler to extract text here."
+          : `Could not extract PDF text: ${why || `exit ${r.code}`}`);
+        cx.notify(); return;
+      }
+      if (r.stdout.includes("\0")) {
+        this.pdfNote = joinNote("Extracted output contained binary data and was rejected.");
+        cx.notify(); return;
+      }
+      const sanitized = clean(r.stdout.replace(/\r\n?/g, "\n"));
+      const trimmed = sanitized.trim();
+      if (!trimmed) {
+        this.pdfNote = joinNote("No extractable text found in this PDF (it may contain scanned images).");
+        cx.notify(); return;
+      }
+      const next = sanitized.length > LIMIT ? sanitized.slice(0, LIMIT) + "\n\n… (file truncated)" : sanitized;
+      this.truncated = sanitized.length > LIMIT;
+      this.adopt(next, cx);
+      if (this.pdfDispatched && !this.pdfOpened) {
+        this.pdfNote = null;
+        this.status = {
+          level: "info",
+          text: "Open request sent to the Browser pane (unconfirmed); showing extracted PDF text (read-only).",
+        };
+      } else if (priorNote && !unconfirmedDispatch) {
+        this.status = {
+          level: "error",
+          text: `${priorNote} Showing extracted PDF text (read-only).`,
+        };
+      } else {
+        this.status = {
+          level: "info",
+          text: "Showing extracted PDF text (read-only).",
+        };
+      }
+      cx.notify();
+    });
+  }
+
   load(cx) {
+    if (isEpub(this.file)) { this.loadEpub(cx); return; }
+    if (isPdf(this.file)) { this.loadPdf(cx); return; }
     const file = this.file, read = ++this.reads;
     cx.spawn(async (cx) => {
       let text, error = null;
@@ -161,16 +463,19 @@ export default class Doc extends View {
       if (text === null && file === this.journal) this.findJournal(cx);
       if (error && this.dirty) {
         // An unsaved edit stays on screen; findJournal may find the file moved and save it there.
+        // Preserve any prior non-read status (e.g. "Not saved" / "Not sent") across transient read failures.
+        if (this.status !== null && this.status !== this.readStatus) this.coveredStatus = this.status;
         this.status = this.readStatus = { level: "error", text: text === null ? "This file is no longer here. Your edit is still on screen." : `${error}. Your edit is still on screen.` };
       } else if (error) {
         if (this.error === error && this.text === null) return;
         this.error = error; this.text = null;
       } else {
         const next = text.length > LIMIT ? text.slice(0, LIMIT) + "\n\n… (file truncated)" : text;
-        // Only the status the failed read above set goes; a save failure or a send's stays.
+        // Only the status the failed read above set goes; a save failure or a send's stays (or comes back if covered).
         const cleared = this.status !== null && this.status === this.readStatus;
-        if (cleared) this.status = null;
+        if (cleared) this.status = this.coveredStatus ?? null;
         this.readStatus = null;
+        this.coveredStatus = null;
         if (next === this.text && !this.error) { if (cleared) cx.notify(); return; }
         this.adopt(next, cx); this.error = null;
         this.truncated = text.length > LIMIT;
@@ -186,6 +491,13 @@ export default class Doc extends View {
   adopt(text, cx) { if (text !== this.text) this.selection = null; this.text = text; this.preview(text, cx); }
   preview(text, cx) {
     this.previewed = text;
+    if (isEpub(this.file) || isPdf(this.file)) {
+      this.props = [];
+      // Book and extracted PDF text stay untrusted: neutralize image syntax so no remote fetches fire.
+      this.view = String(text ?? "").replace(/!(?=\[)/g, "!\u2060");
+      this.heads = isEpub(this.file) ? outline(this.view) : [];
+      return;
+    }
     const read = forReading(withWikilinks(text));
     this.props = read.props;
     const key = this.diagramKey();
@@ -263,7 +575,7 @@ export default class Doc extends View {
       const { root, vault } = vaultRoot(file, vaults, this.folder);
       this.root = root; this.vault = vault;
       cx.notify();
-      this.backlinks(cx);
+      if (!isEpub(file) && !isPdf(file)) this.backlinks(cx);
     });
   }
 
@@ -300,7 +612,7 @@ export default class Doc extends View {
       try {
         // Portable: macOS find has no -printf, so stat the files in batches, picking GNU or BSD
         // stat once (GNU `stat -f` also succeeds: it means the filesystem). Sorted newest first here.
-        const r = await exec("sh", ["-c", 'if stat -c %Y "$1" >/dev/null 2>&1; then set -- "$1" -c "%Y %n"; else set -- "$1" -f "%m %N"; fi; find "$1" -maxdepth 3 \\( -name .git -o -name node_modules -o -name .obsidian \\) -prune -o -type f \\( -iname "*.md" -o -iname "*.markdown" \\) -exec stat "$2" "$3" {} +', "docs", folder], { on: this.on, timeout: 8000 });
+        const r = await exec("sh", ["-c", 'if stat -c %Y "$1" >/dev/null 2>&1; then set -- "$1" -c "%Y %n"; else set -- "$1" -f "%m %N"; fi; find "$1" -maxdepth 3 \\( -name .git -o -name node_modules -o -name .obsidian \\) -prune -o -type f \\( -iname "*.md" -o -iname "*.markdown" -o -iname "*.epub" -o -iname "*.pdf" \\) -exec stat "$2" "$3" {} +', "docs", folder], { on: this.on, timeout: 8000 });
         this.recent = recentDocs(r.stdout);
       } catch (e) { this.recent = []; say(`Cannot list ${folder}: ${e}`); }
       cx.notify();
@@ -342,6 +654,7 @@ export default class Doc extends View {
   }
 
   setMode(mode, cx) {
+    if ((isEpub(this.file) || isPdf(this.file)) && mode !== "Read") return;
     if (mode === this.mode || (mode === "Split" && !this.splitRoom)) return;
     this.selection = null;
     if (this.dirty) { this.save(cx); this.preview(this.editor.value(), cx); }
@@ -368,7 +681,7 @@ export default class Doc extends View {
         try {
           await writeTextFile(file, next, this.saved);
           // The pane may show another file by now (a journal followed to a new path): leave its state alone.
-          if (file === this.file) { this.saved = next; this.dirty = this.editor?.value() !== next; this.adopt(next, cx); this.status = null; }
+          if (file === this.file) { this.saved = next; this.dirty = this.editor?.value() !== next; this.adopt(next, cx); this.status = null; this.readStatus = null; this.coveredStatus = null; }
         } catch (e) {
           ok = false;
           if (file === this.file) this.status = { level: "error", text: `Not saved: the file changed on disk. Your edit is still here. (${e})` };
@@ -381,11 +694,44 @@ export default class Doc extends View {
     return done;
   }
 
+  // Opens one URL in the right-hand Browser pane. `run("browser.open")` returns `null`
+  // synchronously after queueing the request without propagating URL validation errors back to JS,
+  // so `null`/`undefined` returns `{ ok: true, confirmed: false, error: null }`. Only an explicit
+  // `true` or `{ ok: true }` (with no error) marks `confirmed: true`.
+  async openBrowser(url) {
+    try {
+      const res = await run("browser.open", { url, place: "right" });
+      if (res === false) return { ok: false, confirmed: false, error: "Browser refused the URL." };
+      if (typeof res === "string" && res.trim()) return { ok: false, confirmed: false, error: clean(res.trim()) };
+      if (res && typeof res === "object" && (res.ok === false || res.error)) {
+        const msg = typeof res.error === "string" ? res.error : res.message ?? "Browser refused the URL.";
+        return { ok: false, confirmed: false, error: clean(String(msg)) };
+      }
+      if (res === null || res === undefined) return { ok: true, confirmed: false, error: null };
+      if (res === true || (typeof res === "object" && res.ok === true && !res.error)) {
+        return { ok: true, confirmed: true, error: null };
+      }
+      return { ok: true, confirmed: false, error: null };
+    } catch (e) {
+      return { ok: false, confirmed: false, error: clean(String(e?.message ?? e)) || "Browser refused the URL." };
+    }
+  }
+
   // A link in the doc: another note under the root opens here; a web address opens outside.
   followLink(url, cx) {
     const target = linkTarget(url, this.file);
     if (!target) return;
-    if (target.url) { run("browser.open", { url: target.url, place: "right" }); return; }
+    if (target.chapter != null) { if (this.epubMeta) this.loadEpubChapter(target.chapter, cx, target.anchor); return; }
+    if (target.url) {
+      cx.spawn(async (cx) => {
+        const res = await this.openBrowser(target.url);
+        if (!res.ok) {
+          this.status = { level: "error", text: `Could not open link in Browser: ${res.error}` };
+          cx.notify();
+        }
+      });
+      return;
+    }
     const root = this.root ?? this.file.replace(/\/[^/]*$/, "");
     cx.spawn(async (cx) => {
       let hit = target.file ?? null;
@@ -443,9 +789,13 @@ export default class Doc extends View {
   }
 
   send(cx) {
-    // The joiners an untrusted file is drawn with aren't in the file: a quote leaves them out.
-    const quote = this.untrusted ? this.selection?.text?.replaceAll("\u2060", "") : this.selection?.text;
-    const message = commentMessage(this.path(), quote, this.comment.value());
+    // The joiners an untrusted file or EPUB is drawn with aren't in the file: a quote leaves them out.
+    const isBook = isEpub(this.file);
+    const quote = (this.untrusted || isBook || isPdf(this.file)) ? this.selection?.text?.replaceAll("\u2060", "") : this.selection?.text;
+    const targetPath = isBook && this.epubMeta && this.epubChapter
+      ? epubCommentPrefix(this.path(), this.epubChapter.index, this.epubChapter.title)
+      : this.path();
+    const message = commentMessage(targetPath, quote, this.comment.value());
     if (!message) return;
     this.deliver(message, cx, () => { this.comment.set_value(""); this.selection = null; });
   }
@@ -480,7 +830,7 @@ export default class Doc extends View {
         this.active = this.tabs.indexOf(path);
         this.watch?.cancel?.(); this.watch = null; this.watching = false;
         if (!checking()) { this.locate(cx); if (!this.on) this.follow(cx); }
-        this.status = null;
+        this.status = null; this.readStatus = null; this.coveredStatus = null;
         this.save(cx);
         cx.notify();
         return;
@@ -526,7 +876,9 @@ export default class Doc extends View {
       ({ tabs: this.tabs, active: this.active } = dropTab(this.tabs, this.active, at));
       if (!wasShown) { cx.notify(); return; }
       if (this.active >= 0) { this.picking = false; this.show(this.tabs[this.active], cx, "here"); return; }
-      this.file = null; this.text = null; this.error = null; this.status = null; this.selection = null; this.mode = "Read";
+      this.file = null; this.text = null; this.error = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.selection = null; this.mode = "Read";
+      this.epubMeta = null; this.epubChapter = null; this.epubIndex = 0; this.epubLoading = false; this.epubReq = (this.epubReq ?? 0) + 1;
+      this.pdfMode = false; this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfExtracting = false; this.pdfNote = null;
       this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];
       this.watch?.cancel?.(); this.watch = null; this.reads++;
       this.picking = true; this.pick(cx);
@@ -539,7 +891,8 @@ export default class Doc extends View {
   // the whole doc (as it is now in the editor, when it is being edited).
   copySource() {
     if (this.selection?.range && this.view && this.mode !== "Edit") {
-      const part = this.view.slice(this.selection.range.start, this.selection.range.end).replaceAll(this.untrusted ? "\u2060" : "\u0000", "");
+      const stripJoiner = this.untrusted || isEpub(this.file) || isPdf(this.file);
+      const part = this.view.slice(this.selection.range.start, this.selection.range.end).replaceAll(stripJoiner ? "\u2060" : "\u0000", "");
       if (part.trim()) return { markdown: withoutDiagrams(fromView(part), (url) => this.diagramSources.get(url)), part: true };
     }
     return { markdown: this.editor ? this.editor.value() : this.text ?? "", part: false };
@@ -761,7 +1114,7 @@ export default class Doc extends View {
       .when(!this.railOpen && Boolean(where) && !this.picking, (el) => el.child(div().id("doc-where").min_w(0).flex_shrink(1).truncate().font_normal().text_color(t.dim).child(where)))
       .when(this.dirty, (el) => el.child(div().flex_none().font_normal().text_color(t.dim).child("Unsaved")))
       .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.child(this.copyMenu(t)))
-      .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.children(MODES.map((m) => m === this.shownMode()
+      .when(Boolean(this.file) && this.text !== null && !this.picking && !isEpub(this.file) && !isPdf(this.file), (el) => el.children(MODES.map((m) => m === this.shownMode()
         ? div().id(`doc-mode-${m}`).flex_none().px(8).py(3).rounded(RADIUS.control).bg(t.selected).text_color(t.foreground).child(m)
         : m === "Split" && !this.splitRoom
           ? div().id(`doc-mode-${m}`).flex_none().px(8).py(3).text_color(t.dim).opacity(STATE.disabled).tooltip("Split needs a wider pane").child(m)
@@ -772,11 +1125,12 @@ export default class Doc extends View {
   // (Copy, Open beside, Copy path) under ⋯.
   narrowHeader(t) {
     const ready = Boolean(this.file) && this.text !== null && !this.picking;
+    const readOnly = isEpub(this.file) || isPdf(this.file);
     return h_flex().id("doc-head").h(36).flex_none().px(8).gap(4).items_center().text_size(TEXT.meta).font_medium()
       .when(ready, (el) => el.child(this.outlineMenu(t)))
       .child(this.tabSwitcher(t))
       .child(div().flex_1())
-      .when(ready, (el) => el.child(this.modeMenu(t)).child(this.moreMenu(t)));
+      .when(ready, (el) => el.when(!readOnly, (x) => x.child(this.modeMenu(t))).child(this.moreMenu(t)));
   }
 
   outlineMenu(t) {
@@ -827,12 +1181,12 @@ export default class Doc extends View {
   moreMenu(t) {
     const close = () => { this.moreOpen = false; };
     const file = this.file;
+    const readOnly = isEpub(this.file) || isPdf(this.file);
     return Popover.new("doc-more-pop").anchor("top_right").open(this.moreOpen)
       .on_open_change((open, cx) => { this.moreOpen = open; cx.notify(); })
       .trigger(this.glyphButton(t, "doc-more", "⋯", this.moreOpen).tooltip("More"))
       .content(this.menuBox(t, "doc-more-items", 220)
-        .children(this.modeItems(t, close, "more-mode"))
-        .child(this.menuRule(t, "doc-more-rule-0"))
+        .when(!readOnly, (el) => el.children(this.modeItems(t, close, "more-mode")).child(this.menuRule(t, "doc-more-rule-0")))
         .children(this.copyItems(t, close))
         .child(this.menuRule(t, "doc-more-rule-1"))
         .child(this.menuItem(t, "doc-more-beside", "Open beside", () => { close(); this.openBeside(file); }))
@@ -845,6 +1199,25 @@ export default class Doc extends View {
     const heads = this.heads ?? [];
     const top = Math.min(...heads.map((h) => h.level), 6);
     const where = this.where();
+    const book = this.epubMeta;
+    if (book) {
+      return [
+        ...(where ? [div().id("doc-where").text_color(t.dim).child(where), div().h(4)] : []),
+        div().id("doc-epub-title").font_semibold().text_color(t.foreground).child(clean(book.title)),
+        ...(book.creator ? [div().id("doc-epub-author").text_color(t.dim).child(clean(book.creator))] : []),
+        div().mt(8).text_color(t.dim).child("Chapters"),
+        ...book.chapters.map((c, i) => {
+          const active = i === this.epubIndex;
+          return div().id(`doc-epub-ch-${i}`).px(6).py(2).rounded(RADIUS.control).truncate()
+            .when(active, (el) => el.bg(t.selected).font_semibold().text_color(t.foreground))
+            .when(!active, (el) => el.cursor_pointer().text_color(t.muted).hover(lift(t)).active(sink).on_click((_e, cx) => this.loadEpubChapter(i, cx)))
+            .child(clean(c.title));
+        }),
+        div().mt(12).text_color(t.dim).child("Outline"),
+        ...(heads.length ? heads.map((h, i) => div().id(`doc-h-${i}`).truncate().pl((h.level - top) * 10)
+          .when(h.level === top, (el) => el.font_semibold()).text_color(t.foreground).child(clean(h.text))) : [div().text_color(t.dim).child("No headings")]),
+      ];
+    }
     return [
       ...(where ? [div().id("doc-where").text_color(t.dim).child(where), div().h(4)] : []),
       div().text_color(t.dim).child("Outline"),
@@ -853,6 +1226,49 @@ export default class Doc extends View {
       ...(this.linksIn.length > 0 ? [div().mt(12).text_color(t.dim).child("Links in"),
         ...this.linksIn.map((f, i) => this.link(t, `doc-in-${i}`, f.split("/").pop().replace(/\.(md|markdown)$/i, ""), (cx) => this.open(f, cx, "new")).truncate())] : []),
     ];
+  }
+
+  epubBar(t) {
+    const meta = this.epubMeta, ch = this.epubChapter;
+    if (!meta || !ch) return div();
+    const total = meta.chapters.length;
+    const prevOk = ch.index > 0 && !this.epubLoading;
+    const nextOk = ch.index < total - 1 && !this.epubLoading;
+    const step = (id, label, enabled, delta) => div().id(id).flex_none().px(8).py(3).rounded(RADIUS.control)
+      .when(!enabled, (el) => el.text_color(t.dim).opacity(STATE.disabled))
+      .when(enabled, (el) => el.cursor_pointer().text_color(t.foreground).hover(lift(t)).active(sink).on_click((_e, cx) => this.stepEpubChapter(delta, cx)))
+      .child(label);
+    return h_flex().id("doc-epub-bar").flex_none().h(34).px(16).gap(10).items_center().border_b(1).border_color(t.border).text_size(TEXT.meta)
+      .child(step("doc-epub-prev", "‹ Prev", prevOk, -1))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(`Chapter ${ch.index + 1} / ${total}: ${clean(ch.title)}`))
+      .child(step("doc-epub-next", "Next ›", nextOk, 1));
+  }
+
+  pdfBanner(t) {
+    const label = this.pdfDispatched && !this.pdfOpened
+      ? "Open request sent to the Browser pane (unconfirmed); viewing extracted text below."
+      : "Extracted PDF text (read-only)";
+    return h_flex().id("doc-pdf-bar").flex_none().h(34).px(16).gap(10).items_center().border_b(1).border_color(t.border).text_size(TEXT.meta)
+      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(label))
+      .when(!this.on && Boolean(this.pdfUrl), (el) => el.child(this.link(t, "doc-pdf-open-bar", "Reopen in Browser", (cx) => this.reopenPdfInBrowser(cx))));
+  }
+
+  pdfPanel(t) {
+    const name = clean((this.file ?? "").split("/").pop());
+    const desc = this.on
+      ? "Remote PDF — local Browser handoff is unavailable over SSH."
+      : this.pdfOpened
+        ? "Opened in the Browser pane using PDFKit."
+        : this.pdfDispatched
+          ? "Sent to the Browser pane. If it does not open there, local PDF support may be unavailable — extract text below."
+          : "Open this PDF in the Browser pane (requires local PDF support in the Browser pane), or extract its text here.";
+    return v_flex().id("doc-pdf-panel").flex_1().min_h(0).items_center().justify_center().p(32).gap(12).text_size(TEXT.body)
+      .child(div().font_semibold().text_color(t.foreground).child(name))
+      .child(div().text_size(TEXT.meta).text_color(t.dim).child(desc))
+      .when(Boolean(this.pdfNote), (el) => el.child(div().id("doc-pdf-note").text_size(TEXT.meta).text_color(t.blocked).child(this.pdfNote)))
+      .child(h_flex().gap(10).pt(4)
+        .when(!this.on && Boolean(this.pdfUrl), (el) => el.child(this.button(t, "doc-pdf-open", "Reopen in Browser", true, true, (cx) => this.reopenPdfInBrowser(cx))))
+        .child(this.button(t, "doc-pdf-extract", this.pdfExtracting ? "Extracting…" : "Extract text here", Boolean(this.on), !this.pdfExtracting, (cx) => this.extractPdfText(cx))));
   }
 
   nav(t) {
@@ -865,6 +1281,7 @@ export default class Doc extends View {
       .on_link_click((url, cx) => this.followLink(url, cx))
       .on_selection_change((s, cx) => { this.selection = s && s.text ? s : null; cx.notify(); });
     if (this.untrusted) view = view.raw_html(false);
+    if (isEpub(this.file) || isPdf(this.file)) view = view.raw_html(false);
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
     const props = this.props ?? [];
     const column = v_flex().id("doc-read").flex_1().min_w(0).min_h(0).gap(12)
@@ -921,7 +1338,8 @@ export default class Doc extends View {
   picker(t) {
     const rows = this.pickNote ? [] : this.recent;
     const folder = tilde(this.pickFolder ?? this.folder ?? "", home());
-    const head = this.pickNote ?? (rows === null ? "Looking for docs…" : rows.length ? `Markdown in ${folder}, newest first` : `No markdown files in ${folder}`);
+    const hasBooks = (rows ?? []).some((f) => isEpub(f) || isPdf(f));
+    const head = this.pickNote ?? (rows === null ? "Looking for docs…" : rows.length ? `${hasBooks ? "Docs" : "Markdown"} in ${folder}, newest first` : `No markdown files in ${folder}`);
     return v_flex().id("doc-pick").flex_1().min_h(0).p(20).gap(6).text_size(TEXT.body).overflow_y_scrollbar()
       .child(div().text_color(t.dim).text_size(TEXT.meta).child(head))
       .children((rows ?? []).map((f, i) => h_flex().id(`doc-pick-${i}`).h(28).px(8).gap(8).items_center().rounded(RADIUS.control).cursor_pointer()
@@ -937,6 +1355,7 @@ export default class Doc extends View {
     const failed = () => quiet(div, t, { id: "doc-error", error: true, title: "This doc didn't open", hint: this.error });
     if (!this.file) return root.child(this.error ? failed() : this.picker(t));
     if (this.picking) return root.child(this.picker(t));
+    if (this.pdfMode && this.text === null) return root.child(this.error ? failed() : this.pdfPanel(t));
     if (this.text === null) return root.child(this.error ? failed() : quiet(div, t, { id: "doc-loading", title: "Loading…" }));
     const mode = this.shownMode();
     const editing = mode !== "Read" && this.editor;
@@ -950,6 +1369,8 @@ export default class Doc extends View {
     return root
       .when(Boolean(this.status), (el) => el.child(div().id("doc-status").flex_none().px(16).py(6).text_size(TEXT.meta)
         .text_color(this.status.level === "error" ? t.blocked : t.dim).child(this.status.text)))
+      .when(Boolean(this.epubMeta && this.epubChapter), (el) => el.child(this.epubBar(t)))
+      .when(this.pdfMode && this.text !== null, (el) => el.child(this.pdfBanner(t)))
       .child(h_flex().flex_1().min_h(0).relative()
         .when(this.layout === "wide" && this.railOpen, (el) => el.child(this.nav(t)))
         .child(v_flex().flex_1().min_w(0).h_full()

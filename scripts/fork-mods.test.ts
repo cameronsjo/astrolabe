@@ -3155,7 +3155,7 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 type Worker = { address: string; space: string; tab: string; parent: string; // "" for an agent with no parent
   status?: string; pinned?: boolean; reason?: string; dismissed?: boolean };
 // `opts.folded`: the space ids folded by hand (default ["s2"]: Other folded, Work open).
-async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[]; trouble?: unknown; extraPanes?: object[] } = {}) {
+async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[]; trouble?: unknown; extraPanes?: object[]; stored?: Record<string, string>; only?: string; noBlocked?: boolean; otherMachine?: string; empty?: string } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
@@ -3178,18 +3178,20 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
   ];
   const workers = opts.workers ?? [];
   workers.forEach((w, i) => list.push(agent(w.address, w.space, w.tab, 10 + i, claude, { status: w.status ?? "working", pinned: w.pinned === true, reason: w.reason ?? null, dismissed: w.dismissed === true })));
+  if (opts.only) list.splice(0, list.length, ...list.filter((a) => a.space === opts.only));
+  if (opts.empty) list.splice(0, list.length, ...list.filter((a) => a.space !== opts.empty));
   const tab = (id: string, name: string, active: boolean) => ({ id, name, named: true, active });
   const workerTabs = (space: string) => workers.filter((w, i) => w.space === space && workers.findIndex((v) => v.tab === w.tab) === i).map((w) => tab(w.tab, `Worker ${w.address}`, false));
   const sp = [
     { id: "s1", name: "Work", folder: "/fixture/work", machine: null, active: true, tabs: [tab("tA", "Fix login", true), tab("tB", "Docs", false), tab("tE", "Empty", false), ...workerTabs("s1")] },
-    { id: "s2", name: opts.otherName ?? "Other", folder: "/fixture/other", machine: null, active: false, tabs: [tab("tO", "Queue", true), tab("tP", "Kept", false), ...workerTabs("s2")] },
+    { id: "s2", name: opts.otherName ?? "Other", folder: "/fixture/other", machine: opts.otherMachine ?? null, active: false, tabs: [tab("tO", "Queue", true), tab("tP", "Kept", false), ...workerTabs("s2")] },
   ];
   const parentOf = new Map(workers.map((w) => [w.address, w.parent]));
   // d1 has two helpers with no pane: one blocked (always its own row), one working (folds into the count).
   // z1 is a live terminal with no pane: parked, as are the two helpers.
   const terminals = [
     ...list.map((a) => ({ ...a, state: "live", labels: opts.labels?.[a.address] ?? {}, parent: parentOf.get(a.address) || null })),
-    { address: "h1", parent: "d1", state: "live", status: "error", name: "helper-a", program: claude },
+    ...(opts.noBlocked ? [] : [{ address: "h1", parent: "d1", state: "live", status: "error", name: "helper-a", program: claude }]),
     { address: "h2", parent: "d1", state: "live", status: "working", name: "helper-b", program: claude },
     { address: "z1", state: "live", status: null, program: null },
     ...(opts.helpers ?? []),
@@ -3200,7 +3202,7 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
   const runs: [string, unknown][] = [];
   const written: Record<string, unknown> = {};
   const overlays: unknown[] = [];
-  const store = new Map<string, string>([["folded", JSON.stringify(opts.folded ?? ["s2"])]]);
+  const store = new Map<string, string>([["folded", JSON.stringify(opts.folded ?? ["s2"])], ...Object.entries(opts.stored ?? {})]);
   const svgEl = (path: string) => { const e = element(); e.node.svg = path; return e; };
   const globals: Record<string, unknown> = {
     View: class {}, localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
@@ -3311,8 +3313,40 @@ test("astrolabe-agents: tabs of one state sort by the agent's own status time wh
   expect(newer.ids.filter((id: string) => ["ag-o1", "ag-w9"].includes(id))).toEqual(["ag-o1", "ag-w9"]);
 });
 
-// Cameron, 2026-12-08: a "By state" view. Cameron, 2026-12-11: one list, most urgent first, no headers.
-test("astrolabe-agents: the header switches to the state view, one list whose walk the keys follow", async () => {
+// Cameron, 2026-12-21 (from a mock): a folded project says what it hides.
+test("astrolabe-agents: a folded project shows a needs-you mark, how many work, its total and a finish", async () => {
+  const text = (scene: { nodes: any[] }, id: string) => textOf(scene.nodes.find((n) => n.id === id)).replace(/\s+/g, " ").trim();
+  const has = (scene: { nodes: any[] }, id: string) => scene.nodes.some((n) => n.id === id);
+  // Other: o1 blocked, o2 and p1 idle. The mark has no number, also with a second agent blocked.
+  const scene = await treeScene();
+  expect(text(scene, "proj-s2")).toBe("Other ! 3");
+  expect(has(scene, "folded-done-s2")).toBe(false);
+  const more = await treeScene({ workers: [
+    { address: "w1", space: "s2", tab: "tW1", parent: "", status: "blocked" }, { address: "w2", space: "s2", tab: "tW2", parent: "", status: "working" },
+    { address: "w3", space: "s2", tab: "tW3", parent: "", status: "working" }, { address: "w4", space: "s2", tab: "tW4", parent: "", status: "done" },
+  ] });
+  expect(text(more, "proj-s2")).toBe("Other ! 2 working 7");
+  // A finish shows beside both.
+  expect(has(more, "folded-done-s2")).toBe(true);
+  // Work, folded: c1 works and d1 finished; an open project keeps its plain count.
+  const work = await treeScene({ folded: ["s1"], noBlocked: true });
+  expect(text(work, "proj-s1")).toBe("Work 1 working 3");
+  expect(has(work, "folded-done-s1")).toBe(true);
+  expect(text(work, "proj-s2")).toBe("Other 3");
+  // No count reads 0.
+  expect(text(await treeScene({ empty: "s2" }), "proj-s2")).toBe("Other");
+  // A crashed agent needs you too, as the State view counts it, and keeps its row.
+  const crash = await treeScene({ only: "s1", trouble: { crashed: { "p-zz": { pane: "p-zz", terminal: "zz", space: "s2", tab: "tP", name: "zz" } } }, extraPanes: [{ pane: "p-zz", terminal: "zz", tab: "tP", space: "s2" }] });
+  expect(text(crash, "proj-s2")).toBe("Other ! 1");
+  expect(has(crash, "ag-zz")).toBe(true);
+  // The machine gives way to the mark, so the name keeps its room.
+  expect(text(await treeScene({ otherMachine: "vps" }), "proj-s2")).toBe("Other ! 3");
+  expect(text(await treeScene({ otherMachine: "vps", empty: "s2" }), "proj-s2")).toBe("Other vps");
+});
+
+// Cameron, 2026-12-08: a "By state" view. Cameron, 2026-12-21: a heading per state, projects under it
+// (from a mock; it replaces 2026-12-11's one list with no headers).
+test("astrolabe-agents: the header switches to the state view, headed groups whose walk the keys follow", async () => {
   const scene = await treeScene();
   const cx = { stop_propagation() {}, notify() {} };
   const at = (nodes: any[], id: string) => nodes.find((n) => n.id === id);
@@ -3325,21 +3359,24 @@ test("astrolabe-agents: the header switches to the state view, one list whose wa
   expect(scene.store.get("view")).toBe("state");
   let again = scene.redraw();
   // p1 is pinned and goes first; d1 needs you (its helper is blocked), then Queue (o1 blocked);
-  // Fix login (working) last. A hairline before each run after the first; no section or project rows.
+  // Fix login (working) last. Each run has a heading, and a label per project under it.
   // A shared tab is one row, folded: Queue still shows o1, which needs you; Fix login shows nothing more.
   expect(again.ids).toEqual(["ag-p1", "ag-d1", "sub-h1", "grp-tO", "ag-o1", "grp-tA"]);
-  const rules = again.nodes.filter((n: any) => n.id?.startsWith("rule-")).map((n: any) => n.id);
-  expect(rules).toEqual(["rule-blocked", "rule-working"]);
-  expect(again.ids.some((id: string) => id.startsWith("proj-") || id.startsWith("in-") || id.startsWith("sec-"))).toBe(false);
+  const heads = (nodes: any[]) => nodes.filter((n) => /^(run|in)-/.test(n.id ?? "")).map((n) => `${n.id}: ${textOf(n).replace(/\s+/g, " ").trim()}`);
+  // Needs you counts d1 and o1, not o2 beside it; Working counts c1, not the idle x1 in its tab.
+  expect(heads(again.nodes)).toEqual(["run-pinned: Pinned 1", "run-blocked: Needs you 2", "in-blocked-s1: Work", "in-blocked-s2: Other", "run-working: Working 1", "in-working-s1: Work"]);
+  expect(again.nodes.some((n: any) => n.id?.startsWith("rule-"))).toBe(false);
+  // A label does nothing on a click.
+  expect(at(again.nodes, "in-blocked-s1").handlers?.on_click).toBeUndefined();
   // The pin shows on the row itself now.
   expect(again.nodes.some((n) => n.id === "pinned-p1")).toBe(true);
-  // One level: rows sit flush, a tab's opened agents one in.
+  // Rows sit one in, under their project's label; a tab's agents two in. Pinned rows sit flush.
   const ml = (id: string) => at(again.nodes, id)?.css.ml ?? 0;
-  expect(["ag-d1", "grp-tO", "ag-o1", "grp-tA"].map(ml)).toEqual([0, 0, 12, 0]);
+  expect(["ag-p1", "ag-d1", "grp-tO", "ag-o1", "grp-tA"].map(ml)).toEqual([0, 12, 12, 24, 12]);
   // A tab row reads its own name and how many agents it holds.
   expect(textOf(at(again.nodes, "grp-tA"))).toContain("Fix login");
   expect(textOf(at(again.nodes, "grp-tA"))).toContain("2");
-  // Two projects hold agents, so each row leads with its project's mark (no project name).
+  // The label names the project, so a row doesn't.
   expect(textOf(at(again.nodes, "ag-d1"))).not.toContain("Work");
   // The keys walk the list in order.
   expect(scene.orders.at(-1)).toEqual(["p1", "d1", "o1", "o2", "c1", "x1"]);
@@ -3348,18 +3385,75 @@ test("astrolabe-agents: the header switches to the state view, one list whose wa
   again = scene.redraw();
   expect(again.ids.slice(-3)).toEqual(["grp-tA", "ag-c1", "ag-x1"]);
   expect(JSON.parse(scene.store.get("tabsOpen")!)).toEqual(["tA"]);
-  // An idle tab last changed over 8 h ago goes in a folded Stale line at the end; a click opens it.
+  // Any heading folds its group and keeps its count; the order the mod gives leaves out what it hides
+  // (the app then puts those agents last).
+  at(again.nodes, "run-blocked").handlers.on_click({}, cx);
+  again = scene.redraw();
+  expect(again.ids).toEqual(["ag-p1", "grp-tA", "ag-c1", "ag-x1"]);
+  expect(heads(again.nodes)).toEqual(["run-pinned: Pinned 1", "run-blocked: Needs you 2", "run-working: Working 1", "in-working-s1: Work"]);
+  expect(scene.orders.at(-1)).toEqual(["p1", "c1", "x1"]);
+  expect(JSON.parse(scene.store.get("runsFolded")!)).toEqual(["frozen", "stale", "blocked"]);
+  at(again.nodes, "run-blocked").handlers.on_click({}, cx);
+  again = scene.redraw();
+  expect(again.ids).toContain("ag-d1");
+  // An idle tab last changed over 8 h ago goes in a folded group at the end; a click opens it.
   const old = await treeScene({ workers: [{ address: "w7", space: "s1", tab: "tW7", parent: "", status: "idle" }], since: { w7: 1 } });
   old.nodes.find((n) => n.id === "view-state").handlers.on_click({}, cx);
   let stale = old.redraw();
-  expect(textOf(at(stale.nodes, "run-stale"))).toContain("1 older than 8 h");
+  expect(textOf(at(stale.nodes, "run-stale")).replace(/\s+/g, " ").trim()).toBe("Idle over 8 h 1");
   expect(stale.ids).not.toContain("ag-w7");
   // Folded, the keys skip it too.
   expect(old.orders.at(-1)).not.toContain("w7");
   at(stale.nodes, "run-stale").handlers.on_click({}, cx);
   stale = old.redraw();
   expect(stale.ids.at(-1)).toBe("ag-w7");
-  expect(JSON.parse(old.store.get("sections")!)).toEqual({ stale: false });
+  expect(JSON.parse(old.store.get("runsFolded")!)).toEqual(["frozen"]);
+  // Opened, the keys walk it too.
+  expect(old.orders.at(-1)).toContain("w7");
+  at(stale.nodes, "run-stale").handlers.on_click({}, cx);
+  expect(old.redraw().ids).not.toContain("ag-w7");
+  expect(JSON.parse(old.store.get("runsFolded")!)).toEqual(["frozen", "stale"]);
+  // A cold prompt cache (the row's snowflake) freezes a recent idle agent; a warm one stays in Idle,
+  // and so does a finish nobody has looked at, cold or not.
+  const sec = Math.floor(Date.now() / 1000);
+  const cache = await treeScene({
+    workers: [["w1", "idle"], ["w2", "idle"], ["w3", "done"]].map(([address, status]) => ({ address, space: "s1", tab: `t${address}`, parent: "", status })),
+    since: { w1: Date.now() - 1000, w2: Date.now() - 1000, w3: Date.now() - 1000 },
+    labels: { w1: { cache_until: String(sec - 60) }, w2: { cache_until: String(sec + 1800) }, w3: { cache_until: String(sec - 60) } },
+    stored: { view: "state", runsFolded: "[]" },
+  });
+  const inRun = (id: string, nodes: any[] = cache.nodes) => { const all = nodes.map((n) => n.id ?? ""); return all.slice(0, all.indexOf(id)).filter((x) => x.startsWith("run-")).at(-1); };
+  expect(["ag-w1", "ag-w2", "ag-w3"].map((id) => inRun(id))).toEqual(["run-frozen", "run-idle", "run-idle"]);
+  // Folded, Idle shows a dot while it holds a finish.
+  expect(at(cache.nodes, "folded-done-idle")).toBeUndefined();
+  at(cache.nodes, "run-idle").handlers.on_click({}, cx);
+  expect(at(cache.redraw().nodes, "folded-done-idle")).toBeDefined();
+  // With no expiry published, the row's own estimate decides (60 minutes for Claude). A helper still
+  // working, with no pane of its own, keeps its cold agent in Idle.
+  const guess = await treeScene({
+    workers: [["w1", 61], ["w2", 5], ["w3", 61]].map(([address]) => ({ address: address as string, space: "s1", tab: `t${address}`, parent: "", status: "idle" })),
+    helpers: [{ address: "h9", parent: "w3", state: "live", status: "working", name: "helper-c", program: { name: "Claude Code", key: "claude", agent: true } }],
+    stored: { view: "state", runsFolded: "[]", changed: JSON.stringify(Object.fromEntries([["w1", 61], ["w2", 5], ["w3", 61]].map(([a, min]) => [a, { s: "idle", at: Date.now() - Number(min) * 60000 }]))) },
+  });
+  expect(["ag-w1", "ag-w2", "ag-w3"].map((id) => inRun(id, guess.nodes))).toEqual(["run-frozen", "run-idle", "run-idle"]);
+  expect(textOf(at(guess.nodes, "ag-w1"))).toContain("❄");
+  // The old key, which could hold it open, is dropped: it starts folded.
+  const before = await treeScene({ workers: [{ address: "w7", space: "s1", tab: "tW7", parent: "", status: "idle" }], since: { w7: 1 }, stored: { sections: JSON.stringify({ stale: false }), staleOpen: "1", view: "state" } });
+  expect(before.ids).not.toContain("ag-w7");
+  expect(before.store.has("sections") || before.store.has("staleOpen")).toBe(false);
+  // A pinned agent that needs you says so in the heading: it never enters Needs you.
+  const pinned = await treeScene({ workers: [{ address: "w8", space: "s1", tab: "tW8", parent: "", status: "blocked", pinned: true }], stored: { view: "state" } });
+  expect(heads(pinned.nodes)[0]).toBe("run-pinned: Pinned 2 · 1 needs you");
+  // A tab that is in Working only for a sub-agent under it counts that one.
+  const sub = await treeScene({ workers: [{ address: "w6", space: "s1", tab: "tW6", parent: "d1", status: "working" }], stored: { view: "state" }, noBlocked: true });
+  expect(heads(sub.nodes)).toContain("run-working: Working 2");
+  // Two projects with one name add their folder; one still loading has a name to read.
+  expect(heads((await treeScene({ otherName: "Work", stored: { view: "state" } })).nodes)).toContain("in-blocked-s2: Work other");
+  expect(heads((await treeScene({ otherName: "", stored: { view: "state" } })).nodes)).toContain("in-blocked-s2: Loading…");
+  // One project holding agents: no labels, and rows sit flush.
+  const lone = await treeScene({ stored: { view: "state" }, only: "s1" });
+  expect(heads(lone.nodes)).toEqual(["run-blocked: Needs you 1", "run-working: Working 1"]);
+  expect(at(lone.nodes, "ag-d1").css.ml ?? 0).toBe(0);
   // A worker drawn under a pinned parent stays under it at the top.
   const busy = await treeScene({ workers: [{ address: "w5", space: "s2", tab: "tW5", parent: "p1", status: "working" }] });
   busy.nodes.find((n) => n.id === "view-state").handlers.on_click({}, cx);
@@ -3450,8 +3544,8 @@ test("astrolabe-agents: in a folded project a blocked worker with its own pane k
     { address: "wC", space: "s2", tab: "tWC", parent: "o2" },
   ] });
   expect(scene.ids.slice(scene.ids.indexOf("proj-s2"))).toEqual(["proj-s2", "ag-p1", "ag-o1", "ag-o2", "sub-wB"]);
-  // Both asks count: o1's own and o2's, through its worker.
-  expect(scene.row("proj-s2")).toContain("2");
+  // One mark for both asks: o1's own and o2's, through its worker. Workers drawn under a parent (wB, wC) are in neither count.
+  expect(scene.row("proj-s2").replace(/\s+/g, " ").trim()).toBe("Other ! 3");
   expect(nodesOf(scene.nodes.find((n) => n.id === "sub-wB")).some((n) => n.id === "needs-p-wB")).toBe(true);
 });
 
@@ -3610,10 +3704,8 @@ test("astrolabe-agents: the tree draws project, tab group and agents; folded pro
     expect(`${m}: ${/border_l\((2|3)\)/.test(src)}`).toBe(`${m}: false`);
     expect(src).toContain("faintAccent(t)");
   }
-  // The folded project says how many need it and shows the blocked mark (the spaces list's
-  // per-space mark it replaces); the blocked agent keeps its reason and Needs you chip.
-  expect(row("proj-s2")).toContain("1");
-  expect(row("proj-s2")).toContain("!");
+  // The folded project shows a needs-you mark beside its total; the blocked agent keeps its reason and Needs you chip.
+  expect(row("proj-s2").replace(/\s+/g, " ").trim()).toBe("Other ! 3");
   expect(row("proj-s1")).not.toContain("!");
   // A blocked row: its reason in words, then the Needs you chip (CAM-2610).
   expect(row("ag-o1")).toContain("Approval");
@@ -3646,10 +3738,10 @@ test("astrolabe-agents: the keyboard walk follows the tree, not the order agents
 test("astrolabe-agents: a blocked helper with no pane keeps its parent's row and its own in a folded project", async () => {
   const { claude } = { claude: { name: "Claude Code", key: "claude", agent: true } };
   const scene = await treeScene({ helpers: [{ address: "h3", parent: "o2", state: "live", status: "blocked", name: "helper-c", program: claude }] });
-  // o2 is idle but its helper waits on you: the folded Other keeps o2's row, h3's row under it, and counts both asks.
+  // o2 is idle but its helper waits on you: the folded Other keeps o2's row and h3's row under it, and its mark stays one "!".
   expect(scene.ids.indexOf("ag-o2")).toBeGreaterThan(scene.ids.indexOf("proj-s2"));
   expect(scene.ids.indexOf("sub-h3")).toBe(scene.ids.indexOf("ag-o2") + 1);
-  expect(scene.row("proj-s2")).toContain("2");
+  expect(scene.row("proj-s2").replace(/\s+/g, " ").trim()).toBe("Other ! 3");
 });
 
 // FORK(astrolabe): sidebar tree leftovers (CAM-2592, CAM-2593).
@@ -3846,7 +3938,7 @@ test("astrolabe-agents tree.js: folds are per project, and tabs sort Needs you, 
   expect(sorted.map((x: any) => x.tab.id)).toEqual(["y", "z", "x"]);
 });
 
-test("astrolabe-agents tree.js: urgencyList puts each tab in its most urgent agent's run, done with idle, old idle as stale", async () => {
+test("astrolabe-agents tree.js: urgencyList puts each tab in its most urgent agent's run, done with idle, cold idle as frozen, old idle as stale", async () => {
   const { buildTree, urgencyList, STALE_MS } = await treeJs();
   const spaces = [
     { id: "a", name: "A", active: true, tabs: [{ id: "t1" }, { id: "t2" }, { id: "t3" }, { id: "t4" }] },
@@ -3859,10 +3951,11 @@ test("astrolabe-agents tree.js: urgencyList puts each tab in its most urgent age
   const since: Record<string, number> = { "3": now - 10, "5": now - 5, "4": now - STALE_MS - 1, "7": now - 1000 };
   const tree = buildTree(spaces, list, new Set(), new Set(), { folded: new Set(), sinceOf: () => 0 });
   const runs = urgencyList(tree, new Set(), (a: any) => since[a.address] ?? 0, () => [], { now });
-  // Crashed needs you; a working agent beats its idle tabmate; done sorts ahead of idle, newest first;
+  // Crashed needs you; a working agent beats its idle tabmate. In a run projects keep the sidebar's
+  // order (t5 is newer than t2, and still after it); in a project done sorts ahead of idle, newest first;
   // an unknown status is idle; an idle tab older than 8 h is stale; a tab with no time is never stale.
   expect(runs.map((x: any) => [x.status, x.items.map((i: any) => `${i.project.space.id}/${i.group.tab.id}`)])).toEqual([
-    ["blocked", ["b/t6"]], ["working", ["a/t1"]], ["idle", ["b/t5", "a/t2", "a/t3"]], ["stale", ["a/t4"]],
+    ["blocked", ["b/t6"]], ["working", ["a/t1"]], ["idle", ["a/t2", "a/t3", "b/t5"]], ["stale", ["a/t4"]],
   ]);
   // A blocked helper makes its parent's tab need you.
   expect(urgencyList(tree, new Set(["3"]), () => 0, () => [], { now })[0].items.map((i: any) => i.group.tab.id)).toEqual(["t2", "t6"]);
@@ -3877,10 +3970,16 @@ test("astrolabe-agents tree.js: urgencyList puts each tab in its most urgent age
   expect(withPin[0].items.map((i: any) => i.group.members.map((m: any) => m.address))).toEqual([["2"]]);
   expect(withPin.find((x: any) => x.status === "working").items.map((i: any) => i.group.members.map((m: any) => m.address))).toEqual([["1"]]);
   expect(urgencyList([], new Set())).toEqual([]);
-  // The shown tab never goes stale: it stays in Idle.
+  // Cold freezes an idle tab, never a finished one, and only when every agent in it is cold.
+  const cold = (...ids: string[]) => urgencyList(tree, new Set(), () => 0, (a: any) => (a.address === "7" ? [ag("9", "a", "t9", "idle")] : []), { now, isCold: (a: any) => ids.includes(a.address) }).find((x: any) => x.status === "frozen")?.items.map((i: any) => i.group.tab.id);
+  expect(cold("3", "4", "7")).toEqual(["t4"]);
+  expect(cold("7", "9")).toEqual(["t3"]);
+  // Over 8 h beats cold.
+  expect(urgencyList(tree, new Set(), (a: any) => since[a.address] ?? 0, () => [], { now, isCold: () => true }).slice(-2).map((x: any) => [x.status, x.items.map((i: any) => i.group.tab.id)])).toEqual([["frozen", ["t3"]], ["stale", ["t4"]]]);
+  // The shown tab never freezes or goes stale: it stays in Idle.
   const shownTree = buildTree(spaces.map((sp) => ({ ...sp, tabs: sp.tabs.map((t) => (t.id === "t4" ? { ...t, active: true } : t)) })), list, new Set(), new Set(), { folded: new Set(), sinceOf: () => 0 });
-  const kept = urgencyList(shownTree, new Set(), (a: any) => since[a.address] ?? 0, () => [], { now });
-  expect(kept.some((x: any) => x.status === "stale")).toBe(false);
+  const kept = urgencyList(shownTree, new Set(), (a: any) => since[a.address] ?? 0, () => [], { now, isCold: (a: any) => a.address === "4" });
+  expect(kept.some((x: any) => x.status === "frozen" || x.status === "stale")).toBe(false);
   expect(kept.find((x: any) => x.status === "idle").items.map((i: any) => i.group.tab.id)).toContain("t4");
 });
 

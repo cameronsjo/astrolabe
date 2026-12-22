@@ -43,7 +43,7 @@ export const PROJECT_WORDS = {
   pi: { label: "Pi", modes: {}, unrestricted: "no permission control" },
 };
 
-// `astrolabe-projects/projects.js` grant(): FNV-1a of the grant's fields (a test pins the two equal).
+// `astrolabe-projects/projects.js` grant(): FNV-1a of the grant's 5 fields (a test pins the two equal).
 export function projectGrant(p) {
   const s = JSON.stringify([p?.harness ?? null, p?.model ?? null, p?.mode ?? null, p?.folder ?? null, p?.machine ?? null]);
   let h = 0x811c9dc5;
@@ -382,13 +382,60 @@ function shippedCopyUrl(e, fromMods) {
 // row among the first five available `recent` ids stays too, so Recent can show
 // it; Recent shows those five (main.js rows() skips ids with no entry), so it
 // never also lands in its group.
+// FORK(astrolabe-session): safe local Codex and ACP (default agy) Chat starts in their own
+// "Chat" palette group (keeps `projectStarts()` and the "Projects" group contract intact).
+// `projectGrant()` stays strictly equal to the 5-field `astrolabe-projects/projects.js` grant(),
+// so ACP rows refuse any unhashed `p.preset` override and always start the fixed `agy` preset.
+const SAFE_CODEX_CHAT_MODES = new Set(["read-only", "workspace-write"]);
+
+function extraChatStartRows(data, layoutName) {
+  if (layoutName !== "astrolabe") return [];
+  const out = [];
+  for (const p of (Array.isArray(data?.projects) ? data.projects : []).slice(0, 50)) {
+    if (p?.startable !== true || p.machine != null || typeof p.folder !== "string" || !p.folder.trim()) continue;
+    if (typeof p.grant !== "string" || !/^[0-9a-f]{8}$/.test(p.grant) || projectGrant(p) !== p.grant) continue;
+    const name = text(p.name, 40);
+    if (!name || name !== p.name || name.includes(":")) continue;
+    const cut = (v, n) => (v && v.length > n ? `${v.slice(0, n - 1)}…` : v);
+    const model = cut(text(p.model, 80), 24);
+    const folder = text(p.folder, 80);
+    const last = folder?.split("/").filter(Boolean).pop();
+    const where = folder && last !== name ? ` (${folder})` : "";
+    if (p.harness === "codex" && typeof p.mode === "string" && SAFE_CODEX_CHAT_MODES.has(p.mode)) {
+      const args = { harness: "codex", folder: p.folder, permission_mode: p.mode };
+      if (typeof p.model === "string" && p.model.trim()) args.model = p.model;
+      out.push({
+        name: "session.start",
+        args,
+        group: "Chat",
+        title: `Start Codex in ${name}${where} (Chat) · ${PROJECT_WORDS.codex.modes[p.mode]}${model ? ` · ${model}` : ""}`,
+        words: `start chat codex ${name} ${p.mode} ${folder ?? ""}`,
+        id: `session.start:${JSON.stringify(args)}`,
+      });
+    } else if (p.harness === "acp" && p.mode == null && p.preset == null) {
+      const preset = "agy";
+      const args = { harness: "acp", folder: p.folder, preset };
+      out.push({
+        name: "session.start",
+        args,
+        group: "Chat",
+        title: `Start ACP (${preset}) in ${name}${where} (Chat)`,
+        words: `start chat acp ${preset} ${name} ${folder ?? ""}`,
+        id: `session.start:${JSON.stringify(args)}`,
+      });
+    }
+  }
+  return out;
+}
+
 export function entries(list, query, recent = []) {
   const fromMods = listed.filter((m) => !list.some((e) => e.name === m.name));
   const layoutName = shared("layout");
+  const projects = shared("astrolabe.projects");
   const base = layoutName === "astrolabe"
     ? list.filter((e) => !(e?.name === "session.flip" && Object.keys(e?.args ?? {}).length === 0))
     : list;
-  const all = [...base, ...fromMods, ...projectStarts(shared("astrolabe.projects"), layoutName), ...liveAgentRows(Boolean(query.trim())), ...liveSessionFlipRow()].filter((e) => shippedCopyUrl(e, fromMods));
+  const all = [...base, ...fromMods, ...projectStarts(projects, layoutName), ...extraChatStartRows(projects, layoutName), ...liveAgentRows(Boolean(query.trim())), ...liveSessionFlipRow()].filter((e) => shippedCopyUrl(e, fromMods));
   if (query.trim()) return all;
   // An id is available when an entry has it, or it is a family row with a member listed.
   const available = (id) => all.some((e) => e.id === id || (e.args?.direction && id === `${e.name}:family` && FAMILIES.some((f) => f.name === e.name)));

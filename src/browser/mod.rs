@@ -48,6 +48,10 @@ pub mod keys;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod markdown;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
+pub mod pdf;
+#[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
+pub mod persist;
+#[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod registry;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]
 pub mod translate;
