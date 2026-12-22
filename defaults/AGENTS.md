@@ -1289,7 +1289,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   closing it; the main layout's Needs you panel,
   beside Files and Changes, is the same `agents` view and shows once it is turned on in the
   welcome screen's panel list or added to `workspace.panels`;
-  `astrolabe-needs-you.oldest-ask`, in the palette as "Astrolabe: Jump to the oldest ask"
+  `astrolabe-needs-you.oldest-ask`, in the palette as "Go to the oldest ask"
   and on `cmd-shift-j` (macOS) / `ctrl-shift-j` in a new `keys.json` or one still unedited
   since a release (`src/keys.rs` upgrades only those), opens the Asks panel (or, on a layout
   without the Asks row, the needs-you pane) while a relay approval waits, else focuses
@@ -1387,7 +1387,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   none shows a dash. The background mod `astrolabe-cost` keeps today's spend in shared
   `astrolabe.cost.ledger` (read it; don't write it), warns once when the pace passes 80% and 95%
   or spend passes the daily line (shared `astrolabe.cost.dailyLine`, dollars), and takes
-  `astrolabe-cost.open` (in the palette as "Astrolabe: Open Cost and limits"), which opens the
+  `astrolabe-cost.open` (in the palette as "Open cost and limits"), which opens the
   Cost pane beside the focused pane. The astrolabe tab row's cost chip shows the pace and spend
   today, and a pane header shows `Context 86%` only past 80%. Limits warn; nothing stops an agent.
 <!-- FORK(move): moving and parking panes, in one block. -->
@@ -1418,7 +1418,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 <!-- FORK(arrange): arranging a tab's panes, in one block. -->
 - `tab.arrange {id?, how: "side-by-side"}` puts every pane of a tab (default: the shown one)
   in one row, equal widths, in their current order; a tab with a stacked group is refused.
-  The palette lists it as "Arrange panes: side by side" on the astrolabe layout.
+  The palette lists it as "Arrange panes side by side" on the astrolabe layout.
 <!-- FORK(astrolabe-session): native GPUI session pane and terminal flip, in one block. -->
 - `session.flip {pane?, session?}` flips a pane (default: the focused one) in place between
   its terminal and the native `astrolabe-session` view (`sessionView(id)` from `herdr-native`).
@@ -1434,8 +1434,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   opens it in a new Chat (`astrolabe-session`) tab. Palette-only: refused on the control socket
   and from third-party mods. Only safe Claude Code permission modes (`default`, `manual`, `plan`,
   `acceptEdits`) are accepted; Pi takes no permission mode. On the `astrolabe` layout, the
-  command palette offers `"Start <harness> in <project> (Chat)"` rows beside local Claude Code
-  and Pi project starts.
+  command palette lists one row per project under "Start an agent in": Enter starts it in a
+  terminal, Cmd+Enter (Ctrl+Enter off macOS) as a chat where the harness allows one.
 - Extra environment variables for one agent (macOS and Linux): put `env` first in its
   argv, `tab.new {argv: ["env", "API_MODE=dev", "claude"]}`. Values show in the terminal's
   argv (`hc ls`), so keep secrets out.
@@ -1461,7 +1461,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   A sandboxed agent needs write access to that folder only, never the app home above it.
 - The palette (`app.palette`) also lists mods' own commands: a mod names them in its
   `mod.json`, `"commands": [{"command": "my-mod.refresh", "title": "Refresh my board", "words": "reload"}]`,
-  only `<its folder>.<command>`, and they show under "Mods" (read when the palette opens).
+  only `<its folder>.<command>`, and they show under "Mods", inside "Agents and tools" on the `astrolabe` layout (read when the palette opens).
   As with a `keys.json` binding, the mod must be loaded (shown, or a background mod) to run one.
   "Split pane…", "Focus pane…" and "Swap pane…" are one row each until you type; choosing
   one asks for the direction (an arrow key).

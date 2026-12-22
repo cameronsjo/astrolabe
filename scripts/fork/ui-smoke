@@ -280,6 +280,11 @@ step palette-hotkey - key p Control_L Shift_L                                  #
 step palette-typed - type rate
 close_overlays
 step palette app.palette
+# FORK(palette-tidy): Down stops at the last row (App), so one up is Layouts and themes; Backspace goes back.
+for _ in $(seq 1 20); do "$sandbox" key Down >/dev/null 2>&1 || true; done
+"$sandbox" key Up >/dev/null 2>&1 || true
+step palette-category - key Return
+step palette-back - key BackSpace
 close_overlays
 for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"extra $i\"]}"; done
 step tab-overflow
