@@ -68,16 +68,26 @@
       ["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "HEAD", "SVG"].includes(el.tagName)
     ) {
       res = true;
+    } else if (el.checkVisibility) {
+      if (el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) {
+        res = false;
+      } else {
+        const cs = getComputedStyle(el);
+        if (cs.display === "contents") {
+          // WebKit's checkVisibility() returns false for display:contents (no own box).
+          const p = el.parentElement || el.parentNode?.host || null;
+          res = cs.visibility !== "visible" || (p && p !== el ? hidden(p) : false);
+        } else {
+          res = true;
+        }
+      }
     } else {
       const cs = getComputedStyle(el);
       if (cs.display === "contents") {
-        // WebKit's checkVisibility() returns false for display:contents (no own box).
-        const p = el.parentElement;
+        const p = el.parentElement || el.parentNode?.host || null;
         res = cs.visibility !== "visible" || (p && p !== el ? hidden(p) : false);
       } else {
-        res = el.checkVisibility
-          ? !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
-          : (cs.display === "none" || cs.visibility !== "visible" || parseFloat(cs.opacity) === 0);
+        res = cs.display === "none" || cs.visibility !== "visible" || parseFloat(cs.opacity) === 0;
       }
     }
     if (hiddenCache) hiddenCache.set(el, res);
@@ -248,14 +258,37 @@
       } else if (n.nodeType === 1) {
         if (n.getClientRects) quads = toQuads(n.getClientRects());
         if (!quads.length && n.getBoundingClientRect) quads = toQuads([n.getBoundingClientRect()]);
-        if (!quads.length && n.querySelectorAll) {
-          const rects = [];
-          for (const child of n.querySelectorAll("*")) {
-            if (hidden(child)) continue;
-            const cr = child.getClientRects ? [...child.getClientRects()] : (child.getBoundingClientRect ? [child.getBoundingClientRect()] : []);
-            for (const r of cr) rects.push(r);
+        if (!quads.length && n.childNodes) {
+          const prevHidden = hiddenCache;
+          const prevZeroFont = zeroFontCache;
+          if (!hiddenCache) hiddenCache = new WeakMap();
+          if (!zeroFontCache) zeroFontCache = new WeakMap();
+          try {
+            if (!hidden(n)) {
+              const collect = (dom) => {
+                if (dom.nodeType === 3) {
+                  if (!dom.data.trim() || textHidden(dom)) return;
+                  const range = document.createRange();
+                  range.selectNodeContents(dom);
+                  for (const q of toQuads(range.getClientRects())) quads.push(q);
+                } else if (dom.nodeType === 1) {
+                  if (hidden(dom)) return;
+                  const cq = dom.getClientRects ? toQuads(dom.getClientRects()) : [];
+                  if (cq.length) {
+                    for (const q of cq) quads.push(q);
+                    return;
+                  }
+                  if (dom.childNodes) {
+                    for (const child of dom.childNodes) collect(child);
+                  }
+                }
+              };
+              for (const child of n.childNodes) collect(child);
+            }
+          } finally {
+            hiddenCache = prevHidden;
+            zeroFontCache = prevZeroFont;
           }
-          quads = toQuads(rects);
         }
       }
       return { quads };

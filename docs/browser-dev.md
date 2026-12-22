@@ -679,11 +679,11 @@ downloads; `Cookie`, `Set-Cookie`, `Authorization` and
 the page is allowed, so it still reads the page's non-HttpOnly cookies
 (`document.cookie`), and `Page.navigate` takes the pane to any http or
 https site. Page-scoped emulation is allowed (`Emulation.setDeviceMetricsOverride`,
-`setUserAgentOverride`, touch, media, locale, timezone): agent-browser 0.39.1–0.45.1
-(`DOM.getContentQuads` and `DOM.getNodeForLocation` are translated for WebKit;
-`set viewport 390 844` and `set device "iPhone 16 Pro"` work). Both also ask
+`setUserAgentOverride`, touch, media, locale, timezone): agent-browser 0.39.1–0.45.1's
+`set viewport 390 844` and `set device "iPhone 16 Pro"` work. Both also ask
 for `Browser.getWindowForTarget` (the native window's bounds), which stays
-refused; agent-browser carries on without it. (0.39.1 has no "iPhone 15 Pro"
+refused; agent-browser carries on without it. `DOM.getContentQuads` and
+`DOM.getNodeForLocation` are translated for WebKit. (0.39.1 has no "iPhone 15 Pro"
 device; it says so itself.) The proxy refuses any upgrade with an `Origin` header or a
 `Host` other than `127.0.0.1:<port>` or `localhost:<port>`, and answers
 anything but an upgrade with a bare 404. Turning access off, a

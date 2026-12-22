@@ -990,12 +990,14 @@ pub fn with_herdr_plugin(existing: &str, exe: &str, socket: &str) -> Result<Stri
     serde_json::to_string_pretty(&config).map(|s| s + "\n").map_err(|e| e.to_string())
 }
 
-/// Parses an optional leading `"agent-browser "` prefix and a `"MAJOR.MINOR.PATCH"`
-/// semver triple (ignoring any trailing `-prerelease`, `+build`, or extra words).
-fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+/// Parses an optional leading `"agent-browser "` prefix and returns
+/// `(raw_token, (major, minor, patch))`, preserving any `-prerelease`/`+build`
+/// suffix on `raw_token` while comparing only the numeric triple.
+fn parse_semver(raw: &str) -> Option<(&str, (u64, u64, u64))> {
     let trimmed = raw.trim();
     let ver = trimmed.strip_prefix("agent-browser").map(str::trim_start).unwrap_or(trimmed);
-    let core = ver.split(|c: char| c.is_whitespace() || c == '-' || c == '+').next()?;
+    let token = ver.split_whitespace().next()?;
+    let core = token.split(['-', '+']).next()?;
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next()?.parse::<u64>().ok()?;
@@ -1003,17 +1005,16 @@ fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
     if parts.next().is_some() {
         return None;
     }
-    Some((major, minor, patch))
+    Some((token, (major, minor, patch)))
 }
 
 /// Returns a warning string when `installed` parses as a higher semver than `tested`.
 pub fn agent_browser_version_warning(installed: &str, tested: &str) -> Option<String> {
-    let inst = parse_semver(installed)?;
-    let test = parse_semver(tested)?;
+    let (inst_raw, inst) = parse_semver(installed)?;
+    let (test_raw, test) = parse_semver(tested)?;
     (inst > test).then(|| {
         format!(
-            "agent-browser {}.{}.{} is newer than tested {}.{}.{}; WebKit CDP translation may need updates",
-            inst.0, inst.1, inst.2, test.0, test.1, test.2
+            "agent-browser {inst_raw} is newer than tested {test_raw}; WebKit CDP translation may need updates"
         )
     })
 }
@@ -1224,6 +1225,7 @@ fn ask_app(mut stream: &std::os::unix::net::UnixStream, attach: &Value, terminal
 #[cfg(unix)]
 fn probe_agent_browser_version() -> Option<String> {
     use std::io::Read;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let mut child = crate::spawn::command("agent-browser")
         .arg("--version")
         .stdin(std::process::Stdio::null())
@@ -1231,17 +1233,36 @@ fn probe_agent_browser_version() -> Option<String> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
-    let stdout = child.stdout.take()?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.take(256).read_to_end(&mut buf);
         let _ = tx.send(buf);
     });
-    let out = rx.recv_timeout(std::time::Duration::from_secs(2)).ok();
-    let _ = child.kill();
-    let _ = child.wait();
-    let bytes = out?;
+    let Ok(bytes) = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
     let text = String::from_utf8(bytes).ok()?;
     let trimmed = text.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
@@ -1272,7 +1293,8 @@ pub fn provider_main(args: &[String]) -> i32 {
     };
     let answer = match request {
         Ok(request) => {
-            let installed = (request.get("type").and_then(Value::as_str) == Some(CHECK))
+            let installed = (request.get("protocol").and_then(Value::as_str) == Some(PROTOCOL)
+                && request.get("type").and_then(Value::as_str) == Some(CHECK))
                 .then(probe_agent_browser_version)
                 .flatten();
             respond_with_version(&request, &|k| std::env::var(k).ok(), installed.as_deref(), |mut attach| {
@@ -2343,7 +2365,7 @@ mod tests {
         let w = agent_browser_version_warning("agent-browser 0.46.0\n", "0.45.1").expect("newer patch/minor must warn");
         assert!(w.contains("0.46.0") && w.contains("0.45.1"), "{w}");
         let w = agent_browser_version_warning("1.0.0-beta.1", "0.45.1").expect("newer major must warn");
-        assert!(w.contains("1.0.0") && w.contains("0.45.1"), "{w}");
+        assert!(w.contains("1.0.0-beta.1") && w.contains("0.45.1"), "{w}");
     }
 
     #[test]

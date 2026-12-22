@@ -352,11 +352,16 @@ describe("webkit.js getContentQuads (#551)", () => {
     });
   });
 
-  test("collects visible descendant rects for display:contents anchor and skips hidden children", () => {
+  test("collects visible descendant rects for display:contents anchor without duplicating nested rects", () => {
+    const nested = new MockElement("b", {
+      rects: [rect(35, 42, 40, 16)],
+      checkVisibility: () => true,
+      children: [new MockText("Link")],
+    });
     const span = new MockElement("span", {
       rects: [rect(30, 40, 80, 20)],
       checkVisibility: () => true,
-      children: [new MockText("Link")],
+      children: [nested],
     });
     const hiddenChild = new MockElement("span", {
       style: { display: "none" },
@@ -378,6 +383,25 @@ describe("webkit.js getContentQuads (#551)", () => {
     const id = cdp.querySelector({ nodeId: docId, selector: "#lnk" }).nodeId;
     expect(cdp.getContentQuads({ backendNodeId: id })).toEqual({
       quads: [[30, 40, 110, 40, 110, 60, 30, 60]],
+    });
+  });
+
+  test("collects direct text node rects inside display:contents anchor", () => {
+    const link = new MockElement("a", {
+      id: "direct-lnk",
+      attrs: { href: "https://example.com" },
+      style: { display: "contents" },
+      rects: [],
+      bbox: rect(0, 0, 0, 0),
+      checkVisibility: () => false,
+      children: [new MockText("Direct Text Link", [rect(15, 25, 110, 18)])],
+    });
+    const body = new MockElement("body", { children: [link], checkVisibility: () => true });
+    const cdp = loadCdp(body);
+    const docId = cdp.getDocument({ depth: 0 }).root.nodeId;
+    const id = cdp.querySelector({ nodeId: docId, selector: "#direct-lnk" }).nodeId;
+    expect(cdp.getContentQuads({ backendNodeId: id })).toEqual({
+      quads: [[15, 25, 125, 25, 125, 43, 15, 43]],
     });
   });
 
@@ -426,7 +450,9 @@ describe("webkit.js getNodeForLocation (#551)", () => {
     });
   });
 
-  test("uses elementsFromPoint when ignorePointerEventsNone is true", () => {
+  test("uses elementsFromPoint branch when ignorePointerEventsNone is true (branch check only)", () => {
+    // Verifies the elementsFromPoint code path only; real CSSOM View still skips
+    // pointer-events: none in both elementFromPoint and elementsFromPoint.
     const top = new MockElement("div", { id: "top" });
     const other = new MockElement("div", { id: "other" });
     const body = new MockElement("body", { children: [top, other] });

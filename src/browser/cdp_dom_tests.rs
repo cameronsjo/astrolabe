@@ -42,6 +42,9 @@ const FIXTURE_HTML: &str = r#"<!doctype html>
   <div style="margin-top: 12px;">
     <a id="contents-link" style="display: contents" href="https://example.com"><span>Link In Contents</span></a>
   </div>
+  <div style="margin-top: 12px;">
+    <a id="direct-text-link" style="display: contents" href="https://example.com">Direct Text Link</a>
+  </div>
 </body>
 </html>"#;
 
@@ -167,6 +170,8 @@ int main(int argc, const char *argv[]) {
     NSDictionary *hidQuads = cdpCall(web, world, @"getContentQuads", @{ @"backendNodeId": hidId });
     NSNumber *linkId = cdpCall(web, world, @"querySelector", @{ @"nodeId": rootId, @"selector": @"#contents-link" })[@"nodeId"];
     NSDictionary *linkQuads = cdpCall(web, world, @"getContentQuads", @{ @"backendNodeId": linkId });
+    NSNumber *directLinkId = cdpCall(web, world, @"querySelector", @{ @"nodeId": rootId, @"selector": @"#direct-text-link" })[@"nodeId"];
+    NSDictionary *directLinkQuads = cdpCall(web, world, @"getContentQuads", @{ @"backendNodeId": directLinkId });
 
     NSDictionary *report = @{
       @"rawAX": rawAX,
@@ -175,6 +180,7 @@ int main(int argc, const char *argv[]) {
       @"hit": hit,
       @"hidQuads": hidQuads,
       @"linkQuads": linkQuads,
+      @"directLinkQuads": directLinkQuads,
     };
     NSData *out = [NSJSONSerialization dataWithJSONObject:report options:0 error:&err];
     if (err || !out) fail([NSString stringWithFormat:@"serialize report: %@", err]);
@@ -279,4 +285,9 @@ fn display_contents_and_quads_in_wkwebview() {
     let link_quads = report["linkQuads"]["quads"].as_array().expect("linkQuads.quads");
     assert!(!link_quads.is_empty(), "expected non-empty quads for display:contents <a> wrapping <span>");
     assert_eq!(link_quads[0].as_array().expect("link quad").len(), 8);
+
+    // #551: <a style="display: contents">Direct Text Link</a> returns non-empty quads.
+    let direct_link_quads = report["directLinkQuads"]["quads"].as_array().expect("directLinkQuads.quads");
+    assert!(!direct_link_quads.is_empty(), "expected non-empty quads for display:contents <a> wrapping direct text");
+    assert_eq!(direct_link_quads[0].as_array().expect("direct link quad").len(), 8);
 }
