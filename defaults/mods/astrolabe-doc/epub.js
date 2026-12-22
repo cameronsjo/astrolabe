@@ -132,9 +132,24 @@ export function createChapterCache(cap = EPUB_CACHE_CAP) {
   };
 }
 
+// Strips blank lines, full-line comments, and shrinks 4-space indents to 1-space so the
+// inline `-c` script stays well under Windows' 32,767-char CreateProcessW command-line cap.
+const compactPy = (src) => src
+  .split("\n")
+  .map((line) => line.replace(/[ \t]+$/, ""))
+  .filter((line) => {
+    const trimmed = line.trimStart();
+    return trimmed !== "" && !trimmed.startsWith("#");
+  })
+  .map((line) => {
+    const lead = line.length - line.trimStart().length;
+    return " ".repeat(Math.floor(lead / 4) + (lead % 4)) + line.trimStart();
+  })
+  .join("\n");
+
 // Hardened Python 3 stdlib EPUB extractor invoked with `python3 -I -c EPUB_PY <path> meta`
 // or `python3 -I -c EPUB_PY <path> chapter <index>`.
-export const EPUB_PY = String.raw`
+export const EPUB_PY = compactPy(String.raw`
 import html
 import json
 import os
@@ -265,7 +280,7 @@ def open_epub(path):
         fail("EPUB path is not a regular file")
     if lst.st_size > MAX_ARCHIVE_BYTES:
         fail("EPUB archive exceeds 100 MB limit")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(path, flags)
     except OSError as exc:
@@ -1107,4 +1122,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-`;
+`);

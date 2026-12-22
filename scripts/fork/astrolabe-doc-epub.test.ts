@@ -507,6 +507,15 @@ describe("EPUB extractor: security rejections", () => {
 });
 
 describe("EPUB/PDF pure helpers and link routing", () => {
+  test("EPUB_PY stays under Windows CreateProcessW command-line limit after quoting", async () => {
+    const { EPUB_PY } = await epubMod();
+    const quotes = (EPUB_PY.match(/"/g) || []).length;
+    const backslashes = (EPUB_PY.match(/\\/g) || []).length;
+    const approxArgvLen = EPUB_PY.length + quotes + backslashes + 512;
+    expect(approxArgvLen).toBeLessThan(32767);
+    expect(EPUB_PY).toContain('getattr(os, "O_BINARY", 0)');
+  });
+
   test("preserves self-closing anchors and ignores self-closing skip tags without swallowing following text", async () => {
     const dir = makeTmpDir();
     const epubPath = join(dir, "selfclosing.epub");
