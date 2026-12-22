@@ -188,6 +188,11 @@ step home astrolabe-projects.home                                              #
 step doc-pane pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$beta/plan.md\"")"   # 7
 setup pane.close
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
+# A click on the added line opens a note on it; what is typed ends up in its card under the diff.
+"$sandbox" click 1140 271 >/dev/null 2>&1 || true
+sleep 1
+"$sandbox" type "why three tries" >/dev/null 2>&1 || true
+step diff-note - key Return
 setup pane.close
 step files-pane pane.split "$(pane_mod files)"
 setup pane.close
