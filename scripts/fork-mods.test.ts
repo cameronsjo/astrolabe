@@ -7694,6 +7694,29 @@ test("astrolabe-agents: Rename turns a tab's row into a field: ↵ and a click a
   expect([renames().length, scene.view.renaming]).toEqual([before, null]);
 });
 
+test("astrolabe-agents: with rows picked, ↵ or Esc in a name gives the sidebar the keyboard, and a held Esc clears nothing", async () => {
+  const scene = await treeScene({ folded: [] });
+  const cx = { stop_propagation() {}, notify() {}, timer: { after: (_ms: number, f: any) => f() } };
+  let took = 0;
+  scene.view.keyFocus = { focus() { took++; } };
+  const field = () => scene.redraw().nodes.find((n: any) => n.id === "rename-tA");
+  const esc = () => { scene.view.startRename("tA", cx); field().handlers.on_key_down({ key: "escape" }, cx); };
+  const enter = () => { scene.view.startRename("tA", cx); scene.inputs.at(-1).fire("submit", cx); };
+  esc();
+  enter();
+  expect(took).toBe(0); // nothing picked: the pane keeps the keyboard
+  scene.written["astrolabe.picked"] = ["tB"];
+  esc();
+  expect(took).toBe(1);
+  enter();
+  expect(took).toBe(2);
+  const root = scene.redraw().nodes[0];
+  root.handlers.on_key_down({ key: "escape", is_held: true }, cx);
+  expect(scene.written["astrolabe.picked"]).toEqual(["tB"]);
+  root.handlers.on_key_down({ key: "escape" }, cx);
+  expect(scene.written["astrolabe.picked"]).toEqual([]);
+});
+
 async function tabBatch(env: Record<string, unknown> = {}) {
   const src = inlineTokens(await readFile(new URL("../defaults/mods/astrolabe-tab-batch/main.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace("export default class TabBatch", "class TabBatch").replace(/^export /gm, "");
@@ -7908,6 +7931,29 @@ test("astrolabe-tab-batch: Rename, Pick, Pane actions and Move to space from the
   store["astrolabe.picked"] = [];
   press(menu(), "settle");
   expect(w.ran.at(-1)).toEqual(["tab.settle", { id: "t1" }]);
+});
+
+test("astrolabe-tab-batch: Esc leaves the menu and the dialog with the sidebar holding the keyboard, and waits for a move", async () => {
+  const w = batchWorld();
+  for (const part of ["menu", "move"]) {
+    const store: Record<string, unknown> = { "astrolabe.picked": ["t1", "t2"] };
+    let closed = 0;
+    const ran: string[] = [];
+    const { TabBatch } = await tabBatch({
+      run: (n: string) => { ran.push(n); return null; }, spaces: w.spaces, shared: (k: string) => store[k], closeOverlay: () => { closed++; },
+      props: () => ({ part, tabs: ["t1", "t2"], overlay: "o1" }), div: element, svg: element, v_flex: element, h_flex: element, Input: { new: element },
+      InputState: { new: () => ({ on() {}, focus() {}, value: () => "" }) },
+    });
+    const view = new TabBatch();
+    view.init({}, { focus_handle: () => ({ focus() {} }), timer: { every() {}, after() {} } });
+    const esc = () => nodesOf(view.render({}).node)[0].handlers.on_key_down({ key: "escape" }, { notify() {}, stop_propagation() {} });
+    view.busy = true;
+    esc();
+    expect([part, closed, ran]).toEqual([part, 0, []]);
+    view.busy = false;
+    esc();
+    expect([part, closed, ran]).toEqual([part, 1, ["astrolabe-agents.picked"]]);
+  }
 });
 
 test("astrolabe-tab-batch: Close asks for a second press before it ends anything", async () => {

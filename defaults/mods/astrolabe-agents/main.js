@@ -190,7 +190,7 @@ export default class Agents extends View {
       for (;;) {
         const text = String(await nextCommand());
         if (text.startsWith("rename:")) this.startRename(text.slice("rename:".length), cx);
-        else if (text === "picked") cx.timer.after(60, () => this.keyFocus?.focus());
+        else if (text === "picked") this.takeKeys(cx);
       }
     });
     cx.timer.every(30000, (cx) => cx.notify());
@@ -203,6 +203,13 @@ export default class Agents extends View {
       for (const end of this.breaths) if (end <= now) { this.breaths.delete(end); ended = true; }
       if (ended) cx.notify();
     });
+  }
+
+  // FORK(tab-batch): the sidebar takes the keyboard while rows are picked, so Esc clears them and never
+  // reaches the agent. It waits for a closing popup or field to hand the keyboard to the pane first.
+  takeKeys(cx) {
+    if (!livePicks(shared(PICKS_KEY), spaces()).length) return;
+    cx.timer.after(60, () => { if (!this.renaming) this.keyFocus?.focus(); });
   }
 
   // FORK(tab-batch): turns a tab's row into a field holding its name, selected. ↵ or a click elsewhere
@@ -219,7 +226,7 @@ export default class Agents extends View {
       if (this.renaming === mine && this.names.has(tab)) input.focus();
     };
     input.set_selected_range({ start: 0, end: row.text.length });
-    input.on("submit", (_e, cx) => { if (this.renaming === mine) this.saveRename(cx); });
+    input.on("submit", (_e, cx) => { if (this.renaming === mine) { this.saveRename(cx); this.takeKeys(cx); } });
     input.on("blur", (_e, cx) => {
       if (this.renaming !== mine) return void input.release?.();
       // Its row went away (a fold, a closed tab): nobody finished the name, so nothing is saved.
@@ -600,6 +607,7 @@ export default class Agents extends View {
           if (e.key !== "escape") return;
           cx.stop_propagation();
           this.endRename();
+          this.takeKeys(cx);
           cx.notify();
         })
         .child(Input.new(this.renaming.input).flex_1().h_full().text_size(TEXT.body).text_color(t.foreground));
@@ -1130,7 +1138,8 @@ export default class Agents extends View {
       .when(Boolean(this.keyFocus), (el) => el.track_focus(this.keyFocus).on_key_down((e, cx) => {
         if (e.key !== "escape" || !picks.length) return;
         cx.stop_propagation();
-        clearPicks(cx);
+        // Esc still held from closing the menu: clearing now would send its next repeat to the agent.
+        if (!e.is_held) clearPicks(cx);
       }))
       // The field's row takes the top edge's place: the rule went where nothing sat above the tree.
       .when(!search, (el) => el.border_t(1).border_color(t.border))

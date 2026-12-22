@@ -290,8 +290,9 @@ export default class TabBatch extends View {
     if (!target) return;
     this.busy = true;
     cx.notify();
-    // The dialog or menu stays open until the move ends: closing it cancels this task. The menu's
-    // move has sent every command by then, so closing that one loses only the toast.
+    // The dialog or menu stays open until the move ends, and Esc waits for it: closing it cancels
+    // this task. The menu's move has sent every command by then, so a click outside loses the toast
+    // and leaves the moved tabs picked.
     cx.spawn(async (cx) => {
       let r;
       try {
@@ -337,7 +338,8 @@ export default class TabBatch extends View {
         else if (e.key === "left" && this.listing && !this.busy) this.back(cx);
         else if (e.key === "escape") {
           cx.stop_propagation?.();
-          if (this.listing && !this.busy) this.back(cx);
+          if (this.busy) return; // closing would cut the move short
+          if (this.listing) this.back(cx);
           else this.leave();
         }
         else return;
