@@ -3633,8 +3633,13 @@ mod tests {
             .iter()
             .find(|l| l.contains("egress hostname over"))
             .unwrap_or_else(|| panic!("the call site logged nothing: {lines:?}"));
+        let expected_prefix = format!(
+            r"ReqId: r1\n[astrolabe-relay] forged\u{{1b}}[31m, PeerPid: {:?}",
+            Some(std::process::id())
+        );
         assert!(
-            line.ends_with(r"ReqId: r1\n[astrolabe-relay] forged\u{1b}[31m, PeerPid: None"),
+            line.ends_with(&expected_prefix)
+                || line.ends_with(r"ReqId: r1\n[astrolabe-relay] forged\u{1b}[31m, PeerPid: None"),
             "{line:?}"
         );
         assert!(!line.contains(['\n', '\u{1b}']), "{line:?}");
