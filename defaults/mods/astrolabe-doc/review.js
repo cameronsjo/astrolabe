@@ -24,7 +24,7 @@ export class Review {
     Object.assign(this, { view, dir: item.dir, id: item.id, file });
     this.state = null; this.kind = "plan"; this.raisedMs = null; // unread until the first poll
     this.text = null; this.sha = null; this.cut = false;
-    this.notes = []; this.pin = null; this.saved = new Set(); this.dropped = new Set(); this.sent = 0; this.busy = false; this.reads = 0;
+    this.notes = []; this.pin = null; this.wrote = ""; this.saved = new Set(); this.dropped = new Set(); this.sent = 0; this.busy = false; this.reads = 0;
     this.input = InputState.new({ placeholder: "Add a note" });
     this.input.on("submit", (_e, cx) => this.add(cx));
     this.input.on("change", (_e, cx) => cx.notify()); // the buttons count what is typed
@@ -91,34 +91,39 @@ export class Review {
   draft() {
     let d = null;
     try { d = JSON.parse(localStorage.getItem(this.draftKey()) ?? "null"); } catch { return null; } // one that doesn't read says nothing
-    return { notes: (Array.isArray(d?.notes) ? d.notes : []).filter((n) => typeof n?.text === "string"), typed: typeof d?.typed === "string" ? d.typed : "" };
+    const pin = typeof d?.pin?.text === "string" ? { text: d.pin.text, range: Number.isInteger(d.pin.range?.start) && Number.isInteger(d.pin.range?.end) ? d.pin.range : null } : null;
+    return { pin, notes: (Array.isArray(d?.notes) ? d.notes : []).filter((n) => typeof n?.text === "string"), typed: typeof d?.typed === "string" ? d.typed : "" };
   }
   // Takes in what another pane added or took out since this one last looked; whether it did.
   gather() {
-    const kept = this.draft()?.notes;
+    const d = this.draft(), kept = d?.notes;
     if (!kept) return false;
+    // The words both panes had in the box were added, sent or cleared there.
+    const used = Boolean(this.wrote) && !d.typed && this.input.value() === this.wrote;
+    if (used) { this.wrote = ""; this.pin = null; this.input.set_value(""); }
     const there = new Set(kept.map(noteKey)), had = new Set(this.notes.map(noteKey));
     const still = this.notes.filter((n) => there.has(noteKey(n)) || !this.saved.has(noteKey(n)));
     const more = kept.filter((n) => !had.has(noteKey(n)) && !this.dropped.has(noteKey(n)));
-    const changed = more.length > 0 || still.length < this.notes.length;
-    if (changed) this.notes = [...still, ...more];
+    const moved = more.length > 0 || still.length < this.notes.length;
+    if (moved) this.notes = [...still, ...more];
     this.saved = there;
-    return changed;
+    return moved || used;
   }
   restore() {
     this.gather();
-    this.wrote = this.draft()?.typed ?? "";
-    if (this.wrote) this.input.set_value(this.wrote);
+    const d = this.draft();
+    this.wrote = d?.typed ?? "";
+    if (this.wrote) { this.input.set_value(this.wrote); this.pin = d.pin; }
   }
   keep() {
     if (this.sha === null) return;
     this.gather();
     // Words another pane left in its box stay, unless this one has its own.
-    const mine = this.input.value(), kept = this.draft()?.typed ?? "";
+    const mine = this.input.value(), d = this.draft(), kept = d?.typed ?? "";
     const typed = mine.trim() || kept === this.wrote ? mine : kept;
     if (typed === mine) this.wrote = mine;
     try {
-      if (this.notes.length || typed.trim()) localStorage.setItem(this.draftKey(), JSON.stringify({ notes: this.notes, typed }));
+      if (this.notes.length || typed.trim()) localStorage.setItem(this.draftKey(), JSON.stringify({ notes: this.notes, typed, pin: !typed.trim() ? null : typed === mine ? this.pin : d.pin }));
       else localStorage.removeItem(this.draftKey());
       this.saved = new Set(this.notes.map(noteKey)); this.dropped.clear();
     } catch { /* storage is a convenience */ }
@@ -126,7 +131,8 @@ export class Review {
 
   // The words the next note goes on: the last ones highlighted. Any press outside the text, the
   // note box's too, clears the highlight itself, so they are held here until the note is added.
-  selected(s) { if (s?.text) this.pin = { text: s.text, range: s.range ?? null }; }
+  // A place in the Source view isn't the same place in Read, so only the words count from there.
+  selected(s) { if (s?.text) this.pin = { text: s.text, range: this.view.mode === "Source" ? null : s.range ?? null }; }
   unpin(cx) { this.pin = null; this.view.selection = null; cx.notify(); }
 
   // What is in the box as a note, on the pinned words if there are any; null when empty.
@@ -207,12 +213,14 @@ export class Review {
 
   // Marks the words each note is pinned to, and the next one's, and goes to the ones just asked for.
   mark(text, t) {
+    if (this.view.mode === "Source") return text;
     if (this.pin?.range && !this.view.selection) text = text.highlight_range(this.pin.range.start, this.pin.range.end, t.accent + "40");
     for (const n of this.notes) if (Number.isInteger(n.range?.start) && Number.isInteger(n.range?.end)) text = text.highlight_range(n.range.start, n.range.end, t.accent + "30");
     return this.jump ? text.scroll_to_offset(this.jump.offset, "center", this.jump.request) : text;
   }
 
   jumpTo(note, cx) {
+    this.view.setMode("Read", cx);
     this.jump = { offset: note.range.start, request: (this.jump?.request ?? 0) + 1 };
     cx.notify();
   }

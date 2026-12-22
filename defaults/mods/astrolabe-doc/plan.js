@@ -18,15 +18,29 @@ export function reviewItemOf(p) {
   return { dir, id };
 }
 
-// An item's markdown with everything in it drawn, since an answer covers all of it. Front matter
-// (which Read turns into a few cut chips) becomes a code block, and so does a section between two
-// rules at the very top, which reads the same. What markdown leaves out becomes text too: link
-// definitions (`[//]: # (text)` is a common comment) and footnotes, whose links then read as
-// written, and table cells past the header's last column, which join that column.
+// The mark for a code block that holds `lines` whatever fences they have themselves.
+const fenceFor = (lines) => "`".repeat(Math.max(3, ...lines.map((l) => (/`{3,}/.exec(l)?.[0].length ?? 0) + 1)));
+// An item's text exactly as it was raised, drawn as one code block: the Source view.
+export function sourceText(text) {
+  const all = text.replace(/\r\n?/g, "\n").split("\n");
+  const mark = fenceFor(all);
+  return [mark, ...all, mark].join("\n");
+}
+
+// An item's markdown for Read, with what Read would leave out drawn as text, since an answer covers
+// all of it. Front matter (which Read turns into a few cut chips) becomes a code block, and so does
+// a section between two rules at the very top, which reads the same. Link definitions
+// (`[//]: # (text)` is a common comment) and footnotes show as written, and so do links by name and
+// `$$` math; table cells past the header's last column join that column. This reads lines, not
+// markdown, so a rare form can still slip by: the Source view shows every character.
 const NESTED = "(?:[ \\t]*(?:>|[-*+][ \\t]|\\d{1,9}[.)][ \\t]))*[ \\t]*"; // a line's quote and list marks
 const DEFINITION = new RegExp(`^(${NESTED})\\[(?=(?:\\\\.|[^\\]\\\\])+\\]:)`);
+const MATH = new RegExp(`^(${NESTED})(\\${"$"}{2,})`);
 const FENCE = new RegExp(`^(${NESTED})(`+"`{3,}|~{3,})(.*)$");
-const TABLE_RULE = /^[ \t>]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+const MARKS = new RegExp(`^${NESTED}`);
+const TABLE_RULE = /^[ \t>]*(?:\|[ \t]*)?:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+// The column a line's text starts in after `marks`, tabs stopping every 4.
+const width = (marks) => { let n = 0; for (const c of marks) n += c === "\t" ? 4 - (n % 4) : 1; return n; };
 // Where a table row splits into cells: its bare pipes, without the ones at its two ends.
 function cellSplits(line) {
   const at = [];
@@ -39,33 +53,40 @@ export function wholeText(text) {
   const all = text.replace(/\r\n?/g, "\n").split("\n");
   const end = all[0] === "---" ? all.indexOf("---", 1) : -1;
   if (end > 0) {
-    const inner = all.slice(1, end);
-    const fence = "`".repeat(Math.max(3, ...inner.map((l) => (/^\s*(`+)/.exec(l)?.[1].length ?? 0) + 1)));
-    all.splice(0, end + 1, `${fence}yaml`, ...inner, fence, "");
+    const inner = all.slice(1, end), mark = fenceFor(inner);
+    all.splice(0, end + 1, `${mark}yaml`, ...inner, mark, "");
   }
-  let fence = null, columns = 0; // the code block, or the table's columns, the line is in
+  // What the line is in: a code block, a table's columns, a list item's text column, an HTML block.
+  let fence = null, columns = 0, item = 0, html = false;
   return all.map((line, i) => {
-    const f = FENCE.exec(line);
+    const marks = MARKS.exec(line)[0], at = width(marks), listed = /[^\s>]/.test(marks), quoted = marks.includes(">");
+    if (fence && line.trim() && (fence.quoted ? !/^\s*>/.test(line) : at < fence.inset && !quoted && !listed || (quoted || listed) && width(/^\s*/.exec(line)[0]) < fence.inset)) fence = null; // what held it ended
     if (fence) {
-      // It closes at its own mark, or where the quote or list item that holds it ends.
-      const left = line.trim() && (fence.quoted ? !/^\s*>/.test(line) : /^\s*/.exec(line)[0].length < fence.inset);
-      if (!left) {
-        if (f && /^[\s>]*$/.test(f[1]) && f[1].includes(">") === fence.quoted && f[2][0] === fence.mark[0] && f[2].length >= fence.mark.length && !f[3].trim()) fence = null;
-        return line;
-      }
-      fence = null;
-    }
-    if (f && !(f[2][0] === "`" && f[3].includes("`"))) {
-      fence = { mark: f[2], quoted: f[1].includes(">"), inset: f[1].trim() ? f[1].length : 0 };
-      columns = 0;
+      const f = FENCE.exec(line);
+      if (f && !listed && quoted === fence.quoted && at < fence.at + 4 && f[2][0] === fence.mark[0] && f[2].length >= fence.mark.length && !f[3].trim()) fence = null;
       return line;
     }
-    if (!line.trim()) columns = 0;
+    const blank = !line.slice(marks.length).trim();
+    if (blank) { columns = 0; html = false; if (!listed) return line; }
+    if (listed) { item = at; columns = 0; }
+    else if (quoted ? width(/^\s*/.exec(line)[0]) < item : at < item) item = quoted || at < 2 ? 0 : at;
+    const f = FENCE.exec(line);
+    // Indented further than its list item, it is no fence but code already.
+    if (f && !(f[2][0] === "`" && f[3].includes("`")) && (listed || quoted || at < item + 4)) {
+      fence = { mark: f[2], quoted, inset: quoted ? 0 : item, at: listed || quoted ? at : item };
+      columns = 0;
+      const apart = html; html = false;
+      return apart ? `\n${line}` : line; // right under HTML it would be HTML too
+    }
+    if (/^ {0,3}<[a-z/!?]/i.test(line)) html = true;
+    if (/^#{1,6}\s/.test(line.slice(marks.length))) columns = 0;
+    if (/[|:]/.test(line) && TABLE_RULE.test(line) && all[i - 1]?.includes("|")) { const n = cellSplits(line).length + 1; columns = columns ? Math.min(columns, n) : n; }
     else if (columns) {
       const extra = new Set(cellSplits(line).slice(columns - 1));
       if (extra.size) line = Array.from({ length: line.length }, (_, k) => (extra.has(k) ? "\\|" : line[k])).join("");
-    } else if (line.includes("|") && TABLE_RULE.test(line) && all[i - 1]?.includes("|")) columns = cellSplits(line).length + 1;
-    return line.replace(DEFINITION, "$1\\[");
+    }
+    if (!listed && !quoted && at >= item + 4) return line; // code by its indent
+    return line.replace(DEFINITION, "$1\\[").replace(MATH, (_all, before, run) => before + "\\$".repeat(run.length));
   }).join("\n");
 }
 
