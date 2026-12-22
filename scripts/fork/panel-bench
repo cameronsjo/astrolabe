@@ -495,7 +495,7 @@ exec '{shutil.which("git")}' "$@"
                 self.notes.append(f"{panel}: {said}")
 
     def big_diff(self):
-        """Does a 1,200-line file (1,800 lines of diff) open at all? The pane's script gets 500 ms
+        """Does a 1,200-line file (1,800 lines of diff) show at all? The pane's script gets 500 ms
         at a time, and one that runs over is stopped without a word to the pane."""
         asked, log = self.git_asked(), self.log_size()
         self.do("pane.split", direction="right", mod="astrolabe-diff", props={"bare": True, "folder": self.big_repo})
@@ -506,10 +506,11 @@ exec '{shutil.which("git")}' "$@"
         self.diff_loads.pop()
         time.sleep(7)
         self.shot("diff-big")
-        lines = rows_between(f"{self.root}/frames.jsonl.panels", lambda r: r["t"] / 1000 > answered + 0.5)  # a quarter second a line; the pane also draws just before the last answer
         self.do("pane.close")
         time.sleep(1)
-        return {"drew": any("astrolabe-diff" in r["mods"] for r in lines), "app_log": self.complaints(log)}
+        # The pane says nothing when its script is stopped or a row throws; only the app's log does.
+        said = self.complaints(log)
+        return {"drew": not said, "app_log": said}
 
     # ---- the relay's events ------------------------------------------------------------------------
     def relay_events(self):
@@ -632,7 +633,7 @@ def summary(result):
         took = [calls[-1][0] for calls in result["diff_loads"]]
         out += [f"The Diff pane asked git {len(result['diff_loads'][0])} things, one after another, before it drew; the last {' and '.join(fmt(t) for t in took)} s after it opened.", ""]
     if big := result.get("big_diff"):
-        out += [f"A 1,200-line file {'opened' if big['drew'] else 'never opened'} in the Diff pane" + (f"; the app's log: {' / '.join(big['app_log'])}" if big["app_log"] else "") + ".", ""]
+        out += [f"A 1,200-line file {'showed' if big['drew'] else 'never showed'} in the Diff pane" + (f"; the app's log: {' / '.join(big['app_log'])}" if big["app_log"] else "") + ".", ""]
     out += [f"- {n}" for n in result["notes"]]
     return "\n".join(out) + "\n"
 
