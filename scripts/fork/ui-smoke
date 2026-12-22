@@ -276,8 +276,8 @@ grep -q '"quote":"Add a retry count.*"text":"once is enough"\|"text":"once is en
 python3 "$fixtures/review.py" "$review" "$beta/plan.md" --revise
 sleep 5  # the pane reads the folder every 4 s
 step plan-revised-ready
-step plan-revised - click 1190 100
-step plan-changes - click 1210 100
+step plan-revised - click 1196 131
+step plan-changes - click 1200 131
 setup tab.close
 step capture mod.open '{"name":"astrolabe-capture"}'                           # 5
 close_overlays
