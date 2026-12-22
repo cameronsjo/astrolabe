@@ -8,7 +8,9 @@
 
 #![cfg_attr(not(all(target_os = "macos", feature = "browser-webkit")), allow(dead_code))]
 
+#[cfg(unix)]
 use std::fs::OpenOptions;
+#[cfg(unix)]
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
@@ -74,9 +76,6 @@ fn parse_local_pdf_url(url: &str) -> Option<PathBuf> {
     }
 
     let path = Path::new(&path_str);
-    if !path.is_absolute() {
-        return None;
-    }
     for comp in path.components() {
         if matches!(comp, Component::CurDir | Component::ParentDir) {
             return None;
@@ -110,29 +109,36 @@ fn decode_hex_pair(hi: u8, lo: u8) -> Option<u8> {
 /// WebKit reopening the path. A local process with write access to the file's
 /// parent directory could replace the entry during that window.
 pub fn local_pdf_path(url: &str) -> Option<PathBuf> {
-    let path = parse_local_pdf_url(url)?;
-    let meta = std::fs::symlink_metadata(&path).ok()?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return None;
+    #[cfg(not(unix))]
+    {
+        let _ = url;
+        None
     }
-
-    let mut opts = OpenOptions::new();
-    opts.read(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        let path = parse_local_pdf_url(url)?;
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return None;
+        }
+
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        }
+        let mut file = opts.open(&path).ok()?;
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut magic = [0u8; 5];
+        file.read_exact(&mut magic).ok()?;
+        if &magic != PDF_MAGIC {
+            return None;
+        }
+        Some(path)
     }
-    let mut file = opts.open(&path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut magic = [0u8; 5];
-    file.read_exact(&mut magic).ok()?;
-    if &magic != PDF_MAGIC {
-        return None;
-    }
-    Some(path)
 }
 
 /// Person-profile gate for opening a single local PDF file.
@@ -164,6 +170,7 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[cfg(unix)]
     fn test_dir(tag: &str) -> PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("herdr-pdf-test-{tag}-{}-{nanos}", std::process::id()));
@@ -171,12 +178,43 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
     fn file_url(path: &Path) -> String {
         let raw = path.to_str().unwrap();
         let encoded = raw.replace(' ', "%20");
         format!("file://{encoded}")
     }
 
+    #[test]
+    fn parse_local_pdf_url_validates_posix_urls_on_all_platforms() {
+        let expected = PathBuf::from("/docs/sample.pdf");
+        assert_eq!(parse_local_pdf_url("file:///docs/sample.pdf").as_deref(), Some(expected.as_path()));
+        assert_eq!(parse_local_pdf_url("FILE:///docs/UPPER.PDF").as_deref(), Some(Path::new("/docs/UPPER.PDF")));
+        assert!(matches_allowed_local_pdf(Some(&expected), false, "file:///docs/sample.pdf"));
+        assert!(!matches_allowed_local_pdf(Some(&expected), true, "file:///docs/sample.pdf"));
+        assert!(!matches_allowed_local_pdf(Some(&expected), false, "file:///docs/other.pdf"));
+        for bad in [
+            "file:///docs/sample.pdf?download=1",
+            "file:///docs/sample.pdf#page=2",
+            "file://localhost/docs/sample.pdf",
+            "file:///docs/../sample.pdf",
+            "file:///docs/./sample.pdf",
+            "file:///docs/%2e%2e/sample.pdf",
+            "file:///docs/sub%2fsample.pdf",
+            "file:///docs/sub%5csample.pdf",
+            "file:///docs/sample%00.pdf",
+            "file:////docs/sample.pdf",
+            "file:///",
+            "file:///docs/.pdf",
+            "http://example.com/sample.pdf",
+        ] {
+            assert_eq!(parse_local_pdf_url(bad), None, "must reject {bad:?}");
+        }
+        #[cfg(not(unix))]
+        assert_eq!(local_pdf_path("file:///docs/sample.pdf"), None);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn accepts_regular_local_pdf_with_valid_magic_and_rejects_agent_profile() {
         let dir = test_dir("ok");
@@ -212,6 +250,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rejects_non_pdf_magic_bytes_and_short_files() {
         let dir = test_dir("magic");
@@ -255,6 +294,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rejects_traversal_query_fragment_host_and_encoded_separators() {
         let dir = test_dir("bad-urls");

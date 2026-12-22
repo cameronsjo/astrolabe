@@ -368,7 +368,8 @@ mod tests {
             "b-agent-pdf".to_owned(),
             SavedBrowser { url: pdf_url.clone(), zoom: 100.0, profile: "agent".to_owned() },
         );
-        // Verified `file:` PDF MAY be kept on person profile.
+        // Verified `file:` PDF MAY be kept on person profile (Unix/macOS local PDF gate).
+        #[cfg(unix)]
         state.browsers.insert(
             "b-person-pdf".to_owned(),
             SavedBrowser { url: pdf_url.clone(), zoom: 110.0, profile: "person".to_owned() },
@@ -381,11 +382,16 @@ mod tests {
 
         save_session_state(&dir, &state).unwrap();
         let loaded = load_session_state(&dir);
-        assert_eq!(loaded.browsers.len(), 1);
-        assert_eq!(
-            loaded.browsers.get("b-person-pdf").map(|b| (b.url.as_str(), b.zoom)),
-            Some((pdf_url.as_str(), 110.0))
-        );
+        #[cfg(unix)]
+        {
+            assert_eq!(loaded.browsers.len(), 1);
+            assert_eq!(
+                loaded.browsers.get("b-person-pdf").map(|b| (b.url.as_str(), b.zoom)),
+                Some((pdf_url.as_str(), 110.0))
+            );
+        }
+        #[cfg(not(unix))]
+        assert!(loaded.browsers.is_empty());
         assert!(!loaded.browsers.contains_key("b-agent-pdf"));
 
         let _ = std::fs::remove_dir_all(&dir);
