@@ -63,6 +63,20 @@ fn write_fake_wrapper(dir: &Path, frames: &[serde_json::Value]) -> (PathBuf, Pat
     (wrapper, stdin_log, argv_log)
 }
 
+/// Polls `path` until `ready` accepts its contents, for up to 10 s, and returns what it last
+/// read. The fake harness writes its logs whenever the machine gets round to running it, so a
+/// fixed sleep fails on a loaded runner.
+async fn read_log_when(path: &Path, ready: impl Fn(&str) -> bool) -> String {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let contents = fs::read_to_string(path).unwrap_or_default();
+        if ready(&contents) || tokio::time::Instant::now() >= deadline {
+            return contents;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 async fn send_line<W: AsyncWriteExt + Unpin>(writer: &mut W, line: &str) {
     writer
         .write_all(format!("{line}\n").as_bytes())
@@ -531,9 +545,10 @@ async fn send_interrupt_permission_mode_and_claude_resume_handoff_work_end_to_en
         }
     }
 
-    // Wait briefly for system/init identity notice to record UUID and stdin to flush.
+    // Wait briefly for system/init identity notice to record UUID.
     tokio::time::sleep(Duration::from_millis(150)).await;
-    let stdin_contents = fs::read_to_string(&stdin_log).unwrap_or_default();
+    let stdin_contents =
+        read_log_when(&stdin_log, |s| s.contains(r#""subtype":"interrupt""#)).await;
     assert!(
         stdin_contents.contains(r#""subtype":"interrupt""#),
         "expected interrupt in stdin log: {stdin_contents}"
@@ -598,8 +613,7 @@ async fn send_interrupt_permission_mode_and_claude_resume_handoff_work_end_to_en
     }
     assert!(saw_ui_ack);
 
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    let argvs = fs::read_to_string(&argv_log).unwrap_or_default();
+    let argvs = read_log_when(&argv_log, |s| s.lines().count() >= 2).await;
     let lines: Vec<&str> = argvs.lines().collect();
     assert!(lines.len() >= 2, "expected 2 spawns (initial + eager resume), got {lines:?}");
     assert!(

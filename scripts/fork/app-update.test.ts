@@ -131,6 +131,11 @@ function run(env: Record<string, string> = {}) {
   const latest = join(dir, "rel/app-latest/latest.json");
   return { code: r.status, out: r.stdout + r.stderr, latest: existsSync(latest) ? JSON.parse(readFileSync(latest, "utf8")) : null };
 }
+const D = "d".repeat(40), E = "e".repeat(40);
+// fork-astrolabe.yml's push runs on master, newest first.
+const relayRuns = (...runs: [string, string, string | null][]) =>
+  api(`repos/${REPO}/actions/workflows/fork-astrolabe.yml/runs`, { workflow_runs: runs.map(([head_sha, status, conclusion]) => ({ head_sha, status, conclusion })) });
+const contains = (sha: string, older: string, status = "ahead") => api(`repos/${REPO}/compare/${older}...${sha}`, { status });
 const calls = () => (existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8") : "");
 
 beforeEach(() => {
@@ -140,6 +145,9 @@ beforeEach(() => {
   mkdirSync(join(dir, "api"));
   writeFileSync(join(dir, "bin/gh"), GH);
   chmodSync(join(dir, "bin/gh"), 0o755);
+  // An earlier push whose relay tests passed, for commits with no fork-astrolabe run.
+  relayRuns([D, "completed", "success"]);
+  for (const sha of [SHA, B]) contains(sha, D);
 });
 afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
@@ -261,4 +269,108 @@ test.skipIf(skip)("it looks at HERDR_APP_LATEST_SCAN commits, 1 to 99", () => {
   expect(run({ HERDR_APP_LATEST_SCAN: "0" }).code).toBe(1);
   expect(run({ HERDR_APP_LATEST_SCAN: "3" }).code).toBe(0);
   expect(calls()).toContain("per_page=3");
+});
+
+// ---- FORK(astrolabe): fork-astrolabe.yml joins the gate ----
+// The relay now ships inside the app, so its tests gate the feed too. That
+// workflow is path-filtered on push: a commit that touches nothing it watches
+// has no run and takes the result of the newest earlier push that has one; a run
+// whose jobs all skipped concludes "skipped" and passes.
+
+const ASTRO = ".github/workflows/fork-astrolabe.yml";
+const astro = (status: string, conclusion: string | null, n = 412) => [...green(n), { path: ASTRO, status, conclusion, run_number: 7 }];
+
+test("app-latest requires fork-astrolabe.yml beside ci, fork-browser and fork-mac-build", () => {
+  const script = readFileSync(join(ROOT, "scripts/fork/app-latest"), "utf8");
+  const line = script.split("\n").find((l) => l.startsWith("required=("));
+  expect(line).toBe("required=(.github/workflows/ci.yml .github/workflows/fork-browser.yml .github/workflows/fork-mac-build.yml .github/workflows/fork-astrolabe.yml)");
+});
+
+test("fork-app-latest.yml still moves the feed only on a successful push run, and app-latest still checks the attestation", () => {
+  const yml = readFileSync(join(ROOT, ".github/workflows/fork-app-latest.yml"), "utf8");
+  expect(yml).toContain("(github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')");
+  expect(yml).toContain("workflows: [ci, fork-browser, fork-mac-build, fork-astrolabe]");
+  expect(yml).toContain("      attestations: read\n");
+  const script = readFileSync(join(ROOT, "scripts/fork/app-latest"), "utf8");
+  expect(script).toContain('gh attestation verify "$dir/herdr-browser-webkit.tar.gz" --repo "$REPO"');
+  expect(script).toContain('--cert-identity "https://github.com/$REPO/.github/workflows/fork-mac-build.yml@refs/heads/master"');
+  expect(script).toContain('--source-ref refs/heads/master --source-digest "$sha" --signer-digest "$sha"');
+});
+
+for (const [why, runs] of [
+  ["no fork-astrolabe run, and the last one before it passed,", green(412)],
+  ["a successful fork-astrolabe run", astro("completed", "success")],
+  ["a skipped fork-astrolabe run", astro("completed", "skipped")],
+] as const) {
+  test.skipIf(skip)(`${why} lets the build move app-latest`, () => {
+    master(SHA);
+    ready(SHA, 412, { runs: [...runs] });
+    const r = run();
+    expect(r.code).toBe(0);
+    expect(r.latest?.version).toBe("0.1.21-fork-000412");
+  });
+}
+
+for (const [why, runs, says] of [
+  ["a failed fork-astrolabe run", astro("completed", "failure"), "a run of .github/workflows/fork-astrolabe.yml failed"],
+  ["a cancelled fork-astrolabe run", astro("completed", "cancelled"), "a run of .github/workflows/fork-astrolabe.yml failed"],
+  ["a fork-astrolabe run still going", astro("in_progress", null), ".github/workflows/fork-astrolabe.yml has not finished on master yet"],
+] as const) {
+  test.skipIf(skip)(`${why} holds the build back`, () => {
+    master(SHA);
+    ready(SHA, 412, { runs: [...runs] });
+    const r = run();
+    expect(r.out).toContain(says);
+    expect(r.latest).toBeNull();
+  });
+}
+
+for (const [why, runs, says] of [
+  ["failed", [[E, "completed", "failure"], [D, "completed", "success"]], "did not pass at eeeeeeee"],
+  ["was cancelled", [[E, "completed", "cancelled"], [D, "completed", "success"]], "did not pass at eeeeeeee"],
+  ["is still going", [[E, "in_progress", null], [D, "completed", "success"]], "has not finished on master yet at eeeeeeee"],
+  ["does not exist", [], "no run of .github/workflows/fork-astrolabe.yml on master covers"],
+] as [string, [string, string, string | null][], string][]) {
+  test.skipIf(skip)(`a commit with no fork-astrolabe run is held back when the last one before it ${why}`, () => {
+    master(SHA);
+    ready();
+    relayRuns(...runs);
+    contains(SHA, E);
+    const r = run();
+    expect(r.out).toContain(says);
+    expect(r.code).toBe(0);
+    expect(r.latest).toBeNull();
+  });
+}
+
+test.skipIf(skip)("a fork-astrolabe run on a later commit, or one that skipped, says nothing about this one", () => {
+  master(SHA);
+  ready();
+  relayRuns([B, "completed", "failure"], [E, "completed", "skipped"], [D, "completed", "success"]);
+  contains(SHA, B, "behind");
+  expect(run().latest?.version).toBe("0.1.21-fork-000412");
+});
+
+test.skipIf(skip)("a failed lookup of the earlier fork-astrolabe run is an error", () => {
+  master(SHA);
+  ready();
+  rmSync(join(dir, "api", `repos_${REPO.replace("/", "_")}_actions_workflows_fork-astrolabe.yml_runs.json`));
+  holds("0.1.21-fork-000100");
+  let r = run({ API_DOWN: "1" });
+  expect(r.out).toContain("did not answer (relay runs)");
+  expect(r.code).toBe(1);
+  expect(r.latest.version).toBe("0.1.21-fork-000100");
+  relayRuns([E, "completed", "success"]);
+  r = run({ API_DOWN: "1" });
+  expect(r.out).toContain("did not answer (compare)");
+  expect(r.code).toBe(1);
+  expect(r.latest.version).toBe("0.1.21-fork-000100");
+});
+
+test.skipIf(skip)("skipped still does not count for the other required workflows", () => {
+  master(SHA);
+  ready(SHA, 412, { runs: [...green(412).slice(0, 2), { path: WFS[2], status: "completed", conclusion: "skipped", run_number: 412 }] });
+  const r = run();
+  expect(r.out).toContain("fork-mac-build.yml has not succeeded");
+  expect(r.latest).toBeNull();
 });
