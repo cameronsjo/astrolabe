@@ -188,6 +188,16 @@ fn the_doc_pane_aa_menu_colors_the_kinds_picked(cx: &mut TestAppContext) {
     assert!(subtree(&on, "doc-look-noun").join("\n").contains("\"✓\"") && !subtree(&on, "doc-look-adverb").join("\n").contains("\"✓\""), "{on}");
 }
 
+/// Stock phrases start plain; the menu's row underlines them.
+#[gpui::test]
+fn the_doc_pane_aa_menu_underlines_stock_phrases(cx: &mut TestAppContext) {
+    let off = doc(cx, "t2", "");
+    assert!(off.contains("\"Underline stock phrases\"") && !off.contains(":mark_phrases"), "{off}");
+    let on = doc(cx, "t2", "setShared('astrolabe.doc.look', { stock: true });");
+    assert!(on.contains(":mark_phrases[Str(\"") && !on.contains(":word_color"), "{on}");
+    assert!(subtree(&on, "doc-look-stock").join("\n").contains("\"✓\""), "{on}");
+}
+
 /// Narrow (CAM-3211): the rail folds into the outline menu, the tabs into one switcher, the view
 /// into a menu and the rest under ⋯; the comment box is one row with ↑, and Approve plan gets a
 /// line of its own.

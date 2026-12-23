@@ -9,14 +9,15 @@ export const KINDS = Object.freeze([
   ["adverb", "Adverbs", "#c39dff", "#764eaf"], ["conjunction", "Conjunctions", "#56d089", "#007f3e"],
 ]);
 
-// One choice for every Doc pane, kept by the app as a shared value: { words, kinds, code }, where
-// `words` is whether words are colored and `kinds` which of them. Anything missing or odd takes its
+// One choice for every Doc pane, kept by the app as a shared value: { words, kinds, stock, code },
+// where `words` is whether words are colored, `kinds` which of them and `stock` whether stock
+// phrases (phrases.js) are underlined. Anything missing or odd takes its
 // default.
 export const LOOK_KEY = "astrolabe.doc.look";
 export function lookOf(value) {
   const v = value && typeof value === "object" ? value : {};
   const kinds = KINDS.map(([kind]) => kind);
-  return { words: v.words === true, kinds: Array.isArray(v.kinds) ? kinds.filter((kind) => v.kinds.includes(kind)) : kinds, code: v.code !== false };
+  return { words: v.words === true, kinds: Array.isArray(v.kinds) ? kinds.filter((kind) => v.kinds.includes(kind)) : kinds, stock: v.stock === true, code: v.code !== false };
 }
 
 // A press on a kind's row. With words off it turns them on for that kind alone; the last kind

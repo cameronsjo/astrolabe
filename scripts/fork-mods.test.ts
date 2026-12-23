@@ -6138,11 +6138,12 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-doc/" + p, import.meta.url), "utf8");
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
-  for (const f of ["main.js", "doc.js", "link.js", "html.js", "look.js", "plan.js", "review.js", "versions.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "doc.js", "link.js", "html.js", "look.js", "phrases.js", "plan.js", "review.js", "versions.js"]) files[f] = code(await read(f));
   const imports = (src: string) => [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"([^"]+)"/g)].map((m) => [m[2], m[1].split(",").map((x) => x.trim()).filter(Boolean)]);
   expect(imports(files["doc.js"])).toEqual([]);
   expect(imports(files["html.js"])).toEqual([]);
   expect(imports(files["look.js"])).toEqual([["./doc.js", ["isDark"]]]);
+  expect(imports(files["phrases.js"])).toEqual([]);
   expect(imports(files["plan.js"])).toEqual([]);
   expect(Object.fromEntries(imports(files["link.js"]))).toEqual({ herdr: ["run"] });
   // The app's script engine has no TextEncoder: a call throws, and the click does nothing.
@@ -6251,16 +6252,27 @@ test("astrolabe-doc: code colors start on, and come from the half of the theme t
 test("astrolabe-doc: word colors start off; a kind pressed while off shows alone, and the last one out turns them off", async () => {
   const { KINDS, lookOf, toggleKind, wordColors } = await import(new URL("../defaults/mods/astrolabe-doc/look.js", import.meta.url).href);
   const all = KINDS.map(([kind]: string[]) => kind);
-  for (const odd of [undefined, null, 3, {}, { words: "yes", kinds: "noun" }]) expect(lookOf(odd)).toEqual({ words: false, kinds: all, code: true });
-  expect(lookOf({ words: true, kinds: ["adverb", "pronoun", 3, "noun"] })).toEqual({ words: true, kinds: ["noun", "adverb"], code: true });
+  for (const odd of [undefined, null, 3, {}, { words: "yes", kinds: "noun" }]) expect(lookOf(odd)).toEqual({ words: false, kinds: all, stock: false, code: true });
+  expect(lookOf({ words: true, kinds: ["adverb", "pronoun", 3, "noun"] })).toEqual({ words: true, kinds: ["noun", "adverb"], stock: false, code: true });
   let look = toggleKind(lookOf(null), "verb");
-  expect(look).toEqual({ words: true, kinds: ["verb"], code: true });
+  expect(look).toEqual({ words: true, kinds: ["verb"], stock: false, code: true });
   look = toggleKind(look, "noun");
   expect(look.kinds).toEqual(["verb", "noun"]);
   look = toggleKind(toggleKind(look, "verb"), "noun");
-  expect(look).toEqual({ words: false, kinds: all, code: true });
+  expect(look).toEqual({ words: false, kinds: all, stock: false, code: true });
   expect(wordColors({ surface: "#313540" })[1]).toEqual(["verb", "Verbs", "#00c8f9"]);
   expect(wordColors({ surface: "#f5ead0" })[1]).toEqual(["verb", "Verbs", "#0077a5"]);
+});
+
+test("astrolabe-doc: stock phrases start off, and the list is clean", async () => {
+  const at = (f: string) => new URL(`../defaults/mods/astrolabe-doc/${f}`, import.meta.url).href;
+  const { lookOf } = await import(at("look.js"));
+  expect([undefined, {}, { stock: "yes" }, { stock: true }].map((v) => lookOf(v).stock)).toEqual([false, false, false, true]);
+  const lines = (await import(at("phrases.js"))).STOCK_PHRASES.split("\n");
+  expect(lines.length).toBeGreaterThan(50);
+  expect(lines).toEqual([...new Set(lines)].sort());
+  // One word alone would flag its plain sense too, unless it is a compound.
+  for (const line of lines) expect(line).toMatch(/^[a-z][a-z']*([ -][a-z']+)+$/);
 });
 
 test("astrolabe-doc: copied HTML keeps only the pane’s own diagram drawings as inline SVG images", async () => {

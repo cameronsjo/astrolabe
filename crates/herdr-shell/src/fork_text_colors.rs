@@ -18,6 +18,9 @@
 //! paragraph by paragraph as they are drawn, through gpui-base's `fork_ink.rs`.
 //! A paragraph not tagged yet is drawn plain, and the view draws again soon
 //! after the first of those it waits for is, until all in sight are.
+//!
+//! FORK(phrase-marks): `mark_phrases(phrases, color)` draws a wavy line under a
+//! mod's phrases, which [`crate::fork_phrases`] finds, through the same hook.
 
 use std::{
     cell::{Cell, RefCell},
@@ -30,7 +33,8 @@ use std::{
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, HighlightStyle, Hsla,
-    InspectorElementId, IntoElement, LayoutId, Pixels, SharedString, Task, Window,
+    InspectorElementId, IntoElement, LayoutId, Pixels, SharedString, Task, UnderlineStyle, Window,
+    combine_highlights, px,
 };
 use gpui_base::{
     TextView,
@@ -39,6 +43,7 @@ use gpui_base::{
 
 use crate::{
     ShellRuntime,
+    fork_phrases::{self, Phrases},
     fork_words::{self, Kind, Lookup, Waiting},
     spec::{SpecNode, SpecOp, TextViewSpec},
     syntax::{SyntaxStyles, highlight_code_block_with},
@@ -49,6 +54,9 @@ use crate::{
 pub(crate) const CODE_COLOR: &str = "code_color";
 /// The method that colors one kind of word.
 pub(crate) const WORD_COLOR: &str = "word_color";
+
+/// The method that underlines phrases.
+pub(crate) const MARK_PHRASES: &str = "mark_phrases";
 
 /// Name and color, in the order the script gave them.
 type Colors = Vec<(String, Hsla)>;
@@ -105,13 +113,18 @@ pub(crate) fn materialize<P>(
         .collect();
     let id = spec.id.clone();
     let view = crate::fork_text_scroll::materialize(draw, runtime, node, spec, parts, cx);
-    if colors.is_empty() {
+    let marks: Marks = read(MARK_PHRASES, node.ops())
+        .into_iter()
+        .map(|(list, color)| (fork_phrases::phrases(&list), color))
+        .collect();
+    if colors.is_empty() && marks.is_empty() {
         return view;
     }
     WordColoredText {
         inner: view,
         id,
         colors: colors.into(),
+        marks: marks.into(),
     }
     .into_any_element()
 }
@@ -213,12 +226,14 @@ impl Runs {
 }
 
 type WordColors = Vec<(Kind, Hsla)>;
+type Marks = Vec<(Rc<Phrases>, Hsla)>;
 
-/// A drawn `TextView` whose words are colored.
+/// A drawn `TextView` whose words are colored or underlined.
 struct WordColoredText {
     inner: AnyElement,
     id: SharedString,
     colors: Rc<[(Kind, Hsla)]>,
+    marks: Rc<[(Rc<Phrases>, Hsla)]>,
 }
 
 /// The key the redraw is kept under, inside the view's id.
@@ -237,7 +252,10 @@ impl WordColoredText {
         draw: impl FnOnce(&mut AnyElement, &mut Window, &mut App) -> R,
     ) -> R {
         let missing: Rc<Cell<Vec<Waiting>>> = Rc::default();
-        let ink = ink(self.colors.clone(), missing.clone());
+        let ink = underlined(
+            self.marks.clone(),
+            ink(self.colors.clone(), missing.clone()),
+        );
         let drawn = fork_with_ink(ink, || draw(&mut self.inner, window, cx));
         let missing = missing.take();
         if !missing.is_empty() {
@@ -286,6 +304,36 @@ fn ink(colors: Rc<[(Kind, Hsla)]>, missing: Rc<Cell<Vec<Waiting>>>) -> Rc<ForkIn
             missing.set(all);
             None
         }
+    })
+}
+
+/// `ink` with a wavy line under the phrases of `marks` as well.
+fn underlined(marks: Rc<[(Rc<Phrases>, Hsla)]>, ink: Rc<ForkInk>) -> Rc<ForkInk> {
+    if marks.is_empty() {
+        return ink;
+    }
+    Rc::new(move |text| {
+        let colored = ink(text);
+        let lines = marks.iter().map(|(phrases, color)| {
+            let style = HighlightStyle {
+                underline: Some(UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(*color),
+                    wavy: true,
+                }),
+                ..Default::default()
+            };
+            let found = phrases.find(text);
+            found.into_iter().map(move |range| (range, style))
+        });
+        let mut all: Vec<_> = colored
+            .iter()
+            .flat_map(|spans| spans.iter().cloned())
+            .collect();
+        for lines in lines {
+            all = combine_highlights(all, lines).collect();
+        }
+        (!all.is_empty()).then(|| all.into())
     })
 }
 
@@ -434,6 +482,35 @@ export default class Doc extends View {
     }
 
     /// Also after longer than a short block that is slow by nature gets.
+    #[test]
+    fn a_phrase_is_underlined_and_its_words_keep_their_colors() {
+        let red = hex(0xaa3333);
+        let marks: Marks = vec![(fork_phrases::phrases("fox jumps"), red)];
+        let colors: WordColors = vec![(Kind::Noun, hex(0xff8d76))];
+        let text = SharedString::from("The fox jumps.");
+        let styles = |colors: WordColors| {
+            let ink = ink(colors.into(), Rc::default());
+            let ink = underlined(marks.clone().into(), ink);
+            assert!(
+                ink(&"Nothing here is one, or 12.".into())
+                    .is_none_or(|all| { all.iter().all(|(_, style)| style.underline.is_none()) })
+            );
+            let all = ink(&text).unwrap();
+            all.iter()
+                .map(|(range, style)| {
+                    let line = style.underline.expect("all of it is the phrase");
+                    assert!(line.wavy && line.color == Some(red));
+                    (&text[range.clone()], style.color)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            styles(colors),
+            [("fox", Some(hex(0xff8d76))), (" jumps", None)]
+        );
+        assert_eq!(styles(Vec::new()), [("fox jumps", None)]);
+    }
+
     #[test]
     fn a_long_block_cut_short_by_others_is_tried_again() {
         let highlighter = highlighter(vec![("keyword".into(), hex(0x765432))]);

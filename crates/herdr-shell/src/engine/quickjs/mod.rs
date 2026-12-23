@@ -7748,6 +7748,7 @@ impl ShellRuntime {
                 "scroll_to_offset", // FORK(textview-scroll)
                 "code_color", // FORK(textview-colors)
                 "word_color", // FORK(word-colors)
+                "mark_phrases", // FORK(phrase-marks)
                 "scrollable",
                 "raw_html",
                 "selected",
@@ -8809,6 +8810,7 @@ impl ShellRuntime {
             | "scroll_to_offset" // FORK(textview-scroll)
             | "code_color" // FORK(textview-colors)
             | "word_color" // FORK(word-colors)
+            | "mark_phrases" // FORK(phrase-marks)
             | "scrollable"
             | "raw_html"
             | "selected"
@@ -8874,6 +8876,7 @@ impl ShellRuntime {
                     "scroll_to_offset" => "scroll_to_offset", // FORK(textview-scroll)
                     "code_color" => "code_color", // FORK(textview-colors)
                     "word_color" => "word_color", // FORK(word-colors)
+                    "mark_phrases" => "mark_phrases", // FORK(phrase-marks)
                     "scrollable" => "scrollable",
                     "raw_html" => "raw_html",
                     "selected" => "selected",

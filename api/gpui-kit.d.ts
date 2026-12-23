@@ -20842,6 +20842,12 @@ declare module "gpui-base" {
      */
     word_color(kind: "noun" | "verb" | "adjective" | "adverb" | "conjunction", color: Color): this;
     /**
+     * FORK(phrase-marks): draws a wavy line in `color` under each of `phrases`,
+     * one a line, in the running text: whole words, in any case. Headings, a
+     * table's header row, code, links and `<mark>`ed text get none.
+     */
+    mark_phrases(phrases: string, color: Color): this;
+    /**
      * FORK(textview-scroll): called with where a `scrollable(true)` view is
      * scrolled after its first layout and whenever that changes. Markdown
      * only.
