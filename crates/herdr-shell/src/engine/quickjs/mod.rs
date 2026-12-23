@@ -6656,6 +6656,9 @@ globalThis.__gpui = (() => {
         oneBased(max_rows, "set_auto_grow(min_rows, max_rows) max_rows"),
       ),
     set_soft_wrap: (wrap) => __textarea_set_soft_wrap(handle, Boolean(wrap)),
+    // FORK(spellcheck): per-textarea spell-checking toggle and query.
+    spellcheck: () => __textarea_spellcheck(handle),
+    set_spellcheck: (enabled) => __textarea_set_spellcheck(handle, Boolean(enabled)),
     focus: () => __textarea_focus(handle),
     blur: () => __textarea_blur(handle),
     release: () => __textarea_release(handle),
@@ -7579,6 +7582,9 @@ globalThis.__gpui = (() => {
             options?.rows === undefined || options?.rows === null
               ? null
               : oneBased(options.rows, "TextareaState.new rows"),
+            options?.spellcheck === undefined || options?.spellcheck === null
+              ? null
+              : Boolean(options.spellcheck),
           ),
         ),
     },

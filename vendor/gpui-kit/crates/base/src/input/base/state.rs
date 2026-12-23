@@ -81,6 +81,21 @@ impl Enter {
     }
 }
 
+// FORK(spellcheck): context-menu actions for spelling suggestions and learning.
+#[derive(Action, Clone, PartialEq, Eq, Deserialize)]
+#[action(namespace = input, no_json)]
+pub struct ReplaceRange {
+    pub range: Range<usize>,
+    pub expected: String,
+    pub replacement: String,
+}
+
+#[derive(Action, Clone, PartialEq, Eq, Deserialize)]
+#[action(namespace = input, no_json)]
+pub struct LearnSpelling {
+    pub word: String,
+}
+
 actions!(
     input,
     [
@@ -2730,7 +2745,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             let capabilities = self.context_menu_capabilities();
             let input = cx.weak_entity();
             // The handler runs with the input released, so a custom builder can
-            // read it (cursor, selection, text) to build its items.
+            // read it (cursor, selection, text) to build its items. Keep the
+            // passed NativeMenu empty to preserve the upstream handler contract.
             window.defer(cx, move |window, cx| {
                 if input.upgrade().is_none() {
                     return;
@@ -2755,6 +2771,32 @@ impl<M: InputModeKind> InputBaseState<M> {
                     })
                     .ok();
             });
+        } else {
+            // FORK(spellcheck): schedule a native macOS context menu on the next
+            // main-queue turn outside GPUI's App borrow when no custom
+            // `on_context_menu` handler is installed and the mode supplied items.
+            #[cfg(target_os = "macos")]
+            {
+                let menu = M::populate_context_menu(self, offset, NativeMenu::new());
+                if let Some(pending) = super::native::schedule_context_menu(window, position, menu)
+                {
+                    let input = cx.weak_entity();
+                    cx.spawn_in(window, async move |_, cx| {
+                        let Some(action) = pending.wait_for_action().await else {
+                            return;
+                        };
+                        let _ = cx.update(|window, cx| {
+                            let Some(input) = input.upgrade() else {
+                                return;
+                            };
+                            let focus_handle = input.read(cx).focus_handle.clone();
+                            focus_handle.focus(window, cx);
+                            window.dispatch_action(action, cx);
+                        });
+                    })
+                    .detach();
+                }
+            }
         }
     }
 
@@ -14287,6 +14329,154 @@ impl InputBaseState<crate::input::TextareaMode> {
         self.mode = LayoutMode::auto_grow(min_rows, max_rows);
         self
     }
+
+    // FORK(spellcheck): TextareaState defaults to spellcheck enabled; mods can
+    // opt out at construction or dynamically.
+    pub fn spellcheck(mut self, enabled: bool) -> Self {
+        self.extras.spellcheck.set_enabled(enabled);
+        self
+    }
+
+    pub fn set_spellcheck(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let was_enabled = self.extras.spellcheck.is_enabled();
+        let changed = self.extras.spellcheck.set_enabled(enabled);
+        if enabled && !was_enabled {
+            self._pending_update = true;
+            cx.notify();
+        } else if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn is_spellcheck_enabled(&self) -> bool {
+        self.extras.spellcheck.is_enabled()
+    }
+
+    pub fn misspelled_ranges(&self) -> &[Range<usize>] {
+        self.extras.spellcheck.misspelled_ranges()
+    }
+
+    /// Run spell checking synchronously against the current text.
+    pub fn check_spelling_now(&mut self, cx: &mut Context<Self>) {
+        let text = self.text.to_string();
+        if self.extras.spellcheck.check_now(&text) {
+            cx.notify();
+        }
+    }
+
+    /// Return up to 5 spelling suggestions for `range` (UTF-8 byte range).
+    pub fn spellcheck_guesses(&self, range: Range<usize>) -> Vec<String> {
+        let text = self.text.to_string();
+        self.extras.spellcheck.guesses_for_range(&text, range)
+    }
+
+    /// Learn `word` in the spell checker dictionary and immediately recheck.
+    pub fn learn_spelling(&mut self, word: &str, cx: &mut Context<Self>) {
+        if !self.extras.spellcheck.is_enabled() {
+            return;
+        }
+        self.extras.spellcheck.learn_word(word);
+        self.check_spelling_now(cx);
+    }
+
+    pub(super) fn schedule_spellcheck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.extras.spellcheck.is_enabled() || self.masked || !self.is_editable() {
+            return;
+        }
+        let revision = self.extras.spellcheck.bump_revision();
+        let backend = self.extras.spellcheck.backend();
+        let text = self.text.to_string();
+        let debounce = super::base::spellcheck::SPELLCHECK_DEBOUNCE;
+        let background_executor = cx.background_executor().clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            background_executor.timer(debounce).await;
+            let ranges = backend.borrow_mut().check_text(&text);
+            let _ = this.update(cx, |state, cx| {
+                if state.extras.spellcheck.apply_results(revision, ranges) {
+                    cx.notify();
+                }
+            });
+        });
+        self.extras.spellcheck.set_task(task);
+    }
+
+    pub(super) fn populate_spellcheck_context_menu(
+        &mut self,
+        offset: usize,
+        mut menu: NativeMenu,
+    ) -> NativeMenu {
+        if !self.is_editable() || self.masked || !self.extras.spellcheck.is_enabled() {
+            return menu;
+        }
+        let Some(range) = self.extras.spellcheck.misspelled_range_at(offset) else {
+            return menu;
+        };
+        let text = self.text.to_string();
+        let start = range.start.min(text.len());
+        let end = range.end.min(text.len());
+        if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            return menu;
+        }
+        let word = text[start..end].to_string();
+        let guesses = self.extras.spellcheck.guesses_for_range(&text, start..end);
+        for guess in guesses {
+            menu = menu.menu(
+                guess.clone(),
+                Box::new(ReplaceRange {
+                    range: start..end,
+                    expected: word.clone(),
+                    replacement: guess,
+                }),
+            );
+        }
+        menu = menu.menu("Learn Spelling", Box::new(LearnSpelling { word }));
+        menu = menu.separator();
+        let capabilities = self.context_menu_capabilities();
+        let can_edit = capabilities.is_editable();
+        let can_copy = capabilities.is_copyable();
+        menu.menu_with_disabled("Cut", !can_edit || !can_copy, Box::new(Cut))
+            .menu_with_disabled("Copy", !can_copy, Box::new(Copy))
+            .menu_with_disabled("Paste", !can_edit, Box::new(Paste))
+    }
+
+    pub(super) fn on_action_replace_range(
+        &mut self,
+        action: &ReplaceRange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_editable() {
+            return;
+        }
+        let text = self.text.to_string();
+        if text.get(action.range.clone()) != Some(action.expected.as_str()) {
+            return;
+        }
+        let Some(range_utf16) =
+            super::base::spellcheck::utf8_range_to_utf16_range(&text, action.range.clone())
+        else {
+            return;
+        };
+        self.undo_manager.set_pending_intent(EditIntent::Atomic);
+        self.replace_text_in_range(Some(range_utf16), &action.replacement, window, cx);
+    }
+
+    pub(super) fn on_action_learn_spelling(
+        &mut self,
+        action: &LearnSpelling,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.learn_spelling(&action.word, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_spellcheck_backend(
+        &mut self,
+        backend: Rc<std::cell::RefCell<dyn super::base::spellcheck::SpellCheckBackend>>,
+    ) {
+        self.extras.spellcheck.set_backend(backend);
+    }
 }
 
 /// Methods that only a source-code editor offers.
@@ -14642,6 +14832,181 @@ mod herdr_input_tests {
             window.draw(cx).clear(cx);
             state.update(cx, |state, cx| state.blur(window, cx));
             assert!(other_focus.is_focused(window));
+        });
+    }
+
+    // FORK(spellcheck): end-to-end textarea spellcheck tests.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn textarea_macos_spellcheck_flags_misspellings_and_disable_clears(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (state, vcx) = cx.add_window_view(|window, cx| {
+            crate::input::TextareaState::new(window, cx)
+        });
+        vcx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                assert!(state.is_spellcheck_enabled());
+                state.set_value("teh quikc", window, cx);
+                state.check_spelling_now(cx);
+                let text = state.value().to_string();
+                let ranges = state.misspelled_ranges().to_vec();
+                let words: Vec<&str> = ranges.iter().map(|r| &text[r.clone()]).collect();
+                assert!(
+                    words.contains(&"teh") && words.contains(&"quikc"),
+                    "expected 'teh' and 'quikc' flagged, got ranges={ranges:?} words={words:?}"
+                );
+                let teh_range = ranges
+                    .iter()
+                    .find(|r| &text[(*r).clone()] == "teh")
+                    .unwrap()
+                    .clone();
+                let teh_guesses = state.spellcheck_guesses(teh_range);
+                assert!(
+                    teh_guesses.iter().any(|g| g.eq_ignore_ascii_case("the")),
+                    "expected 'the' in guesses for 'teh', got {teh_guesses:?}"
+                );
+                let quikc_range = ranges
+                    .iter()
+                    .find(|r| &text[(*r).clone()] == "quikc")
+                    .unwrap()
+                    .clone();
+                let quikc_guesses = state.spellcheck_guesses(quikc_range);
+                assert!(
+                    quikc_guesses
+                        .iter()
+                        .any(|g| g.eq_ignore_ascii_case("quick")),
+                    "expected 'quick' in guesses for 'quikc', got {quikc_guesses:?}"
+                );
+
+                // Turning spellcheck off clears ranges immediately.
+                state.set_spellcheck(false, cx);
+                assert!(!state.is_spellcheck_enabled());
+                assert!(state.misspelled_ranges().is_empty());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn textarea_spellcheck_context_menu_replace_undo_and_learn(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+
+        struct MockSpellChecker {
+            learned: Vec<String>,
+        }
+        impl super::super::base::spellcheck::SpellCheckBackend for MockSpellChecker {
+            fn check_text(&mut self, text: &str) -> Vec<Range<usize>> {
+                if self.learned.iter().any(|w| w == "florb") {
+                    return Vec::new();
+                }
+                text.find("florb")
+                    .map(|start| vec![start..start + 5])
+                    .unwrap_or_default()
+            }
+            fn guesses_for_range(&mut self, _text: &str, _range: Range<usize>) -> Vec<String> {
+                vec!["flora", "floor", "flog", "flow", "flour", "extra"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            }
+            fn learn_word(&mut self, word: &str) {
+                self.learned.push(word.to_string());
+            }
+        }
+
+        cx.update(crate::init);
+        let (state, vcx) = cx.add_window_view(|window, cx| {
+            crate::input::TextareaState::new(window, cx)
+        });
+        let captured = Rc::new(RefCell::new(Vec::<String>::new()));
+        let captured_cb = captured.clone();
+
+        let custom_len = Rc::new(Cell::new(usize::MAX));
+        let custom_len_cb = custom_len.clone();
+
+        vcx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_spellcheck_backend(Rc::new(RefCell::new(MockSpellChecker {
+                    learned: Vec::new(),
+                })));
+                state.set_value("hello florb", window, cx);
+                state.check_spelling_now(cx);
+                assert_eq!(state.misspelled_ranges(), &[6..11]);
+
+                let menu = state.populate_spellcheck_context_menu(7, NativeMenu::new());
+                let labels: Vec<String> = menu
+                    .items
+                    .iter()
+                    .map(|item| match item {
+                        crate::input::NativeMenuItem::Separator => "---".to_string(),
+                        crate::input::NativeMenuItem::Action { label, .. } => label.to_string(),
+                    })
+                    .collect();
+                *captured_cb.borrow_mut() = labels;
+
+                // Custom `on_context_menu` handlers still receive an empty NativeMenu.
+                state.on_context_menu(Rc::new(move |menu, _, _, _, _| {
+                    custom_len_cb.set(menu.items.len());
+                }));
+                state.handle_right_click_menu(point(px(0.), px(0.)), 7, window, cx);
+            });
+        });
+
+        assert_eq!(custom_len.get(), 0);
+
+        assert_eq!(
+            *captured.borrow(),
+            vec![
+                "flora",
+                "floor",
+                "flog",
+                "flow",
+                "flour",
+                "Learn Spelling",
+                "---",
+                "Cut",
+                "Copy",
+                "Paste",
+            ]
+        );
+
+        // Stale ReplaceRange (expected text mismatch) is rejected.
+        vcx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.on_action_replace_range(
+                    &ReplaceRange {
+                        range: 6..11,
+                        expected: "other".to_string(),
+                        replacement: "flora".to_string(),
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(state.value().as_ref(), "hello florb");
+
+                // Replacing a misspelled range is a single undoable edit.
+                state.on_action_replace_range(
+                    &ReplaceRange {
+                        range: 6..11,
+                        expected: "florb".to_string(),
+                        replacement: "flora".to_string(),
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(state.value().as_ref(), "hello flora");
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value().as_ref(), "hello florb");
+
+                // Learning the word rechecks immediately and clears the range.
+                state.on_action_learn_spelling(
+                    &LearnSpelling {
+                        word: "florb".to_string(),
+                    },
+                    window,
+                    cx,
+                );
+                assert!(state.misspelled_ranges().is_empty());
+            });
         });
     }
 }

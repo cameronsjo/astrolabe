@@ -5601,6 +5601,50 @@ export default class Note extends View {
     draw(&mut context, &view);
 }
 
+// FORK(spellcheck): verify TextareaState defaults spellcheck on and respects opt-out/toggle from JS.
+#[gpui::test]
+fn a_textarea_exposes_spellcheck_option_and_toggle(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { Textarea, TextareaState } from "gpui-base";
+
+export default class SpellcheckNote extends View {
+  init() {
+    this.defaulted = TextareaState.new({ value: "hello", rows: 2 });
+    this.optedOut = TextareaState.new({ value: "hello", rows: 2, spellcheck: false });
+    this.before = `${this.defaulted.spellcheck()},${this.optedOut.spellcheck()}`;
+    this.defaulted.set_spellcheck(false);
+    this.optedOut.set_spellcheck(true);
+    this.after = `${this.defaulted.spellcheck()},${this.optedOut.spellcheck()}`;
+  }
+  render(cx) {
+    return div()
+      .child(Textarea.new(this.defaulted).h(60))
+      .child(Textarea.new(this.optedOut).h(60))
+      .child(`before=${this.before} after=${this.after}`);
+  }
+}
+"#;
+    let view_type = runtime.load_source("spellcheck-note", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+
+    let tree = context
+        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
+        .expect("render");
+    assert!(
+        tree.contains("before=true,false after=false,true"),
+        "unexpected spellcheck toggle output: {tree}"
+    );
+}
+
 // HERDR: exercise editor exports, retained value/events, and materialization beside an input.
 #[gpui::test]
 fn an_editor_holds_highlighted_code_beside_an_input(cx: &mut TestAppContext) {

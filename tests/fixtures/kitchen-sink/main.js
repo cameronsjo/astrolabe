@@ -310,6 +310,8 @@ export default class KitchenSink extends View {
     this.textarea.value();
     void this.textarea.placeholder();
     this.textarea.set_placeholder("Updated notes");
+    void this.textarea.spellcheck();
+    this.textarea.set_spellcheck(false);
     this.textarea.on_paste((_cx) => false);
     this.textarea.on("change", (_ev, cx) => cx.notify());
 
