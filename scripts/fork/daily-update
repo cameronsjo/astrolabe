@@ -1081,7 +1081,7 @@ reopen_after_install() {
   [[ $quit_wait =~ ^[0-9]{1,3}$ ]] || quit_wait=30
   if [[ -n $sha && "$(state_of "$installed_file")" == "$sha" ]] && running "$daily"; then
     say "Astrolabe started again during the install; restarting it on browser-${sha:0:8}"
-    perl -e 'alarm shift; exec @ARGV' "$quit_request_max" osascript -e 'on run argv' -e 'ignoring application responses' -e 'tell application (item 1 of argv) to quit' \
+    perl -e 'alarm shift; exec @ARGV or exit 127' "$quit_request_max" osascript -e 'on run argv' -e 'ignoring application responses' -e 'tell application (item 1 of argv) to quit' \
       -e 'end ignoring' -e 'end run' "$daily" >/dev/null 2>&1 ||
       say "the quit request failed; waiting for it to quit anyway"
     while running "$daily" && (( waited < 10#$quit_wait )); do sleep 1; waited=$((waited + 1)); done
@@ -1108,7 +1108,7 @@ restart_and_install() {
   # which runs before any command does.
   [[ $quit_wait =~ ^[0-9]{1,3}$ ]] || quit_wait=30
   if [[ -n $strict ]]; then : > "$reopen_file"; fi
-  perl -e 'alarm shift; exec @ARGV' "$quit_request_max" osascript -e 'on run argv' -e 'ignoring application responses' -e 'tell application (item 1 of argv) to quit' \
+  perl -e 'alarm shift; exec @ARGV or exit 127' "$quit_request_max" osascript -e 'on run argv' -e 'ignoring application responses' -e 'tell application (item 1 of argv) to quit' \
     -e 'end ignoring' -e 'end run' "$daily" >/dev/null 2>&1 ||
     say "the quit request failed; waiting for it to quit anyway"
   while running "$daily" && (( waited < 10#$quit_wait )); do sleep 1; waited=$((waited + 1)); done
@@ -1169,7 +1169,7 @@ cmd_apply_download_only() {
     # `ignoring application responses`: send the quit and return at once, so
     # the bounded wait below is the only wait (a reply would otherwise be
     # awaited for AppleScript's default 120 seconds, e.g. behind a dialog).
-    osascript -e 'on run argv' -e 'ignoring application responses' -e 'tell application (item 1 of argv) to quit' \
+    perl -e 'alarm shift; exec @ARGV or exit 127' "$quit_request_max" osascript -e 'on run argv' -e 'ignoring application responses' -e 'tell application (item 1 of argv) to quit' \
       -e 'end ignoring' -e 'end run' "$daily" >/dev/null 2>&1 ||
       say "apply: the quit request failed; waiting for it to quit anyway"
     while running "$daily" && (( waited < 10#$quit_wait )); do sleep 1; waited=$((waited + 1)); done
@@ -1193,9 +1193,12 @@ cmd_apply_download_only() {
   else echo "nothing new installed (check exit $rc; see $log)"; fi
   # The relay before the reopen: the app starts it, and update_relay never
   # replaces a running relay, so after the reopen it would wait a check.
-  update_relay "$gate_sha" || true
-  reopen_after_install "${installed:+$after}" ||
-    { echo "daily-update: Astrolabe did not reopen on the new build; quit and reopen it (see $log)" >&2; rc=1; }
+  # Not after GitHub refused the token (exit 2): the relay's API calls would fail too.
+  if [[ $rc -ne 2 ]]; then update_relay "$gate_sha" || true; fi
+  if ! reopen_after_install "${installed:+$after}"; then
+    echo "daily-update: Astrolabe did not reopen on the new build; quit and reopen it (see $log)" >&2
+    if [[ $rc -eq 0 ]]; then rc=1; fi
+  fi
   if [[ $rc -eq 0 && -n $quit && -z $installed ]]; then rc=1; fi
   exit "$rc"
 }
