@@ -169,7 +169,7 @@ const refusals: [name: string, why: string, setup: () => void, env?: Record<stri
   ["an earlier relay run still going", "CI has not finished", () => { build(OLD, OLD_V, { runs: green(411).slice(0, 3) }); writeFileSync(join(fix, "relayruns"), relayRun("in_progress", null)); }],
   ["a failed CI run beside a passed one", "a run of .github/workflows/ci.yml failed", () => build(OLD, OLD_V, { runs: [...green(411), [WF + "ci.yml", "completed", "failure", 10]] })],
   ["a cancelled browser run", "a run of .github/workflows/fork-browser.yml failed", () => build(OLD, OLD_V, { runs: [...green(411).filter((r) => !r[0].endsWith("browser.yml")), [WF + "fork-browser.yml", "completed", "cancelled", 9]] })],
-  ["CI still running", "ci.yml has not succeeded", () => build(OLD, OLD_V, { runs: [[WF + "ci.yml", "in_progress", null, 9], ...green(411).slice(1)] })],
+  ["CI still running", "CI has not finished", () => build(OLD, OLD_V, { runs: [[WF + "ci.yml", "in_progress", null, 9], ...green(411).slice(1)] })],
   ["a missing CI run", "fork-browser.yml has not succeeded", () => build(OLD, OLD_V, { runs: green(411).filter((r) => !r[0].endsWith("browser.yml")) })],
   ["an earlier relay run that failed", "whose relay this build ships (failure)", () => { build(OLD, OLD_V, { runs: green(411).slice(0, 3) }); writeFileSync(join(fix, "relayruns"), relayRun("completed", "failure")); }],
   ["no relay run at all", "covers the relay this build ships", () => { build(OLD, OLD_V, { runs: green(411).slice(0, 3) }); writeFileSync(join(fix, "relayruns"), runsJson([])); }],

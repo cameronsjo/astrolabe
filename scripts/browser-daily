@@ -185,10 +185,9 @@ install_signed() {
   [ -d "$src" ] && [ ! -L "$src" ] && [ -x "$src/Contents/MacOS/Herdr" ] || { echo "browser-daily: no app at $src; nothing changed" >&2; exit 1; }
   if [ ! -e "$daily" ] && [ -e "$old" ]; then
     echo "putting back $daily, which an earlier run left at $old" >&2
-    run mv "$old" "$daily"
+    run mv "$old" "$daily" || { echo "browser-daily: could not put it back; it is still at $old, and nothing was quit" >&2; exit 1; }
   fi
-  run mkdir -p "$(dirname "$daily")"
-  run rm -rf "$new"
+  run mkdir -p "$(dirname "$daily")" && run rm -rf "$new" || { echo "browser-daily: could not prepare $(dirname "$daily"); nothing changed" >&2; exit 1; }
   run ditto "$src" "$new" || { rm -rf "$new"; echo "browser-daily: could not copy the app beside $daily; nothing changed" >&2; exit 1; }
   checked=$new
   [ "${DRY_RUN:-}" = 1 ] && checked=$src
@@ -217,7 +216,8 @@ install_signed() {
     echo "browser-daily: could not put the new app in place; the old one is back, but not running: open it again" >&2
     exit 1
   fi
-  run open -n "$daily" || {
+  # Without the caller's GitHub settings: the app would hand them to every mod.
+  run env -u GH_TOKEN -u GITHUB_TOKEN -u GH_HOST -u GH_CONFIG_DIR open -n "$daily" || {
     echo "browser-daily: the new app is installed, but macOS would not open it; open $daily yourself" >&2
     [ ! -e "$old" ] || echo "browser-daily: the one it replaced is still at $old" >&2
     exit 1
@@ -311,6 +311,10 @@ case "${1:-}" in
     [ "${2:-}" = --data ] && data=1
     quit_herdr "$daily"
     if [ -e "$daily" ]; then echo "removing $daily"; run rm -rf "$daily"; fi
+    # What an `on --signed` that failed half-way left behind.
+    for s in "$daily.signed-old.noindex" "$daily.signed-new.noindex"; do
+      if [ -e "$s" ]; then echo "removing $s"; run rm -rf "$s"; fi
+    done
     config="$HOME/.agent-browser/config.json"
     if [ -f "$config" ]; then
       if [ "${DRY_RUN:-}" = 1 ]; then

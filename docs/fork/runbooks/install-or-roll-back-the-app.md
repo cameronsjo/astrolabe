@@ -72,7 +72,7 @@ You want the latest build of Astrolabe on this Mac, or the latest one broke some
 
 - **`updates are not off`**: do step 1 of the roll back, then run the install again.
 - **`GitHub did not answer`**: nothing was installed. Check the network and `gh auth status`.
-- **`browser-daily did not finish`**: the build is fine, the switch stopped. The `browser-daily:` line above it says what state the app is in. If it says Astrolabe is still running, force-quit it, then run the same command again.
+- **`browser-daily did not finish`**: the build passed its checks, but the switch stopped. The `browser-daily:` line above it says what state the app is in. If it says Astrolabe is still running, force-quit it, then run the same command again. If it says the new app is installed but will not open or answer, pick another build.
 - **`the download failed`**: nothing was installed. Run the same command again.
 - **`CI has not finished`**: wait for it, or pick another build.
 - **Any other `app-install:` line that names a build**: that build failed a check. Pick another one. No check can be skipped.

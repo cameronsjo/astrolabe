@@ -188,6 +188,7 @@ for wf in "${required[@]}"; do
   done <<<"$runs"
   [ -z "$ok" ] || continue
   if [[ $wf == "$may_skip" && -z $seen ]]; then relay_passed_before; continue; fi
+  [ -z "$seen" ] || die "$tag: CI has not finished: $wf is still running"
   die "$tag: CI did not pass: $wf has not succeeded"
 done
 echo "  CI passed"

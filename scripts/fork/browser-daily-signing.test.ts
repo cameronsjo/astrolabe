@@ -124,7 +124,7 @@ test.skipIf(process.platform !== "darwin")("on macOS the tests run under /bin/ba
 
 // FORK(app-install): browser-daily on --signed <app>, run for real in the
 // temporary HOME. The installed app logs app.quit; lsof says it runs until then.
-function onSigned(sign: string, setup: { lsof?: string; args?: string[]; mv?: string; files?: () => void; open?: string; newApp?: string } = {}) {
+function onSigned(sign: string, setup: { lsof?: string; args?: string[]; run?: string[]; env?: Record<string, string>; mv?: string; files?: () => void; open?: string; newApp?: string } = {}) {
   const repo = join(dir, "repo");
   mkdirSync(join(repo, "scripts"), { recursive: true });
   copyFileSync(join(import.meta.dir, "../browser-daily"), join(repo, "scripts/browser-daily"));
@@ -146,7 +146,7 @@ function onSigned(sign: string, setup: { lsof?: string; args?: string[]; mv?: st
   if (setup.mv) stub("mv", setup.mv);
   setup.files?.();
   const env = { HOME: home, PATH: join(home, ".cargo/bin") + ":" + (process.env.PATH ?? "/usr/bin:/bin"), STUB_SIGN: sign };
-  const r = spawnSync(BASH, [join(repo, "scripts/browser-daily"), "on", "--signed", ...(setup.args ?? [next])], { encoding: "utf8", env });
+  const r = spawnSync(BASH, [join(repo, "scripts/browser-daily"), ...(setup.run ?? ["on", "--signed", ...(setup.args ?? [next])])], { encoding: "utf8", env: { ...env, ...setup.env } });
   const read = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : "");
   return {
     code: r.status, out: (r.stdout ?? "") + (r.stderr ?? ""), log: read(join(home, "app.log")), codesign: read(join(home, "codesign.log")),
@@ -239,6 +239,29 @@ test.skipIf(skip)("on --signed puts back the app a dead run left aside, before a
   const r = onSigned("adhoc", { files });
   expect(r.code).toBe(1);
   expect(r.installed).toBe("old");
+  expect(r.left).toEqual([]);
+});
+
+test.skipIf(skip)("on --signed keeps the caller's GitHub token out of the app", () => {
+  const r = onSigned("devid", { env: { GH_TOKEN: "t", GH_HOST: "h" }, open: 'echo "token=[$GH_TOKEN] host=[$GH_HOST]" >> "$HOME/app.log"' });
+  expect(r.code).toBe(0);
+  expect(r.log).toContain("token=[] host=[]");
+});
+
+test.skipIf(skip)("on --signed says nothing was quit when a left-aside app can't be put back", () => {
+  const apps = join(home, "Applications");
+  const files = () => renameSync(join(apps, "Astrolabe.app"), join(apps, "Astrolabe.app.signed-old.noindex"));
+  const r = onSigned("devid", { files, mv: "exit 1" });
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("nothing was quit");
+  expect(r.left).toEqual(["Astrolabe.app.signed-old.noindex"]);
+});
+
+test.skipIf(skip)("uninstall also removes what a failed switch left behind", () => {
+  const files = () => { for (const n of ["old", "new"]) mkdirSync(join(home, "Applications/Astrolabe.app.signed-" + n + ".noindex")); };
+  const r = onSigned("devid", { run: ["uninstall"], files });
+  expect(r.code).toBe(0);
+  expect(r.installed).toBe("none");
   expect(r.left).toEqual([]);
 });
 
