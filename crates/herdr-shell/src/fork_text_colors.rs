@@ -46,8 +46,9 @@ const BUDGET: Duration = Duration::from_millis(400);
 /// A block this short that still takes this long is slow by nature: ordinary
 /// code its size takes half the time. It is not tried again.
 const SLOW: (usize, Duration) = (16 * 1024, Duration::from_millis(150));
-/// How many bytes of code and runs a color set keeps. The Doc pane's longest
-/// document fits.
+/// How many bytes of code and runs a color set keeps: a few hundred KB of
+/// ordinary code. A document with more than that is highlighted again, in part,
+/// on every parse.
 const KEPT_BYTES: usize = 16 * 1024 * 1024;
 
 /// How many color sets keep their highlighter: a light and a dark theme for
@@ -157,7 +158,7 @@ impl Runs {
         LEFT.set(left.saturating_sub(took));
         // Cut short by what came before it: the next parse tries again.
         let slow = key.1.len() <= SLOW.0 && took >= SLOW.1;
-        if took < left || left == BUDGET || slow {
+        if took < left || left >= BUDGET * 3 / 4 || slow {
             let bytes = key.0.len() + key.1.len() + size_of_val(runs.as_slice());
             if bytes > KEPT_BYTES {
                 return runs;
@@ -250,21 +251,24 @@ export default class Doc extends View {
         }
     }
 
+    /// Also after longer than a short block that is slow by nature gets.
     #[test]
-    fn a_block_cut_short_by_others_is_finished_the_next_time() {
+    fn a_long_block_cut_short_by_others_is_tried_again() {
         let highlighter = highlighter(vec![("keyword".into(), hex(0x765432))]);
-        let block = CodeBlock::from_code("const a = 1;\n".repeat(3000), Some("js"));
-        let colored = || {
-            let runs = highlighter(&block);
-            runs.iter()
-                .filter(|(_, style)| style.color.is_some())
-                .count()
-        };
-        LEFT.set(Duration::from_millis(2));
-        let cut = colored();
+        let lines: String = (1000..1040).map(|n| "a".repeat(n) + "\n").collect();
+        assert!(lines.len() > SLOW.0);
+        let block = CodeBlock::from_code(lines, Some("cs"));
+        for left in [SLOW.1 + Duration::from_millis(1), BUDGET] {
+            LEFT.set(left);
+            highlighter(&block);
+            assert!(
+                LEFT.get().is_zero(),
+                "it is tried, and takes all it is given"
+            );
+        }
         LEFT.set(BUDGET);
-        let whole = colored();
-        assert!(cut < whole, "{cut} of {whole}");
+        highlighter(&block);
+        assert_eq!(LEFT.get(), BUDGET, "a whole draw was not enough: not again");
     }
 
     /// One long identifier takes the C# grammar a third of a second; without
