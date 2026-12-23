@@ -90,15 +90,23 @@ test("fork-mac-build.yml: per-commit build, relay and sign groups; publish one a
   expect(MAC_BUILD_YML).toContain("group: fork-mac-build-relay-${{ github.sha }}\n      cancel-in-progress: false");
 });
 
-test("fork-mac-build.yml publish runs on sign passing, and keeps the relay tarball steps until they are retired", () => {
+test("fork-mac-build.yml publish runs on sign passing, and releases no relay tarball and no updater script", () => {
   expect(MAC_BUILD_YML).toContain("  publish:\n    needs: [build, sign, relay]\n    # Runs when sign passed (sign needs relay, so relay passed too).\n    if: ${{ !cancelled() && needs.sign.result == 'success' }}\n");
-  // Every relay step in publish is skipped when relay did not pass.
   const publish = MAC_BUILD_YML.split("\n  publish:\n")[1];
-  expect(publish.match(/name: astrolabe-macos-aarch64\n/g)?.length).toBe(1);
-  expect(publish).toContain("      - name: Add the relay\n        if: needs.relay.result == 'success'\n        continue-on-error: true\n");
-  expect(publish).toContain("        if: needs.relay.result == 'success'\n        continue-on-error: true\n        with:\n          name: astrolabe-macos-aarch64\n");
-  expect(publish).toContain("      - name: Attest where the relay was built\n        id: relay-attest\n        if: env.RELAY_TARBALL == '1'\n        continue-on-error: true\n");
-  expect(publish).toContain('if [ -n "${RELAY_TARBALL:-}" ] && [ "$RELAY_ATTESTED" = success ]; then');
+  // The relay reaches a Mac only inside the signed app.
+  expect(publish).not.toContain("astrolabe-macos-aarch64");
+  expect(MAC_BUILD_YML).not.toContain("daily-update");
+  expect(publish).toContain("          subject-path: |\n            dist/herdr-browser-webkit.zip\n            dist/herdr-browser-webkit.tar.gz\n      - name: Publish\n");
+});
+
+test("fork-mac-build.yml: the relay's license notices go into the app before it is signed", () => {
+  const names = signStepNames();
+  const notices = names.indexOf("Add the relay's license notices");
+  expect(notices).toBeGreaterThan(names.indexOf("Check the relay artifact"));
+  expect(names.indexOf("Sign")).toBeGreaterThan(notices);
+  expect(signStep("Add the relay's license notices")).toContain(
+    'install -m 0644 "$RUNNER_TEMP/relay-x/astrolabe/THIRD-PARTY-NOTICES" "$APP/Contents/Resources/astrolabe-THIRD-PARTY-NOTICES"',
+  );
 });
 
 test("fork-mac-build.yml ships the relay built with the toolchain fork-astrolabe.yml tests", () => {
@@ -137,12 +145,12 @@ for (const [label, entries] of [
   ["docs/fork/CHANGES.md", ["docs/fork/CHANGES.md"]],
   [".claude/settings.json", [".claude/settings.json"]],
   [".claude/skills/note/SKILL.md", [".claude/skills/note/SKILL.md"]],
-  ["scripts/fork/daily-update", ["scripts/fork/daily-update"]],
+  ["scripts/fork/stamp-version", ["scripts/fork/stamp-version"]],
   ["README.md", ["README.md"]],
   ["AGENTS.md", ["AGENTS.md"]],
   ["CLAUDE.md", ["CLAUDE.md"]],
   ["astrolabe/crates/astrolabe-relay/src/main.rs", ["astrolabe/crates/astrolabe-relay/src/main.rs"]],
-  ["all skip-safe kinds", ["docs/README.md", ".claude/settings.json", "scripts/fork/daily-update", "README.md"]],
+  ["all skip-safe kinds", ["docs/README.md", ".claude/settings.json", "scripts/fork/stamp-version", "README.md"]],
   ["rename within docs", [{ filename: "docs/b.md", previous_filename: "docs/a.md" }]],
   ["298 renamed docs files", Array.from({ length: 298 }, (_, i) => ({ filename: `docs/b-${i}.md`, previous_filename: `docs/a-${i}.md` }))],
 ] as [string, FileEntry[]][]) {
@@ -212,7 +220,7 @@ for (const [label, entries] of [
 for (const [label, entries, opts] of [
   ["defaults/mods/decisions/main.js", ["defaults/mods/decisions/main.js"], undefined],
   ["defaults/AGENTS.md", ["defaults/AGENTS.md"], undefined],
-  ["scripts/fork/daily-update", ["scripts/fork/daily-update"], undefined],
+  ["scripts/fork/stamp-version", ["scripts/fork/stamp-version"], undefined],
   ["scripts/fork-mods.test.ts", ["scripts/fork-mods.test.ts"], undefined],
   ["scripts/agents.test.ts", ["scripts/agents.test.ts"], undefined],
   [".github/workflows/fork-mods.yml", [".github/workflows/fork-mods.yml"], undefined],
@@ -265,9 +273,6 @@ test("fork-mac-build.yml: every job gate and the one environment line are unchan
     "environment: apple-signing",
     "if: env.HAS_CERT == 'true'",
     "if: ${{ !cancelled() && needs.sign.result == 'success' }}",
-    "if: needs.relay.result == 'success'",
-    "if: needs.relay.result == 'success'",
-    "if: env.RELAY_TARBALL == '1'",
   ]);
   // The environment sits on the sign job, the one that can read the Apple secrets.
   expect(SIGN_JOB).toContain("\n    if: github.ref == 'refs/heads/master'\n");

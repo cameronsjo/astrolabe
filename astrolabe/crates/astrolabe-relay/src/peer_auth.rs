@@ -156,8 +156,8 @@ pub struct ApproverPolicy {
 impl ApproverPolicy {
     /// The production policy: only the Astrolabe (or legacy Herdr Browser during rename
     /// transition) GUI process, at the per-user install path under the account's passwd home
-    /// directory (where daily-update installs it). The system `/Applications` copy is not
-    /// accepted: nothing installs there, and that directory is writable by the admin group.
+    /// directory (where the person installs it). The system `/Applications` copy is not
+    /// accepted: that directory is writable by the admin group.
     /// If the passwd lookup fails the list is empty and every approval is refused.
     pub fn herdr_gui() -> Self {
         let allowed_exes = match passwd_home_dir() {
@@ -533,7 +533,7 @@ mod tests {
                 "/Users/op/Applications/Herdr Browser.app/Contents/MacOS/Herdr",
                 true,
             ),
-            // The system copy: not installed by daily-update, admin-group writable.
+            // The system copy: not where the app is installed, admin-group writable.
             (
                 "/Applications/Herdr Browser.app/Contents/MacOS/Herdr",
                 false,

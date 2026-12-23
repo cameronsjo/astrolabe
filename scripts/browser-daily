@@ -16,7 +16,7 @@
 # `on` copies the bundle `just browser-build [--webkit]` made to
 # ~/Applications/Astrolabe.app first, so later dev rebuilds never remove
 # the binary your everyday app runs from. Re-run `on` to take a newer build.
-# A WebKit bundle that daily-update downloaded from a signed release keeps its
+# A WebKit bundle from a signed release keeps its
 # Developer ID signature; any other WebKit bundle gets the everyday bundle id
 # and an ad hoc signature.
 # It then adds Herdr's provider to ~/.agent-browser/config.json
@@ -49,8 +49,7 @@ running() {
   ps -axo comm= | awk -v exe="$exe" '$0 == exe { found = 1 } END { exit !found }'
 }
 # FORK(signing): a release fork-mac-build signed with the fork's Developer ID,
-# notarized and stapled for the everyday bundle id. Kept byte-identical to
-# scripts/fork/daily-update's copy (a test compares them). Returns 0 for that
+# notarized and stapled for the everyday bundle id. Returns 0 for that
 # build; 1 when the app is not signed by the fork's Developer ID for that id; 2
 # when it is, but spctl does not accept it as a notarized Developer ID app, or
 # stapler validate fails for any reason other than not reaching Apple
@@ -66,8 +65,7 @@ genuine_devid() {
   codesign --verify --deep --strict \
     -R "=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$fork_team\" and identifier \"$daily_id\"" "$app" >/dev/null 2>&1 || return 1
   # Each capture ends in a line rc=<exit status>. The `&& ... ||` sits inside
-  # the $(...): under /bin/bash 3.2 a command that fails there runs
-  # daily-update's ERR trap in the subshell, even inside an `if`.
+  # the $(...), so a failing check stays a value and never trips `set -e`.
   devid_why="signed by the fork's Developer ID, but spctl does not accept it as notarized"
   out=$(spctl -a -t exec -vv "$app" 2>&1 && echo "rc=0" || echo "rc=$?")
   rc=${out##*rc=}
@@ -179,8 +177,8 @@ case "${1:-}" in
       exit 1
     fi
     # The stock app is only needed to switch back, and `off` checks for it
-    # itself. A machine that runs only the browser build (daily-update's
-    # `apply` on a fresh Mac) must still get it (CAM-1564).
+    # itself. A machine that runs only the browser build (a fresh Mac) must
+    # still get it (CAM-1564).
     [ -x "$stock/Contents/MacOS/Herdr" ] || echo "browser-daily: no $stock, so \`off\` has nothing to switch back to until you install Herdr; continuing." >&2
     quit_herdr "$daily"
     quit_herdr "$stock"
@@ -191,8 +189,8 @@ case "${1:-}" in
     run ditto "$src" "$daily"
     now="ad hoc"  # the CEF bundle is only ever built and signed ad hoc locally
     if [ "$bundle" = browser-dev-webkit ]; then
-      # Check the copy that runs, not the source, which a daily-update run
-      # can replace meanwhile. Under DRY_RUN there is no copy: check the
+      # Check the copy that runs, not the source, which a rebuild can replace
+      # meanwhile. Under DRY_RUN there is no copy: check the
       # source to show which path a real run would take.
       checked=$daily
       [ "${DRY_RUN:-}" = 1 ] && checked=$src
@@ -206,8 +204,6 @@ case "${1:-}" in
         # The app is already quit, so even a Developer ID build that fails the
         # notarization check (spctl, or stapler for a reason other than not
         # reaching Apple) is re-signed ad hoc rather than left uninstalled.
-        # `daily-update apply` comes through here too; only daily-update's
-        # unattended install holds such a build back for the next check.
         [ "$rc" -eq 2 ] && echo "browser-daily: $devid_why; signing it ad hoc instead" >&2
         # WebKit keeps the person's cookies and storage per bundle id: its own
         # id keeps them apart from the dev app's (CEF keeps them per app home).

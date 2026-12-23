@@ -89,8 +89,8 @@ fn bundle_id(root: &Path) -> Option<String> {
 }
 
 /// Refuses a downloaded app that isn't the fork's signed, notarized daily
-/// build: the same checks `daily-update` and `browser-daily on` make before
-/// installing (`genuine_devid`), minus `stapler validate` (`xcrun` may be
+/// build: the same checks `browser-daily on` makes before keeping a signature
+/// (`genuine_devid`), minus `stapler validate` (`xcrun` may be
 /// missing; spctl's notarization verdict stands in). Runs before upstream's
 /// own signature handling, which would otherwise re-sign an ad hoc build.
 /// Does nothing for upstream's own updates.

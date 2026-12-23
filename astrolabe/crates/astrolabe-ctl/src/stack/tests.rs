@@ -789,8 +789,8 @@ fn upgrade_release_hold_releases_then_installs() {
     fs::remove_dir_all(h).unwrap();
 }
 
-/// Today's apps carry no relay, but `~/.local/bin` holds a trio `daily-update` (or this
-/// installer) put there: the row names what is installed and is `current`, never `missing`.
+/// Today's apps carry no relay, but `~/.local/bin` holds a trio the retired `daily-update` (or
+/// this installer) put there: the row names what is installed and is `current`, never `missing`.
 #[test]
 fn an_installed_relay_with_no_bundled_one_is_current() {
     let legacy = format!(
