@@ -209,7 +209,12 @@ step rename-row - key Return
 step renamed-row - key Return
 setup tab.rename '{"name":"api docs"}'
 step home astrolabe-projects.home                                              # the home view with the agents above (the next split lets go)
-step doc-pane pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$docs/$long\"")"   # 7, narrow
+# A highlighted passage stays, with its ✕, after a click into the comment box.
+setup pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$docs/$long\"")"
+sleep "$settle"
+"$sandbox" drag 801 634 1036 634 >/dev/null 2>&1 || true
+"$sandbox" click 1000 781 >/dev/null 2>&1 || true
+step doc-pane                                                                  # 7, narrow
 setup pane.close
 # Wide, with more tabs than the row holds, in Split: + lists the folder's docs, and each pick opens a tab.
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/$long\"}}"
