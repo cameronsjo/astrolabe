@@ -18,7 +18,7 @@ import { sessionTimeline } from "herdr-native";
 import { agents, appHome, exec, props, readTextFile, run, terminals, theme, writeTextFile } from "herdr";
 import {
   RECAP_DEFAULT, agentName, blocker, configPath, digestFile, isClaudeTranscript, parseConfig, parseRecap,
-  readRecord, recapFiles, recapPlan, sessionOf, sourceOf, terminalOf, utcOffsetMinutes, withoutImages,
+  readRecord, recapFiles, recapFolder, recapPlan, sessionOf, sourceOf, terminalOf, utcOffsetMinutes, withoutImages,
 } from "./timeline.js";
 import { TEXT, RADIUS, dim, dimMore } from "./tokens.js";
 
@@ -72,7 +72,7 @@ export default class Timeline extends View {
         const plan = recapPlan({ source: transcript, session, argv: config.argv, digest });
         const at = Date.now();
         const res = await exec(plan.argv[0], plan.argv.slice(1), {
-          cwd: folder ?? undefined,
+          cwd: recapFolder(plan, folder),
           timeout: RECAP_TIMEOUT,
           ...(plan.stdin != null ? { stdin: plan.stdin } : {}),
         });

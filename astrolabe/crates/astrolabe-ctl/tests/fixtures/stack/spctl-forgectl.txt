@@ -1,0 +1,3 @@
+/opt/homebrew/bin/forgectl: rejected
+source=Unnotarized Developer ID
+origin=Developer ID Application: Cameron Sjo (5H883FMW6H)

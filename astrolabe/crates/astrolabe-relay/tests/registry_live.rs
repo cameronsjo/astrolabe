@@ -961,6 +961,63 @@ async fn a_prompt_racing_shutdown_spawns_nothing() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `stop_if_idle` stops nothing while a session is live: the count is read under the state
+/// lock, and the refusal names it. Once the relay is idle the same request stops it.
+#[tokio::test]
+async fn stop_if_idle_refuses_a_relay_with_a_live_session_and_stops_an_idle_one() {
+    use astrolabe_protocol::OperatorRequest;
+    use astrolabe_relay::peer_auth::PeerIdentity;
+    let dir = scratch("stop-if-idle");
+    let harness = fake_harness(&dir, &[]);
+    let state = start(&dir, &harness);
+    // Not the test process: that pid is the in-process relay's own, which the peer check blocks.
+    let peer = || {
+        Ok(PeerIdentity {
+            pid: 1,
+            exe: PathBuf::from("/usr/bin/true"),
+        })
+    };
+    let active = |state: &SharedRelay| {
+        let rt = Arc::clone(&state.lock().unwrap().runtime);
+        rt.lock().unwrap().active_count()
+    };
+
+    let status = relay::handle_operator_request(&state, 1, peer(), OperatorRequest::Status).await;
+    let features = status.data.as_ref().unwrap()["features"].clone();
+    assert!(
+        features
+            .as_array()
+            .is_some_and(|f| f.iter().any(|v| v == "stop_if_idle")),
+        "status does not advertise stop_if_idle: {features}"
+    );
+
+    relay::handle_client_command(&state, prompt("pi-1")).await;
+    wait_until(|| active(&state) == 1).await;
+
+    let resp = relay::handle_operator_request(&state, 1, peer(), OperatorRequest::StopIfIdle).await;
+    assert!(!resp.ok, "a relay with a live session was stopped");
+    assert_eq!(resp.code.as_deref(), Some("not_idle"), "{resp:?}");
+    assert_eq!(resp.data.as_ref().unwrap()["liveSessions"], 1);
+    {
+        let st = state.lock().unwrap();
+        assert!(!st.stopping, "stopping was set");
+        assert!(st.shutdown_tx.is_some(), "shutdown was signalled");
+    }
+    assert_eq!(active(&state), 1, "the live session was killed");
+
+    relay::stop_session(&state, "pi-1", None).await;
+    wait_until(|| active(&state) == 0).await;
+    let resp = relay::handle_operator_request(&state, 1, peer(), OperatorRequest::StopIfIdle).await;
+    assert!(resp.ok, "an idle relay was not stopped: {resp:?}");
+    {
+        let st = state.lock().unwrap();
+        assert!(st.stopping);
+        assert!(st.shutdown_tx.is_none(), "shutdown was not signalled");
+    }
+    relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// CAM-2561: a fast child's own report that lands before `session_new` marks the session
 /// spawned stands; only a session still `Starting` becomes `Idle`. Pins that `session_new`
 /// goes through `phase::next_state`'s `Starting` guard, not a plain `Idle`.

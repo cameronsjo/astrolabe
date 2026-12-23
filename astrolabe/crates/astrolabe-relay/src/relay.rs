@@ -2732,7 +2732,7 @@ pub async fn handle_operator_conn(stream: UnixStream, state: SharedRelay) -> std
     )
     .await;
     let Ok(read) = read else {
-        eprintln!(
+        crate::relay_log!(
             "[astrolabe-relay] operator request line not sent within {} ms; closing. PeerPid: {peer}",
             deadline.as_millis()
         );
@@ -2821,7 +2821,7 @@ pub async fn handle_operator_request(
             #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             {
                 let reason = "operator requests need a peer pid check, which this platform lacks";
-                eprintln!("[astrolabe-relay] operator request refused. Reason: {reason}");
+                crate::relay_log!("[astrolabe-relay] operator request refused. Reason: {reason}");
                 return refusal(ErrorCode::NotAllowed, reason.to_string());
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -3168,6 +3168,7 @@ async fn handle_other_request(
                 ..Default::default()
             }
         }
+        OperatorRequest::StopIfIdle => stop_if_idle(state),
         OperatorRequest::HandoffToTerminal { session_id } => {
             match handoff_to_terminal(state, &session_id, Some(peer)).await {
                 Ok(spec) => OperatorResponse {
@@ -3237,6 +3238,41 @@ async fn handle_other_request(
         }
         other => handle_sync_request(&mut lock(state), peer, other),
     }
+}
+
+/// `stop_if_idle`: stops the relay only when no session is live and no approval is pending.
+/// The counts are read and `stopping` is set under one hold of the state lock; every session
+/// start and every queued approval checks `stopping` under that lock, so nothing can begin
+/// between the check and the stop. Nothing is drained or killed: there is nothing to.
+fn stop_if_idle(state: &SharedRelay) -> OperatorResponse {
+    let mut st = lock(state);
+    let live = match st.runtime.lock() {
+        Ok(g) => g.active_count(),
+        Err(poisoned) => poisoned.into_inner().active_count(),
+    };
+    let pending = st.approvals.pending_count();
+    if st.stopping {
+        return refusal(
+            ErrorCode::Stopping,
+            "stop_if_idle: the relay is already stopping",
+        );
+    }
+    if live > 0 || pending > 0 {
+        return OperatorResponse::failed(
+            ErrorCode::NotIdle,
+            format!(
+                "stop_if_idle: the relay has {live} live session(s) and {pending} pending approval(s)"
+            ),
+            Some(serde_json::json!({ "liveSessions": live, "pendingApprovals": pending })),
+        );
+    }
+    st.stopping = true;
+    if let Some(tx) = st.shutdown_tx.take() {
+        let _ = tx.send(());
+    }
+    OperatorResponse::success(Some(
+        serde_json::json!({ "stopping": true, "killedSessions": 0 }),
+    ))
 }
 
 /// A `session_new` request, unpacked.
@@ -3432,6 +3468,7 @@ fn handle_sync_request(st: &mut RelayState, peer: u32, req: OperatorRequest) -> 
                     "liveSessions": live_sessions,
                     "pendingApprovals": st.approvals.pending_count(),
                     "eventLog": event_log,
+                    "features": astrolabe_protocol::FEATURES,
                 })),
                 error: None,
                 ..Default::default()

@@ -342,6 +342,9 @@ impl Model {
         self.insert_split(target, axis, block, true)
     }
 
+    // FORK(browser-links): a program's link opens its page beside the terminal without taking the keyboard.
+    pub fn split_with_unfocused(&mut self, target: &str, axis: Axis, block: Node) -> bool { self.insert_split(target, axis, block, false) }
+
     fn insert_split(&mut self, target: &str, axis: Axis, block: Node, focus: bool) -> bool {
         let machine = self.space_of(target).and_then(|s| s.machine.clone());
         let container = self.fresh_id_on("s", machine.as_deref());

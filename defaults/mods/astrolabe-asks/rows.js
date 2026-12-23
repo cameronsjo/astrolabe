@@ -4,12 +4,12 @@
 //
 // The panel is the one attention inbox (Linear CAM-2797): the relay's approvals and forms, the
 // agents waiting on a prompt (as the background needs-you copy counted them), ready PRs, staged
-// scripts and desk asks. Its count is inboxCount, and the needs-you copy's pendingCount, which
+// scripts and desk asks. Its count is inboxCount, only what something is stopped on (never a ready
+// PR or a staged script), and the needs-you copy's pendingCount, which
 // the tab bar, the Dock badge and the sidebar draw, is the same sum over the same lists.
 // forgectl's own blocked-worker rows are left out: the agents list already names those.
 
-// What a row of each forgectl kind becomes. `group` picks the filter chip; "other" rows
-// (an open desk ask, a stuck drain) list under All only.
+// What a row of each forgectl kind becomes.
 const KINDS = {
   pr: "pr",
   desk: "script",
@@ -17,23 +17,10 @@ const KINDS = {
   drain: "other",
 };
 
-// The filter tabs, in order: Cameron's three questions (12-13), each with its Linear label's color.
-// approval: a yes or no on something risky or hard to undo; taste: a judgment call; hands: only
-// the person can physically do it. Every row answers one (`ask`). A tab's count is how many rows it shows.
-export const CHIPS = [
-  { id: "all", label: "All" },
-  { id: "approval", label: "Approval", color: "#EB5757" },
-  { id: "taste", label: "Taste", color: "#BB87FC" },
-  { id: "hands", label: "Hands", color: "#F2994A" },
-];
-export const ASK_IDS = new Set(["approval", "taste", "hands"]);
-
-// Which question each forgectl kind asks: a PR to merge or held launches to release are a yes or
-// no; a staged script is run by the person in a terminal; a desk question is a judgment call.
-const KIND_ASKS = { pr: "approval", desk: "hands", ask: "taste", drain: "approval" };
-
-// How many rows show before the "N more" row.
-export const FIRST_ROWS = 5;
+// A row this old folds away with the optional ones: nobody was waiting on it.
+export const OLD_MS = 14 * 24 * 3600 * 1000;
+// forgectl's buckets that can wait: they fold too.
+const CAN_WAIT = new Set(["optional", "coming"]);
 
 // After this long away, the panel opens with a Since you left section.
 export const AWAY_MS = 15 * 60 * 1000;
@@ -115,14 +102,14 @@ export function sourceNotes(sources, failure, now = Date.now()) {
 }
 
 // One forgectl row as a panel row, or null when it doesn't belong here or is malformed.
-// → { key, kind, group, label, title, detail, at, open }
+// → { key, kind, group, label, title, detail, at, open }, and a question's { blocking, canWait }
 //   open: { kind: "pr", url, repo, n } | { kind: "script", name } | { kind: "ask", id } | { kind: "pane", pane } | { kind: "desk" }
 export function toAsk(row) {
   if (!row || typeof row !== "object") return null;
   const group = KINDS[row.kind];
   if (!group || !KEY.test(String(row.key ?? ""))) return null;
   const at = Date.parse(row.at ?? "");
-  const base = { key: row.key, kind: row.kind, group, ask: KIND_ASKS[row.kind], at: Number.isFinite(at) ? at : null };
+  const base = { key: row.key, kind: row.kind, group, at: Number.isFinite(at) ? at : null };
   if (row.kind === "pr") {
     const pr = prTarget(row.tag);
     if (!pr) return null;
@@ -143,7 +130,7 @@ export function toAsk(row) {
     const id = askId(row.tag);
     const when = Object.hasOwn(BUCKETS, String(row.bucket)) ? BUCKETS[row.bucket] : clean(row.bucket, 12);
     const detail = [when, id ? "" : "answer in the desk"].filter(Boolean).join(" · ");
-    return { ...base, label: "Question", title: clean(row.text, 120) || "An ask", detail, open: id ? { kind: "ask", id } : { kind: "desk", asks: true } };
+    return { ...base, blocking: row.bucket === "now", canWait: CAN_WAIT.has(row.bucket), label: "Question", title: clean(row.text, 120) || "An ask", detail, open: id ? { kind: "ask", id } : { kind: "desk", asks: true } };
   }
   // drain: forgectl's text is fixed, so nothing a process wrote reaches it. Held launches are
   // released from the desk too.
@@ -192,28 +179,53 @@ export function complete(data) {
   return READ.has(s.desk) && READ.has(s.sweep) && (READ.has(s.asks) || s.asks === "remote");
 }
 
-// The rows a tab shows: All, or the rows asking that question. A row with no `ask` (the relay's
-// unreadable-file line) lists under every tab.
-export function filterRows(rows, chip) {
-  const list = Array.isArray(rows) ? rows : [];
-  return chip === "all" || !chip ? list : list.filter((r) => !ASK_IDS.has(r?.ask) || r.ask === chip);
-}
-
-// Each tab's count, as { all, approval, taste, hands }, over every row the panel lists that is
-// waiting on the person, so All matches the heading's count.
-export function chipCounts(rows) {
-  const out = {};
-  for (const c of CHIPS) out[c.id] = filterRows(rows, c.id).length;
+// forgectl's rows in the order they matter: `blocking` (a question its asker needs now), `yours`
+// (the rest), each oldest first, and `later`, which folds into one line and counts nowhere: what
+// its asker called optional or coming up, and a script or question older than OLD_MS. A question
+// needed now never folds, however old: something is stopped on it. Held launches don't either: no
+// worker starts until they are released, though no session waits on them, so they don't count. Nor
+// does a ready PR: its `at` is when forgectl last swept, never how long the PR has waited.
+// debt: a snoozed question's `at` is when it was asked, so one snoozed past OLD_MS comes back
+// folded; measure from the snooze once forgectl sends it (cameronsjo/forgectl#1765).
+const NEVER_OLD = new Set(["drain", "pr"]);
+export function arrange(rows, now = Date.now()) {
+  const out = { blocking: [], yours: [], later: [] };
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const old = Number.isFinite(r?.at) && now - r.at > OLD_MS;
+    if (r?.blocking) out.blocking.push(r);
+    // A folded row says how long it has been there.
+    else if (r?.canWait || (old && !NEVER_OLD.has(r?.kind))) out.later.push({ ...r, detail: [r.detail, Number.isFinite(r.at) ? ageLabel(now - r.at) : ""].filter(Boolean).join(" · ") });
+    else out.yours.push(r);
+  }
+  const at = (r) => (Number.isFinite(r.at) ? r.at : Infinity);
+  for (const list of Object.values(out)) list.sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b)));
   return out;
 }
 
-// The chips worth drawing, as [{ id, label, n }]: All, then each chip with rows in it. None at
-// all when no chip would narrow the list (every row is in one chip, or none is).
-export function chipsShown(counts) {
-  const all = Number(counts?.all) || 0;
-  const rest = CHIPS.filter((c) => c.id !== "all").map((c) => ({ ...c, n: Number(counts?.[c.id]) || 0 })).filter((c) => c.n > 0);
-  if (!rest.some((c) => c.n < all)) return [];
-  return [{ ...CHIPS[0], n: all }, ...rest];
+// How many of forgectl's rows count in "Needs you": only what something is stopped on (Cameron,
+// 2026-12-22: the number means a session is waiting on me now). The rest are listed, not counted.
+export function countRows(raw, now = Date.now()) {
+  return arrange(asksFrom(raw), now).blocking.length;
+}
+
+// How many of forgectl's rows the panel lists above its folded line, counted or not: the jump
+// opens the panel for any of them.
+export function listedRows(raw, now = Date.now()) {
+  const { blocking, yours } = arrange(asksFrom(raw), now);
+  return blocking.length + yours.length;
+}
+
+// The sidebar row's words for what is listed but not counted: "10 to look at", or "" for none.
+export function restLine(n) {
+  return n > 0 ? `${n} to look at` : "";
+}
+
+// The folded line: "9 can wait, 3 are over 2 weeks old".
+export function laterLine(later) {
+  const list = Array.isArray(later) ? later : [];
+  const wait = list.filter((r) => r?.canWait).length;
+  const old = list.length - wait;
+  return [wait ? `${wait} can wait` : "", old ? `${old} ${old === 1 ? "is" : "are"} over 2 weeks old` : ""].filter(Boolean).join(", ");
 }
 
 // The verb on a row's button: the outcome the click leads to, never a bare "Open". Every row
@@ -243,16 +255,6 @@ export function deskTab(spaces, tab = DESK_TAB) {
   const local = (s) => s && typeof s.id === "string" && s.machine == null;
   const space = list.find((s) => local(s) && s.active) ?? list.find(local);
   return space ? { ...tab, space: space.id } : null;
-}
-
-// The "N more" row's words for the rows past the first few: "6 more: 2 PRs, 2 scripts".
-export function moreLine(hidden) {
-  const list = Array.isArray(hidden) ? hidden : [];
-  if (list.length === 0) return "";
-  const n = (g) => list.filter((r) => r.group === g).length;
-  const part = (count, one, many) => (count ? `${count} ${count === 1 ? one : many}` : null);
-  const parts = [part(n("pr"), "PR", "PRs"), part(n("factory"), "order", "orders"), part(n("script"), "script", "scripts"), part(n("other"), "other", "others")].filter(Boolean);
-  return `${list.length} more: ${parts.join(", ")}`;
 }
 
 // The name an agent goes by in the recap: its pane's name, else its tab's, else its title.
@@ -568,6 +570,17 @@ export function answerResult(r, id) {
   return { ok: false, why: forgectlError(r) || `forgectl exited ${Number(r?.code)}.` };
 }
 
+// How many questions `forgectl desk tidy --json` closed. It exits 1 when it could not read some, so
+// the exit code is not the answer; an older forgectl's error is none.
+export function tidied(r) {
+  try {
+    const gone = JSON.parse(String(r?.stdout ?? "")).withdrawn;
+    return Array.isArray(gone) ? gone.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
 // ── Relay approvals and forms (Linear CAM-2541) ──────────────────────────────
 // The relay's waiting approvals and forms, from shared "astrolabe.state" (the background
 // needs-you copy reads the relay's state.json on every layout and publishes it there). An
@@ -617,8 +630,6 @@ export function relayCount(relay) {
 // A terminal address as agents() gives one ("t1", "vps/t4"), for an agent with no pane.
 const ADDRESS = /^[A-Za-z0-9_][A-Za-z0-9_./:-]{0,127}$/;
 const REASON_LABELS = { permission: "Permission", question: "Question", auth: "Sign in", error: "Error" };
-// A permission prompt is a yes or no; a sign-in or an error needs the person at the keyboard.
-const REASON_ASKS = { permission: "approval", question: "taste", auth: "hands", error: "hands" };
 export function waitingRows(state, spaceList = [], now = Date.now()) {
   const list = Array.isArray(state?.waitingAgents) ? state.waitingAgents : [];
   const names = new Map((Array.isArray(spaceList) ? spaceList : []).filter((s) => typeof s?.id === "string").map((s) => [s.id, clean(s.name, 40)]));
@@ -633,7 +644,7 @@ export function waitingRows(state, spaceList = [], now = Date.now()) {
     const at = Number.isFinite(o.since) && o.since > 0 && o.since <= now ? o.since : null;
     const where = [clean(o.name, 40) || "agent", names.get(o.space) || "", at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
     const open = pane ? { kind: "pane", pane } : address ? { kind: "pane", terminal: address } : null;
-    rows.push({ key: `agent-${rows.length}-${pane ?? address ?? "x"}`, kind: "agent", group: "agent", ask: REASON_ASKS[reason] ?? "taste", reason, label: REASON_LABELS[reason] ?? "Question", title: askedFor({ reason, attention: o.attention }), detail: where, at, open });
+    rows.push({ key: `agent-${rows.length}-${pane ?? address ?? "x"}`, kind: "agent", group: "agent", reason, label: REASON_LABELS[reason] ?? "Question", title: askedFor({ reason, attention: o.attention }), detail: where, at, open });
   }
   return rows;
 }
@@ -647,26 +658,24 @@ export function ageLabel(ms) {
   return h < 48 ? `${h} h` : `${Math.floor(h / 24)} d`;
 }
 
-// The one count (CAM-2797): every approval, form, waiting agent and forgectl row the inbox
-// lists, plus one for a relay file that won't parse (something may be waiting in it). The
+// The one count (CAM-2797): every approval, form, waiting agent, blocking review item and forgectl
+// row something is stopped on (`rows`: `arrange`'s blocking ones), plus one for a relay file that won't parse (something may be waiting in it). The
 // needs-you copy's pendingCount is the same sum, so every surface shows this number.
 export function inboxCount(relay, waiting, rows, reviews = []) {
-  return relayCount(relay) + (Array.isArray(waiting) ? waiting.length : 0) + (Array.isArray(rows) ? rows.length : 0) + openReviews(reviews).length;
+  return relayCount(relay) + (Array.isArray(waiting) ? waiting.length : 0) + (Array.isArray(rows) ? rows.length : 0) + openReviews(reviews).filter((r) => r.blocking).length;
 }
 
-// The heading's words after "Needs you": "4 things · oldest 12 min". Only rows with a time
-// count toward "oldest" (the relay gives none for an approval).
-export function inboxLine(n, timed, now = Date.now()) {
-  const count = `${n} ${n === 1 ? "thing" : "things"}`;
-  const ats = (Array.isArray(timed) ? timed : []).map((r) => r?.at).filter((at) => Number.isFinite(at) && at <= now);
-  return ats.length > 0 ? `${count} · oldest ${ageLabel(now - Math.min(...ats))}` : count;
+// The panel heading's words after "Needs you": "1 blocking · 3 for you". `n`: everything listed above the folded line.
+export function inboxLine(n, blocking) {
+  const b = Math.min(n, Math.max(0, blocking));
+  return [b ? `${b} blocking` : "", n - b ? `${n - b} for you` : ""].filter(Boolean).join(" · ") || "nothing waiting";
 }
 
 // ── Review items (docs/fork/review-items.md) ─────────────────────────────────
 // The items sessions raised in their `review_dir` folders, as the background needs-you copy read
 // them (shared "astrolabe.reviews"). Any mod can write shared state: every field is checked and
 // cleaned here. The pane answers through reviewAnswer, which checks the folder again itself.
-// → [{ key, kind: "review", ask, label, title, detail, at, state, blocking, review: { dir, id, terminal, waiting, kind, file } }]
+// → [{ key, kind: "review", label, title, detail, at, state, blocking, review: { dir, id, terminal, waiting, kind, file } }]
 const REVIEW_KINDS = { plan: "Plan", slate: "Questions", findings: "Findings", risk: "Risk", handoff: "Handoff" };
 const REVIEW_STATES = new Set(["open", "answered", "delivered", "superseded", "expired", "orphaned", "stuck"]);
 const REVIEW_ID = /^[a-z0-9-]{1,64}$/; // review.rs is_id
@@ -695,7 +704,7 @@ export function reviewRows(shared, names = new Map(), now = Date.now(), sent = n
     const why = REVIEW_WHY[state] ?? "";
     const detail = [who, why || (blocking && state === "open" ? "the session waits for this" : ""), at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
     out.push({
-      key, kind: "review", ask: ASK_IDS.has(o.ask) ? o.ask : "taste", label: REVIEW_KINDS[o.kind],
+      key, kind: "review", label: REVIEW_KINDS[o.kind],
       title: clean(o.title, 120) || o.id, detail, at, state, blocking: blocking && state === "open",
       review: { dir: o.dir, id: o.id, terminal, waiting: o.waiting === true, kind: o.kind, file: absolute(o.file) ? o.file : null },
     });
@@ -711,10 +720,6 @@ const REVIEW_WHY = {
   orphaned: "the session ended before you answered",
   stuck: "its answer file isn't this item's · ask the session to raise it again",
 };
-// How many rows list under every tab, since a tab must never hide what can time out unseen: the
-// relay's approvals and forms, its unreadable-file line, and blocking review items.
-export const alwaysListed = (relay, open) => relayCount(relay) + (Array.isArray(open) ? open.filter((r) => r?.blocking).length : 0);
-
 // The ones waiting on the person, and the ones that changed since (listed below them).
 export const openReviews = (rows) => (Array.isArray(rows) ? rows : []).filter((r) => r?.state === "open");
 export const changedReviews = (rows) => (Array.isArray(rows) ? rows : []).filter((r) => r?.state && r.state !== "open");

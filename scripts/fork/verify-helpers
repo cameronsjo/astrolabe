@@ -1,0 +1,47 @@
+#!/bin/bash
+# FORK(astrolabe): checks the relay helpers signed into Astrolabe.app
+# (Contents/Helpers/astrolabe-relay, astrolabe-ctl, astrolabe-hook) after
+# scripts/fork/mac-sign has run. fork-mac-build.yml's sign job runs it; any
+# failure fails that job, so no release carries a helper that misses a check.
+#
+#   verify-helpers <helpers-dir>
+#
+# Each helper must:
+#   - be a regular file (not a symlink);
+#   - pass codesign --verify --strict against a Developer ID Application
+#     certificate of team 5H883FMW6H, with an identifier equal to its file name;
+#   - carry the hardened runtime flag;
+#   - carry no entitlements.
+# The folder must hold those three and nothing else.
+# Exit: 0 all pass; 1 a check failed; 2 usage.
+set -euo pipefail
+
+# The team in the Developer ID certificate's subject (OU), as in mac-notarize.
+team=5H883FMW6H
+helpers=(astrolabe-relay astrolabe-ctl astrolabe-hook)
+
+[[ $# -eq 1 ]] || { echo "usage: verify-helpers <helpers-dir>" >&2; exit 2; }
+dir=$1
+[[ -d $dir && ! -L $dir ]] || { echo "verify-helpers: $dir is not a folder" >&2; exit 1; }
+
+fail() { echo "::error::verify-helpers: $*" >&2; exit 1; }
+
+got=$(cd "$dir" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort | tr '\n' ' ')
+want=$(printf '%s\n' "${helpers[@]}" | LC_ALL=C sort | tr '\n' ' ')
+[[ $got == "$want" ]] || fail "$dir holds '$got', expected exactly '$want'"
+
+for name in "${helpers[@]}"; do
+  f="$dir/$name"
+  [[ -f $f && ! -L $f ]] || fail "$name is not a regular file"
+  # The same Developer ID pins as the app's check in fork-mac-build.yml, with
+  # this helper's own identifier.
+  requirement="=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\" and identifier \"$name\""
+  codesign --verify --strict -R "$requirement" "$f" ||
+    fail "$name does not satisfy the requirement: Developer ID, team $team, identifier $name"
+  info=$(codesign -dvv "$f" 2>&1) || fail "codesign -dvv failed on $name: $info"
+  [[ $info =~ flags=0x[0-9a-f]+\([^\)]*runtime ]] || fail "$name has no hardened runtime flag: $info"
+  # No entitlements: codesign prints nothing on stdout for a signature without any.
+  ents=$(codesign -d --entitlements - --xml "$f" 2>/dev/null) || fail "codesign could not read $name's entitlements"
+  [[ -z $ents ]] || fail "$name carries entitlements: $ents"
+  echo "verify-helpers: $name ok (team $team, identifier $name, hardened runtime, no entitlements)"
+done
