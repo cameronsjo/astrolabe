@@ -25,6 +25,7 @@ pub mod frame_names;
 pub mod guard;
 pub mod keys_fill;
 pub mod mermaid;
+pub mod mod_pane_title; // FORK(mod-pane-title): manifest title fallback & per-copy setPaneTitle
 pub mod mod_threads; // FORK(test-threads)
 pub mod mono_fonts;
 pub mod proxy;
@@ -37,6 +38,7 @@ pub mod review_host;
 pub mod session_timeline;
 pub mod session_timeline_view;
 pub mod spaces;
+pub mod test_pointer; // FORK(test-pointer)
 pub mod tokens;
 pub mod untrusted;
 pub mod update;

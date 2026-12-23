@@ -16,6 +16,9 @@ fn reply_timeout(cmd: &Value) -> Duration {
     if cmd.get("shot").is_some() {
         return Duration::from_secs(30);
     }
+    if cmd.get("pointer").is_some() { // FORK(test-pointer)
+        return Duration::from_secs(15);
+    }
     if let Some(name) = cmd.get("do").and_then(Value::as_str) {
         let name = crate::keys::current(name);
         let action = name.split_once(':').map_or(name.as_str(), |(action, _)| action);
@@ -167,6 +170,14 @@ pub fn client(args: &[String]) -> i32 {
         },
         [verb] if verb == "status" => json!({ "status": true }),
         [verb] if verb == "ls" => json!({ "ls": true }),
+        [verb, rest @ ..] if verb == "pointer" => match crate::fork::test_pointer::parse_cli(rest) { // FORK(test-pointer)
+            Ok(None) => {
+                println!("{}", crate::fork::test_pointer::USAGE);
+                return 0;
+            }
+            Ok(Some(payload)) => json!({ "pointer": payload }),
+            Err(e) => return fail(&e),
+        },
         [verb, rest @ ..] if verb == "feedback" => match parse_feedback_args(rest) { // FORK(feedback)
             Ok(None) => {
                 println!("usage: herdr-app feedback \"<message>\"");
@@ -186,7 +197,7 @@ pub fn client(args: &[String]) -> i32 {
             }
             Err(e) => return fail(&e),
         },
-        _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] | herdr-app do <command> [--arg value ... | json]"),
+        _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] | herdr-app pointer <move|click|drag> ... | herdr-app do <command> [--arg value ... | json]"), // FORK(test-pointer)
     };
     let mut stream = match UnixStream::connect(socket()) {
         Ok(s) => s,

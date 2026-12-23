@@ -7,7 +7,9 @@ name = "astrolabe-ctl"
 version = "0.1.0"
 dependencies = [
  "astrolabe-protocol",
+ "libc",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

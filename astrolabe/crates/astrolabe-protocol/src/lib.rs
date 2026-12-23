@@ -143,6 +143,10 @@ pub enum ResolvedBy {
     WriteFailed,
     /// The egress requester closed its connection before an answer; recorded as deny.
     RequesterGone,
+    /// The operator answered and the writer had started the frame, but no write outcome
+    /// came within the relay's claimed-write limit. The harness may or may not have read it;
+    /// the operator's decision is recorded.
+    DeliveryUnknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -688,7 +692,13 @@ pub const MIN_CLIENT_PROTOCOL: u32 = 0;
 
 /// What this relay supports, listed in its hello. Add a name when the app needs to tell a
 /// relay with a feature from one without it.
-pub const FEATURES: &[&str] = &["error_hints", "shown_v3", "deny_reason", "session_new"];
+pub const FEATURES: &[&str] = &[
+    "error_hints",
+    "shown_v3",
+    "deny_reason",
+    "session_new",
+    "stop_if_idle",
+];
 
 /// Whether an app speaking `protocol` is too old for this relay.
 // Always false while the floor is 0; it starts to bite when the floor is raised.
@@ -729,6 +739,13 @@ pub enum OperatorRequest {
         session_id: String,
     },
     Stop,
+    /// Stops the relay only when it is idle: zero live sessions and zero pending approvals,
+    /// checked under the state lock in the same critical section that sets `stopping`, so no
+    /// session can start between the check and the stop. Otherwise refused with
+    /// [`ErrorCode::NotIdle`] and the counts. Same peer check as `Stop`. An older relay does
+    /// not parse it and refuses; a client checks [`FEATURES`] (`stop_if_idle`, also in the
+    /// `status` answer's `features`) before it sends one.
+    StopIfIdle,
     Approve {
         id: String,
         option_id: String,
@@ -869,6 +886,8 @@ pub enum ErrorCode {
     InTerminal,
     /// The agent never got the answer (recorded as a deny).
     NotDelivered,
+    /// The answer may or may not have reached the agent (its write never finished).
+    DeliveryUnknown,
     /// A Deny reason the relay refuses (too long, odd characters).
     BadReason,
     /// The relay is shutting down.
@@ -881,22 +900,26 @@ pub enum ErrorCode {
     NotAllowed,
     /// The client and the relay disagree on the request format.
     VersionMismatch,
+    /// A `stop_if_idle` refused: the relay has live sessions or pending approvals.
+    NotIdle,
     /// Anything else.
     Internal,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 11] = [
+    pub const ALL: [ErrorCode; 13] = [
         ErrorCode::StaleCard,
         ErrorCode::Gone,
         ErrorCode::InTerminal,
         ErrorCode::NotDelivered,
+        ErrorCode::DeliveryUnknown,
         ErrorCode::BadReason,
         ErrorCode::Stopping,
         ErrorCode::StartRefused,
         ErrorCode::NoSession,
         ErrorCode::NotAllowed,
         ErrorCode::VersionMismatch,
+        ErrorCode::NotIdle,
         ErrorCode::Internal,
     ];
 
@@ -907,12 +930,14 @@ impl ErrorCode {
             ErrorCode::Gone => "gone",
             ErrorCode::InTerminal => "in_terminal",
             ErrorCode::NotDelivered => "not_delivered",
+            ErrorCode::DeliveryUnknown => "delivery_unknown",
             ErrorCode::BadReason => "bad_reason",
             ErrorCode::Stopping => "stopping",
             ErrorCode::StartRefused => "start_refused",
             ErrorCode::NoSession => "no_session",
             ErrorCode::NotAllowed => "not_allowed",
             ErrorCode::VersionMismatch => "version_mismatch",
+            ErrorCode::NotIdle => "not_idle",
             ErrorCode::Internal => "internal",
         }
     }
@@ -926,6 +951,9 @@ impl ErrorCode {
                 "Answer in the terminal, or hand the session back to the app."
             }
             ErrorCode::NotDelivered => "Ask the agent to try again.",
+            ErrorCode::DeliveryUnknown => {
+                "Check what the agent did before asking again: it may already have the answer."
+            }
             ErrorCode::BadReason => {
                 "Shorten the reason or remove special characters, then deny again."
             }
@@ -936,6 +964,7 @@ impl ErrorCode {
             ErrorCode::NoSession => "Start a new chat from the palette.",
             ErrorCode::NotAllowed => "Use the button in the Herdr app.",
             ErrorCode::VersionMismatch => "Update Herdr and the relay to the same release.",
+            ErrorCode::NotIdle => "Wait for its sessions and approvals to end, then try again.",
             ErrorCode::Internal => {
                 "Try again. If it keeps failing, restart the relay; your chats are kept."
             }
@@ -1759,6 +1788,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(ResolvedBy::RequesterGone).unwrap(),
             "requester_gone"
+        );
+        assert_eq!(
+            serde_json::to_value(ResolvedBy::DeliveryUnknown).unwrap(),
+            "delivery_unknown"
         );
         assert_eq!(
             snap.sessions["pi-3c4d5e6f"].network.unknown_reason,

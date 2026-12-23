@@ -2,7 +2,7 @@ Astrolabe relay third-party notices
 ===================================
 Regenerate with just notices in astrolabe/.
 
-Input-SHA256: 78d26e52617753c4e8701b2e3d26b11cec78aeaf82c67ae118139b4a9f6c7b69 Cargo.lock
+Input-SHA256: 4ddda462fb3b3856b81b0b2adcc568c878a451b8e9904eec5674beac871216cb Cargo.lock
 Input-SHA256: a1c7df1e557567008713adcb669ae72b7e6bac9656eb14f521503b0a4ce6c89e about.toml
 Input-SHA256: 7a0c4672f658361e4fc8769663ecdd1c789b07fd7a661e60269a05178128655a about.hbs
 

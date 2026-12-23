@@ -542,6 +542,7 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
             if !has_view && !has_link && link_rules.is_empty() && manifest_error.is_none() {
                 return None;
             }
+            crate::fork::mod_pane_title::update_manifest(&dir, source.as_deref().ok()); // FORK(mod-pane-title): cache optional mod.json title
             let stamp = std::fs::read_dir(&dir)
                 .into_iter()
                 .flatten()
@@ -887,6 +888,11 @@ pub fn publish_terminals(mut v: Value) -> bool {
 #[cfg(target_os = "macos")]
 pub(crate) fn terminal_list() -> Value {
     SNAPSHOT.with_borrow(|s| s.terminals.clone())
+}
+/// FORK(mod-pane-title): read the published `panes` snapshot from window tests.
+#[cfg(test)]
+pub(crate) fn snapshot_panes() -> Value {
+    SNAPSHOT.with_borrow(|s| s.panes.clone())
 }
 /// Only selection changes refresh readers; output and cursor motion do not.
 pub fn publish_selection(address: &str, selection: Value) -> bool {
@@ -1655,6 +1661,16 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 _ => None,
             };
             request(Request::SetBadge(text));
+            Ok(HostValue::Null)
+        })
+        .function("setPaneTitle", move |a| { // FORK(mod-pane-title): scoped strictly to this copy id
+            let title = match a.get(0) {
+                Some(v) if !v.is_null() => Some(a.string(0)?),
+                _ => None,
+            };
+            if crate::fork::mod_pane_title::set_runtime_title(copy, title) {
+                request(Request::Changed);
+            }
             Ok(HostValue::Null)
         })
         .function("systemNotify", move |a| {

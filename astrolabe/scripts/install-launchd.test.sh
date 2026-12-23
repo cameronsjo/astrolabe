@@ -17,6 +17,7 @@ printf '#!/bin/sh\nexit 1\n' > "$T/stubs/pgrep"
 printf '#!/bin/sh\necho "$@" >> "%s/launchctl.log"\nexit 0\n' "$T" > "$T/stubs/launchctl"
 chmod +x "$T/stubs/"*
 printf '#!/bin/sh\nexit 0\n' > "$T/root/target/release/astrolabe-relay"
+printf '#!/bin/sh\nexit 0\n' > "$T/root/target/release/astrolabe-hook"
 printf '#!/bin/sh\necho "ctl $*" >> "%s/ctl.log"\necho ok\n' "$T" > "$T/root/target/release/astrolabe-ctl"
 chmod +x "$T/root/target/release/"*
 export PATH="$T/stubs:/usr/bin:/bin:/usr/sbin"
@@ -116,7 +117,7 @@ done
 
 # --help lists the whole header and stops at the code.
 help="$(bash "$T/root/scripts/install.sh" --help)"
-case "$help" in *"time)."*) ;; *) fail "--help is cut short" ;; esac
+case "$help" in *"lets it again."*) ;; *) fail "--help is cut short" ;; esac
 case "$help" in *"set -e"*) fail "--help leaks past the header" ;; esac
 
 # A failing bootstrap fails the install, names bootstrap, and still brings the relay up.
