@@ -160,10 +160,22 @@ if [[ -z "$resume_dir" ]] && git merge-base --is-ancestor "$ORIGIN_REMOTE/master
   exit 0
 fi
 
-if [[ -n "${REVIEWED_UPSTREAM:-}" ]]; then
-  if [[ -n "$resume_dir" ]]; then to_merge=$(git -C "$resume_dir" rev-parse MERGE_HEAD); else to_merge=$(git rev-parse "$ORIGIN_REMOTE/master"); fi
-  if [[ "$to_merge" != "$REVIEWED_UPSTREAM" ]]; then
-    echo "error: upstream is at $to_merge, not the reviewed $REVIEWED_UPSTREAM; review the new commits, then run this again with the new one" >&2
+# The commit this run merges, looked up once: the check and the merge use the same one.
+to_merge=$(git rev-parse "$ORIGIN_REMOTE/master")
+# Set but empty (an unset shell variable passed on) is a mistake, not "no check".
+if [[ -n "${REVIEWED_UPSTREAM+set}" ]]; then
+  if ! [[ "$REVIEWED_UPSTREAM" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "error: REVIEWED_UPSTREAM must be a full 40-character commit, not '$REVIEWED_UPSTREAM'" >&2
+    exit 2
+  fi
+  if [[ -n "$resume_dir" ]]; then
+    resuming=$(git -C "$resume_dir" rev-parse MERGE_HEAD)
+    if [[ "$resuming" != "$REVIEWED_UPSTREAM" ]]; then
+      echo "error: an unfinished sync in $resume_dir is merging $resuming, not the reviewed $REVIEWED_UPSTREAM; finish it with REVIEWED_UPSTREAM=$resuming if that one was reviewed, or drop it with: git -C $resume_dir merge --abort" >&2
+      exit 2
+    fi
+  elif [[ "$to_merge" != "$REVIEWED_UPSTREAM" ]]; then
+    echo "error: upstream moved to $to_merge, not the reviewed $REVIEWED_UPSTREAM; review the new commits, then run this again with the new one" >&2
     exit 2
   fi
 fi
@@ -199,8 +211,8 @@ if "$merge_in_progress"; then
   echo "==> resuming the in-progress merge"
   merge_rc=1
 else
-  echo "==> merging $ORIGIN_REMOTE/master ($(git rev-list --count "HEAD..$ORIGIN_REMOTE/master") commits)"
-  git merge "$ORIGIN_REMOTE/master" --no-commit --no-ff || merge_rc=$?
+  echo "==> merging $ORIGIN_REMOTE/master ($(git rev-list --count "HEAD..$to_merge") commits)"
+  git merge "$to_merge" --no-commit --no-ff || merge_rc=$?
 fi
 
 if [[ ! -f "$(git rev-parse --git-dir)/MERGE_HEAD" ]]; then

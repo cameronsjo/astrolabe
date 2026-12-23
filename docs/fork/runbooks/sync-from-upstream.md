@@ -18,7 +18,7 @@ You want this fork updated from upstream Herdr. A weekly job does it and opens a
 
 ## Steps: a sync is waiting
 
-1. Read it: `gh pr view <number> -R cameronsjo/herdr-app`. If its supply-chain review is missing, or upstream moved after it, do steps 1 and 2 of the second section first.
+1. Read it: `gh pr view <number> -R cameronsjo/herdr-app`. If its supply-chain review is missing, or it merges a later upstream commit than its review names, do steps 1 and 2 of the second section first.
 2. **Cameron decides this:** whether to take the change, from the reason it was held, the review and the conflict table. Claude sums it up and waits: the next step runs the new code on this Mac.
 3. Test it, in its own folder:
 
@@ -60,9 +60,9 @@ You want this fork updated from upstream Herdr. A weekly job does it and opens a
    ```
 
    - `exit 0` and a `Next:` list: stop running it and do that list. Put your review in the draft pull request it ends with, then use the section above.
-   - `exit 0` and `already current … (origin/master has it)`: finished. Without the part in brackets, the merge is done but not pushed: go to the `sync-upstream-<date>` folder in `../herdr-app-worktrees` and do the `Next:` list.
+   - `exit 0` and `already current … (origin/master has it)`: finished. Without the part in brackets, the merge is done but not pushed: go to the `sync-upstream-<date>` folder in `../herdr-app-worktrees` and do the `Next:` list, which is at the end of `scripts/fork/sync-upstream`.
    - `exit 1`: resolve the conflicts [by these rules](../../../CLAUDE.md#syncing-upstream) in the folder on the `Worktree:` line, `git add` them there, and run it again.
-   - `exit 2`: read the `error:` line. `not the reviewed` means upstream moved: go back to step 1.
+   - `exit 2`: read the `error:` line. `upstream moved` means go back to step 1. `an unfinished sync` means an earlier one stopped half-way: the line says how to finish or drop it.
 
 ## It worked if
 

@@ -57,7 +57,7 @@ Your build stays until you replace it: the app will not install over it. Check s
   From the program's source, not run, it ends with one of these:
 
   - `installed: installed the bundled relay`, or `unchanged`: done.
-  - `deferred: relay has … live session(s)`: do step 2, then run it again.
+  - `deferred: relay has … live session(s) or pending approval(s)`: do step 2, answer any waiting approval, then run it again.
   - `deferred: downgrade`: your build is newer than the app's relay. It stays until an app update carries a newer one.
 
 - **To go back to the build you had before**, **Cameron runs this** in `astrolabe/`: `just rollback --no-launchd`. The app still will not install over that one, so run the command above when you are finished.
