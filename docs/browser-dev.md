@@ -119,7 +119,7 @@ the steps. Moving to Herdr's own browser later: [browser-transition.md](browser-
 
 ### Keeping it current (the app's updater)
 
-An installed signed build (bundle id `com.artificermade.astrolabe`) updates itself. It reads the fork's feed, `latest.json` on the `app-latest` release, which `.github/workflows/fork-app-latest.yml` moves only to a build whose CI passed (`scripts/fork/app-latest`). It downloads a newer build in the background and shows **Restart**. Nothing restarts the app for you: the build is swapped in when you click Restart (or quit the app), and terminals and agents keep running in `herdr-core`. A download installs only when it matches the feed's sha256 and is the fork's notarized Developer ID app (`src/fork/update.rs`).
+An installed signed build (bundle id `com.artificermade.astrolabe`) updates itself. It reads the fork's feed, `latest.json` on the `app-latest` release, which `.github/workflows/fork-app-latest.yml` moves only to a build whose CI passed (`scripts/fork/app-latest`). It downloads a newer build in the background and shows **Restart**. Nothing restarts the app for you: the build is swapped in when you click Restart (or quit the app, or at the next start after a crash), and terminals and agents keep running in `herdr-core`. A download installs only when it matches the feed's sha256 and is the fork's notarized Developer ID app (`src/fork/update.rs`).
 
 The app also carries the Astrolabe relay (`astrolabe-relay`, `astrolabe-ctl`, `astrolabe-hook`) and installs it into `~/.local/bin` itself (`astrolabe-ctl stack status` shows it). `forgectl` and `cadence-hooks` are not part of the app: they update when `update-all` runs.
 
@@ -134,11 +134,11 @@ launchctl bootout gui/$(id -u)/dev.herdr.fork.daily-update
 rm ~/Library/LaunchAgents/dev.herdr.fork.daily-update.plist
 ```
 
-A download-only Mac also has that agent's GitHub token in the Keychain; delete it with `security delete-generic-password -s herdr-fork-gh-token`, and revoke the token on GitHub.
+A download-only Mac also has that agent's GitHub token in the Keychain; delete it with `security delete-generic-password -s herdr-fork-gh-token`, and revoke the token on GitHub. The agent's own files (`~/.local/share/herdr-fork`, `~/Library/Logs/herdr-fork-daily.log`) can go too. A Mac that built from a checkout also has a build worktree beside it; remove it from the checkout with `git worktree remove --force ../herdr-app-worktrees/daily`.
 
 ### Another Mac (no checkout)
 
-Install the build the feed points at, once, into `~/Applications`; after that the app updates itself. The commands stop at the first check that fails, and leave an app already there alone:
+Install the build the feed points at, once, into `~/Applications`; after that the app updates itself. This needs `jq`, and `gh` signed in (`gh auth login`). The commands stop at the first check that fails, and leave an app already there alone. The checks prove that this repo's `master` workflow built and signed the app; which build it is comes from the feed:
 
 ```sh
 repo=cameronsjo/herdr-app &&

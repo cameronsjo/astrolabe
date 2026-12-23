@@ -224,7 +224,7 @@ jobs:
           done
           install -m 0644 THIRD-PARTY-NOTICES "$pack/THIRD-PARTY-NOTICES"
           cd "$RUNNER_TEMP/dist"
-          # No AppleDouble ._ entries for extended attributes: publish checks the list.
+          # No AppleDouble ._ entries for extended attributes: sign checks the list.
           COPYFILE_DISABLE=1 tar --no-mac-metadata -C "$RUNNER_TEMP/pack" -czf astrolabe-macos-aarch64.tar.gz astrolabe
           shasum -a 256 astrolabe-macos-aarch64.tar.gz > astrolabe-macos-aarch64.tar.gz.sha256
           cat astrolabe-macos-aarch64.tar.gz.sha256

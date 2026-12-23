@@ -19,7 +19,7 @@ The Astrolabe relay (the background service behind the Chat pane and approvals) 
 
 ## Updates
 
-The app updates itself. It downloads a newer build in the background and shows a **Restart** prompt; it waits until you click it, and your terminals keep running ([details](docs/browser-dev.md#keeping-it-current-the-apps-updater), including how to remove the old `daily-update` agent).
+The app updates itself. It downloads a newer build in the background and shows a **Restart** prompt. The new build goes in when you click it or quit the app, and your terminals keep running ([details](docs/browser-dev.md#keeping-it-current-the-apps-updater), including how to remove the old `daily-update` agent).
 
 ## The Astrolabe layout
 
