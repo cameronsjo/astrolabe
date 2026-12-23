@@ -7,55 +7,62 @@ You want this fork updated from upstream Herdr. A weekly job does it and opens a
 ## Before you start
 
 - Stand in a terminal, in your `herdr-app` checkout on a Mac, with `gh` signed in and `just preflight` passing.
-- See whether a sync is waiting:
+- See what is waiting:
 
   ```sh
-  gh pr list -R cameronsjo/herdr-app --search "head:sync/upstream"
+  gh pr list -R cameronsjo/herdr-app --search "head:sync/upstream" --json number,title,headRefName,isCrossRepository
+  gh issue list -R cameronsjo/herdr-app --search "sync in:title"
   ```
 
-  A line means use the first section. Nothing means use the second.
+  An open issue about a security hold stops everything until Cameron has read it. A pull request with `"isCrossRepository":false` means use the first section. Nothing means use the second.
 
 ## Steps: a sync is waiting
 
-1. Open it: `gh pr view <number> -R cameronsjo/herdr-app --web`.
-2. **Decide:** read the reason it was held, at the top, then the supply-chain review and the conflict table. Close the pull request if you do not want the change.
-3. Test it on this Mac, in its own folder:
+1. Read it: `gh pr view <number> -R cameronsjo/herdr-app`. If its supply-chain review is missing, or upstream moved after it, do steps 1 and 2 of the second section first.
+2. **Cameron decides this:** whether to take the change, from the reason it was held, the review and the conflict table. Claude sums it up and waits: the next step runs the new code on this Mac.
+3. Test it, in its own folder:
 
    ```sh
-   git fetch origin
-   git worktree add --detach .claude/worktrees/sync-review origin/<branch>
-   cd .claude/worktrees/sync-review && just bootstrap
-   bash scripts/fork/with-toolchain cargo test --locked --features browser-webkit
+   git fetch origin && git worktree add --detach .claude/worktrees/sync-review origin/<branch> &&
+     cd .claude/worktrees/sync-review && git rev-parse HEAD && just bootstrap &&
+     bash scripts/fork/with-toolchain cargo test --locked --features browser-webkit
    ```
 
-4. **Cameron runs this:** mark it ready, then merge it with a merge commit once its checks pass:
+   Note the commit it prints first. Pass or fail, clean up after: `cd ../../.. && git worktree remove --force .claude/worktrees/sync-review`.
+
+4. **Cameron runs this:** `gh pr ready <number> -R cameronsjo/herdr-app`
+5. Wait for its checks: `gh pr checks <number> -R cameronsjo/herdr-app --watch`
+6. **Cameron runs this**, with the commit from step 3:
 
    ```sh
-   gh pr ready <number> -R cameronsjo/herdr-app
-   gh pr merge <number> -R cameronsjo/herdr-app --merge
+   gh pr merge <number> -R cameronsjo/herdr-app --merge --match-head-commit <commit>
    ```
 
-   If `sync-paths` is red, the change touches a protected file. Having read it in step 2, add `--admin` to the merge.
-
-5. Go back to your checkout and remove the test folder:
-
-   ```sh
-   cd ../../.. && git worktree remove --force .claude/worktrees/sync-review
-   ```
+   If `sync-paths` is the only red check, it lists protected files. Cameron reads the changes to those files (`gh pr diff`), then adds `--admin`. Never add it while `test` or `browser-webkit` is red or unfinished.
 
 ## Steps: sync by hand
 
-1. **Decide:** review what upstream changed before running any of it, by the rules in step 1 of [the routine's prompt](../weekly-sync.md#routine-prompt). A security hold stops here.
-2. Run the sync, as often as it takes:
+1. See what upstream changed, running none of it:
 
    ```sh
-   scripts/fork/sync-upstream; echo "exit $?"
+   git fetch upstream && git fetch origin && git rev-parse upstream/master
+   git log --stat origin/master..upstream/master
+   git diff origin/master...upstream/master
    ```
 
-   - `exit 0` with `already current`: finished, nothing to do.
-   - `exit 0` with a `Next:` list: do that list. It ends with a draft pull request. Then use the section above.
-   - `exit 1`: resolve the conflicts it lists ([how](../../../CLAUDE.md#syncing-upstream)), `git add` them, and run it again.
-   - `exit 2`: stop and read the `error:` line.
+   If there is no `upstream` remote: `git remote add upstream https://github.com/herdrdev/herdr-app.git`.
+
+2. **Decide:** is it safe to run? Step 1 of [the routine's prompt](../weekly-sync.md#routine-prompt) says what to read and what counts as HELD. A security hold stops here. Keep the review for the pull request.
+3. Merge exactly the commit you reviewed (needs `bun` and `cargo-about` 0.9.3):
+
+   ```sh
+   REVIEWED_UPSTREAM=<commit from step 1> scripts/fork/sync-upstream; echo "exit $?"
+   ```
+
+   - `exit 0` and a `Next:` list: stop running it and do that list. Put your review in the draft pull request it ends with, then use the section above.
+   - `exit 0` and `already current … (origin/master has it)`: finished. Without the part in brackets, the merge is done but not pushed: go to the `sync-upstream-<date>` folder in `../herdr-app-worktrees` and do the `Next:` list.
+   - `exit 1`: resolve the conflicts [by these rules](../../../CLAUDE.md#syncing-upstream) in the folder on the `Worktree:` line, `git add` them there, and run it again.
+   - `exit 2`: read the `error:` line. `not the reviewed` means upstream moved: go back to step 1.
 
 ## It worked if
 
@@ -63,7 +70,8 @@ The pull request shows as merged. The app offers the new build once CI passes on
 
 ## If it fails
 
-- **A test fails only on the sync branch**: do not merge. Leave the pull request a draft and say what failed in a comment.
+- **`already exists` in step 3**: an old test folder is in the way. Run the clean-up command from the checkout, without its `cd`, then step 3 again.
+- **A test fails**: do not merge. Leave the pull request a draft and say what failed in a comment.
 - **`gh` talks about `herdrdev/herdr-app`**: the `-R cameronsjo/herdr-app` is missing. Nothing may be posted there.
 
 ## Undo

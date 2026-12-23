@@ -20,6 +20,9 @@
 # Usage: scripts/fork/sync-upstream
 # Env:   ORIGIN_REMOTE, FORK_REMOTE (override the remote found by URL),
 #        BASE_BRANCH (default master, the fork branch to sync)
+#        REVIEWED_UPSTREAM=<40-hex commit>: merge only that upstream commit.
+#        This script fetches again and then runs code from the merged tree
+#        (scripts/notices.ts), so a commit pushed after the review must stop it.
 # Exit:  0 merged or already current; 1 conflicts (or conflict markers) remain:
 #        resolve, re-run; 2 any other failure (setup, a git or regeneration step).
 set -Eeuo pipefail
@@ -155,6 +158,14 @@ done <<<"$(git for-each-ref --format='%(refname:short)' 'refs/heads/sync/upstrea
 if [[ -z "$resume_dir" ]] && git merge-base --is-ancestor "$ORIGIN_REMOTE/master" "$fork_base"; then
   echo "==> already current with $ORIGIN_REMOTE/master ($fork_base has it)"
   exit 0
+fi
+
+if [[ -n "${REVIEWED_UPSTREAM:-}" ]]; then
+  if [[ -n "$resume_dir" ]]; then to_merge=$(git -C "$resume_dir" rev-parse MERGE_HEAD); else to_merge=$(git rev-parse "$ORIGIN_REMOTE/master"); fi
+  if [[ "$to_merge" != "$REVIEWED_UPSTREAM" ]]; then
+    echo "error: upstream is at $to_merge, not the reviewed $REVIEWED_UPSTREAM; review the new commits, then run this again with the new one" >&2
+    exit 2
+  fi
 fi
 
 # Pattern matches, not `command grep`: bash 3.2 (macOS /bin/bash) fires the ERR

@@ -8,7 +8,7 @@ Otherwise you do not need this page: the published app installs the relay it car
 
 ## Before you start
 
-- Stand in a terminal, in the `astrolabe/` folder of your `herdr-app` checkout.
+- Stand in a terminal, in the `astrolabe/` folder of a checkout you will keep: the relay serves its web pages from there.
 - Installing restarts the relay, which ends any session running in it.
 - The first build takes about 15 minutes.
 
@@ -26,7 +26,7 @@ Otherwise you do not need this page: the published app installs the relay it car
    astrolabe-ctl ps
    ```
 
-   `"sessions":[]` means none. Otherwise finish or close each one in Astrolabe first.
+   `"sessions":[]` means none: go on. Otherwise stop. **Cameron** finishes or closes each one in Astrolabe. Claude never closes them, and nobody uses `astrolabe-ctl kill` for this.
 
 3. **Cameron runs this:** build, install and restart the relay:
 
@@ -41,12 +41,12 @@ Step 3 prints an `installed` line for each of the three programs and ends with a
 ## If it fails
 
 - **`Could not resolve: "@codemirror/state"`**: the web packages are missing. Run step 1 whole, including `bun install`.
-- **`refusing; finish them or pass --force`**: sessions are still live. Close them and run step 3 again. Do not pass `--force`: it kills them.
+- **`refusing; finish them or pass --force`**: sessions are still live. Go back to step 2. Do not pass `--force`: it kills them.
 - **`required tool not found on PATH: cargo`**: run `export PATH="$HOME/.cargo/bin:$PATH"`, then step 3 again.
 
 ## Undo
 
-Your build stays until you replace it: the app will not install over it.
+Your build stays until you replace it: the app will not install over it. Check step 2 again first: both ways back restart the relay.
 
 - **To go back to the relay the app carries** (needs the published app installed), **Cameron runs this:**
 
@@ -54,7 +54,11 @@ Your build stays until you replace it: the app will not install over it.
   astrolabe-ctl stack release-hold && astrolabe-ctl stack install-relay --force-dev --stop-idle
   ```
 
-  It must end with `installed: installed the bundled relay` (from the program's source, not run).
+  From the program's source, not run, it ends with one of these:
+
+  - `installed: installed the bundled relay`, or `unchanged`: done.
+  - `deferred: relay has … live session(s)`: do step 2, then run it again.
+  - `deferred: downgrade`: your build is newer than the app's relay. It stays until an app update carries a newer one.
 
 - **To go back to the build you had before**, **Cameron runs this** in `astrolabe/`: `just rollback --no-launchd`. The app still will not install over that one, so run the command above when you are finished.
 

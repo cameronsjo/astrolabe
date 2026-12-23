@@ -19,7 +19,7 @@ You want the latest build of Astrolabe on this Mac, or the latest one broke some
    astrolabe-ctl stack status
    ```
 
-   `current` on the Astrolabe row means you have the latest build: stop here.
+   `current`, with the same `-fork-` version in both columns, means you have the latest build: stop here. An installed version with no `-fork-` in it is a build of your own, and the updater will not replace it. **Cameron runs this** to put the published one back: `scripts/fork/app-install`, from your `herdr-app` checkout.
 
 2. **Cameron runs this:** click **Restart** in Astrolabe. If there is no Restart button yet, open Settings → Updates and choose **Check now** first.
 
@@ -65,10 +65,10 @@ You want the latest build of Astrolabe on this Mac, or the latest one broke some
 - **`updates are not off`**: do step 1 of the roll back, then run the install again.
 - **`GitHub did not answer`**: nothing was installed. Check the network and `gh auth status`.
 - **Any other line starting `app-install:`**: that build failed a check. Pick another one. No check can be skipped.
-- **`astrolabe-ctl: command not found`**: the relay is not installed. Open Astrolabe once: it installs its own.
+- **`command not found: astrolabe-ctl`**: the relay is not installed yet, or `~/.local/bin` is not on your `PATH`. Use the copy inside the app: `~/Applications/Astrolabe.app/Contents/Helpers/astrolabe-ctl stack status`.
 - **`check the network; the app's update feed could not be read`**: GitHub did not answer. Try again later.
 - **A merged change is not in the latest build**: builds appear only after CI passes on `master`. Run step 1 again later.
-- **Astrolabe will not open, or is unusable:** **Cameron runs this**, from Ghostty or Terminal, in the `herdr-app` checkout: `bash scripts/browser-daily off`. It opens stock Herdr with the same terminals. Relay approvals do not work there. To come back: `open -n ~/Applications/Astrolabe.app`, after quitting stock Herdr.
+- **Astrolabe will not open, or is unusable:** **Cameron runs this**, from Ghostty or Terminal, in the `herdr-app` checkout: `bash scripts/browser-daily off`. It opens stock Herdr with the same terminals. If it says Astrolabe is still running, force-quit it, then `open /Applications/Herdr.app`. Relay approvals do not work there. To come back: `open -n ~/Applications/Astrolabe.app`, after quitting stock Herdr.
 
 ## Undo
 

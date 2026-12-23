@@ -166,13 +166,14 @@ jobs:
               case $f in
                 # The guard itself, agent configuration at any depth (a nested
                 # CLAUDE.md or .claude/skills loads into sessions too), the
-                # documents the sync routine and auto-merge follow, and the
+                # documents the sync routine and auto-merge follow, the runbooks
+                # CLAUDE.md tells agents to follow, and the
                 # scripts that are handed a signing or tracker key, the entitlements
                 # the app is signed with, the check of the relay helpers signed
                 # into the app, the script that moves the update feed, and the two
                 # that decide which build is installed on the Mac.
                 .github/workflows/fork-sync-paths.yml | .mcp.json | \
-                docs/fork/weekly-sync.md | docs/fork/auto-merge.md | \
+                docs/fork/weekly-sync.md | docs/fork/auto-merge.md | docs/fork/runbooks/* | \
                 CLAUDE.md | */CLAUDE.md | CLAUDE.local.md | */CLAUDE.local.md | .claude/* | */.claude/* | \
                 scripts/fork/mac-sign* | scripts/fork/mac-notarize* | scripts/fork/queue-linear* | \
                 scripts/fork/macos-entitlements* | scripts/fork/verify-helpers* | scripts/fork/app-latest* | \
