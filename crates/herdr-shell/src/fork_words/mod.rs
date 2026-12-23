@@ -547,6 +547,9 @@ mod tests {
     fn only_so_many_odd_words_are_read() {
         assert_eq!(words(&"(cats ".repeat(2000)).len(), 600);
         assert_eq!(words(&"cats ".repeat(2000)).len(), 2000);
+        let after = |runs: &str| words(&(runs.repeat(700) + "(cats")).len();
+        assert_eq!(after("7 "), 1, "a bare number is quick to read");
+        assert_eq!(after("7. "), 0, "a number with a mark is not");
     }
 
     #[test]

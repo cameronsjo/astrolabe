@@ -11,13 +11,13 @@ const nlp = winkNLP(model, ["sbd", "pos"]);
 // sees; wink would cut the word there.
 const JOINED = { "\u00AD": "", "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st" };
 
-// wink knows a plain word at once and takes a dozen splits over anything else, and over an unbroken
+// wink knows a plain word or a bare number at once and takes a dozen splits over anything else, and over an unbroken
 // run the square of its length. So ids, hashes, "%s" and runs longer than any English word never
-// reach it, and of the rest that isn't PLAIN ("(see", "half-baked", "café", "50%") a paragraph gets
+// reach it, and of the rest that isn't PLAIN ("(see", "half-baked", "café", "50%", "1.") a paragraph gets
 // ODD, several times what prose has. What is left out stays uncolored.
 const PUNCTUATION = ".,;:!?'\"“”‘’«»()\\[\\]\\-\u2010-\u2015…/";
 const READ = new RegExp(`^(?:[\\p{L}\\p{M}${PUNCTUATION}]+|[\\d$€£%${PUNCTUATION}]+)$`, "u");
-const PLAIN = /^(?:[A-Za-z]+|\d+)[.,;:!?]?$/;
+const PLAIN = /^(?:[A-Za-z]+[.,;:!?]?|\d+)$/;
 const ODD = 600;
 
 // `text` as wink reads it, and where each of its units is in `text` (null: at the same place).

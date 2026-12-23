@@ -7287,7 +7287,7 @@ var nlp = (0, import_wink_nlp.default)(import_wink_eng_lite_web_model.default, [
 var JOINED = { "­": "", "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st" };
 var PUNCTUATION = `.,;:!?'"“”‘’«»()\\[\\]\\-‐-―…/`;
 var READ = new RegExp(`^(?:[\\p{L}\\p{M}${PUNCTUATION}]+|[\\d$€£%${PUNCTUATION}]+)$`, "u");
-var PLAIN = /^(?:[A-Za-z]+|\d+)[.,;:!?]?$/;
+var PLAIN = /^(?:[A-Za-z]+[.,;:!?]?|\d+)$/;
 var ODD = 600;
 function readable(text) {
   text = text.replace(/[^\S \t\r\n]/g, " ");
