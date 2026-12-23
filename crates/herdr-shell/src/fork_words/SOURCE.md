@@ -9,4 +9,4 @@ Written by `scripts/fork/vendor-wink`; do not edit `wink.js` by hand. `scripts/f
 | Entry | `scripts/fork/wink/entry.js` |
 | Bundler | `esbuild@0.28.2`, not minified |
 | File | `wink.js`, 3981474 bytes |
-| sha256 | `b6ba4860cecb6e549bbf350d055d471637d3a4b53ca752fac42d2f1c65b906bf` |
+| sha256 | `eb1d022bd48ce6a71d94f4847ee06cc21e4e0f21a536b04174ae2aef1abd96e0` |
