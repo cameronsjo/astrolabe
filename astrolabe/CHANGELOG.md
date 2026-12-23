@@ -29,6 +29,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Changed
 
+- An operator answer whose frame the writer took but never finished writing no longer holds the operator connection open indefinitely: after 30 s more it is recorded `resolvedBy: delivery_unknown` with the operator's decision. Its reply carries the new error code `delivery_unknown`, whose hint says to check the agent before asking again, because a retry could repeat the tool call.
 - `scripts/install.sh` installs and rolls back all three programs (`astrolabe-hook` too), writes its record line in the installer's format (`actor=install.sh`), and sets `~/.local/state/astrolabe/install-hold` so the app does not replace a dev build. To replace it, run `astrolabe-ctl stack release-hold`, then `astrolabe-ctl stack install-relay --force-dev --stop-idle`.
 - An operator answer to a Pi dialog is never written after Pi's own `timeout` has passed: the write window is cut to what is left, and an Approve that misses it is recorded `write_failed` (deny) instead of `allow`. An answer that arrives after the timeout queues nothing. A Deny, and an Approve whose write has already started, still run to the usual ack window.
 - The commit `astrolabe-relay --version` reports is refreshed after a commit in a repository on git's reftable backend too, and with git older than 2.31, which lacks `--path-format=absolute` (CAM-3257).
