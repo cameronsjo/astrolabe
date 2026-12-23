@@ -124,7 +124,7 @@ test.skipIf(process.platform !== "darwin")("on macOS the tests run under /bin/ba
 
 // FORK(app-install): browser-daily on --signed <app>, run for real in the
 // temporary HOME. The installed app logs app.quit; lsof says it runs until then.
-function onSigned(sign: string, setup: { lsof?: string; args?: string[]; mv?: string; files?: () => void } = {}) {
+function onSigned(sign: string, setup: { lsof?: string; args?: string[]; mv?: string; files?: () => void; open?: string; newApp?: string } = {}) {
   const repo = join(dir, "repo");
   mkdirSync(join(repo, "scripts"), { recursive: true });
   copyFileSync(join(import.meta.dir, "../browser-daily"), join(repo, "scripts/browser-daily"));
@@ -136,9 +136,10 @@ function onSigned(sign: string, setup: { lsof?: string; args?: string[]; mv?: st
   const installed = join(home, "Applications/Astrolabe.app"), next = join(dir, "next/Herdr.app");
   app(installed, "old");
   app(next, "new");
+  if (setup.newApp) writeFileSync(join(next, "Contents/MacOS/Herdr"), "#!/bin/bash\n# new\n" + setup.newApp + "\n");
   signStubs();
   stub("ditto", 'cp -R "$1" "$2"');
-  stub("open", 'echo "open $*" >> "$HOME/app.log"');
+  stub("open", setup.open ?? 'echo "open $*" >> "$HOME/app.log"');
   stub("lsof", setup.lsof ?? '[ ! -e "$HOME/quit" ] && [[ "$*" == *Astrolabe.app* ]] && echo 123');
   stub("ps", "exit 0");
   stub("sleep", "exit 0");
@@ -188,6 +189,36 @@ test.skipIf(skip)("on --signed puts the old app back when the new one can't be m
   const r = onSigned("devid", { mv: '[[ "$1" != *signed-new* ]] || exit 1\nexec /bin/mv "$@"' });
   expect(r.code).toBe(1);
   expect(r.out).toContain("the old one is back");
+  expect(r.installed).toBe("old");
+});
+
+// After the swap: each failure says that the new app is in and where the old one is.
+for (const [what, setup, says] of [
+  ["macOS will not open the new app", { open: "exit 1" }, "macOS would not open it"],
+  ["the new app's window never answers", { newApp: '[ "$1" != ls ]' }, "didn't answer within 20 s"],
+] as const)
+  test.skipIf(skip)("on --signed says where both apps are when " + what, () => {
+    const r = onSigned("devid", setup);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(says);
+    expect(r.out).toContain("the new app is installed");
+    expect(r.out).toContain("the one it replaced is still at " + join(home, "Applications/Astrolabe.app.signed-old.noindex"));
+    expect(r.installed).toBe("new");
+    expect(r.left).toEqual(["Astrolabe.app.signed-old.noindex"]);
+  });
+
+test.skipIf(skip)("on --signed still succeeds when only the agent-browser setup fails", () => {
+  const r = onSigned("devid", { newApp: '[ "$2" != browser.agent_browser_setup ]' });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("only the agent-browser setup failed");
+  expect(r.installed).toBe("new");
+  expect(r.left).toEqual([]);
+});
+
+test.skipIf(skip)("on --signed says the everyday app is closed when stock Herdr will not quit", () => {
+  const r = onSigned("devid", { lsof: '[[ "$*" == */Applications/Herdr.app* || ! -e "$HOME/quit" ]] && echo 123' });
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("Astrolabe.app is closed and unchanged");
   expect(r.installed).toBe("old");
 });
 

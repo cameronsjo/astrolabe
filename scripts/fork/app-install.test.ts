@@ -24,7 +24,8 @@ function exe(path: string, body: string) {
   chmodSync(path, 0o755);
 }
 
-type Run = [path: string, status: string, conclusion: string, number: number];
+type Run = [path: string, status: string, conclusion: string | null, number: number, sha?: string];
+const runsJson = (runs: Run[]) => JSON.stringify({ workflow_runs: runs.map(([path, status, conclusion, run_number, head_sha]) => ({ path, status, conclusion, run_number, head_sha })) });
 const green = (n: number): Run[] => [
   [WF + "ci.yml", "completed", "success", 9],
   [WF + "fork-browser.yml", "completed", "success", 9],
@@ -33,7 +34,7 @@ const green = (n: number): Run[] => [
 ];
 
 // One build's fixtures: its release, tarball, manifest, CI runs and PR.
-function build(sha: string, version: string, over: { inside?: string; url?: string; runs?: Run[]; sum?: string; manifest?: string; pr?: string } = {}) {
+function build(sha: string, version: string, over: { inside?: string; url?: string; runs?: Run[]; sum?: string; manifest?: string; pr?: object[] } = {}) {
   const tag = "browser-" + sha, at = join(fix, tag);
   mkdirSync(join(at, "x/Herdr.app/Contents/MacOS"), { recursive: true });
   exe(join(at, "x/Herdr.app/Contents/MacOS/Herdr"), "echo 'herdr-app " + (over.inside ?? version) + "'");
@@ -42,13 +43,19 @@ function build(sha: string, version: string, over: { inside?: string; url?: stri
   const url = over.url ?? "https://github.com/" + REPO + "/releases/download/" + tag + "/herdr-browser-webkit.tar.gz";
   const manifest = { version: over.manifest ?? version, targets: { "macos-aarch64": { url, sha256: over.sum ?? sum } } };
   writeFileSync(join(at, "app-latest.json"), JSON.stringify(manifest));
-  writeFileSync(join(at, "runs"), (over.runs ?? green(Number(version.slice(-6)))).map((r) => r.join(" ")).join("\n") + "\n");
-  writeFileSync(join(at, "pulls"), over.pr ?? "7\n");
+  writeFileSync(join(at, "runs"), runsJson(over.runs ?? green(Number(version.slice(-6)))));
+  writeFileSync(join(at, "pulls"), JSON.stringify(over.pr ?? [mergedPr(sha)]));
   return manifest;
 }
 
-function releases(...list: [sha: string, version: string][]) {
-  writeFileSync(join(fix, "releases"), list.map(([sha, version]) => JSON.stringify({ tag: "browser-" + sha, sha, published: "2026-12-23T18:00:00Z", version })).join("\n") + "\n");
+const mergedPr = (sha: string, over: object = {}) => ({ number: 7, merged_at: "2026-12-23T17:00:00Z", base: { ref: "master" }, merge_commit_sha: sha, ...over });
+
+function releases(...list: [sha: string, version: string, draft?: boolean][]) {
+  const assets = [{ name: "herdr-browser-webkit.tar.gz", size: 37000000 }];
+  writeFileSync(join(fix, "releases"), JSON.stringify([
+    ...list.map(([sha, version, draft]) => ({ tag_name: "browser-" + sha, draft: draft ?? false, published_at: "2026-12-23T18:00:00Z", body: "Build of " + sha + ". " + version + "; for the updater.", assets })),
+    { tag_name: "app-latest", draft: false, published_at: "2026-12-23T18:00:00Z", body: "the feed", assets: [] },
+  ]));
 }
 
 beforeEach(() => {
@@ -59,21 +66,22 @@ beforeEach(() => {
   copyFileSync(SCRIPT, join(repo, "scripts/fork/app-install"));
   exe(join(repo, "scripts/browser-daily"), 'echo "$DRY_RUN|$*" >> "$HOME/daily.log"; [ -d "$3" ] || exit 9; exit "${STUB_DAILY:-0}"');
   exe(join(home, "Applications/Astrolabe.app/Contents/MacOS/Herdr"), "echo 'herdr-app " + OLD_V + "'");
-  // The jq filters gh would run are applied by the fixtures already.
+  // The fixtures are GitHub's raw JSON: the script's own --jq filters run over
+  // them, as gh would run them, so a filter that lets too much through shows.
   exe(join(home, "bin/gh"), [
     'echo "gh $*" >> "$HOME/gh.log"',
     '[[ " $* " != *" ${STUB_GH_FAIL:-no such call} "* ]] || exit 1',
-    'args="$*"',
+    'q=.; prev=; for a in "$@"; do [ "$prev" != --jq ] || q=$a; prev=$a; done; out() { jq -rc "$q" "$1"; }',
     'case "$1 $2" in',
-    '  "api --paginate") cat "$FIX/releases" ;;',
+    '  "api --paginate") out "$FIX/releases" ;;',
     '  "release download") tag=$3; while [ $# -gt 0 ]; do case $1 in -p) p=$2 ;; -D) d=$2 ;; esac; shift; done; mkdir -p "$d"; cp "$FIX/$tag/$p" "$d/" ;;',
     '  "attestation verify") exit "${STUB_ATTEST:-0}" ;;',
-    '  "pr list") cat "$FIX/titles" ;;',
-    '  "api "*/pulls) sha=${2#*commits/}; cat "$FIX/browser-${sha%/pulls}/pulls" ;;',
-    '  "api "*actions/runs*) sha=${2#*head_sha=}; cat "$FIX/browser-${sha%%&*}/runs" ;;',
-    '  "api "*/compare/*) echo ahead ;;',
-    '  "api "*workflows*) if [[ $args == *@tsv* ]]; then cat "$FIX/listruns" 2>/dev/null; else cat "$FIX/relayruns"; fi ;;',
-    '  *) echo "unexpected: $args" >&2; exit 97 ;;',
+    '  "pr list") out "$FIX/titles" ;;',
+    '  "api "*/pulls) sha=${2#*commits/}; out "$FIX/browser-${sha%/pulls}/pulls" ;;',
+    '  "api "*actions/runs*) sha=${2#*head_sha=}; out "$FIX/browser-${sha%%&*}/runs" ;;',
+    '  "api "*/compare/*) echo "{\\"status\\":\\"${STUB_COMPARE:-ahead}\\"}" | jq -rc "$q" ;;',
+    '  "api "*workflows*) if [[ $q == *@tsv* ]]; then out "$FIX/listruns"; else out "$FIX/relayruns"; fi ;;',
+    '  *) echo "unexpected: $*" >&2; exit 97 ;;',
     'esac',
   ].join("\n"));
   exe(join(home, "bin/codesign"), 'echo "$*" >> "$HOME/codesign.log"; exit "${STUB_CODESIGN:-0}"');
@@ -145,17 +153,26 @@ for (const bad of ["", "1234567", "41 1", "411;id", "../411", "browser-abc", "br
     expect(r.daily).toBe("");
   });
 
+const relayRun = (status: string, conclusion: string | null) => runsJson([[WF + "fork-astrolabe.yml", status, conclusion, 5, RELAY]]);
+
 // Each case breaks one check. browser-daily is never called, and the reason is named.
 const refusals: [name: string, why: string, setup: () => void, env?: Record<string, string>][] = [
   ["a build that is not kept", "no kept build matches 411", () => releases([NEW, NEW_V])],
   ["two builds with one number", "more than one build matches 411", () => releases([NEW, NEW_V], [OLD, OLD_V], [RELAY, OLD_V])],
-  ["a commit that is no PR merge", "not the merge commit", () => build(OLD, OLD_V, { pr: "" })],
+  ["a commit that is no PR merge", "not the merge commit", () => build(OLD, OLD_V, { pr: [] })],
+  ["a commit inside a PR, not its merge commit", "not the merge commit", () => build(OLD, OLD_V, { pr: [mergedPr(NEW)] })],
+  ["a PR closed without merging", "not the merge commit", () => build(OLD, OLD_V, { pr: [mergedPr(OLD, { merged_at: null })] })],
+  ["a PR merged into another branch", "not the merge commit", () => build(OLD, OLD_V, { pr: [mergedPr(OLD, { base: { ref: "dev" } })] })],
+  ["a draft release", "no kept build matches 411", () => releases([NEW, NEW_V], [OLD, OLD_V, true])],
+  ["a skipped ci run", "ci.yml has not succeeded", () => build(OLD, OLD_V, { runs: [[WF + "ci.yml", "completed", "skipped", 9], ...green(411).slice(1)] })],
+  ["a relay run on a commit this build does not contain", "covers the relay this build ships", () => { build(OLD, OLD_V, { runs: green(411).slice(0, 3) }); writeFileSync(join(fix, "relayruns"), relayRun("completed", "success")); }, { STUB_COMPARE: "diverged" }],
+  ["an earlier relay run still going", "CI has not finished", () => { build(OLD, OLD_V, { runs: green(411).slice(0, 3) }); writeFileSync(join(fix, "relayruns"), relayRun("in_progress", null)); }],
   ["a failed CI run beside a passed one", "a run of .github/workflows/ci.yml failed", () => build(OLD, OLD_V, { runs: [...green(411), [WF + "ci.yml", "completed", "failure", 10]] })],
   ["a cancelled browser run", "a run of .github/workflows/fork-browser.yml failed", () => build(OLD, OLD_V, { runs: [...green(411).filter((r) => !r[0].endsWith("browser.yml")), [WF + "fork-browser.yml", "completed", "cancelled", 9]] })],
-  ["CI still running", "ci.yml has not succeeded", () => build(OLD, OLD_V, { runs: [[WF + "ci.yml", "in_progress", "null", 9], ...green(411).slice(1)] })],
+  ["CI still running", "ci.yml has not succeeded", () => build(OLD, OLD_V, { runs: [[WF + "ci.yml", "in_progress", null, 9], ...green(411).slice(1)] })],
   ["a missing CI run", "fork-browser.yml has not succeeded", () => build(OLD, OLD_V, { runs: green(411).filter((r) => !r[0].endsWith("browser.yml")) })],
-  ["an earlier relay run that failed", "whose relay this build ships (failure)", () => { build(OLD, OLD_V, { runs: green(411).slice(0, 3) }); writeFileSync(join(fix, "relayruns"), RELAY + " completed failure\n"); }],
-  ["no relay run at all", "covers the relay this build ships", () => { build(OLD, OLD_V, { runs: green(411).slice(0, 3) }); writeFileSync(join(fix, "relayruns"), ""); }],
+  ["an earlier relay run that failed", "whose relay this build ships (failure)", () => { build(OLD, OLD_V, { runs: green(411).slice(0, 3) }); writeFileSync(join(fix, "relayruns"), relayRun("completed", "failure")); }],
+  ["no relay run at all", "covers the relay this build ships", () => { build(OLD, OLD_V, { runs: green(411).slice(0, 3) }); writeFileSync(join(fix, "relayruns"), runsJson([])); }],
   ["a manifest from another run", "but build 412 made it", () => build(OLD, OLD_V, { runs: green(412) })],
   ["a manifest with another version", "not build 411", () => build(OLD, OLD_V, { manifest: "0.1.21-fork-000410", runs: green(410) })],
   ["a tag holding another build's file", "points at another file", () => build(OLD, OLD_V, { url: "https://github.com/" + REPO + "/releases/download/browser-" + NEW + "/herdr-browser-webkit.tar.gz" })],
@@ -188,8 +205,21 @@ for (const [name, why, setup, env] of refusals)
 
 test.skipIf(skip)("a relay left alone by the commit counts when its last run passed", () => {
   build(OLD, OLD_V, { runs: green(411).slice(0, 3) });
-  writeFileSync(join(fix, "relayruns"), RELAY + " completed success\n");
+  writeFileSync(join(fix, "relayruns"), relayRun("completed", "success"));
   expect(run(["411"]).code).toBe(0);
+});
+
+test.skipIf(skip)("with no argument, a build whose manifest is not the feed's version is refused", () => {
+  build(NEW, NEW_V, { manifest: "0.1.21-fork-000421", runs: green(421) });
+  const r = run([]);
+  expect(r.err).toContain("not the feed's " + NEW_V);
+  expect(r.code).toBe(1);
+  expect(r.daily).toBe("");
+});
+
+test.skipIf(skip)("with no argument, a feed build that is gone is named plainly", () => {
+  releases([OLD, OLD_V]);
+  expect(run([]).err).toContain("no kept build matches the build the updater offers; see");
 });
 
 test.skipIf(skip)("a browser-daily that fails is a failure", () => {
@@ -199,10 +229,10 @@ test.skipIf(skip)("a browser-daily that fails is a failure", () => {
 });
 
 test.skipIf(skip)("--list marks the installed, latest and rejected builds, and escapes titles", () => {
-  const tsv = (sha: string, bad?: string) => ["ci.yml", "fork-browser.yml", "fork-mac-build.yml"].map((w) => [sha, WF + w, "completed", w === bad ? "failure" : "success"].join("\t")).join("\n") + "\n";
-  writeFileSync(join(fix, "listruns"), tsv(NEW, "ci.yml") + tsv(OLD));
+  const runs = (sha: string, bad?: string): Run[] => ["ci.yml", "fork-browser.yml", "fork-mac-build.yml"].map((w) => [WF + w, "completed", w === bad ? "failure" : "success", 9, sha]);
+  writeFileSync(join(fix, "listruns"), runsJson([...runs(NEW, "ci.yml"), ...runs(OLD)]));
   const esc = String.fromCharCode(27), bel = String.fromCharCode(7), bidi = String.fromCharCode(0x202e);
-  writeFileSync(join(fix, "titles"), JSON.stringify({ sha: OLD, title: "bad " + esc + "]52;c;eA==" + bel + " " + bidi + "title" }) + "\n");
+  writeFileSync(join(fix, "titles"), JSON.stringify([{ mergeCommit: { oid: OLD }, title: "bad " + esc + "]52;c;eA==" + bel + " " + bidi + "title" }]));
   const r = run(["--list"]);
   expect(r.err).toBe("");
   const [first, second] = r.out.split("\n");

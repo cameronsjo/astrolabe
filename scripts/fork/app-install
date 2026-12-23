@@ -79,7 +79,7 @@ trap 'rm -rf "$work"' EXIT
 # Every published browser-<sha> release, one JSON object a line. The version comes
 # from the release's text and only finds the release: the manifest and the
 # workflow run decide what it is.
-gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[] | select((.draft | not) and (.tag_name | test("^browser-[0-9a-f]{40}$"))) | {tag: .tag_name, sha: .tag_name[8:], published: .published_at, version: ([(.body // "") | scan("[0-9]+\\.[0-9]+\\.[0-9]+-fork-[0-9]{6}")] | unique | if length == 1 then .[0] else "" end)}' >"$work/releases" ||
+gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[] | select((.draft | not) and (.tag_name | test("^browser-[0-9a-f]{40}$"))) | {tag: .tag_name, sha: .tag_name[8:], published: .published_at, mb: (([.assets[]? | select(.name == "herdr-browser-webkit.tar.gz") | .size] | first // 0) / 1048576 | ceil), version: ([(.body // "") | scan("[0-9]+\\.[0-9]+\\.[0-9]+-fork-[0-9]{6}")] | unique | if length == 1 then .[0] else "" end)}' >"$work/releases" ||
   no_answer "the list of builds"
 [ -s "$work/releases" ] || die "GitHub lists no builds"
 
@@ -150,8 +150,9 @@ case $want in
   *-fork-*) match=$(jq -r --arg v "$want" 'select(.version == $v) | .tag' "$work/releases") ;;
   *) match=$(jq -r --arg n "-fork-$(printf %06d "$((10#$want))")" 'select(.version | endswith($n)) | .tag' "$work/releases") ;;
 esac
-[ -n "$match" ] || die "no kept build matches ${want:-the updater\'s feed}; see scripts/fork/app-install --list"
-[[ $match =~ ^browser-[0-9a-f]{40}$ ]] || die "more than one build matches $want; give its browser-<commit> tag"
+asked=${want:-the build the updater offers}
+[ -n "$match" ] || die "no kept build matches $asked; see scripts/fork/app-install --list"
+[[ $match =~ ^browser-[0-9a-f]{40}$ ]] || die "more than one build matches $asked; give its browser-<commit> tag"
 tag=$match sha=${match#browser-}
 
 # The relay a commit without its own relay run ships was last tested by the
@@ -163,7 +164,8 @@ relay_passed_before() {
     [[ $head =~ ^[0-9a-f]{40}$ && $conclusion != skipped ]] || continue
     rel=$(gh api "repos/$repo/compare/$head...$sha" --jq .status) || no_answer "comparing commits"
     [[ $rel == ahead || $rel == identical ]] || continue
-    [[ $status == completed && $conclusion == success ]] || die "$tag: CI did not pass: $may_skip at ${head:0:8}, whose relay this build ships (${conclusion:-$status})"
+    [[ $status == completed ]] || die "$tag: CI has not finished: $may_skip at ${head:0:8}, whose relay this build ships"
+    [[ $conclusion == success ]] || die "$tag: CI did not pass: $may_skip at ${head:0:8}, whose relay this build ships ($conclusion)"
     return 0
   done <<<"$runs"
   die "$tag: CI did not pass: no run of $may_skip on master covers the relay this build ships"
@@ -213,8 +215,8 @@ if [ "$version" != "$feed" ] && [ "$(printf '%s\n%s\n' "$version" "$feed" | sort
     die "$version is older than the $feed the updater offers, and updates are not off, so the app would put $feed straight back. Turn them off first: Settings → Updates in Astrolabe, or \"updates\": \"off\" in $settings"
 fi
 
-echo "downloading $version"
-gh release download "$tag" -R "$repo" -p "$tarball" -D "$work/build" >/dev/null 2>&1 || die "$tag: the download failed"
+echo "downloading $version ($(jq -r --arg t "$tag" 'select(.tag == $t) | .mb' "$work/releases") MB; nothing more shows until it is here)"
+gh release download "$tag" -R "$repo" -p "$tarball" -D "$work/build" >/dev/null || die "$tag: the download failed; nothing was installed. Try the same command again"
 got=$(shasum -a 256 "$work/build/$tarball") || die "$tag: could not checksum the download"
 [ "${got%% *}" = "$sum" ] || die "$tag: the download does not match its manifest's sha256"
 gh attestation verify "$work/build/$tarball" --repo "$repo" \
@@ -244,7 +246,7 @@ if [ "${DRY_RUN:-}" = 1 ]; then
   DRY_RUN=1 bash "$root/scripts/browser-daily" on --signed "$app" || die "browser-daily refused it"
   exit 0
 fi
-DRY_RUN='' bash "$root/scripts/browser-daily" on --signed "$app" || die "browser-daily did not finish; its last line says what state the app is in"
+DRY_RUN='' bash "$root/scripts/browser-daily" on --signed "$app" || die "every check passed, but browser-daily did not finish; the browser-daily line above says what state the app is in"
 echo "installed $version"
 if [ -n "$older" ]; then
   echo "Updates stay off, so this build stays. To go forward again: Settings → Updates → Automatic in Astrolabe, then click Restart."

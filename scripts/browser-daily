@@ -200,9 +200,14 @@ install_signed() {
   fi
   if [ -n "$devid_note" ]; then echo "browser-daily: $devid_note" >&2; fi
   quit_herdr "$daily"
-  quit_herdr "$stock"
+  # In a subshell: its exit must not skip saying that the everyday app is closed.
+  (quit_herdr "$stock") || { [ ! -e "$daily" ] || echo "browser-daily: $(basename "$daily") is closed and unchanged; open it again, or quit $(basename "$stock") and run this again" >&2; exit 1; }
   # The receipt first: without it the updater ignores the staged app.
-  run rm -rf "$daily.new.json.noindex" "$daily.new.noindex" "$old" || { echo "browser-daily: could not clear old copies beside $daily; it is still installed, but not running: open it again" >&2; exit 1; }
+  run rm -rf "$daily.new.json.noindex" "$daily.new.noindex" "$old" || {
+    if [ -e "$daily" ]; then echo "browser-daily: could not clear old copies beside $daily; it is unchanged, but not running: open it again" >&2
+    else echo "browser-daily: could not clear old copies beside $daily; no app is installed there; the checked copy is $new" >&2; fi
+    exit 1
+  }
   if [ -e "$daily" ]; then
     run mv "$daily" "$old" || { echo "browser-daily: could not move $daily aside; it is still installed, but not running: open it again" >&2; exit 1; }
   fi
@@ -212,11 +217,16 @@ install_signed() {
     echo "browser-daily: could not put the new app in place; the old one is back, but not running: open it again" >&2
     exit 1
   fi
-  run open -n "$daily"
+  run open -n "$daily" || {
+    echo "browser-daily: the new app is installed, but macOS would not open it; open $daily yourself" >&2
+    [ ! -e "$old" ] || echo "browser-daily: the one it replaced is still at $old" >&2
+    exit 1
+  }
   # In a subshell: its exit must not skip saying where the old app is.
   (wait_for_window "$daily") || { [ ! -e "$old" ] || echo "browser-daily: the new app is installed; the one it replaced is still at $old" >&2; exit 1; }
   run rm -rf "$old" || echo "browser-daily: could not remove $old; delete it yourself" >&2
-  run "$daily/Contents/MacOS/Herdr" "do" browser.agent_browser_setup
+  run "$daily/Contents/MacOS/Herdr" "do" browser.agent_browser_setup ||
+    echo "browser-daily: the new app is installed and running; only the agent-browser setup failed. Try it again with: \"$daily/Contents/MacOS/Herdr\" do browser.agent_browser_setup" >&2
   echo "on: $(which_runs). Switch back with: bash scripts/browser-daily off"
 }
 

@@ -195,8 +195,22 @@ test.skipIf(skip)("REVIEWED_UPSTREAM stops the run when upstream is at another c
     expect(out.rc).toBe(1);
     expect(out.out).toContain("Conflicts remain");
   }
-  expect(run({ REVIEWED_UPSTREAM: reviewed }).rc).toBe(2);
+  const other = run({ REVIEWED_UPSTREAM: reviewed });
+  expect(other.rc).toBe(2);
+  expect(other.out).toContain("an unfinished sync in " + join(wts, syncWorktrees()[0]!) + " is merging " + now);
 });
+
+for (const bad of ["", "HEAD", "abc123"])
+  test.skipIf(skip)("REVIEWED_UPSTREAM that is not a full commit stops the run: " + JSON.stringify(bad), () => {
+    const u = join(dir, "u");
+    git(dir, "clone", "-q", UP_URL, u);
+    commit(u, "new-upstream.txt", "new\n", "upstream adds a file");
+    git(u, "push", "-q", "origin", "master");
+    const r = run({ REVIEWED_UPSTREAM: bad });
+    expect(r.rc).toBe(2);
+    expect(r.out).toContain("must be a full 40-character commit");
+    expect(syncWorktrees()).toEqual([]);
+  });
 
 test.skipIf(skip)("a merge in progress from an earlier day is resumed, not swept or duplicated", () => {
   const u = join(dir, "u");

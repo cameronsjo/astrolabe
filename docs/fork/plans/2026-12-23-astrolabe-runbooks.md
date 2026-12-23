@@ -1,6 +1,6 @@
 ---
 status: in-progress
-next: "PR A waits for Cameron's merge; PR B (feat/app-install) carries Tasks 4-6"
+next: "PR A, then PR B, wait for Cameron's merge; then he rolls back one build and forward again from the page"
 branch: plan/astrolabe-runbooks
 pr: "—"
 updated: 2026-12-23
@@ -190,12 +190,12 @@ Every page uses these headings, in this order, and fits on about one screen:
 
 **Steps:**
 
-- [ ] Write the failing tests with stubbed tools: each check's failure leaves the installed app in place and `browser-daily` uncalled; a malformed or unknown build is refused before any download; a CI-rejected build, a tag holding another build's file, and an older build with updates on are refused; `genuine_devid` returning 1 or 2 under `--signed` never calls `codesign --force`
-- [ ] Implement; watch each refusal test go red with its check removed
-- [ ] Real run with `DRY_RUN=1` against the current build and one older one; record the output on the page
-- [ ] App page, roll back: updates off (or `"updates": "off"` in `settings.json` when the app will not open), `scripts/fork/app-install --list`, **Decide:** pick the last build from before it broke, then from Ghostty or Terminal **Cameron runs this:** `scripts/fork/app-install <build>`. Go forward again: updates on, **Restart**. One line each: the relay and `herdr-core` stay as they are; to withdraw a bad build, delete its release
-- [ ] Build page, "use my own build every day": updates off, `just browser-build --webkit --release`, **Cameron runs this:** `bash scripts/browser-daily on`. Way back: `scripts/fork/app-install`, then updates on
-- [ ] Commit: `feat(fork): install or roll back to any kept build with one command`
+- [x] Write the failing tests with stubbed tools: each check's failure leaves the installed app in place and `browser-daily` uncalled; a malformed or unknown build is refused before any download; a CI-rejected build, a tag holding another build's file, and an older build with updates on are refused; `genuine_devid` returning 1 or 2 under `--signed` never calls `codesign --force`
+- [x] Implement; watch each refusal test go red with its check removed
+- [x] Real run with `DRY_RUN=1` against the current build and one older one; record the output on the page
+- [x] App page, roll back: updates off (or `"updates": "off"` in `settings.json` when the app will not open), `scripts/fork/app-install --list`, **Decide:** pick the last build from before it broke, then from Ghostty or Terminal **Cameron runs this:** `scripts/fork/app-install <build>`. Go forward again: updates on, **Restart**. One line each: the relay and `herdr-core` stay as they are; to withdraw a bad build, delete its release
+- [x] Build page, "use my own build every day": updates off, `just browser-build --webkit --release`, **Cameron runs this:** `bash scripts/browser-daily on`. Way back: `scripts/fork/app-install`, then updates on
+- [x] Commit: `feat(fork): install or roll back to any kept build with one command`
 
 ### Task 5 — Security review of the install path (PR B)
 
@@ -207,8 +207,8 @@ Every page uses these headings, in this order, and fits on about one screen:
 
 **Steps:**
 
-- [ ] Review the whole set, not only the diff: `scripts/fork/app-install` and its test; `scripts/browser-daily` and its signing test; `src/fork/update.rs`; `src/update.rs` (`newer`, `apply_on_startup`, `swap`); `scripts/fork/app-latest`; the workflows `fork-app-latest.yml`, `fork-mac-build.yml` (sign and publish jobs) and `fork-sync-paths.yml`; `THREAT_MODEL.md`; the app page and `docs/browser-dev.md` § Another Mac
-- [ ] Fix what holds up, before the PR is offered for merge and before any real install
+- [x] Review the whole set, not only the diff: `scripts/fork/app-install` and its test; `scripts/browser-daily` and its signing test; `src/fork/update.rs`; `src/update.rs` (`newer`, `apply_on_startup`, `swap`); `scripts/fork/app-latest`; the workflows `fork-app-latest.yml`, `fork-mac-build.yml` (sign and publish jobs) and `fork-sync-paths.yml`; `THREAT_MODEL.md`; the app page and `docs/browser-dev.md` § Another Mac
+- [x] Fix what holds up, before the PR is offered for merge and before any real install
 
 ### Task 6 — Prove and ship PR B
 
@@ -220,7 +220,7 @@ Every page uses these headings, in this order, and fits on about one screen:
 
 **Steps:**
 
-- [ ] run the pre-PR polish pass; fold findings
+- [x] run the pre-PR polish pass; fold findings
 - [ ] Open PR B; it touches protected workflows, so Cameron merges it
 - [ ] Done-check part 2, Cameron: roll back one build and forward again from the page alone. Anything he has to ask becomes a fix to the page
 
@@ -239,5 +239,6 @@ Every page uses these headings, in this order, and fits on about one screen:
 - Task 2: the review showed that following the by-hand sync page could run upstream commits nobody had reviewed, because `sync-upstream` fetches again. It gained `REVIEWED_UPSTREAM`, which refuses any other commit.
 - Task 3: `sync-paths` now also protects `docs/fork/runbooks/`, since `CLAUDE.md` tells agents to follow those pages. This edit was planned for PR B's protected paths only.
 - Task 1: the dev-app steps were started for real, but the build had not finished when PR A was written, so the build page marks that output as not run.
+- Task 4: `browser-daily on --signed` also removes a newer build the updater had already downloaded. The review found it survived a roll back and offered Restart, one click from undoing it.
 
 ## Learnings
