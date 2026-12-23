@@ -54,7 +54,8 @@ require_tools() {
 }
 
 # Prints the relay's session list when a session in it is running, else nothing. `ps` also
-# lists sessions that have ended ("live":false), and a restart loses nothing there. A list
+# lists sessions that ended or were handed to a terminal ("live":false), which a restart
+# does not stop. A list
 # without either mark is one this script can't read, so it counts as running. Never starts
 # a relay: astrolabe-ctl ps would autostart one, so check for the process first.
 live_sessions() {
