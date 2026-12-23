@@ -4223,6 +4223,52 @@ impl ShellRuntime {
         scheduler::drain_runtime_jobs(self, window, cx);
     }
 
+    /// FORK(on-paste-hook): runs a pre-insertion paste interceptor.
+    /// Returns `true` when the script consumed the paste.
+    pub(super) fn dispatch_input_paste(
+        self: &Rc<Self>,
+        handler: &Persistent<Function<'static>>,
+        owner: &InputCallbackOwner,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        if owner
+            .application
+            .as_ref()
+            .is_some_and(|application| !application.is_active())
+        {
+            tracing::debug!("paste callback belongs to a retired application");
+            return false;
+        }
+        let view = owner.view.as_ref().and_then(WeakEntity::upgrade);
+        let (_guard, generation) = scope::enter_with_application(
+            self,
+            window,
+            cx,
+            ScopePhase::Event,
+            view,
+            owner.policy.clone(),
+            owner.application.clone(),
+        );
+
+        let result = self.with_js(|ctx| {
+            let handler = handler.clone().restore(ctx)?;
+            let returned: Value<'_> =
+                handler.call((context_object(ctx, ContextBinding::Call(generation))?,))?;
+            Ok(returned.as_bool() == Some(true))
+        });
+
+        let consumed = match result {
+            Ok(consumed) => consumed,
+            Err(error) => {
+                tracing::error!("error in input paste handler: {error}");
+                false
+            }
+        };
+        scheduler::drain_runtime_jobs(self, window, cx);
+        consumed
+    }
+
     /// Delivers a slider event to a long-lived script subscription.
     ///
     /// The value is the whole payload rather than a field of an object,
@@ -4515,7 +4561,7 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let paths = external_paths_to_strings(paths);
         self.dispatch_simple_event(id, "file drop", window, cx, move |ctx| {
             let payload = Object::new(ctx.clone())?;
             let files = rquickjs::Array::new(ctx.clone())?;
@@ -6444,6 +6490,10 @@ globalThis.__gpui = (() => {
       __apply(this.__id, "panel_visible", [Boolean(value)]);
       return this;
     };
+    object.fixed = function (value) {
+      __apply(this.__id, "panel_fixed", [value === undefined ? true : Boolean(value)]);
+      return this;
+    };
     return object;
   };
 
@@ -6570,6 +6620,9 @@ globalThis.__gpui = (() => {
     __handle: handle,
     value: () => __input_value(handle),
     set_value: setValue(handle, __input_set_value, __input_token_call),
+    placeholder: () => __input_placeholder(handle),
+    set_placeholder: (placeholder) => __input_set_placeholder(handle, String(placeholder ?? "")),
+    on_paste: (handler) => __input_on_paste(handle, handler),
     on: (event, handler) => __input_on(handle, String(event), handler),
     // What makes a text state a number state. There is no `NumberInputState`:
     // the step, the bounds and the mask are fields on this one, so a plain
@@ -6591,6 +6644,9 @@ globalThis.__gpui = (() => {
     __handle: handle,
     value: () => __textarea_value(handle),
     set_value: setValue(handle, __textarea_set_value, __textarea_token_call),
+    placeholder: () => __textarea_placeholder(handle),
+    set_placeholder: (placeholder) => __textarea_set_placeholder(handle, String(placeholder ?? "")),
+    on_paste: (handler) => __textarea_on_paste(handle, handler),
     on: (event, handler) => __textarea_on(handle, String(event), handler),
     set_rows: (rows) => __textarea_set_rows(handle, oneBased(rows, "set_rows(rows)")),
     set_auto_grow: (min_rows, max_rows) =>
@@ -7202,6 +7258,14 @@ globalThis.__gpui = (() => {
       check();
       return __clipboard_read_text();
     },
+    read_clipboard_files: () => {
+      check();
+      return __clipboard_read_files();
+    },
+    read_clipboard_image: () => {
+      check();
+      return __clipboard_read_image();
+    },
     write_to_clipboard: (text) => {
       check();
       return __clipboard_write_text(String(text));
@@ -7701,6 +7765,7 @@ impl ShellRuntime {
                 "overflow_y_scrollbar",
                 "viewport_from_layout",
                 "controls_right",
+                "occlude",
                 "on_resize",
                 "on_size_change",
                 "set_position",
@@ -8769,7 +8834,9 @@ impl ShellRuntime {
             | "scroll_size"
             | "viewport_from_layout"
             | "controls_right"
+            | "occlude"
             | "panel_visible"
+            | "panel_fixed"
             | "panel_size"
             | "size_range"
             | "set_position"
@@ -8827,7 +8894,9 @@ impl ShellRuntime {
                     "scroll_size" => "scroll_size",
                     "viewport_from_layout" => "viewport_from_layout",
                     "controls_right" => "controls_right",
+                    "occlude" => "occlude",
                     "panel_visible" => "panel_visible",
+                    "panel_fixed" => "panel_fixed",
                     "panel_size" => "panel_size",
                     "size_range" => "size_range",
                     "set_position" => "set_position",
@@ -10722,6 +10791,15 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_open_change" => "on_open_change",
         _ => return None,
     })
+}
+
+/// FORK(clipboard-files-images): shared conversion for external file paths across
+/// `dispatch_file_drop` and `cx.read_clipboard_files()` so both stay in lockstep.
+pub(super) fn external_paths_to_strings(paths: &[std::path::PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// The element methods the prelude checks against a fixed vocabulary, read out

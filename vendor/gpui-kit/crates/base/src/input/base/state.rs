@@ -638,6 +638,9 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) silent_replace_text: bool,
     /// A flag to indicate if we should emit InputEvents.
     pub(super) emit_events: bool,
+    /// FORK(on-paste-hook): optional pre-insertion paste interceptor.
+    /// Returning `true` consumes the paste before text insertion or `PasteWithoutText`.
+    on_paste_handler: Option<Rc<dyn Fn(&mut Window, &mut App) -> bool>>,
 
     _subscriptions: Vec<Subscription>,
 
@@ -1122,6 +1125,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             overlay_action_handler: None,
             silent_replace_text: false,
             emit_events: true,
+            on_paste_handler: None,
             _subscriptions,
             _pending_update: false,
             cursor_line_end_affinity: false,
@@ -1303,6 +1307,24 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) {
         self.placeholder = placeholder.into();
         cx.notify();
+    }
+
+    /// FORK(dynamic-placeholder): update placeholder text without requiring a Window handle.
+    pub fn set_placeholder_value(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.placeholder = placeholder.into();
+        cx.notify();
+    }
+
+    /// FORK(on-paste-hook): install or clear a pre-insertion paste interceptor.
+    pub fn set_on_paste(
+        &mut self,
+        handler: Option<Rc<dyn Fn(&mut Window, &mut App) -> bool>>,
+    ) {
+        self.on_paste_handler = handler;
     }
 
     /// Find which line and sub-line the given offset belongs to, along with the position within that sub-line.
@@ -5662,7 +5684,92 @@ impl<M: InputModeKind> InputBaseState<M> {
                     .on_action(window.listener_for(&entity, InputBaseState::delete_next_word))
                     .on_action(window.listener_for(&entity, InputBaseState::enter))
                     .on_action(window.listener_for(&entity, InputBaseState::escape))
-                    .on_action(window.listener_for(&entity, InputBaseState::paste))
+                    // FORK(on-paste-hook): invoke any registered paste interceptor outside
+                    // the entity lease so script callbacks may safely read, mutate, or
+                    // re-register handlers on this same state without double-lease panics.
+                    .on_action({
+                        let entity = entity.clone();
+                        move |_: &Paste, window, cx| {
+                            let (is_editable, handler, target) = {
+                                let state = entity.read(cx);
+                                (
+                                    state.is_editable(),
+                                    state.on_paste_handler.clone(),
+                                    state.paste_target(),
+                                )
+                            };
+                            if !is_editable {
+                                return;
+                            }
+                            if let Some(clipboard) = cx.read_from_clipboard() {
+                                if let Some(handler) = handler {
+                                    if handler(window, cx) {
+                                        return;
+                                    }
+                                }
+                                entity.update(cx, |this, cx| {
+                                    if this.is_editable() {
+                                        this.insert_clipboard(clipboard, window, cx);
+                                    }
+                                });
+                                return;
+                            }
+                            // Async clipboard fallback: start read inside user activation,
+                            // invoke interceptor outside `entity.update`, then re-enter
+                            // only if unconsumed and target is unchanged.
+                            let read = cx.read_from_clipboard_async();
+                            let weak = entity.downgrade();
+                            window
+                                .spawn(cx, async move |cx| match read.await {
+                                    Ok(Some(clipboard)) => {
+                                        let ready = cx
+                                            .update(|window, cx| {
+                                                let entity = weak.upgrade()?;
+                                                let state = entity.read(cx);
+                                                if state.is_editable()
+                                                    && state.focus_handle.is_focused(window)
+                                                    && state.paste_target() == target
+                                                {
+                                                    Some((entity, state.on_paste_handler.clone()))
+                                                } else {
+                                                    None
+                                                }
+                                            })
+                                            .ok()
+                                            .flatten();
+                                        let Some((entity, handler)) = ready else {
+                                            return;
+                                        };
+                                        if let Some(handler) = handler {
+                                            let consumed = cx
+                                                .update(|window, cx| handler(window, cx))
+                                                .unwrap_or(false);
+                                            if consumed {
+                                                return;
+                                            }
+                                        }
+                                        cx.update(|window, cx| {
+                                            entity.update(cx, |this, cx| {
+                                                if this.is_editable()
+                                                    && this.focus_handle.is_focused(window)
+                                                    && this.paste_target() == target
+                                                {
+                                                    this.insert_clipboard(clipboard, window, cx);
+                                                }
+                                            });
+                                        })
+                                        .ok();
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            "failed to read the clipboard for paste: {error}"
+                                        );
+                                    }
+                                })
+                                .detach();
+                        }
+                    })
                     .on_action(window.listener_for(&entity, InputBaseState::cut))
                     .on_action(window.listener_for(&entity, InputBaseState::undo))
                     .on_action(window.listener_for(&entity, InputBaseState::redo))
