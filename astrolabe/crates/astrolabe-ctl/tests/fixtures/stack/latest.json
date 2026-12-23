@@ -1,0 +1,9 @@
+{
+  "version": "0.1.21-fork-000323",
+  "targets": {
+    "macos-aarch64": {
+      "url": "https://github.com/cameronsjo/herdr-app/releases/download/browser-269bb486702df5ff1f4bb6b23c1ffb021f3f743f/herdr-browser-webkit.tar.gz",
+      "sha256": "b8fe71afc6fdab90094e75e7a7a252417dfe9bb1a8ebc1ed03e58d1ab080ac2b"
+    }
+  }
+}

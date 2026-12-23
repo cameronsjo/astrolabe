@@ -195,7 +195,7 @@ Runs the Astrolabe relay. It takes no arguments: settings come from the environm
 (ASTROLABE_STATE_DIR, ASTROLABE_PORT) and from files in the state folder.
 
   -h, --help     print this help and exit
-  --version      print the version and source commit and exit
+  --version      print the version, source commit and commit time and exit
 ";
 
 /// What the command line asks for. Checked before any runtime, lock, or socket exists, so a
@@ -281,9 +281,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } => run_hold(session_id, state_dir),
         Cli::Version => {
             println!(
-                "astrolabe-relay {} ({})",
+                "astrolabe-relay {} ({}, {})",
                 env!("CARGO_PKG_VERSION"),
-                env!("ASTROLABE_RELAY_REV")
+                env!("ASTROLABE_RELAY_REV"),
+                env!("ASTROLABE_BUILD_TIME")
             );
             Ok(())
         }

@@ -37,6 +37,8 @@ case "$*" in
   *"/commits/"*"/pulls"*) [ -n ${JSON.stringify(pr)} ] && echo ${JSON.stringify(pr)}; exit 0 ;;
   *"actions/runs?head_sha="*) printf '%b\\n' ${JSON.stringify(runs)} ;;
   *"workflows/fork-mac-build.yml/runs"*) echo completed ;;
+  *"workflows/fork-astrolabe.yml/runs"*) echo "${"e".repeat(40)} success" ;;
+  *"/compare/"*) echo ahead ;;
   "release view"*) exit 1 ;;
   *) echo "gh stub: unexpected: $*" >&2; exit 3 ;;
 esac`);
