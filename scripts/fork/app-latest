@@ -10,8 +10,8 @@
 # check below and is newer than what app-latest holds. Looking at the last
 # few, not one given commit, means any run converges: a run that GitHub
 # dropped from the concurrency queue, or a manual one, still catches up.
-# A build qualifies when (daily-update's gate, moved into CI so every Mac gets
-# it without gh or a token):
+# A build qualifies when (the gate runs here in CI, so every Mac gets it without
+# gh or a token):
 #   - it is the merge commit of a PR merged into master;
 #   - ci.yml, fork-browser.yml and fork-mac-build.yml each succeeded on that
 #     push to master, and no run of them failed;
@@ -143,7 +143,7 @@ check() {
     { echo "::error::could not download $tag's tarball"; return 2; }
   got=$(sha256sum "$dir/herdr-browser-webkit.tar.gz" | cut -d' ' -f1)
   [[ $got == "$want" ]] || { echo "::error::$tag's tarball is $got, not the manifest's $want"; return 2; }
-  # The pins daily-update's verify_attested uses.
+  # Every pin: this repo's fork-mac-build.yml on master, at this exact commit.
   gh attestation verify "$dir/herdr-browser-webkit.tar.gz" --repo "$REPO" \
       --cert-identity "https://github.com/$REPO/.github/workflows/fork-mac-build.yml@refs/heads/master" \
       --cert-oidc-issuer https://token.actions.githubusercontent.com \

@@ -2,7 +2,7 @@
 // copy of the repo's layout against stand-ins: zig, mise, rustup, cargo, git,
 // brew, bun, just and xcode-select are stubs that log their argv, and PATH is the
 // stubs plus /usr/bin:/bin, so nothing installs and nothing reaches the network.
-// On macOS the scripts run under /bin/bash (3.2), as daily-update's agent can.
+// On macOS the scripts run under /bin/bash (3.2), the shell macOS ships.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

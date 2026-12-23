@@ -128,6 +128,7 @@ import {
   window as herdrWindow,
   setWindowTitle,
   setBadge,
+  setPaneTitle, // FORK(mod-pane-title)
   systemNotify,
   withdrawSystemNotification,
   nextSystemNotificationClick,
@@ -242,6 +243,8 @@ export default class KitchenSink extends View {
     cx.open_url("https://example.com");
     cx.write_to_clipboard("kitchen-sink");
     cx.read_from_clipboard();
+    cx.read_clipboard_files();
+    cx.read_clipboard_image();
 
     // Retained scroll handles
     this.scrollHandle = ScrollHandle.new();
@@ -261,6 +264,9 @@ export default class KitchenSink extends View {
     this.input.tokens();
     this.input.content();
     this.input.set_value("seed");
+    void this.input.placeholder();
+    this.input.set_placeholder("Updated");
+    this.input.on_paste((_cx) => false);
     this.input.set_masked(false);
     this.input.set_loading(false);
     this.input.on("change", (_ev, cx) => {
@@ -302,6 +308,11 @@ export default class KitchenSink extends View {
     this.textarea.content();
     this.textarea.set_value("line 1");
     this.textarea.value();
+    void this.textarea.placeholder();
+    this.textarea.set_placeholder("Updated notes");
+    void this.textarea.spellcheck();
+    this.textarea.set_spellcheck(false);
+    this.textarea.on_paste((_cx) => false);
     this.textarea.on("change", (_ev, cx) => cx.notify());
 
     this.editor = EditorState.new({
@@ -460,6 +471,8 @@ export default class KitchenSink extends View {
     void herdrWindow();
     setWindowTitle("Kitchen Sink");
     setBadge("1");
+    setPaneTitle("Kitchen Sink Pane"); // FORK(mod-pane-title)
+    setPaneTitle(null);
     systemNotify({ tag: "ks", title: "Kitchen Sink", body: "Loaded" });
     withdrawSystemNotification("ks");
     void placement();
@@ -708,6 +721,7 @@ export default class KitchenSink extends View {
             this.events.push("drop");
             cx.notify();
           })
+          .occlude()
           .on_pinch((ev, cx) => {
             this.events.push(`pinch:${ev.delta}:${ev.touch_phase}`);
             cx.notify();
@@ -1117,7 +1131,7 @@ export default class KitchenSink extends View {
         h_resizable("ks-hres")
           .h(60)
           .on_resize((_sizes, cx) => cx.notify())
-          .child(resizable_panel().size_range(40, 400).child(div().child("Left")))
+          .child(resizable_panel().size(120).size_range(40, 400).fixed(true).child(div().child("Left")))
           .child(
             resizable_panel().child(
               v_resizable("ks-vres")

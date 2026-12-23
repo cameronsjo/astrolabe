@@ -18,8 +18,8 @@ The relay serves the web pages from `web/dist` beside the source it was built fr
 
 ## Release and notices
 
-Each master commit's `browser-<sha>` release carries the three programs for Apple silicon as `astrolabe-macos-aarch64.tar.gz` (built by `.github/workflows/fork-mac-build.yml`, with its own build attestation). That build has no web pages: its relay serves the web chat only when `ASTROLABE_WEB_DIR` names a built `web/dist`.
+`.github/workflows/fork-mac-build.yml` builds the three programs for Apple silicon from each master commit. That build has no web pages: its relay serves the web chat only when `ASTROLABE_WEB_DIR` names a built `web/dist`.
 
-The same three programs ship inside the everyday app, Developer ID signed, in `Astrolabe.app/Contents/Helpers/`. The app copies them into `~/.local/bin` with `astrolabe-ctl stack install-relay` before it starts the relay. `astrolabe-ctl stack status` shows what is installed against what is available, and `stack upgrade`, `stack rollback` and `stack release-hold` act on it. `scripts/install.sh` remains the dev install, and it sets a hold so the app does not replace a dev build.
+They ship inside the everyday app, Developer ID signed, in `Astrolabe.app/Contents/Helpers/`. The app copies them into `~/.local/bin` with `astrolabe-ctl stack install-relay` before it starts the relay. `astrolabe-ctl stack status` shows what is installed against what is available, and `stack upgrade`, `stack rollback` and `stack release-hold` act on it. `scripts/install.sh` remains the dev install, and it sets a hold so the app does not replace a dev build.
 
-`THIRD-PARTY-NOTICES` lists the licenses of every crate the workspace pulls in and ships in that tarball. After a dependency change, run `just notices` (needs `cargo install --locked cargo-about --version 0.9.3 --features cli`) and commit the file; CI fails while it is stale.
+`THIRD-PARTY-NOTICES` lists the licenses of every crate the workspace pulls in and ships in the app as `Contents/Resources/astrolabe-THIRD-PARTY-NOTICES`. After a dependency change, run `just notices` (needs `cargo install --locked cargo-about --version 0.9.3 --features cli`) and commit the file; CI fails while it is stale.

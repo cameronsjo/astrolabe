@@ -1,0 +1,712 @@
+#!/usr/bin/env python3
+# FORK(panel-bench): which Astrolabe panels lag. Opens each panel in the real app beside an agent
+# and measures the main thread's work at rest, while scrolling, while that agent streams, and
+# both at once; then what one relay event costs. How to read it: docs/fork/panel-bench.md.
+#
+#   scripts/fork/panel-bench [--bin target/release/herdr-app] [--out target/panel-bench]
+#
+# Runs the app on its own temporary home and core session (as scripts/bench.py does), so nothing
+# of yours is touched. Keep the window on screen and hands off the mouse: on macOS the wheel
+# events are real ones, and this terminal needs Accessibility permission to send them.
+# Needs hc and git on PATH, and a C compiler; on Linux also weston, Xwayland and uv.
+import argparse
+import contextlib
+import importlib.util
+import json
+import os
+import re
+import secrets
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+FIXTURES = os.path.join(HERE, "panel-bench-fixtures")
+MAC = sys.platform == "darwin"
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bench", os.path.join(REPO, "scripts/bench.py"))
+bench = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bench)
+
+CHAT = "cc-bench0001"
+CHAT_RATE = 20  # events a second while the chat is live
+AGENTS = 30  # stand-in agents in the sidebar
+# name: (what draws it, what it is, phases)
+PANELS = {
+    "no-chrome": ("Rust", "the bare `terminals` layout: one terminal, no sidebar or tab row", ("rest", "stream")),
+    "none": ("Rust + mods", "the astrolabe layout with one terminal and no panel beside it", ("rest", "stream")),
+    "terminal": ("Rust", "a second terminal with 5,000 lines of history", ("rest", "scroll", "stream", "both")),
+    "sidebar": ("JS mod", f"the agents list (`astrolabe-agents`), {AGENTS + 1} agents", ("rest", "scroll", "stream", "both")),
+    "chat": ("Rust", "the Chat pane, a 120-turn session", ("rest", "scroll", "stream", "both", "live")),
+    "doc": ("JS mod", "the Doc pane, a 1,500-line plan", ("rest", "scroll", "stream", "both", "live")),
+    "diff": ("JS mod", "the Diff pane, 40 files, a 150-line file open", ("rest", "scroll", "stream", "both")),
+    "timeline": ("JS header, Rust list", "the Timeline pane, 300 asks", ("rest", "scroll", "stream", "both", "live")),
+    "queue": ("JS mod", "the Work queue pane, 60 tasks", ("rest", "scroll", "stream", "both")),
+    "cost": ("JS mod", f"the Cost pane, {AGENTS + 1} sessions", ("rest", "scroll", "stream", "both")),
+}
+UP_FIRST = ("terminal", "chat", "timeline")  # these open at their end, so down would scroll nothing
+LIVE = {"chat": f"the chat itself streams, {CHAT_RATE} events/s", "doc": "the file gains a line a second", "timeline": "the transcript gains two lines a second"}
+
+
+def sh(*cmd, **kw):
+    return subprocess.run(cmd, check=True, **kw)
+
+
+# ---- fixtures: generic text only, this repo is public ---------------------------------------
+WORDS = "retry the token refresh once then back off and log which call failed so the next reader can tell".split()
+
+
+def words(n, count=14):
+    return " ".join(WORDS[(n * 7 + i) % len(WORDS)] for i in range(count))
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+    return path
+
+
+def doc_text():
+    out = ["# Retry plan", ""]
+    for n in range(98):
+        out += [f"## Part {n + 1}: {words(n, 5)}", "", f"{words(n, 40)}. **{words(n + 1, 4)}**, `retry({n})`.", ""]
+        out += [f"- {words(n + i, 11)}" for i in range(5)] + [""]
+        if n % 3 == 0:
+            out += ["| Call | Tries | Wait |", "|---|---:|---:|", *(f"| `call_{n}_{i}` | {i} | {i * 250} ms |" for i in range(4)), ""]
+        if n % 3 == 1:
+            out += ["```js", *(f"export const step{n}_{i} = (call) => withRetry(call, {{ tries: {i}, wait: {i * 250} }});" for i in range(6)), "```", ""]
+    return "\n".join(out)
+
+
+def repo(folder, long_file):
+    os.makedirs(folder)
+    git = lambda *a: sh("git", "-C", folder, "-c", "user.name=bench", "-c", "user.email=bench@example.invalid", "-c", "commit.gpgsign=false", *a, stdout=subprocess.DEVNULL)
+    line = lambda n, v: f"export const step{n} = (call) => withRetry(call, {{ tries: {v}, note: \"{words(n, 6)}\" }});\n"
+    files = {"api/a-client.js": long_file, **{f"src/part{n:02}.js": 40 for n in range(39)}}
+    git("init", "-q", "-b", "main")
+    for v in (1, 2):
+        for name, lines in files.items():
+            write(f"{folder}/{name}", "".join(line(n, v if n % 2 else 1) for n in range(lines)))
+        git("add", "-A")
+        git("commit", "-q", "-m", f"retry: version {v}")
+        if v == 1:
+            git("switch", "-q", "-c", "retry-backoff")
+
+
+def chat_files(folder):
+    """The seed (one frame, 120 turns) and the live events, as the relay sends them."""
+    now, seq = int(time.time() * 1000) - 3600_000, 0
+
+    def ev(event):
+        nonlocal seq
+        seq += 1
+        return {"seq": seq, "ts_ms": now + seq * 1000, "session_id": CHAT, "event": {**event, "sessionId": CHAT}}
+
+    def turn(n, text):
+        yield {"type": "user.message", "messageId": f"u{n}", "text": words(n, 16)}
+        yield {"type": "block.start", "messageId": f"m{n}", "blockIndex": 0, "kind": "text"}
+        yield {"type": "turn.delta", "messageId": f"m{n}", "kind": "text", "delta": text, "blockIndex": 0}
+        yield {"type": "block.stop", "messageId": f"m{n}", "blockIndex": 0}
+        yield {"type": "tool.call", "toolUseId": f"t{n}", "name": "Bash", "input": {"command": f"npm test -- part{n}"}, "blockIndex": 1}
+        yield {"type": "tool.result", "toolUseId": f"t{n}", "output": "\n".join(f"ok {i} {words(i, 6)}" for i in range(12)), "isError": False, "durationMs": 900}
+        yield {"type": "tool.call", "toolUseId": f"e{n}", "name": "Edit", "blockIndex": 2, "input": {
+            "file_path": f"/work/alpha/src/part{n}.js", "old_string": "\n".join(f"const a{i} = {i};" for i in range(8)), "new_string": "\n".join(f"const a{i} = {i + 1};" for i in range(8))}}
+        yield {"type": "tool.result", "toolUseId": f"e{n}", "output": "updated", "isError": False, "durationMs": 20}
+        yield {"type": "turn.end", "durationMs": 5000, "costUsd": 0.1, "isError": False}
+
+    answer = lambda n: "\n".join([f"### {words(n, 5)}", "", f"{words(n, 40)}. **{words(n, 4)}**.", "", *(f"- {words(n + i, 10)}" for i in range(4)), "", "```js", f"await withRetry(call{n}, {{ tries: 2 }});", "```"])
+    events = [ev({"type": "session.state", "harness": "claude-code", "mode": "ui", "status": "idle", "model": "opus", "cwd": "/work/alpha"})]
+    events += [ev(e) for n in range(120) for e in turn(n, answer(n))]
+    seed = [{"frame": "seed", "session_id": CHAT, "earliest_seq": 1, "latest_seq": seq, "events": events}, {"frame": "live", "session_id": CHAT, "seq": seq}]
+    live = [ev({"type": "session.state", "harness": "claude-code", "mode": "ui", "status": "working", "model": "opus", "cwd": "/work/alpha"})]
+    for n in range(1000, 1200):
+        live.append(ev({"type": "block.start", "messageId": f"m{n}", "blockIndex": 0, "kind": "text"}))
+        live += [ev({"type": "turn.delta", "messageId": f"m{n}", "kind": "text", "delta": words(n + i, 4) + ("\n\n" if i % 12 == 11 else " "), "blockIndex": 0}) for i in range(60)]
+        live.append(ev({"type": "block.stop", "messageId": f"m{n}", "blockIndex": 0}))
+    dump = lambda name, rows: write(f"{folder}/{name}", "".join(json.dumps(r) + "\n" for r in rows))
+    return dump("seed.ndjson", seed), dump("live.ndjson", [{"frame": "event", "event": e} for e in live])
+
+
+def transcript_rows():
+    at = lambda n: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 40000 + n * 100))
+    for n in range(300):
+        yield {"type": "user", "timestamp": at(n), "cwd": "/work/alpha", "gitBranch": "retry", "message": {"role": "user", "content": words(n, 14)}}
+        if n % 6 == 0:
+            yield {"type": "assistant", "timestamp": at(n), "message": {"content": [{"type": "tool_use", "id": f"p{n}", "name": "Bash", "input": {"command": f"gh pr create --title \"{words(n, 5)}\" --body x"}}]}}
+            yield {"type": "user", "timestamp": at(n), "message": {"content": [{"type": "tool_result", "tool_use_id": f"p{n}", "content": f"https://github.com/example/alpha/pull/{n + 1}\n"}]}}
+
+
+# ---- reading the app's work --------------------------------------------------------------------
+def main_thread_seconds(pid):
+    """CPU time of the app's main thread so far."""
+    if MAC:  # `ps -M` lists the main thread first; STIME and UTIME are m:ss.cc
+        line = subprocess.run(["ps", "-M", "-p", str(pid)], capture_output=True, text=True).stdout.splitlines()[1]
+        clock = lambda s: sum(float(p) * 60 ** i for i, p in enumerate(reversed(s.split(":"))))
+        return sum(clock(t) for t in re.findall(r"\b\d+:\d\d\.\d\d\b", line)[:2])
+    with open(f"/proc/{pid}/task/{pid}/schedstat") as f:
+        return int(f.read().split()[0]) / 1e9
+
+
+def rows_between(path, keep):
+    try:
+        with open(path) as f:
+            return [r for r in (json.loads(line) for line in f if line.endswith("}\n")) if keep(r)]
+    except FileNotFoundError:
+        return []
+
+
+def percentile(sorted_values, p):
+    return sorted_values[min(len(sorted_values) - 1, int(len(sorted_values) * p))] if sorted_values else None
+
+
+def end(p):
+    """Stops a process the bench started, and waits until it is gone."""
+    if p.poll() is None:
+        p.terminate()
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+
+
+def print_plain(text):
+    """Prints text that holds the app's log, which GitHub Actions must not read as its own
+    commands (`::set-output`, or the older `##[...]` anywhere in a line)."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return print(text)
+    token = secrets.token_hex(16)
+    print(f"::stop-commands::{token}\n{text}\n::{token}::", flush=True)
+
+
+class Bench:
+    def __init__(self, args):
+        self.args = args
+        self.bin = os.path.abspath(args.bin)
+        self.root = tempfile.mkdtemp(prefix="herdr-panel-bench-", dir="/var/tmp")
+        bench.ROOT, bench.SESSION = self.root, "pb" + os.path.basename(self.root)[-6:]
+        self.user = f"{self.root}/user"
+        self.relay_dir = f"{self.user}/.local/state/astrolabe"
+        self.flags = f"{self.root}/flags"
+        self.rows, self.notes, self.procs, self.undo, self.diff_loads = [], [], [], [], []
+        self.app = None
+        self.chat = None
+        self.shots = 0
+
+    # The bench's own environment, with an OS home of its own so mods read fixture state.
+    def env(self):
+        return dict(bench.env(), HOME=self.user, PATH=f"{self.root}/bin:{os.environ['PATH']}", **({"DISPLAY": self.display} if not MAC else {}))
+
+    def do(self, command, **a):
+        return bench.do(self.bin, command, a)
+
+    def flag(self, name, on):
+        path = f"{self.flags}/{name}"
+        if on:
+            open(path, "w").close()
+        elif os.path.exists(path):
+            os.remove(path)
+        return path
+
+    def stream(self, on):
+        """Starts or stops the agent beside the panel, and waits out what the change itself draws
+        (a finished agent's toast stays 3 s)."""
+        was = os.path.exists(f"{self.flags}/stream")
+        self.flag("stream", on)
+        time.sleep(1 if on or not was else 5)
+
+    # ---- setup -------------------------------------------------------------------------------
+    def fixtures(self):
+        for d in (f"{self.root}/bin", f"{self.root}/home/astrolabe", self.relay_dir, self.flags, self.args.out):
+            os.makedirs(d, exist_ok=True)
+        self.doc = write(f"{self.user}/Projects/alpha/plan.md", doc_text())
+        self.repo = f"{self.user}/Projects/beta"
+        repo(self.repo, 150)
+        self.big_repo = f"{self.user}/Projects/gamma"
+        repo(self.big_repo, 1200)
+        self.transcript = f"{self.user}/.claude/projects/-work-alpha/0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718.jsonl"
+        write(self.transcript, "".join(json.dumps(r) + "\n" for r in transcript_rows()))
+        states = ("ready", "in_progress", "in_review")
+        tasks = [{"id": f"WID-{n + 100}", "title": words(n, 8), "state": states[n % 3], "needs_spec": n % 5 == 0} for n in range(60)]
+        write(f"{self.root}/tasks.json", json.dumps({"tasks": tasks}))
+        write(f"{self.root}/bin/tracker", f"#!/bin/sh\ncat '{self.root}/tasks.json'\n")
+        shutil.copy(f"{HERE}/ui-smoke-fixtures/forgectl", f"{self.root}/bin/forgectl")
+        # The Diff pane asks git one question at a time and says nothing until all are answered, so
+        # this notes when each was asked: its rows are measured, not its "Loading…".
+        self.git_log = write(f"{self.root}/git.log", "")
+        write(f"{self.root}/bin/git", f"""#!/bin/sh
+printf '%s\\t%s\\n' "$PWD" "$*" >>'{self.git_log}'
+exec '{shutil.which("git")}' "$@"
+""")
+        for name in ("tracker", "forgectl", "git"):
+            os.chmod(f"{self.root}/bin/{name}", 0o755)
+        write(f"{self.root}/home/astrolabe/queue.json", '{"tracker":"Tracker","list":["tracker"]}\n')
+        write(f"{self.root}/home/shared.json", json.dumps({"frame.welcomed": "panel-bench", "layout": "astrolabe"}))
+        write(f"{self.root}/home/settings.json", json.dumps({"appearance": "dark"}))
+        # The relay's own state fixture, with nothing waiting: a toast or a badge would draw too.
+        state = f"{self.relay_dir}/state.json"
+        sh(sys.executable, f"{HERE}/ui-smoke-fixtures/state.py", state, f"{REPO}/astrolabe/tests/fixtures/state-sessions.json")
+        with open(state) as f:
+            self.state = dict(json.load(f), needsYou=[], forms=[], pendingCount=0)
+        write(state, json.dumps(self.state, indent=1))
+        write(f"{self.relay_dir}/events.jsonl", "")
+
+    def start_chat(self):
+        """The Chat pane reads the relay under the account's own home, never $HOME, so its stand-in
+        only runs on a throwaway CI machine; on a person's Mac, name a real session instead."""
+        if self.args.chat_session:
+            self.chat = self.args.chat_session
+            return
+        if os.environ.get("GITHUB_ACTIONS") != "true":
+            self.notes.append("Chat was skipped: it reads the real relay. Pass --chat-session <id> with --bin set to the installed Astrolabe to measure it.")
+            return
+        import pwd
+        home = pwd.getpwuid(os.getuid()).pw_dir
+        relay, sock = f"{home}/.local/bin/astrolabe-relay", f"{home}/.local/state/astrolabe/session.sock"
+        if os.path.lexists(relay) or os.path.lexists(sock):
+            sys.exit(f"panel-bench: {relay} or {sock} is already there")
+        for path in (relay, sock):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.undo += [relay, sock]
+        sh("cc", "-O2", "-o", relay, f"{FIXTURES}/relay-stand-in.c")
+        seed, live = chat_files(self.root)
+        self.procs.append(subprocess.Popen([relay, sock, seed, live, f"{self.flags}/chat", str(CHAT_RATE)]))
+        self.chat = CHAT
+
+    def start_display(self):
+        if MAC:
+            self.scroller = f"{self.root}/mac-scroll"
+            sh("cc", "-O2", "-Wno-deprecated-declarations", "-o", self.scroller, f"{FIXTURES}/mac-scroll.c", "-framework", "ApplicationServices")
+            self.procs.append(subprocess.Popen(["caffeinate", "-d"]))
+            return
+        log = f"{self.root}/weston.log"
+        self.procs.append(subprocess.Popen(
+            ["weston", "--backend=headless", "--xwayland", f"--socket={bench.SESSION}", "--width=1400", "--height=900", f"--log={log}"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        for _ in range(100):
+            found = re.search(r"xserver listening on display (:\d+)", open(log).read()) if os.path.exists(log) else None
+            if found:
+                self.display = found[1]
+                return
+            time.sleep(0.1)
+        sys.exit(f"panel-bench: the display did not start; see {log}")
+
+    def start_app(self):
+        core = subprocess.run(["hc", "server", "start"], env=self.env(), capture_output=True, text=True)
+        if core.returncode:
+            sys.exit(f"panel-bench: core startup failed: {core.stdout}{core.stderr}")
+        self.log = open(f"{self.root}/app.log", "w")
+        self.app = subprocess.Popen([self.bin], env=self.env(), stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log)
+        for _ in range(150):
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                if subprocess.run([self.bin, "status"], env=self.env(), capture_output=True, timeout=2).returncode == 0:
+                    return
+            time.sleep(0.2)
+        sys.exit(f"panel-bench: the app didn't come up; see {self.args.out}/app.log")
+
+    def agents(self):
+        agent = [sys.executable, "-u", f"{FIXTURES}/agent.py"]
+        self.agent = agent
+        for n in range(AGENTS):
+            argv = agent + ["quiet", str(n)]
+            if n % 6 == 0:
+                self.do("space.new", name=f"project {n // 6 + 1}", folder=os.path.dirname(self.doc), argv=argv)
+            else:
+                self.do("tab.new", name=words(n, 4), argv=argv)
+        self.do("space.new", name="bench", folder=self.repo, argv=agent + ["transcript", self.transcript])
+        for _ in range(50):
+            if os.path.exists(f"{self.transcript}.terminal"):
+                break
+            time.sleep(0.2)
+        else:
+            sys.exit("panel-bench: the transcript stand-in never labeled its terminal")
+        with open(f"{self.transcript}.terminal") as f:
+            self.transcript_terminal = f.read()
+        self.do("tab.new", name="streams", argv=agent + ["stream", f"{self.flags}/stream", "7"])
+        time.sleep(3)
+
+    # ---- one measurement -----------------------------------------------------------------------
+    def measure(self, seconds):
+        pid = self.app.pid
+        start, cpu, main = time.time(), bench.cpu_seconds(pid), main_thread_seconds(pid)
+        time.sleep(seconds)
+        end, cpu2, main2 = time.time(), bench.cpu_seconds(pid), main_thread_seconds(pid)
+        took = end - start
+        time.sleep(1.1)  # the last totals and frames reach their files
+        totals = rows_between(f"{self.root}/frames.jsonl", lambda r: start < r["t"] <= end)
+        per_second = lambda k: round(statistics.fmean(r[k] for r in totals), 1) if totals else None
+        # Totals come a second at a time and the app's lines a quarter second, so both windows are
+        # those lines' own; frames carry their own times.
+        lines = rows_between(f"{self.root}/frames.jsonl.panels", lambda r: start <= r["t"] / 1000 <= end + 0.5)
+        inside = [f for r in lines for f in r["frames"] if start <= f[0] / 1e6 <= end]
+        frames = sorted(us / 1000 for _, us, _ in inside)
+        scripted = sorted(us / 1000 for _, us, script in inside if script > 0)
+        mods = {}
+        for name, (count, us, longest) in (kv for r in lines if r["t"] / 1000 <= end for kv in r["mods"].items()):
+            had = mods.setdefault(name, {"renders": 0, "ms": 0, "longest_ms": 0})
+            had["renders"] += count
+            had["ms"] = round(had["ms"] + us / 1000, 2)
+            had["longest_ms"] = max(had["longest_ms"], us / 1000)
+        return {
+            "main_ms_per_s": round(1000 * (main2 - main) / took, 1),
+            "app_cpu_pct": round(100 * (cpu2 - cpu) / took, 1),
+            "frames_per_s": round(len(frames) / took, 1),
+            "frame_p50_ms": percentile(frames, 0.5), "frame_p95_ms": percentile(frames, 0.95), "frame_max_ms": frames[-1] if frames else None,
+            "over_8ms_pct": round(100 * sum(f > 8.3 for f in frames) / len(frames), 1) if frames else None,
+            "over_16ms_pct": round(100 * sum(f > 16.6 for f in frames) / len(frames), 1) if frames else None,
+            "script_frames": len(scripted), "script_frame_p50_ms": percentile(scripted, 0.5), "script_frame_max_ms": scripted[-1] if scripted else None,
+            "mods": mods,
+            "folder_batches": sum(r["folder_batches"] for r in lines), "folder_paths": sum(r["folder_paths"] for r in lines),
+            **{f"{k}_per_s": per_second(k) for k in ("scripts", "script_ms", "materialize", "materialize_ms", "window", "terminal", "grid", "rows")},
+        }
+
+    @contextlib.contextmanager
+    def scrolling(self, panel, seconds):
+        """Wheel events over the panel for the whole measurement; ends scrolled down."""
+        x, y = (120, 0.5) if panel == "sidebar" else (0.8, 0.6)
+        turns = int((seconds + 2) // 2) + 1
+        turns += turns % 2 == 0
+        if MAC:
+            cmd = [self.scroller, str(self.app.pid), str(x), str(y), str(turns * 2), "60", "-24" if panel in UP_FIRST else "24"]  # an even hand on a trackpad: 1,440 px a second
+        else:
+            cmd = ["uv", "run", "-q", "--with", "python-xlib==0.33", "--with", "six==1.17.0", "python", f"{FIXTURES}/x-scroll.py", str(x), str(y), str(turns * 2), "-30" if panel in UP_FIRST else "30"]
+        p = subprocess.Popen(cmd, env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        ready = p.stdout.readline()
+        if not ready.startswith("ready"):
+            p.wait()
+            raise RuntimeError(p.stderr.read().strip() or f"no wheel events (exit {p.returncode})")
+        self.window = ready.split()[3:]
+        time.sleep(0.5)
+        sent = {}
+        try:
+            yield sent
+        finally:
+            done = p.communicate()[0].split()  # "sent <events> <seconds>"
+            if len(done) >= 3 and float(done[2]) > 0:
+                sent["wheel_per_s"] = round(int(done[1]) / float(done[2]), 1)
+            else:  # raised here, it would hide the measurement's own error
+                self.notes.append(f"{panel}: the wheel events stopped early (exit {p.returncode}), so its scroll numbers may be low")
+
+    @contextlib.contextmanager
+    def live(self, panel):
+        """The panel's own content grows."""
+        if panel == "chat":
+            self.flag("chat", True)
+            time.sleep(1)
+            try:
+                yield
+            finally:
+                self.flag("chat", False)
+            return
+        path, line, every = (self.doc, "\n\nAnother line of the plan: " + words(3) + ".", 1) if panel == "doc" else (
+            self.transcript, json.dumps({"type": "assistant", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "message": {"content": [{"type": "text", "text": words(5)}]}}) + "\n", 0.5)
+        p = subprocess.Popen([sys.executable, "-c", "import sys,time\nwhile True:\n    open(sys.argv[1],'a').write(sys.argv[2]); time.sleep(float(sys.argv[3]))", path, line, str(every)])
+        time.sleep(1)
+        try:
+            yield
+        finally:
+            p.terminate()
+            p.wait()
+
+    def shot(self, name):
+        self.shots += 1
+        out = subprocess.run([self.bin, "shot", f"{self.args.out}/{self.shots:02}-{name}.png"], env=self.env(), capture_output=True, text=True)
+        if out.returncode:
+            self.notes.append(f"shot {name} failed: {(out.stdout + out.stderr).strip()[:200]}")
+
+    # ---- the panels ------------------------------------------------------------------------------
+    def open(self, panel):
+        split = lambda mod, **props: self.do("pane.split", direction="right", mod=mod, props=dict(bare=True, folder=self.repo, **props))
+        if panel == "no-chrome":
+            self.do("layout.switch", name="terminals")
+        elif panel == "terminal":
+            self.do("pane.split", direction="right", argv=self.agent + ["history", "5000"])
+        elif panel == "chat":
+            split("astrolabe-session", session=self.chat)
+        elif panel == "doc":
+            split("astrolabe-doc", file=self.doc)
+        elif panel == "diff":
+            asked = self.git_asked()
+            split("astrolabe-diff")
+            self.diff_loaded(asked)
+        elif panel == "timeline":
+            split("astrolabe-timeline", agent=self.transcript_terminal)
+        elif panel == "queue":
+            split("astrolabe-queue")
+        elif panel == "cost":
+            split("astrolabe-cost", view="pane")
+
+    def log_size(self):
+        return os.path.getsize(f"{self.root}/app.log")
+
+    def complaints(self, since):
+        """The app's own errors since then, each once: a panel that can't draw is fast for nothing."""
+        with open(f"{self.root}/app.log", errors="replace") as f:
+            f.seek(since)
+            lines = [re.sub(r"\x1b\[[0-9;]*m", "", line).split(" ERROR ", 1) for line in f if "ERROR" in line]
+        return list(dict.fromkeys(re.sub(r"\s+", " ", x[-1]).strip()[:260] for x in lines))[:3]
+
+    def git_asked(self):
+        with open(self.git_log) as f:
+            return len(f.read().splitlines())
+
+    def diff_loaded(self, asked_before):
+        """Waits for the open file's own diff, the last thing the Diff pane asks git for, and keeps
+        when each call was seen."""
+        began, calls = time.time(), []
+        while time.time() - began < 90:
+            with open(self.git_log) as f:
+                new = f.read().splitlines()[asked_before + len(calls):]
+            calls += [[round(time.time() - began, 2), line] for line in new]
+            if any(line.endswith("-- api/a-client.js") for line in new):
+                self.diff_loads.append(calls)
+                answered = time.time()
+                time.sleep(3)
+                return answered
+            time.sleep(0.05)
+        self.notes.append(f"diff: still loading after 90 s, {len(calls)} git calls; the last was: {calls[-1][1] if calls else 'none'}")
+
+    def close(self, panel):
+        if panel == "no-chrome":
+            self.do("layout.switch", name="astrolabe")
+        elif panel not in ("none", "sidebar"):
+            self.do("pane.close")
+
+    def panel(self, panel, repeat):
+        if panel == "chat" and not self.chat:
+            return
+        kind, what, phases = PANELS[panel]
+        log = self.log_size()
+        self.open(panel)
+        time.sleep(4)
+        if repeat == 0:
+            self.shot(panel)
+        for phase in phases:
+            if phase == "live" and panel == "chat" and self.args.chat_session:
+                continue
+            self.stream(phase in ("stream", "both"))
+            error, sent = None, {}
+            with contextlib.ExitStack() as stack:
+                try:
+                    if phase in ("scroll", "both"):
+                        sent = stack.enter_context(self.scrolling(panel, self.args.seconds))
+                    if phase == "live":
+                        stack.enter_context(self.live(panel))
+                except RuntimeError as e:
+                    error = str(e)
+                m = {} if error else self.measure(self.args.seconds)
+            if error:
+                note = f"{panel} {phase}: {error}"
+                self.notes.append(note)
+                print_plain(note)
+                continue
+            if phase == "scroll" and repeat == 0:
+                time.sleep(0.5)
+                self.shot(f"{panel}-scrolled")
+            self.rows.append({"panel": panel, "phase": phase, "repeat": repeat, **sent, **m})
+            print(f"{panel:10} {phase:7} #{repeat + 1}  main {m['main_ms_per_s']:7} ms/s  frames {m['frames_per_s']:5}/s  p50 {m['frame_p50_ms']}  p95 {m['frame_p95_ms']}  max {m['frame_max_ms']}  scripts {m['scripts_per_s']}/s", flush=True)
+        self.stream(False)
+        self.close(panel)
+        time.sleep(1)
+        errors = json.loads(subprocess.run([self.bin, "status"], env=self.env(), capture_output=True, text=True).stdout or "{}").get("errors")
+        for said in [f"the app reports {e}"[:300] for e in errors or []] + [f"the app logged: {c}" for c in self.complaints(log)]:
+            if f"{panel}: {said}" not in self.notes:
+                self.notes.append(f"{panel}: {said}")
+
+    def big_diff(self):
+        """Does a 1,200-line file (1,800 lines of diff) show at all? The pane's script gets 500 ms
+        at a time, and one that runs over is stopped without a word to the pane."""
+        asked, log = self.git_asked(), self.log_size()
+        self.do("pane.split", direction="right", mod="astrolabe-diff", props={"bare": True, "folder": self.big_repo})
+        answered = self.diff_loaded(asked)
+        if not answered:
+            self.do("pane.close")
+            return None
+        self.diff_loads.pop()
+        time.sleep(7)
+        self.shot("diff-big")
+        self.do("pane.close")
+        time.sleep(1)
+        # The pane says nothing when its script is stopped or a row throws; only the app's log does.
+        said = self.complaints(log)
+        return {"drew": not said, "app_log": said}
+
+    # ---- the relay's events ------------------------------------------------------------------------
+    def relay_events(self):
+        """The background Needs you copy watches the relay's whole state folder. What does a write
+        there cost the app: a line in events.jsonl (one per streamed token), or a new state.json?"""
+        cases = [("quiet", None, 0), ("events.jsonl", "events", 5), ("events.jsonl", "events", 50), ("state.json, same content", "same", 5), ("state.json, a session changes", "changed", 1), ("state.json, a session changes", "changed", 5)]
+        state = f"{self.relay_dir}/state.json"
+        script = f"{self.root}/relay-writes.py"
+        write(script, """import json, os, sys, time
+kind, rate, folder = sys.argv[1], float(sys.argv[2]), sys.argv[3]
+state = json.load(open(folder + "/state.json"))
+row = next(iter(state["sessions"].values()))
+row["live"] = True
+n, start = 0, time.time()
+while True:
+    n += 1
+    if kind == "events":
+        with open(folder + "/events.jsonl", "a") as f:
+            f.write(json.dumps({"seq": n, "tsMs": int(time.time() * 1000), "event": {"type": "turn.delta", "delta": "one more word"}}) + "\\n")
+    else:
+        if kind == "changed":
+            row["state"] = ("working", "idle")[n % 2]
+        with open(folder + "/state.json.tmp", "w") as f:
+            json.dump(state, f)
+        os.replace(folder + "/state.json.tmp", folder + "/state.json")
+    time.sleep(max(0, start + n / rate - time.time()))
+""")
+        out = []
+        for what, kind, rate in cases:
+            write(state, json.dumps(self.state, indent=1))
+            p = subprocess.Popen([sys.executable, script, kind, str(rate), self.relay_dir]) if kind else None
+            try:
+                time.sleep(2)
+                m = self.measure(self.args.seconds)
+            finally:
+                if p:
+                    end(p)
+            took = self.args.seconds
+            row = {"write": what, "writes_per_s": rate, "wakes_per_s": round(m["folder_batches"] / took, 1), "paths_per_s": round(m["folder_paths"] / took, 1), **m}
+            if kind and out:
+                row["added_main_us_per_write"] = round(1000 * (m["main_ms_per_s"] - out[0]["main_ms_per_s"]) / rate)
+            out.append(row)
+            print(f"relay: {what} at {rate}/s: wakes {row['wakes_per_s']}/s, main {m['main_ms_per_s']} ms/s, scripts {m['scripts_per_s']}/s, frames {m['frames_per_s']}/s", flush=True)
+        return out
+
+    def stop(self):
+        for name, kept in (("app.log", "app.log"), ("weston.log", "weston.log"), ("frames.jsonl", "totals.jsonl"), ("frames.jsonl.panels", "frames.jsonl")):
+            with contextlib.suppress(OSError):
+                shutil.copy(f"{self.root}/{name}", f"{self.args.out}/{kept}")
+        if self.app:
+            end(self.app)
+            bench.end_terminals()
+            subprocess.run(["hc", "server", "stop"], env=bench.env(), capture_output=True)
+        for p in self.procs:
+            end(p)
+        for path in self.undo:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(path)
+        shutil.rmtree(self.root, ignore_errors=True)  # mkdtemp's own folder; the logs worth keeping are in --out
+
+
+# ---- the summary ------------------------------------------------------------------------------------
+def fmt(v, digits=1):
+    return "–" if v is None else f"{v:.{digits}f}"
+
+
+def summary(result):
+    rows = result["rows"]
+
+    def cell(panel, phase, key):
+        """The median over the repeats, and how far apart they were."""
+        got = [r[key] for r in rows if r["panel"] == panel and r["phase"] == phase and r.get(key) is not None]
+        return (statistics.median(got), max(got) - min(got)) if got else (None, None)
+
+    panels = [p for p in PANELS if any(r["panel"] == p for r in rows)]
+    base = {phase: cell("none", phase, "main_ms_per_s")[0] for phase in ("rest", "stream")}
+    out = [f"### Panel bench: {result['platform']}", "", f"`{result['app']}`, window {result['window']}, {result['seconds']} s a phase, median of {result['repeats']} rounds. A frame is render to end of paint on the main thread, no GPU time.", ""]
+    out += ["| Panel | Drawn by | Rest: main ms/s | Scroll: frames/s (wheel events/s) | Scroll: frame p50 / p95 / max ms | Stream beside: main ms/s | Stream + scroll: frame p50 / p95 / max ms | Its own content live: main ms/s, frame p95 |", "|---|---|---:|---:|---:|---:|---:|---:|"]
+    trio = lambda p, phase: " / ".join(fmt(cell(p, phase, f"frame_{k}_ms")[0]) for k in ("p50", "p95", "max"))
+    for p in panels:
+        live = f"{fmt(cell(p, 'live', 'main_ms_per_s')[0], 0)}, {fmt(cell(p, 'live', 'frame_p95_ms')[0])}" if "live" in PANELS[p][2] else "–"
+        out.append(f"| {p} | {PANELS[p][0]} | {fmt(cell(p, 'rest', 'main_ms_per_s')[0], 0)} | {fmt(cell(p, 'scroll', 'frames_per_s')[0], 0)} ({fmt(cell(p, 'scroll', 'wheel_per_s')[0], 0)}) | {trio(p, 'scroll')} | {fmt(cell(p, 'stream', 'main_ms_per_s')[0], 0)} | {trio(p, 'both')} | {live} |")
+    out += ["", "**Work per second** (redraws, script renders, native rebuilds):", "", "| Panel | Phase | Redraws/s | Script renders/s | Script ms/s | Rebuilds/s | Rebuild ms/s | Main ms/s added over no panel |", "|---|---|---:|---:|---:|---:|---:|---:|"]
+    for p in panels:
+        for phase in PANELS[p][2]:
+            v = {k: cell(p, phase, k)[0] for k in ("frames_per_s", "scripts_per_s", "script_ms_per_s", "materialize_per_s", "materialize_ms_per_s", "main_ms_per_s")}
+            if v["main_ms_per_s"] is None:
+                continue
+            ref = base["stream" if phase in ("stream", "both") else "rest"]
+            out.append(f"| {p} | {phase} | " + " | ".join(fmt(v[k]) for k in list(v)[:5]) + f" | {fmt(v['main_ms_per_s'] - ref, 0) if ref is not None else '–'} |")
+    beside = [r for r in rows if r["panel"] == "none" and r["phase"] == "stream"]
+    if beside and beside[0]["mods"]:
+        time_in = {}
+        for r in beside:
+            for name, m in r["mods"].items():
+                had = time_in.setdefault(name, [0, 0, 0])
+                time_in[name] = [had[0] + m["renders"], had[1] + m["ms"], max(had[2], m["longest_ms"])]
+        secs = result["seconds"] * len(beside)
+        out += ["", "**The layout's own mods while an agent streams** (no panel open):", "", "| Mod | Renders/s | Script ms/s | Longest render ms |", "|---|---:|---:|---:|"]
+        out += [f"| {name} | {n / secs:.1f} | {ms / secs:.1f} | {longest:.1f} |" for name, (n, ms, longest) in sorted(time_in.items(), key=lambda kv: -kv[1][1])]
+        out += ["", f"Frames that ran a mod's script then took {fmt(cell('none', 'stream', 'script_frame_p50_ms')[0])} ms at the median and {fmt(cell('none', 'stream', 'script_frame_max_ms')[0])} ms at most; all frames, {fmt(cell('none', 'stream', 'frame_p50_ms')[0])} ms."]
+    # Lag is felt on a frame that comes late: rank by the slow frames of the hardest phase.
+    real = [p for p in panels if p not in ("no-chrome", "none")]
+    score = {p: max((cell(p, phase, "frame_p95_ms")[0] or 0) for phase in ("scroll", "both", "live")) for p in real}
+    ranked = sorted(real, key=score.get, reverse=True)
+    out += ["", "**Slowest three** (the highest frame p95 of scroll, stream + scroll and live): " + ", ".join(f"{p} {fmt(score[p])} ms" for p in ranked[:3]) + ".", ""]
+    spread = [(cell(p, phase, "frame_p95_ms")[1] or 0) / (cell(p, phase, "frame_p95_ms")[0] or 1) for p in real for phase in ("scroll", "both")]
+    if spread and result["repeats"] > 1:
+        out += [f"Rounds differ by {100 * statistics.median(spread):.0f} % of p95 in the median case, {100 * max(spread):.0f} % at worst.", ""]
+    if result["relay"]:
+        out += ["**What a relay write costs** (no panel open, the background Needs you copy watching the folder):", "", "| Write | Writes/s | Mod wakes/s | Main ms/s | Added main µs per write | Script renders/s | Redraws/s |", "|---|---:|---:|---:|---:|---:|---:|"]
+        out += [f"| {r['write']} | {r['writes_per_s']} | {r['wakes_per_s']} | {r['main_ms_per_s']} | {r.get('added_main_us_per_write', '–')} | {fmt(r['scripts_per_s'])} | {r['frames_per_s']} |" for r in result["relay"]]
+        out.append("")
+    if result.get("diff_loads"):
+        took = [calls[-1][0] for calls in result["diff_loads"]]
+        out += [f"The Diff pane asked git {len(result['diff_loads'][0])} things, one after another, before it drew; the last {' and '.join(fmt(t) for t in took)} s after it opened.", ""]
+    if big := result.get("big_diff"):
+        out += [f"A 1,200-line file {'showed' if big['drew'] else 'never showed'} in the Diff pane" + (f"; the app's log: {' / '.join(big['app_log'])}" if big["app_log"] else "") + ".", ""]
+    out += [f"- {n}" for n in result["notes"]]
+    return "\n".join(out) + "\n"
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Which Astrolabe panels lag (docs/fork/panel-bench.md).")
+    ap.add_argument("--bin", default="target/release/herdr-app", help="the app to measure; its frame times need a build with FORK(panel-bench)")
+    ap.add_argument("--out", default="target/panel-bench", help="where results.json, summary.md and the shots go")
+    ap.add_argument("--seconds", type=float, default=8, help="how long each phase is measured")
+    ap.add_argument("--repeats", type=int, default=2, help="rounds over every panel; every other round goes backwards")
+    ap.add_argument("--only", help="comma-separated panels: " + ", ".join(PANELS))
+    ap.add_argument("--chat-session", help="a real relay session id to open in Chat (read only); --bin must then be the installed Astrolabe")
+    a = ap.parse_args()
+    only = a.only.split(",") if a.only else list(PANELS)
+    if unknown := [p for p in only if p not in PANELS]:
+        ap.error(f"no such panel: {', '.join(unknown)}")
+    if a.seconds < 2 or a.repeats < 1:
+        ap.error("--seconds must be at least 2 and --repeats at least 1")
+    if missing := [t for t in ("hc", "git", "cc") + (() if MAC else ("weston", "uv")) if not shutil.which(t)]:
+        ap.error(f"not on PATH: {', '.join(missing)}")
+    a.out = os.path.abspath(a.out)
+    b = Bench(a)
+    print(f"panel-bench: {b.root}", flush=True)
+    relay, big_diff = [], None
+    try:
+        b.fixtures()
+        b.start_chat()
+        b.start_display()
+        b.start_app()
+        b.agents()
+        for repeat in range(a.repeats):
+            for panel in only if repeat % 2 == 0 else reversed(only):
+                b.panel(panel, repeat)
+        if not a.only:
+            big_diff = b.big_diff()
+            relay = b.relay_events()
+    finally:
+        version = subprocess.run([b.bin, "--version"], capture_output=True, text=True).stdout.strip()
+        result = {"platform": " ".join(os.uname()[i] for i in (0, 2, 4)), "app": version, "window": "x".join(getattr(b, "window", ["?"])), "seconds": a.seconds, "repeats": a.repeats, "rows": b.rows, "relay": relay, "diff_loads": b.diff_loads, "big_diff": big_diff, "notes": b.notes}
+        write(f"{a.out}/results.json", json.dumps(result, indent=1))
+        if b.rows:
+            text = summary(result)
+            write(f"{a.out}/summary.md", text)
+            print_plain(text)
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                print("::group::results.json", flush=True)
+                print_plain(json.dumps(result, separators=(",", ":")))
+                print("::endgroup::", flush=True)
+            else:
+                print(f"results: {a.out}")
+        b.stop()
+    if not b.rows:
+        sys.exit("panel-bench: nothing was measured")
+
+
+if __name__ == "__main__":
+    main()

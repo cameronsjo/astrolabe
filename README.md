@@ -11,17 +11,15 @@ The install commands in upstream's README install upstream's app, not this one.
 
 1. Install upstream's Herdr first. The fork's build switches back to it when you turn the fork off.
 2. Get the fork's build, one of two ways:
-   - **Download it.** Each merge to `master` publishes a signed, notarized build as a `browser-<sha>` prerelease. On a Mac with no checkout, `scripts/fork/bootstrap-download-only` sets up a small agent that verifies and installs the newest one ([details](docs/browser-dev.md#another-mac-download-only)).
+   - **Download it.** Each merge to `master` publishes a signed, notarized build as a `browser-<sha>` prerelease. On a Mac with no checkout, install it once into `~/Applications`; it then updates itself ([details](docs/browser-dev.md#another-mac-no-checkout)).
    - **Build it.** Run `just bootstrap` once: it installs what the build needs (the `vendor/ghostty` submodule, CI's Rust and Zig, `just`) through rustup, mise and Homebrew, and prints the command for anything it can't install. Then run `just browser-build --webkit`, then `bash scripts/browser-daily on` to make it your everyday app ([details](docs/browser-dev.md#as-your-everyday-herdr)).
 3. Switch to the Astrolabe layout with `layout.switch` (`ctrl-shift-l` cycles layouts).
 
-The Astrolabe relay (the background service behind the Chat pane and approvals) lives in [`astrolabe/`](astrolabe/), with its own build steps in its README. Releases don't ship it yet.
+The Astrolabe relay (the background service behind the Chat pane and approvals) lives in [`astrolabe/`](astrolabe/), with its own build steps in its README. The released app carries it and installs it itself.
 
 ## Updates
 
-Today the `daily-update` agent keeps the app current. It checks for a new build, verifies where it came from, and installs it. If the app is open, it waits until the Mac has been idle for 5 minutes, then restarts it (your terminals keep running). `daily-update apply` installs right away ([details](docs/browser-dev.md#keeping-it-current-scriptsforkdaily-update)).
-
-Fork builds are moving to the app's own updater, which downloads in the background and shows a **Restart** prompt. CI already publishes the feed; the app side is not merged yet.
+The app updates itself. It downloads a newer build in the background and shows a **Restart** prompt. The new build goes in when you click it, when you quit the app, or at the next start after a crash, and your terminals keep running ([details](docs/browser-dev.md#keeping-it-current-the-apps-updater), including how to remove the old `daily-update` agent).
 
 ## The Astrolabe layout
 
@@ -120,7 +118,7 @@ Only plain numbers in range count, so a missing or odd value shows a dash, never
 ### Under the hood
 
 - **Background mods.** A mod can run with nothing on screen, which is what the folder, worktree-group, tab-name, project-sort, agent-label and outside-agent features above use.
-- **Release on merge.** Each change merged to `master` is built on GitHub's Mac runners, signed with the fork's Developer ID and notarized, and published as an attested prerelease. A small agent on the Mac checks every 15 minutes, verifies the build came from this repo's workflow, and installs it, never quitting a running app.
+- **Release on merge.** Each change merged to `master` is built on GitHub's Mac runners, signed with the fork's Developer ID and notarized, and published as an attested prerelease. CI checks the attestation and that the commit's tests passed before it points the app's update feed at the build. The app downloads it, checks its sha256, signature and notarization, and swaps it in when you click **Restart**, when you quit the app, or at the next start after a crash.
 - **Weekly upstream sync.** A scheduled Claude session reviews upstream's new code for supply-chain risk before running any of it, then merges it in. A clean sync merges itself once tests pass. One with conflicts or a workflow change waits for a person, and a security concern stops the sync and opens an issue. [How it works](docs/fork/weekly-sync.md).
 - **Extra CI** for what upstream's doesn't test: the WebKit browser build on macOS and the fork's own mods.
 

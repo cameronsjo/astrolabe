@@ -10,7 +10,7 @@
 # the directory holding cargo when cargo is not on it (~/.cargo/bin, or
 # Homebrew's keg-only rustup), RUSTUP_TOOLCHAIN is CI's Rust when rustup has
 # it and nothing set it already, and ZIG is a Zig of CI's version. Bash 3.2
-# safe: daily-update's launchd agent can run the bundle under /bin/bash.
+# safe: macOS's /bin/bash can run the bundle.
 
 herdr_repo_root() { (cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd); }
 

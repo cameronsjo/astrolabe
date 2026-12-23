@@ -23,7 +23,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{Div, Entity, Stateful, Window};
+use gpui::{Div, Entity, InteractiveElement as _, Stateful, Window};
 use ropey::Rope;
 
 use super::decorations::DecorationCollections;
@@ -164,6 +164,12 @@ pub trait InputExtras: Default + 'static {
     /// What this mode can offer its context menu: go-to-definition, code actions.
     fn context_menu_capabilities(&self) -> (bool, bool) {
         (false, false)
+    }
+
+    // FORK(spellcheck): misspelled UTF-8 byte ranges to underline separately
+    // from code-editor LSP diagnostics.
+    fn spellcheck_ranges(&self) -> &[std::ops::Range<usize>] {
+        &[]
     }
 }
 
@@ -373,6 +379,16 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
     ) -> Stateful<Div> {
         element
     }
+
+    // FORK(spellcheck): populate mode-specific items (such as spelling
+    // suggestions and Learn Spelling) at the top of the right-click menu.
+    fn populate_context_menu(
+        _state: &mut InputBaseState<Self>,
+        _offset: usize,
+        menu: super::NativeMenu,
+    ) -> super::NativeMenu {
+        menu
+    }
 }
 
 impl InputModeKind for InputMode {
@@ -392,6 +408,8 @@ impl InputModeKind for TextareaMode {
 
     fn reset_annotations(state: &mut InputBaseState<Self>) {
         state.extras.decorations.clear();
+        // FORK(spellcheck): drop stale misspelled ranges on wholesale text replacement.
+        state.extras.spellcheck.clear_ranges();
     }
 
     fn adjust_annotations(
@@ -400,6 +418,38 @@ impl InputModeKind for TextareaMode {
         new_len: usize,
     ) {
         state.extras.adjust_for_edit(range, new_len);
+        // FORK(spellcheck): keep misspelled ranges aligned while debounced recheck runs.
+        state.extras.spellcheck.adjust_for_edit(range, new_len);
+    }
+
+    // FORK(spellcheck): schedule debounced spell checking after text edits.
+    fn refresh_language_features(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        state.schedule_spellcheck(window, cx);
+    }
+
+    // FORK(spellcheck): handle spelling suggestion and Learn Spelling menu actions.
+    fn register_actions(
+        element: Stateful<Div>,
+        entity: &Entity<InputBaseState<Self>>,
+        window: &mut Window,
+    ) -> Stateful<Div> {
+        element
+            .on_action(window.listener_for(entity, InputBaseState::on_action_replace_range))
+            .on_action(window.listener_for(entity, InputBaseState::on_action_learn_spelling))
+    }
+
+    // FORK(spellcheck): populate up to 5 guesses, Learn Spelling, separator,
+    // and Cut/Copy/Paste when right-clicking over a misspelled range.
+    fn populate_context_menu(
+        state: &mut InputBaseState<Self>,
+        offset: usize,
+        menu: super::NativeMenu,
+    ) -> super::NativeMenu {
+        state.populate_spellcheck_context_menu(offset, menu)
     }
 }
 
@@ -408,6 +458,8 @@ impl InputModeKind for TextareaMode {
 #[derive(Default)]
 pub struct TextareaExtras {
     pub(crate) decorations: Vec<TextDecoration>,
+    // FORK(spellcheck): per-textarea spell-checking state, separate from LSP diagnostics.
+    pub(crate) spellcheck: super::base::spellcheck::SpellcheckState,
 }
 
 impl InputExtras for TextareaExtras {
@@ -417,6 +469,10 @@ impl InputExtras for TextareaExtras {
         } else {
             vec![&self.decorations[..]]
         }
+    }
+
+    fn spellcheck_ranges(&self) -> &[std::ops::Range<usize>] {
+        self.spellcheck.misspelled_ranges()
     }
 }
 // `EditorMode`'s implementation lives with the editor code, next to the

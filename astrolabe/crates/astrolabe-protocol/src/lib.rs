@@ -143,6 +143,10 @@ pub enum ResolvedBy {
     WriteFailed,
     /// The egress requester closed its connection before an answer; recorded as deny.
     RequesterGone,
+    /// The operator answered and the writer had started the frame, but no write outcome
+    /// came within the relay's claimed-write limit. The harness may or may not have read it;
+    /// the operator's decision is recorded.
+    DeliveryUnknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -882,6 +886,8 @@ pub enum ErrorCode {
     InTerminal,
     /// The agent never got the answer (recorded as a deny).
     NotDelivered,
+    /// The answer may or may not have reached the agent (its write never finished).
+    DeliveryUnknown,
     /// A Deny reason the relay refuses (too long, odd characters).
     BadReason,
     /// The relay is shutting down.
@@ -901,11 +907,12 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 12] = [
+    pub const ALL: [ErrorCode; 13] = [
         ErrorCode::StaleCard,
         ErrorCode::Gone,
         ErrorCode::InTerminal,
         ErrorCode::NotDelivered,
+        ErrorCode::DeliveryUnknown,
         ErrorCode::BadReason,
         ErrorCode::Stopping,
         ErrorCode::StartRefused,
@@ -923,6 +930,7 @@ impl ErrorCode {
             ErrorCode::Gone => "gone",
             ErrorCode::InTerminal => "in_terminal",
             ErrorCode::NotDelivered => "not_delivered",
+            ErrorCode::DeliveryUnknown => "delivery_unknown",
             ErrorCode::BadReason => "bad_reason",
             ErrorCode::Stopping => "stopping",
             ErrorCode::StartRefused => "start_refused",
@@ -943,6 +951,9 @@ impl ErrorCode {
                 "Answer in the terminal, or hand the session back to the app."
             }
             ErrorCode::NotDelivered => "Ask the agent to try again.",
+            ErrorCode::DeliveryUnknown => {
+                "Check what the agent did before asking again: it may already have the answer."
+            }
             ErrorCode::BadReason => {
                 "Shorten the reason or remove special characters, then deny again."
             }
@@ -1777,6 +1788,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(ResolvedBy::RequesterGone).unwrap(),
             "requester_gone"
+        );
+        assert_eq!(
+            serde_json::to_value(ResolvedBy::DeliveryUnknown).unwrap(),
+            "delivery_unknown"
         );
         assert_eq!(
             snap.sessions["pi-3c4d5e6f"].network.unknown_reason,

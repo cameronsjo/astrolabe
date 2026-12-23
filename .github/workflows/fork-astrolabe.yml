@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  # Master: one group per commit, so daily-update finds a finished relay run.
+  # Master: one group per commit, so app-latest finds a finished relay run.
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 

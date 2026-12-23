@@ -347,6 +347,10 @@ declare module "gpui-kit" {
 
     /** `App::read_from_clipboard`. `undefined` when it holds no text. */
     read_from_clipboard(): string | undefined;
+    /** External file paths currently on the clipboard, converted like `on_drop`. Empty when none. */
+    read_clipboard_files(): string[];
+    /** The first image currently on the clipboard, or `undefined` when it holds no image or exceeds the 32 MiB limit. */
+    read_clipboard_image(): { format: "png" | "jpeg" | "gif" | "webp" | "svg" | "tiff" | "bmp" | "ico" | "pnm"; bytes: Uint8Array } | undefined;
     /** `App::write_to_clipboard`. */
     write_to_clipboard(text: string): void;
 
@@ -810,6 +814,12 @@ declare module "gpui-kit" {
      * for any button.
      */
     on_mouse_down_out<Self extends Element>(this: Self, handler: (event: MouseButtonEvent, cx: Context) => void): Self;
+    /**
+     * GPUI `InteractiveElement::occlude`: blocks pointer hit-testing from
+     * reaching elements drawn behind this one (for example, a drag strip or
+     * overlay sitting above clickable rows).
+     */
+    occlude<Self extends Element>(this: Self): Self;
     /**
      * Makes a plain layout element a native file/folder drag source. Paths are
      * absolute on `on` (a host-owned machine name); omitted/null means local.
@@ -21163,8 +21173,13 @@ declare module "gpui-base" {
    * - `visible(value)` is whether the panel is drawn at all, not the
    *   `visibility` style. A hidden panel keeps its place in the group, so its
    *   siblings' sizes are undisturbed while it is away. Default `true`.
+   * - `fixed(fixed?)` keeps this panel's size when the group's container
+   *   resizes (defaulting omitted arg to `true`). Requires `size(pixels)`.
    */
-  export function resizable_panel(): NativeElement;
+  export interface ResizablePanelElement extends NativeElement {
+    fixed(fixed?: boolean): this;
+  }
+  export function resizable_panel(): ResizablePanelElement;
 
   /**
    * A region whose `content` is materialized and rendered only while `open` is
@@ -21503,6 +21518,12 @@ declare module "gpui-base" {
     value(): string;
     /** Plain text, or a content snapshot to restore its tokens as well. */
     set_value(next: string | InputContent): void;
+    /** The current placeholder text. */
+    placeholder(): string;
+    /** Updates the placeholder text without disturbing text, selection, undo history, or focus. */
+    set_placeholder(placeholder: string): void;
+    /** Runs before paste insertion or `paste_other`; returning `true` cancels default paste handling. */
+    on_paste(handler: (cx: Context) => boolean | void): boolean;
     /** `change`, `submit`, `focus`, `blur`, or `paste_other`: a paste found no text (an image, say). */
     on(event: "change" | "submit" | "focus" | "blur" | "paste_other", handler: (event: InputEvent, cx: Context) => void): boolean;
     /**
@@ -21580,6 +21601,12 @@ declare module "gpui-base" {
     value(): string;
     /** Plain text, or a content snapshot to restore its tokens as well. */
     set_value(next: string | InputContent): void;
+    /** The current placeholder text. */
+    placeholder(): string;
+    /** Updates the placeholder text without disturbing text, selection, undo history, or focus. */
+    set_placeholder(placeholder: string): void;
+    /** Runs before paste insertion or `paste_other`; returning `true` cancels default paste handling. */
+    on_paste(handler: (cx: Context) => boolean | void): boolean;
     /** `change`, `submit`, `focus`, `blur`, or `paste_other`: a paste found no text (an image, say). */
     on(event: "change" | "submit" | "focus" | "blur" | "paste_other", handler: (event: InputEvent, cx: Context) => void): boolean;
     /** Shows this many rows. */
@@ -21588,6 +21615,10 @@ declare module "gpui-base" {
     set_auto_grow(min_rows: number, max_rows: number): void;
     /** Wraps long lines instead of scrolling sideways. Default is on. */
     set_soft_wrap(wrap: boolean): void;
+    /** Whether native spell checking is enabled. Default is on. */
+    spellcheck(): boolean;
+    /** Enables or disables native spell checking; turning it off clears underlines immediately. */
+    set_spellcheck(enabled: boolean): void;
     /** Moves the keyboard onto the textarea. */
     focus(): void;
     /**
@@ -21600,7 +21631,7 @@ declare module "gpui-base" {
   }
 
   export const TextareaState: {
-    new: (options?: { placeholder?: string; value?: string; rows?: number }) => TextareaState;
+    new: (options?: { placeholder?: string; value?: string; rows?: number; spellcheck?: boolean }) => TextareaState;
   };
 
   /** The frame around retained multi-line text state. */

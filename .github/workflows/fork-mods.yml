@@ -108,8 +108,8 @@ jobs:
     # reports one "fork-mods" check instead, which left such PRs blocked.
     if: ${{ !cancelled() }}
     # Windows too: open-folder's Windows paths are otherwise only checked on Linux.
-    # macOS too: scripts/fork/daily-update*.test.ts run the updater under /bin/bash
-    # 3.2 there, as launchd does; bash 5 hides the ERR-trap bugs it had.
+    # macOS too: scripts/fork/browser-daily*.test.ts and bootstrap.test.ts run
+    # their scripts under /bin/bash 3.2 there; bash 5 hides what 3.2 gets wrong.
     strategy:
       fail-fast: false
       matrix:

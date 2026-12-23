@@ -150,7 +150,7 @@ pub struct BundledTrio {
 /// Who put the installed trio there, as far as the record says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provenance {
-    /// A release: the app, `stack upgrade`, `stack rollback`, or the old `daily-update`.
+    /// A release: the app, `stack upgrade`, `stack rollback`, or the retired `daily-update`.
     Release,
     /// A local build: `scripts/install.sh`, or a trio the record does not describe.
     Dev,
@@ -165,7 +165,7 @@ pub struct InstalledRecord {
     /// The build's git revision as recorded (full or 12 hex), when the line has one.
     pub rev: Option<String>,
     /// The build's commit time, Unix seconds; `None` for a line without `built=` (an older
-    /// line, or `daily-update`'s) or with `built=0`.
+    /// line, or the retired `daily-update`'s) or with `built=0`.
     pub built: Option<u64>,
     pub hashes: Trio,
 }
@@ -318,7 +318,7 @@ pub fn provenance(installed: &Installed) -> Result<Provenance, String> {
 
 /// Whether the bundled trio would replace the installed one with an older build, by
 /// (version, build time) in tuple order. A record without a build time skips only the time
-/// half, and one without a version (a `daily-update` line) skips the check; each skip is
+/// half, and one without a version (a retired `daily-update` line) skips the check; each skip is
 /// named in `log`.
 fn downgrade(
     record: Option<&InstalledRecord>,
@@ -410,7 +410,7 @@ fn hash_field(v: &str) -> Result<Option<String>, String> {
 ///
 /// Three shapes are read:
 /// - this installer's: `<utc> <outcome> actor=<a> version=<v> rev=<r> [built=<unix>] … reason=<text>`;
-/// - `daily-update`'s: `<utc> release rev=<sha> astrolabe-relay=<sha> astrolabe-ctl=<sha> astrolabe-hook=<sha>`
+/// - the retired `daily-update`'s, still on existing Macs: `<utc> release rev=<sha> astrolabe-relay=<sha> astrolabe-ctl=<sha> astrolabe-hook=<sha>`
 ///   (a release install, version unknown);
 /// - the old `scripts/install.sh`'s: `<utc> install|rollback rev=<sha> astrolabe-relay=<sha> astrolabe-ctl=<sha> [launchd=1 plist=<sha>]`
 ///   (a dev build).
@@ -1756,6 +1756,14 @@ pub fn record_for_trio(text: &str, hashes: &Trio) -> Option<InstalledRecord> {
         .rev()
         .filter_map(|l| parse_record_line(l).ok().flatten())
         .find(|r| &r.hashes == hashes)
+}
+
+/// The line `astrolabe-ctl stack rollback` prints for `outcome`.
+pub fn rollback_line(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Installed => "rollback: rolled back to the previous relay; installs are held until `astrolabe-ctl stack release-hold`".to_string(),
+        other => format!("{}: {}", other.word(), other.reason()),
+    }
 }
 
 /// `astrolabe-ctl stack release-hold`: removes the hold marker.

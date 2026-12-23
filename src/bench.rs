@@ -25,6 +25,7 @@ pub fn frame_end() -> impl gpui::IntoElement {
     gpui::canvas(|_, _, _| {}, |_, _, _, _| {
         if let Some(t) = FRAME_START.lock().unwrap().take() {
             FRAME_US.fetch_add(t.elapsed().as_micros() as u64, Relaxed);
+            crate::fork::panel_bench::frame(t); // FORK(panel-bench): each frame, for percentiles
         }
     })
 }
@@ -62,6 +63,7 @@ pub fn count(c: &AtomicU64) {
 
 pub fn start() {
     let Some(path) = std::env::var_os("HERDR_APP_BENCH") else { return };
+    crate::fork::panel_bench::start(&path); // FORK(panel-bench)
     std::thread::spawn(move || {
         use std::io::Write;
         let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else { return };
