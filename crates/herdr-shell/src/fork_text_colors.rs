@@ -43,11 +43,12 @@ type Highlighter = Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)>
 /// on the UI thread. Ordinary code takes about 4 ms a KB; one long identifier
 /// can take a grammar 300 ms.
 const BUDGET: Duration = Duration::from_millis(400);
-/// A block cut short after this long is not tried again.
-const SLOW: Duration = Duration::from_millis(150);
-/// How much code, in bytes, a color set keeps the runs of. The Doc pane's
-/// longest document fits.
-const KEPT_CODE: usize = 512 * 1024;
+/// A block this short that still takes this long is slow by nature: ordinary
+/// code its size takes half the time. It is not tried again.
+const SLOW: (usize, Duration) = (16 * 1024, Duration::from_millis(150));
+/// How many bytes of code and runs a color set keeps. The Doc pane's longest
+/// document fits.
+const KEPT_BYTES: usize = 16 * 1024 * 1024;
 
 /// How many color sets keep their highlighter: a light and a dark theme for
 /// the few mods that color code, with room to spare.
@@ -154,9 +155,14 @@ impl Runs {
         let runs = highlight_code_block_with(block, styles, Some(started + left));
         let took = started.elapsed();
         LEFT.set(left.saturating_sub(took));
-        if took < left || took >= SLOW {
-            let bytes = key.1.len();
-            if self.bytes + bytes > KEPT_CODE {
+        // Cut short by what came before it: the next parse tries again.
+        let slow = key.1.len() <= SLOW.0 && took >= SLOW.1;
+        if took < left || left == BUDGET || slow {
+            let bytes = key.0.len() + key.1.len() + size_of_val(runs.as_slice());
+            if bytes > KEPT_BYTES {
+                return runs;
+            }
+            if self.bytes + bytes > KEPT_BYTES {
                 *self = Self::default();
             }
             self.bytes += bytes;
@@ -226,9 +232,11 @@ export default class Doc extends View {
                     .expect("instantiate"),
             )
         });
+        LEFT.set(Duration::ZERO);
         gpui::VisualTestContext::from_window(*window, cx)
             .update(|window, cx| window.draw(cx).clear(cx));
         // Only `apply` makes a highlighter, from the colors of the view drawn.
+        assert!(!LEFT.get().is_zero(), "each draw has time of its own");
         let made = HIGHLIGHTERS
             .with_borrow(|kept| kept.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>());
         assert_eq!(made, [vec![("keyword".to_string(), hex(0xabcdef))]]);
@@ -240,6 +248,23 @@ export default class Doc extends View {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
             self.0.clone()
         }
+    }
+
+    #[test]
+    fn a_block_cut_short_by_others_is_finished_the_next_time() {
+        let highlighter = highlighter(vec![("keyword".into(), hex(0x765432))]);
+        let block = CodeBlock::from_code("const a = 1;\n".repeat(3000), Some("js"));
+        let colored = || {
+            let runs = highlighter(&block);
+            runs.iter()
+                .filter(|(_, style)| style.color.is_some())
+                .count()
+        };
+        LEFT.set(Duration::from_millis(2));
+        let cut = colored();
+        LEFT.set(BUDGET);
+        let whole = colored();
+        assert!(cut < whole, "{cut} of {whole}");
     }
 
     /// One long identifier takes the C# grammar a third of a second; without
@@ -270,20 +295,22 @@ export default class Doc extends View {
     #[test]
     fn known_code_stays_under_its_cap() {
         let mut runs = Runs::default();
-        for n in 0..10 {
+        for n in 0..12 {
             LEFT.set(BUDGET);
-            let code = format!("{n}\n{}", "x\n".repeat(60 * 1024 / 2));
+            let code = format!("{n}\n{}", ("1,".repeat(2000) + "\n").repeat(15));
             runs.of(
                 &CodeBlock::from_code(code, Some("json")),
                 &SyntaxStyles::default(),
             );
         }
         LEFT.set(BUDGET);
-        assert!(runs.bytes <= KEPT_CODE);
-        assert_eq!(
-            runs.bytes,
-            runs.known.keys().map(|(_, code)| code.len()).sum::<usize>()
-        );
+        let kept: usize = runs
+            .known
+            .iter()
+            .map(|((lang, code), runs)| lang.len() + code.len() + size_of_val(runs.as_slice()))
+            .sum();
+        assert_eq!(runs.bytes, kept);
+        assert!(kept > 0 && kept <= KEPT_BYTES, "{kept}");
     }
 
     #[test]
