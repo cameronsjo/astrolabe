@@ -31,8 +31,9 @@ const WINK: &str = include_str!("wink.js");
 
 /// The longest paragraph tagged, in bytes; a longer one stays plain.
 const MAX_TEXT: usize = 16 * 1024;
-/// How long one paragraph may take before the tagger gives up on it. The
-/// longest allowed takes under a second on a slow machine.
+/// How long one paragraph may take before the tagger gives up on it. 16 KB of
+/// prose takes about 50 ms; `entry.js` leaves out the long unbroken runs that
+/// would take seconds.
 const MAX_TAGGING: Duration = Duration::from_secs(4);
 /// Starting the tagger, on a slow machine with a debug build.
 const MAX_STARTING: Duration = Duration::from_secs(30);
@@ -43,9 +44,13 @@ const MAX_MEMORY: usize = 256 * 1024 * 1024;
 const IDLE: Duration = Duration::from_secs(300);
 /// How many times the tagger may fail to start before it is left alone.
 const MAX_FAILURES: u32 = 3;
-/// How many paragraphs a generation of the cache holds; there are two. A
-/// document has to fit: every edit parses and measures all of it again.
-const GENERATION: usize = 4096;
+/// How many bytes a generation of the cache holds; there are two. All that one
+/// frame draws has to fit, or it would be tagged again on every frame: a big
+/// table is one block with thousands of paragraphs, and every edit measures the
+/// whole document. The Doc pane's longest document takes well under this.
+const GENERATION: usize = 32 * 1024 * 1024;
+/// What an entry takes beside its text and words, roughly.
+const ENTRY: usize = 160;
 
 /// A kind of word, in the order `scripts/fork/wink/entry.js` numbers them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +136,8 @@ enum Entry {
 #[derive(Default)]
 struct Cache {
     new: HashMap<SharedString, Entry>,
+    /// What `new` holds, in bytes.
+    held: usize,
     old: HashMap<SharedString, Entry>,
 }
 
@@ -145,11 +152,25 @@ impl Cache {
     }
 
     fn put(&mut self, text: SharedString, entry: Entry) {
-        if self.new.len() >= GENERATION && !self.new.contains_key(&text) {
-            self.old = std::mem::take(&mut self.new);
+        let bytes = size(&text, &entry);
+        if let Some((text, entry)) = self.new.remove_entry(&text) {
+            self.held -= size(&text, &entry);
         }
+        if self.held + bytes > GENERATION {
+            self.old = std::mem::take(&mut self.new);
+            self.held = 0;
+        }
+        self.held += bytes;
         self.new.insert(text, entry);
     }
+}
+
+fn size(text: &SharedString, entry: &Entry) -> usize {
+    let words = match entry {
+        Entry::Tagged(tagged) => size_of_val(&**tagged),
+        Entry::Waiting(_) => 0,
+    };
+    ENTRY + text.len() + words
 }
 
 thread_local! {
@@ -189,10 +210,14 @@ pub(crate) fn look_up(text: &SharedString) -> Lookup {
     })
 }
 
-/// Whether drawing asked about `text`.
+/// What drawing knows about `text`: `None` if it never asked, else whether it
+/// has its words.
 #[cfg(test)]
-pub(crate) fn asked(text: &str) -> bool {
-    CACHE.with_borrow_mut(|cache| cache.get(&SharedString::from(text.to_owned())).is_some())
+pub(crate) fn asked(text: &str) -> Option<bool> {
+    CACHE.with_borrow_mut(|cache| {
+        let entry = cache.get(&SharedString::from(text.to_owned()))?;
+        Some(matches!(entry, Entry::Tagged(_)))
+    })
 }
 
 /// Counts the times a waiting paragraph was asked for.
@@ -220,8 +245,8 @@ impl Job {
         (job, Waiting { words, asked, done })
     }
 
-    /// The job to do next, out of `jobs`: the one asked for last. Jobs nobody
-    /// waits for any more are let go.
+    /// The job to do next, out of `jobs`: the one asked for last. Jobs whose
+    /// paragraph has left the cache are let go.
     fn next(jobs: &mut Vec<Job>) -> Option<Job> {
         jobs.retain(|job| job.done.receiver_count() > 0);
         let (at, _) = jobs
@@ -282,16 +307,37 @@ fn queue(text: String) -> Waiting {
     waiting
 }
 
+#[cfg(test)]
+thread_local! {
+    static TAGGER: RefCell<Tagger> = RefCell::default();
+    /// The jobs a test holds back, once it called [`hold`].
+    static HELD: RefCell<Option<Vec<Job>>> = const { RefCell::new(None) };
+}
+
 /// GPUI's test scheduler fails a test that another thread wakes, so tests tag
-/// in place.
+/// in place, or when they say so.
 #[cfg(test)]
 fn queue(text: String) -> Waiting {
-    thread_local! {
-        static TAGGER: RefCell<Tagger> = RefCell::default();
-    }
     let (job, waiting) = Job::new(text);
-    TAGGER.with_borrow_mut(|tagger| job.run(tagger));
+    HELD.with_borrow_mut(|held| match held {
+        Some(held) => held.push(job),
+        None => TAGGER.with_borrow_mut(|tagger| job.run(tagger)),
+    });
     waiting
+}
+
+/// Leaves paragraphs waiting until [`release`].
+#[cfg(test)]
+pub(crate) fn hold() {
+    HELD.set(Some(Vec::new()));
+}
+
+/// Tags the paragraphs held back, and the next ones in place again.
+#[cfg(test)]
+pub(crate) fn release() {
+    for job in HELD.take().into_iter().flatten() {
+        TAGGER.with_borrow_mut(|tagger| job.run(tagger));
+    }
 }
 
 /// The JavaScript runtime with wink loaded, started when first needed.
@@ -472,9 +518,9 @@ mod tests {
 
     #[test]
     fn offsets_survive_emoji_accents_ligatures_and_odd_spaces() {
-        let text = "😀 café  owners\u{a0}write the ﬁnal plan\n\tslowly";
+        let text = "😀 café  owners\u{a0}write the ﬁnal oﬃce plan\n\tslowly";
         let words = words(text);
-        for word in ["owners", "write", "plan", "slowly"] {
+        for word in ["owners", "write", "ﬁnal", "oﬃce", "plan", "slowly"] {
             assert!(
                 words.iter().any(|(got, _)| got == word),
                 "{word}: {words:?}"
@@ -486,6 +532,14 @@ mod tests {
                 .all(|(word, _)| !word.contains(char::is_whitespace)),
             "{words:?}"
         );
+    }
+
+    #[test]
+    fn long_unbroken_runs_are_left_out() {
+        let blob = "aB3/".repeat(3000);
+        let words = words(&format!("The key {blob} opens the door."));
+        let words: Vec<_> = words.iter().map(|(word, _)| word.as_str()).collect();
+        assert_eq!(words, ["key", "opens", "door"]);
     }
 
     #[test]
@@ -528,15 +582,36 @@ mod tests {
         let text = |n: usize| SharedString::from(format!("p{n}"));
         let entry = || Entry::Tagged(Arc::from([]));
         cache.put(text(0), entry());
-        for n in 1..GENERATION * 3 {
-            cache.put(text(n), entry());
+        let words: Tagged = vec![(0..1, Kind::Noun); 4000].into();
+        for n in 1..1500 {
+            cache.put(text(n), Entry::Waiting(Job::new(String::new()).1));
+            cache.put(text(n), Entry::Tagged(words.clone()));
             assert!(
                 cache.get(&text(0)).is_some(),
                 "drawn every frame: kept at {n}"
             );
         }
         assert!(cache.get(&text(1)).is_none());
-        assert!(cache.new.len() <= GENERATION && cache.old.len() <= GENERATION);
+        for part in [&cache.new, &cache.old] {
+            let held: usize = part.iter().map(|(text, entry)| size(text, entry)).sum();
+            assert!(held > 0 && held <= GENERATION, "{held}");
+        }
+        let held: usize = cache
+            .new
+            .iter()
+            .map(|(text, entry)| size(text, entry))
+            .sum();
+        assert_eq!(cache.held, held);
+    }
+
+    #[test]
+    fn a_frame_of_very_many_paragraphs_stays_known() {
+        let mut cache = Cache::default();
+        let text = |n: usize| SharedString::from(format!("p{n}"));
+        for n in 0..20_000 {
+            cache.put(text(n), Entry::Tagged(Arc::from([(0..1, Kind::Noun)])));
+        }
+        assert!((0..20_000).all(|n| cache.get(&text(n)).is_some()));
     }
 
     #[test]

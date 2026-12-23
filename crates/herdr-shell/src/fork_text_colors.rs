@@ -95,7 +95,13 @@ pub(crate) fn materialize<P>(
     DRAWING.set(read(CODE_COLOR, node.ops()));
     let colors: WordColors = read(WORD_COLOR, node.ops())
         .into_iter()
-        .filter_map(|(kind, color)| Some((Kind::parse(&kind)?, color)))
+        .filter_map(|(name, color)| {
+            let kind = Kind::parse(&name);
+            if kind.is_none() {
+                tracing::warn!("{WORD_COLOR} ignored: no kind of word is called {name:?}");
+            }
+            Some((kind?, color))
+        })
         .collect();
     let id = spec.id.clone();
     let view = crate::fork_text_scroll::materialize(draw, runtime, node, spec, parts, cx);
@@ -385,6 +391,7 @@ export default class Doc extends View {
   }
 }
 "##;
+        fork_words::hold();
         cx.update(crate::init);
         let runtime = ShellRuntime::new_isolated().expect("runtime");
         cx.update(|cx| runtime.set_global(cx));
@@ -397,16 +404,25 @@ export default class Doc extends View {
             )
         });
         LEFT.set(Duration::ZERO);
-        gpui::VisualTestContext::from_window(*window, cx)
-            .update(|window, cx| window.draw(cx).clear(cx));
+        let mut context = gpui::VisualTestContext::from_window(*window, cx);
+        context.update(|window, cx| window.draw(cx).clear(cx));
         // Only `apply` makes a highlighter, from the colors of the view drawn.
         assert!(!LEFT.get().is_zero(), "each draw has time of its own");
         let made = HIGHLIGHTERS
             .with_borrow(|kept| kept.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>());
         assert_eq!(made, [vec![("keyword".to_string(), hex(0xabcdef))]]);
-        assert!(fork_words::asked("The fox jumps."), "by its rendered text");
-        assert!(!fork_words::asked("A heading"), "keeps its own look");
-        assert!(!fork_words::asked("const a = 1;"), "is code");
+        let fox = || fork_words::asked("The fox jumps.");
+        assert_eq!(fork_words::asked("A heading"), None, "keeps its own look");
+        assert_eq!(fork_words::asked("const a = 1;"), None, "is code");
+        assert_eq!(fox(), Some(false), "by its rendered text, drawn plain");
+        context.run_until_parked();
+        assert_eq!(fox(), Some(false), "nothing to draw again for yet");
+        fork_words::release();
+        assert_eq!(fox(), Some(false), "only drawing picks the words up");
+        context.run_until_parked();
+        context.executor().advance_clock(BATCH);
+        context.run_until_parked();
+        assert_eq!(fox(), Some(true), "drawn again with its words");
     }
 
     struct Root(gpui::Entity<crate::ScriptView>);

@@ -7284,17 +7284,31 @@ var import_wink_nlp = __toESM(require_wink_nlp());
 var import_wink_eng_lite_web_model = __toESM(require_model());
 var KINDS = { NOUN: 0, PROPN: 0, VERB: 1, AUX: 1, ADJ: 2, ADV: 3, CCONJ: 4, SCONJ: 4 };
 var nlp = (0, import_wink_nlp.default)(import_wink_eng_lite_web_model.default, ["sbd", "pos"]);
+var JOINED = { "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st" };
+function readable(text) {
+  text = text.replace(/\S{49,}/g, (run) => " ".repeat(run.length));
+  if (!/[ﬀ-ﬆ]/.test(text)) return [text, null];
+  let split = "";
+  const at = [];
+  for (let i = 0; i < text.length; i++) {
+    const letters = JOINED[text[i]] ?? text[i];
+    for (let n = 0; n < letters.length; n++) at.push(i);
+    split += letters;
+  }
+  at.push(text.length);
+  return [split, at];
+}
 function tag(text) {
-  const its = nlp.its, out = [];
+  const [read, from] = readable(text), its = nlp.its, out = [];
   let at = 0;
-  nlp.readDoc(text).tokens().each((token) => {
+  nlp.readDoc(read).tokens().each((token) => {
     const word = token.out(its.value);
     let start = at + token.out(its.precedingSpaces).length;
-    if (!text.startsWith(word, start)) start = text.indexOf(word, at);
+    if (!read.startsWith(word, start)) start = read.indexOf(word, at);
     if (start < 0) return;
     at = start + word.length;
     const kind = KINDS[token.out(its.pos)];
-    if (kind !== void 0) out.push(start, at, kind);
+    if (kind !== void 0) out.push(from ? from[start] : start, from ? from[at] : at, kind);
   });
   return out;
 }

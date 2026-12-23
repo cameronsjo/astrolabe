@@ -64,6 +64,7 @@ where
     let Some(spans) = ink(&SharedString::from(text.to_owned())) else {
         return highlights;
     };
+    // In order, like all highlights, so each word needs only the next one.
     let own: Vec<_> = highlights
         .as_ref()
         .iter()
@@ -79,9 +80,9 @@ where
         .filter(|(range, _)| {
             range.start < range.end
                 && text.get(range.clone()).is_some()
-                && !own
-                    .iter()
-                    .any(|own| own.start < range.end && range.start < own.end)
+                && own
+                    .get(own.partition_point(|own| own.end <= range.start))
+                    .is_none_or(|own| range.end <= own.start)
         })
         .map(|(range, style)| (range.clone(), InlineHighlight::from(*style)))
         .collect();
