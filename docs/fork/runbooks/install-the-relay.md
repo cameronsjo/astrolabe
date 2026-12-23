@@ -26,7 +26,7 @@ Otherwise you do not need this page: the published app installs the relay it car
    astrolabe-ctl ps
    ```
 
-   `"sessions":[]` means none: go on. Otherwise stop. **Cameron** finishes or closes each one in Astrolabe. Claude never closes them, and nobody uses `astrolabe-ctl kill` for this.
+   No `"live":true` in it: go on. Rows with `"live":false` are sessions that already ended. If any row says `"live":true`, stop: **Cameron** finishes or closes that session in Astrolabe. Claude never closes one, and nobody uses `astrolabe-ctl kill` for this.
 
 3. **Cameron runs this:** build, install and restart the relay:
 

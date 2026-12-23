@@ -1124,5 +1124,6 @@ Retired 2026-12-22. Astrolabe's own updater updates the app, and the app carries
 Added 2026-12-23. `docs/fork/runbooks/` holds one short page per job that comes up often: build and try the app, install or update it, install the relay, sync from upstream, check a UI change. `CLAUDE.md` § Runbooks says when to open each. Fork-only files; the steps that were in `docs/browser-dev.md` § Build and run moved there. The same change corrected two docs that still called the everyday app `Herdr Browser.app`, and the claim that a local build never updates.
 
 - `sync-paths` protects `docs/fork/runbooks/`, because `CLAUDE.md` tells agents to follow those pages.
-- `scripts/fork/sync-upstream` takes `REVIEWED_UPSTREAM=<commit>` and merges only that commit. The weekly routine and the by-hand page both pass it: the script fetches again and then runs code from the merged tree.
+- `scripts/fork/sync-upstream` takes `REVIEWED_UPSTREAM=<commit>` and merges only that commit; it refuses to merge without one. The weekly routine and the by-hand page both pass it: the script fetches again and then runs code from the merged tree.
+- `astrolabe/scripts/install.sh` refuses to restart the relay only for a session that is running. It also refused for ended ones, which `ps` keeps listing and nothing in the app removes.
 

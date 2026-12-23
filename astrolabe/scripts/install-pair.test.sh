@@ -50,4 +50,26 @@ left="$(find "$T/bin" -name '.astrolabe-*.new.*' -o -name '.astrolabe-*.old.*' |
 if [ "$left" != 0 ]; then echo "FAIL: $left staging files left in the bin dir"; exit 1; fi
 if [ "$got" != "relay r2+ctl c2+hook h2" ]; then echo "FAIL: rollback gave a never-run trio"; exit 1; fi
 if [ "$pair2" != "relay r2+ctl c2+hook h2" ]; then echo "FAIL: a same-build reinstall replaced .prev"; exit 1; fi
+# The live-session guard, with a relay "running": only a running session, or a list the
+# script can't read, refuses. $T/ps is what the installed ctl's `ps` answers.
+printf '#!/bin/sh\nexit 0\n' > "$T/stubs/pgrep"
+printf '#!/bin/sh\n# ctl ps\n[ "$1" = ps ] && exec cat "%s/ps"\necho ok\n' "$T" > "$T/bin/astrolabe-ctl"
+chmod +x "$T/bin/astrolabe-ctl"
+sed '$d' "$SRC" > "$T/guard.sh"   # every function, without the last line's main call
+[ "$(tail -1 "$SRC")" = 'main "$@"' ] || { echo "FAIL: install.sh no longer ends in main; fix this test"; exit 1; }
+guard() { # $1=want (allow|refuse) $2=what $3=ps answer
+  local rc=0 out
+  printf '%s\n' "$3" > "$T/ps"
+  out="$(bash -c '. "$1"; guard_live_sessions ""' _ "$T/guard.sh" 2>&1)" || rc=$?
+  case "$1:$rc" in
+    allow:0) ;;
+    refuse:1) case "$out" in *"refusing; finish them"*) ;; *) echo "FAIL: guard ($2) failed for another reason: $out"; exit 1 ;; esac ;;
+    *) echo "FAIL: guard ($2): want $1, got rc=$rc: $out"; exit 1 ;;
+  esac
+}
+guard allow "no sessions" '{"ok":true,"data":{"sessions":[]}}'
+guard allow "only ended ones" '{"ok":true,"data":{"sessions":[{"sessionId":"a","live":false,"pid":null},{"sessionId":"b","live":false}]}}'
+guard refuse "one running among ended" '{"ok":true,"data":{"sessions":[{"sessionId":"a","live":false},{"sessionId":"b","live":true,"pid":7}]}}'
+guard refuse "no live marks" '{"ok":true,"data":{"sessions":[{"sessionId":"a"}]}}'
+guard refuse "not a session list" 'something else'
 echo PASS
