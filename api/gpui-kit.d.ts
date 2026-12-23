@@ -20825,6 +20825,16 @@ declare module "gpui-base" {
      */
     scroll_to_offset(offset: number, align?: "nearest" | "top" | "center", request?: number): this;
     /**
+     * FORK(textview-colors): highlights the fenced code blocks and gives the
+     * parts called `name` this color. Chain once per name; a name left out
+     * keeps the default `EditorState.new({ syntax })` gives it. Without any,
+     * code is drawn plain. A block needs a language after its fence.
+     */
+    code_color(
+      name: "comment" | "string" | "number" | "keyword" | "boolean" | "constant" | "function" | "type" | "operator" | "variable" | "punctuation",
+      color: Color,
+    ): this;
+    /**
      * FORK(textview-scroll): called with where a `scrollable(true)` view is
      * scrolled after its first layout and whenever that changes. Markdown
      * only.

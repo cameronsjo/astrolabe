@@ -7746,6 +7746,7 @@ impl ShellRuntime {
                 "selectable",
                 "highlight_range",
                 "scroll_to_offset", // FORK(textview-scroll)
+                "code_color", // FORK(textview-colors)
                 "scrollable",
                 "raw_html",
                 "selected",
@@ -8805,6 +8806,7 @@ impl ShellRuntime {
             | "selectable"
             | "highlight_range"
             | "scroll_to_offset" // FORK(textview-scroll)
+            | "code_color" // FORK(textview-colors)
             | "scrollable"
             | "raw_html"
             | "selected"
@@ -8868,6 +8870,7 @@ impl ShellRuntime {
                     "selectable" => "selectable",
                     "highlight_range" => "highlight_range",
                     "scroll_to_offset" => "scroll_to_offset", // FORK(textview-scroll)
+                    "code_color" => "code_color", // FORK(textview-colors)
                     "scrollable" => "scrollable",
                     "raw_html" => "raw_html",
                     "selected" => "selected",

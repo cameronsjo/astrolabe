@@ -288,6 +288,14 @@ pub(crate) struct SyntaxStyles(pub std::collections::HashMap<String, gpui::Hsla>
 pub fn highlight_code_block(
     block: &gpui_base::text::CodeBlock,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
+    highlight_code_block_with(block, &SyntaxStyles::default())
+}
+
+// FORK(textview-colors): the same, in the colors a mod gives.
+pub(crate) fn highlight_code_block_with(
+    block: &gpui_base::text::CodeBlock,
+    styles: &SyntaxStyles,
+) -> Vec<(Range<usize>, HighlightStyle)> {
     const MAX_CODE_BLOCK_BYTES: usize = 64 * 1024;
     const MAX_CODE_LINE_BYTES: usize = 4096;
 
@@ -327,7 +335,7 @@ pub fn highlight_code_block(
         }
         offset += line.len();
     }
-    resolve_styles(&hl.highlights, &(0..code.len()), &SyntaxStyles::default())
+    resolve_styles(&hl.highlights, &(0..code.len()), styles)
 }
 
 impl HighlightStyleResolver for SyntaxStyles {

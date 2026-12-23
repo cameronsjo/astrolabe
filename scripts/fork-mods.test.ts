@@ -6138,10 +6138,11 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-doc/" + p, import.meta.url), "utf8");
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
-  for (const f of ["main.js", "doc.js", "link.js", "html.js", "plan.js", "review.js", "versions.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "doc.js", "link.js", "html.js", "look.js", "plan.js", "review.js", "versions.js"]) files[f] = code(await read(f));
   const imports = (src: string) => [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"([^"]+)"/g)].map((m) => [m[2], m[1].split(",").map((x) => x.trim()).filter(Boolean)]);
   expect(imports(files["doc.js"])).toEqual([]);
   expect(imports(files["html.js"])).toEqual([]);
+  expect(imports(files["look.js"])).toEqual([["./doc.js", ["isDark"]]]);
   expect(imports(files["plan.js"])).toEqual([]);
   expect(Object.fromEntries(imports(files["link.js"]))).toEqual({ herdr: ["run"] });
   // The app's script engine has no TextEncoder: a call throws, and the click does nothing.
@@ -6152,7 +6153,7 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   expect(Object.fromEntries(imports(files["review.js"])).herdr.sort()).toEqual(["appHome", "readTextFile", "reviewAnswer", "reviewFile", "reviewItems", "terminals", "writeTextFile"]);
   expect(imports(files["versions.js"])).toEqual([["./plan.js", ["lineChanges"]]]);
   const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
-  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "mermaidSvg", "props", "readTextFile", "run", "settings", "terminals", "theme", "watchFolder", "writeTextFile"]);
+  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "mermaidSvg", "props", "readTextFile", "run", "setShared", "settings", "shared", "terminals", "theme", "watchFolder", "writeTextFile"]);
   const runs = Object.entries(files).flatMap(([f, s]) => [...s.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => `${f}:${m[1]}`));
   expect(runs.sort()).toEqual(["link.js:pane.split", "main.js:browser.open", "main.js:pane.split"]);
   expect(files["main.js"].match(/\bhc\(/g)?.length).toBe(1);
@@ -6233,6 +6234,18 @@ test("astrolabe-doc: Read swaps mermaid blocks for their drawings, and says why 
   expect(diagramColors({ surface: "#1f2020", raised: "#343843", accent: "#dbbb6f", dim: "#b3ada3", foreground: "#eee" }, "Inter"))
     .toEqual({ dark: true, fill: "#343843", border: "#dbbb6f", line: "#b3ada3", text: "#eee", background: "#1f2020", font: "Inter" });
   expect(diagramColors({ surface: "#fafafa" }).dark).toBe(false);
+});
+
+test("astrolabe-doc: code colors start on, and come from the half of the theme that reads on the page", async () => {
+  const { lookOf, codeColors } = await import(new URL("../defaults/mods/astrolabe-doc/look.js", import.meta.url).href);
+  for (const odd of [undefined, null, "off", 3, {}, { code: "no" }]) expect(lookOf(odd)).toEqual({ code: true });
+  expect(lookOf({ code: false })).toEqual({ code: false });
+  const ansi = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`ansi${i}`, `#0000${i.toString(16).padStart(2, "0")}`]));
+  const of = (surface: string) => Object.fromEntries(codeColors({ ...ansi, surface, dim: "#dddddd", muted: "#cccccc" }));
+  expect(of("#313540")).toMatchObject({ comment: "#dddddd", keyword: "#00000d", string: "#00000a" });
+  expect(of("#f5ead0")).toMatchObject({ comment: "#dddddd", keyword: "#000005", string: "#000002" });
+  // A theme that names no such color leaves it to the app rather than passing nothing.
+  expect(codeColors({ surface: "#000000" })).toEqual([]);
 });
 
 test("astrolabe-doc: copied HTML keeps only the pane’s own diagram drawings as inline SVG images", async () => {
