@@ -32,8 +32,8 @@ const WINK: &str = include_str!("wink.js");
 /// The longest paragraph tagged, in bytes; a longer one stays plain.
 const MAX_TEXT: usize = 16 * 1024;
 /// How long one paragraph may take before the tagger gives up on it. 16 KB of
-/// prose takes about 50 ms; `entry.js` leaves out the long unbroken runs that
-/// would take seconds.
+/// prose takes about 50 ms. What would take seconds (ids, hashes, long unbroken
+/// runs) `entry.js` leaves out.
 const MAX_TAGGING: Duration = Duration::from_secs(4);
 /// Starting the tagger, on a slow machine with a debug build.
 const MAX_STARTING: Duration = Duration::from_secs(30);
@@ -535,9 +535,11 @@ mod tests {
     }
 
     #[test]
-    fn long_unbroken_runs_are_left_out() {
+    fn ids_and_long_unbroken_runs_are_left_out() {
         let blob = "aB3/".repeat(3000);
-        let words = words(&format!("The key {blob} opens the door."));
+        let words = words(&format!(
+            "The key {blob} opens a1b2c3d the \"door\" %s CAM_12."
+        ));
         let words: Vec<_> = words.iter().map(|(word, _)| word.as_str()).collect();
         assert_eq!(words, ["key", "opens", "door"]);
     }

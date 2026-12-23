@@ -7285,18 +7285,23 @@ var import_wink_eng_lite_web_model = __toESM(require_model());
 var KINDS = { NOUN: 0, PROPN: 0, VERB: 1, AUX: 1, ADJ: 2, ADV: 3, CCONJ: 4, SCONJ: 4 };
 var nlp = (0, import_wink_nlp.default)(import_wink_eng_lite_web_model.default, ["sbd", "pos"]);
 var JOINED = { "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st" };
+var PUNCTUATION = `.,;:!?'"“”‘’()\\[\\]\\-–—…/`;
+var PLAIN = new RegExp(`^(?:[\\p{L}\\p{M}${PUNCTUATION}]+|[\\d$€£%${PUNCTUATION}]+)$`, "u");
 function readable(text) {
-  text = text.replace(/\S{49,}/g, (run) => " ".repeat(run.length));
-  if (!/[ﬀ-ﬆ]/.test(text)) return [text, null];
-  let split = "";
-  const at = [];
-  for (let i = 0; i < text.length; i++) {
-    const letters = JOINED[text[i]] ?? text[i];
-    for (let n = 0; n < letters.length; n++) at.push(i);
-    split += letters;
+  let from = null;
+  if (/[ﬀ-ﬆ]/.test(text)) {
+    let split = "";
+    from = [];
+    for (let i = 0; i < text.length; i++) {
+      const letters = JOINED[text[i]] ?? text[i];
+      for (let n = 0; n < letters.length; n++) from.push(i);
+      split += letters;
+    }
+    from.push(text.length);
+    text = split;
   }
-  at.push(text.length);
-  return [split, at];
+  const plain = (run) => run.length <= 48 && PLAIN.test(run);
+  return [text.replace(/\S+/g, (run) => plain(run) ? run : " ".repeat(run.length)), from];
 }
 function tag(text) {
   const [read, from] = readable(text), its = nlp.its, out = [];

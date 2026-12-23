@@ -10,21 +10,28 @@ const nlp = winkNLP(model, ["sbd", "pos"]);
 // PDFs join some letters into one character, which wink would cut out of its word.
 const JOINED = { "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st" };
 
+// wink is slow on what isn't plain words: an id, a hash or a "%s" costs it a dozen splits, and an
+// unbroken run the square of its length. Only runs of letters and punctuation, or of digits and
+// punctuation, reach it; no English word is longer than 48.
+const PUNCTUATION = ".,;:!?'\"“”‘’()\\[\\]\\-–—…/";
+const PLAIN = new RegExp(`^(?:[\\p{L}\\p{M}${PUNCTUATION}]+|[\\d$€£%${PUNCTUATION}]+)$`, "u");
+
 // `text` as wink reads it, and where each of its units is in `text` (null: at the same place).
 function readable(text) {
-  // wink's time grows with the square of an unbroken run (a base64 blob, a line of dashes), and no
-  // English word is this long: such a run reads as spaces.
-  text = text.replace(/\S{49,}/g, (run) => " ".repeat(run.length));
-  if (!/[ﬀ-ﬆ]/.test(text)) return [text, null];
-  let split = "";
-  const at = [];
-  for (let i = 0; i < text.length; i++) {
-    const letters = JOINED[text[i]] ?? text[i];
-    for (let n = 0; n < letters.length; n++) at.push(i);
-    split += letters;
+  let from = null;
+  if (/[ﬀ-ﬆ]/.test(text)) {
+    let split = "";
+    from = [];
+    for (let i = 0; i < text.length; i++) {
+      const letters = JOINED[text[i]] ?? text[i];
+      for (let n = 0; n < letters.length; n++) from.push(i);
+      split += letters;
+    }
+    from.push(text.length);
+    text = split;
   }
-  at.push(text.length);
-  return [split, at];
+  const plain = (run) => run.length <= 48 && PLAIN.test(run);
+  return [text.replace(/\S+/g, (run) => plain(run) ? run : " ".repeat(run.length)), from];
 }
 
 // The colored words of `text` as [start, end, kind, start, end, kind, ...], in UTF-16 units.
