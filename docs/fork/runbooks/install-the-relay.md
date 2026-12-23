@@ -26,7 +26,7 @@ Otherwise you do not need this page: the published app installs the relay it car
    astrolabe-ctl ps
    ```
 
-   Answer any approval that is waiting in Astrolabe: the restart drops it. No `"live":true` in the list: go on. Rows with `"live":false` are not running inside the relay: they ended, or were handed to a terminal, and a restart does not stop them. If any row says `"live":true`, stop: **Cameron** finishes or closes that session in Astrolabe. Claude never closes one, and nobody uses `astrolabe-ctl kill` for this.
+   Answer any approval that is waiting in Astrolabe: the restart drops it, so step 3 refuses while one waits. No `"live":true` in the list: go on. Rows with `"live":false` are not running inside the relay: they ended, or were handed to a terminal, and a restart does not stop them. If any row says `"live":true`, stop: **Cameron** finishes or closes that session in Astrolabe. Claude never closes one, and nobody uses `astrolabe-ctl kill` for this.
 
 3. **Cameron runs this:** build, install and restart the relay:
 
@@ -42,6 +42,7 @@ Step 3 prints an `installed` line for each of the three programs and ends with a
 
 - **`Could not resolve: "@codemirror/state"`**: the web packages are missing. Run step 1 whole, including `bun install`.
 - **`refusing; finish them or pass --force`**: sessions are still live. Go back to step 2. Do not pass `--force`: it kills them.
+- **`refusing; answer them in Astrolabe or pass --force`**: an approval is waiting. Answer it in Astrolabe, then run step 3 again. Do not pass `--force`: it drops the request. If none is waiting, the relay gave a status the script can't read, which is printed above that line: show it to Cameron.
 - **`required tool not found on PATH: cargo`**: run `export PATH="$HOME/.cargo/bin:$PATH"`, then step 3 again.
 
 ## Undo

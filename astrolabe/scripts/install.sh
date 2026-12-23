@@ -10,9 +10,11 @@
 #   scripts/install.sh rollback [--force] [--no-launchd]
 #       put the .prev trio back and restart the relay (through launchd when its plist exists)
 #
-# Both refuse while the relay has live sessions (restarting it kills them) unless --force
-# is given. --no-launchd leaves the LaunchAgent alone (nothing rendered, nothing bootstrapped);
-# the relay then runs only when astrolabe-ctl autostarts it. The agent is also left alone when
+# Both refuse while the relay has live sessions (restarting it kills them) or approvals waiting
+# (restarting it drops them) unless --force is given. A relay that is running but does not answer
+# astrolabe-ctl is refused even with --force. --no-launchd leaves the LaunchAgent alone (nothing
+# rendered, nothing bootstrapped); the relay then runs only when astrolabe-ctl autostarts it. The
+# agent is also left alone when
 # ASTROLABE_BIN_DIR or ASTROLABE_STATE_DIR is overridden without ASTROLABE_LAUNCH_AGENTS_DIR, so a
 # trial install into a scratch dir never repoints the real agent, and when a path holds a character
 # the plist cannot carry (the rest of the install still runs). The trio is replaced together: all
@@ -53,19 +55,24 @@ require_tools() {
   done
 }
 
-# Prints the relay's session list when a session in it is running, else nothing. `ps` also
-# lists sessions that ended or were handed to a terminal ("live":false), which a restart
-# does not stop. A list
-# without either mark is one this script can't read, so it counts as running. Never starts
-# a relay: astrolabe-ctl ps would autostart one, so check for the process first.
-live_sessions() {
-  local ctl="$1" out rc=0
+# Succeeds when a relay is running, fails when none is, and exits when that can't be told.
+# astrolabe-ctl ps and status autostart a relay, so check for the process first.
+relay_running() {
+  local rc=0
   pgrep -x astrolabe-relay >/dev/null || rc=$?
   case "$rc" in
-    0) ;;
-    1) return 0 ;;
+    0) return 0 ;;
+    1) return 1 ;;
     *) die "pgrep failed (rc=$rc); cannot tell whether a relay is running" ;;
   esac
+}
+
+# Prints the relay's session list when a session in it is running, else nothing. `ps` also
+# lists sessions that ended or were handed to a terminal ("live":false), which a restart
+# does not stop. A list without either mark is one this script can't read, so it counts as running.
+live_sessions() {
+  local ctl="$1" out
+  relay_running || return 0
   out="$("$ctl" ps)" || die "astrolabe-ctl ps failed; refusing to restart a relay whose state is unknown"
   case "$out" in
     *'"sessions":[]'*) return 0 ;;
@@ -86,6 +93,23 @@ guard_live_sessions() {
     printf '%s\n' "$sessions" >&2
     die "refusing; finish them or pass --force"
   fi
+}
+
+# Refuses (unless --force) when restarting the relay would drop an approval that is waiting. A
+# status with no count this script can read counts as one waiting.
+guard_pending_approvals() {
+  local force="$1" ctl out
+  ctl="$(bin_dir)/astrolabe-ctl"
+  [ -x "$ctl" ] || return 0
+  relay_running || return 0
+  out="$("$ctl" status)" || die "astrolabe-ctl status failed; refusing to restart a relay whose state is unknown"
+  case "$out" in
+    *'"pendingApprovals":0'[,\}]*) return 0 ;;
+  esac
+  [ "$force" != "--force" ] || return 0
+  log "approvals are waiting, or their count could not be read; the restart would drop them:"
+  printf '%s\n' "$out" >&2
+  die "refusing; answer them in Astrolabe or pass --force"
 }
 
 sha() { shasum -a 256 "$1" | cut -c1-64; }
@@ -282,6 +306,7 @@ do_install() {
   cargo build --release --workspace --manifest-path "$root/Cargo.toml"
 
   guard_live_sessions "$force"
+  guard_pending_approvals "$force"
   # Render before the pair is placed, so a refused path or a failed lint leaves the install untouched.
   if [ "$agent" = 1 ]; then
     render_plist "$root" "$(plist_path)"
@@ -319,6 +344,7 @@ do_rollback() {
     [ -e "$dir/$b.prev" ] || die "no $dir/$b.prev to roll back to"
   done
   guard_live_sessions "$force"
+  guard_pending_approvals "$force"
   # An installed agent is re-rendered, so one copied from an old template picks up this machine's paths.
   if [ "$agent" = 1 ] && [ -f "$(plist_path)" ]; then
     render_plist "$(repo_root)" "$(plist_path)"
