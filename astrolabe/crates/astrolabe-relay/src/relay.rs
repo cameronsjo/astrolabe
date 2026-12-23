@@ -2732,7 +2732,7 @@ pub async fn handle_operator_conn(stream: UnixStream, state: SharedRelay) -> std
     )
     .await;
     let Ok(read) = read else {
-        eprintln!(
+        crate::relay_log!(
             "[astrolabe-relay] operator request line not sent within {} ms; closing. PeerPid: {peer}",
             deadline.as_millis()
         );
@@ -2821,7 +2821,7 @@ pub async fn handle_operator_request(
             #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             {
                 let reason = "operator requests need a peer pid check, which this platform lacks";
-                eprintln!("[astrolabe-relay] operator request refused. Reason: {reason}");
+                crate::relay_log!("[astrolabe-relay] operator request refused. Reason: {reason}");
                 return refusal(ErrorCode::NotAllowed, reason.to_string());
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
