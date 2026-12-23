@@ -11,17 +11,15 @@ The install commands in upstream's README install upstream's app, not this one.
 
 1. Install upstream's Herdr first. The fork's build switches back to it when you turn the fork off.
 2. Get the fork's build, one of two ways:
-   - **Download it.** Each merge to `master` publishes a signed, notarized build as a `browser-<sha>` prerelease. On a Mac with no checkout, `scripts/fork/bootstrap-download-only` sets up a small agent that verifies and installs the newest one ([details](docs/browser-dev.md#another-mac-download-only)).
+   - **Download it.** Each merge to `master` publishes a signed, notarized build as a `browser-<sha>` prerelease. On a Mac with no checkout, install it once into `~/Applications`; it then updates itself ([details](docs/browser-dev.md#another-mac-no-checkout)).
    - **Build it.** Run `just bootstrap` once: it installs what the build needs (the `vendor/ghostty` submodule, CI's Rust and Zig, `just`) through rustup, mise and Homebrew, and prints the command for anything it can't install. Then run `just browser-build --webkit`, then `bash scripts/browser-daily on` to make it your everyday app ([details](docs/browser-dev.md#as-your-everyday-herdr)).
 3. Switch to the Astrolabe layout with `layout.switch` (`ctrl-shift-l` cycles layouts).
 
-The Astrolabe relay (the background service behind the Chat pane and approvals) lives in [`astrolabe/`](astrolabe/), with its own build steps in its README. Releases don't ship it yet.
+The Astrolabe relay (the background service behind the Chat pane and approvals) lives in [`astrolabe/`](astrolabe/), with its own build steps in its README. The released app carries it and installs it itself.
 
 ## Updates
 
-Today the `daily-update` agent keeps the app current. It checks for a new build, verifies where it came from, and installs it. If the app is open, it waits until the Mac has been idle for 5 minutes, then restarts it (your terminals keep running). `daily-update apply` installs right away ([details](docs/browser-dev.md#keeping-it-current-scriptsforkdaily-update)).
-
-Fork builds are moving to the app's own updater, which downloads in the background and shows a **Restart** prompt. CI already publishes the feed; the app side is not merged yet.
+The app updates itself. It downloads a newer build in the background and shows a **Restart** prompt; it waits until you click it, and your terminals keep running ([details](docs/browser-dev.md#keeping-it-current-the-apps-updater), including how to remove the old `daily-update` agent).
 
 ## The Astrolabe layout
 
