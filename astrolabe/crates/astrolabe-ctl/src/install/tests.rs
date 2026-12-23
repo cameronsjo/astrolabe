@@ -1133,6 +1133,21 @@ fn an_idle_relay_is_stopped_then_installed_with_stop_idle() {
     fs::remove_dir_all(h).unwrap();
 }
 
+/// A rollback shares `Outcome::Installed` with an install, so it needs its own words.
+#[test]
+fn a_rollback_says_it_rolled_back_and_that_installs_are_held() {
+    assert_eq!(
+        rollback_line(&Outcome::Installed),
+        "rollback: rolled back to the previous relay; installs are held until `astrolabe-ctl stack release-hold`"
+    );
+    // Every other outcome prints as before.
+    assert_eq!(
+        rollback_line(&Outcome::Deferred("a relay is running".into())),
+        "deferred: a relay is running"
+    );
+    assert_eq!(Outcome::Installed.exit_code(), 0);
+}
+
 #[test]
 fn rollback_carries_the_restored_trios_version_and_build_time() {
     let _io = crate::install::tests::io_serial();

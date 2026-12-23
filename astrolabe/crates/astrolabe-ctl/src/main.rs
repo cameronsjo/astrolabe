@@ -332,7 +332,11 @@ fn stack_main(args: &[String]) -> ExitCode {
     };
     match outcome {
         Ok(o) => {
-            println!("{}: {}", o.word(), o.reason());
+            if verb == Some("rollback") {
+                println!("{}", install::rollback_line(&o));
+            } else {
+                println!("{}: {}", o.word(), o.reason());
+            }
             ExitCode::from(o.exit_code())
         }
         Err(e) => {

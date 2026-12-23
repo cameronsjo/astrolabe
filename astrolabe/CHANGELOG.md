@@ -4,6 +4,10 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Fixed
+
+- A successful `astrolabe-ctl stack rollback` printed `installed: installed the bundled relay`. It now says it rolled back to the previous relay and that installs are held until `astrolabe-ctl stack release-hold`. Exit codes are unchanged.
+
 ### Added
 
 - `astrolabe-relay --version` prints `astrolabe-relay <version> (<rev12>, <commit time>)` and exits 0; `--help` or `-h` prints usage and exits 2, as does any other argument (usage on stderr). All of this happens before any socket, lock or runtime exists, so a probe never starts a relay (cameronsjo/herdr-app#463).
