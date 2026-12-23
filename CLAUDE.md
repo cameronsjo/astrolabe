@@ -30,7 +30,7 @@ For a job in this table, open its page first and follow it. Do the steps yoursel
 
 | When asked to… | Open |
 |---|---|
-| get or install the latest build of Astrolabe or the fork, update the app, or get back to a working app | [install-or-roll-back-the-app.md](docs/fork/runbooks/install-or-roll-back-the-app.md) |
+| get or install the latest build of Astrolabe or the fork, update the app, go back to an older build, or get back to a working app | [install-or-roll-back-the-app.md](docs/fork/runbooks/install-or-roll-back-the-app.md) |
 | see, run or try a version being worked on; build the app | [build-and-try-the-app.md](docs/fork/runbooks/build-and-try-the-app.md) |
 | build, install or roll back the relay | [install-the-relay.md](docs/fork/runbooks/install-the-relay.md) |
 | update the fork from upstream, or deal with a waiting sync PR | [sync-from-upstream.md](docs/fork/runbooks/sync-from-upstream.md) |

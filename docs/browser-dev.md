@@ -105,9 +105,8 @@ reaches a terminal, a keys.json action or a menu. Gaps against CEF:
 
 ### As your everyday Herdr
 
-To use your own build every day, build it with `just browser-build --webkit
---release` (without `--release` it is a debug build, where a failed debug check
-stops the app). To install or update the published build instead:
+To use your own build every day: [Build and try the app](fork/runbooks/build-and-try-the-app.md).
+To install a published build, newer or older:
 [Install or roll back the app](fork/runbooks/install-or-roll-back-the-app.md).
 
 `bash scripts/browser-daily on` copies the built bundle to

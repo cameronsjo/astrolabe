@@ -169,12 +169,14 @@ jobs:
                 # documents the sync routine and auto-merge follow, and the
                 # scripts that are handed a signing or tracker key, the entitlements
                 # the app is signed with, the check of the relay helpers signed
-                # into the app, and the script that moves the update feed.
+                # into the app, the script that moves the update feed, and the two
+                # that decide which build is installed on the Mac.
                 .github/workflows/fork-sync-paths.yml | .mcp.json | \
                 docs/fork/weekly-sync.md | docs/fork/auto-merge.md | \
                 CLAUDE.md | */CLAUDE.md | CLAUDE.local.md | */CLAUDE.local.md | .claude/* | */.claude/* | \
                 scripts/fork/mac-sign* | scripts/fork/mac-notarize* | scripts/fork/queue-linear* | \
-                scripts/fork/macos-entitlements* | scripts/fork/verify-helpers* | scripts/fork/app-latest*) hit+=("$f") ;;
+                scripts/fork/macos-entitlements* | scripts/fork/verify-helpers* | scripts/fork/app-latest* | \
+                scripts/fork/app-install* | scripts/browser-daily) hit+=("$f") ;;
                 # Other workflows: only a change to a secrets, token, permissions
                 # or trigger line. No patch (too large, or a bare rename) counts.
                 .github/workflows/*.yml | .github/workflows/*.yaml)

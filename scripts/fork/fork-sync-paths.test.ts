@@ -126,7 +126,7 @@ for (const path of [".github/workflows/fork-sync-paths.yml", ".github/actions/x/
 }
 
 // scripts/fork/: only the scripts handed a signing or tracker key stay protected.
-for (const path of ["scripts/fork/mac-sign", "scripts/fork/mac-notarize", "scripts/fork/queue-linear", "scripts/fork/macos-entitlements.plist", "scripts/fork/verify-helpers", "scripts/fork/app-latest"]) {
+for (const path of ["scripts/fork/mac-sign", "scripts/fork/mac-notarize", "scripts/fork/queue-linear", "scripts/fork/macos-entitlements.plist", "scripts/fork/verify-helpers", "scripts/fork/app-latest", "scripts/fork/app-install", "scripts/fork/app-install.test.ts", "scripts/browser-daily"]) {
   test.skipIf(skip)(`a claude/* branch touching ${path} fails`, () => {
     const r = check({ ref: "claude/project-thread-x", files: ["defaults/mods/a/index.js", path] });
     expect(r.code).toBe(1);

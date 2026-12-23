@@ -2,16 +2,16 @@
 
 ## Use this when
 
-You want the latest build of Astrolabe on this Mac.
+You want the latest build of Astrolabe on this Mac, or the latest one broke something and you want an older one back.
 
 ## Before you start
 
-- Stand in any terminal. You do not need a checkout.
+- To update, stand in any terminal. To roll back, stand in Ghostty or Terminal, in your `herdr-app` checkout.
 - Your terminals and agents keep running through an update.
 - It takes about a minute once the new build has downloaded.
 - No Astrolabe on this Mac yet? Follow [Another Mac](../../browser-dev.md#another-mac-no-checkout) instead.
 
-## Steps
+## Steps: update
 
 1. See what is installed and what is ready:
 
@@ -23,17 +23,48 @@ You want the latest build of Astrolabe on this Mac.
 
 2. **Cameron runs this:** click **Restart** in Astrolabe. If there is no Restart button yet, open Settings → Updates and choose **Check now** first.
 
+## Steps: roll back
+
+1. **Cameron runs this:** turn updates off, in Astrolabe under Settings → Updates. If the app will not open, put `"updates": "off"` in `~/.config/astrolabe/settings.json` instead. Otherwise the app puts the newer build straight back.
+2. List the builds you can go back to:
+
+   ```sh
+   scripts/fork/app-install --list
+   ```
+
+   ```text
+      419  Wed Dec 23 11:43  perf(terminal): speed up Ghostty VT bridge, row cache, and grid scene layers  [latest]
+      418  Wed Dec 23 11:05  chore(fork): retire the daily-update updater
+      417  Wed Dec 23 10:55  feat(panel-bench): measure which Astrolabe panels lag  [CI failed]
+      411  Tue Dec 22 21:43  feat(astrolabe): ship the relay inside the app, one stack status and upgrade  [installed]
+   ```
+
+3. **Decide:** pick the last build from before it broke. One marked `CI failed` cannot be installed.
+4. **Cameron runs this**, with the number you picked. Astrolabe closes and opens again as that build:
+
+   ```sh
+   scripts/fork/app-install 418
+   ```
+
+## Steps: go forward again
+
+1. **Cameron runs this:** set Settings → Updates to Automatic, choose **Check now**, then click **Restart**.
+
 ## It worked if
 
-Step 1 shows the same version in both columns of the Astrolabe row, and `current`. Before the update it looks like this:
+- **After a roll back**, the last lines say `installed` and the version, and `--list` marks that build `[installed]` (from the script's source; every check before the swap was run, the swap was not).
+- **After an update**, `astrolabe-ctl stack status` shows the same version in both columns of the Astrolabe row, and `current`. Before it, the row looks like this:
 
-```text
-name           installed           latest              state
-Astrolabe      0.1.21-fork-000411  0.1.21-fork-000418  update ready
-```
+  ```text
+  name           installed           latest              state
+  Astrolabe      0.1.21-fork-000411  0.1.21-fork-000418  update ready
+  ```
 
 ## If it fails
 
+- **`updates are not off`**: do step 1 of the roll back, then run the install again.
+- **`GitHub did not answer`**: nothing was installed. Check the network and `gh auth status`.
+- **Any other line starting `app-install:`**: that build failed a check. Pick another one. No check can be skipped.
 - **`astrolabe-ctl: command not found`**: the relay is not installed. Open Astrolabe once: it installs its own.
 - **`check the network; the app's update feed could not be read`**: GitHub did not answer. Try again later.
 - **A merged change is not in the latest build**: builds appear only after CI passes on `master`. Run step 1 again later.
@@ -41,6 +72,6 @@ Astrolabe      0.1.21-fork-000411  0.1.21-fork-000418  update ready
 
 ## Undo
 
-There is no one-step way back to an older build yet.
+A roll back undoes an update, and going forward undoes a roll back. The relay and `herdr-core` stay as they are both ways. To withdraw a bad build for good, delete its release on GitHub.
 
 More: [how the app updates itself](../../browser-dev.md#keeping-it-current-the-apps-updater).

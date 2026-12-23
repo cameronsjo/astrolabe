@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+# FORK(app-install): installs any kept build of the everyday app, newer or
+# older, after checking it. Steps for a person: docs/fork/runbooks/
+# install-or-roll-back-the-app.md.
+#
+#   scripts/fork/app-install            install the build the app's updater offers
+#   scripts/fork/app-install <build>    install that one: 411, 0.1.21-fork-000411
+#                                       or browser-<40 hex commit>
+#   scripts/fork/app-install --list     every kept build, newest first
+#   DRY_RUN=1 scripts/fork/app-install ...   download and check, change nothing
+#
+# Checks, all before the running app is touched, and none can be skipped:
+#   - the release's commit is a PR merge on master whose CI passed (the rule in
+#     scripts/fork/app-latest, which the test compares);
+#   - its manifest names this release's own tarball, sha256 and build number;
+#   - the tarball's attestation: fork-mac-build.yml on master, that commit;
+#   - the fork's Developer ID signature, and Apple's notarization, judged as
+#     src/fork/update.rs does;
+#   - the app inside says it is the version asked for;
+#   - for a build older than the updater's: "updates" is "off" in the app's
+#     settings.json, or the app would put the newer build straight back.
+# A read that fails counts as a failed check. Then scripts/browser-daily
+# on --signed checks its own copy again and swaps it in.
+#
+# Exit: 0 installed (or listed); 1 a check or step failed, named on stderr, and
+# the installed app is as it was unless browser-daily says otherwise; 2 usage.
+# Needs gh (signed in), jq, python3 and the Mac's own codesign and spctl.
+set -uo pipefail
+
+repo=cameronsjo/herdr-app
+team=5H883FMW6H
+bundle_id=com.artificermade.astrolabe
+root=$(cd "$(dirname "$0")/../.." && pwd) || exit 1
+daily="$HOME/Applications/Astrolabe.app"
+# Where the app reads settings when Finder or the Dock starts it: those pass no
+# shell variables on, so XDG_CONFIG_HOME and the app-home overrides don't count.
+settings="$HOME/.config/astrolabe/settings.json"
+tarball=herdr-browser-webkit.tar.gz
+required=(.github/workflows/ci.yml .github/workflows/fork-browser.yml .github/workflows/fork-mac-build.yml .github/workflows/fork-astrolabe.yml)
+may_skip=.github/workflows/fork-astrolabe.yml
+version_re='^[0-9]+\.[0-9]+\.[0-9]+-fork-[0-9]{6}$'
+export GH_HOST=github.com
+unset GH_REPO
+
+usage() {
+  echo "usage: scripts/fork/app-install [--list | <build>]   (<build>: 411, 0.1.21-fork-000411 or browser-<40 hex>)" >&2
+  exit 2
+}
+die() { echo "app-install: $*" >&2; exit 1; }
+no_answer() { die "GitHub did not answer ($1); nothing was installed. Check the network and gh auth status, then try again."; }
+
+[ $# -le 1 ] || usage
+want=${1:-}
+mode=install
+case $want in
+  "") [ $# -eq 0 ] || usage ;;
+  --list) mode=list ;;
+  *) [[ $want =~ ^[0-9]{1,6}$ || $want =~ $version_re || $want =~ ^browser-[0-9a-f]{40}$ ]] || usage ;;
+esac
+case ${DRY_RUN:-} in "" | 0 | 1) ;; *) echo "app-install: DRY_RUN must be 1 or unset" >&2; exit 2 ;; esac
+
+for t in gh jq python3; do command -v "$t" >/dev/null || die "$t not found; install it first"; done
+work=$(mktemp -d) || die "could not make a temporary folder"
+trap 'rm -rf "$work"' EXIT
+
+# Every published browser-<sha> release, one JSON object a line. The version comes
+# from the release's text and only finds the release: the manifest and the
+# workflow run decide what it is.
+gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[] | select((.draft | not) and (.tag_name | test("^browser-[0-9a-f]{40}$"))) | {tag: .tag_name, sha: .tag_name[8:], published: .published_at, version: ([(.body // "") | scan("[0-9]+\\.[0-9]+\\.[0-9]+-fork-[0-9]{6}")] | unique | if length == 1 then .[0] else "" end)}' >"$work/releases" ||
+  no_answer "the list of builds"
+[ -s "$work/releases" ] || die "GitHub lists no builds"
+
+gh release download app-latest -R "$repo" -p latest.json -D "$work/feed" >/dev/null 2>&1 || no_answer "the updater's feed"
+feed=$(jq -er .version "$work/feed/latest.json") && [[ $feed =~ $version_re ]] || die "the updater's feed names no version"
+feed_tag=$(jq -er '.targets["macos-aarch64"].url' "$work/feed/latest.json" | sed -n "s|^https://github.com/$repo/releases/download/\(browser-[0-9a-f]\{40\}\)/$tarball\$|\1|p")
+[ -n "$feed_tag" ] || die "the updater's feed names no build of this repo"
+
+if [ "$mode" = list ]; then
+  installed=$("$daily/Contents/MacOS/Herdr" --version 2>/dev/null </dev/null | sed -n 's/^herdr-app //p') || installed=''
+  : >"$work/runs"
+  for wf in "${required[@]}"; do
+    for page in 1 2; do
+      gh api "repos/$repo/actions/workflows/${wf##*/}/runs?event=push&branch=master&per_page=100&page=$page" --jq '.workflow_runs[] | [.head_sha, .path, .status, (.conclusion // "")] | @tsv' >>"$work/runs" || no_answer "CI results"
+    done
+  done
+  gh pr list -R "$repo" --state merged --base master --limit 200 --json mergeCommit,title --jq '.[] | {sha: (.mergeCommit.oid // ""), title}' >"$work/titles" || no_answer "pull request titles"
+  # Titles are written by whoever opened the PR: escape what could drive the
+  # terminal, as scripts/browser-daily print_pages does.
+  python3 -I - "$work" "$installed" "$feed" "$may_skip" "${required[@]}" <<'PY' || die "could not print the list"
+import datetime, json, sys, unicodedata
+BIDI = {0x061C, 0x200E, 0x200F} | set(range(0x202A, 0x202F)) | set(range(0x2066, 0x206A))
+UNSAFE = {"Cc", "Cf", "Cs", "Zl", "Zp"}
+def esc(v):
+    out = []
+    for ch in str(v):
+        o = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif o in BIDI or unicodedata.category(ch) in UNSAFE:
+            out.append("\\x%02x" % o if o < 0x100 else "\\u%04x" % o if o < 0x10000 else "\\U%08x" % o)
+        else:
+            out.append(ch)
+    return "".join(out)
+work, installed, feed, may_skip, required = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
+rows = lambda name: [json.loads(l) for l in open(f"{work}/{name}", encoding="utf-8") if l.strip()]
+titles = {t["sha"]: t["title"] for t in rows("titles")}
+runs = {}
+for line in open(f"{work}/runs", encoding="utf-8"):
+    sha, path, status, conclusion = line.rstrip("\n").split("\t")
+    runs.setdefault((sha, path), []).append(conclusion if status == "completed" else "running")
+def ci(sha):
+    waiting = False
+    for path in required:
+        got = runs.get((sha, path), [])
+        if any(c in ("failure", "cancelled", "timed_out") for c in got):
+            return "CI failed"
+        if "success" not in got and not (path == may_skip and (not got or "skipped" in got)):
+            waiting = True
+    return "CI not finished" if waiting else ""
+builds = [b for b in rows("releases") if b["version"]]
+builds.sort(key=lambda b: (int(b["version"][-6:]), b["published"]), reverse=True)
+for b in builds:
+    when = datetime.datetime.fromisoformat(b["published"].replace("Z", "+00:00")).astimezone()
+    marks = [m for m in ("installed" if b["version"] == installed else "", "latest" if b["version"] == feed else "", ci(b["sha"])) if m]
+    note = f"  [{', '.join(marks)}]" if marks else ""
+    print(f"{int(b['version'][-6:]):>6}  {when:%a %b %d %H:%M}  {esc(titles.get(b['sha'], '(no pull request title)'))}{note}")
+PY
+  exit 0
+fi
+
+# Which release. Exactly one must match.
+case $want in
+  "") match=$(jq -r --arg t "$feed_tag" 'select(.tag == $t) | .tag' "$work/releases") ;;
+  browser-*) match=$(jq -r --arg t "$want" 'select(.tag == $t) | .tag' "$work/releases") ;;
+  *-fork-*) match=$(jq -r --arg v "$want" 'select(.version == $v) | .tag' "$work/releases") ;;
+  *) match=$(jq -r --arg n "-fork-$(printf %06d "$((10#$want))")" 'select(.version | endswith($n)) | .tag' "$work/releases") ;;
+esac
+[ -n "$match" ] || die "no kept build matches ${want:-the updater\'s feed}; see scripts/fork/app-install --list"
+[[ $match =~ ^browser-[0-9a-f]{40}$ ]] || die "more than one build matches $want; give its browser-<commit> tag"
+tag=$match sha=${match#browser-}
+
+# The relay a commit without its own relay run ships was last tested by the
+# newest earlier run whose commit it contains (relay_before in app-latest).
+relay_passed_before() {
+  local head status conclusion rel runs
+  runs=$(gh api "repos/$repo/actions/workflows/${may_skip##*/}/runs?event=push&branch=master&per_page=100" --jq '.workflow_runs[] | "\(.head_sha) \(.status) \(.conclusion)"') || no_answer "relay CI results"
+  while read -r head status conclusion; do
+    [[ $head =~ ^[0-9a-f]{40}$ && $conclusion != skipped ]] || continue
+    rel=$(gh api "repos/$repo/compare/$head...$sha" --jq .status) || no_answer "comparing commits"
+    [[ $rel == ahead || $rel == identical ]] || continue
+    [[ $status == completed && $conclusion == success ]] || die "$tag: CI did not pass: $may_skip at ${head:0:8}, whose relay this build ships (${conclusion:-$status})"
+    return 0
+  done <<<"$runs"
+  die "$tag: CI did not pass: no run of $may_skip on master covers the relay this build ships"
+}
+
+echo "checking $tag"
+prs=$(gh api "repos/$repo/commits/$sha/pulls" --jq ".[] | select(.merged_at != null and .base.ref == \"master\" and .merge_commit_sha == \"$sha\") | .number") || no_answer "pull requests"
+[ -n "$prs" ] || die "$tag: not the merge commit of a pull request merged into master"
+runs=$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=push&branch=master&per_page=100" --jq '.workflow_runs[] | "\(.path) \(.status) \(.conclusion) \(.run_number)"') || no_answer "CI results"
+run_no=''
+for wf in "${required[@]}"; do
+  ok='' seen=''
+  while IFS= read -r line; do
+    case $line in
+      "$wf completed success "*) ok=1; [[ $wf == *fork-mac-build.yml ]] && run_no=${line##* } ;;
+      "$wf completed failure "* | "$wf completed cancelled "* | "$wf completed timed_out "*) die "$tag: CI did not pass: a run of $wf failed" ;;
+      "$wf completed skipped "*) [[ $wf == "$may_skip" ]] && ok=1 ;;
+      "$wf "*) seen=1 ;;
+    esac
+  done <<<"$runs"
+  [ -z "$ok" ] || continue
+  if [[ $wf == "$may_skip" && -z $seen ]]; then relay_passed_before; continue; fi
+  die "$tag: CI did not pass: $wf has not succeeded"
+done
+echo "  CI passed"
+
+gh release download "$tag" -R "$repo" -p app-latest.json -D "$work/build" >/dev/null 2>&1 || die "$tag: no app-latest.json could be downloaded (an unsigned build has none)"
+manifest="$work/build/app-latest.json"
+version=$(jq -r '.version // ""' "$manifest")
+[[ $version =~ $version_re ]] || die "$tag: its manifest names no version"
+[[ $run_no =~ ^[0-9]+$ ]] && [ "$((10#${version##*-}))" -eq "$run_no" ] || die "$tag: its manifest says $version, but build ${run_no:-unknown} made it"
+case $want in
+  "") [ "$version" = "$feed" ] || die "$tag: its manifest says $version, not the feed's $feed" ;;
+  *-fork-*) [ "$version" = "$want" ] || die "$tag: its manifest says $version, not $want" ;;
+  browser-*) ;;
+  *) [ "$((10#${version##*-}))" -eq "$((10#$want))" ] || die "$tag: its manifest says $version, not build $want" ;;
+esac
+url=$(jq -r '.targets["macos-aarch64"].url // ""' "$manifest")
+[ "$url" = "https://github.com/$repo/releases/download/$tag/$tarball" ] || die "$tag: its manifest points at another file"
+sum=$(jq -r '.targets["macos-aarch64"].sha256 // ""' "$manifest")
+[[ $sum =~ ^[0-9a-f]{64}$ ]] || die "$tag: its manifest has no sha256"
+
+older=''
+if [ "$version" != "$feed" ] && [ "$(printf '%s\n%s\n' "$version" "$feed" | sort -V | head -1)" = "$version" ]; then
+  older=1
+  jq -es 'length == 1 and (.[0] | type) == "object" and .[0].updates == "off"' "$settings" >/dev/null 2>&1 ||
+    die "$version is older than the $feed the updater offers, and updates are not off, so the app would put $feed straight back. Turn them off first: Settings → Updates in Astrolabe, or \"updates\": \"off\" in $settings"
+fi
+
+echo "downloading $version"
+gh release download "$tag" -R "$repo" -p "$tarball" -D "$work/build" >/dev/null 2>&1 || die "$tag: the download failed"
+got=$(shasum -a 256 "$work/build/$tarball") || die "$tag: could not checksum the download"
+[ "${got%% *}" = "$sum" ] || die "$tag: the download does not match its manifest's sha256"
+gh attestation verify "$work/build/$tarball" --repo "$repo" \
+  --cert-identity "https://github.com/$repo/.github/workflows/fork-mac-build.yml@refs/heads/master" \
+  --cert-oidc-issuer https://token.actions.githubusercontent.com \
+  --source-ref refs/heads/master --source-digest "$sha" --signer-digest "$sha" \
+  --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners >/dev/null ||
+  die "$tag: no attestation says fork-mac-build.yml on master built this file from that commit"
+echo "  attestation verified"
+
+{ mkdir "$work/app" && tar -xzf "$work/build/$tarball" -C "$work/app"; } || die "$tag: the download could not be unpacked"
+app="$work/app/Herdr.app"
+[ -d "$app" ] && [ ! -L "$app" ] || die "$tag: the download has no app folder"
+codesign --verify --deep --strict \
+  -R "=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\" and identifier \"$bundle_id\"" "$app" >/dev/null 2>&1 ||
+  die "$tag: not signed by the fork's Developer ID for $bundle_id"
+verdict=$(spctl -a -t exec -vv "$app" 2>&1) || die "$tag: Apple's notarization check refused it: $(printf '%s' "$verdict" | head -c 300)"
+[[ $verdict == *": accepted"* && $verdict == *"source=Notarized Developer ID"* && $verdict != *"security disabled"* ]] ||
+  die "$tag: not accepted as a notarized Developer ID app: $(printf '%s' "$verdict" | head -c 300)"
+echo "  signature and notarization verified"
+# Run only now, after the signature check.
+says=$("$app/Contents/MacOS/Herdr" --version 2>/dev/null </dev/null) || die "$tag: the app inside does not run"
+[ "$says" = "herdr-app $version" ] || die "$tag: the app inside is '$(printf '%s' "$says" | head -c 80)', not $version"
+
+if [ "${DRY_RUN:-}" = 1 ]; then
+  echo "every check passed for $version; DRY_RUN=1, so nothing changes. A real run would do this:"
+  DRY_RUN=1 bash "$root/scripts/browser-daily" on --signed "$app" || die "browser-daily refused it"
+  exit 0
+fi
+DRY_RUN='' bash "$root/scripts/browser-daily" on --signed "$app" || die "browser-daily did not finish; its last line says what state the app is in"
+echo "installed $version"
+if [ -n "$older" ]; then
+  echo "Updates stay off, so this build stays. To go forward again: Settings → Updates → Automatic in Astrolabe, then click Restart."
+elif [ -f "$settings" ] && jq -es '.[0].updates == "off"' "$settings" >/dev/null 2>&1; then
+  echo "Updates are off. To get new builds again: Settings → Updates → Automatic in Astrolabe."
+fi

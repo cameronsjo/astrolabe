@@ -36,8 +36,9 @@ env:
   RELAY_TOOLCHAIN: 1.100.1
   ZIG_VERSION: 0.16.0
   CARGO_INCREMENTAL: "0"
-  # How many browser-* prereleases to keep.
-  KEEP: 10
+  # How many browser-* prereleases to keep: about a week, so an older build
+  # is still there to go back to (scripts/fork/app-install).
+  KEEP: 100
 
 jobs:
   # Runs every build script and proc macro, so it holds no write token and no

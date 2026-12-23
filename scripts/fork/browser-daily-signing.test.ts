@@ -3,7 +3,7 @@
 // HOME with stand-ins for codesign, spctl and xcrun, so it prints what it would
 // do and copies, signs and opens nothing.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -120,4 +120,80 @@ for (const [sign, why] of [
 test.skipIf(process.platform !== "darwin")("on macOS the tests run under /bin/bash 3.2", () => {
   expect(BASH).toBe("/bin/bash");
   expect(execFileSync("/bin/bash", ["-c", "echo $BASH_VERSION"], { encoding: "utf8" })).toMatch(/^3\.2\./);
+});
+
+// FORK(app-install): browser-daily on --signed <app>, run for real in the
+// temporary HOME. The installed app logs app.quit; lsof says it runs until then.
+function onSigned(sign: string, setup: { lsof?: string; args?: string[]; mv?: string } = {}) {
+  const repo = join(dir, "repo");
+  mkdirSync(join(repo, "scripts"), { recursive: true });
+  copyFileSync(join(import.meta.dir, "../browser-daily"), join(repo, "scripts/browser-daily"));
+  const app = (at: string, name: string) => {
+    mkdirSync(join(at, "Contents/MacOS"), { recursive: true });
+    writeFileSync(join(at, "Contents/MacOS/Herdr"), "#!/bin/bash\n# " + name + "\necho \"" + name + " $*\" >> \"$HOME/app.log\"\n[ \"$2\" != app.quit ] || touch \"$HOME/quit\"\n");
+    chmodSync(join(at, "Contents/MacOS/Herdr"), 0o755);
+  };
+  const installed = join(home, "Applications/Astrolabe.app"), next = join(dir, "next/Herdr.app");
+  app(installed, "old");
+  app(next, "new");
+  signStubs();
+  stub("ditto", 'cp -R "$1" "$2"');
+  stub("open", 'echo "open $*" >> "$HOME/app.log"');
+  stub("lsof", setup.lsof ?? '[ ! -e "$HOME/quit" ] && [[ "$*" == *Astrolabe.app* ]] && echo 123');
+  stub("ps", "exit 0");
+  stub("sleep", "exit 0");
+  if (setup.mv) stub("mv", setup.mv);
+  const env = { HOME: home, PATH: join(home, ".cargo/bin") + ":" + (process.env.PATH ?? "/usr/bin:/bin"), STUB_SIGN: sign };
+  const r = spawnSync(BASH, [join(repo, "scripts/browser-daily"), "on", "--signed", ...(setup.args ?? [next])], { encoding: "utf8", env });
+  const read = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : "");
+  return {
+    code: r.status, out: (r.stdout ?? "") + (r.stderr ?? ""), log: read(join(home, "app.log")), codesign: read(join(home, "codesign.log")),
+    installed: read(join(installed, "Contents/MacOS/Herdr")).includes("# new") ? "new" : existsSync(installed) ? "old" : "none",
+    left: readdirSync(join(home, "Applications")).filter((n) => n !== "Astrolabe.app"),
+  };
+}
+
+test.skipIf(skip)("on --signed checks the copy, then quits, swaps and opens it", () => {
+  const r = onSigned("devid");
+  expect(r.code).toBe(0);
+  expect(r.installed).toBe("new");
+  expect(r.left).toEqual([]);
+  expect(r.log.split("\n")[0]).toBe("old do app.quit");
+  expect(r.log).toContain("open -n " + join(home, "Applications/Astrolabe.app"));
+  expect(r.codesign).toContain("Astrolabe.app.signed-new.noindex");
+});
+
+// adhoc is genuine_devid 1, the others 2.
+for (const sign of ["adhoc", "spctl-exit3-accepted", "stapler-invalid"])
+  test.skipIf(skip)("on --signed refuses before quitting anything, and never signs: " + sign, () => {
+    const r = onSigned(sign);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("nothing changed");
+    expect(r.installed).toBe("old");
+    expect(r.left).toEqual([]);
+    expect(r.log).toBe("");
+    expect(r.codesign).not.toContain("--force");
+    expect(r.codesign).not.toContain("--sign");
+  });
+
+test.skipIf(skip)("on --signed leaves the installed app when it will not quit", () => {
+  const r = onSigned("devid", { lsof: "echo 123" });
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("quit it yourself");
+  expect(r.installed).toBe("old");
+});
+
+test.skipIf(skip)("on --signed puts the old app back when the new one can't be moved in", () => {
+  const r = onSigned("devid", { mv: '[[ "$1" != *signed-new* ]] || exit 1\nexec /bin/mv "$@"' });
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("the old one is back");
+  expect(r.installed).toBe("old");
+});
+
+test.skipIf(skip)("on --signed needs exactly one app that exists", () => {
+  expect(onSigned("devid", { args: [] }).code).toBe(2);
+  const r = onSigned("devid", { args: [join(dir, "missing.app")] });
+  expect(r.code).toBe(1);
+  expect(r.log).toBe("");
+  expect(r.installed).toBe("old");
 });

@@ -4,6 +4,12 @@
 # across the switch, as they do across an update.
 #
 #   bash scripts/browser-daily on [--cef]   quit Herdr, open the browser build
+#   bash scripts/browser-daily on --signed <app>
+#                                           the same with a published build:
+#                                           refuses, before quitting anything,
+#                                           unless <app> is the fork's notarized
+#                                           Developer ID build; never signs
+#                                           (scripts/fork/app-install calls it)
 #   bash scripts/browser-daily off          quit it, open /Applications/Herdr.app
 #   bash scripts/browser-daily status       which one runs
 #   bash scripts/browser-daily pages        the open pages' titles and addresses
@@ -167,8 +173,51 @@ for line in lines:
     print(line)'
 }
 
+# FORK(app-install): `on --signed <app>`. The copy that will run is made beside
+# the installed app and checked there before anything quits, so a build that
+# fails leaves the running app alone. The swap is two renames; when the second
+# fails, the first is undone. The app it replaces stays at $old until the new
+# one's window answers.
+install_signed() {
+  local src=$1 new="$daily.signed-new.noindex" old="$daily.signed-old.noindex" checked rc=0
+  [ -d "$src" ] && [ ! -L "$src" ] && [ -x "$src/Contents/MacOS/Herdr" ] || { echo "browser-daily: no app at $src; nothing changed" >&2; exit 1; }
+  run mkdir -p "$(dirname "$daily")"
+  run rm -rf "$new"
+  run ditto "$src" "$new" || { rm -rf "$new"; echo "browser-daily: could not copy the app beside $daily; nothing changed" >&2; exit 1; }
+  checked=$new
+  [ "${DRY_RUN:-}" = 1 ] && checked=$src
+  genuine_devid "$checked" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    run rm -rf "$new"
+    echo "browser-daily: refused: $devid_why; nothing changed" >&2
+    exit 1
+  fi
+  if [ -n "$devid_note" ]; then echo "browser-daily: $devid_note" >&2; fi
+  quit_herdr "$daily"
+  quit_herdr "$stock"
+  run rm -rf "$old"
+  if [ -e "$daily" ]; then
+    run mv "$daily" "$old" || { echo "browser-daily: could not move $daily aside; it is still installed, but not running: open it again" >&2; exit 1; }
+  fi
+  if ! run mv "$new" "$daily"; then
+    if [ -e "$old" ]; then mv "$old" "$daily" || { echo "browser-daily: could not put the new app in place or the old one back; the old one is $old" >&2; exit 1; }; fi
+    echo "browser-daily: could not put the new app in place; the old one is back, but not running: open it again" >&2
+    exit 1
+  fi
+  run open -n "$daily"
+  wait_for_window "$daily"
+  run rm -rf "$old"
+  run "$daily/Contents/MacOS/Herdr" "do" browser.agent_browser_setup
+  echo "on: $(which_runs). Switch back with: bash scripts/browser-daily off"
+}
+
 case "${1:-}" in
   on)
+    if [ "${2:-}" = --signed ]; then
+      [ $# -eq 3 ] || { echo "usage: bash scripts/browser-daily on --signed <app>" >&2; exit 2; }
+      install_signed "$3"
+      exit 0
+    fi
     bundle=browser-dev-webkit
     [ "${2:-}" = --cef ] && bundle=browser-dev
     src="$root/target/$bundle/Herdr Dev.app"
@@ -280,7 +329,7 @@ PY
     echo "uninstalled. Browser panes now show as browser-prototype, a mod that didn't load: close them."
     ;;
   *)
-    echo "usage: bash scripts/browser-daily on [--cef] | off | status | pages | uninstall [--data]" >&2
+    echo "usage: bash scripts/browser-daily on [--cef | --signed <app>] | off | status | pages | uninstall [--data]" >&2
     exit 2
     ;;
 esac
