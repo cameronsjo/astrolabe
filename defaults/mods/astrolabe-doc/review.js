@@ -296,20 +296,19 @@ export class Review {
   // ---- drawing ----
 
   // Marks what changed since the plan read before, the words each note is pinned to and the next
-  // one's, and goes to the note just asked for.
+  // one's.
   mark(text, t) {
     if (this.view.mode === "Source") return text;
     for (const r of this.diff?.ranges ?? []) text = text.highlight_range(r.start, r.end, t.done + "26");
     if (this.pin?.range && !this.view.selection) text = text.highlight_range(this.pin.range.start, this.pin.range.end, t.accent + "40");
     for (const n of this.notes) if (Number.isInteger(n.range?.start) && Number.isInteger(n.range?.end)) text = text.highlight_range(n.range.start, n.range.end, t.accent + "30");
-    return this.jump ? text.scroll_to_offset(this.jump.offset, "center", this.jump.request) : text;
+    return text;
   }
 
   jumpTo(note, cx) {
     this.view.setMode("Read", cx);
     this.showing = false;
-    this.jump = { offset: note.range.start, request: (this.jump?.request ?? 0) + 1 };
-    cx.notify();
+    this.view.jumpTo(note.range.start, "center", cx);
   }
 
   strip(t) {

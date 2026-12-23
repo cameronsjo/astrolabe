@@ -18,6 +18,10 @@
 //!    It needs screen-recording permission; without it the step is reported
 //!    and skipped unless `HERDR_NATIVE_VIEW_REQUIRE_CAPTURE` is set. The
 //!    capture is saved to `target/native-view-spike.png` either way.
+//! 7. The view is kept in a thread-local, as the browser pane keeps its own, and
+//!    let go in a quit hook: that takes the page out of the window, and the
+//!    process then exits normally. The checks run in a child process, because
+//!    quitting ends the process: the parent needs a clean exit and check 7's line.
 //!
 //! macOS only, with `--features browser-webkit` and `HERDR_NATIVE_VIEW_TEST=1`
 //! (it opens a real window); a no-op everywhere else, so `ci.yml` can run every
@@ -36,6 +40,7 @@ mod spike {
     };
     use objc2_foundation::NSRect;
     use std::{
+        cell::RefCell,
         ffi::{CStr, c_void},
         path::PathBuf,
         ptr::{self, NonNull},
@@ -60,8 +65,12 @@ mod spike {
     const PAGE: &CStr = cr#"<!doctype html>
 <html><body style="margin:0;background:#00ff00;height:100vh"></body></html>"#;
 
+    thread_local! {
+        /// Where the page's native view lives, like `VIEWS` in `src/browser/view.rs`.
+        static PAGE_VIEW: RefCell<Option<NativeView>> = const { RefCell::new(None) };
+    }
+
     struct Spike {
-        page: NativeView,
         web_view: Retained<AnyObject>,
     }
 
@@ -82,7 +91,24 @@ mod spike {
                     .unwrap_or_else(|e| fail(&format!("1. NativeView::new refused the web view: {e:#}")));
                 page.set_background(rgb(PAGE_COLOR), cx);
                 println!("ok 1. NativeView::new accepted the WKWebView");
-                Self { page, web_view }
+                PAGE_VIEW.set(Some(page));
+                // 7. Quit lets go of the view while the window is still there.
+                let quitting = web_view.clone();
+                cx.on_app_quit(move |_, _| {
+                    // The page's superview: null once GPUI has let go of it.
+                    let superview = || -> *mut AnyObject { msg_send![&*quitting, superview] };
+                    if superview().is_null() {
+                        fail("7. the web view left the window before the quit hook ran");
+                    }
+                    drop(PAGE_VIEW.take());
+                    if !superview().is_null() {
+                        fail("7. dropping the native view at quit left the web view in the window");
+                    }
+                    println!("{QUIT_OK}");
+                    async {}
+                })
+                .detach();
+                Self { web_view }
             }
         }
     }
@@ -102,7 +128,7 @@ mod spike {
                         .flex_1()
                         .h_full()
                         .relative()
-                        .child(self.page.clone())
+                        .children(PAGE_VIEW.with_borrow(Clone::clone))
                         .child(div().absolute().left(px(bx)).top(px(by)).size(px(bs)).bg(rgb(BADGE_COLOR))),
                 )
                 // Painted last, across the sidebar and the page.
@@ -110,7 +136,32 @@ mod spike {
         }
     }
 
+    /// Set for the child process that runs the checks.
+    const CHILD: &str = "HERDR_NATIVE_VIEW_CHILD";
+    const QUIT_OK: &str = "ok 7. quit took the page out of the window";
+
     pub fn run() {
+        if std::env::var_os(CHILD).is_some() {
+            return run_checks();
+        }
+        let exe = std::env::current_exe().unwrap_or_else(|e| fail(&format!("no path to this test: {e}")));
+        let out = std::process::Command::new(exe)
+            .env(CHILD, "1")
+            .stderr(std::process::Stdio::inherit())
+            .output()
+            .unwrap_or_else(|e| fail(&format!("cannot start the checks: {e}")));
+        let text = String::from_utf8_lossy(&out.stdout);
+        print!("{text}");
+        if !out.status.success() {
+            fail(&format!("the checks ended with {}", out.status));
+        }
+        if !text.contains(QUIT_OK) {
+            fail("7. the quit hook never ran");
+        }
+        println!("native view spike: passed");
+    }
+
+    fn run_checks() {
         gpui_platform::application().run(|cx: &mut App| {
             let window = cx
                 .open_window(
@@ -227,7 +278,7 @@ mod spike {
                         }
                     }
                 }
-                println!("native view spike: passed");
+                println!("native view spike: checks 1 to 6 passed; quitting");
                 let _ = cx.update(|cx| cx.quit());
             })
             .detach();

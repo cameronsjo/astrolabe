@@ -89,8 +89,10 @@ for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
 docs=$user/Projects/alpha/docs long=review_notes_3b7d20c4-8e15-4f6a-a2d9-6c01e5f8b394.md
 mkdir -p "$docs"
 printf '# Review notes\n\nWhat the review found, in the order it matters. The `withRetry` helper is right about counts and wrong about time, so a slow server still gets three calls at once.\n\n## Findings\n\n| Where | What | Severity |\n|---|---|---|\n| `retry.js` | No wait between tries | High |\n| `config.js` | The timeout is longer than the caller waits | Medium |\n\n## Fix\n\n```js\nconst wait = Math.min(1000 * 2 ** attempt, 8000) + Math.random() * 250; // spread retries so callers do not line up\n```\n\n- [x] Count tries\n- [ ] Wait between tries\n\n> A retry with no wait is a second outage.\n' >"$docs/$long"
+# Longer than the pane, for the outline: eight parts of twelve short paragraphs.
+{ printf '# Field guide\n'; for part in 1 2 3 4 5 6 7 8; do printf '\n## Part %s\n' "$part"; for n in 1 2 3 4 5 6 7 8 9 10 11 12; do printf '\nPart %s, note %s.\n' "$part" "$n"; done; done; } >"$docs/field-guide.md"
 i=0
-for doc in "$long" 2026-12-07-retry-plan-review.md ideas.md release-notes-draft-for-the-next-version.md session-tokens.md; do
+for doc in "$long" 2026-12-07-retry-plan-review.md ideas.md release-notes-draft-for-the-next-version.md session-tokens.md field-guide.md; do
   [[ -e $docs/$doc ]] || printf '# %s\n\nA short note.\n' "${doc%.md}" >"$docs/$doc"
   touch -d "-$((++i)) minutes" "$docs/$doc"
 done
@@ -262,6 +264,14 @@ for at in "521 207" "723 241" "815 275" "992 309"; do  # the + button's x after 
   sleep 1
 done
 step doc-tabs - click 1232 97
+setup tab.close
+# A press on an outline row puts that heading at the top: Part 4 in Read, then Part 6 on both sides of Split.
+setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/field-guide.md\"}}"
+sleep "$settle"
+step doc-outline - click 310 274
+"$sandbox" click 1232 97 >/dev/null 2>&1 || true
+sleep 1
+step doc-outline-split - click 310 328
 setup tab.close
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
 # A click on the added line opens a note on it; what is typed ends up in its card under the diff.

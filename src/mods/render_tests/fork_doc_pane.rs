@@ -95,6 +95,21 @@ fn the_doc_pane_rail_folds_away(cx: &mut TestAppContext) {
     assert!(shut.contains("Vault: Work · linked from Done"), "{shut}");
 }
 
+/// A press on an outline row sends the drawn text to that heading, at every width (the narrow and
+/// medium outlines close over it).
+#[gpui::test]
+fn the_doc_pane_outline_scrolls_to_a_heading(cx: &mut TestAppContext) {
+    for layout in ["narrow", "medium", "wide"] {
+        let still = doc(cx, "t2", &format!("this.layout = '{layout}'; this.railOver = true;"));
+        assert!(subtree(&still, "doc-h-2").join("\n").contains("cursor_pointer"), "{layout}: {still}");
+        assert!(!still.contains("scroll_to_offset"), "{layout}: nothing scrolls by itself: {still}");
+        let gone = doc(cx, "t2", &format!("this.layout = '{layout}'; this.railOver = true; this.outlineOpen = true; this.goToHeading(2, cx);"));
+        assert!(gone.contains("scroll_to_offset"), "{layout}: {gone}");
+        assert!(!gone.contains(":open[Bool(true)]"), "{layout}: the outline menu stays open: {gone}");
+        assert_eq!(gone.contains("doc-outline"), layout != "medium", "{layout}: {gone}");
+    }
+}
+
 /// The + button lists the folder's docs in place of the doc; the tabs stay.
 #[gpui::test]
 fn the_doc_pane_plus_lists_docs_and_keeps_the_tabs(cx: &mut TestAppContext) {
