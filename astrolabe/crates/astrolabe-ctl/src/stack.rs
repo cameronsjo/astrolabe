@@ -561,7 +561,7 @@ fn relay_row(p: &RelayProbe) -> Row {
 }
 
 /// The installed column for a release record: its version, or `rev <rev12>` for a record
-/// with no version (`daily-update`'s lines).
+/// with no version (the retired `daily-update`'s lines).
 fn record_label(record: &install::InstalledRecord) -> String {
     match (record.version, &record.rev) {
         (Some(v), _) => v.to_string(),

@@ -117,172 +117,45 @@ home: never run it and stock Herdr at once, and while it's off, stock
 Herdr shows browser panes as a mod that didn't load. `DRY_RUN=1` prints
 the steps. Moving to Herdr's own browser later: [browser-transition.md](browser-transition.md).
 
-### Keeping it current (`scripts/fork/daily-update`)
+### Keeping it current (the app's updater)
 
-`bash scripts/fork/daily-update install` adds a launchd agent that runs a
-copy of the script (`~/.local/share/herdr-fork/daily-update`) every 15
-minutes (`HERDR_DAILY_INTERVAL=<seconds>` at install sets another interval,
-60 to 9999999; `status` prints the one in effect); it installs each new `fork/master` that passed CI (setup and trust:
-[fork/weekly-sync.md](fork/weekly-sync.md)). `daily-update status` shows what
-is built and installed, and the agent script's sha256 with where it came
-from (`fork/master <sha>` or `install from <checkout> at <sha>`).
+An installed signed build (bundle id `com.artificermade.astrolabe`) updates itself. It reads the fork's feed, `latest.json` on the `app-latest` release, which `.github/workflows/fork-app-latest.yml` moves only to a build whose CI passed (`scripts/fork/app-latest`). It downloads a newer build in the background and shows **Restart**. Nothing restarts the app for you: the build is swapped in when you click Restart (or quit the app, or at the next start after a crash), and terminals and agents keep running in `herdr-core`. A download installs only when it matches the feed's sha256 and is the fork's notarized Developer ID app (`src/fork/update.rs`).
 
-When Herdr Browser is running, a check installs the new build into it once
-the Mac has had no keyboard or mouse input for 5 minutes
-(`HERDR_DAILY_IDLE=<seconds>` sets another wait; an idle time it cannot read
-never counts). It quits the app, installs, and opens it again; terminals and
-agents keep running in `herdr-core`. An app that does not quit within 30
-seconds is left alone until the next check. It restarts the app at most once
-per build, so a build it holds back doesn't restart it again. To go back to waiting for you to
-quit it, `touch ~/.local/share/herdr-fork/no-auto-apply`; `status` says which
-is in effect. Download-only mode (below) does the same, except
-that it asks a build's app to quit only once: when the app stays open, it
-notifies you and installs after you quit it.
+The app also carries the Astrolabe relay (`astrolabe-relay`, `astrolabe-ctl`, `astrolabe-hook`) and installs it into `~/.local/bin` itself (`astrolabe-ctl stack status` shows it). `forgectl` and `cadence-hooks` are not part of the app: they update when `update-all` runs.
 
-The agent updates its own copy only from a commit that passed the CI check,
-right after checking it out and before any download or build. So when the
-check itself is broken, the agent cannot fix itself: every run logs `check
-failed` (`~/Library/Logs/herdr-fork-daily.log`) and the copy stays put.
-Recover by hand from `fork/master`, in a throwaway worktree so no checkout
-moves:
+A local build (`just browser-build`) does not update itself. Take a newer one by building again and running `bash scripts/browser-daily on`.
+
+#### Removing the old `daily-update` agent
+
+A Mac set up before the `daily-update` updater was retired still runs its launchd agent, which keeps installing builds and restarting an idle app until it is removed. Remove it once:
 
 ```sh
-git fetch fork && git worktree add --detach /tmp/herdr-recover fork/master
-bash /tmp/herdr-recover/scripts/fork/daily-update install   # replaces the agent's copy, reloads the agent
-git worktree remove /tmp/herdr-recover
-bash ~/.local/share/herdr-fork/daily-update check
-bash ~/.local/share/herdr-fork/daily-update status
+launchctl bootout gui/$(id -u)/dev.herdr.fork.daily-update
+rm ~/Library/LaunchAgents/dev.herdr.fork.daily-update.plist
 ```
 
-Test a change to the script with `bun test scripts/fork/daily-update.test.ts
-scripts/fork/daily-update-download-only.test.ts`; on macOS (and in
-`fork-mods.yml`'s `macos-latest` leg) they run under `/bin/bash` 3.2, as
-launchd does.
+A download-only Mac also has that agent's GitHub token in the Keychain; delete it with `security delete-generic-password -s herdr-fork-gh-token`, and revoke the token on GitHub. The agent's own files (`~/.local/share/herdr-fork`, `~/Library/Logs/herdr-fork-daily.log`) can go too. A Mac that built from a checkout also has a build worktree beside it; remove it from the checkout with `git worktree remove --force ../herdr-app-worktrees/daily`.
 
-### Another Mac (download-only)
+### Another Mac (no checkout)
 
-A Mac with no checkout runs the same agent in download-only mode. It never
-builds and never re-signs. Of the `browser-<sha>` releases whose commit is an
-ancestor of `master`, it takes the one closest to `master`'s head, not the last
-published, so a re-run of an old commit can neither roll it back nor stall it.
-It installs that release only when the tag points at `<sha>`, `<sha>` is ahead
-of what is installed (a first install has its own bound), its CI passed,
-`gh attestation verify` passes with every pin, and the app is the fork's
-notarized Developer ID build. A first install takes a release at most 5
-commits behind `master`; a release further back is taken only when it is at
-most 5 merges (first-parent commits) behind, so a release that reached
-`master` through a merge's second parent is refused only once it is more than
-5 commits behind. On a network that blocks Apple's CloudKit, `stapler validate`
-cannot check the ticket (exit 68 with the CloudKit error); the build is then
-installed on `spctl`'s notarization result, with a log line saying so (the
-Signing paragraph under § Agents drive a page has the trade-off).
-Anything else is refused, logged, and notified once; a GitHub API that does
-not answer is logged and tried again at the next check. Like the main Mac,
-it installs into a running Herdr Browser once the Mac has been idle for 5
-minutes: it quits the app only after the download verified, and only if nobody
-came back meanwhile, then installs and opens it again. `apply` (below) does it
-right away.
-
-It does not update its own script on its own. A newer `daily-update` from a
-release is verified, staged and announced; `bash
-~/.local/share/herdr-fork/daily-update adopt <sha>` verifies the staged bytes
-again and puts them in place.
-
-`gh` reads a token from the Keychain item `herdr-fork-gh-token`, or an exported
-`GH_TOKEN` when someone runs the script by hand; never `gh`'s own login. Make a
-fine-grained token for `cameronsjo/herdr-app` only with Contents: read,
-Metadata: read and Attestations: read (`GET /repos/{owner}/{repo}/attestations/{digest}`
-needs the last one), and an expiry date. Renew it before then. A token
-problem shows up in `~/Library/Logs/herdr-fork-daily.log` in one of two ways:
-
-- When GitHub refuses the token on the release or compare calls (HTTP 401,
-  or a 403 that is not a rate limit: expired, revoked, or not for this repo),
-  every check exits 2 and logs `setup error: GitHub refused the token (<gh's
-  own error>)`, and you get one notification until a check gets an answer
-  again.
-- A token that works for those calls but lacks Attestations: read gets a 403
-  from `gh attestation verify` itself. That reads as a verification refusal,
-  not a setup error: the log says `refused: herdr-browser-webkit.zip did not
-  verify …` after a `gh attestation verify …` line carrying gh's own text,
-  with one notification per release, and the check exits 0. When every
-  release "did not verify", check Attestations: read first.
-
-Set up, once: get `scripts/fork/bootstrap-download-only` at a commit you have
-read, read it, and run it with `bash`. It is this Mac's trust root, so take it
-from a commit, not a branch:
+Install the build the feed points at, once, into `~/Applications`; after that the app updates itself. This needs `jq`, and `gh` signed in (`gh auth login`). The commands stop at the first check that fails, and leave an app already there alone. The checks prove that this repo's `master` workflow built and signed the app; which build it is comes from the feed:
 
 ```sh
-sha=<a master commit you have read>
-d=$(mktemp -d)
-curl -fsSLo "$d/bootstrap-download-only" \
-  "https://raw.githubusercontent.com/cameronsjo/herdr-app/$sha/scripts/fork/bootstrap-download-only"
-less "$d/bootstrap-download-only"
-bash "$d/bootstrap-download-only"
+repo=cameronsjo/herdr-app &&
+d=$(mktemp -d) &&
+url=$(curl -fsSL "https://github.com/$repo/releases/download/app-latest/latest.json" | jq -er '.targets["macos-aarch64"].url') &&
+curl -fsSL -o "$d/app.tar.gz" "$url" &&
+gh attestation verify "$d/app.tar.gz" --repo "$repo" \
+  --cert-identity "https://github.com/$repo/.github/workflows/fork-mac-build.yml@refs/heads/master" \
+  --cert-oidc-issuer https://token.actions.githubusercontent.com \
+  --source-ref refs/heads/master --deny-self-hosted-runners &&
+tar -xzf "$d/app.tar.gz" -C "$d" &&
+codesign --verify --deep --strict -R '=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "5H883FMW6H" and identifier "com.artificermade.astrolabe"' "$d/Herdr.app" &&
+spctl -a -t exec -vv "$d/Herdr.app" &&
+mkdir -p ~/Applications &&
+[ ! -e ~/Applications/Astrolabe.app ] &&
+ditto "$d/Herdr.app" ~/Applications/Astrolabe.app
 ```
-
-It asks for the token (into the Keychain; `--new-token` replaces it), picks
-the release by the agent's rule (and, like a first install, refuses one more
-than 5 merges behind `master`), downloads its `daily-update`, verifies it with
-`gh attestation verify` pinned to this repo,
-`fork-mac-build.yml@refs/heads/master`, GitHub's OIDC issuer,
-`refs/heads/master`, that commit as source and signer digest, SLSA provenance
-v1 and a GitHub-hosted runner for `publish`, checks that the attestation names
-that file and its sha256, renames those same bytes into
-`~/.local/share/herdr-fork/daily-update`, and runs `install --download-only
-<sha>` (which verifies its copy again), `check` and `status`. It runs as its own
-process and exports nothing, so the token never lands in your shell.
-
-Behind an intercepting proxy, seen on one network on 2026-11-30:
-`release-assets.githubusercontent.com` answered 403 through the proxy, while
-`tuf-repo-cdn.sigstore.dev` (which `gh attestation verify` needs) was
-reachable only through it. Clearing the proxy breaks the attestation check, so
-exempt only the asset host, in both spellings: `gh` reads `NO_PROXY` first
-and ignores `no_proxy` when `NO_PROXY` is set.
-
-```sh
-NO_PROXY="${NO_PROXY:+$NO_PROXY,}release-assets.githubusercontent.com" \
-no_proxy="${no_proxy:+$no_proxy,}release-assets.githubusercontent.com" \
-  bash ~/.local/share/herdr-fork/daily-update check
-```
-
-The same prefix works for `bootstrap-download-only` and for `install`. launchd
-starts the agent with none of your shell's environment, so `install` (with or
-without `--download-only`) copies `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and
-their lowercase forms, each only when set and non-empty, from the shell that
-runs it into the plist's `EnvironmentVariables`, and nothing else from that
-environment. Without them the agent refuses every release as "did not verify"
-on such a network (herdr-app#87). Because the plist can then hold a proxy's
-user and password, `install` makes it readable by you only. `install` names
-the variables it copied, and `daily-update status` shows the ones the agent
-carries, with any `user:password@` shown as `***@`. The agent keeps the values
-from the last install: after changing your proxy settings, re-run `install`
-from a shell that has the new ones (with the `no_proxy` prefix above), or the
-agent goes on using the old ones.
-
-```sh
-NO_PROXY="${NO_PROXY:+$NO_PROXY,}release-assets.githubusercontent.com" \
-no_proxy="${no_proxy:+$no_proxy,}release-assets.githubusercontent.com" \
-  bash ~/.local/share/herdr-fork/daily-update install --download-only
-```
-
-To install a waiting release without waiting for Herdr Browser to be quit,
-run `bash ~/.local/share/herdr-fork/daily-update apply`. It first makes the
-same release choice and checks (tag, downgrade floor, CI) as `check`, without
-downloading; when nothing would install, it says so and leaves Herdr Browser
-alone. Otherwise it asks Herdr Browser to quit (terminals keep running in
-`herdr-core`; the request does not wait for a reply), waits up to 30 seconds
-for it to go (`HERDR_DAILY_QUIT_WAIT=<seconds>` sets another wait), downloads
-and installs the release it chose (no second round of checks, so an agent
-terminal that starts the app again has only the install to fall into),
-updates the relay, and opens Herdr Browser again whether or not the install
-worked. If Herdr Browser was started again during the install, it may be the
-old build, so `apply` quits it once more before opening it. When it does not
-quit in time (a dialog is open, say), `apply` installs nothing and exits 1;
-it also exits 1 when it quit the app and installed nothing.
-
-`daily-update verify <file> <sha>` checks any file against the same pins.
-Remove the agent with `daily-update uninstall`; the Keychain item stays until
-`security delete-generic-password -s herdr-fork-gh-token`.
 
 #### The app's own update check behind a proxy
 
@@ -775,22 +648,16 @@ Local dev bundles of either engine stay ad hoc signed. The everyday WebKit
 build that `fork-mac-build.yml` publishes is Developer ID signed with the
 hardened runtime (the four entitlements in
 `scripts/fork/macos-entitlements.plist`), notarized and stapled, with the
-bundle id `dev.herdr.app.browser-daily`; `scripts/fork/daily-update` and
-`scripts/browser-daily on` install it without re-signing once
-`codesign` passes, `spctl` accepts it as a notarized Developer ID app, and
-`stapler validate` passes. When `stapler validate` fails only because it
-cannot reach Apple's CloudKit (herdr-app#84; stapler exits 68 and prints
-`CloudKit's response is inconsistent with expections`), the build is
-installed on `spctl`'s result and the log says so; a ticket Apple revoked
-after stapling is then not detected, and the build stays installed until a
-newer one replaces it (herdr-app#88 tracks whether that text can also mean a
-revoked ticket). A
-build with the fork's signature that fails `spctl`, or `stapler` for any
-other reason, is held: `daily-update` leaves the installed app and tries
-again at its next check, while `browser-daily on` (which has already quit
-the app) re-signs it ad hoc.
-Anything else is re-signed ad hoc, except in `daily-update`'s download-only
-mode, which refuses it and never re-signs (§ Another Mac).
+bundle id `com.artificermade.astrolabe`. `scripts/browser-daily on` keeps
+that signature when it copies such a build, once `codesign` passes, `spctl`
+accepts it as a notarized Developer ID app, and `stapler validate` passes.
+When `stapler validate` fails only because it cannot reach Apple's CloudKit
+(herdr-app#84; stapler exits 68 and prints
+`CloudKit's response is inconsistent with expections`), the signature is kept
+on `spctl`'s result and the script says so; a ticket Apple revoked after
+stapling is then not detected (herdr-app#88 tracks whether that text can also
+mean a revoked ticket). Anything else is re-signed ad hoc. The app's own
+updater checks `codesign` and `spctl` only (§ Keeping it current).
 
 ### Dev-only switch (automated tests only)
 
