@@ -117,7 +117,7 @@ done
 
 # --help lists the whole header and stops at the code.
 help="$(bash "$T/root/scripts/install.sh" --help)"
-case "$help" in *"lets it again."*) ;; *) fail "--help is cut short" ;; esac
+case "$help" in *"install-relay --force-dev --stop-idle"*) ;; *) fail "--help is cut short" ;; esac
 case "$help" in *"set -e"*) fail "--help leaks past the header" ;; esac
 
 # A failing bootstrap fails the install, names bootstrap, and still brings the relay up.

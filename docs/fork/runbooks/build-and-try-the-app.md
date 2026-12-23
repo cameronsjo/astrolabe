@@ -7,7 +7,7 @@ You want to see a version you or Claude has been working on, before it is merged
 ## Before you start
 
 - Stand in a terminal, in the `herdr-app` checkout or worktree that holds the change.
-- The first build in a checkout compiles everything: allow 20 minutes or more. Later ones are much shorter.
+- The first build in a checkout compiles everything: allow 20 minutes or more (it took 80 on a very busy Mac). Later ones take about a minute.
 - Chat, starting a relay session, and approvals do not work in this window: the relay answers only the installed app. It may still list your real sessions.
 
 ## Steps: try it
@@ -58,7 +58,7 @@ Claude may run these steps: none of them quits or changes the everyday app.
 
 ## It worked if
 
-Step 2 ends with these lines (from the script's source, not run), and a second Herdr window opens:
+Step 2 ends with these lines, and a second Herdr window opens:
 
 ```text
 home: /tmp/hbd.dev (log: /tmp/hbd.dev/app.log; drive it: /tmp/hbd.dev/herdr-app do …)
