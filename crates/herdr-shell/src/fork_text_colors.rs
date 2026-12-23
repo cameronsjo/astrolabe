@@ -459,12 +459,14 @@ export default class Doc extends View {
     fn slow_blocks_share_one_limit_and_are_not_tried_again() {
         let highlighter = highlighter(vec![("keyword".into(), hex(0x654321))]);
         let slow = |n: usize| CodeBlock::from_code("a".repeat(1000 + n), Some("cs"));
-        let started = Instant::now();
-        for n in 0..40 {
-            highlighter(&slow(n));
-        }
-        assert!(LEFT.get().is_zero(), "they used it up");
-        assert!(started.elapsed() < Duration::from_secs(5));
+        let had_time = |n: &usize| {
+            let had_time = !LEFT.get().is_zero();
+            highlighter(&slow(*n));
+            had_time
+        };
+        let tried = (0..40).filter(had_time).count();
+        assert!(tried < 20, "{tried} used it up");
+        assert!(LEFT.get().is_zero());
         let plain = CodeBlock::from_code("const a = 1;", Some("js"));
         assert!(highlighter(&plain).is_empty(), "nothing left for this one");
         LEFT.set(BUDGET);
