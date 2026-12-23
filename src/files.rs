@@ -204,6 +204,7 @@ pub async fn next_change(path: String) -> Result<Vec<String>, String> {
             rx.recv().await.map_err(|_| "stopped watching".to_owned())?
         }
     };
+    crate::fork::panel_bench::folder_batch(paths.len()); // FORK(panel-bench): how often a watch wakes a mod
     if !guest {
         return Ok(paths);
     }

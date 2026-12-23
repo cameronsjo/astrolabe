@@ -28,6 +28,7 @@ pub mod mermaid;
 pub mod mod_pane_title; // FORK(mod-pane-title): manifest title fallback & per-copy setPaneTitle
 pub mod mod_threads; // FORK(test-threads)
 pub mod mono_fonts;
+pub mod panel_bench;
 pub mod proxy;
 // Not wired yet: the review-item follower and panes use it next (docs/fork/review-items.md).
 #[allow(dead_code)]
