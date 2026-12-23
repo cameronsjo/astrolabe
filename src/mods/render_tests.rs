@@ -132,6 +132,8 @@ impl Staged {
         for folder in ["mods", "frame"] {
             for entry in std::fs::read_dir(self.0.join(folder)).unwrap() {
                 let entry = entry.unwrap();
+                // FORK(browser-links): a link handler alone has no view to describe.
+                if entry.path().join("link.js").is_file() && !entry.path().join("main.js").is_file() { continue; }
                 assert!(entry.path().join("main.js").is_file(), "missing main.js: {:?}", entry.path());
                 entries.push(format!("{folder}/{}", entry.file_name().to_str().unwrap()));
             }
@@ -266,6 +268,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("reviewItems", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
     module = module.async_function("reviewFile", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
     module = module.async_function("reviewAnswer", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
+    module = module.async_function("askAnswerReady", |_| Ok(async { Ok(HostValue::Bool(true)) })); // FORK(ask-answer)
+    module = module.async_function("askAnswer", |_| Ok(async { Ok(HostValue::Null) })); // FORK(ask-answer)
     module = module.async_function("nextCommand", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.async_function("nextSystemNotificationClick", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
@@ -305,6 +309,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                 }
                 // FORK(astrolabe-asks): the script detail reads one desk item from forgectl.
                 "exec" if first == "forgectl" && fork_asks::desk_status(a.get(1).map(from_host)).is_some() => fork_asks::desk_status(a.get(1).map(from_host)),
+                // FORK(ask-answer): the open question reads one desk ask from forgectl.
+                "exec" if first == "forgectl" && fork_asks::desk_ask(a.get(1).map(from_host)).is_some() => fork_asks::desk_ask(a.get(1).map(from_host)),
                 // FORK(palette): the palette lists mods/ with ls when the app home is outside home.
                 "exec" if first == "ls" && a.get(1).map(from_host) == Some(json!(["-1A", "--", "/fixture/app/mods"])) => Some(json!({"code":0,"stdout":"","stderr":""})),
                 // The files panel lists a folder with sh: kind and name pairs.
@@ -1483,7 +1489,7 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let start = Instant::now();
     let staged = Staged::new();
-    for section in ["look", "alerts", "privacy", "updates"] {
+    for section in ["look", "alerts", "browser", "privacy", "updates"] { // FORK(browser-links): browser
         let mut p = props();
         p["section"] = json!(section);
         describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), None).unwrap();

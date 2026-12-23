@@ -17,9 +17,18 @@
 use super::*;
 
 /// Shipped fork mods whose `link_handlers` apply only on a layout that names them (the
-/// astrolabe layout names `astrolabe-doc`): never enrolled into a person's own layouts, so a
+/// astrolabe layout names `astrolabe-doc` and `browser-links`): never enrolled into a person's own layouts, so a
 /// cloned or personal layout keeps its own opener for markdown clicks (Linear CAM-2389).
-pub(super) const LINKS_WHERE_NAMED: &[&str] = &["astrolabe-doc"];
+pub(super) const LINKS_WHERE_NAMED: &[&str] = &["astrolabe-doc", BROWSER_LINKS];
+
+/// FORK(browser-links): the mod that opens listed web links in a browser pane.
+pub(super) const BROWSER_LINKS: &str = "browser-links";
+
+/// Whether a layout's link handler applies in this build: `browser-links` only where there is a
+/// browser pane, so elsewhere a link goes straight to the default web browser.
+pub(super) fn handles_links(id: &str) -> bool {
+    id != BROWSER_LINKS || crate::browser::AVAILABLE
+}
 
 /// The shipped fork mods that run in the background (`defaults/mods/<name>/`).
 pub(super) const BACKGROUND: &[&str] = &["open-folder", "space-groups", "name-sync", "auto-sort", "threads", "outside-agents", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-cost", "astrolabe-trouble", "astrolabe-asks", "parked-end"];
@@ -158,6 +167,36 @@ pub(super) mod tests {
             assert_eq!(crate::mods::shared(&format!("fork.init.{name}")), Some(serde_json::json!(1)), "{name}: a layout switch doesn't restart it");
             assert_eq!(crate::mods::shared(&format!("fork.render.{name}")), None, "{name}: render() is never called");
         }
+    }
+
+    #[test]
+    fn the_shipped_link_mod_answers() {
+        in_own_process("window::fork_mods::tests", "shipped_link_mod");
+    }
+
+    /// The shipped `browser-links` in the app's own engine: its imports resolve, and it reads the
+    /// settings and applies the rules. A link it passes on, so no browser pane opens here.
+    #[gpui::test]
+    fn shipped_link_mod(cx: &mut gpui::TestAppContext) {
+        if !running_alone("shipped_link_mod") {
+            return;
+        }
+        let layout = serde_json::json!({ "id": "root", "type": "row", "children": [] });
+        let (_view, cx) = crate::window::tests::open_window(cx, "unused", "export default () => null;", layout);
+        cx.run_until_parked();
+        let folder = crate::mods::app_dir().join("mods/browser-links").canonicalize().unwrap();
+        assert!(crate::mods::check_link_mod(&folder).unwrap());
+        let click = serde_json::json!({
+            "link": { "kind": "url", "raw": "https://example.com/", "url": "https://example.com/" },
+            "source": { "terminal": "t1", "machine": null, "pane": "p1", "tab": "c1", "space": "s1" },
+        });
+        let call = cx.update(|window, cx| crate::mods::handle_link("browser-links", &folder, &click, window, cx));
+        let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let answered = answer.clone();
+        cx.spawn(move |_| async move { *answered.borrow_mut() = Some(call.await) }).detach();
+        cx.run_until_parked();
+        let answer = answer.borrow_mut().take().expect("the handler answers");
+        assert_eq!(answer.unwrap(), "pass");
     }
 
     /// FORK(astrolabe-projects): a project start's argv begins with `command`, so a

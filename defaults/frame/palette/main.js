@@ -11,6 +11,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
 import { appHome, commands, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
 import * as fork from "./fork.js"; // FORK(palette): mod commands and the direction chooser
+import * as tidy from "./tidy.js"; // FORK(palette-tidy): the astrolabe layout's own arrangement and look
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
@@ -20,7 +21,7 @@ const SHOWN = 10;
 const ROW_H = 32;
 const HEAD_H = 26;
 const LIST_H = SHOWN * ROW_H;
-const GROUPS = ["Recent", "This agent", "Projects", "Tab", "Pane", "Space", "Layout", "Terminal", "Agent", "Window", "Mod", "App", "Mods"]; // FORK(palette): Mods; FORK(astrolabe-palette): This agent, Projects
+const GROUPS = ["Recent", "Tab", "Pane", "Space", "Layout", "Terminal", "Agent", "Window", "Mod", "App", "Mods"]; // FORK(palette): Mods
 
 // The palette's names for commands: [command, args, group, title, keywords].
 const NAMED = [
@@ -280,7 +281,7 @@ export default class Palette extends View {
     this.query = "";
     this.input = InputState.new({ placeholder: fork.liveSearchWords() ?? "Type a command…" }); // FORK(astrolabe-palette): "Search or run"
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); this.at = 0; cx.notify(); });
-    this.input.on("submit", () => this.go(this.rows()[this.at]?.e));
+    this.input.on("submit", (ev, cx) => tidy.on() ? tidy.choose(this, this.rows()[this.at], Boolean(ev?.secondary), cx) : this.go(this.rows()[this.at]?.e)); // FORK(palette-tidy)
     this.input.focus();
     cx.timer.after(600, () => this.input.focus());
     this.at = 0;
@@ -320,6 +321,7 @@ export default class Palette extends View {
   // The rows to show: grouped when empty, ranked while typing.
   rows() {
     const all = fork.entries(entries(this.mods), this.query, this.recent); // FORK(palette)
+    if (tidy.on()) return tidy.rows(this, all, fuzzy); // FORK(palette-tidy)
     const q = this.query.trim().toLowerCase().replace(/\s+/g, "");
     if (!q) {
       const recent = this.recent.map((id) => all.find((e) => e.id === id)).filter(Boolean).slice(0, 5);
@@ -336,8 +338,7 @@ export default class Palette extends View {
         return best && { e, score: best.score, hits: best.hits };
       })
       .filter(Boolean)
-      .sort((a, b) => b.score - a.score || (rank(a.e) < 0 ? 99 : rank(a.e)) - (rank(b.e) < 0 ? 99 : rank(b.e)))
-      .sort(fork.byTier); // FORK(astrolabe-palette): a session whose name matched ranks first
+      .sort((a, b) => b.score - a.score || (rank(a.e) < 0 ? 99 : rank(a.e)) - (rank(b.e) < 0 ? 99 : rank(b.e)));
   }
 
   title(t, text, hits, on) {
@@ -362,6 +363,7 @@ export default class Palette extends View {
     const t = theme();
     const rows = this.rows();
     const bound = keys();
+    if (tidy.on()) return tidy.render(this, rows, (e) => formatShortcut(keyOf(e, bound), win()?.platform === "macos")); // FORK(palette-tidy)
     this.at = Math.min(this.at, Math.max(0, rows.length - 1));
     // One continuous strip: each row (and the group title before it) at a
     // fixed y. Scrolling moves the strip in pixels, only as far as it takes to
@@ -471,7 +473,6 @@ export default class Palette extends View {
               })
               .children(fixed ? list : [v_flex().children(list)])
           : div().px(16).py(14).text_size(13).text_color(t.dim).child(`Nothing matches "${this.query}". Places are in the picker.`),
-      )
-      .children(fork.keyHintsRow(t, { h_flex, div })); // FORK(astrolabe-palette): the key hints footer
+      );
   }
 }

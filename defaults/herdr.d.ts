@@ -56,6 +56,13 @@ export function reviewFile(dir: string, id: string): Promise<{ text: string; sha
  *  macOS and Linux only. */
 export function reviewAnswer(dir: string, id: string, file: "response" | "closed", fields: Record<string, unknown>, options: { waiting: boolean; sha?: string }): Promise<null>;
 
+// FORK(ask-answer): a desk question answered in its row (src/fork/ask_host.rs, CHANGES.md).
+/** Whether the installed forgectl can take an answer from the app. Only the astrolabe-asks mod may call it. */
+export function askAnswerReady(): Promise<boolean>;
+/** Answers a desk question as the person, on their click: `desk respond --via app`. `value` is the
+ *  reply, the link or the snooze (`"7d"`); `done` takes none. Only the astrolabe-asks mod may call it. */
+export function askAnswer(id: string, kind: "done" | "reply" | "link" | "snooze", value?: string): Promise<{ code: number; stdout: string; stderr: string }>;
+
 /** Reads UTF-8 text (up to 1 MiB), or null if absent. Runs off the UI thread.
  *  `on`: from that machine (a space's `machine`). */
 export function readTextFile(path: string, options?: { on?: string | null }): Promise<string | null>;

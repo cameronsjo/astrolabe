@@ -43,12 +43,18 @@ test("astrolabe-asks: a staged script names its file, who staged it, and opens a
   expect(R.toAsk(desk(1, { tag: "17-a b.sh" }))).toBeNull();
 });
 
-test("astrolabe-asks: a blocked worker stays on its agent's row; asks and a held drain list under All only and open the desk", () => {
+test("astrolabe-asks: a blocked worker stays on its agent's row; a desk ask is answered in its row, and a held drain opens the desk", () => {
   expect(R.toAsk({ key: key(5), kind: "worker", tag: "prompt", text: "blocked", at: "2026-12-06T09:00:00Z" })).toBeNull();
   // An ask never moves focus, even if a pane is named: its text is the asker's.
   const ask = R.toAsk({ key: key(6), kind: "ask", tag: "ask-1a2b3c4d", text: "Approve the deploy key", bucket: "now", pane: "p3", at: "2026-12-06T09:00:00Z" });
-  expect(ask).toMatchObject({ group: "other", label: "Question", title: "Approve the deploy key", detail: "now · answer in the desk", open: { kind: "desk", asks: true } });
+  expect(ask).toMatchObject({ group: "other", label: "Question", title: "Approve the deploy key", detail: "needed now", open: { kind: "ask", id: "ask-1a2b3c4d" } });
   expect(R.rowVerb(ask)).toBe("Answer");
+  // A tag that isn't an ask id never reaches forgectl: the row opens the desk's own screen.
+  for (const tag of [undefined, "", "--dir", "ask-1A", "ask-1 2", "ask-../x"]) {
+    const row = R.toAsk({ key: key(6), kind: "ask", tag, text: "Approve", bucket: "constructor" });
+    expect(row).toMatchObject({ detail: "constructor · answer in the desk", open: { kind: "desk", asks: true } });
+    expect(R.rowVerb(row)).toBe("Answer");
+  }
   const drain = R.toAsk({ key: key(8), kind: "drain", tag: "slots-hold", text: "worker launches are held" });
   expect(drain).toMatchObject({ group: "other", open: { kind: "desk" } });
   expect(R.rowVerb(drain)).toBe("Open the desk");
@@ -71,12 +77,8 @@ test("astrolabe-asks: forgectl's answer parses to rows, one per key, and anythin
   expect(R.parseAttention("")).toBeNull();
 });
 
-test("astrolabe-asks: every tab counts the rows it shows, and the button's count is All's", () => {
+test("astrolabe-asks: every row has a verb that names what it does, and the desk opens on this computer", () => {
   const rows = R.asksFrom(R.parseAttention(answer([pr(1), pr(2), desk(3), desk(4), desk(5), { key: key(6), kind: "ask", text: "x" }]))!.raw);
-  // The tabs are the three questions: a PR is a yes or no, a staged script needs the person's
-  // hands, a desk question is a judgment call.
-  expect(R.chipCounts(rows)).toEqual({ all: 6, approval: 2, taste: 1, hands: 3 });
-  for (const c of R.CHIPS) expect(R.filterRows(rows, c.id).length).toBe(R.chipCounts(rows)[c.id]);
   // Buttons name the outcome, never a bare "Open" (CAM-2797), and every row has one.
   expect(R.rowVerb({ open: { kind: "script" } })).toBe("Read and run");
   expect(R.rowVerb({ open: { kind: "pr" } })).toBe("Review diff");
@@ -93,19 +95,39 @@ test("astrolabe-asks: every tab counts the rows it shows, and the button's count
   expect(R.deskTab([{ id: "l1", machine: null }, { id: "l2", machine: null, active: true }])?.space).toBe("l2");
   expect(R.deskTab([{ id: "r", machine: "box", active: true }])).toBeNull();
   expect(R.deskTab(null)).toBeNull();
-  // A row with no question (the relay's unreadable-file line) lists under every tab.
-  expect(R.chipCounts([{ ask: "hands" }, {}])).toEqual({ all: 2, approval: 1, taste: 1, hands: 2 });
-  // Drawn tabs: All and the ones with rows.
-  expect(R.chipsShown(R.chipCounts(rows)).map((c) => `${c.label} ${c.n}`)).toEqual(["All 6", "Approval 2", "Taste 1", "Hands 3"]);
-  // No tabs when none would narrow the list: one script and nothing else, or nothing at all.
-  expect(R.chipsShown({ all: 1, approval: 0, taste: 0, hands: 1 })).toEqual([]);
-  expect(R.chipsShown({ all: 0, approval: 0, taste: 0, hands: 0 })).toEqual([]);
-  expect(R.CHIPS.map((c) => c.label)).toEqual(["All", "Approval", "Taste", "Hands"]);
-  // Each question keeps its Linear label's color.
-  expect(R.CHIPS.map((c) => c.color ?? null)).toEqual([null, "#EB5757", "#BB87FC", "#F2994A"]);
-  expect(R.moreLine(rows.slice(R.FIRST_ROWS))).toBe("1 more: 1 other");
-  expect(R.moreLine(rows.slice(1))).toBe("5 more: 1 PR, 3 scripts, 1 other");
-  expect(R.moreLine([])).toBe("");
+});
+
+test("astrolabe-asks: what is blocking comes first, and what can wait folds into one line that counts nowhere", () => {
+  const now = Date.parse("2026-12-22T12:00:00Z");
+  const ago = (days: number) => new Date(now - days * 24 * 3600000).toISOString();
+  const ask = (n: number, bucket: string, days: number) => ({ key: key(n), kind: "ask", tag: `ask-0000000${n}`, text: `q${n}`, bucket, at: ago(days) });
+  const raw = [
+    pr(1, { at: ago(1) }), desk(2, { at: ago(3) }), ask(3, "soon", 2), ask(4, "optional", 1), ask(5, "coming", 1),
+    ask(6, "now", 23), ask(7, "soon", 15), desk(8, { at: ago(20) }), { key: key(9), kind: "drain", tag: "slots-hold", text: "held", at: ago(30) },
+  ];
+  const { blocking, yours, later } = R.arrange(R.asksFrom(raw), now);
+  const keys = (rows: any[]) => rows.map((r) => r.key);
+  // Needed now never folds, however old; held launches neither. Each part is oldest first.
+  expect(keys(blocking)).toEqual([key(6)]);
+  expect(keys(yours)).toEqual([key(9), key(1002), key(3), key(1)]);
+  expect(keys(later)).toEqual([key(1008), key(7), key(4), key(5)]);
+  expect(later[1].detail).toBe("when you have 10 minutes · 15 d");
+  // Counted: only what something is stopped on.
+  expect(R.countRows(raw, now)).toBe(1);
+  expect(R.listedRows(raw, now)).toBe(1 + yours.length);
+  expect(R.laterLine(later)).toBe("2 can wait, 2 are over 2 weeks old");
+  expect(R.laterLine(later.slice(0, 1))).toBe("1 is over 2 weeks old");
+  // Two weeks to the minute still counts; a row with no time never folds for its age.
+  expect(R.arrange(R.asksFrom([ask(1, "soon", 14)]), now).yours.length).toBe(1);
+  expect(R.arrange(R.asksFrom([{ ...ask(1, "soon", 1), at: "" }]), now).yours.length).toBe(1);
+  expect([R.restLine(0), R.restLine(10)]).toEqual(["", "10 to look at"]);
+  // A PR row's time is the last sweep, so an old sweep never folds the PRs it found.
+  expect(R.arrange(R.asksFrom([pr(1, { at: ago(15) })]), now)).toMatchObject({ yours: [{ kind: "pr" }], later: [] });
+  expect(R.arrange(undefined, now)).toEqual({ blocking: [], yours: [], later: [] });
+  expect(R.inboxLine(4, 1)).toBe("1 blocking · 3 for you");
+  expect(R.inboxLine(2, 2)).toBe("2 blocking");
+  expect(R.inboxLine(3, 0)).toBe("3 for you");
+  expect(R.inboxLine(0, 0)).toBe("nothing waiting");
 });
 
 test("astrolabe-asks: a source that is down gets one quiet note; the others still list", () => {
@@ -401,7 +423,7 @@ test("astrolabe-asks: no mod hands `desk run` to exec, and the script detail has
       // Every forgectl call in a shipped mod names a literal verb from this list.
       for (const call of src.matchAll(/exec\(\s*["']forgectl["']\s*,\s*([^)]*)/g)) {
         const verb = /^\[\s*["']([a-z-]+)["']\s*,\s*["']([a-z-]+)["']/.exec(call[1].trim());
-        const ok = verb && ["attention list", "desk status"].includes(`${verb[1]} ${verb[2]}`);
+        const ok = verb && ["attention list", "desk status", "desk asks", "desk tidy"].includes(`${verb[1]} ${verb[2]}`);
         // The Asks detail's Skip passes skipArgv's literal argv.
         const skip = m === "astrolabe-asks" && call[1].trim().startsWith("argv");
         expect(Boolean(ok || skip), `${m}/${f}: exec("forgectl", ${call[1].slice(0, 60)})`).toBe(true);
@@ -463,9 +485,6 @@ test("astrolabe-asks: waiting agents list as rows with a verb, cleaned, from wha
   const bad = R.waitingRows({ waitingAgents: [{ pane: "bad pane", address: "-x y", name: "a\u202eb" }, null] }, [], now);
   expect(bad.map((r) => [r.detail, r.open])).toEqual([["a b", null], ["agent", null]]);
   expect(R.rowVerb(bad[0])).toBe("Answer");
-  // The heading: the one count and the oldest timed ask.
-  expect(R.inboxLine(4, rows, now)).toBe("4 things · oldest 3 h");
-  expect(R.inboxLine(1, [], now)).toBe("1 thing");
   expect(R.ageLabel(30 * 1000)).toBe("just now");
   expect(R.ageLabel(13 * 3600000)).toBe("13 h");
   expect(R.ageLabel(4 * 24 * 3600000)).toBe("4 d");
@@ -488,10 +507,13 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
     { address: "t4", status: "blocked" },
   ];
   const tree = { id: "root", children: [{ id: "asks", content: { mod: "astrolabe-asks" } }] };
-  const raw = JSON.parse(answer([pr(1), desk(2), { key: key(3), kind: "ask", text: "x" }])).rows;
+  // Only the question its asker needs now counts: a ready PR, a staged script and an optional question are listed, not counted.
+  const at = new Date().toISOString();
+  const raw = JSON.parse(answer([pr(1, { at }), desk(2, { at }), { key: key(3), kind: "ask", text: "x", bucket: "now", at }, { key: key(4), kind: "ask", text: "y", bucket: "optional", at }])).rows;
+  const listed = R.arrange(R.asksFrom(raw)).blocking;
   const published: Record<string, any> = {};
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
-    agents: () => herdrAgents, layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? { raw, count: R.asksFrom(raw).length } : undefined),
+    agents: () => herdrAgents, layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? { raw, count: R.countRows(raw) } : undefined),
     setShared: (k: string, v: unknown) => { published[k] = v; }, setBadge: () => null, notify: () => null, props: () => ({ background: true }), openCount: RV.openCount, paneReviews: RV.paneReviews,
   });
   const c = new NeedsYou();
@@ -500,32 +522,34 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
   c.snapshot = relayState;
   c.publish();
   const state = published["astrolabe.state"];
-  const n = R.inboxCount(R.relayAsks(state), R.waitingRows(state, []), R.asksFrom(raw));
+  const n = R.inboxCount(R.relayAsks(state), R.waitingRows(state, []), listed);
   expect(state.pendingCount).toBe(n);
-  // Two approvals, one form, two waiting agents, three forgectl rows.
-  expect(n).toBe(8);
+  // Two approvals, one form, two waiting agents, the one blocking question.
+  expect(n).toBe(6);
   expect(R.waitingRows(state, []).map((r) => r.open)).toEqual([{ kind: "pane", pane: "p1" }, { kind: "pane", terminal: "t4" }]);
   // FORK(review-items): the review items waiting on the person count once, on both sides.
   const reviews = [
     { key: "/r\na", dir: "/r", terminal: "t1", waiting: true, id: "a", state: "open", kind: "plan", ask: "approval", urgency: "blocking", title: "A", file: "/r/a.md", raisedMs: 1, expiresMs: null },
     { key: "/r\nb", dir: "/r", terminal: "t1", waiting: true, id: "b", state: "answered", kind: "slate", ask: "taste", urgency: "soon", title: "B", file: "/r/b.md", raisedMs: 2, expiresMs: null },
+    // Open, but its session goes on without it: listed, never counted, on both sides.
+    { key: "/r\nc", dir: "/r", terminal: "t1", waiting: true, id: "c", state: "open", kind: "plan", ask: "approval", urgency: "fyi", title: "C", file: "/r/c.md", raisedMs: 3, expiresMs: null },
   ];
   c.reviews = reviews;
   c.published = null;
   c.publish();
-  expect(published["astrolabe.state"].pendingCount).toBe(R.inboxCount(R.relayAsks(state), R.waitingRows(state, []), R.asksFrom(raw), R.reviewRows({ rows: reviews })));
-  expect(published["astrolabe.state"].pendingCount).toBe(9);
+  expect(published["astrolabe.state"].pendingCount).toBe(R.inboxCount(R.relayAsks(state), R.waitingRows(state, []), listed, R.reviewRows({ rows: reviews })));
+  expect(published["astrolabe.state"].pendingCount).toBe(7);
   c.reviews = [];
   // Off the astrolabe layout the needs-you pane is the list, with no forgectl rows in it.
   tree.children = [];
   c.published = null;
   c.publish();
   expect(published["astrolabe.state"].pendingCount).toBe(5);
-  // There the needs-you pane lists the review items, so they still count.
+  // There the needs-you pane lists the review items and nothing says "to look at", so each open one counts.
   c.reviews = reviews;
   c.published = null;
   c.publish();
-  expect(published["astrolabe.state"].pendingCount).toBe(6);
+  expect(published["astrolabe.state"].pendingCount).toBe(7);
 });
 
 test("review items: off the astrolabe layout the agents needs-you pane lists the open ones, checked again", async () => {
@@ -582,12 +606,64 @@ test("review items: off the astrolabe layout the agents needs-you pane lists the
   expect(F.reviewGroup()).toBeNull();
 });
 
+test("astrolabe-asks: each poll publishes the count and every listed row, a failed one from the rows it kept", async () => {
+  const kept: Record<string, any> = {};
+  let answered: unknown = { code: 0, stdout: "" };
+  const { Asks } = await load("astrolabe-asks", ["Asks"], {
+    ...R, layout: () => ({ id: "root", children: [] }), window: () => ({ visible: true }), exec: async () => answered,
+    shared: (k: string) => kept[k], setShared: (k: string, v: unknown) => { kept[k] = v; },
+  });
+  const c = new Asks();
+  const at = new Date().toISOString();
+  answered = { code: 0, stdout: answer([pr(1, { at }), desk(2, { at }), { key: key(3), kind: "ask", text: "x", bucket: "now", at }]) };
+  await c.poll(true);
+  expect(kept["astrolabe.asks"]).toMatchObject({ count: 1, listed: 3, failure: null });
+  answered = { code: 1, stdout: "" };
+  await c.poll(true);
+  expect(kept["astrolabe.asks"]).toMatchObject({ count: 1, listed: 3, sources: null, failure: "it exited 1" });
+});
+
+test("astrolabe-asks: the background copy publishes the panel's own count, and tidies once an hour only where the list shows", async () => {
+  const kept: Record<string, any> = {};
+  const timers = new Map<number, () => unknown>();
+  const ran: string[][] = [];
+  let tree: any = { id: "root", children: [{ id: "asks" }] };
+  const at = new Date().toISOString();
+  const rows = answer([pr(1, { at }), { key: key(2), kind: "ask", text: "q", bucket: "optional", at }]);
+  const { Asks, TIDY_MS } = await load("astrolabe-asks", ["Asks", "TIDY_MS"], {
+    ...R, layout: () => tree, window: () => ({ visible: true }), checking: () => false, props: () => ({ background: true }),
+    nextCommand: () => new Promise(() => {}), ScrollHandle: { new: () => ({}) }, agents: () => [], settings: () => ({}), spaces: () => [], theme: () => ({}),
+    exec: async (_: string, argv: string[]) => { ran.push(argv); return argv[1] === "tidy" ? { code: 0, stdout: '{"withdrawn":[{"ask":"ask-1"}],"waiting":0,"unread":[]}' } : { code: 0, stdout: rows }; },
+    shared: (k: string) => kept[k], setShared: (k: string, v: unknown) => { kept[k] = v; },
+  });
+  const c = new Asks();
+  c.init(undefined, { spawn: (f: (cx: unknown) => unknown) => void f({ notify() {} }), timer: { every: (ms: number, f: () => unknown) => timers.set(ms, f), after() {} } });
+  await new Promise((r) => setTimeout(r, 0));
+  // The optional question folds, so it is in no count: what the badge reads is what the panel says.
+  expect(kept["astrolabe.asks"].count).toBe(R.countRows(kept["astrolabe.asks"].raw));
+  expect(kept["astrolabe.asks"].count).toBeLessThan(2);
+  expect(TIDY_MS).toBe(3600000);
+  ran.length = 0;
+  timers.get(TIDY_MS)!();
+  await new Promise((r) => setTimeout(r, 0));
+  // One was withdrawn, so the list is read again.
+  expect(ran).toEqual([["desk", "tidy", "--json"], ["attention", "list", "--json"]]);
+  tree = { id: "root", children: [] };
+  ran.length = 0;
+  timers.get(TIDY_MS)!();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(ran).toEqual([]);
+});
+
 test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait, never 'Nothing needs you' under a count", async () => {
   const runs: unknown[] = [];
   const toasts: unknown[] = [];
   let tree: any = { id: "root", children: [{ id: "asks-dock", content: { mod: "astrolabe-asks" } }] };
+  // Nothing is stopped, two rows are listed: "2 to look at" on the sidebar.
+  const asks = { count: 0, listed: 2 };
+  let waitingNow: any[] = [];
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
-    agents: () => [], layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? { count: 2 } : undefined),
+    agents: () => waitingNow, layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? asks : undefined),
     run: (c: string, a: unknown) => runs.push([c, a]), notify: (n: unknown) => toasts.push(n), openCount: RV.openCount, paneReviews: RV.paneReviews,
   });
   const c = new NeedsYou();
@@ -595,8 +671,27 @@ test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait,
   c.snapshot = { needsYou: [], forms: [] };
   c.jumpToOldest({ timer: { after() {} } });
   expect(runs).toEqual([["astrolabe-asks.show", {}]]);
-  // No Asks on this layout: its rows aren't counted, and nothing needs you.
+  // A waiting agent goes before a review item that stops nothing; with no agent, the item opens the panel.
+  c.reviews = [{ dir: "/r", id: "a", state: "open", kind: "plan", urgency: "fyi", title: "A" }];
+  asks.listed = 0;
+  waitingNow = [{ address: "t1", pane: "p1", status: "blocked", since: 1 }];
+  c.jumpToOldest({ timer: { after() {} } });
+  expect((runs.pop() as unknown[])[0]).not.toBe("astrolabe-asks.show");
+  waitingNow = [];
+  c.jumpToOldest({ timer: { after() {} } });
+  expect(runs.pop()).toEqual(["astrolabe-asks.show", {}]);
+  expect(toasts).toEqual([]);
+  c.reviews = [];
+  // The same item on a layout without Asks: its badge counts it, so the jump opens the needs-you pane.
+  const opened: unknown[] = [];
+  c.openPane = (cx: unknown) => opened.push(cx);
   tree = { id: "root", children: [] };
+  c.reviews = [{ dir: "/r", id: "a", state: "open", kind: "plan", urgency: "fyi", title: "A" }];
+  c.jumpToOldest({ timer: { after() {} } });
+  expect(opened.length).toBe(1);
+  expect(toasts).toEqual([]);
+  c.reviews = [];
+  // No Asks on this layout: its rows aren't counted, and nothing needs you.
   c.jumpToOldest({ timer: { after() {} } });
   expect(runs.length).toBe(1);
   expect(toasts).toEqual([{ title: "Needs you", body: "Nothing needs you.", level: "info" }]);
@@ -674,11 +769,11 @@ test("review items: panel rows are cleaned and checked, since any mod can write 
     { dir: "/r", id: "z", state: "closed", kind: "plan" },
     { dir: "/r", id: "retry-plan", state: "open", kind: "plan" },
   ] }, new Map([["t1", "login fix"]]), now);
-  expect(rows.map((r) => [r.label, r.title, r.ask, r.state, r.blocking, r.detail])).toEqual([
-    ["Plan", "Retry the token refresh", "approval", "open", true, "login fix · the session waits for this · 2 min"],
-    ["Questions", "3 calls", "taste", "open", false, "login fix · 5 min"],
-    ["Plan", "Split the parser", "approval", "superseded", false, "login fix · it changed after it was raised · an old answer won't count · just now"],
-    ["Plan", "Add the retry flag", "approval", "answered", false, "login fix · sent · the session gets it on its next turn · just now"],
+  expect(rows.map((r) => [r.label, r.title, r.state, r.blocking, r.detail])).toEqual([
+    ["Plan", "Retry the token refresh", "open", true, "login fix · the session waits for this · 2 min"],
+    ["Questions", "3 calls", "open", false, "login fix · 5 min"],
+    ["Plan", "Split the parser", "superseded", false, "login fix · it changed after it was raised · an old answer won't count · just now"],
+    ["Plan", "Add the retry flag", "answered", false, "login fix · sent · the session gets it on its next turn · just now"],
   ]);
   // A file path with `..` is dropped: the row's verb is drawn quiet.
   expect(rows[1].review.file).toBeNull();
@@ -688,14 +783,9 @@ test("review items: panel rows are cleaned and checked, since any mod can write 
   // Approve is a fast path on a waiting plan or risk call; Clear never on an answered one.
   expect(rows.map((r) => [R.canApprove(r), R.canClear(r)])).toEqual([[true, true], [false, true], [false, true], [false, false]]);
   expect(R.reviewRows(undefined)).toEqual([]);
-  // Waiting review items count in the one inbox count; changed ones don't.
-  expect(R.inboxCount(R.relayAsks(undefined), [], [], rows)).toBe(2);
-});
-
-test("review items: waiting agents and relay items take a question too", () => {
-  const rows = R.waitingRows({ waitingAgents: [{ pane: "p1", reason: "permission" }, { pane: "p2", reason: "question" }, { pane: "p3", reason: "auth" }, { pane: "p4", reason: "attention", attention: "x" }] }, []);
-  expect(rows.map((r) => r.ask)).toEqual(["approval", "taste", "hands", "taste"]);
-  expect(R.filterRows(rows, "approval").map((r) => r.open.pane)).toEqual(["p1"]);
+  // Only a review item its session can't go on without counts; the other open ones are listed.
+  expect(R.inboxCount(R.relayAsks(undefined), [], [], rows)).toBe(rows.filter((r) => r.state === "open" && r.blocking).length);
+  expect(R.inboxCount(R.relayAsks(undefined), [], [], [{ state: "open", blocking: true }, { state: "open", blocking: false }])).toBe(1);
 });
 
 test("review items: keys can't collide, a shared folder names no agent, a stuck row has no Clear", () => {
@@ -726,11 +816,14 @@ test("review items: keys can't collide, a shared folder names no agent, a stuck 
   ])).toEqual([{ dir: "/d", terminal: null, waiting: true }]);
 });
 
-test("review items: the panel never hides what can time out behind a tab, and opens files untrusted", async () => {
+test("review items: what can time out is listed first and never folds, and files open untrusted", async () => {
   const src = await readFile(here("mods/astrolabe-asks/main.js"), "utf8");
-  // Relay approvals and blocking cards aren't filtered by the tab.
+  // Relay approvals and blocking cards come before everything else, and only `later` folds.
   expect(src).toContain("for (const a of relay.approvals) out.push(");
-  expect(src).toContain(".children(open.filter((r) => r.blocking).map((r) => this.reviewCard(t, r)))");
+  const list = src.slice(src.indexOf("const list = ["), src.indexOf("this.askAt = this.asking"));
+  const order = ["this.reviewCard(t, r)", "this.relayEls(", "waiting.map(", "blocking.map(rowOf)", "...rest", "this.laterEl(", "this.later ? later.map(rowOf)"].map((x) => list.indexOf(x));
+  expect(order).toEqual([...order].sort((a, b) => a - b));
+  expect(Math.min(...order)).toBeGreaterThan(0);
   // A review file opens in the Doc pane with images and raw HTML off.
   expect(src).toContain("untrusted: true");
   const doc = await readFile(here("mods/astrolabe-doc/main.js"), "utf8");
@@ -742,17 +835,89 @@ test("review items: the panel never hides what can time out behind a tab, and op
   expect(doc).toContain("on: this.on, untrusted: this.untrusted } });");
 });
 
-test("review items: what can time out unseen counts under every tab, so a tab's count is what it shows", () => {
-  const relay = R.relayAsks({ needsYou: [{ id: "apr_1" }], forms: [{ id: "frm_1", sessionId: "s1" }] });
-  const open = R.reviewRows({ rows: [
-    { dir: "/r", id: "a", state: "open", kind: "plan", ask: "approval", urgency: "blocking" },
-    { dir: "/r", id: "b", state: "open", kind: "slate", ask: "taste", urgency: "soon" },
-    { dir: "/r", id: "c", state: "open", kind: "handoff", ask: "hands", urgency: "fyi" },
-  ] });
-  expect(R.alwaysListed(relay, open)).toBe(3);
-  const always = Array.from({ length: R.alwaysListed(relay, open) }, () => ({}));
-  const counts = R.chipCounts([...always, ...open.filter((r) => !r.blocking)]);
-  // The approval, the form and the blocking plan show under every tab, plus that tab's own rows.
-  expect(counts).toEqual({ all: 5, approval: 3, taste: 4, hands: 4 });
-  expect(R.inboxCount(relay, [], [], open)).toBe(counts.all);
+// FORK(ask-answer): a desk question answered in its row, through the app's askAnswer.
+test("astrolabe-asks: the open question draws only that ask, with its text made safe and its links named by host", () => {
+  const id = "ask-1a2b3c4d";
+  const parsed = {
+    ask: { id, at: "2026-12-20T10:00:00Z", title: "Rename the key", from: "cos\u202e-test", steps: "1. Open **Settings**\r\n2. See ![x](https://t.example/p.png)\u200b\u001b[31m",
+      links: [{ label: "Settings", url: "https://example.com/keys" }, { url: "javascript:alert(1)" }, { url: "https://github.com@evil.example/" }, { label: "Bank", url: "https://ex\u0430mple.com/" }],
+      allow: ["done", "reply", "rm"] },
+    state: "open",
+  };
+  const v = R.askView(parsed, id)!;
+  expect(v).toMatchObject({ id, from: "cos -test", open: true, at: Date.parse("2026-12-20T10:00:00Z") });
+  expect(v.steps).toBe("1. Open **Settings**\n2. See !\u2060[x](https://t.example/p.png)  [31m");
+  expect(v.links).toEqual([{ label: "Settings", host: "example.com", url: "https://example.com/keys" }, { label: "Bank", host: "xn--exmple-4nf.com", url: "https://xn--exmple-4nf.com/" }]);
+  expect([...v.allow]).toEqual(["done", "reply"]);
+  expect(R.askView(parsed, "ask-other")).toBeNull();
+  expect(R.askView({ ...parsed, state: "answered" }, id)!.open).toBe(false);
+  expect(R.askView({ ...parsed, state: "snoozed" }, id)!.open).toBe(true);
+  expect(R.askView(null, id)).toBeNull();
+});
+
+test("astrolabe-asks: the box sends only what the question takes", () => {
+  const all = new Set(["done", "reply", "link", "snooze"]);
+  expect(R.typedAnswer("  use staging ", all)).toEqual({ kind: "reply", value: "use staging" });
+  expect(R.typedAnswer("https://example.com/a", all)).toEqual({ kind: "link", value: "https://example.com/a" });
+  expect(R.typedAnswer("see https://example.com/a", all)).toEqual({ kind: "reply", value: "see https://example.com/a" });
+  expect(R.typedAnswer("https://example.com/a", new Set(["reply"]))).toEqual({ kind: "reply", value: "https://example.com/a" });
+  expect(R.typedAnswer("hello", new Set(["link"]))).toBeNull();
+  expect(R.typedAnswer("   ", all)).toBeNull();
+  expect(R.answerHint(all)).toBe("Type your answer or paste a link.");
+  expect(R.answerHint(new Set(["link"]))).toBe("It wants a link back.");
+  expect(R.answerHint(new Set(["done", "snooze"]))).toBeNull();
+});
+
+test("astrolabe-asks: an answer counts only when forgectl's record says so", () => {
+  const id = "ask-1a2b3c4d";
+  const out = (o: object) => ({ code: 0, stdout: JSON.stringify({ response: { ask: id }, ...o }), stderr: "" });
+  expect(R.answerResult(out({}), id)).toEqual({ ok: true, unheard: false });
+  expect(R.answerResult(out({ notify_error: "no such terminal" }), id)).toEqual({ ok: true, unheard: true });
+  expect(R.answerResult(out({}), "ask-other").ok).toBe(false);
+  expect(R.answerResult({ code: 0, stdout: "{}", stderr: "" }, id).ok).toBe(false);
+  expect(R.answerResult({ code: 1, stdout: "", stderr: '{"error":"desk respond: ask: already answered or withdrawn: ask-1a2b3c4d","code":"failed"}' }, id)).toEqual({ ok: false, why: "desk respond: ask: already answered or withdrawn: ask-1a2b3c4d" });
+  expect(R.answerResult({ code: 127, stdout: "", stderr: "env: forgectl: No such file or directory" }, id)).toEqual({ ok: false, why: "forgectl isn't installed where Astrolabe looks." });
+  expect(R.answerResult({ code: 4, stdout: "", stderr: "" }, id)).toEqual({ ok: false, why: "forgectl exited 4." });
+});
+
+test("astrolabe-asks: tidy counts what closed, even when forgectl could not read every pull request", () => {
+  expect(R.tidied({ code: 0, stdout: '{"withdrawn":[{"ask":"ask-1"}],"waiting":2,"unread":[]}' })).toBe(1);
+  expect(R.tidied({ code: 1, stdout: '{"withdrawn":[{"ask":"ask-1"},{"ask":"ask-2"}],"waiting":0,"unread":["a/b#1"]}' })).toBe(2);
+  expect(R.tidied({ code: 2, stdout: "", stderr: '{"error":"unknown command \\"tidy\\""}' })).toBe(0);
+  expect(R.tidied({ code: 0, stdout: '{"withdrawn":"x"}' })).toBe(0);
+  expect(R.tidied(null)).toBe(0);
+});
+
+test("astrolabe-asks: a question is answered only by a click or Enter in its box, and only from this mod", async () => {
+  const src = (await readFile(here("mods/astrolabe-asks/main.js"), "utf8")).replace(/^\s*\/\/.*$/gm, "");
+  // One place calls it, and what reaches it is the answer method, called from the buttons and the box.
+  expect(src.match(/askAnswer\(/g)?.length).toBe(2);
+  expect(src.match(/this\.answer\(/g)?.length).toBe(2);
+  const { readdir } = await import("node:fs/promises");
+  for (const m of await readdir(here("mods"))) {
+    if (m === "astrolabe-asks") continue;
+    for (const f of await readdir(here(`mods/${m}`)).catch(() => [])) {
+      if (f.endsWith(".js")) expect(/\baskAnswer/.test(await readFile(here(`mods/${m}/${f}`), "utf8")), `${m}/${f}`).toBe(false);
+    }
+  }
+  // The app holds the same line, and marks the answer as the app's.
+  const host = await readFile(new URL("../../src/fork/ask_host.rs", import.meta.url), "utf8");
+  expect(host).toContain('const MOD: &str = "astrolabe-asks";');
+  expect(host).toContain('"desk", "respond", "--via", "app", "--json", "--"');
+});
+
+test("astrolabe-asks: a markdown link inside steps shows its validated host before opening", async () => {
+  expect(R.askLinkConfirm("https://example.com/keys")).toEqual({ host: "example.com", url: "https://example.com/keys", prompt: "Open example.com?" });
+  expect(R.askLinkConfirm("http://example.com:8080/a")).toEqual({ host: "example.com:8080", url: "http://example.com:8080/a", prompt: "Open example.com:8080?" });
+  // Homograph hosts are shown in punycode as URL gives them.
+  expect(R.askLinkConfirm("https://ex\u0430mple.com/login")).toEqual({ host: "xn--exmple-4nf.com", url: "https://xn--exmple-4nf.com/login", prompt: "Open xn--exmple-4nf.com?" });
+  for (const bad of ["javascript:alert(1)", "https://github.com@evil.example/", "file:///etc/passwd", "", null, undefined]) {
+    expect(R.askLinkConfirm(bad)).toBeNull();
+  }
+  const src = await readFile(here("mods/astrolabe-asks/main.js"), "utf8");
+  const click = src.slice(src.indexOf(".on_link_click("), src.indexOf('ask-link-confirm'));
+  expect(click).toContain("askLinkConfirm(url)");
+  expect(click).not.toContain("browser.open");
+  expect(src).toContain('this.button(t, "ask-link-open", "Open"');
+  expect(src).toContain('this.quietButton(t, "ask-link-cancel", "Cancel"');
 });
