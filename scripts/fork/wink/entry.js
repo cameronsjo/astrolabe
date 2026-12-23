@@ -7,22 +7,25 @@ import model from "wink-eng-lite-web-model";
 const KINDS = { NOUN: 0, PROPN: 0, VERB: 1, AUX: 1, ADJ: 2, ADV: 3, CCONJ: 4, SCONJ: 4 };
 const nlp = winkNLP(model, ["sbd", "pos"]);
 
-// PDFs join some letters into one character, which wink would cut out of its word.
-const JOINED = { "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st" };
+// PDFs join some letters into one character, and mark where a word may break with a hyphen nobody
+// sees; wink would cut the word there.
+const JOINED = { "\u00AD": "", "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st" };
 
 // wink knows a plain word at once and takes a dozen splits over anything else, and over an unbroken
 // run the square of its length. So ids, hashes, "%s" and runs longer than any English word never
-// reach it, and of the rest that isn't a plain word ("(see", "half-baked", "50%") a paragraph gets
+// reach it, and of the rest that isn't PLAIN ("(see", "half-baked", "café", "50%") a paragraph gets
 // ODD, several times what prose has. What is left out stays uncolored.
-const PUNCTUATION = ".,;:!?'\"“”‘’«»()\\[\\]\\-\u00AD\u2010-\u2015…/";
+const PUNCTUATION = ".,;:!?'\"“”‘’«»()\\[\\]\\-\u2010-\u2015…/";
 const READ = new RegExp(`^(?:[\\p{L}\\p{M}${PUNCTUATION}]+|[\\d$€£%${PUNCTUATION}]+)$`, "u");
-const PLAIN = /^[A-Za-z]+[.,;:!?]?$/;
-const ODD = 800;
+const PLAIN = /^(?:[A-Za-z]+|\d+)[.,;:!?]?$/;
+const ODD = 600;
 
 // `text` as wink reads it, and where each of its units is in `text` (null: at the same place).
 function readable(text) {
+  // The spaces wink doesn't split at would make one run of many.
+  text = text.replace(/[^\S \t\r\n]/g, " ");
   let from = null;
-  if (/[ﬀ-ﬆ]/.test(text)) {
+  if (/[\u00ADﬀ-ﬆ]/.test(text)) {
     let split = "";
     from = [];
     for (let i = 0; i < text.length; i++) {

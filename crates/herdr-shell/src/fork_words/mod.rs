@@ -545,8 +545,19 @@ mod tests {
 
     #[test]
     fn only_so_many_odd_words_are_read() {
-        assert_eq!(words(&"(cats ".repeat(2000)).len(), 800);
+        assert_eq!(words(&"(cats ".repeat(2000)).len(), 600);
         assert_eq!(words(&"cats ".repeat(2000)).len(), 2000);
+    }
+
+    #[test]
+    fn a_hidden_hyphen_does_not_cut_a_word() {
+        assert_eq!(
+            words("They care\u{ad}fully under\u{ad}stand it."),
+            [
+                ("care\u{ad}fully".to_owned(), Kind::Adverb),
+                ("under\u{ad}stand".to_owned(), Kind::Verb),
+            ]
+        );
     }
 
     #[test]
