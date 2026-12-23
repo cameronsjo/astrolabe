@@ -13,7 +13,7 @@ A PR opened ready, not as a draft, or reopened, gets auto-merge at once. Open dr
 
 The `auto-merge` status means "the session marked this head ready", not that anyone reviewed it: the session's own code and security review is the review. Only the App's own status counts.
 
-A PR that touches protected paths (the guard workflow, this file, the runbooks, agent configuration, the key-holding scripts in `scripts/fork/`, or a secrets, token, permissions or trigger line in a workflow; see `docs/fork/weekly-sync.md` § Trust) fails `sync-paths`, so this job never runs for it. Cameron merges those with the admin bypass.
+A PR that touches protected paths (the guard workflow, this file, the runbooks, `docs/browser-dev.md`, agent configuration, the key-holding scripts in `scripts/fork/`, or a secrets, token, permissions or trigger line in a workflow; see `docs/fork/weekly-sync.md` § Trust) fails `sync-paths`, so this job never runs for it. Cameron merges those with the admin bypass.
 
 On a `claude/*` PR, don't turn auto-merge on by hand: its head has no `auto-merge` status, so the job drafts it. Mark it ready instead, or merge it yourself.
 

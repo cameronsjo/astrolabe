@@ -10,7 +10,7 @@ You want to see a version you or Claude has been working on, before it is merged
 - The first build in a checkout compiles everything: allow 20 minutes or more (it took 80 on a very busy Mac). Later ones take about a minute.
 - Chat, starting a relay session, and approvals do not work in this window: the relay answers only the installed app. It may still list your real sessions.
 
-## Steps
+## Steps: try it
 
 1. Check the build tools:
 
@@ -39,7 +39,22 @@ You want to see a version you or Claude has been working on, before it is merged
    just browser-stop
    ```
 
-Claude may run every step here: none of them quits or changes the everyday app.
+Claude may run these steps: none of them quits or changes the everyday app.
+
+## Steps: use my own build every day
+
+1. **Cameron runs this:** turn updates off in Astrolabe, under Settings → Updates.
+2. Build it. `--release` matters: a debug build stops the whole app on a failed debug check.
+
+   ```sh
+   just browser-build --webkit --release
+   ```
+
+3. **Cameron runs this**, from Ghostty or Terminal. Astrolabe closes and opens again as your build:
+
+   ```sh
+   bash scripts/browser-daily on
+   ```
 
 ## It worked if
 
@@ -64,6 +79,8 @@ stopped the dev app and its core (/tmp/hbd.dev)
 
 ## Undo
 
-Step 5 closes it. The dev app's settings and spaces stay in `/tmp/hbd.dev` for next time.
+**Your own everyday build:** **Cameron runs this:** `scripts/fork/app-install` puts the published build back. Then turn updates on again. Turning them on is not enough by itself: your build counts as newer than every published one.
+
+**The dev app:** step 5 closes it. The dev app's settings and spaces stay in `/tmp/hbd.dev` for next time.
 
 More: [how the dev app is built and isolated](../../browser-dev.md#build-and-run).
