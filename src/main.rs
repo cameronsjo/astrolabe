@@ -112,6 +112,10 @@ fn main() {
     #[cfg(all(target_os = "macos", feature = "browser-pane"))]
     browser::read_dev_switch();
     let args: Vec<String> = std::env::args().collect();
+    // FORK(terminal-perf): offline terminal renderer benchmark (no home, socket, or visible window).
+    if std::env::var_os("HERDR_TERMINAL_PERF_BENCH").is_some() {
+        std::process::exit(fork::terminal_perf::bench_main());
+    }
     // FORK(browser): agent-browser's plugin answers on stdout and exits. No window, no CEF.
     #[cfg(all(target_os = "macos", feature = "browser-pane"))]
     if args.get(1).map(String::as_str) == Some(browser::agent::VERB) {

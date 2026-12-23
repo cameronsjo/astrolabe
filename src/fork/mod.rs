@@ -36,6 +36,7 @@ pub mod review_host;
 pub mod session_timeline;
 pub mod session_timeline_view;
 pub mod spaces;
+pub mod terminal_perf; // FORK(terminal-perf): VT/renderer benchmark & fast paths
 pub mod tokens;
 pub mod untrusted;
 pub mod update;

@@ -3762,6 +3762,155 @@ impl Focusable for TerminalView {
     }
 }
 
+// FORK(terminal-perf): thin offscreen benchmark pane reusing the real row_ops + paint path.
+pub(crate) struct BenchPane {
+    vt: Vt,
+    painted: Vec<PaintedRow>,
+    painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
+    origin: Point<Pixels>,
+    cell: Size<Pixels>,
+    metrics: CellMetrics,
+    bg: Rgb,
+    step: usize,
+    scroll_period: usize,
+}
+
+impl BenchPane {
+    pub(crate) fn new(origin: Point<Pixels>, seed_lines: usize, scroll_period: usize, window: &mut Window) -> Self {
+        use crate::fork::terminal_perf::{BENCH_COLS, BENCH_ROWS, build_bench_vt_content};
+        let mut vt = Vt::new(BENCH_COLS, BENCH_ROWS);
+        let data = build_bench_vt_content(seed_lines);
+        for chunk in data.chunks(16 * 1024) {
+            vt.write(chunk);
+        }
+        let frame = vt.frame();
+        let cell = cell_size(window);
+        let metrics = cell_metrics(window);
+        let settings = crate::settings::get();
+        let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), settings.font_weight_bold, crate::settings::fonts_added(), settings.font_ligatures, settings.terminal_rtl);
+        let painted = keep_rows(Vec::new(), &frame.rows, None, |row, col| row_ops(row, cell, col, window));
+        Self { vt, painted, painted_with: with, origin, cell, metrics, bg: frame.bg, step: 0, scroll_period: scroll_period.max(1) }
+    }
+
+    pub(crate) fn scroll_step(&mut self) {
+        let delta = if (self.step / self.scroll_period) % 2 == 0 { -1 } else { 1 };
+        self.step += 1;
+        self.vt.scroll_viewport(delta);
+    }
+
+    pub(crate) fn row_ops_uncached(&self, window: &mut Window) -> (u64, usize) {
+        let mut ops_count = 0usize;
+        let mut chk = 0u64;
+        for row in &self.painted {
+            let ops = row_ops(&row.cells, self.cell, None, window);
+            ops_count += ops.len();
+            chk = chk.wrapping_add(ops.len() as u64);
+        }
+        (chk, ops_count)
+    }
+
+    pub(crate) fn paint(&mut self, update_frame: bool, mut timers: Option<&mut crate::fork::terminal_perf::StageTimers>, window: &mut Window, cx: &mut App) -> (u64, usize) {
+        use crate::fork::terminal_perf::{BENCH_COLS, BENCH_ROWS, thread_cpu_ns};
+        let (cell, metrics, origin) = (self.cell, self.metrics, self.origin);
+        let scale = window.scale_factor();
+        let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+        let snap_box = |b: Bounds<Pixels>| {
+            let (x0, x1) = (snap(b.origin.x), snap(b.origin.x + b.size.width));
+            let (y0, y1) = (snap(b.origin.y), snap(b.origin.y + b.size.height));
+            Bounds::new(point(x0, y0), size(x1 - x0, y1 - y0))
+        };
+        let at = |x: usize, y: usize| origin + point(cell.width * x as f32, cell.height * y as f32);
+        if update_frame {
+            let t0 = if timers.is_some() { thread_cpu_ns() } else { 0 };
+            let frame = self.vt.frame();
+            self.bg = frame.bg;
+            let t1 = if timers.is_some() { thread_cpu_ns() } else { 0 };
+            let settings = crate::settings::get();
+            let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), settings.font_weight_bold, crate::settings::fonts_added(), settings.font_ligatures, settings.terminal_rtl);
+            let mut last = std::mem::take(&mut self.painted);
+            if self.painted_with != with {
+                last.clear();
+            }
+            self.painted = keep_rows(last, &frame.rows, None, |row, col| row_ops(row, cell, col, window));
+            self.painted_with = with;
+            let t2 = if timers.is_some() { thread_cpu_ns() } else { 0 };
+            if let Some(t) = timers.as_deref_mut() {
+                t.vt_ns += t1.saturating_sub(t0);
+                t.ops_ns += t2.saturating_sub(t1);
+            }
+        }
+        let bounds = Bounds::new(origin, size(cell.width * BENCH_COLS as f32, cell.height * BENCH_ROWS as f32));
+        let mut count = 0usize;
+        let bg = self.bg;
+        let painted = &self.painted;
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            let b0 = if timers.is_some() { thread_cpu_ns() } else { 0 };
+            window.paint_quad(fill(bounds, hsla(bg)));
+            for (y, row) in painted.iter().enumerate() {
+                for op in &row.ops {
+                    if let RowOp::Bg { from, to, color, .. } = op {
+                        let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
+                        window.paint_quad(fill(snap_box(b), *color));
+                        count += 1;
+                        if let Some(t) = timers.as_deref_mut() { t.bg_ops += 1; }
+                    }
+                }
+            }
+            let b1 = if timers.is_some() { thread_cpu_ns() } else { 0 };
+            let (mut s_ns, mut tx_ns, mut d_ns) = (0u64, 0u64, 0u64);
+            let measure = timers.is_some();
+            for (y, row) in painted.iter().enumerate() {
+                for op in &row.ops {
+                    match op {
+                        RowOp::Bg { .. } => {}
+                        RowOp::Sprite { x, text, color } => {
+                            let p0 = if measure { thread_cpu_ns() } else { 0 };
+                            crate::sprites::paint(text, Bounds::new(at(*x, y), cell), *color, window);
+                            if measure { s_ns += thread_cpu_ns().saturating_sub(p0); }
+                            count += 1;
+                            if let Some(t) = timers.as_deref_mut() { t.sprite_ops += 1; }
+                        }
+                        RowOp::Icon { x, offset, font, glyph, size, color } => {
+                            let p0 = if measure { thread_cpu_ns() } else { 0 };
+                            let _ = window.paint_glyph(at(*x, y) + *offset, *font, *glyph, *size, *color);
+                            if measure { tx_ns += thread_cpu_ns().saturating_sub(p0); }
+                            count += 1;
+                        }
+                        RowOp::Text { x, line } => {
+                            let p0 = if measure { thread_cpu_ns() } else { 0 };
+                            paint_cell_text(line, at(*x, y), metrics, window, cx);
+                            if measure { tx_ns += thread_cpu_ns().saturating_sub(p0); }
+                            count += 1;
+                            if let Some(t) = timers.as_deref_mut() { t.text_runs += 1; }
+                        }
+                        RowOp::Decoration { from, to, underline, strike } => {
+                            let p0 = if measure { thread_cpu_ns() } else { 0 };
+                            let width = cell.width * (to - from) as f32;
+                            let line = |offset: Pixels, thickness: Pixels| snap_box(Bounds::new(at(*from, y) + point(px(0.0), offset), size(width, thickness)));
+                            if let Some((_, color)) = *underline {
+                                window.paint_quad(fill(line(metrics.underline, metrics.underline_thickness), color));
+                                count += 1;
+                            }
+                            if let Some(color) = *strike {
+                                window.paint_quad(fill(line(metrics.strike, metrics.strike_thickness), color));
+                                count += 1;
+                            }
+                            if measure { d_ns += thread_cpu_ns().saturating_sub(p0); }
+                        }
+                    }
+                }
+            }
+            if let Some(t) = timers.as_deref_mut() {
+                t.bg_ns += b1.saturating_sub(b0);
+                t.sprite_ns += s_ns;
+                t.text_ns += tx_ns;
+                t.deco_ns += d_ns;
+            }
+        });
+        (count as u64, count)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ScrollTarget, pages_to_lines, scroll_target, scroll_state_changed};
