@@ -19,7 +19,7 @@ The Astrolabe relay (the background service behind the Chat pane and approvals) 
 
 ## Updates
 
-The app updates itself. It downloads a newer build in the background and shows a **Restart** prompt. The new build goes in when you click it or quit the app, and your terminals keep running ([details](docs/browser-dev.md#keeping-it-current-the-apps-updater), including how to remove the old `daily-update` agent).
+The app updates itself. It downloads a newer build in the background and shows a **Restart** prompt. The new build goes in when you click it, when you quit the app, or at the next start after a crash, and your terminals keep running ([details](docs/browser-dev.md#keeping-it-current-the-apps-updater), including how to remove the old `daily-update` agent).
 
 ## The Astrolabe layout
 
@@ -118,7 +118,7 @@ Only plain numbers in range count, so a missing or odd value shows a dash, never
 ### Under the hood
 
 - **Background mods.** A mod can run with nothing on screen, which is what the folder, worktree-group, tab-name, project-sort, agent-label and outside-agent features above use.
-- **Release on merge.** Each change merged to `master` is built on GitHub's Mac runners, signed with the fork's Developer ID and notarized, and published as an attested prerelease. A small agent on the Mac checks every 15 minutes, verifies the build came from this repo's workflow, and installs it, never quitting a running app.
+- **Release on merge.** Each change merged to `master` is built on GitHub's Mac runners, signed with the fork's Developer ID and notarized, and published as an attested prerelease. CI checks the attestation and that the commit's tests passed before it points the app's update feed at the build. The app downloads it, checks its sha256, signature and notarization, and swaps it in when you click **Restart**, when you quit the app, or at the next start after a crash.
 - **Weekly upstream sync.** A scheduled Claude session reviews upstream's new code for supply-chain risk before running any of it, then merges it in. A clean sync merges itself once tests pass. One with conflicts or a workflow change waits for a person, and a security concern stops the sync and opens an issue. [How it works](docs/fork/weekly-sync.md).
 - **Extra CI** for what upstream's doesn't test: the WebKit browser build on macOS and the fork's own mods.
 
