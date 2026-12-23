@@ -78,6 +78,7 @@ test.skipIf(skip)("a notarized, stapled build keeps its Developer ID signature, 
   expect(r.code).toBe(0);
   expect(r.out).toContain("keeping its Developer ID signature");
   expect(r.out).not.toContain("--sign");
+  expect(r.out).toContain("env -u GH_TOKEN -u GITHUB_TOKEN -u GH_HOST -u GH_CONFIG_DIR open -n ");
   expect(readFileSync(join(home, "codesign.log"), "utf8")).toContain(
     'certificate leaf[subject.OU] = "5H883FMW6H" and identifier "com.artificermade.astrolabe"',
   );
@@ -143,6 +144,8 @@ function onSigned(sign: string, setup: { lsof?: string; args?: string[]; run?: s
   stub("lsof", setup.lsof ?? '[ ! -e "$HOME/quit" ] && [[ "$*" == *Astrolabe.app* ]] && echo 123');
   stub("ps", "exit 0");
   stub("sleep", "exit 0");
+  // macOS `defaults` ignores HOME: the real one would change this Mac's own app.
+  stub("defaults", 'echo "defaults $*" >> "$HOME/app.log"');
   if (setup.mv) stub("mv", setup.mv);
   setup.files?.();
   const env = { HOME: home, PATH: join(home, ".cargo/bin") + ":" + (process.env.PATH ?? "/usr/bin:/bin"), STUB_SIGN: sign };
@@ -262,6 +265,7 @@ test.skipIf(skip)("uninstall also removes what a failed switch left behind", () 
   const r = onSigned("devid", { run: ["uninstall"], files });
   expect(r.code).toBe(0);
   expect(r.installed).toBe("none");
+  expect(r.log).toContain("defaults delete com.artificermade.astrolabe"); // the stand-in got it
   expect(r.left).toEqual([]);
 });
 

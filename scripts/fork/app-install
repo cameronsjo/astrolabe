@@ -177,18 +177,19 @@ prs=$(gh api "repos/$repo/commits/$sha/pulls" --jq ".[] | select(.merged_at != n
 runs=$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=push&branch=master&per_page=100" --jq '.workflow_runs[] | "\(.path) \(.status) \(.conclusion) \(.run_number)"') || no_answer "CI results"
 run_no=''
 for wf in "${required[@]}"; do
-  ok='' seen=''
+  ok='' seen='' ended=''
   while IFS= read -r line; do
     case $line in
       "$wf completed success "*) ok=1; [[ $wf == *fork-mac-build.yml ]] && run_no=${line##* } ;;
       "$wf completed failure "* | "$wf completed cancelled "* | "$wf completed timed_out "*) die "$tag: CI did not pass: a run of $wf failed" ;;
       "$wf completed skipped "*) [[ $wf == "$may_skip" ]] && ok=1 ;;
+      "$wf completed "*) seen=1 ended=1 ;;
       "$wf "*) seen=1 ;;
     esac
   done <<<"$runs"
   [ -z "$ok" ] || continue
   if [[ $wf == "$may_skip" && -z $seen ]]; then relay_passed_before; continue; fi
-  [ -z "$seen" ] || die "$tag: CI has not finished: $wf is still running"
+  [ -z "$seen" ] || [ -n "$ended" ] || die "$tag: CI has not finished: $wf is still running"
   die "$tag: CI did not pass: $wf has not succeeded"
 done
 echo "  CI passed"
