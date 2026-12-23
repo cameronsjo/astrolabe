@@ -1,0 +1,1 @@
+xattr: /opt/homebrew/bin/forgectl: No such xattr: com.apple.quarantine

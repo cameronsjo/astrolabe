@@ -121,6 +121,11 @@ fn main() {
     if args.get(1).map(String::as_str) == Some(browser::agent::VERB) {
         std::process::exit(browser::agent::provider_main(&args[2..]));
     }
+    // FORK(browser-links): `herdr-app open-url <url>`, what $BROWSER runs in Herdr's terminals.
+    #[cfg(all(target_os = "macos", feature = "browser-pane"))]
+    if args.get(1).map(String::as_str) == Some(browser::open_url::VERB) {
+        std::process::exit(browser::open_url::main(&args[2..]));
+    }
     #[cfg(target_os = "macos")]
     macos_check::startup(&args);
     #[cfg(windows)]

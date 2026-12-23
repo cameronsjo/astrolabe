@@ -17,6 +17,7 @@ pub mod astrolabe_session;
 pub mod hardware;
 pub mod harness_alerts;
 pub mod attention;
+pub mod ask_host; // FORK(ask-answer)
 pub mod bold;
 pub mod commands_sheet; // FORK(cheatsheet)
 pub mod crash;

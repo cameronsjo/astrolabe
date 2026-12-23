@@ -31,6 +31,10 @@ pub struct ApprovalBinding {
     pub select_values: Vec<(String, String)>,
     /// Original JSON-RPC request `id` (integer or string) for ACP and Codex App Server replies.
     pub rpc_id: Option<Value>,
+    /// When the harness gives up on its dialog and drops late answers (Pi's `timeout`,
+    /// counted from when the relay read the request). An operator answer must be written
+    /// before it, or it is recorded undelivered. `None` when the harness never gives up.
+    pub harness_deadline: Option<Instant>,
 }
 
 impl ApprovalBinding {
@@ -88,8 +92,24 @@ impl ApprovalBinding {
                 Vec::new()
             },
             rpc_id,
+            harness_deadline: None,
         }
     }
+
+    /// How long an operator answer may wait for its write ack: the usual window, cut to
+    /// whatever is left before the harness deadline.
+    pub fn write_budget(&self, ack_window: Duration, now: Instant) -> Duration {
+        match self.harness_deadline {
+            Some(deadline) => ack_window.min(deadline.saturating_duration_since(now)),
+            None => ack_window,
+        }
+    }
+}
+
+/// When a harness dialog read at `now` gives up, from its timeout in ms. `None` when it
+/// never does, or when the timeout is too large to add to `now` (a harness-sent number).
+pub fn harness_deadline(now: Instant, timeout_ms: Option<u64>) -> Option<Instant> {
+    timeout_ms.and_then(|t| now.checked_add(Duration::from_millis(t)))
 }
 
 /// The option ids that mean allow for a request of this harness and kind. Kinds the
@@ -643,6 +663,48 @@ mod tests {
             &[opt("allow"), opt("deny")],
             Some(json!({ "command": "cargo test" })),
         )
+    }
+
+    #[test]
+    fn write_budget_never_runs_past_the_harness_deadline() {
+        let ack = Duration::from_secs(2);
+        let now = Instant::now();
+        let mut b = pi_confirm_binding();
+        // No harness deadline: the full ack window.
+        assert_eq!(b.write_budget(ack, now), ack);
+        // Plenty left: still the full window.
+        b.harness_deadline = Some(now + Duration::from_secs(30));
+        assert_eq!(b.write_budget(ack, now), ack);
+        // A short Pi timeout: only what is left before Pi gives up.
+        b.harness_deadline = Some(now + Duration::from_millis(400));
+        assert_eq!(b.write_budget(ack, now), Duration::from_millis(400));
+        // Already past: nothing, so an allow frame is cancelled, never written.
+        b.harness_deadline = Some(now);
+        assert_eq!(
+            b.write_budget(ack, now + Duration::from_millis(10)),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn a_huge_harness_timeout_never_panics() {
+        let now = Instant::now();
+        assert_eq!(harness_deadline(now, None), None);
+        assert_eq!(
+            harness_deadline(now, Some(400)),
+            Some(now + Duration::from_millis(400))
+        );
+        // Whether `Instant` can hold now + u64::MAX ms depends on the platform (Linux and
+        // macOS can). Overflow means no deadline; otherwise the deadline is far past any
+        // write window. Either way it must not panic, and the budget stays the ack window.
+        let huge = harness_deadline(now, Some(u64::MAX));
+        if let Some(deadline) = huge {
+            assert!(deadline > now + Duration::from_secs(365 * 24 * 3600));
+        }
+        let mut b = pi_confirm_binding();
+        b.harness_deadline = huge;
+        let ack = Duration::from_secs(2);
+        assert_eq!(b.write_budget(ack, now), ack);
     }
 
     fn pi_confirm_binding() -> ApprovalBinding {
