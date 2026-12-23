@@ -13,6 +13,7 @@ mod fork_desktop_notices; // FORK(desktop-notices): agents that need you, as sys
 mod fork_attention; // FORK(attention): the attention queue's part of the window
 mod fork_browser; // FORK(browser): the browser pane's part of the window
 mod fork_mods; // FORK(background-mods): fork mods with no block of their own
+mod fork_pane_title; // FORK(mod-pane-title): manifest title fallback & per-copy setPaneTitle
 pub(crate) mod fork_session; // FORK(astrolabe-session): flipping a pane between terminal and native session view
 mod fork_spaces; // FORK(spaces): moving a tab to another space, merging spaces
 mod fork_toasts; // FORK(toasts): where the toast stack hangs
@@ -1705,10 +1706,11 @@ impl AppWindow {
     }
 
     fn remove_copy(&mut self, slot: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(copy) = self.copies.remove(slot)
-            && let (Some(runtime), Some(root)) = (&self.runtime, copy.root)
-        {
-            runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx).detach();
+        if let Some(copy) = self.copies.remove(slot) {
+            crate::fork::mod_pane_title::clear_runtime_title(copy.id); // FORK(mod-pane-title): drop copy's runtime title
+            if let (Some(runtime), Some(root)) = (&self.runtime, copy.root) {
+                runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx).detach();
+            }
         }
     }
 
@@ -2308,7 +2310,8 @@ impl AppWindow {
                     if let Some(v) = self.fork_pane_json(p, &ctx.id, focused, zoomed) { panes.push(v); continue; } // FORK(browser): before mods (a browser is a mod block)
                     // A mod pane: what it shows, no terminal.
                     if let Some(Content::Mod { name, .. }) = p.content() {
-                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
+                        let title = self.fork_mod_pane_title(&p.id, name); // FORK(mod-pane-title): runtime setPaneTitle, else mod.json title, else folder name
+                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": title, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
                         fork_session::add_pane_session(panes.last_mut(), p.content()); // FORK(astrolabe-sessions): a Chat pane names its relay session
                         continue;
                     }
@@ -4872,7 +4875,12 @@ impl AppWindow {
             Request::SystemNotify(notification) => cx.show_system_notification(notification),
             Request::WithdrawSystemNotification(tag) => cx.dismiss_system_notification(&tag).detach(),
             Request::Refresh => self.refresh_mods(cx),
-            Request::Changed => self.refresh_snapshot_mods(cx),
+            Request::Changed => {
+                if crate::fork::mod_pane_title::take_runtime_dirty() { // FORK(mod-pane-title): setPaneTitle updates panes()
+                    self.publish_model(cx);
+                }
+                self.refresh_snapshot_mods(cx);
+            }
             Request::Control { cmd, reply } => {
                 let mut reply = Some(reply);
                 let value = if let Some(name) = cmd.get("do").and_then(Value::as_str) {
@@ -5112,6 +5120,7 @@ impl AppWindow {
         let mut exhausted = BTreeSet::new();
         for copy in self.copies.values_mut().filter(|c| edited.contains(&c.inst.name) && loaded.contains(&c.id) && c.inst.name != crate::browser::COPY_URL_MOD) { // FORK(browser): reload_now keeps the load's grant; the palette reloads only by a new load
             let Some(root) = &copy.root else { continue };
+            crate::fork::mod_pane_title::clear_runtime_title(copy.id); // FORK(mod-pane-title): reload starts without a stale title
             let near_limit = runtime.memory_share() >= RESTART_MODS_AT;
             let error = runtime.reload_now(root, window, cx).err();
             if error.as_ref().is_some_and(|e| near_limit || out_of_memory(e))
@@ -5125,6 +5134,9 @@ impl AppWindow {
                 tracing::warn!("mod reload failed: {e}");
             }
             copy.error = error;
+        }
+        if crate::fork::mod_pane_title::take_runtime_dirty() { // FORK(mod-pane-title): publish cleared or re-set title after reload
+            self.publish_model(cx);
         }
         if !exhausted.is_empty() {
             if !runtime.oom_observed()
@@ -5254,7 +5266,13 @@ impl AppWindow {
         }
         self.link_errors.retain(|name, _| found.contains_key(name) && !edited.contains(name));
         let view_changed = edited.iter().any(|name| self.folders[name].has_view != found[name].has_view);
+        for (id, old) in &self.folders {
+            if found.get(id).is_none_or(|f| f.dir != old.dir) {
+                crate::fork::mod_pane_title::remove_manifest(&old.dir); // FORK(mod-pane-title)
+            }
+        }
         self.folders = found;
+        let manifest_title_changed = crate::fork::mod_pane_title::take_manifest_dirty(); // FORK(mod-pane-title)
         if added || removed || view_changed {
             self.option_projection_dirty = true;
         }
@@ -5292,6 +5310,9 @@ impl AppWindow {
             self.sync(window, cx);
         } else {
             self.refresh_link_handlers();
+            if manifest_title_changed {
+                self.publish_model(cx); // FORK(mod-pane-title): a mod.json title edit updates panes()
+            }
             if !edited.is_empty() {
                 cx.notify();
             }

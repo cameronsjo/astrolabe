@@ -128,6 +128,7 @@ import {
   window as herdrWindow,
   setWindowTitle,
   setBadge,
+  setPaneTitle, // FORK(mod-pane-title)
   systemNotify,
   withdrawSystemNotification,
   nextSystemNotificationClick,
@@ -460,6 +461,8 @@ export default class KitchenSink extends View {
     void herdrWindow();
     setWindowTitle("Kitchen Sink");
     setBadge("1");
+    setPaneTitle("Kitchen Sink Pane"); // FORK(mod-pane-title)
+    setPaneTitle(null);
     systemNotify({ tag: "ks", title: "Kitchen Sink", body: "Loaded" });
     withdrawSystemNotification("ks");
     void placement();
