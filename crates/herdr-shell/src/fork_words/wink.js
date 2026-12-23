@@ -7285,8 +7285,10 @@ var import_wink_eng_lite_web_model = __toESM(require_model());
 var KINDS = { NOUN: 0, PROPN: 0, VERB: 1, AUX: 1, ADJ: 2, ADV: 3, CCONJ: 4, SCONJ: 4 };
 var nlp = (0, import_wink_nlp.default)(import_wink_eng_lite_web_model.default, ["sbd", "pos"]);
 var JOINED = { "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st" };
-var PUNCTUATION = `.,;:!?'"“”‘’()\\[\\]\\-–—…/`;
-var PLAIN = new RegExp(`^(?:[\\p{L}\\p{M}${PUNCTUATION}]+|[\\d$€£%${PUNCTUATION}]+)$`, "u");
+var PUNCTUATION = `.,;:!?'"“”‘’«»()\\[\\]\\-­‐-―…/`;
+var READ = new RegExp(`^(?:[\\p{L}\\p{M}${PUNCTUATION}]+|[\\d$€£%${PUNCTUATION}]+)$`, "u");
+var PLAIN = /^[A-Za-z]+[.,;:!?]?$/;
+var ODD = 800;
 function readable(text) {
   let from = null;
   if (/[ﬀ-ﬆ]/.test(text)) {
@@ -7300,8 +7302,9 @@ function readable(text) {
     from.push(text.length);
     text = split;
   }
-  const plain = (run) => run.length <= 48 && PLAIN.test(run);
-  return [text.replace(/\S+/g, (run) => plain(run) ? run : " ".repeat(run.length)), from];
+  let odd = 0;
+  const reads = (run) => run.length <= 48 && (PLAIN.test(run) || READ.test(run) && ++odd <= ODD);
+  return [text.replace(/\S+/g, (run) => reads(run) ? run : " ".repeat(run.length)), from];
 }
 function tag(text) {
   const [read, from] = readable(text), its = nlp.its, out = [];

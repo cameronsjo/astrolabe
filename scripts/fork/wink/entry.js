@@ -10,11 +10,14 @@ const nlp = winkNLP(model, ["sbd", "pos"]);
 // PDFs join some letters into one character, which wink would cut out of its word.
 const JOINED = { "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st" };
 
-// wink is slow on what isn't plain words: an id, a hash or a "%s" costs it a dozen splits, and an
-// unbroken run the square of its length. Only runs of letters and punctuation, or of digits and
-// punctuation, reach it; no English word is longer than 48.
-const PUNCTUATION = ".,;:!?'\"“”‘’()\\[\\]\\-–—…/";
-const PLAIN = new RegExp(`^(?:[\\p{L}\\p{M}${PUNCTUATION}]+|[\\d$€£%${PUNCTUATION}]+)$`, "u");
+// wink knows a plain word at once and takes a dozen splits over anything else, and over an unbroken
+// run the square of its length. So ids, hashes, "%s" and runs longer than any English word never
+// reach it, and of the rest that isn't a plain word ("(see", "half-baked", "50%") a paragraph gets
+// ODD, several times what prose has. What is left out stays uncolored.
+const PUNCTUATION = ".,;:!?'\"“”‘’«»()\\[\\]\\-\u00AD\u2010-\u2015…/";
+const READ = new RegExp(`^(?:[\\p{L}\\p{M}${PUNCTUATION}]+|[\\d$€£%${PUNCTUATION}]+)$`, "u");
+const PLAIN = /^[A-Za-z]+[.,;:!?]?$/;
+const ODD = 800;
 
 // `text` as wink reads it, and where each of its units is in `text` (null: at the same place).
 function readable(text) {
@@ -30,8 +33,9 @@ function readable(text) {
     from.push(text.length);
     text = split;
   }
-  const plain = (run) => run.length <= 48 && PLAIN.test(run);
-  return [text.replace(/\S+/g, (run) => plain(run) ? run : " ".repeat(run.length)), from];
+  let odd = 0;
+  const reads = (run) => run.length <= 48 && (PLAIN.test(run) || (READ.test(run) && ++odd <= ODD));
+  return [text.replace(/\S+/g, (run) => reads(run) ? run : " ".repeat(run.length)), from];
 }
 
 // The colored words of `text` as [start, end, kind, start, end, kind, ...], in UTF-16 units.
