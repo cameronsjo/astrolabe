@@ -355,9 +355,16 @@ test.skipIf(skip)("a failed lookup of the earlier fork-astrolabe run is an error
   master(SHA);
   ready();
   rmSync(join(dir, "api", `repos_${REPO.replace("/", "_")}_actions_workflows_fork-astrolabe.yml_runs.json`));
-  const r = run({ API_DOWN: "1" });
+  holds("0.1.21-fork-000100");
+  let r = run({ API_DOWN: "1" });
+  expect(r.out).toContain("did not answer (relay runs)");
   expect(r.code).toBe(1);
-  expect(r.latest).toBeNull();
+  expect(r.latest.version).toBe("0.1.21-fork-000100");
+  relayRuns([E, "completed", "success"]);
+  r = run({ API_DOWN: "1" });
+  expect(r.out).toContain("did not answer (compare)");
+  expect(r.code).toBe(1);
+  expect(r.latest.version).toBe("0.1.21-fork-000100");
 });
 
 test.skipIf(skip)("skipped still does not count for the other required workflows", () => {

@@ -547,10 +547,10 @@ fn relay_row(p: &RelayProbe) -> Row {
         }
         Action::Defer(DeferReason::Held) => r(State::Held)
             .because("install-hold marker set")
-            .then("run astrolabe-ctl stack upgrade --release-hold; for a dev build, astrolabe-ctl stack release-hold, then astrolabe-ctl stack install-relay --force-dev"),
+            .then("run astrolabe-ctl stack upgrade --release-hold; for a dev build, astrolabe-ctl stack release-hold, then astrolabe-ctl stack install-relay --force-dev --stop-idle"),
         Action::Defer(why @ DeferReason::DevBuild(_)) => r(State::Held)
             .because(why.to_string())
-            .then("keep the dev build, or run astrolabe-ctl stack install-relay --force-dev to replace it"),
+            .then("keep the dev build, or run astrolabe-ctl stack install-relay --force-dev --stop-idle to replace it"),
         Action::Defer(why @ DeferReason::Downgrade { .. }) => r(State::Held)
             .because(why.to_string())
             .then("nothing to run until Astrolabe.app carries a newer relay"),
@@ -685,9 +685,11 @@ fn tool_row(t: &ToolProbe, brew: &Result<CmdOut, String>) -> Row {
     if let (Some(mut r), Ok(newer)) = (gated, &newer) {
         if let Some(v) = newer {
             r.latest.clone_from(v);
+            let step = r.next.take().unwrap_or_default();
             r.next = Some(format!(
-                "brew upgrade {} (the new version may not be notarized either)",
-                t.name
+                "brew upgrade {}; {}",
+                t.name,
+                step.trim_start_matches("nothing to run: ")
             ));
         }
         return r;

@@ -21,7 +21,7 @@
 # ~/.local/state/astrolabe/installed in astrolabe-ctl's format (actor=install.sh, a dev build)
 # and sets ~/.local/state/astrolabe/install-hold, so the app's installer never replaces a dev
 # build. To replace one: `astrolabe-ctl stack release-hold`, then
-# `astrolabe-ctl stack install-relay --force-dev`.
+# `astrolabe-ctl stack install-relay --force-dev --stop-idle`.
 set -euo pipefail
 
 BINS=(astrolabe-relay astrolabe-ctl astrolabe-hook)
@@ -100,7 +100,7 @@ workspace_version() {
 # Appends one line to the install record, in the format astrolabe-ctl's installer reads
 # (crates/astrolabe-ctl/src/install.rs): actor=install.sh marks a dev build. Then sets the
 # hold marker, so the app's installer leaves this trio alone. The dev record does that too, so
-# replacing it takes `stack release-hold` and then `stack install-relay --force-dev`.
+# replacing it takes `stack release-hold` and then `stack install-relay --force-dev --stop-idle`.
 #   record <installed|rollback> <version> <reason>
 record() {
   local outcome="$1" version="$2" reason="$3" dir rev line b
@@ -115,7 +115,7 @@ record() {
   (umask 077 && printf '%s\n' "$line" >>"$dir/installed")
   log "recorded: $line"
   (umask 077 && printf '%s %s actor=install.sh\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$outcome" >"$dir/install-hold")
-  log "set $dir/install-hold: the app will not replace this build; to replace it, run \`astrolabe-ctl stack release-hold\`, then \`astrolabe-ctl stack install-relay --force-dev\`"
+  log "set $dir/install-hold: the app will not replace this build; to replace it, run \`astrolabe-ctl stack release-hold\`, then \`astrolabe-ctl stack install-relay --force-dev --stop-idle\`"
 }
 
 # Prints 1 when this run manages the LaunchAgent, else 0 (and why, on stderr). It is off under

@@ -70,7 +70,7 @@ relay_before() {
   local sha=$1 head status conclusion rel
   if [[ -z $relay_runs ]]; then
     relay_runs=$(gh api "repos/$REPO/actions/workflows/${may_skip##*/}/runs?event=push&branch=master&per_page=100" --jq '.workflow_runs[] | "\(.head_sha) \(.status) \(.conclusion)"') ||
-      { echo "  the GitHub API did not answer (relay runs)"; return 2; }
+      { relay_runs=''; echo "  the GitHub API did not answer (relay runs)"; return 2; }
   fi
   while read -r head status conclusion; do
     [[ $head =~ ^[0-9a-f]{40}$ && $conclusion != skipped ]] || continue

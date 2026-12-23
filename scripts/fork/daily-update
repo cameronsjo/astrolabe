@@ -174,7 +174,9 @@ lock() {
 #   only by PR merge: ruleset 27338965), not a direct push;
 # - each required workflow file ran on that push to master and succeeded, and
 #   none failed. Matched by workflow path and event, not by check-run name: a
-#   job or app can name a check "test", but not be .github/workflows/ci.yml.
+#   job or app can name a check "test", but not be .github/workflows/ci.yml;
+# - the relay the app carries passed its tests (relay_tested), since
+#   Astrolabe.app installs its bundled relay by itself.
 # Matched with `case`, not grep: launchd runs this under macOS's /bin/bash 3.2,
 # where a failing `command grep` inside an `if` still fires the ERR trap, which
 # turned every "no failed run" into "check failed" (2026-11-16 to 11-20).
@@ -197,6 +199,38 @@ ci_passed() {
     [[ -n $ok ]] || { say "${sha:0:8}: $wf has not succeeded on master"; return 1; }
     [[ -z $bad ]] || { say "${sha:0:8}: a run of $wf failed"; return 1; }
   done
+  relay_tested "$sha" "$runs"
+}
+
+# Whether the relay in commit $1 passed its tests; $2 is that push's
+# "<path> <conclusion>" lines. $relay_workflow is path-filtered, so a commit
+# with no run has the relay of the newest earlier push that has one, and takes
+# that run's result (scripts/fork/app-latest's rule). 0 passed; 1 not, or
+# unknown (logged).
+relay_tested() {
+  local sha=$1 line own='' list head conclusion rel
+  while IFS= read -r line; do
+    case $line in
+      "$relay_workflow success" | "$relay_workflow skipped" | "$relay_workflow neutral") own=1 ;;
+      "$relay_workflow failure" | "$relay_workflow cancelled" | "$relay_workflow timed_out")
+        say "${sha:0:8}: a run of $relay_workflow failed"; return 1 ;;
+      "$relay_workflow "*) say "${sha:0:8}: $relay_workflow has not finished"; return 1 ;;
+    esac
+  done <<<"$2"
+  [[ -z $own ]] || return 0
+  list=$(gh api "repos/$repo_url_fork/actions/workflows/${relay_workflow##*/}/runs?event=push&branch=master&per_page=100" --jq '.workflow_runs[] | "\(.head_sha) \(.conclusion)"' || echo gh-failed)
+  if [[ $list == *gh-failed* ]]; then say "${sha:0:8}: the GitHub API did not answer (relay runs)"; return 1; fi
+  while read -r head conclusion; do
+    [[ $head =~ ^[0-9a-f]{40}$ && $conclusion != skipped && $conclusion != neutral ]] || continue
+    rel=$(gh api "repos/$repo_url_fork/compare/$head...$sha" --jq .status || echo gh-failed)
+    if [[ $rel == *gh-failed* ]]; then say "${sha:0:8}: the GitHub API did not answer (relay compare)"; return 1; fi
+    [[ $rel == ahead || $rel == identical ]] || continue
+    [[ $conclusion != success ]] || return 0
+    say "${sha:0:8}: $relay_workflow did not pass at ${head:0:8}, whose relay this carries ($conclusion)"
+    return 1
+  done <<<"$list"
+  say "${sha:0:8}: no run of $relay_workflow on master covers its relay"
+  return 1
 }
 
 # The newest fork-mac-build.yml run's status for a commit ("none" if none).
@@ -433,8 +467,7 @@ relay_workflow=".github/workflows/fork-astrolabe.yml"
 relay_hold_file="$HOME/.local/state/astrolabe/install-hold"
 relay_record_file="$HOME/.local/state/astrolabe/installed"
 
-# Records a release whose relay can never install (no tarball, failed relay
-# tests, wrong contents), so later checks skip it. Notified once per commit
+# Records a release whose relay can never install (no tarball, wrong contents), so later checks skip it. Notified once per commit
 # when $3 is set. Anything that may pass on a later try (the network, GitHub,
 # the attestation lookup) only logs, or uses relay_refused, and is retried.
 relay_skip() {
@@ -456,7 +489,7 @@ relay_refused() {
 }
 
 update_relay() {
-  local sha=$1 dir="$state_dir/relay-download" got want b runs line assets rc=0 moved='' backed='' fresh='' m last
+  local sha=$1 dir="$state_dir/relay-download" got want b runs assets rc=0 moved='' backed='' fresh='' m last
   [[ $sha =~ ^[0-9a-f]{40}$ ]] || return 0
   [[ "$(state_of "$relay_installed_file")" == "$sha" ]] && return 0
   [[ "$(state_of "$relay_skipped_file")" == "$sha "* ]] && return 0
@@ -474,17 +507,10 @@ update_relay() {
     say "${sha:0:8}: the relay is running (or pgrep could not tell: exit $rc); its update waits for a check after it exits"
     return 0
   fi
-  # The relay's own tests on that push: none ran (no relay change), or all passed.
+  # The relay's own tests: a rerun may still pass, so a failure waits, never skips.
   runs=$(gh api "repos/$repo_url_fork/actions/runs?head_sha=$sha&event=push&branch=master&per_page=100" --jq '.workflow_runs[] | "\(.path) \(.conclusion)"' 2>/dev/null || echo gh-failed)
   if [[ $runs == *gh-failed* ]]; then say "${sha:0:8}: the GitHub API did not answer (runs); the relay waits for the next check"; return 0; fi
-  while IFS= read -r line; do
-    case $line in
-      "$relay_workflow success" | "$relay_workflow skipped" | "$relay_workflow neutral") ;;
-      "$relay_workflow failure" | "$relay_workflow cancelled" | "$relay_workflow timed_out")
-        relay_skip "$sha" "a run of $relay_workflow failed"; return 0 ;;
-      "$relay_workflow "*) say "${sha:0:8}: $relay_workflow has not finished; the relay waits for the next check"; return 0 ;;
-    esac
-  done <<<"$runs"
+  relay_tested "$sha" "$runs" || { say "${sha:0:8}: the relay waits for the next check"; return 0; }
   rm -rf "$dir"
   mkdir -p "$dir" || return 0
   if ! gh release download "browser-$sha" -R "$repo_url_fork" -p "$relay_asset" -D "$dir" >/dev/null 2>&1; then

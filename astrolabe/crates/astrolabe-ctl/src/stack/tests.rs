@@ -484,7 +484,9 @@ fn rows_per_state() {
     assert_eq!(r.state, State::NotNotarized, "{r:?}");
     assert_eq!(r.latest, "0.73.0", "{r:?}");
     assert!(
-        r.next.as_deref().unwrap().starts_with("brew upgrade forgectl"),
+        r.next.as_deref().is_some_and(|n| {
+            n.starts_with("brew upgrade forgectl; ") && n.contains(FORGECTL_NOTARIZE_ISSUE)
+        }),
         "{r:?}"
     );
 
