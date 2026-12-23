@@ -36,7 +36,7 @@ daily="$HOME/Applications/Astrolabe.app"
 daily_id=com.artificermade.astrolabe
 stock="/Applications/Herdr.app"
 # The real home and core: none of the dev runner's overrides.
-unset HERDR_APP_HOME XDG_STATE_HOME HC_SESSION HERDR_APP_ID
+unset ASTROLABE_HOME HERDR_APP_HOME XDG_CONFIG_HOME XDG_STATE_HOME HC_SESSION HERDR_APP_ID
 
 run() {
   if [ "${DRY_RUN:-}" = 1 ]; then printf 'would run:'; printf ' %q' "$@"; echo; else "$@"; fi
@@ -177,10 +177,16 @@ for line in lines:
 # the installed app and checked there before anything quits, so a build that
 # fails leaves the running app alone. The swap is two renames; when the second
 # fails, the first is undone. The app it replaces stays at $old until the new
-# one's window answers.
+# one's window answers, and a run that died between the renames is put right first.
+# A build the updater downloaded earlier goes too: it would offer Restart, and
+# one click would undo a roll back.
 install_signed() {
   local src=$1 new="$daily.signed-new.noindex" old="$daily.signed-old.noindex" checked rc=0
   [ -d "$src" ] && [ ! -L "$src" ] && [ -x "$src/Contents/MacOS/Herdr" ] || { echo "browser-daily: no app at $src; nothing changed" >&2; exit 1; }
+  if [ ! -e "$daily" ] && [ -e "$old" ]; then
+    echo "putting back $daily, which an earlier run left at $old" >&2
+    run mv "$old" "$daily"
+  fi
   run mkdir -p "$(dirname "$daily")"
   run rm -rf "$new"
   run ditto "$src" "$new" || { rm -rf "$new"; echo "browser-daily: could not copy the app beside $daily; nothing changed" >&2; exit 1; }
@@ -195,18 +201,21 @@ install_signed() {
   if [ -n "$devid_note" ]; then echo "browser-daily: $devid_note" >&2; fi
   quit_herdr "$daily"
   quit_herdr "$stock"
-  run rm -rf "$old"
+  # The receipt first: without it the updater ignores the staged app.
+  run rm -rf "$daily.new.json.noindex" "$daily.new.noindex" "$old" || { echo "browser-daily: could not clear old copies beside $daily; it is still installed, but not running: open it again" >&2; exit 1; }
   if [ -e "$daily" ]; then
     run mv "$daily" "$old" || { echo "browser-daily: could not move $daily aside; it is still installed, but not running: open it again" >&2; exit 1; }
   fi
   if ! run mv "$new" "$daily"; then
-    if [ -e "$old" ]; then mv "$old" "$daily" || { echo "browser-daily: could not put the new app in place or the old one back; the old one is $old" >&2; exit 1; }; fi
+    if [ ! -e "$old" ]; then echo "browser-daily: could not put the new app in place, and there was no old one; the checked copy is $new" >&2; exit 1; fi
+    mv "$old" "$daily" || { echo "browser-daily: could not put the new app in place or the old one back; the old one is $old" >&2; exit 1; }
     echo "browser-daily: could not put the new app in place; the old one is back, but not running: open it again" >&2
     exit 1
   fi
   run open -n "$daily"
-  wait_for_window "$daily"
-  run rm -rf "$old"
+  # In a subshell: its exit must not skip saying where the old app is.
+  (wait_for_window "$daily") || { [ ! -e "$old" ] || echo "browser-daily: the new app is installed; the one it replaced is still at $old" >&2; exit 1; }
+  run rm -rf "$old" || echo "browser-daily: could not remove $old; delete it yourself" >&2
   run "$daily/Contents/MacOS/Herdr" "do" browser.agent_browser_setup
   echo "on: $(which_runs). Switch back with: bash scripts/browser-daily off"
 }

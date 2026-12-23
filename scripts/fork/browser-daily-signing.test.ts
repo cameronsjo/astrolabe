@@ -3,7 +3,7 @@
 // HOME with stand-ins for codesign, spctl and xcrun, so it prints what it would
 // do and copies, signs and opens nothing.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -124,7 +124,7 @@ test.skipIf(process.platform !== "darwin")("on macOS the tests run under /bin/ba
 
 // FORK(app-install): browser-daily on --signed <app>, run for real in the
 // temporary HOME. The installed app logs app.quit; lsof says it runs until then.
-function onSigned(sign: string, setup: { lsof?: string; args?: string[]; mv?: string } = {}) {
+function onSigned(sign: string, setup: { lsof?: string; args?: string[]; mv?: string; files?: () => void } = {}) {
   const repo = join(dir, "repo");
   mkdirSync(join(repo, "scripts"), { recursive: true });
   copyFileSync(join(import.meta.dir, "../browser-daily"), join(repo, "scripts/browser-daily"));
@@ -143,6 +143,7 @@ function onSigned(sign: string, setup: { lsof?: string; args?: string[]; mv?: st
   stub("ps", "exit 0");
   stub("sleep", "exit 0");
   if (setup.mv) stub("mv", setup.mv);
+  setup.files?.();
   const env = { HOME: home, PATH: join(home, ".cargo/bin") + ":" + (process.env.PATH ?? "/usr/bin:/bin"), STUB_SIGN: sign };
   const r = spawnSync(BASH, [join(repo, "scripts/browser-daily"), "on", "--signed", ...(setup.args ?? [next])], { encoding: "utf8", env });
   const read = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : "");
@@ -188,6 +189,26 @@ test.skipIf(skip)("on --signed puts the old app back when the new one can't be m
   expect(r.code).toBe(1);
   expect(r.out).toContain("the old one is back");
   expect(r.installed).toBe("old");
+});
+
+test.skipIf(skip)("on --signed clears a build the updater staged, which would offer to undo a roll back", () => {
+  const staged = join(home, "Applications/Astrolabe.app.new.noindex"), receipt = join(home, "Applications/Astrolabe.app.new.json.noindex");
+  const files = () => { mkdirSync(staged); writeFileSync(receipt, "{}"); };
+  expect(onSigned("devid", { files }).left).toEqual([]);
+});
+
+test.skipIf(skip)("on --signed leaves the staged build alone when it refuses", () => {
+  const files = () => mkdirSync(join(home, "Applications/Astrolabe.app.new.noindex"));
+  expect(onSigned("adhoc", { files }).left).toEqual(["Astrolabe.app.new.noindex"]);
+});
+
+test.skipIf(skip)("on --signed puts back the app a dead run left aside, before anything else", () => {
+  const apps = join(home, "Applications");
+  const files = () => renameSync(join(apps, "Astrolabe.app"), join(apps, "Astrolabe.app.signed-old.noindex"));
+  const r = onSigned("adhoc", { files });
+  expect(r.code).toBe(1);
+  expect(r.installed).toBe("old");
+  expect(r.left).toEqual([]);
 });
 
 test.skipIf(skip)("on --signed needs exactly one app that exists", () => {

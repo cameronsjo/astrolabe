@@ -72,6 +72,6 @@ You want the latest build of Astrolabe on this Mac, or the latest one broke some
 
 ## Undo
 
-A roll back undoes an update, and going forward undoes a roll back. The relay and `herdr-core` stay as they are both ways. To withdraw a bad build for good, delete its release on GitHub.
+A roll back undoes an update, and going forward undoes a roll back. The relay and `herdr-core` stay as they are both ways. Deleting a bad build's release on GitHub only stops new downloads: a Mac that already downloaded it still installs it. Ship a fixed build as well.
 
 More: [how the app updates itself](../../browser-dev.md#keeping-it-current-the-apps-updater).

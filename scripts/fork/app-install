@@ -47,6 +47,19 @@ usage() {
   exit 2
 }
 die() { echo "app-install: $*" >&2; exit 1; }
+# "updates" is "off" in a file the app can read. As strict as the app's own
+# parser (jq takes a byte-order mark, NaN and broken UTF-8, and the app falls
+# back to automatic updates on a file it can't parse).
+updates_off() {
+  python3 -I - "$settings" 2>/dev/null <<'PY'
+import json, sys
+def refuse(name):
+    raise ValueError(name)
+with open(sys.argv[1], encoding="utf-8", errors="strict") as f:
+    data = json.load(f, parse_constant=refuse)
+sys.exit(0 if isinstance(data, dict) and data.get("updates") == "off" else 1)
+PY
+}
 no_answer() { die "GitHub did not answer ($1); nothing was installed. Check the network and gh auth status, then try again."; }
 
 [ $# -le 1 ] || usage
@@ -75,6 +88,8 @@ feed=$(jq -er .version "$work/feed/latest.json") && [[ $feed =~ $version_re ]] |
 feed_tag=$(jq -er '.targets["macos-aarch64"].url' "$work/feed/latest.json" | sed -n "s|^https://github.com/$repo/releases/download/\(browser-[0-9a-f]\{40\}\)/$tarball\$|\1|p")
 [ -n "$feed_tag" ] || die "the updater's feed names no build of this repo"
 
+# The CI marks are a guide: they leave out the relay's own check when a commit
+# has no relay run, and look back 200 runs. An install decides for itself.
 if [ "$mode" = list ]; then
   installed=$("$daily/Contents/MacOS/Herdr" --version 2>/dev/null </dev/null | sed -n 's/^herdr-app //p') || installed=''
   : >"$work/runs"
@@ -194,7 +209,7 @@ sum=$(jq -r '.targets["macos-aarch64"].sha256 // ""' "$manifest")
 older=''
 if [ "$version" != "$feed" ] && [ "$(printf '%s\n%s\n' "$version" "$feed" | sort -V | head -1)" = "$version" ]; then
   older=1
-  jq -es 'length == 1 and (.[0] | type) == "object" and .[0].updates == "off"' "$settings" >/dev/null 2>&1 ||
+  updates_off ||
     die "$version is older than the $feed the updater offers, and updates are not off, so the app would put $feed straight back. Turn them off first: Settings → Updates in Astrolabe, or \"updates\": \"off\" in $settings"
 fi
 
@@ -233,6 +248,6 @@ DRY_RUN='' bash "$root/scripts/browser-daily" on --signed "$app" || die "browser
 echo "installed $version"
 if [ -n "$older" ]; then
   echo "Updates stay off, so this build stays. To go forward again: Settings → Updates → Automatic in Astrolabe, then click Restart."
-elif [ -f "$settings" ] && jq -es '.[0].updates == "off"' "$settings" >/dev/null 2>&1; then
+elif updates_off; then
   echo "Updates are off. To get new builds again: Settings → Updates → Automatic in Astrolabe."
 fi
