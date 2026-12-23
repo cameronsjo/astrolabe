@@ -243,6 +243,34 @@ fn a_hovered_mod_pane_has_no_move_button_and_no_bar(cx: &mut TestAppContext) {
     assert!(!tree.contains("mods/pane/back.svg"), "no browser bar on a mod pane: {tree}");
 }
 
+/// FORK(mod-pane-title): a mod pane header displays `p.title` (runtime or manifest title)
+/// unless the person renamed the pane (`p.name`).
+#[gpui::test]
+fn a_mod_pane_shows_its_title_unless_renamed(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let mut p = props();
+    p["terminal"] = Value::Null;
+    let mut values = fixture(true, p, updates("current", "current"));
+    let pane = values.get_mut("panes").unwrap()[0].as_object_mut().unwrap();
+    pane.insert("terminal".into(), Value::Null);
+    pane.insert("mod".into(), json!("my-chat-mod"));
+    pane.insert("title".into(), json!("Teams"));
+    pane.insert("name".into(), Value::Null);
+    pane.insert("status".into(), Value::Null);
+    pane.remove("program");
+    pane.remove("cwd");
+    pane.remove("branch");
+    pane.remove("app");
+    let tree = head(cx, values.clone(), None);
+    assert!(tree.contains("\"Teams\""), "expected manifest/runtime title: {tree}");
+    assert!(!tree.contains("\"my-chat-mod\""), "must not fall back to folder name: {tree}");
+
+    values.get_mut("panes").unwrap()[0]["name"] = json!("Renamed");
+    let tree = head(cx, values, None);
+    assert!(tree.contains("\"Renamed\""), "pane.rename must win over title: {tree}");
+    assert!(!tree.contains("\"Teams\""), "title must not override pane.rename: {tree}");
+}
+
 #[gpui::test]
 fn a_hovered_browser_pane_passes_the_hover_to_its_bar_and_has_no_move_button(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);

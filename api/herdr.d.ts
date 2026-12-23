@@ -286,7 +286,7 @@ export interface PaneInfo {
   browser?: string; // FORK(browser)
   url?: string; // FORK(browser): a browser pane's page, scheme and host only
   tab: string;
-  /** The terminal's title (what the program set), or the mod's name. */
+  /** The terminal's title (what the program set), or for a mod pane its `setPaneTitle`, `mod.json` `"title"`, or folder name. */
   title: string;
   /** The name someone gave it (`pane.rename`), or null. */
   name: string | null;
@@ -450,6 +450,13 @@ export function setWindowTitle(title: string | null): null;
  *  ignore it for now. It doesn't outlive the app, so set it again when your mod starts. Call it
  *  when the text changes, not on every render. */
 export function setBadge(text: string | null): null;
+
+// FORK(mod-pane-title): per-copy runtime title for a mod pane.
+/** Sets this mod copy's pane title (`PaneInfo.title`), overriding `mod.json`'s `"title"` and the
+ *  folder name for this copy alone. A user's `pane.rename` (`PaneInfo.name`) still wins in pane
+ *  headers. `null`, `""`, or whitespace restores the manifest title (or folder name). Cleared
+ *  when this copy closes or reloads. */
+export function setPaneTitle(title: string | null): null;
 
 /** Posts a native notification (Notification Center on macOS) as Herdr. A newer one from this mod
  *  with the same `tag` replaces the older one; another mod's tags never clash with yours. Nothing
