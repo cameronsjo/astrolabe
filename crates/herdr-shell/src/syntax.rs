@@ -291,7 +291,11 @@ pub fn highlight_code_block(
     highlight_code_block_with(block, &SyntaxStyles::default())
 }
 
-// FORK(textview-colors): the same, in the colors a mod gives.
+// FORK(textview-colors): the same, in the colors a mod gives. A few grammars
+// (C++ templates) backtrack for tens of milliseconds on one crafted line, so a
+// block that takes longer than this keeps the colors it has so far.
+const CODE_BLOCK_BUDGET: std::time::Duration = std::time::Duration::from_millis(150);
+
 pub(crate) fn highlight_code_block_with(
     block: &gpui_base::text::CodeBlock,
     styles: &SyntaxStyles,
@@ -321,7 +325,11 @@ pub(crate) fn highlight_code_block_with(
     let mut parser = ParseState::new(hl.syntax);
     let mut scopes = ScopeStack::new();
     let mut offset = 0;
+    let started = std::time::Instant::now();
     for line in LinesWithEndings::from(code.as_ref()) {
+        if started.elapsed() > CODE_BLOCK_BUDGET {
+            break;
+        }
         if line.len() <= MAX_CODE_LINE_BYTES
             && let Ok(operations) = parser.parse_line(line, &SYNTAX_SET)
         {

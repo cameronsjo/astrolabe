@@ -103,6 +103,8 @@ fn highlighter(colors: Colors) -> Highlighter {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{IntoElement, Window};
+
     use super::*;
 
     fn call(name: &str, color: &str) -> SpecOp {
@@ -133,6 +135,58 @@ mod tests {
                 ("keyword".to_string(), hex(0x00ff00)),
             ]
         );
+    }
+
+    /// A script's `TextView`, drawn: its colors reach the view it draws.
+    #[gpui::test]
+    fn a_drawn_view_is_handed_its_colors(cx: &mut gpui::TestAppContext) {
+        const SOURCE: &str = r##"
+import { View } from "gpui-kit";
+import { TextView } from "gpui-base";
+export default class Doc extends View {
+  render() {
+    return TextView.markdown("doc", "```js\nconst a = 1;\n```").scrollable(false)
+      .code_color("keyword", "#abcdef");
+  }
+}
+"##;
+        cx.update(crate::init);
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        cx.update(|cx| runtime.set_global(cx));
+        let view_type = runtime.load_source("doc.js", SOURCE).expect("load");
+        let window = cx.add_window(move |window, cx| {
+            Root(
+                runtime
+                    .instantiate_view_with_policy(&view_type, Rc::default(), window, cx)
+                    .expect("instantiate"),
+            )
+        });
+        gpui::VisualTestContext::from_window(*window, cx)
+            .update(|window, cx| window.draw(cx).clear(cx));
+        // Only `apply` makes a highlighter, from the colors of the view drawn.
+        let made = HIGHLIGHTERS
+            .with_borrow(|kept| kept.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>());
+        assert_eq!(made, [vec![("keyword".to_string(), hex(0xabcdef))]]);
+    }
+
+    struct Root(gpui::Entity<crate::ScriptView>);
+
+    impl gpui::Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            self.0.clone()
+        }
+    }
+
+    /// Each line costs a C++ pattern a million steps back; without the time
+    /// limit this block takes minutes.
+    #[test]
+    fn a_block_that_takes_too_long_keeps_what_it_has() {
+        let slow = format!("a<b{}\n", "<c>".repeat(26));
+        let code = format!("void f() {{\n{}", slow.repeat(700));
+        let started = std::time::Instant::now();
+        let runs = highlighter(Colors::new())(&CodeBlock::from_code(code, Some("cpp")));
+        assert!(!runs.is_empty(), "the first lines are colored");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]

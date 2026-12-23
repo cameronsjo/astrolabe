@@ -1022,7 +1022,7 @@ export default class Doc extends View {
     }
     if (layout === this.layout && room === this.splitRoom) return;
     this.layout = layout; this.splitRoom = room;
-    this.railOver = false; this.copyOpen = false; this.menuTab = null;
+    this.railOver = false; this.copyOpen = false; this.lookOpen = false; this.menuTab = null;
     this.outlineOpen = false; this.tabsOpen = false; this.modeOpen = false; this.moreOpen = false;
     cx.notify();
   }
@@ -1141,7 +1141,10 @@ export default class Doc extends View {
   }
 
   // Read's text is on screen: the Aa menu has something to change.
-  readable() { return this.shownMode() === "Read" || this.shownMode() === "Split"; }
+  readable() {
+    const mode = this.shownMode();
+    return mode === "Split" || (mode === "Read" && !(this.review?.holds(this.file) && this.review.showing && this.review.diff?.changes));
+  }
 
   // The Aa menu in the pane's row; narrow has its rows under ⋯.
   lookMenu(t) {

@@ -28,7 +28,7 @@
 //! growing.
 //!
 //! The upstream seams are the `TextView` arm in `materialize.rs`, which calls
-//! [`materialize`], and the method names in the script engine's tables; the
+//! [`materialize`] through `fork_text_colors.rs`, and the method names in the script engine's tables; the
 //! block math lives in gpui-base's `text/fork_scroll.rs`.
 
 use std::rc::Rc;
