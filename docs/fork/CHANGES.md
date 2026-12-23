@@ -1123,7 +1123,7 @@ Retired 2026-12-22. Astrolabe's own updater updates the app, and the app carries
 
 Added 2026-12-23. `docs/fork/runbooks/` holds one short page per job that comes up often: build and try the app, install or update it, install the relay, sync from upstream, check a UI change. `CLAUDE.md` § Runbooks says when to open each. Fork-only files; the steps that were in `docs/browser-dev.md` § Build and run moved there. The same change corrected two docs that still called the everyday app `Herdr Browser.app`, and the claim that a local build never updates.
 
-- `sync-paths` protects `docs/fork/runbooks/`, because `CLAUDE.md` tells agents to follow those pages.
+- `sync-paths` protects `docs/fork/runbooks/`, because `CLAUDE.md` tells agents to follow those pages, and `docs/browser-dev.md`, whose install commands they link to.
 - `scripts/fork/sync-upstream` takes `REVIEWED_UPSTREAM=<commit>` and merges only that commit; it refuses to merge without one. The weekly routine and the by-hand page both pass it: the script fetches again and then runs code from the merged tree.
 - `astrolabe/scripts/install.sh` refuses to restart the relay only for a session that is running. It also refused for ended ones, which `ps` keeps listing and nothing in the app removes.
 - `scripts/fork/app-install` (`FORK(app-install)`, same date) installs any kept build, older ones included, after the feed's CI and attestation checks and the updater's signature and notarization checks. It hands the app to `scripts/browser-daily on --signed`, which checks its own copy before anything quits, swaps by rename, and never signs ad hoc. An older build needs `updates` set to `"off"`. `fork-mac-build.yml` keeps 100 builds, not 10, and `sync-paths` protects both scripts.
