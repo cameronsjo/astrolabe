@@ -8,6 +8,8 @@
 //!   `item/fileChange/requestApproval`) enter `ApprovalQueue` with `cwd` (`shown` v3).
 //!   Allow is strictly single-use `"accept"` (never `acceptForSession` or policy amendments);
 //!   Deny, timeout, child exit, hang-up, or unknown option id fails closed with `"decline"`.
+//! - Every other server request is refused at once ([`unhandled_request_reply`]), so it
+//!   grants nothing and the turn does not wait on an answer that never comes.
 
 use astrolabe_protocol::{
     ApprovalKind, ApprovalOption, ApprovalProvenance, ApprovalScope, HarnessKind, RelayEvent,
@@ -178,6 +180,35 @@ pub fn approval_rpc_id(frame: &Value) -> Option<Value> {
         return None;
     }
     frame.get("id").filter(|v| !v.is_null()).cloned()
+}
+
+/// The refusal for a server request (`id` + `method`) the relay does not queue for the
+/// operator: the method's own decline where Codex App Server 0.174.0 defines one, otherwise
+/// JSON-RPC `-32601`. `None` for responses, notifications, and queued approval requests.
+pub fn unhandled_request_reply(frame: &Value) -> Option<Value> {
+    let method = frame.get("method").and_then(Value::as_str)?;
+    let id = frame.get("id").filter(|v| !v.is_null())?;
+    let result = match method {
+        // Queued for the operator, unless its id is one the queue cannot key.
+        _ if is_approval_method(method) => {
+            return rpc_id_key(id)
+                .is_none()
+                .then(|| approval_decline_response(id));
+        }
+        // No decline variant: an empty profile grants none of what was asked.
+        "item/permissions/requestApproval" => json!({ "permissions": {}, "scope": "turn" }),
+        "mcpServer/elicitation/request" => json!({ "action": "decline" }),
+        "applyPatchApproval" | "execCommandApproval" => json!({
+            "decision": { "denied": { "rejection": "Not supported by Astrolabe" } }
+        }),
+        _ => {
+            return Some(json!({
+                "id": id,
+                "error": { "code": -32601, "message": "Method not supported by Astrolabe" }
+            }));
+        }
+    };
+    Some(json!({ "id": id, "result": result }))
 }
 
 /// String key for a Codex JSON-RPC request `id`.
@@ -742,6 +773,47 @@ mod tests {
                 RelayEvent::SessionState { harness: HarnessKind::Codex, status: SessionStatus::Idle, .. },
             ] if kind == "error" && delta.contains("boom")
         ));
+    }
+
+    #[test]
+    fn unhandled_server_requests_are_refused_and_grant_nothing() {
+        let reply = |id: Value, method: &str| {
+            unhandled_request_reply(&json!({ "id": id, "method": method, "params": {} }))
+        };
+        assert_eq!(
+            reply(json!(1), "item/permissions/requestApproval"),
+            Some(json!({ "id": 1, "result": { "permissions": {}, "scope": "turn" } }))
+        );
+        assert_eq!(
+            reply(json!("e1"), "mcpServer/elicitation/request"),
+            Some(json!({ "id": "e1", "result": { "action": "decline" } }))
+        );
+        for legacy in ["applyPatchApproval", "execCommandApproval"] {
+            let r = reply(json!(2), legacy).unwrap();
+            assert!(r["result"]["decision"]["denied"]["rejection"].is_string(), "{legacy}: {r}");
+        }
+        for other in [
+            "item/tool/requestUserInput",
+            "item/tool/call",
+            "account/chatgptAuthTokens/refresh",
+            "attestation/generate",
+            "some/future/method",
+        ] {
+            let r = reply(json!(3), other).unwrap();
+            assert_eq!(r["id"], 3, "{other}");
+            assert_eq!(r["error"]["code"], -32601, "{other}");
+            assert!(r.get("result").is_none(), "{other}");
+        }
+
+        // Queued approvals are the operator's to answer; an id the queue cannot key is declined.
+        for queued in ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"] {
+            assert_eq!(reply(json!(4), queued), None);
+            assert_eq!(reply(json!(""), queued), Some(approval_decline_response(&json!(""))));
+        }
+        // Notifications and responses get no answer.
+        assert_eq!(unhandled_request_reply(&json!({ "method": "turn/started" })), None);
+        assert_eq!(reply(Value::Null, "turn/started"), None);
+        assert_eq!(unhandled_request_reply(&json!({ "id": 5, "result": {} })), None);
     }
 
     #[test]
