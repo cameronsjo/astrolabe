@@ -467,6 +467,27 @@ fn rows_per_state() {
         "cadence-hooks",
     );
 
+    let mut p = sjomba();
+    p.brew_outdated = Err("brew not found".into());
+    add(
+        "forgectl not notarized, brew failed",
+        State::Unknown,
+        p,
+        "forgectl",
+    );
+    let mut p = sjomba();
+    p.brew_outdated = Ok(out(
+        0,
+        r#"{"formulae":[],"casks":[{"name":"cameronsjo/tap/forgectl","installed_versions":["0.72.0"],"current_version":"0.73.0"}]}"#,
+    ));
+    let r = rows(&p).remove(3);
+    assert_eq!(r.state, State::NotNotarized, "{r:?}");
+    assert_eq!(r.latest, "0.73.0", "{r:?}");
+    assert!(
+        r.next.as_deref().unwrap().starts_with("brew upgrade forgectl"),
+        "{r:?}"
+    );
+
     for (label, want, r) in &cases {
         assert_eq!(r.state, *want, "{label}: {r:?}");
         if r.state != State::Current {

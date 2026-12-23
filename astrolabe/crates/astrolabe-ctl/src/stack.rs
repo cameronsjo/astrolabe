@@ -547,7 +547,7 @@ fn relay_row(p: &RelayProbe) -> Row {
         }
         Action::Defer(DeferReason::Held) => r(State::Held)
             .because("install-hold marker set")
-            .then("run astrolabe-ctl stack release-hold, then astrolabe-ctl stack upgrade; or run astrolabe-ctl stack upgrade --release-hold"),
+            .then("run astrolabe-ctl stack upgrade --release-hold; for a dev build, astrolabe-ctl stack release-hold, then astrolabe-ctl stack install-relay --force-dev"),
         Action::Defer(why @ DeferReason::DevBuild(_)) => r(State::Held)
             .because(why.to_string())
             .then("keep the dev build, or run astrolabe-ctl stack install-relay --force-dev to replace it"),
@@ -676,14 +676,23 @@ fn tool_row(t: &ToolProbe, brew: &Result<CmdOut, String>) -> Row {
         Ok(v) => v,
         Err(r) => return r,
     };
-    if let Some(r) = gated {
-        return r;
-    }
-    match brew
+    let newer = brew
         .as_ref()
         .map_err(Clone::clone)
-        .and_then(|o| parse_outdated(o, t.name))
-    {
+        .and_then(|o| parse_outdated(o, t.name));
+    // An un-notarized program still has updates: `latest` and the next step come from brew,
+    // and a failed brew probe falls through to `unknown` below.
+    if let (Some(mut r), Ok(newer)) = (gated, &newer) {
+        if let Some(v) = newer {
+            r.latest.clone_from(v);
+            r.next = Some(format!(
+                "brew upgrade {} (the new version may not be notarized either)",
+                t.name
+            ));
+        }
+        return r;
+    }
+    match newer {
         Ok(Some(newer_v)) => row(t.name, &version, &newer_v, State::UpdateReady)
             .then(format!("brew upgrade {}", t.name)),
         Ok(None) => row(t.name, &version, &version, State::Current),
