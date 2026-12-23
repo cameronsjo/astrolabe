@@ -12,9 +12,16 @@
 //! the one line in that function, to pick up. Both run on the UI thread within
 //! one call.
 
-use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ops::Range,
+    rc::Rc,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
-use gpui::{AnyElement, App, HighlightStyle, Hsla};
+use gpui::{AnyElement, App, HighlightStyle, Hsla, SharedString};
 use gpui_base::{TextView, text::CodeBlock};
 
 use crate::{
@@ -31,11 +38,24 @@ pub(crate) const CODE_COLOR: &str = "code_color";
 type Colors = Vec<(String, Hsla)>;
 type Highlighter = Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>;
 
+/// How long one draw of a view may spend on code not seen before. gpui-base
+/// draws a whole document once to measure it, so this covers all its blocks,
+/// on the UI thread. Ordinary code takes about 4 ms a KB; one long identifier
+/// can take a grammar 300 ms.
+const BUDGET: Duration = Duration::from_millis(400);
+/// A block cut short after this long is not tried again.
+const SLOW: Duration = Duration::from_millis(150);
+/// How much code, in bytes, a color set keeps the runs of. The Doc pane's
+/// longest document fits.
+const KEPT_CODE: usize = 512 * 1024;
+
 /// How many color sets keep their highlighter: a light and a dark theme for
 /// the few mods that color code, with room to spare.
 const KEPT: usize = 8;
 
 thread_local! {
+    /// What this draw has left of [`BUDGET`].
+    static LEFT: Cell<Duration> = const { Cell::new(BUDGET) };
     /// The colors of the `TextView` being drawn right now.
     static DRAWING: RefCell<Colors> = const { RefCell::new(Vec::new()) };
     /// One highlighter per color set, newest last. A code block keeps its
@@ -64,6 +84,7 @@ pub(crate) fn apply(view: TextView) -> TextView {
     if colors.is_empty() {
         return view;
     }
+    LEFT.set(BUDGET);
     view.shared_code_block_highlighter(highlighter(colors))
 }
 
@@ -91,14 +112,58 @@ fn highlighter(colors: Colors) -> Highlighter {
             return highlighter.clone();
         }
         let styles = SyntaxStyles(colors.iter().cloned().collect());
-        let highlighter: Highlighter =
-            Arc::new(move |block: &CodeBlock| highlight_code_block_with(block, &styles));
+        let runs = Mutex::new(Runs::default());
+        let highlighter: Highlighter = Arc::new(move |block: &CodeBlock| {
+            let mut runs = runs.lock().unwrap_or_else(PoisonError::into_inner);
+            runs.of(block, &styles)
+        });
         if kept.len() == KEPT {
             kept.remove(0);
         }
         kept.push((colors, highlighter.clone()));
         highlighter
     })
+}
+
+/// The runs of the blocks highlighted so far, by language and code: a parse
+/// makes new blocks of the same text, and an edit parses the whole document.
+#[derive(Default)]
+struct Runs {
+    known: HashMap<(SharedString, SharedString), Vec<(Range<usize>, HighlightStyle)>>,
+    bytes: usize,
+}
+
+impl Runs {
+    fn of(
+        &mut self,
+        block: &CodeBlock,
+        styles: &SyntaxStyles,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        let Some(lang) = block.lang() else {
+            return Vec::new();
+        };
+        let key = (lang, block.code());
+        if let Some(runs) = self.known.get(&key) {
+            return runs.clone();
+        }
+        let left = LEFT.get();
+        if left.is_zero() {
+            return Vec::new();
+        }
+        let started = Instant::now();
+        let runs = highlight_code_block_with(block, styles, Some(started + left));
+        let took = started.elapsed();
+        LEFT.set(left.saturating_sub(took));
+        if took < left || took >= SLOW {
+            let bytes = key.1.len();
+            if self.bytes + bytes > KEPT_CODE {
+                *self = Self::default();
+            }
+            self.bytes += bytes;
+            self.known.insert(key, runs.clone());
+        }
+        runs
+    }
 }
 
 #[cfg(test)]
@@ -177,16 +242,48 @@ export default class Doc extends View {
         }
     }
 
-    /// Each line costs a C++ pattern a million steps back; without the time
-    /// limit this block takes minutes.
+    /// One long identifier takes the C# grammar a third of a second; without
+    /// the shared limit these blocks take 40 times that.
     #[test]
-    fn a_block_that_takes_too_long_keeps_what_it_has() {
-        let slow = format!("a<b{}\n", "<c>".repeat(26));
-        let code = format!("void f() {{\n{}", slow.repeat(700));
-        let started = std::time::Instant::now();
-        let runs = highlighter(Colors::new())(&CodeBlock::from_code(code, Some("cpp")));
-        assert!(!runs.is_empty(), "the first lines are colored");
-        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    fn slow_blocks_share_one_limit_and_are_not_tried_again() {
+        let highlighter = highlighter(vec![("keyword".into(), hex(0x654321))]);
+        let slow = |n: usize| CodeBlock::from_code("a".repeat(1000 + n), Some("cs"));
+        let started = Instant::now();
+        for n in 0..40 {
+            highlighter(&slow(n));
+        }
+        assert!(LEFT.get().is_zero(), "they used it up");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let plain = CodeBlock::from_code("const a = 1;", Some("js"));
+        assert!(highlighter(&plain).is_empty(), "nothing left for this one");
+        LEFT.set(BUDGET);
+        assert!(
+            !highlighter(&plain).is_empty(),
+            "the next draw has time again"
+        );
+        let left = LEFT.get();
+        highlighter(&slow(0));
+        highlighter(&CodeBlock::from_code("const a = 1;", Some("js")));
+        assert_eq!(LEFT.get(), left, "the same code in a new parse is known");
+    }
+
+    #[test]
+    fn known_code_stays_under_its_cap() {
+        let mut runs = Runs::default();
+        for n in 0..10 {
+            LEFT.set(BUDGET);
+            let code = format!("{n}\n{}", "x\n".repeat(60 * 1024 / 2));
+            runs.of(
+                &CodeBlock::from_code(code, Some("json")),
+                &SyntaxStyles::default(),
+            );
+        }
+        LEFT.set(BUDGET);
+        assert!(runs.bytes <= KEPT_CODE);
+        assert_eq!(
+            runs.bytes,
+            runs.known.keys().map(|(_, code)| code.len()).sum::<usize>()
+        );
     }
 
     #[test]
