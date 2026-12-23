@@ -20835,6 +20835,13 @@ declare module "gpui-base" {
       color: Color,
     ): this;
     /**
+     * FORK(word-colors): gives the words of one part of speech this color in
+     * the running text. Chain once per kind. Headings, a table's header row,
+     * code, links and `<mark>`ed text keep their own color. English only. A
+     * paragraph is drawn plain until its words are known, a moment later.
+     */
+    word_color(kind: "noun" | "verb" | "adjective" | "adverb" | "conjunction", color: Color): this;
+    /**
      * FORK(textview-scroll): called with where a `scrollable(true)` view is
      * scrolled after its first layout and whenever that changes. Markdown
      * only.

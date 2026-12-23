@@ -174,6 +174,20 @@ fn the_doc_pane_aa_menu_turns_code_colors_on_and_off(cx: &mut TestAppContext) {
     assert!(!edit.contains("doc-look-pop"), "{edit}");
 }
 
+/// Word colors start off, and only the picked kinds reach the text.
+#[gpui::test]
+fn the_doc_pane_aa_menu_colors_the_kinds_picked(cx: &mut TestAppContext) {
+    let off = doc(cx, "t2", "");
+    assert!(!off.contains(":word_color"), "{off}");
+    assert!(subtree(&off, "doc-look-words").join("\n").contains("\"Off\""), "{off}");
+    let on = doc(cx, "t2", "setShared('astrolabe.doc.look', { words: true, kinds: ['verb', 'noun'] });");
+    for want in [":word_color[Str(\"noun\")", ":word_color[Str(\"verb\")"] {
+        assert!(on.contains(want), "missing {want}: {on}");
+    }
+    assert!(!on.contains(":word_color[Str(\"adverb\")"), "{on}");
+    assert!(subtree(&on, "doc-look-noun").join("\n").contains("\"✓\"") && !subtree(&on, "doc-look-adverb").join("\n").contains("\"✓\""), "{on}");
+}
+
 /// Narrow (CAM-3211): the rail folds into the outline menu, the tabs into one switcher, the view
 /// into a menu and the rest under ⋯; the comment box is one row with ↑, and Approve plan gets a
 /// line of its own.

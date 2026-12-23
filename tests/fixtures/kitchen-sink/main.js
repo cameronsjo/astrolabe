@@ -967,6 +967,8 @@ export default class KitchenSink extends View {
           )
           // FORK(textview-colors): code in a mod's colors.
           .child(TextView.markdown("ks-md-code", "```js\nconst a = 1;\n```").scrollable(false).code_color("keyword", "#334155"))
+          // FORK(word-colors): one part of speech in a color.
+          .child(TextView.markdown("ks-md-words", "The fox jumps.").scrollable(false).word_color("noun", "#334155"))
           // FORK(textview-scroll): scroll to a source offset and hear the position.
           .child(
             TextView.markdown("ks-md-scroll", "# Top\n\nbody")
