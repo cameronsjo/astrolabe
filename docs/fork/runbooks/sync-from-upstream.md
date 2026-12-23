@@ -18,27 +18,27 @@ You want this fork updated from upstream Herdr. A weekly job does it and opens a
 
 ## Steps: a sync is waiting
 
-1. Read it: `gh pr view <number> -R cameronsjo/herdr-app`. If its supply-chain review is missing, or it merges a later upstream commit than its review names, do steps 1 and 2 of the second section first.
+1. Read it: `gh pr view <number> -R cameronsjo/herdr-app`. Note the commit it is at, which is the one you are reading: `gh pr view <number> -R cameronsjo/herdr-app --json headRefOid`. If its supply-chain review is missing, or it merges a later upstream commit than its review names, do steps 1 and 2 of the second section first.
 2. **Cameron decides this:** whether to take the change, from the reason it was held, the review and the conflict table. Claude sums it up and waits: the next step runs the new code on this Mac.
-3. Test it, in its own folder:
+3. Test exactly that commit, in its own folder:
 
    ```sh
-   git fetch origin && git worktree add --detach .claude/worktrees/sync-review origin/<branch> &&
-     cd .claude/worktrees/sync-review && git rev-parse HEAD && just bootstrap &&
+   git fetch origin && git worktree add --detach .claude/worktrees/sync-review <commit> &&
+     cd .claude/worktrees/sync-review && just bootstrap &&
      bash scripts/fork/with-toolchain cargo test --locked --features browser-webkit
    ```
 
-   Note the commit it prints first. Pass or fail, clean up after: `cd ../../.. && git worktree remove --force .claude/worktrees/sync-review`.
+   Pass or fail, clean up after: `cd ../../.. && git worktree remove --force .claude/worktrees/sync-review`.
 
 4. **Cameron runs this:** `gh pr ready <number> -R cameronsjo/herdr-app`
 5. Wait for its checks: `gh pr checks <number> -R cameronsjo/herdr-app --watch`
-6. **Cameron runs this**, with the commit from step 3:
+6. **Cameron runs this**, with the same commit:
 
    ```sh
    gh pr merge <number> -R cameronsjo/herdr-app --merge --match-head-commit <commit>
    ```
 
-   If `sync-paths` is the only red check, it lists protected files. Cameron reads the changes to those files (`gh pr diff`), then adds `--admin`. Never add it while `test` or `browser-webkit` is red or unfinished.
+   If it says the head changed, go back to step 1. If `sync-paths` is the only red check, it lists protected files. Cameron reads the changes to those files (`gh pr diff`), then adds `--admin`. Never add it while `test` or `browser-webkit` is red or unfinished.
 
 ## Steps: sync by hand
 

@@ -17,10 +17,11 @@
 # new, and it removes sync worktrees and branches that are already merged into
 # the fork (clean, no merge in progress, nothing the fork lacks).
 #
-# Usage: scripts/fork/sync-upstream
+# Usage: REVIEWED_UPSTREAM=<40-hex commit> scripts/fork/sync-upstream
 # Env:   ORIGIN_REMOTE, FORK_REMOTE (override the remote found by URL),
 #        BASE_BRANCH (default master, the fork branch to sync)
-#        REVIEWED_UPSTREAM=<40-hex commit>: merge only that upstream commit.
+#        REVIEWED_UPSTREAM (required when there is something to merge): the
+#        upstream commit that was reviewed; no other one is merged.
 #        This script fetches again and then runs code from the merged tree
 #        (scripts/notices.ts), so a commit pushed after the review must stop it.
 # Exit:  0 merged or already current; 1 conflicts (or conflict markers) remain:
@@ -162,22 +163,20 @@ fi
 
 # The commit this run merges, looked up once: the check and the merge use the same one.
 to_merge=$(git rev-parse "$ORIGIN_REMOTE/master")
-# Set but empty (an unset shell variable passed on) is a mistake, not "no check".
-if [[ -n "${REVIEWED_UPSTREAM+set}" ]]; then
-  if ! [[ "$REVIEWED_UPSTREAM" =~ ^[0-9a-f]{40}$ ]]; then
-    echo "error: REVIEWED_UPSTREAM must be a full 40-character commit, not '$REVIEWED_UPSTREAM'" >&2
+reviewed=${REVIEWED_UPSTREAM:-}
+if ! [[ "$reviewed" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "error: set REVIEWED_UPSTREAM to the full 40-character upstream commit you reviewed (it is '$reviewed'); this script runs code from what it merges" >&2
+  exit 2
+fi
+if [[ -n "$resume_dir" ]]; then
+  resuming=$(git -C "$resume_dir" rev-parse MERGE_HEAD)
+  if [[ "$resuming" != "$reviewed" ]]; then
+    echo "error: an unfinished sync in $resume_dir is merging $resuming, not the reviewed $reviewed; finish it with REVIEWED_UPSTREAM=$resuming if that one was reviewed, or drop it with: git -C $resume_dir merge --abort" >&2
     exit 2
   fi
-  if [[ -n "$resume_dir" ]]; then
-    resuming=$(git -C "$resume_dir" rev-parse MERGE_HEAD)
-    if [[ "$resuming" != "$REVIEWED_UPSTREAM" ]]; then
-      echo "error: an unfinished sync in $resume_dir is merging $resuming, not the reviewed $REVIEWED_UPSTREAM; finish it with REVIEWED_UPSTREAM=$resuming if that one was reviewed, or drop it with: git -C $resume_dir merge --abort" >&2
-      exit 2
-    fi
-  elif [[ "$to_merge" != "$REVIEWED_UPSTREAM" ]]; then
-    echo "error: upstream moved to $to_merge, not the reviewed $REVIEWED_UPSTREAM; review the new commits, then run this again with the new one" >&2
-    exit 2
-  fi
+elif [[ "$to_merge" != "$reviewed" ]]; then
+  echo "error: upstream moved to $to_merge, not the reviewed $reviewed; review the new commits, then run this again with the new one" >&2
+  exit 2
 fi
 
 # Pattern matches, not `command grep`: bash 3.2 (macOS /bin/bash) fires the ERR

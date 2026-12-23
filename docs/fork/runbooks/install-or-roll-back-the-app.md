@@ -19,7 +19,7 @@ You want the latest build of Astrolabe on this Mac, or the latest one broke some
    astrolabe-ctl stack status
    ```
 
-   `current`, with the same `-fork-` version in both columns, means you have the latest build: stop here. An installed version with no `-fork-` in it is a build of your own, and the updater will not replace it. **Cameron runs this** to put the published one back: `scripts/fork/app-install`, from your `herdr-app` checkout.
+   `current`, with the same `-fork-` version in both columns, means you have the latest build: stop here. An installed version with no `-fork-` in it is a build of your own. The updater leaves it alone until upstream's version number rises. **Cameron runs this** to put the published one back: `scripts/fork/app-install`, from your `herdr-app` checkout.
 
 2. **Cameron runs this:** click **Restart** in Astrolabe. If there is no Restart button yet, open Settings → Updates and choose **Check now** first.
 
