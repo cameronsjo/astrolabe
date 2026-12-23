@@ -917,7 +917,7 @@ The main ones:
 - Browsers (macOS builds with the `browser` feature; elsewhere a placeholder):
   `browser.open {url, place?, pane?, profile?, chrome?}` (place `"right"` default, `"down"`, `"tab"`;
   chrome `"full"`; `"none"` (chromeless) is refused until a shipped surface needs it, and always with the person profile, and a saved block asking for it opens with full chrome;
-  says `{browser, pane}`), `browser.navigate {browser, url, quiet?}`, `browser.back {browser}`,
+  says `{browser, pane}`), `browser.open_link {url}` (a web link where the person's rules say, a browser pane or their web browser: `browser.links` below), `browser.navigate {browser, url, quiet?}`, `browser.back {browser}`,
   `browser.forward {browser}`, `browser.reload {browser}`, `browser.close {browser}`,
   `browser.open_external {browser?}` (the page in the default web browser; http and https only),
   `browser.copy_url` (the focused browser's whole page address to the clipboard; only from its key, `cmd-shift-c` while a page has the keyboard, or the palette; the control socket and another mod's plain `run()` are refused, a guard against accidents, not against a mod that replaces a shared builtin: `docs/browser-prototype.md`, the copy's R3),
@@ -939,7 +939,12 @@ The main ones:
   blocks third-party trackers via WebKit content rules), and `extensions` (list of
   `{path, native_origin?}` unpacked WebExtension directories loaded on person-profile
   WebKit panes alongside `~/.config/herdr/extensions/*/`), and `clips_folder` (where
-  `browser.markdown` saves pages: absolute or `~/…`, default `~/Documents/Clips`). An agent-profile
+  `browser.markdown` saves pages: absolute or `~/…`, default `~/Documents/Clips`), and `links` (Settings > Browser: where web links from local
+  terminals open: `enabled` (`true` default: links clicked), `programs` (`true` default: links a program opens through
+  `$BROWSER`, which new terminals get; `herdr-app open-url <url>` is what it runs), `inside` and `outside` (lists of `host`,
+  `*.host` or `host/path`; `outside` wins; a list replaces the default one), `other` (`"web"` default or `"astrolabe"`: hosts
+  on neither list), `where` (`"space"` default: the space's open browser, else right of the terminal; `"right"`; `"tab"`)).
+  The astrolabe layout's `link_handlers` name the mod that applies them, `browser-links`; another layout opts in the same way. An agent-profile
   browser needs an id shaped like Herdr's (`b` and 1-9 digits): a layout block with another id
   doesn't open. Only the shape is checked; any such id opens.
   `browser.agent_access {browser, on: false}` turns it off; the control socket and mods
@@ -953,7 +958,7 @@ The main ones:
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name, props?}` (`props` add to its mod.json props; again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}` (open or raise the movable Settings window and optionally select a section)
-  (sections: `look`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
+  (sections: `look`, `machines`, `alerts`, `browser`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do). <!-- FORK(browser-links): browser -->
   `app.check_updates` (check on demand, including when automatic checks are off), `app.download_update` (stage a release reported by `updates().app.available`), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
@@ -1284,11 +1289,12 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   closing it; the main layout's Needs you panel,
   beside Files and Changes, is the same `agents` view and shows once it is turned on in the
   welcome screen's panel list or added to `workspace.panels`;
-  `astrolabe-needs-you.oldest-ask`, in the palette as "Astrolabe: Jump to the oldest ask"
+  `astrolabe-needs-you.oldest-ask`, in the palette as "Go to the oldest ask"
   and on `cmd-shift-j` (macOS) / `ctrl-shift-j` in a new `keys.json` or one still unedited
   since a release (`src/keys.rs` upgrades only those), opens the Asks panel (or, on a layout
-  without the Asks row, the needs-you pane) while a relay approval waits, else focuses
-  the blocked agent waiting longest, or toasts "Nothing needs you."; it only moves focus and
+  without the Asks row, the needs-you pane) while a relay approval or a blocking review item waits,
+  else focuses the blocked agent waiting longest, else opens it when it lists a row above the folded line, or toasts
+  "Nothing needs you."; it only moves focus and
   approves nothing, but on a terminal showing a permission prompt the next Enter answers that
   prompt), `outside-agents` (see below), `astrolabe-cost` (cost and limits, below),
   and `astrolabe-projects` (reads `<app home>/astrolabe/projects.json`, the projects the
@@ -1331,8 +1337,11 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `astrolabe-asks` (polls `forgectl attention list --json` while the astrolabe layout shows and
   publishes the rows and their `count` as shared `astrolabe.asks`; `astrolabe-asks.open` opens
   or closes the Asks panel, titled Needs you, the same as a click on the sidebar's Needs you row; `astrolabe-asks.refresh` polls now; it
-  also keeps the Since you left recap in shared `astrolabe.recap`. Its tabs are the person's
-  three questions: Approval, Taste, Hands. It also lists the review items a session raised in
+  also keeps the Since you left recap in shared `astrolabe.recap`. What something is stopped on is
+  listed first, and `count` is those rows alone; `listed` adds the other rows shown (ready PRs, staged
+  scripts, held launches, questions for later). Optional questions, and scripts and questions over two
+  weeks old, fold into one line that neither number holds. Once an hour it runs `forgectl desk tidy`,
+  which withdraws questions whose pull requests merged. It also lists the review items a session raised in
   the folder its terminal's `review_dir` label names (docs/fork/review-items.md in the source):
   Approve, Resume and Clear write that item's answer file with `reviewAnswer`. A desk question
   opens in its row, and Send, Done and Snooze answer it through `askAnswer`, which no other mod
@@ -1382,7 +1391,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   none shows a dash. The background mod `astrolabe-cost` keeps today's spend in shared
   `astrolabe.cost.ledger` (read it; don't write it), warns once when the pace passes 80% and 95%
   or spend passes the daily line (shared `astrolabe.cost.dailyLine`, dollars), and takes
-  `astrolabe-cost.open` (in the palette as "Astrolabe: Open Cost and limits"), which opens the
+  `astrolabe-cost.open` (in the palette as "Open cost and limits"), which opens the
   Cost pane beside the focused pane. The astrolabe tab row's cost chip shows the pace and spend
   today, and a pane header shows `Context 86%` only past 80%. Limits warn; nothing stops an agent.
 <!-- FORK(move): moving and parking panes, in one block. -->
@@ -1400,9 +1409,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `"cmd-shift-t": "mod.open:parked"` lists parked terminals to give one a pane again; End on the
   selected row (or Backspace), pressed twice, ends it with `terminal.kill`. No keys are bound by default.
 <!-- FORK(tab-batch): moving several tabs at once. -->
-- Move several tabs: in the astrolabe sidebar, ⌘-click rows (⇧-click for a run) and right-click
-  one for Move to new space…, Move to space…, Put away, Dismiss errors or Close (`astrolabe-tab-batch`);
-  each row stands for its whole tab. The picked tab ids are in shared `astrolabe.picked`.
+- Act on tabs from the astrolabe sidebar: right-click a row for Rename, Pin, Pick, Move to new space…,
+  Move to space, Put away, Dismiss errors or Close (`astrolabe-tab-batch`). ⌘-click rows (⇧-click for
+  a run) first to act on several; each row stands for its whole tab. The picked tab ids are in shared
+  `astrolabe.picked`. `astrolabe-agents.rename:<tab id>` edits a tab's name in its row.
 <!-- FORK(astrolabe-capture): the Capture box, in one block. -->
 - Capture a thought: `mod.open:astrolabe-capture` (`cmd-shift-k` on macOS, `ctrl-shift-i`
   elsewhere, in a new or unedited `keys.json`; also in the palette) opens a box that files one
@@ -1412,7 +1422,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 <!-- FORK(arrange): arranging a tab's panes, in one block. -->
 - `tab.arrange {id?, how: "side-by-side"}` puts every pane of a tab (default: the shown one)
   in one row, equal widths, in their current order; a tab with a stacked group is refused.
-  The palette lists it as "Arrange panes: side by side" on the astrolabe layout.
+  The palette lists it as "Arrange panes side by side" on the astrolabe layout.
 <!-- FORK(astrolabe-session): native GPUI session pane and terminal flip, in one block. -->
 - `session.flip {pane?, session?}` flips a pane (default: the focused one) in place between
   its terminal and the native `astrolabe-session` view (`sessionView(id)` from `herdr-native`).
@@ -1428,8 +1438,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   opens it in a new Chat (`astrolabe-session`) tab. Palette-only: refused on the control socket
   and from third-party mods. Only safe Claude Code permission modes (`default`, `manual`, `plan`,
   `acceptEdits`) are accepted; Pi takes no permission mode. On the `astrolabe` layout, the
-  command palette offers `"Start <harness> in <project> (Chat)"` rows beside local Claude Code
-  and Pi project starts.
+  command palette lists one row per project under "Start an agent in": Enter starts it in a
+  terminal, Cmd+Enter (Ctrl+Enter off macOS) as a chat where the harness allows one.
 - Extra environment variables for one agent (macOS and Linux): put `env` first in its
   argv, `tab.new {argv: ["env", "API_MODE=dev", "claude"]}`. Values show in the terminal's
   argv (`hc ls`), so keep secrets out.
@@ -1455,7 +1465,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   A sandboxed agent needs write access to that folder only, never the app home above it.
 - The palette (`app.palette`) also lists mods' own commands: a mod names them in its
   `mod.json`, `"commands": [{"command": "my-mod.refresh", "title": "Refresh my board", "words": "reload"}]`,
-  only `<its folder>.<command>`, and they show under "Mods" (read when the palette opens).
+  only `<its folder>.<command>`, and they show under "Mods", inside "Agents and tools" on the `astrolabe` layout (read when the palette opens).
   As with a `keys.json` binding, the mod must be loaded (shown, or a background mod) to run one.
   "Split pane…", "Focus pane…" and "Swap pane…" are one row each until you type; choosing
   one asks for the direction (an arrow key).
@@ -1783,7 +1793,7 @@ All of it is in `herdr.d.ts`. In short:
   clears it.
 - No mod API approves or denies an Astrolabe approval. `astrolabe-needs-you` draws `approvalCard(id)` from `herdr-native`, a read-only summary with Review and Deny; Approve exists only in the review window Herdr draws above every mod. <!-- FORK(astrolabe) -->
 - The astrolabe layout's sidebar is one tree, drawn by `astrolabe-agents`: each space is a project row (click shows it, right click opens `sheet-side`'s space menu), each tab a group row (click shows the tab; a one-agent tab is that agent's row), each agent a row with its harness mark, name and one status (click focuses its pane). Each project opens and folds on its own by its chevron (kept across restarts); a click on a folded project opens and shows it, and never folds another. A folded project keeps a row for each blocked, crashed or pinned agent in it, and its own row says what it hides: a "!" when an agent needs you, how many are working, its total, and a green dot when one has finished. A project's tabs sort with a pinned agent's tab first (its row shows a pin), then as the Agents view's sections do: Needs you, Done, Working, Idle, newest change first, empty tabs last; projects keep their order. A working agent spins. A header over the tree counts the agents and switches the view: Projects (the tree) or State (headed groups with a count: Pinned, Needs you, Working, Idle, which has finished agents first, Frozen: idle agents whose prompt cache ran out, the snowflake on a row, and Idle over 8 h: those that last changed longer ago than that (the shown tab and a finish nobody has looked at stay in Idle); each tab goes under its most urgent agent's group, and each project is named once per group, except in Pinned, when two or more hold agents; a click on a heading folds its group, and Frozen and Idle over 8 h start folded; the view and the folds are kept). The tree sets the order `agent.next` / `agent.prev` walk, keeps `space.colors`, lists helpers whose parent session is gone or loops under a "Helpers with no parent" header (blocked ones always; a click on the header shows the rest; not on the narrow rail), and ends with Elsewhere (agents outside Herdr) and a Parked row that opens the `parked` list. Spaces come in `spaces()` order, which `astrolabe-projects` keeps in the projects file's order; to move a space, list it there. <!-- FORK(astrolabe) -->
-- The astrolabe layout's Doc pane is `astrolabe-doc`: `pane.split {direction, pane, mod: "astrolabe-doc", props: {file?, agent?, folder?, on?}}` shows a markdown file (`file` absolute) tied to agent terminal `agent`, with an outline, the notes linking in, Read, Edit and Split, and a comment box that sends a selection and a note to that agent with `hc send`, only while the agent is idle or done. Without `file` it lists `folder`'s markdown files. On that layout a Cmd-click on a local markdown path in a terminal opens one beside it. Docs open in tabs; the agent's Claude Code session journal (found through its `transcript_path` label) is the first tab; a tab's right-click menu has Open beside; the row's Copy menu copies markdown, formatted text (macOS) or HTML. <!-- FORK(astrolabe-doc) -->
+- The astrolabe layout's Doc pane is `astrolabe-doc`: `pane.split {direction, pane, mod: "astrolabe-doc", props: {file?, agent?, folder?, on?}}` shows a markdown file (`file` absolute) tied to agent terminal `agent`, with an outline, the notes linking in, Read, Edit and Split, and a comment box that sends a selection and a note to that agent with `hc send`, only while the agent is idle or done. Without `file` it lists `folder`'s markdown files. On that layout a Cmd-click on a local markdown path in a terminal opens one beside it. Docs open in tabs; the agent's Claude Code session journal (found through its `transcript_path` label) is the first tab; a tab's right-click menu has Open beside; the row's Copy menu copies markdown, formatted text (macOS) or HTML. Needs you opens a review item with `review_dir` and `review_id` too: the pane then shows a strip with the item's state, collects notes, and answers with Approve or Send feedback (`docs/fork/review-items.md`). <!-- FORK(astrolabe-doc) -->
 - The astrolabe tab row's Queue toggle opens `astrolabe-queue`, the tracker's tasks for the tab's project. It holds no tracker key: it runs the commands named in `<app home>/astrolabe/queue.json` (`{"tracker": "Linear", "list": ["queue-linear", "list", "{project}"], "start": ["queue-linear", "start", "{id}"]}`), and `list` prints `{"tasks": [{"id", "title", "state": "ready" | "in_progress" | "in_review", "needs_spec"?, "pr"?: {"number", "url"}}]}`. A Ready row's Claude, Pi or Codex opens a tab named "<id> <title>" in the project folder with the task as its first message, then runs `start`. <!-- FORK(astrolabe-queue) -->
 - The astrolabe tab row's Timeline toggle opens `astrolabe-timeline` beside the tab's agent (`pane.split {direction, pane, mod: "astrolabe-timeline", props: {agent}}`): what that Claude Code session was asked, live, one row per message (another session's in a hollow dot), the PRs and issues each created, and compactions. Herdr reads the transcript (`sessionTimeline(path, offset)` from `herdr-native`); the mod finds it through the agent terminal's `transcript_path` label, which the person's Claude Code status line sets: `hc label "$HC_TERMINAL_ID" transcript_path="$(jq -r .transcript_path)"`. Without the label the pane says how to set it. Recap runs a command on a throwaway copy of the session (default `claude -p --resume <transcript> --fork-session --no-session-persistence --tools "" --strict-mcp-config --disallowedTools "mcp__*" -- <prompt>`: a throwaway copy with no tools, so it can only answer; a command of your own should keep those flags; set it in `<app home>/astrolabe/timeline.json` as `{"recap": [argv...]}` with `{transcript}` and `{session}`), saves the answer in `<app home>/astrolabe/recaps/<session>.md` and `.json`, and pins its first line and bullets over the list with how many asks came after it (`sessionTimeline(...).since(atMs).child(body)`). It uses the model; nothing runs until it is clicked. <!-- FORK(session-timeline) -->
 - System notifications: `systemNotify({ tag, title, body })` posts a native notification
