@@ -2664,7 +2664,10 @@ fn keep_rows_cached(
     })
 }
 
-// FORK(terminal-perf): layered foreground emission (Sprites, Icons+Text direct glyphs, Decorations).
+// FORK(terminal-perf): layered foreground emission (Sprites < Icons+Text direct glyphs < Decorations),
+// matching Ghostty's layered renderer. Safe against cross-layer occlusion because `row_ops` gives
+// `RowOp::Icon` `room = 2.0` only when the next cell is empty/whitespace (`room = 1.0` next to a sprite,
+// so glyphs stay within their cell), and decorations are clamped to row height.
 #[allow(clippy::too_many_arguments)]
 fn paint_foreground_layers(
     painted: &[PaintedRow],

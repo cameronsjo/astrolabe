@@ -304,7 +304,8 @@ pub fn bench_vt_and_sprites() -> Vec<BenchResult> {
                 step_idx += 1;
             }
             assert!(non_empty > 0, "scroll_history frame must be non-empty");
-            (chk, non_empty / 10 + reused / 1000 * 0)
+            let _ = reused;
+            (chk, non_empty / 10)
         });
         results.push(res);
     }
@@ -981,8 +982,11 @@ pub unsafe fn vt_read_frame_rows(
                         ghostty_render_state_row_get(rows_it, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &mut c_handle as *mut _ as *mut c_void);
                         row_cells_ready = true;
                     }
-                    ghostty_render_state_row_cells_select(cells, x);
-                    row.push(read_styled_cell(cells, raw, fg_default, palette, theme, selection_bg));
+                    if ghostty_render_state_row_cells_select(cells, x) == GHOSTTY_SUCCESS {
+                        row.push(read_styled_cell(cells, raw, fg_default, palette, theme, selection_bg));
+                    } else {
+                        row.push(Cell::default());
+                    }
                 }
 
                 let rc = match known.then(|| st.rows.get(&id.bits)).flatten() {
@@ -1332,10 +1336,21 @@ pub fn paint_sprite_span_edges(
     }
 }
 
-/// Zero-alloc replacement for `sprites::paint`.
+/// Zero-alloc replacement for `sprites::paint` for braille, blocks, and solid box lines.
+/// Non-allocating sprite shapes (record dot, powerline, rounded corners, dashes) delegate to `sprites::paint`.
 pub fn paint_sprite(text: &str, cell: gpui::Bounds<gpui::Pixels>, color: gpui::Hsla, window: &mut gpui::Window) {
-    use gpui::{Bounds, PathBuilder, fill, point, px, size};
+    use gpui::{Bounds, fill, point, px, size};
     let Some(c) = text.chars().next() else { return };
+    if matches!(
+        c,
+        '\u{23FA}'
+            | '\u{E0B0}'..='\u{E0BF}'
+            | '╭' | '╮' | '╯' | '╰'
+            | '┄' | '┅' | '┆' | '┇' | '┈' | '┉' | '┊' | '┋' | '╌' | '╍' | '╎' | '╏'
+    ) {
+        crate::sprites::paint(text, cell, color, window);
+        return;
+    }
     let scale = window.scale_factor();
     let snap = |v: f32| (v * scale).round() / scale;
     let (x, y, w, h) = (
@@ -1365,46 +1380,6 @@ pub fn paint_sprite(text: &str, cell: gpui::Bounds<gpui::Pixels>, color: gpui::H
         }
         return;
     }
-    if c == '\u{23FA}' {
-        let d = snap((w * 0.62).min(h * 0.5));
-        let (x0, y0) = (snap(x + (w - d) / 2.0), snap(y + (h - d) / 2.0));
-        window.paint_quad(fill(Bounds::new(point(px(x0), px(y0)), size(px(d), px(d))), color).corner_radii(px(d / 2.0)));
-        return;
-    }
-    if ('\u{E0B0}'..='\u{E0BF}').contains(&c) {
-        let line = (w / 8.0).round().max(1.0 / scale);
-        let solid = (c as u32).is_multiple_of(2);
-        let ext = if solid { 1.0 / scale } else { 0.0 };
-        let p = |px_: f32, py_: f32| point(px(x + px_ * w + (px_ - 0.5) * 2.0 * ext), px(y + py_ * h));
-        let mut path = if solid { PathBuilder::fill() } else { PathBuilder::stroke(px(line)) };
-        const K: f32 = 0.552_284_8;
-        match c {
-            '\u{E0B0}' | '\u{E0B1}' => path.add_polygon(&[p(0.0, 0.0), p(1.0, 0.5), p(0.0, 1.0)], solid),
-            '\u{E0B2}' | '\u{E0B3}' => path.add_polygon(&[p(1.0, 0.0), p(0.0, 0.5), p(1.0, 1.0)], solid),
-            '\u{E0B4}' | '\u{E0B5}' => {
-                path.move_to(p(0.0, 0.0));
-                path.cubic_bezier_to(p(1.0, 0.5), p(K, 0.0), p(1.0, 0.5 - K / 2.0));
-                path.cubic_bezier_to(p(0.0, 1.0), p(1.0, 0.5 + K / 2.0), p(K, 1.0));
-                if solid { path.close(); }
-            }
-            '\u{E0B6}' | '\u{E0B7}' => {
-                path.move_to(p(1.0, 0.0));
-                path.cubic_bezier_to(p(0.0, 0.5), p(1.0 - K, 0.0), p(0.0, 0.5 - K / 2.0));
-                path.cubic_bezier_to(p(1.0, 1.0), p(0.0, 0.5 + K / 2.0), p(1.0 - K, 1.0));
-                if solid { path.close(); }
-            }
-            '\u{E0B8}' => path.add_polygon(&[p(0.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)], true),
-            '\u{E0BA}' => path.add_polygon(&[p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)], true),
-            '\u{E0BC}' => path.add_polygon(&[p(0.0, 0.0), p(1.0, 0.0), p(0.0, 1.0)], true),
-            '\u{E0BE}' => path.add_polygon(&[p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0)], true),
-            '\u{E0B9}' | '\u{E0BF}' => path.add_polygon(&[p(0.0, 0.0), p(1.0, 1.0)], false),
-            _ => path.add_polygon(&[p(0.0, 1.0), p(1.0, 0.0)], false),
-        }
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color);
-        }
-        return;
-    }
     if let Some((rects, len, alpha)) = blocks_stack(c) {
         let mut color = color;
         color.a *= alpha;
@@ -1415,61 +1390,6 @@ pub fn paint_sprite(text: &str, cell: gpui::Bounds<gpui::Pixels>, color: gpui::H
     }
     let light = (w / 8.0).round().max(1.0 / scale);
     let (cx, cy) = (snap(x + w / 2.0), snap(y + h / 2.0));
-    let arc = match c {
-        '╭' => Some((1.0f32, 1.0f32)),
-        '╮' => Some((-1.0, 1.0)),
-        '╯' => Some((-1.0, -1.0)),
-        '╰' => Some((1.0, -1.0)),
-        _ => None,
-    };
-    if let Some((sx, sy)) = arc {
-        let (x0, x1) = (snap(cx - light / 2.0), snap(cx + light / 2.0));
-        let (y0, y1) = (snap(cy - light / 2.0), snap(cy + light / 2.0));
-        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-        let ex = snap(if sx > 0.0 { x + w } else { x });
-        let ey = snap(if sy > 0.0 { y + h } else { y });
-        let (r, k) = ((ex - cx).abs().min((ey - cy).abs()), 0.25);
-        let mut path = PathBuilder::stroke(px(x1 - x0));
-        path.move_to(point(px(cx), px(ey)));
-        path.line_to(point(px(cx), px(cy + sy * r)));
-        path.cubic_bezier_to(point(px(cx + sx * r), px(cy)), point(px(cx), px(cy + sy * k * r)), point(px(cx + sx * k * r), px(cy)));
-        path.line_to(point(px(ex), px(cy)));
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color);
-        }
-        return;
-    }
-    let dashes = match c {
-        '┄' => Some((3u8, false, true)),
-        '┅' => Some((3, true, true)),
-        '┆' => Some((3, false, false)),
-        '┇' => Some((3, true, false)),
-        '┈' => Some((4, false, true)),
-        '┉' => Some((4, true, true)),
-        '┊' => Some((4, false, false)),
-        '┋' => Some((4, true, false)),
-        '╌' => Some((2, false, true)),
-        '╍' => Some((2, true, true)),
-        '╎' => Some((2, false, false)),
-        '╏' => Some((2, true, false)),
-        _ => None,
-    };
-    if let Some((n, heavy, horizontal)) = dashes {
-        let t = if heavy { light * 2.0 } else { light };
-        let (len, from) = if horizontal { (w, x) } else { (h, y) };
-        let gap = (len / (2.0 * n as f32)).min(light.max(4.0 / scale));
-        let dash = (len - gap * n as f32) / n as f32;
-        let mut at = from + if horizontal { gap / 2.0 } else { 0.0 };
-        for _ in 0..n {
-            if horizontal {
-                rect(at, cy - t / 2.0, at + dash, cy + t / 2.0, color);
-            } else {
-                rect(cx - t / 2.0, at, cx + t / 2.0, at + dash, color);
-            }
-            at += dash + gap;
-        }
-        return;
-    }
     let Some(dirs) = box_lines_fast(c) else { return };
     let thick = |k: u8| if k == 2 { light * 2.0 } else { light };
     let cover = |k: u8| if k == 3 { light * 1.5 } else { thick(k) / 2.0 };
@@ -1588,23 +1508,28 @@ mod tests {
 
     #[test]
     fn box_lines_and_blocks_cover_all_sprites() {
-        for code in (0x2500u32..=0x2570).chain(0x2574..=0x257F) {
+        for code in 0x2500u32..=0x257F {
             let c = char::from_u32(code).unwrap();
-            assert!(box_lines_fast(c).is_some(), "missing box line U+{code:04X}");
-        }
-        for code in 0x2571u32..=0x2573 {
-            let c = char::from_u32(code).unwrap();
-            assert!(box_lines_fast(c).is_none(), "unexpected box line U+{code:04X}");
+            assert_eq!(
+                box_lines_fast(c),
+                crate::sprites::lines_for_test(c),
+                "box line mismatch at U+{code:04X}"
+            );
         }
         for code in 0x2580u32..=0x259F {
             let c = char::from_u32(code).unwrap();
             let (rects, len, alpha) = blocks_stack(c).expect("block entry");
-            assert!(len >= 1 && len <= rects.len() && alpha > 0.0 && alpha <= 1.0);
+            let (legacy_rects, legacy_alpha) = crate::sprites::blocks_for_test(c).expect("legacy block entry");
+            assert_eq!(&rects[..len], legacy_rects.as_slice(), "block rects mismatch at U+{code:04X}");
+            assert_eq!(alpha, legacy_alpha, "block alpha mismatch at U+{code:04X}");
         }
-        for code in 0x2800u32..=0x28FF {
-            let c = char::from_u32(code).unwrap();
-            let (rects, len) = braille_stack(c, 8, 22).expect("braille entry");
-            assert!(len <= rects.len());
+        for (w, h) in [(4, 10), (8, 22), (9, 24), (10, 26), (16, 32)] {
+            for code in 0x2800u32..=0x28FF {
+                let c = char::from_u32(code).unwrap();
+                let (rects, len) = braille_stack(c, w, h).expect("braille entry");
+                let legacy_rects = crate::sprites::braille_for_test(c, w, h).expect("legacy braille entry");
+                assert_eq!(&rects[..len], legacy_rects.as_slice(), "braille mismatch at U+{code:04X} ({w}x{h})");
+            }
         }
     }
 
