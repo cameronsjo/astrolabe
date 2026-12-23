@@ -570,7 +570,11 @@ pub fn existing(id: &str) -> Option<Retained<NSView>> {
 /// The browser closed: its container goes too (the engine removed the page
 /// first). GPUI detaches it as its native view drops.
 pub fn remove(id: &str) {
-    let was_parked = VIEWS.with_borrow_mut(|v| v.remove(id).is_some_and(|c| c.parked));
+    let removed = VIEWS.with_borrow_mut(|v| v.remove(id));
+    let was_parked = removed.as_ref().is_some_and(|c| c.parked);
+    // Dropped with `VIEWS` free: detaching the container calls
+    // `viewDidMoveToWindow`, which reads it.
+    drop(removed);
     if was_parked {
         if let Some(page_ptr) = engine::page_view(id) {
             // SAFETY: main-thread detach from the offscreen host view.
@@ -578,6 +582,16 @@ pub fn remove(id: &str) {
         }
     }
     release_host_if_empty();
+}
+
+/// Quit: every container goes now, while the window and this thread's state are
+/// alive. One left in `VIEWS` is dropped by `exit()`, as thread-locals are torn
+/// down: detaching it there calls back into code that reads them, and a panic
+/// in a thread-local's drop aborts the app.
+pub fn remove_all() {
+    // Taken out first, as in `remove`.
+    let all = VIEWS.with_borrow_mut(std::mem::take);
+    guard::quiet("browser containers released at quit", || drop(all));
 }
 
 /// The page takes the keyboard: GPUI focuses its native view, and the page

@@ -379,6 +379,7 @@ fn shutdown() {
     for id in ids {
         close(&id);
     }
+    super::view::remove_all();
     super::view::release_host_if_empty();
     super::webkit_extensions::shutdown();
 }
