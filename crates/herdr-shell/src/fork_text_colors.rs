@@ -34,7 +34,7 @@ use std::{
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, HighlightStyle, Hsla,
     InspectorElementId, IntoElement, LayoutId, Pixels, SharedString, Task, UnderlineStyle, Window,
-    combine_highlights, px,
+    px,
 };
 use gpui_base::{
     TextView,
@@ -283,6 +283,9 @@ impl WordColoredText {
 
 /// Colors a paragraph's words, and notes the ones not tagged yet in `missing`.
 fn ink(colors: Rc<[(Kind, Hsla)]>, missing: Rc<Cell<Vec<Waiting>>>) -> Rc<ForkInk> {
+    if colors.is_empty() {
+        return Rc::new(|_| None);
+    }
     Rc::new(move |text| match fork_words::look_up(text) {
         Lookup::Tagged(words) => {
             let styles: Vec<_> = words
@@ -313,8 +316,8 @@ fn underlined(marks: Rc<[(Rc<Phrases>, Hsla)]>, ink: Rc<ForkInk>) -> Rc<ForkInk>
         return ink;
     }
     Rc::new(move |text| {
-        let colored = ink(text);
-        let lines = marks.iter().map(|(phrases, color)| {
+        let mut all: Vec<_> = ink(text).map(|spans| spans.to_vec()).unwrap_or_default();
+        for (phrases, color) in marks.iter() {
             let style = HighlightStyle {
                 underline: Some(UnderlineStyle {
                     thickness: px(1.),
@@ -323,15 +326,7 @@ fn underlined(marks: Rc<[(Rc<Phrases>, Hsla)]>, ink: Rc<ForkInk>) -> Rc<ForkInk>
                 }),
                 ..Default::default()
             };
-            let found = phrases.find(text);
-            found.into_iter().map(move |range| (range, style))
-        });
-        let mut all: Vec<_> = colored
-            .iter()
-            .flat_map(|spans| spans.iter().cloned())
-            .collect();
-        for lines in lines {
-            all = combine_highlights(all, lines).collect();
+            all.extend(phrases.find(text).into_iter().map(|range| (range, style)));
         }
         (!all.is_empty()).then(|| all.into())
     })
@@ -440,20 +435,8 @@ export default class Doc extends View {
 }
 "##;
         fork_words::hold();
-        cx.update(crate::init);
-        let runtime = ShellRuntime::new_isolated().expect("runtime");
-        cx.update(|cx| runtime.set_global(cx));
-        let view_type = runtime.load_source("doc.js", SOURCE).expect("load");
-        let window = cx.add_window(move |window, cx| {
-            Root(
-                runtime
-                    .instantiate_view_with_policy(&view_type, Rc::default(), window, cx)
-                    .expect("instantiate"),
-            )
-        });
         LEFT.set(Duration::ZERO);
-        let mut context = gpui::VisualTestContext::from_window(*window, cx);
-        context.update(|window, cx| window.draw(cx).clear(cx));
+        let mut context = draw(cx, SOURCE);
         // Only `apply` makes a highlighter, from the colors of the view drawn.
         assert!(!LEFT.get().is_zero(), "each draw has time of its own");
         let made = HIGHLIGHTERS
@@ -473,6 +456,24 @@ export default class Doc extends View {
         assert_eq!(fox(), Some(true), "drawn again with its words");
     }
 
+    /// Mounts the script view of `source` and draws it.
+    fn draw(cx: &mut gpui::TestAppContext, source: &str) -> gpui::VisualTestContext {
+        cx.update(crate::init);
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        cx.update(|cx| runtime.set_global(cx));
+        let view_type = runtime.load_source("doc.js", source).expect("load");
+        let window = cx.add_window(move |window, cx| {
+            Root(
+                runtime
+                    .instantiate_view_with_policy(&view_type, Rc::default(), window, cx)
+                    .expect("instantiate"),
+            )
+        });
+        let mut context = gpui::VisualTestContext::from_window(*window, cx);
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context
+    }
+
     struct Root(gpui::Entity<crate::ScriptView>);
 
     impl gpui::Render for Root {
@@ -481,36 +482,54 @@ export default class Doc extends View {
         }
     }
 
-    /// Also after longer than a short block that is slow by nature gets.
     #[test]
     fn a_phrase_is_underlined_and_its_words_keep_their_colors() {
         let red = hex(0xaa3333);
         let marks: Marks = vec![(fork_phrases::phrases("fox jumps"), red)];
         let colors: WordColors = vec![(Kind::Noun, hex(0xff8d76))];
         let text = SharedString::from("The fox jumps.");
-        let styles = |colors: WordColors| {
+        let line = HighlightStyle {
+            underline: Some(UnderlineStyle {
+                thickness: px(1.),
+                color: Some(red),
+                wavy: true,
+            }),
+            ..Default::default()
+        };
+        let styles = |colors: WordColors, text: &SharedString| {
             let ink = ink(colors.into(), Rc::default());
-            let ink = underlined(marks.clone().into(), ink);
-            assert!(
-                ink(&"Nothing here is one, or 12.".into())
-                    .is_none_or(|all| { all.iter().all(|(_, style)| style.underline.is_none()) })
-            );
-            let all = ink(&text).unwrap();
-            all.iter()
-                .map(|(range, style)| {
-                    let line = style.underline.expect("all of it is the phrase");
-                    assert!(line.wavy && line.color == Some(red));
-                    (&text[range.clone()], style.color)
-                })
-                .collect::<Vec<_>>()
+            underlined(marks.clone().into(), ink)(text).map(|all| all.to_vec())
+        };
+        // The phrase stays one span: what touches a link is left out whole.
+        assert_eq!(styles(Vec::new(), &text), Some(vec![(4..13, line)]));
+        assert_eq!(fork_words::asked(&text), None, "no colors: no tagging");
+        let noun = HighlightStyle {
+            color: Some(hex(0xff8d76)),
+            ..Default::default()
         };
         assert_eq!(
-            styles(colors),
-            [("fox", Some(hex(0xff8d76))), (" jumps", None)]
+            styles(colors, &text),
+            Some(vec![(4..7, noun), (4..13, line)])
         );
-        assert_eq!(styles(Vec::new()), [("fox jumps", None)]);
+        assert_eq!(styles(Vec::new(), &"Nothing here.".into()), None);
     }
 
+    #[gpui::test]
+    fn a_view_with_only_phrases_looks_for_them(cx: &mut gpui::TestAppContext) {
+        const SOURCE: &str = r##"
+import { View } from "gpui-kit";
+import { TextView } from "gpui-base";
+export default class Doc extends View {
+  render() {
+    return TextView.markdown("doc", "The fox jumps.").scrollable(false).mark_phrases("fox jumps", "#aa3333");
+  }
+}
+"##;
+        draw(cx, SOURCE);
+        assert!(fork_phrases::searched("The fox jumps."));
+    }
+
+    /// Also after longer than a short block that is slow by nature gets.
     #[test]
     fn a_long_block_cut_short_by_others_is_tried_again() {
         let highlighter = highlighter(vec![("keyword".into(), hex(0x765432))]);

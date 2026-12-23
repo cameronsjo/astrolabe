@@ -18,8 +18,8 @@ use gpui::{HighlightStyle, SharedString};
 
 use super::inline::{InlineHighlight, combine_highlights};
 
-/// Styles for byte ranges of a paragraph's rendered text, in order and not
-/// overlapping, or `None` when there are none (yet).
+/// Styles for byte ranges of a paragraph's rendered text, or `None` when there
+/// are none (yet). Ranges may overlap: their styles add up.
 pub type ForkInk = dyn Fn(&SharedString) -> Option<Arc<[(Range<usize>, HighlightStyle)]>>;
 
 thread_local! {

@@ -1,13 +1,18 @@
 //! FORK(phrase-marks): finds the phrases a mod gave in a paragraph.
 //!
 //! A phrase matches whole words in any case, across any run of spaces or line
-//! breaks, and a curly apostrophe is a straight one. The list belongs to the
+//! breaks. A curly apostrophe is a straight one, a non-breaking hyphen a plain
+//! one, and two hyphens in a row are a dash between words. The list belongs to the
 //! mod; this only looks.
 
 use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
 
 /// How many lists stay ready: each mod has one, so a few are plenty.
 const KEPT: usize = 4;
+
+/// The longest paragraph searched, in bytes, as for the word colors: it is
+/// searched each time it is drawn.
+const MAX_TEXT: usize = 16 * 1024;
 
 /// Phrases by their first word, longest first, as lowercase words.
 pub(crate) struct Phrases(HashMap<String, Vec<Vec<String>>>);
@@ -49,6 +54,11 @@ impl Phrases {
 
     /// Where they are in `text`, in order and not overlapping.
     pub(crate) fn find(&self, text: &str) -> Vec<Range<usize>> {
+        #[cfg(test)]
+        SEARCHED.set(text.to_owned());
+        if text.len() > MAX_TEXT {
+            return Vec::new();
+        }
         let words: Vec<_> = words(text).collect();
         let mut found = Vec::new();
         let mut at = 0;
@@ -83,7 +93,7 @@ impl Phrases {
 /// The words of `text`: letters and digits, with the hyphens and apostrophes
 /// between them.
 fn words(text: &str) -> impl Iterator<Item = Range<usize>> {
-    let joins = |c: char| matches!(c, '-' | '\'' | '’');
+    let joins = |c: char| matches!(c, '-' | '\u{2011}' | '\'' | '’');
     let mut from = 0;
     std::iter::from_fn(move || {
         let start = from + text[from..].find(char::is_alphanumeric)?;
@@ -91,13 +101,27 @@ fn words(text: &str) -> impl Iterator<Item = Range<usize>> {
         let end = rest
             .find(|c: char| !c.is_alphanumeric() && !joins(c))
             .unwrap_or(rest.len());
+        let end = rest[..end].find("--").unwrap_or(end);
         from = start + end;
         Some(start..start + rest[..end].trim_end_matches(joins).len())
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static SEARCHED: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// Whether `text` was the last one searched.
+#[cfg(test)]
+pub(crate) fn searched(text: &str) -> bool {
+    SEARCHED.with_borrow(|last| last == text)
+}
+
 fn plain(word: &str) -> String {
-    word.replace('’', "'").to_lowercase()
+    word.replace('’', "'")
+        .replace('\u{2011}', "-")
+        .to_lowercase()
 }
 
 #[cfg(test)]
@@ -128,6 +152,11 @@ mod tests {
             ]
         );
         assert!(found(list, "delve, into; it's worth. Noting; edge cutting").is_empty());
+        assert_eq!(
+            found(list, "It works--delve into cutting\u{2011}edge--robust--"),
+            ["delve into", "cutting\u{2011}edge", "robust"]
+        );
+        assert!(found(list, &"robust ".repeat(MAX_TEXT / 7 + 1)).is_empty());
         assert!(found(list, "").is_empty());
         assert!(found("", "anything at all").is_empty());
     }

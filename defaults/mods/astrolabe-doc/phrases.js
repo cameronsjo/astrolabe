@@ -1,28 +1,25 @@
 // Stock phrases: wording so worn that a reader stops hearing it, much of it favored by chat
 // models. Our own list, one phrase a line, matched as whole words in any case. Add a line to
-// underline one more. A phrase people also use in its plain sense stays out ("key", "robust").
+// underline one more. A phrase people also use in its plain sense stays out ("robust", "embark on").
 export const STOCK_PHRASES = `
 a deep dive into
 a game-changer
 a rich tapestry
 a testament to
 actionable insights
-align with best practices
 as we navigate
-at its core
 at the end of the day
-at the heart of
 best-in-class
 break down silos
 cutting-edge
 deep dive
 delve deeper
 delve into
+delved into
 delves into
 delving into
 drive meaningful
-elevate your
-embark on
+embark on a journey
 ever-changing landscape
 ever-evolving landscape
 fast-paced world
@@ -78,10 +75,9 @@ supercharge your
 take it to the next level
 that being said
 think outside the box
-to the next level
+to new heights
 treasure trove
 unleash the power
-unlock new
 unlock the full potential
 unlock the power
 when it comes to
