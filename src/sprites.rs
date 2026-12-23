@@ -162,12 +162,43 @@ fn braille(c: char, width: i32, height: i32) -> Option<Vec<[i32; 4]>> {
 /// the fallback may draw nothing.
 const RECORD: char = '\u{23FA}';
 
+// FORK(terminal-perf): 1-byte ASCII fast-exit and zero-alloc scalar range match.
 pub fn is_sprite(text: &str) -> bool {
+    let b = text.as_bytes();
+    if b.is_empty() || b[0] < 0x80 {
+        return false;
+    }
+    let mut chars = text.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return false };
+    matches!(c as u32, 0x23FA | 0x2500..=0x2570 | 0x2574..=0x259F | 0x2800..=0x28FF | 0xE0B0..=0xE0BF)
+}
+
+#[cfg(test)]
+#[allow(dead_code)] // FORK(terminal-perf)
+pub(crate) fn is_sprite_legacy(text: &str) -> bool {
     let mut chars = text.chars();
     match (chars.next(), chars.next()) {
         (Some(c), None) => lines(c).is_some() || blocks(c).is_some() || ('\u{2800}'..='\u{28FF}').contains(&c) || ('\u{E0B0}'..='\u{E0BF}').contains(&c) || c == RECORD,
         _ => false,
     }
+}
+
+#[cfg(test)]
+#[allow(dead_code)] // FORK(terminal-perf)
+pub(crate) fn lines_for_test(c: char) -> Option<[u8; 4]> {
+    lines(c)
+}
+
+#[cfg(test)]
+#[allow(dead_code)] // FORK(terminal-perf)
+pub(crate) fn blocks_for_test(c: char) -> Option<(Vec<[f32; 4]>, f32)> {
+    blocks(c)
+}
+
+#[cfg(test)]
+#[allow(dead_code)] // FORK(terminal-perf)
+pub(crate) fn braille_for_test(c: char, width: i32, height: i32) -> Option<Vec<[i32; 4]>> {
+    braille(c, width, height)
 }
 
 /// Paints `text` (one sprite character) into `cell`, snapped to device pixels.
