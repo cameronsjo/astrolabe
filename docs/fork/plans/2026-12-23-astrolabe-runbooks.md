@@ -238,7 +238,7 @@ Every page uses these headings, in this order, and fits on about one screen:
 - Task 3: only three of the five test requests could be taken from past sessions. No past request asked for a relay install or a UI check, so those two were written for the test, before the table.
 - Task 2: the review showed that following the by-hand sync page could run upstream commits nobody had reviewed, because `sync-upstream` fetches again. It gained `REVIEWED_UPSTREAM`, which refuses any other commit, and refuses to merge without one.
 - Task 3: `sync-paths` now also protects `docs/fork/runbooks/`, since `CLAUDE.md` tells agents to follow those pages. This edit was planned for PR B's protected paths only.
-- Task 1: the dev-app steps were started for real, but the build had not finished when PR A was written, so the build page marks that output as not run.
+- Task 1: the first dev-app build took 80 minutes, because the Mac was overloaded. Open, relaunch and stop then all worked as the page says.
 - Task 2: `astrolabe/scripts/install.sh` refused whenever `ps` listed a session, ended ones included, and nothing in the app removes those, so the relay page could not be finished. It now refuses only for a running one.
 
 ## Learnings
