@@ -1,5 +1,7 @@
 # UI smoke run
 
+To check one pull request: [Check a UI change](runbooks/check-a-ui-change.md). This page says how the run works.
+
 Every PR runs the real app and shows what it looks like. Nobody has to open
 the app to see a change.
 

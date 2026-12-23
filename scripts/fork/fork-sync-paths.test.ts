@@ -119,7 +119,7 @@ test.skipIf(skip)("a person's branch without auto-merge passes, protected paths 
   expect(check({ files: ["scripts/fork/mac-sign", ".github/workflows/fork-sync-paths.yml"] }).code).toBe(0);
 });
 
-for (const path of [".github/workflows/fork-sync-paths.yml", ".github/actions/x/action.yml", ".github/CODEOWNERS", ".claude/settings.json", ".claude/agents/a.md", ".mcp.json", "docs/fork/weekly-sync.md", "docs/fork/auto-merge.md", "CLAUDE.md"]) {
+for (const path of [".github/workflows/fork-sync-paths.yml", ".github/actions/x/action.yml", ".github/CODEOWNERS", ".claude/settings.json", ".claude/agents/a.md", ".mcp.json", "docs/fork/weekly-sync.md", "docs/fork/auto-merge.md", "docs/fork/runbooks/install-the-relay.md", "docs/browser-dev.md", "CLAUDE.md"]) {
   test.skipIf(skip)(`a claude/* branch touching ${path} fails`, () => {
     expect(check({ ref: "claude/project-thread-x", files: ["src/a.rs", path] }).code).toBe(1);
   });

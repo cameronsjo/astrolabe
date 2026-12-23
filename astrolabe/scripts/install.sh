@@ -53,7 +53,10 @@ require_tools() {
   done
 }
 
-# Prints the relay's live session list, or nothing when no relay is running. Never starts
+# Prints the relay's session list when a session in it is running, else nothing. `ps` also
+# lists sessions that ended or were handed to a terminal ("live":false), which a restart
+# does not stop. A list
+# without either mark is one this script can't read, so it counts as running. Never starts
 # a relay: astrolabe-ctl ps would autostart one, so check for the process first.
 live_sessions() {
   local ctl="$1" out rc=0
@@ -66,6 +69,8 @@ live_sessions() {
   out="$("$ctl" ps)" || die "astrolabe-ctl ps failed; refusing to restart a relay whose state is unknown"
   case "$out" in
     *'"sessions":[]'*) return 0 ;;
+    *'"live":true'*) printf '%s\n' "$out" ;;
+    *'"live":false'*) return 0 ;;
     *) printf '%s\n' "$out" ;;
   esac
 }
