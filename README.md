@@ -12,10 +12,14 @@ The install commands in upstream's README install upstream's app, not this one.
 1. Install upstream's Herdr first. The fork's build switches back to it when you turn the fork off.
 2. Get the fork's build, one of two ways:
    - **Download it.** Each merge to `master` publishes a signed, notarized build as a `browser-<sha>` prerelease. On a Mac with no checkout, install it once into `~/Applications`; it then updates itself ([details](docs/browser-dev.md#another-mac-no-checkout)).
-   - **Build it.** Run `just bootstrap` once: it installs what the build needs (the `vendor/ghostty` submodule, CI's Rust and Zig, `just`) through rustup, mise and Homebrew, and prints the command for anything it can't install. Then run `just browser-build --webkit`, then `bash scripts/browser-daily on` to make it your everyday app ([details](docs/browser-dev.md#as-your-everyday-herdr)).
+   - **Build it.** Run `just bootstrap` once: it installs what the build needs (the `vendor/ghostty` submodule, CI's Rust and Zig, `just`) through rustup, mise and Homebrew, and prints the command for anything it can't install. Then run `just browser-build --webkit --release`, then `bash scripts/browser-daily on` to make it your everyday app ([details](docs/browser-dev.md#as-your-everyday-herdr)).
 3. Switch to the Astrolabe layout with `layout.switch` (`ctrl-shift-l` cycles layouts).
 
 The Astrolabe relay (the background service behind the Chat pane and approvals) lives in [`astrolabe/`](astrolabe/), with its own build steps in its README. The released app carries it and installs it itself.
+
+## Runbooks
+
+Step-by-step pages for the jobs that come up most, each short enough to follow alone: [docs/fork/runbooks/](docs/fork/runbooks/).
 
 ## Updates
 

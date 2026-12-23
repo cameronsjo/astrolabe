@@ -1119,3 +1119,7 @@ Retired 2026-12-22. Astrolabe's own updater updates the app, and the app carries
 - A Mac that still has the agent keeps running it until it is removed (`docs/browser-dev.md` § Removing the old `daily-update` agent; cameronsjo/herdr-app#582).
 - The install record's old `release rev=` lines are still read.
 
+## Runbooks
+
+Added 2026-12-23. `docs/fork/runbooks/` holds one short page per job that comes up often: build and try the app, install or update it, install the relay, sync from upstream, check a UI change. `CLAUDE.md` § Runbooks says when to open each. Fork-only files; the steps that were in `docs/browser-dev.md` § Build and run moved there. The same change corrected two docs that still called the everyday app `Herdr Browser.app`, and the claim that a local build never updates.
+

@@ -12,12 +12,10 @@ signing, and its main gaps: [browser-prototype.md](browser-prototype.md).
 
 ## Build and run
 
-```sh
-just browser-build   # target/browser-dev/Herdr Dev.app: the app, CEF's framework, 5 helper apps
-just browser-dev     # the same, then runs it on its own home and core (/tmp/hbd.dev)
-just browser-relaunch  # rebuild, then quit the running one and run the new build in the background
-just browser-stop    # quit it and stop its core
-```
+The steps: [Build and try the app](fork/runbooks/build-and-try-the-app.md). They
+use the WebKit engine; without `--webkit` the same recipes build the Chromium
+(CEF) one, `target/browser-dev/Herdr Dev.app`. `just browser-build` builds
+without running.
 
 A build never replaces a bundle a running app uses: CEF starts helper
 processes from it on demand, so deleting it can kill that app.
@@ -27,7 +25,7 @@ and swap the new bundle in once the old app has quit. A `FRESH=1` run builds
 its own bundle inside its scratch home. `BROWSER_DEV_APP=<absolute path>.app`
 sends `scripts/browser-dev-bundle` anywhere else.
 
-Both need `cmake` and `ninja` (`brew install cmake ninja`). CEF on macOS only
+The CEF builds need `cmake` and `ninja` (`brew install cmake ninja`). CEF on macOS only
 starts from such a bundle, so `cargo run` can't show a page.
 
 `CEF_PATH` is where CEF's binary distribution is downloaded once and kept
@@ -107,8 +105,13 @@ reaches a terminal, a keys.json action or a menu. Gaps against CEF:
 
 ### As your everyday Herdr
 
+To use your own build every day, build it with `just browser-build --webkit
+--release` (without `--release` it is a debug build, where a failed debug check
+stops the app). To install or update the published build instead:
+[Install or roll back the app](fork/runbooks/install-or-roll-back-the-app.md).
+
 `bash scripts/browser-daily on` copies the built bundle to
-`~/Applications/Herdr Browser.app`, quits Herdr (your terminals keep
+`~/Applications/Astrolabe.app`, quits Herdr (your terminals keep
 running in the core, as across an update), opens the copy on your real home
 and core, and runs `browser.agent_browser_setup`. `off` quits it and opens
 `/Applications/Herdr.app`; `status` says which runs. `on --cef` takes the
@@ -123,7 +126,7 @@ An installed signed build (bundle id `com.artificermade.astrolabe`) updates itse
 
 The app also carries the Astrolabe relay (`astrolabe-relay`, `astrolabe-ctl`, `astrolabe-hook`) and installs it into `~/.local/bin` itself (`astrolabe-ctl stack status` shows it). `forgectl` and `cadence-hooks` are not part of the app: they update when `update-all` runs.
 
-A local build (`just browser-build`) does not update itself. Take a newer one by building again and running `bash scripts/browser-daily on`.
+A local build installed with `bash scripts/browser-daily on` reads the same feed, because it gets the same bundle id. Its version is upstream's plain number (`0.1.21`), which ranks above every published `0.1.21-fork-N`, so the feed offers it nothing until upstream's version number rises. Then the published build replaces it. Take a newer local build by building again and running `bash scripts/browser-daily on`.
 
 #### Removing the old `daily-update` agent
 
@@ -776,7 +779,7 @@ Smaller ones:
   4-byte LE framed stdio); unknown hosts or missing binaries fail closed.
   - **1Password / iCloud Passwords setup:** unpack the Chrome WebExtension into
     `~/.config/herdr/extensions/<name>` (or point `browser.extensions` at it),
-    then authorize your Developer ID–signed `Herdr Browser.app` (in
+    then authorize your Developer ID–signed `Astrolabe.app` (in
     `/Applications` or `~/Applications`, non-symlinked; ad-hoc dev bundles are
     rejected by 1Password) in **1Password → Settings → Browser → Add Browser**.
     Invoke the extension's native `NSPopover` toolbar popup via the `"Ext"`
@@ -790,7 +793,7 @@ Smaller ones:
     sheets). If you have Apple's approval for the
     `com.apple.developer.web-browser.public-key-credential` managed entitlement
     on your own Developer ID bundle identifier, embed the matching provisioning
-    profile at `Herdr Browser.app/Contents/embedded.provisionprofile` and sign
+    profile at `Astrolabe.app/Contents/embedded.provisionprofile` and sign
     with a local entitlements override that adds
     `<key>com.apple.developer.web-browser.public-key-credential</key><true/>`
     before notarization; default builds remain untouched.

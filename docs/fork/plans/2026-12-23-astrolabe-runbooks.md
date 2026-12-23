@@ -233,5 +233,8 @@ Every page uses these headings, in this order, and fits on about one screen:
 ## Deviations
 
 - On copying into this public repo, three internal skill names in Tasks 3, 5 and 6 became plain descriptions. No task changed.
+- Task 2: `ASTROLABE_BIN_DIR` and `ASTROLABE_STATE_DIR` do not cover `astrolabe-ctl stack`, which takes its paths from the password database on purpose. A scratch run of `stack release-hold` therefore added one line ("no install-hold was set") to the real install record; nothing else changed. The two Undo commands are marked as not run. A scratch relay also needs `ASTROLABE_PORT`, or it takes the live relay's port.
+- Task 2: `just web-build` fails on a fresh checkout until `bun install` has run in `astrolabe/web`; the relay page includes it.
+- Task 3: only three of the five test requests could be taken from past sessions. No past request asked for a relay install or a UI check, so those two were written for the test, before the table.
 
 ## Learnings

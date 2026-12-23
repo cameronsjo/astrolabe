@@ -24,7 +24,21 @@ Fork lines inside upstream-owned files cause every sync conflict; new files neve
 6. **Regenerate generated files.** `Cargo.lock`: take upstream's, then `cargo metadata --format-version 1 >/dev/null` adds the fork's deps. `THIRD-PARTY-NOTICES`: `just notices` (cargo-about 0.9.3, installed with `cargo install --locked cargo-about --version 0.9.3 --features cli`; without `--features cli` it installs no binary). `docs/commands.md` and `defaults/COMMANDS.md`: `bun scripts/docs.ts generate` from the command table.
 7. **Measure the footprint.** `scripts/fork/seams` prints fork lines inside upstream-owned files. Every sync PR reports it; growth needs a ledger reason.
 
+## Runbooks
+
+For a job in this table, open its page first and follow it. Do the steps yourself, except one marked **Cameron runs this**: hand him that command and wait. A page that turns out wrong gets fixed in the same PR.
+
+| When asked to… | Open |
+|---|---|
+| get or install the latest build of Astrolabe or the fork, update the app, or get back to a working app | [install-or-roll-back-the-app.md](docs/fork/runbooks/install-or-roll-back-the-app.md) |
+| see, run or try a version being worked on; build the app | [build-and-try-the-app.md](docs/fork/runbooks/build-and-try-the-app.md) |
+| build, install or roll back the relay | [install-the-relay.md](docs/fork/runbooks/install-the-relay.md) |
+| update the fork from upstream, or deal with a waiting sync PR | [sync-from-upstream.md](docs/fork/runbooks/sync-from-upstream.md) |
+| say how a PR looks, whether it broke or changed something on screen, or read its screenshots | [check-a-ui-change.md](docs/fork/runbooks/check-a-ui-change.md) |
+
 ## Syncing upstream
+
+The steps: [sync-from-upstream.md](docs/fork/runbooks/sync-from-upstream.md). This section is the rules for resolving a merge.
 
 Run `scripts/fork/sync-upstream`; it is resumable, so re-run it after resolving conflicts. The gate mirrors upstream CI, which runs `just test` and no fmt or clippy; a stricter gate fails on upstream's own code every sync. Linux: `just test`. macOS, required before merging a sync because `browser-pane` compiles only there: `cargo test --locked --features browser-webkit` too. Compiler warnings must not rise against the pre-sync tip; a widened signature shows up there first. A clean merge is not a pass:
 
@@ -36,9 +50,11 @@ Run `scripts/fork/sync-upstream`; it is resumable, so re-run it after resolving 
 
 ## Building
 
+The steps: [build-and-try-the-app.md](docs/fork/runbooks/build-and-try-the-app.md).
+
 `just bootstrap` sets up a checkout (the `vendor/ghostty` submodule, CI's Rust and Zig, `just`); `just preflight` checks without installing, and the browser recipes run it first. `scripts/browser-dev-bundle` finds cargo and CI's Zig itself (`scripts/fork/toolchain.sh`); a bare `cargo build` or `just build` does not, so set `ZIG` to a Zig 0.16 binary there. The TUI fork pinned 0.15.2, so its notes do not apply here.
 
-`scripts/browser-dev-run` builds and runs the browser build in an isolated home; `scripts/browser-daily` switches the everyday app to it and back. Never stop or restart the running app or `herdr-core` from a session.
+`scripts/browser-daily` switches the everyday app to a local build and back. Never stop or restart the running app or `herdr-core` from a session.
 
 ## Seeing the app
 
