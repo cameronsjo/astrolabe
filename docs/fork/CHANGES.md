@@ -1100,7 +1100,7 @@ Changed 2026-12-22. On the astrolabe layout the palette opened on one list of ab
 
 Retired 2026-12-22. Astrolabe's own updater updates the app, and the app carries and installs its relay (`astrolabe-relay`, `astrolabe-ctl`, `astrolabe-hook`) through `astrolabe-ctl stack`. Earlier entries that describe `daily-update` are history.
 
-- **App updates now wait for Restart in Astrolabe.** Nothing restarts the app when the Mac is idle.
+- **App updates now go in when someone clicks Restart in Astrolabe or quits it** (or at the next start after a crash), in the default Automatic mode. Nothing restarts the app when the Mac is idle.
 - `forgectl` and `cadence-hooks` update when `update-all` runs.
 - Gone: `scripts/fork/daily-update`, its tests, `scripts/fork/bootstrap-download-only`, its launchd agent, and the move of an old `~/.local/bin/herdr-app` link into `Herdr Browser.app`.
 - `fork-mac-build.yml` no longer releases `astrolabe-macos-aarch64.tar.gz` or the updater script. The relay's `THIRD-PARTY-NOTICES`, which shipped in that tarball, now goes into the app as `Contents/Resources/astrolabe-THIRD-PARTY-NOTICES`.
