@@ -5,14 +5,17 @@
 #
 #   scripts/fork/ui-smoke [out-dir]     default out-dir: target/ui-smoke
 #
-# Linux only: needs weston, Xwayland, python3, uv (pointer and key input) and herdr-core
-# (`hc`) on PATH.
+# On Linux needs weston, Xwayland, python3, uv (pointer and key input) and herdr-core
+# (`hc`) on PATH. On macOS pointer ops (move|click|drag) run via `herdr-app pointer`
+# without Weston/Xwayland; keyboard ops (key|type) still require Linux Xwayland/XTest.
 # CI runs it in .github/workflows/fork-ui-smoke.yml and posts the shots on the PR.
 # Writes <out-dir>/NN-step.png, <out-dir>/steps.tsv (step, result, errors) and app.log.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
+is_macos=false
+[[ $(uname -s) == Darwin ]] && is_macos=true
 out=${1:-$repo/target/ui-smoke}
 fixtures=$here/ui-smoke-fixtures
 export HERDR_APP_SANDBOX=ui-smoke
@@ -26,8 +29,27 @@ settle=${UI_SMOKE_SETTLE:-2}
 
 # The same environment scripts/sandbox gives the window, so `do`, `shot` and `status` reach it.
 app() {
-  env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
-    HERDR_APP_HOME=$root/home HC_SESSION=herdr-app-$HERDR_APP_SANDBOX XDG_STATE_HOME=$root/state "$bin" "$@"
+  env -u ASTROLABE_HOME -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
+    HERDR_APP_SANDBOX=$HERDR_APP_SANDBOX HERDR_APP_HOME=$root/home HC_SESSION=herdr-app-$HERDR_APP_SANDBOX XDG_STATE_HOME=$root/state "$bin" "$@"
+}
+
+# FORK(test-pointer): route move/click/drag through `herdr-app pointer` on macOS.
+pointer_or_sandbox() {
+  if [[ $is_macos == true && ${1:-} =~ ^(move|click|drag)$ ]]; then
+    local op=$1 out
+    shift
+    if [[ $op == move && $# -eq 4 ]]; then
+      if ! out=$(app pointer move "$1" "$2" 2>&1); then
+        printf '%s\n' "$out" >&2
+        return 1
+      fi
+      app pointer move "$3" "$4"
+      return
+    fi
+    app pointer "$op" "$@"
+    return
+  fi
+  "$sandbox" "$@"
 }
 
 # On any exit: keep the logs, then stop the sandbox (it deletes $root).
@@ -114,6 +136,10 @@ errors_now() { app status 2>/dev/null | python3 -c 'import json,sys; print("; ".
 shot() {
   local file=$1
   if ! app shot "$file" >/dev/null 2>"$out/.shot.err"; then
+    if [[ $is_macos == true ]]; then
+      echo "herdr-app shot failed ($(cat "$out/.shot.err"))" >&2
+      return 1
+    fi
     echo "herdr-app shot failed ($(cat "$out/.shot.err")); falling back to an X grab" >&2
     import -display "$(cat "$root/display")" -window Herdr "$file"
   fi
@@ -129,7 +155,7 @@ step() {
   file=$(printf '%s/%02d-%s.png' "$out" "$n" "$name")
   if [[ ${1:-} == - ]]; then
     shift
-    "$sandbox" "$@" >"$out/.do.out" 2>&1 || result="$1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
+    pointer_or_sandbox "$@" >"$out/.do.out" 2>&1 || result="$1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
   elif (($#)); then
     app "do" "$@" >"$out/.do.out" 2>&1 || result="do $1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
   fi
@@ -179,25 +205,30 @@ sleep 2  # the release notes stand-in works 1.5 s before it finishes (fake-agent
 step busy-day                                                                  # 1
 step sidebar-by-state - click 230 65
 step sidebar-state-folded - click 100 107                                      # the Needs you heading folds its group
-"$sandbox" click 100 107 >/dev/null 2>&1 || true
+pointer_or_sandbox click 100 107 >/dev/null 2>&1 || true
 step sidebar-by-project - click 181 65
 step sidebar-folded-project - click 242 103                                    # alpha's chevron: what a folded project says
-"$sandbox" click 242 103 >/dev/null 2>&1 || true
+pointer_or_sandbox click 242 103 >/dev/null 2>&1 || true
 # FORK(tab-batch): ⇧-click two rows (login fix's tab, then release notes: the run between), right-click
 # for the picks' menu, its third item for the Move dialog. A plain click on beta's row clears the picks.
 # Then beta's lone agent: its tab's menu, the list of spaces in it, and Rename in the row.
-"$sandbox" hold Shift_L >/dev/null 2>&1 || true
-"$sandbox" click 140 129 >/dev/null 2>&1 || true
-step sidebar-picked - click 140 217
-"$sandbox" release Shift_L >/dev/null 2>&1 || true
-"$sandbox" click 230 65 >/dev/null 2>&1 || true
+if [[ $is_macos == true ]]; then
+  app pointer click 140 129 --shift >/dev/null 2>&1 || true
+  step sidebar-picked - click 140 217 --shift
+else
+  "$sandbox" hold Shift_L >/dev/null 2>&1 || true
+  "$sandbox" click 140 129 >/dev/null 2>&1 || true
+  step sidebar-picked - click 140 217
+  "$sandbox" release Shift_L >/dev/null 2>&1 || true
+fi
+pointer_or_sandbox click 230 65 >/dev/null 2>&1 || true
 step picked-by-state                                                           # boxes, Pick all on each heading, the strip
-"$sandbox" click 181 65 >/dev/null 2>&1 || true
+pointer_or_sandbox click 181 65 >/dev/null 2>&1 || true
 step picks-menu - click 140 217 3
 for k in Down Down; do "$sandbox" key "$k" >/dev/null 2>&1 || true; done
 step move-tabs - key Return
 close_overlays
-"$sandbox" click 140 277 >/dev/null 2>&1 || true
+pointer_or_sandbox click 140 277 >/dev/null 2>&1 || true
 sleep 1
 step tab-menu - click 140 277 3
 for k in Down Down Down Down; do "$sandbox" key "$k" >/dev/null 2>&1 || true; done
@@ -229,7 +260,7 @@ step doc-tabs - click 1232 97
 setup tab.close
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
 # A click on the added line opens a note on it; what is typed ends up in its card under the diff.
-"$sandbox" click 1140 271 >/dev/null 2>&1 || true
+pointer_or_sandbox click 1140 271 >/dev/null 2>&1 || true
 sleep 1
 "$sandbox" type "why three tries" >/dev/null 2>&1 || true
 step diff-note - key Return
@@ -348,8 +379,13 @@ mkdir -p "$(dirname "$transcript")"
 python3 "$fixtures/transcript.py" "$transcript"
 # A saved recap for that session, so the shot shows the pinned card (asks after 13:45 count as since).
 mkdir -p "$root/home/astrolabe/recaps"
+if [[ $is_macos == true ]]; then
+  recap_ts=$(date -u -j -f "%Y-%m-%dT%H:%M:%SZ" 2026-12-11T13:45:00Z +%s)
+else
+  recap_ts=$(date -u -d 2026-12-11T13:45:00Z +%s)
+fi
 printf '{"at":%s,"lead":"Retry is in; one review finding fixed and one question filed.","items":[{"label":"Yours","text":"the 401 question, filed"},{"label":"Found","text":"a missing backoff"}]}\n' \
-  "$(date -u -d 2026-12-11T13:45:00Z +%s)000" >"$root/home/astrolabe/recaps/$(basename "$transcript" .jsonl).json"
+  "${recap_ts}000" >"$root/home/astrolabe/recaps/$(basename "$transcript" .jsonl).json"
 setup tab.new "{\"name\":\"login fix\",\"folder\":\"$alpha\",\"argv\":[\"claude\",\"@working\",\"--transcript=$transcript\",\"login fix\"]}"
 for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $transcript.terminal ]] && break; sleep 0.5; done
 # Without the label the pane shows a note, not an error: count it here so the run fails.
