@@ -136,13 +136,22 @@ export const MAX_DIGEST_BYTES = 48 * 1024;
 const MAX_ARGS = 32;
 const MAX_ARG = 8192;
 
+// The UTF-8 bytes of one character. By hand: the app's script engine has no TextEncoder. Half a
+// surrogate pair counts as U+FFFD, as TextEncoder has it.
+function utf8(ch) {
+  let p = ch.codePointAt(0);
+  if (p >= 0xd800 && p <= 0xdfff) p = 0xfffd;
+  if (p < 0x80) return [p];
+  if (p < 0x800) return [0xc0 | (p >> 6), 0x80 | (p & 63)];
+  if (p < 0x10000) return [0xe0 | (p >> 12), 0x80 | ((p >> 6) & 63), 0x80 | (p & 63)];
+  return [0xf0 | (p >> 18), 0x80 | ((p >> 12) & 63), 0x80 | ((p >> 6) & 63), 0x80 | (p & 63)];
+}
+
 // Dual 32-bit FNV-1a hash matching `dual_hash32` in `src/fork/session_timeline.rs`.
 function dualHash32(str) {
-  const bytes = new TextEncoder().encode(str);
   let h1 = 0x811c9dc5 >>> 0;
   let h2 = 0x050c5d1f >>> 0;
-  for (let i = 0; i < bytes.length; i++) {
-    const b = bytes[i];
+  for (const ch of str) for (const b of utf8(ch)) {
     h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0;
     h2 = Math.imul(h2 ^ ((b + 0x9e) & 0xff), 0x01000193) >>> 0;
   }
@@ -291,17 +300,14 @@ export function sanitizeDigest(text, maxBytes = MAX_DIGEST_BYTES) {
   const cleaned = String(text ?? "")
     .replace(/\r\n?/g, "\n")
     .replace(/[\p{Cf}\u2028\u2029]|(?!\n)\p{Cc}/gu, "");
-  const encoder = new TextEncoder();
-  if (encoder.encode(cleaned).length <= maxBytes) return cleaned;
-  let out = "";
   let used = 0;
+  let end = 0;
   for (const ch of cleaned) {
-    const n = encoder.encode(ch).length;
-    if (used + n > maxBytes) break;
-    out += ch;
-    used += n;
+    used += utf8(ch).length;
+    if (used > maxBytes) return cleaned.slice(0, end);
+    end += ch.length;
   }
-  return out;
+  return cleaned;
 }
 
 // Builds `{ argv, stdin }` for running Recap: `--fork-session` for Claude transcripts,
@@ -318,6 +324,11 @@ export function recapPlan({ source, session, argv, digest }) {
   }
   return { argv: RECAP_DIGEST_DEFAULT, stdin: sanitizeDigest(digest ?? "") };
 }
+
+// Where the recap command runs: the agent's folder, except for the shipped digest command. That one
+// gets all it needs on stdin, and `claude -p` skips the folder trust prompt, so in a folder the
+// person never trusted in Claude Code the folder's own settings and hooks would run.
+export const recapFolder = (plan, folder) => (plan.argv === RECAP_DIGEST_DEFAULT ? undefined : folder ?? undefined);
 
 // The answer as saved for the Doc pane, which loads a remote image as soon as it shows; the
 // answer is model-written from the session. Escaping every `<` and every `![` leaves no image

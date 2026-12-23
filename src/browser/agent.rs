@@ -940,7 +940,7 @@ fn private_socket(_path: &std::path::Path) -> bool {
     false
 }
 
-/// `AGENT_BROWSER_*` for a new local terminal (`hc.rs` `Core::run`): Herdr as
+/// `BROWSER` (`open_url`) and `AGENT_BROWSER_*` for a new local terminal (`hc.rs` `Core::run`): Herdr as
 /// agent-browser's provider, pinned to this app's socket, and a session of its
 /// own (the terminal's id is the core's to give, after it starts).
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
@@ -950,7 +950,9 @@ pub fn local_terminal_env() -> Vec<(String, String)> {
     let inherited = std::env::var("AGENT_BROWSER_PLUGINS").ok();
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
     let session = format!("herdr-{:x}{:08x}", std::process::id(), nanos as u32);
-    plugin_env(&exe, &socket, inherited.as_deref(), &session)
+    let mut env = plugin_env(&exe, &socket, inherited.as_deref(), &session);
+    env.extend(super::open_url::terminal_env());
+    env
 }
 
 /// The environment `run()` gives local terminals: agent-browser uses Herdr

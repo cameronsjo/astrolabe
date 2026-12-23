@@ -84,7 +84,7 @@ export function sortRows(rows) {
   });
 }
 
-// How many rows wait on the person: what the badge and Needs you count add.
+// How many rows wait on the person. The badge and Needs you count add only the blocking ones.
 export const openCount = (rows) => (Array.isArray(rows) ? rows : []).filter((r) => r?.state === "open").length;
 
 // Reads every folder once. `read(dir, waiting)` is reviewItems. A folder that can't be read
