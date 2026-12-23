@@ -20,7 +20,8 @@
 //!    capture is saved to `target/native-view-spike.png` either way.
 //! 7. The view is kept in a thread-local, as the browser pane keeps its own, and
 //!    let go in a quit hook: that takes the page out of the window, and the
-//!    process then exits normally (an abort fails the run).
+//!    process then exits normally. The checks run in a child process, because
+//!    quitting ends the process: the parent needs a clean exit and check 7's line.
 //!
 //! macOS only, with `--features browser-webkit` and `HERDR_NATIVE_VIEW_TEST=1`
 //! (it opens a real window); a no-op everywhere else, so `ci.yml` can run every
@@ -103,7 +104,7 @@ mod spike {
                     if !superview().is_null() {
                         fail("7. dropping the native view at quit left the web view in the window");
                     }
-                    println!("ok 7. quit took the page out of the window");
+                    println!("{QUIT_OK}");
                     async {}
                 })
                 .detach();
@@ -135,7 +136,32 @@ mod spike {
         }
     }
 
+    /// Set for the child process that runs the checks.
+    const CHILD: &str = "HERDR_NATIVE_VIEW_CHILD";
+    const QUIT_OK: &str = "ok 7. quit took the page out of the window";
+
     pub fn run() {
+        if std::env::var_os(CHILD).is_some() {
+            return run_checks();
+        }
+        let exe = std::env::current_exe().unwrap_or_else(|e| fail(&format!("no path to this test: {e}")));
+        let out = std::process::Command::new(exe)
+            .env(CHILD, "1")
+            .stderr(std::process::Stdio::inherit())
+            .output()
+            .unwrap_or_else(|e| fail(&format!("cannot start the checks: {e}")));
+        let text = String::from_utf8_lossy(&out.stdout);
+        print!("{text}");
+        if !out.status.success() {
+            fail(&format!("the checks ended with {}", out.status));
+        }
+        if !text.contains(QUIT_OK) {
+            fail("7. the quit hook never ran");
+        }
+        println!("native view spike: passed");
+    }
+
+    fn run_checks() {
         gpui_platform::application().run(|cx: &mut App| {
             let window = cx
                 .open_window(

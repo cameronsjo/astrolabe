@@ -585,13 +585,16 @@ pub fn remove(id: &str) {
 }
 
 /// Quit: every container goes now, while the window and this thread's state are
-/// alive. One left in `VIEWS` is dropped by `exit()`, as thread-locals are torn
-/// down: detaching it there calls back into code that reads them, and a panic
-/// in a thread-local's drop aborts the app.
+/// alive, and the offscreen host window with them. One left in `VIEWS` is
+/// dropped by `exit()` as thread-locals are torn down; detaching it there runs
+/// code that uses them, and a panic in a thread-local's drop aborts the app.
 pub fn remove_all() {
     // Taken out first, as in `remove`.
     let all = VIEWS.with_borrow_mut(std::mem::take);
-    guard::quiet("browser containers released at quit", || drop(all));
+    guard::quiet("browser containers released at quit", || {
+        drop(all);
+        release_host_if_empty();
+    });
 }
 
 /// The page takes the keyboard: GPUI focuses its native view, and the page
