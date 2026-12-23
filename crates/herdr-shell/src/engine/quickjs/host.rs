@@ -960,19 +960,33 @@ fn image_format_name(format: ImageFormat) -> &'static str {
     }
 }
 
+/// FORK(clipboard-files-images): cap clipboard image bytes handed to JS so a
+/// huge clipboard bitmap cannot exhaust VM memory.
+const MAX_CLIPBOARD_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+
 /// FORK(clipboard-files-images): read the first image entry on the clipboard as
-/// `{ format: string, bytes: Uint8Array }`.
+/// `{ format: string, bytes: Uint8Array }`. Consumes `item.entries` directly
+/// without cloning `img.bytes`, and returns `None` (`undefined`) with a warning
+/// when the image exceeds [`MAX_CLIPBOARD_IMAGE_BYTES`].
 fn read_clipboard_image<'js>(ctx: Ctx<'js>) -> JsResult<Option<Object<'js>>> {
     if !capabilities().is_clipboard_readable() {
         return Err(Exception::throw_type(&ctx, CLIPBOARD_READ_DENIED));
     }
     let image = with_app(&ctx, "cx.read_clipboard_image()", |app| {
-        app.read_from_clipboard().and_then(|item| {
-            item.entries().iter().find_map(|entry| match entry {
-                ClipboardEntry::Image(img) => Some((image_format_name(img.format), img.bytes.clone())),
-                _ => None,
-            })
-        })
+        let item = app.read_from_clipboard()?;
+        let img = item.entries.into_iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(img) => Some(img),
+            _ => None,
+        })?;
+        if img.bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+            tracing::warn!(
+                bytes = img.bytes.len(),
+                limit = MAX_CLIPBOARD_IMAGE_BYTES,
+                "skipping clipboard image exceeding size limit"
+            );
+            return None;
+        }
+        Some((image_format_name(img.format), img.bytes))
     })?;
     let Some((format, bytes)) = image else {
         return Ok(None);

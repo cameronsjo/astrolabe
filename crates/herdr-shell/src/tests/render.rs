@@ -11859,11 +11859,25 @@ export default class PlaceholderProbe extends View {
         window.dispatch_action(Box::new(gpui_base::input::Undo), cx);
     });
     context.update(|window, cx| window.draw(cx).clear(cx));
-    context.update(|_, cx| {
+    context.update(|window, cx| {
         assert_eq!(
             input.read(cx).value().as_ref(),
             "hello world",
             "undo history must survive set_placeholder"
+        );
+        // Also verify textarea undo history survives set_placeholder.
+        textarea.update(cx, |state, cx| state.focus(window, cx));
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|window, cx| {
+        window.dispatch_action(Box::new(gpui_base::input::Undo), cx);
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|_, cx| {
+        assert_eq!(
+            textarea.read(cx).value().as_ref(),
+            "line one\nline two",
+            "textarea undo history must survive set_placeholder"
         );
     });
 }
@@ -11961,4 +11975,110 @@ export default class PasteHookProbe extends View {
         rendered.contains("intercepted=2|other=0|fmt=png"),
         "expected both pastes intercepted with paste_other suppressed: {rendered}"
     );
+}
+
+/// FORK(on-paste-hook): JS `on_paste` runs outside the entity lease and
+/// `PasteGuard`'s `RefCell` borrow so it may safely read, mutate, and
+/// re-register handlers on the same `InputState` or `TextareaState`.
+#[gpui::test]
+fn on_paste_can_read_mutate_and_reregister_same_state_without_panicking(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+    crate::set_capabilities(
+        crate::Capabilities::new()
+            .clipboard_read(true)
+            .clipboard_write(true),
+    );
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { Input, InputState, Textarea, TextareaState } from "gpui-base";
+
+export default class ReentrantPasteProbe extends View {
+  init() {
+    this.log = [];
+    this.input = InputState.new({ placeholder: "in0", value: "a" });
+    this.textarea = TextareaState.new({ placeholder: "ta0", value: "b", rows: 2 });
+
+    const install = (state, tag) => {
+      state.on_paste((_cx) => {
+        const beforeVal = state.value();
+        const beforePh = state.placeholder();
+        state.set_placeholder(`${tag}-ph1`);
+        state.set_value(`${beforeVal}|${beforePh}|1`);
+        this.log.push(`${tag}:1`);
+        state.on_paste((_cx2) => {
+          const val2 = state.value();
+          state.set_placeholder(`${tag}-ph2`);
+          state.set_value(`${val2}|2`);
+          this.log.push(`${tag}:2`);
+          return true;
+        });
+        return true;
+      });
+    };
+
+    install(this.input, "in");
+    install(this.textarea, "ta");
+  }
+  render() {
+    return div()
+      .w(300)
+      .h(160)
+      .child(Input.new(this.input))
+      .child(Textarea.new(this.textarea))
+      .child(this.log.join(","));
+  }
+}
+"#;
+    let view_type = runtime.load_source("reentrant-paste.js", source).expect("load");
+    let rt = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let object = rt.instantiate(&view_type, window, cx).expect("instantiate");
+        ScriptView::new(rt, object)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    let input = runtime.entities().first_input().expect("input state");
+    let textarea = runtime.entities().first_textarea().expect("textarea state");
+
+    // InputState: paste twice — first re-registers handler, second runs the new one.
+    context.update(|window, cx| {
+        input.update(cx, |state, cx| state.focus(window, cx));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("IGNORED".to_owned()));
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|window, cx| {
+        window.dispatch_action(Box::new(gpui_base::input::Paste), cx);
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|window, cx| {
+        window.dispatch_action(Box::new(gpui_base::input::Paste), cx);
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    context.update(|_, cx| {
+        assert_eq!(input.read(cx).value().as_ref(), "a|in0|1|2");
+        assert_eq!(input.read(cx).presentation().placeholder().as_ref(), "in-ph2");
+    });
+
+    // TextareaState: paste twice — first re-registers handler, second runs the new one.
+    context.update(|window, cx| {
+        textarea.update(cx, |state, cx| state.focus(window, cx));
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|window, cx| {
+        window.dispatch_action(Box::new(gpui_base::input::Paste), cx);
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|window, cx| {
+        window.dispatch_action(Box::new(gpui_base::input::Paste), cx);
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    context.update(|_, cx| {
+        assert_eq!(textarea.read(cx).value().as_ref(), "b|ta0|1|2");
+        assert_eq!(textarea.read(cx).presentation().placeholder().as_ref(), "ta-ph2");
+    });
 }

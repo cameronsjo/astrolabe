@@ -1028,8 +1028,8 @@ const CONTEXT_AND_VIEW: &str = r#"  /**
     read_from_clipboard(): string | undefined;
     /** External file paths currently on the clipboard, converted like `on_drop`. Empty when none. */
     read_clipboard_files(): string[];
-    /** The first image currently on the clipboard, or `undefined` when it holds no image. */
-    read_clipboard_image(): { format: string; bytes: Uint8Array } | undefined;
+    /** The first image currently on the clipboard, or `undefined` when it holds no image or exceeds the 32 MiB limit. */
+    read_clipboard_image(): { format: "png" | "jpeg" | "gif" | "webp" | "svg" | "tiff" | "bmp" | "ico" | "pnm"; bytes: Uint8Array } | undefined;
     /** `App::write_to_clipboard`. */
     write_to_clipboard(text: string): void;
 

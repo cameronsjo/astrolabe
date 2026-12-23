@@ -167,6 +167,35 @@ export default class Probe extends View {
         img_rendered.contains("files=|img=jpeg:9,8,7"),
         "unexpected clipboard image output: {img_rendered}"
     );
+
+    // Empty image bytes still round-trip cleanly.
+    context.update(|_, cx| {
+        let empty = gpui::Image::from_bytes(gpui::ImageFormat::Png, Vec::new());
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&empty));
+        view.update(cx, |v, cx| v.refresh(cx));
+    });
+    draw(&mut context, &view);
+    let empty_rendered = snapshot_text(&mut context, &view);
+    assert!(
+        empty_rendered.contains("files=|img=png:"),
+        "expected empty png image bytes to round-trip: {empty_rendered}"
+    );
+
+    // Over-limit image is dropped instead of crossing into JS.
+    context.update(|_, cx| {
+        let oversized = gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            vec![0u8; 32 * 1024 * 1024 + 1],
+        );
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&oversized));
+        view.update(cx, |v, cx| v.refresh(cx));
+    });
+    draw(&mut context, &view);
+    let oversized_rendered = snapshot_text(&mut context, &view);
+    assert!(
+        oversized_rendered.contains("files=|img=none"),
+        "expected over-limit clipboard image to be skipped: {oversized_rendered}"
+    );
 }
 
 #[gpui::test]

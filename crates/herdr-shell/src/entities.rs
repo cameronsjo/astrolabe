@@ -227,11 +227,11 @@ impl Default for EditorOptions {
 type OtpHandler = dyn Fn(&OtpEvent, &mut Window, &mut App);
 type PasteHandler = dyn Fn(&mut Window, &mut App) -> bool;
 
-/// Clears the pre-insertion paste closure installed on `InputBaseState` when
-/// its owning store record drops (on release, unload, or runtime drop), so a
-/// `Persistent<Function>` can never outlive the QuickJS runtime even if GPUI
-/// still retains the entity.
-struct PasteGuard(Rc<RefCell<Option<Box<PasteHandler>>>>);
+/// FORK(on-paste-hook): clears the pre-insertion paste closure installed on
+/// `InputBaseState` when its owning store record drops (on release, unload, or
+/// runtime drop), so a `Persistent<Function>` can never outlive the QuickJS
+/// runtime even if GPUI still retains the entity.
+struct PasteGuard(Rc<RefCell<Option<Rc<PasteHandler>>>>);
 
 impl Drop for PasteGuard {
     fn drop(&mut self) {
@@ -924,18 +924,14 @@ impl EntityStore {
         cx: &mut App,
         handler: impl Fn(&mut Window, &mut App) -> bool + 'static,
     ) -> bool {
-        let slot: Rc<RefCell<Option<Box<PasteHandler>>>> =
-            Rc::new(RefCell::new(Some(Box::new(handler))));
+        let slot: Rc<RefCell<Option<Rc<PasteHandler>>>> =
+            Rc::new(RefCell::new(Some(Rc::new(handler))));
         let weak = Rc::downgrade(&slot);
         let wrapper: Rc<dyn Fn(&mut Window, &mut App) -> bool> = Rc::new(move |window, cx| {
-            let Some(slot) = weak.upgrade() else {
-                return false;
-            };
-            // Clone/borrow carefully without panicking on re-entrancy.
-            let Ok(guard) = slot.try_borrow() else {
-                return false;
-            };
-            match guard.as_deref() {
+            // Clone the Rc and drop the RefCell borrow before invoking so a JS
+            // callback can safely re-register `on_paste` or release the input.
+            let handler = weak.upgrade().and_then(|slot| slot.borrow().clone());
+            match handler {
                 Some(handler) => handler(window, cx),
                 None => false,
             }
