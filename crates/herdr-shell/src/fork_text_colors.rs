@@ -239,8 +239,10 @@ struct WordColoredText {
 /// The key the redraw is kept under, inside the view's id.
 const REDRAW_KEY: SharedString = SharedString::new_static("fork-word-colors");
 
-/// How long a redraw waits for more paragraphs once one is tagged.
-const BATCH: Duration = Duration::from_millis(40);
+/// How often a view with plain paragraphs looks for tagged ones. It asks
+/// instead of being woken: GPUI's test scheduler fails a test that another
+/// thread wakes, and one redraw takes all that is tagged by then.
+const CHECK: Duration = Duration::from_millis(40);
 
 impl WordColoredText {
     /// Runs `draw` with the words colored, and draws the view again when
@@ -271,9 +273,12 @@ impl WordColoredText {
             window.use_keyed_state(REDRAW_KEY, cx, |_, _| None::<Task<()>>)
         });
         let task = cx.spawn(async move |cx| {
-            fork_words::any_done(missing).await;
-            // The next few come right behind: one redraw for them all.
-            cx.background_executor().timer(BATCH).await;
+            loop {
+                cx.background_executor().timer(CHECK).await;
+                if missing.iter().any(Waiting::is_done) {
+                    break;
+                }
+            }
             let _ = view.update(cx, |_, cx| cx.notify());
         });
         // The last frame's wait goes: this one covers all that is on screen.
@@ -451,7 +456,7 @@ export default class Doc extends View {
         fork_words::release();
         assert_eq!(fox(), Some(false), "only drawing picks the words up");
         context.run_until_parked();
-        context.executor().advance_clock(BATCH);
+        context.executor().advance_clock(CHECK);
         context.run_until_parked();
         assert_eq!(fox(), Some(true), "drawn again with its words");
     }

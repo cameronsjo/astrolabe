@@ -98,29 +98,17 @@ pub(crate) struct Waiting {
     done: async_channel::Receiver<()>,
 }
 
-/// Resolves once one of `waits` is tagged, or never will be.
-pub(crate) async fn any_done(waits: Vec<Waiting>) {
-    let mut done: Vec<_> = waits
-        .into_iter()
-        .map(|waiting| Box::pin(async move { waiting.done.recv().await }))
-        .collect();
-    std::future::poll_fn(|cx| {
-        if done
-            .iter_mut()
-            .any(|done| done.as_mut().poll(cx).is_ready())
-        {
-            std::task::Poll::Ready(())
-        } else {
-            std::task::Poll::Pending
-        }
-    })
-    .await;
+impl Waiting {
+    /// Whether the paragraph is tagged, or never will be.
+    pub(crate) fn is_done(&self) -> bool {
+        self.done.is_closed()
+    }
 }
 
 /// What is known about a paragraph now.
 pub(crate) enum Lookup {
     Tagged(Tagged),
-    /// Queued: draw it plain, and again when this resolves.
+    /// Queued: draw it plain, and again when this is done.
     Waiting(Waiting),
 }
 
@@ -192,7 +180,7 @@ pub(crate) fn look_up(text: &SharedString) -> Lookup {
             Entry::Tagged(tagged) => return Lookup::Tagged(tagged),
             Entry::Waiting(waiting) => waiting,
         };
-        if !waiting.done.is_closed() {
+        if !waiting.is_done() {
             waiting
                 .asked
                 .store(ASKED.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
