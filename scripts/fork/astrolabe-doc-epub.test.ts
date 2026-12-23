@@ -271,23 +271,45 @@ test("a press on an outline row scrolls Read to that heading, each time", async 
 });
 
 test("an outline press moves the editor in Edit, both sides in Split, and doesn't outlive the doc or view", async () => {
-  const { view, cx, press, landed } = await outlinePane(LONG_DOC);
-  const at: number[] = [];
+  const { view, cx, press: row, landed } = await outlinePane(LONG_DOC);
+  const at: number[] = [], later: (() => void)[] = [];
+  const press = (i: number) => { row(i); later.splice(0).forEach((f) => f()); };
+  (cx.timer as any).after = (_ms: number, f: () => void) => { later.push(f); };
   view.setMode("Edit", cx);
   view.editor.set_selected_range = (r: any) => { expect(r.end).toBe(r.start); at.push(r.start); };
   press(2);
-  expect([at, view.jump]).toEqual([[LONG_DOC.lastIndexOf("## Same")], null]);
+  // From the end of the text, so the heading comes to rest at the top of the editor.
+  expect([at, view.jump]).toEqual([[LONG_DOC.length, LONG_DOC.lastIndexOf("## Same")], null]);
+  row(1); view.editor.type(`${LONG_DOC}!`, cx); later.splice(0).forEach((f) => f());
+  expect(at.at(-1)).toBe(LONG_DOC.length); // typing since keeps its own caret
+  view.editor.type(LONG_DOC, cx);
   // Edit redraws the outline only on a save: a heading typed above since doesn't throw it off.
   const typed = LONG_DOC.replace("# Top", "# New\n\n# Top");
   view.editor.type(typed, cx); press(2);
   expect(at.at(-1)).toBe(typed.lastIndexOf("## Same"));
+  press(0); // a highlight is written ==so== here and drawn as <mark>so</mark>
+  expect(at.at(-1)).toBe(typed.indexOf("# Top"));
   view.splitRoom = true; view.setMode("Split", cx);
   press(4);
   expect([at.at(-1), landed().slice(0, 6)]).toEqual([typed.indexOf("## End"), "## End"]);
   view.setMode("Read", cx);
   expect(view.jump).toBeNull();
-  press(0); view.show("/r/b.md", cx);
+  view.text = view.previewed; press(0);
+  expect(view.drawsText()).toBe(true);
+  view.picking = true; // the list covers the doc: the jump must not run again when it's back
+  try { view.render(cx); } catch { /* the stand-in elements draw no list */ }
   expect(view.jump).toBeNull();
+  view.picking = false; press(0); view.show("/r/b.md", cx);
+  expect(view.jump).toBeNull();
+});
+
+test("the outline reads headings as drawn, and a long run of spaces doesn't stall it", async () => {
+  const { outline } = await docMod();
+  const read = (s: string) => outline(s).map((h: any) => [h.level, h.text]);
+  expect(read("# A ==b== #\n## C## \n# #\n#\n#no\n### `a == b` <mark>c</mark>")).toEqual([[1, "A b"], [2, "C"], [3, "a == b c"]]);
+  const start = performance.now();
+  outline(`# a${" ".repeat(20000)}b`); outline(`# ${" #".repeat(10000)}b`);
+  expect(performance.now() - start).toBeLessThan(200);
 });
 
 test("an outline press on a review item leaves Changes for the heading, and finds it in Source", async () => {
@@ -829,6 +851,11 @@ describe("Doc pane runtime: EPUB reader & PDF handoff", () => {
     expect(view.epubChapter.title).toBe("Deep Dive");
     expect(execCalls.length).toBe(beforeCalls);
     expect(view.readSavedEpubChapter("/books/sample.epub")).toBe(1);
+    // The anchor keeps the heading's inline markup; the outline doesn't.
+    view.jump = null;
+    view.applyEpubChapter({ ...view.epubChapter, markdown: "# A\n\n## The `map_x` *fn*", anchors: [{ id: "m", text: "The `map_x` *fn*", level: 2 }] }, cx, "m");
+    expect(view.jump.offset).toBe(5);
+    view.loadEpubChapter(1, cx);
     // An anchor on no heading starts the chapter at its top; one on a heading scrolls to it.
     expect(view.jump).toMatchObject({ offset: 0, align: "top" });
     const before = view.jump.request;

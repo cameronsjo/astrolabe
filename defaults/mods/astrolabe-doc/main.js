@@ -74,6 +74,7 @@ export default class Doc extends View {
     this.width = null; this.layout = "wide"; this.splitRoom = true; this.folding = false; this.foldRefused = false;
     this.railOver = false; // medium: the rail open over the text
     this.outlineOpen = false; this.tabsOpen = false; this.modeOpen = false; this.moreOpen = false; // narrow's menus
+    this.carets = 0; // how many times the outline moved the editor's caret
     this.jump = null; this.jumps = 0; // where the drawn text was last sent, and how many times (each runs once)
     this.comment = InputState.new({ placeholder: "Comment to the agent" });
     this.comment.on("submit", (_e, cx) => this.send(cx));
@@ -293,8 +294,10 @@ export default class Doc extends View {
     this.truncated = chapter.markdown.length > LIMIT;
     this.adopt(text, cx);
     // A link to a heading goes to it; any other way in starts the chapter at its top.
-    const named = anchor ? chapter.anchors.find((a) => a?.id === anchor && a.level)?.text : null;
-    this.jumpTo((named && this.heads.find((h) => h.text === named)?.offset) || 0, "top", cx);
+    // The anchor keeps the heading's inline markup, and only its first 120 characters.
+    const named = anchor ? chapter.anchors.find((a) => a?.id === anchor && a.level && typeof a.text === "string")?.text : null;
+    const words = named ? outline(`# ${named}`)[0]?.text : null;
+    this.jumpTo((words && this.heads.find((h) => named.length < 120 ? h.text === words : h.text.startsWith(words))?.offset) || 0, "top", cx);
   }
 
   preloadNextEpubChapter(cx) {
@@ -1029,6 +1032,12 @@ export default class Doc extends View {
     cx.notify();
   }
 
+  // Whether this draw has the text in it: not Edit, the list of docs, or a review's Changes.
+  drawsText() {
+    return Boolean(this.file) && !this.picking && this.text !== null && this.shownMode() !== "Edit"
+      && !(this.review?.holds(this.file) && this.review.showing && this.review.diff?.changes);
+  }
+
   // Scrolls the drawn text to `offset` in it, once: the reader can scroll away again.
   jumpTo(offset, align, cx) {
     this.jump = { offset, align, request: ++this.jumps };
@@ -1043,7 +1052,7 @@ export default class Doc extends View {
     const mode = this.shownMode();
     if (this.editor && (mode === "Edit" || mode === "Split")) {
       const typed = sameHeading(this.heads, i, outline(this.editor.value()));
-      if (typed) this.editor.set_selected_range({ start: typed.offset, end: typed.offset });
+      if (typed) this.editorTo(typed.offset, cx);
     }
     if (this.review?.holds(this.file)) this.review.showing = false; // the Changes view has no headings
     let to = this.heads[i].offset;
@@ -1056,11 +1065,20 @@ export default class Doc extends View {
     cx.notify();
   }
 
+  // Puts the editor's caret at `offset`, its line at the top. The editor scrolls only as far as it
+  // must, so it goes to the end first and comes up from there once that is drawn.
+  editorTo(offset, cx) {
+    const editor = this.editor, text = editor.value(), go = ++this.carets;
+    const caret = (at) => editor.set_selected_range({ start: at, end: at });
+    caret(text.length);
+    cx.timer.after(50, () => { if (go === this.carets && editor === this.editor && editor.value() === text) caret(offset); });
+  }
+
   // The outline's rows. The hover fill reaches 6 px past the words on each side.
   outlineRows(t) {
     const heads = this.heads ?? [];
     if (!heads.length) return [div().text_color(t.dim).child("No headings")];
-    const top = Math.min(...heads.map((h) => h.level));
+    const top = heads.reduce((least, h) => Math.min(least, h.level), 6);
     return heads.map((h, i) => div().id(`doc-h-${i}`).mx(-6).pr(6).pl(6 + (h.level - top) * 10).rounded(RADIUS.control).truncate()
       .when(h.level === top, (el) => el.font_semibold()).text_color(t.foreground)
       .cursor_pointer().hover(lift(t)).active(sink).on_click((_e, cx) => this.goToHeading(i, cx)).child(isEpub(this.file) ? clean(h.text) : h.text));
@@ -1477,6 +1495,8 @@ export default class Doc extends View {
 
   render(_cx) {
     const t = theme();
+    // The view forgets which jumps it made once it isn't drawn, so an old one would run again.
+    if (!this.drawsText()) this.jump = null;
     const root = v_flex().id("astrolabe-doc").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
       .on_size_change(({ width }, cx) => this.resized(width, cx))
       .child(this.header(t));

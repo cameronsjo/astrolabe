@@ -9,7 +9,8 @@
 //!   `selection.range` and `highlight_range` use), is on screen. `align` is
 //!   `"nearest"` (the default: the least scrolling that shows its line),
 //!   `"top"` or `"center"` (the block holding it goes to the top or the
-//!   middle). The view carries a request out once: a later frame or render
+//!   middle; in a block taller than the view, `"top"` puts the line itself
+//!   there). The view carries a request out once: a later frame or render
 //!   with the same `(offset, align, request)` leaves the position alone, so a
 //!   script that wants the same jump again passes a new `request` number.
 //! - `on_scroll_change(handler)` reports `{ offset, at_top, at_end }` when any
@@ -457,12 +458,24 @@ impl Scroll {
             return;
         };
         let viewport = list.viewport_bounds();
-        let delta = placement_delta(
+        let mut delta = placement_delta(
             item.top() - viewport.top(),
             item.size.height,
             viewport.size.height,
             placing.align,
         );
+        // The reveal below scrolls no further than it must. In a block taller
+        // than the view, coming up from the block's end leaves the line at
+        // the top edge; going down from its start would leave it at the bottom.
+        if placing.align == Align::Top && item.size.height > viewport.size.height {
+            let text = state.read(cx).rendered_text();
+            if text
+                .range_for_source(placing.byte..text.source().len())
+                .is_some()
+            {
+                delta += item.size.height - viewport.size.height;
+            }
+        }
         list.scroll_by(delta);
         // A block taller than the view may still hide the line asked for.
         reveal(state, placing.byte, placing.block, cx);
@@ -893,6 +906,68 @@ export default class Late extends View {
             // The HTML view and the view that does not scroll heard nothing.
             assert_eq!(label(&view, &mut context, "html"), "none");
             assert_eq!(label(&view, &mut context, "plain"), "none");
+        }
+
+        /// One code block of 100 lines, far taller than the view. Space asks
+        /// for line 50 by `"nearest"`, then for the start, then by `"top"`.
+        const TALL_SOURCE: &str = r#"
+import { View, div } from "gpui-kit";
+import { TextView } from "gpui-base";
+const LINES = Array.from({ length: 100 }, (_, i) => `line ${i}`);
+const TEXT = "```\n" + LINES.join("\n") + "\n```";
+const AT = TEXT.indexOf("line 50");
+const STEPS = [
+  { offset: AT, align: "nearest", request: 1 },
+  { offset: 4, align: "nearest", request: 2 },
+  { offset: AT, align: "top", request: 3 },
+];
+export default class Tall extends View {
+  init(_props, cx) {
+    this.handle = cx.focus_handle();
+    cx.bind_keys([{ keystroke: "space", action: "next", context: "Tall" }]);
+    this.heard = "none";
+    this.step = -1;
+  }
+  render() {
+    let view = TextView.markdown("doc", TEXT).scrollable(true).size_full()
+      .on_scroll_change((p, cx) => { this.heard = `${p.offset}/${p.at_top}/${p.at_end}`; cx.notify(); });
+    const target = STEPS[this.step];
+    if (target) view = view.scroll_to_offset(target.offset, target.align, target.request);
+    return div().id("tall-root").size_full().flex().flex_col()
+      .key_context("Tall").tab_index(1).track_focus(this.handle)
+      .on_action("next", (_event, cx) => { this.step += 1; cx.notify(); })
+      .child(div().child(`heard:${this.heard}`))
+      .child(div().h(200).w(400).child(view));
+  }
+}
+"#;
+
+        /// How far the view is scrolled, in steps of 20 pixels, by wheeling
+        /// it back to its start.
+        fn rewind(view: &gpui::Entity<ScriptView>, context: &mut VisualTestContext) -> usize {
+            for steps in 0..400 {
+                if heard(view, context).contains("/true/") {
+                    return steps;
+                }
+                wheel(context, -20.);
+            }
+            panic!("the view never came back to its start");
+        }
+
+        #[gpui::test]
+        fn top_puts_a_line_inside_a_tall_block_at_the_top(cx: &mut TestAppContext) {
+            let (view, mut context) = mount_source(cx, TALL_SOURCE);
+            assert_eq!(heard(&view, &mut context), "0/true/false");
+            // The least scrolling leaves the line at the bottom edge.
+            next(&mut context);
+            let bottom = rewind(&view, &mut context);
+            assert!(bottom > 0, "line 50 starts off screen");
+            next(&mut context);
+            // The view is 200 pixels tall, so the same line at the top edge is
+            // most of that further down.
+            next(&mut context);
+            let top = rewind(&view, &mut context);
+            assert!(top >= bottom + 7, "top {top}, bottom {bottom}");
         }
 
         #[gpui::test]
