@@ -191,6 +191,7 @@ impl SpellcheckState {
 ///
 /// Returns `None` if either boundary falls outside `text` or inside a
 /// UTF-16 surrogate pair (not on a UTF-8 char boundary).
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn utf16_range_to_utf8_range(text: &str, range: Range<usize>) -> Option<Range<usize>> {
     if range.start > range.end {
         return None;
@@ -216,6 +217,7 @@ pub(crate) fn utf8_range_to_utf16_range(text: &str, range: Range<usize>) -> Opti
     Some(start..end)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn utf16_offset_to_utf8_offset(text: &str, target_utf16: usize) -> Option<usize> {
     let mut utf16 = 0usize;
     for (byte_idx, ch) in text.char_indices() {
@@ -234,7 +236,6 @@ fn utf16_offset_to_utf8_offset(text: &str, target_utf16: usize) -> Option<usize>
 #[cfg(target_os = "macos")]
 mod platform {
     use std::ops::Range;
-    use std::ptr;
 
     use objc2::encode::{Encode, Encoding, RefEncode};
     use objc2::msg_send;
@@ -322,6 +323,16 @@ mod platform {
         }
     }
 
+    fn preferred_language(checker: *mut AnyObject) -> *mut AnyObject {
+        // FORK(spellcheck): `language: nil` with `automaticallyIdentifiesLanguages = YES`
+        // causes AppleSpell on macOS to skip misspellings in short strings (e.g.
+        // returning NSNotFound for "speling misstake" and "😀 teh" or skipping
+        // "teh" in "teh quikc") once dynamic-counts.dat is populated. Using
+        // `[checker language]` respects the user's active macOS spelling language
+        // while avoiding short-string misdetection.
+        unsafe { msg_send![checker, language] }
+    }
+
     impl SpellCheckBackend for PlatformSpellChecker {
         fn check_text(&mut self, text: &str) -> Vec<Range<usize>> {
             if text.is_empty() {
@@ -334,6 +345,7 @@ mod platform {
                 let Some(checker) = shared_spell_checker() else {
                     return Vec::new();
                 };
+                let language = preferred_language(checker);
                 let text_utf16_len = text.encode_utf16().count();
                 let ns_text = NSString::from_str(text);
                 let mut offset: usize = 0;
@@ -346,7 +358,7 @@ mod platform {
                             checker,
                             checkSpellingOfString: &*ns_text,
                             startingAt: offset as isize,
-                            language: ptr::null::<AnyObject>(),
+                            language: language,
                             wrap: false,
                             inSpellDocumentWithTag: tag,
                             wordCount: &mut word_count,
@@ -386,6 +398,7 @@ mod platform {
                 let Some(checker) = shared_spell_checker() else {
                     return Vec::new();
                 };
+                let language = preferred_language(checker);
                 let ns_text = NSString::from_str(text);
                 let ns_range = NSRange {
                     location: utf16.start,
@@ -396,7 +409,7 @@ mod platform {
                         checker,
                         guessesForWordRange: ns_range,
                         inString: &*ns_text,
-                        language: ptr::null::<AnyObject>(),
+                        language: language,
                         inSpellDocumentWithTag: tag,
                     ]
                 };

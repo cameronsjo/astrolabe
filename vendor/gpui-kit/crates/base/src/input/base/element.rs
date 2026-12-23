@@ -3273,6 +3273,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     visible_byte_range.clone(),
                 )
                 .unwrap_or_default();
+                let spellcheck_ranges = state.extras.spellcheck_ranges();
+                if spellcheck_ranges.is_empty() {
+                    return (!styles.is_empty()).then_some(styles);
+                }
                 // FORK(spellcheck): paint spelling underlines separately from
                 // code-editor diagnostics. `InputEditorStyle::resolved` leaves
                 // `diagnostics.error` unset, so fall back to theme destructive.
@@ -3285,7 +3289,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 };
                 let styles = compose_spellcheck_styles(
                     styles,
-                    state.extras.spellcheck_ranges(),
+                    spellcheck_ranges,
                     &visible_byte_range,
                     color,
                 );

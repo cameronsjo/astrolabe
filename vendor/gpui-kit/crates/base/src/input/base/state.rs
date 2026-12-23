@@ -86,6 +86,7 @@ impl Enter {
 #[action(namespace = input, no_json)]
 pub struct ReplaceRange {
     pub range: Range<usize>,
+    pub expected: String,
     pub replacement: String,
 }
 
@@ -2719,19 +2720,17 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         if let Some(handler) = self.context_menu_handler.clone() {
-            // FORK(spellcheck): populate mode-specific items (e.g. spelling
-            // suggestions, Learn Spelling, separator, Cut/Copy/Paste).
-            let menu = M::populate_context_menu(self, offset, NativeMenu::new());
             let capabilities = self.context_menu_capabilities();
             let input = cx.weak_entity();
             // The handler runs with the input released, so a custom builder can
-            // read it (cursor, selection, text) to build its items.
+            // read it (cursor, selection, text) to build its items. Keep the
+            // passed NativeMenu empty to preserve the upstream handler contract.
             window.defer(cx, move |window, cx| {
                 if input.upgrade().is_none() {
                     return;
                 }
                 let previous_focus = window.focused(cx);
-                handler(menu, capabilities, position, window, cx);
+                handler(NativeMenu::new(), capabilities, position, window, cx);
                 // A drawn menu takes focus synchronously; native menus leave it
                 // on the input. Capture it here rather than in the handler.
                 input
@@ -2751,26 +2750,29 @@ impl<M: InputModeKind> InputBaseState<M> {
                     .ok();
             });
         } else {
-            // FORK(spellcheck): present a native macOS context menu when no
-            // custom `on_context_menu` handler is installed and the mode
-            // supplied items (e.g. spelling suggestions on TextareaState).
+            // FORK(spellcheck): schedule a native macOS context menu on the next
+            // main-queue turn outside GPUI's App borrow when no custom
+            // `on_context_menu` handler is installed and the mode supplied items.
             #[cfg(target_os = "macos")]
             {
                 let menu = M::populate_context_menu(self, offset, NativeMenu::new());
-                if !menu.items.is_empty() {
+                if let Some(pending) = super::native::schedule_context_menu(window, position, menu)
+                {
                     let input = cx.weak_entity();
-                    window.defer(cx, move |window, cx| {
-                        let Some(action) = super::native::show_context_menu(window, position, menu)
-                        else {
+                    cx.spawn_in(window, async move |_, cx| {
+                        let Some(action) = pending.wait_for_action().await else {
                             return;
                         };
-                        let Some(input) = input.upgrade() else {
-                            return;
-                        };
-                        let focus_handle = input.read(cx).focus_handle.clone();
-                        focus_handle.focus(window, cx);
-                        window.dispatch_action(action, cx);
-                    });
+                        let _ = cx.update(|window, cx| {
+                            let Some(input) = input.upgrade() else {
+                                return;
+                            };
+                            let focus_handle = input.read(cx).focus_handle.clone();
+                            focus_handle.focus(window, cx);
+                            window.dispatch_action(action, cx);
+                        });
+                    })
+                    .detach();
                 }
             }
         }
@@ -14263,12 +14265,15 @@ impl InputBaseState<crate::input::TextareaMode> {
 
     /// Learn `word` in the spell checker dictionary and immediately recheck.
     pub fn learn_spelling(&mut self, word: &str, cx: &mut Context<Self>) {
+        if !self.extras.spellcheck.is_enabled() {
+            return;
+        }
         self.extras.spellcheck.learn_word(word);
         self.check_spelling_now(cx);
     }
 
     pub(super) fn schedule_spellcheck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.extras.spellcheck.is_enabled() {
+        if !self.extras.spellcheck.is_enabled() || self.masked || !self.is_editable() {
             return;
         }
         let revision = self.extras.spellcheck.bump_revision();
@@ -14312,6 +14317,7 @@ impl InputBaseState<crate::input::TextareaMode> {
                 guess.clone(),
                 Box::new(ReplaceRange {
                     range: start..end,
+                    expected: word.clone(),
                     replacement: guess,
                 }),
             );
@@ -14336,6 +14342,9 @@ impl InputBaseState<crate::input::TextareaMode> {
             return;
         }
         let text = self.text.to_string();
+        if text.get(action.range.clone()) != Some(action.expected.as_str()) {
+            return;
+        }
         let Some(range_utf16) =
             super::base::spellcheck::utf8_range_to_utf16_range(&text, action.range.clone())
         else {
@@ -14804,6 +14813,9 @@ mod herdr_input_tests {
         let captured = Rc::new(RefCell::new(Vec::<String>::new()));
         let captured_cb = captured.clone();
 
+        let custom_len = Rc::new(Cell::new(usize::MAX));
+        let custom_len_cb = custom_len.clone();
+
         vcx.update(|window, cx| {
             state.update(cx, |state, cx| {
                 state.set_spellcheck_backend(Rc::new(RefCell::new(MockSpellChecker {
@@ -14813,20 +14825,26 @@ mod herdr_input_tests {
                 state.check_spelling_now(cx);
                 assert_eq!(state.misspelled_ranges(), &[6..11]);
 
+                let menu = state.populate_spellcheck_context_menu(7, NativeMenu::new());
+                let labels: Vec<String> = menu
+                    .items
+                    .iter()
+                    .map(|item| match item {
+                        crate::input::NativeMenuItem::Separator => "---".to_string(),
+                        crate::input::NativeMenuItem::Action { label, .. } => label.to_string(),
+                    })
+                    .collect();
+                *captured_cb.borrow_mut() = labels;
+
+                // Custom `on_context_menu` handlers still receive an empty NativeMenu.
                 state.on_context_menu(Rc::new(move |menu, _, _, _, _| {
-                    let labels = menu
-                        .items
-                        .iter()
-                        .map(|item| match item {
-                            crate::input::NativeMenuItem::Separator => "---".to_string(),
-                            crate::input::NativeMenuItem::Action { label, .. } => label.to_string(),
-                        })
-                        .collect();
-                    *captured_cb.borrow_mut() = labels;
+                    custom_len_cb.set(menu.items.len());
                 }));
                 state.handle_right_click_menu(point(px(0.), px(0.)), 7, window, cx);
             });
         });
+
+        assert_eq!(custom_len.get(), 0);
 
         assert_eq!(
             *captured.borrow(),
@@ -14844,12 +14862,25 @@ mod herdr_input_tests {
             ]
         );
 
-        // Replacing a misspelled range is a single undoable edit.
+        // Stale ReplaceRange (expected text mismatch) is rejected.
         vcx.update(|window, cx| {
             state.update(cx, |state, cx| {
                 state.on_action_replace_range(
                     &ReplaceRange {
                         range: 6..11,
+                        expected: "other".to_string(),
+                        replacement: "flora".to_string(),
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(state.value().as_ref(), "hello florb");
+
+                // Replacing a misspelled range is a single undoable edit.
+                state.on_action_replace_range(
+                    &ReplaceRange {
+                        range: 6..11,
+                        expected: "florb".to_string(),
                         replacement: "flora".to_string(),
                     },
                     window,
