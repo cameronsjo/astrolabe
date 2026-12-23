@@ -26,7 +26,7 @@ Otherwise you do not need this page: the published app installs the relay it car
    astrolabe-ctl ps
    ```
 
-   No `"live":true` in it: go on. Rows with `"live":false` are not running inside the relay: they ended, or were handed to a terminal, and a restart does not stop them. If any row says `"live":true`, stop: **Cameron** finishes or closes that session in Astrolabe. Claude never closes one, and nobody uses `astrolabe-ctl kill` for this.
+   Answer any approval that is waiting in Astrolabe: the restart drops it. No `"live":true` in the list: go on. Rows with `"live":false` are not running inside the relay: they ended, or were handed to a terminal, and a restart does not stop them. If any row says `"live":true`, stop: **Cameron** finishes or closes that session in Astrolabe. Claude never closes one, and nobody uses `astrolabe-ctl kill` for this.
 
 3. **Cameron runs this:** build, install and restart the relay:
 
