@@ -2,12 +2,13 @@
 
 ## Use this when
 
-You want to see a version you or Claude has been working on, before it is merged. It runs beside your everyday Astrolabe, with its own settings and its own terminals, so nothing you have open is touched.
+You want to see a version you or Claude has been working on, before it is merged. It runs beside your everyday Astrolabe, with its own settings and its own terminals.
 
 ## Before you start
 
 - Stand in a terminal, in the `herdr-app` checkout or worktree that holds the change.
 - The first build in a checkout compiles everything: allow 20 minutes or more. Later ones are much shorter.
+- Chat, starting a relay session, and approvals do not work in this window: the relay answers only the installed app. It may still list your real sessions.
 
 ## Steps
 
@@ -38,7 +39,7 @@ You want to see a version you or Claude has been working on, before it is merged
    just browser-stop
    ```
 
-Claude may run every step here: none of them touches the everyday app.
+Claude may run every step here: none of them quits or changes the everyday app.
 
 ## It worked if
 

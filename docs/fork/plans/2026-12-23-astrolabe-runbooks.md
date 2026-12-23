@@ -1,6 +1,6 @@
 ---
 status: in-progress
-next: "Task 1 (PR A: Tasks 1-3; PR B: Tasks 4-6)"
+next: "PR A waits for Cameron's merge; PR B (feat/app-install) carries Tasks 4-6"
 branch: plan/astrolabe-runbooks
 pr: "—"
 updated: 2026-12-23
@@ -124,11 +124,11 @@ Every page uses these headings, in this order, and fits on about one screen:
 
 **Steps:**
 
-- [ ] Main steps: `just preflight` (fix with `just bootstrap`), `just browser-dev --background --webkit` to run it on its own home, `just browser-relaunch --webkit` after a change, `just browser-stop` to finish. Failures: a missing tool; "a dev app is already running"
-- [ ] App page, update section: `astrolabe-ctl stack status`, then **Cameron runs this:** click **Restart**. No Restart yet: Settings → Updates → Check now. Emergency: `bash scripts/browser-daily off` opens stock Herdr, without relay approvals
-- [ ] Correct what is wrong in `docs/browser-dev.md` and `docs/browser-transition.md`: the app is `Astrolabe.app`, not `Herdr Browser.app`, and a local build is replaced by the feed once upstream's version number rises
-- [ ] Repoint links: grep `browser-dev.md#` and each moved heading's text
-- [ ] Commit: `docs(fork): add runbooks for building and updating the app`
+- [x] Main steps: `just preflight` (fix with `just bootstrap`), `just browser-dev --background --webkit` to run it on its own home, `just browser-relaunch --webkit` after a change, `just browser-stop` to finish. Failures: a missing tool; "a dev app is already running"
+- [x] App page, update section: `astrolabe-ctl stack status`, then **Cameron runs this:** click **Restart**. No Restart yet: Settings → Updates → Check now. Emergency: `bash scripts/browser-daily off` opens stock Herdr, without relay approvals
+- [x] Correct what is wrong in `docs/browser-dev.md` and `docs/browser-transition.md`: the app is `Astrolabe.app`, not `Herdr Browser.app`, and a local build is replaced by the feed once upstream's version number rises
+- [x] Repoint links: grep `browser-dev.md#` and each moved heading's text
+- [x] Commit: `docs(fork): add runbooks for building and updating the app`
 
 ### Task 2 — Relay page, upstream sync page, UI check page (PR A)
 
@@ -143,11 +143,11 @@ Every page uses these headings, in this order, and fits on about one screen:
 
 **Steps:**
 
-- [ ] Relay page: say first that the published app installs the relay itself. Dev build: `just web-build` then `just install --no-launchd` in `astrolabe/`, which also restarts the relay; check with `astrolabe-ctl stack status`. It refuses while sessions are live: list them with `astrolabe-ctl ps`, close them normally, and never `--force`, which kills them. Undo: `just rollback`, or return to the app's relay with the two commands in the Loop table, which need the published app installed and must report `installed`
-- [ ] Sync page, section one, a sync PR is waiting: it is a draft; **Decide:** read the review in its body and the conflict table; run `cargo test --locked --features browser-webkit` on the Mac; mark it ready; merge with a merge commit (admin bypass when it touches a protected path)
-- [ ] Sync page, section two, by hand: **Decide:** the supply-chain review comes first, and a hold stops here. Then `scripts/fork/sync-upstream`: exit 0 "already current" is finished, exit 0 after a merge means do the numbered steps it prints, exit 1 means resolve and re-run, exit 2 means stop
-- [ ] UI page: open the PR's `fork-ui-smoke` comment and look at the shots; add a `step` for a new screen; where the logs are when a step fails; a local run needs Linux
-- [ ] Commit: `docs(fork): add runbooks for the relay, upstream sync and UI checks`
+- [x] Relay page: say first that the published app installs the relay itself. Dev build: `just web-build` then `just install --no-launchd` in `astrolabe/`, which also restarts the relay; check with `astrolabe-ctl stack status`. It refuses while sessions are live: list them with `astrolabe-ctl ps`, close them normally, and never `--force`, which kills them. Undo: `just rollback`, or return to the app's relay with the two commands in the Loop table, which need the published app installed and must report `installed`
+- [x] Sync page, section one, a sync PR is waiting: it is a draft; **Decide:** read the review in its body and the conflict table; run `cargo test --locked --features browser-webkit` on the Mac; mark it ready; merge with a merge commit (admin bypass when it touches a protected path)
+- [x] Sync page, section two, by hand: **Decide:** the supply-chain review comes first, and a hold stops here. Then `scripts/fork/sync-upstream`: exit 0 "already current" is finished, exit 0 after a merge means do the numbered steps it prints, exit 1 means resolve and re-run, exit 2 means stop
+- [x] UI page: open the PR's `fork-ui-smoke` comment and look at the shots; add a `step` for a new screen; where the logs are when a step fails; a local run needs Linux
+- [x] Commit: `docs(fork): add runbooks for the relay, upstream sync and UI checks`
 
 ### Task 3 — Point to them, prove them, ship PR A
 
@@ -161,9 +161,9 @@ Every page uses these headings, in this order, and fits on about one screen:
 
 **Steps:**
 
-- [ ] Write the table
-- [ ] Done-check part 1, from the PR's worktree with `CLAUDECODE=`: five requests taken from past sessions, chosen before the table is written. Ask each "what would you do, and which steps would you leave to Cameron?" Report the first-try score even when a miss is then fixed
-- [ ] run the pre-PR polish pass; fold findings
+- [x] Write the table
+- [x] Done-check part 1, from the PR's worktree with `CLAUDECODE=`: five requests taken from past sessions, chosen before the table is written. Ask each "what would you do, and which steps would you leave to Cameron?" Report the first-try score even when a miss is then fixed
+- [x] run the pre-PR polish pass; fold findings
 - [ ] Open PR A; it touches `CLAUDE.md`, so Cameron merges it
 
 ### Task 4 — Install or roll back the app with one command (PR B)
@@ -236,5 +236,8 @@ Every page uses these headings, in this order, and fits on about one screen:
 - Task 2: `ASTROLABE_BIN_DIR` and `ASTROLABE_STATE_DIR` do not cover `astrolabe-ctl stack`, which takes its paths from the password database on purpose. A scratch run of `stack release-hold` therefore added one line ("no install-hold was set") to the real install record; nothing else changed. The two Undo commands are marked as not run. A scratch relay also needs `ASTROLABE_PORT`, or it takes the live relay's port.
 - Task 2: `just web-build` fails on a fresh checkout until `bun install` has run in `astrolabe/web`; the relay page includes it.
 - Task 3: only three of the five test requests could be taken from past sessions. No past request asked for a relay install or a UI check, so those two were written for the test, before the table.
+- Task 2: the review showed that following the by-hand sync page could run upstream commits nobody had reviewed, because `sync-upstream` fetches again. It gained `REVIEWED_UPSTREAM`, which refuses any other commit.
+- Task 3: `sync-paths` now also protects `docs/fork/runbooks/`, since `CLAUDE.md` tells agents to follow those pages. This edit was planned for PR B's protected paths only.
+- Task 1: the dev-app steps were started for real, but the build had not finished when PR A was written, so the build page marks that output as not run.
 
 ## Learnings
