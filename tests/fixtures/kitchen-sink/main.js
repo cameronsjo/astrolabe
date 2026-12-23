@@ -965,6 +965,8 @@ export default class KitchenSink extends View {
               .on_link_click((_url, cx) => cx.notify())
               .on_selection_change((_sel, cx) => cx.notify()),
           )
+          // FORK(textview-colors): code in a mod's colors.
+          .child(TextView.markdown("ks-md-code", "```js\nconst a = 1;\n```").scrollable(false).code_color("keyword", "#334155"))
           // FORK(textview-scroll): scroll to a source offset and hear the position.
           .child(
             TextView.markdown("ks-md-scroll", "# Top\n\nbody")

@@ -171,6 +171,24 @@ fn the_doc_pane_copy_menu_offers_three_forms(cx: &mut TestAppContext) {
     assert!(open.contains(":open[Bool(true)]"), "{open}");
 }
 
+/// The Aa menu: code colors start on and reach the text; Edit has no such menu.
+#[gpui::test]
+fn the_doc_pane_aa_menu_turns_code_colors_on_and_off(cx: &mut TestAppContext) {
+    let tree = doc(cx, "t2", "this.lookOpen = true;");
+    for want in ["doc-look-pop", "doc-look-code", "\"Code colors\"", ":code_color[Str(\"keyword\")"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    assert!(subtree(&tree, "doc-look-code").join("\n").contains("\"✓\""), "{tree}");
+    assert!(tree.contains(":open[Bool(true)]"), "{tree}");
+    let off = doc(cx, "t2", "setShared('astrolabe.doc.look', { code: false });");
+    assert!(!off.contains(":code_color"), "{off}");
+    assert!(!subtree(&off, "doc-look-code").join("\n").contains("\"✓\""), "{off}");
+    let narrow = doc(cx, "t2", "this.layout = 'narrow';");
+    assert!(!narrow.contains("doc-look-pop") && subtree(&narrow, "doc-more-pop").join("\n").contains("doc-look-code"), "{narrow}");
+    let edit = doc(cx, "t2", "this.setMode('Edit', cx);");
+    assert!(!edit.contains("doc-look-pop"), "{edit}");
+}
+
 /// Narrow (CAM-3211): the rail folds into the outline menu, the tabs into one switcher, the view
 /// into a menu and the rest under ⋯; the comment box is one row with ↑, and Approve plan gets a
 /// line of its own.

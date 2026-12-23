@@ -380,12 +380,16 @@ export function svgDataUrl(svg) {
 }
 // The colors a diagram is drawn in, from the theme: dark when the surface is dark.
 export function diagramColors(t, font) {
-  const hex = /^#([0-9a-f]{6})/i.exec(t.surface ?? "");
-  const lum = hex ? [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16)).reduce((a, c, i) => a + c * [0.299, 0.587, 0.114][i], 0) / 255 : 1;
-  const c = { dark: lum < 0.5, fill: t.raised ?? t.surface, border: t.accent, line: t.dim, text: t.foreground, background: t.surface };
+  const c = { dark: isDark(t), fill: t.raised ?? t.surface, border: t.accent, line: t.dim, text: t.foreground, background: t.surface };
   if (font) c.font = font;
   for (const k of Object.keys(c)) if (c[k] == null) delete c[k];
   return c;
+}
+
+// Whether the theme's page is dark; one that can't be read counts as light.
+export function isDark(t) {
+  const hex = /^#([0-9a-f]{6})/i.exec(t.surface ?? "");
+  return Boolean(hex) && [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16)).reduce((a, c, i) => a + c * [0.299, 0.587, 0.114][i], 0) / 255 < 0.5;
 }
 
 // The pane's layout by its width (CAM-3211): "narrow" folds the rail into a menu and the toolbar

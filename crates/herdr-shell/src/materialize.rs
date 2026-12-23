@@ -1091,8 +1091,8 @@ fn materialize_component(
             materialize_flex_component(runtime, id, component, parts, window, cx)
         }
         Component::Module(spec) => materialize_module_component(spec, parts, window, cx),
-        // FORK(textview-scroll): scroll_to_offset and on_scroll_change wrap the view.
-        Component::TextView(spec) => crate::fork_text_scroll::materialize(materialize_text_view, runtime, node, spec, parts, cx),
+        // FORK(textview-scroll), FORK(textview-colors): the fork's TextView calls, read off the node.
+        Component::TextView(spec) => crate::fork_text_colors::materialize(materialize_text_view, runtime, node, spec, parts, cx),
         Component::Text(value) => materialize_text_run(value, parts),
         Component::Button(id) => materialize_button(runtime, id, parts, window),
         Component::Link(id) => materialize_link(runtime, id, parts),
@@ -1286,6 +1286,7 @@ fn materialize_text_view(
             }
         });
     }
+    let mut view = crate::fork_text_colors::apply(view); // FORK(textview-colors)
     Styled::style(&mut view).refine(&refinement);
     text_view::with_policy(view, spec.policy).into_any_element()
 }
@@ -3839,6 +3840,7 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         }
         "disabled" => behavior.disabled = flag.unwrap_or(true),
         "selectable" => behavior.selectable = Some(flag.unwrap_or(true)),
+        "code_color" => {} // FORK(textview-colors): read off the node by src/fork_text_colors.rs
         "scroll_to_offset" => {} // FORK(textview-scroll): read off the node by src/fork_text_scroll.rs
         "highlight_range" => match (args.first(), args.get(1), args.get(2)) {
             (Some(Bridged::Number(start)), Some(Bridged::Number(end)), Some(color))

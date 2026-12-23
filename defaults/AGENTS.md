@@ -1684,6 +1684,9 @@ the end waits for the text to grow; on a view that does not scroll it waits
 unspent), and
 `.on_scroll_change((p, cx) => …)` hears `{ offset, at_top, at_end }`, `offset`
 being where the block at the top edge starts. Markdown views only. <!-- FORK(textview-scroll) -->
+`.code_color(name, color)`, once per name, highlights fenced code in your
+colors; the names are `EditorState`'s `syntax` names (`keyword`, `string`,
+`comment`, …), and without a call code is plain. <!-- FORK(textview-colors) -->
 When `s.position` is present, place a popup with
 `openOverlay({ mod: "selection-actions", kind: "popup", at: s.position })`.
 `EditorState.new({

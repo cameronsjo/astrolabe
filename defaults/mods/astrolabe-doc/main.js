@@ -9,7 +9,7 @@
 // (review.js).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popover, ScrollHandle } from "gpui-base";
-import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run } from "herdr";
+import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared } from "herdr";
 import {
   outline, sameHeading, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalsOf, withJournal, forReading,
@@ -17,6 +17,7 @@ import {
 } from "./doc.js";
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { toHtml } from "./html.js";
+import { LOOK_KEY, lookOf, codeColors } from "./look.js";
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
 import { Review } from "./review.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
@@ -64,6 +65,7 @@ export default class Doc extends View {
     this.menuTab = null; // the tab whose right-click menu is open
     this.tabScroll = ScrollHandle.new(); this.tabInView = null; // the tab row scrolls; the shown tab stays in view
     this.copyOpen = false; // the Copy menu
+    this.lookOpen = false; // the Aa menu
     // Mermaid drawings by colors + source (newest last, at most MAX_DIAGRAMS), and by image URL.
     this.diagrams = new Map(); this.diagramSources = new Map(); this.drawingDiagrams = false; this.typedAt = 0;
     this.userPicked = false; // the + list was opened: a journal found later doesn't take the view
@@ -1027,7 +1029,7 @@ export default class Doc extends View {
     }
     if (layout === this.layout && room === this.splitRoom) return;
     this.layout = layout; this.splitRoom = room;
-    this.railOver = false; this.copyOpen = false; this.menuTab = null;
+    this.railOver = false; this.copyOpen = false; this.lookOpen = false; this.menuTab = null;
     this.outlineOpen = false; this.tabsOpen = false; this.modeOpen = false; this.moreOpen = false;
     cx.notify();
   }
@@ -1182,6 +1184,37 @@ export default class Doc extends View {
       .content(this.menuBox(t, "doc-copy-items", 210).children(this.copyItems(t, () => { this.copyOpen = false; })));
   }
 
+  // A menu row that is on or off. The menu stays open, so the text shows each change.
+  checkItem(t, id, text, on, act) {
+    return h_flex().id(id).h(26).px(10).gap(16).items_center().rounded(RADIUS.control).cursor_pointer().text_color(t.foreground)
+      .hover(lift(t)).active(sink).on_click((_e, cx) => { act(cx); cx.notify(); })
+      .child(div().flex_1().child(text)).child(div().text_color(t.dim).child(on ? "✓" : ""));
+  }
+
+  // How Read draws the text: one choice for every Doc pane, kept by the app.
+  look() { return lookOf(shared(LOOK_KEY)); }
+
+  lookItems(t) {
+    const look = this.look();
+    return [this.checkItem(t, "doc-look-code", "Code colors", look.code, () => setShared(LOOK_KEY, { ...look, code: !look.code }))];
+  }
+
+  // Read's text is on screen: the Aa menu has something to change.
+  readable() {
+    const mode = this.shownMode();
+    return mode === "Split" || (mode === "Read" && !(this.review?.holds(this.file) && this.review.showing && this.review.diff?.changes));
+  }
+
+  // The Aa menu in the pane's row; narrow has its rows under ⋯.
+  lookMenu(t) {
+    return Popover.new("doc-look-pop").anchor("top_right").open(this.lookOpen)
+      .on_open_change((open, cx) => { this.lookOpen = open; cx.notify(); })
+      .trigger(h_flex().id("doc-look").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
+        .text_color(t.accent).when(this.lookOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
+        .tooltip("Text colors").child("Aa").child(div().text_color(t.dim).child("⌄")))
+      .content(this.menuBox(t, "doc-look-items", 210).children(this.lookItems(t)));
+  }
+
   // A tab's right-click menu.
   tabMenu(t, file, i, journal) {
     const item = (id, text, act) => div().id(`doc-tab-menu-${i}-${id}`).h(26).px(10).flex().items_center().rounded(RADIUS.control).cursor_pointer()
@@ -1239,7 +1272,7 @@ export default class Doc extends View {
       .child(div().flex_1())
       .when(!this.railOpen && Boolean(where) && !this.picking, (el) => el.child(div().id("doc-where").min_w(0).flex_shrink(1).truncate().font_normal().text_color(t.dim).child(where)))
       .when(this.dirty, (el) => el.child(div().flex_none().font_normal().text_color(t.dim).child("Unsaved")))
-      .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.child(this.copyMenu(t)))
+      .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.when(this.readable(), (x) => x.child(this.lookMenu(t))).child(this.copyMenu(t)))
       .when(Boolean(this.file) && this.text !== null && !this.picking && this.modes().length > 1, (el) => el.children(this.modes().map((m) => m === this.shownMode()
         ? div().id(`doc-mode-${m}`).flex_none().px(8).py(3).rounded(RADIUS.control).bg(t.selected).text_color(t.foreground).child(m)
         : m === "Split" && !this.splitRoom
@@ -1312,6 +1345,7 @@ export default class Doc extends View {
       .trigger(this.glyphButton(t, "doc-more", "⋯", this.moreOpen).tooltip("More"))
       .content(this.menuBox(t, "doc-more-items", 220)
         .when(this.modes().length > 1, (el) => el.children(this.modeItems(t, close, "more-mode")).child(this.menuRule(t, "doc-more-rule-0")))
+        .when(this.readable(), (el) => el.children(this.lookItems(t)).child(this.menuRule(t, "doc-more-rule-look")))
         .children(this.copyItems(t, close))
         .child(this.menuRule(t, "doc-more-rule-1"))
         .child(this.menuItem(t, "doc-more-beside", "Open beside", () => { close(); this.openBeside(file); }))
@@ -1421,6 +1455,7 @@ export default class Doc extends View {
     let view = TextView.markdown("doc-text", this.view).scrollable(true).selectable(true).size_full()
       .on_link_click((url, cx) => this.followLink(url, cx))
       .on_selection_change((s, cx) => this.selected(s, cx));
+    if (this.look().code) for (const [name, color] of codeColors(t)) view = view.code_color(name, color);
     if (this.untrusted) view = view.raw_html(false);
     if (isEpub(this.file) || isPdf(this.file)) view = view.raw_html(false);
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
