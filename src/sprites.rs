@@ -5,6 +5,7 @@
 use gpui::{Bounds, Hsla, PathBuilder, Pixels, Window, fill, point, px, size};
 
 /// Per direction (up, right, down, left): 0 none, 1 light, 2 heavy, 3 double.
+#[cfg_attr(not(test), allow(dead_code))] // FORK(terminal-perf)
 fn lines(c: char) -> Option<[u8; 4]> {
     const LIGHT_HEAVY: &str = "\
         0101 0202 1010 2020 0101 0202 1010 2020 0101 0202 1010 2020 \
@@ -36,6 +37,7 @@ fn lines(c: char) -> Option<[u8; 4]> {
 
 /// Rounded corners (╭╮╯╰): which way their two arms leave the center,
 /// (right or left, down or up). Drawn as arcs, as Ghostty does.
+#[cfg_attr(not(test), allow(dead_code))] // FORK(terminal-perf)
 fn arc(c: char) -> Option<(f32, f32)> {
     match c {
         '╭' => Some((1.0, 1.0)),
@@ -47,6 +49,7 @@ fn arc(c: char) -> Option<(f32, f32)> {
 }
 
 /// Dashed lines: (dashes per cell, heavy, horizontal), as Ghostty draws them.
+#[cfg_attr(not(test), allow(dead_code))] // FORK(terminal-perf)
 fn dashes(c: char) -> Option<(u8, bool, bool)> {
     Some(match c {
         '┄' => (3, false, true),
@@ -66,6 +69,7 @@ fn dashes(c: char) -> Option<(u8, bool, bool)> {
 }
 
 /// Rectangles in cell fractions (x0, y0, x1, y1) and an alpha, for block elements.
+#[cfg_attr(not(test), allow(dead_code))] // FORK(terminal-perf)
 fn blocks(c: char) -> Option<(Vec<[f32; 4]>, f32)> {
     let e = 1.0 / 8.0;
     let r = |x0: f32, y0: f32, x1: f32, y1: f32| [x0, y0, x1, y1];
@@ -109,6 +113,7 @@ fn blocks(c: char) -> Option<(Vec<[f32; 4]>, f32)> {
 
 /// Ghostty's dot sizing, with vertical spacing even across adjacent cells.
 /// Bit order is 1,2,3,7 down the left, 4,5,6,8 down the right.
+#[cfg_attr(not(test), allow(dead_code))] // FORK(terminal-perf)
 fn braille(c: char, width: i32, height: i32) -> Option<Vec<[i32; 4]>> {
     if !('\u{2800}'..='\u{28FF}').contains(&c) {
         return None;
@@ -160,9 +165,22 @@ fn braille(c: char, width: i32, height: i32) -> Option<Vec<[i32; 4]>> {
 
 /// ⏺ (Claude Code marks every step with it): few terminal fonts have it, and
 /// the fallback may draw nothing.
+#[cfg_attr(not(test), allow(dead_code))] // FORK(terminal-perf)
 const RECORD: char = '\u{23FA}';
 
+// FORK(terminal-perf): 1-byte ASCII fast-exit and zero-alloc scalar range match.
 pub fn is_sprite(text: &str) -> bool {
+    let b = text.as_bytes();
+    if b.is_empty() || b[0] < 0x80 {
+        return false;
+    }
+    let mut chars = text.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return false };
+    matches!(c as u32, 0x23FA | 0x2500..=0x2570 | 0x2574..=0x259F | 0x2800..=0x28FF | 0xE0B0..=0xE0BF)
+}
+
+#[cfg(test)]
+pub(crate) fn is_sprite_legacy(text: &str) -> bool {
     let mut chars = text.chars();
     match (chars.next(), chars.next()) {
         (Some(c), None) => lines(c).is_some() || blocks(c).is_some() || ('\u{2800}'..='\u{28FF}').contains(&c) || ('\u{E0B0}'..='\u{E0BF}').contains(&c) || c == RECORD,
@@ -171,6 +189,7 @@ pub fn is_sprite(text: &str) -> bool {
 }
 
 /// Paints `text` (one sprite character) into `cell`, snapped to device pixels.
+#[allow(dead_code)] // FORK(terminal-perf): kept for tests/shot_pixels.rs; binary uses fork::terminal_perf::paint_sprite.
 pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
     let Some(c) = text.chars().next() else { return };
     let scale = window.scale_factor();
@@ -297,6 +316,7 @@ pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window)
 /// slants, drawn to fill the cell exactly as Ghostty does. Fonts that have
 /// them rarely match the cell, and fonts that don't fall back to whatever
 /// font has those codes (on Linux, sometimes digits).
+#[allow(dead_code)] // FORK(terminal-perf)
 fn powerline(c: char, (x, y, w, h): (f32, f32, f32, f32), line: f32, color: Hsla, window: &mut Window) {
     let solid = (c as u32).is_multiple_of(2);
     // A solid shape reaches a device pixel past its cell's sides, so its flat

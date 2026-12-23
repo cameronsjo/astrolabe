@@ -67,6 +67,7 @@ pub(crate) fn contrast(a: Rgb, b: Rgb) -> f32 {
 }
 
 /// Ghostty's graphics ranges retain intentional low contrast, as do our sprites.
+#[cfg_attr(not(test), allow(dead_code))] // FORK(terminal-perf)
 fn preserves_graphics_color(text: &str) -> bool {
     crate::sprites::is_sprite(text)
         || text.chars().next().is_some_and(|c| matches!(c as u32,
@@ -74,6 +75,7 @@ fn preserves_graphics_color(text: &str) -> bool {
 }
 
 /// `fg`, or near-white / near-black when it would vanish into `bg`.
+#[cfg_attr(not(test), allow(dead_code))] // FORK(terminal-perf)
 fn readable(fg: Rgb, bg: Rgb, minimum: f32) -> Rgb {
     if minimum <= 1.0 || contrast(fg, bg) >= minimum {
         return fg;
@@ -838,6 +840,7 @@ impl Vt {
             self.apply_theme();
             // Rows carry the theme's own colors too (the selection's).
             self.seen.clear();
+            crate::fork::terminal_perf::vt_note_mutation(self.term, true); // FORK(terminal-perf)
         }
     }
 
@@ -1531,6 +1534,7 @@ impl Vt {
         self.placements_cache.get_mut().take();
         self.win32.watch(bytes);
         unsafe { ghostty_terminal_vt_write(self.term, bytes.as_ptr(), bytes.len()) };
+        crate::fork::terminal_perf::vt_note_mutation(self.term, false); // FORK(terminal-perf)
         self.feed_search();
     }
 
@@ -1558,6 +1562,7 @@ impl Vt {
         self.rows = rows;
         self.shared.size = GhosttySizeReportSize { rows, columns: cols, cell_width: cell_w.max(1), cell_height: cell_h.max(1) };
         unsafe { ghostty_terminal_resize(self.term, cols, rows, cell_w.max(1), cell_h.max(1)) };
+        crate::fork::terminal_perf::vt_note_mutation(self.term, true); // FORK(terminal-perf)
         self.feed_search();
     }
 
@@ -1865,6 +1870,85 @@ impl Vt {
     /// Updates the render state (respecting synchronized output) and reads one frame.
     pub fn frame(&mut self) -> Frame {
         unsafe {
+            let mut held_expired = false;
+            if let Some(since) = self.shared.held_since
+                && since.elapsed() >= MAX_HOLD
+            {
+                let cfg = GhosttyTerminalModeConfig { mode: SYNC_OUTPUT, value: false };
+                ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_MODE, &cfg as *const _ as *const c_void);
+                self.shared.held_since = None;
+                held_expired = true;
+            }
+            let state = self.shared.state;
+            if self.shared.held_since.is_none() {
+                self.shared.capture(self.term);
+            }
+
+            let mut colors = GhosttyRenderStateColors { size: std::mem::size_of::<GhosttyRenderStateColors>(), ..Default::default() };
+            ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_COLORS, &mut colors as *mut _ as *mut c_void);
+            let fg_default = Rgb::from(colors.foreground);
+            let bg_default = Rgb::from(colors.background);
+
+            // FORK(terminal-perf): deduplicate color hashing and use CELLS_RAW + content_gen cache.
+            let colors_hash = crate::fork::terminal_perf::hash_render_colors(&colors);
+            let with = (self.cols, colors_hash);
+            let mut dirty: GhosttyRenderStateDirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
+            ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_DIRTY, &mut dirty as *mut _ as *mut c_void);
+            let all = dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL || with != self.seen_with;
+            ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &mut self.rows_it as *mut _ as *mut c_void);
+            let rows = crate::fork::terminal_perf::vt_read_frame_rows(
+                self.term,
+                self.rows_it,
+                self.cells,
+                self.cols,
+                self.rows,
+                all,
+                with,
+                self.shared.captured_alt,
+                held_expired,
+                fg_default,
+                &colors.palette,
+                &self.theme,
+            );
+            self.seen_with = with;
+
+            let mut cur = GhosttyRenderStateCursor { size: std::mem::size_of::<GhosttyRenderStateCursor>(), ..Default::default() };
+            ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_CURSOR, &mut cur as *mut _ as *mut c_void);
+            let cursor = (cur.visible && cur.viewport_has_value).then(|| Cursor {
+                x: if cur.wide_tail { cur.viewport_x.saturating_sub(1) } else { cur.viewport_x },
+                y: cur.viewport_y,
+                shape: match cur.visual_style {
+                    GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BAR => CursorShape::Bar,
+                    GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_UNDERLINE => CursorShape::Underline,
+                    GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK_HOLLOW => CursorShape::Hollow,
+                    _ => CursorShape::Block,
+                },
+                color: if colors.cursor_has_value { colors.cursor.into() } else { fg_default },
+            });
+
+            let cursor_key = (cur.viewport_has_value, cur.viewport_x, cur.viewport_y, cur.visible, cur.visual_style as i32);
+            let generation = if self.shared.held_since.is_some() {
+                self.drawn.1
+            } else {
+                let mut generation = 0u64;
+                let mut g: GhosttyKittyGraphics = std::ptr::null_mut();
+                if ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &mut g as *mut _ as *mut c_void) == GHOSTTY_SUCCESS && !g.is_null() {
+                    ghostty_kitty_graphics_get(g, GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION, &mut generation as *mut _ as *mut c_void);
+                }
+                generation
+            };
+            self.drawn = (cursor_key, generation, colors_hash);
+            self.rendered_alt = self.shared.captured_alt;
+            ghostty_render_state_clean(state);
+            let cursor_cell = cur.viewport_has_value.then_some((cur.viewport_x, cur.viewport_y));
+            Frame { rows, cursor, cursor_cell, bg: bg_default, alt_screen: self.shared.captured_alt, search_spans: self.search_spans.clone() }
+        }
+    }
+
+    // FORK(terminal-perf): original unoptimized frame() oracle kept for differential unit tests.
+    #[cfg(test)]
+    pub(crate) fn frame_legacy_for_test(&mut self) -> Frame {
+        unsafe {
             if let Some(since) = self.shared.held_since
                 && since.elapsed() >= MAX_HOLD
             {
@@ -1882,9 +1966,6 @@ impl Vt {
             let fg_default = Rgb::from(colors.foreground);
             let bg_default = Rgb::from(colors.background);
 
-            // Rows libghostty keeps clean are taken as read last frame (see
-            // "Row Identity" in its render.h); a resize or new colors (which
-            // don't mark rows dirty) read them all.
             let with = (self.cols, self.drawable().2);
             let mut dirty: GhosttyRenderStateDirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
             ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_DIRTY, &mut dirty as *mut _ as *mut c_void);
@@ -1899,7 +1980,6 @@ impl Vt {
                 let selection = selected.then_some((sel.start_x, sel.end_x));
                 let mut id = GhosttyRenderStateRowId::default();
                 let known = ghostty_render_state_row_get(self.rows_it, GHOSTTY_RENDER_STATE_ROW_DATA_ID, &mut id as *mut _ as *mut c_void) == GHOSTTY_SUCCESS;
-                // Everything changed: every row is read again.
                 let mut row_dirty = true;
                 if !all {
                     ghostty_render_state_row_get(self.rows_it, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, &mut row_dirty as *mut _ as *mut c_void);
@@ -1915,8 +1995,6 @@ impl Vt {
                             row.push(self.read_cell(fg_default, &colors.palette, selected && x >= sel.start_x && x <= sel.end_x));
                             x += 1;
                         }
-                        // libghostty marks every row dirty when the screen
-                        // scrolls: a row that only moved stays the same `Rc`.
                         match last {
                             Some((last, _)) if *last == row => last,
                             _ => Rc::new(row),
@@ -1946,7 +2024,6 @@ impl Vt {
 
             let mut drawn = self.drawable();
             if self.shared.held_since.is_some() {
-                // Kitty images still show the last painted generation.
                 drawn.1 = self.drawn.1;
             }
             self.drawn = drawn;
@@ -1957,6 +2034,7 @@ impl Vt {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     unsafe fn read_cell(&mut self, fg_default: Rgb, palette: &[GhosttyColorRgb; 256], selected: bool) -> Cell {
         unsafe {
             let c = self.cells;
@@ -2184,6 +2262,7 @@ impl Drop for Vt {
             ghostty_render_state_row_cells_free(self.cells);
             ghostty_render_state_row_iterator_free(self.rows_it);
             fork_harness::forget(self.term); // FORK(harness-alerts)
+            crate::fork::terminal_perf::vt_forget(self.term); // FORK(terminal-perf)
             ghostty_terminal_free(self.term);
             ghostty_render_state_free(self.shared.state);
         }

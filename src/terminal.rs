@@ -2597,6 +2597,7 @@ struct PaintedRow {
 /// frame (`Vt::frame` keeps a row that didn't change, even when it moved) with
 /// the same cursor column keeps its drawing; only the others are `build`.
 /// Drawings are in cells from the row's start, so they move with their row.
+#[cfg_attr(not(test), allow(dead_code))] // FORK(terminal-perf): kept for unit tests; paint_grid uses keep_rows_cached.
 fn keep_rows(
     last: Vec<PaintedRow>,
     rows: &[Rc<Vec<vt::Cell>>],
@@ -2613,6 +2614,251 @@ fn keep_rows(
             PaintedRow { cells: row.clone(), cursor: column, ops }
         })
         .collect()
+}
+
+// FORK(terminal-perf): cross-frame 512-entry cache for evicted `PaintedRow` drawings.
+fn keep_rows_cached(
+    with: &(u32, Size<Pixels>, Font, u16, u64, bool, bool),
+    last: Vec<PaintedRow>,
+    rows: &[Rc<Vec<vt::Cell>>],
+    cursor: Option<(u16, u16)>,
+    mut build: impl FnMut(&[vt::Cell], Option<usize>) -> Vec<RowOp>,
+) -> Vec<PaintedRow> {
+    use std::hash::{Hash, Hasher};
+    thread_local! {
+        static ROW_OP_CACHE: RefCell<crate::fork::terminal_perf::RowOpCache<Vec<RowOp>>> = RefCell::new(Default::default());
+    }
+    let mut h = std::hash::DefaultHasher::new();
+    with.0.hash(&mut h);
+    f32::from(with.1.width).to_bits().hash(&mut h);
+    f32::from(with.1.height).to_bits().hash(&mut h);
+    with.2.hash(&mut h);
+    with.3.hash(&mut h);
+    with.4.hash(&mut h);
+    with.5.hash(&mut h);
+    with.6.hash(&mut h);
+    let with_key = h.finish();
+
+    let mut kept: HashMap<_, _> =
+        last.into_iter().map(|p| ((Rc::as_ptr(&p.cells), p.cursor), (p.cells, p.ops))).collect();
+    ROW_OP_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.ensure_with(with_key);
+        let next = rows
+            .iter()
+            .enumerate()
+            .map(|(y, row)| {
+                let column = cursor.filter(|(_, cy)| *cy as usize == y).map(|(x, _)| x as usize);
+                let ops = kept
+                    .remove(&(Rc::as_ptr(row), column))
+                    .map(|(_, ops)| ops)
+                    .or_else(|| cache.take_by_ptr(row, column))
+                    .unwrap_or_else(|| build(row, column));
+                PaintedRow { cells: row.clone(), cursor: column, ops }
+            })
+            .collect();
+        for ((_, col), (cells, ops)) in kept {
+            cache.insert(cells, col, ops);
+        }
+        next
+    })
+}
+
+// FORK(terminal-perf): layered foreground emission (Sprites, Icons+Text direct glyphs, Decorations).
+#[allow(clippy::too_many_arguments)]
+fn paint_foreground_layers(
+    painted: &[PaintedRow],
+    origin: Point<Pixels>,
+    cell: Size<Pixels>,
+    metrics: CellMetrics,
+    scale: f32,
+    terminal_rtl: bool,
+    mut timers: Option<&mut crate::fork::terminal_perf::StageTimers>,
+    window: &mut Window,
+    cx: &mut App,
+) -> usize {
+    use crate::fork::terminal_perf::{is_coalescable_sprite, paint_sprite, paint_sprite_span_edges, row_has_rtl, thread_cpu_ns};
+    let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+    let snap_box = |b: Bounds<Pixels>| {
+        let (x0, x1) = (snap(b.origin.x), snap(b.origin.x + b.size.width));
+        let (y0, y1) = (snap(b.origin.y), snap(b.origin.y + b.size.height));
+        Bounds::new(point(x0, y0), size(x1 - x0, y1 - y0))
+    };
+    let at = |x: usize, y: usize| origin + point(cell.width * x as f32, cell.height * y as f32);
+    let (mut has_sprite, mut has_glyph, mut has_deco) = (false, false, false);
+    for row in painted {
+        for op in &row.ops {
+            match op {
+                RowOp::Bg { .. } => {}
+                RowOp::Sprite { .. } => has_sprite = true,
+                RowOp::Icon { .. } | RowOp::Text { .. } => has_glyph = true,
+                RowOp::Decoration { .. } => has_deco = true,
+            }
+        }
+    }
+    let measure = timers.is_some();
+    let mut count = 0usize;
+
+    if has_sprite {
+        let p0 = if measure { thread_cpu_ns() } else { 0 };
+        let mut sprite_ops = 0usize;
+        window.paint_layer(|window| {
+            for (y, row) in painted.iter().enumerate() {
+                let ops = &row.ops;
+                let mut i = 0;
+                while i < ops.len() {
+                    if let RowOp::Sprite { x, text, color } = &ops[i] {
+                        let start_x = *x;
+                        let mut end_x = *x;
+                        let mut span = 1usize;
+                        if is_coalescable_sprite(text) {
+                            while i + span < ops.len() {
+                                if let RowOp::Sprite { x: nx, text: nt, color: nc } = &ops[i + span]
+                                    && *nx == end_x + 1
+                                    && nt == text
+                                    && *nc == *color
+                                {
+                                    end_x = *nx;
+                                    span += 1;
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                        if span > 1 {
+                            let left = at(start_x, y);
+                            let right = at(end_x, y).x + cell.width;
+                            paint_sprite_span_edges(text, left.x, right, left.y, cell, *color, window);
+                        } else {
+                            paint_sprite(text, Bounds::new(at(start_x, y), cell), *color, window);
+                        }
+                        count += span;
+                        sprite_ops += span;
+                        i += span;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+        });
+        if let Some(t) = timers.as_deref_mut() {
+            t.sprite_ns += thread_cpu_ns().saturating_sub(p0);
+            t.sprite_ops += sprite_ops;
+        }
+    }
+
+    if has_glyph {
+        let p0 = if measure { thread_cpu_ns() } else { 0 };
+        let mut text_runs = 0usize;
+        window.paint_layer(|window| {
+            for (y, row) in painted.iter().enumerate() {
+                let use_fallback = terminal_rtl && row_has_rtl(&row.cells);
+                for op in &row.ops {
+                    match op {
+                        RowOp::Icon { x, offset, font, glyph, size, color } => {
+                            let _ = window.paint_glyph(at(*x, y) + *offset, *font, *glyph, *size, *color);
+                            count += 1;
+                        }
+                        RowOp::Text { x, line } => {
+                            if use_fallback {
+                                paint_cell_text(line, at(*x, y), metrics, window, cx);
+                            } else {
+                                let color = cell_color(&row.cells[*x]);
+                                let line_origin = text_origin(line, at(*x, y), metrics);
+                                let baseline_offset = point(px(0.0), (metrics.size.height - line.ascent - line.descent) / 2.0 + line.ascent);
+                                let mut glyph_origin = line_origin;
+                                let mut prev_glyph_pos = Point::default();
+                                for run in &line.runs {
+                                    for glyph in &run.glyphs {
+                                        glyph_origin.x += glyph.position.x - prev_glyph_pos.x;
+                                        prev_glyph_pos = glyph.position;
+                                        let pos = glyph_origin + baseline_offset + point(px(0.0), glyph.position.y);
+                                        if glyph.is_emoji {
+                                            let _ = window.paint_emoji_with_color(pos, run.font_id, glyph.id, line.font_size, color);
+                                        } else {
+                                            let _ = window.paint_glyph(pos, run.font_id, glyph.id, line.font_size, color);
+                                        }
+                                    }
+                                }
+                            }
+                            count += 1;
+                            text_runs += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+        if let Some(t) = timers.as_deref_mut() {
+            t.text_ns += thread_cpu_ns().saturating_sub(p0);
+            t.text_runs += text_runs;
+        }
+    }
+
+    if has_deco {
+        let p0 = if measure { thread_cpu_ns() } else { 0 };
+        window.paint_layer(|window| {
+            for (y, row) in painted.iter().enumerate() {
+                for op in &row.ops {
+                    if let RowOp::Decoration { from, to, underline, strike } = op {
+                        let width = cell.width * (to - from) as f32;
+                        let line = |offset: Pixels, thickness: Pixels| snap_box(Bounds::new(at(*from, y) + point(px(0.0), offset), size(width, thickness)));
+                        let (top, thick) = (metrics.underline, metrics.underline_thickness);
+                        match *underline {
+                            None => {}
+                            Some((vt::Underline::Single, color)) => {
+                                window.paint_quad(fill(line(top, thick), color));
+                                count += 1;
+                            }
+                            Some((vt::Underline::Double, color)) => {
+                                let top = top.min(cell.height - thick * 2.0);
+                                window.paint_quad(fill(line(top - thick, thick), color));
+                                window.paint_quad(fill(line(top + thick, thick), color));
+                                count += 1;
+                            }
+                            Some((vt::Underline::Curly, color)) => {
+                                let offset = (top - thick).min(cell.height - thick * 3.0);
+                                let style = UnderlineStyle { thickness: thick, color: Some(color), wavy: true };
+                                window.paint_underline(at(*from, y) + point(px(0.0), offset), width, &style);
+                                count += 1;
+                            }
+                            Some((vt::Underline::Dotted, color)) => {
+                                let (width, radius) = (f32::from(cell.width) * scale, std::f32::consts::FRAC_1_SQRT_2 * f32::from(thick) * scale);
+                                let count_d = (width / (4.0 * radius)).ceil().min((width / (3.0 * radius)).floor()).min((width / (2.0 * radius + 1.0)).floor()).max(1.0);
+                                let (step, dot) = (cell.width / count_d, px(2.0 * radius / scale));
+                                let offset = (top + (thick - dot) / 2.0).min(cell.height - dot);
+                                for i in 0..(to - from) * count_d as usize {
+                                    let b = Bounds::new(at(*from, y) + point(step * (i as f32 + 0.5) - dot / 2.0, offset), size(dot, dot));
+                                    window.paint_quad(fill(b, color).corner_radii(dot / 2.0));
+                                }
+                                count += 1;
+                            }
+                            Some((vt::Underline::Dashed, color)) => {
+                                let width = f32::from(cell.width) * scale;
+                                let dash = (width / 3.0).floor() + 1.0;
+                                for x in *from..*to {
+                                    for (start, len) in [(0.0, dash.min(width)), (2.0 * dash, (width - 2.0 * dash).max(0.0))] {
+                                        let b = Bounds::new(at(x, y) + point(px(start / scale), top), size(px(len / scale), thick));
+                                        window.paint_quad(fill(snap_box(b), color));
+                                    }
+                                }
+                                count += 1;
+                            }
+                        }
+                        if let Some(color) = *strike {
+                            window.paint_quad(fill(line(metrics.strike, metrics.strike_thickness), color));
+                            count += 1;
+                        }
+                    }
+                }
+            }
+        });
+        if let Some(t) = timers.as_deref_mut() {
+            t.deco_ns += thread_cpu_ns().saturating_sub(p0);
+        }
+    }
+
+    count
 }
 
 /// A row's drawing: its backgrounds, merged into runs of one color, then its
@@ -3029,27 +3275,34 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     if grid.borrow().painted_with != with {
         last.clear();
     }
-    let painted = keep_rows(last, &frame.rows, cursor, |row, column| row_ops(row, cell, column, window));
+    // FORK(terminal-perf): cross-frame 512-entry row-op cache + layered scene emission.
+    let painted = keep_rows_cached(&with, last, &frame.rows, cursor, |row, column| row_ops(row, cell, column, window));
 
     let mut selection = Vec::new();
-    for (y, row) in painted.iter().enumerate() {
-        for op in row.ops.iter() {
-            if let RowOp::Bg { from, to, color, selected } = op {
-                let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
-                let quad = fill(snap_box(b), *color);
-                if *selected {
-                    selection.push(quad);
-                } else {
-                    window.paint_quad(quad);
+    window.paint_layer(|window| {
+        for (y, row) in painted.iter().enumerate() {
+            for op in row.ops.iter() {
+                if let RowOp::Bg { from, to, color, selected } = op {
+                    let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
+                    let quad = fill(snap_box(b), *color);
+                    if *selected {
+                        selection.push(quad);
+                    } else {
+                        window.paint_quad(quad);
+                    }
                 }
             }
         }
-    }
+    });
     paint_images(ImageLayer::BelowText, window);
 
     // Keep selection and search highlights visible over negative-z images.
-    for quad in selection {
-        window.paint_quad(quad);
+    if !selection.is_empty() {
+        window.paint_layer(|window| {
+            for quad in selection {
+                window.paint_quad(quad);
+            }
+        });
     }
     // Cells and columns in the frame are logical; a right-to-left row shows them reordered.
     let visual_row = |y: usize| {
@@ -3074,66 +3327,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             }
         }
     }
-    for (y, row) in painted.iter().enumerate() {
-        for op in row.ops.iter() {
-            match op {
-                RowOp::Bg { .. } => {}
-                RowOp::Sprite { x, text, color } => crate::sprites::paint(text, Bounds::new(at(*x, y), cell), *color, window),
-                RowOp::Icon { x, offset, font, glyph, size, color } => {
-                    let _ = window.paint_glyph(at(*x, y) + *offset, *font, *glyph, *size, *color);
-                }
-                RowOp::Text { x, line } => {
-                    paint_cell_text(line, at(*x, y), metrics, window, cx);
-                }
-                RowOp::Decoration { from, to, underline, strike } => {
-                    let width = cell.width * (to - from) as f32;
-                    let line = |offset: Pixels, thickness: Pixels| snap_box(Bounds::new(at(*from, y) + point(px(0.0), offset), size(width, thickness)));
-                    let (top, thick) = (metrics.underline, metrics.underline_thickness);
-                    match *underline {
-                        None => {}
-                        Some((vt::Underline::Single, color)) => window.paint_quad(fill(line(top, thick), color)),
-                        Some((vt::Underline::Double, color)) => {
-                            // A line above and a line below where the single one is, as Ghostty draws it.
-                            let top = top.min(cell.height - thick * 2.0);
-                            window.paint_quad(fill(line(top - thick, thick), color));
-                            window.paint_quad(fill(line(top + thick, thick), color));
-                        }
-                        Some((vt::Underline::Curly, color)) => {
-                            // GPUI's wave is three thicknesses tall, around its middle.
-                            let offset = (top - thick).min(cell.height - thick * 3.0);
-                            let style = UnderlineStyle { thickness: thick, color: Some(color), wavy: true };
-                            window.paint_underline(at(*from, y) + point(px(0.0), offset), width, &style);
-                        }
-                        Some((vt::Underline::Dotted, color)) => {
-                            // Dots wider than the line and about a dot apart, at least one a cell, as Ghostty draws them.
-                            let (width, radius) = (f32::from(cell.width) * scale, std::f32::consts::FRAC_1_SQRT_2 * f32::from(thick) * scale);
-                            let count = (width / (4.0 * radius)).ceil().min((width / (3.0 * radius)).floor()).min((width / (2.0 * radius + 1.0)).floor()).max(1.0);
-                            let (step, dot) = (cell.width / count, px(2.0 * radius / scale));
-                            let offset = (top + (thick - dot) / 2.0).min(cell.height - dot);
-                            for i in 0..(to - from) * count as usize {
-                                let b = Bounds::new(at(*from, y) + point(step * (i as f32 + 0.5) - dot / 2.0, offset), size(dot, dot));
-                                window.paint_quad(fill(b, color).corner_radii(dot / 2.0));
-                            }
-                        }
-                        Some((vt::Underline::Dashed, color)) => {
-                            // In every cell a dash, a gap, and the start of the next dash, as Ghostty draws it.
-                            let width = f32::from(cell.width) * scale;
-                            let dash = (width / 3.0).floor() + 1.0;
-                            for x in *from..*to {
-                                for (start, len) in [(0.0, dash.min(width)), (2.0 * dash, (width - 2.0 * dash).max(0.0))] {
-                                    let b = Bounds::new(at(x, y) + point(px(start / scale), top), size(px(len / scale), thick));
-                                    window.paint_quad(fill(snap_box(b), color));
-                                }
-                            }
-                        }
-                    }
-                    if let Some(color) = *strike {
-                        window.paint_quad(fill(line(metrics.strike, metrics.strike_thickness), color));
-                    }
-                }
-            }
-        }
-    }
+    paint_foreground_layers(&painted, origin, cell, metrics, scale, settings.terminal_rtl, None, window, cx);
     {
         let mut g = grid.borrow_mut();
         (g.painted, g.painted_with) = (painted, with);
@@ -3831,7 +4025,7 @@ impl BenchPane {
             if self.painted_with != with {
                 last.clear();
             }
-            self.painted = keep_rows(last, &frame.rows, None, |row, col| row_ops(row, cell, col, window));
+            self.painted = keep_rows_cached(&with, last, &frame.rows, None, |row, col| row_ops(row, cell, col, window));
             self.painted_with = with;
             let t2 = if timers.is_some() { thread_cpu_ns() } else { 0 };
             if let Some(t) = timers.as_deref_mut() {
@@ -3843,69 +4037,28 @@ impl BenchPane {
         let mut count = 0usize;
         let bg = self.bg;
         let painted = &self.painted;
+        let terminal_rtl = crate::settings::get().terminal_rtl;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             let b0 = if timers.is_some() { thread_cpu_ns() } else { 0 };
-            window.paint_quad(fill(bounds, hsla(bg)));
-            for (y, row) in painted.iter().enumerate() {
-                for op in &row.ops {
-                    if let RowOp::Bg { from, to, color, .. } = op {
-                        let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
-                        window.paint_quad(fill(snap_box(b), *color));
-                        count += 1;
-                        if let Some(t) = timers.as_deref_mut() { t.bg_ops += 1; }
-                    }
-                }
-            }
-            let b1 = if timers.is_some() { thread_cpu_ns() } else { 0 };
-            let (mut s_ns, mut tx_ns, mut d_ns) = (0u64, 0u64, 0u64);
-            let measure = timers.is_some();
-            for (y, row) in painted.iter().enumerate() {
-                for op in &row.ops {
-                    match op {
-                        RowOp::Bg { .. } => {}
-                        RowOp::Sprite { x, text, color } => {
-                            let p0 = if measure { thread_cpu_ns() } else { 0 };
-                            crate::sprites::paint(text, Bounds::new(at(*x, y), cell), *color, window);
-                            if measure { s_ns += thread_cpu_ns().saturating_sub(p0); }
+            let mut bg_ops = 0usize;
+            window.paint_layer(|window| {
+                window.paint_quad(fill(bounds, hsla(bg)));
+                for (y, row) in painted.iter().enumerate() {
+                    for op in &row.ops {
+                        if let RowOp::Bg { from, to, color, .. } = op {
+                            let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
+                            window.paint_quad(fill(snap_box(b), *color));
                             count += 1;
-                            if let Some(t) = timers.as_deref_mut() { t.sprite_ops += 1; }
-                        }
-                        RowOp::Icon { x, offset, font, glyph, size, color } => {
-                            let p0 = if measure { thread_cpu_ns() } else { 0 };
-                            let _ = window.paint_glyph(at(*x, y) + *offset, *font, *glyph, *size, *color);
-                            if measure { tx_ns += thread_cpu_ns().saturating_sub(p0); }
-                            count += 1;
-                        }
-                        RowOp::Text { x, line } => {
-                            let p0 = if measure { thread_cpu_ns() } else { 0 };
-                            paint_cell_text(line, at(*x, y), metrics, window, cx);
-                            if measure { tx_ns += thread_cpu_ns().saturating_sub(p0); }
-                            count += 1;
-                            if let Some(t) = timers.as_deref_mut() { t.text_runs += 1; }
-                        }
-                        RowOp::Decoration { from, to, underline, strike } => {
-                            let p0 = if measure { thread_cpu_ns() } else { 0 };
-                            let width = cell.width * (to - from) as f32;
-                            let line = |offset: Pixels, thickness: Pixels| snap_box(Bounds::new(at(*from, y) + point(px(0.0), offset), size(width, thickness)));
-                            if let Some((_, color)) = *underline {
-                                window.paint_quad(fill(line(metrics.underline, metrics.underline_thickness), color));
-                                count += 1;
-                            }
-                            if let Some(color) = *strike {
-                                window.paint_quad(fill(line(metrics.strike, metrics.strike_thickness), color));
-                                count += 1;
-                            }
-                            if measure { d_ns += thread_cpu_ns().saturating_sub(p0); }
+                            bg_ops += 1;
                         }
                     }
                 }
-            }
+            });
             if let Some(t) = timers.as_deref_mut() {
-                t.bg_ns += b1.saturating_sub(b0);
-                t.sprite_ns += s_ns;
-                t.text_ns += tx_ns;
-                t.deco_ns += d_ns;
+                t.bg_ns += thread_cpu_ns().saturating_sub(b0);
+                t.bg_ops += bg_ops;
             }
+            count += paint_foreground_layers(painted, origin, cell, metrics, scale, terminal_rtl, timers, window, cx);
         });
         (count as u64, count)
     }
