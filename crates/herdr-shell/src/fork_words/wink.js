@@ -7284,14 +7284,15 @@ var import_wink_nlp = __toESM(require_wink_nlp());
 var import_wink_eng_lite_web_model = __toESM(require_model());
 var KINDS = { NOUN: 0, PROPN: 0, VERB: 1, AUX: 1, ADJ: 2, ADV: 3, CCONJ: 4, SCONJ: 4 };
 var nlp = (0, import_wink_nlp.default)(import_wink_eng_lite_web_model.default, ["sbd", "pos"]);
-var JOINED = { "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st" };
-var PUNCTUATION = `.,;:!?'"“”‘’«»()\\[\\]\\-­‐-―…/`;
+var JOINED = { "­": "", "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st" };
+var PUNCTUATION = `.,;:!?'"“”‘’«»()\\[\\]\\-‐-―…/`;
 var READ = new RegExp(`^(?:[\\p{L}\\p{M}${PUNCTUATION}]+|[\\d$€£%${PUNCTUATION}]+)$`, "u");
-var PLAIN = /^[A-Za-z]+[.,;:!?]?$/;
-var ODD = 800;
+var PLAIN = /^(?:[A-Za-z]+|\d+)[.,;:!?]?$/;
+var ODD = 600;
 function readable(text) {
+  text = text.replace(/[^\S \t\r\n]/g, " ");
   let from = null;
-  if (/[ﬀ-ﬆ]/.test(text)) {
+  if (/[\u00ADﬀ-ﬆ]/.test(text)) {
     let split = "";
     from = [];
     for (let i = 0; i < text.length; i++) {
