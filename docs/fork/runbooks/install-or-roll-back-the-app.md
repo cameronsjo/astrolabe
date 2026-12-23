@@ -25,7 +25,7 @@ You want the latest build of Astrolabe on this Mac, or the latest one broke some
 
 ## Steps: roll back
 
-1. **Cameron runs this:** turn updates off, in Astrolabe under Settings → Updates. If the app will not open, edit `~/.config/astrolabe/settings.json` instead: add `"updates": "off",` right after the first `{`, or make the file `{"updates": "off"}` if it is missing or empty. Otherwise the app puts the newer build straight back.
+1. **Cameron runs this:** turn updates off, in Astrolabe under Settings → Updates. If the app will not open, edit `~/.config/astrolabe/settings.json` instead: change its `"updates"` line to `"updates": "off"`. If it has no such line, add `"updates": "off",` right after the first `{`. If it is missing, empty or only `{}`, make it `{"updates": "off"}`. Otherwise the app puts the newer build straight back.
 2. List the builds you can go back to:
 
    ```sh
