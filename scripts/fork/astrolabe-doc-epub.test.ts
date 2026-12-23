@@ -307,6 +307,9 @@ test("the outline reads headings as drawn, and a long run of spaces doesn't stal
   const { outline } = await docMod();
   const read = (s: string) => outline(s).map((h: any) => [h.level, h.text]);
   expect(read("# A ==b== #\n## C## \n# #\n#\n#no\n### `a == b` <mark>c</mark>")).toEqual([[1, "A b"], [2, "C"], [3, "a == b c"]]);
+  // Only a pair outside code is a highlight, and Windows line ends don't hide a heading.
+  expect(read("# The `==` operator\n# `===` vs `!==`\n# abc== and x==y\n# `<mark>`")).toEqual([[1, "The == operator"], [1, "=== vs !=="], [1, "abc== and x==y"], [1, "<mark>"]]);
+  expect(read("# One\r\n\r\n## Two ##\r\n")).toEqual([[1, "One"], [2, "Two"]]);
   const start = performance.now();
   outline(`# a${" ".repeat(20000)}b`); outline(`# ${" #".repeat(10000)}b`);
   expect(performance.now() - start).toBeLessThan(200);

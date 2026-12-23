@@ -10,7 +10,7 @@
 //!   `"nearest"` (the default: the least scrolling that shows its line),
 //!   `"top"` or `"center"` (the block holding it goes to the top or the
 //!   middle; in a block taller than the view, `"top"` puts the line itself
-//!   there). The view carries a request out once: a later frame or render
+//!   there, unless the block's last screenful already shows it). The view carries a request out once: a later frame or render
 //!   with the same `(offset, align, request)` leaves the position alone, so a
 //!   script that wants the same jump again passes a new `request` number.
 //! - `on_scroll_change(handler)` reports `{ offset, at_top, at_end }` when any

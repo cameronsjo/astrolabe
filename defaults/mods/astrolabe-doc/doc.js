@@ -19,7 +19,7 @@ export function outline(markdown) {
       if (!fence) fence = f[1][0];
       else if (f[1][0] === fence) fence = null;
     } else if (!fence) {
-      const h = /^\s{0,3}(#{1,6})\s+(\S.*)$/.exec(line), text = h ? unclosed(h[2]) : "";
+      const h = /^\s{0,3}(#{1,6})\s+(\S[^]*)$/.exec(line), text = h ? unclosed(h[2]) : "";
       if (text) out.push({ level: h[1].length, text: plain(text), offset });
     }
     offset += line.length + 1;
@@ -47,8 +47,10 @@ export function sameHeading(rows, i, others) {
 }
 
 // Heading text without inline markup, the same whether its highlight is as typed or as Read draws it.
-const plain = (s) => s.replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1")
-  .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/<\/?mark>|==(?=\S)|(?<=\S)==/g, "").replace(/[*_`]/g, "");
+const unmarked = (s) => s.split(/(`[^`]*`)/).map((part, i) => i % 2 ? part
+  : part.replace(/==(?=\S)([^=\n]*?\S)==/g, "$1").replace(/<\/?mark>/g, "")).join(""); // code spans keep theirs
+const plain = (s) => unmarked(s).replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1")
+  .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "");
 
 // Wikilinks become ordinary links the view can catch: [[note]] and [[note|shown]] point at
 // `wikilink:` plus the note name. Code spans and fences keep their text.
