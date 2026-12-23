@@ -153,6 +153,35 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_styles_add_up_and_each_is_left_out_whole() {
+        let line = HighlightStyle {
+            underline: Some(gpui::UnderlineStyle::default()),
+            ..Default::default()
+        };
+        let spans: Arc<[_]> = Arc::from([
+            (0..4, colored(red())),
+            (10..14, colored(red())),
+            (0..9, line),
+            (10..19, line),
+        ]);
+        let link = colored(gpui::blue());
+        let drawn = fork_with_ink(Rc::new(move |_| Some(spans.clone())), || {
+            inked::<Highlights>(vec![(5..9, link.into())], "word link word word")
+        });
+        assert_eq!(reds(&drawn), [0..4, 10..14]);
+        let lines: Vec<_> = drawn
+            .iter()
+            .filter(|(_, highlight)| highlight.style.underline.is_some())
+            .map(|(range, _)| range.clone())
+            .collect();
+        assert_eq!(
+            lines,
+            [10..14, 14..19],
+            "the one that touches the link has none"
+        );
+    }
+
+    #[test]
     fn ranges_off_the_text_or_inside_a_character_are_dropped() {
         let drawn = fork_with_ink(ink(vec![0..1, 1..3, 3..9, 4..4]), || {
             inked::<Highlights>(vec![], "é b")

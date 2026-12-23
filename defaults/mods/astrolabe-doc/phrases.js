@@ -52,7 +52,6 @@ move the needle
 navigate the complexities
 navigating the complexities
 needless to say
-next-level
 paradigm shift
 pave the way
 paves the way

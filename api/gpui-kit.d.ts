@@ -20844,7 +20844,8 @@ declare module "gpui-base" {
     /**
      * FORK(phrase-marks): draws a wavy line in `color` under each of `phrases`,
      * one a line, in the running text: whole words, in any case. Headings, a
-     * table's header row, code, links and `<mark>`ed text get none.
+     * table's header row, code, links and `<mark>`ed text get none, nor does a
+     * phrase partly in one, or a paragraph over 16 KB.
      */
     mark_phrases(phrases: string, color: Color): this;
     /**

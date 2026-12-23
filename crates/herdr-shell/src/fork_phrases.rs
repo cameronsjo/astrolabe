@@ -98,10 +98,14 @@ fn words(text: &str) -> impl Iterator<Item = Range<usize>> {
     std::iter::from_fn(move || {
         let start = from + text[from..].find(char::is_alphanumeric)?;
         let rest = &text[start..];
+        let mut last = ' ';
         let end = rest
-            .find(|c: char| !c.is_alphanumeric() && !joins(c))
+            .find(|c: char| {
+                let dash = c == '-' && last == '-';
+                last = c;
+                dash || (!c.is_alphanumeric() && !joins(c))
+            })
             .unwrap_or(rest.len());
-        let end = rest[..end].find("--").unwrap_or(end);
         from = start + end;
         Some(start..start + rest[..end].trim_end_matches(joins).len())
     })
