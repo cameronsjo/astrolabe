@@ -27,6 +27,17 @@ export function outline(markdown) {
   return out;
 }
 
+// Row `i` of the outline `rows` as it stands in `others`, the outline of the same doc in another
+// form (as typed, or as Source draws it), or null. An edit since can add or drop headings: then it is
+// the one with the same words, counting from the top when several share them.
+export function sameHeading(rows, i, others) {
+  if (rows.length === others.length) return others[i] ?? null;
+  const { text } = rows[i];
+  const nth = rows.slice(0, i).filter((h) => h.text === text).length;
+  const alike = others.filter((h) => h.text === text);
+  return alike[nth] ?? alike.at(-1) ?? null;
+}
+
 // Heading text without inline markup.
 const plain = (s) => s.replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1")
   .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "");

@@ -11,7 +11,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popover, ScrollHandle } from "gpui-base";
 import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run } from "herdr";
 import {
-  outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
+  outline, sameHeading, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalsOf, withJournal, forReading,
   mermaidBlocks, withDiagrams, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, widthLayout, splitFits, clean,
 } from "./doc.js";
@@ -74,6 +74,7 @@ export default class Doc extends View {
     this.width = null; this.layout = "wide"; this.splitRoom = true; this.folding = false; this.foldRefused = false;
     this.railOver = false; // medium: the rail open over the text
     this.outlineOpen = false; this.tabsOpen = false; this.modeOpen = false; this.moreOpen = false; // narrow's menus
+    this.jump = null; this.jumps = 0; // where the drawn text was last sent, and how many times (each runs once)
     this.comment = InputState.new({ placeholder: "Comment to the agent" });
     this.comment.on("submit", (_e, cx) => this.send(cx));
     const file = typeof p.file === "string" ? p.file : "";
@@ -122,6 +123,7 @@ export default class Doc extends View {
 
   show(file, cx, where = "here") {
     ({ tabs: this.tabs, active: this.active } = placeTab(this.tabs, this.active, file, where, undefined, this.journal));
+    this.jump = null; // it pointed into the doc shown before
     this.file = file; this.text = null; this.error = null; this.selection = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.mode = "Read";
     this.epubMeta = null; this.epubChapter = null; this.epubIndex = 0; this.epubLoading = false; this.epubReq = (this.epubReq ?? 0) + 1;
     this.pdfMode = isPdf(file); this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfExtracting = false; this.pdfNote = null;
@@ -290,7 +292,9 @@ export default class Doc extends View {
     const text = chapter.markdown.length > LIMIT ? chapter.markdown.slice(0, LIMIT) + "\n\n… (chapter truncated)" : chapter.markdown;
     this.truncated = chapter.markdown.length > LIMIT;
     this.adopt(text, cx);
-    cx.notify();
+    // A link to a heading goes to it; any other way in starts the chapter at its top.
+    const named = anchor ? chapter.anchors.find((a) => a?.id === anchor && a.level)?.text : null;
+    this.jumpTo((named && this.heads.find((h) => h.text === named)?.offset) || 0, "top", cx);
   }
 
   preloadNextEpubChapter(cx) {
@@ -705,7 +709,7 @@ export default class Doc extends View {
   setMode(mode, cx) {
     if (!this.modes().includes(mode)) return;
     if (mode === this.mode || (mode === "Split" && !this.splitRoom)) return;
-    this.selection = null;
+    this.selection = null; this.jump = null;
     if (this.review?.holds(this.file)) this.review.showing = false;
     if (this.dirty) { this.save(cx); this.preview(this.editor.value(), cx); }
     this.mode = mode;
@@ -1025,6 +1029,43 @@ export default class Doc extends View {
     cx.notify();
   }
 
+  // Scrolls the drawn text to `offset` in it, once: the reader can scroll away again.
+  jumpTo(offset, align, cx) {
+    this.jump = { offset, align, request: ++this.jumps };
+    cx.notify();
+  }
+
+  // A press on outline row `i`: the doc goes to that heading in the view that is open, and in Split
+  // both sides do. The outline over the text, or in its menu, closes so the heading can be seen.
+  goToHeading(i, cx) {
+    if (!this.heads?.[i]) return;
+    this.railOver = false; this.outlineOpen = false;
+    const mode = this.shownMode();
+    if (this.editor && (mode === "Edit" || mode === "Split")) {
+      const typed = sameHeading(this.heads, i, outline(this.editor.value()));
+      if (typed) this.editor.set_selected_range({ start: typed.offset, end: typed.offset });
+    }
+    if (this.review?.holds(this.file)) this.review.showing = false; // the Changes view has no headings
+    let to = this.heads[i].offset;
+    if (mode === "Source") { // drawn as one code block: its first line is the fence
+      const from = this.view.indexOf("\n") + 1;
+      const row = sameHeading(this.heads, i, outline(this.view.slice(from)));
+      to = row ? from + row.offset : null;
+    }
+    if (mode !== "Edit" && to !== null) this.jumpTo(to, "top", cx);
+    cx.notify();
+  }
+
+  // The outline's rows. The hover fill reaches 6 px past the words on each side.
+  outlineRows(t) {
+    const heads = this.heads ?? [];
+    if (!heads.length) return [div().text_color(t.dim).child("No headings")];
+    const top = Math.min(...heads.map((h) => h.level));
+    return heads.map((h, i) => div().id(`doc-h-${i}`).mx(-6).pr(6).pl(6 + (h.level - top) * 10).rounded(RADIUS.control).truncate()
+      .when(h.level === top, (el) => el.font_semibold()).text_color(t.foreground)
+      .cursor_pointer().hover(lift(t)).active(sink).on_click((_e, cx) => this.goToHeading(i, cx)).child(isEpub(this.file) ? clean(h.text) : h.text));
+  }
+
   // The view drawn: Split shows Read while the pane is too narrow, and comes back as it widens.
   shownMode() { return this.mode === "Split" && !this.splitRoom ? "Read" : this.mode; }
 
@@ -1262,8 +1303,6 @@ export default class Doc extends View {
   // The rail's rows: where the doc sits, its outline, and the notes that link here. The docked
   // rail (wide), the rail over the text (medium) and the outline menu (narrow) all draw these.
   navRows(t) {
-    const heads = this.heads ?? [];
-    const top = Math.min(...heads.map((h) => h.level), 6);
     const where = this.where();
     const book = this.epubMeta;
     if (book) {
@@ -1280,15 +1319,13 @@ export default class Doc extends View {
             .child(clean(c.title));
         }),
         div().mt(12).text_color(t.dim).child("Outline"),
-        ...(heads.length ? heads.map((h, i) => div().id(`doc-h-${i}`).truncate().pl((h.level - top) * 10)
-          .when(h.level === top, (el) => el.font_semibold()).text_color(t.foreground).child(clean(h.text))) : [div().text_color(t.dim).child("No headings")]),
+        ...this.outlineRows(t),
       ];
     }
     return [
       ...(where ? [div().id("doc-where").text_color(t.dim).child(where), div().h(4)] : []),
       div().text_color(t.dim).child("Outline"),
-      ...(heads.length ? heads.map((h, i) => div().id(`doc-h-${i}`).truncate().pl((h.level - top) * 10)
-        .when(h.level === top, (el) => el.font_semibold()).text_color(t.foreground).child(h.text)) : [div().text_color(t.dim).child("No headings")]),
+      ...this.outlineRows(t),
       ...(this.linksIn.length > 0 ? [div().mt(12).text_color(t.dim).child("Links in"),
         ...this.linksIn.map((f, i) => this.link(t, `doc-in-${i}`, f.split("/").pop().replace(/\.(md|markdown)$/i, ""), (cx) => this.open(f, cx, "new")).truncate())] : []),
     ];
@@ -1370,6 +1407,7 @@ export default class Doc extends View {
     if (isEpub(this.file) || isPdf(this.file)) view = view.raw_html(false);
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
     if (this.review?.holds(this.file)) view = this.review.mark(view, t);
+    if (this.jump) view = view.scroll_to_offset(this.jump.offset, this.jump.align, this.jump.request);
     const props = this.props ?? [];
     const column = v_flex().id("doc-read").flex_1().min_w(0).min_h(0).gap(12)
       .when(this.layout === "narrow", (el) => el.p(16)).when(this.layout === "medium", (el) => el.p(24)).when(this.layout === "wide", (el) => el.px(32).py(24))
