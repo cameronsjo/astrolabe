@@ -33,16 +33,16 @@ const TICK: f32 = 11.;
 /// The body size the sizes below go with, and the ones a script may give.
 const BODY: f64 = 13.;
 const BODIES: std::ops::RangeInclusive<f64> = 6.0..=96.0;
-/// A title's and a section's text size, line height and the room above them.
-const TITLE: (f32, f32, f32) = (36., 1.15, 0.);
+/// A title's and a section's text size, line height and the room above them (none on the page's first line).
+const TITLE: (f32, f32, f32) = (36., 1.15, 28.);
 const SECTION: (f32, f32, f32) = (18., 1.3, 20.);
 
 /// How many rows are looked at, from the end, for the document's last stop.
 const LOOK_BACK: usize = 500;
 
 /// From a heading's top to the middle of its first line, drawn `scale` times its size.
-fn middle((size, line, above): (f32, f32, f32), scale: f32) -> Pixels {
-    px((above + size * line / 2.) * scale)
+fn middle((size, line, above): (f32, f32, f32), scale: f32, first: bool) -> Pixels {
+    px((if first { 0. } else { above } + size * line / 2.) * scale)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -145,8 +145,10 @@ fn heading_level(block: &str) -> Option<u8> {
     }
     // What isn't running text has no line under it: a fence, a quote, a list, a table.
     let number = first.trim_start_matches(|c: char| c.is_ascii_digit());
-    let list = first.starts_with(['-', '*', '+']) || (number.len() < first.len() && number.starts_with(['.', ')']));
-    if list || first.starts_with(['>', '|', '<']) || first.starts_with("```") || first.starts_with("~~~") {
+    let marker = |s: &str, marks: &[char]| s.strip_prefix(marks).is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']));
+    let list = marker(first, &['-', '*', '+']) || (number.len() < first.len() && marker(number, &['.', ')']));
+    let rule = ['-', '*', '_'].iter().any(|mark| first.len() >= 3 && first.chars().all(|c| c == *mark || c == ' '));
+    if list || rule || first.starts_with(['>', '|', '<']) || first.starts_with("```") || first.starts_with("~~~") {
         return None;
     }
     let under = lines.next()?.trim();
@@ -173,13 +175,14 @@ struct Marks {
 fn marks(view: Bounds<Pixels>, scale: f32, first: usize, last: Option<usize>, rows: impl Iterator<Item = (Pixels, Pixels, Option<u8>)>) -> Marks {
     let mut out = Marks { view, from: view.top(), to: view.top(), ..Marks::default() };
     for (n, (top, bottom, level)) in rows.enumerate() {
+        let opens = n == 0 && first == 0;
         let stop = match level {
-            Some(1) => Some(top + middle(TITLE, scale)),
-            Some(2) => Some(top + middle(SECTION, scale)),
+            Some(1) => Some(top + middle(TITLE, scale, opens)),
+            Some(2) => Some(top + middle(SECTION, scale, opens)),
             _ => None,
         };
         // The line starts at the document's first stop, or at its first line.
-        if n == 0 && first == 0 {
+        if opens {
             out.from = stop.unwrap_or(top);
         }
         match (level, stop) {
@@ -391,6 +394,7 @@ export default class Doc extends View {{
         for (block, level) in [
             ("# One", Some(1)), ("## Two\ntext", Some(2)), ("###### Six", Some(6)), ("#", Some(1)),
             ("Title\n===", Some(1)), ("Part\n---", Some(2)),
+            ("**Bold** title\n===", Some(1)), ("-draft\n---", Some(2)), ("---\n---", None), ("* * *\n===", None),
             ("#hash", None), ("####### Seven", None), ("text\nmore", None), ("- a\n---", None), ("1. a\n---", None), ("```yaml\n---\na: b", None), ("~~~\n===", None), ("    # code", None), ("| a |\n---", None), ("", None),
         ] {
             assert_eq!(heading_level(block), level, "{block:?}");
@@ -402,10 +406,12 @@ export default class Doc extends View {{
         let view = Bounds::new(point(px(48.), px(100.)), size(px(400.), px(300.)));
         let rows = [(px(100.), px(160.), Some(1)), (px(160.), px(200.), None), (px(200.), px(240.), Some(2)), (px(240.), px(600.), None)];
         let at_top = marks(view, 1., 0, Some(9), rows.into_iter());
-        assert_eq!((at_top.from, at_top.to), (px(100.) + middle(TITLE, 1.), px(400.)));
-        assert_eq!((at_top.rings, at_top.ticks), (vec![px(100.) + middle(TITLE, 1.)], vec![px(200.) + middle(SECTION, 1.)]));
+        assert_eq!((at_top.from, at_top.to), (px(100.) + middle(TITLE, 1., true), px(400.)));
+        assert_eq!((at_top.rings, at_top.ticks), (vec![px(100.) + middle(TITLE, 1., true)], vec![px(200.) + middle(SECTION, 1., false)]));
+        // A later title stands lower, by the room above it.
+        assert_eq!(marks(view, 1., 0, Some(9), [(px(100.), px(160.), None), (px(160.), px(240.), Some(1))].into_iter()).rings, [px(160. + 28.) + middle(TITLE, 1., true)]);
         // The last stop in sight ends the line, and past it there is none.
-        assert_eq!(marks(view, 1., 0, Some(2), rows.into_iter()).to, px(200.) + middle(SECTION, 1.));
+        assert_eq!(marks(view, 1., 0, Some(2), rows.into_iter()).to, px(200.) + middle(SECTION, 1., false));
         let past = marks(view, 1., 3, Some(2), [(px(60.), px(260.), None)].into_iter());
         assert_eq!((past.from, past.to), (px(100.), px(100.)));
         // Scrolled: it comes in from above.

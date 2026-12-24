@@ -1377,7 +1377,7 @@ export default class Doc extends View {
   // Under folded text: what is shown of the doc, so a short page is never taken for the whole one.
   foldLine(t) {
     const { shown, total, level } = this.folded;
-    return div().id("doc-fold").flex_none().truncate().text_size(TEXT.meta).text_color(t.dim)
+    return div().id("doc-fold").flex_none().when(Boolean(this.track(t)), (el) => el.pl(TRACK)).truncate().text_size(TEXT.meta).text_color(t.dim)
       .child(`${LEVELS[level - 1]}: ${SAYS[level - 1]} · ${shown} of ${total} words · ${readingTime(shown)}`);
   }
 
