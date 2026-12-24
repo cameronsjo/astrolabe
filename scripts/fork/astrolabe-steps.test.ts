@@ -22,7 +22,7 @@ async function home(files: Record<string, string>) {
 
 test("steps: the task folder comes from a Claude Code transcript path, and nothing else", () => {
   expect(tasksDir(`/h/.claude/projects/-work/${SESSION}.jsonl\n`)).toBe(`/h/.claude/tasks/${SESSION}`);
-  for (const bad of [undefined, 7, "", `projects/x/${SESSION}.jsonl`, `/h/../projects/x/${SESSION}.jsonl`, "/h/.claude/projects/x/notes.jsonl", `/h/.claude/other/x/${SESSION}.jsonl`, `/h/.claude/projects/x/${SESSION}.json`]) {
+  for (const bad of [undefined, 7, "", `projects/x/${SESSION}.jsonl`, `//host/projects/x/${SESSION}.jsonl`, `/h/../projects/x/${SESSION}.jsonl`, "/h/.claude/projects/x/notes.jsonl", `/h/.claude/other/x/${SESSION}.jsonl`, `/h/.claude/projects/x/${SESSION}.json`]) {
     expect(tasksDir(bad)).toBeNull();
   }
 });
@@ -53,6 +53,8 @@ test("steps: a poll answers only what changed, and keeps the last list through a
   expect(await pollSteps(agents("working"), terminals, first, seen, io)).toBeNull();
   await fs.writeFile(join(real, "2.json"), '{"subject":"Fi');
   expect(await pollSteps(agents("working"), terminals, first, seen, io)).toBeNull();
+  // Still broken a read later: it only costs its own step, so the others don't freeze.
+  expect(await pollSteps(agents("working"), terminals, first, seen, io)).toEqual({ a: [{ name: "Find", state: "done" }] });
   await fs.writeFile(join(real, "2.json"), task("Fix", "completed"));
   const second = await pollSteps(agents("idle"), terminals, first, seen, io);
   expect(second!.a[1].state).toBe("done");

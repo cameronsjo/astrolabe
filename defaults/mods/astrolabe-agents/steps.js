@@ -21,7 +21,7 @@ const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180e\
 export function tasksDir(transcript) {
   if (typeof transcript !== "string") return null;
   const parts = transcript.trim().split("/");
-  if (parts[0] !== "" || parts.length < 5 || parts.includes("..") || parts.at(-3) !== "projects") return null;
+  if (parts[0] !== "" || parts[1] === "" || parts.length < 5 || parts.includes("..") || parts.at(-3) !== "projects") return null;
   const session = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/i.exec(parts.at(-1))?.[1];
   return session ? [...parts.slice(0, -3), "tasks", session].join("/") : null;
 }
@@ -37,8 +37,7 @@ export function parseStep(text) {
 }
 
 // A session's steps in the order they were made; [] when it has none. A folder that isn't there is
-// a session with no list. A file that is being written (cut short) is null in `read`, so the caller
-// keeps what it had: { steps, whole }.
+// a session with no list. `whole` is false when a file was cut short, as while it is being written.
 export async function readSteps(dir, io = fs) {
   let names;
   try { names = await io.readdir(dir); } catch { return { steps: [], whole: true }; }
@@ -67,8 +66,10 @@ export async function pollSteps(agents, terminals, had, seen, io = fs) {
     }
     const { steps, whole } = await readSteps(dir, io);
     const last = seen.get(a.address);
-    seen.set(a.address, { mark, reads: last?.mark === mark ? last.reads + 1 : 1 });
-    const list = whole ? steps : old ?? steps;
+    const broken = whole ? 0 : (last?.broken ?? 0) + 1;
+    seen.set(a.address, { mark, reads: last?.mark === mark ? last.reads + 1 : 1, broken });
+    // A file cut short is whole by the next read. One that stays broken only costs its own step.
+    const list = broken === 1 ? old ?? steps : steps;
     if (list.length) next[a.address] = list;
   }));
   for (const address of seen.keys()) if (!agents.some((a) => a.address === address)) seen.delete(address);

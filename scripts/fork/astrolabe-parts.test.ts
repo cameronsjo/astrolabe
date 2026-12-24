@@ -127,6 +127,8 @@ test("parts: in a header the step it waits on is the star, with the step's name"
   const line = stepLine(t, plan("done", "now", "todo"), { hue: t.hue1, waiting: true, words: true });
   expect(all(line).some((n) => n.kind.endsWith?.("star.svg"))).toBe(true);
   expect(has(line, "child", "Step 2")).toBe(1);
+  // No wider than the line (46), its name and the padding, so the folder keeps the rest.
+  expect(line.node.calls).toContainEqual(["max_w", 46 + 16 + 42]);
   expect(has(stepLine(t, plan("done", "done"), { words: true }), "child", "All done")).toBe(1);
 });
 

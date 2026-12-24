@@ -115,6 +115,10 @@ export function stepLine(t, steps, { hue = null, waiting = false, words = false 
       ? place(star(own.needs, 12), at(spot), 12)
       : place(div().size(dot + 2).rounded(RADIUS.pill).border(words ? 2 : 1).border_color(color).bg(t.background), at(spot), dot + 2)));
   const tip = [`${done} of ${steps.length} steps done`, now && `${now.state === "now" ? "On" : "Next"}: ${now.name}`].filter(Boolean).join(" · ");
+  const label = now ? now.name : "All done";
+  // In a header the box may grow to the line, its name (7 px a letter, a little over) and the 4 px at
+  // each end that keep the star, wider than a dot, from being cut.
   return div().flex().items_center().gap(8).min_w(0).tooltip(tip).child(line)
-    .when(words, (el) => el.child(div().min_w(0).max_w(180).truncate().text_size(TEXT.meta).text_color(waiting ? own.needs : t.muted).child(now ? now.name : "All done")));
+    .when(words, (el) => el.px(4).max_w(width + 16 + Math.min(180, label.length * 7))
+      .child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(waiting ? own.needs : t.muted).child(label)));
 }

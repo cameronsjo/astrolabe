@@ -143,12 +143,12 @@ function paneHue(t, p) {
 
 // FORK(astrolabe-steps): the steps the pane's agent planned, which astrolabe-agents reads into
 // shared "astrolabe.steps" (its steps.js). Only on the layout with that sidebar: elsewhere nothing
-// keeps the list fresh. It shares the free room with the folder, three parts to one, so neither
-// pushes the other out; the padding keeps the star, which is wider than a dot, inside the clip.
+// keeps the list fresh. It shares the free room with the folder, three parts to one up to its own
+// width, so neither pushes the other out.
 export function headSteps(t, p) {
   if (!p?.terminal || !stillMarks() || !lookDraws(t, p)) return [];
   const line = stepLine(t, shared("astrolabe.steps")?.[p.terminal], { hue: p.status === "idle" ? null : paneHue(t, p), waiting: p.status === "blocked", words: true });
-  return line ? [line.id(`ph-steps-${p.pane}`).flex_grow(3).flex_basis(0).max_w(320).px(4).justify_end().overflow_hidden()] : [];
+  return line ? [line.id(`ph-steps-${p.pane}`).flex_grow(3).flex_basis(0).overflow_hidden()] : [];
 }
 
 // FORK(astrolabe-head): the pane header as the design draws it (CAM-2609), astrolabe layout only.
