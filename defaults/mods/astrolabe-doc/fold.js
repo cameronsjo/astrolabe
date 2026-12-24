@@ -256,7 +256,7 @@ function choose(body, ends, kept) {
 
 // The doc at `level` (2 to 4), with the blocks whose keys are in `opened` whole. Gives the text to
 // draw; `keys` by link number; `spots`, where each kept block starts in the doc (`from`) and in the
-// text (`at`); the words shown and in all; and the `level` drawn, Points where
+// text (`at`), and `upto` of it; the words shown and in all; and the `level` drawn, Points where
 // there is no heading to outline. `picks` (picks.js) says which sentences to keep and which phrases
 // to make bold; a paragraph without one keeps its first. `depth` is how many quotes this text is
 // inside; `bare` leaves the cuts' links out.
@@ -264,22 +264,24 @@ export function fold(markdown, level, opened = new Set(), picks = null, depth = 
   const keys = [], spots = [], blocks = blocksOf(markdown);
   if (level === 4 && !blocks.some((b) => b.kind === "heading")) level = 3; // no sections to outline
   let text = "", apart = false; // apart: a cut's link closed the last block, so the next can't run on from it
-  const put = (block, drawn) => {
+  const put = (block, drawn, upto = Infinity) => {
     text += !text ? "" : block.gap || apart || level === 4 ? "\n\n" : "\n";
     apart = false;
-    spots.push({ from: block.start, at: text.length });
+    spots.push({ from: block.start, at: text.length, upto });
     text += drawn;
   };
   const cut = (key, label) => { keys.push(key); return bare ? "" : link(label, keys.length - 1); };
-  // A paragraph's or item's picked sentences, else its first ones, in the doc's order; and how many more there are.
+  // A paragraph's or item's picked sentences, else its first ones, in the doc's order; how many more
+  // there are; and `upto`, how far from its start the doc's text runs on unbroken by a sentence picks leave out.
   const sentences = (block, keep) => {
     const whole = block.lines.join("\n"), body = bodyOf(block);
     if (hard(block)) return { drawn: whole, more: 0 };
     const ends = sentenceEnds(body), pick = picks?.get(body);
     const bold = (text) => pick?.bold.length ? embolden(text, pick.bold) : text;
     if (ends.length <= keep) return { drawn: block.lead + bold(body), more: 0 };
-    const text = (pick && choose(body, ends, pick.order.slice(0, keep).sort((a, b) => a - b))) ?? body.slice(0, ends[keep - 1]);
-    return { drawn: block.lead + bold(text), more: ends.length - keep };
+    const kept = pick?.order.slice(0, keep).sort((a, b) => a - b), chosen = kept && choose(body, ends, kept);
+    const run = chosen ? kept.filter((k, n) => k === n).length : keep;
+    return { drawn: block.lead + bold(chosen ?? body.slice(0, ends[keep - 1])), more: ends.length - keep, upto: block.lead.length + (ends[run - 1] ?? 0) };
   };
   const table = (block, columns) => {
     const rows = block.lines.map(cells);
@@ -318,11 +320,12 @@ export function fold(markdown, level, opened = new Set(), picks = null, depth = 
         } else {
           const first = section.find((b) => b.kind === "text" && indent(b.lines[0]) < 2 && picks?.get(bodyOf(b))?.point)
             ?? section.find((b) => b.kind === "text" || b.kind === "table" || b.kind === "quote");
-          const drawn = !first ? "" : first.kind === "text" ? sentences(first, 1).drawn : first.kind === "table" ? table(first, 2).drawn
+          const said = first?.kind === "text" ? sentences(first, 1) : null;
+          const drawn = !first ? "" : said ? said.drawn : first.kind === "table" ? table(first, 2).drawn
             : quote(first, 3, key, true);
           const more = countWords(body) - countWords(drawn);
           const less = section.length > 1 || withoutFolds(drawn) !== first?.lines.join("\n");
-          if (first) put(first, drawn);
+          if (first) put(first, drawn, said ? said.upto : picks && first.kind === "quote" ? 0 : undefined);
           if (less) {
             const rest = cut(key, more > 0 ? `+${more} word${more === 1 ? "" : "s"}` : "more");
             if (first?.kind === "text") text += ` ${rest}`; else put(first ?? section[0], rest);
@@ -335,8 +338,8 @@ export function fold(markdown, level, opened = new Set(), picks = null, depth = 
     for (const block of blocks) {
       const { kind, lead } = block, whole = block.lines.join("\n"), open = opened.has(whole);
       if (kind === "text") {
-        const { drawn, more } = sentences(block, level === 2 ? 2 : 1);
-        put(block, !more ? drawn : open ? `${whole.trimEnd()} ${cut(whole, "close")}` : `${drawn} ${cut(whole, `+${more}`)}`);
+        const { drawn, more, upto } = sentences(block, level === 2 ? 2 : 1);
+        put(block, !more ? drawn : open ? `${whole.trimEnd()} ${cut(whole, "close")}` : `${drawn} ${cut(whole, `+${more}`)}`, open ? undefined : upto);
       } else if (kind === "table") {
         const { drawn, more } = table(block, Infinity);
         put(block, !more ? drawn : `${open ? whole : drawn}\n\n${lead}${cut(whole, open ? "close" : "whole table")}`);
@@ -348,7 +351,7 @@ export function fold(markdown, level, opened = new Set(), picks = null, depth = 
         const had = keys.length, drawn = quote(block, level, whole);
         const cuts = keys.length > had;
         if (cuts && open) keys.length = had;
-        put(block, cuts && open ? `${whole}\n${lead}>\n${lead}> ${cut(whole, "close")}` : drawn);
+        put(block, cuts && open ? `${whole}\n${lead}>\n${lead}> ${cut(whole, "close")}` : drawn, picks && cuts && !open ? 0 : undefined);
         apart = cuts;
       } else put(block, whole);
     }
