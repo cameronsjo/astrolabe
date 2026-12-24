@@ -256,7 +256,7 @@ test("Claude's picks are asked for once, only on a press, and a failed ask keeps
   view.zoom(3, cx); await settle();
   expect([asks.length, view.view.includes("One is first.")]).toEqual([0, true]);
   view.choose(true, cx); view.choose(true, cx); await settle();
-  expect([asks.length, view.claude, view.choosing, view.status]).toEqual([1, false, null, { level: "error", text: "Claude didn't pick: Not logged in" }]);
+  expect([asks.length, view.claude, view.choosing.size, view.status]).toEqual([1, false, 0, { level: "error", text: "Claude didn't pick: Not logged in" }]);
   reply = { code: 0, stdout: "1*: 2 1 | the point", stderr: "" };
   view.choose(true, cx); await settle();
   expect(asks[1].stdin).toContain("2) Two is the point.");

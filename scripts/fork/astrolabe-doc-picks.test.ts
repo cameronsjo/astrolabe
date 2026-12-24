@@ -30,8 +30,24 @@ test("picks choose the sentences, in the doc's order, and bold the doc's phrases
 
 test("an answer can only name what the doc has", () => {
   const picks = parsePicks("Here you go!\n99: 1\n1: 9 7\n1: 2 2 9 | rm -rf / | <img src=x> | It took\n3: x\n4: 1 | setup. More", DOC);
-  expect([...picks.values()]).toEqual([{ order: [1, 0, 2], bold: ["It took"], point: false }, { order: [0, 1], bold: ["setup. More"], point: false }]);
+  expect([...picks.values()].filter((p) => p.bold.length)).toEqual([{ order: [1, 0, 2], bold: ["It took"], point: false }, { order: [0, 1], bold: ["setup. More"], point: false }]);
   for (const reply of ["", null, "sorry", "1:", "1: 0"]) expect(parsePicks(reply, DOC).size).toBe(0);
+});
+
+test("a pick never turns the doc's words into other markup", () => {
+  const drawn = (text: string, reply: string, level = 3) => fold(text, level, new Set(), parsePicks(reply, text)).text.replace(/ ?\[\u2060[^\]]*\]\([^)]*\)/g, "");
+  // A sentence that would open a block at the start of its paragraph: the first one stays.
+  for (const next of ["<!-- odd text.", "- not fixed.", "> 5 s is bad.", "# of errors rose.", "~~~ odd.", "[Docs]: https://e/x.", "1999. was the year."]) expect(drawn(`It broke. ${next}\n\nLast.`, "1: 2")).toBe("It broke.\n\nLast.");
+  // Two that weren't neighbours don't make an image together.
+  expect(drawn("Wow! 参照。[x](https://e/p.png)", "1: 1 3", 2)).toBe("Wow!\u2060[x](https://e/p.png)");
+  // A nested item isn't lifted out of its list.
+  expect(drawn("## H\n\n- a top item\n    - The point. More.", "2*: 1", 4)).toBe("## H\n\n- a top item");
+  // Nothing goes bold inside an address, a link, code or other emphasis.
+  for (const [text, phrase] of [["Read https://example.com/disk-full now.", "example"], ["See [x](https://e.org/Foo_(bar)/logs/y) today.", "logs"], ["See [a [b] c](http://e.org/old/logs) today.", "old"], ["Run ``a ` rm logs`` today.", "rm logs"], ["This is *very **big** news* today.", "big"], ["Catalogs grow.", "logs"]]) expect(drawn(text, `1: 1 | ${phrase}`)).toBe(text);
+  expect(drawn("磁盘已满。", "1: 1 | 磁盘")).toBe("**\u2060磁盘\u2060**已满。");
+  // Half a bold phrase copies without our marks, and a quote with nothing to cut keeps its line breaks.
+  expect([withoutFolds("The **\u2060d"), withoutFolds("full\u2060** now")]).toEqual(["The d", "full now"]);
+  expect(drawn("> one  \n> two\n\nA. B.", "1: 1")).toStartWith("> one  \n> two\n");
 });
 
 test("with any picks no level writes or loses a word", async () => {

@@ -86,7 +86,7 @@ export default class Doc extends View {
     // The zoom level Read draws at (fold.js), the blocks opened in it, and the last `fold` (null at Full). A new pane
     // starts at Full; the level holds for every doc this pane shows.
     this.level = 1; this.opened = new Set(); this.folded = null; this.levelOpen = false;
-    this.claude = false; this.choosing = null; // a fold keeps Claude's picks; the doc Claude is reading
+    this.claude = false; this.choosing = new Set(); // a fold keeps Claude's picks; the docs Claude is reading
     this.pinched = 0; // how far the fingers have moved since the last level a pinch changed
     this.handle = cx.focus_handle?.() ?? null; // Read's own: a level's click leaves the keys on the text
     this.top = null; // where Read is scrolled, as the view reports it
@@ -590,12 +590,12 @@ export default class Doc extends View {
   // kept until `again`. The doc can change meanwhile; a paragraph it no longer has is just not found.
   choose(claude, cx, again = false) {
     const key = this.docKey(), doc = this.unfolded;
-    const show = () => { this.opened = new Set(); this.selection = null; this.preview(this.previewed, cx); cx.notify(); };
+    const show = () => { this.preview(this.previewed, cx); cx.notify(); };
     if (!claude || (picked.has(key) && !again)) { if (this.claude !== claude) { this.claude = claude; show(); } return; }
-    if (this.choosing) return;
+    if (this.choosing.has(key)) return;
     const input = picksInput(doc);
     if (!input) { this.status = { level: "info", text: "This doc is too long for Claude's picks, or has nothing to choose from." }; cx.notify(); return; }
-    this.choosing = key; this.status = null; cx.notify();
+    this.choosing.add(key); this.status = null; cx.notify();
     cx.spawn(async (cx) => {
       let failed = null;
       try {
@@ -606,7 +606,7 @@ export default class Doc extends View {
           if (picked.size > PICKED_DOCS) picked.delete(picked.keys().next().value);
         } else failed = picks ? "its answer named no sentences" : clean(r.stderr || r.stdout || `exit ${r.code}`).slice(0, 160);
       } catch (e) { failed = clean(String(e?.message ?? e)).slice(0, 160); }
-      this.choosing = null;
+      this.choosing.delete(key);
       if (this.docKey() === key) {
         if (failed) this.status = { level: "error", text: `Claude didn't pick: ${failed}` };
         else { this.claude = true; if (this.previewed != null) show(); }
@@ -1361,9 +1361,9 @@ export default class Doc extends View {
     return h_flex().id("doc-fold").flex_none().flex_wrap().gap(4).items_center().text_size(TEXT.meta).text_color(t.dim)
       .child(div().min_w(0).truncate().child(`${LEVELS[level - 1]}: ${SAYS[level - 1]} · ${shown} of ${total} words · ${readingTime(shown)}`))
       .child(div().flex_1())
-      .when(Boolean(picks) && !this.choosing && this.uncovered, (el) => el.child(source("doc-picks-again", "Pick again", false, "The doc changed since Claude read it", (cx) => this.choose(true, cx, true))))
+      .when(Boolean(picks) && !this.choosing.has(key) && this.uncovered, (el) => el.child(source("doc-picks-again", "Pick again", false, "The doc changed since Claude read it", (cx) => this.choose(true, cx, true))))
       .child(source("doc-picks-first", "First ones", !picks, "Keep how each paragraph starts", (cx) => this.choose(false, cx)))
-      .child(this.choosing === key ? div().id("doc-picks-wait").flex_none().px(8).py(2).child("Claude is reading…")
+      .child(this.choosing.has(key) ? div().id("doc-picks-wait").flex_none().px(8).py(2).child("Claude is reading…")
         : source("doc-picks-claude", "Claude's picks", Boolean(picks), "Sends this doc to Claude, which picks the sentences", (cx) => this.choose(true, cx)));
   }
 

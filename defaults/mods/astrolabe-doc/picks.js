@@ -31,15 +31,18 @@ export function picksInput(markdown) {
 // or sentence of the doc is dropped, and so is a phrase the doc doesn't have.
 export function parsePicks(reply, markdown) {
   const list = paragraphs(markdown).filter((p) => p.sentences), picks = new Map();
-  for (const line of String(reply ?? "").split("\n")) {
-    const m = /^\s*\[?(\d{1,5})\]?(\*?)\s*:\s*([\d ,]{1,400})(?:\|(.*))?$/.exec(line), p = m && list[Number(m[1]) - 1];
-    if (!p) continue;
+  for (const line of String(reply ?? "").slice(0, 400000).split("\n")) {
+    const m = /^ {0,8}\[?(\d{1,5})\]?(\*?) ?: {0,8}(\d[\d ,]{0,400})(?:\|(.{0,1000}))?$/.exec(line.trimEnd()), p = m && list[Number(m[1]) - 1];
+    if (!p || picks.has(p.key)) continue;
     const order = [...new Set(m[3].split(/[ ,]+/).filter(Boolean).map((s) => Number(s) - 1))].filter((i) => i >= 0 && i < p.sentences.length);
     if (!order.length) continue;
-    for (let i = 0; i < p.sentences.length; i++) if (!order.includes(i)) order.push(i);
+    const named = new Set(order);
+    p.sentences.forEach((_s, i) => { if (!named.has(i)) order.push(i); });
     const bold = (m[4] ?? "").split("|").map((s) => s.trim().replace(/^["“*]+|["”*]+$/g, "")).filter((s) => s.length > 1 && s.length <= 80 && p.key.includes(s)).slice(0, 2);
     picks.set(p.key, { order, bold, point: m[2] === "*" });
   }
+  // A paragraph Claude passed over keeps its first sentences, and counts as read.
+  if (picks.size) for (const p of list) if (p.sentences.length > 1 && !picks.has(p.key)) picks.set(p.key, { order: p.sentences.map((_s, i) => i), bold: [], point: false });
   return picks;
 }
 
