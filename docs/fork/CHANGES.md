@@ -330,6 +330,13 @@ Changed 2026-12-11 (polish pass, item 8, mods part): `tokens.js` gains `quiet(di
 
 The session chat (polish pass, item 8, chat part): before its first row the Chat view shows the same pattern (`fork::tokens::quiet`, `astrolabe_session/view/quiet.rs`) in place of a blank pane over a raw relay line: "Connecting…", "Reconnecting…" (a retry with no error yet), "No messages yet", "The relay stopped" (its sessions ended; start a new Chat from the palette), "Can't reach the relay" with the client's reason, or "This chat stopped" with the error. The banner over the composer is left out while the Chat tab is empty, so the reason shows once; the Plan and Files tabs keep it. The mock's "Start relay" button is left out: a restarted relay can't bring back the ended session.
 
+## Shared marks (`FORK(astrolabe-parts)`)
+
+`parts.js` sits next to `tokens.js` in each `astrolabe-*` mod that draws a shared mark, a byte-for-byte copy of `astrolabe-agents/parts.js` (`scripts/fork/astrolabe-parts.test.ts`). It holds the status mark, the needs-you star and a project's hue. A theme opts in by naming `needs`, `needs_fill`, `needs_ink` and `hue1` to `hue3`; every other theme draws as before, and no mod may read a theme's name.
+
+- Sidebar (`astrolabe-agents`), with those colors: a project is its name in its hue, with no square; rows drop the program icon, and the row's tooltip names the program; needs you is a star, done a check, idle a small dot, and the working spinner takes the project's hue. A row's check box shows in the margin before it. The six project colors share three hues, in the order spaces take them; a hex color someone picked by hand keeps its square.
+- The sidebar's Needs you row (`astrolabe-asks`), with those colors: filled, with the star, while something waits.
+
 ## Spacing grid (`FORK(astrolabe-tokens)`)
 
 Changed 2026-12-11 (polish pass, item 7, first batch): `tokens.js` gains `SPACE`, a 4 px grid with 1 and 2 for hairlines (0, 1, 2, 4, 8, 12, 16, 24, 32, 48). Asks, Capture, the menu, the toast, the status line, the Timeline header, Trouble, the Work queue and the tab row snap their padding, margins and gaps onto it (3 and 5 to 4; 6, 7 and 9 to 8; 10 and 11 to 12; 14 and 18 to 16; 20 and 22 to 24). A pane toggle trades 1 px of side padding for 1 px of gap, so a labeled toggle and the label widths in `toggles.js` are unchanged; an icon-only toggle is 2 px narrower (`ICON_WIDTH` 30), and the active tab reserves 16 px for its slot padding. The menu is 2 px shorter and still fits its popup. A test fails those mods on an off-grid literal; Capture's 150 px drop below the window top is a named layout offset, not spacing. The sidebar, Needs you, Cost, Doc, Diff and the home page follow after the PRs in flight there, with row heights.
@@ -580,10 +587,10 @@ Added 2026-11-16 (Linear CAM-875). A layout without its own theme shows Artifice
 
 Added 2026-12-23. A second fork theme pair, `astrolabe-dark` and `astrolabe-light`, in the colors of the app icon. Artificer stays the default and is unchanged; a person picks the new pair in Settings or the palette, whose lists come from `themes()`.
 
-- `defaults/themes/astrolabe-{dark,light}.json` (fork-only files). Gold is only `accent` (needs you, now) and ANSI yellow; `working` is steel, `done` sage, `blocked` coral, and the focus `ring` a grey lilac.
+- `defaults/themes/astrolabe-{dark,light}.json` (fork-only files). Gold is only `accent`, the needs-you colors and ANSI yellow; `working` is steel, `done` sage, `blocked` coral, and the focus `ring` a grey lilac.
 - `src/settings.rs`: two `THEMES` entries and two `SHIPPED_THEMES` names (`FORK(astrolabe-theme)`). `defaults/AGENTS.md` names the pair.
 - `scripts/fork/theme-contrast.test.ts` holds both pairs to 4.5:1 for every text color on every surface (moved from `scripts/`, where no CI job ran it).
-- `needs`, `needs_fill`, `needs_ink` and `hue1` to `hue3` are extra names in the pair's `colors`: the needs-you mark, the needs-you row, and the project colors. A mod reads them from `theme()`, where any other theme leaves them unset, so a screen can follow a look without checking a theme's name. Nothing draws with them yet.
+- `needs`, `needs_fill`, `needs_ink` and `hue1` to `hue3` are extra names in the pair's `colors`: the needs-you mark, the needs-you row, and the project colors. A mod reads them from `theme()`, where any other theme leaves them unset, so a screen can follow a look without checking a theme's name. `parts.js` draws with them.
 - Changing a color later: an installed theme file is only rewritten when it equals a known earlier text, so add the old text to `PREVIOUS` in `src/settings/fork_artificer.rs` in the same change.
 - `scripts/fork/ui-smoke` shoots the busy window in each half (`astrolabe-dark`, `astrolabe-light`), then goes back to Artificer.
 
