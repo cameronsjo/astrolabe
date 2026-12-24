@@ -2405,11 +2405,11 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     // double-quoted literal or button()'s parameter, never a template.
     // "astrolabe.trouble" is a shared-state key trouble.js reads, not a command.
     // FORK(astrolabe-head, astrolabe-session): fork.js's Take over turns a browser's agent access off, and flipButton runs session.flip when astrolabe.session is set.
-    const commandOk = (c: string) => COMMANDS.includes(c) || (f === "fork.js" && (c === "space.colors" || c === "browser.agent_access" || c === "session.flip" || c === "astrolabe.session")) || (f === "context.js" && c === "astrolabe-cost.open") || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c)));
+    const commandOk = (c: string) => COMMANDS.includes(c) || (f === "fork.js" && (c === "space.colors" || c === "browser.agent_access" || c === "session.flip" || c === "astrolabe.session" || c === "astrolabe.steps")) || (f === "context.js" && c === "astrolabe-cost.open") || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c)));
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${commandOk(c) ? c : "<not allowed>"}`);
     for (const [, arg] of src.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(`${f}: ${arg.startsWith('"') || arg === "command" || (f === "trouble.js" && TEMPLATES.includes(arg)) ? "ok" : arg}`).toBe(`${f}: ok`);
     // FORK(astrolabe-parts): fork.js reads one shared value, the project colors; tokens.js, Reduce motion.
-    if (f === "fork.js") expect([...src.matchAll(/\bshared\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['"space.colors"']);
+    if (f === "fork.js") expect([...src.matchAll(/\bshared\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['"space.colors"', '"astrolabe.steps"']); // FORK(astrolabe-steps)
     if (f !== "trouble.js") expect(src).not.toContain("astrolabe-trouble.");
     // The only overlay is the move dialog.
     const overlays = [...src.matchAll(/\bopenOverlay\(([^)]*)/g)].map((m) => m[1]);
@@ -3406,6 +3406,17 @@ test("astrolabe-agents: a theme with the look's colors changes how rows draw, no
   // Rows with no program icon name the programs in their tooltips: a tab's, and a helper's.
   expect(at("grp-tA").tooltip).toBe("Fix login · Claude Code · Codex");
   expect(picking.filter((n: any) => n.id.startsWith("sub-")).map((n: any) => [n.id, n.tooltip])).toEqual([["sub-h1", "Claude Code"]]);
+  // FORK(astrolabe-steps): a planned agent's row has its step line; without the look it never does,
+  // and a row that says why it waits keeps the room for its name unless the sidebar is wide.
+  const plan = [{ name: "Find", state: "done" }, { name: "Fix it", state: "now" }, { name: "Test", state: "todo" }];
+  const lineOf = async (opts: object, id: string) => {
+    const scene = await treeScene({ folded: [], ...opts });
+    scene.written["astrolabe.steps"] = { c1: plan, o1: plan };
+    return nodesOf(scene.redraw().nodes.find((n: any) => n.id === id)).map((n) => n.tooltip).find((tip) => /steps done/.test(tip ?? ""));
+  };
+  expect(await lineOf({ theme }, "ag-c1")).toBe("1 of 3 steps done · On: Fix it");
+  expect(await lineOf({}, "ag-c1")).toBeUndefined();
+  expect([await lineOf({ theme }, "ag-o1"), await lineOf({ theme, width: 340 }, "ag-o1")]).toEqual([undefined, "1 of 3 steps done · On: Fix it"]);
   const folded = await treeScene({ theme });
   expect(nodesOf(folded.nodes.find((n) => n.id === "folded-needs-s2")).some((n) => n.svg?.endsWith("star.svg"))).toBe(true);
   // The rail draws too, with its star.
@@ -4578,7 +4589,7 @@ test("astrolabe-agents main.js: Quit to update runs app.update, What's new runs 
 test("astrolabe-agents: each file uses only its allowed imports, commands and shared keys", async () => {
   const { readdir } = await import("node:fs/promises");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
-  expect((await readdir(dir)).sort()).toEqual(["fork.js", "main.js", "mod.json", "parts.js", "star.svg", "tokens.js", "tree.js", "trouble.js", "update.js"]);
+  expect((await readdir(dir)).sort()).toEqual(["fork.js", "main.js", "mod.json", "parts.js", "star.svg", "steps.js", "tokens.js", "tree.js", "trouble.js", "update.js"]);
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const read = async (f: string) => code(await readFile(new URL(f, dir), "utf8"));
   const [main, tree, fork, trouble, update] = await Promise.all(["main.js", "tree.js", "fork.js", "trouble.js", "update.js"].map(read));
@@ -4599,7 +4610,12 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(imports(update).map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "./tokens.js"]);
   // main.js: these sources, and from herdr only these names.
   const sources = imports(main).map((i) => i.match(/"([^"]+)";$/)?.[1]);
-  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js", "./tokens.js", "./parts.js", "./update.js"]);
+  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js", "./tokens.js", "./parts.js", "./update.js", "./steps.js"]);
+  // FORK(astrolabe-steps): steps.js only reads files: `fs`, and only to list and read.
+  const steps = await read("steps.js");
+  expect(imports(steps)).toEqual(['import * as fs from "fs/promises";']);
+  expect([...new Set([...steps.matchAll(/\bio\.(\w+)/g)].map((m) => m[1]))].sort()).toEqual(["readFile", "readdir"]);
+  expect(steps.match(/\bfs\.\w+/)).toBeNull();
   // keys: the search field's hint reads the palette's binding (CAM-2608).
   expect(herdrNames(main).sort()).toEqual(["agents", "focused", "home", "keys", "layout", "layoutOptions", "machines", "nextCommand", "openOverlay", "panes", "run", "setAgentOrder", "setShared", "shared", "spaces", "terminals", "theme", "window"].sort());
   // Every command-shaped string in main.js and tree.js is a command or key it may name.
@@ -4626,7 +4642,7 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect([...tree.matchAll(/command: "mod\.open", args: (\{[^}]*\})/g)].map((m) => m[1])).toEqual(['{ name: "parked" }']);
   // Shared keys written: the space colors, the rail flag, this layout's sidebar width, the
   // cleared update line and the picked rows (PICKS_KEY, FORK(tab-batch)).
-  expect([...main.matchAll(/\bsetShared\(\s*([^,]+),/g)].map((m) => m[1].trim()).sort()).toEqual(['"fork.updated"', '"sidebar.collapsed"', '"space.colors"', "PICKS_KEY", "key"]);
+  expect([...main.matchAll(/\bsetShared\(\s*([^,]+),/g)].map((m) => m[1].trim()).sort()).toEqual(['"fork.updated"', '"sidebar.collapsed"', '"space.colors"', "PICKS_KEY", "STEPS_KEY", "key"]);
   expect(main).toContain('const widthKey = () => JSON.stringify(["sidebar.width", shared("layout")]);');
   // The overlays: the picked tabs' menu (FORK(tab-batch)), sheet-side's space menu, the layout's pane menu, and astrolabe-projects' remove menu on a spaceless project's right-click (CAM-2610, herdr-app#235).
   expect([...main.matchAll(/\bopenOverlay\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['{ mod: "astrolabe-tab-batch", kind: "popup", width: 280, height: BATCH_MENU_H, props: { part: "menu", tabs: batch, pane, name } }', '{ kind: "popup", ...paneMenu(a', '{ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }', '{ mod: "astrolabe-projects", kind: "popup", width: 200, height: 84, props: { part: "project-menu", name: q.name } }']);
@@ -4907,8 +4923,8 @@ async function loadSheetPaneFork(shown: unknown, host: { terminals?: () => unkno
     return proxy;
   };
   return new Function("div", "svg", "h_flex", "props", "run", "openOverlay", "layout", "terminals", "spaces", "browsers", "BrowserBar", "shared",
-    `${source}; return { netLabel, showsNet, netPill, stillMarks, workingMark, sessionName, hoverButtons, takeOver, lookDraws, headMark, flipButton };`)(el, el, el, () => null, host.run ?? (() => {}), () => {}, () => shown,
-    host.terminals ?? (() => []), host.spaces ?? (() => []), host.browsers ?? (() => []), class {}, () => null);
+    `${source}; return { netLabel, showsNet, netPill, stillMarks, workingMark, sessionName, hoverButtons, takeOver, lookDraws, headMark, headSteps, flipButton };`)(el, el, el, () => null, host.run ?? (() => {}), () => {}, () => shown,
+    host.terminals ?? (() => []), host.spaces ?? (() => []), host.browsers ?? (() => []), class {}, host.shared ?? (() => null));
 }
 
 test("sheet-pane: an agent pane on the astrolabe layout gets a network pill that never reads unknown as Off", async () => {
@@ -6004,7 +6020,8 @@ test("sheet-pane: a working agent's mark is a still dot on the astrolabe layout 
 test("sheet-pane: the look's header fills Needs you, words the Chat link and colors working by project; other themes and painted programs keep upstream's marks", async () => {
   const theme = JSON.parse(await readFile(new URL("../defaults/themes/astrolabe-dark.json", import.meta.url), "utf8")).colors;
   const plain = JSON.parse(await readFile(new URL("../defaults/themes/artificer-dark.json", import.meta.url), "utf8")).colors;
-  const { headMark, lookDraws, flipButton } = await loadSheetPaneFork({ terminal_menu: "astrolabe-menu" }, { spaces: () => [{ id: "s1", tabs: [{ id: "c1" }] }] });
+  const steps = { t1: [{ name: "Find", state: "done" }, { name: "Fix it", state: "now" }] };
+  const { headMark, headSteps, lookDraws, flipButton } = await loadSheetPaneFork({ terminal_menu: "astrolabe-menu" }, { spaces: () => [{ id: "s1", tabs: [{ id: "c1" }] }], shared: (k: string) => (k === "astrolabe.steps" ? steps : null) });
   const pane = (status: string, extra = {}) => ({ pane: "p1", terminal: "t1", tab: "c1", status, ...extra });
   const [needs] = headMark(theme, pane("blocked"));
   expect(needs.calls).toContainEqual(["bg", theme.needs_fill]);
@@ -6013,6 +6030,14 @@ test("sheet-pane: the look's header fills Needs you, words the Chat link and col
   expect(working.calls).toContainEqual(["bg", theme.hue1]);
   expect(headMark(theme, pane("done")).length).toBe(1);
   expect(headMark(theme, pane("idle"))).toEqual([]);
+  // FORK(astrolabe-steps): the agent's step line, only with the look and only for a terminal with steps.
+  expect(headSteps(theme, pane("working"))[0].calls).toContainEqual(["tooltip", "1 of 2 steps done · On: Fix it"]);
+  for (const [t, p] of [[plain, pane("working")], [theme, pane("working", { terminal: "t2" })], [theme, pane("working", { terminal: null })], [theme, pane("working", { program_background: "#000000" })]] as const) {
+    expect(headSteps(t, p)).toEqual([]);
+  }
+  // Another layout has no sidebar to keep the list fresh.
+  const main = await loadSheetPaneFork({}, { spaces: () => [], shared: () => steps });
+  expect(main.headSteps(theme, pane("working"))).toEqual([]);
   // Upstream's own marks draw for any other theme, and on a program's own background.
   for (const [t, p] of [[plain, pane("blocked")], [theme, pane("blocked", { program_background: "#000000" })]] as const) {
     expect([lookDraws(t, p), headMark(t, p)]).toEqual([false, []]);

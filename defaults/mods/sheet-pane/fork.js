@@ -11,6 +11,7 @@
 //   hoverButtons()             FORK(astrolabe-head): false on the astrolabe layout (no hover buttons there)
 //   lookDraws(t, p)            FORK(astrolabe-parts): the theme names the look's colors, so headMark draws the status
 //   headMark(t, p)             FORK(astrolabe-parts): that status, from the shared parts (a list of zero or one)
+//   headSteps(t, p)            FORK(astrolabe-steps): the agent's step line (a list of zero or one)
 //   takeOver(t, p)             FORK(astrolabe-head): a browser pane's Take over (a list of zero or one)
 // Icons stay in mods/pane/, where the bar and the old pane header have always loaded them.
 
@@ -18,7 +19,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { props, run, openOverlay, layout, terminals, spaces, browsers, shared } from "herdr";
 import BrowserBar from "./browser.js";
-import { look, needsPill, spaceHue, statusMark } from "./parts.js";
+import { look, needsPill, spaceHue, statusMark, stepLine } from "./parts.js";
 
 // A browser pane has no terminal. A mod pane has none either; it never shows the bar.
 export function browserBar(p, cx) {
@@ -131,8 +132,23 @@ export function headMark(t, p) {
   if (p.status === "blocked") return [needsPill(t)];
   if (p.status === "done") return [statusMark(t, { status: "done" })];
   if (p.status !== "working") return [];
+  return [workingMark({ ...t, working: paneHue(t, p) ?? t.working })];
+}
+
+// The hue of the project a pane's tab is in.
+function paneHue(t, p) {
   const space = (spaces() ?? []).find((sp) => (sp?.tabs ?? []).some((tab) => tab?.id === p.tab));
-  return [workingMark({ ...t, working: spaceHue(t, space?.id, shared("space.colors")) ?? t.working })];
+  return spaceHue(t, space?.id, shared("space.colors"));
+}
+
+// FORK(astrolabe-steps): the steps the pane's agent planned, which astrolabe-agents reads into
+// shared "astrolabe.steps" (its steps.js). Only on the layout with that sidebar: elsewhere nothing
+// keeps the list fresh. It shares the free room with the folder, three parts to one up to its own
+// width, so neither pushes the other out.
+export function headSteps(t, p) {
+  if (!p?.terminal || !stillMarks() || !lookDraws(t, p)) return [];
+  const line = stepLine(t, shared("astrolabe.steps")?.[p.terminal], { hue: p.status === "idle" ? null : paneHue(t, p), waiting: p.status === "blocked", words: true });
+  return line ? [line.id(`ph-steps-${p.pane}`).flex_grow(3).flex_basis(0).overflow_hidden()] : [];
 }
 
 // FORK(astrolabe-head): the pane header as the design draws it (CAM-2609), astrolabe layout only.

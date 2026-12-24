@@ -13,6 +13,8 @@ import { TEXT, RADIUS } from "./tokens.js";
 const STAR = "mods/astrolabe-agents/star.svg";
 // The width of a mark, and of its column.
 const MARK = 14;
+// The most steps a step line draws a dot for; a longer list is a plain line.
+const STEP_DOTS = 7;
 // The project colors in the order spaces take them (tree.js PALETTE), so the first three projects
 // get three different hues.
 const PROJECT_TOKENS = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
@@ -81,4 +83,42 @@ export function statusMark(t, a, { compact = false, rail = false, hue = null, br
   // Idle: a ring; done: a dot; anything else keeps the column.
   if (a.status === "idle") return div().size(7).mx(4).flex_none().rounded(RADIUS.pill).border(1.5).border_color(t.idle ?? t.dim);
   return div().size(7).mx(4).flex_none().rounded(RADIUS.pill).bg(a.status === "done" ? t.done ?? t.dim : t.dim + "00");
+}
+
+// An agent's planned steps as a line: a dot per step, filled up to the one it is on. Null when the
+// theme doesn't name the look, or with fewer than two steps.
+//   steps: [{ name, state }], state "done", "now" or "todo". hue: the project's; null draws it quiet.
+//   waiting: the agent needs you, so the step it is on takes the star. words: the step's name after
+//   the line, for a place with room (a pane header); without it the line is small.
+export function stepLine(t, steps, { hue = null, waiting = false, words = false } = {}) {
+  const own = look(t);
+  if (!own || !Array.isArray(steps) || steps.length < 2) return null;
+  const quiet = t.dim + "80"; // faint, so the steps done stand out
+  const color = hue ?? t.muted ?? t.dim;
+  const done = steps.filter((s) => s.state === "done").length;
+  // Steps can finish out of order: the line is how many are done, not which.
+  const now = steps.find((s) => s.state === "now") ?? steps.find((s) => s.state === "todo") ?? null;
+  const dot = words ? 6 : 4;
+  const tall = words ? 12 : 8;
+  const each = steps.length <= STEP_DOTS;
+  const width = words ? Math.min(20 * (steps.length - 1), 120) + dot : 40;
+  // Where step i's dot starts.
+  const at = (i) => Math.round((i * (width - dot)) / (steps.length - 1));
+  const place = (el, x, size) => el.absolute().left(x - (size - dot) / 2).top((tall - size) / 2);
+  const spot = Math.min(done, steps.length - 1);
+  const dots = each ? steps.map((_s, i) => i) : [];
+  const line = div().relative().w(width).h(tall).flex_none()
+    .child(div().absolute().left(0).top(tall / 2 - 1).w(width).h(1).bg(t.dim + "4d"))
+    .when(spot > 0, (el) => el.child(div().absolute().left(0).top(tall / 2 - 1).w(at(spot) + dot / 2).h(2).bg(color)))
+    .children(dots.filter((i) => i !== done || !now).map((i) => place(div().size(dot).rounded(RADIUS.pill).bg(i < done ? color : quiet), at(i), dot)))
+    .when(Boolean(now), (el) => el.child(waiting && words
+      ? place(star(own.needs, 12), at(spot), 12)
+      : place(div().size(dot + 2).rounded(RADIUS.pill).border(words ? 2 : 1).border_color(color).bg(t.background), at(spot), dot + 2)));
+  const tip = [`${done} of ${steps.length} steps done`, now && `${now.state === "now" ? "On" : "Next"}: ${now.name}`].filter(Boolean).join(" · ");
+  const label = now ? now.name : "All done";
+  // In a header the box may grow to the line, its name (7 px a letter, a little over) and the 4 px at
+  // each end that keep the star, wider than a dot, from being cut.
+  return div().flex().items_center().gap(8).min_w(0).tooltip(tip).child(line)
+    .when(words, (el) => el.px(4).max_w(width + 16 + Math.min(180, label.length * 7))
+      .child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(waiting ? own.needs : t.muted).child(label)));
 }

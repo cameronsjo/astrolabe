@@ -340,6 +340,15 @@ The session chat (polish pass, item 8, chat part): before its first row the Chat
 - The Astrolabe layout outlines the focused pane in `focus_outline` (`src/settings/fork_look.rs`, one marked call in `src/settings.rs`): the theme's `accent`, as before, or its `ring` when the theme names `needs`, so gold stays for what needs you. A theme or a setting can name `focus_outline` itself.
 - The sidebar's Needs you row (`astrolabe-asks`), with those colors: filled, with the star, while something waits.
 
+### Step lines (`FORK(astrolabe-steps)`)
+
+With those colors, an agent that planned its work shows a step line: small dots in its sidebar row, and in its pane header a line with the name of the step it is on. `astrolabe-agents/steps.js` reads the list Claude Code keeps at `<config>/tasks/<session>/<n>.json`, found through the terminal's `transcript_path` label, every 4 s for agents that are working or waiting and twice after any other status change, and shares it as `astrolabe.steps`. `sheet-pane` reads that through one marked seam in `main.js`. `parts.js` `stepLine` draws both. It only reads; with any other theme nothing is read or drawn.
+
+- The header's line shows only on the Astrolabe layout, whose sidebar keeps the list fresh.
+- No line: an agent on another machine, another program's agent, a list of fewer than two steps, or a session started with `CLAUDE_CODE_TASK_LIST_ID`.
+- Claude Code gives newer models no task list unless `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` is set where it starts ([docs](https://code.claude.com/docs/en/tools-reference#task-tool-availability)), so their agents have no line without it. The app doesn't set it.
+- A row that says why it waits ("Approval") leaves the line out in a sidebar under 320 px, so its name keeps the room.
+
 ## Spacing grid (`FORK(astrolabe-tokens)`)
 
 Changed 2026-12-11 (polish pass, item 7, first batch): `tokens.js` gains `SPACE`, a 4 px grid with 1 and 2 for hairlines (0, 1, 2, 4, 8, 12, 16, 24, 32, 48). Asks, Capture, the menu, the toast, the status line, the Timeline header, Trouble, the Work queue and the tab row snap their padding, margins and gaps onto it (3 and 5 to 4; 6, 7 and 9 to 8; 10 and 11 to 12; 14 and 18 to 16; 20 and 22 to 24). A pane toggle trades 1 px of side padding for 1 px of gap, so a labeled toggle and the label widths in `toggles.js` are unchanged; an icon-only toggle is 2 px narrower (`ICON_WIDTH` 30), and the active tab reserves 16 px for its slot padding. The menu is 2 px shorter and still fits its popup. A test fails those mods on an off-grid literal; Capture's 150 px drop below the window top is a named layout offset, not spacing. The sidebar, Needs you, Cost, Doc, Diff and the home page follow after the PRs in flight there, with row heights.
