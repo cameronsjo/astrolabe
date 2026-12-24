@@ -9,15 +9,39 @@ export const KINDS = Object.freeze([
   ["adverb", "Adverbs", "#c39dff", "#764eaf"], ["conjunction", "Conjunctions", "#56d089", "#007f3e"],
 ]);
 
-// One choice for every Doc pane, kept by the app as a shared value: { words, kinds, stock, code },
-// where `words` is whether words are colored, `kinds` which of them and `stock` whether stock
+// The sizes the text can be read at (px). BODY is the app's body size, where it starts.
+export const BODY = 13;
+export const SIZES = Object.freeze([11, 12, 13, 14, 15, 16, 18, 20, 22]);
+
+// One choice for every Doc pane, kept by the app as a shared value: { size, words, kinds, stock, code },
+// where `size` is the body text's, `words` is whether words are colored, `kinds` which of them and `stock` whether stock
 // phrases (phrases.js) are underlined. Anything missing or odd takes its
 // default.
 export const LOOK_KEY = "astrolabe.doc.look";
 export function lookOf(value) {
   const v = value && typeof value === "object" ? value : {};
   const kinds = KINDS.map(([kind]) => kind);
-  return { words: v.words === true, kinds: Array.isArray(v.kinds) ? kinds.filter((kind) => v.kinds.includes(kind)) : kinds, stock: v.stock === true, code: v.code !== false };
+  return { size: SIZES.includes(v.size) ? v.size : BODY, words: v.words === true, kinds: Array.isArray(v.kinds) ? kinds.filter((kind) => v.kinds.includes(kind)) : kinds, stock: v.stock === true, code: v.code !== false };
+}
+
+// The look one size up (`by` 1) or down (-1), or null at the end of the sizes.
+export function stepSize(look, by) {
+  const size = SIZES[SIZES.indexOf(look.size) + by];
+  return size === undefined ? null : { ...look, size };
+}
+
+// The size keys, as nextCommand() hands them over: the look to change to, or null for no change.
+export function sizeCommand(look, command) {
+  if (command === "bigger-text") return stepSize(look, 1);
+  if (command === "smaller-text") return stepSize(look, -1);
+  return command === "reset-text-size" && look.size !== BODY ? { ...look, size: BODY } : null;
+}
+
+// Every Doc pane on screen hears one press of a size key, and they share one size. The first to
+// act signs it under STEP_KEY as { by, at }; the others see the signature and leave the press alone.
+export const STEP_KEY = "astrolabe.doc.stepped";
+export function answered(step, me, now) {
+  return Boolean(step) && step.by !== me && Math.abs(now - step.at) < 100;
 }
 
 // A press on a kind's row. With words off it turns them on for that kind alone; the last kind

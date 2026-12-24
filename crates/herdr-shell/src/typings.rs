@@ -2562,6 +2562,13 @@ const BASE: &str = r#"  /** A row. */
      */
     mark_phrases(phrases: string, color: Color): this;
     /**
+     * FORK(textview-style): sets one property of one part of the text. The body
+     * takes its size, font and line height from the element around the view, and
+     * headings, lists and tables follow it; fenced code stays at the theme's
+     * mono size unless given one here, in pixels from 6 to 96.
+     */
+    text_part(part: "code", property: "size", value: number): this;
+    /**
      * FORK(textview-scroll): called with where a `scrollable(true)` view is
      * scrolled after its first layout and whenever that changes. Markdown
      * only.

@@ -45,7 +45,7 @@ Several panes read terminal labels that your Claude Code status line sets with `
 
 | Label | Claude Code status-line field | Used by |
 |---|---|---|
-| `transcript_path` | `transcript_path` | Timeline, Doc journal |
+| `transcript_path` | `transcript_path` | Timeline, Doc journal, step lines (Astrolabe themes) |
 | `context_pct` | `context_window.used_percentage` | Cost, pane header |
 | `cost_usd` | `cost.total_cost_usd` | Cost |
 | `limit_pct` | `rate_limits.five_hour.used_percentage` | Cost |

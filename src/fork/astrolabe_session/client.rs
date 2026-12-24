@@ -5,6 +5,8 @@
 //! never `$HOME`. Uses `async_channel` to bridge background I/O into the GPUI
 //! foreground event loop.
 
+#[cfg(unix)]
+use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(unix)]
 use std::sync::{Condvar, Mutex, atomic::{AtomicU64, Ordering}};
@@ -33,6 +35,38 @@ struct StreamSlot {
     /// Bumped by every Stop or cancel-queued Interrupt; a `Send` from an
     /// older epoch is dropped, not written.
     offline_epoch: u64,
+    /// The current epoch's `Send`s the writer has not finished with, by
+    /// `client_id`, so one can be withdrawn on its own.
+    sends: HashMap<String, SendState>,
+}
+
+/// Where a tracked `Send` is on its way to the socket.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SendState {
+    /// Not written. `offline`: it counts toward `MAX_OFFLINE_SENDS`.
+    Waiting { offline: bool },
+    /// Being written, so the relay may already have it.
+    /// `withdraw`: the user asked for it back meanwhile, so a failed write is not retried.
+    Writing { withdraw: bool },
+    /// Withdrawn by the user: dropped, not written.
+    Withdrawn,
+}
+
+#[cfg(unix)]
+impl StreamSlot {
+    fn is_withdrawn(&self, client_id: Option<&str>) -> bool {
+        client_id.is_some_and(|id| self.sends.get(id) == Some(&SendState::Withdrawn))
+    }
+}
+
+/// The `client_id` of a `Send`.
+#[cfg(unix)]
+fn send_id(req: &SessionSocketRequest) -> Option<&str> {
+    match req {
+        SessionSocketRequest::Send { client_id, .. } => client_id.as_deref(),
+        _ => None,
+    }
 }
 
 /// Most user messages kept while disconnected; later ones are dropped.
@@ -94,7 +128,7 @@ impl SessionClient {
         let (cmd_tx, cmd_rx) = async_channel::bounded::<Outgoing>(128);
         let (ev_tx, ev_rx) = async_channel::bounded::<ClientEvent>(2048);
         let stream_state = Arc::new((
-            Mutex::new(StreamSlot { stream: None, generation: 0, shutdown: false, offline_sends: 0, offline_epoch: 0 }),
+            Mutex::new(StreamSlot { stream: None, generation: 0, shutdown: false, offline_sends: 0, offline_epoch: 0, sends: HashMap::new() }),
             Condvar::new(),
         ));
 
@@ -154,6 +188,7 @@ impl SessionClient {
         ) {
             guard.offline_epoch = guard.offline_epoch.wrapping_add(1);
             guard.offline_sends = 0;
+            guard.sends.clear();
             // Wake a writer parked on a now-discarded message so it drains it.
             self.stream_state.1.notify_all();
         }
@@ -165,11 +200,50 @@ impl SessionClient {
             return false;
         };
         let epoch = guard.offline_epoch;
+        let id = send_id(&req).map(str::to_owned);
         let queued = self.cmd_tx.try_send(Outgoing { req, made_on, epoch }).is_ok();
-        if queued && made_on.is_none() {
-            guard.offline_sends += 1;
+        if queued {
+            let offline = made_on.is_none();
+            if offline {
+                guard.offline_sends += 1;
+            }
+            if let Some(id) = id {
+                guard.sends.insert(id, SendState::Waiting { offline });
+            }
         }
         queued
+    }
+
+    /// Withdraws one `Send` by `client_id`, leaving every other message and the
+    /// running turn alone. `false` when it is too late: it was written, or is
+    /// being written, so the relay may have it. One being written is still
+    /// dropped if that write fails.
+    #[cfg(unix)]
+    pub fn withdraw(&self, client_id: &str) -> bool {
+        let mut guard = self.stream_state.0.lock().unwrap_or_else(|e| e.into_inner());
+        let offline = match guard.sends.get_mut(client_id) {
+            Some(state @ SendState::Waiting { .. }) => {
+                let was = std::mem::replace(state, SendState::Withdrawn);
+                was == SendState::Waiting { offline: true }
+            }
+            Some(SendState::Writing { withdraw }) => {
+                *withdraw = true;
+                return false;
+            }
+            Some(SendState::Withdrawn) | None => return false,
+        };
+        if offline {
+            guard.offline_sends = guard.offline_sends.saturating_sub(1);
+        }
+        // Wake a writer parked on this message so it drains it.
+        self.stream_state.1.notify_all();
+        true
+    }
+
+    /// Withdraws one `Send` (no transport off unix, so none was ever written).
+    #[cfg(not(unix))]
+    pub fn withdraw(&self, _client_id: &str) -> bool {
+        true
     }
 
     /// Enqueues a `SessionSocketRequest` (no transport off unix).
@@ -260,7 +334,8 @@ fn signal_shutdown(stream_state: &Arc<(Mutex<StreamSlot>, Condvar)>) {
 /// for the next connection. Any other request is written only on the
 /// connection it was made on: one queued behind a waiting `Send`, or made just
 /// before the socket died, is dropped so a stale click never fires later. A
-/// `Send` from before a later Stop or cancel-queued Interrupt is dropped too.
+/// `Send` from before a later Stop or cancel-queued Interrupt is dropped too, and
+/// so is one the user withdrew.
 #[cfg(unix)]
 fn run_writer_loop(
     cmd_rx: async_channel::Receiver<Outgoing>,
@@ -269,14 +344,19 @@ fn run_writer_loop(
 ) {
     while let Ok(Outgoing { req, made_on, epoch }) = cmd_rx.recv_blocking() {
         let running = write_one(&req, made_on, epoch, &ev_tx, &stream_state);
-        if made_on.is_none() {
+        if !running {
+            // Shut down: what is left was never sent, so it can still be withdrawn.
+            return;
+        }
+        if matches!(req, SessionSocketRequest::Send { .. }) {
             let mut guard = stream_state.0.lock().unwrap_or_else(|e| e.into_inner());
             if guard.offline_epoch == epoch {
-                guard.offline_sends = guard.offline_sends.saturating_sub(1);
+                let ended = send_id(&req).and_then(|id| guard.sends.remove(id));
+                // `withdraw` already took a withdrawn message off the count.
+                if made_on.is_none() && ended != Some(SendState::Withdrawn) {
+                    guard.offline_sends = guard.offline_sends.saturating_sub(1);
+                }
             }
-        }
-        if !running {
-            return;
         }
     }
 }
@@ -294,6 +374,7 @@ fn write_one(
     use std::io::Write;
 
     let wait_for_reconnect = matches!(req, SessionSocketRequest::Send { .. });
+    let client_id = send_id(req);
     let is_stop = matches!(req, SessionSocketRequest::Stop { .. });
     let notify_stop_dropped = || {
         if is_stop {
@@ -311,9 +392,9 @@ fn write_one(
         let (mut wstream, generation) = {
             let (lock, cvar) = &**stream_state;
             let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            let guard = if wait_for_reconnect {
+            let mut guard = if wait_for_reconnect {
                 cvar.wait_while(guard, |s| {
-                    s.stream.is_none() && !s.shutdown && s.offline_epoch == epoch
+                    s.stream.is_none() && !s.shutdown && s.offline_epoch == epoch && !s.is_withdrawn(client_id)
                 })
                     .unwrap_or_else(|e| e.into_inner())
             } else {
@@ -331,8 +412,17 @@ fn write_one(
             if wait_for_reconnect && epoch != guard.offline_epoch {
                 return true;
             }
+            if guard.is_withdrawn(client_id) {
+                return true;
+            }
             match guard.stream.as_ref().and_then(|s| s.try_clone().ok()) {
-                Some(s) => (s, guard.generation),
+                Some(s) => {
+                    // From here a withdrawal comes too late.
+                    if let Some(state) = client_id.and_then(|id| guard.sends.get_mut(id)) {
+                        *state = SendState::Writing { withdraw: false };
+                    }
+                    (s, guard.generation)
+                }
                 None => {
                     notify_stop_dropped();
                     return true; // disconnected non-Send request: drop it
@@ -348,6 +438,15 @@ fn write_one(
         // `Send`, wait for the reader thread to reconnect before retrying.
         let (lock, cvar) = &**stream_state;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        // It never arrived: it waits again, or is dropped if it was withdrawn meanwhile.
+        let offline = made_on.is_none();
+        if let Some(state) = client_id.and_then(|id| guard.sends.get_mut(id)) {
+            let withdrawn = *state == SendState::Writing { withdraw: true };
+            *state = if withdrawn { SendState::Withdrawn } else { SendState::Waiting { offline } };
+            if withdrawn && offline {
+                guard.offline_sends = guard.offline_sends.saturating_sub(1);
+            }
+        }
         if guard.shutdown {
             return false;
         }
@@ -1022,6 +1121,165 @@ mod tests {
         assert!(received.iter().all(|l| !l.contains("before-stop") && !l.contains("after-cancel")), "got {received:?}");
     }
 
+    fn send_with_id(id: &str, text: &str) -> SessionSocketRequest {
+        SessionSocketRequest::Send {
+            session_id: "s-off".into(),
+            text: text.into(),
+            behavior: Some("steer".into()),
+            client_id: Some(id.into()),
+        }
+    }
+
+    #[test]
+    fn withdraw_drops_only_the_selected_waiting_message() {
+        let received = lines_after_offline("withdraw", |client| {
+            for id in ["c1", "c2", "c3"] {
+                assert!(client.send(send_with_id(id, &format!("text-{id}"))));
+            }
+            // The middle one, then the one the writer is parked on.
+            assert!(client.withdraw("c2"));
+            assert!(client.withdraw("c1"));
+            assert!(!client.withdraw("c2"), "a message is withdrawn once");
+            assert!(!client.withdraw("unknown"));
+        });
+        assert_eq!(received.len(), 1, "got {received:?}");
+        assert!(received[0].contains("text-c3"), "got {received:?}");
+    }
+
+    /// The tray's ✕ (herdr-app#219): the row and the message go, the others stay queued
+    /// and are still delivered, and the agent is not interrupted.
+    #[test]
+    fn withdrawing_a_tray_row_keeps_the_other_rows_and_messages() {
+        let mut store = super::super::store::ThreadStore::new("s-off");
+        let received = lines_after_offline("withdrawrow", |client| {
+            for id in ["c1", "c2", "c3"] {
+                assert!(client.send(send_with_id(id, &format!("text-{id}"))));
+                store.record_local_send(id.into(), format!("text-{id}"), Some("steer".into()));
+            }
+            super::super::view::withdraw_one(client, &mut store, "c2");
+        });
+        let rows: Vec<_> = store.queued_messages.iter().map(|q| q.client_id.as_str()).collect();
+        assert_eq!(rows, ["c1", "c3"]);
+        assert!(store.blocks.is_empty(), "an unsent message leaves no notice");
+        assert_eq!(received.len(), 2, "got {received:?}");
+        assert!(received[0].contains("text-c1") && received[1].contains("text-c3"), "got {received:?}");
+    }
+
+    #[test]
+    fn a_withdrawn_message_frees_its_offline_place_once() {
+        let received = lines_after_offline("withdrawcap", |client| {
+            for i in 0..MAX_OFFLINE_SENDS {
+                assert!(client.send(send_with_id(&format!("c{i}"), &format!("msg-{i}"))));
+            }
+            assert!(!client.send(send_with_id("over", "over")), "the cap is reached");
+            assert!(client.withdraw("c0"));
+            // The writer drains the withdrawn message; that must not free a second place.
+            let drained = |client: &SessionClient| {
+                !client.stream_state.0.lock().unwrap().sends.contains_key("c0")
+            };
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !drained(client) {
+                assert!(std::time::Instant::now() < deadline, "the parked writer never drained c0");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(client.send(send_with_id("again", "again")));
+            assert!(!client.send(send_with_id("over", "over")), "one withdrawal freed two places");
+        });
+        assert_eq!(received.len(), MAX_OFFLINE_SENDS, "got {received:?}");
+        assert!(!received[0].contains("\"msg-0\"") && received.last().unwrap().contains("\"again\""), "got {received:?}");
+    }
+
+    /// Online: a message the writer has not reached can be withdrawn; one it wrote can't,
+    /// and nothing else goes to the relay (no interrupt).
+    #[test]
+    fn online_withdraw_is_refused_once_the_message_was_written() {
+        let (state, mut peer) = online_state(1, 0);
+        let (cmd_tx, cmd_rx) = async_channel::unbounded();
+        let (ev_tx, events) = async_channel::unbounded();
+        let client = SessionClient { cmd_tx, events, stream_state: state.clone(), handles: Vec::new() };
+        assert!(client.send(send_with_id("c1", "written")));
+        assert!(client.send(send_with_id("c2", "held")));
+
+        let first = cmd_rx.try_recv().unwrap();
+        assert!(write_one(&first.req, first.made_on, first.epoch, &ev_tx, &state));
+        assert!(!client.withdraw("c1"), "the relay already has it");
+        assert!(client.withdraw("c2"));
+        let second = cmd_rx.try_recv().unwrap();
+        assert!(write_one(&second.req, second.made_on, second.epoch, &ev_tx, &state));
+
+        let out = written(&mut peer);
+        assert!(out.contains("written") && !out.contains("held"), "got {out}");
+        assert!(cmd_rx.try_recv().is_err(), "a withdrawal sends the relay nothing");
+        assert_eq!(state.0.lock().unwrap().offline_sends, 0);
+    }
+
+    /// A write that fails puts the message back to waiting, so it can still be withdrawn.
+    #[test]
+    fn a_message_whose_write_failed_can_be_withdrawn() {
+        let (state, peer) = online_state(1, 0);
+        let (cmd_tx, cmd_rx) = async_channel::unbounded();
+        let (ev_tx, events) = async_channel::unbounded();
+        let client = SessionClient { cmd_tx, events, stream_state: state.clone(), handles: Vec::new() };
+        assert!(client.send(send_with_id("c1", "lost")));
+        drop(peer);
+        let writer_state = state.clone();
+        let writer = std::thread::spawn(move || run_writer_loop(cmd_rx, ev_tx, writer_state));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while state.0.lock().unwrap().stream.is_some() {
+            assert!(std::time::Instant::now() < deadline, "the failed write never cleared the stream");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(client.withdraw("c1"));
+        while !state.0.lock().unwrap().sends.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "the parked writer never dropped it");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(client);
+        writer.join().unwrap();
+    }
+
+    /// The relay stalls mid-write and the user withdraws: too late to promise, but when
+    /// that write fails the message is not sent again.
+    #[test]
+    fn a_message_withdrawn_during_a_failing_write_is_not_retried() {
+        let (state, peer) = online_state(1, 0);
+        let (cmd_tx, cmd_rx) = async_channel::unbounded();
+        let (ev_tx, events) = async_channel::unbounded();
+        let client = SessionClient { cmd_tx, events, stream_state: state.clone(), handles: Vec::new() };
+        // Larger than the socket buffers, so the write blocks until the peer goes.
+        assert!(client.send(send_with_id("c1", &"x".repeat(16 << 20))));
+        let writer_state = state.clone();
+        let writer = std::thread::spawn(move || run_writer_loop(cmd_rx, ev_tx, writer_state));
+        let wait_for = |what: &str, done: &dyn Fn(&StreamSlot) -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !done(&state.0.lock().unwrap()) {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait_for("the write never started", &|s| matches!(s.sends.get("c1"), Some(SendState::Writing { .. })));
+        assert!(!client.withdraw("c1"), "the relay may already have it");
+        drop(peer);
+        // Drained while still offline: it does not wait for the next connection.
+        wait_for("the withdrawn message still waits to be sent", &|s| s.sends.is_empty());
+        drop(client);
+        writer.join().unwrap();
+    }
+
+    /// The reader stops for good (a version mismatch) with a message still parked.
+    #[test]
+    fn a_message_left_by_a_shutdown_was_not_sent() {
+        let (state, _peer) = online_state(1, 0);
+        state.0.lock().unwrap().stream = None;
+        let (cmd_tx, cmd_rx) = async_channel::unbounded();
+        let (ev_tx, events) = async_channel::unbounded();
+        let client = SessionClient { cmd_tx, events, stream_state: state.clone(), handles: Vec::new() };
+        assert!(client.send(send_with_id("c1", "parked")));
+        signal_shutdown(&state);
+        run_writer_loop(cmd_rx, ev_tx, state);
+        assert!(client.withdraw("c1"), "a message never written reads as already sent");
+    }
+
     /// A stream slot that is online on `generation`, with the peer end returned
     /// non-blocking so a test can tell whether anything was written.
     fn online_state(generation: u64, offline_epoch: u64) -> (Arc<(Mutex<StreamSlot>, Condvar)>, std::os::unix::net::UnixStream) {
@@ -1034,6 +1292,7 @@ mod tests {
                 shutdown: false,
                 offline_sends: 0,
                 offline_epoch,
+                sends: HashMap::new(),
             }),
             Condvar::new(),
         ));
@@ -1125,6 +1384,7 @@ mod tests {
                 shutdown: false,
                 offline_sends: 0,
                 offline_epoch: 0,
+                sends: HashMap::new(),
             }),
             Condvar::new(),
         ));
