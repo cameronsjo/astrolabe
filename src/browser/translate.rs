@@ -12,10 +12,14 @@
 
 use serde_json::{Map, Value, json};
 
-/// The page's one frame (WebKit reports no frame ids to its host).
+/// The page's own frame (WebKit reports no frame ids to its host; webkit.js
+/// names the page's same-origin frames).
 pub const FRAME: &str = "F1";
-/// The page world's one execution context.
+/// The page world's execution context in the page's own frame. webkit.js
+/// numbers the same-origin frames' from 2.
 pub const CONTEXT: i64 = 1;
+/// Contexts from here up are of the isolated world (webkit.js `ISOLATED`).
+pub const ISOLATED: i64 = 1_000_000;
 /// The largest console message relayed to an agent, in bytes of JSON.
 pub const MAX_CONSOLE: usize = 64 << 10;
 /// The most device pixels one screenshot may have.
@@ -33,6 +37,12 @@ pub enum Step {
     /// `Runtime.evaluate` with `returnByValue`: in the page's own world, so
     /// page globals are visible as in CDP's default context (`spliced`).
     PageEval,
+    /// `Page.getFrameTree`: the page's own frame, and under it the
+    /// same-origin frames the isolated world finds (`frame_tree`).
+    FrameTree(Value),
+    /// `Runtime.enable`: an `executionContextCreated` event for the page and
+    /// for each same-origin frame (`contexts`), then the answer.
+    Contexts,
     /// `Accessibility.getFullAXTree`: the isolated world's raw tree, shaped by `ax_tree`.
     AxTree,
     /// Load this url; answered once it finished loading (so `open` reports the new title).
@@ -68,11 +78,13 @@ pub fn plan(method: &str, params: &Value, ctx: &Ctx) -> Step {
         "Browser.getVersion" => Step::Reply(json!({
             "protocolVersion": "1.3", "product": "WebKit/Herdr", "revision": "", "userAgent": ctx.user_agent, "jsVersion": "JavaScriptCore"
         })),
-        "Page.enable" | "Page.disable" | "Runtime.enable" | "Runtime.disable" | "Network.enable" | "Network.disable" | "DOM.enable"
+        "Page.enable" | "Page.disable" | "Runtime.disable" | "Network.enable" | "Network.disable" | "DOM.enable"
         | "DOM.disable" | "Accessibility.enable" | "Accessibility.disable" | "Log.enable" | "Log.disable" | "Inspector.enable"
         | "Runtime.runIfWaitingForDebugger" | "Page.bringToFront" | "Page.setLifecycleEventsEnabled" | "Page.stopLoading"
         | "Emulation.setFocusEmulationEnabled" => Step::Reply(json!({})),
-        "Page.getFrameTree" => Step::Reply(json!({ "frameTree": { "frame": frame(ctx.url, ctx.loader), "childFrames": [] } })),
+        "Page.getFrameTree" => Step::FrameTree(frame(ctx.url, ctx.loader)),
+        "Page.createIsolatedWorld" => Step::World("createIsolatedWorld"),
+        "Runtime.enable" => Step::Contexts,
         "Page.navigate" => match s("url") {
             Some(url) if !url.is_empty() => Step::Navigate(url.to_owned()),
             _ => Step::Fail("Cannot navigate to invalid URL".into()),
@@ -81,7 +93,7 @@ pub fn plan(method: &str, params: &Value, ctx: &Ctx) -> Step {
         "Page.captureScreenshot" => Step::Screenshot(Shot::of(params)),
         "Page.getLayoutMetrics" => Step::World("layoutMetrics"),
         "Page.handleJavaScriptDialog" => Step::Fail("No dialog is showing".into()),
-        "Runtime.evaluate" if params.get("returnByValue").and_then(Value::as_bool) == Some(true) => Step::PageEval,
+        "Runtime.evaluate" if params.get("returnByValue").and_then(Value::as_bool) == Some(true) && context(params) < ISOLATED => Step::PageEval,
         "Runtime.evaluate" => Step::World("evaluate"),
         "Runtime.callFunctionOn" => Step::World("callFunctionOn"),
         "Runtime.releaseObject" => Step::World("releaseObject"),
@@ -142,6 +154,40 @@ pub const GOT: &str = "__herdr_got";
 /// `//` comment from eating the rest.
 pub fn spliced(code: &str) -> String {
     format!("const {GOT} = await (async function () {{ try {{ return {{ ok: (\n{code}\n) }}; }} catch (e) {{ return {{ err: e }}; }} }}).call(globalThis);\n")
+}
+
+/// The execution context `Runtime.evaluate` names, the page's own by default.
+pub fn context(params: &Value) -> i64 {
+    params.get("contextId").and_then(Value::as_i64).unwrap_or(CONTEXT)
+}
+
+/// The window an agent's code runs in, in `spliced_in` and around it.
+pub const SCOPE: &str = "__herdr_w";
+
+/// `spliced` for code that may belong to a same-origin frame: it runs with
+/// the names of the window in `SCOPE` (`document`, `location`, the page's
+/// globals) in reach, and as its `this`. WebKit offers no public way to
+/// run a script in a frame by our ids, and a string eval in the frame would
+/// meet its CSP. For the page's own window the `with` holds nothing. The
+/// wrapper's own names stay outside it: a frame's global of the same name
+/// would take them.
+pub fn spliced_in(code: &str) -> String {
+    format!(
+        "const {GOT} = await (function () {{ with ({SCOPE} === globalThis ? Object.create(null) : {SCOPE}) {{ return (async function () {{ try {{ return {{ ok: (\n{code}\n) }}; }} catch (e) {{ return {{ err: e }}; }} }}).call(this); }} }}).call({SCOPE});\n"
+    )
+}
+
+/// A statement list as a script in the window `scope` (an expression) gives.
+/// Its `let` and `const` stay in it; a `var`, a function declaration or an
+/// undeclared name the frame doesn't have lands on the page's own window.
+pub fn script_in(scope: &str, code: &str) -> String {
+    format!("with ({scope}) {{\n{code}\n}}")
+}
+
+/// The page world's expression for a frame's window, from webkit.js
+/// `framePath`: `window[0][1]`. Indexes, which a page can't redefine.
+pub fn window_at(raw: &Value) -> Option<String> {
+    raw.get("path")?.as_array()?.iter().try_fold("window".to_owned(), |w, i| Some(format!("{w}[{}]", i.as_u64()?)))
 }
 
 /// WebKit's message for a call whose script didn't compile.
@@ -379,11 +425,67 @@ fn origin(url: &str) -> String {
 /// The page's frame, as `Page.getFrameTree` and `Page.frameNavigated` carry it.
 pub fn frame(url: &str, loader: u64) -> Value {
     let url = if url.is_empty() { "about:blank" } else { url };
+    frame_json(FRAME, &format!("L{loader}"), url, &origin(url))
+}
+
+fn frame_json(id: &str, loader: &str, url: &str, origin: &str) -> Value {
     json!({
-        "id": FRAME, "loaderId": format!("L{loader}"), "url": url, "securityOrigin": origin(url), "mimeType": "text/html",
+        "id": id, "loaderId": loader, "url": url, "securityOrigin": origin, "mimeType": "text/html",
         "domainAndRegistry": "", "secureContextType": if url.starts_with("https:") { "Secure" } else { "InsecureScheme" },
         "crossOriginIsolatedContextType": "NotIsolated", "gatedAPIFeatures": []
     })
+}
+
+/// `Page.getFrameTree`'s answer: `main` (`frame`) with the frames webkit.js
+/// found (`{"frames": [{id, loader, url, origin, name, children}, …]}`)
+/// under it. `raw` None (the page couldn't be asked): the page alone.
+pub fn frame_tree(main: Value, raw: Option<&Value>) -> Value {
+    fn under(parent: &str, rows: Option<&Value>) -> Vec<Value> {
+        let rows = rows.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        rows.iter()
+            .filter_map(|r| {
+                let s = |k: &str| r.get(k).and_then(Value::as_str);
+                let id = s("id")?;
+                let mut f = frame_json(id, s("loader")?, s("url")?, s("origin")?);
+                f["parentId"] = json!(parent);
+                f["name"] = json!(s("name").unwrap_or_default());
+                Some(json!({ "frame": f, "childFrames": under(id, r.get("children")) }))
+            })
+            .collect()
+    }
+    json!({ "frameTree": { "frame": main, "childFrames": under(FRAME, raw.and_then(|r| r.get("frames"))) } })
+}
+
+/// `Runtime.enable`'s events: the page's own context, then its same-origin
+/// frames' (webkit.js `contexts`: `{"contexts": [{id, frame, origin}, …]}`).
+pub fn contexts(url: &str, loader: u64, raw: Option<&Value>) -> Vec<Value> {
+    let mut out = vec![context_created(CONTEXT, FRAME, &frame(url, loader)["securityOrigin"], &format!("ctx-{loader}"))];
+    let rows = raw.and_then(|r| r.get("contexts")).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    out.extend(rows.iter().filter_map(|r| {
+        let id = r.get("id").and_then(Value::as_i64)?;
+        Some(context_created(id, r.get("frame")?.as_str()?, r.get("origin")?, &format!("ctx-{loader}-{id}")))
+    }));
+    out
+}
+
+fn context_created(id: i64, frame: &str, origin: &Value, unique: &str) -> Value {
+    let context = json!({ "id": id, "origin": origin, "name": "", "uniqueId": unique,
+        "auxData": { "isDefault": true, "type": "default", "frameId": frame } });
+    event("Runtime.executionContextCreated", json!({ "context": context }))
+}
+
+/// What an agent's page asked a new window for, in its console: an
+/// agent pane has one page and no tabs, and the page itself only sees
+/// `window.open` return null (herdr-app#231). `site`: the url as the log
+/// may have it. `ms`: milliseconds since the epoch.
+pub fn new_window(site: &str, opened: bool, ms: f64) -> Value {
+    let text = if opened {
+        format!("herdr: the page opened a new window for {site}. Agent panes have no tabs: it loads in this pane, in place of the page that opened it")
+    } else {
+        format!("herdr: the page asked for a new window for {site}, and it was blocked. Agent panes have no tabs, so there is no other tab to switch to")
+    };
+    let args = json!([{ "type": "string", "value": text }]);
+    event("Runtime.consoleAPICalled", json!({ "type": "warning", "args": args, "executionContextId": CONTEXT, "timestamp": ms }))
 }
 
 fn event(method: &str, params: Value) -> Value {
@@ -398,12 +500,11 @@ pub fn started() -> Value {
 /// A navigation committed: the old document's context goes, the new one comes.
 pub fn committed(url: &str, loader: u64) -> Vec<Value> {
     let f = frame(url, loader);
-    let context = json!({ "id": CONTEXT, "origin": f["securityOrigin"], "name": "", "uniqueId": format!("ctx-{loader}"),
-        "auxData": { "isDefault": true, "type": "default", "frameId": FRAME } });
+    let context = context_created(CONTEXT, FRAME, &f["securityOrigin"], &format!("ctx-{loader}"));
     vec![
         event("Runtime.executionContextsCleared", json!({})),
         event("Page.frameNavigated", json!({ "frame": f, "type": "Navigation" })),
-        event("Runtime.executionContextCreated", json!({ "context": context })),
+        context,
     ]
 }
 
@@ -543,6 +644,11 @@ mod tests {
         assert_eq!(plan("Page.enable", &p, &c), Step::Reply(json!({})));
         assert_eq!(plan("Runtime.runIfWaitingForDebugger", &p, &c), Step::Reply(json!({})));
         assert_eq!(plan("Page.reload", &p, &c), Step::Reload);
+        assert_eq!(plan("Runtime.enable", &p, &c), Step::Contexts);
+        assert_eq!(plan("Page.createIsolatedWorld", &json!({ "frameId": "E4" }), &c), Step::World("createIsolatedWorld"));
+        // By value in a frame's page context, or in an isolated one.
+        assert_eq!(plan("Runtime.evaluate", &json!({ "expression": "1", "returnByValue": true, "contextId": 2 }), &c), Step::PageEval);
+        assert_eq!(plan("Runtime.evaluate", &json!({ "expression": "1", "returnByValue": true, "contextId": ISOLATED + 3 }), &c), Step::World("evaluate"));
         assert_eq!(plan("Runtime.evaluate", &json!({ "expression": "1", "returnByValue": true }), &c), Step::PageEval);
         assert_eq!(plan("Runtime.evaluate", &json!({ "expression": "document.body" }), &c), Step::World("evaluate"));
         assert_eq!(plan("Runtime.callFunctionOn", &p, &c), Step::World("callFunctionOn"));
@@ -570,7 +676,9 @@ mod tests {
 
     #[test]
     fn the_frame_tree_names_the_page_and_its_loader() {
-        let Step::Reply(v) = plan("Page.getFrameTree", &json!({}), &ctx()) else { panic!() };
+        let Step::FrameTree(main) = plan("Page.getFrameTree", &json!({}), &ctx()) else { panic!() };
+        let v = frame_tree(main, None);
+        assert_eq!(v["frameTree"]["childFrames"], json!([]));
         let f = &v["frameTree"]["frame"];
         assert_eq!(f["id"], "F1");
         assert_eq!(f["loaderId"], "L3");
@@ -585,6 +693,52 @@ mod tests {
         assert_eq!(frame("data:text/html,x://y", 1)["securityOrigin"], "://");
         // A blob inside a blob is opaque.
         assert_eq!(frame("blob:blob://a.test/1", 1)["securityOrigin"], "://");
+    }
+
+    #[test]
+    fn same_origin_frames_are_in_the_tree_and_have_contexts() {
+        // herdr-app#231: `agent-browser frame` said "Frame not found".
+        let f = |id: &str, children: Value| json!({ "id": id, "loader": "D7", "url": "https://a.test/chat/", "origin": "https://a.test", "name": "chat", "children": children });
+        let raw = json!({ "frames": [f("E4", json!([f("E9", json!([]))])), { "id": "E5" }] });
+        let v = frame_tree(frame("https://a.test/", 3), Some(&raw));
+        let kids = v["frameTree"]["childFrames"].as_array().unwrap();
+        assert_eq!(kids.len(), 1, "a row with a part missing is dropped");
+        let (a, b) = (&kids[0]["frame"], &kids[0]["childFrames"][0]["frame"]);
+        assert_eq!((&a["id"], &a["parentId"], &a["loaderId"], &a["name"]), (&json!("E4"), &json!("F1"), &json!("D7"), &json!("chat")));
+        assert_eq!((&b["id"], &b["parentId"]), (&json!("E9"), &json!("E4")));
+
+        let raw = json!({ "contexts": [{ "id": 2, "frame": "E4", "origin": "https://a.test" }] });
+        let events = contexts("https://a.test/", 3, Some(&raw));
+        let got: Vec<_> = events.iter().map(|e| (e["params"]["context"]["id"].as_i64().unwrap(), e["params"]["context"]["auxData"]["frameId"].as_str().unwrap())).collect();
+        assert_eq!(got, [(CONTEXT, FRAME), (2, "E4")]);
+        assert_eq!(contexts("https://a.test/", 3, None).len(), 1);
+    }
+
+    #[test]
+    fn a_frames_window_is_found_by_index_only() {
+        assert_eq!(window_at(&json!({ "path": [0, 12] })).as_deref(), Some("window[0][12]"));
+        assert_eq!(window_at(&json!({ "path": [] })).as_deref(), Some("window"));
+        for bad in [json!({ "path": ["0]; x(); [0"] }), json!({ "path": [-1] }), json!({ "__error": "x" })] {
+            assert_eq!(window_at(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn code_for_a_frame_keeps_its_comment_and_never_string_evaluates() {
+        let s = spliced_in("document.title // a comment");
+        assert!(s.contains("ok: (\ndocument.title // a comment\n)"), "{s}");
+        assert!(s.ends_with(&format!(".call({SCOPE});\n")) && !s.contains("eval"), "{s}");
+        // Declared before the `with`: a frame's own `__herdr_got` can't take it.
+        assert!(s.starts_with(&format!("const {GOT} = ")), "{s}");
+        assert_eq!(script_in("window[0]", "let a = 1; a // b"), "with (window[0]) {\nlet a = 1; a // b\n}");
+    }
+
+    #[test]
+    fn an_agent_hears_of_a_new_window_in_the_console() {
+        let said = |opened| new_window("https://a.test", opened, 5.0)["params"].clone();
+        assert_eq!((&said(true)["type"], &said(true)["timestamp"]), (&json!("warning"), &json!(5.0)));
+        assert!(said(true)["args"][0]["value"].as_str().unwrap().contains("https://a.test. Agent panes have no tabs: it loads in this pane"));
+        assert!(said(false)["args"][0]["value"].as_str().unwrap().contains("blocked"));
     }
 
     #[test]

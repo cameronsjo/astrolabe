@@ -303,6 +303,9 @@ set wins.
 with agent access stay live and draw fresh frames in background tabs. Hidden
 pages that cannot draw return an explicit error on screenshots and input instead
 of stale frames or blind events.
+A pane has no tabs: a link or script that opens a new window replaces the page
+in the pane, or is blocked. `agent-browser console` then has a `herdr:` warning.
+For a same-origin iframe use `agent-browser frame <selector>`, then `frame main`.
 
 ## Problems and safety
 

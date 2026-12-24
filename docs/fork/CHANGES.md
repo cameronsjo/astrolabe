@@ -1171,3 +1171,11 @@ Added 2026-12-23. `docs/fork/runbooks/` holds one short page per job that comes 
 - `astrolabe/scripts/install.sh` refuses to restart the relay only for a session that is running. It also refused for ended ones, which `ps` keeps listing and nothing in the app removes.
 - `scripts/fork/app-install` (`FORK(app-install)`, same date) installs any kept build, older ones included, after the feed's CI and attestation checks and the updater's signature and notarization checks. It hands the app to `scripts/browser-daily on --signed`, which checks its own copy before anything quits, swaps by rename, and never signs ad hoc. An older build needs `updates` set to `"off"`. `fork-mac-build.yml` keeps 100 builds, not 10, and `sync-paths` protects both scripts.
 
+## Agents reach same-origin frames, and hear of new windows (`FORK(browser)`)
+
+Fixed 2026-12-23 (cameronsjo/herdr-app#231), WebKit engine. An agent driving a chat widget in an iframe could not select the frame, and a ref in it got a click point in the frame's own coordinates, so the click landed elsewhere on the page.
+
+- **Frames:** `src/browser/webkit.js` names each same-origin iframe (`E<node id>`) and its execution contexts. `Page.getFrameTree`, `DOM.describeNode`, `Runtime.enable`, `Page.createIsolatedWorld` (already on the proxy's allowlist) and `Accessibility.getFullAXTree` use those names. Boxes and hit tests count in the page's coordinates. Cross-origin frames stay out of reach.
+- **Code in a frame** runs through `translate::spliced_in`: a `with` on the frame's window, compiled by WebKit as before, so no string eval and no CSP problem.
+- **New windows:** a page on the agent profile that asks for one puts a `herdr:` warning in the agent's console (`translate::new_window`), saying whether it replaced the page or was blocked. What a pane should do with a new window (tabs, a second pane) is still open on the issue.
+- Tests: `scripts/fork/browser-webkit-cdp.test.ts`, `src/browser/translate.rs`, and a real `WKWebView` in `src/browser/cdp_dom_tests.rs` (macOS, `fork-browser.yml`). Seams: none.
