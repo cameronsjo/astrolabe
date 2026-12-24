@@ -50,6 +50,18 @@ export function withDoc(docs, key, read) {
   return out;
 }
 
+// Whether the strip would show for `text`, the doc `key` now: its lines or its front matter as Read
+// draws them (`says(text)`, { plain, props }) are not those last read. A doc never opened has
+// nothing unread.
+export function unread(docs, key, text, says) {
+  const had = docs.find((d) => d.key === key);
+  if (!had) return false;
+  if (had.text === undefined) return had.print !== print(text);
+  if (had.text === text || text.length > DOC_CHARS) return had.text !== text;
+  const drawn = (s) => { const { plain, props } = says(s); return JSON.stringify([plain.split(/\r\n?|\n/).map((l) => l.trimEnd()).filter(Boolean), props]); };
+  return drawn(had.text) !== drawn(text);
+}
+
 // Words, code spans and the space between them. Joined, they are the line again.
 const pieces = (line) => line.match(/`[^`]+`|[^\s`]+|\s+|`/g) ?? [];
 // Pairs of pieces weighed for one line, and for a whole doc: past either, a line is marked whole.

@@ -323,6 +323,10 @@ mv "$zoom/webhooks.md.new" "$zoom/webhooks.md"
 sleep 3  # the pane watches the folder
 step doc-marks - click 1053 131                                                # the strip's ↓: the first change
 step doc-marks-list - click 1122 131                                           # Show changes
+# Another doc in front: the tab just left, still unread, has a dot.
+"$sandbox" click 437 97 >/dev/null 2>&1 || true
+sleep 1
+step doc-tab-dot - click 600 207
 setup tab.close
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
 # A click on the added line opens a note on it; what is typed ends up in its card under the diff.

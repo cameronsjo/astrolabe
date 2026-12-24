@@ -22,11 +22,12 @@ import { BODY, LOOK_KEY, OPTIONS, STEP_KEY, STYLES, answered, columnWidth, lookO
 import { STOCK_PHRASES } from "./phrases.js";
 import { PICKS_ARGV, parsePicks, picksCover, picksInput } from "./picks.js";
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
-import { Marks } from "./marks.js";
+import { Marks, OtherTabs } from "./marks.js";
 import { Review } from "./review.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
 const LIMIT = 400000;
+const cutOff = (text) => (text.length > LIMIT ? text.slice(0, LIMIT) + "\n\n… (file truncated)" : text);
 const PICKS_TIMEOUT = 180000, PICKED_DOCS = 20;
 const picked = new Map(); // Claude's picks by doc, for every Doc pane until the app restarts
 const PINCH = 0.25; // the change in scale that moves one zoom level
@@ -102,6 +103,7 @@ export default class Doc extends View {
     const item = p.review_dir === undefined || this.on || isEpub(start) || isPdf(start) || !ABSOLUTE.test(start) ? null : reviewItemOf(p);
     this.review = item ? new Review(this, item, start) : null;
     this.marks = null; // what changed since the doc was last read (marks.js)
+    this.others = new OtherTabs(this); // and which other tabs' docs did
     if (this.review) this.untrusted = true;
     if (start && ABSOLUTE.test(start)) this.open(start, cx);
     else if (file) this.error = `Give an absolute path, not "${file}"`;
@@ -118,6 +120,7 @@ export default class Doc extends View {
       if (this.file && !isEpub(this.file) && !isPdf(this.file) && (this.on || !this.watching || this.pollTicks === 0)) this.load(cx);
       this.findJournal(cx);
       this.marks?.again(cx);
+      if (this.pollTicks % (this.on ? 6 : 2) === 0) this.lookAtOthers(cx); // 30 s and 20 s
     });
   }
 
@@ -156,6 +159,7 @@ export default class Doc extends View {
     if (checking()) return;
     if (this.review?.holds(file)) { this.root = null; this.vault = null; cx.notify(); return; } // a session's copy: in no vault, nothing links to it, and its text holds still
     this.locate(cx);
+    this.lookAtOthers(cx); // the tab just left may have marks still
     if (!this.on && !isEpub(file) && !isPdf(file)) this.follow(cx);
     cx.notify();
   }
@@ -513,7 +517,7 @@ export default class Doc extends View {
         if (this.error === error && this.text === null) return;
         this.error = error; this.text = null;
       } else {
-        const next = text.length > LIMIT ? text.slice(0, LIMIT) + "\n\n… (file truncated)" : text;
+        const next = cutOff(text);
         // Only the status the failed read above set goes; a save failure or a send's stays (or comes back if covered).
         const cleared = this.status !== null && this.status === this.readStatus;
         if (cleared) this.status = this.coveredStatus ?? null;
@@ -600,6 +604,11 @@ export default class Doc extends View {
     return { text: this.untrusted ? plain : withDiagrams(plain, drawn), props: read.props, source: read.text, plain, swaps: this.untrusted ? [] : diagramSwaps(plain, drawn) };
   }
 
+  // Not the journal: its agent writes in it all the time, so its dot would never go out.
+  lookAtOthers(cx) {
+    const files = this.tabs.filter((f) => f !== this.file && f !== this.journal && !isEpub(f) && !isPdf(f) && !this.review?.holds(f));
+    this.others.look(files, cutOff, (text) => { const { text: plain, props } = forReading(withWikilinks(text)); return { plain, props }; }, cx);
+  }
   newMarks(file) { return new Marks(this, file); }
   // Whether a list of changes is drawn in place of the doc.
   listsChanges() { return this.review?.holds(this.file) ? Boolean(this.review.showing && this.review.diff?.changes) : Boolean(this.marks?.listing()); }
@@ -1280,7 +1289,8 @@ export default class Doc extends View {
         .trigger(div().id(`doc-tab-open-${i}`).min_w(0).h(26).pl(10).pr(4).flex().items_center().tooltip(shown(file, this.root))
           .when(!on, (el) => el.cursor_pointer().on_click((_e, cx) => this.open(file, cx, "new")))
           .when(journal, (el) => el.child(svg("mods/astrolabe-doc/journal.svg").size(12).flex_none().mr(6).text_color(t.accent)))
-          .child(div().min_w(0).truncate().child(name)))
+          .child(div().min_w(0).truncate().child(name))
+          .when(this.others.has(file), (el) => el.child(this.others.dot(t, `doc-tab-dot-${i}`).ml(6))))
         .content(this.tabMenu(t, file, i, journal))))
       .when(!journal, (el) => el.child(div().id(`doc-tab-close-${i}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
         .hover(liftText(t)).active(sink).on_click((_e, cx) => this.closeTab(i, cx)).child("✕")))
@@ -1575,6 +1585,7 @@ export default class Doc extends View {
       .when(!(i === this.active && !this.picking), (el) => el.hover(lift(t)).active(sink))
       .child(div().id(`doc-tab-open-${i}`).flex_1().min_w(0).truncate().cursor_pointer().tooltip(shown(f, this.root))
         .on_click((_e, cx) => { close(); this.open(f, cx, "new"); }).child(f === this.journal ? "Journal" : f.split("/").pop()))
+      .when(this.others.has(f), (el) => el.child(this.others.dot(t, `doc-tab-dot-${i}`)))
       .when(f !== this.journal, (el) => el.child(div().id(`doc-tab-close-${i}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
         .hover(liftText(t)).active(sink).on_click((_e, cx) => { close(); this.closeTab(i, cx); }).child("✕")));
     const trigger = h_flex().id("doc-tab-switch").h(26).min_w(0).flex_shrink(1).px(10).gap(6).items_center().rounded(RADIUS.control).cursor_pointer()
@@ -1582,6 +1593,7 @@ export default class Doc extends View {
       .when(journal, (el) => el.child(svg("mods/astrolabe-doc/journal.svg").size(12).flex_none().text_color(t.accent)))
       .child(div().min_w(0).truncate().child(name))
       .when(this.dirty, (el) => el.child(div().id("doc-unsaved-dot").size(6).flex_none().rounded(RADIUS.pill).bg(t.accent).tooltip("Unsaved")))
+      .when(this.others.any(), (el) => el.child(this.others.dot(t, "doc-tabs-dot", "Another open doc changed since you last read it")))
       .child(div().flex_none().text_color(t.dim).child("⌄"));
     return this.shrinking("doc-tab-switch-slot", Popover.new("doc-tab-switch-pop").anchor("top_left").open(this.tabsOpen)
       .on_open_change((open, cx) => { this.tabsOpen = open; cx.notify(); })

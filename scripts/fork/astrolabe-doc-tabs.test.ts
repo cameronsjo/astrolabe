@@ -4,6 +4,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { inlineTokens } from "./astrolabe-tokens-inline.ts";
+import { loadMarks } from "./astrolabe-doc-marks-load.ts";
 
 type El = { kind: string; key: string | null; calls: [string, any[]][]; kids: any[] };
 
@@ -35,7 +36,7 @@ function trail(root: any, id: string): El[] | null {
   return null;
 }
 
-async function pane(tabs: string[], active: number, layout: string) {
+async function pane(tabs: string[], active: number, layout: string, live = false) {
   const mods = new URL("../../defaults/mods/astrolabe-doc/", import.meta.url);
   const source = inlineTokens(await readFile(new URL("main.js", mods), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
@@ -45,16 +46,19 @@ async function pane(tabs: string[], active: number, layout: string) {
     Popover: { new: (id: string) => el("Popover", id) }, Editor: { new: () => el("Editor") }, EditorState: {},
     TextView: { markdown: (id: string) => el("TextView", id) }, Input: { new: () => el("Input") },
     InputState: { new: () => ({ on() {} }) }, ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => { revealed.push(i); } }) },
-    props: () => ({}), home: () => "/h", agents: () => [], terminals: () => [], theme: () => ({}), settings: () => ({}), checking: () => true, run() {},
+    props: () => ({}), home: () => "/h", agents: () => [], terminals: () => [], theme: () => ({}), settings: () => ({}), checking: () => !live, run() {},
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     ...(await import(new URL("doc.js", mods).href)), ...(await import(new URL("epub.js", mods).href)),
     ...(await import(new URL("look.js", mods).href)), ...(await import(new URL("phrases.js", mods).href)), ...(await import(new URL("fold.js", mods).href)), ...(await import(new URL("picks.js", mods).href)), shared: () => null, setShared() {},
+    OtherTabs: (await loadMarks({ div: () => el("div") })).OtherTabs,
   };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
   const view = new Doc();
-  view.init({}, { spawn() {}, notify() {}, timer: { every() {} } });
+  if (live) for (const name of ["load", "locate", "follow", "findJournal", "sizeKeys", "newMarks"]) view[name] = () => null;
+  let tick = (_cx: any) => {};
+  view.init({}, { spawn() {}, notify() {}, timer: { every(_ms: number, f: any) { tick = f; } } });
   Object.assign(view, { tabs, active, file: tabs[active], text: "# A", view: "# A", heads: [], props: [], picking: false, layout });
-  return { view, revealed, head: () => view.header({}) };
+  return { view, revealed, tick: () => tick({ notify() {} }), head: () => view.header({}) };
 }
 
 const LONG = "/r/review_notes_3b7d20c4-8e15-4f6a-a2d9-6c01e5f8b394.md";
@@ -122,4 +126,26 @@ test("astrolabe-doc: the narrow outline menu scrolls inside its box, so the box 
   expect(has(path.at(-1)!, "overflow_y_scrollbar")).toBe(true);
   expect(path.at(-2)!.key).toBe("doc-outline-box");
   expect(has(path.at(-2)!, "overflow_y_scrollbar")).toBe(false);
+});
+
+test("astrolabe-doc: a tab whose doc changed has a dot, but not the one on screen", async () => {
+  const tabs = ["/r/a.md", "/r/b.md", "/r/c.md"], wide = await pane(tabs, 0, "wide");
+  wide.view.others.changed = new Set(["/r/a.md", "/r/c.md"]);
+  expect([0, 1, 2].map((i) => Boolean(trail(wide.head(), `doc-tab-dot-${i}`)))).toEqual([false, false, true]);
+  // Narrow, the switcher says so before its menu is open.
+  const narrow = await pane(tabs, 0, "narrow");
+  expect(trail(narrow.view.tabSwitcher({}), "doc-tabs-dot")).toBeNull();
+  narrow.view.others.changed = new Set(["/r/c.md"]);
+  expect(trail(narrow.view.tabSwitcher({}), "doc-tabs-dot")).not.toBeNull();
+});
+
+test("astrolabe-doc: the timer and a newly shown doc have the other tabs looked at", async () => {
+  const { view, tick } = await pane(["/r/a.md", "/r/b.md", "/r/log.md", "/r/book.epub", "/r/x.pdf", "/r/item.md"], 0, "wide", true);
+  Object.assign(view, { journal: "/r/log.md", review: { holds: (f: string) => f === "/r/item.md" } });
+  const looks: string[][] = [];
+  view.others.look = (files: string[]) => { looks.push(files); };
+  tick(); expect(looks).toEqual([]);
+  tick(); expect(looks).toEqual([["/r/b.md"]]); // not the doc on screen, the journal, a book, a PDF or a review item
+  view.show("/r/b.md", { notify() {} }, "new");
+  expect(looks[1]).toEqual(["/r/a.md"]);
 });
