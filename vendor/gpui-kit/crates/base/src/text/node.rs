@@ -4630,6 +4630,8 @@ impl BlockNode {
                 } else {
                     text_size * HEADING_BOTTOM_GAP
                 };
+                // FORK(textview-style): a line under a heading sits by its text, and the gap goes below it.
+                let (bottom, below) = if refinement.border_widths.bottom.is_some() { (text_size * 0.3, bottom) } else { (bottom, px(0.)) };
 
                 div()
                     .pt(top)
@@ -4651,6 +4653,7 @@ impl BlockNode {
                         window,
                         cx,
                     )))
+                    .map(|heading| if below > px(0.) { div().pb(below).child(heading) } else { heading }) // FORK(textview-style)
                     .into_any_element()
             }
             BlockNode::Blockquote { children, .. } => gapped(
