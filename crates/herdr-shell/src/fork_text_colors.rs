@@ -18,6 +18,9 @@
 //! paragraph by paragraph as they are drawn, through gpui-base's `fork_ink.rs`.
 //! A paragraph not tagged yet is drawn plain, and the view draws again soon
 //! after the first of those it waits for is, until all in sight are.
+//!
+//! FORK(phrase-marks): `mark_phrases(phrases, color)` draws a wavy line under a
+//! mod's phrases, which [`crate::fork_phrases`] finds, through the same hook.
 
 use std::{
     cell::{Cell, RefCell},
@@ -30,7 +33,8 @@ use std::{
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, HighlightStyle, Hsla,
-    InspectorElementId, IntoElement, LayoutId, Pixels, SharedString, Task, Window,
+    InspectorElementId, IntoElement, LayoutId, Pixels, SharedString, Task, UnderlineStyle, Window,
+    px,
 };
 use gpui_base::{
     TextView,
@@ -39,6 +43,7 @@ use gpui_base::{
 
 use crate::{
     ShellRuntime,
+    fork_phrases::{self, Phrases},
     fork_words::{self, Kind, Lookup, Waiting},
     spec::{SpecNode, SpecOp, TextViewSpec},
     syntax::{SyntaxStyles, highlight_code_block_with},
@@ -49,6 +54,9 @@ use crate::{
 pub(crate) const CODE_COLOR: &str = "code_color";
 /// The method that colors one kind of word.
 pub(crate) const WORD_COLOR: &str = "word_color";
+
+/// The method that underlines phrases.
+pub(crate) const MARK_PHRASES: &str = "mark_phrases";
 
 /// Name and color, in the order the script gave them.
 type Colors = Vec<(String, Hsla)>;
@@ -105,13 +113,18 @@ pub(crate) fn materialize<P>(
         .collect();
     let id = spec.id.clone();
     let view = crate::fork_text_scroll::materialize(draw, runtime, node, spec, parts, cx);
-    if colors.is_empty() {
+    let marks: Marks = read(MARK_PHRASES, node.ops())
+        .into_iter()
+        .map(|(list, color)| (fork_phrases::phrases(&list), color))
+        .collect();
+    if colors.is_empty() && marks.is_empty() {
         return view;
     }
     WordColoredText {
         inner: view,
         id,
         colors: colors.into(),
+        marks: marks.into(),
     }
     .into_any_element()
 }
@@ -213,12 +226,14 @@ impl Runs {
 }
 
 type WordColors = Vec<(Kind, Hsla)>;
+type Marks = Vec<(Rc<Phrases>, Hsla)>;
 
-/// A drawn `TextView` whose words are colored.
+/// A drawn `TextView` whose words are colored or underlined.
 struct WordColoredText {
     inner: AnyElement,
     id: SharedString,
     colors: Rc<[(Kind, Hsla)]>,
+    marks: Rc<[(Rc<Phrases>, Hsla)]>,
 }
 
 /// The key the redraw is kept under, inside the view's id.
@@ -239,7 +254,10 @@ impl WordColoredText {
         draw: impl FnOnce(&mut AnyElement, &mut Window, &mut App) -> R,
     ) -> R {
         let missing: Rc<Cell<Vec<Waiting>>> = Rc::default();
-        let ink = ink(self.colors.clone(), missing.clone());
+        let ink = underlined(
+            self.marks.clone(),
+            ink(self.colors.clone(), missing.clone()),
+        );
         let drawn = fork_with_ink(ink, || draw(&mut self.inner, window, cx));
         let missing = missing.take();
         if !missing.is_empty() {
@@ -270,6 +288,9 @@ impl WordColoredText {
 
 /// Colors a paragraph's words, and notes the ones not tagged yet in `missing`.
 fn ink(colors: Rc<[(Kind, Hsla)]>, missing: Rc<Cell<Vec<Waiting>>>) -> Rc<ForkInk> {
+    if colors.is_empty() {
+        return Rc::new(|_| None);
+    }
     Rc::new(move |text| match fork_words::look_up(text) {
         Lookup::Tagged(words) => {
             let styles: Vec<_> = words
@@ -291,6 +312,28 @@ fn ink(colors: Rc<[(Kind, Hsla)]>, missing: Rc<Cell<Vec<Waiting>>>) -> Rc<ForkIn
             missing.set(all);
             None
         }
+    })
+}
+
+/// `ink` with a wavy line under the phrases of `marks` as well.
+fn underlined(marks: Rc<[(Rc<Phrases>, Hsla)]>, ink: Rc<ForkInk>) -> Rc<ForkInk> {
+    if marks.is_empty() {
+        return ink;
+    }
+    Rc::new(move |text| {
+        let mut all: Vec<_> = ink(text).map(|spans| spans.to_vec()).unwrap_or_default();
+        for (phrases, color) in marks.iter() {
+            let style = HighlightStyle {
+                underline: Some(UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(*color),
+                    wavy: true,
+                }),
+                ..Default::default()
+            };
+            all.extend(phrases.find(text).into_iter().map(|range| (range, style)));
+        }
+        (!all.is_empty()).then(|| all.into())
     })
 }
 
@@ -397,20 +440,8 @@ export default class Doc extends View {
 }
 "##;
         fork_words::hold();
-        cx.update(crate::init);
-        let runtime = ShellRuntime::new_isolated().expect("runtime");
-        cx.update(|cx| runtime.set_global(cx));
-        let view_type = runtime.load_source("doc.js", SOURCE).expect("load");
-        let window = cx.add_window(move |window, cx| {
-            Root(
-                runtime
-                    .instantiate_view_with_policy(&view_type, Rc::default(), window, cx)
-                    .expect("instantiate"),
-            )
-        });
         LEFT.set(Duration::ZERO);
-        let mut context = gpui::VisualTestContext::from_window(*window, cx);
-        context.update(|window, cx| window.draw(cx).clear(cx));
+        let mut context = draw(cx, SOURCE);
         // Only `apply` makes a highlighter, from the colors of the view drawn.
         assert!(!LEFT.get().is_zero(), "each draw has time of its own");
         let made = HIGHLIGHTERS
@@ -430,12 +461,77 @@ export default class Doc extends View {
         assert_eq!(fox(), Some(true), "drawn again with its words");
     }
 
+    /// Mounts the script view of `source` and draws it.
+    fn draw(cx: &mut gpui::TestAppContext, source: &str) -> gpui::VisualTestContext {
+        cx.update(crate::init);
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        cx.update(|cx| runtime.set_global(cx));
+        let view_type = runtime.load_source("doc.js", source).expect("load");
+        let window = cx.add_window(move |window, cx| {
+            Root(
+                runtime
+                    .instantiate_view_with_policy(&view_type, Rc::default(), window, cx)
+                    .expect("instantiate"),
+            )
+        });
+        let mut context = gpui::VisualTestContext::from_window(*window, cx);
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context
+    }
+
     struct Root(gpui::Entity<crate::ScriptView>);
 
     impl gpui::Render for Root {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
             self.0.clone()
         }
+    }
+
+    #[test]
+    fn a_phrase_is_underlined_and_its_words_keep_their_colors() {
+        let red = hex(0xaa3333);
+        let marks: Marks = vec![(fork_phrases::phrases("fox jumps"), red)];
+        let colors: WordColors = vec![(Kind::Noun, hex(0xff8d76))];
+        let text = SharedString::from("The fox jumps.");
+        let line = HighlightStyle {
+            underline: Some(UnderlineStyle {
+                thickness: px(1.),
+                color: Some(red),
+                wavy: true,
+            }),
+            ..Default::default()
+        };
+        let styles = |colors: WordColors, text: &SharedString| {
+            let ink = ink(colors.into(), Rc::default());
+            underlined(marks.clone().into(), ink)(text).map(|all| all.to_vec())
+        };
+        // The phrase stays one span: what touches a link is left out whole.
+        assert_eq!(styles(Vec::new(), &text), Some(vec![(4..13, line)]));
+        assert_eq!(fork_words::asked(&text), None, "no colors: no tagging");
+        let noun = HighlightStyle {
+            color: Some(hex(0xff8d76)),
+            ..Default::default()
+        };
+        assert_eq!(
+            styles(colors, &text),
+            Some(vec![(4..7, noun), (4..13, line)])
+        );
+        assert_eq!(styles(Vec::new(), &"Nothing here.".into()), None);
+    }
+
+    #[gpui::test]
+    fn a_view_with_only_phrases_looks_for_them(cx: &mut gpui::TestAppContext) {
+        const SOURCE: &str = r##"
+import { View } from "gpui-kit";
+import { TextView } from "gpui-base";
+export default class Doc extends View {
+  render() {
+    return TextView.markdown("doc", "The fox jumps.").scrollable(false).mark_phrases("fox jumps", "#aa3333");
+  }
+}
+"##;
+        draw(cx, SOURCE);
+        assert!(fork_phrases::searched("The fox jumps."));
     }
 
     /// Also after longer than a short block that is slow by nature gets.

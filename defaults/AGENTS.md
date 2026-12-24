@@ -1689,6 +1689,8 @@ colors; the names are `EditorState`'s `syntax` names (`keyword`, `string`,
 `comment`, …), and without a call code is plain. <!-- FORK(textview-colors) -->
 `.word_color(kind, color)`, once per kind (`noun`, `verb`, `adjective`,
 `adverb`, `conjunction`), colors those words in English running text. <!-- FORK(word-colors) -->
+`.mark_phrases(phrases, color)`, phrases one a line, draws a wavy line under
+each in running text. <!-- FORK(phrase-marks) -->
 When `s.position` is present, place a popup with
 `openOverlay({ mod: "selection-actions", kind: "popup", at: s.position })`.
 `EditorState.new({

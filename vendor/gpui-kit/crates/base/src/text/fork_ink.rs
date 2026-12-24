@@ -18,8 +18,8 @@ use gpui::{HighlightStyle, SharedString};
 
 use super::inline::{InlineHighlight, combine_highlights};
 
-/// Styles for byte ranges of a paragraph's rendered text, in order and not
-/// overlapping, or `None` when there are none (yet).
+/// Styles for byte ranges of a paragraph's rendered text, or `None` when there
+/// are none (yet). Ranges may overlap: their styles add up.
 pub type ForkInk = dyn Fn(&SharedString) -> Option<Arc<[(Range<usize>, HighlightStyle)]>>;
 
 thread_local! {
@@ -150,6 +150,35 @@ mod tests {
             inked::<Highlights>(vec![(5..9, link.into()), (12..14, code)], "word link code")
         });
         assert_eq!(reds(&drawn), [0..4]);
+    }
+
+    #[test]
+    fn overlapping_styles_add_up_and_each_is_left_out_whole() {
+        let line = HighlightStyle {
+            underline: Some(gpui::UnderlineStyle::default()),
+            ..Default::default()
+        };
+        let spans: Arc<[_]> = Arc::from([
+            (0..4, colored(red())),
+            (10..14, colored(red())),
+            (0..9, line),
+            (10..19, line),
+        ]);
+        let link = colored(gpui::blue());
+        let drawn = fork_with_ink(Rc::new(move |_| Some(spans.clone())), || {
+            inked::<Highlights>(vec![(5..9, link.into())], "word link word word")
+        });
+        assert_eq!(reds(&drawn), [0..4, 10..14]);
+        let lines: Vec<_> = drawn
+            .iter()
+            .filter(|(_, highlight)| highlight.style.underline.is_some())
+            .map(|(range, _)| range.clone())
+            .collect();
+        assert_eq!(
+            lines,
+            [10..14, 14..19],
+            "the one that touches the link has none"
+        );
     }
 
     #[test]

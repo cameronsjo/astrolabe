@@ -18,6 +18,7 @@ import {
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { toHtml } from "./html.js";
 import { LOOK_KEY, lookOf, codeColors, toggleKind, wordColors } from "./look.js";
+import { STOCK_PHRASES } from "./phrases.js";
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
 import { Review } from "./review.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
@@ -1204,6 +1205,7 @@ export default class Doc extends View {
       ...wordColors(t).map(([kind, name, color]) => this.checkItem(t, `doc-look-${kind}`, name, look.kinds.includes(kind),
         () => set(toggleKind(look, kind)), { swatch: color, dim: !look.words })),
       this.menuRule(t, "doc-look-rule"),
+      this.checkItem(t, "doc-look-stock", "Underline stock phrases", look.stock, () => set({ ...look, stock: !look.stock })),
       this.checkItem(t, "doc-look-code", "Code colors", look.code, () => set({ ...look, code: !look.code })),
     ];
   }
@@ -1467,6 +1469,7 @@ export default class Doc extends View {
     const look = this.look();
     if (look.code) for (const [name, color] of codeColors(t)) view = view.code_color(name, color);
     if (look.words) for (const [kind, , color] of wordColors(t)) if (look.kinds.includes(kind)) view = view.word_color(kind, color);
+    if (look.stock) view = view.mark_phrases(STOCK_PHRASES, t.ansi1);
     if (this.untrusted) view = view.raw_html(false);
     if (isEpub(this.file) || isPdf(this.file)) view = view.raw_html(false);
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
