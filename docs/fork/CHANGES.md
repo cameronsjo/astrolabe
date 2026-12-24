@@ -359,9 +359,17 @@ With those colors, an agent that planned its work shows a step line: small dots 
 With those colors, the home view leads with what needs you, lists every project's agents with their step lines, and shows today on a 24-hour dial under a night sky (a dawn one in light), with the corgi. Any other theme keeps the cards.
 
 - `astrolabe-projects/homelook.js` draws it from the same data as the cards (`home.js`), and `main.js` runs its clicks. `dial.js` holds the pure parts: today's runs, the arcs, how the view splits its room. In a narrow window the dial goes and the numbers show in words.
-- The dial: noon on top, midnight at the foot, one track per agent (the 11 that moved last), gold while one waits. The small ring is the usage limit. The background copy keeps the runs in shared `astrolabe.day`, shared at most every 15 seconds, once a minute from the day's first run on, and only with such a theme on. A run left open when the app closed ends when it was last seen, unless its agent has been at it the whole time. It starts empty the day the theme is first used.
+- The dial: noon on top, midnight at the foot, one track per agent (the 11 that moved last), gold while one waits. The small ring is the usage limit. The background copy keeps the runs in shared `astrolabe.day`, shared at most every 15 seconds, once a minute while nothing changes, and only with such a theme on. A run left open when the app closed ends when it was last seen, unless its agent has been at it the whole time. It starts empty the day the theme is first used.
 - A needs-you card has one button, Review: an approval is still given on the approval card.
 - `dial.svg` (the rim, with its numerals as outlines) and `corgi.svg` are pictures; what changes is drawn as paths. `assets/fonts/BodoniModa-Display.ttf` is Bodoni Moda (OFL) at weight 500 and optical size 28, basic Latin only, for the headline and the dial's number. Seam: one marked line in `BUNDLED_FONTS` (`src/settings.rs`).
+
+### Chat on a track (`FORK(astrolabe-chat)`)
+
+With those colors, the session chat runs along one line in its project's color: a ring where you said something (with the time), a tick for each step the agent took, a branch for a helper, the star where it waits for you, and the next step of its plan at the end. The plan also shows in the header as named steps, as many as the pane has room for. The composer is one line, with the run's numbers beside the model, effort and mode. Any other theme draws the chat as before.
+
+- `src/fork/look.rs` is the native twin of `parts.js` `look`: the theme's colors, the project's hue (from shared `space.colors`; `reconcile_window` notes which space shows which session) and the drawn parts. `astrolabe_session/view/track.rs` places the rows. The words, the buttons and the approval card are the plain chat's.
+- An approval card has the needs-you color for its border and label with those colors, wherever it shows.
+- The UI check seeds one short conversation from a stand-in relay (`scripts/fork/ui-smoke-fixtures/relay.py`), in CI only.
 
 ## Spacing grid (`FORK(astrolabe-tokens)`)
 

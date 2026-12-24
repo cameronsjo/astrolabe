@@ -344,6 +344,8 @@ pub struct ThreadStore {
     pub earliest_seq: u64,
     pub blocks: Vec<BlockState>,
     next_block_id: u64,
+    /// When each of your messages was sent (ms), by block id.
+    sent_at: HashMap<u64, u64>,
     /// Lookup `(message_id, block_index)` → index in `blocks`.
     msg_block_index: HashMap<(String, usize), usize>,
     /// Lookup `tool_use_id` → index in `blocks`.
@@ -423,6 +425,7 @@ impl ThreadStore {
             earliest_seq: 0,
             blocks: Vec::new(),
             next_block_id: 1,
+            sent_at: HashMap::new(),
             msg_block_index: HashMap::new(),
             tool_index: HashMap::new(),
             approval_index: HashMap::new(),
@@ -478,6 +481,11 @@ impl ThreadStore {
         self.is_busy() && !self.open_approvals.is_empty()
     }
 
+    /// When the message in block `id` was sent, in ms.
+    pub fn sent_at(&self, id: u64) -> Option<u64> {
+        self.sent_at.get(&id).copied()
+    }
+
     /// Total number of projected timeline rows.
     pub fn timeline_len(&self) -> usize {
         self.settled_rows.len() + self.live_rows.len()
@@ -527,6 +535,8 @@ impl ThreadStore {
                 client_id: Some(client_id.clone()),
                 optimistic: true,
             });
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+            self.sent_at.insert(self.blocks[idx].id, now);
             self.optimistic_user_index.insert(client_id, idx);
             self.reproject_incremental();
         }
@@ -704,6 +714,7 @@ impl ThreadStore {
     fn reset_arena_for_reseed(&mut self) {
         self.last_seq = 0;
         self.blocks.clear();
+        self.sent_at.clear();
         self.msg_block_index.clear();
         self.tool_index.clear();
         self.approval_index.clear();
@@ -796,12 +807,13 @@ impl ThreadStore {
                     }
                     return;
                 }
-                self.push_block(BlockKind::User {
+                let idx = self.push_block(BlockKind::User {
                     message_id,
                     text,
                     client_id,
                     optimistic: false,
                 });
+                self.sent_at.insert(self.blocks[idx].id, ts_ms);
             }
 
             RelayEvent::BlockStart {

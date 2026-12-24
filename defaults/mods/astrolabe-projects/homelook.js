@@ -56,9 +56,10 @@ export function dial(t, { runs, now, size, usage, hueOf }) {
       const color = a.over ? mix(full, t.dial1 ?? t.surface, 0.55) : full;
       return [paint(arc(cx, cy, r, a.a0, a.a1, line), color), cap(a.a0, r, color), cap(a.a1, r, color)];
     }))
-    .child(paint(disc(ux, uy, ur), t.dial_hub ?? t.canvas))
-    .child(paint(arc(ux, uy, ur, 0, 359.9, 8 * k), mix(own.hues[1], t.dial_hub ?? t.canvas, 0.55)))
-    .when(pct !== null && pct > 0, (el) => el.child(paint(arc(ux, uy, ur, 0, Math.min(359.9, pct * 3.6), 8 * k), t.working)))
+    // The ring is a disc under a smaller one: an arc almost all the way round can come out empty.
+    .child(paint(disc(ux, uy, ur + 4 * k), pct >= 99.5 ? t.working : mix(own.hues[1], t.dial_hub ?? t.canvas, 0.55)))
+    .child(paint(disc(ux, uy, ur - 4 * k), t.dial_hub ?? t.canvas))
+    .when(pct > 0 && pct < 99.5, (el) => el.child(paint(arc(ux, uy, ur, 0, pct * 3.6, 8 * k), t.working)))
     .child(v_flex().id("home-usage").absolute().left(ux - ur).top(uy - ur).size(ur * 2).items_center().justify_center()
       .child(div().when(pct !== null, (el) => el.font_family(HEADLINE.face)).text_size(Math.max(16, 26 * k)).line_height(`${Math.max(18, 28 * k)}px`).text_color(t.foreground).child(pct === null ? "–" : `${Math.round(pct)}%`))
       .child(div().text_size(TEXT.meta).text_color(t.dim).child("usage")))

@@ -24,6 +24,7 @@ pub mod crash;
 pub mod frame_names;
 pub mod guard;
 pub mod keys_fill;
+pub mod look; // FORK(astrolabe-chat)
 pub mod mermaid;
 pub mod mod_pane_title; // FORK(mod-pane-title): manifest title fallback & per-copy setPaneTitle
 pub mod mod_threads; // FORK(test-threads)

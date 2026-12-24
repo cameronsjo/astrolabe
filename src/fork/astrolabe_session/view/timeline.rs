@@ -1,7 +1,7 @@
 //! FORK(astrolabe-session): Chat timeline rows: user and agent text, thinking, activity groups, approvals, notices.
 
 use super::*;
-use super::rows::{StepState, activity_summary, step_body, step_mark, step_row, tool_title};
+use super::rows::{StepState, activity_summary, step_body, step_detail, step_mark, step_row, tool_title};
 
 impl SessionView {
     // --- Chat timeline row renderer ---
@@ -13,8 +13,22 @@ impl SessionView {
 
         // The person's own message appears at once; what the agent adds arrives.
         let arrives = !matches!(row, TimelineRow::User { .. }) && self.motion.is_fresh(row.row_key());
+        if let Some(look) = self.look {
+            return self.render_on_track(ix, look, row, arrives, cx);
+        }
         let arrive_id = ElementId::Name(format!("as-arrive-{}", row.row_key()).into());
-        let inner: AnyElement = match row {
+        let inner = self.render_row_content(ix, row, cx);
+        let row = div().w_full().px(px(12.)).py(px(4.)).child(inner);
+        if arrives {
+            tokens::arrive(row.relative(), arrive_id).into_any_element()
+        } else {
+            row.into_any_element()
+        }
+    }
+
+    /// One row's own content, without its place in the list.
+    pub(super) fn render_row_content(&mut self, ix: usize, row: TimelineRow, cx: &mut Context<Self>) -> AnyElement {
+        match row {
             TimelineRow::User { block_index, .. } => self.render_user_block(block_index, cx),
             TimelineRow::AssistantText { block_index, .. } => self.render_assistant_text(block_index, cx),
             TimelineRow::Thinking { row_key, block_index } => self.render_thinking_block(ix, &row_key, block_index, cx),
@@ -25,13 +39,6 @@ impl SessionView {
             TimelineRow::Approval { block_index, .. } => self.render_approval_block(block_index),
             TimelineRow::SystemNotice { block_index, .. } => self.render_system_notice(block_index),
             TimelineRow::TurnEnd { block_index, .. } => self.render_turn_end(block_index),
-        };
-
-        let row = div().w_full().px(px(12.)).py(px(4.)).child(inner);
-        if arrives {
-            tokens::arrive(row.relative(), arrive_id).into_any_element()
-        } else {
-            row.into_any_element()
         }
     }
 
@@ -184,6 +191,9 @@ impl SessionView {
                     this.toggle_step(ix, &key_owned, false, false);
                     cx.notify();
                 }))
+                .when(self.look.is_some(), |d| {
+                    d.child(step_detail(track::named(&nodes)))
+                })
                 .child(step_mark(state)),
         );
 
@@ -245,7 +255,7 @@ impl SessionView {
         let color = crate::settings::color(if *is_error { "blocked" } else { "dim" });
         div()
             .w_full()
-            .px(px(8.))
+            .when(self.look.is_none(), |d| d.px(px(8.)))
             .h(px(20.))
             .flex()
             .flex_row()
