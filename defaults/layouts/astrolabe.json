@@ -191,7 +191,7 @@
     "update_line": {
       "kind": "switch",
       "label": "Update note in the sidebar",
-      "description": "After an update, say \"Updated to\" at the foot of the sidebar instead of in a floating pill.",
+      "description": "Say \"Updated to\" after an update, and \"is ready\" while a downloaded update waits, at the foot of the sidebar instead of in a floating pill.",
       "default": true
     },
     "parked_auto_end": {

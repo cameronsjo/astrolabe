@@ -25,6 +25,7 @@ import { Review } from "./review.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
 const LIMIT = 400000;
+const PINCH = 0.25; // the change in scale that moves one zoom level
 // Formatted copy passes the HTML as one argument, in bytes; macOS allows about 1 MB for all of them.
 const COPY_LIMIT = 500000;
 // The text Read draws back to the doc's markdown: highlights and wikilinks as written.
@@ -82,6 +83,8 @@ export default class Doc extends View {
     // The zoom level Read draws at (fold.js), the blocks opened in it, and the last `fold` (null at Full). A new pane
     // starts at Full; the level holds for every doc this pane shows.
     this.level = 1; this.opened = new Set(); this.folded = null; this.levelOpen = false;
+    this.pinched = 0; // how far the fingers have moved since the last level a pinch changed
+    this.handle = cx.focus_handle?.() ?? null; // Read's own: a level's click leaves the keys on the text
     this.top = null; // where Read is scrolled, as the view reports it
     this.jump = null; this.jumps = 0; // where the drawn text was last sent, and how many times (each runs once)
     this.comment = InputState.new({ placeholder: "Comment to the agent" });
@@ -583,6 +586,25 @@ export default class Doc extends View {
     this.preview(this.previewed, cx);
     if (top && !top.at_top) this.jumpTo(samePlace(before, this.folded, top.offset), "top", cx);
     cx.notify();
+  }
+
+  // Read's keys: 1 to 4 pick a level. A chord is someone else's.
+  key(e, cx) {
+    const { control, alt, platform, shift } = e.modifiers ?? {};
+    if (control || alt || platform || shift || !/^[1-4]$/.test(e.key) || !this.folds()) return;
+    cx.stop_propagation();
+    if (!e.is_held) this.zoom(Number(e.key), cx);
+  }
+
+  // Fingers together show less, apart show more: a level for each PINCH of movement.
+  pinch(e, cx) {
+    if (e.touch_phase === "started") this.pinched = 0;
+    if (!this.folds()) return;
+    this.pinched += e.delta;
+    if (Math.abs(this.pinched) < PINCH) return;
+    const level = this.level + (this.pinched < 0 ? 1 : -1);
+    this.pinched = 0;
+    this.zoom(level, cx);
   }
 
   // A press on a cut's link: that block opens in full, or folds again.
@@ -1306,7 +1328,7 @@ export default class Doc extends View {
       return h_flex().id("doc-levels").flex_none().gap(2).p(2).mr(4).rounded(RADIUS.control).bg(t.surface)
         .children(LEVELS.map((name, i) => {
           const on = this.level === i + 1, chip = div().id(`doc-level-${name}`).flex_none().px(8).py(2).rounded(RADIUS.control).tooltip(this.levelTip(i));
-          return (on ? chip.bg(t.selected).text_color(t.foreground) : chip.cursor_pointer().text_color(t.muted).hover(liftText(t)).active(sink).on_click((_e, cx) => this.zoom(i + 1, cx))).child(name);
+          return (on ? chip.bg(t.selected).text_color(t.foreground) : chip.cursor_pointer().text_color(t.muted).hover(liftText(t)).active(sink).on_click((_e, cx) => { this.zoom(i + 1, cx); this.handle?.focus(); })).child(name);
         }));
     }
     return Popover.new("doc-level-pop").anchor("top_right").open(this.levelOpen)
@@ -1317,10 +1339,10 @@ export default class Doc extends View {
       .content(this.menuBox(t, "doc-level-items", 260).children(this.levelItems(t, () => { this.levelOpen = false; })));
   }
 
-  levelTip(i) { return SAYS[i][0].toUpperCase() + SAYS[i].slice(1); }
+  levelTip(i) { return `${SAYS[i][0].toUpperCase()}${SAYS[i].slice(1)} (key ${i + 1})`; }
 
   levelItems(t, close) {
-    return LEVELS.map((name, i) => this.checkItem(t, `doc-level-item-${name}`, `${name}: ${SAYS[i]}`, this.level === i + 1, (cx) => { close(); this.zoom(i + 1, cx); }));
+    return LEVELS.map((name, i) => this.checkItem(t, `doc-level-item-${name}`, `${name}: ${SAYS[i]}`, this.level === i + 1, (cx) => { close(); this.zoom(i + 1, cx); this.handle?.focus(); }));
   }
 
   // Under folded text: what is shown of the doc, so a short page is never taken for the whole one.
@@ -1589,6 +1611,8 @@ export default class Doc extends View {
     if (this.jump) view = view.scroll_to_offset(this.jump.offset, this.jump.align, this.jump.request);
     const props = this.props ?? [];
     const column = v_flex().id("doc-read").flex_1().min_w(0).min_h(0).gap(12)
+      .when(Boolean(this.handle), (el) => el.track_focus(this.handle))
+      .on_key_down((e, cx) => this.key(e, cx)).on_pinch((e, cx) => this.pinch(e, cx))
       .when(this.layout === "narrow", (el) => el.p(16)).when(this.layout === "medium", (el) => el.p(24)).when(this.layout === "wide", (el) => el.px(32).py(24))
       .when(props.length > 0, (el) => el.child(h_flex().id("doc-props").flex_none().flex_wrap().gap(6).text_size(TEXT.meta)
         .children(props.map((p, i) => h_flex().id(`doc-prop-${i}`).gap(4).px(9).py(2).rounded(RADIUS.pill).bg(t.surface)

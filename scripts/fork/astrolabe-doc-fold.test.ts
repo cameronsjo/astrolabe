@@ -79,6 +79,7 @@ test("blocks that run over blank lines, or open on a list item, keep their end",
   expect(at("> ```\n> a. b.\nOne. Two.", 3)).toBe("> ```\n> a. b.\nOne. [+1]");
   expect(at("Hi.\n\n    ```\n\nOne. Two.", 3)).toBe("Hi.\n\n    ```\n\nOne. [+1]");
   expect(at("- ```\n\ta. b.\n\t```\nOne. Two.", 3)).toBe("- ```\n\ta. b.\n\t```\nOne. [+1]");
+  for (const text of ["- item\n## Run\n\n    make. Then b.", "Config:\n\n    - name: a. Then b.", "```\nx\n```\n    One. Two."]) expect(at(text, 3)).toBe(text);
   // A heading may be underlined, with its text right below; under a list item the dashes are a rule.
   expect(at("Use. It\n---\nOne. Two.\n\nNext\n===", 4)).toBe("Use. It\n---\n\nOne. [+1 word]\n\nNext\n===");
   expect(at("- item\n---\nOne. Two.", 3)).toBe("- item\n---\nOne. [+1]");

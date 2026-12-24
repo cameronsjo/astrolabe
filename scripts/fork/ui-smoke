@@ -287,7 +287,7 @@ setup tab.close
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/attention.md\"}}"
 sleep "$settle"
 step doc-zoom-points - click 923 97
-step doc-zoom-outline - click 980 97
+step doc-zoom-outline - key 4                                                  # the level's click left the keys on the text
 setup tab.close
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/tiers.md\"}}"
 sleep "$settle"
@@ -385,7 +385,14 @@ step palette-category - key Return
 step palette-back - key BackSpace
 close_overlays
 for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"extra $i\"]}"; done
-step tab-overflow
+step tab-overflow                                                              # the last tab shown: a fade on the left, "N tabs"
+# CAM-2811: a tab in the middle of the overflowing row, so both ends fade.
+# Prints the space id and tab id of the tab with this name, tab-separated.
+tab_ids() { app ls 2>/dev/null | python3 -c 'import json,sys; print(next(("%s\t%s" % (s["id"], t["id"]) for s in json.load(sys.stdin)["spaces"] for t in s["tabs"] if t["name"] == sys.argv[1]), "\t"))' "$1"; }
+# Shows that tab's space (a setup, no shot); the step after selects the tab in "$tab_json".
+show_space_of() { local ids; ids=$(tab_ids "$1"); setup space.select "{\"id\":\"${ids%%$'\t'*}\"}"; tab_json="{\"id\":\"${ids#*$'\t'}\"}"; }
+show_space_of "extra tab 6"
+step tab-overflow-middle tab.select "$tab_json"
 step settings app.settings
 # FORK(browser-links): Settings > Browser, where web links from terminals open.
 step settings-browser app.settings '{"section":"browser"}'
@@ -520,6 +527,8 @@ step toast-long-name tab.new "{\"name\":\"Studio v2 done-check\",\"folder\":\"$a
 step astrolabe-dark app.theme '{"name":"astrolabe-dark"}'
 step astrolabe-dark-state - click 230 65                                          # its sidebar By state
 pointer_or_sandbox click 181 65 >/dev/null 2>&1 || true
+show_space_of "extra tab 6"
+step astrolabe-dark-tab-overflow tab.select "$tab_json"                           # CAM-2811: both fades and "N tabs" in this theme
 setup app.theme '{"name":"astrolabe-light"}'
 appearance light
 step astrolabe-light
