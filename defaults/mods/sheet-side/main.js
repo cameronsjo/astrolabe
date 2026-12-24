@@ -6,6 +6,7 @@ import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 import { settingsTip } from "./build-fork.js"; // FORK(update-line)
+import { homeMark } from "./look-fork.js"; // FORK(astrolabe-head)
 
 export default class SheetSide extends View {
   init(_props, cx) {
@@ -57,7 +58,7 @@ export default class SheetSide extends View {
     return h_flex().id("sheet-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(7)
       .bg(t.hover).text_color(t.dim).hover(s => s.bg(t.selected).text_color(t.foreground)).cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("app.palette"))
-      .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
+      .when(!homeMark(t), el => el.child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())) // FORK(astrolabe-head)
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Search or run"))
       .when(Boolean(hint) && width >= 210, el => el.child(div().flex_none().text_size(11).child(hint)));
   }
@@ -76,7 +77,9 @@ export default class SheetSide extends View {
     // The window buttons take this row's left side, so the search field sits under them.
     // pt(11): the row's middle meets the tab labels' (46 - 35/2), one line across the top.
     if (hasLights) return h_flex().size_full().pt(11).pr(8).items_center().justify_end().child(toggle);
-    return h_flex().size_full().pt(11).pl(10).pr(8).gap(3).items_center().child(this.search(t, mac, width)).child(toggle);
+    return h_flex().size_full().pt(11).pl(10).pr(8).gap(3).items_center()
+      .when(Boolean(homeMark(t)), el => el.child(homeMark(t))) // FORK(astrolabe-head)
+      .child(this.search(t, mac, width)).child(toggle);
   }
 
   // "Agents 12": the window has no status row to count them. Grouped by space, no

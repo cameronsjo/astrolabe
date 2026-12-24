@@ -8,7 +8,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { TEXT, RADIUS, brighten, dim, dimMore, lift, sink } from "./tokens.js";
 import { HEADLINE, look, spaceHue, star, statusMark, stepLine } from "./parts.js";
 import { mix } from "./firstopen.js";
-import { BRIGHT, STARS, angleOf, arcs, headline, polar, split } from "./dial.js";
+import { BRIGHT, STARS, angleOf, arcs, headline, polar, quarters, split } from "./dial.js";
 
 // What a waiting agent wants, from home.js whyWord.
 const ASKS = { Approval: "Asks to go ahead", Question: "Has a question", Input: "Needs your input", Network: "Asks for the network", Error: "Hit an error", Chat: "Waiting in its chat" };
@@ -18,11 +18,9 @@ const RECT = () => PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").
 // The ground: a low hill across the foot.
 const HILL = () => PathBuilder.fill().move_to("0%", "46%").cubic_bezier_to("64%", "26%", "22%", "0%", "44%", "58%").cubic_bezier_to("100%", "30%", "76%", "8%", "90%", "8%").line_to("100%", "100%").line_to("0%", "100%").close().build();
 
-const arc = (cx, cy, r, a0, a1, width) => {
-  const [x0, y0] = polar(cx, cy, r, a0), [x1, y1] = polar(cx, cy, r, a1);
-  return PathBuilder.stroke(width).move_to(x0, y0).arc_to(r, r, 0, a1 - a0 > 180, true, x1, y1).build();
-};
-const disc = (cx, cy, r) => PathBuilder.fill().move_to(cx - r, cy).arc_to(r, r, 0, false, true, cx + r, cy).arc_to(r, r, 0, false, true, cx - r, cy).close().build();
+const sweep = (path, cx, cy, r, a0, a1) => quarters(a0, a1).reduce((p, deg) => p.arc_to(r, r, 0, false, true, ...polar(cx, cy, r, deg)), path);
+const arc = (cx, cy, r, a0, a1, width) => sweep(PathBuilder.stroke(width).move_to(...polar(cx, cy, r, a0)), cx, cy, r, a0, a1).build();
+const disc = (cx, cy, r) => sweep(PathBuilder.fill().move_to(...polar(cx, cy, r, 0)), cx, cy, r, 0, 360).close().build();
 // A four-point star turned to `deg`.
 const point4 = (cx, cy, r, deg) => PathBuilder.fill().add_polygon(Array.from({ length: 8 }, (_v, i) => polar(cx, cy, i % 2 ? r * 0.28 : r, deg + i * 45)), true).build();
 
@@ -56,7 +54,7 @@ export function dial(t, { runs, now, size, usage, hueOf }) {
       const color = a.over ? mix(full, t.dial1 ?? t.surface, 0.55) : full;
       return [paint(arc(cx, cy, r, a.a0, a.a1, line), color), cap(a.a0, r, color), cap(a.a1, r, color)];
     }))
-    // The ring is a disc under a smaller one: an arc almost all the way round can come out empty.
+    // The ring is a disc under a smaller one.
     .child(paint(disc(ux, uy, ur + 4 * k), pct >= 99.5 ? t.working : mix(own.hues[1], t.dial_hub ?? t.canvas, 0.55)))
     .child(paint(disc(ux, uy, ur - 4 * k), t.dial_hub ?? t.canvas))
     .when(pct > 0 && pct < 99.5, (el) => el.child(paint(arc(ux, uy, ur, 0, pct * 3.6, 8 * k), t.working)))

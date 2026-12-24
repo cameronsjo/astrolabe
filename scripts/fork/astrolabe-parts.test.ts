@@ -26,6 +26,22 @@ const flat = (node: any): any[] => [node, ...node.calls.filter((c: any[]) => c[0
 const drawn = (mark: any) => flat(mark.node);
 const colorOf = (node: any) => node.calls.find((c: any[]) => c[0] === "text_color")?.[1];
 
+// FORK(astrolabe-head): the mark where upstream's top row holds the search field.
+test("look: the app's mark opens Home beside upstream's search field, only on a theme with the look and a layout with a Home", async () => {
+  const src = inlineTokens(await readFile(new URL("sheet-side/look-fork.js", mods), "utf8")).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
+  const ran: string[] = [];
+  let shown: any = { terminal_menu: "astrolabe-menu" };
+  const homeMark = new Function("div", "svg", "image", "run", "layout", `${src}\nreturn homeMark;`)(() => el("div"), (p: string) => el(p), (p: string) => el(p), (c: string) => { ran.push(c); }, () => shown);
+  expect(homeMark({ foreground: "#fff" })).toBeNull();
+  const skin = { foreground: "#fff", needs: "#1", needs_fill: "#2", needs_ink: "#3", hue1: "#4", hue2: "#5", hue3: "#6" };
+  for (shown of [null, {}]) expect(homeMark(skin)).toBeNull(); // the Default layout
+  shown = { terminal_menu: "astrolabe-menu" };
+  const mark = homeMark(skin);
+  const node = mark.node ?? mark;
+  node.calls.find((c: any[]) => c[0] === "on_click")![1]();
+  expect(ran).toEqual(["astrolabe-projects.home"]);
+});
+
 test("parts: every copy is the same bytes", async () => {
   const canonical = await readFile(new URL("astrolabe-agents/parts.js", mods), "utf8");
   let copies = 0;
