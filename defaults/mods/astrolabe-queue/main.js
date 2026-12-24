@@ -9,11 +9,13 @@
 // so each reads its own tracker, and the tracker's key stays with that command.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, appHome, checking, exec, focused, props, readTextFile, run, theme } from "herdr";
+import { agents, appHome, checking, exec, focused, props, readTextFile, run, settings, shared, theme } from "herdr";
 import {
   HARNESS_LABEL, HARNESS_MODE, STATES, STATE_LABEL, agentFor, agentWords, counts, fill, handOff, ordered, parseConfig, parseTasks,
   prWords, projectFrom, projectOf, stateWords, tidy,
 } from "./queue.js";
+import { look, spaceHue } from "./parts.js";
+import { queueLook } from "./queuelook.js";
 import { TEXT, RADIUS, lift, sink, dimMore, STATE, brighten, quiet } from "./tokens.js";
 
 // Column widths. A narrow pane shrinks the State and "Hand to" columns (the buttons wrap) before the title,
@@ -168,20 +170,28 @@ export default class Queue extends View {
       .child(h_flex().w(COL.hand).min_w(COL.handMin).flex_shrink(1).flex_wrap().gap(8).items_center().overflow_hidden().children(hand));
   }
 
+  // The buttons that hand a ready task off.
+  offers(t, task, order = HARNESSES) {
+    const id = `queue-row-${task.id}`, busy = this.busy.has(task.id);
+    if (task.needsSpec) return [this.button(t, `${id}-spec`, "Write the spec first", !busy, (cx) => this.hand(task, "spec", cx), `Claude, ${HARNESS_MODE.spec}`)];
+    const out = order.map((h) => this.button(t, `${id}-${h}`, HARNESS_LABEL[h], !busy, (cx) => this.hand(task, h, cx), `${HARNESS_LABEL[h]}, ${HARNESS_MODE[h]}`));
+    if (this.config?.factory) out.push(this.button(t, `${id}-factory`, "Factory", !busy, (cx) => this.factory(task, cx)));
+    return out;
+  }
+
+  openPr(task) { run("browser.open", { url: task.pr.url, place: "right" }); }
+  openAgent(agent) { run("pane.focus", { terminal: agent.address }); }
+
   row(t, task, all) {
     const id = `queue-row-${task.id}`;
     const agent = task.state === "ready" ? null : agentFor(task, all);
     const state = stateWords(task, agent);
-    const busy = this.busy.has(task.id);
     let hand = [];
-    if (task.state === "ready" && task.needsSpec) hand = [this.button(t, `${id}-spec`, "Write the spec first", !busy, (cx) => this.hand(task, "spec", cx), `Claude, ${HARNESS_MODE.spec}`)];
-    else if (task.state === "ready") {
-      hand = HARNESSES.map((h) => this.button(t, `${id}-${h}`, HARNESS_LABEL[h], !busy, (cx) => this.hand(task, h, cx), `${HARNESS_LABEL[h]}, ${HARNESS_MODE[h]}`));
-      if (this.config?.factory) hand.push(this.button(t, `${id}-factory`, "Factory", !busy, (cx) => this.factory(task, cx)));
-    } else if (task.state === "in_review" && task.pr) {
-      hand = [this.link(t, `${id}-pr`, prWords(task, agent), () => run("browser.open", { url: task.pr.url, place: "right" }))];
+    if (task.state === "ready") hand = this.offers(t, task);
+    else if (task.state === "in_review" && task.pr) {
+      hand = [this.link(t, `${id}-pr`, prWords(task, agent), () => this.openPr(task))];
     } else if (agent) {
-      hand = [this.link(t, `${id}-agent`, agentWords(task, agent), () => run("pane.focus", { terminal: agent.address }))];
+      hand = [this.link(t, `${id}-agent`, agentWords(task, agent), () => this.openAgent(agent))];
     }
     const el = this.cells(t, id, task, state, hand);
     return task.state === "ready" ? el : el.bg(t.surface);
@@ -201,7 +211,19 @@ export default class Queue extends View {
   }
 
   render(_cx) {
-    const t = theme();
+    const t = theme(), own = look(t);
+    const skipped = this.dropped > 0 ? `${this.dropped} task${this.dropped === 1 ? "" : "s"} skipped: no id or a state this pane doesn't show.` : null;
+    if (own && this.tasks !== null) {
+      return v_flex().id("astrolabe-queue").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
+        .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
+        .child(queueLook(t, {
+          tasks: this.tasks, only: this.only, onFilter: (state, cx) => { this.only = state; cx.notify(); }, all: agents(), foot: skipped,
+          width: (this.width ?? 720) / (settings().zoom || 1), mono: settings().font_family ?? "monospace", hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0],
+          where: [this.project, this.config?.tracker].filter(Boolean).join(", from "),
+          notes: [this.status && { id: "queue-status", text: this.status.text, error: this.status.level === "error" }, this.error && { id: "queue-stale", text: this.error, error: true }].filter(Boolean),
+          offers: (task) => this.offers(t, task, ["claude", "codex", "pi"]), prLabel: prWords, agentTip: agentWords, onPr: (task) => this.openPr(task), onAgent: (agent) => this.openAgent(agent),
+        }));
+    }
     const root = v_flex().id("astrolabe-queue").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).child(this.header(t));
     if (this.tasks === null) return root.child(this.empty(t));
     const all = agents();
@@ -215,6 +237,6 @@ export default class Queue extends View {
         .child(div().w(COL.state).min_w(COL.stateMin).flex_shrink(1).child("State")).child(div().w(COL.hand).min_w(COL.handMin).flex_shrink(1).child("Hand to")))
       .child(v_flex().id("queue-rows").flex_1().min_h(0).overflow_y_scrollbar()
         .children(rows.length ? rows.map((task) => this.row(t, task, all)) : [div().p(16).text_color(t.dim).child(this.only ? `Nothing ${STATE_LABEL[this.only].toLowerCase()}.` : "No tasks for this project.")])
-        .when(this.dropped > 0, (el) => el.child(div().px(16).py(8).text_size(TEXT.meta).text_color(t.dim).child(`${this.dropped} task${this.dropped === 1 ? "" : "s"} skipped: no id or a state this pane doesn't show.`))));
+        .when(skipped !== null, (el) => el.child(div().px(16).py(8).text_size(TEXT.meta).text_color(t.dim).child(skipped))));
   }
 }
