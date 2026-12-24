@@ -10,7 +10,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input } from "gpui-base";
 import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines, keys, home, nextCommand } from "herdr";
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
-import { buildTree, urgencyList, runCounts, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, withUnder, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, chatText, updatedVersion, PICKS_KEY, livePicks, clickPicks, machineOfTab } from "./tree.js";
+import { buildTree, urgencyList, runCounts, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, withUnder, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, chatText, updateState, PICKS_KEY, livePicks, clickPicks, machineOfTab } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
 import { TEXT, RADIUS, calm, lift, liftText, brighten, sink, dimMore } from "./tokens.js";
 import { look, projectHue, star, statusMark } from "./parts.js"; // FORK(astrolabe-parts)
@@ -1130,8 +1130,11 @@ export default class Agents extends View {
     }
 
     const parked = collapsed ? 0 : parkedCount(all, panes());
-    const updated = updatedVersion(shared("fork.updated"), layoutOptions()); // FORK(update-line)
-    const openNotes = () => {
+    // FORK(update-line): a waiting build's "Quit to update" runs the pill's Restart (app.update);
+    // "What's new" opens the notes and clears the line.
+    const update = updateState(shared("fork.updated"), shared("fork.update_ready"), layoutOptions());
+    const updateAct = () => {
+      if (update?.kind === "ready") return run("app.update");
       run("app.whats_new");
       setShared("fork.updated", null);
     };
@@ -1243,7 +1246,7 @@ export default class Agents extends View {
           .child(div().flex_1().child("Parked"))
           .child(div().text_size(TEXT.meta).text_color(t.dim).child(String(parked))),
       ))
-      .when(Boolean(updated), (el) => el.child(collapsed ? updateDot(t, updated, openNotes) : updateLine(t, updated, openNotes)))
+      .when(Boolean(update), (el) => el.child(collapsed ? updateDot(t, update, updateAct) : updateLine(t, update, updateAct)))
       .when(collapsed, (el) =>
         el.child(
           h_flex()
