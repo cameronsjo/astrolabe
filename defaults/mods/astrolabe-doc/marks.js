@@ -7,11 +7,11 @@
 // touched: the text read is kept in the app's own file.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { appHome, readTextFile, writeTextFile } from "herdr";
+import { appHome, readTextFile, setShared, shared, writeTextFile } from "herdr";
 import { samePlace } from "./fold.js";
 import { foldSame, lineChanges } from "./plan.js";
 import { changeLines } from "./versions.js";
-import { DOC_CHARS, ROWS_MAX, STEPPED, TINT, asRead, changedIn, docsText, inFolded, parseDocs, print, readDocsFile, withDoc, withOwnEdit } from "./changed.js";
+import { DOC_CHARS, ROWS_MAX, STEPPED, TINT, asRead, changedIn, docsText, inDiagrams, inFolded, parseDocs, placeInDiagrams, print, readDocsFile, withDoc, withOwnEdit } from "./changed.js";
 import { TEXT, RADIUS, liftText, sink } from "./tokens.js";
 
 // The list of changes (changeLines' answer): removed lines in red over added ones in green, the
@@ -26,115 +26,137 @@ export function changeRows(t, { lines, more }, rest) {
   return out;
 }
 
+// Bumped when any pane writes down what was read, so the others look again.
+const READ_KEY = "astrolabe.doc.read";
+const sameRead = (a, b) => a?.text === b?.text && a?.print === b?.print;
+
 export class Marks {
   // `view` is the Doc pane and `file` the doc it shows. One of these lives as long as the doc is shown.
   constructor(view, file) {
     Object.assign(this, { view, file, key: `${view.on ?? ""}:${file}` });
     this.read = null; // what was last read, { text } or { print }; null until it is known
-    this.asking = null; // the look at the kept texts, made once
-    this.owning = null; // the person's own edit being taken as read
-    this.diff = null; // changedIn's answer, and `of`, the drawn text it is about
+    this.opened = false; // the kept texts say this doc was opened just now
+    this.edits = []; // the person's own saves, [was, now], still to be taken as read
+    this.diff = null; // changedIn's answer; `of`, the text it is about; `text`, that doc; `read`, what it was compared with
     this.at = -1; // the change stepped to
     this.showing = false; this.lines = null; // the list of changes
-    this.runs = 0;
+    this.runs = 0; this.seen = null;
   }
 
   // The pane drew a text: looks again at what changed. The compare runs after the text is on
   // screen, in a step of its own: a step the app cuts off for its length costs the marks, never the
-  // reload.
+  // reload. Nothing here waits on a step that may never end.
   drew(cx) {
     const run = ++this.runs;
     cx.spawn(async (cx) => {
       await cx.sleep(0);
-      await this.owning;
-      const { text, whole, previewed } = this.view;
-      if (run !== this.runs || typeof text !== "string" || previewed !== text || (this.diff?.of === whole && this.diff.text === text)) return;
-      await (this.asking ??= this.recall(text));
-      if (run !== this.runs) return; // another text, or Mark read, came meanwhile
-      this.compare(text, whole);
+      let owned = false;
+      for (let edit; (edit = this.edits.shift());) { await this.own(...edit); owned = true; }
+      if (run !== this.runs) { if (owned) this.drew(cx); return; } // the newer look may not have known of the edit
+      if (this.view.marks !== this) return; // another doc is shown by now, and the text is its text
+      const { text, plain, previewed } = this.view;
+      if (typeof text !== "string" || previewed !== text) return;
+      this.seen = shared(READ_KEY) ?? null;
+      await this.recall(text);
+      if (run !== this.runs || (this.diff?.of === plain && this.diff.text === text && sameRead(this.diff.read, this.read))) return;
+      await cx.sleep(0);
+      if (run !== this.runs) return;
+      this.compare(text, plain);
       cx.notify();
     });
   }
 
-  // What was last read of this doc. A doc never opened before counts as read now.
+  // Another pane may have marked this doc read, or saved an edit of it.
+  again(cx) { if (this.read && (shared(READ_KEY) ?? null) !== this.seen) this.drew(cx); }
+
+  // What was last read of this doc, as any pane last wrote it. A doc never opened before counts as
+  // read now.
   async recall(text) {
-    try {
-      const had = parseDocs(await readTextFile(readDocsFile(appHome()))).find((d) => d.key === this.key);
-      if (this.read) return; // Mark read came first
-      this.read = had ? (typeof had.text === "string" ? { text: had.text } : { print: had.print }) : asRead(text);
-      if (!had) await this.keep();
-    } catch { this.read ??= asRead(text); } // unreadable: this pane still marks what changes from here on
+    let docs;
+    try { docs = parseDocs(await readTextFile(readDocsFile(appHome()))); }
+    catch { this.read ??= asRead(text); return; } // unreadable: this pane still marks what changes from here on
+    const had = docs.find((d) => d.key === this.key);
+    if (had) { const read = had.text === undefined ? { print: had.print } : { text: had.text }; if (!sameRead(read, this.read)) this.read = read; }
+    // Written down when it is new, and once each time it is opened: the docs opened last are kept longest.
+    if (!had || (!this.opened && docs.at(-1) !== had)) await this.keep((read) => read ?? this.read ?? asRead(text));
+    this.opened = true;
   }
 
-  // Writes down what was read. A file another pane wrote meanwhile is read again; if it can't be
-  // kept, the marks only don't outlive the pane.
-  async keep() {
-    const file = readDocsFile(appHome());
+  // Writes down what was read: `next` makes it from what the file holds for this doc now. A file
+  // another pane wrote meanwhile is read again; if it can't be kept, the marks only don't outlive
+  // the pane.
+  async keep(next) {
+    const file = readDocsFile(appHome()), mine = this.read;
     for (let tries = 0; tries < 3; tries++) {
       try {
-        const now = await readTextFile(file), next = docsText(withDoc(parseDocs(now), this.key, this.read));
-        if (next !== now) await writeTextFile(file, next, now);
+        const now = await readTextFile(file), docs = parseDocs(now), had = docs.find((d) => d.key === this.key);
+        this.read = next(had ? (had.text === undefined ? { print: had.print } : { text: had.text }) : mine);
+        const json = docsText(withDoc(docs, this.key, this.read));
+        if (json !== now) await writeTextFile(file, json, now);
+        if (!had || !sameRead(had, this.read)) setShared(READ_KEY, this.seen = `${this.key}#${Date.now()}`);
         return;
       } catch { /* changed since it was read, or can't be written: again */ }
     }
+    this.read = next(mine);
   }
 
-  compare(text, whole) {
-    const step = this.diff?.text === text ? this.at : -1; // a theme's new drawings move nothing
-    let diff;
-    if (this.read.text === undefined || text.length > DOC_CHARS) {
-      const same = this.read.text === undefined ? this.read.print === print(text) : this.read.text === text;
-      diff = { places: [], ranges: [], rewritten: false, tooBig: !same };
-    } else if (this.read.text === text) diff = { places: [], ranges: [], rewritten: false, tooBig: false };
-    else {
-      diff = changedIn(this.view.drawnFrom(this.read.text).text, whole);
+  compare(text, plain) {
+    const step = this.diff?.text === text ? this.at : -1;
+    const none = { places: [], ranges: [], rewritten: false, tooBig: false }, { read } = this;
+    let diff = none;
+    if (read.text === undefined) diff = { ...none, tooBig: read.print !== print(text) };
+    else if (text.length > DOC_CHARS) diff = { ...none, tooBig: read.text !== text };
+    else if (read.text !== text) {
+      const was = this.view.drawnFrom(read.text);
+      diff = changedIn(was.plain, plain);
       // Read shows front matter as chips, not as text.
-      if (!diff.tooBig && !diff.places.length) diff.front = JSON.stringify(this.view.drawnFrom(this.read.text).props) !== JSON.stringify(this.view.props ?? []);
+      if (!diff.tooBig && !diff.places.length) diff.front = JSON.stringify(was.props) !== JSON.stringify(this.view.props ?? []);
     }
-    this.diff = { ...diff, of: whole, text };
-    this.at = step < this.diff.places.length ? step : -1;
+    this.diff = { ...diff, of: plain, text, read };
+    this.at = step < diff.places.length ? step : -1;
     this.lines = null;
     if (!this.any() || diff.tooBig) this.showing = false;
   }
 
   any() { const d = this.diff; return Boolean(d) && (d.tooBig || d.places.length > 0 || Boolean(d.front)); }
   // Marks belong to one text and to Read: not to an edit being typed, nor to a text still being compared.
-  current() { return this.any() && this.view.shownMode() === "Read" && this.diff.of === this.view.whole && this.diff.text === this.view.text; }
+  current() { return this.any() && this.view.shownMode() === "Read" && this.diff.of === this.view.plain && this.diff.text === this.view.text; }
   listing() { return this.showing && this.current(); }
 
+  // The text the marks are about, not one that arrived under the button.
   markRead(cx) {
-    const text = this.view.text;
-    if (typeof text !== "string") return;
+    if (!this.diff) return;
+    const { text, of } = this.diff, now = asRead(text);
     this.runs++;
-    this.read = asRead(text);
-    this.compare(text, this.view.whole);
-    cx.spawn(() => this.keep());
+    this.read = now;
+    this.compare(text, of);
+    cx.spawn(async (cx) => { await this.keep(() => now); this.drew(cx); });
     cx.notify();
   }
 
-  // The person's own edit reached the disk: it is read already.
+  // The person's own edit reached the disk: it is read already, whoever read the rest.
   async own(was, now) {
     if (!this.read || typeof was !== "string") return;
-    this.read = this.read.text === undefined ? (this.read.print === print(was) ? asRead(now) : this.read) : asRead(withOwnEdit(this.read.text, was, now));
-    await this.keep();
+    await this.keep((read) => (read.text === undefined ? (read.print === print(was) ? asRead(now) : read) : asRead(withOwnEdit(read.text, was, now))));
   }
+  // The same after a save; the look that follows it (drew) does the work.
+  saved(was, now) { this.edits.push([was, now]); }
+  // The pane is closing.
+  async close(was, now) { if (now !== undefined) this.saved(was, now); for (let edit; (edit = this.edits.shift());) await this.own(...edit); }
 
-  // The same after a save, in a step of its own; the next compare waits for it.
-  saved(was, now, cx) {
-    const prior = this.owning;
-    this.owning = new Promise((done) => cx.spawn(async (cx) => {
-      await prior;
-      await cx.sleep(0);
-      try { await this.own(was, now); } finally { done(); }
-    }));
+  // The doc is at another path now (a journal that moved): what was read of it goes along.
+  moved(file, cx) {
+    const { read } = this;
+    this.file = file; this.key = `${this.view.on ?? ""}:${file}`;
+    if (read) cx.spawn(async (cx) => { await this.keep(() => read); this.drew(cx); });
   }
 
   step(by, cx) {
     const { places } = this.diff, n = places.length;
     if (!n) return;
     this.at = this.at < 0 ? (by > 0 ? 0 : n - 1) : (this.at + by + n) % n;
-    const { folded } = this.view;
-    this.view.jumpTo(folded ? samePlace(null, folded, places[this.at]) : places[this.at], "center", cx);
+    const { folded, swaps } = this.view, place = placeInDiagrams(places[this.at], swaps);
+    this.view.jumpTo(folded ? samePlace(null, folded, place) : place, "center", cx);
   }
 
   toggle(cx) {
@@ -144,15 +166,17 @@ export class Marks {
   }
 
   // The doc's own lines, not Read's drawing of them: front matter and links as written.
-  list() { this.lines ??= changeLines(foldSame(lineChanges(this.read.text, this.diff.text).rows), ROWS_MAX); return this.lines; }
+  list() { this.lines ??= changeLines(foldSame(lineChanges(this.diff.read.text, this.diff.text).rows), ROWS_MAX); return this.lines; }
 
   // ---- drawing ----
 
   mark(text, t) {
     if (!this.current()) return text;
-    const { folded, whole } = this.view;
-    this.drawn = this.drawn?.diff === this.diff && this.drawn.folded === folded ? this.drawn
-      : { diff: this.diff, folded, ranges: folded ? inFolded(this.diff.ranges, whole, folded) : this.diff.ranges };
+    const { folded, whole, swaps } = this.view;
+    if (this.drawn?.diff !== this.diff || this.drawn.whole !== whole || this.drawn.folded !== folded) {
+      const ranges = inDiagrams(this.diff.ranges, swaps);
+      this.drawn = { diff: this.diff, whole, folded, ranges: folded ? inFolded(ranges, whole, folded) : ranges };
+    }
     for (const r of this.drawn.ranges) text = text.highlight_range(r.start, r.end, t.done + (r.place === this.at ? STEPPED : TINT));
     return text;
   }

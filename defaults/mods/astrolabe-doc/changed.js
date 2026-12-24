@@ -5,10 +5,10 @@ import { lineChanges } from "./plan.js";
 
 export const readDocsFile = (appHome) => `${appHome}/astrolabe/docs-read.json`;
 
-// The docs read, newest last. The oldest go first past DOCS_MAX, or once the file would pass
-// FILE_CHARS (the app writes at most 1 MiB). A longer doc than DOC_CHARS keeps only its print: it
-// can say that it changed, not where.
-export const DOCS_MAX = 100;
+// The docs read, newest last; the oldest go past DOCS_MAX. Past FILE_CHARS in all (the app writes at
+// most 1 MiB) the oldest texts give way to their prints, and a doc longer than DOC_CHARS never has
+// more: it can still say that it changed, not where.
+export const DOCS_MAX = 400;
 export const DOC_CHARS = 100000;
 export const FILE_CHARS = 300000;
 
@@ -40,7 +40,12 @@ export const docsText = (docs) => JSON.stringify({ v: 1, docs });
 export function withDoc(docs, key, read) {
   const out = [...docs.filter((d) => d.key !== key), { key, ...read }].slice(-DOCS_MAX);
   let size = out.reduce((n, d) => n + JSON.stringify(d).length + 1, 20);
-  while (out.length > 1 && size > FILE_CHARS) size -= JSON.stringify(out.shift()).length + 1;
+  for (let i = 0; i < out.length - 1 && size > FILE_CHARS; i++) {
+    if (out[i].text === undefined) continue;
+    const less = { key: out[i].key, print: print(out[i].text) };
+    size -= JSON.stringify(out[i]).length - JSON.stringify(less).length;
+    out[i] = less;
+  }
   return out;
 }
 
@@ -75,9 +80,44 @@ function newWords(before, after, room) {
   return kept * 2 >= words ? out : null;
 }
 
+// The app walks the text once for every range on every draw. Past this many, each change is one
+// range from its first new word to its last, and only the first RANGES_MAX changes are tinted; the
+// strip still counts and steps through them all.
+export const RANGES_MAX = 200;
+function wholePlaces(ranges) {
+  const out = [];
+  for (const r of ranges) if (out.at(-1)?.place === r.place) out.at(-1).end = r.end; else out.push({ ...r });
+  return out.slice(0, RANGES_MAX);
+}
+
 const filled = (line) => line !== null && line.trim() !== "";
 
-// What changed from `before` to `after`, both as Read draws them:
+// lineChanges' rows with each run of changes paired by likeness, in order: a "changed" row is one
+// line reworded, with its new `words` (newWords), and any other line is removed or added. Pairing by
+// position alone would set a removed line beside a neighbor it has nothing to do with.
+function likeRows(rows, room) {
+  const out = [];
+  for (let k = 0; k < rows.length;) {
+    if (rows[k].kind === "same") { out.push(rows[k++]); continue; }
+    const del = [], add = [];
+    for (; k < rows.length && rows[k].kind !== "same"; k++) {
+      if (rows[k].before !== null) del.push(rows[k].before);
+      if (rows[k].after !== null) add.push(rows[k].after);
+    }
+    let i = 0;
+    const gone = (to) => { while (i < to) out.push({ kind: "removed", before: del[i++], after: null }); };
+    for (const after of add) {
+      let words = null, at = i;
+      if (filled(after)) for (; at < del.length; at++) if (filled(del[at]) && (words = newWords(del[at], after, room))) break;
+      if (words) { gone(at); out.push({ kind: "changed", before: del[i++], after, words }); }
+      else out.push({ kind: "added", before: null, after });
+    }
+    gone(del.length);
+  }
+  return out;
+}
+
+// What changed from `before` to `after`, both as Read draws them, diagrams still as text:
 //   places     where each change is, as an offset into `after`. Text only removed counts at the
 //              line that follows it
 //   ranges     the new words, as { start, end, place }: offsets into `after`, and which change
@@ -85,41 +125,41 @@ const filled = (line) => line !== null && line.trim() !== "";
 //   tooBig     too long to compare (plan.js LINES_MAX, PAIRS_MAX)
 // Offsets are in UTF-16 units, as TextView counts.
 export function changedIn(before, after) {
-  const { rows, tooBig } = lineChanges(before, after);
-  if (tooBig) return { places: [], ranges: [], rewritten: false, tooBig: true };
+  const lines = lineChanges(before, after);
+  if (lines.tooBig) return { places: [], ranges: [], rewritten: false, tooBig: true };
+  const rows = likeRows(lines.rows, { left: WORD_PAIRS });
   const was = rows.filter((r) => filled(r.before)).length, kept = rows.filter((r) => r.kind === "same" && filled(r.before)).length;
   const rewritten = was >= 5 && kept < was * 0.4;
   // Where each line of `after` starts: its breaks may be two characters long.
   const starts = [0];
   for (const m of after.matchAll(/\r\n?|\n/g)) starts.push(m.index + m[0].length);
-  const places = [], ranges = [], room = { left: WORD_PAIRS };
+  const places = [], ranges = [], last = rows.filter((r) => r.after !== null).length - 1;
+  const mark = (start, end, place) => {
+    const before = ranges.at(-1);
+    if (before?.place === place && !after.slice(before.end, start).trim()) before.end = end; else ranges.push({ start, end, place });
+  };
   let line = 0;
   for (let k = 0; k < rows.length;) {
     if (rows[k].kind === "same") { line++; k++; continue; }
     const place = places.length;
     let first = null, seen = false;
     for (; k < rows.length && rows[k].kind !== "same"; k++) {
-      const { kind, before: old, after: now } = rows[k];
+      const { before: old, after: now, words } = rows[k];
       if (filled(old) || filled(now)) seen = true;
       if (now === null) continue;
       const start = starts[line++];
       if (!filled(now)) continue;
       first ??= start;
-      if (rewritten || now.startsWith("![Mermaid diagram](data:")) continue; // a drawing has no words to mark
-      const words = kind === "changed" && filled(old) ? newWords(old, now, room) : null;
-      if (words) for (const [from, to] of words) ranges.push({ start: start + from, end: start + to, place });
-      else {
-        const lead = now.length - now.trimStart().length;
-        ranges.push({ start: start + lead, end: start + now.trimEnd().length, place });
-      }
+      if (rewritten) continue;
+      if (words) for (const [from, to] of words) mark(start + from, start + to, place);
+      else mark(start + now.length - now.trimStart().length, start + now.trimEnd().length, place);
     }
     if (!seen) continue;
-    let next = k; // text only removed: the next line with words in it, or the last line
-    while (next < rows.length && !filled(rows[next].after)) next++;
-    const on = rows.slice(k, next).filter((r) => r.after !== null).length;
-    places.push(first ?? starts[Math.max(0, Math.min(line + on, rows.filter((r) => r.after !== null).length - 1))]);
+    let on = line; // text only removed: the next line with words in it, or the last line
+    if (first === null) for (let next = k; next < rows.length && !filled(rows[next].after); next++) if (rows[next].after !== null) on++;
+    places.push(first ?? starts[Math.max(0, Math.min(on, last))]);
   }
-  return { places, ranges, rewritten, tooBig: false };
+  return { places, ranges: ranges.length > RANGES_MAX ? wholePlaces(ranges) : ranges, rewritten, tooBig: false };
 }
 
 // The text that counts as read once the person has edited `was` into `now`: `read` with the same
@@ -129,13 +169,14 @@ export function withOwnEdit(read, was, now) {
   if (read === was) return now;
   const theirs = lineChanges(read, was), own = lineChanges(was, now);
   if (theirs.tooBig || own.tooBig) return now;
+  const like = likeRows(theirs.rows, { left: WORD_PAIRS });
   const out = [];
   let i = 0;
-  const removed = () => { while (i < theirs.rows.length && theirs.rows[i].after === null) out.push(theirs.rows[i++].before); };
+  const removed = () => { while (i < like.length && like[i].after === null) out.push(like[i++].before); };
   for (const row of own.rows) {
     if (row.before !== null) {
       removed();
-      const line = theirs.rows[i++]; // the same line of `was`, and what was read of it
+      const line = like[i++]; // the same line of `was`, and what was read of it
       if (row.kind === "same") { if (line.before !== null) out.push(line.before); continue; }
     }
     if (row.after !== null) out.push(row.after);
@@ -144,19 +185,45 @@ export function withOwnEdit(read, was, now) {
   return out.join("\n");
 }
 
-// The ranges and places of the whole text, in the text a zoom level draws of it (`folded`, fold.js's
+// The ranges of a text in the one its diagrams were drawn into (doc.js diagramSwaps). A drawing has
+// no words to mark.
+export function inDiagrams(ranges, swaps) {
+  if (!swaps.length) return ranges;
+  const out = [];
+  let s = 0, by = 0;
+  for (const r of ranges) {
+    while (s < swaps.length && swaps[s].to <= r.start) by += swaps[s++].by;
+    let { start } = r, on = by;
+    // A run of new lines may hold drawings: the words on each side of one are marked.
+    for (let i = s; i < swaps.length && swaps[i].from < r.end; i++) {
+      if (swaps[i].image) { if (start < swaps[i].from) out.push({ ...r, start: start + on, end: swaps[i].from + on }); start = swaps[i].to; }
+      if (swaps[i].to < r.end || swaps[i].image) on += swaps[i].by;
+    }
+    if (start < r.end) out.push({ ...r, start: start + on, end: r.end + on });
+  }
+  return out;
+}
+// The same for one place. Inside a drawing it is the drawing.
+export function placeInDiagrams(at, swaps) {
+  let by = 0;
+  for (const s of swaps) { if (at < s.from) break; if (at < s.to) return (s.image ? s.from : at) + by; by += s.by; }
+  return at + by;
+}
+
+// The ranges of the whole text, in the text a zoom level draws of it (`folded`, fold.js's
 // answer). A kept block starts as it does in the whole text; a mark past the point where they part
 // is on words the level leaves out, so it isn't drawn.
 export function inFolded(ranges, whole, folded) {
-  const out = [];
+  // A block's own text comes first; a second spot for it holds only its link.
+  const out = [], spots = folded.spots.filter((spot, i, all) => spot.from !== all[i - 1]?.from);
   let s = 0, known = -1, same = 0;
   for (const r of ranges) {
-    while (s + 1 < folded.spots.length && folded.spots[s + 1].from <= r.start) s++;
-    const spot = folded.spots[s];
+    while (s + 1 < spots.length && spots[s + 1].from <= r.start) s++;
+    const spot = spots[s];
     if (!spot || spot.from > r.start) continue;
     if (known !== s) {
       known = s; same = 0;
-      const most = Math.min((folded.spots[s + 1]?.from ?? whole.length) - spot.from, folded.text.length - spot.at);
+      const most = Math.min((spots[s + 1]?.from ?? whole.length) - spot.from, folded.text.length - spot.at);
       while (same < most && whole.charCodeAt(spot.from + same) === folded.text.charCodeAt(spot.at + same)) same++;
     }
     const start = r.start - spot.from, end = Math.min(r.end - spot.from, same);

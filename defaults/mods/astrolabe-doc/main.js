@@ -13,7 +13,7 @@ import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec
 import {
   outline, sameHeading, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalsOf, withJournal, forReading,
-  mermaidBlocks, withDiagrams, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, widthLayout, splitFits, clean,
+  mermaidBlocks, withDiagrams, diagramSwaps, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, widthLayout, splitFits, clean,
 } from "./doc.js";
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { LEVELS, SAYS, fold, foldTarget, readingTime, samePlace, withoutFolds } from "./fold.js";
@@ -111,6 +111,7 @@ export default class Doc extends View {
       this.pollTicks = (this.pollTicks + 1) % 6;
       if (this.file && !isEpub(this.file) && !isPdf(this.file) && (this.on || !this.watching || this.pollTicks === 0)) this.load(cx);
       this.findJournal(cx);
+      this.marks?.again(cx);
     });
   }
 
@@ -565,7 +566,7 @@ export default class Doc extends View {
     // A review item has no vault to link into, and a link by name hides part of what it says.
     const item = Boolean(this.review?.holds(this.file));
     const key = this.diagramKey(), read = this.drawnFrom(text, key), whole = read.text;
-    this.props = read.props; this.whole = whole;
+    this.props = read.props; this.whole = whole; this.plain = read.plain; this.swaps = read.swaps;
     this.folded = this.level > 1 && this.folds() ? fold(whole, this.level, this.opened) : null;
     this.draws(this.folded?.text ?? whole);
     if (!item || this.mode !== "Source") this.heads = outline(this.view); // Source keeps Read's outline
@@ -573,15 +574,17 @@ export default class Doc extends View {
     if (cx) this.marks?.drew(cx);
   }
 
-  // A markdown text as Read draws it whole: { text, props, source }, `props` its front matter and
-  // `source` the text before its diagrams are put in.
+  // A markdown text as Read draws it whole: { text, props, source, plain, swaps }. `props` is its
+  // front matter, `source` the text its diagrams are found in, `plain` the text before they are put
+  // in, and `swaps` what putting them in changed.
   drawnFrom(text, key = this.diagramKey()) {
     const item = Boolean(this.review?.holds(this.file));
     const read = item && this.mode === "Source" ? { props: [], text: sourceText(text) } : forReading(item ? wholeText(text) : withWikilinks(text));
     // An untrusted file: a word joiner between every `!` and `[`, so no image is drawn, and its
     // diagrams stay code (a drawn diagram is an image made from the file's text).
-    const drawn = this.untrusted ? read.text.replace(/!(?=\[)/g, "!\u2060") : withDiagrams(read.text, (source) => this.diagrams.get(key + source));
-    return { text: drawn, props: read.props, source: read.text };
+    const drawn = (source) => this.diagrams.get(key + source);
+    const plain = this.untrusted ? read.text.replace(/!(?=\[)/g, "!\u2060") : read.text;
+    return { text: this.untrusted ? plain : withDiagrams(plain, drawn), props: read.props, source: read.text, plain, swaps: this.untrusted ? [] : diagramSwaps(plain, drawn) };
   }
 
   newMarks(file) { return new Marks(this, file); }
@@ -819,7 +822,7 @@ export default class Doc extends View {
         try {
           await writeTextFile(file, next, was);
           // The pane may show another file by now (a journal followed to a new path): leave its state alone.
-          if (file === this.file) { this.marks?.saved(was, next, cx); this.saved = next; this.dirty = this.editor?.value() !== next; this.adopt(next, cx); this.status = null; this.readStatus = null; this.coveredStatus = null; }
+          if (file === this.file) { this.marks?.saved(was, next); this.saved = next; this.dirty = this.editor?.value() !== next; this.adopt(next, cx); this.status = null; this.readStatus = null; this.coveredStatus = null; }
         } catch (e) {
           ok = false;
           if (file === this.file) this.status = { level: "error", text: `Not saved: the file changed on disk. Your edit is still here. (${e})` };
@@ -967,6 +970,7 @@ export default class Doc extends View {
       if (this.journal === paths[1] && path === paths[0] && this.file === this.journal && this.dirty && text === this.saved) {
         const old = this.journal;
         this.file = path; this.journal = path; this.reads++;
+        this.marks?.moved(path, cx);
         this.tabs = this.tabs.filter((f) => f !== path).map((f) => (f === old ? path : f));
         this.active = this.tabs.indexOf(path);
         this.watch?.cancel?.(); this.watch = null; this.watching = false;
@@ -1189,7 +1193,7 @@ export default class Doc extends View {
     this.watch?.cancel?.();
     if (this.dirty && this.editor && !this.on && !this.truncated && !this.saving) {
       const was = this.saved, next = this.editor.value();
-      try { await writeTextFile(this.file, next, was); await this.marks?.own(was, next); } catch { /* left alone */ }
+      try { await writeTextFile(this.file, next, was); await this.marks?.close(was, next); } catch { /* left alone */ }
     }
   }
 

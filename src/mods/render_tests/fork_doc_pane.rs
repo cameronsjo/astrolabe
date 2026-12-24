@@ -297,7 +297,7 @@ fn the_doc_pane_caps_the_text_column_when_wide(cx: &mut TestAppContext) {
 /// the old text over the new. Edit shows neither.
 #[gpui::test]
 fn the_doc_pane_shows_what_changed_since_it_was_read(cx: &mut TestAppContext) {
-    let setup = "this.marks = this.newMarks(this.file); this.marks.read = { text: this.text.replace('logout', 'login') }; this.marks.compare(this.text, this.whole);";
+    let setup = "this.marks = this.newMarks(this.file); this.marks.read = { text: this.text.replace('logout', 'login') }; this.marks.compare(this.text, this.plain);";
     let read = doc(cx, "t2", setup);
     for want in ["\"doc-marks\"", "\"1 change\"", "\"since you last read\"", "doc-marks-next", "\"Show changes\"", "\"Mark read\"", "doc-text"] {
         assert!(read.contains(want), "missing {want}: {read}");

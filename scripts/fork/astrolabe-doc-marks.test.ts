@@ -4,7 +4,8 @@ import { test, expect } from "bun:test";
 import { loadMarks } from "./astrolabe-doc-marks-load.ts";
 
 const mods = new URL("../../defaults/mods/astrolabe-doc/", import.meta.url);
-const { changedIn, withOwnEdit, inFolded, withDoc, parseDocs, docsText, asRead, print, DOC_CHARS, FILE_CHARS } = await import(new URL("changed.js", mods).href);
+const { RANGES_MAX, inDiagrams, placeInDiagrams, changedIn, withOwnEdit, inFolded, withDoc, parseDocs, docsText, asRead, print, DOC_CHARS, FILE_CHARS } = await import(new URL("changed.js", mods).href);
+const { withDiagrams, diagramSwaps } = await import(new URL("doc.js", mods).href);
 const { fold } = await import(new URL("fold.js", mods).href);
 
 const DOC = "# Retry\n\nTry three times, then stop and tell a person.\n\n- Store it.\n- Show it.\n\n## Out\n\nThe format stays.\n";
@@ -41,10 +42,29 @@ test("a rewrite is said, not marked, and text added to a short doc is no rewrite
   expect(changedIn("x\n".repeat(2001), "y\n".repeat(2001)).tooBig).toBe(true);
 });
 
-test("a drawn diagram that changed counts without a mark", () => {
-  const img = (x: string) => `Text.\n\n![Mermaid diagram](data:image/svg+xml,${x})\n`;
-  expect(changedIn(img("a"), img("b"))).toMatchObject({ ranges: [] });
-  expect(changedIn(img("a"), img("b")).places.length).toBe(1);
+test("a drawn diagram moves the marks after it, and has none of its own", () => {
+  const doc = (edges: number, tail: string) => `Text.\n\n\`\`\`mermaid\ngraph TD\n${"a --> b\n".repeat(edges)}\`\`\`\n\n${tail}\n`;
+  const was = doc(12, "The end is near."), now = doc(13, "The end is here."), d = changedIn(was, now);
+  expect(d).toMatchObject({ rewritten: false });
+  for (const drawing of [{ url: `data:image/svg+xml,${"x".repeat(400)}` }, { url: "d:x" }, { error: "bad" }]) {
+    const drawn = () => drawing, whole = withDiagrams(now, drawn), swaps = diagramSwaps(now, drawn);
+    const words = inDiagrams(d.ranges, swaps).map((r: any) => whole.slice(r.start, r.end));
+    expect(words.at(-1)).toBe("here.");
+    expect(words.length).toBe("url" in drawing ? 1 : 2);
+    expect(lineAt(whole, placeInDiagrams(d.places.at(-1), swaps))).toBe("The end is here.");
+    if ("url" in drawing) expect(lineAt(whole, placeInDiagrams(d.places[0], swaps))).toStartWith("![Mermaid diagram]");
+  }
+  // One run of new lines with a drawing inside: the words on both sides.
+  const added = "Text.\n\nNew one.\n```mermaid\ngraph TD\n```\nNew two.\n", drawn = () => ({ url: "d:x" });
+  const whole = withDiagrams(added, drawn);
+  expect(inDiagrams(changedIn("Text.\n", added).ranges, diagramSwaps(added, drawn)).map((r: any) => whole.slice(r.start, r.end).trim())).toEqual(["New one.", "New two."]);
+});
+
+test("many new lines are one range, and a doc full of small edits stays under the cap", () => {
+  expect(changedIn(DOC, DOC + "\nMore.\n".repeat(700)).ranges.length).toBe(1);
+  const rows = (w: string) => Array.from({ length: 900 }, (_x, i) => `Line ${i} has the ${w} in it.\nSame ${i}.\n`).join("");
+  const d = changedIn(rows("old"), rows("new"));
+  expect([d.places.length, d.ranges.length]).toEqual([900, RANGES_MAX]);
 });
 
 test("the person's own edit is read; what an agent changed around it is not", () => {
@@ -59,6 +79,9 @@ test("the person's own edit is read; what an agent changed around it is not", ()
   const cut = DOC.replace("- Store it.\n", ""), after = cut.replace("The format stays.", "Mine.");
   expect(changedIn(withOwnEdit(DOC, cut, after), after).places.length).toBe(1);
   expect(withOwnEdit(DOC, DOC, "x")).toBe("x");
+  // An agent's deletion next to a line both changed stays unread.
+  const base = "Intro\n\nNever delete the backups.\nRetry three times a day.\n\nEnd\n", theirs = base.replace("Never delete the backups.\n", "").replace("three", "nine"), own = theirs.replace("nine", "ten");
+  expect(withOwnEdit(base, theirs, own).split("\n")).toEqual(["Intro", "", "Never delete the backups.", "Retry ten times a day.", "", "End"]);
 });
 
 test("marks follow the words into a zoom level, and stay off words it leaves out", () => {
@@ -66,13 +89,17 @@ test("marks follow the words into a zoom level, and stay off words it leaves out
   const folded = fold(now, 3), { ranges } = changedIn(was, now);
   expect(ranges.length).toBe(2);
   expect(inFolded(ranges, now, folded).map((r: any) => folded.text.slice(r.start, r.end))).toEqual(["2."]);
+  // At Outline a section's first table has a second spot, for its link: the table's own is used.
+  const table = (w: string) => `# A\n\n| Name | Is |\n| --- | --- |\n| one | ${w} |\n\nMore text. And more.\n`, t2 = table("blue"), top = fold(t2, 4);
+  expect(inFolded(changedIn(table("red"), t2).ranges, t2, top).map((r: any) => top.text.slice(r.start, r.end))).toEqual(["blue"]);
 });
 
-test("the kept texts stay under their size, oldest out first, and a long doc keeps only its print", () => {
+test("the kept texts stay under their size, the oldest down to a print, and a long doc keeps only its print", () => {
   let docs: any[] = [];
   for (let i = 0; i < 8; i++) docs = withDoc(docs, `k${i}`, asRead(`${i}`.repeat(60000)));
   expect(docsText(docs).length).toBeLessThanOrEqual(FILE_CHARS);
-  expect(docs.at(-1).key).toBe("k7");
+  expect(docs.map((d) => d.text === undefined)).toEqual([true, true, true, true, false, false, false, false]);
+  expect(docs[0]).toEqual({ key: "k0", print: print("0".repeat(60000)) }); // it can still say that it changed
   expect(parseDocs(docsText(docs))).toEqual(docs);
   expect(parseDocs("nonsense")).toEqual([]);
   const long = "x".repeat(DOC_CHARS + 1);
@@ -97,11 +124,12 @@ function el(): any {
 }
 const words = (r: any): string => (typeof r === "string" ? r : (r?.kids ?? []).map(words).filter(Boolean).join(" | "));
 const find = (r: any, id: string): any => (r && typeof r === "object" ? (r.key === id ? r : (r.kids ?? []).map((k: any) => find(k, id)).find(Boolean)) : undefined);
+const kept: Record<string, any> = {}; // the app's shared values
 const T = { accent: "#a", done: "#d", ansi1: "#1", ansi2: "#2" };
 
 async function pane(disk: { text: string | null }, text: string, extra: any = {}) {
   const env = {
-    div: el, v_flex: el, h_flex: el, appHome: () => "/app",
+    div: el, v_flex: el, h_flex: el, shared: (k: string) => kept[k], setShared: (k: string, v: any) => { kept[k] = v; }, appHome: () => "/app",
     readTextFile: async () => disk.text,
     writeTextFile: async (_p: string, next: string, was: string | null) => { if (was !== disk.text) throw new Error("stale"); disk.text = next; },
   };
@@ -109,9 +137,9 @@ async function pane(disk: { text: string | null }, text: string, extra: any = {}
   const tasks: Promise<any>[] = [];
   const cx: any = { notify() {}, sleep: async () => {}, spawn: (f: any) => { tasks.push(f(cx)); } };
   const settle = async () => { while (tasks.length) await tasks.shift(); };
-  const view: any = { on: null, layout: "wide", folded: null, mode: "Read", jumps: [], shownMode() { return this.mode; }, jumpTo(o: number) { this.jumps.push(o); }, drawnFrom: (s: string) => ({ text: s.replace(/^---\n[\s\S]*?---\n/, ""), props: /^---\n([\s\S]*?)---\n/.exec(s)?.slice(1) ?? [] }), ...extra };
-  const marks = new Marks(view, "/d/a.md");
-  const show = async (next: string) => { const d = view.drawnFrom(next); view.text = view.previewed = next; view.whole = d.text; view.props = d.props; marks.drew(cx); await settle(); };
+  const view: any = { on: null, layout: "wide", folded: null, mode: "Read", jumps: [], shownMode() { return this.mode; }, jumpTo(o: number) { this.jumps.push(o); }, swaps: [], drawnFrom: (s: string) => ({ plain: s.replace(/^---\n[\s\S]*?---\n/, ""), props: /^---\n([\s\S]*?)---\n/.exec(s)?.slice(1) ?? [] }), ...extra };
+  const marks = view.marks = new Marks(view, "/d/a.md");
+  const show = async (next: string) => { const d = view.drawnFrom(next); view.text = view.previewed = next; view.whole = view.plain = d.plain; view.props = d.props; marks.drew(cx); await settle(); };
   const press = async (id: string) => { find(marks.strip(T), id).click(null, cx); await settle(); };
   await show(text);
   return { marks, view, cx, show, press, settle, strip: () => { const s = marks.strip(T); return s && words(s); } };
@@ -140,10 +168,33 @@ test("the first open is read; changes pile up over reopening until Mark read", a
 test("a save from the pane is never marked, and doesn't count an agent's change as read", async () => {
   const p = await pane({ text: null }, DOC), agent = DOC.replace("three", "six"), mine = agent.replace("- Store it.", "- Keep it.");
   await p.show(agent);
-  p.marks.saved(agent, mine, p.cx);
+  p.marks.saved(agent, mine);
   await p.show(mine);
   expect(p.strip()).toStartWith("1 change |");
   expect(p.marks.diff.ranges.map((r: any) => mine.slice(r.start, r.end))).toEqual(["six"]);
+});
+
+test("two panes on one doc agree on what was read", async () => {
+  const disk = { text: null as string | null }, agent = DOC.replace("three", "six"), mine = agent.replace("- Store it.", "- Keep it.");
+  const a = await pane(disk, DOC), b = await pane(disk, DOC);
+  await a.show(agent); await b.show(agent);
+  await a.press("doc-marks-read");
+  b.marks.again(b.cx); await b.settle();
+  expect(b.strip()).toBeNull();
+  // A save in one is no change in the other, and the other's next save keeps it read.
+  a.marks.saved(agent, mine); await a.show(mine);
+  await b.show(mine);
+  expect(b.strip()).toBeNull();
+  b.marks.saved(mine, mine + "Last.\n"); await b.show(mine + "Last.\n");
+  expect([b.strip(), (await pane(disk, mine + "Last.\n")).strip()]).toEqual([null, null]);
+});
+
+test("a doc left before its first look writes nothing down", async () => {
+  const disk = { text: null as string | null }, p = await pane(disk, DOC), had = disk.text;
+  const Marks = p.marks.constructor;
+  const left = new Marks(p.view, "/d/b.md"); // the view shows a.md
+  left.drew(p.cx); await p.settle();
+  expect([disk.text, left.read]).toEqual([had, null]);
 });
 
 test("nothing is marked over a text that isn't the one compared, or outside Read", async () => {
@@ -151,7 +202,7 @@ test("nothing is marked over a text that isn't the one compared, or outside Read
   await p.show(DOC.replace("three", "six"));
   p.view.mode = "Split";
   expect(p.strip()).toBeNull();
-  p.view.mode = "Read"; p.view.text = p.view.whole = "Newer.";
+  p.view.mode = "Read"; p.view.text = p.view.plain = "Newer.";
   const text = { highlight_range() { throw new Error("marked"); } };
   expect([p.strip(), p.marks.mark(text, T)]).toEqual([null, text]);
 });
