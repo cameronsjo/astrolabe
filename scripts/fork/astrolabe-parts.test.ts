@@ -40,7 +40,7 @@ test("parts: every copy is the same bytes", async () => {
 
 test("parts: the file only draws: it imports gpui-kit and the tokens, and reaches nothing else", async () => {
   const src = await readFile(new URL("astrolabe-agents/parts.js", mods), "utf8");
-  expect(src.match(/^import [^\n]*$/gm)).toEqual(['import { div, svg } from "gpui-kit";', 'import { TEXT, RADIUS } from "./tokens.js";']);
+  expect(src.match(/^[ \t]*(import\b|export\b.*\bfrom\b)[^\n]*$/gm)).toEqual(['import { div, svg } from "gpui-kit";', 'import { TEXT, RADIUS } from "./tokens.js";']);
   expect(src).not.toMatch(/\bimport\s*\(|\b(run|setShared|shared|exec|openOverlay)\s*\(/);
 });
 

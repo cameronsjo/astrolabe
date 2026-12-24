@@ -3297,9 +3297,16 @@ test("astrolabe-agents: a theme with the look's colors changes how rows draw, no
     const star = (scene: { nodes: any[] }) => nodesOf(scene.nodes.find((n) => n.id === "needs-o1")).some((n) => n.svg?.endsWith("star.svg"));
     expect([star(plain), star(look)]).toEqual([false, true]);
   }
-  // One project, By state: its rows sit at level 0 and keep their boxes.
+  // One project, By state: its rows have no project label above them, and keep their boxes.
   const lone = await treeScene({ only: "s1", stored: { view: "state" }, theme });
   expect(boxes(lone)).toEqual(["box-ag-d1", "box-grp-tA"]);
+  // Its opened tab's agents sit a level under the tab; while picking, a click in their margin means the tab's box.
+  const opened = await treeScene({ only: "s1", stored: { view: "state", tabsOpen: '["tA"]' }, theme });
+  opened.written["astrolabe.picked"] = ["tB"];
+  const picking = opened.redraw().nodes;
+  const at = (id: string) => picking.find((n: any) => n.id === id);
+  expect([at("line-grp-tA").css.ml, at("line-ag-c1").css.ml]).toEqual([-4, 8]);
+  expect(at("box-ag-c1").handlers.on_click).toBeDefined();
   const folded = await treeScene({ theme });
   expect(nodesOf(folded.nodes.find((n) => n.id === "folded-needs-s2")).some((n) => n.svg?.endsWith("star.svg"))).toBe(true);
   // The rail draws too, with its star.

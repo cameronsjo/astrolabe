@@ -649,8 +649,8 @@ export default class Agents extends View {
         .child(row.flex_1().min_w(0));
     };
     // A row at its level. With no icons every row's check box goes in the margin (gutter), so the name
-    // stays put; level 0 takes level 1's margin, to have room for it.
-    const placed = (tab, key, depth, row) => (skin ? gutter(tab, key, Math.max(depth, 1), row) : row.when(depth > 0, (el) => el.ml(INDENT * depth)));
+    // stays put; no row there sits at level 0 (the By state view starts at 1), to have room for it.
+    const placed = (tab, key, depth, row) => (skin ? gutter(tab, key, depth, row) : row.when(depth > 0, (el) => el.ml(INDENT * depth)));
     // The shown tab's row: a fill, and a faint gold outline unless the look keeps gold for needs you.
     const shownLook = (el) => (skin ? el.bg(t.selected) : el.bg(t.selected).px(7).border_1().border_color(faintAccent(t))); // grid-exempt: 7 + the 1 px outline keeps the row still
     const agentTitles = new Map(all.map((x) => [x.address, typeof x?.labels?.["agent-title"] === "string" ? x.labels["agent-title"].trim() : ""]));
@@ -1021,7 +1021,7 @@ export default class Agents extends View {
         rows.push(heading(run));
         if (this.runsFolded.has(run.status)) continue;
         const labelled = many && run.status !== "pinned";
-        const depth = labelled ? 1 : 0;
+        const depth = labelled || skin ? 1 : 0;
         let last = null;
         for (const { project, group } of run.items) {
           if (labelled && project !== last) rows.push(projectLabel(run, project));
