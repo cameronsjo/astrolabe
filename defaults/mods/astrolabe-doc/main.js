@@ -1503,8 +1503,8 @@ export default class Doc extends View {
       .on_link_click((url, cx) => this.followLink(url, cx))
       .on_selection_change((s, cx) => this.selected(s, cx));
     const look = this.look();
-    // Fenced code keeps the theme's size unless told; the rest follows the box around the view.
-    if (look.size !== BODY) view = view.text_part("code", "size", look.size);
+    // Fenced code keeps the theme's size, whatever the app's zoom, unless told; the rest follows the box around the view.
+    view = view.text_part("code", "size", look.size);
     if (look.code) for (const [name, color] of codeColors(t)) view = view.code_color(name, color);
     if (look.words) for (const [kind, , color] of wordColors(t)) if (look.kinds.includes(kind)) view = view.word_color(kind, color);
     if (look.stock) view = view.mark_phrases(STOCK_PHRASES, t.ansi1);

@@ -289,7 +289,7 @@ Added 2026-12-23. `mark_phrases(phrases, color)` on a mod's `TextView` draws a w
 
 ## Parts of a text view take a size (`FORK(textview-style)`)
 
-Added 2026-12-24 (Linear CAM-3218). A `TextView`'s body, headings, lists and tables follow the text size of the element around it, but fenced code is pinned to the theme's mono size. `text_part("code", "size", px)` on a mod's `TextView` sizes it (6 to 96 px, at the app's zoom). With no call nothing changes. Code: `crates/herdr-shell/src/fork_text_style.rs`, read off the node like `code_color` and handed to gpui-base's own `TextViewStyle`. Seams: `text_part` beside `code_color` in the same tables, the `mod` line in `lib.rs`, `cx` in the `apply` line of `materialize_text_view`, the declarations, kitchen-sink call and `defaults/AGENTS.md` note.
+Added 2026-12-24 (Linear CAM-3218). A `TextView`'s body, headings, lists and tables follow the text size of the element around it, but fenced code is pinned to the theme's mono size, which the app's zoom doesn't reach either. `text_part("code", "size", px)` on a mod's `TextView` sizes it (6 to 96 px, at the app's zoom). With no call nothing changes. Code: `crates/herdr-shell/src/fork_text_style.rs`, read off the node like `code_color` and handed to gpui-base's own `TextViewStyle`. Seams: `text_part` beside `code_color` in the same tables, the `mod` line in `lib.rs`, `cx` in the `apply` line of `materialize_text_view`, the declarations, kitchen-sink call and `defaults/AGENTS.md` note.
 
 ## Mods' host threads in tests (`FORK(test-threads)`, #438, #441)
 

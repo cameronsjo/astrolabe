@@ -194,7 +194,7 @@ fn the_doc_pane_aa_menu_turns_code_colors_on_and_off(cx: &mut TestAppContext) {
 fn the_doc_pane_text_size_follows_the_aa_menu(cx: &mut TestAppContext) {
     let start = doc(cx, "t2", "");
     assert!(subtree(&start, "doc-body")[0].contains("text_size[Number(13.0)]"), "{start}");
-    assert!(!start.contains(":text_part"), "{start}");
+    assert!(start.contains(":text_part[Str(\"code\"), Str(\"size\"), Number(13.0)]"), "code follows the app's zoom too: {start}");
     assert!(subtree(&start, "doc-look-size").join("\n").contains("\"13\""), "{start}");
     let big = doc(cx, "t2", "setShared('astrolabe.doc.look', { size: 22 });");
     assert!(subtree(&big, "doc-body")[0].contains("text_size[Number(22.0)]"), "{big}");
