@@ -4,6 +4,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { inlineTokens } from "./astrolabe-tokens-inline.ts";
+import { loadMarks } from "./astrolabe-doc-marks-load.ts";
 
 type El = { kind: string; key: string | null; calls: [string, any[]][]; kids: any[] };
 
@@ -49,6 +50,7 @@ async function pane(tabs: string[], active: number, layout: string) {
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     ...(await import(new URL("doc.js", mods).href)), ...(await import(new URL("epub.js", mods).href)),
     ...(await import(new URL("look.js", mods).href)), ...(await import(new URL("phrases.js", mods).href)), ...(await import(new URL("fold.js", mods).href)), shared: () => null, setShared() {},
+    OtherTabs: (await loadMarks({ div: () => el("div") })).OtherTabs,
   };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
   const view = new Doc();
@@ -122,4 +124,15 @@ test("astrolabe-doc: the narrow outline menu scrolls inside its box, so the box 
   expect(has(path.at(-1)!, "overflow_y_scrollbar")).toBe(true);
   expect(path.at(-2)!.key).toBe("doc-outline-box");
   expect(has(path.at(-2)!, "overflow_y_scrollbar")).toBe(false);
+});
+
+test("astrolabe-doc: a tab whose doc changed has a dot, but not the one on screen", async () => {
+  const tabs = ["/r/a.md", "/r/b.md", "/r/c.md"], wide = await pane(tabs, 0, "wide");
+  wide.view.others.changed = new Set(["/r/a.md", "/r/c.md"]);
+  expect([0, 1, 2].map((i) => Boolean(trail(wide.head(), `doc-tab-dot-${i}`)))).toEqual([false, false, true]);
+  // Narrow, the switcher says so before its menu is open.
+  const narrow = await pane(tabs, 0, "narrow");
+  expect(trail(narrow.view.tabSwitcher({}), "doc-tabs-dot")).toBeNull();
+  narrow.view.others.changed = new Set(["/r/c.md"]);
+  expect(trail(narrow.view.tabSwitcher({}), "doc-tabs-dot")).not.toBeNull();
 });

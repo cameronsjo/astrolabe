@@ -50,6 +50,16 @@ export function withDoc(docs, key, read) {
   return out;
 }
 
+// Whether `text` says something other than what was last read of doc `key`. Spacing doesn't count
+// where the text read is known, and a doc never opened has nothing unread.
+export function unread(docs, key, text) {
+  const had = docs.find((d) => d.key === key);
+  if (!had) return false;
+  if (had.text === undefined) return had.print !== print(text);
+  const said = (s) => s.replace(/\s+/g, " ").trim();
+  return had.text !== text && said(had.text) !== said(text);
+}
+
 // Words, code spans and the space between them. Joined, they are the line again.
 const pieces = (line) => line.match(/`[^`]+`|[^\s`]+|\s+|`/g) ?? [];
 // Pairs of pieces weighed for one line, and for a whole doc: past either, a line is marked whole.

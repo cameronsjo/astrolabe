@@ -11,7 +11,7 @@ import { appHome, readTextFile, setShared, shared, writeTextFile } from "herdr";
 import { samePlace } from "./fold.js";
 import { foldSame, lineChanges } from "./plan.js";
 import { changeLines } from "./versions.js";
-import { DOC_CHARS, ROWS_MAX, STEPPED, TINT, asRead, changedIn, docsText, inDiagrams, inFolded, parseDocs, placeInDiagrams, print, readDocsFile, withDoc, withOwnEdit } from "./changed.js";
+import { DOC_CHARS, ROWS_MAX, STEPPED, TINT, asRead, changedIn, docsText, inDiagrams, inFolded, parseDocs, placeInDiagrams, print, readDocsFile, unread, withDoc, withOwnEdit } from "./changed.js";
 import { TEXT, RADIUS, liftText, sink } from "./tokens.js";
 
 // The list of changes (changeLines' answer): removed lines in red over added ones in green, the
@@ -32,6 +32,39 @@ const sameRead = (a, b) => a?.text === b?.text && a?.print === b?.print;
 // What the file holds for a doc, or this pane's own copy of the same text where the file has room
 // only for its print.
 const readOf = (had, mine) => (had.text !== undefined ? { text: had.text } : mine?.text !== undefined && had.print === print(mine.text) ? mine : { print: had.print });
+
+// Which of the pane's other tabs changed since they were last read: each gets a dot. They are read
+// one after another in steps of their own, and nothing is written.
+export class OtherTabs {
+  constructor(view) { this.view = view; this.changed = new Set(); this.runs = 0; }
+
+  // `files` are the tabs that can have marks, `cut` the text the pane would show of a file.
+  look(files, cut, cx) {
+    const run = ++this.runs, { on } = this.view;
+    cx.spawn(async (cx) => {
+      const changed = new Set();
+      if (files.length) {
+        let docs;
+        try { docs = parseDocs(await readTextFile(readDocsFile(appHome()))); } catch { return; }
+        for (const file of files) {
+          const key = `${on ?? ""}:${file}`;
+          if (!docs.some((d) => d.key === key)) continue;
+          let text = null;
+          try { text = await readTextFile(file, { on }); } catch { if (this.changed.has(file)) changed.add(file); } // not reached: as it was
+          if (run !== this.runs) return;
+          if (typeof text === "string" && unread(docs, key, cut(text))) changed.add(file);
+        }
+      }
+      if (run !== this.runs || (changed.size === this.changed.size && [...changed].every((f) => this.changed.has(f)))) return;
+      this.changed = changed;
+      cx.notify();
+    });
+  }
+
+  has(file) { return file !== this.view.file && this.changed.has(file); }
+  any() { return [...this.changed].some((f) => this.has(f) && this.view.tabs.includes(f)); }
+  dot(t, id, says = "Changed since you last read it") { return div().id(id).size(6).flex_none().rounded(RADIUS.pill).bg(t.done).tooltip(says); }
+}
 
 export class Marks {
   // `view` is the Doc pane and `file` the doc it shows. One of these lives as long as the doc is shown.

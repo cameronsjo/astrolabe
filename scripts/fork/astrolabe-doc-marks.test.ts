@@ -4,7 +4,7 @@ import { test, expect } from "bun:test";
 import { loadMarks } from "./astrolabe-doc-marks-load.ts";
 
 const mods = new URL("../../defaults/mods/astrolabe-doc/", import.meta.url);
-const { RANGES_MAX, inDiagrams, placeInDiagrams, changedIn, withOwnEdit, inFolded, withDoc, parseDocs, docsText, asRead, print, DOC_CHARS, FILE_CHARS } = await import(new URL("changed.js", mods).href);
+const { unread, RANGES_MAX, inDiagrams, placeInDiagrams, changedIn, withOwnEdit, inFolded, withDoc, parseDocs, docsText, asRead, print, DOC_CHARS, FILE_CHARS } = await import(new URL("changed.js", mods).href);
 const { withDiagrams, diagramSwaps } = await import(new URL("doc.js", mods).href);
 const { fold } = await import(new URL("fold.js", mods).href);
 
@@ -241,4 +241,25 @@ test("front matter, a long doc and a store that can't be used still say somethin
   const broken = await pane({ get text() { throw new Error("no"); } } as any, DOC);
   await broken.show(DOC.replace("three", "six"));
   expect(broken.strip()).toStartWith("1 change");
+});
+
+test("the other tabs are compared with what was read of each", async () => {
+  const files: Record<string, string | null> = { "/app/astrolabe/docs-read.json": docsText([{ key: ":/a", text: "One." }, { key: ":/b", text: "One. Two." }, { key: ":/c", print: print("Three.") }, { key: ":/gone", text: "x" }, { key: ":/lost", text: "x" }]),
+    "/a": "One. More.", "/b": "One.\n  Two.\n", "/c": "Three", "/new": "Never opened.", "/gone": null };
+  const read: string[] = [], tasks: Promise<any>[] = [];
+  let drawn = 0;
+  const cx: any = { notify() { drawn++; }, spawn: (f: any) => { tasks.push(f(cx)); } };
+  const { OtherTabs } = await loadMarks({ div: el, appHome: () => "/app", readTextFile: async (p: string) => { read.push(p); if (!(p in files)) throw new Error("no answer"); return files[p]; } });
+  const others = new OtherTabs({ on: null, file: "/shown", tabs: ["/a", "/shown"] });
+  const look = async () => { others.look(["/a", "/b", "/c", "/new", "/gone", "/lost"], (s: string) => s, cx); while (tasks.length) await tasks.shift(); };
+  await look();
+  expect([[...others.changed], others.any(), read.includes("/new")]).toEqual([["/a", "/c"], true, false]);
+  await look();
+  expect(drawn).toBe(1); // nothing new, nothing drawn
+  delete files["/a"]; files["/c"] = "Three."; // one can't be reached: it stays as it was
+  await look();
+  expect([...others.changed]).toEqual(["/a"]);
+  others.view.file = "/a";
+  expect([others.has("/a"), others.any()]).toEqual([false, false]);
+  expect(unread([], ":/a", "x")).toBe(false);
 });
