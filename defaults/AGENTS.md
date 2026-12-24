@@ -1696,9 +1696,10 @@ colors; the names are `EditorState`'s `syntax` names (`keyword`, `string`,
 each in running text. <!-- FORK(phrase-marks) -->
 `.text_part("code", "size", px)` sizes fenced code; the body, headings, lists
 and tables follow the `text_size` of the element around the view. <!-- FORK(textview-style) -->
-`.page_track(line, ring, ground, face)` on a `.scrollable(true)` view draws a line
+`.page_track(line, ring, ground, face, link?, size?)` on a `.scrollable(true)` view draws a line
 down its left: a ring at each level 1 heading, a tick at each level 2 one, titles in
-the font `face`, code on `ground`, tables with only thin rules. <!-- FORK(page-track) -->
+the font `face`, code on `ground`, tables with only thin rules, links and ticks in `link`,
+headings in step with a body of `size` px (13). <!-- FORK(page-track) -->
 When `s.position` is present, place a popup with
 `openOverlay({ mod: "selection-actions", kind: "popup", at: s.position })`.
 `EditorState.new({

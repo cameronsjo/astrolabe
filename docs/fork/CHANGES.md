@@ -375,7 +375,7 @@ With those colors, the session chat runs along one line in its project's color: 
 
 With those colors, the Doc pane's Read view runs along one line in the color of the project its agent works in: a ring at the title, a tick at each section. Titles take the display face, tables keep only thin rules, code sits on the darker ground, and the comment box is one filled row. Any other theme draws the doc as before.
 
-- The line is a `TextView` call any mod can make, `page_track(line, ring, ground, face)` (`crates/herdr-shell/src/fork_page_track.rs`), on a Markdown view that scrolls itself. After the view's list has laid out, it measures the rows in sight, so a long doc costs no more than a short one. It needs no change in `vendor/`; its seams are the method name in `materialize.rs` and `engine/quickjs/mod.rs`, and the typings.
+- The line is a `TextView` call any mod can make, `page_track(line, ring, ground, face, link?, size?)` (`crates/herdr-shell/src/fork_page_track.rs`), on a Markdown view that scrolls itself. After the view's list has laid out, it measures the rows in sight, so a long doc costs no more than a short one. It needs no change in `vendor/`; its seams are the method name in `materialize.rs` and `engine/quickjs/mod.rs`, and the typings.
 - `astrolabe-doc` gets its copy of `parts.js`.
 
 ## Spacing grid (`FORK(astrolabe-tokens)`)

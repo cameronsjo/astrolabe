@@ -43,17 +43,20 @@ pub(crate) fn hold(ops: &[SpecOp]) {
 /// Styles `view` the way its node asked for.
 pub(crate) fn apply(view: TextView, cx: &App) -> TextView {
     let parts = DRAWING.take();
-    if parts == Parts::default() {
+    let track = crate::fork_page_track::style(); // FORK(page-track)
+    if parts == Parts::default() && track.is_none() {
         return view;
     }
-    view.style(styled(TextViewStyle::from_theme(&Theme::global(cx)), parts))
+    let style = track.unwrap_or_else(|| TextViewStyle::from_theme(&Theme::global(cx)));
+    view.style(styled(style, parts))
 }
 
 fn styled(style: TextViewStyle, parts: Parts) -> TextViewStyle {
     let Some(size) = parts.code_size else {
         return style;
     };
-    style.with_code_block(StyleRefinement::default().text_size(size))
+    let block = style.code_block().clone().text_size(size);
+    style.with_code_block(block)
 }
 
 fn read(ops: &[SpecOp]) -> Parts {

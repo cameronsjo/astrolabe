@@ -46,6 +46,7 @@ const REVIEW_MODES = ["Read", "Source"]; // FORK(astrolabe-doc): a review item: 
 const READ_MAX = 680;
 // FORK(page-track): on a theme with the look, the room `page_track`'s gutter takes on the left.
 const TRACK = 48;
+const COMMENT_HINT = "Comment to the agent";
 
 export default class Doc extends View {
   init(_props, cx) {
@@ -91,7 +92,8 @@ export default class Doc extends View {
     this.handle = cx.focus_handle?.() ?? null; // Read's own: a level's click leaves the keys on the text
     this.top = null; // where Read is scrolled, as the view reports it
     this.jump = null; this.jumps = 0; // where the drawn text was last sent, and how many times (each runs once)
-    this.comment = InputState.new({ placeholder: "Comment to the agent" });
+    this.comment = InputState.new({ placeholder: COMMENT_HINT });
+    this.hint = COMMENT_HINT;
     this.comment.on("submit", (_e, cx) => this.send(cx));
     const file = typeof p.file === "string" ? p.file : "";
     const start = file === "~" || file.startsWith("~/") ? (this.on ? "" : home() + file.slice(1)) : file;
@@ -1271,7 +1273,7 @@ export default class Doc extends View {
     return Popover.new("doc-copy-pop").anchor("top_right").open(this.copyOpen)
       .on_open_change((open, cx) => { this.copyOpen = open; cx.notify(); })
       .trigger(h_flex().id("doc-copy").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
-        .text_color(t.accent).when(this.copyOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
+        .text_color(look(t) ? t.muted : t.accent).when(this.copyOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
         .tooltip(this.selection ? "Copy the highlighted part" : "Copy the doc").child("Copy").child(div().text_color(t.dim).child("⌄")))
       .content(this.menuBox(t, "doc-copy-items", 210).children(this.copyItems(t, () => { this.copyOpen = false; })));
   }
@@ -1344,7 +1346,7 @@ export default class Doc extends View {
     return Popover.new("doc-look-pop").anchor("top_right").open(this.lookOpen)
       .on_open_change((open, cx) => { this.lookOpen = open; cx.notify(); })
       .trigger(h_flex().id("doc-look").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
-        .text_color(t.accent).when(this.lookOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
+        .text_color(look(t) ? t.muted : t.accent).when(this.lookOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
         .tooltip("Text size and colors").child("Aa").child(div().text_color(t.dim).child("⌄")))
       .content(this.menuBox(t, "doc-look-items", 210).children(this.lookItems(t)));
   }
@@ -1361,7 +1363,7 @@ export default class Doc extends View {
     return Popover.new("doc-level-pop").anchor("top_right").open(this.levelOpen)
       .on_open_change((open, cx) => { this.levelOpen = open; cx.notify(); })
       .trigger(h_flex().id("doc-level").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
-        .text_color(t.accent).when(this.levelOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
+        .text_color(look(t) ? t.muted : t.accent).when(this.levelOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
         .tooltip("How much of the doc to show").child(LEVELS[this.level - 1]).child(div().text_color(t.dim).child("⌄")))
       .content(this.menuBox(t, "doc-level-items", 260).children(this.levelItems(t, () => { this.levelOpen = false; })));
   }
@@ -1496,7 +1498,7 @@ export default class Doc extends View {
     return Popover.new("doc-mode-pop").anchor("top_right").open(this.modeOpen)
       .on_open_change((open, cx) => { this.modeOpen = open; cx.notify(); })
       .trigger(h_flex().id("doc-mode").flex_none().px(8).py(4).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
-        .text_color(t.accent).when(this.modeOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
+        .text_color(look(t) ? t.muted : t.accent).when(this.modeOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
         .child(this.folded && this.shownMode() === "Read" ? LEVELS[this.level - 1] : this.shownMode()).child(div().text_color(t.dim).child("⌄")))
       .content(this.menuBox(t, "doc-mode-items", this.folds() ? 260 : 180).children(this.modeItems(t, close, "mode-item"))
         .when(this.folds(), (el) => el.child(this.menuRule(t, "doc-mode-rule-level")).children(this.levelItems(t, close))));
@@ -1636,7 +1638,7 @@ export default class Doc extends View {
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
     if (this.review?.holds(this.file)) view = this.review.mark(view, t); else if (this.marks) view = this.marks.mark(view, t);
     const track = this.track(t);
-    if (track) view = view.page_track(track.line, track.ring, track.ground, HEADLINE.face);
+    if (track) view = view.page_track(track.line, track.ring, track.ground, HEADLINE.face, t.working, look.size);
     if (this.jump) view = view.scroll_to_offset(this.jump.offset, this.jump.align, this.jump.request);
     const props = this.props ?? [];
     const column = v_flex().id("doc-read").flex_1().min_w(0).min_h(0).gap(12)
@@ -1676,6 +1678,9 @@ export default class Doc extends View {
     const refusal = sendRefusal(agent);
     const plan = isPlan(this.file, this.text);
     const label = agent ? `Comment to ${agent.name}` : "No agent tied to this doc";
+    // With the look the box names the agent itself; elsewhere it keeps its own words.
+    const hint = look(t) && agent ? label : COMMENT_HINT;
+    if (this.hint !== hint) { this.hint = hint; this.comment.set_placeholder(hint); }
     if (this.layout === "narrow") return this.narrowFoot(t, agent, refusal, plan, label);
     if (look(t)) return this.oneRowFoot(t, agent, refusal, plan, label);
     const foot = h_flex().id("doc-foot").flex_none().gap(10).items_end().pt(12).mx(32).mb(16).border_t(1).border_color(t.border)
@@ -1692,7 +1697,6 @@ export default class Doc extends View {
   // no border, and the label shows only when it quotes a highlight: the box names the agent itself.
   oneRowFoot(t, agent, refusal, plan, label) {
     const ok = Boolean(agent) && !refusal && !this.sending;
-    if (agent && this.named !== label) { this.named = label; this.comment.set_placeholder(label); }
     const foot = v_flex().id("doc-foot").flex_none().gap(8).mx(12).mt(8).mb(12)
       .when(Boolean(this.selection) || !agent, (el) => el.child(div().px(16).child(this.footLabel(t, label))))
       .child(h_flex().h(48).pl(16).pr(8).gap(8).items_center().rounded(RADIUS.card).bg(t.chrome).tooltip(label)
