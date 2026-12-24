@@ -359,6 +359,12 @@ fn a_row_without_a_price_gets_one_once_the_table_knows_the_model() {
     assert_eq!(l.rows[0].from, PRICES_VERSION);
 }
 
+/// `path` as a person types it in bash: on Windows `C:/app`, with no verbatim prefix.
+fn bash_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) { text.trim_start_matches(r"\\?\").replace('\\', "/") } else { text.into_owned() }
+}
+
 #[test]
 fn a_fresh_pi_turn_has_its_folder_s_branch_and_an_old_one_none() {
     let desk = Desk::new("pi-branch");
@@ -378,7 +384,7 @@ fn a_fresh_pi_turn_has_its_folder_s_branch_and_an_old_one_none() {
     // Pi opens a pull request from the worktree, for the main checkout it goes to first.
     let mut call = said("c", now_ms());
     call["message"]["stopReason"] = json!("toolUse");
-    call["message"]["content"] = json!([{"type": "toolCall", "id": "t", "name": "bash", "arguments": {"command": format!("cd {} && gh pr create --fill", main.display())}}]);
+    call["message"]["content"] = json!([{"type": "toolCall", "id": "t", "name": "bash", "arguments": {"command": format!("cd {} && gh pr create --fill", bash_path(&main))}}]);
     let result = json!({"type": "message", "id": "r", "message": {"role": "toolResult", "toolCallId": "t", "content": [{"type": "text", "text": "https://github.com/o/app/pull/5"}]}});
     append(&path, &[call, result, said("d", now_ms())]);
     let mut l = desk.open();
@@ -499,4 +505,10 @@ fn a_create_command_says_its_branch_or_nothing() {
     ] {
         assert_eq!(pr_create(unclear), None, "{unclear}");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_create_command_follows_a_drive_path() {
+    assert_eq!(pr_create("cd 'C:/w/app/' && gh pr create"), Some(Create { dir: Some(r"C:\w\app".into()), ..Create::default() }));
 }

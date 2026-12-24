@@ -912,10 +912,12 @@ fn pr_create(command: &str) -> Option<Create> {
     if let Some((at, _)) = cds.next() {
         let to = words.get(at + 1)?.trim_end_matches(';');
         let to = to.strip_prefix('"').and_then(|t| t.strip_suffix('"')).or_else(|| to.strip_prefix('\'').and_then(|t| t.strip_suffix('\''))).unwrap_or(to);
-        if cds.next().is_some() || !to.starts_with('/') || to.contains(['"', '\'', '$', '`', '\\']) {
+        if cds.next().is_some() || !(to.starts_with('/') || Path::new(to).is_absolute()) || to.contains(['"', '\'', '$', '`', '\\']) {
             return None;
         }
-        create.dir = Some(if to.len() > 1 { to.trim_end_matches('/') } else { to }.to_owned());
+        let to = if to.len() > 1 { to.trim_end_matches('/') } else { to };
+        // Windows: Git Bash goes to `C:/app`, which transcripts write as `C:\app`.
+        create.dir = Some(if cfg!(windows) && !to.starts_with('/') { to.replace('/', "\\") } else { to.to_owned() });
     }
 
     let (flags, rest) = flag_words(flags);
