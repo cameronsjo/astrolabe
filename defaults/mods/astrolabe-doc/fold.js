@@ -137,7 +137,7 @@ function blocksOf(markdown) {
     const lead = item ? item[1] : /^\s*/.exec(line)[0], body = item ? item[2] : line;
     if (!item && gap) content = lead === "" ? -1 : Math.min(content, indent(line)); // back out of an inner item
     // Four spaces in from the text around it is code, which keeps its lines.
-    if (!item && (gap || !out.length || out.at(-1).kind === "heading") && indent(line) >= Math.max(content, 0) + 4) { add("whole", span((l) => !l.trim())); continue; }
+    if ((gap || !["text", "quote", "definition"].includes(out.at(-1)?.kind)) && indent(line) >= Math.max(content, 0) + 4) { add("whole", span((l) => !l.trim())); continue; }
     const fence = FENCE.exec(body);
     if (fence) {
       const run = fence[1] ?? fence[2], close = new RegExp(`^\\s*\\${run[0]}{${run.length},}\\s*$`);
@@ -157,7 +157,7 @@ function blocksOf(markdown) {
       while (i + n < lines.length && lines[i + n].trim() && !HEADING.test(lines[i + n])) n++;
       add("whole", n); continue;
     }
-    if (HEADING.test(line)) { add("heading", 1); continue; }
+    if (HEADING.test(line)) { content = -1; add("heading", 1); continue; }
     if (RULE.test(line)) { add("rule", 1); continue; }
     if (!item && isTable(lines, i)) { add("table", span((l) => !l.trim() || !l.includes("|")), lead); continue; }
     // A quote holds the lines that run on from its last paragraph without their own mark.
