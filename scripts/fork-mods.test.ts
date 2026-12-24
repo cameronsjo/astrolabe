@@ -4389,9 +4389,9 @@ test("astrolabe-agents update.js: the words, the action's id and click, and the 
   expect(updateWords({ kind: "updated", version: "0.1.21" })).toEqual({ text: "Updated to 0.1.21", action: "What's new" });
   expect(updateWords({ kind: "ready", version: "0.1.22" })).toEqual({ text: "0.1.22 is ready", action: "Quit to update" });
   // A fork daily build is named as What's new names it, so the line fits the 268 px sidebar.
-  expect(updateWords({ kind: "ready", version: "0.1.22-fork-000124" })).toEqual({ text: "Astrolabe build 124 is ready", action: "Quit to update" });
-  expect(updateWords({ kind: "updated", version: "0.1.22-fork-000123" })).toEqual({ text: "Updated to Astrolabe build 123", action: "What's new" });
-  expect(updateDot(t, { kind: "ready", version: "0.1.22-fork-000124" }, () => {}).calls).toContainEqual(["tooltip", ["Astrolabe build 124 is ready · Quit to update"]]);
+  expect(updateWords({ kind: "ready", version: "0.1.22-fork-000124" })).toEqual({ text: "Build 124 is ready", action: "Quit to update" });
+  expect(updateWords({ kind: "updated", version: "0.1.22-fork-000123" })).toEqual({ text: "Updated to build 123", action: "What's new" });
+  expect(updateDot(t, { kind: "ready", version: "0.1.22-fork-000124" }, () => {}).calls).toContainEqual(["tooltip", ["Build 124 is ready · Quit to update"]]);
   const text = (n: any): string[] => typeof n === "string" ? [n] : (n?.kids ?? []).flatMap(text);
   const id = (n: any) => n.calls.find(([k]: [string]) => k === "id")?.[1][0];
   for (const [state, words, actionId] of [

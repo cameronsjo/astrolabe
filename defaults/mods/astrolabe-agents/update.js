@@ -1,8 +1,8 @@
 // FORK(update-line): a quiet line at the foot of the sidebar about the app's own updates, in place
 // of the frame's floating pill (Linear CAM-2800, CAM-2829). It says one of two things:
-//   "Updated to Astrolabe build 123 · What's new" after an app update (shared "fork.updated"),
+//   "Updated to build 123 · What's new" after an app update (shared "fork.updated"),
 //   until What's new is clicked, which opens the release notes and clears the line;
-//   "Astrolabe build 124 is ready · Quit to update" while a downloaded build waits for the app to
+//   "Build 124 is ready · Quit to update" while a downloaded build waits for the app to
 //   quit (shared "fork.update_ready"), until then. Quit to update runs app.update, the pill's Restart.
 // A fork build is named as What's new names it (buildName); an upstream version shows as itself.
 // The line shows while the layout option `update_line` is on (tree.js updateState).
@@ -19,11 +19,13 @@ export function buildName(version) {
   return m ? `Astrolabe build ${Number(m[2])}` : String(version ?? "");
 }
 
-// The words and the action for a state from tree.js updateState.
+// The words and the action for a state from tree.js updateState. The line drops "Astrolabe" from a
+// fork build's name so both states fit the 236 px the sidebar leaves it ("Build 124 is ready").
 export function updateWords(state) {
+  const name = buildName(state.version).replace(/^Astrolabe build /, "build ");
   return state.kind === "ready"
-    ? { text: `${buildName(state.version)} is ready`, action: "Quit to update" }
-    : { text: `Updated to ${buildName(state.version)}`, action: "What's new" };
+    ? { text: `${name.replace(/^build /, "Build ")} is ready`, action: "Quit to update" }
+    : { text: `Updated to ${name}`, action: "What's new" };
 }
 
 // The line, drawn under the tree. `act` runs the state's action. It sits where the Parked row's
