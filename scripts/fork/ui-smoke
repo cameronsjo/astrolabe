@@ -119,6 +119,9 @@ if [[ ${GITHUB_ACTIONS:-} == true ]]; then
     # FORK(astrolabe-chat): one short conversation for the chat pane, from a stand-in relay.
     python3 "$fixtures/relay.py" "$account/.local/state/astrolabe/session.sock" cc-2b3c4d5e eg_1f00aa11bb22cc33dd >"$out/relay.log" 2>&1 &
     relay=$!
+    relay_socket=$account/.local/state/astrolabe/session.sock
+    for _ in $(seq 20); do [[ -S $relay_socket ]] && break; sleep 0.25; done
+    [[ -S $relay_socket ]] || { echo "the stand-in relay didn't start:" >&2; cat "$out/relay.log" >&2; exit 1; }
   fi
 fi
 # The first-run welcome is upstream's screen and would cover every shot.

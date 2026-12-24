@@ -40,13 +40,14 @@ impl SessionView {
         let look = self.look;
         // The run's numbers move beside the composer's own words, and the plan takes their place.
         let steps = look.and_then(|look| self.render_header_steps(look));
+        let measure = self.header_measure(cx);
         div()
             .flex()
             .flex_row()
             .items_center()
             .w_full()
             .h(px(if look.is_some() { 46. } else { 40. }))
-            .when(look.is_some(), |d| d.border_b_1().border_color(border))
+            .when(look.is_some(), |d| d.relative().border_b_1().border_color(border).child(measure))
             .px(px(12.))
             .gap(px(10.))
             .flex_none()

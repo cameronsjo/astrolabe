@@ -40,7 +40,7 @@ pub fn look(space: Option<&str>) -> Option<Look> {
     named("needs_ink")?;
     let hues = [named("hue1")?, named("hue2")?, named("hue3")?];
     let token = space.and_then(|id| crate::mods::shared("space.colors")?.get(id)?.as_str().map(str::to_owned));
-    Some(Look { needs, hue: hues[hue_index(token.as_deref())] })
+    Some(Look { needs, hue: hue_index(token.as_deref()).map_or_else(|| crate::settings::color("dim"), |ix| hues[ix]) })
 }
 
 /// Whether the theme names the look.
@@ -48,9 +48,10 @@ pub fn on() -> bool {
     look(None).is_some()
 }
 
-/// Which of the three hues a project color draws in; the first for one with no color yet.
-fn hue_index(token: Option<&str>) -> usize {
-    token.and_then(|t| PROJECT_TOKENS.iter().position(|p| *p == t)).unwrap_or(0) % 3
+/// Which of the three hues a project color draws in: the first for a project with no color yet, and
+/// none for one picked by hand, as in `parts.js` `spaceHue`.
+fn hue_index(token: Option<&str>) -> Option<usize> {
+    token.map_or(Some(0), |t| PROJECT_TOKENS.iter().position(|p| *p == t).map(|ix| ix % 3))
 }
 
 thread_local! {
@@ -210,15 +211,30 @@ pub fn step_line(look: Look, steps: &[(String, StepAt)], held: bool) -> gpui::Di
     }))
 }
 
-/// "3:05 PM" on this computer's clock, or `None` for no time (or where the clock can't be asked).
+/// "3:05 PM" on this computer's clock, "Dec 23, 3:05 PM" on another day, or `None` for no time (or
+/// where the clock can't be asked).
 pub fn clock(ms: u64) -> Option<String> {
-    let secs = i64::try_from(ms / 1000).ok().filter(|s| *s > 0)?;
-    let (hour, minute) = local_hour(secs)?;
-    Some(format!("{}:{minute:02} {}", if hour % 12 == 0 { 12 } else { hour % 12 }, if hour < 12 { "AM" } else { "PM" }))
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+    clock_at(ms, u64::try_from(now).ok()?)
 }
 
+fn clock_at(ms: u64, now: u64) -> Option<String> {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let secs = |ms: u64| i64::try_from(ms / 1000).ok().filter(|s| *s > 0);
+    let (date, hour, minute) = local_time(secs(ms)?)?;
+    let time = format!("{}:{minute:02} {}", if hour % 12 == 0 { 12 } else { hour % 12 }, if hour < 12 { "AM" } else { "PM" });
+    if secs(now).and_then(local_time).is_some_and(|(today, ..)| today == date) {
+        return Some(time);
+    }
+    let month = MONTHS.get(usize::try_from(date.1).ok()?)?;
+    Some(format!("{month} {}, {time}", date.2))
+}
+
+/// A year, month (from 0) and day.
+type Date = (i32, i32, i32);
+
 #[cfg(unix)]
-fn local_hour(secs: i64) -> Option<(i32, i32)> {
+fn local_time(secs: i64) -> Option<(Date, i32, i32)> {
     let at = libc::time_t::try_from(secs).ok()?;
     let mut out = std::mem::MaybeUninit::<libc::tm>::uninit();
     // SAFETY: both pointers are valid for the call, and `out` is read only when it says it wrote it.
@@ -228,11 +244,11 @@ fn local_hour(secs: i64) -> Option<(i32, i32)> {
         }
         out.assume_init()
     };
-    Some((tm.tm_hour, tm.tm_min))
+    Some(((tm.tm_year, tm.tm_mon, tm.tm_mday), tm.tm_hour, tm.tm_min))
 }
 
 #[cfg(not(unix))]
-fn local_hour(_: i64) -> Option<(i32, i32)> {
+fn local_time(_: i64) -> Option<(Date, i32, i32)> {
     None
 }
 
@@ -246,8 +262,8 @@ mod tests {
         let line = js.lines().find(|l| l.starts_with("const PROJECT_TOKENS = ")).expect("parts.js names the project colors");
         let quoted: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
         assert_eq!(quoted, PROJECT_TOKENS);
-        assert_eq!([hue_index(Some("ansi6")), hue_index(Some("ansi3")), hue_index(Some("ansi4")), hue_index(Some("ansi5"))], [0, 1, 2, 0]);
-        assert_eq!([hue_index(None), hue_index(Some("#123456"))], [0, 0]);
+        assert_eq!([hue_index(Some("ansi6")), hue_index(Some("ansi3")), hue_index(Some("ansi4")), hue_index(Some("ansi5"))], [Some(0), Some(1), Some(2), Some(0)]);
+        assert_eq!([hue_index(None), hue_index(Some("#123456"))], [Some(0), None]);
     }
 
     #[test]
@@ -274,8 +290,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_clock_reads_in_twelve_hours() {
+        const AT: u64 = 1_764_878_000_000;
         assert_eq!(clock(0), None);
-        let noon = clock(1_764_878_000_000).unwrap();
+        let noon = clock_at(AT, AT + 1).unwrap();
+        let later = clock_at(AT, AT + 3 * 86_400_000).unwrap();
+        assert!(later.starts_with("Dec ") && later.ends_with(&noon), "{later}");
         assert!(noon.ends_with("AM") || noon.ends_with("PM"), "{noon}");
         assert!(!noon.starts_with("0:"), "{noon}");
     }

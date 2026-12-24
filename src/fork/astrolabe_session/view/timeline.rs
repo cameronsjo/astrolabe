@@ -192,8 +192,7 @@ impl SessionView {
                     cx.notify();
                 }))
                 .when(self.look.is_some(), |d| {
-                    let targets: Vec<String> = nodes.iter().filter_map(|n| n.target_summary()).collect();
-                    d.child(step_detail(track::named_files(targets.iter().map(String::as_str))))
+                    d.child(step_detail(track::named(&nodes)))
                 })
                 .child(step_mark(state)),
         );

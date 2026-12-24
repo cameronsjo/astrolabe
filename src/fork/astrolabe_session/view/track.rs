@@ -127,28 +127,53 @@ impl SessionView {
 
     /// The first step of the plan not started yet, in words.
     fn next_step(&self) -> Option<String> {
-        self.store.plan.todos.iter().find(|t| step_at(&t.status) == StepAt::Todo).map(|t| vis(&t.content))
+        self.store.plan.todos.iter().find(|t| step_at(&t.status) == StepAt::Todo).map(|t| short(&t.content))
     }
 
     /// The plan as the header's line of steps, as many as the pane has room to name.
     pub(super) fn render_header_steps(&self, look: Look) -> Option<gpui::Div> {
-        let steps: Vec<(String, StepAt)> = self.store.plan.todos.iter().map(|t| (vis(&t.content), step_at(&t.status))).collect();
-        let width = f32::from(self.list_state.viewport_bounds().size.width);
-        let room = header_room(width);
-        if steps.is_empty() || room < 2 {
+        let todos = &self.store.plan.todos;
+        let room = header_room(self.header_width);
+        if todos.is_empty() || room < 2 {
             return None;
         }
-        let at: Vec<StepAt> = steps.iter().map(|(_, at)| *at).collect();
+        let at: Vec<StepAt> = todos.iter().map(|t| step_at(&t.status)).collect();
         let shown = look::window_of(&at, room);
-        Some(look::step_line(look, &steps[shown], self.store.waiting_on_approval()))
+        let steps: Vec<(String, StepAt)> = todos[shown].iter().map(|t| (short(&t.content), step_at(&t.status))).collect();
+        Some(look::step_line(look, &steps, self.store.waiting_on_approval()))
+    }
+
+    /// Measures the header, and draws it again when it has room for more or fewer steps than it drew.
+    pub(super) fn header_measure(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        let drawn = self.header_width;
+        gpui::canvas(
+            move |bounds, window, _| {
+                let width = f32::from(bounds.size.width);
+                if header_room(width) == header_room(drawn) && drawn > 0. {
+                    return;
+                }
+                window.on_next_frame(move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.header_width = width;
+                        cx.notify();
+                    });
+                });
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full()
     }
 }
 
-/// How many steps a pane `width` wide can name; all of them before it has been measured.
+/// The start of a step's words: enough for any line it is cut to.
+fn short(text: &str) -> String {
+    vis(&text.chars().take(80).collect::<String>())
+}
+
+/// How many steps a pane `width` wide can name; none before it has been measured.
 fn header_room(width: f32) -> usize {
-    if width <= 0. {
-        return HEADER_STEPS;
-    }
     (((width - HEADER_REST) / STEP_ROOM).max(0.) as usize).min(HEADER_STEPS)
 }
 
@@ -160,18 +185,30 @@ fn step_at(status: &str) -> StepAt {
     }
 }
 
-/// The files a group of reads names, for the line beside "Read 3 files": at most three, then how many more.
-pub(super) fn named_files<'a>(targets: impl IntoIterator<Item = &'a str>) -> String {
+/// What a look-up looked at: a file's name, or the pattern, question or address itself.
+fn looked_at(tool: &ToolCallNode) -> Option<&str> {
+    let input = |key: &str| tool.input.get(key).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    ["pattern", "query", "url"].into_iter().find_map(input).or_else(|| {
+        let path = input("file_path").or_else(|| input("path"))?;
+        path.trim_end_matches('/').rsplit('/').next().filter(|name| !name.is_empty())
+    })
+}
+
+/// What a group of look-ups names, for the line beside "Read 3 files": at most three, then how many more.
+pub(super) fn named(nodes: &[&ToolCallNode]) -> String {
+    listed(nodes.iter().filter_map(|node| looked_at(node)))
+}
+
+fn listed<'a>(all: impl Iterator<Item = &'a str>) -> String {
     let mut names: Vec<&str> = Vec::new();
-    for target in targets {
-        let name = target.trim_end_matches('/').rsplit('/').next().unwrap_or(target);
-        if !name.is_empty() && !names.contains(&name) {
+    for name in all {
+        if !names.contains(&name) {
             names.push(name);
         }
     }
     let more = names.len().saturating_sub(3);
     names.truncate(3);
-    let shown = vis(&names.join(", "));
+    let shown = names.iter().map(|name| short(name)).collect::<Vec<_>>().join(", ");
     if more > 0 { format!("{shown} and {more} more") } else { shown }
 }
 
@@ -181,14 +218,30 @@ mod tests {
 
     #[test]
     fn files_are_named_once_and_counted_past_three() {
-        assert_eq!(named_files(["src/retry.rs", "client.rs", "a/client.rs"]), "retry.rs, client.rs");
-        assert_eq!(named_files(["a", "b", "c", "d", "e"]), "a, b, c and 2 more");
-        assert_eq!(named_files([]), "");
-        assert!(!named_files(["a\u{202e}b"]).contains('\u{202e}'));
+        assert_eq!(listed(["a", "b", "a"].into_iter()), "a, b");
+        assert_eq!(listed(["a", "b", "c", "d", "e"].into_iter()), "a, b, c and 2 more");
+        assert_eq!(listed([].into_iter()), "");
+        assert!(!listed(["a\u{202e}b"].into_iter()).contains('\u{202e}'));
+    }
+
+    #[test]
+    fn a_look_up_is_named_by_its_file_or_by_its_words() {
+        let long = format!("/{}/retry.rs", "deep/".repeat(40));
+        for (input, name) in [
+            (serde_json::json!({"file_path": long}), Some("retry.rs")),
+            (serde_json::json!({"path": "src/fork/"}), Some("fork")),
+            (serde_json::json!({"pattern": "a/b", "path": "src"}), Some("a/b")),
+            (serde_json::json!({"query": "TCP/IP retries"}), Some("TCP/IP retries")),
+            (serde_json::json!({"path": "/"}), None),
+            (serde_json::json!({}), None),
+        ] {
+            let tool = ToolCallNode::new("t".into(), "Read".into(), input.clone());
+            assert_eq!(looked_at(&tool), name, "{input}");
+        }
     }
 
     #[test]
     fn a_narrow_pane_names_fewer_steps() {
-        assert_eq!([header_room(0.), header_room(280.), header_room(460.), header_room(900.)], [5, 0, 2, 5]);
+        assert_eq!([header_room(0.), header_room(280.), header_room(460.), header_room(900.)], [0, 0, 2, 5]);
     }
 }

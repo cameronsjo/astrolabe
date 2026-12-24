@@ -77,6 +77,8 @@ pub struct SessionView {
     client: SessionClient,
     focus_handle: FocusHandle,
     list_state: ListState,
+    /// The header's width when it last drew, for how many steps it names.
+    header_width: f32,
     rendered_row_count: usize,
     /// New rows and opened steps, for their fade-in.
     motion: motion::ChatMotion,
@@ -199,6 +201,7 @@ impl SessionView {
             client,
             focus_handle,
             list_state,
+            header_width: 0.,
             rendered_row_count: 0,
             motion: motion::ChatMotion::default(),
             composer,

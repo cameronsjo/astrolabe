@@ -378,6 +378,8 @@ impl SessionView {
         let (send, send_ink) = (crate::settings::color(send), crate::settings::color(send_ink));
         let controls = div()
             .when(!track, |d| d.w_full())
+            // On a line of its own it still ends at the right edge.
+            .when(track, |d| d.ml_auto().max_w_full())
             .flex()
             .flex_row()
             .items_center()
@@ -390,7 +392,7 @@ impl SessionView {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(ChipMenu::Mode, cx))),
             )
             .when(track && !numbers.is_empty(), |d| {
-                d.child(div().flex_none().px(px(4.)).text_size(tokens::text::META).text_color(dim).child(SharedString::from(numbers)))
+                d.child(div().min_w(px(0.)).truncate().px(px(4.)).text_size(tokens::text::META).text_color(dim).child(SharedString::from(numbers)))
             })
             .child(div().flex_1())
             .child(
