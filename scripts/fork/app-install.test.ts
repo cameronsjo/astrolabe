@@ -122,6 +122,54 @@ test.skipIf(skip)("with no argument it installs the feed's build, through browse
   expect(r.codesign).toContain('certificate leaf[subject.OU] = "5H883FMW6H" and identifier "com.artificermade.astrolabe"');
 });
 
+const installedApp = () => join(home, "Applications/Astrolabe.app/Contents/MacOS/Herdr");
+
+for (const [installed, dry] of [["0.1.21-fork-000421", ""], ["0.1.22-fork-000001", ""], ["0.1.21-fork-000421", "1"]])
+  test.skipIf(skip)("with no argument, a feed older than the installed " + installed + " is refused, DRY_RUN=" + dry, () => {
+    exe(installedApp(), "echo 'herdr-app " + installed + "'");
+    const r = run([], { DRY_RUN: dry });
+    expect(r.err).toContain(NEW_V + ", which is older than the installed " + installed);
+    expect(r.err).toContain("scripts/fork/app-install " + NEW_V);
+    expect(r.code).toBe(1);
+    expect(r.daily).toBe("");
+  });
+
+test.skipIf(skip)("naming the feed's build installs it over a newer one", () => {
+  exe(installedApp(), "echo 'herdr-app 0.1.21-fork-000421'");
+  const r = run([NEW_V]);
+  expect(r.err).toBe("");
+  expect(r.code).toBe(0);
+  expect(r.daily).toContain("on --signed");
+});
+
+test.skipIf(skip)("with no argument, the installed build installs again without a word", () => {
+  exe(installedApp(), "echo 'herdr-app " + NEW_V + "'");
+  const r = run([]);
+  expect(r.code).toBe(0);
+  expect(r.out).toStartWith("checking browser-" + NEW);
+});
+
+// The runbooks put the published build back over an own build this way.
+for (const [name, body, says] of [
+  ["an own build", "echo 'herdr-app 0.1.21'", "replacing 0.1.21, which is no published build, with " + NEW_V],
+  ["an app that does not run", "exit 1", "could not read the installed app's version"],
+])
+  test.skipIf(skip)("with no argument, " + name + " is replaced, and that is said", () => {
+    exe(installedApp(), body);
+    const r = run([]);
+    expect(r.err).toBe("");
+    expect(r.out).toContain(says);
+    expect(r.code).toBe(0);
+    expect(r.daily).toContain("on --signed");
+  });
+
+test.skipIf(skip)("with no argument and no app installed, there is nothing to compare", () => {
+  rmSync(join(home, "Applications/Astrolabe.app"), { recursive: true });
+  const r = run([]);
+  expect(r.code).toBe(0);
+  expect(r.out).toStartWith("checking browser-" + NEW);
+});
+
 for (const name of ["411", "000411", OLD_V, "browser-" + OLD])
   test.skipIf(skip)("an older build installs with updates off, named as " + name.slice(0, 20), () => {
     const r = run([name]);

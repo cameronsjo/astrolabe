@@ -100,9 +100,10 @@ printf '#!/bin/sh\n# ctl child\n[ "$1" = status ] && { sleep 5 >/dev/null 2>&1 &
 run install
 if locked; then echo "FAIL: a process the restart started holds install.lock"; exit 1; fi
 # The live-session guard, with a relay "running": only a running session, or a list the
-# script can't read, refuses. $T/ps is what the installed ctl's `ps` answers.
+# script can't read, refuses. $T/ps is what the installed ctl's `ps` answers, $T/status its
+# `status`; no file is a call that fails.
 printf '#!/bin/sh\nexit 0\n' > "$T/stubs/pgrep"
-printf '#!/bin/sh\n# ctl ps\n[ "$1" = ps ] && exec cat "%s/ps"\necho ok\n' "$T" > "$T/bin/astrolabe-ctl"
+printf '#!/bin/sh\n# ctl ps\ncase "$1" in ps | status) exec cat "%s/$1" ;; esac\necho ok\n' "$T" > "$T/bin/astrolabe-ctl"
 chmod +x "$T/bin/astrolabe-ctl"
 sed '$d' "$SRC" > "$T/guard.sh"   # every function, without the last line's main call
 [ "$(tail -1 "$SRC")" = 'main "$@"' ] || { echo "FAIL: install.sh no longer ends in main; fix this test"; exit 1; }
@@ -121,4 +122,40 @@ guard allow "only ended ones" '{"ok":true,"data":{"sessions":[{"sessionId":"a","
 guard refuse "one running among ended" '{"ok":true,"data":{"sessions":[{"sessionId":"a","live":false},{"sessionId":"b","live":true,"pid":7}]}}'
 guard refuse "no live marks" '{"ok":true,"data":{"sessions":[{"sessionId":"a"}]}}'
 guard refuse "not a session list" 'something else'
+# The approval guard, the same way: $3 is the `status` answer, $4 the flag.
+approvals() { # $1=want (allow|refuse|die) $2=what $3=status answer ("" = the call fails) [$4=--force]
+  local rc=0 out why
+  rm -f "$T/status"; [ -z "$3" ] || printf '%s\n' "$3" > "$T/status"
+  out="$(bash -c '. "$1"; guard_pending_approvals "$2"' _ "$T/guard.sh" "${4:-}" 2>&1)" || rc=$?
+  case "$1" in refuse) why="refusing; answer them" ;; *) why="astrolabe-ctl status failed" ;; esac
+  case "$1:$rc" in
+    allow:0) ;;
+    refuse:1 | die:1) case "$out" in *"$why"*) ;; *) echo "FAIL: approvals ($2) failed for another reason: $out"; exit 1 ;; esac ;;
+    *) echo "FAIL: approvals ($2): want $1, got rc=$rc: $out"; exit 1 ;;
+  esac
+}
+status() { printf '{"ok":true,"data":{"activeLeases":0,"liveSessions":0,%s"relayPid":7}}' "$1"; }
+approvals allow "none waiting" "$(status '"pendingApprovals":0,')"
+approvals allow "none waiting, last field" '{"ok":true,"data":{"pendingApprovals":0}}'
+approvals refuse "one waiting" "$(status '"pendingApprovals":1,')"
+approvals refuse "ten waiting" "$(status '"pendingApprovals":10,')"
+approvals refuse "no count" "$(status '')"
+approvals refuse "a count that is no number" "$(status '"pendingApprovals":null,')"
+approvals refuse "a count that is no whole number" "$(status '"pendingApprovals":0.5,')"
+approvals refuse "not a status" 'something else'
+approvals die "status fails" ''
+approvals allow "one waiting, forced" "$(status '"pendingApprovals":1,')" --force
+# Both commands ask, before they set the hold, change a file or stop the relay.
+rm -f "$T/state/install-hold"
+printf '{"ok":true,"data":{"sessions":[]}}\n' > "$T/ps"; status '"pendingApprovals":1,' > "$T/status"
+was="$(cat "$T/bin/"astrolabe-* "$T/state/installed" | cksum)"
+for cmd in install rollback; do
+  if bash "$T/root/scripts/install.sh" "$cmd" >/dev/null 2>"$T/err"; then echo "FAIL: $cmd ran with an approval waiting"; exit 1; fi
+  case "$(cat "$T/err")" in *"refusing; answer them"*) ;; *) echo "FAIL: $cmd failed for another reason: $(cat "$T/err")"; exit 1 ;; esac
+  [ "$(cat "$T/bin/"astrolabe-* "$T/state/installed" | cksum)" = "$was" ] || { echo "FAIL: a refused $cmd changed the install"; exit 1; }
+  [ ! -e "$T/state/install-hold" ] || { echo "FAIL: a refused $cmd set the hold"; exit 1; }
+done
+# With no relay running nothing is asked, so astrolabe-ctl never starts one.
+printf '#!/bin/sh\nexit 1\n' > "$T/stubs/pgrep"
+approvals allow "no relay running" ''
 echo PASS

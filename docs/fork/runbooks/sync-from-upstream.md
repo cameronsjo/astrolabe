@@ -18,7 +18,13 @@ You want this fork updated from upstream Herdr. A weekly job does it and opens a
 
 ## Steps: a sync is waiting
 
-1. Read it: `gh pr view <number> -R cameronsjo/herdr-app`. Note the commit it is at, which is the one you are reading: `gh pr view <number> -R cameronsjo/herdr-app --json headRefOid`. If its supply-chain review is missing, or it merges a later upstream commit than its review names, do steps 1 and 2 of the second section first.
+1. Read it, and note the commit on the first line, which is the one you are reading. One call gets both, so a push can't come between them:
+
+   ```sh
+   gh pr view <number> -R cameronsjo/herdr-app --json headRefOid,title,body --jq '.headRefOid, .title, .body'
+   ```
+
+   If its supply-chain review is missing, or it merges a later upstream commit than its review names, do steps 1 and 2 of the second section first.
 2. **Cameron decides this:** whether to take the change, from the reason it was held, the review and the conflict table. Claude sums it up and waits: the next step runs the new code on this Mac.
 3. Test exactly that commit, in its own folder:
 

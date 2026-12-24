@@ -18,7 +18,9 @@
 #     src/fork/update.rs does;
 #   - the app inside says it is the version asked for;
 #   - for a build older than the updater's: "updates" is "off" in the app's
-#     settings.json, or the app would put the newer build straight back.
+#     settings.json, or the app would put the newer build straight back;
+#   - with no argument: the updater's build is not older than the installed one.
+#     Name the build to go back to it.
 # A read that fails counts as a failed check. Then scripts/browser-daily
 # on --signed checks its own copy again and swaps it in.
 #
@@ -62,6 +64,9 @@ PY
 }
 no_answer() { die "GitHub did not answer ($1); nothing was installed. Check the network and gh auth status, then try again."; }
 
+# The installed app's version, or nothing when it can't be read.
+installed_version() { "$daily/Contents/MacOS/Herdr" --version 2>/dev/null </dev/null | sed -n 's/^herdr-app //p'; }
+
 [ $# -le 1 ] || usage
 want=${1:-}
 mode=install
@@ -91,7 +96,7 @@ feed_tag=$(jq -er '.targets["macos-aarch64"].url' "$work/feed/latest.json" | sed
 # The CI marks are a guide: they leave out the relay's own check when a commit
 # has no relay run, and look back 200 runs. An install decides for itself.
 if [ "$mode" = list ]; then
-  installed=$("$daily/Contents/MacOS/Herdr" --version 2>/dev/null </dev/null | sed -n 's/^herdr-app //p') || installed=''
+  installed=$(installed_version) || installed=''
   : >"$work/runs"
   for wf in "${required[@]}"; do
     for page in 1 2; do
@@ -141,6 +146,20 @@ for b in builds:
     print(f"{int(b['version'][-6:]):>6}  {when:%a %b %d %H:%M}  {esc(titles.get(b['sha'], '(no pull request title)'))}{note}")
 PY
   exit 0
+fi
+
+# With no argument nobody picked a version, so never go back one unasked. An own
+# build has no number to compare, and this is how to leave one: say it, go on.
+if [ -z "$want" ] && [ -e "$daily" ]; then
+  installed=$(installed_version) || installed=''
+  if [[ $installed =~ $version_re ]]; then
+    [ "$installed" = "$feed" ] || [ "$(printf '%s\n%s\n' "$installed" "$feed" | sort -V | head -1)" = "$installed" ] ||
+      die "the updater offers $feed, which is older than the installed $installed; nothing was installed. To go back to it anyway: scripts/fork/app-install $feed"
+  elif [ -n "$installed" ]; then
+    echo "replacing $(printf '%s' "$installed" | tr -cd '[:alnum:].+-' | head -c 80), which is no published build, with $feed"
+  else
+    echo "could not read the installed app's version, so $feed may be older than it"
+  fi
 fi
 
 # Which release. Exactly one must match.
