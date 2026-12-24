@@ -500,15 +500,90 @@ fn a_create_command_says_its_branch_or_nothing() {
     assert_eq!(pr_create("cd /w/tree && gh pr create --repo o/r --fill; gh pr view"), Some(Create { dir: Some("/w/tree".into()), named: true, ..Create::default() }));
     assert_eq!(pr_create("git switch -c y && gh pr create"), Some(Create { switched: true, ..Create::default() }));
     for unclear in [
-        "gh pr list", "echo xgh pr create", "gh issue create -t x", "gh pr create; gh pr create", "cd $DIR && gh pr create", "cd ../x && gh pr create",
-        "cd /a && cd /b && gh pr create", "git -C /a push && gh pr create", "gh pr create --body \"$(cat x)\" --head y", "gh pr create --head", "",
+        "gh pr list", "echo xgh pr create", "gh issue create -t x", "gh pr create; gh pr create", "gh pr create --body \"$(cat x)\" --head y", "gh pr create --head", "",
     ] {
         assert_eq!(pr_create(unclear), None, "{unclear}");
     }
+    // Where it went is unclear: only its `--head` counts then.
+    for lost in ["cd $DIR", "cd ../x", "cd /a && cd /b", "cd '~/x'", "git -C /a push", "pushd /a"] {
+        let c = pr_create(&format!("{lost} && gh pr create --head y")).unwrap();
+        assert_eq!((c.lost, c.dir, c.head.as_deref()), (true, None, Some("y")), "{lost}");
+    }
+    assert_eq!(pr_create("cd ~/w/tree; gh pr create"), Some(Create { dir: Some("~/w/tree".into()), ..Create::default() }));
 }
 
 #[cfg(windows)]
 #[test]
 fn a_create_command_follows_a_drive_path() {
     assert_eq!(pr_create("cd 'C:/w/app/' && gh pr create"), Some(Create { dir: Some(r"C:\w\app".into()), ..Create::default() }));
+}
+
+/// A subagent in a worktree of its own writes a sibling's branch as its `gitBranch`.
+#[test]
+fn a_subagent_s_branch_is_its_folder_s_or_unknown() {
+    let desk = Desk::new("sub-branch");
+    let gitdir = desk.home.join("app/.git/worktrees/one");
+    let tree = desk.home.join("app/.claude/worktrees/one");
+    fs::create_dir_all(&gitdir).unwrap();
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(gitdir.join("HEAD"), "ref: refs/heads/feat-one\n").unwrap();
+    fs::write(tree.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+    let there = |mut v: Value, at: Value| {
+        (v["cwd"], v["gitBranch"], v["timestamp"]) = (json!(tree), json!("feat-two"), at);
+        v
+    };
+    let url = |n: u32| format!("https://github.com/o/app/pull/{n}");
+    let mut lines: Vec<Value> = ran("old", "gh pr create --fill", &url(1)).into_iter().map(|v| there(v, json!("2025-12-11T12:00:00.000Z"))).collect();
+    lines.push(there(user("again"), json!(now_ms())));
+    lines.extend(ran("new", "gh pr create --fill", &url(2)).map(|v| there(v, json!(now_ms()))));
+    lines.push(there(user("done"), json!(now_ms())));
+    append(&desk.claude("s1/subagents/agent-a.jsonl"), &lines);
+    let mut l = desk.open();
+    desk.scan(&mut l, 0);
+    let rows: Vec<(Option<&str>, Vec<(&str, &str)>)> = l.rows.iter().map(|r| (r.branch.as_deref(), r.opened.iter().map(|o| (&*o.branch, &*o.url)).collect())).collect();
+    assert_eq!(rows, [(None, vec![]), (Some("feat-one"), vec![("feat-one", &*url(2))])]);
+}
+
+#[test]
+fn a_head_ties_a_pull_request_wherever_its_command_went() {
+    let desk = Desk::new("went");
+    let url = |n: u32| format!("https://github.com/o/app/pull/{n}");
+    let mut lines = vec![on(user("go"), "main")];
+    lines.extend(ran("a", "git -C ../t push && gh pr create --head one", &url(1)));
+    // It may have gone to another repository: the folder's name must be the pull request's.
+    lines.extend(ran("b", "cd ../other && gh pr create --head two", "https://github.com/o/other/pull/2"));
+    lines.extend(ran("c", "cd ../t && gh pr create", &url(3)));
+    lines.extend(ran("d", "cd ~/src/app && gh pr create --head four", &url(4)));
+    lines.push(said("m", 1, "end_turn"));
+    append(&desk.claude("s1.jsonl"), &lines);
+    let mut l = desk.open();
+    l.home = Some("/h".into());
+    desk.scan(&mut l, SETTLED_MS);
+    let opened: Vec<(&str, &str)> = l.rows[0].opened.iter().map(|o| (&*o.root, &*o.branch)).collect();
+    assert_eq!(opened, [("/work/app", "one"), (&*Path::new("/h").join("src/app").to_string_lossy(), "four")]);
+}
+
+#[test]
+fn a_resumed_copy_opens_no_pull_request_again() {
+    let desk = Desk::new("copied-pr");
+    let mut lines = vec![user("go")];
+    lines.extend(ran("c", "gh pr create --fill", "https://github.com/o/app/pull/1"));
+    lines.push(said("m1", 1, "end_turn"));
+    append(&desk.claude("a.jsonl"), &lines);
+    let mut l = desk.open();
+    desk.scan(&mut l, SETTLED_MS);
+    lines.extend([user("on"), said("m2", 1, "end_turn")]);
+    append(&desk.claude("b.jsonl"), &lines);
+    desk.scan(&mut l, SETTLED_MS);
+    assert_eq!(l.rows.iter().map(|r| r.opened.len()).collect::<Vec<_>>(), [1, 0]);
+    // Both files read in one scan, the original's turn still open.
+    let desk = Desk::new("copied-pr-2");
+    append(&desk.claude("a.jsonl"), &lines[..4]);
+    append(&desk.claude("b.jsonl"), &lines);
+    let mut l = desk.open();
+    desk.scan(&mut l, 0);
+    append(&desk.claude("a.jsonl"), &[user("the first goes on"), said("m3", 1, "end_turn")]);
+    desk.scan(&mut l, SETTLED_MS);
+    assert_eq!(l.rows.len(), 3);
+    assert_eq!(l.rows.iter().map(|r| r.opened.len()).sum::<usize>(), 1);
 }

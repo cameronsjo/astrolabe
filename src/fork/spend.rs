@@ -52,7 +52,7 @@ const HEAD_BYTES: u64 = 256;
 const SETTLED_MS: i64 = 10_000;
 /// A turn cut off mid-way (the agent was killed) is recorded after this long.
 const ABANDONED_MS: i64 = 30 * 60_000;
-/// A Pi turn read this soon after it was written is on the branch its folder has now.
+/// A line read this soon after it was written is on the branch its folder has now.
 const FRESH_MS: i64 = 2 * 60_000;
 /// Most calls that open a pull request waiting for their result at once.
 const MAX_OPENING: usize = 32;
@@ -241,7 +241,8 @@ struct Opened {
 struct Opening {
     root: String,
     branch: String,
-    /// The call named a repository: its folder must have that name.
+    /// The call named a repository, or went where this can't follow: the folder taken for it
+    /// must have the repository's name.
     named: bool,
 }
 
@@ -314,6 +315,7 @@ struct Ledger {
     /// When the running scan started.
     now: i64,
     roots: HashMap<String, String>,
+    home: Option<PathBuf>,
 }
 
 /// What one scan did.
@@ -340,7 +342,7 @@ impl Ledger {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&dir)?;
-        let mut ledger = Self { dir, lock: None, rows: Vec::new(), seen: HashSet::new(), cursors: BTreeMap::new(), unsaved: Vec::new(), moved: false, read_len: 0, now: 0, roots: HashMap::new() };
+        let mut ledger = Self { dir, lock: None, rows: Vec::new(), seen: HashSet::new(), cursors: BTreeMap::new(), unsaved: Vec::new(), moved: false, read_len: 0, now: 0, roots: HashMap::new(), home: SourceRoots::system().home };
         ledger.take_lock()?;
         ledger.load()?;
         Ok(ledger)
@@ -541,7 +543,12 @@ impl Ledger {
         }
         if let Some(cwd) = text("cwd") {
             cursor.cwd = clean(cwd, 1024);
-            cursor.branch = text("gitBranch").filter(|b| *b != "HEAD").map(|b| clean(b, 240));
+            cursor.branch = if source.sub {
+                // In a worktree of its own, a subagent's `gitBranch` can be a sibling's.
+                self.branch_now(&cursor.cwd, json_ms(&row["timestamp"]).unwrap_or(changed))
+            } else {
+                text("gitBranch").filter(|b| *b != "HEAD").map(|b| clean(b, 240))
+            };
         }
         match &*kind {
             // A person's (or another agent's) message starts a turn, so the one before has
@@ -573,7 +580,9 @@ impl Ledger {
                 };
                 let ended = message["stop_reason"].as_str().is_some_and(|s| !matches!(s, "tool_use" | "pause_turn"));
                 let at = json_ms(&row["timestamp"]).unwrap_or(changed);
-                self.count(cursor, id, counted, at, ended);
+                if !self.count(cursor, id, counted, at, ended) {
+                    return;
+                }
                 for part in message["content"].as_array().into_iter().flatten().filter(|p| p["type"] == "tool_use") {
                     self.opening(cursor, &part["id"], &part["name"], &part["input"], at);
                 }
@@ -608,16 +617,22 @@ impl Ledger {
                 };
                 let ended = message["stopReason"].as_str().is_some_and(|s| s != "toolUse");
                 let at = json_ms(&row["timestamp"]).unwrap_or(changed);
-                // Pi names no branch. The folder's own says it for an answer just written; for an
-                // older one the folder may have moved on since, so it stays unknown.
-                cursor.branch = if (self.now - at).abs() <= FRESH_MS { head_branch(&cursor.cwd) } else { None };
-                self.count(cursor, &id, counted, at, ended);
+                cursor.branch = self.branch_now(&cursor.cwd, at); // Pi names none.
+                if !self.count(cursor, &id, counted, at, ended) {
+                    return;
+                }
                 for part in message["content"].as_array().into_iter().flatten().filter(|p| p["type"] == "toolCall") {
                     self.opening(cursor, &part["id"], &part["name"], &part["arguments"], at);
                 }
             }
             _ => {}
         }
+    }
+
+    /// The branch of `dir` for a line written at `at`: the one checked out now when the line is
+    /// fresh. The folder may have moved on since an older one, so that stays unknown.
+    fn branch_now(&self, dir: &str, at: i64) -> Option<String> {
+        if (self.now - at).abs() <= FRESH_MS { head_branch(dir) } else { None }
     }
 
     /// Notes a tool call that opens a pull request, when it says from which branch.
@@ -631,36 +646,42 @@ impl Ledger {
             None
         };
         let Some(create) = create else { return };
-        let dir = create.dir.unwrap_or_else(|| cursor.cwd.clone());
+        let dir = match create.dir {
+            Some(dir) => match (dir.strip_prefix("~/"), &self.home) {
+                (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into_owned(),
+                _ => dir,
+            },
+            None => cursor.cwd.clone(),
+        };
         let branch = match create.head {
             // `owner:branch` names a fork's.
             Some(head) => Some(head.rsplit(':').next().unwrap_or_default().to_owned()),
-            None if create.switched => None,
+            None if create.switched || create.lost => None,
             None if dir == cursor.cwd => cursor.branch.clone(),
-            None if (self.now - at).abs() <= FRESH_MS => head_branch(&dir),
-            None => None,
+            None => self.branch_now(&dir, at),
         };
         let plain = |b: &String| !b.is_empty() && !shared_branch(b) && !b.contains(['$', '`']);
         if let Some(branch) = branch.filter(plain)
             && cursor.opening.len() < MAX_OPENING
         {
-            let opening = Opening { root: self.root(&dir), branch: clean(&branch, 240), named: create.named };
+            let opening = Opening { root: self.root(&dir), branch: clean(&branch, 240), named: create.named || create.lost };
             cursor.opening.insert(id.to_owned(), opening);
         }
     }
 
     /// Adds a message to the open turn, unless an earlier row counted it.
-    fn count(&mut self, cursor: &mut Cursor, id: &str, message: Message, at: i64, ended: bool) {
+    /// Whether it is new here: a resumed session's file starts with copies.
+    fn count(&mut self, cursor: &mut Cursor, id: &str, message: Message, at: i64, ended: bool) -> bool {
         let id = hash(id.as_bytes());
         if self.seen.contains(&id) {
-            return;
+            return false;
         }
         // An error the harness wrote itself is an answer nobody billed.
         if message.tokens == Tokens::default() && message.cost.is_none_or(|c| c == 0.0) {
             if let Some(open) = &mut cursor.open {
                 open.ended = ended;
             }
-            return;
+            return true;
         }
         let open = cursor.open.get_or_insert_default();
         open.at = open.at.max(at);
@@ -673,6 +694,7 @@ impl Ledger {
                 e.insert(message);
             }
         }
+        true
     }
 
     /// Records the open turn, if there is one.
@@ -681,6 +703,7 @@ impl Ledger {
         // A resumed copy can hold the same open turn: whichever closes first has it.
         let messages: Vec<(String, Message)> = open.messages.into_iter().filter(|(id, _)| !self.seen.contains(id)).collect();
         if messages.is_empty() {
+            cursor.opened.clear(); // Copies too: the first file's row has them.
             return;
         }
         let mut tokens = Tokens::default();
@@ -873,6 +896,8 @@ struct Create {
     dir: Option<String>,
     /// It changed branch first.
     switched: bool,
+    /// It went to a folder this can't tell: only a `--head` says the branch then.
+    lost: bool,
     named: bool,
 }
 
@@ -904,20 +929,21 @@ fn pr_create(command: &str) -> Option<Create> {
     let (before, flags) = found?;
 
     create.switched = ["git checkout", "git switch", "git worktree", "git branch"].iter().any(|g| before.contains(g));
-    if [" -C ", "pushd", "popd", "GH_REPO"].iter().any(|g| before.contains(g)) {
-        return None;
-    }
+    create.lost = [" -C ", "pushd", "popd", "GH_REPO"].iter().any(|g| before.contains(g));
     let words: Vec<&str> = before.split_whitespace().collect();
     let mut cds = words.iter().enumerate().filter(|(_, w)| w.trim_start_matches('(') == "cd");
     if let Some((at, _)) = cds.next() {
-        let to = words.get(at + 1)?.trim_end_matches(';');
+        let to = words.get(at + 1).map_or("", |w| w.trim_end_matches(';'));
         let to = to.strip_prefix('"').and_then(|t| t.strip_suffix('"')).or_else(|| to.strip_prefix('\'').and_then(|t| t.strip_suffix('\''))).unwrap_or(to);
-        if cds.next().is_some() || !(to.starts_with('/') || Path::new(to).is_absolute()) || to.contains(['"', '\'', '$', '`', '\\']) {
-            return None;
+        let quoted = words.get(at + 1).is_some_and(|w| w.starts_with(['"', '\'']));
+        let home = to.starts_with("~/") && !quoted;
+        if cds.next().is_some() || !(home || to.starts_with('/') || Path::new(to).is_absolute()) || to.contains(['"', '\'', '$', '`', '\\']) {
+            create.lost = true;
+        } else {
+            let to = if to.len() > 1 { to.trim_end_matches('/') } else { to };
+            // Windows: Git Bash goes to `C:/app`, which transcripts write as `C:\app`.
+            create.dir = Some(if cfg!(windows) && !home && !to.starts_with('/') { to.replace('/', "\\") } else { to.to_owned() });
         }
-        let to = if to.len() > 1 { to.trim_end_matches('/') } else { to };
-        // Windows: Git Bash goes to `C:/app`, which transcripts write as `C:\app`.
-        create.dir = Some(if cfg!(windows) && !to.starts_with('/') { to.replace('/', "\\") } else { to.to_owned() });
     }
 
     let (flags, rest) = flag_words(flags);

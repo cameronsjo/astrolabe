@@ -51,6 +51,6 @@ export function historyNote({ total, more, prices }) {
   if (total?.estimated) out.push(`~ is an estimate at API list prices (table of ${prices}; older turns keep the table they were priced with). A subscription is not billed this way.`);
   if (total?.unpriced > 0) out.push(`+ leaves out ${total.unpriced} ${total.unpriced === 1 ? "turn" : "turns"} (subagents' included) on models with no known price.`);
   if (more > 0) out.push(`${more} more not listed; the total counts them.`);
-  out.push("Claude Code and Pi on this computer; a Pi turn has a branch only if it ran while the app was open. A PR has the turns on its branch, when the agent's own gh pr create says which one that is; other turns are listed by branch.");
+  out.push("Claude Code and Pi on this computer; a Pi or subagent turn has a branch only if it ran while the app was open. A PR has the turns on its branch, when the agent's own gh pr create says which one that is; other turns are listed by branch.");
   return out.join(" ");
 }
