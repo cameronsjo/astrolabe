@@ -131,7 +131,8 @@ async function loadDocClass(overrides: {
     },
   };
   const plan = await import(new URL("../../defaults/mods/astrolabe-doc/plan.js", import.meta.url).href);
-  const env = { ...ui, ...overrides.ui, ...herdr, ...doc, ...epub, cut: plan.cut, localStorage };
+  const fold = await import(new URL("../../defaults/mods/astrolabe-doc/fold.js", import.meta.url).href);
+  const env = { ...ui, ...overrides.ui, ...herdr, ...doc, ...epub, ...fold, cut: plan.cut, localStorage };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
   const view = new Doc();
   const pending: Promise<unknown>[] = [];
@@ -196,6 +197,47 @@ test("a highlight outlives a press outside the text, until another, a send or it
   pick("one");
   expect([view.selection, held.length]).toEqual([null, 2]);
 });
+
+test("zoom levels fold Read alone, open a paragraph from its link, and keep the file, copies and quotes whole", async () => {
+  const text = "# T\n\nOne is first. Two is next.\n\n## S\n\nThree here. Four here. Five here.\n";
+  const { view, cx, settle, sent, reload } = await docOn(text);
+  expect([view.level, view.view]).toEqual([1, text]);
+  view.zoom(3, cx);
+  expect(withoutJoiners(view.view)).toBe("# T\n\nOne is first. [+1](<astrolabe-fold:0>)\n\n## S\n\nThree here. [+2](<astrolabe-fold:1>)");
+  expect(view.heads.map((h: any) => view.view.slice(h.offset).split("\n")[0])).toEqual(["# T", "## S"]);
+  // The file's text is untouched: a whole copy is the whole doc.
+  expect([view.text, view.copySource()]).toEqual([text, { markdown: text, part: false }]);
+  // A link opens its paragraph; a change elsewhere in the file leaves it open; the link closes it.
+  view.followLink("astrolabe-fold:1", cx);
+  expect(withoutJoiners(view.view)).toEndWith("Three here. Four here. Five here. [close](<astrolabe-fold:1>)");
+  await reload(text.replace("One is", "Zero is"));
+  expect(withoutJoiners(view.view)).toEndWith("Five here. [close](<astrolabe-fold:1>)");
+  view.followLink("astrolabe-fold:1", cx); view.followLink("astrolabe-fold:99", cx);
+  expect(withoutJoiners(view.view)).toEndWith("Three here. [+2](<astrolabe-fold:1>)");
+  // Words picked across a cut are quoted and copied without its label.
+  view.selected({ text: "first. \u2060+1\u2060\nS", range: { start: view.view.indexOf("first."), end: view.view.indexOf("S") + 1 } }, cx);
+  expect(view.selection.text).toBe("first.\nS");
+  expect(view.copySource()).toEqual({ markdown: "first.\n\n## S", part: true });
+  view.comment.set_value("why?"); view.send(cx); await settle();
+  expect(sent[0]?.at(-1)).toContain("> first.\n> S\n\nwhy?");
+  view.selected({ text: "\u2060+1\u2060", range: { start: 0, end: 1 } }, cx);
+  expect(view.selection).toBeNull();
+  // Split and Edit show every word; back in Read the level is still on, and holds for the next doc.
+  view.splitRoom = true; view.setMode("Split", cx); expect(view.view).toBe(view.text);
+  view.setMode("Read", cx); expect(view.view).toContain("astrolabe-fold:");
+  view.open("/r/b.md", cx); await settle();
+  expect([view.level, view.view.includes("astrolabe-fold:")]).toEqual([3, true]);
+  // The paragraph at the top of the view stays there; at the doc's start nothing moves.
+  view.top = { offset: view.view.indexOf("Three"), at_top: false, at_end: false };
+  view.zoom(1, cx);
+  expect([view.view, view.jump.align, view.jump.offset]).toEqual([view.text, "top", view.text.indexOf("Three")]);
+  view.jump = null; view.top = { offset: 0, at_top: true, at_end: false }; view.zoom(4, cx);
+  expect(view.jump).toBeNull();
+  // A review item is answered as raised: never folded.
+  view.review = { holds: () => true };
+  expect(view.folds()).toBe(false);
+});
+const withoutJoiners = (s: string) => s.replaceAll("\u2060", "");
 
 test("a highlight stays on its words when the text changes elsewhere, and never points at others", async () => {
   const { view, cx, settle, pick, reload } = await docOn("a test and a test.");

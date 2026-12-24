@@ -1,0 +1,111 @@
+// FORK(astrolabe-doc): the Doc pane's zoom levels (fold.js): what each keeps, and that no level
+// writes, reorders or loses a word.
+import { test, expect } from "bun:test";
+import { readFile } from "node:fs/promises";
+
+const mods = new URL("../../defaults/mods/astrolabe-doc/", import.meta.url);
+const { fold, foldTarget, readingTime, samePlace, sentenceEnds, withoutFolds } = await import(new URL("fold.js", mods).href);
+const { outline } = await import(new URL("doc.js", mods).href);
+const plain = (s: string) => s.replaceAll("\u2060", "").replace(/\]\(<astrolabe-fold:\d+>\)/g, "]");
+const at = (text: string, level: number) => plain(fold(text, level).text);
+const split = (text: string) => { let from = 0; return sentenceEnds(text).map((to: number) => { const s = text.slice(from, to).trim(); from = to; return s; }); };
+
+test("sentences end where a reader would say, and never inside markup", () => {
+  expect(split("One. Two! Three?")).toEqual(["One.", "Two!", "Three?"]);
+  expect(split("See e.g. this, v1.2 and a.b. Then core's own.")).toEqual(["See e.g. this, v1.2 and a.b.", "Then core's own."]);
+  expect(split("Wait... then go. Done.")).toEqual(["Wait... then go.", "Done."]);
+  expect(split('He said "stop." Then (it stopped.) Good.')).toEqual(['He said "stop."', "Then (it stopped.)", "Good."]);
+  expect(split("**Bold. Still bold.** After. *One. Two.* End.")).toEqual(["**Bold. Still bold.**", "After.", "*One. Two.*", "End."]);
+  expect(split("Run `a. b` now. See [x. y](z.md). Ok.")).toEqual(["Run `a. b` now.", "See [x. y](z.md).", "Ok."]);
+  expect(split("<mark>Hot. Very.</mark> Cold.")).toEqual(["<mark>Hot. Very.</mark>", "Cold."]);
+  expect(split("一つ。二つ。")).toEqual(["一つ。", "二つ。"]);
+  // Markup left open: no cut after it.
+  expect(split("One. **Two. Three. Four.")).toEqual(["One.", "**Two. Three. Four."]);
+});
+
+const DOC = `# Title
+
+Intro one. Intro two. Intro three.
+
+## List
+
+- Item one. More one. Yet more.
+  - Nested. More nested.
+- [ ] Short
+1. Num one. Num two.
+
+## Code
+
+\`\`\`sh
+# not a heading. Really.
+\`\`\`
+
+After code. More after.
+
+## Table
+
+| A | B | C |
+|---|---|---|
+| one | Two. Three. | four |
+
+Last one. Last two.
+`;
+
+test("each level keeps a doc's own first sentences and says how many it left out", () => {
+  expect(at(DOC, 2)).toContain("Intro one. Intro two. [+1]");
+  const points = at(DOC, 3);
+  for (const want of ["Intro one. [+2]", "- Item one. [+2]\n  - Nested. [+1]\n- [ ] Short\n1. Num one. [+1]", "# not a heading. Really.", "| one | Two. | four |\n\n[whole table]\n\nLast one. [+1]"]) expect(points).toContain(want);
+  expect(at(DOC, 4)).toBe("# Title\n\nIntro one. [+2]\n\n## List\n\n- Item one. [+2]\n\n## Code\n\nAfter code. [+1]\n\n## Table\n\n| A | B |\n| --- | --- |\n| one | Two. |\n\n[whole table]");
+  // With no headings there is nothing to outline: it reads as Points.
+  expect(at("One. Two.\n\nThree. Four.", 4)).toBe("One. [+1]\n\nThree. [+1]");
+});
+
+test("what can't be cut with certainty stays whole", () => {
+  for (const text of ["Name: a. b  \nOwner: c. d", "<div>\nOne. Two.\n</div>", "$$\na. b\n$$", "Title. Two\n===", "    code. more\n    lines. here", `Long. ${"word ".repeat(5000)}`]) expect(fold(`x\n\n${text}`, 3).text).toBe(`x\n\n${text}`);
+  // Long code folds at Points only, to its length.
+  const code = "```js\n" + "a();\n".repeat(12) + "```";
+  expect([at(code, 2), at(code, 3)]).toEqual([code, "[+12 lines of code]"]);
+});
+
+test("a quote folds inside its marks and opens as one", () => {
+  const text = "> **Note**\n>\n> One. Two.\n> - Item. More.\n\nNext.", folded = fold(text, 3);
+  expect(plain(folded.text)).toBe("> **Note**\n>\n> One. [+1]\n> - Item. [+1]\n\nNext.");
+  expect(plain(fold(text, 3, new Set([folded.keys[0]])).text)).toBe("> **Note**\n>\n> One. Two.\n> - Item. More.\n>\n> [close]\n\nNext.");
+});
+
+test("no level writes, reorders or loses a word, and every heading stays", async () => {
+  const squash = (s: string) => s.replace(/[\s|>-]+/g, "");
+  for (const file of ["docs/fork/capabilities.md", "docs/fork/attention.md", "docs/fork/CHANGES.md", "README.md", "defaults/AGENTS.md"]) {
+    const text = await readFile(new URL(`../../${file}`, import.meta.url), "utf8"), whole = squash(text);
+    for (const level of [2, 3, 4]) {
+      const folded = fold(text, level), kept = squash(withoutFolds(folded.text));
+      let i = 0; for (const c of whole) if (c === kept[i]) i++;
+      expect([file, level, i]).toEqual([file, level, kept.length]);
+      expect(outline(folded.text).map((h: any) => h.text)).toEqual(outline(text).map((h: any) => h.text));
+      expect(folded.shown).toBeLessThan(folded.total);
+      // Every cut opened: the whole doc again.
+      if (level < 4) expect(squash(withoutFolds(fold(text, level, new Set(folded.keys)).text)) === whole).toBe(true);
+    }
+  }
+});
+
+test("a place in the doc is found again at another level", () => {
+  const points = fold(DOC, 3), top = fold(DOC, 4);
+  const here = (r: any, o: number) => r.text.slice(o).split("\n")[0];
+  expect(here(points, samePlace(null, points, DOC.indexOf("After code")))).toStartWith("After code.");
+  // Outline leaves the code out: the heading above it stands in.
+  expect(here(top, samePlace(points, top, points.text.indexOf("```sh")))).toBe("## Code");
+  expect(DOC.slice(samePlace(top, null, top.text.indexOf("## Table")))).toStartWith("## Table");
+  expect(samePlace(null, points, 0)).toBeNull();
+});
+
+test("a cut's link names its block; times read as a person says them", () => {
+  expect(["astrolabe-fold:12", "astrolabe-fold:x", "astrolabe-fold:", "https://a.b", null].map(foldTarget)).toEqual([12, null, null, null, null]);
+  expect([0, 114, 260, 650].map(readingTime)).toEqual(["5 s", "30 s", "1 min", "3 min"]);
+});
+
+test("odd text doesn't stall the pane", () => {
+  const started = performance.now();
+  for (const text of ["` `` ``` ".repeat(2200), "[".repeat(20000), "](a(".repeat(5000), "![a](".repeat(4000), "a. ".repeat(6000), "- ".repeat(9000), "a" + " ".repeat(60000) + "b", "|".repeat(20000) + "\n|-|-|\n" + "a|".repeat(9000)]) for (const level of [2, 3, 4]) fold(text, level);
+  expect(performance.now() - started).toBeLessThan(3000);
+});
