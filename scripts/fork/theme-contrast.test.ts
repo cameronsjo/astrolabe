@@ -22,7 +22,7 @@ export function contrast(a: string, b: string): number {
 
 describe("fork theme text contrast", () => {
   for (const name of ["artificer-dark", "artificer-light", "astrolabe-dark", "astrolabe-light"]) {
-    const theme = JSON.parse(readFileSync(join(import.meta.dir, "..", "defaults", "themes", `${name}.json`), "utf8"));
+    const theme = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "defaults", "themes", `${name}.json`), "utf8"));
     const colors = { ...theme.colors, background: theme.background };
     for (const text of TEXT) {
       test(`${name}: ${text} reads at 4.5:1 on every surface`, () => {
