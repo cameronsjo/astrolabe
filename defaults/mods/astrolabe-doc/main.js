@@ -533,7 +533,7 @@ export default class Doc extends View {
   // A plan opens at Full, and so does a doc that becomes one: it can be approved from here.
   planAtFull(text) {
     const plan = (doc) => doc !== null && isPlan(this.file ?? "", doc);
-    if (plan(text) && !plan(this.text)) this.level = 1;
+    if (plan(text) && !plan(this.text)) { this.level = 1; this.pinched = 0; }
   }
 
   // What Read draws. A highlight stays on its words when the change is all after them, or all before
@@ -1347,7 +1347,7 @@ export default class Doc extends View {
   levelTip(i) { return `${SAYS[i][0].toUpperCase()}${SAYS[i].slice(1)} (key ${i + 1})`; }
 
   levelItems(t, close) {
-    return LEVELS.map((name, i) => this.checkItem(t, `doc-level-item-${name}`, `${name}: ${SAYS[i]}`, this.level === i + 1, (cx) => { close(); this.zoom(i + 1, cx); this.handle?.focus(); }));
+    return LEVELS.map((name, i) => this.checkItem(t, `doc-level-item-${name}`, `${name}: ${SAYS[i]}`, this.level === i + 1, (cx) => { close(); if (this.level === i + 1) return; this.zoom(i + 1, cx); this.handle?.focus(); }));
   }
 
   // Under folded text: what is shown of the doc, so a short page is never taken for the whole one.
