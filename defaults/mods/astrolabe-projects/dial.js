@@ -3,9 +3,14 @@
 // scripts/fork/astrolabe-dial.test.ts runs each on plain values. main.js keeps the runs (the
 // background copy); homelook.js draws them.
 
-export const DAY_KEY = "astrolabe.day"; // shared: { day, runs: [{ a, s, held, from, to }] }, `to` null while it goes on
-const MAX_RUNS = 120;
-// A pause this short is the same run; a finished run this short isn't kept.
+export const DAY_KEY = "astrolabe.day"; // shared: { day, at, runs: [{ a, s, held, from, to }] }, `to` null while it goes on, `at` the last look
+const MAX_RUNS = 200;
+// `at` is written this often while an agent works or waits, which also redraws the needle and the
+// waits. A longer hole is time nobody looked: the app was
+// closed, the computer slept, or another theme was on.
+const BEAT_MS = 60000;
+const HOLE_MS = 300000;
+// A pause this short is the same run; a finished run this short isn't kept once it can't be joined.
 const JOIN_MS = 120000;
 const SHORT_MS = 30000;
 // Arcs the face has room for, one track per agent.
@@ -17,20 +22,28 @@ const isRun = (r) => r && typeof r === "object" && typeof r.a === "string" && ty
 // Today's runs out of shared state (any mod can write it): cut to today, the odd ones dropped.
 export function runsOf(day, now) {
   const start = midnightOf(now);
-  return (Array.isArray(day?.runs) ? day.runs : []).filter(isRun)
+  return (Array.isArray(day?.runs) ? day.runs.slice(0, MAX_RUNS) : []).filter(isRun)
     .filter((r) => r.from <= now && (r.to === null ? r.from >= start - 86400000 : r.to > start))
     .map((r) => ({ a: r.a, s: typeof r.s === "string" ? r.s : null, held: r.held, from: Math.max(start, r.from), to: r.to }));
 }
 
 // The next day record after one look at the agents ([{ address, space, status, since }]), or null
-// when nothing started or stopped. A run is a stretch an agent works, or waits for you (`held`).
+// when there is nothing to write. A run is a stretch an agent works, or waits for you (`held`).
 export function nextDay(day, agents, now) {
   const start = midnightOf(now);
   const before = runsOf(day, now);
   let runs = before.map((r) => ({ ...r }));
+  const kindOf = (a) => (a.status === "working" ? "work" : a.status === "blocked" ? "held" : null);
+  // After a hole, a run goes on only if its agent has been at it since before; else it ended when
+  // last seen, so the dial never shows work nobody saw.
+  const looked = Number.isFinite(day?.at) ? day.at : now;
+  if (now - looked > HOLE_MS) {
+    const through = new Set(agents.filter((a) => kindOf(a) && Number.isFinite(a.since) && a.since <= looked).map((a) => `${kindOf(a)} ${a.address}`));
+    for (const r of runs) if (r.to === null && !through.has(`${r.held ? "held" : "work"} ${r.a}`)) r.to = Math.max(r.from, looked);
+  }
   const seen = new Set();
   for (const a of agents) {
-    const kind = a.status === "working" ? "work" : a.status === "blocked" ? "held" : null;
+    const kind = kindOf(a);
     seen.add(a.address);
     const open = runs.find((r) => r.a === a.address && r.to === null);
     if (open && kind && open.held === (kind === "held")) continue;
@@ -43,9 +56,16 @@ export function nextDay(day, agents, now) {
     else runs.push({ a: a.address, s: a.space ?? null, held: kind === "held", from: at, to: null });
   }
   for (const r of runs) if (r.to === null && !seen.has(r.a)) r.to = now;
-  runs = runs.filter((r) => r.to === null || r.to - r.from >= SHORT_MS).slice(-MAX_RUNS);
+  runs = runs.filter((r) => r.to === null || r.to - r.from >= SHORT_MS || (r.to > r.from && now - r.to < JOIN_MS));
+  // Too many: the shortest finished ones go, so the morning stays.
+  if (runs.length > MAX_RUNS) {
+    const length = (r) => (r.to === null ? Infinity : r.to - r.from);
+    const keep = new Set([...runs].sort((x, y) => length(y) - length(x)).slice(0, MAX_RUNS));
+    runs = runs.filter((r) => keep.has(r));
+  }
   const same = runs.length === before.length && runs.every((r, i) => r.a === before[i].a && r.from === before[i].from && r.to === before[i].to && r.held === before[i].held);
-  return same && day?.day === start ? null : { day: start, runs };
+  const beat = runs.some((r) => r.to === null) && now - looked >= BEAT_MS;
+  return same && day?.day === start && !beat ? null : { day: start, at: now, runs };
 }
 
 // Degrees clockwise from the top (noon) for a time of day: -180 at midnight up to 180.
@@ -62,7 +82,8 @@ export function polar(cx, cy, r, deg) {
 
 // The arcs to draw: the agents that moved last, each on its own track from the rim in, those of one
 // project beside each other. → [{ track, s, held, over, a0, a1 }], `over` for a finished run.
-export function arcs(runs, now) {
+export function arcs(all, now) {
+  const runs = all.filter((r) => r.to === null || r.to - r.from >= SHORT_MS);
   const latest = new Map();
   for (const r of runs) latest.set(r.a, Math.max(latest.get(r.a) ?? 0, r.to ?? now));
   const shown = [...latest].sort((x, y) => y[1] - x[1]).slice(0, TRACKS).map(([a]) => a);
@@ -70,7 +91,8 @@ export function arcs(runs, now) {
   const home = new Map(runs.map((r) => [r.a, spaces.indexOf(r.s)]));
   shown.sort((x, y) => home.get(x) - home.get(y) || (x < y ? -1 : 1));
   return runs.filter((r) => shown.includes(r.a)).map((r) => {
-    const a0 = angleOf(r.from), a1 = r.to === null ? angleOf(now) : angleOf(r.to);
+    // Across the hour a clock change repeats, the end reads as before the start: use its length.
+    const a0 = angleOf(r.from), end = r.to ?? now, a1 = angleOf(end) < a0 ? a0 + (end - r.from) / 240000 : angleOf(end);
     return { track: shown.indexOf(r.a), s: r.s, held: r.held, over: r.to !== null, a0, a1: Math.max(a1, a0 + 1.5) };
   });
 }

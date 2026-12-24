@@ -68,9 +68,9 @@ export function dial(t, { runs, now, size, usage, hueOf }) {
 }
 
 // The whole view.
-//   list: home.js cards. steps: shared "astrolabe.steps". waits(address): "4m" since it blocked, or "".
+//   list: home.js cards, with `where` (folder or machine) and `ago` (its last session), as words. steps: shared "astrolabe.steps". waits(address): "4m" since it blocked, or "".
 //   colors: shared "space.colors". stats: home.js stats. message: the projects file's error, or "".
-//   act: { go(click), openProject(name), action(card, a), other(), reopen(), start() }. last: a last session no card shows.
+//   act: { go(click), openProject(name), action(card, a), other(), reopen(), start() }. last: a last session no card shows, as words.
 //   hovered: the project under the pointer. onHover(position, on).
 export function homeLook(t, { width, height, list, pending, runs, now, usage, stats, steps, colors, waits, message, last, act, hovered, onHover }) {
   const own = look(t);
@@ -90,7 +90,7 @@ export function homeLook(t, { width, height, list, pending, runs, now, usage, st
     .child(star(own.needs, 18))
     .child(v_flex().flex_1().min_w(0)
       .child(div().truncate().text_size(TEXT.body).font_semibold().text_color(t.foreground).child(r.name))
-      .child(div().truncate().text_size(TEXT.meta).text_color(t.dim).child([ASKS[r.why] ?? "Waiting for you", c.project.name].join(" · "))))
+      .child(div().truncate().text_size(TEXT.meta).text_color(t.dim).child([ASKS[r.why] ?? "Waiting for you", c.project.shownName ?? c.project.name].join(" · "))))
     .when(Boolean(r.click), (el) => el.child(button(`home-ask-${i}-review`, "Review", () => act.go(r.click), true)));
 
   const row = (c, r) => {
@@ -110,14 +110,15 @@ export function homeLook(t, { width, height, list, pending, runs, now, usage, st
 
   const project = (c) => {
     const p = c.project;
-    const problem = !p.openable ? (p.exists === false ? "Folder not found" : String(p.reason ?? "").slice(0, 160)) : "";
+    const problem = !p.openable ? (p.exists === false ? "Folder not found" : p.reason) : "";
+    const where = [c.where, c.rows.length ? "" : c.ago || "nothing running"].filter(Boolean).join(" · ");
     // Its buttons come up under the pointer. With nothing running they are what the project offers, so they stay.
     const open = p.openable && (hovered === p.position || c.rows.length === 0);
     return v_flex().id(`home-card-${p.position}`).min_w(0).on_hover((on, cx) => onHover(p.position, on, cx))
       .child(h_flex().h(28).gap(14).items_center().min_w(0)
-        .child(div().id(`home-card-${p.position}-head`).flex_none().max_w(220).truncate().text_size(TEXT.body).font_semibold().text_color(hueOf(c.space?.id)).child(p.name)
+        .child(div().id(`home-card-${p.position}-head`).flex_none().max_w(220).truncate().text_size(TEXT.body).font_semibold().text_color(hueOf(c.space?.id)).child(p.shownName ?? p.name)
           .when(p.openable, (el) => el.cursor_pointer().hover(dim).active(dimMore).on_click(() => act.openProject(p.name))))
-        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(problem ? t.blocked : t.dim).child(problem))
+        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(problem ? t.blocked : t.dim).child(problem || where))
         .when(open, (el) => el.children(c.actions.map((a) => link(`home-card-${p.position}-${a.id}`, a.label, () => act.action(c, a))))))
       .children(c.rows.map((r) => row(c, r)))
       .when(c.more > 0, (el) => el.child(div().h(24).text_size(TEXT.meta).text_color(t.dim).child(`+${c.more} more`)));
@@ -135,7 +136,7 @@ export function homeLook(t, { width, height, list, pending, runs, now, usage, st
     .child(v_flex().pt(6).gap(8).children(list.map(project)))
     .child(h_flex().pt(8).gap(18).items_center()
       .child(list.length ? link("home-other", "Open another folder…", act.other) : button("home-other", "Open a folder…", act.other))
-      .when(Boolean(last), (el) => el.child(link("first-open-reopen", `Reopen ${last.name}`, act.reopen))));
+      .when(Boolean(last), (el) => el.child(link("first-open-reopen", [`Reopen ${last.name}`, last.program, last.ago].filter(Boolean).join(" · "), act.reopen).tooltip(`Opens a shell in ${last.folder}`))));
 
   return div().id("first-open").relative().size_full().min_h(0).overflow_hidden().bg(t.canvas).text_size(TEXT.body)
     .child(sky(t, own))

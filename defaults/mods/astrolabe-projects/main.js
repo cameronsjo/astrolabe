@@ -62,6 +62,8 @@ const REREAD_MS = 300;
 // How often the background copy looks at the tabs, and at the space order.
 const STACK_TICK_MS = 500;
 const ORDER_TICK_MS = 1000;
+// FORK(astrolabe-home): the dial's record is shared at most this often.
+const DAY_SHARE_MS = 15000;
 // A file problem shows on the first-open view at once, and as a toast only once
 // it has lasted this long (an autosaving editor passes through broken states).
 const TOAST_AFTER_MS = 2000;
@@ -361,8 +363,15 @@ export default class Projects extends View {
   // FORK(astrolabe-home): today's runs for the home view's dial, kept only while a theme draws one.
   dayTick() {
     if (!look(theme())) return;
-    const next = nextDay(shared(DAY_KEY), (agents() ?? []).filter((a) => typeof a?.address === "string"), Date.now());
-    if (next) setShared(DAY_KEY, next);
+    const now = Date.now();
+    this.day ??= shared(DAY_KEY);
+    const next = nextDay(this.day, (agents() ?? []).filter((a) => typeof a?.address === "string"), now);
+    if (next) { this.day = next; this.dayDirty = true; }
+    // An agent that flips every few seconds redraws the view a few times a minute, not each time.
+    if (!this.dayDirty || now - (this.dayShared ?? 0) < DAY_SHARE_MS) return;
+    this.dayDirty = false;
+    this.dayShared = now;
+    setShared(DAY_KEY, this.day);
   }
 
   // One look at this computer's agents: an agent that left, or one done or idle, may be a newer
@@ -854,15 +863,19 @@ export default class Projects extends View {
   // FORK(astrolabe-home): homelook.js draws; here is what its clicks do, the same as the cards'.
   renderLook(t, { list, now, ag, stats, pending, usage, last, message }) {
     const view = globalThis.window.viewport_size?.() ?? { width: 1280, height: 820 };
-    const side = sidebarWidth(layout());
+    const side = besideWidth(layout());
+    const cardsIn = list.map((c) => {
+      const p = c.project;
+      return { ...c, project: { ...p, shownName: clip(p.name, 40), reason: clip(p.reason, 160) }, where: p.machine ? clip(p.machine, 64) : clip(p.shownFolder ?? p.folder ?? "", 120), ago: c.last ? `last session ${finishedWords(c.last.at, now)}` : "" };
+    });
     const since = new Map(ag.map((a) => [a.address, Number(a.since)]));
     const go = (c) => { if (!c) return; run(c.command, c.args ?? {}); run("astrolabe-projects.main", {}); };
     return homeLook(t, {
-      width: view.width - side, height: view.height - 46, list, now, stats, usage, message,
+      width: view.width - side, height: view.height - 46, list: cardsIn, now, stats, usage, message,
       pending: Number.isFinite(pending) ? Math.floor(pending) : 0,
       runs: runsOf(shared(DAY_KEY), now), steps: shared("astrolabe.steps"), colors: shared("space.colors"),
       waits: (address) => (since.get(address) > 0 ? span(now - since.get(address)) : ""),
-      last: last?.name && last.folder && !list.some((c) => c.last) ? { name: clip(last.name, 40) } : null,
+      last: last?.name && last.folder && !list.some((c) => c.last) ? { name: clip(last.name, 40), program: clip(last.program, 40), ago: finishedWords(last.at, now), folder: clip(last.folder, 200) } : null,
       hovered: this.hovered, onHover: (position, on, cx) => { if (on) this.hovered = position; else if (this.hovered === position) this.hovered = null; cx.notify(); },
       act: {
         // One project that can start an agent: start it there. More: the palette lists each one.
@@ -1058,12 +1071,14 @@ export default class Projects extends View {
   }
 }
 
-// FORK(astrolabe-home): the sidebar's width in the layout, 0 when it isn't shown.
-function sidebarWidth(node) {
-  if (!node || typeof node !== "object") return 0;
-  if (node.id === "sidebar") return node.hidden ? 0 : Number(node.size?.px) || 268;
-  for (const c of Array.isArray(node.children) ? node.children : []) { const w = sidebarWidth(c); if (w) return w; }
-  return 0;
+// FORK(astrolabe-home): how much of the window's width the layout gives to what sits beside the
+// home view: the sidebar, the asks panel and the margins, each only while shown.
+function besideWidth(node) {
+  if (!node || typeof node !== "object" || node.hidden) return 0;
+  if (node.id === "sidebar") return Number(node.size?.px) || 268;
+  if (node.id === "asks-dock") return Number(node.size?.px) || 360;
+  if (node.id === "sheet-left-margin" || node.id === "sheet-right-margin") return Number(node.size?.px) || 0;
+  return (Array.isArray(node.children) ? node.children : []).reduce((sum, c) => sum + besideWidth(c), 0);
 }
 
 const RECT = () => PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();

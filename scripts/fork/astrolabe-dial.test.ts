@@ -11,11 +11,11 @@ const agent = (address: string, status: string, since: number | null, space = "s
 
 test("dial: a run opens when an agent works, turns gold when it waits, and closes when it stops", () => {
   const one = D.nextDay(null, [agent("a", "working", at(9))], at(9, 5))!;
-  expect(one).toEqual({ day: at(0), runs: [{ a: "a", s: "s1", held: false, from: at(9), to: null }] });
-  expect(D.nextDay(one, [agent("a", "working", at(9))], at(9, 6))).toBeNull(); // nothing new: no write
-  const two = D.nextDay(one, [agent("a", "blocked", at(10))], at(10, 0, 2))!;
+  expect(one).toEqual({ day: at(0), at: at(9, 5), runs: [{ a: "a", s: "s1", held: false, from: at(9), to: null }] });
+  expect(D.nextDay(one, [agent("a", "working", at(9))], at(9, 5, 40))).toBeNull(); // nothing new: no write
+  const two = D.nextDay({ ...one, at: at(10) }, [agent("a", "blocked", at(10))], at(10, 0, 2))!;
   expect(two.runs).toEqual([{ a: "a", s: "s1", held: false, from: at(9), to: at(10) }, { a: "a", s: "s1", held: true, from: at(10), to: null }]);
-  const three = D.nextDay(two, [agent("a", "idle", at(11))], at(11, 0, 2))!;
+  const three = D.nextDay({ ...two, at: at(11) }, [agent("a", "idle", at(11))], at(11, 0, 2))!;
   expect(three.runs[1].to).toBe(at(11));
   expect(D.nextDay(three, [agent("a", "idle", at(11))], at(12))).toBeNull();
 });
@@ -25,13 +25,15 @@ test("dial: a short pause is the same run, a blink isn't kept, and an agent that
   expect(D.nextDay(worked, [agent("a", "working", at(9, 31))], at(9, 31))!.runs).toEqual([{ a: "a", s: "s1", held: false, from: at(9), to: null }]);
   expect(D.nextDay(worked, [agent("a", "working", at(9, 40))], at(9, 40))!.runs.length).toBe(2);
   const open = { day: at(0), runs: [{ a: "a", s: "s1", held: false, from: at(9), to: null }] };
-  expect(D.nextDay(open, [agent("a", "done", at(9, 0, 10))], at(9, 0, 10))!.runs).toEqual([]);
+  expect(D.nextDay(open, [agent("a", "done", at(9, 0, 10))], at(9, 0, 10))!.runs[0].to).toBe(at(9, 0, 10)); // kept while it could go on, and not drawn
+  expect(D.arcs([{ a: "a", s: "s1", held: false, from: at(9), to: at(9, 0, 10) }], at(9, 1))).toEqual([]);
+  expect(D.nextDay({ day: at(0), runs: [{ a: "a", s: "s1", held: false, from: at(9), to: at(9, 0, 10) }] }, [], at(9, 5))!.runs).toEqual([]);
   expect(D.nextDay(open, [], at(9, 20))!.runs[0].to).toBe(at(9, 20));
 });
 
 test("dial: a new day starts at midnight, and odd shared state is dropped", () => {
   const eve = { day: at(0) - 86400000, runs: [{ a: "a", s: "s1", held: false, from: at(0) - 3600000, to: null }, { a: "b", s: "s1", held: false, from: at(0) - 7200000, to: at(0) - 3600000 }] };
-  expect(D.nextDay(eve, [agent("a", "working", at(0) - 3600000)], at(0, 5))).toEqual({ day: at(0), runs: [{ a: "a", s: "s1", held: false, from: at(0), to: null }] });
+  expect(D.nextDay(eve, [agent("a", "working", at(0) - 3600000)], at(0, 5))).toEqual({ day: at(0), at: at(0, 5), runs: [{ a: "a", s: "s1", held: false, from: at(0), to: null }] });
   for (const odd of [null, 7, { runs: "x" }, { runs: [null, {}, { a: 1, held: false, from: 1, to: null }, { a: "a", held: false, from: "x", to: null }] }]) expect(D.runsOf(odd, at(9))).toEqual([]);
 });
 
@@ -117,4 +119,33 @@ test("home look: no room for the dial shows the numbers in words; no project off
   const empty = await draw({ list: [], pending: 0, usage: null, message: "projects.json: not valid" });
   for (const w of ["Nothing needs you", "Open a folder…", "projects.json: not valid", "–"]) expect(words(empty.view)).toContain(w);
   expect(words((await draw({ list: [card([], { openable: false, exists: false })] })).view)).toContain("Folder not found");
+});
+
+test("dial: time nobody looked is not work, and an agent that worked through it is one run", () => {
+  const eve = { day: at(0), at: at(9, 30), runs: [{ a: "a", s: "s1", held: false, from: at(9), to: null }] };
+  // The app was closed from 9:30 to 17:00: gone, or started anew since, ends when last seen.
+  expect(D.nextDay(eve, [], at(17))!.runs).toEqual([{ ...eve.runs[0], to: at(9, 30) }]);
+  expect(D.nextDay(eve, [agent("a", "working", at(16))], at(17))!.runs.map((r: any) => [r.from, r.to])).toEqual([[at(9), at(9, 30)], [at(16), null]]);
+  expect(D.nextDay(eve, [agent("a", "working", at(9))], at(17))!.runs).toEqual(eve.runs);
+  // While it goes on, the last look is kept fresh.
+  expect(D.nextDay(eve, [agent("a", "working", at(9))], at(9, 30, 40))).toBeNull();
+  expect(D.nextDay(eve, [agent("a", "working", at(9))], at(9, 31))!.at).toBe(at(9, 31));
+});
+
+test("dial: short bursts with short pauses are one long run", () => {
+  let day: any = null;
+  for (let s = 0; s < 3600; s += 2) {
+    const since = Math.floor(s / 22) * 22, busy = s - since < 20;
+    day = D.nextDay(day, [agent("a", busy ? "working" : "idle", at(9, 0, busy ? since : since + 20))], at(9, 0, s)) ?? day;
+  }
+  expect(day.runs.length).toBe(1);
+  expect(day.runs[0].from).toBe(at(9));
+});
+
+test("home look: a project's folder, its last session, and a last session no card shows keep their words", async () => {
+  const text = words((await draw({
+    list: [{ ...card([]), where: "~/code/app", ago: "last session 2h ago" }, { ...card([], { position: 2, name: "api" }), where: "box" }],
+    last: { name: "old", program: "claude", ago: "3h ago", folder: "/x/old" },
+  })).view);
+  for (const w of ["~/code/app · last session 2h ago", "box · nothing running", "Reopen old · claude · 3h ago"]) expect(text).toContain(w);
 });
