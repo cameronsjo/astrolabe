@@ -261,6 +261,10 @@ test("the other tabs are compared with what was read of each", async () => {
   delete files["/a"]; files["/c"] = "Three."; files["/g"] = null; // one can't be reached: it stays as it was
   await look();
   expect([...others.changed]).toEqual(["/a"]);
+  files["/a"] = "One.\0"; await look();
+  expect(others.any()).toBe(false); // binary by now: opening it shows no strip
+  files["/a"] = "One. More."; await look();
+  expect(others.any()).toBe(true);
   others.view.file = "/a";
   expect([others.has("/a"), others.any()]).toEqual([false, false]);
   expect(unread([], ":/a", "x", says)).toBe(false);

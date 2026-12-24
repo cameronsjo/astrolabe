@@ -36,7 +36,7 @@ const readOf = (had, mine) => (had.text !== undefined ? { text: had.text } : min
 // Which of the pane's other tabs changed since they were last read: each gets a dot. They are read
 // one after another in steps of their own, and nothing is written.
 export class OtherTabs {
-  constructor(view) { this.view = view; this.changed = new Set(); this.runs = 0; this.turns = 0; this.asked = new Map(); }
+  constructor(view) { this.view = view; this.changed = new Set(); this.runs = 0; this.turns = 0; this.asked = new Map(); this.last = new Map(); }
 
   // `files` are the tabs that can have marks, `cut` the text the pane would show of a file and
   // `says` what it draws of that text. A newer look takes over, so each answer counts at once and
@@ -54,7 +54,10 @@ export class OtherTabs {
           const key = `${on ?? ""}:${file}`, known = parseDocs(await readTextFile(readDocsFile(appHome()))).some((d) => d.key === key);
           const text = known ? await readTextFile(file, { on }) : null;
           // What was read is asked again: it may have been marked read meanwhile.
-          is = typeof text === "string" && unread(parseDocs(await readTextFile(readDocsFile(appHome()))), key, cut(text), says);
+          const docs = known ? parseDocs(await readTextFile(readDocsFile(appHome()))) : [], had = docs.find((d) => d.key === key), was = had?.text ?? had?.print;
+          const last = this.last.get(file);
+          if (last && last.was === was && last.text === text) is = last.is; // both as they were: no need to draw them again
+          else { is = typeof text === "string" && !text.includes("\0") && unread(docs, key, cut(text), says); this.last.set(file, { was, text, is }); }
         } catch { continue; } // not reached: as it was
         if (is === this.changed.has(file)) continue;
         if (is) this.changed.add(file); else this.changed.delete(file);
@@ -167,6 +170,7 @@ export class Marks {
     const { text, of } = this.diff, now = asRead(text);
     this.runs++;
     this.read = now;
+    this.view.others?.changed.delete(this.file);
     this.compare(text, of);
     cx.spawn(async (cx) => { await this.keep(() => now); this.drew(cx); });
     cx.notify();
