@@ -576,6 +576,15 @@ Added 2026-11-16 (Linear CAM-875). A layout without its own theme shows Artifice
 - Layouts that name a theme keep it: the shipped `terminals` layout still says `graphite`, and `win98` says `win98`.
 - Text contrast to 4.5:1 (Linear CAM-2392, 2026-12-07). Dark: `dim`, `idle`, `unknown` `#9aa2b3` → `#a8afbd`; `done` `#5fa073` → `#8aba99`. Light: `dim`, `idle`, `unknown` `#406278` → `#3e5f74`; `accent`, `working`, `ring` `#7a5a10` → `#75560f`; `done` `#3a7050` → `#346548`. ANSI and cursor are unchanged. These edits are local: `cameronsjo/artificer-design-system` still has the old values and needs the same change before the next copy from it. An installed file equal to the old text upgrades through `fork_artificer::was_shipped`, which compares against `src/settings/artificer_previous/*.v1.json` (one `FORK(artificer)` condition in `install_theme`), not through `PREVIOUS_THEMES`, so `settings.rs` gains one line instead of two embedded themes. `scripts/fork-artificer-contrast.test.ts` checks every text color on every surface.
 
+## Astrolabe theme
+
+Added 2026-12-23. A second fork theme pair, `astrolabe-dark` and `astrolabe-light`, in the colors of the app icon. Artificer stays the default and is unchanged; a person picks the new pair in Settings or the palette, whose lists come from `themes()`.
+
+- `defaults/themes/astrolabe-{dark,light}.json` (fork-only files). Gold is only `accent` (needs you, now) and ANSI yellow; `working` is steel, `done` sage, `blocked` coral, and the focus `ring` a grey lilac.
+- `src/settings.rs`: two `THEMES` entries and two `SHIPPED_THEMES` names (`FORK(astrolabe-theme)`). `defaults/AGENTS.md` names the pair.
+- `scripts/fork-artificer-contrast.test.ts` holds both pairs to 4.5:1 for every text color on every surface.
+- `scripts/fork/ui-smoke` shoots the busy window in each half (`astrolabe-dark`, `astrolabe-light`), then goes back to Artificer.
+
 ## Decisions pane
 
 Added 2026-11-16 (Linear CAM-877). A native pane for cadence:ask-questions slates, so several decisions open beside Claude's terminal instead of in a browser. Shipped as a mod; no Rust and no upstream-owned file changes.

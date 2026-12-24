@@ -102,8 +102,10 @@ const THEMES: &[(&str, &str)] = &[
     ("win98", include_str!("../defaults/themes/win98.json")),
     ("artificer-dark", include_str!("../defaults/themes/artificer-dark.json")), // FORK(artificer)
     ("artificer-light", include_str!("../defaults/themes/artificer-light.json")), // FORK(artificer)
+    ("astrolabe-dark", include_str!("../defaults/themes/astrolabe-dark.json")), // FORK(astrolabe-theme)
+    ("astrolabe-light", include_str!("../defaults/themes/astrolabe-light.json")), // FORK(astrolabe-theme)
 ];
-pub const SHIPPED_THEMES: &[&str] = &["atom-one-dark", "win98", "artificer-dark", "artificer-light"]; // FORK(artificer)
+pub const SHIPPED_THEMES: &[&str] = &["atom-one-dark", "win98", "artificer-dark", "artificer-light", "astrolabe-dark", "astrolabe-light"]; // FORK(artificer) FORK(astrolabe-theme)
 
 /// `themes/<name>.json`: a palette, plus `colors` overrides like settings.json's.
 #[derive(Deserialize)]

@@ -37,7 +37,7 @@ also holds `app.log`, `weston.log`, `ls.json` and `status.json`.
 | Work queue | `<app home>/astrolabe/queue.json` lists with `scripts/fork/ui-smoke-fixtures/tracker`, a stand-in that prints fixed tasks |
 | Timeline pane | `scripts/fork/ui-smoke-fixtures/transcript.py` writes a small Claude Code transcript under the sandbox user's `.claude/projects/`. The stand-in's `--transcript=<path>` sets its terminal's `transcript_path` label with `hc label`, as a status line does |
 | Diff and Doc panes | The `beta` project is a git repo on branch `retry-backoff`, two commits past `main` (the Diff pane lists `README.md` and `retry.js`), with one uncommitted change and a `plan.md`. The Doc pane reads `alpha/docs`: five notes, one with a very long name |
-| Theme | The first-open screen is shot in the default theme. The script then sets settings.json `appearance` to `dark` (the app reloads it) and every later step runs in `artificer-dark`: `app.theme` alone only sets the dark half, and CI's system is light |
+| Theme | The first-open screen is shot in the default theme. The script then sets settings.json `appearance` to `dark` (the app reloads it) and every later step runs in `artificer-dark`: `app.theme` alone only sets the dark half, and CI's system is light. Near the end, `astrolabe-dark` and `astrolabe-light` shoot the same window in the second theme pair |
 
 ## Adding a step
 

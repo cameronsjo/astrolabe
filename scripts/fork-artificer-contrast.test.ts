@@ -1,4 +1,4 @@
-// FORK(artificer): CAM-2392 asks every text color in the Artificer pair to
+// FORK(artificer) FORK(astrolabe-theme): every text color in the fork's two theme pairs has to
 // reach 4.5:1 (WCAG AA body text) on every surface it is drawn on.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -20,8 +20,8 @@ export function contrast(a: string, b: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-describe("artificer text contrast", () => {
-  for (const name of ["artificer-dark", "artificer-light"]) {
+describe("fork theme text contrast", () => {
+  for (const name of ["artificer-dark", "artificer-light", "astrolabe-dark", "astrolabe-light"]) {
     const theme = JSON.parse(readFileSync(join(import.meta.dir, "..", "defaults", "themes", `${name}.json`), "utf8"));
     const colors = { ...theme.colors, background: theme.background };
     for (const text of TEXT) {
