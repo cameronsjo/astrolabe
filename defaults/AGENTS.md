@@ -1097,7 +1097,9 @@ What's about the user, never a look:
   Rare spotlight releases open What’s new after restart, once; otherwise a
   quiet Updated pill lasts for that launch. A layout whose `update_line` switch is on (astrolabe)
   says "Updated to" at the foot of its sidebar instead (shared `fork.updated`, `{version}`, set once a
-  launch and cleared by its What's new); the Restart pill stays. <!-- FORK(update-line) --> A build from source never updates.
+  launch and cleared by its What's new), and "<version> is ready · Quit to update" there in place of the
+  Restart pill while a downloaded update waits (shared `fork.update_ready`; Quit to update runs `app.update`).
+  Its foot's Settings tooltip names the running build (shared `fork.build`, `{version, sha, latest}`). <!-- FORK(update-line) --> A build from source never updates.
   Curated notes come from the bundled root `CHANGELOG.md`; remote notes and
   media are optional. `update-notes.json` records the last successful app
   version and presented spotlights; `update-notes-cache.md` caches remote

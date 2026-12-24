@@ -4994,6 +4994,7 @@ impl AppWindow {
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_documents(false, window, cx);
         let ready = Self::update_label();
+        let ready = self.update_pill_label(ready); // FORK(update-line): the sidebar may say a build waits
         if ready != self.update_ready {
             self.update_ready = ready;
             cx.notify();
@@ -5003,6 +5004,7 @@ impl AppWindow {
         if status != self.update_status {
             reconcile_core_update_error(&mut self.core_update_error_dismissed, &crate::update::core());
             self.update_status = status;
+            fork_update_line::publish_state(); // FORK(update-line): the waiting and running builds, for the sidebar
             self.refresh_mods(cx);
         }
         if let Some(r) = &self.runtime {
@@ -6144,6 +6146,7 @@ impl AppWindow {
 
     fn render_update_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let app_version = crate::update::ready();
+        let app_version = self.update_pill_ready(app_version); // FORK(update-line): the sidebar may offer it
         let app_ready = app_version.is_some();
         let success = self.update_ready.is_none() && self.update_success;
         let success = self.update_pill_success(success); // FORK(update-line): the sidebar may say it

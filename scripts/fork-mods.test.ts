@@ -4341,6 +4341,96 @@ test("astrolabe-agents: the update line shows only while the layout asks and a v
   for (const bad of [null, {}, { version: "" }, { version: "  " }, { version: 21 }]) expect(updatedVersion(bad, on)).toBe(null);
 });
 
+// FORK(update-line): the line's three states (CAM-2829). A waiting build wins over "Updated to".
+test("astrolabe-agents: the update line says a build waits, else that one landed, else nothing", async () => {
+  const { updateState } = await import("../defaults/mods/astrolabe-agents/tree.js");
+  const on = { update_line: true };
+  const updated = { version: "0.1.21" };
+  const ready = { version: "0.1.22" };
+  expect(updateState(updated, null, on)).toEqual({ kind: "updated", version: "0.1.21" });
+  expect(updateState(updated, ready, on)).toEqual({ kind: "ready", version: "0.1.22" });
+  expect(updateState(null, ready, on)).toEqual({ kind: "ready", version: "0.1.22" });
+  expect(updateState(null, null, on)).toBe(null);
+  expect(updateState(null, { version: " " }, on)).toBe(null);
+  expect(updateState(updated, ready, { update_line: false })).toBe(null);
+  expect(updateState(updated, ready, {})).toBe(null);
+});
+
+// update.js with stand-in elements: each records its calls, so a test reads the words, the
+// tooltip and the click.
+async function loadUpdateLine() {
+  const source = (await readFile(new URL("../defaults/mods/astrolabe-agents/update.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
+  type El = { calls: [string, unknown[]][]; kids: unknown[] };
+  const el = (): El => {
+    const node: El = { calls: [], kids: [] };
+    const proxy: any = new Proxy(node, {
+      get: (target, key) => (key === "calls" || key === "kids") ? (target as any)[key] : (...args: unknown[]) => {
+        if (key === "child") target.kids.push(args[0]);
+        else if (key === "when") { if (args[0]) (args[1] as (e: unknown) => unknown)(proxy); }
+        else target.calls.push([String(key), args]);
+        return proxy;
+      },
+    });
+    return proxy;
+  };
+  const stub = () => () => ({});
+  return new Function("div", "h_flex", "TEXT", "RADIUS", "lift", "sink", "brighten", "dimMore",
+    `${source}; return { updateWords, updateLine, updateDot };`)(el, el, { meta: 12 }, { card: 9, control: 6, pill: 999 }, stub, {}, stub, {}) as {
+      updateWords: (s: unknown) => { text: string; action: string };
+      updateLine: (t: unknown, s: unknown, act: () => void) => El;
+      updateDot: (t: unknown, s: unknown, act: () => void) => El;
+    };
+}
+
+test("astrolabe-agents update.js: the words, the action's id and click, and the rail's tooltip for each state", async () => {
+  const { updateWords, updateLine, updateDot } = await loadUpdateLine();
+  const t = { dim: "#dim", accent: "#accent", hover: "#hover", foreground: "#fg" };
+  expect(updateWords({ kind: "updated", version: "0.1.21" })).toEqual({ text: "Updated to 0.1.21", action: "What's new" });
+  expect(updateWords({ kind: "ready", version: "0.1.22" })).toEqual({ text: "0.1.22 is ready", action: "Quit to update" });
+  const text = (n: any): string[] => typeof n === "string" ? [n] : (n?.kids ?? []).flatMap(text);
+  const id = (n: any) => n.calls.find(([k]: [string]) => k === "id")?.[1][0];
+  for (const [state, words, actionId] of [
+    [{ kind: "updated", version: "0.1.21" }, ["Updated to 0.1.21", "·", "What's new"], "update-line-notes"],
+    [{ kind: "ready", version: "0.1.22" }, ["0.1.22 is ready", "·", "Quit to update"], "update-line-quit"],
+  ] as const) {
+    let clicked = 0;
+    const line = updateLine(t, state, () => clicked++);
+    expect(text(line)).toEqual([...words]);
+    const action: any = line.kids[2];
+    expect(id(action)).toBe(actionId);
+    (action.calls.find(([k]: [string]) => k === "on_click")[1][0] as () => void)();
+    expect(clicked).toBe(1);
+    // Cameron's alignment note: the line's text sits where the Parked row's does (8 + 8 px, 28 px
+    // tall, centred), and the link has no padding, so the gaps around "·" match.
+    for (const [k, v] of [["mx", 8], ["px", 8], ["h", 28]] as const) expect(line.calls).toContainEqual([k, [v]]);
+    expect(line.calls).toContainEqual(["items_center", []]);
+    expect(action.calls.some(([k]: [string]) => k === "px" || k === "pl" || k === "pr")).toBe(false);
+    const dot = updateDot(t, state, () => {});
+    expect(dot.calls).toContainEqual(["tooltip", [words.join(" ")]]);
+  }
+});
+
+// FORK(update-line): sheet-side's foot Settings tooltip says which build runs (CAM-2829).
+test("sheet-side build-fork.js: the Settings tooltip names version, sha and latest on the astrolabe layout only", async () => {
+  const source = (await readFile(new URL("../defaults/mods/sheet-side/build-fork.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
+  const { buildTip } = new Function("layoutOptions", "shared", `${source}; return { buildTip };`)(() => ({}), () => null);
+  const on = { update_line: true };
+  const build = { version: "0.1.21", sha: "a1b2c3d", latest: true };
+  expect(buildTip(build, null, on)).toBe("0.1.21 · a1b2c3d · latest");
+  expect(buildTip({ ...build, latest: false }, null, on)).toBe("0.1.21 · a1b2c3d");
+  expect(buildTip({ ...build, sha: null, latest: false }, null, on)).toBe("0.1.21");
+  expect(buildTip(build, { version: "0.1.22" }, on)).toBe("0.1.21 · a1b2c3d · update waiting");
+  expect(buildTip(build, null, {})).toBe(null);
+  expect(buildTip(null, null, on)).toBe(null);
+  // main.js reaches it by one marked seam, with upstream's "Settings" as the fallback.
+  const main = await readFile(new URL("../defaults/mods/sheet-side/main.js", import.meta.url), "utf8");
+  expect(main).toContain('import { settingsTip } from "./build-fork.js"; // FORK(update-line)');
+  expect(main).toContain('this.button(t, "sheet-settings", "settings", settingsTip(), () => run("app.settings")) // FORK(update-line)');
+  expect(source).toContain('?? "Settings"');
+});
+
 test("astrolabe-agents: each file uses only its allowed imports, commands and shared keys", async () => {
   const { readdir } = await import("node:fs/promises");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
@@ -4373,14 +4463,16 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   // astrolabe-projects.main: lets go of the home view (CAM-2799).
   // app.whats_new: the update line's "What's new" (update.js).
   // tab.rename and pane.rename: FORK(tab-batch) a name edited in its row; nextCommand hears the menu's Rename.
-  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette", "session.flip", "tab.new", "astrolabe-projects.main", "app.whats_new", "tab.rename", "pane.rename"];
+  // app.update: the update line's "Quit to update" (update.js), the pill's Restart (CAM-2829).
+  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette", "session.flip", "tab.new", "astrolabe-projects.main", "app.whats_new", "tab.rename", "pane.rename", "app.update"];
   // astrolabe.projects: read only, for projects with no space yet (CAM-2610).
   // astrolabe.session: read only, to offer Flip/Open in Chat on relay-backed sessions.
   // astrolabe.sessions: read only, the relay's live sessions for the Chats section (no approval state).
   // name-sync.kept: read only, tabs named like their program on purpose (display only, CAM-2593).
   // fork.updated: the version just updated to, cleared once "What's new" is clicked (update.js).
   // astrolabe.picked: FORK(tab-batch) the picked rows' tabs, which astrolabe-tab-batch reads and clears.
-  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "astrolabe.sessions", "name-sync.kept", "fork.updated", "astrolabe.picked"];
+  // fork.update_ready: read only, the build waiting for the app to quit (update.js, CAM-2829).
+  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "astrolabe.sessions", "name-sync.kept", "fork.updated", "fork.update_ready", "astrolabe.picked"];
   for (const [f, src] of Object.entries({ main, tree })) {
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
   }
