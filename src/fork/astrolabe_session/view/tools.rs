@@ -1,7 +1,7 @@
 //! FORK(astrolabe-session): Tool call rows and their diff and output previews.
 
 use super::*;
-use super::rows::{StepState, step_body, step_detail, step_mark, step_row, tool_title};
+use super::rows::{StepState, step_body, step_mark, step_row, tool_title};
 
 impl SessionView {
     pub(super) fn render_tool_call_block(&self, ix: usize, row_key: &str, block_index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -36,7 +36,9 @@ impl SessionView {
                 }))
                 .when_some(node.diff.as_ref(), |d, diff| {
                     if self.look.is_some() {
-                        return d.child(step_detail(format!("{} added, {} removed", diff.added, diff.removed)));
+                        // Whole, however long the name: the name gives way.
+                        let counts = format!("{} added, {} removed", diff.added, diff.removed);
+                        return d.child(div().flex_none().text_size(tokens::text::BODY).text_color(dim).child(SharedString::from(counts)));
                     }
                     d.child(
                         div()

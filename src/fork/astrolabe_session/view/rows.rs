@@ -26,6 +26,9 @@ impl StepState {
     }
 }
 
+/// The icon of a tool this view has no verb for.
+const UNKNOWN_TOOL: &str = "◆";
+
 /// The clickable head of a step: chevron, icon, label, any trailing children, then the mark.
 pub(super) fn step_row(id: ElementId, open: bool, icon: &'static str, label: SharedString, state: StepState) -> gpui::Stateful<gpui::Div> {
     let fg = crate::settings::color("foreground");
@@ -61,6 +64,8 @@ pub(super) fn step_row(id: ElementId, open: bool, icon: &'static str, label: Sha
                     .text_color(dim)
                     .child(if open { "⌄" } else { "›" }),
             )
+            // Only an unknown tool keeps its mark, so its name never reads as one of the verbs.
+            .when(icon == UNKNOWN_TOOL, |d| d.child(div().flex_none().text_size(tokens::text::META).text_color(dim).child(icon)))
             .child(div().min_w(px(0.)).truncate().text_size(tokens::text::BODY).font_weight(FontWeight::MEDIUM).text_color(label_color).child(label));
     }
 
@@ -182,7 +187,7 @@ pub(super) fn tool_title(name: &str, target: &str) -> (&'static str, String) {
         _ => {
             let name = vis(name);
             // "name · target", so an unknown tool can never read as one of the verbs above.
-            return ("◆", if target.is_empty() { name } else { format!("{name} · {target}") });
+            return (UNKNOWN_TOOL, if target.is_empty() { name } else { format!("{name} · {target}") });
         }
     };
     let shown = match name {

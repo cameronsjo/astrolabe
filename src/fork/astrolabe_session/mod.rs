@@ -72,6 +72,7 @@ pub fn evict_window(window_id: WindowId) {
     VIEWS.with_borrow_mut(|map| {
         map.retain(|(wid, _), _| *wid != window_id);
     });
+    crate::fork::look::note_spaces(window_id, std::iter::empty());
 }
 
 /// Evicts retained `SessionView` entries for `window_id` whose session is no longer

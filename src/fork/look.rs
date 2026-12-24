@@ -268,6 +268,11 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_that_names_no_look_has_none() {
+        assert!(look(None).is_none() && look(Some("s1")).is_none() && !on());
+    }
+
+    #[test]
     fn a_long_plan_shows_the_steps_around_the_one_going_on() {
         use StepAt::*;
         let plan = |done: usize, all: usize| (0..all).map(|i| if i < done { Done } else if i == done { Now } else { Todo }).collect::<Vec<_>>();

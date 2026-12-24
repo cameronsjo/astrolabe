@@ -448,9 +448,10 @@ impl SessionView {
                     }
                 }))
                 .child(if track {
-                    // Little text shares the line with the words; more of it takes the width.
+                    // Little text shares the line with the words; more of it takes the width. A pane
+                    // narrower than that shrinks the words' room.
                     let room = if self.store.composer_draft.chars().count() > 20 { 340. } else { 150. };
-                    div().flex_1().min_w(px(room)).child(Textarea::new(&self.composer)).into_any_element()
+                    div().flex_grow(1.).flex_shrink(1.).flex_basis(px(room)).min_w(px(0.)).child(Textarea::new(&self.composer)).into_any_element()
                 } else {
                     Textarea::new(&self.composer).into_any_element()
                 })

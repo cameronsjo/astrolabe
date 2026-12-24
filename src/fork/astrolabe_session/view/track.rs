@@ -70,16 +70,18 @@ impl SessionView {
             Some(BlockKind::ToolCall(node)) => Some(node),
             _ => None,
         };
+        // An ask left open by a stopped turn waits for nobody, as in the header and the message box.
+        let waiting = self.store.waiting_on_approval();
         match row {
             TimelineRow::User { .. } => (Stop::You, 22.),
             TimelineRow::AssistantText { .. } | TimelineRow::TurnEnd { .. } => (Stop::Pass, 0.),
             TimelineRow::ToolCall { block_index, .. } => match node(*block_index) {
-                Some(n) if n.approval_id.is_some() && n.approval_status.is_none() => (Stop::Held, 15.),
+                Some(n) if waiting && n.approval_id.is_some() && n.approval_status.is_none() => (Stop::Held, 15.),
                 Some(n) if matches!(n.name.as_str(), "Task" | "Agent") => (Stop::Branch, 15.),
                 _ => (Stop::Step, 15.),
             },
             TimelineRow::Approval { block_index, .. } => match self.store.blocks.get(*block_index).map(|b| &b.kind) {
-                Some(BlockKind::Approval { resolved: None, refused: None, .. }) => (Stop::Held, 24.),
+                Some(BlockKind::Approval { resolved: None, refused: None, .. }) => (if waiting { Stop::Held } else { Stop::Step }, 24.),
                 _ => (Stop::Step, 15.),
             },
             TimelineRow::Thinking { .. } | TimelineRow::ActivityGroup { .. } | TimelineRow::SystemNotice { .. } => (Stop::Step, 15.),
@@ -178,10 +180,11 @@ fn header_room(width: f32) -> usize {
     (((width - HEADER_REST) / STEP_ROOM).max(0.) as usize).min(HEADER_STEPS)
 }
 
+/// A plan's status words: Claude Code's, and Codex's `inProgress`, which the relay passes on as sent.
 fn step_at(status: &str) -> StepAt {
     match status {
-        "completed" | "done" => StepAt::Done,
-        "in_progress" => StepAt::Now,
+        "completed" | "done" | "cancelled" => StepAt::Done,
+        "in_progress" | "inProgress" => StepAt::Now,
         _ => StepAt::Todo,
     }
 }
@@ -201,12 +204,8 @@ pub(super) fn named(nodes: &[&ToolCallNode]) -> String {
 }
 
 fn listed<'a>(all: impl Iterator<Item = &'a str>) -> String {
-    let mut names: Vec<&str> = Vec::new();
-    for name in all {
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
+    let mut seen = std::collections::HashSet::new();
+    let mut names: Vec<&str> = all.filter(|name| seen.insert(*name)).collect();
     let more = names.len().saturating_sub(3);
     names.truncate(3);
     let shown = names.iter().map(|name| short(name)).collect::<Vec<_>>().join(", ");
@@ -239,6 +238,13 @@ mod tests {
             let tool = ToolCallNode::new("t".into(), "Read".into(), input.clone());
             assert_eq!(looked_at(&tool), name, "{input}");
         }
+    }
+
+    #[test]
+    fn a_step_going_on_is_never_what_comes_next() {
+        assert_eq!(["in_progress", "inProgress"].map(step_at), [StepAt::Now; 2]);
+        assert_eq!(["completed", "done", "cancelled"].map(step_at), [StepAt::Done; 3]);
+        assert_eq!(["pending", ""].map(step_at), [StepAt::Todo; 2]);
     }
 
     #[test]
