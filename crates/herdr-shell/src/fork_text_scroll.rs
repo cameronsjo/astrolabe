@@ -10,7 +10,10 @@
 //!   `"nearest"` (the default: the least scrolling that shows its line),
 //!   `"top"` or `"center"` (the block holding it goes to the top or the
 //!   middle; in a block taller than the view, `"top"` puts the line itself
-//!   there, unless the block's last screenful already shows it). The view carries a request out once: a later frame or render
+//!   there, unless the block's last screenful already shows it). `"hold"` is
+//!   for a text that changed: the block holding `offset` in the new text goes
+//!   where the top block was in the old one, scrolled as far into it, in the
+//!   frame that first shows the new text. The view carries a request out once: a later frame or render
 //!   with the same `(offset, align, request)` leaves the position alone, so a
 //!   script that wants the same jump again passes a new `request` number.
 //! - `on_scroll_change(handler)` reports `{ offset, at_top, at_end }` when any
@@ -72,6 +75,8 @@ enum Align {
     Nearest,
     Top,
     Center,
+    /// Where the top block was, scrolled as far into it.
+    Hold,
 }
 
 impl Align {
@@ -82,6 +87,7 @@ impl Align {
                 "nearest" => Some(Self::Nearest),
                 "top" => Some(Self::Top),
                 "center" => Some(Self::Center),
+                "hold" => Some(Self::Hold),
                 _ => None,
             },
             Some(_) => None,
@@ -110,7 +116,7 @@ impl Request {
         };
         let Some(align) = Align::parse(args.get(1)) else {
             tracing::warn!(
-                "scroll_to_offset ignored: align must be \"nearest\", \"top\" or \"center\""
+                "scroll_to_offset ignored: align must be \"nearest\", \"top\", \"center\" or \"hold\""
             );
             return None;
         };
@@ -196,6 +202,9 @@ struct Memory {
     /// it is tried again when the text changes.
     failed: Option<(Request, SharedString)>,
     placing: Option<Placing>,
+    /// How far into its top block the view was scrolled when it was last laid
+    /// out: a new text can reset the list before a `"hold"` is carried out.
+    within: Pixels,
     seen: Option<Seen>,
     reported: Option<Report>,
 }
@@ -310,6 +319,7 @@ impl Element for ScrollingTextView {
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.scroll.before_layout(window, cx);
         // The view's list lays out in its prepaint, so after this the rows
         // are where this frame shows them.
         self.inner.prepaint(window, cx);
@@ -331,11 +341,43 @@ impl Element for ScrollingTextView {
 }
 
 impl Scroll {
+    fn memory(&self, window: &mut Window, cx: &mut App) -> Entity<Memory> {
+        window.with_id(ElementId::Name(self.id.clone()), |window| {
+            window.use_keyed_state(MEMORY_KEY, cx, |_, _| Memory::default())
+        })
+    }
+
+    /// Carries out a `"hold"` before the list lays the new text out, so no
+    /// frame shows it anywhere else.
+    fn before_layout(&self, window: &mut Window, cx: &mut App) {
+        let Some(request) = self.request.filter(|request| request.align == Align::Hold) else {
+            return;
+        };
+        let memory = self.memory(window, cx);
+        if memory.read(cx).applied == Some(request) {
+            return;
+        }
+        // Before the first layout there is no place to hold.
+        let Some(state) = memory.read(cx).state.clone() else {
+            return;
+        };
+        if self.parsed(&state, &memory, cx)
+            && let Some(byte) = utf16_to_byte(&self.source, request.offset)
+            && let Some(block) = state.read(cx).fork_block_at_source(byte)
+            && block < state.read(cx).list_state().item_count()
+        {
+            memory.update(cx, |memory, _| {
+                memory.applied = Some(request);
+                memory.failed = None;
+                memory.placing = None;
+            });
+            hold(&state, block, memory.read(cx).within, cx);
+        }
+    }
+
     fn after_layout(&self, window: &mut Window, cx: &mut App) {
         let element_id = ElementId::Name(self.id.clone());
-        let memory = window.with_id(element_id.clone(), |window| {
-            window.use_keyed_state(MEMORY_KEY, cx, |_, _| Memory::default())
-        });
+        let memory = self.memory(window, cx);
         let state = match memory.read(cx).state.clone() {
             Some(state) => state,
             None => {
@@ -345,11 +387,16 @@ impl Scroll {
             }
         };
         // Offsets index the script's text; wait for its parse to land.
-        if !self.parsed(&state, &memory, cx) {
-            return;
+        if self.parsed(&state, &memory, cx) {
+            self.carry_out(&state, &memory, window, cx);
+            self.report(&state, &memory, window, cx);
         }
-        self.carry_out(&state, &memory, window, cx);
-        self.report(&state, &memory, window, cx);
+        if laid_out(&state, cx) {
+            let within = state.read(cx).list_state().logical_scroll_top().offset_in_item;
+            if memory.read(cx).within != within {
+                memory.update(cx, |memory, _| memory.within = within);
+            }
+        }
     }
 
     /// Whether the view's last parse is of this node's text. The answer is
@@ -409,6 +456,10 @@ impl Scroll {
             });
             match request.align {
                 Align::Nearest => reveal(state, byte, block, cx),
+                Align::Hold => {
+                    hold(state, block, memory.read(cx).within, cx);
+                    window.request_animation_frame();
+                }
                 Align::Top | Align::Center => {
                     state.read(cx).list_state().scroll_to(ListOffset {
                         item_ix: block,
@@ -534,6 +585,14 @@ impl Scroll {
 fn laid_out(state: &Entity<TextViewState>, cx: &App) -> bool {
     let list = state.read(cx).list_state();
     list.viewport_bounds().size.height > px(0.) && list.item_count() > 0
+}
+
+/// Puts `block` at the top edge, scrolled `within` pixels into it.
+fn hold(state: &Entity<TextViewState>, block: usize, within: Pixels, cx: &App) {
+    state.read(cx).list_state().scroll_to(ListOffset {
+        item_ix: block,
+        offset_in_item: within,
+    });
 }
 
 /// Shows the line holding `byte` with the least scrolling, or its whole block
@@ -968,6 +1027,67 @@ export default class Tall extends View {
             next(&mut context);
             let top = rewind(&view, &mut context);
             assert!(top >= bottom + 7, "top {top}, bottom {bottom}");
+        }
+
+        /// 60 paragraphs of about six lines each. Space puts three short ones
+        /// above them and holds the place the view last reported.
+        const HOLD_SOURCE: &str = r#"
+import { View, div } from "gpui-kit";
+import { TextView } from "gpui-base";
+const LONG = Array.from({ length: 60 }, (_, i) => `para ${String(i).padStart(2, "0")} ${"word ".repeat(60)}.\n\n`).join("");
+const MORE = "One.\n\nTwo.\n\nThree.\n\n";
+export default class Held extends View {
+  init(_props, cx) {
+    this.handle = cx.focus_handle();
+    cx.bind_keys([{ keystroke: "space", action: "next", context: "Held" }]);
+    this.text = LONG; this.heard = "none"; this.at = 0; this.all = "";
+  }
+  render() {
+    let view = TextView.markdown("doc", this.text).scrollable(true).size_full()
+      .on_scroll_change((p, cx) => { this.heard = `${p.offset}/${p.at_top}/${p.at_end}`; this.at = p.offset; this.all += `${p.offset},`; cx.notify(); });
+    if (this.hold !== undefined) view = view.scroll_to_offset(this.hold, "hold", 1);
+    return div().id("held-root").size_full().flex().flex_col()
+      .key_context("Held").tab_index(1).track_focus(this.handle)
+      .on_action("next", (_event, cx) => { this.text = MORE + LONG; this.hold = this.at + MORE.length; this.all = ""; cx.notify(); })
+      .child(div().child(`heard:${this.heard}`))
+      .child(div().child(`all:${this.all}`))
+      .child(div().h(200).w(400).child(view));
+  }
+}
+"#;
+
+        /// How many 10-pixel wheel steps down until the top block changes.
+        fn left_of_block(view: &gpui::Entity<ScriptView>, context: &mut VisualTestContext) -> usize {
+            let from = top(view, context);
+            for steps in 0..100 {
+                if top(view, context) != from {
+                    return steps;
+                }
+                wheel(context, 10.);
+            }
+            panic!("the top block never changed");
+        }
+
+        #[gpui::test]
+        fn hold_keeps_the_place_when_blocks_come_in_above(cx: &mut TestAppContext) {
+            // How much of the top block is left at this place, in a view of its own.
+            let (view, mut context) = mount_source(cx, HOLD_SOURCE);
+            wheel(&mut context, 1330.);
+            let at = top(&view, &mut context);
+            assert!(at > 0, "the wheel moved the view");
+            let left = left_of_block(&view, &mut context);
+            assert!(left > 0);
+
+            let (view, mut context) = mount_source(cx, HOLD_SOURCE);
+            wheel(&mut context, 1330.);
+            assert_eq!(top(&view, &mut context), at);
+            next(&mut context);
+            let held = at + "One.\n\nTwo.\n\nThree.\n\n".len();
+            assert_eq!(top(&view, &mut context), held);
+            // No frame showed the new text from its start.
+            assert_eq!(label(&view, &mut context, "all"), format!("{held},"));
+            // Scrolled as far into the block as before.
+            assert_eq!(left_of_block(&view, &mut context), left);
         }
 
         #[gpui::test]

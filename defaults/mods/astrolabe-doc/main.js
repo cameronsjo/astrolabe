@@ -13,7 +13,7 @@ import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec
 import {
   outline, sameHeading, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalsOf, withJournal, forReading,
-  mermaidBlocks, withDiagrams, diagramSwaps, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, widthLayout, splitFits, clean,
+  mermaidBlocks, withDiagrams, diagramSwaps, movedPlace, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, widthLayout, splitFits, clean,
 } from "./doc.js";
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { LEVELS, SAYS, fold, foldTarget, readingTime, samePlace, withoutFolds } from "./fold.js";
@@ -539,8 +539,13 @@ export default class Doc extends View {
   // What Read draws. A highlight stays on its words when the change is all after them, or all before
   // them (then it moves along). Otherwise its range may point at other words, so it goes.
   draws(next) {
-    const old = this.view, s = this.selection;
-    this.view = next;
+    const old = this.view, s = this.selection, same = this.drawnMode === this.mode;
+    this.view = next; this.drawnMode = this.mode;
+    // The reader's place holds: a list with more or fewer blocks would start over from its top.
+    if (same && typeof old === "string" && old !== next && this.top && !this.top.at_top) {
+      this.top = { ...this.top, offset: movedPlace(old, next, this.top.offset) };
+      this.jump = { offset: this.top.offset, align: "hold", request: ++this.jumps };
+    }
     if (!s || old === next) return;
     if (s.range && typeof old === "string") {
       const { start, end } = s.range, by = next.length - old.length;

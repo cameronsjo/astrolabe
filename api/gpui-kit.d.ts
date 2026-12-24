@@ -20815,7 +20815,8 @@ declare module "gpui-base" {
      * `offset`, a UTF-16 offset into the Markdown source like
      * `selection.range`, is on screen once its text has parsed. `"nearest"`
      * (the default) scrolls the least that shows its line; `"top"` and
-     * `"center"` put the block holding it at the top or the middle. Runs once
+     * `"center"` put the block holding it at the top or the middle; `"hold"`,
+     * passed with a changed text, puts it where the top block was. Runs once
      * per distinct `(offset, align, request)`: chaining the same call on
      * later renders leaves the position alone, so pass a new `request` number
      * to repeat a jump. An offset past the end of the text waits and runs
@@ -20823,7 +20824,7 @@ declare module "gpui-base" {
      * the call does nothing and waits, running if the view becomes
      * scrollable. Markdown only.
      */
-    scroll_to_offset(offset: number, align?: "nearest" | "top" | "center", request?: number): this;
+    scroll_to_offset(offset: number, align?: "nearest" | "top" | "center" | "hold", request?: number): this;
     /**
      * FORK(textview-colors): highlights the fenced code blocks and gives the
      * parts called `name` this color. Chain once per name; a name left out

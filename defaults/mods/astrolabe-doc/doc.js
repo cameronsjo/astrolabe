@@ -426,3 +426,27 @@ export function splitFits(width, prev = true) {
   if (!Number.isFinite(width) || width <= 0) return prev;
   return width >= (prev ? WIDTH_CUTS.split - HYSTERESIS : WIDTH_CUTS.split + HYSTERESIS);
 }
+
+// Where the line at `offset` of `before` is in `after`, the same doc drawn again: the reader's place
+// when text came in or went above it. A line that is there twice, or changed, goes by the nearest
+// one that is there once in both.
+export function movedPlace(before, after, offset) {
+  const n = Math.min(before.length, after.length);
+  let head = 0, tail = 0;
+  while (head < n && before.charCodeAt(head) === after.charCodeAt(head)) head++;
+  if (offset < head || before === after) return offset;
+  while (tail < n - head && before.charCodeAt(before.length - 1 - tail) === after.charCodeAt(after.length - 1 - tail)) tail++;
+  if (offset >= before.length - tail) return offset + after.length - before.length;
+  const a = before.split("\n"), b = after.split("\n"), starts = [];
+  let line = 0;
+  for (let at = 0, i = 0; i < b.length; i++) { starts.push(at); at += b[i].length + 1; }
+  for (let at = 0; line < a.length - 1 && at + a[line].length < offset; line++) at += a[line].length + 1;
+  const once = (list) => { const at = new Map(); list.forEach((x, i) => { if (x.trim()) at.set(x, at.has(x) ? -1 : i); }); return at; };
+  const inA = once(a), inB = once(b);
+  for (let d = 0; d < a.length; d++) for (const i of d ? [line + d, line - d] : [line]) {
+    if (i < 0 || i >= a.length || inA.get(a[i]) !== i) continue;
+    const j = inB.get(a[i]) ?? -1;
+    if (j >= 0) return starts[Math.max(0, Math.min(j - (i - line), b.length - 1))];
+  }
+  return Math.min(offset, after.length); // nothing of it is left
+}
