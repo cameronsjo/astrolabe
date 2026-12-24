@@ -36,7 +36,7 @@ impl AppWindow {
         let notification = gpui::SystemNotification {
             tag: tag.clone().into(),
             title: app_notify::text(a, "title").unwrap_or_default().into(),
-            body: app_notify::text(a, "body").unwrap_or_default().into(),
+            body: app_notify::body(app_notify::text(a, "body").unwrap_or_default()).into(),
             actions: Vec::new(),
         };
         // The system answers later, so the reply goes from the task: `ok` only once it is posted.
@@ -124,8 +124,8 @@ mod tests {
 
         // The same tag replaces; a numeric title is still a title.
         assert_eq!(ask(&view, cx, "app.notify", json!({ "title": "old", "body": "b", "tag": "desk", "terminal": "term-a" })), ok);
-        assert_eq!(ask(&view, cx, "app.notify", json!({ "title": 404, "body": "found", "tag": "desk", "terminal": "term-b" })), ok);
-        assert_eq!(delivered(cx), [note("herdr-cli/desk", "404", "found")]);
+        assert_eq!(ask(&view, cx, "app.notify", json!({ "title": 404, "body": "a<b", "tag": "desk", "terminal": "term-b" })), ok);
+        assert_eq!(delivered(cx), [note("herdr-cli/desk", "404", &crate::fork::app_notify::body("a<b".into()))]);
 
         // A click shows the terminal the last post named.
         assert_eq!(shown(&view, cx).as_deref(), Some("t1"));

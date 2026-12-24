@@ -55,6 +55,17 @@ pub fn text(args: &Value, key: &str) -> Option<String> {
     }
 }
 
+/// The body as the system should get it. Linux notification servers may read
+/// it as markup, where relayed text could make a link or lose its `a<b`; the
+/// other systems, and every title, take plain text.
+pub fn body(text: String) -> String {
+    if cfg!(target_os = "linux") { escape_markup(&text) } else { text }
+}
+
+fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 thread_local! {
     /// The terminal a click on each notification shows: (system tag, terminal).
     static TARGETS: RefCell<VecDeque<(String, String)>> = const { RefCell::new(VecDeque::new()) };
@@ -219,6 +230,12 @@ mod tests {
         assert_eq!(text(&args, "body").as_deref(), Some("true"));
         assert_eq!(text(&args, "tag"), None);
         assert_eq!(text(&args, "terminal"), None);
+    }
+
+    #[test]
+    fn a_body_is_never_markup() {
+        assert_eq!(escape_markup("a<b && <a href=\"x\">y</a>"), "a&lt;b &amp;&amp; &lt;a href=\"x\"&gt;y&lt;/a&gt;");
+        assert_eq!(body("a<b".into()), if cfg!(target_os = "linux") { "a&lt;b" } else { "a<b" });
     }
 
     #[test]
