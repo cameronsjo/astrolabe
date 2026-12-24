@@ -142,6 +142,8 @@ test("parts: named steps show as many as fit, around the one it is on", async ()
   const t = await theme("astrolabe-dark");
   const names = (line: any) => all(line).flatMap((n) => n.calls.filter((c: any[]) => c[0] === "child" && typeof c[1] === "string").map((c: any[]) => c[1]));
   expect(names(namedSteps(t, plan("done", "done", "done", "now", "todo", "todo"), 3))).toEqual(["Step 3", "Step 4", "Step 5"]);
+  // Out of order: the one it is on still shows.
+  expect(names(namedSteps(t, plan("todo", "done", "done", "done", "now", "todo"), 2))).toEqual(["Step 5", "Step 6"]);
   expect(names(namedSteps(t, plan("done", "now"), 5))).toEqual(["Step 1", "Step 2"]);
   expect(names(namedSteps(t, plan("done", "done", "done"), 2))).toEqual(["Step 2", "Step 3"]);
   const waiting = namedSteps(t, plan("done", "now", "todo"), 3, { hue: t.hue2, waiting: true });

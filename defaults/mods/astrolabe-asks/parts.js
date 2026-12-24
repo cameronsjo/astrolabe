@@ -136,7 +136,7 @@ export function namedSteps(t, steps, room, { hue = null, waiting = false } = {})
   const own = look(t);
   if (!own || !Array.isArray(steps) || steps.length < 2) return null;
   const color = hue ?? t.muted ?? t.dim, faint = t.dim + "4d";
-  const at = steps.findIndex((s) => s.state !== "done");
+  const on = steps.findIndex((s) => s.state === "now"), at = on >= 0 ? on : steps.findIndex((s) => s.state !== "done");
   // The one it is on sits second from the end, so what comes next still shows.
   const end = Math.min(steps.length, Math.max(room, (at < 0 ? steps.length : at) + 2));
   const shown = steps.slice(Math.max(0, end - room), end);
