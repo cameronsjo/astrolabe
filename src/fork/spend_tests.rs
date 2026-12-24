@@ -126,7 +126,7 @@ fn restarts_lost_cursors_and_torn_writes_count_nothing_twice() {
     assert_eq!(l.rows[1].tokens.output, 2);
     drop(l);
     // Cursors gone, the last row cut off: only that row is made again.
-    fs::remove_file(desk.home.join("ledger/cursors.json")).unwrap();
+    fs::remove_file(desk.home.join("ledger/cursors.jsonl")).unwrap();
     let turns = desk.home.join("ledger/turns.jsonl");
     let text = fs::read_to_string(&turns).unwrap();
     fs::write(&turns, &text[..text.len() - 20]).unwrap();
@@ -310,7 +310,7 @@ fn the_ledger_is_private_and_links_are_not_followed() {
     let mut l = desk.open();
     assert_eq!(desk.scan(&mut l, SETTLED_MS).added, 1);
     let mode = |p: &str| fs::metadata(desk.home.join(p)).unwrap().permissions().mode() & 0o777;
-    assert_eq!((mode("ledger"), mode("ledger/turns.jsonl"), mode("ledger/cursors.json")), (0o700, 0o600, 0o600));
+    assert_eq!((mode("ledger"), mode("ledger/turns.jsonl"), mode("ledger/cursors.jsonl")), (0o700, 0o600, 0o600));
 }
 
 #[test]
@@ -586,4 +586,97 @@ fn a_resumed_copy_opens_no_pull_request_again() {
     desk.scan(&mut l, SETTLED_MS);
     assert_eq!(l.rows.len(), 3);
     assert_eq!(l.rows.iter().map(|r| r.opened.len()).sum::<usize>(), 1);
+}
+
+#[test]
+fn one_grown_transcript_writes_one_cursor_and_the_file_stays_small() {
+    let desk = Desk::new("places");
+    for n in 0..200 {
+        append(&desk.claude(&format!("s{n}.jsonl")), &[user("go"), said(&format!("m{n}"), 1, "end_turn")]);
+    }
+    let mut l = desk.open();
+    desk.scan(&mut l, SETTLED_MS);
+    let len = || fs::metadata(desk.home.join("ledger/cursors.jsonl")).unwrap().len();
+    let whole = len();
+    append(&desk.claude("s7.jsonl"), &[user("on"), said("next", 1, "end_turn")]);
+    desk.scan(&mut l, SETTLED_MS);
+    assert!(len() > whole && len() - whole < whole / 50, "{whole} then {}", len());
+    // What was appended last is what reads back, a deleted transcript's end included.
+    fs::remove_file(desk.claude("s8.jsonl")).unwrap();
+    desk.scan(&mut l, SETTLED_MS);
+    let (cursors, reached) = (l.cursors.clone(), len());
+    assert_eq!(cursors.len(), 199);
+    drop(l);
+    let mut l = desk.open();
+    assert_eq!(l.cursors, cursors);
+    // Rewritten whole once most of it is stale.
+    l.places_len = 3 * COMPACT_SLACK + 3 * reached;
+    append(&desk.claude("s7.jsonl"), &[user("on"), said("last", 1, "end_turn")]);
+    desk.scan(&mut l, SETTLED_MS);
+    assert!(len() < reached, "{} after {reached}", len());
+    let cursors = l.cursors.clone();
+    drop(l);
+    assert_eq!(desk.open().cursors, cursors);
+}
+
+#[test]
+fn a_cursor_line_cut_off_costs_only_a_re_read() {
+    let desk = Desk::new("torn-place");
+    append(&desk.claude("a.jsonl"), &[user("go"), said("m1", 1, "end_turn")]);
+    append(&desk.claude("b.jsonl"), &[user("go"), said("m2", 1, "end_turn")]);
+    let mut l = desk.open();
+    desk.scan(&mut l, SETTLED_MS);
+    let cursors = l.cursors.clone();
+    drop(l);
+    let places = desk.home.join("ledger/cursors.jsonl");
+    let text = fs::read_to_string(&places).unwrap();
+    fs::write(&places, &text[..text.len() - 20]).unwrap();
+    let mut l = desk.open();
+    assert_eq!(l.cursors.len(), 1);
+    assert_eq!(desk.scan(&mut l, SETTLED_MS).added, 0);
+    drop(l);
+    let at = |c: &BTreeMap<String, Cursor>| c.iter().map(|(k, c)| (k.clone(), c.offset, c.size)).collect::<Vec<_>>();
+    assert_eq!(at(&desk.open().cursors), at(&cursors), "the line after a torn one reads back");
+}
+
+#[test]
+fn the_history_says_how_far_the_transcripts_are_read() {
+    let desk = Desk::new("reading");
+    let reading = |l: &Ledger| l.history(i64::MIN, By::Day)["reading"].clone();
+    let mut l = desk.open();
+    assert_eq!(reading(&l), 0, "nothing read yet is not nothing spent");
+    for n in 0..4 {
+        append(&desk.claude(&format!("s{n}.jsonl")), &[user("go"), said(&format!("m{n}"), 1, "end_turn")]);
+    }
+    let one = fs::metadata(desk.claude("s0.jsonl")).unwrap().len();
+    assert!(l.scan(desk.found(), now_ms(), 2 * one).unwrap().behind);
+    assert_eq!(reading(&l), 50);
+    desk.scan(&mut l, 0);
+    assert_eq!(reading(&l), Value::Null);
+}
+
+#[test]
+fn past_the_limit_the_newest_transcripts_are_read_and_the_rest_told() {
+    let desk = Desk::new("limit");
+    let pi = desk.home.join(".pi/agent/sessions/x/new.jsonl");
+    fs::create_dir_all(pi.parent().unwrap()).unwrap();
+    for n in 0..3 {
+        append(&desk.claude(&format!("s{n}.jsonl")), &[user("go"), said(&format!("m{n}"), 1, "end_turn")]);
+    }
+    append(&pi, &[json!({"type": "session", "id": "p1", "cwd": "/work/app"}), json!({"type": "message", "id": "e", "message": {"role": "assistant", "model": "m", "stopReason": "stop", "usage": {"input": 1, "cost": {"total": 0.1}}}})]);
+    for (n, path) in (0..3).map(|n| desk.claude(&format!("s{n}.jsonl"))).chain([pi]).enumerate() {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + n as u64);
+        fs::OpenOptions::new().append(true).open(path).unwrap().set_modified(at).unwrap();
+    }
+    let mut l = desk.open();
+    l.max_files = 2;
+    desk.scan(&mut l, 0);
+    let mut read: Vec<&str> = l.rows.iter().map(|r| &*r.harness).collect();
+    read.sort_unstable();
+    assert_eq!(read, ["claude", "pi"]);
+    assert_eq!(l.history(i64::MIN, By::Day)["skipped"], 2);
+    // One already read to its end is not left out when newer ones push it over.
+    l.max_files = 1;
+    desk.scan(&mut l, 0);
+    assert_eq!(l.history(i64::MIN, By::Day)["skipped"], 2);
 }

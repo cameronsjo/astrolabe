@@ -217,6 +217,9 @@ test("the history's note says what is estimated, left out and covered", () => {
   expect(note(sum({ estimated: true }))).toContain("table of 2026-12-24");
   expect(note(sum({ unpriced: 1 }))).toContain("leaves out 1 turn (subagents' included)");
   expect(note(sum(), 4)).toContain("4 more not listed");
+  expect(history.historyNote({ total: sum(), more: 0, prices: "", skipped: 12 })).toContain("12 older transcripts are not read");
+  expect(history.readingNote({ reading: 0 })).toContain("0% done. Sums are partial");
+  for (const done of [null, {}, { reading: null }]) expect(history.readingNote(done)).toBeNull();
 });
 
 test("only this computer's transcript labels are scanned", () => {
@@ -233,7 +236,7 @@ async function costClass(env: Record<string, unknown>) {
 }
 
 test("the background copy scans on, tells the pane only of new turns, and survives a failed scan", async () => {
-  const answers: any[] = [{ added: 0, behind: true }, new Error("disk full"), { added: 2, behind: false }];
+  const answers: any[] = [{ added: 0, behind: true }, { added: 9, behind: true }, new Error("disk full"), { added: 0, behind: false }, { added: 0, behind: false }, { added: 2, behind: false }];
   const waits: number[] = [], told: string[] = [];
   const Cost = await costClass({
     terminals: () => [], console: { log() {} },
@@ -243,8 +246,9 @@ test("the background copy scans on, tells the pane only of new turns, and surviv
   const stop = new Error("stop");
   const cx = { sleep: async (ms: number) => { waits.push(ms); if (!answers.length) throw stop; } };
   await expect(new Cost().scan(cx)).rejects.toBe(stop);
-  expect(waits).toEqual([history.SCAN_START_MS, history.SCAN_SOON_MS, history.SCAN_MS, history.SCAN_MS]);
-  expect(told).toEqual(["astrolabe.cost.history"]);
+  expect(waits).toEqual([history.SCAN_START_MS, history.SCAN_SOON_MS, history.SCAN_SOON_MS, history.SCAN_MS, history.SCAN_MS, history.SCAN_MS, history.SCAN_MS]);
+  // The backlog's start (its next step came within PROGRESS_MS), its end, and the two new turns.
+  expect(told).toEqual(Array(3).fill("astrolabe.cost.history"));
 });
 
 test("the pane asks once per range, grouping and new turn, and a late answer never replaces a newer one", async () => {

@@ -16,17 +16,19 @@
 //! own log too would count them twice.
 //!
 //! **Files**, in `<app home>/astrolabe/spend/`: `turns.jsonl`, append-only, the
-//! ledger itself; `cursors.json`, how far each transcript was read; `lock`, held by
+//! ledger itself; `cursors.jsonl`, how far each transcript was read (a later
+//! line for a file replaces an earlier one, and the file is rewritten when most of
+//! it is stale); `lock`, held by
 //! the one app process that writes. Each row lists hashes of the messages it
 //! counted. A message is never counted twice, so a crash between the two writes, a
-//! lost `cursors.json`, or a resumed session that copied its history into a new
+//! lost `cursors.jsonl`, or a resumed session that copied its history into a new
 //! file only costs a re-read. Rows outlive the transcripts, which agents delete.
 //!
 //! **Cost.** `from` is `agent` when the transcript holds the agent's own figure (Pi),
 //! else the version of the [`PRICES`] table the estimate used. A model the table
 //! doesn't know leaves the cost empty, never zero.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -58,8 +60,11 @@ const FRESH_MS: i64 = 2 * 60_000;
 const MAX_OPENING: usize = 32;
 /// Most groups one history answer lists.
 const MAX_GROUPS: usize = 200;
-/// Most transcripts looked at in one scan.
+/// Most transcripts looked at in one scan: the newest.
 const MAX_FILES: usize = 50_000;
+
+/// Stale bytes `cursors.jsonl` may hold, besides as many again as it needs.
+const COMPACT_SLACK: u64 = 1024 * 1024;
 
 /// US dollars per million tokens: input, 5-minute cache write, 1-hour cache write,
 /// cache read, output. From https://platform.claude.com/docs/en/about-claude/pricing
@@ -246,8 +251,16 @@ struct Opening {
     named: bool,
 }
 
+/// One line of `cursors.jsonl`; no cursor when the transcript is gone.
+#[derive(Serialize, Deserialize)]
+struct Place<'a> {
+    path: std::borrow::Cow<'a, str>,
+    cursor: Option<std::borrow::Cow<'a, Cursor>>,
+}
+
 /// How far one transcript was read.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 struct Cursor {
     offset: u64,
     /// Its length when last read to the end.
@@ -256,16 +269,22 @@ struct Cursor {
     head: String,
     head_len: u64,
     /// Inside a line too long to read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     skipping: bool,
     session: String,
     cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     branch: Option<String>,
     /// Calls that open a pull request, waiting for the result that names it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     opening: BTreeMap<String, Opening>,
     /// Pull requests opened since the last row.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     opened: Vec<Opened>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     open: Option<Open>,
     /// The last row was recorded because the file went quiet; no prompt came since.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     quieted: bool,
 }
 
@@ -308,8 +327,16 @@ struct Ledger {
     cursors: BTreeMap<String, Cursor>,
     /// Rows not on disk yet.
     unsaved: Vec<Row>,
-    /// The cursors moved since they were last saved.
-    moved: bool,
+    /// Transcripts whose cursors moved since they were last saved.
+    changed: BTreeSet<String>,
+    /// Length of `cursors.jsonl`, and what it was when last rewritten whole.
+    places_len: u64,
+    compact_len: u64,
+    /// How far the transcripts are read, in percent; `None` when to the end.
+    reading: Option<u8>,
+    /// Transcripts past [`MAX_FILES`] that were never read to their end.
+    skipped: usize,
+    max_files: usize,
     /// Length of the ledger file these rows were read from.
     read_len: u64,
     /// When the running scan started.
@@ -342,7 +369,7 @@ impl Ledger {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&dir)?;
-        let mut ledger = Self { dir, lock: None, rows: Vec::new(), seen: HashSet::new(), cursors: BTreeMap::new(), unsaved: Vec::new(), moved: false, read_len: 0, now: 0, roots: HashMap::new(), home: SourceRoots::system().home };
+        let mut ledger = Self { dir, lock: None, rows: Vec::new(), seen: HashSet::new(), cursors: BTreeMap::new(), unsaved: Vec::new(), changed: BTreeSet::new(), places_len: 0, compact_len: 0, reading: Some(0), skipped: 0, max_files: MAX_FILES, read_len: 0, now: 0, roots: HashMap::new(), home: SourceRoots::system().home };
         ledger.take_lock()?;
         ledger.load()?;
         Ok(ledger)
@@ -350,6 +377,10 @@ impl Ledger {
 
     fn turns(&self) -> PathBuf {
         self.dir.join("turns.jsonl")
+    }
+
+    fn places(&self) -> PathBuf {
+        self.dir.join("cursors.jsonl")
     }
 
     fn take_lock(&mut self) -> std::io::Result<()> {
@@ -385,7 +416,43 @@ impl Ledger {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        self.cursors = fs::read(self.dir.join("cursors.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        self.load_cursors()
+    }
+
+    /// A line that doesn't read costs a re-read of that transcript, so it is logged.
+    fn load_cursors(&mut self) -> std::io::Result<()> {
+        self.cursors.clear();
+        self.changed.clear();
+        (self.places_len, self.compact_len) = (0, 0);
+        let file = match File::open(self.places()) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        self.places_len = file.metadata()?.len();
+        let (mut lines, mut bad) = (0, 0);
+        for line in BufReader::new(file).split(b'\n') {
+            let line = line?;
+            if line.is_empty() {
+                continue;
+            }
+            lines += 1;
+            match serde_json::from_slice::<Place>(&line) {
+                Ok(Place { path, cursor: Some(cursor) }) => {
+                    self.cursors.insert(path.into_owned(), cursor.into_owned());
+                }
+                Ok(Place { path, cursor: None }) => {
+                    self.cursors.remove(&*path);
+                }
+                Err(_) => bad += 1,
+            }
+        }
+        if bad > 0 {
+            tracing::warn!("spend ledger: {bad} of {lines} lines of cursors.jsonl don't read; those transcripts are read again");
+        }
+        if lines <= self.cursors.len().saturating_mul(2) {
+            self.compact_len = self.places_len;
+        }
         Ok(())
     }
 
@@ -394,6 +461,7 @@ impl Ledger {
         if self.lock.is_none() {
             self.take_lock()?;
             if self.lock.is_none() {
+                self.reading = None;
                 return Ok(Scan::default()); // Another app process keeps this ledger.
             }
             self.load()?;
@@ -405,13 +473,20 @@ impl Ledger {
         // A transcript known only from a label is still read once its terminal closed.
         let listed: HashSet<PathBuf> = sources.iter().map(|s| s.path.clone()).collect();
         sources.extend(self.cursors.keys().map(PathBuf::from).filter(|p| !listed.contains(p)).map(Source::known));
+        let mut deleted = Vec::new();
         for source in sources.drain(..) {
-            let Ok(meta) = fs::symlink_metadata(&source.path) else { continue };
-            if meta.is_file() {
-                found.push((mtime(&meta), meta.len(), source));
+            match fs::symlink_metadata(&source.path) {
+                Ok(meta) if meta.is_file() => found.push((mtime(&meta), meta.len(), source)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => deleted.push(source.path.to_string_lossy().into_owned()),
+                _ => {}
             }
         }
         found.sort_by(|a, b| (a.0, &a.2.path).cmp(&(b.0, &b.2.path)));
+        let unread = |cursors: &BTreeMap<String, Cursor>, len: u64, source: &Source| {
+            cursors.get(&*source.path.to_string_lossy()).map_or(len, |c| if c.size == len { 0 } else { len.saturating_sub(c.offset) })
+        };
+        let over = found.len().saturating_sub(self.max_files);
+        self.skipped = found.drain(..over).filter(|(_, len, source)| unread(&self.cursors, *len, source) > 0).count();
         let mut behind = false;
         for (changed, len, source) in &found {
             let key = source.path.to_string_lossy().into_owned();
@@ -433,22 +508,26 @@ impl Ledger {
                 cursor.quieted = true;
             }
             if self.cursors.get(&key) != Some(&cursor) {
+                self.changed.insert(key.clone());
                 self.cursors.insert(key, cursor);
-                self.moved = true;
             }
         }
-        self.forget_deleted();
+        self.reading = behind.then(|| {
+            let total: u64 = found.iter().map(|f| f.1).sum();
+            let left: u64 = found.iter().map(|(_, len, source)| unread(&self.cursors, *len, source)).sum();
+            ((total - left.min(total)) as f64 / total.max(1) as f64 * 100.0).min(99.0) as u8
+        });
+        self.forget(deleted);
         self.save()?;
         Ok(Scan { added: self.rows.len() - rows, behind })
     }
 
     /// Drops the cursors of deleted transcripts, recording a turn left open in one.
-    fn forget_deleted(&mut self) {
-        let gone: Vec<String> = self.cursors.keys().filter(|k| fs::symlink_metadata(k).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)).cloned().collect();
-        for key in gone {
+    fn forget(&mut self, deleted: Vec<String>) {
+        for key in deleted {
             let Some(mut cursor) = self.cursors.remove(&key) else { continue };
-            self.moved = true;
-            self.close(&Source::known(PathBuf::from(key)), &mut cursor);
+            self.close(&Source::known(PathBuf::from(&key)), &mut cursor);
+            self.changed.insert(key);
         }
     }
 
@@ -456,32 +535,48 @@ impl Ledger {
     /// order: a crash between the two re-reads messages the ledger already lists.
     fn save(&mut self) -> std::io::Result<()> {
         if !self.unsaved.is_empty() {
-            let mut file = private().read(true).append(true).create(true).open(self.turns())?;
             let mut text = Vec::new();
-            // A write cut off earlier left no newline: end that line first.
-            if file.metadata()?.len() > 0 {
-                file.seek(SeekFrom::End(-1))?;
-                let mut last = [0];
-                file.read_exact(&mut last)?;
-                if last != *b"\n" {
-                    text.push(b'\n');
-                }
-            }
             for row in &self.unsaved {
                 serde_json::to_writer(&mut text, row)?;
                 text.push(b'\n');
             }
-            file.write_all(&text)?;
+            let file = append(&self.turns(), text)?;
             file.sync_data()?;
             self.unsaved.clear();
             self.read_len = file.metadata()?.len();
         }
-        if self.moved {
-            let (tmp, to) = (self.dir.join("cursors.json.tmp"), self.dir.join("cursors.json"));
-            private().write(true).create(true).truncate(true).open(&tmp)?.write_all(&serde_json::to_vec(&self.cursors)?)?;
-            fs::rename(tmp, to)?;
-            self.moved = false;
+        if self.changed.is_empty() {
+            return Ok(());
         }
+        // There can be tens of thousands of transcripts and one that grew: write that one.
+        let line = |text: &mut Vec<u8>, path: &str| {
+            serde_json::to_writer(&mut *text, &Place { path: path.into(), cursor: self.cursors.get(path).map(std::borrow::Cow::Borrowed) })?;
+            text.push(b'\n');
+            std::io::Result::Ok(())
+        };
+        let mut text = Vec::new();
+        if self.places_len > self.compact_len.saturating_mul(2).saturating_add(COMPACT_SLACK) {
+            for path in self.cursors.keys() {
+                line(&mut text, path)?;
+            }
+            let tmp = self.dir.join("cursors.jsonl.tmp");
+            let mut file = private().write(true).create(true).truncate(true).open(&tmp)?;
+            file.write_all(&text)?;
+            file.sync_data()?;
+            fs::rename(tmp, self.places())?;
+            self.places_len = text.len() as u64;
+            self.compact_len = self.places_len;
+        } else {
+            for path in &self.changed {
+                line(&mut text, path)?;
+            }
+            let new = self.places_len == 0;
+            self.places_len = append(&self.places(), text)?.metadata()?.len();
+            if new {
+                self.compact_len = self.places_len; // Nothing in it is stale.
+            }
+        }
+        self.changed.clear();
         Ok(())
     }
 
@@ -815,6 +910,8 @@ impl Ledger {
             "total": total.json(""),
             "more": more,
             "prices": PRICES_VERSION,
+            "reading": self.reading,
+            "skipped": self.skipped,
         })
     }
 }
@@ -1026,6 +1123,21 @@ fn private() -> fs::OpenOptions {
     options
 }
 
+/// Appends whole lines, first ending one that a cut-off write left open.
+fn append(path: &Path, mut text: Vec<u8>) -> std::io::Result<File> {
+    let mut file = private().read(true).append(true).create(true).open(path)?;
+    if file.metadata()?.len() > 0 {
+        file.seek(SeekFrom::End(-1))?;
+        let mut last = [0];
+        file.read_exact(&mut last)?;
+        if last != *b"\n" {
+            text.insert(0, b'\n');
+        }
+    }
+    file.write_all(&text)?;
+    Ok(file)
+}
+
 fn mtime(meta: &fs::Metadata) -> i64 {
     meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64)
 }
@@ -1180,7 +1292,6 @@ fn sources(roots: &SourceRoots, labels: &[String]) -> Vec<Source> {
     }
     let mut seen = HashSet::new();
     out.retain(|s| seen.insert(s.path.clone()));
-    out.truncate(MAX_FILES);
     out
 }
 

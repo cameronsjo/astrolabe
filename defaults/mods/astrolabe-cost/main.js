@@ -18,7 +18,7 @@ import {
   DASH, LEDGER_KEY, LINE_KEY, PACE_WARN, WINDOW_MS, advance, clock, contextOf, dailyLine, money, pace, paceStep, percent,
   runsOutAt, sameLedger, sessionToday, spentToday, spentYesterday,
 } from "./cost.js";
-import { BY, HISTORY_KEY, RANGES, SCAN_MS, SCAN_SOON_MS, SCAN_START_MS, historyNote, historyRow, transcripts } from "./history.js";
+import { BY, HISTORY_KEY, PROGRESS_MS, RANGES, SCAN_MS, SCAN_SOON_MS, SCAN_START_MS, historyNote, historyRow, readingNote, transcripts } from "./history.js";
 import { TEXT, RADIUS, sink } from "./tokens.js";
 
 export const PANE_NAME = "Cost and limits";
@@ -129,12 +129,19 @@ export default class Cost extends View {
   // The background copy's scan of agents' transcripts, for as long as the app runs.
   async scan(cx) {
     let wait = SCAN_START_MS;
+    // The pane hears of new turns, of a backlog's progress now and then, and of its end.
+    let reading = true, told = 0;
     for (;;) {
       await cx.sleep(wait);
       wait = SCAN_MS;
       try {
         const { added, behind } = await spendScan(transcripts(terminals()));
-        if (added > 0) setShared(HISTORY_KEY, Date.now());
+        const now = Date.now();
+        if (behind ? now - told >= PROGRESS_MS : added > 0 || reading) {
+          setShared(HISTORY_KEY, now);
+          told = now;
+        }
+        reading = behind;
         if (behind) wait = SCAN_SOON_MS;
       } catch (e) {
         console.log(`astrolabe-cost: ${e?.message ?? e}`);
@@ -279,11 +286,12 @@ export default class Cost extends View {
         .child(h_flex().gap(4).children(RANGES.map((o) => pick("range", o))))
         .child(h_flex().gap(4).children(BY.map((o) => pick("by", o)))))
       .when(Boolean(this.historyError), (el) => el.child(div().id("cost-history-error").px(16).py(8).text_size(TEXT.meta).text_color(t.blocked).child(this.historyError)))
+      .when(Boolean(readingNote(h)), (el) => el.child(div().id("cost-history-reading").px(16).py(8).text_size(TEXT.meta).text_color(t.foreground).child(readingNote(h))))
       .when(groups.length > 0, (el) => el.child(v_flex().id("cost-history-table").when(old, (b) => b.opacity(0.5))
         .child(line("cost-history-head", BY.find(([k]) => k === this.shown.by)[1], words).text_size(TEXT.meta).text_color(t.dim))
         .children(groups.map((g) => line(`cost-history-${g.key}`, g.label, historyRow(g))))
-        .child(line("cost-history-total", "Total", historyRow(h.total)).font_semibold())
+        .child(line("cost-history-total", readingNote(h) ? "Total so far" : "Total", historyRow(h.total)).font_semibold())
         .child(div().id("cost-history-note").px(16).py(8).text_size(TEXT.meta).text_color(t.dim).child(historyNote(h)))))
-      .when(h !== null && groups.length === 0, (el) => el.child(div().id("cost-history-empty").px(16).py(12).text_color(t.dim).child("No turns recorded in this range.")));
+      .when(h !== null && groups.length === 0, (el) => el.child(div().id("cost-history-empty").px(16).py(12).text_color(t.dim).child(readingNote(h) ? "No turns read in this range yet." : "No turns recorded in this range.")));
   }
 }

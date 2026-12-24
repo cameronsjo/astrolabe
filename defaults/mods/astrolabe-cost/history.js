@@ -9,6 +9,8 @@ export const HISTORY_KEY = "astrolabe.cost.history";
 export const SCAN_MS = 30_000;
 export const SCAN_SOON_MS = 1_000;
 export const SCAN_START_MS = 10_000;
+// How often the pane hears how far a backlog is read: each time writes shared state to disk.
+export const PROGRESS_MS = 10_000;
 
 export const RANGES = [["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All time"]];
 export const BY = [["project", "Project"], ["pr", "PR"], ["session", "Session"], ["day", "Day"], ["model", "Model"]];
@@ -45,11 +47,16 @@ export const historyRow = (sum) => ({
   cacheRead: count(sum?.cacheRead), cacheWrite: count(sum?.cacheWrite), cost: spent(sum),
 });
 
+// While older transcripts wait to be read (on a first run, for minutes): the sums are not whole.
+export const readingNote = (history) => (typeof history?.reading === "number"
+  ? `Reading older transcripts: ${history.reading}% done. Sums are partial until then.` : null);
+
 // What the figures are, under the table.
-export function historyNote({ total, more, prices }) {
+export function historyNote({ total, more, prices, skipped }) {
   const out = ["Tokens: New in is input sent fresh, Cached is input read back from the prompt cache, To cache is input written to it."];
   if (total?.estimated) out.push(`~ is an estimate at API list prices (table of ${prices}; older turns keep the table they were priced with). A subscription is not billed this way.`);
   if (total?.unpriced > 0) out.push(`+ leaves out ${total.unpriced} ${total.unpriced === 1 ? "turn" : "turns"} (subagents' included) on models with no known price.`);
+  if (skipped > 0) out.push(`${skipped} older ${skipped === 1 ? "transcript is" : "transcripts are"} not read: there are too many.`);
   if (more > 0) out.push(`${more} more not listed; the total counts them.`);
   out.push("Claude Code and Pi on this computer; a Pi or subagent turn has a branch only if it ran while the app was open. A PR has the turns on its branch, when the agent's own gh pr create says which one that is; other turns are listed by branch.");
   return out.join(" ");

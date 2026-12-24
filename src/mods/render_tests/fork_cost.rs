@@ -66,7 +66,7 @@ pub(super) fn history() -> HostValue {
     };
     crate::mods::to_host(&json!({
         "groups": [sum("a1", "herdr-app", json!(7.5), 0), sum("b2", "dotfiles", Value::Null, 12)],
-        "total": sum("", "", json!(7.5), 12), "more": 0, "prices": "2026-12-24",
+        "total": sum("", "", json!(7.5), 12), "more": 0, "prices": "2026-12-24", "reading": 42, "skipped": 0,
     }))
 }
 
@@ -78,7 +78,7 @@ fn the_cost_pane_shows_the_history_without_any_label(cx: &mut TestAppContext) {
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-cost", json!({"view":"pane"}), 268, "this.load(cx);", |_| {});
     for want in [
         "\"History\"", "\"24 hours\"", "\"All time\"", "\"PR\"", "\"Model\"", "\"New in\"", "\"Cached\"", "\"To cache\"",
-        "cost-history-a1", "\"herdr-app\"", "\"1.2K\"", "\"4.5M\"", "\"~$7.50\"", "cost-history-total", "\"~$7.50+\"",
+        "cost-history-a1", "\"herdr-app\"", "\"1.2K\"", "\"4.5M\"", "\"~$7.50\"", "cost-history-total", "\"~$7.50+\"", "\"Total so far\"", "42% done. Sums are partial until then.",
     ] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }

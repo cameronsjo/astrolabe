@@ -376,7 +376,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("askAnswerReady", json!(true)), // FORK(ask-answer)
         ("askAnswer", json!({ "code": 0, "stdout": "{}", "stderr": "" })), // FORK(ask-answer)
         ("spendScan", json!({ "added": 0, "behind": false })), // FORK(spend)
-        ("spendHistory", json!({ "groups": [], "total": {}, "more": 0, "prices": "" })), // FORK(spend)
+        ("spendHistory", json!({ "groups": [], "total": {}, "more": 0, "prices": "", "reading": null, "skipped": 0 })), // FORK(spend)
         ("readTextFile", json!("{}")),
         ("writeTextFile", Value::Null),
         ("knownAgents", json!([])),
