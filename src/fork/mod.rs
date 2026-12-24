@@ -42,6 +42,7 @@ pub mod session_timeline_view;
 pub mod spaces;
 pub mod terminal_perf; // FORK(terminal-perf): VT/renderer benchmark & fast paths
 pub mod test_pointer; // FORK(test-pointer)
+pub mod text_look; // FORK(text-look)
 pub mod tokens;
 #[cfg(test)]
 mod ui_fonts; // FORK(ui-fonts)
