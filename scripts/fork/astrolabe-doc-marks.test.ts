@@ -122,6 +122,7 @@ test("marks follow the words into a zoom level, and stay off words it leaves out
     return inFolded(changedIn(doc("old"), text).ranges, text, f).map((r: any) => f.text.slice(r.start, r.end).trim());
   };
   expect([tints("1: 2", 3), tints("1: 1", 3), tints("1: 1 3", 2), tints("1: 2", 3, (w) => `> ${plan(w)}`), tints("1*: 2", 4, (w) => `# A\n\n${plan(w)}`)]).toEqual([[], ["new"], ["new"], [], []]);
+  expect(tints("1: 1", 4, (w) => `# A\n\n> All ${w} here.`)).toEqual(["new"]); // a quote drawn whole keeps its tint
 });
 
 test("the kept texts stay under their size, the oldest down to a print, and a long doc keeps only its print", () => {

@@ -171,6 +171,21 @@ async function docOn(text: string, exec?: (cmd: string, args: string[], opts?: a
   return { ...d, sent, disk, pick, reload };
 }
 
+// A press's cx, dead after `over()` as the app's is once the press has been handled.
+function pressCx(cx: any) {
+  let over = false;
+  return { cx: new Proxy(cx, { get: (c: any, k) => { if (over) throw new Error("stale cx"); return c[k]; } }), over: () => { over = true; } };
+}
+
+test("a tab opened or closed while an edit is being saved still opens or closes", async () => {
+  const { view, cx, settle } = await docOn("one");
+  const edit = (text: string) => { view.setMode("Edit", cx); view.editor.type(text, cx); expect(view.dirty).toBe(true); };
+  edit("one two"); const open = pressCx(cx); view.open("/r/b.md", open.cx, "new"); open.over(); await settle();
+  expect([view.file, view.tabs]).toEqual(["/r/b.md", ["/r/a.md", "/r/b.md"]]);
+  edit("one three"); const close = pressCx(cx); view.closeTab(1, close.cx); close.over(); await settle();
+  expect([view.file, view.tabs]).toEqual(["/r/a.md", ["/r/a.md"]]);
+});
+
 test("a highlight outlives a press outside the text, until another, a send or its ✕", async () => {
   const { view, cx, settle, sent, pick } = await docOn("one two three");
   pick("two"); // the pane hears null right after, as when the comment box or Copy is pressed
@@ -259,8 +274,7 @@ test("Claude's picks are asked for once, only on a press, and a failed ask keeps
   expect([asks.length, view.claude, view.choosing.size, view.status]).toEqual([1, false, 0, { level: "error", text: "Claude didn't pick: Not logged in" }]);
   reply = { code: 0, stdout: "1*: 2 1 | the point", stderr: "" };
   // The press's own cx is dead once its event is over, as in the app: only the task's may be used after.
-  let over = false; const event = new Proxy(cx, { get: (c: any, k) => { if (over) throw new Error("stale cx"); return c[k]; } });
-  view.choose(true, event); over = true; await settle();
+  const event = pressCx(cx); view.choose(true, event.cx); event.over(); await settle();
   expect(asks[1].stdin).toContain("2) Two is the point.");
   expect([withoutJoiners(view.view), view.status, view.uncovered]).toEqual(["# T\n\nTwo is **the point**. [+1](<astrolabe-fold:0>)", null, false]);
   // The words are the doc's: a quote and a copy leave our bold out.

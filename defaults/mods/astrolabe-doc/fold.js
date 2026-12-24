@@ -251,7 +251,7 @@ function choose(body, ends, kept) {
   });
   text = text.trimStart();
   const blocks = blocksOf(text);
-  return blocks.length === 1 && blocks[0].kind === "text" && !blocks[0].lead && !OPENS.test(text) ? text : null;
+  return blocks.length === 1 && blocks[0].kind === "text" && !blocks[0].lead && !(kept[0] && OPENS.test(text)) ? text : null;
 }
 
 // The doc at `level` (2 to 4), with the blocks whose keys are in `opened` whole. Gives the text to
@@ -325,7 +325,7 @@ export function fold(markdown, level, opened = new Set(), picks = null, depth = 
             : quote(first, 3, key, true);
           const more = countWords(body) - countWords(drawn);
           const less = section.length > 1 || withoutFolds(drawn) !== first?.lines.join("\n");
-          if (first) put(first, drawn, said ? said.upto : picks && first.kind === "quote" ? 0 : undefined);
+          if (first) put(first, drawn, said ? said.upto : picks && first.kind === "quote" && withoutFolds(drawn) !== first.lines.join("\n") ? 0 : undefined);
           if (less) {
             const rest = cut(key, more > 0 ? `+${more} word${more === 1 ? "" : "s"}` : "more");
             if (first?.kind === "text") text += ` ${rest}`; else put(first ?? section[0], rest);

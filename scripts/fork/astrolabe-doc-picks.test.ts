@@ -48,6 +48,8 @@ test("a pick never turns the doc's words into other markup", () => {
   expect(drawn("**Do not delete.** Middle one. Last one.", "1: 1 3", 2)).toBe("**Do not delete.** Last one.");
   expect(drawn("**不要删除。** 中间。最后。", "1: 1 3", 2)).toBe("**不要删除。** 最后。");
   expect(drawn("磁盘more已满。 二。", "1: 1 | 磁盘 | 已满")).toBe("**\u2060磁盘\u2060**more已满。");
+  // A paragraph's own opening tag is no reason to drop a pick.
+  expect(drawn("<kbd>Ctrl</kbd> stops it. Middle one. The disk is full.", "1: 1 3", 2)).toBe("<kbd>Ctrl</kbd> stops it. The disk is full.");
   // A nested item isn't lifted out of its list.
   expect(drawn("## H\n\n- a top item\n    - The point. More.", "2*: 1", 4)).toBe("## H\n\n- a top item");
   // Nothing goes bold inside an address, a link, code or other emphasis.
