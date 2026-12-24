@@ -93,7 +93,7 @@ impl SessionView {
 
         let mut container = div().w_full().flex().flex_col().gap(px(4.));
         if let Some(look) = &self.text_look {
-            container = look.frame(container);
+            container = look.frame(container).gap(TextLook::block_gap(&style, px(4.)));
         }
         for chunk in &chunks.completed {
             let state = cached_markdown_entity(

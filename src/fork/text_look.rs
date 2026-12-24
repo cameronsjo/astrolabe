@@ -6,7 +6,7 @@
 //! itself, with nothing here to know about styles. Colors are theme names, so
 //! the look keeps up with the theme.
 
-use gpui::{App, Div, Hsla, SharedString, Styled, relative};
+use gpui::{App, Div, Hsla, Pixels, SharedString, Styled, relative};
 use gpui_base::TextViewStyle;
 use herdr_shell::fork_text_style::{PartValue, text_view_style};
 use serde_json::Value;
@@ -75,6 +75,13 @@ impl TextLook {
         });
         text_view_style(calls, cx)
     }
+
+    /// The space between two blocks of a message, `standard` when nothing is
+    /// chosen. Chat draws each block as its own text, so the look's paragraph
+    /// gap never applies between them; this changes by the same share.
+    pub fn block_gap(style: &TextViewStyle, standard: Pixels) -> Pixels {
+        standard * (style.paragraph_gap().0 / TextViewStyle::default().paragraph_gap().0)
+    }
 }
 
 /// A theme color. `tint` marks headings and bullets: a theme that keeps its
@@ -89,6 +96,7 @@ fn color(name: &str) -> Option<Hsla> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::px;
     use serde_json::json;
 
     #[test]
@@ -121,6 +129,9 @@ mod tests {
             assert!(color("tint").is_some());
             assert_eq!(style.list_style().text.color, None);
             assert!(style.code_block().text.font_size.is_some());
+            assert_eq!(TextLook::block_gap(&style, px(4.)), px(4.));
+            let loose = TextLook::parse(&json!({"size": 26, "parts": [["paragraph", "gap", 1.5]]})).unwrap();
+            assert_eq!(TextLook::block_gap(&loose.style(cx), px(4.)), px(8.));
         });
     }
 }
