@@ -163,7 +163,8 @@ pub fn window_of(steps: &[StepAt], room: usize) -> std::ops::Range<usize> {
     if steps.len() <= room {
         return 0..steps.len();
     }
-    let now = steps.iter().position(|s| *s != StepAt::Done).unwrap_or(steps.len());
+    let find = |on: fn(&StepAt) -> bool| steps.iter().position(on);
+    let now = find(|s| *s == StepAt::Now).or_else(|| find(|s| *s != StepAt::Done)).unwrap_or(steps.len());
     // The one going on sits second from the end, so what comes next still shows.
     let end = (now + 2).clamp(room, steps.len());
     end - room..end
@@ -275,6 +276,7 @@ mod tests {
         assert_eq!(window_of(&plan(5, 9), 5), 2..7);
         assert_eq!(window_of(&plan(8, 9), 5), 4..9);
         assert_eq!(window_of(&plan(9, 9), 5), 4..9);
+        assert_eq!(window_of(&[Todo, Done, Done, Done, Now, Todo], 2), 4..6);
         assert_eq!(window_of(&[], 5), 0..0);
     }
 

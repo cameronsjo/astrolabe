@@ -448,7 +448,9 @@ impl SessionView {
                     }
                 }))
                 .child(if track {
-                    div().flex_1().min_w(px(200.)).child(Textarea::new(&self.composer)).into_any_element()
+                    // Little text shares the line with the words; more of it takes the width.
+                    let room = if self.store.composer_draft.chars().count() > 20 { 340. } else { 150. };
+                    div().flex_1().min_w(px(room)).child(Textarea::new(&self.composer)).into_any_element()
                 } else {
                     Textarea::new(&self.composer).into_any_element()
                 })

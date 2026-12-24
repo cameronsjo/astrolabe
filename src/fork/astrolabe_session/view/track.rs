@@ -133,7 +133,7 @@ impl SessionView {
     /// The plan as the header's line of steps, as many as the pane has room to name.
     pub(super) fn render_header_steps(&self, look: Look) -> Option<gpui::Div> {
         let todos = &self.store.plan.todos;
-        let room = header_room(self.header_width);
+        let room = header_room(self.header_width.unwrap_or(0.));
         if todos.is_empty() || room < 2 {
             return None;
         }
@@ -150,12 +150,12 @@ impl SessionView {
         gpui::canvas(
             move |bounds, window, _| {
                 let width = f32::from(bounds.size.width);
-                if header_room(width) == header_room(drawn) && drawn > 0. {
+                if drawn.is_some_and(|drawn| header_room(drawn) == header_room(width)) {
                     return;
                 }
                 window.on_next_frame(move |_, cx| {
                     let _ = view.update(cx, |this, cx| {
-                        this.header_width = width;
+                        this.header_width = Some(width);
                         cx.notify();
                     });
                 });
@@ -169,7 +169,8 @@ impl SessionView {
 
 /// The start of a step's words: enough for any line it is cut to.
 fn short(text: &str) -> String {
-    vis(&text.chars().take(80).collect::<String>())
+    let start: String = text.chars().take(80).collect();
+    vis(&if start.len() < text.len() { start + "…" } else { start })
 }
 
 /// How many steps a pane `width` wide can name; none before it has been measured.

@@ -64,6 +64,8 @@ mod track;
 
 /// 16 ms frame-coalescing interval for draining background socket events.
 const FRAME_COALESCE_MS: u64 = 16;
+/// What the empty composer says; the look has a shorter one.
+const HINT: &str = "Message agent… (Enter sends, Shift+Enter newline, Esc interrupts)";
 
 /// Shared syntect code-block highlighter reused across every `TextView` render
 /// so `CodeBlock`'s internal highlight cache hits via `Arc::ptr_eq`.
@@ -78,7 +80,7 @@ pub struct SessionView {
     focus_handle: FocusHandle,
     list_state: ListState,
     /// The header's width when it last drew, for how many steps it names.
-    header_width: f32,
+    header_width: Option<f32>,
     rendered_row_count: usize,
     /// New rows and opened steps, for their fade-in.
     motion: motion::ChatMotion,
@@ -150,7 +152,7 @@ impl SessionView {
             TextareaState::new(window, cx)
                 .soft_wrap(true)
                 .auto_grow(1, 6)
-                .placeholder("Message agent… (Enter sends, Shift+Enter newline, Esc interrupts)")
+                .placeholder(HINT)
         });
 
         let sub = cx.subscribe_in(&composer, window, |this, input, ev: &InputEvent, window, cx| {
@@ -201,7 +203,7 @@ impl SessionView {
             client,
             focus_handle,
             list_state,
-            header_width: 0.,
+            header_width: None,
             rendered_row_count: 0,
             motion: motion::ChatMotion::default(),
             composer,
@@ -623,7 +625,12 @@ impl Render for SessionView {
         let bg = crate::settings::color("background");
         let fg = crate::settings::color("foreground");
         let space = crate::fork::look::space_of(self.window_handle.window_id(), &self.store.session_id);
-        self.look = crate::fork::look::look(space.as_deref());
+        let look = crate::fork::look::look(space.as_deref());
+        if look.is_some() != self.look.is_some() {
+            let hint = if look.is_some() { "Message the agent" } else { HINT };
+            self.composer.update(cx, |input, cx| input.set_placeholder_value(hint, cx));
+        }
+        self.look = look;
         // Under the look the accent is the needs-you gold, so a plain action is filled with the text color.
         let (jump, jump_ink) = if self.look.is_some() { ("solid", "solid_foreground") } else { ("accent", "background") };
         let (jump, jump_ink) = (crate::settings::color(jump), crate::settings::color(jump_ink));
