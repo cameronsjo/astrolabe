@@ -498,6 +498,15 @@ step auto-sort auto-sort.preview
 # under the Review button (astrolabe-toast's quiet card, 2026-12-17).
 step toast-long-name tab.new "{\"name\":\"Studio v2 done-check\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"pi\",\"@blocked:kind=permission\",\"done check\"]}"
 
+# FORK(astrolabe-theme): the second theme pair, dark then light, on the same busy window.
+step astrolabe-dark app.theme '{"name":"astrolabe-dark"}'
+setup app.theme '{"name":"astrolabe-light"}'
+appearance light
+step astrolabe-light
+appearance dark
+setup app.theme '{"name":"artificer-dark"}'
+setup app.theme '{"name":"artificer-light"}'
+
 app ls >"$out/ls.json" 2>&1 || true
 # Last: on the main layout (no Asks panel) the Needs you pane lists the review items as cards.
 setup layout.switch '{"name":"main"}'
