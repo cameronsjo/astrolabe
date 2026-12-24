@@ -283,7 +283,7 @@ setup tab.close
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/attention.md\"}}"
 sleep "$settle"
 step doc-zoom-points - click 923 97
-step doc-zoom-outline - click 980 97
+step doc-zoom-outline - key 4                                                  # the level's click left the keys on the text
 setup tab.close
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/tiers.md\"}}"
 sleep "$settle"

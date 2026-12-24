@@ -237,6 +237,12 @@ test("zoom levels fold Read alone, open a paragraph from its link, and keep the 
   expect([view.view, view.jump.align, view.jump.offset]).toEqual([view.text, "top", view.text.indexOf("Three")]);
   view.jump = null; view.top = { offset: 0, at_top: true, at_end: false }; view.zoom(4, cx);
   expect(view.jump).toBeNull();
+  // Keys 1 to 4 pick a level; a chord or another key is left for others.
+  const press = (key: string, modifiers = {}) => { let took = false; view.key({ key, modifiers }, { ...cx, stop_propagation() { took = true; } }); return [view.level, took]; };
+  expect([press("2"), press("5"), press("1", { platform: true }), press("3")]).toEqual([[2, true], [2, false], [2, false], [3, true]]);
+  // Fingers together show less, apart show more, one level a step; past the ends nothing happens.
+  const pinch = (...deltas: number[]) => { deltas.forEach((delta, i) => view.pinch({ delta, touch_phase: i ? "moved" : "started" }, cx)); return view.level; };
+  expect([pinch(-0.1, -0.1), pinch(-0.1, -0.1), pinch(-0.2, -0.1), pinch(-0.3), pinch(0.3, 0.3, 0.3, 0.3)]).toEqual([3, 3, 4, 4, 1]);
   // A review item is answered as raised: never folded.
   view.review = { holds: () => true };
   expect(view.folds()).toBe(false);
