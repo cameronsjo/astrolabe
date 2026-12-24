@@ -7,8 +7,8 @@ import { Background, PathBuilder, div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { TEXT, RADIUS, brighten, dim, dimMore, lift, sink } from "./tokens.js";
 import { HEADLINE, look, spaceHue, star, statusMark, stepLine } from "./parts.js";
-import { mix } from "./firstopen.js";
-import { BRIGHT, STARS, angleOf, arcs, headline, polar, quarters, split } from "./dial.js";
+import { BRIGHT, STARS, angleOf, arcs, headline, split } from "./dial.js";
+import { mix, polar, strokes } from "./draw.js";
 
 // What a waiting agent wants, from home.js whyWord.
 const ASKS = { Approval: "Asks to go ahead", Question: "Has a question", Input: "Needs your input", Network: "Asks for the network", Error: "Hit an error", Chat: "Waiting in its chat" };
@@ -18,11 +18,7 @@ const RECT = () => PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").
 // The ground: a low hill across the foot.
 const HILL = () => PathBuilder.fill().move_to("0%", "46%").cubic_bezier_to("64%", "26%", "22%", "0%", "44%", "58%").cubic_bezier_to("100%", "30%", "76%", "8%", "90%", "8%").line_to("100%", "100%").line_to("0%", "100%").close().build();
 
-const sweep = (path, cx, cy, r, a0, a1) => quarters(a0, a1).reduce((p, deg) => p.arc_to(r, r, 0, false, true, ...polar(cx, cy, r, deg)), path);
-const arc = (cx, cy, r, a0, a1, width) => sweep(PathBuilder.stroke(width).move_to(...polar(cx, cy, r, a0)), cx, cy, r, a0, a1).build();
-const disc = (cx, cy, r) => sweep(PathBuilder.fill().move_to(...polar(cx, cy, r, 0)), cx, cy, r, 0, 360).close().build();
-// A four-point star turned to `deg`.
-const point4 = (cx, cy, r, deg) => PathBuilder.fill().add_polygon(Array.from({ length: 8 }, (_v, i) => polar(cx, cy, i % 2 ? r * 0.28 : r, deg + i * 45)), true).build();
+const { arc, disc, point4 } = strokes(PathBuilder);
 
 // Behind everything: the sky from its top color to its low one, the stars, the hill.
 function sky(t, own) {

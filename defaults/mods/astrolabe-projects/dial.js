@@ -73,19 +73,6 @@ export function angleOf(ms) {
   return (d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600 - 12) * 15;
 }
 
-// The point `r` from (cx, cy) at `deg`.
-export function polar(cx, cy, r, deg) {
-  const a = ((deg - 90) * Math.PI) / 180;
-  return [cx + r * Math.cos(a), cy + r * Math.sin(a)];
-}
-
-// Where each step of an arc from `a0` to `a1` ends, a quarter circle at most: a half circle drawn as
-// one arc can round off into a flatter one, and a whole one can come out empty. Once round is the most.
-export function quarters(a0, a1) {
-  const span = Math.min(360, a1 - a0), n = Math.max(1, Math.ceil(span / 90));
-  return Array.from({ length: n }, (_v, i) => a0 + (span * (i + 1)) / n);
-}
-
 // The arcs to draw: the agents that moved last, each on its own track from the rim in, those of one
 // project beside each other. → [{ track, s, held, over, a0, a1 }], `over` for a finished run.
 export function arcs(all, now) {

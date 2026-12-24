@@ -14,6 +14,8 @@ import {
   DASH, LEDGER_KEY, LINE_KEY, PACE_WARN, WINDOW_MS, advance, clock, contextOf, dailyLine, money, pace, paceStep, percent,
   runsOutAt, sameLedger, sessionToday, spentToday, spentYesterday,
 } from "./cost.js";
+import { costLook } from "./costlook.js";
+import { look } from "./parts.js";
 import { TEXT, RADIUS } from "./tokens.js";
 
 export const PANE_NAME = "Cost and limits";
@@ -53,6 +55,7 @@ export function sessions(agentList, terminalList, ledger, now) {
       return {
         address: a.address,
         pane: a.pane ?? null,
+        space: a.space ?? null,
         name: a.pane_name || t?.name || a.tab_name || a.program?.name || a.address,
         harness: a.program?.name ?? DASH,
         context: contextOf(t),
@@ -155,6 +158,13 @@ export default class Cost extends View {
     const rows = sessions(agents(), all, ledger, now);
     const fullest = rows.filter((r) => r.context !== null).sort((a, b) => b.context - a.context)[0] ?? null;
     const yesterday = spentYesterday(ledger, now);
+
+    if (look(t)) {
+      // Fullest context first: that is the agent to look at.
+      const sorted = [...rows].sort((a, b) => (b.context ?? -1) - (a.context ?? -1));
+      return div().size_full().on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
+        .child(costLook(t, { width: this.width ?? 720, now, limit, rows: sorted, spend, yesterday, line, input: Input.new(this.line).h(22).bg(t.background).text_color(t.foreground), colors: shared("space.colors"), go: (pane) => run("pane.focus", { pane }) }));
+    }
 
     const warn = (pct) => (pct !== null && pct >= PACE_WARN ? t.blocked : t.accent);
     const track = (id, pct, color, h = 10) => div().id(id).w_full().h(h).rounded(h / 2).bg(t.raised)

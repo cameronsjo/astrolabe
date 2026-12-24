@@ -5,6 +5,7 @@ import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as P from "../../defaults/mods/astrolabe-projects/projects.js";
 import * as F from "../../defaults/mods/astrolabe-projects/firstopen.js";
+import { mix } from "../../defaults/mods/astrolabe-projects/draw.js";
 import * as H from "../../defaults/mods/astrolabe-projects/home.js";
 import * as C from "../../defaults/mods/astrolabe-projects/cost.js";
 import { inlineTokens } from "./astrolabe-tokens-inline.ts";
@@ -1642,8 +1643,8 @@ test("projects: clip starts the project's agent with the saved page, once, from 
 });
 
 test("home: the sky eases from night (dusk on a light sheet) into the sheet with no edge", () => {
-  expect(F.mix("#000000", "#ffffff", 0.5)).toBe("#808080");
-  expect(F.mix("#bad", "#ffffff", 0.5)).toBe("#ffffff");
+  expect(mix("#000000", "#ffffff", 0.5)).toBe("#808080");
+  expect(mix("#bad", "#ffffff", 0.5)).toBe("#ffffff");
   const dark = F.skySteps("#292c33");
   // Steps cover the band top to bottom, each starting where the last one ended.
   expect(dark.map(([at, h]) => [at, h])).toEqual([[0, 30], [30, 30], [60, 22], [82, 18]]);
