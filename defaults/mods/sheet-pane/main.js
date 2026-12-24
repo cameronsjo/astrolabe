@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home } from "herdr";
-// FORK(browser, move, astrolabe-net, astrolabe-still, astrolabe-head, astrolabe-session): the browser bar, the move button, the network pill, the working mark, the session name, no hover buttons on the astrolabe layout, and the session flip button (next line; fork.js); above, not on the line, so upstream tests that strip import lines still match.
+// FORK(browser, move, astrolabe-net, astrolabe-steps, astrolabe-still, astrolabe-head, astrolabe-session): the browser bar, the move button, the network pill, the step line, the working mark, the session name, no hover buttons on the astrolabe layout, and the session flip button (next line; fork.js); above, not on the line, so upstream tests that strip import lines still match.
 import { browserBar, browserHead, moveButton, netPill, workingMark, sessionName, hoverButtons, flipButton, lookDraws, headMark, headSteps } from "./fork.js";
 // FORK(astrolabe-cost): the context chip past 80% (next line; context.js).
 import { contextBadge } from "./context.js";

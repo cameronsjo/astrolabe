@@ -5806,6 +5806,9 @@ test("sheet-pane: the look's header fills Needs you, words the Chat link and col
   for (const [t, p] of [[plain, pane("working")], [theme, pane("working", { terminal: "t2" })], [theme, pane("working", { terminal: null })], [theme, pane("working", { program_background: "#000000" })]] as const) {
     expect(headSteps(t, p)).toEqual([]);
   }
+  // Another layout has no sidebar to keep the list fresh.
+  const main = await loadSheetPaneFork({}, { spaces: () => [], shared: () => steps });
+  expect(main.headSteps(theme, pane("working"))).toEqual([]);
   // Upstream's own marks draw for any other theme, and on a program's own background.
   for (const [t, p] of [[plain, pane("blocked")], [theme, pane("blocked", { program_background: "#000000" })]] as const) {
     expect([lookDraws(t, p), headMark(t, p)]).toEqual([false, []]);

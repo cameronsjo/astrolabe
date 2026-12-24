@@ -94,7 +94,7 @@ export function stepLine(t, steps, { hue = null, waiting = false, words = false 
   const own = look(t);
   if (!own || !Array.isArray(steps) || steps.length < 2) return null;
   const quiet = t.dim;
-  const color = hue ?? quiet;
+  const color = hue ?? t.muted ?? quiet;
   const done = steps.filter((s) => s.state === "done").length;
   // Steps can finish out of order: the line is how many are done, not which.
   const now = steps.find((s) => s.state === "now") ?? steps.find((s) => s.state === "todo") ?? null;

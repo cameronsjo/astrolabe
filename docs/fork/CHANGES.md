@@ -342,8 +342,9 @@ The session chat (polish pass, item 8, chat part): before its first row the Chat
 
 ### Step lines (`FORK(astrolabe-steps)`)
 
-With those colors, an agent that planned its work shows a step line: small dots in its sidebar row, and in its pane header a line with the name of the step it is on. `astrolabe-agents/steps.js` reads the list Claude Code keeps at `<config>/tasks/<session>/<n>.json`, found through the terminal's `transcript_path` label, every 4 s for agents that are working or waiting and once for the rest, and shares it as `astrolabe.steps`. `sheet-pane` reads that through one marked seam in `main.js`. `parts.js` `stepLine` draws both. It only reads; with any other theme nothing is read or drawn.
+With those colors, an agent that planned its work shows a step line: small dots in its sidebar row, and in its pane header a line with the name of the step it is on. `astrolabe-agents/steps.js` reads the list Claude Code keeps at `<config>/tasks/<session>/<n>.json`, found through the terminal's `transcript_path` label, every 4 s for agents that are working or waiting and twice after any other status change, and shares it as `astrolabe.steps`. `sheet-pane` reads that through one marked seam in `main.js`. `parts.js` `stepLine` draws both. It only reads; with any other theme nothing is read or drawn.
 
+- The header's line shows only on the Astrolabe layout, whose sidebar keeps the list fresh.
 - No line: an agent on another machine, another program's agent, a list of fewer than two steps, or a session started with `CLAUDE_CODE_TASK_LIST_ID`.
 - Claude Code gives newer models no task list unless `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` is set where it starts ([docs](https://code.claude.com/docs/en/tools-reference#task-tool-availability)), so their agents have no line without it. The app doesn't set it.
 - A row that says why it waits ("Approval") leaves the line out in a sidebar under 320 px, so its name keeps the room.

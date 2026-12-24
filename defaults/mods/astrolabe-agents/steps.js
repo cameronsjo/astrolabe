@@ -13,7 +13,8 @@ export const STEPS_EVERY_MS = 4000;
 const MAX_STEPS = 60;
 const NAME_CHARS = 120;
 const STATES = { pending: "todo", in_progress: "now", completed: "done" };
-const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+// Characters that draw nothing or turn the text around, as in fork.js DROP.
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}]/gu;
 
 // The folder a transcript's session keeps its tasks in, or null. The label is any process's text:
 // only an absolute path that ends `projects/<folder>/<session id>.jsonl` and never climbs counts.
@@ -31,7 +32,7 @@ export function parseStep(text) {
   try { task = JSON.parse(text); } catch { return null; }
   const state = Object.hasOwn(STATES, task?.status) ? STATES[task.status] : null;
   if (!state || typeof task.subject !== "string" || task.metadata?._internal) return null;
-  const name = task.subject.replace(UNSAFE, " ").replace(/\s+/g, " ").trim().slice(0, NAME_CHARS);
+  const name = Array.from(task.subject.replace(UNSAFE, " ").replace(/\s+/g, " ").trim()).slice(0, NAME_CHARS).join("");
   return name ? { name, state } : null;
 }
 
@@ -47,24 +48,27 @@ export async function readSteps(dir, io = fs) {
   return { steps: texts.map(parseStep).filter(Boolean), whole };
 }
 
-// Reads the lists of the agents that may have changed: one that is working or waiting, one whose
-// status moved since its last read, and one never read. `had` is the last answer, `seen` (a Map this
-// keeps) the status each was read at. Resolves with the new answer, or null when nothing changed.
+// Reads the lists of the Claude Code agents that may have changed: one that is working or waiting,
+// and one whose status moved, twice, so a file written just after the move still counts. `had` is the
+// last answer, `seen` (a Map this keeps) what each was last read at. Resolves with the new answer, or
+// null when nothing changed.
 export async function pollSteps(agents, terminals, had, seen, io = fs) {
   const labels = new Map(terminals.map((x) => [x?.address, x?.labels?.transcript_path]));
   const next = {};
   await Promise.all(agents.map(async (a) => {
-    const dir = a.address.includes("/") ? null : tasksDir(labels.get(a.address));
+    // The label outlives the program that set it, so another program there has no steps.
+    const dir = a.app !== "claude-code" || a.address.includes("/") ? null : tasksDir(labels.get(a.address));
     if (!dir) return;
     const mark = `${a.status} ${dir}`;
     const old = had?.[a.address];
-    if (a.status !== "working" && a.status !== "blocked" && seen.get(a.address) === mark) {
+    if (a.status !== "working" && a.status !== "blocked" && seen.get(a.address)?.mark === mark && seen.get(a.address).reads >= 2) {
       if (old) next[a.address] = old;
       return;
     }
     const { steps, whole } = await readSteps(dir, io);
-    if (whole) seen.set(a.address, mark);
-    const list = whole ? steps : old ?? [];
+    const last = seen.get(a.address);
+    seen.set(a.address, { mark, reads: last?.mark === mark ? last.reads + 1 : 1 });
+    const list = whole ? steps : old ?? steps;
     if (list.length) next[a.address] = list;
   }));
   for (const address of seen.keys()) if (!agents.some((a) => a.address === address)) seen.delete(address);
