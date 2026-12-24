@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as D from "../../defaults/mods/astrolabe-projects/dial.js";
-import { mix } from "../../defaults/mods/astrolabe-projects/firstopen.js";
+import { mix, polar, quarters, strokes } from "../../defaults/mods/astrolabe-projects/draw.js";
 
 const mods = new URL("../../defaults/mods/", import.meta.url);
 const at = (h: number, m = 0, s = 0) => new Date(2026, 11, 23, h, m, s).getTime();
@@ -40,7 +40,7 @@ test("dial: a new day starts at midnight, and odd shared state is dropped", () =
 
 test("dial: noon is on top, midnight at the foot, one track per agent and one project's side by side", () => {
   expect([D.angleOf(at(12)), D.angleOf(at(18)), D.angleOf(at(6)), D.angleOf(at(0))]).toEqual([0, 90, -90, -180]);
-  expect(D.polar(100, 100, 50, 0).map(Math.round)).toEqual([100, 50]);
+  expect(polar(100, 100, 50, 0).map(Math.round)).toEqual([100, 50]);
   const run = (a: string, s: string, from: number, to: number | null, held = false) => ({ a, s, held, from, to });
   const out = D.arcs([run("a", "s1", at(9), at(10)), run("b", "s2", at(11), null), run("c", "s1", at(12), null, true)], at(15));
   expect(out.map((x: any) => [x.track, x.over, x.held, x.a0, x.a1])).toEqual([[0, true, false, -45, -30], [2, false, false, -15, 45], [1, false, true, 0, 45]]);
@@ -50,12 +50,18 @@ test("dial: noon is on top, midnight at the foot, one track per agent and one pr
   expect(many.every((x: any) => x.a1 >= D.angleOf(at(9, 9)))).toBe(true);
 });
 
+test("draw: the Usage pane's copy is the same bytes", async () => {
+  const [ours, theirs] = await Promise.all(["astrolabe-projects", "astrolabe-cost"].map((m) => readFile(new URL(`${m}/draw.js`, mods), "utf8")));
+  expect(theirs).toBe(ours);
+  expect(ours).not.toMatch(/\bimport\b/);
+});
+
 test("dial: an arc is drawn a quarter circle at a time at most", () => {
-  expect(D.quarters(0, 360)).toEqual([90, 180, 270, 360]);
-  expect(D.quarters(0, 180)).toEqual([90, 180]);
-  expect(D.quarters(-45, -30)).toEqual([-30]);
-  expect(D.quarters(10, 10)).toEqual([10]);
-  expect(D.quarters(0, 1e12)).toEqual([90, 180, 270, 360]); // a run that says it ends years from now
+  expect(quarters(0, 360)).toEqual([90, 180, 270, 360]);
+  expect(quarters(0, 180)).toEqual([90, 180]);
+  expect(quarters(-45, -30)).toEqual([-30]);
+  expect(quarters(10, 10)).toEqual([10]);
+  expect(quarters(0, 1e12)).toEqual([90, 180, 270, 360]); // a run that says it ends years from now
 });
 
 test("dial: the headline and how the view splits its room", () => {
@@ -80,8 +86,8 @@ const { el, path } = kit();
 const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
 const read = (f: string) => readFile(new URL(`astrolabe-projects/${f}`, mods), "utf8");
 const source = strip(await read("tokens.js")) + strip(await read("parts.js")).replace(/const (star|mix) = /g, "var $1 = ") + strip(await read("homelook.js"));
-const { homeLook } = new Function("div", "h_flex", "v_flex", "image", "svg", "shared", "PathBuilder", "Background", "mix", ...Object.keys(D), `${source}\nreturn { homeLook };`)(
-  () => el("div"), () => el("div"), () => el("div"), (p: string) => el(p), (p: string) => el(p), () => null, { fill: path, stroke: path }, { linear_gradient: () => "gradient" }, mix, ...Object.values(D));
+const { homeLook } = new Function("div", "h_flex", "v_flex", "image", "svg", "shared", "PathBuilder", "Background", "mix", "polar", "strokes", ...Object.keys(D), `${source}\nreturn { homeLook };`)(
+  () => el("div"), () => el("div"), () => el("div"), (p: string) => el(p), (p: string) => el(p), () => null, { fill: path, stroke: path }, { linear_gradient: () => "gradient" }, mix, polar, strokes, ...Object.values(D));
 (globalThis as any).window = { ...(globalThis as any).window, paint_path: () => el("path") };
 const all = (node: any): any[] => [node, ...node.calls.flatMap((c: any[]) => (c[0] === "child" ? [c[1]] : c[0] === "children" ? c[1] : []).flatMap((x: any) => (x?.calls ? all(x) : [])))];
 const words = (node: any) => all(node).flatMap((n) => n.calls.filter((c: any[]) => c[0] === "child" && typeof c[1] === "string").map((c: any[]) => c[1]));

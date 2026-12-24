@@ -596,6 +596,14 @@ step astrolabe-light-doc                                                        
 setup tab.close
 step astrolabe-light
 appearance dark
+setup app.theme '{"name":"astrolabe-dark"}'
+# Two stand-ins report what a status line does; the background copy reads it every 5 s. 54 % of the window has gone.
+reset=$(($(date +%s) + 8280))
+setup tab.new "{\"name\":\"spend one\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"claude\",\"@working\",\"--labels=context_pct=62,cost_usd=4.10,limit_pct=38,limit_reset=$reset\",\"spend one\"]}"
+setup tab.new "{\"name\":\"spend two\",\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"codex\",\"@working\",\"--labels=context_pct=81,cost_usd=3.60\",\"spend two\"]}"
+sleep 6
+step astrolabe-dark-usage tab.new '{"mod":"astrolabe-cost","props":{"view":"pane"}}'  # FORK(astrolabe-cost): the limit dial
+setup tab.close
 setup app.theme '{"name":"artificer-dark"}'
 setup app.theme '{"name":"artificer-light"}'
 
