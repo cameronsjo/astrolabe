@@ -20,7 +20,7 @@ function el(kind: string): any {
   } });
   return self;
 }
-const { look, projectHue, statusMark } = new Function("div", "svg", `${inlineTokens('import { look, projectHue, statusMark } from "./parts.js";\n')}return { look, projectHue, statusMark };`)(
+const { look, projectHue, statusMark, stepLine } = new Function("div", "svg", `${inlineTokens('import { look, projectHue, statusMark, stepLine } from "./parts.js";\n')}return { look, projectHue, statusMark, stepLine };`)(
   () => el("div"), (path: string) => el(path));
 const flat = (node: any): any[] => [node, ...node.calls.filter((c: any[]) => c[0] === "child").flatMap((c: any[]) => (c[1]?.calls ? flat(c[1]) : [c[1]]))];
 const drawn = (mark: any) => flat(mark.node);
@@ -88,4 +88,52 @@ test("parts: with any other theme the marks are the words, ring and dot they wer
   expect(colorOf(statusMark(t, { status: "working" }, { hue: "#ffffff" }).node)).toBe(t.working);
   expect(statusMark(t, { status: "done" }).node.calls).toContainEqual(["bg", t.done]);
   expect(statusMark(t, { status: "idle" }).node.calls).toContainEqual(["border", 1.5]);
+});
+
+// FORK(astrolabe-steps): the step line.
+const plan = (...states: string[]) => states.map((state, i) => ({ name: `Step ${i + 1}`, state }));
+const all = (line: any) => {
+  const out: any[] = [];
+  const walk = (n: any) => { if (!n?.calls) return; out.push(n); for (const [name, arg] of n.calls) for (const c of name === "child" ? [arg] : name === "children" ? arg : []) walk(c?.node ?? c); };
+  walk(line.node);
+  return out;
+};
+const has = (line: any, name: string, value: unknown) => all(line).filter((n) => n.calls.some((c: any[]) => c[0] === name && c[1] === value)).length;
+
+test("parts: a step line has a dot per step, filled up to the one it is on", async () => {
+  const t = await theme("astrolabe-dark");
+  const line = stepLine(t, plan("done", "done", "now", "todo", "todo"), { hue: t.hue2 });
+  // Two done dots and the filled line; two still to do; the one it is on is a ring.
+  expect([has(line, "bg", t.hue2), has(line, "bg", t.dim + "80"), has(line, "border_color", t.hue2)]).toEqual([3, 2, 1]);
+  expect(line.node.calls).toContainEqual(["tooltip", "2 of 5 steps done · On: Step 3"]);
+  // Evenly along the 40 px line, first dot at its start and last ending at its end; the ring is centered on its step.
+  const lefts = all(line).filter((n) => n.calls.some((c: any[]) => c[0] === "size" && c[1] === 4)).map((n) => n.calls.find((c: any[]) => c[0] === "left")[1]);
+  expect(lefts).toEqual([0, 9, 27, 36]);
+  expect(all(line).find((n) => n.calls.some((c: any[]) => c[0] === "border")).calls).toContainEqual(["left", 17]);
+  // An idle agent's line has no hue, and its done steps still stand out.
+  const idle = stepLine(t, plan("done", "todo", "todo"), {});
+  expect([has(idle, "bg", t.muted), has(idle, "bg", t.dim + "80")]).toEqual([2, 1]);
+  // Finished: every dot filled, no ring. Not started: the ring is on the first.
+  const done = stepLine(t, plan("done", "done"), { hue: t.hue2 });
+  expect([has(done, "bg", t.hue2), has(done, "border_color", t.hue2)]).toEqual([3, 0]);
+  expect(stepLine(t, plan("todo", "todo"), {}).node.calls).toContainEqual(["tooltip", "0 of 2 steps done · Next: Step 1"]);
+  // A long list is a plain line with the ring.
+  const long = stepLine(t, plan(...Array(12).fill("done"), "now", ...Array(12).fill("todo")), { hue: t.hue2 });
+  expect([has(long, "bg", t.hue2), has(long, "bg", t.dim + "80"), has(long, "border_color", t.hue2)]).toEqual([1, 0, 1]);
+});
+
+test("parts: in a header the step it waits on is the star, with the step's name", async () => {
+  const t = await theme("astrolabe-dark");
+  const line = stepLine(t, plan("done", "now", "todo"), { hue: t.hue1, waiting: true, words: true });
+  expect(all(line).some((n) => n.kind.endsWith?.("star.svg"))).toBe(true);
+  expect(has(line, "child", "Step 2")).toBe(1);
+  // No wider than the line (46), its name and the padding, so the folder keeps the rest.
+  expect(line.node.calls).toContainEqual(["max_w", 46 + 16 + 42]);
+  expect(has(stepLine(t, plan("done", "done"), { words: true }), "child", "All done")).toBe(1);
+});
+
+test("parts: no step line without the look, or for fewer than two steps", async () => {
+  expect(stepLine(await theme("artificer-dark"), plan("done", "now"))).toBeNull();
+  const t = await theme("astrolabe-dark");
+  for (const steps of [undefined, null, {}, [], plan("now")]) expect(stepLine(t, steps)).toBeNull();
 });

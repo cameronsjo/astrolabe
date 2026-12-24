@@ -1286,7 +1286,7 @@ fn materialize_text_view(
             }
         });
     }
-    let mut view = crate::fork_text_colors::apply(view); // FORK(textview-colors)
+    let mut view = crate::fork_text_colors::apply(view, cx); // FORK(textview-colors)
     Styled::style(&mut view).refine(&refinement);
     text_view::with_policy(view, spec.policy).into_any_element()
 }
@@ -3841,6 +3841,7 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         "disabled" => behavior.disabled = flag.unwrap_or(true),
         "selectable" => behavior.selectable = Some(flag.unwrap_or(true)),
         "code_color" | "word_color" | "mark_phrases" => {} // FORK(textview-colors): read off the node by src/fork_text_colors.rs
+        "text_part" => {} // FORK(textview-style): read off the node by src/fork_text_style.rs
         "scroll_to_offset" => {} // FORK(textview-scroll): read off the node by src/fork_text_scroll.rs
         "highlight_range" => match (args.first(), args.get(1), args.get(2)) {
             (Some(Bridged::Number(start)), Some(Bridged::Number(end)), Some(color))
