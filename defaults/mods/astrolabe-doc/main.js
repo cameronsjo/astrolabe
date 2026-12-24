@@ -1742,7 +1742,7 @@ export default class Doc extends View {
         .children(props.map((p, i) => h_flex().id(`doc-prop-${i}`).gap(4).px(9).py(2).rounded(RADIUS.pill).bg(t.surface)
           .child(div().text_color(t.dim).child(p.key)).child(div().text_color(t.foreground).font_medium().child(p.value))))))
       .child(div().id("doc-body").flex_1().min_h(0).text_size(look.size)
-        .when(Boolean(family), (el) => el.font_family(family)).when(Boolean(line), (el) => el.line_height(line)).child(view))
+        .when(Boolean(family), (el) => el.font_family(family)).when(Boolean(line), (el) => el.line_height(`${line * 100}%`)).child(view))
       .when(Boolean(this.folded), (el) => el.child(this.foldLine(t)));
     return this.capped(column);
   }

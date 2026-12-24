@@ -221,7 +221,7 @@ fn the_doc_pane_styles_reach_the_text(cx: &mut TestAppContext) {
     assert!(!subtree(&start, "doc-body")[0].contains("font_family") && !start.contains("Str(\"heading"), "{start}");
     let book = doc(cx, "t2", "setShared('astrolabe.doc.look', { size: 16, font: 'Serif', line: 'Loose', table: 'Lines' });");
     let body = subtree(&book, "doc-body")[0];
-    for want in ["text_size[Number(16.0)]", "font_family[Str(\"Georgia\")]", "line_height[Number(1.85)]"] {
+    for want in ["text_size[Number(16.0)]", "font_family[Str(\"Georgia\")]", "line_height[Str(\"185%\")]"] {
         assert!(body.contains(want), "missing {want}: {body}");
     }
     assert!(book.contains(":text_part[Str(\"table\"), Str(\"lines\")"), "{book}");
