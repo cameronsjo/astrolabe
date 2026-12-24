@@ -6,6 +6,16 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Fixed
 
+- The relay installer and `astrolabe-ctl stack` (cameronsjo/herdr-app#466):
+  - An install or rollback killed between its three renames no longer leaves a mixed trio that reads as a dev build forever. A `started` line goes into `~/.local/state/astrolabe/installed` before any file changes (when it can't be written, nothing is changed), and the next install repairs a mix of the two releases. A mix that holds a dev build is still never replaced without `--force-dev`. `stack status` shows `mixed`.
+  - A rename that fails puts every file back, `.prev` included, in an install and in a rollback. A rollback that could not put them back keeps the hold.
+  - `.prev` is only ever one trio: a helper that was not installed drops its older `.prev`, and `stack rollback` refuses `.prev` files the record says came from different installs. A leftover `.next` no longer fails a rollback.
+  - A rolled-back dev or unrecorded build is recorded `build=dev`, so after `stack release-hold` the app still leaves it alone.
+  - The record line and the hold are written under `install.lock`. `stack release-hold` and `scripts/install.sh` now take that lock too, and `install.sh` sets the hold before it swaps.
+  - A repeated `unchanged` line is written once, and `app=` is the version `Herdr --version` prints, not the constant in Info.plist.
+  - `stack status` shows a recorded refusal only for the bundle it refused, and says to remove the file when the refusal was a planted `.next`. An empty or malformed feed version reads `unknown`. A slow `ps` no longer hides a pending restart. A probe ends at its timeout even when something it started holds its output open.
+  - `stack upgrade --dry-run` checks every bundled helper's signature, a planted `.next`, and whether an idle relay can be stopped.
+  - The stack verbs use only the account's own folders. With `ASTROLABE_STATE_DIR` set to another one, those that change something now refuse (exit 1), and `status` and `--dry-run` say so on stderr.
 - A successful `astrolabe-ctl stack rollback` printed `installed: installed the bundled relay`. It now says it rolled back to the previous relay and that installs are held until `astrolabe-ctl stack release-hold`. Exit codes are unchanged.
 
 ### Added

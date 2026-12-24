@@ -11,8 +11,13 @@
 //! Every outcome appends one line to `~/.local/state/astrolabe/installed`:
 //!
 //! ```text
-//! <utc> <outcome> actor=<a> version=<v> rev=<r> built=<unix commit time> relay=<sha> ctl=<sha> hook=<sha> app=<app version> reason=<text>
+//! <utc> <outcome> actor=<a> version=<v> rev=<r> built=<unix commit time> relay=<sha> ctl=<sha> hook=<sha> [build=dev] app=<app version> reason=<text>
 //! ```
+//!
+//! A `started` line goes in before any installed file changes. If the run is then killed, or
+//! its last line cannot be written, the next run reads from it which trio was going in, so an
+//! interrupted release install is repaired and never mistaken for a dev build ([`describe`]).
+//! An `unchanged` line equal to the one before it (but for the time) is not repeated.
 //!
 //! Exit codes: 0 installed or unchanged, 3 deferred, 4 refused (signature), 1 internal error.
 //!
@@ -25,8 +30,10 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime};
 
 use astrolabe_protocol::{OperatorRequest, OperatorResponse};
@@ -36,6 +43,8 @@ use sha2::{Digest, Sha256};
 pub const HELPERS: [&str; 3] = ["astrolabe-relay", "astrolabe-ctl", "astrolabe-hook"];
 /// Each helper's key in a record line.
 const RECORD_KEYS: [&str; 3] = ["relay", "ctl", "hook"];
+/// The `actor=` of `scripts/install.sh`, the dev install.
+const INSTALL_SH: &str = "install.sh";
 /// The team in the Developer ID certificate's subject (OU), as in `scripts/fork/verify-helpers`.
 pub const TEAM: &str = "5H883FMW6H";
 /// The one `codesign` this runs. Never looked up on `PATH`.
@@ -150,9 +159,11 @@ pub struct BundledTrio {
 /// Who put the installed trio there, as far as the record says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provenance {
-    /// A release: the app, `stack upgrade`, `stack rollback`, or the retired `daily-update`.
+    /// A release: the app, `stack upgrade`, a `stack rollback` to one, or the retired
+    /// `daily-update`.
     Release,
-    /// A local build: `scripts/install.sh`, or a trio the record does not describe.
+    /// A local build: `scripts/install.sh`, a rollback to one (`build=dev`), or a trio the
+    /// record does not describe.
     Dev,
 }
 
@@ -312,6 +323,9 @@ pub fn provenance(installed: &Installed) -> Result<Provenance, String> {
     }
     match record.provenance {
         Provenance::Release => Ok(Provenance::Release),
+        Provenance::Dev if record.actor != INSTALL_SH => {
+            Err("a rollback put back a dev or unrecorded build".into())
+        }
         Provenance::Dev => Err(format!("installed by {}", record.actor)),
     }
 }
@@ -405,16 +419,32 @@ fn hash_field(v: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// What a record line says happened to the installed files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineKind {
+    /// They are now the line's trio.
+    Changed,
+    /// The line's trio was about to go in.
+    Started,
+    /// Nothing changed (deferred, refused, unchanged, …).
+    Kept,
+}
+
 /// One record line. `Ok(Some)` for a line that changed what is installed, `Ok(None)` for a
-/// known line that did not (deferred, refused, unchanged, …), `Err` for a line this cannot read.
+/// known line that did not, `Err` for a line this cannot read.
+pub fn parse_record_line(line: &str) -> Result<Option<InstalledRecord>, String> {
+    parse_line(line).map(|(kind, r)| (kind == LineKind::Changed).then_some(r))
+}
+
+/// One record line of any kind, with the trio it names.
 ///
 /// Three shapes are read:
-/// - this installer's: `<utc> <outcome> actor=<a> version=<v> rev=<r> [built=<unix>] … reason=<text>`;
+/// - this installer's: `<utc> <outcome> actor=<a> version=<v> rev=<r> [built=<unix>] … [build=dev] … reason=<text>`;
 /// - the retired `daily-update`'s, still on existing Macs: `<utc> release rev=<sha> astrolabe-relay=<sha> astrolabe-ctl=<sha> astrolabe-hook=<sha>`
 ///   (a release install, version unknown);
 /// - the old `scripts/install.sh`'s: `<utc> install|rollback rev=<sha> astrolabe-relay=<sha> astrolabe-ctl=<sha> [launchd=1 plist=<sha>]`
 ///   (a dev build).
-pub fn parse_record_line(line: &str) -> Result<Option<InstalledRecord>, String> {
+fn parse_line(line: &str) -> Result<(LineKind, InstalledRecord), String> {
     let line = line.trim_end();
     // The reason is free text and goes last; split it off before reading key=value fields.
     let (head, _reason) = match line.find(" reason=") {
@@ -437,14 +467,15 @@ pub fn parse_record_line(line: &str) -> Result<Option<InstalledRecord>, String> 
     let get = |k: &str| fields.iter().find(|(key, _)| *key == k).map(|(_, v)| *v);
 
     if let Some(actor) = get("actor") {
-        let provenance = if actor == "install.sh" {
+        let provenance = if actor == INSTALL_SH || get("build") == Some("dev") {
             Provenance::Dev
         } else {
             Provenance::Release
         };
-        let changed = match outcome {
-            "installed" | "rollback" => true,
-            "unchanged" | "deferred" | "refused" | "error" | "release-hold" => false,
+        let kind = match outcome {
+            "installed" | "rollback" => LineKind::Changed,
+            "started" => LineKind::Started,
+            "unchanged" | "deferred" | "refused" | "error" | "release-hold" => LineKind::Kept,
             other => return Err(format!("unknown outcome {other:?}")),
         };
         let version = match get("version").ok_or("no version=")? {
@@ -462,22 +493,20 @@ pub fn parse_record_line(line: &str) -> Result<Option<InstalledRecord>, String> 
         for (i, key) in RECORD_KEYS.iter().enumerate() {
             hashes[i] = hash_field(get(key).ok_or_else(|| format!("no {key}="))?)?;
         }
-        if !changed {
-            return Ok(None);
-        }
-        return Ok(Some(InstalledRecord {
+        let record = InstalledRecord {
             provenance,
             actor: actor.to_string(),
             version,
             rev: rev_field(get("rev")),
             built,
             hashes,
-        }));
+        };
+        return Ok((kind, record));
     }
 
     let (provenance, actor) = match outcome {
         "release" => (Provenance::Release, "daily-update"),
-        "install" | "rollback" => (Provenance::Dev, "install.sh"),
+        "install" | "rollback" => (Provenance::Dev, INSTALL_SH),
         other => return Err(format!("unknown outcome {other:?} in an old-format line")),
     };
     let mut hashes: Trio = Default::default();
@@ -489,14 +518,15 @@ pub fn parse_record_line(line: &str) -> Result<Option<InstalledRecord>, String> 
     if hashes[0].is_none() {
         return Err("an old-format line without astrolabe-relay=".into());
     }
-    Ok(Some(InstalledRecord {
+    let record = InstalledRecord {
         provenance,
         actor: actor.to_string(),
         version: None,
         rev: rev_field(get("rev")),
         built: None,
         hashes,
-    }))
+    };
+    Ok((LineKind::Changed, record))
 }
 
 /// A record's `rev=` when it names a commit (hex); `unknown`, `-` or anything else is none.
@@ -505,21 +535,98 @@ fn rev_field(v: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The last line of `text` that changed what is installed. A line it cannot read is skipped
-/// and named in `log`, never fatal.
-pub fn last_installed(text: &str, log: &mut dyn FnMut(String)) -> Option<InstalledRecord> {
-    let mut last = None;
+/// The last line of `text` that changed what is installed, and the last `started` line after
+/// it, if any. A line it cannot read is skipped and named in `log`, never fatal.
+fn last_lines(
+    text: &str,
+    log: &mut dyn FnMut(String),
+) -> (Option<InstalledRecord>, Option<InstalledRecord>) {
+    let (mut last, mut started) = (None, None);
     for (n, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
-        match parse_record_line(line) {
-            Ok(Some(r)) => last = Some(r),
-            Ok(None) => {}
+        match parse_line(line) {
+            Ok((LineKind::Changed, r)) => (last, started) = (Some(r), None),
+            Ok((LineKind::Started, r)) => started = Some(r),
+            Ok((LineKind::Kept, _)) => {}
             Err(e) => log(format!("install record line {} skipped: {e}", n + 1)),
         }
     }
-    last
+    (last, started)
+}
+
+/// Every hash `record` names is the one in `files`.
+fn matches_record(record: &InstalledRecord, files: &Trio) -> bool {
+    record
+        .hashes
+        .iter()
+        .zip(files)
+        .all(|(r, f)| r.is_none() || r == f)
+}
+
+/// The installed files with the record that describes them, and whether they are a mix an
+/// interrupted run left. `None` when none of the trio is installed.
+///
+/// The record is the last line that changed the files, unless a run started after it:
+/// - all three files are that run's trio: it finished but could not say so, so its line is
+///   the record;
+/// - each file is the old trio's or that run's, and both are releases: a mix. The old line
+///   describes it, so the next install replaces it as it would the old trio.
+///
+/// Anything else keeps the old line, which does not match the files and reads as a dev build.
+pub fn describe(
+    files: &Trio,
+    record_text: &str,
+    log: &mut dyn FnMut(String),
+) -> Option<(Installed, bool)> {
+    if files.iter().all(Option::is_none) {
+        return None;
+    }
+    let (last, started) = last_lines(record_text, log);
+    let with = |record, mixed| {
+        let files = files.clone();
+        Some((Installed { files, record }, mixed))
+    };
+    let Some(started) = started else {
+        return with(last, false);
+    };
+    if last.as_ref().is_some_and(|r| matches_record(r, files)) {
+        return with(last, false);
+    }
+    if &started.hashes == files {
+        return with(Some(started), false);
+    }
+    let old = last.as_ref().map(|r| r.hashes.clone()).unwrap_or_default();
+    let releases = started.provenance == Provenance::Release
+        && last
+            .as_ref()
+            .is_none_or(|r| r.provenance == Provenance::Release);
+    let from_either =
+        (0..HELPERS.len()).all(|i| files[i] == old[i] || files[i] == started.hashes[i]);
+    if !releases || !from_either {
+        return with(last, false);
+    }
+    // With no earlier install there is no older build to order against.
+    let base = last.unwrap_or(InstalledRecord {
+        version: None,
+        built: None,
+        ..started
+    });
+    let hashes = files.clone();
+    with(Some(InstalledRecord { hashes, ..base }), true)
+}
+
+/// The last record line's outcome word, its `reason=` text and the trio it names.
+pub fn last_outcome(record_text: &str) -> Option<(String, String, Trio)> {
+    let line = record_text.lines().rev().find(|l| !l.trim().is_empty())?;
+    let outcome = line.split_whitespace().nth(1)?.to_string();
+    let reason = line
+        .split_once(" reason=")
+        .map(|(_, r)| r.to_string())
+        .unwrap_or_default();
+    let hashes = parse_line(line).map(|(_, r)| r.hashes).unwrap_or_default();
+    Some((outcome, reason, hashes))
 }
 
 /// A record field value: no space or control character can split the line.
@@ -537,33 +644,45 @@ fn field(v: &str) -> String {
     if out.is_empty() { "-".into() } else { out }
 }
 
+/// The trio a record line names.
+#[derive(Debug, Clone, Default)]
+pub struct LineTrio {
+    pub version: Option<Version>,
+    pub rev: Option<String>,
+    /// `0` when unknown.
+    pub built: u64,
+    pub hashes: Trio,
+    /// A dev build that a rollback puts back; written as `build=dev`.
+    pub dev: bool,
+}
+
 /// One record line (no newline).
-#[allow(clippy::too_many_arguments)]
 pub fn record_line(
     stamp: &str,
     outcome: &str,
     actor: Actor,
-    version: Option<Version>,
-    rev: &str,
-    built: u64,
-    hashes: &Trio,
+    trio: &LineTrio,
     app: &str,
     reason: &str,
 ) -> String {
-    let v = version.map_or("unknown".to_string(), |v| v.to_string());
-    let h = |i: usize| hashes[i].clone().unwrap_or_else(|| "-".into());
+    let v = trio
+        .version
+        .map_or("unknown".to_string(), |v| v.to_string());
+    let h = |i: usize| trio.hashes[i].as_deref().unwrap_or("-");
     let reason: String = reason
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     format!(
-        "{stamp} {outcome} actor={} version={} rev={} built={built} relay={} ctl={} hook={} app={} reason={}",
+        "{stamp} {outcome} actor={} version={} rev={} built={} relay={} ctl={} hook={}{} app={} reason={}",
         actor.as_str(),
         field(&v),
-        field(rev),
+        field(trio.rev.as_deref().unwrap_or_default()),
+        trio.built,
         h(0),
         h(1),
         h(2),
+        if trio.dev { " build=dev" } else { "" },
         field(app),
         reason
     )
@@ -765,49 +884,95 @@ impl Verifier for Codesign {
     }
 }
 
+/// Why [`run_bounded`] has no output to give.
+#[derive(Debug)]
+pub enum RunError {
+    /// It could not be started or waited for.
+    Failed(std::io::Error),
+    /// It, or something it started that kept its output open, outlived the timeout.
+    TimedOut,
+}
+
+/// Runs `cmd` in its own process group with stdin closed, and returns its exit status, stdout
+/// and stderr within about `timeout`. The output is read to its end before the child is
+/// reaped, so at the timeout the group id is still the child's and the whole group is killed:
+/// a grandchild holding the output open cannot make this wait longer.
+pub fn run_bounded(
+    cmd: &mut Command,
+    timeout: Duration,
+) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), RunError> {
+    let deadline = Instant::now() + timeout;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(RunError::Failed)?;
+    let stdout = child.stdout.take().map(read_all);
+    let stderr = child.stderr.take().map(read_all);
+    let result = (|| {
+        let read = |rx: Option<Receiver<Vec<u8>>>| match rx {
+            None => Ok(Vec::new()),
+            Some(rx) => rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| RunError::TimedOut),
+        };
+        let (out, err) = (read(stdout)?, read(stderr)?);
+        // Usually it has exited by now; it may also have closed its output and run on.
+        loop {
+            match child.try_wait().map_err(RunError::Failed)? {
+                Some(status) => return Ok((status, out, err)),
+                None if Instant::now() >= deadline => return Err(RunError::TimedOut),
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    })();
+    if result.is_err() {
+        if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+            // SAFETY: kill has no memory preconditions; -pid names the group process_group(0)
+            // made for this child, which is not reaped yet, so the id is still its own.
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+        }
+        let _ = child.wait();
+    }
+    result
+}
+
+/// Reads `from` to its end on a thread. The thread is not joined: it ends when the last holder
+/// of the pipe does.
+fn read_all(mut from: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = from.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
+/// `<prog> --version`'s stdout, with a cleared environment and a timeout.
+fn version_output(prog: &Path) -> Result<String, String> {
+    let mut cmd = Command::new(prog);
+    cmd.arg("--version")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin");
+    let shown = format!("{} --version", prog.display());
+    match run_bounded(&mut cmd, VERSION_TIMEOUT) {
+        Ok((status, out, _)) if status.success() => Ok(String::from_utf8_lossy(&out).into_owned()),
+        Ok((status, ..)) => Err(format!("{shown} exited {status}")),
+        Err(RunError::Failed(e)) => Err(format!("could not run {shown}: {e}")),
+        Err(RunError::TimedOut) => Err(format!(
+            "{shown} did not finish within {}s",
+            VERSION_TIMEOUT.as_secs()
+        )),
+    }
+}
+
 /// Runs `<helpers>/astrolabe-relay --version` (the bundled one, never the installed one) with a
 /// timeout and returns its stdout.
 pub fn bundled_version_output(relay: &Path) -> Result<String, String> {
-    let mut child = Command::new(relay)
-        .arg("--version")
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("could not run {} --version: {e}", relay.display()))?;
-    let deadline = Instant::now() + VERSION_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut out = String::new();
-                if let Some(mut s) = child.stdout.take() {
-                    let _ = s.read_to_string(&mut out);
-                }
-                if !status.success() {
-                    return Err(format!("{} --version exited {status}", relay.display()));
-                }
-                return Ok(out);
-            }
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "{} --version did not exit within {}s",
-                    relay.display(),
-                    VERSION_TIMEOUT.as_secs()
-                ));
-            }
-            Err(e) => {
-                return Err(format!(
-                    "waiting for {} --version failed: {e}",
-                    relay.display()
-                ));
-            }
-        }
-    }
+    version_output(relay)
 }
 
 /// The installer's inputs that tests replace.
@@ -865,16 +1030,43 @@ fn try_flock(file: File) -> std::io::Result<Option<File>> {
     Err(err)
 }
 
-/// Appends one record line. A failure is logged; it never changes the outcome.
-fn append_record(paths: &Paths, line: &str) {
+/// Appends one record line; `false` (and a log line) when it could not be written.
+fn append_record(paths: &Paths, line: &str) -> bool {
     match open_state_file(paths, "installed", true)
         .and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()))
     {
-        Ok(()) => log(&format!("recorded: {line}")),
-        Err(e) => log(&format!(
-            "could not append to {}: {e}; the line was: {line}",
-            paths.record_file().display()
+        Ok(()) => {
+            log(&format!("recorded: {line}"));
+            true
+        }
+        Err(e) => {
+            log(&format!(
+                "could not append to {}: {e}; the line was: {line}",
+                paths.record_file().display()
+            ));
+            false
+        }
+    }
+}
+
+/// Whether `line` says what the record's last line says, but for the time.
+fn repeats_last_line(paths: &Paths, line: &str) -> bool {
+    let after_stamp = |l: &str| l.split_once(' ').map(|(_, rest)| rest.to_string());
+    read_record_text(paths)
+        .ok()
+        .and_then(|t| t.lines().next_back().and_then(after_stamp))
+        .is_some_and(|last| Some(last) == after_stamp(line))
+}
+
+/// Takes `install.lock` without waiting; `Err` is the outcome to report. Whoever changes the
+/// installed files, the record or the hold keeps it until its record line is written.
+fn take_install_lock(paths: &Paths) -> Result<File, Outcome> {
+    match open_state_file(paths, "install.lock", false).and_then(try_flock) {
+        Ok(Some(lock)) => Ok(lock),
+        Ok(None) => Err(Outcome::Deferred(
+            "lock taken: another install is running".into(),
         )),
+        Err(e) => Err(Outcome::Error(format!("could not take install.lock: {e}"))),
     }
 }
 
@@ -919,19 +1111,17 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// `CFBundleShortVersionString` from the app's Info.plist, or `unknown`.
+/// Astrolabe.app's version from its own `Herdr --version`, or `unknown`. Its Info.plist holds
+/// the same number in every build.
 fn app_version(app: &Path) -> String {
-    let Ok(text) = fs::read_to_string(app.join("Contents/Info.plist")) else {
-        return "unknown".into();
-    };
-    let key = "<key>CFBundleShortVersionString</key>";
-    text.find(key)
-        .map(|i| &text[i + key.len()..])
-        .and_then(|rest| {
-            let rest = rest.trim_start();
-            let rest = rest.strip_prefix("<string>")?;
-            rest.find("</string>").map(|j| rest[..j].to_string())
+    version_output(&app.join("Contents/MacOS/Herdr"))
+        .ok()
+        .and_then(|o| {
+            o.trim()
+                .strip_prefix("herdr-app ")
+                .map(|v| v.trim().to_string())
         })
+        .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "unknown".into())
 }
 
@@ -1070,6 +1260,8 @@ pub struct RelayPeek {
     pub state: RelayState,
     /// The relay's pid, from its `status` answer.
     pub pid: Option<u32>,
+    /// Its `status` lists `stop_if_idle`, so an idle one can be stopped.
+    pub can_stop: bool,
 }
 
 /// Whether a relay runs, changing nothing: a `status` request when `operator.sock` answers,
@@ -1084,6 +1276,7 @@ pub fn peek_relay(paths: &Paths) -> RelayPeek {
                 state: RelayState::Running {
                     sessions: session_count(&resp),
                 },
+                can_stop: features(&resp).iter().any(|f| f == STOP_IF_IDLE),
                 pid: resp
                     .data
                     .as_ref()
@@ -1096,6 +1289,7 @@ pub fn peek_relay(paths: &Paths) -> RelayPeek {
                 RelayPeek {
                     state: RelayState::Running { sessions: None },
                     pid: None,
+                    can_stop: false,
                 }
             }
         },
@@ -1108,6 +1302,7 @@ pub fn peek_relay(paths: &Paths) -> RelayPeek {
             RelayPeek {
                 state: RelayState::NotRunning,
                 pid: None,
+                can_stop: false,
             }
         }
         Err(e) => {
@@ -1115,6 +1310,7 @@ pub fn peek_relay(paths: &Paths) -> RelayPeek {
             RelayPeek {
                 state: RelayState::Running { sessions: None },
                 pid: None,
+                can_stop: false,
             }
         }
     }
@@ -1239,11 +1435,109 @@ fn copy_new(src: &Path, dst: &Path) -> std::io::Result<String> {
 
 fn remove_staged(paths: &Paths) {
     for name in HELPERS {
-        for suffix in [".next", ".prev.next"] {
+        for suffix in [".next", ".prev.next", ".undo", ".prev.undo"] {
             let p = sibling(&paths.bin, name, suffix);
             // Only regular files this run (or an interrupted one) staged; never a symlink's target.
             if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file()) {
                 let _ = fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+/// The first `.next` in the way that is not a regular file, which no installer removes.
+fn planted_next(paths: &Paths) -> Option<PathBuf> {
+    HELPERS
+        .iter()
+        .map(|name| sibling(&paths.bin, name, ".next"))
+        .find(|p| fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_file()))
+}
+
+/// Why an install of the bundled trio would be refused, without staging anything: a planted
+/// `.next`, or a helper whose signature fails. The installer itself checks the staged copies.
+pub fn preflight(inst: &Installer<'_>) -> Result<(), Outcome> {
+    if let Some(next) = planted_next(&inst.paths) {
+        return Err(Outcome::Refused(format!(
+            "step=stage: {} exists and is not a regular file",
+            next.display()
+        )));
+    }
+    for name in HELPERS {
+        match inst.verifier.verify(&inst.paths.helpers.join(name), name) {
+            Ok(()) => {}
+            Err(VerifyError::Refused(why)) => {
+                return Err(Outcome::Refused(format!(
+                    "helper={name} step=verify: {why}"
+                )));
+            }
+            Err(VerifyError::Internal(why)) => return Err(Outcome::Error(why)),
+        }
+    }
+    Ok(())
+}
+
+/// Renames that are undone together. Each replaced file is kept as `<file>.undo` until
+/// [`Swap::keep`].
+#[derive(Default)]
+struct Swap {
+    done: Vec<(PathBuf, bool)>,
+}
+
+impl Swap {
+    fn undo_path(target: &Path) -> PathBuf {
+        let mut p = target.as_os_str().to_owned();
+        p.push(".undo");
+        p.into()
+    }
+
+    /// Renames `from` over `target`; a rename never leaves a missing-file window.
+    fn replace(&mut self, from: &Path, target: &Path) -> std::io::Result<()> {
+        let had = exists_no_follow(target);
+        if had {
+            let undo = Self::undo_path(target);
+            let _ = fs::remove_file(&undo);
+            fs::hard_link(target, undo)?;
+        }
+        fs::rename(from, target)?;
+        self.done.push((target.to_path_buf(), had));
+        Ok(())
+    }
+
+    /// Moves `target` away, when there is one.
+    fn remove(&mut self, target: &Path) -> std::io::Result<()> {
+        if exists_no_follow(target) {
+            fs::rename(target, Self::undo_path(target))?;
+            self.done.push((target.to_path_buf(), true));
+        }
+        Ok(())
+    }
+
+    /// Puts everything back, newest first; `false` when a file could not be (it is logged,
+    /// and its old copy stays as `.undo` until the next run).
+    fn undo(self) -> bool {
+        let mut all = true;
+        for (target, had) in self.done.iter().rev() {
+            let back = if *had {
+                fs::rename(Self::undo_path(target), target)
+            } else {
+                fs::remove_file(target)
+            };
+            if let Err(e) = back {
+                all = false;
+                log(&format!(
+                    "step=swap: could not put {} back: {e}",
+                    target.display()
+                ));
+            }
+        }
+        all
+    }
+
+    /// Drops the kept copies.
+    fn keep(self) {
+        for (target, had) in &self.done {
+            if *had {
+                let _ = fs::remove_file(Self::undo_path(target));
             }
         }
     }
@@ -1254,8 +1548,17 @@ fn short(h: &Option<String>) -> &str {
 }
 
 /// Stages, verifies and swaps the bundled trio into `~/.local/bin`. On any failure the
-/// staged files are removed and the installed trio is kept.
-fn stage_verify_swap(inst: &Installer<'_>, bundled: &BundledTrio, installed: &Trio) -> Outcome {
+/// staged files are removed and the installed trio is kept. `start` writes the `started` line
+/// just before the first installed file changes; when it cannot, nothing is changed. With
+/// `mixed` (an interrupted run left the installed files a mix) `.prev` is left as it is: that
+/// run already set the last whole trio aside.
+fn stage_verify_swap(
+    inst: &Installer<'_>,
+    bundled: &BundledTrio,
+    installed: &Trio,
+    mixed: bool,
+    start: &dyn Fn() -> bool,
+) -> Outcome {
     let paths = &inst.paths;
     if let Err(e) = fs::DirBuilder::new()
         .recursive(true)
@@ -1342,12 +1645,12 @@ fn stage_verify_swap(inst: &Installer<'_>, bundled: &BundledTrio, installed: &Tr
             }
         }
     }
-    // .prev: every installed helper is linked aside first, then each .next is renamed over
-    // its target. A rename never leaves a missing-file window.
-    let mut backed = Vec::new();
+    // .prev: every installed helper is linked aside first, then each link and each .next is
+    // renamed over its target.
+    let keep_prev = mixed || installed.iter().all(Option::is_none);
     for name in HELPERS {
         let target = paths.bin.join(name);
-        if !exists_no_follow(&target) {
+        if keep_prev || !exists_no_follow(&target) {
             continue;
         }
         let tmp = sibling(&paths.bin, name, ".prev.next");
@@ -1359,53 +1662,61 @@ fn stage_verify_swap(inst: &Installer<'_>, bundled: &BundledTrio, installed: &Tr
                 target.display()
             ));
         }
-        backed.push(name);
     }
-    for name in &backed {
-        let tmp = sibling(&paths.bin, name, ".prev.next");
-        if let Err(e) = fs::rename(&tmp, sibling(&paths.bin, name, ".prev")) {
-            remove_staged(paths);
-            return Outcome::Error(format!(
-                "helper={name} step=swap: could not keep .prev: {e}"
-            ));
+    if !start() {
+        remove_staged(paths);
+        return Outcome::Error(
+            "could not write the install record; nothing installed (see the log)".into(),
+        );
+    }
+    let mut swap = Swap::default();
+    let swapped = (|| {
+        for name in HELPERS {
+            let prev = sibling(&paths.bin, name, ".prev");
+            let tmp = sibling(&paths.bin, name, ".prev.next");
+            let kept = if keep_prev {
+                Ok(())
+            } else if exists_no_follow(&tmp) {
+                swap.replace(&tmp, &prev)
+            } else {
+                // Not installed now, so an older .prev never ran with the other two.
+                swap.remove(&prev)
+            };
+            kept.map_err(|e| format!("helper={name} step=swap: could not keep .prev: {e}"))?;
         }
-    }
-    let mut moved: Vec<&str> = Vec::new();
-    for (i, name) in HELPERS.iter().enumerate() {
-        let next = sibling(&paths.bin, name, ".next");
-        let target = paths.bin.join(name);
-        if let Err(e) = fs::rename(&next, &target) {
-            let msg = format!(
-                "helper={name} step=swap bundled={} installed={}: rename failed: {e}; putting the old trio back",
-                bundled.hashes[i],
-                short(&installed[i])
-            );
+        for (i, name) in HELPERS.iter().enumerate() {
+            let line = |what: &str| {
+                format!(
+                    "helper={name} step=swap bundled={} installed={}: {what}",
+                    bundled.hashes[i],
+                    short(&installed[i])
+                )
+            };
+            swap.replace(&sibling(&paths.bin, name, ".next"), &paths.bin.join(name))
+                .map_err(|e| line(&format!("rename failed: {e}")))?;
+            log(&line("installed"));
+        }
+        Ok::<(), String>(())
+    })();
+    match swapped {
+        Ok(()) => {
+            swap.keep();
+            // Also what an interrupted run left.
+            remove_staged(paths);
+            Outcome::Installed
+        }
+        Err(why) => {
+            log(&format!("{why}; putting the old trio back"));
+            let msg = if swap.undo() {
+                remove_staged(paths);
+                format!("{why}; the old trio was put back")
+            } else {
+                format!("{why}; the old trio could not be put back whole, so it may be mixed")
+            };
             log(&msg);
-            for m in &moved {
-                let prev = sibling(&paths.bin, m, ".prev");
-                let back = sibling(&paths.bin, m, ".next");
-                let restored = if backed.contains(m) {
-                    fs::hard_link(&prev, &back).and_then(|()| fs::rename(&back, paths.bin.join(m)))
-                } else {
-                    fs::remove_file(paths.bin.join(m))
-                };
-                if let Err(e) = restored {
-                    log(&format!(
-                        "helper={m} step=swap: could not put the old file back: {e}"
-                    ));
-                }
-            }
-            remove_staged(paths);
-            return Outcome::Error(msg);
+            Outcome::Error(msg)
         }
-        log(&format!(
-            "helper={name} step=swap bundled={} installed={}: installed",
-            bundled.hashes[i],
-            short(&installed[i])
-        ));
-        moved.push(name);
     }
-    Outcome::Installed
 }
 
 /// What Astrolabe.app carries, against what is installed.
@@ -1518,23 +1829,10 @@ pub fn install_relay_report(inst: &Installer<'_>, mode: Mode) -> Report {
     let paths = &inst.paths;
     let mut live_sessions = None;
     let app = app_version(&paths.app);
-    let mut record_version = None;
-    let mut record_rev = "-".to_string();
-    let mut record_built = 0;
-    let mut record_hashes: Trio = Default::default();
-    let outcome = (|| {
-        // 1. One installer at a time, held across the relay check and the swap.
-        let _install_lock = match open_state_file(paths, "install.lock", false).map(try_flock) {
-            Ok(Ok(Some(l))) => l,
-            Ok(Ok(None)) => {
-                return Outcome::Deferred("lock taken: another install is running".into());
-            }
-            Ok(Err(e)) | Err(e) => {
-                return Outcome::Error(format!("could not take install.lock: {e}"));
-            }
-        };
+    let mut line = LineTrio::default();
+    let mut install = || {
         // 2-4. The bundle, what is installed, and the bundled relay's version.
-        let survey = match survey_trio(inst, &mut record_hashes) {
+        let survey = match survey_trio(inst, &mut line.hashes) {
             Ok(s) => s,
             Err(o) => return o,
         };
@@ -1546,26 +1844,20 @@ pub fn install_relay_report(inst: &Installer<'_>, mode: Mode) -> Report {
             }
             Bundle::Differs(b) => b,
         };
-        record_version = Some(bundled.version);
-        record_rev = bundled.rev.clone();
-        record_built = bundled.built;
+        line.version = Some(bundled.version);
+        line.rev = Some(bundled.rev.clone());
+        line.built = bundled.built;
         // 5. The record, the hold marker, the relay.
-        let text = match fs::read_to_string(paths.record_file()) {
+        let text = match read_record_text(paths) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => {
-                return Outcome::Error(format!(
-                    "cannot read {}: {e}",
-                    paths.record_file().display()
-                ));
-            }
+            Err(e) => return Outcome::Error(e),
         };
-        let record = last_installed(&text, &mut |m| log(&m));
-        let installed = files.iter().any(Option::is_some).then(|| Installed {
-            files: files.clone(),
-            record,
-        });
-        let held = exists_no_follow(&paths.hold_marker());
+        let (installed, mixed) = describe(&files, &text, &mut |m| log(&m)).unzip();
+        let mixed = mixed.unwrap_or(false);
+        if mixed {
+            log("an interrupted run left the installed trio a mix of two releases");
+        }
+        let held = is_held(paths);
         let (relay_state, relay_lock) = probe_relay(paths);
         let action = decide(
             installed.as_ref(),
@@ -1609,24 +1901,41 @@ pub fn install_relay_report(inst: &Installer<'_>, mode: Mode) -> Report {
                 Err(StopRefused::Other(why)) => return Outcome::Deferred(why),
             },
         };
-        stage_verify_swap(inst, &bundled, &files)
-    })();
+        let start = || {
+            append_record(
+                paths,
+                &record_line(
+                    &now_stamp(),
+                    "started",
+                    mode.actor,
+                    &line,
+                    &app,
+                    "installing the bundled relay",
+                ),
+            )
+        };
+        stage_verify_swap(inst, &bundled, &files, mixed, &start)
+    };
+    // 1. One installer at a time, held until the outcome is recorded.
+    let (lock, outcome) = match take_install_lock(paths) {
+        Ok(lock) => (Some(lock), install()),
+        Err(o) => (None, o),
+    };
     let reason = outcome.reason().to_string();
     // The bundled trio: for "installed" and "unchanged" it is also what is installed now.
-    append_record(
-        paths,
-        &record_line(
-            &now_stamp(),
-            outcome.word(),
-            mode.actor,
-            record_version,
-            &record_rev,
-            record_built,
-            &record_hashes,
-            &app,
-            &reason,
-        ),
+    let line = record_line(
+        &now_stamp(),
+        outcome.word(),
+        mode.actor,
+        &line,
+        &app,
+        &reason,
     );
+    // The app runs this at every relay start, so an unchanged trio is recorded once.
+    if !(matches!(outcome, Outcome::Unchanged(_)) && repeats_last_line(paths, &line)) {
+        append_record(paths, &line);
+    }
+    drop(lock);
     log(&format!("install-relay: {} ({})", outcome.word(), reason));
     Report {
         outcome,
@@ -1640,85 +1949,11 @@ pub fn install_relay_report(inst: &Installer<'_>, mode: Mode) -> Report {
 /// can predate Developer ID signing).
 pub fn rollback(paths: &Paths, actor: Actor) -> Outcome {
     let app = app_version(&paths.app);
-    let mut hashes: Trio = Default::default();
-    let mut restored: Option<InstalledRecord> = None;
-    let outcome = (|| {
-        let _install_lock = match open_state_file(paths, "install.lock", false).map(try_flock) {
-            Ok(Ok(Some(l))) => l,
-            Ok(Ok(None)) => {
-                return Outcome::Deferred("lock taken: another install is running".into());
-            }
-            Ok(Err(e)) | Err(e) => {
-                return Outcome::Error(format!("could not take install.lock: {e}"));
-            }
-        };
-        for (i, name) in HELPERS.iter().enumerate() {
-            match hash_installed(&sibling(&paths.bin, name, ".prev")) {
-                Ok(Some(h)) if is_sha256(&h) => hashes[i] = Some(h),
-                Ok(_) => {
-                    return Outcome::Error(format!("no regular {}.prev to roll back to", name));
-                }
-                Err(e) => return Outcome::Error(format!("cannot read {name}.prev: {e}")),
-            }
-        }
-        let (relay_state, _relay_lock) = probe_relay(paths);
-        if relay_state != RelayState::NotRunning {
-            return Outcome::Deferred(
-                "a relay is running; stop it with astrolabe-ctl stop (it ends live sessions), then roll back".into(),
-            );
-        }
-        // Carry the restored trio's version, rev and build time onto the rollback line, so the
-        // downgrade check still has something to compare once the hold is released.
-        restored = read_record_text(paths)
-            .ok()
-            .and_then(|text| record_for_trio(&text, &hashes));
-        if restored.is_none() {
-            log(
-                "rollback: no record line matches the .prev trio; the rollback line carries no version, so the next install skips the downgrade check",
-            );
-        }
-        for name in HELPERS {
-            let next = sibling(&paths.bin, name, ".next");
-            if exists_no_follow(&next) {
-                remove_staged(paths);
-                if exists_no_follow(&next) {
-                    return Outcome::Refused(format!(
-                        "helper={name} step=stage: {} exists and is not a regular file",
-                        next.display()
-                    ));
-                }
-            }
-            if let Err(e) = copy_new(&sibling(&paths.bin, name, ".prev"), &next) {
-                remove_staged(paths);
-                return Outcome::Error(format!("helper={name} step=stage: {e}"));
-            }
-        }
-        // The hold goes in before the swap, so a rolled-back trio is never left unheld. A
-        // hold that was already set stays if the swap fails; one this run wrote goes again.
-        let marker = paths.hold_marker();
-        let was_held = exists_no_follow(&marker);
-        if let Err(e) = open_state_file(paths, "install-hold", false).and_then(|mut f| {
-            f.write_all(format!("{} rollback actor={}\n", now_stamp(), actor.as_str()).as_bytes())
-        }) {
-            remove_staged(paths);
-            return Outcome::Error(format!(
-                "could not write the hold marker: {e}; nothing rolled back"
-            ));
-        }
-        for name in HELPERS {
-            if let Err(e) = fs::rename(sibling(&paths.bin, name, ".next"), paths.bin.join(name)) {
-                remove_staged(paths);
-                if !was_held {
-                    let _ = fs::remove_file(&marker);
-                }
-                return Outcome::Error(format!(
-                    "helper={name} step=swap: {e}; the trio may be mixed, run rollback again"
-                ));
-            }
-            log(&format!("helper={name} step=swap: restored from .prev"));
-        }
-        Outcome::Installed
-    })();
+    let mut line = LineTrio::default();
+    let (lock, outcome) = match take_install_lock(paths) {
+        Ok(lock) => (Some(lock), roll_back(paths, actor, &app, &mut line)),
+        Err(o) => (None, o),
+    };
     let reason = match &outcome {
         Outcome::Installed => "rolled back to .prev; install-hold set".to_string(),
         other => other.reason().to_string(),
@@ -1730,32 +1965,138 @@ pub fn rollback(paths: &Paths, actor: Actor) -> Outcome {
     };
     append_record(
         paths,
-        &record_line(
-            &now_stamp(),
-            word,
-            actor,
-            restored.as_ref().and_then(|r| r.version),
-            restored
-                .as_ref()
-                .and_then(|r| r.rev.as_deref())
-                .unwrap_or("-"),
-            restored.as_ref().and_then(|r| r.built).unwrap_or(0),
-            &hashes,
-            &app,
-            &reason,
-        ),
+        &record_line(&now_stamp(), word, actor, &line, &app, &reason),
     );
+    drop(lock);
     log(&format!("rollback: {word} ({reason})"));
     outcome
 }
 
-/// The newest install record whose three hashes equal `hashes`: the line that put that trio
-/// in place. Unparseable lines are skipped, as everywhere else.
-pub fn record_for_trio(text: &str, hashes: &Trio) -> Option<InstalledRecord> {
+/// [`rollback`] under `install.lock`. `line` gets the restored trio for the record.
+fn roll_back(paths: &Paths, actor: Actor, app: &str, line: &mut LineTrio) -> Outcome {
+    for (i, name) in HELPERS.iter().enumerate() {
+        match hash_installed(&sibling(&paths.bin, name, ".prev")) {
+            Ok(Some(h)) if is_sha256(&h) => line.hashes[i] = Some(h),
+            Ok(_) => {
+                return Outcome::Error(format!("no regular {}.prev to roll back to", name));
+            }
+            Err(e) => return Outcome::Error(format!("cannot read {name}.prev: {e}")),
+        }
+    }
+    let text = match read_record_text(paths) {
+        Ok(t) => t,
+        Err(e) => return Outcome::Error(e),
+    };
+    if is_recorded_mix(&text, &line.hashes) {
+        return Outcome::Error(
+            "the .prev files come from different installs and never ran together; nothing rolled back".into(),
+        );
+    }
+    let (relay_state, _relay_lock) = probe_relay(paths);
+    if relay_state != RelayState::NotRunning {
+        return Outcome::Deferred(
+            "a relay is running; stop it with astrolabe-ctl stop (it ends live sessions), then roll back".into(),
+        );
+    }
+    // Carry the restored trio's version, rev, build time and provenance onto the rollback
+    // line: once the hold is released, the downgrade check still has something to compare and
+    // a dev build still needs --force-dev to be replaced.
+    match record_for_trio(&text, &line.hashes) {
+        Some(r) => {
+            line.version = r.version;
+            line.rev = r.rev;
+            line.built = r.built.unwrap_or(0);
+            line.dev = r.provenance == Provenance::Dev;
+        }
+        None => {
+            log("rollback: no record line matches the .prev trio; it is recorded as a dev build");
+            line.dev = true;
+        }
+    }
+    // Every leftover goes before the first copy, so none is removed after it is staged.
+    remove_staged(paths);
+    if let Some(next) = planted_next(paths) {
+        return Outcome::Refused(format!(
+            "step=stage: {} exists and is not a regular file",
+            next.display()
+        ));
+    }
+    for name in HELPERS {
+        let next = sibling(&paths.bin, name, ".next");
+        if let Err(e) = copy_new(&sibling(&paths.bin, name, ".prev"), &next) {
+            remove_staged(paths);
+            return Outcome::Error(format!("helper={name} step=stage: {e}"));
+        }
+    }
+    // The hold goes in before the swap, so a rolled-back trio is never left unheld. A hold
+    // this run wrote goes again when nothing was rolled back.
+    let marker = paths.hold_marker();
+    let was_held = exists_no_follow(&marker);
+    if let Err(e) = open_state_file(paths, "install-hold", false).and_then(|mut f| {
+        f.write_all(format!("{} rollback actor={}\n", now_stamp(), actor.as_str()).as_bytes())
+    }) {
+        remove_staged(paths);
+        return Outcome::Error(format!(
+            "could not write the hold marker: {e}; nothing rolled back"
+        ));
+    }
+    let drop_new_hold = || {
+        if !was_held {
+            let _ = fs::remove_file(&marker);
+        }
+    };
+    let started = record_line(
+        &now_stamp(),
+        "started",
+        actor,
+        line,
+        app,
+        "rolling back to .prev",
+    );
+    if !append_record(paths, &started) {
+        remove_staged(paths);
+        drop_new_hold();
+        return Outcome::Error("could not write the install record; nothing rolled back".into());
+    }
+    let mut swap = Swap::default();
+    for name in HELPERS {
+        if let Err(e) = swap.replace(&sibling(&paths.bin, name, ".next"), &paths.bin.join(name)) {
+            if swap.undo() {
+                remove_staged(paths);
+                drop_new_hold();
+                return Outcome::Error(format!(
+                    "helper={name} step=swap: {e}; the installed trio was put back, nothing rolled back"
+                ));
+            }
+            return Outcome::Error(format!(
+                "helper={name} step=swap: {e}; the trio may be mixed and installs are held, run rollback again"
+            ));
+        }
+        log(&format!("helper={name} step=swap: restored from .prev"));
+    }
+    swap.keep();
+    Outcome::Installed
+}
+
+/// The trios `text` says were put in place, or were about to be, newest first. Unparseable
+/// lines are skipped, as everywhere else.
+fn recorded_trios(text: &str) -> impl Iterator<Item = InstalledRecord> + '_ {
     text.lines()
         .rev()
-        .filter_map(|l| parse_record_line(l).ok().flatten())
-        .find(|r| &r.hashes == hashes)
+        .filter_map(|l| parse_line(l).ok())
+        .filter(|(kind, _)| *kind != LineKind::Kept)
+        .map(|(_, r)| r)
+}
+
+/// The newest record of a trio whose three hashes equal `hashes`.
+fn record_for_trio(text: &str, hashes: &Trio) -> Option<InstalledRecord> {
+    recorded_trios(text).find(|r| &r.hashes == hashes)
+}
+
+/// Whether `files` are recorded one by one but never together: a mix of two installs.
+fn is_recorded_mix(text: &str, files: &Trio) -> bool {
+    !recorded_trios(text).any(|r| matches_record(&r, files))
+        && (0..HELPERS.len()).all(|i| recorded_trios(text).any(|r| r.hashes[i] == files[i]))
 }
 
 /// The line `astrolabe-ctl stack rollback` prints for `outcome`.
@@ -1766,15 +2107,23 @@ pub fn rollback_line(outcome: &Outcome) -> String {
     }
 }
 
-/// `astrolabe-ctl stack release-hold`: removes the hold marker.
+/// `astrolabe-ctl stack release-hold`: removes the hold marker. Deferred while an install or
+/// a rollback runs, so it cannot remove the hold a rollback is setting.
 pub fn release_hold(paths: &Paths, actor: Actor) -> Outcome {
+    let app = app_version(&paths.app);
     let marker = paths.hold_marker();
-    let outcome = match fs::remove_file(&marker) {
-        Ok(()) => Outcome::Unchanged("install-hold released".into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Outcome::Unchanged("no install-hold was set".into())
+    let (lock, outcome) = match take_install_lock(paths) {
+        Err(o) => (None, o),
+        Ok(lock) => {
+            let outcome = match fs::remove_file(&marker) {
+                Ok(()) => Outcome::Unchanged("install-hold released".into()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Outcome::Unchanged("no install-hold was set".into())
+                }
+                Err(e) => Outcome::Error(format!("could not remove {}: {e}", marker.display())),
+            };
+            (Some(lock), outcome)
         }
-        Err(e) => Outcome::Error(format!("could not remove {}: {e}", marker.display())),
     };
     let word = if outcome.exit_code() == 0 {
         "release-hold"
@@ -1787,14 +2136,12 @@ pub fn release_hold(paths: &Paths, actor: Actor) -> Outcome {
             &now_stamp(),
             word,
             actor,
-            None,
-            "-",
-            0,
-            &Default::default(),
-            &app_version(&paths.app),
+            &LineTrio::default(),
+            &app,
             outcome.reason(),
         ),
     );
+    drop(lock);
     log(&format!("release-hold: {}", outcome.reason()));
     outcome
 }

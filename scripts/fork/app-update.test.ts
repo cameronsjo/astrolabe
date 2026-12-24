@@ -194,6 +194,23 @@ test.skipIf(skip)("a commit that is not a PR merge, a draft, or a build without 
   expect(r.latest).toBeNull();
 });
 
+test.skipIf(skip)("a relay run that ended without a verdict is said to have ended, one still running is not", () => {
+  master(SHA);
+  const relay = (status: string, conclusion: string | null) => {
+    ready(SHA, 412, { runs: [...green(412), { path: ".github/workflows/fork-astrolabe.yml", status, conclusion, run_number: 9 }] });
+    return run();
+  };
+  for (const conclusion of ["neutral", "stale"]) {
+    const r = relay("completed", conclusion);
+    expect(r.out).toContain(`fork-astrolabe.yml did not pass on master (${conclusion})`);
+    expect(r.out).not.toContain("has not finished");
+    expect(r.latest).toBeNull();
+  }
+  const r = relay("in_progress", null);
+  expect(r.out).toContain("fork-astrolabe.yml has not finished on master yet");
+  expect(r.latest).toBeNull();
+});
+
 test.skipIf(skip)("it never moves backwards or sideways, and stops scanning at what it holds", () => {
   master(SHA, B);
   ready(SHA, 99);

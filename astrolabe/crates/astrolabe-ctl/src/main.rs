@@ -255,6 +255,33 @@ fn parse_install_flags(args: &[String]) -> Result<install::Mode, String> {
     Ok(mode)
 }
 
+/// `ASTROLABE_STATE_DIR` when it is set to a folder other than `default`. The stack verbs use
+/// only the account's own folders, so they would not see a relay running from that one.
+fn foreign_state_dir(set: Option<std::ffi::OsString>, default: &Path) -> Option<PathBuf> {
+    set.filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|dir| dir != default)
+}
+
+/// Refuses (`false`) a verb that changes something while `ASTROLABE_STATE_DIR` names another
+/// folder; a verb that only reads says so and goes on.
+fn state_dir_ok(state: &Path, read_only: bool) -> bool {
+    let Some(dir) = foreign_state_dir(std::env::var_os("ASTROLABE_STATE_DIR"), state) else {
+        return true;
+    };
+    let what = if read_only {
+        "a relay running from it is not shown"
+    } else {
+        "nothing was changed; unset it and run this again"
+    };
+    eprintln!(
+        "[astrolabe-ctl] stack: ASTROLABE_STATE_DIR is {}, but the stack verbs use only {}: {what}",
+        dir.display(),
+        state.display()
+    );
+    read_only
+}
+
 /// `astrolabe-ctl stack …`. Runs before anything touches `operator.sock`, so no stack verb
 /// can start a relay. Exit 2 for an unknown verb or argument.
 fn stack_main(args: &[String]) -> ExitCode {
@@ -288,6 +315,9 @@ fn stack_main(args: &[String]) -> ExitCode {
                 return ExitCode::from(1);
             }
         };
+        if !state_dir_ok(&installer.paths.state, verb == Some("status") || on) {
+            return ExitCode::from(1);
+        }
         let system = stack::System::for_account(&home);
         let ctx = stack::Ctx {
             installer,
@@ -315,15 +345,19 @@ fn stack_main(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            install::Installer::for_account().map(|inst| install::install_relay(&inst, mode))
+            install::Installer::for_account().map(|inst| {
+                state_dir_ok(&inst.paths.state, false).then(|| install::install_relay(&inst, mode))
+            })
         }
         Some("rollback") | Some("release-hold") if rest.is_empty() => install::Paths::for_account()
             .map(|paths| {
-                if verb == Some("rollback") {
-                    install::rollback(&paths, install::Actor::Cli)
-                } else {
-                    install::release_hold(&paths, install::Actor::Cli)
-                }
+                state_dir_ok(&paths.state, false).then(|| {
+                    if verb == Some("rollback") {
+                        install::rollback(&paths, install::Actor::Cli)
+                    } else {
+                        install::release_hold(&paths, install::Actor::Cli)
+                    }
+                })
             }),
         _ => {
             eprintln!("{STACK_USAGE}");
@@ -331,7 +365,8 @@ fn stack_main(args: &[String]) -> ExitCode {
         }
     };
     match outcome {
-        Ok(o) => {
+        Ok(None) => ExitCode::from(1),
+        Ok(Some(o)) => {
             if verb == Some("rollback") {
                 println!("{}", install::rollback_line(&o));
             } else {
@@ -445,6 +480,21 @@ mod tests {
             assert!(deny(bad).is_err(), "{bad:?}");
         }
         assert!(parse_args(&[]).is_err());
+    }
+
+    #[test]
+    fn only_another_state_dir_is_foreign_to_the_stack_verbs() {
+        let default = Path::new("/h/.local/state/astrolabe");
+        let foreign = |v: Option<&str>| foreign_state_dir(v.map(Into::into), default);
+        for own in [
+            None,
+            Some(""),
+            Some("/h/.local/state/astrolabe"),
+            Some("/h/.local/state/astrolabe/"),
+        ] {
+            assert_eq!(foreign(own), None, "{own:?}");
+        }
+        assert_eq!(foreign(Some("/trial")), Some("/trial".into()));
     }
 
     #[test]

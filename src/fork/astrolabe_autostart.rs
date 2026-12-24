@@ -27,6 +27,7 @@
 // Only macOS starts the relay (`start_session`); elsewhere these are kept for the tests.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -132,25 +133,48 @@ pub fn run_installer(ctl: &Path, home: &Path, state_dir: &Path, timeout: Duratio
         .process_group(0)
         .spawn()
         .map_err(|e| format!("could not run the relay installer {}: {e}", ctl.display()))?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                return match status.code() {
-                    Some(0) => Ok("relay installer: installed or unchanged".into()),
-                    Some(3) => Ok("relay installer: deferred (see relay.stderr.log)".into()),
-                    Some(4) => Err("relay installer refused the bundled relay's signature (see relay.stderr.log)".into()),
-                    _ => Err(format!("relay installer failed: {status} (see relay.stderr.log)")),
-                };
-            }
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            Ok(None) => {
-                kill_group(&mut child);
-                return Err(format!("relay installer did not finish within {}s; killed", timeout.as_secs()));
-            }
-            Err(e) => return Err(format!("waiting for the relay installer failed: {e}")),
+    match exited_within(&child, timeout) {
+        Ok(true) => {}
+        Ok(false) => {
+            kill_group(&mut child);
+            return Err(format!("relay installer did not finish within {}s; killed", timeout.as_secs()));
+        }
+        Err(e) => {
+            kill_group(&mut child);
+            return Err(format!("waiting for the relay installer failed: {e}; killed"));
         }
     }
+    let status = child.wait().map_err(|e| format!("waiting for the relay installer failed: {e}"))?;
+    match status.code() {
+        Some(0) => Ok("relay installer: installed or unchanged".into()),
+        Some(3) => Ok("relay installer: deferred (see relay.stderr.log)".into()),
+        Some(4) => Err("relay installer refused the bundled relay (see relay.stderr.log)".into()),
+        _ => Err(format!("relay installer failed: {status} (see relay.stderr.log)")),
+    }
+}
+
+/// Blocks until `child` exits (`true`) or `timeout` passes (`false`). The child is left for the
+/// caller to reap, so [`kill_group`] still names the right group.
+fn exited_within(child: &std::process::Child, timeout: Duration) -> std::io::Result<bool> {
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    // It ends with the child, so after a timeout with kill_group.
+    std::thread::Builder::new().name("astrolabe-installer-wait".into()).spawn(move || {
+        let ended = loop {
+            // SAFETY: an all-zero siginfo_t is a valid out-parameter for waitid.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: info is valid for the call. WNOWAIT leaves the child unreaped.
+            if unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) } == 0 {
+                break Ok(());
+            }
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                break Err(e);
+            }
+        };
+        let _ = tx.send(ended);
+    })?;
+    rx.recv_timeout(timeout).map_or(Ok(false), |ended| ended.map(|()| true))
 }
 
 /// Kills the installer's whole process group (it was spawned with `process_group(0)`, so the
@@ -169,6 +193,14 @@ fn kill_group(child: &mut std::process::Child) {
     // Also the direct child, in case the group signal could not be sent.
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Runs `install` unless `ran` says it did already, and sets `ran`.
+fn once(ran: &Cell<bool>, install: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
+    if ran.replace(true) {
+        return Ok("the relay installer already ran for this start".into());
+    }
+    install()
 }
 
 /// Runs `install`, logs its result, then runs `start` whatever the result was.
@@ -212,7 +244,9 @@ pub fn wait_ready(sock: &Path, ready: Duration) -> Result<(), String> {
 }
 
 /// Starts the account's relay when `sock` has no listener. Blocking: call it off the UI thread.
-pub fn ensure_running(sock: &Path) -> Result<(), String> {
+/// The installer runs at most once per `installer_ran`: a session start that has to start the
+/// relay a second time does not wait for it again.
+pub fn ensure_running(sock: &Path, installer_ran: &Cell<bool>) -> Result<(), String> {
     if !is_down(sock) {
         return Ok(());
     }
@@ -222,7 +256,7 @@ pub fn ensure_running(sock: &Path) -> Result<(), String> {
     tracing::info!("astrolabe: relay is not running; installing the bundled relay if newer, then starting {}", relay.display());
     // FORK(astrolabe): the bundled relay installer runs first; any outcome still starts the installed relay.
     install_then_start(
-        || run_installer(&installer_path(&home), &home, &state_dir, INSTALL_TIMEOUT),
+        || once(installer_ran, || run_installer(&installer_path(&home), &home, &state_dir, INSTALL_TIMEOUT)),
         || start(&relay, &home, &state_dir, sock, READY_TIMEOUT),
     )
 }
@@ -341,6 +375,49 @@ mod tests {
         let dir = scratch("noinstaller");
         let msg = run_installer(&dir.join("astrolabe-ctl"), &dir, &dir, Duration::from_millis(10)).unwrap();
         assert!(msg.contains("no relay installer"), "{msg}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_installer_runs_once_per_session_start_whatever_it_did() {
+        for result in [Ok("installed".to_owned()), Err("killed".to_owned())] {
+            let (ran, runs, starts) = (Cell::new(false), Cell::new(0), Cell::new(0));
+            for _ in 0..2 {
+                install_then_start(
+                    || {
+                        once(&ran, || {
+                            runs.set(runs.get() + 1);
+                            result.clone()
+                        })
+                    },
+                    || {
+                        starts.set(starts.get() + 1);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            }
+            assert_eq!((runs.get(), starts.get()), (1, 2), "{result:?}");
+        }
+    }
+
+    /// `/bin/sh` stands in for the installer: its first argument, `stack`, is then a script in
+    /// the folder it runs in, so nothing just written is executed (ETXTBSY on Linux).
+    #[test]
+    fn the_installer_wait_ends_with_the_child_or_at_the_timeout() {
+        let dir = scratch("installer-wait");
+        let run = |body: &str, timeout| {
+            std::fs::write(dir.join("stack"), body).unwrap();
+            run_installer(Path::new("/bin/sh"), &dir, &dir, timeout)
+        };
+        let long = Duration::from_secs(30);
+        assert!(run("[ \"$*\" = 'install-relay --actor app' ]", long).unwrap().contains("installed or unchanged"));
+        assert!(run("exit 3", long).unwrap().contains("deferred"));
+        assert!(run("exit 4", long).unwrap_err().contains("refused"));
+        assert!(run("exit 1", long).unwrap_err().contains("failed"));
+        let t = Instant::now();
+        assert!(run("sleep 20", Duration::from_millis(200)).unwrap_err().contains("killed"));
+        assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

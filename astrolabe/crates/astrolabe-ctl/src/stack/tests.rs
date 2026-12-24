@@ -2,7 +2,7 @@ use super::*;
 use crate::install::tests::{
     Accept, bin_bytes, bundle, fake_relay_with, home, installed_old, record_lines, v02,
 };
-use crate::install::{Paths, Version, record_line};
+use crate::install::{LineTrio, Paths, Version, record_line};
 use std::fs;
 use std::sync::Mutex;
 
@@ -57,17 +57,37 @@ fn files() -> Trio {
 }
 
 fn record(outcome: &str, version: Version, stamp: &str, reason: &str) -> String {
+    record_of(outcome, version, stamp, reason, files())
+}
+
+fn record_of(outcome: &str, version: Version, stamp: &str, reason: &str, hashes: Trio) -> String {
+    let trio = LineTrio {
+        version: Some(version),
+        rev: Some("abcdef123456".into()),
+        built: BUILT,
+        hashes,
+        dev: false,
+    };
     record_line(
         stamp,
         outcome,
         Actor::App,
-        Some(version),
-        "abcdef123456",
-        BUILT,
-        &files(),
+        &trio,
         "0.1.21-fork-000300",
         reason,
     ) + "\n"
+}
+
+/// The record of a 0.2.0 install, then a refusal of the bundle `hashes`.
+fn refusal_of(hashes: Trio, reason: &str) -> String {
+    record("installed", Version(0, 2, 0), "2026-12-16T10:00:00Z", "x")
+        + &record_of(
+            "refused",
+            Version(0, 3, 0),
+            "2026-12-16T11:00:00Z",
+            reason,
+            hashes,
+        )
 }
 
 /// The installed build's commit time in the fixtures' record lines.
@@ -95,6 +115,7 @@ fn sjomba() -> ProbeResults {
                 files: files(),
                 bundle: Bundle::SameAsInstalled,
             }),
+            bundled: files(),
             record_text: Ok(record(
                 "installed",
                 Version(0, 2, 0),
@@ -334,6 +355,7 @@ fn rows_per_state() {
             files: files(),
             bundle: Bundle::Differs(bundled(Version(0, 3, 0))),
         });
+        p.relay.bundled = bundled(Version(0, 3, 0)).hashes.map(Some);
     };
     add("relay current", State::Current, sjomba(), "relay");
     let mut p = sjomba();
@@ -363,15 +385,10 @@ fn rows_per_state() {
     add("relay held", State::Held, p, "relay");
     let mut p = sjomba();
     differs(&mut p);
-    p.relay.record_text = Ok(
-        record("installed", Version(0, 2, 0), "2026-12-16T10:00:00Z", "x")
-            + &record(
-                "refused",
-                Version(0, 3, 0),
-                "2026-12-16T11:00:00Z",
-                "helper=astrolabe-ctl step=verify: ad hoc",
-            ),
-    );
+    p.relay.record_text = Ok(refusal_of(
+        p.relay.bundled.clone(),
+        "helper=astrolabe-ctl step=verify: ad hoc",
+    ));
     add("relay install refused", State::InstallRefused, p, "relay");
     let mut p = sjomba();
     p.relay.trio = Err(Outcome::Refused(
@@ -777,13 +794,17 @@ fn upgrade_release_hold_releases_then_installs() {
     assert!(!marker.exists());
     assert_ne!(bin_bytes(&p), before);
     let lines = record_lines(&p);
-    let tail = &lines[lines.len() - 2..];
+    let tail = &lines[lines.len() - 3..];
     assert!(
         tail[0].contains(" release-hold actor=stack-upgrade "),
         "{tail:?}"
     );
     assert!(
-        tail[1].contains(" installed actor=stack-upgrade "),
+        tail[1].contains(" started actor=stack-upgrade "),
+        "{tail:?}"
+    );
+    assert!(
+        tail[2].contains(" installed actor=stack-upgrade "),
         "{tail:?}"
     );
     fs::remove_dir_all(h).unwrap();
@@ -841,4 +862,235 @@ fn an_installed_relay_with_no_bundled_one_is_current() {
         bundle: Bundle::Absent("no Astrolabe.app relay at /x".into()),
     });
     assert_eq!(relay_row(&p.relay).state, State::Missing);
+}
+
+// ---- cameronsjo/herdr-app#466 --------------------------------------------------------------
+
+/// A recorded refusal belongs to the bundle it refused, and one about a planted file does not
+/// send the person to update the app.
+#[test]
+fn a_refusal_is_shown_only_for_its_own_bundle_and_names_the_right_step() {
+    let b = bundled(Version(0, 3, 0));
+    let refused_as = |hashes: Trio, reason: &str| {
+        let mut p = sjomba();
+        p.relay.trio = Ok(Survey {
+            files: files(),
+            bundle: Bundle::Differs(b.clone()),
+        });
+        p.relay.bundled = b.hashes.clone().map(Some);
+        p.relay.record_text = Ok(refusal_of(hashes, reason));
+        relay_row(&p.relay)
+    };
+    let own = b.hashes.clone().map(Some);
+    let r = refused_as(own.clone(), "helper=astrolabe-ctl step=verify: ad hoc");
+    assert_eq!(r.state, State::InstallRefused);
+    assert!(r.next.unwrap().contains("update Astrolabe.app"));
+    let r = refused_as(
+        own,
+        "helper=astrolabe-ctl step=stage bundled=x installed=y: /h/.local/bin/astrolabe-ctl.next exists and is not a regular file",
+    );
+    assert_eq!(r.state, State::InstallRefused);
+    let next = r.next.unwrap();
+    assert!(
+        next.contains("remove the .next file") && !next.contains("update Astrolabe.app"),
+        "{next}"
+    );
+    let r = refused_as(files(), "helper=astrolabe-ctl step=verify: ad hoc");
+    assert_eq!(r.state, State::InstallPending, "{r:?}");
+
+    // The bundled relay fails its own check now, and was refused before: both, when it is the
+    // same bundle; only today's reason when it is another.
+    for (hashes, want, reason) in [
+        (b.hashes.clone().map(Some), State::InstallRefused, "earlier"),
+        (files(), State::Unknown, "today"),
+    ] {
+        let mut p = sjomba();
+        p.relay.trio = Err(Outcome::Refused("today".into()));
+        p.relay.bundled = b.hashes.clone().map(Some);
+        p.relay.record_text = Ok(refusal_of(hashes, "earlier"));
+        let r = relay_row(&p.relay);
+        assert_eq!((r.state, r.reason.as_deref()), (want, Some(reason)));
+    }
+}
+
+#[test]
+fn an_unreadable_feed_version_is_unknown_never_current() {
+    for bad in [
+        "", "-", "soon", "0.1", "0.1.x", "0.1.21-", "v0.1.21", "0.1.21.4",
+    ] {
+        let mut p = sjomba();
+        p.app.feed = Ok(out(0, &serde_json::json!({ "version": bad }).to_string()));
+        let r = app_row(&p.app);
+        assert_eq!(r.state, State::Unknown, "{bad:?}: {r:?}");
+        assert!(r.reason.unwrap().contains("version"), "{bad:?}");
+    }
+    for good in ["0.1.21", "0.1.21-fork-000300"] {
+        let feed = out(0, &serde_json::json!({ "version": good }).to_string());
+        assert_eq!(parse_feed(&feed).as_deref(), Ok(good));
+    }
+}
+
+/// A mix of two releases names itself and its way out, held or not.
+#[test]
+fn a_mixed_trio_says_so() {
+    let b = bundled(Version(0, 3, 0));
+    let new = b.hashes.clone().map(Some);
+    let mut p = sjomba();
+    p.relay.trio = Ok(Survey {
+        files: [new[0].clone(), files()[1].clone(), files()[2].clone()],
+        bundle: Bundle::Differs(b.clone()),
+    });
+    p.relay.record_text = Ok(
+        record("installed", Version(0, 2, 0), "2026-12-16T10:00:00Z", "x")
+            + &record_of(
+                "started",
+                Version(0, 3, 0),
+                "2026-12-16T11:00:00Z",
+                "x",
+                new,
+            ),
+    );
+    let r = relay_row(&p.relay);
+    assert_eq!(
+        (r.state, r.installed.as_str()),
+        (State::InstallPending, "mixed")
+    );
+    assert_eq!(r.reason.as_deref(), Some(MIXED));
+    p.relay.held = true;
+    let r = relay_row(&p.relay);
+    assert_eq!((r.state, r.reason.as_deref()), (State::Held, Some(MIXED)));
+    assert!(r.next.unwrap().contains("stack rollback again"));
+}
+
+/// The dry run refuses and waits where the real run would.
+#[test]
+fn the_dry_run_sees_a_bad_helper_a_planted_next_and_a_relay_that_cannot_stop() {
+    let _io = crate::install::tests::io_serial();
+    let h = home();
+    let p = bundle(&h, "v2");
+    installed_old(&p, "release");
+    let dry = |verifier: &dyn install::Verifier| {
+        let runner = Fixtures {
+            calls: Mutex::new(Vec::new()),
+        };
+        let ctx = Ctx {
+            installer: Installer {
+                paths: p.clone(),
+                verifier,
+                version_of: &v02,
+            },
+            runner: &runner,
+            search: tools(&h),
+            now: &SystemTime::now,
+        };
+        upgrade(&ctx, true, false)
+    };
+    let before = (bin_bytes(&p), record_lines(&p), state_files(&p));
+    // Line 1 says this old record has no version to compare.
+    let ok = dry(&Accept);
+    assert_eq!(ok.lines[2], "relay: would install the bundled relay 0.2.0");
+
+    struct BadHook;
+    impl install::Verifier for BadHook {
+        fn verify(&self, _: &Path, name: &str) -> Result<(), install::VerifyError> {
+            if name == "astrolabe-hook" {
+                return Err(install::VerifyError::Refused("ad hoc".into()));
+            }
+            Ok(())
+        }
+    }
+    let rep = dry(&BadHook);
+    assert!(
+        rep.failed && rep.lines[2].starts_with("relay: would be refused: helper=astrolabe-hook"),
+        "{rep:?}"
+    );
+
+    let planted = p.bin.join("astrolabe-ctl.next");
+    std::os::unix::fs::symlink(h.join("victim"), &planted).unwrap();
+    let rep = dry(&Accept);
+    assert!(
+        rep.failed && rep.lines[2].contains("astrolabe-ctl.next exists"),
+        "{rep:?}"
+    );
+    fs::remove_file(planted).unwrap();
+    assert_eq!((bin_bytes(&p), record_lines(&p), state_files(&p)), before);
+
+    fake_relay_with(&p, 0, &[], None);
+    let rep = dry(&Accept);
+    assert_eq!(
+        rep.lines[2],
+        format!(
+            "NEEDS: relay install deferred: {}",
+            install::CANNOT_STOP_SAFELY
+        )
+    );
+    fs::remove_dir_all(h).unwrap();
+}
+
+/// A slow `ps` must not make the relay look younger than it is: the clock is read first.
+#[test]
+fn a_slow_ps_does_not_hide_a_pending_restart() {
+    let _io = crate::install::tests::io_serial();
+    let h = home();
+    let p = bundle(&h, "v2");
+    fs::create_dir_all(&p.state).unwrap();
+    // One relay answer that names a pid.
+    let listener = std::os::unix::net::UnixListener::bind(p.state.join("operator.sock")).unwrap();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        for conn in listener.incoming().flatten() {
+            let mut line = String::new();
+            if BufReader::new(&conn).read_line(&mut line).unwrap_or(0) > 0 {
+                let _ = (&conn).write_all(
+                    b"{\"ok\":true,\"data\":{\"liveSessions\":0,\"pendingApprovals\":0,\"relayPid\":42}}\n",
+                );
+            }
+        }
+    });
+    let clock = std::sync::atomic::AtomicU64::new(BUILT);
+    struct SlowPs<'a>(&'a std::sync::atomic::AtomicU64);
+    impl Runner for SlowPs<'_> {
+        fn run(&self, _: &Path, _: &[&str], _: Duration) -> Result<CmdOut, String> {
+            self.0.fetch_add(4, std::sync::atomic::Ordering::SeqCst);
+            Ok(out(0, "05:00\n"))
+        }
+    }
+    let now = || {
+        SystemTime::UNIX_EPOCH
+            + Duration::from_secs(clock.load(std::sync::atomic::Ordering::SeqCst))
+    };
+    let ctx = Ctx {
+        installer: Installer {
+            paths: p.clone(),
+            verifier: &Accept,
+            version_of: &v02,
+        },
+        runner: &SlowPs(&clock),
+        search: Vec::new(),
+        now: &now,
+    };
+    assert_eq!(probe_relay_row(&ctx).started_secs, Some(BUILT - 300));
+    fs::remove_dir_all(h).unwrap();
+}
+
+/// `upgrade --release-hold` while another install runs: the hold stays and nothing claims it
+/// was released.
+#[test]
+fn upgrade_does_not_claim_a_release_it_could_not_make() {
+    let _io = crate::install::tests::io_serial();
+    let h = home();
+    let p = bundle(&h, "v2");
+    installed_old(&p, "release");
+    let marker = p.state.join("install-hold");
+    fs::write(&marker, "x").unwrap();
+    let lock = fs::File::create(p.state.join("install.lock")).unwrap();
+    lock.lock().unwrap();
+    let (rep, _) = with_ctx(&p, |ctx| upgrade(ctx, false, true));
+    assert_eq!(
+        rep.lines[0],
+        "NEEDS: relay: the install-hold was not released: lock taken: another install is running"
+    );
+    assert!(marker.exists());
+    assert_eq!(rep.exit_code(), 3);
+    fs::remove_dir_all(h).unwrap();
 }
