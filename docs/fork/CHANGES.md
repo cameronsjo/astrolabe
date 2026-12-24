@@ -344,7 +344,7 @@ Changed 2026-12-11 (polish pass, item 10, Asks): fewer borders. The Needs you pa
 
 ## Withdraw one queued chat message (`FORK(astrolabe-session)`, #219)
 
-Changed 2026-12-24: the ✕ on a queued message in the session chat takes back that message only. It used to send an interrupt with `cancel_queued`, which stopped the running turn and dropped every other queued message. `SessionClient::withdraw` drops the message by its `client_id` while it still waits in the app (the relay is offline, or the writer has not reached it) and sends the relay nothing. A message already written can't be taken back: the relay has no such op on `session.sock`, so the row goes and a notice says it was already sent.
+Changed 2026-12-24: the ✕ on a queued message in the session chat takes back that message only. It used to send an interrupt with `cancel_queued`, which stopped the running turn and dropped every other queued message. `SessionClient::withdraw` drops the message by its `client_id` while it still waits in the app (the relay is offline, or the writer has not reached it) and sends the relay nothing. A message already written can't be taken back: the relay has no such op on `session.sock`, so the row goes and a notice says it was already handed to the relay.
 
 ## Session timeline (`FORK(session-timeline)`)
 
