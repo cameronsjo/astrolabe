@@ -9,7 +9,7 @@
 // (review.js).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popover, ScrollHandle } from "gpui-base";
-import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared, nextCommand } from "herdr";
+import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared, nextCommand, spaces } from "herdr";
 import {
   outline, sameHeading, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalsOf, withJournal, forReading,
@@ -23,6 +23,7 @@ import { STOCK_PHRASES } from "./phrases.js";
 import { PICKS_ARGV, parsePicks, picksCover, picksInput } from "./picks.js";
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
 import { Marks, OtherTabs } from "./marks.js";
+import { HEADLINE, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
 import { Review } from "./review.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
@@ -46,6 +47,11 @@ const ABSOLUTE = /^\//;
 const LOOK_W = 300; // the Aa menu, and the ⋯ menu that holds its rows
 const MODES = ["Read", "Edit", "Split"];
 const REVIEW_MODES = ["Read", "Source"]; // FORK(astrolabe-doc): a review item: as drawn, and every character of it
+// FORK(page-track): on a theme with the look, the room `page_track`'s gutter takes on the left.
+const TRACK = 48;
+// How much smaller or bigger than usual the "Headings" choice makes the track's titles, near what it does without one.
+const HEADS = { Small: 0.8, Big: 1.2 };
+const COMMENT_HINT = "Comment to the agent";
 
 export default class Doc extends View {
   init(_props, cx) {
@@ -94,7 +100,8 @@ export default class Doc extends View {
     this.handle = cx.focus_handle?.() ?? null; // Read's own: a level's click leaves the keys on the text
     this.top = null; // where Read is scrolled, as the view reports it
     this.jump = null; this.jumps = 0; // where the drawn text was last sent, and how many times (each runs once)
-    this.comment = InputState.new({ placeholder: "Comment to the agent" });
+    this.comment = InputState.new({ placeholder: COMMENT_HINT });
+    this.hint = COMMENT_HINT;
     this.comment.on("submit", (_e, cx) => this.send(cx));
     const file = typeof p.file === "string" ? p.file : "";
     const start = file === "~" || file.startsWith("~/") ? (this.on ? "" : home() + file.slice(1)) : file;
@@ -1329,7 +1336,7 @@ export default class Doc extends View {
     return Popover.new("doc-copy-pop").anchor("top_right").open(this.copyOpen)
       .on_open_change((open, cx) => { this.copyOpen = open; cx.notify(); })
       .trigger(h_flex().id("doc-copy").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
-        .text_color(t.accent).when(this.copyOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
+        .text_color(look(t) ? t.muted : t.accent).when(this.copyOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
         .tooltip(this.selection ? "Copy the highlighted part" : "Copy the doc").child("Copy").child(div().text_color(t.dim).child("⌄")))
       .content(this.menuBox(t, "doc-copy-items", 210).children(this.copyItems(t, () => { this.copyOpen = false; })));
   }
@@ -1394,7 +1401,7 @@ export default class Doc extends View {
     };
     return h_flex().id("doc-look-styles").px(6).pt(4).pb(6).gap(4).children(Object.keys(STYLES).map((name) =>
       v_flex().id(`doc-look-style-${name}`).flex_1().min_w(0).py(6).items_center().rounded(RADIUS.control).border_1().cursor_pointer()
-        .border_color(name === using ? t.accent : t.border).text_color(name === using ? t.foreground : t.muted).hover(lift(t)).active(sink)
+        .border_color(name === using ? tint(t) : t.border).text_color(name === using ? t.foreground : t.muted).hover(lift(t)).active(sink)
         .on_click((_e, cx) => { set({ ...look, ...STYLES[name] }); cx.notify(); }).child(sample(name)).child(name)));
   }
 
@@ -1455,7 +1462,7 @@ export default class Doc extends View {
     return Popover.new("doc-look-pop").anchor("top_right").open(this.lookOpen)
       .on_open_change((open, cx) => { this.lookOpen = open; this.lookPage = "main"; cx.notify(); })
       .trigger(h_flex().id("doc-look").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
-        .text_color(t.accent).when(this.lookOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
+        .text_color(look(t) ? t.muted : t.accent).when(this.lookOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
         .tooltip("Text size and style").child("Aa").child(div().text_color(t.dim).child("⌄")))
       .content(this.menuBox(t, "doc-look-items", LOOK_W).children(this.lookItems(t)));
   }
@@ -1472,7 +1479,7 @@ export default class Doc extends View {
     return Popover.new("doc-level-pop").anchor("top_right").open(this.levelOpen)
       .on_open_change((open, cx) => { this.levelOpen = open; cx.notify(); })
       .trigger(h_flex().id("doc-level").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
-        .text_color(t.accent).when(this.levelOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
+        .text_color(look(t) ? t.muted : t.accent).when(this.levelOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
         .tooltip("How much of the doc to show").child(LEVELS[this.level - 1]).child(div().text_color(t.dim).child("⌄")))
       .content(this.menuBox(t, "doc-level-items", 260).children(this.levelItems(t, () => { this.levelOpen = false; })));
   }
@@ -1491,7 +1498,7 @@ export default class Doc extends View {
       const chip = div().id(id).flex_none().px(8).py(2).rounded(RADIUS.control).tooltip(tip).on_click((_e, cx) => act(cx));
       return (on ? chip.bg(t.selected).text_color(t.foreground) : chip.cursor_pointer().text_color(t.muted).hover(liftText(t)).active(sink)).child(name);
     };
-    return h_flex().id("doc-fold").flex_none().flex_wrap().gap(4).items_center().text_size(TEXT.meta).text_color(t.dim)
+    return h_flex().id("doc-fold").flex_none().when(Boolean(this.track(t)), (el) => el.pl(TRACK)).flex_wrap().gap(4).items_center().text_size(TEXT.meta).text_color(t.dim)
       .child(div().min_w(0).truncate().child(`${LEVELS[level - 1]}: ${SAYS[level - 1]} · ${shown} of ${total} words · ${readingTime(shown)}`))
       .child(div().flex_1())
       .when(Boolean(picks) && !this.choosing.has(key) && this.uncovered, (el) => el.child(source("doc-picks-again", "Pick again", false, "The doc changed since Claude read it", (cx) => this.choose(true, cx, true))))
@@ -1619,7 +1626,7 @@ export default class Doc extends View {
     return Popover.new("doc-mode-pop").anchor("top_right").open(this.modeOpen)
       .on_open_change((open, cx) => { this.modeOpen = open; cx.notify(); })
       .trigger(h_flex().id("doc-mode").flex_none().px(8).py(4).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
-        .text_color(t.accent).when(this.modeOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
+        .text_color(look(t) ? t.muted : t.accent).when(this.modeOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
         .child(this.folded && this.shownMode() === "Read" ? LEVELS[this.level - 1] : this.shownMode()).child(div().text_color(t.dim).child("⌄")))
       .content(this.menuBox(t, "doc-mode-items", this.folds() ? 260 : 180).children(this.modeItems(t, close, "mode-item"))
         .when(this.folds(), (el) => el.child(this.menuRule(t, "doc-mode-rule-level")).children(this.levelItems(t, close))));
@@ -1750,7 +1757,11 @@ export default class Doc extends View {
       .on_scroll_change((at) => { this.top = at; });
     const look = this.look();
     // Fenced code keeps the theme's size, whatever the app's zoom, unless told; the rest follows the box around the view.
-    for (const [part, property, value] of textParts(look, t)) view = view.text_part(part, property, value);
+    // FORK(page-track): the track draws titles and sections itself, so Small and Big headings scale its own sizes.
+    const track = this.track(t);
+    for (const [part, property, value] of textParts(look, t)) {
+      if (!(track && property === "size" && (part === "heading1" || part === "heading2"))) view = view.text_part(part, property, value);
+    }
     const { family, line } = textBox(look, settings().font_family);
     if (look.code) for (const [name, color] of codeColors(t)) view = view.code_color(name, color);
     if (look.words) for (const [kind, , color] of wordColors(t)) if (look.kinds.includes(kind)) view = view.word_color(kind, color);
@@ -1759,19 +1770,29 @@ export default class Doc extends View {
     if (isEpub(this.file) || isPdf(this.file)) view = view.raw_html(false);
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
     if (this.review?.holds(this.file)) view = this.review.mark(view, t); else if (this.marks) view = this.marks.mark(view, t);
+    if (track) view = view.page_track(track.line, track.ring, track.ground, HEADLINE.face, t.working, look.size * (HEADS[look.head] ?? 1));
     if (this.jump) view = view.scroll_to_offset(this.jump.offset, this.jump.align, this.jump.request);
     const props = this.props ?? [];
     const column = v_flex().id("doc-read").flex_1().min_w(0).min_h(0).gap(12)
       .when(Boolean(this.handle), (el) => el.track_focus(this.handle))
       .on_key_down((e, cx) => this.key(e, cx)).on_pinch((e, cx) => this.pinch(e, cx))
       .when(this.layout === "narrow", (el) => el.p(16)).when(this.layout === "medium", (el) => el.p(24)).when(this.layout === "wide", (el) => el.px(32).py(24))
-      .when(props.length > 0, (el) => el.child(h_flex().id("doc-props").flex_none().flex_wrap().gap(6).text_size(TEXT.meta)
+      .when(Boolean(track), (el) => el.pl(4)) // the gutter is the margin
+      .when(props.length > 0, (el) => el.child(h_flex().id("doc-props").flex_none().when(Boolean(track), (el) => el.pl(TRACK)).flex_wrap().gap(6).text_size(TEXT.meta)
         .children(props.map((p, i) => h_flex().id(`doc-prop-${i}`).gap(4).px(9).py(2).rounded(RADIUS.pill).bg(t.surface)
           .child(div().text_color(t.dim).child(p.key)).child(div().text_color(t.foreground).font_medium().child(p.value))))))
       .child(div().id("doc-body").flex_1().min_h(0).text_size(look.size)
         .when(Boolean(family), (el) => el.font_family(family)).when(Boolean(line), (el) => el.line_height(`${line * 100}%`)).child(view))
       .when(Boolean(this.folded), (el) => el.child(this.foldLine(t)));
     return this.capped(column);
+  }
+
+  // FORK(page-track): the line down the left of the text, in the hue of the project the doc's
+  // agent works in (or the one on screen), or null when the theme doesn't name the look.
+  track(t) {
+    if (!look(t)) return null;
+    const space = agents().find((a) => a.address === this.agent)?.space ?? (spaces() ?? []).find((s) => s?.active)?.id;
+    return { line: spaceHue(t, space, shared("space.colors")) ?? t.dim, ring: t.foreground, ground: t.chrome };
   }
 
   // Wide: the column stops at the look's width and sits centered. Narrower layouts use the whole width.
@@ -1796,7 +1817,11 @@ export default class Doc extends View {
     const refusal = sendRefusal(agent);
     const plan = isPlan(this.file, this.text);
     const label = agent ? `Comment to ${agent.name}` : "No agent tied to this doc";
+    // With the look the box names the agent itself; elsewhere it keeps its own words.
+    const hint = look(t) && agent ? label : COMMENT_HINT;
+    if (this.hint !== hint) { this.hint = hint; this.comment.set_placeholder(hint); }
     if (this.layout === "narrow") return this.narrowFoot(t, agent, refusal, plan, label);
+    if (look(t)) return this.oneRowFoot(t, agent, refusal, plan, label);
     const foot = h_flex().id("doc-foot").flex_none().gap(10).items_end().pt(12).mx(32).mb(16).border_t(1).border_color(t.border)
       .child(v_flex().flex_1().min_w(0).gap(4)
         .child(this.footLabel(t, label))
@@ -1805,6 +1830,19 @@ export default class Doc extends View {
       .when(plan && Boolean(agent), (el) => el.child(this.button(t, "doc-approve", "Approve plan", false, !refusal && !this.sending, (cx) => this.approve(cx))))
       .child(this.button(t, "doc-send", this.sending ? "Sending…" : "Send", true, Boolean(agent) && !refusal && !this.sending, (cx) => this.send(cx)));
     return this.layout === "wide" ? h_flex().flex_none().justify_center().child(this.within(foot.flex_1(), 64)) : foot;
+  }
+
+  // FORK(page-track): on a theme with the look, the box and its buttons are one filled row with
+  // no border, and the label shows only when it quotes a highlight: the box names the agent itself.
+  oneRowFoot(t, agent, refusal, plan, label) {
+    const ok = Boolean(agent) && !refusal && !this.sending;
+    const foot = v_flex().id("doc-foot").flex_none().gap(8).mx(12).mt(8).mb(12)
+      .when(Boolean(this.selection) || !agent, (el) => el.child(div().px(16).child(this.footLabel(t, label))))
+      .child(h_flex().h(48).pl(16).pr(8).gap(8).items_center().rounded(RADIUS.card).bg(t.chrome).tooltip(label)
+        .child(Input.new(this.comment).flex_1().text_size(TEXT.body).text_color(t.foreground))
+        .when(plan && Boolean(agent), (el) => el.child(this.button(t, "doc-approve", "Approve plan", false, !refusal && !this.sending, (cx) => this.approve(cx))))
+        .child(this.button(t, "doc-send", this.sending ? "Sending…" : "Send", false, ok, (cx) => this.send(cx))));
+    return this.layout === "wide" ? h_flex().flex_none().justify_center().child(this.within(foot.flex_1())) : foot;
   }
 
   // Narrow: one row (the box and a ↑ send), the label only when it quotes a highlight, and

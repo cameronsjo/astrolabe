@@ -89,24 +89,28 @@ pub(crate) fn hold(ops: &[SpecOp]) {
 /// Styles `view` the way its node asked for.
 pub(crate) fn apply(view: TextView, cx: &App) -> TextView {
     let parts = DRAWING.take();
-    if parts == Parts::default() {
+    let track = crate::fork_page_track::style(); // FORK(page-track)
+    if parts == Parts::default() && track.is_none() {
         return view;
     }
-    view.style(styled(TextViewStyle::from_theme(&Theme::global(cx)), parts))
+    let style = track.unwrap_or_else(|| TextViewStyle::from_theme(&Theme::global(cx)));
+    view.style(styled(style, parts))
 }
 
 fn styled(mut style: TextViewStyle, parts: Parts) -> TextViewStyle {
     let plain = StyleRefinement::default;
     if let Some(size) = parts.code_size {
-        style = style.with_code_block(plain().text_size(size));
+        let block = style.code_block().clone().text_size(size); // FORK(page-track)
+        style = style.with_code_block(block);
     }
     if let Some(gap) = parts.paragraph_gap {
         style = style.with_paragraph_gap(rems(gap));
     }
     if parts.heading_color.is_some() || parts.headings != Parts::default().headings {
+        let under = style.clone(); // FORK(page-track): what is set here goes over the track's look
         style = style.with_heading(move |level| {
             let heading = parts.headings[usize::from(level.clamp(1, 6)) - 1];
-            let mut look = plain();
+            let mut look = under.heading(level);
             if let Some(color) = parts.heading_color {
                 look = look.text_color(color);
             }
@@ -121,15 +125,19 @@ fn styled(mut style: TextViewStyle, parts: Parts) -> TextViewStyle {
     }
     if let Some(line) = parts.table_lines {
         let clear = transparent_black();
+        let (table, head, cell) = (
+            style.table().clone(),
+            style.table_head().clone(),
+            style.table_cell().clone(),
+        );
         style = style
-            .with_table(plain().border_0().bg(clear))
+            .with_table(table.border_0().bg(clear))
             .with_table_head(
-                plain()
-                    .bg(clear)
+                head.bg(clear)
                     .border_color(line)
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .with_table_cell(plain().border_color(clear));
+            .with_table_cell(cell.border_color(clear));
     }
     if let Some(color) = parts.list_color {
         style = style.with_list_style(plain().text_color(color).font_weight(FontWeight::BOLD));
@@ -288,6 +296,31 @@ mod tests {
         assert_eq!(rest.list_style().text.color, Some(hex));
         assert_eq!(rest.blockquote_style().border_color, Some(hex));
         assert!(rest.blockquote_style().background.is_none());
+    }
+
+    /// FORK(page-track): a track's style comes first, and the parts set go over it.
+    #[test]
+    fn parts_go_over_the_style_they_start_from() {
+        let plain = StyleRefinement::default;
+        let track = TextViewStyle::default()
+            .with_code_block(plain().rounded(px(8.)))
+            .with_heading(move |_| plain().font_family("Bodoni Moda").pt(px(28.)))
+            .with_table_cell(plain().pl(px(0.)));
+        let ops = [
+            number("code", "size", 18.),
+            color("heading", "color"),
+            color("table", "lines"),
+        ];
+        let over = styled(track, read(&ops));
+        assert_eq!(
+            over.code_block(),
+            &plain().rounded(px(8.)).text_size(scaled_px(18.))
+        );
+        let hex: Hsla = gpui::rgb(0x112233).into();
+        let title = plain().font_family("Bodoni Moda").pt(px(28.));
+        assert_eq!(over.heading(1), title.text_color(hex));
+        let cell = plain().pl(px(0.)).border_color(transparent_black());
+        assert_eq!(over.table_cell(), &cell);
     }
 
     /// The style is made again for every frame, and a view lays its text out

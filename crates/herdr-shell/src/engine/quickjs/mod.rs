@@ -7750,6 +7750,7 @@ impl ShellRuntime {
                 "word_color", // FORK(word-colors)
                 "mark_phrases", // FORK(phrase-marks)
                 "text_part", // FORK(textview-style)
+                "page_track", // FORK(page-track)
                 "scrollable",
                 "raw_html",
                 "selected",
@@ -8813,6 +8814,7 @@ impl ShellRuntime {
             | "word_color" // FORK(word-colors)
             | "mark_phrases" // FORK(phrase-marks)
             | "text_part" // FORK(textview-style)
+            | "page_track" // FORK(page-track)
             | "scrollable"
             | "raw_html"
             | "selected"
@@ -8880,6 +8882,7 @@ impl ShellRuntime {
                     "word_color" => "word_color", // FORK(word-colors)
                     "mark_phrases" => "mark_phrases", // FORK(phrase-marks)
                     "text_part" => "text_part", // FORK(textview-style)
+                    "page_track" => "page_track", // FORK(page-track)
                     "scrollable" => "scrollable",
                     "raw_html" => "raw_html",
                     "selected" => "selected",

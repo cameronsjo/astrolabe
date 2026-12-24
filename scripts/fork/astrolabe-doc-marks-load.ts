@@ -9,7 +9,7 @@ export async function loadMarks(env: Record<string, unknown>) {
   const raw = await readFile(new URL("marks.js", mods), "utf8");
   const files = await Promise.all(["fold.js", "plan.js", "versions.js", "changed.js"].map((f) => import(new URL(f, mods).href)));
   const all: Record<string, unknown> = Object.assign({}, ...files, env);
-  const imported = [...raw.matchAll(/^import \{([^}]*)\} from "(?!\.\/tokens\.js)[^"]+"/gm)].flatMap((m) => m[1].split(",").map((n) => n.trim()));
+  const imported = [...raw.matchAll(/^import \{([^}]*)\} from "(?!\.\/(?:tokens|parts)\.js)[^"]+"/gm)].flatMap((m) => m[1].split(",").map((n) => n.trim()));
   const source = inlineTokens(raw).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
   return new Function(...imported, `${source}; return { Marks, OtherTabs, changeRows };`)(...imported.map((name) => all[name])) as { Marks: any; OtherTabs: any; changeRows: any };
 }

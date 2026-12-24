@@ -3842,6 +3842,7 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         "selectable" => behavior.selectable = Some(flag.unwrap_or(true)),
         "code_color" | "word_color" | "mark_phrases" => {} // FORK(textview-colors): read off the node by src/fork_text_colors.rs
         "text_part" => {} // FORK(textview-style): read off the node by src/fork_text_style.rs
+        "page_track" => {} // FORK(page-track): read off the node by src/fork_page_track.rs
         "scroll_to_offset" => {} // FORK(textview-scroll): read off the node by src/fork_text_scroll.rs
         "highlight_range" => match (args.first(), args.get(1), args.get(2)) {
             (Some(Bridged::Number(start)), Some(Bridged::Number(end)), Some(color))

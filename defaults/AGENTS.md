@@ -1701,6 +1701,10 @@ sets the rest: `code` `size`; `paragraph` `gap` (rems); `heading` `color`;
 `heading1` to `heading6` `size` and `line` (a line under it); `table` `lines` (row
 lines only, this color under the header); `list` `color`; `quote` `fill` and
 `bar`. <!-- FORK(textview-style) -->
+`.page_track(line, ring, ground, face, link?, size?)` on a `.scrollable(true)` view draws a line
+down its left: a ring at each level 1 heading, a tick at each level 2 one, titles in
+the font `face`, code on `ground`, tables with only thin rules, links and ticks in `link`,
+headings in step with a body of `size` px (13). <!-- FORK(page-track) -->
 When `s.position` is present, place a popup with
 `openOverlay({ mod: "selection-actions", kind: "popup", at: s.position })`.
 `EditorState.new({

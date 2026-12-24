@@ -12,6 +12,7 @@ import { samePlace } from "./fold.js";
 import { foldSame, lineChanges } from "./plan.js";
 import { changeLines } from "./versions.js";
 import { DOC_CHARS, ROWS_MAX, STEPPED, TINT, asRead, changedIn, docsText, inDiagrams, inFolded, parseDocs, placeInDiagrams, print, readDocsFile, unread, withDoc, withOwnEdit } from "./changed.js";
+import { look } from "./parts.js"; // FORK(astrolabe-parts)
 import { TEXT, RADIUS, liftText, sink } from "./tokens.js";
 
 // The list of changes (changeLines' answer): removed lines in red over added ones in green, the
@@ -235,7 +236,7 @@ export class Marks {
     const n = places.length;
     const title = tooBig ? "Changed" : rewritten ? "Mostly rewritten" : front ? "1 change" : `${n} change${n === 1 ? "" : "s"}`;
     const detail = tooBig ? "since you last read, too long to mark" : front ? "in its front matter" : this.at >= 0 && !this.showing ? `${this.at + 1} of ${n}` : "since you last read";
-    const act = (id, text, tip, go) => div().id(id).flex_none().px(narrow ? 4 : 8).py(2).rounded(RADIUS.control).font_medium().text_color(t.accent).cursor_pointer()
+    const act = (id, text, tip, go) => div().id(id).flex_none().px(narrow ? 4 : 8).py(2).rounded(RADIUS.control).font_medium().text_color(look(t) ? t.foreground : t.accent).cursor_pointer()
       .when(Boolean(tip), (el) => el.tooltip(tip)).hover(liftText(t)).active(sink).on_click((_e, cx) => go(cx)).child(text);
     const stepping = n > 0 && !rewritten && !this.showing;
     return h_flex().id("doc-marks").h(32).flex_none().px(narrow ? 12 : 16).gap(narrow ? 4 : 8).items_center().text_size(TEXT.meta).bg(t.done + "1f")

@@ -4644,6 +4644,8 @@ impl BlockNode {
                         this.text_color(node_cx.style.muted_foreground())
                     })
                     .refine_style(&refinement)
+                    // FORK(page-track): a style's room above a heading is for one inside the page.
+                    .when(options.is_first || options.depth > 0, |this| this.pt(px(0.)))
                     // FORK(word-colors): a heading keeps its own look.
                     .child(fork_ink::without_ink(true, || children.render(
                         span.map(|span| TextLeafKey::block(span.start)),
