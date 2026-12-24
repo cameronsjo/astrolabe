@@ -1,0 +1,38 @@
+{
+  "discussion-hacker-news": {
+    "url": "https://news.ycombinator.com/item?id=100",
+    "shape": "A Hacker News story: nested comment tables, no article element."
+  },
+  "discussion-reddit": {
+    "url": "https://www.reddit.com/r/harbours/comments/x1/which_tide_board/",
+    "shape": "A Reddit thread in the new layout, with promoted posts before it and a community sidebar."
+  },
+  "docs-code-blocks": {
+    "url": "https://docs.example/book/readings.html",
+    "shape": "A documentation chapter: sidebar, highlighted code in two languages, admonition, definition list, hidden search box."
+  },
+  "encyclopedia-wikipedia": {
+    "url": "https://en.wikipedia.org/wiki/Tide_board",
+    "shape": "A Wikipedia article: infobox, table of contents, edit links, merged table cells, citations."
+  },
+  "guide-in-plain-divs": {
+    "url": "https://guides.example/guide/reading-tides/",
+    "shape": "A guide whose body is plain nested divs, with the only <article> elements holding navigation cards."
+  },
+  "news-trending-rail": {
+    "url": "https://news.example/2026/05/22/harbour-costs/",
+    "shape": "A news story with a numbered 'Trending now' rail before it, an inline promo and related cards after it."
+  },
+  "newsletter-substack": {
+    "url": "https://harbournotes.substack.com/p/the-first-survey",
+    "shape": "A Substack post: subscribe widgets inside the body, a footnote and a like bar."
+  },
+  "paper-math": {
+    "url": "https://papers.example/html/2605.00001",
+    "shape": "A paper in LaTeXML-style HTML: MathML, a display equation, a table."
+  },
+  "readme-github": {
+    "url": "https://github.com/harbour/soundings",
+    "shape": "A GitHub repository page: file list and sidebar around the README."
+  }
+}

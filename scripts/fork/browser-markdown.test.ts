@@ -8,53 +8,9 @@
 // "upstream" cases are Defuddle's own escaping, kept green so a vendored
 // update that loses it is caught.
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { Window } from "happy-dom";
+import { type Answer, calls, clip, closeWindows, compose } from "./browser-markdown-clip";
 
-const SRC = join(import.meta.dir, "../../src/browser");
-const read = (f: string) => readFileSync(join(SRC, f), "utf8");
-const BUNDLE = read("defuddle/index.full.js");
-
-/** The main-scope script, filled as markdown.rs fills it; `patch` is appended to the bundle. */
-function compose(patch = ""): string {
-  return read("markdown-script.js")
-    .replace("/*@MAIN@*/", () => read("markdown-main.js"))
-    .replace("/*@BUILTIN@*/", () => read("markdown.js"))
-    .replace("/*@DEFUDDLE@*/", () => BUNDLE + patch);
-}
-const SCRIPT = compose();
-
-type Answer = { title?: string; markdown?: string; truncated?: boolean; via?: string; why?: string; error?: string };
-const windows: Window[] = [];
-const calls: string[] = [];
-afterEach(async () => {
-  for (const w of windows.splice(0)) await w.happyDOM.close();
-  calls.length = 0;
-});
-
-/** Loads `html` at `url` and runs the script with the page's globals; any request is recorded. */
-function clip(html: string, { url = "https://blog.example/post", script = SCRIPT } = {}): Answer {
-  const w = new Window({
-    url,
-    width: 1280,
-    height: 900,
-    settings: { disableJavaScriptEvaluation: true, disableJavaScriptFileLoading: true, disableCSSFileLoading: true, disableIframePageLoading: true },
-  });
-  windows.push(w);
-  w.document.write(html);
-  const spy = (name: string) => (...a: unknown[]) => {
-    calls.push(name + " " + String(a[0]));
-    throw new Error("no requests");
-  };
-  const fetch = spy("fetch");
-  class XMLHttpRequest { open(...a: unknown[]) { spy("xhr")(...a); } }
-  (w as unknown as Record<string, unknown>).fetch = fetch;
-  (w as unknown as Record<string, unknown>).XMLHttpRequest = XMLHttpRequest;
-  const run = new Function("window", "self", "document", "location", "DOMParser", "URL", "Node", "NodeFilter", "getComputedStyle", "fetch", "XMLHttpRequest", "navigator", script);
-  const out = run(w, w, w.document, w.location, w.DOMParser, w.URL, w.Node, w.NodeFilter, w.getComputedStyle.bind(w), fetch, XMLHttpRequest, w.navigator);
-  return JSON.parse(out as string) as Answer;
-}
+afterEach(closeWindows);
 
 const prose = (n: number, word = "harbour") =>
   Array.from({ length: n }, (_, i) => `<p>Paragraph ${i} about the ${word} survey, its tides, its moorings and the keepers who logged every vessel that came in through the narrows.</p>`).join("");

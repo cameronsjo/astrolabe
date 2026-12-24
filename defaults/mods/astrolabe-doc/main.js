@@ -9,7 +9,7 @@
 // (review.js).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popover, ScrollHandle } from "gpui-base";
-import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared } from "herdr";
+import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared, nextCommand } from "herdr";
 import {
   outline, sameHeading, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalsOf, withJournal, forReading,
@@ -18,7 +18,7 @@ import {
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { LEVELS, SAYS, fold, foldTarget, readingTime, samePlace, withoutFolds } from "./fold.js";
 import { toHtml } from "./html.js";
-import { LOOK_KEY, lookOf, codeColors, toggleKind, wordColors } from "./look.js";
+import { BODY, LOOK_KEY, STEP_KEY, answered, lookOf, codeColors, sizeCommand, stepSize, toggleKind, wordColors } from "./look.js";
 import { STOCK_PHRASES } from "./phrases.js";
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
 import { Marks, OtherTabs } from "./marks.js";
@@ -104,6 +104,7 @@ export default class Doc extends View {
     else if (file) this.error = `Give an absolute path, not "${file}"`;
     else this.pick(cx);
     if (checking()) return;
+    this.sizeKeys(cx);
     this.review?.start(cx);
     this.findJournal(cx);
     // The poll also catches a save made before the folder watch started, and a journal started later.
@@ -1295,10 +1296,42 @@ export default class Doc extends View {
   // How Read draws the text: one choice for every Doc pane, kept by the app.
   look() { return lookOf(shared(LOOK_KEY)); }
 
+  // ⌘+, ⌘− and ⌘0 (ctrl off a Mac) while a Doc pane has the keyboard (keys.json, "mod:astrolabe-doc").
+  sizeKeys(cx) {
+    const me = Math.random().toString(36).slice(2);
+    cx.spawn(async () => {
+      for (;;) {
+        const command = await nextCommand();
+        const now = Date.now();
+        const next = answered(shared(STEP_KEY), me, now) ? null : sizeCommand(this.look(), command);
+        if (!next) continue;
+        setShared(STEP_KEY, { by: me, at: now });
+        setShared(LOOK_KEY, next);
+      }
+    });
+  }
+
+  // The menu's first row: smaller, the size (a press goes back to where it started), bigger.
+  sizeRow(t, look, set) {
+    const step = (id, glyph, tip, next) => h_flex().id(id).size(24).flex_none().items_center().justify_center().rounded(RADIUS.control).tooltip(tip)
+      .when(!next, (el) => el.text_color(t.dim).opacity(STATE.disabled))
+      .when(Boolean(next), (el) => el.text_color(t.foreground).cursor_pointer().hover(lift(t)).active(sink)
+        .on_click((_e, cx) => { set(next); cx.notify(); }))
+      .child(glyph);
+    return h_flex().id("doc-look-text").h(26).pl(10).pr(4).gap(2).items_center().text_color(t.foreground)
+      .child(div().flex_1().child("Text size"))
+      .child(step("doc-look-smaller", "−", "Smaller text", stepSize(look, -1)))
+      .child(h_flex().id("doc-look-size").w(28).h(24).flex_none().items_center().justify_center().rounded(RADIUS.control).cursor_pointer()
+        .hover(lift(t)).active(sink).tooltip(`Back to ${BODY}`).on_click((_e, cx) => { set({ ...look, size: BODY }); cx.notify(); }).child(String(look.size)))
+      .child(step("doc-look-bigger", "+", "Bigger text", stepSize(look, 1)));
+  }
+
   lookItems(t) {
     const look = this.look();
     const set = (next) => setShared(LOOK_KEY, next);
     return [
+      this.sizeRow(t, look, set),
+      this.menuRule(t, "doc-look-rule-size"),
       this.checkItem(t, "doc-look-words", "Word colors", look.words, () => set({ ...look, words: !look.words }), { mark: look.words ? "On" : "Off" }),
       ...wordColors(t).map(([kind, name, color]) => this.checkItem(t, `doc-look-${kind}`, name, look.kinds.includes(kind),
         () => set(toggleKind(look, kind)), { swatch: color, dim: !look.words })),
@@ -1320,7 +1353,7 @@ export default class Doc extends View {
       .on_open_change((open, cx) => { this.lookOpen = open; cx.notify(); })
       .trigger(h_flex().id("doc-look").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
         .text_color(t.accent).when(this.lookOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
-        .tooltip("Text colors").child("Aa").child(div().text_color(t.dim).child("⌄")))
+        .tooltip("Text size and colors").child("Aa").child(div().text_color(t.dim).child("⌄")))
       .content(this.menuBox(t, "doc-look-items", 210).children(this.lookItems(t)));
   }
 
@@ -1594,12 +1627,17 @@ export default class Doc extends View {
         .hover(liftText(t)).active(sink).on_click((_e, cx) => { this.selection = null; cx.notify(); }).child("✕"));
   }
 
+  // The markdown source, at the size the doc is read at.
+  source() { return Editor.new(this.editor).size_full().text_size(this.look().size); }
+
   reader(t) {
     let view = TextView.markdown("doc-text", this.view).scrollable(true).selectable(true).size_full()
       .on_link_click((url, cx) => this.followLink(url, cx))
       .on_selection_change((s, cx) => this.selected(s, cx))
       .on_scroll_change((at) => { this.top = at; });
     const look = this.look();
+    // Fenced code keeps the theme's size, whatever the app's zoom, unless told; the rest follows the box around the view.
+    view = view.text_part("code", "size", look.size);
     if (look.code) for (const [name, color] of codeColors(t)) view = view.code_color(name, color);
     if (look.words) for (const [kind, , color] of wordColors(t)) if (look.kinds.includes(kind)) view = view.word_color(kind, color);
     if (look.stock) view = view.mark_phrases(STOCK_PHRASES, t.ansi1);
@@ -1616,7 +1654,7 @@ export default class Doc extends View {
       .when(props.length > 0, (el) => el.child(h_flex().id("doc-props").flex_none().flex_wrap().gap(6).text_size(TEXT.meta)
         .children(props.map((p, i) => h_flex().id(`doc-prop-${i}`).gap(4).px(9).py(2).rounded(RADIUS.pill).bg(t.surface)
           .child(div().text_color(t.dim).child(p.key)).child(div().text_color(t.foreground).font_medium().child(p.value))))))
-      .child(div().flex_1().min_h(0).child(view))
+      .child(div().id("doc-body").flex_1().min_h(0).text_size(look.size).child(view))
       .when(Boolean(this.folded), (el) => el.child(this.foldLine(t)));
     return this.capped(column);
   }
@@ -1694,10 +1732,10 @@ export default class Doc extends View {
     const editing = mode !== "Read" && this.editor;
     const changes = (this.review?.holds(this.file) ? this.review : this.marks)?.changes(t);
     const body = mode === "Edit" && editing
-      ? div().id("doc-edit").flex_1().min_w(0).min_h(0).child(Editor.new(this.editor).size_full())
+      ? div().id("doc-edit").flex_1().min_w(0).min_h(0).child(this.source())
       : mode === "Split" && editing
         ? h_flex().flex_1().min_w(0).min_h(0)
-          .child(div().id("doc-edit").flex_1().min_w(0).h_full().border_r(1).border_color(t.border).child(Editor.new(this.editor).size_full()))
+          .child(div().id("doc-edit").flex_1().min_w(0).h_full().border_r(1).border_color(t.border).child(this.source()))
           // A row centers its children: without its own full height the drawing side is 0 px tall.
           .child(this.reader(t).h_full())
         : changes ? this.capped(changes) : this.reader(t);

@@ -1279,5 +1279,15 @@ test("the reader's place is found again in a changed text", async () => {
   expect(line(both, at(doc, "Two."))).toBe("Two.");
   expect(movedPlace(doc, both, doc.lastIndexOf("Same."))).toBe(both.lastIndexOf("Same.")); // there twice: by its neighbor
   expect(line(both.replace("Two.", "Reworded."), at(doc, "Two."))).toBe("Reworded.");
+  // Text put in above often begins like the line it pushes down, or ends like it.
+  for (const [top, more] of [["## A", "## New\n\nx"], ["The cache is warm.", "The queue is empty."], ["- one", "- on\n\nx"], ["Same end.", "The end."]]) {
+    const was = `# T\n\n${top}\n\nRest.\n`, now = was.replace(top, `${more}\n\n${top}`);
+    expect(movedPlace(was, now, was.indexOf(top))).toBe(now.indexOf(`${top}\n`));
+    expect(movedPlace(was, `${now}More.\n`, was.indexOf(top))).toBe(now.indexOf(`${top}\n`));
+  }
+  // An indented block starts after its indent, and a drawing's megabytes cost little.
+  expect(movedPlace("a\n\n  - b\n\nc\n", "x\n\na\n\n  - b\n\nd\n", 5)).toBe(8);
+  const drawn = `${doc}![d](data:${"x".repeat(5_000_000)})\n`;
+  expect(movedPlace(drawn, `${drawn.replace("One.", "New.\n\nOne.")}More.\n`, at(doc, "Two."))).toBe(at(doc, "Two.") + 6);
   expect(movedPlace(doc, "x", at(doc, "Two."))).toBeLessThanOrEqual(1);
 });
