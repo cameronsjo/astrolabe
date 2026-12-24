@@ -363,6 +363,14 @@ With those colors, the home view leads with what needs you, lists every project'
 - A needs-you card has one button, Review: an approval is still given on the approval card.
 - `dial.svg` (the rim, with its numerals as outlines) and `corgi.svg` are pictures; what changes is drawn as paths. `assets/fonts/BodoniModa-Display.ttf` is Bodoni Moda (OFL) at weight 500 and optical size 28, basic Latin only, for the headline and the dial's number. Seam: one marked line in `BUNDLED_FONTS` (`src/settings.rs`).
 
+### Chat on a track (`FORK(astrolabe-chat)`)
+
+With those colors, the session chat runs along one line in its project's color: a ring where you said something (with the time), a tick for each step the agent took, a branch for a helper, the star where it waits for you, and the next step of its plan at the end. The plan also shows in the header as named steps, as many as the pane has room for. The composer is one line, with the run's numbers beside the model, effort and mode. Any other theme draws the chat as before.
+
+- `src/fork/look.rs` is the native twin of `parts.js` `look`: the theme's colors, the project's hue (from shared `space.colors`; `reconcile_window` notes which space shows which session) and the drawn parts. `astrolabe_session/view/track.rs` places the rows. The words, the buttons and the approval card are the plain chat's.
+- An approval card has the needs-you color for its border and label with those colors, wherever it shows.
+- The UI check seeds one short conversation from a stand-in relay (`scripts/fork/ui-smoke-fixtures/relay.py`), in CI only.
+
 ## Spacing grid (`FORK(astrolabe-tokens)`)
 
 Changed 2026-12-11 (polish pass, item 7, first batch): `tokens.js` gains `SPACE`, a 4 px grid with 1 and 2 for hairlines (0, 1, 2, 4, 8, 12, 16, 24, 32, 48). Asks, Capture, the menu, the toast, the status line, the Timeline header, Trouble, the Work queue and the tab row snap their padding, margins and gaps onto it (3 and 5 to 4; 6, 7 and 9 to 8; 10 and 11 to 12; 14 and 18 to 16; 20 and 22 to 24). A pane toggle trades 1 px of side padding for 1 px of gap, so a labeled toggle and the label widths in `toggles.js` are unchanged; an icon-only toggle is 2 px narrower (`ICON_WIDTH` 30), and the active tab reserves 16 px for its slot padding. The menu is 2 px shorter and still fits its popup. A test fails those mods on an off-grid literal; Capture's 150 px drop below the window top is a named layout offset, not spacing. The sidebar, Needs you, Cost, Doc, Diff and the home page follow after the PRs in flight there, with row heights.

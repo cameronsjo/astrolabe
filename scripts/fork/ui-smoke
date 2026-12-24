@@ -58,6 +58,7 @@ finish() {
   cp "$root/weston.log" "$out/weston.log" 2>/dev/null || true
   rm -f "$out/.do.out" "$out/.shot.err"
   "$sandbox" down >/dev/null 2>&1 || true
+  [[ -z ${relay:-} ]] || kill "$relay" 2>/dev/null || true
 }
 
 # ---- fixture state, written before the window starts --------------------------
@@ -115,6 +116,9 @@ if [[ ${GITHUB_ACTIONS:-} == true ]]; then
   if [[ -n $account && ! -e $target && ! -L $target ]]; then
     mkdir -p "$account/.local/state/astrolabe"
     cp "$user/.local/state/astrolabe/state.json" "$target"
+    # FORK(astrolabe-chat): one short conversation for the chat pane, from a stand-in relay.
+    python3 "$fixtures/relay.py" "$account/.local/state/astrolabe/session.sock" cc-2b3c4d5e eg_1f00aa11bb22cc33dd >"$out/relay.log" 2>&1 &
+    relay=$!
   fi
 fi
 # The first-run welcome is upstream's screen and would cover every shot.
@@ -413,7 +417,7 @@ settle_was=$settle; settle=1
 step parked-end-armed - key BackSpace
 settle=$settle_was
 close_overlays
-# The chat pane (no relay socket in CI, so it shows its frame: header, empty timeline, composer).
+# The chat pane: the conversation the stand-in relay seeds in CI (a local run shows its frame only).
 step chat-pane tab.new '{"mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'
 # The Timeline pane beside a Claude stand-in whose `transcript_path` label names a fixture transcript.
 transcript=$user/.claude/projects/-work-alpha/0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718.jsonl
@@ -548,11 +552,14 @@ step astrolabe-dark-state - click 230 65                                        
 pointer_or_sandbox click 181 65 >/dev/null 2>&1 || true
 show_space_of "extra tab 6"
 step astrolabe-dark-tab-overflow tab.select "$tab_json"                           # CAM-2811: both fades and "N tabs" in this theme
+step astrolabe-dark-chat tab.new '{"mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'  # FORK(astrolabe-chat): the chat on its track
 step astrolabe-dark-home astrolabe-projects.home                                 # FORK(astrolabe-home): the dial, the sky and the corgi
 setup app.theme '{"name":"astrolabe-light"}'
 appearance light
 step astrolabe-light-home
 setup astrolabe-projects.main
+step astrolabe-light-chat
+setup tab.close
 step astrolabe-light
 appearance dark
 setup app.theme '{"name":"artificer-dark"}'

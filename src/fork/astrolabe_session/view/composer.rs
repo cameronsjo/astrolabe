@@ -13,7 +13,6 @@ impl SessionView {
         let border = crate::settings::color("border");
         let accent = crate::settings::color("accent");
         let blocked = crate::settings::color("blocked");
-        let bg = crate::settings::color("background");
         let hover = crate::settings::color("hover");
 
         // The composer is one rounded box (draft + chips + send) with notices, the queue, and
@@ -340,17 +339,18 @@ impl SessionView {
         };
         let busy = self.store.is_busy();
 
+        let track = self.look.is_some();
         let chip = |id: &'static str, text: String| {
             div()
                 .id(id)
                 .min_w(px(0.))
                 .max_w(px(180.))
-                .px(px(8.))
+                .px(px(if track { 4. } else { 8. }))
                 .h(px(20.))
                 .flex()
                 .items_center()
                 .rounded(tokens::radius::CONTROL)
-                .bg(hover)
+                .when(!track, |d| d.bg(hover))
                 .cursor_pointer()
                 .text_size(tokens::text::META)
                 .text_color(dim)
@@ -373,8 +373,11 @@ impl SessionView {
                 .font_weight(FontWeight::BOLD)
         };
 
+        let numbers = super::header::header_metrics(self.store.plan.context_pct, self.store.plan.cost_usd);
+        let (send, send_ink) = if track { ("solid", "solid_foreground") } else { ("accent", "background") };
+        let (send, send_ink) = (crate::settings::color(send), crate::settings::color(send_ink));
         let controls = div()
-            .w_full()
+            .when(!track, |d| d.w_full())
             .flex()
             .flex_row()
             .items_center()
@@ -386,13 +389,18 @@ impl SessionView {
                 chip("as-pill-perm", perm_label)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(ChipMenu::Mode, cx))),
             )
+            .when(track && !numbers.is_empty(), |d| {
+                d.child(div().flex_none().px(px(4.)).text_size(tokens::text::META).text_color(dim).child(SharedString::from(numbers)))
+            })
             .child(div().flex_1())
             .child(
                 // Mid-turn, a send steers the agent, so the button says so in a word.
                 round_btn("as-send-btn")
                     .when(busy, |d| d.w_auto().px(px(10.)).text_size(tokens::text::META))
-                    .bg(accent)
-                    .text_color(bg)
+                    .when(track, |d| d.size(px(34.)).rounded(tokens::radius::CONTROL))
+                    .when(track && busy, |d| d.w_auto())
+                    .bg(send)
+                    .text_color(send_ink)
                     .on_click(cx.listener(|this, _, window, cx| this.submit_composer(None, window, cx)))
                     .child(if busy { "Steer" } else { "↑" }),
             );
@@ -405,15 +413,14 @@ impl SessionView {
             div()
                 .w_full()
                 .flex()
-                .flex_col()
-                .gap(px(6.))
-                .px(px(12.))
-                .pt(px(10.))
-                .pb(px(8.))
                 .rounded(tokens::radius::CARD)
-                .bg(surface)
-                .border_1()
-                .border_color(border)
+                // One line under the look: the draft, its words and Send side by side, wrapping when narrow.
+                .when(track, |d| {
+                    d.flex_row().flex_wrap().items_center().gap(px(6.)).pl(px(14.)).pr(px(6.)).py(px(6.)).bg(crate::settings::color("chrome"))
+                })
+                .when(!track, |d| {
+                    d.flex_col().gap(px(6.)).px(px(12.)).pt(px(10.)).pb(px(8.)).bg(surface).border_1().border_color(border)
+                })
                 // Up and Down in an empty draft walk back through what you sent. Captured
                 // before the textarea sees them; any other draft keeps normal cursor keys.
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -438,7 +445,11 @@ impl SessionView {
                         this.send_interrupt(cx);
                     }
                 }))
-                .child(Textarea::new(&self.composer))
+                .child(if track {
+                    div().flex_1().min_w(px(200.)).child(Textarea::new(&self.composer)).into_any_element()
+                } else {
+                    Textarea::new(&self.composer).into_any_element()
+                })
                 .child(controls),
         )
     }

@@ -77,6 +77,9 @@ pub fn evict_window(window_id: WindowId) {
 /// Evicts retained `SessionView` entries for `window_id` whose session is no longer
 /// shown by any pane in `model` or `chrome` (e.g. after closing a tab, pane, or space).
 pub fn reconcile_window(window_id: WindowId, model: &crate::model::Model, chrome: &crate::layout::Node) {
+    // The chat draws in its project's color (`look::look`).
+    let shown = model.spaces.iter().flat_map(|s| s.tabs.iter().flat_map(|t| t.root.walk()).filter_map(|n| Some((shown_session(n)?, s.id.as_str()))));
+    crate::fork::look::note_spaces(window_id, shown);
     let has_any = VIEWS.with_borrow(|map| map.keys().any(|(wid, _)| *wid == window_id));
     if !has_any {
         return;
