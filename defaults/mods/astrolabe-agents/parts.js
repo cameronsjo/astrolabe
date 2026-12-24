@@ -32,11 +32,26 @@ export function projectHue(t, token) {
   return i < 0 ? null : look(t)?.hues[i % 3] ?? null;
 }
 
+// The hue of a space by its id, from the colors the sidebar keeps in shared "space.colors". A space
+// with none yet draws in the first color, as the sidebar's own mark does.
+export const spaceHue = (t, id, colors) => projectHue(t, colors?.[id] ?? PROJECT_TOKENS[0]);
+
+// A short dash in a project's hue: which project a tab belongs to.
+export const dash = (color) => div().w(12).h(3).flex_none().rounded(RADIUS.pill).bg(color);
+
 // The four-point star: something needs you.
 export const star = (color, size = MARK) => svg(STAR).size(size).flex_none().text_color(color);
 
 // A status mark's column, so marks of different sizes line up.
 const box = (child) => div().size(14).flex_none().flex().items_center().justify_center().child(child);
+
+// "Needs you" said in full on the look's filled color, for a place with room for words, or null
+// when the theme doesn't name the look.
+export function needsPill(t) {
+  const own = look(t);
+  return own && div().flex_none().h(24).px(8).gap(4).flex().items_center().rounded(RADIUS.control).bg(own.fill).text_size(TEXT.meta).font_semibold().text_color(own.ink)
+    .child(star(own.ink, 12)).child("Needs you");
+}
 
 // An agent's status as one mark.
 //   a: { status, stalled, address, pane }. compact: the narrow form. rail: the sidebar's rail.

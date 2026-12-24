@@ -15,6 +15,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 mod fork_artificer; // FORK(artificer)
+mod fork_look; // FORK(astrolabe-parts)
 
 /// A terminal palette, as herdr-app shipped them.
 #[derive(Clone)]
@@ -368,6 +369,7 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     for (k, v) in overrides {
         t.insert(k.clone(), v.clone());
     }
+    fork_look::add_focus_outline(&mut t); // FORK(astrolabe-parts)
     t
 }
 
