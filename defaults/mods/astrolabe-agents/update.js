@@ -1,20 +1,29 @@
 // FORK(update-line): a quiet line at the foot of the sidebar about the app's own updates, in place
 // of the frame's floating pill (Linear CAM-2800, CAM-2829). It says one of two things:
-//   "Updated to 0.1.21 · What's new" after an app update (shared "fork.updated"), until What's new
-//   is clicked, which opens the release notes and clears the line;
-//   "0.1.22 is ready · Quit to update" while a downloaded build waits for the app to quit (shared
-//   "fork.update_ready"), until then. Quit to update runs app.update, the pill's Restart.
+//   "Updated to Astrolabe build 123 · What's new" after an app update (shared "fork.updated"),
+//   until What's new is clicked, which opens the release notes and clears the line;
+//   "Astrolabe build 124 is ready · Quit to update" while a downloaded build waits for the app to
+//   quit (shared "fork.update_ready"), until then. Quit to update runs app.update, the pill's Restart.
+// A fork build is named as What's new names it (buildName); an upstream version shows as itself.
 // The line shows while the layout option `update_line` is on (tree.js updateState).
 
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { TEXT, RADIUS, lift, sink, brighten, dimMore } from "./tokens.js";
 
+// A fork build by the name What's new gives it (frame/whatsnew/fork.js versionLabel):
+// 0.1.22-fork-000124 is "Astrolabe build 124"; an upstream version stays as it is. Mods can't
+// import across folders, so update.js and build-fork.js each hold this; a test pins them equal.
+export function buildName(version) {
+  const m = /^(\d+\.\d+\.\d+)-fork-(\d{6})$/.exec(String(version ?? ""));
+  return m ? `Astrolabe build ${Number(m[2])}` : String(version ?? "");
+}
+
 // The words and the action for a state from tree.js updateState.
 export function updateWords(state) {
   return state.kind === "ready"
-    ? { text: `${state.version} is ready`, action: "Quit to update" }
-    : { text: `Updated to ${state.version}`, action: "What's new" };
+    ? { text: `${buildName(state.version)} is ready`, action: "Quit to update" }
+    : { text: `Updated to ${buildName(state.version)}`, action: "What's new" };
 }
 
 // The line, drawn under the tree. `act` runs the state's action. It sits where the Parked row's

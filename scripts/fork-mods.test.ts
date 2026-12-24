@@ -4388,6 +4388,10 @@ test("astrolabe-agents update.js: the words, the action's id and click, and the 
   const t = { dim: "#dim", accent: "#accent", hover: "#hover", foreground: "#fg" };
   expect(updateWords({ kind: "updated", version: "0.1.21" })).toEqual({ text: "Updated to 0.1.21", action: "What's new" });
   expect(updateWords({ kind: "ready", version: "0.1.22" })).toEqual({ text: "0.1.22 is ready", action: "Quit to update" });
+  // A fork daily build is named as What's new names it, so the line fits the 268 px sidebar.
+  expect(updateWords({ kind: "ready", version: "0.1.22-fork-000124" })).toEqual({ text: "Astrolabe build 124 is ready", action: "Quit to update" });
+  expect(updateWords({ kind: "updated", version: "0.1.22-fork-000123" })).toEqual({ text: "Updated to Astrolabe build 123", action: "What's new" });
+  expect(updateDot(t, { kind: "ready", version: "0.1.22-fork-000124" }, () => {}).calls).toContainEqual(["tooltip", ["Astrolabe build 124 is ready · Quit to update"]]);
   const text = (n: any): string[] => typeof n === "string" ? [n] : (n?.kids ?? []).flatMap(text);
   const id = (n: any) => n.calls.find(([k]: [string]) => k === "id")?.[1][0];
   for (const [state, words, actionId] of [
@@ -4411,6 +4415,25 @@ test("astrolabe-agents update.js: the words, the action's id and click, and the 
   }
 });
 
+// FORK(update-line): the two copies of buildName (mods can't import across folders) are the same
+// function and agree with What's new's versionLabel (defaults/frame/whatsnew/fork.js).
+test("update-line: buildName in update.js and build-fork.js match each other and What's new", async () => {
+  const { versionLabel } = await import("../defaults/frame/whatsnew/fork.js");
+  const fn = async (f: string) => {
+    const src = await readFile(new URL(f, import.meta.url), "utf8");
+    const body = src.match(/^export function buildName\(version\) \{\n[\s\S]*?\n\}\n/m)?.[0];
+    expect(`${f}: ${body ? "found" : "missing"}`).toBe(`${f}: found`);
+    return body as string;
+  };
+  const [agents, side] = await Promise.all(["../defaults/mods/astrolabe-agents/update.js", "../defaults/mods/sheet-side/build-fork.js"].map(fn));
+  expect(side).toBe(agents);
+  const buildName = new Function(`${agents.replace(/^export /, "")}; return buildName;`)() as (v: unknown) => string;
+  for (const v of ["0.1.22-fork-000124", "0.1.21-fork-000007", "0.1.21-fork-999999", "0.1.21", "0.1.21-fork-12", "1.0.0-beta", "0.1.21-fork-0001240"]) {
+    const label = versionLabel(v);
+    expect(buildName(v)).toBe(label.base ? label.name : v);
+  }
+});
+
 // FORK(update-line): sheet-side's foot Settings tooltip says which build runs (CAM-2829).
 test("sheet-side build-fork.js: the Settings tooltip names version, sha and latest on the astrolabe layout only", async () => {
   const source = (await readFile(new URL("../defaults/mods/sheet-side/build-fork.js", import.meta.url), "utf8"))
@@ -4424,11 +4447,33 @@ test("sheet-side build-fork.js: the Settings tooltip names version, sha and late
   expect(buildTip(build, { version: "0.1.22" }, on)).toBe("0.1.21 · a1b2c3d · update waiting");
   expect(buildTip(build, null, {})).toBe(null);
   expect(buildTip(null, null, on)).toBe(null);
+  expect(buildTip({ ...build, version: "0.1.22-fork-000124" }, null, on)).toBe("Astrolabe build 124 · a1b2c3d · latest");
   // main.js reaches it by one marked seam, with upstream's "Settings" as the fallback.
   const main = await readFile(new URL("../defaults/mods/sheet-side/main.js", import.meta.url), "utf8");
   expect(main).toContain('import { settingsTip } from "./build-fork.js"; // FORK(update-line)');
   expect(main).toContain('this.button(t, "sheet-settings", "settings", settingsTip(), () => run("app.settings")) // FORK(update-line)');
   expect(source).toContain('?? "Settings"');
+});
+
+// FORK(update-line): main.js's own wiring, not a stand-in: the waiting line's action runs
+// app.update; the updated line's runs app.whats_new and clears fork.updated (CAM-2829).
+test("astrolabe-agents main.js: Quit to update runs app.update, What's new runs app.whats_new", async () => {
+  const main = await readFile(new URL("../defaults/mods/astrolabe-agents/main.js", import.meta.url), "utf8");
+  const block = main.match(/^\s*const update = updateState\([\s\S]*?\n\s*const updateAct = \(\) => \{[\s\S]*?\n\s*\};\n/m)?.[0];
+  expect(block).toBeTruthy();
+  expect(main).toContain(".when(Boolean(update), (el) => el.child(collapsed ? updateDot(t, update, updateAct) : updateLine(t, update, updateAct)))");
+  const { updateState } = await import("../defaults/mods/astrolabe-agents/tree.js");
+  const wire = (values: Record<string, unknown>) => {
+    const ran: string[] = [];
+    const wrote: [string, unknown][] = [];
+    const act = new Function("updateState", "shared", "setShared", "run", "layoutOptions", `${block}; return updateAct;`)(
+      updateState, (k: string) => values[k] ?? null, (k: string, v: unknown) => wrote.push([k, v]),
+      (c: string) => ran.push(c), () => ({ update_line: true })) as () => void;
+    act();
+    return { ran, wrote };
+  };
+  expect(wire({ "fork.update_ready": { version: "0.1.22-fork-000124" }, "fork.updated": { version: "0.1.21" } })).toEqual({ ran: ["app.update"], wrote: [] });
+  expect(wire({ "fork.updated": { version: "0.1.22-fork-000123" } })).toEqual({ ran: ["app.whats_new"], wrote: [["fork.updated", null]] });
 });
 
 test("astrolabe-agents: each file uses only its allowed imports, commands and shared keys", async () => {
