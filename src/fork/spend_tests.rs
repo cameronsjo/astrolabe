@@ -785,10 +785,11 @@ fn a_second_process_and_a_restart_know_which_transcripts_are_missing() {
     drop(writer);
     let mut writer = desk.open();
     assert_eq!(missing(&writer), (json!(2), json!(1)));
-    // Only the counts change: no turn is added, and the reader still hears of it.
+    // Every transcript fits now: only the unreadable one is missing.
     writer.scan(with_bad(), now_ms() + SETTLED_MS, SCAN_BYTES).unwrap();
     reader.catch_up().unwrap();
     assert_eq!(missing(&reader), (json!(0), json!(1)));
+    // Only the counts change: no turn is added, and the reader still hears of it.
     let rows = writer.rows.len();
     desk.scan(&mut writer, SETTLED_MS);
     assert_eq!(writer.rows.len(), rows);
