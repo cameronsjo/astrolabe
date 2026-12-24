@@ -16,6 +16,7 @@ import {
   mermaidBlocks, withDiagrams, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, widthLayout, splitFits, clean,
 } from "./doc.js";
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
+import { LEVELS, SAYS, fold, foldTarget, readingTime, samePlace, withoutFolds } from "./fold.js";
 import { toHtml } from "./html.js";
 import { LOOK_KEY, lookOf, codeColors, toggleKind, wordColors } from "./look.js";
 import { STOCK_PHRASES } from "./phrases.js";
@@ -78,6 +79,10 @@ export default class Doc extends View {
     this.railOver = false; // medium: the rail open over the text
     this.outlineOpen = false; this.tabsOpen = false; this.modeOpen = false; this.moreOpen = false; // narrow's menus
     this.carets = 0; // how many times the outline moved the editor's caret
+    // The zoom level Read draws at (fold.js), the blocks opened in it, and the last `fold` (null at Full). A new pane
+    // starts at Full; the level holds for every doc this pane shows.
+    this.level = 1; this.opened = new Set(); this.folded = null; this.levelOpen = false;
+    this.top = null; // where Read is scrolled, as the view reports it
     this.jump = null; this.jumps = 0; // where the drawn text was last sent, and how many times (each runs once)
     this.comment = InputState.new({ placeholder: "Comment to the agent" });
     this.comment.on("submit", (_e, cx) => this.send(cx));
@@ -127,7 +132,8 @@ export default class Doc extends View {
 
   show(file, cx, where = "here") {
     ({ tabs: this.tabs, active: this.active } = placeTab(this.tabs, this.active, file, where, undefined, this.journal));
-    this.jump = null; // it pointed into the doc shown before
+    this.jump = null; this.top = null; // they pointed into the doc shown before
+    this.opened = new Set(); this.folded = null;
     this.file = file; this.text = null; this.error = null; this.selection = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.mode = "Read";
     this.epubMeta = null; this.epubChapter = null; this.epubIndex = 0; this.epubLoading = false; this.epubReq = (this.epubReq ?? 0) + 1;
     this.pdfMode = isPdf(file); this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfExtracting = false; this.pdfNote = null;
@@ -504,7 +510,7 @@ export default class Doc extends View {
         this.truncated = text.length > LIMIT;
         if (this.review?.holds(file)) this.review.cut = this.truncated;
         // An unsaved edit wins over the disk: its save meets the stale check and says so.
-        if (this.dirty) { this.preview(this.editor.value(), cx); this.text = next; }
+        if (this.dirty) { this.planAtFull(next); this.preview(this.editor.value(), cx); this.text = next; }
         else this.adopt(next, cx);
         this.error = null;
         if (this.editor && !this.dirty) { this.saved = next; this.editor.set_value(next); this.dirty = false; }
@@ -515,7 +521,13 @@ export default class Doc extends View {
 
   // The doc's text, and what Read and the outline draw from it.
   // The view comes first: a text is never there to answer over what was drawn before it.
-  adopt(text, cx) { this.preview(text, cx); this.text = text; }
+  adopt(text, cx) { this.planAtFull(text); this.preview(text, cx); this.text = text; }
+
+  // A plan opens at Full, and so does a doc that becomes one: it can be approved from here.
+  planAtFull(text) {
+    const plan = (doc) => doc !== null && isPlan(this.file ?? "", doc);
+    if (plan(text) && !plan(this.text)) this.level = 1;
+  }
 
   // What Read draws. A highlight stays on its words when the change is all after them, or all before
   // them (then it moves along). Otherwise its range may point at other words, so it goes.
@@ -551,9 +563,35 @@ export default class Doc extends View {
     const key = this.diagramKey();
     // An untrusted file: a word joiner between every `!` and `[`, so no image is drawn, and its
     // diagrams stay code (a drawn diagram is an image made from the file's text).
-    this.draws(this.untrusted ? read.text.replace(/!(?=\[)/g, "!\u2060") : withDiagrams(read.text, (source) => this.diagrams.get(key + source)));
+    const whole = this.untrusted ? read.text.replace(/!(?=\[)/g, "!\u2060") : withDiagrams(read.text, (source) => this.diagrams.get(key + source));
+    this.folded = this.level > 1 && this.folds() ? fold(whole, this.level, this.opened) : null;
+    this.draws(this.folded?.text ?? whole);
     if (!item || this.mode !== "Source") this.heads = outline(this.view); // Source keeps Read's outline
     if (cx && !this.untrusted && this.mode !== "Edit" && this.wantedDiagram(read.text, key) != null) this.drawDiagrams(cx);
+  }
+
+  // Whether the zoom levels apply: a markdown file in Read. A review item is answered as raised, so
+  // it is always drawn whole, and Split shows what is being typed.
+  folds() { return this.mode === "Read" && Boolean(this.file) && !isEpub(this.file) && !isPdf(this.file) && !this.review?.holds(this.file); }
+
+  // Zooms Read to `level`, keeping the paragraph at the top of the view in place.
+  zoom(level, cx) {
+    if (!LEVELS[level - 1] || level === this.level || !this.folds() || this.previewed == null) return;
+    const before = this.folded, top = this.top;
+    this.level = level; this.opened = new Set(); this.selection = null;
+    this.preview(this.previewed, cx);
+    if (top && !top.at_top) this.jumpTo(samePlace(before, this.folded, top.offset), "top", cx);
+    cx.notify();
+  }
+
+  // A press on a cut's link: that block opens in full, or folds again.
+  toggleFold(i, cx) {
+    const key = this.folded?.keys[i];
+    if (key === undefined) return;
+    if (!this.opened.delete(key)) this.opened.add(key);
+    this.jump = null;
+    this.preview(this.previewed, cx);
+    cx.notify();
   }
 
   // The first of the doc's diagrams (at most MAX_DIAGRAMS of them) not drawn yet.
@@ -779,6 +817,8 @@ export default class Doc extends View {
 
   // A link in the doc: another note under the root opens here; a web address opens outside.
   followLink(url, cx) {
+    const cut = foldTarget(url);
+    if (cut !== null) { this.toggleFold(cut, cx); return; }
     const target = linkTarget(url, this.file);
     if (!target) return;
     if (target.chapter != null) { if (this.epubMeta) this.loadEpubChapter(target.chapter, cx, target.anchor); return; }
@@ -953,7 +993,8 @@ export default class Doc extends View {
   copySource() {
     if (this.selection?.range && this.view && this.mode !== "Edit") {
       const stripJoiner = this.untrusted || isEpub(this.file) || isPdf(this.file);
-      const part = this.view.slice(this.selection.range.start, this.selection.range.end).replaceAll(stripJoiner ? "\u2060" : "\u0000", "");
+      const picked = this.view.slice(this.selection.range.start, this.selection.range.end);
+      const part = (this.folded ? withoutFolds(picked) : picked).replaceAll(stripJoiner ? "\u2060" : "\u0000", "");
       if (part.trim()) return { markdown: withoutDiagrams(fromView(part), (url) => this.diagramSources.get(url)), part: true };
     }
     return { markdown: this.editor ? this.editor.value() : this.text ?? "", part: false };
@@ -1030,7 +1071,7 @@ export default class Doc extends View {
     }
     if (layout === this.layout && room === this.splitRoom) return;
     this.layout = layout; this.splitRoom = room;
-    this.railOver = false; this.copyOpen = false; this.lookOpen = false; this.menuTab = null;
+    this.railOver = false; this.copyOpen = false; this.lookOpen = false; this.levelOpen = false; this.menuTab = null;
     this.outlineOpen = false; this.tabsOpen = false; this.modeOpen = false; this.moreOpen = false;
     cx.notify();
   }
@@ -1226,6 +1267,36 @@ export default class Doc extends View {
       .content(this.menuBox(t, "doc-look-items", 210).children(this.lookItems(t)));
   }
 
+  // The zoom levels: side by side in a wide pane's row, else a menu named for the one shown.
+  levels(t) {
+    if (this.layout === "wide") {
+      return h_flex().id("doc-levels").flex_none().gap(2).p(2).mr(4).rounded(RADIUS.control).bg(t.surface)
+        .children(LEVELS.map((name, i) => {
+          const on = this.level === i + 1, chip = div().id(`doc-level-${name}`).flex_none().px(8).py(2).rounded(RADIUS.control).tooltip(this.levelTip(i));
+          return (on ? chip.bg(t.selected).text_color(t.foreground) : chip.cursor_pointer().text_color(t.muted).hover(liftText(t)).active(sink).on_click((_e, cx) => this.zoom(i + 1, cx))).child(name);
+        }));
+    }
+    return Popover.new("doc-level-pop").anchor("top_right").open(this.levelOpen)
+      .on_open_change((open, cx) => { this.levelOpen = open; cx.notify(); })
+      .trigger(h_flex().id("doc-level").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
+        .text_color(t.accent).when(this.levelOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
+        .tooltip("How much of the doc to show").child(LEVELS[this.level - 1]).child(div().text_color(t.dim).child("⌄")))
+      .content(this.menuBox(t, "doc-level-items", 260).children(this.levelItems(t, () => { this.levelOpen = false; })));
+  }
+
+  levelTip(i) { return SAYS[i][0].toUpperCase() + SAYS[i].slice(1); }
+
+  levelItems(t, close) {
+    return LEVELS.map((name, i) => this.checkItem(t, `doc-level-item-${name}`, `${name}: ${SAYS[i]}`, this.level === i + 1, (cx) => { close(); this.zoom(i + 1, cx); }));
+  }
+
+  // Under folded text: what is shown of the doc, so a short page is never taken for the whole one.
+  foldLine(t) {
+    const { shown, total, level } = this.folded;
+    return div().id("doc-fold").flex_none().truncate().text_size(TEXT.meta).text_color(t.dim)
+      .child(`${LEVELS[level - 1]}: ${SAYS[level - 1]} · ${shown} of ${total} words · ${readingTime(shown)}`);
+  }
+
   // A tab's right-click menu.
   tabMenu(t, file, i, journal) {
     const item = (id, text, act) => div().id(`doc-tab-menu-${i}-${id}`).h(26).px(10).flex().items_center().rounded(RADIUS.control).cursor_pointer()
@@ -1283,7 +1354,7 @@ export default class Doc extends View {
       .child(div().flex_1())
       .when(!this.railOpen && Boolean(where) && !this.picking, (el) => el.child(div().id("doc-where").min_w(0).flex_shrink(1).truncate().font_normal().text_color(t.dim).child(where)))
       .when(this.dirty, (el) => el.child(div().flex_none().font_normal().text_color(t.dim).child("Unsaved")))
-      .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.when(this.readable(), (x) => x.child(this.lookMenu(t))).child(this.copyMenu(t)))
+      .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.when(this.folds(), (x) => x.child(this.levels(t))).when(this.readable(), (x) => x.child(this.lookMenu(t))).child(this.copyMenu(t)))
       .when(Boolean(this.file) && this.text !== null && !this.picking && this.modes().length > 1, (el) => el.children(this.modes().map((m) => m === this.shownMode()
         ? div().id(`doc-mode-${m}`).flex_none().px(8).py(3).rounded(RADIUS.control).bg(t.selected).text_color(t.foreground).child(m)
         : m === "Split" && !this.splitRoom
@@ -1299,7 +1370,7 @@ export default class Doc extends View {
       .when(ready, (el) => el.child(this.outlineMenu(t)))
       .child(this.tabSwitcher(t))
       .child(div().flex_1())
-      .when(ready, (el) => el.when(this.modes().length > 1, (x) => x.child(this.modeMenu(t))).child(this.moreMenu(t)));
+      .when(ready, (el) => el.when(this.modes().length > 1 || this.folds(), (x) => x.child(this.modeMenu(t))).child(this.moreMenu(t)));
   }
 
   outlineMenu(t) {
@@ -1344,8 +1415,9 @@ export default class Doc extends View {
       .on_open_change((open, cx) => { this.modeOpen = open; cx.notify(); })
       .trigger(h_flex().id("doc-mode").flex_none().px(8).py(4).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
         .text_color(t.accent).when(this.modeOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
-        .child(this.shownMode()).child(div().text_color(t.dim).child("⌄")))
-      .content(this.menuBox(t, "doc-mode-items", 180).children(this.modeItems(t, close, "mode-item")));
+        .child(this.folded && this.shownMode() === "Read" ? LEVELS[this.level - 1] : this.shownMode()).child(div().text_color(t.dim).child("⌄")))
+      .content(this.menuBox(t, "doc-mode-items", this.folds() ? 260 : 180).children(this.modeItems(t, close, "mode-item"))
+        .when(this.folds(), (el) => el.child(this.menuRule(t, "doc-mode-rule-level")).children(this.levelItems(t, close))));
   }
 
   moreMenu(t) {
@@ -1447,6 +1519,7 @@ export default class Doc extends View {
   // followed (the text was being replaced), so it ends then. A review holds its words itself.
   selected(s, cx) {
     const held = this.review?.holds(this.file);
+    if (s?.text && this.folded) { const text = withoutFolds(s.text).trim(); s = text ? { ...s, text } : null; } // a cut's link is not the doc's
     if (s?.text) this.selection = s; else if (held || !this.selection?.range) this.selection = null;
     if (held) this.review.selected(s);
     cx.notify();
@@ -1465,7 +1538,8 @@ export default class Doc extends View {
   reader(t) {
     let view = TextView.markdown("doc-text", this.view).scrollable(true).selectable(true).size_full()
       .on_link_click((url, cx) => this.followLink(url, cx))
-      .on_selection_change((s, cx) => this.selected(s, cx));
+      .on_selection_change((s, cx) => this.selected(s, cx))
+      .on_scroll_change((at) => { this.top = at; });
     const look = this.look();
     if (look.code) for (const [name, color] of codeColors(t)) view = view.code_color(name, color);
     if (look.words) for (const [kind, , color] of wordColors(t)) if (look.kinds.includes(kind)) view = view.word_color(kind, color);
@@ -1481,7 +1555,8 @@ export default class Doc extends View {
       .when(props.length > 0, (el) => el.child(h_flex().id("doc-props").flex_none().flex_wrap().gap(6).text_size(TEXT.meta)
         .children(props.map((p, i) => h_flex().id(`doc-prop-${i}`).gap(4).px(9).py(2).rounded(RADIUS.pill).bg(t.surface)
           .child(div().text_color(t.dim).child(p.key)).child(div().text_color(t.foreground).font_medium().child(p.value))))))
-      .child(div().flex_1().min_h(0).child(view));
+      .child(div().flex_1().min_h(0).child(view))
+      .when(Boolean(this.folded), (el) => el.child(this.foldLine(t)));
     return this.capped(column);
   }
 

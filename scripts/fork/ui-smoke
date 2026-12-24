@@ -91,6 +91,10 @@ mkdir -p "$docs"
 printf '# Review notes\n\nWhat the review found, in the order it matters. The `withRetry` helper is right about counts and wrong about time, so a slow server still gets three calls at once.\n\n## Findings\n\n| Where | What | Severity |\n|---|---|---|\n| `retry.js` | No wait between tries | High |\n| `config.js` | The timeout is longer than the caller waits | Medium |\n\n## Fix\n\n```js\nconst wait = Math.min(1000 * 2 ** attempt, 8000) + Math.random() * 250; // spread retries so callers do not line up\n```\n\n- [x] Count tries\n- [ ] Wait between tries\n\n> At the end of the day, a retry with no wait is a second outage.\n' >"$docs/$long"
 # Longer than the pane, for the outline: eight parts of twelve short paragraphs.
 { printf '# Field guide\n'; for part in 1 2 3 4 5 6 7 8; do printf '\n## Part %s\n' "$part"; for n in 1 2 3 4 5 6 7 8 9 10 11 12; do printf '\nPart %s, note %s.\n' "$part" "$n"; done; done; } >"$docs/field-guide.md"
+# Prose and a table for the zoom levels, in a folder of their own so the lists above keep their rows.
+zoom=$user/Projects/alpha/zoom; mkdir -p "$zoom"
+cp "$here/../../docs/fork/attention.md" "$zoom/"
+printf '# How hard things are\n\n| Tier | What it means | Typical cost | Where it lives |\n|---|---|---|---|\n| **Easy** | A JavaScript mod. No Rust. It reloads while the app runs. | Hours | `defaults/mods/` |\n| **Some work** | A Rust change in the fork. It goes behind a marked seam. | Days | `src/fork/` |\n| **Hard** | It fights the engine or the OS. Expect a new subsystem. | Weeks, or not possible | n/a |\n\nA mod comes first. A Rust change is only right when a mod cannot do it.\n' >"$zoom/tiers.md"
 i=0
 for doc in "$long" 2026-12-07-retry-plan-review.md ideas.md release-notes-draft-for-the-next-version.md session-tokens.md field-guide.md; do
   [[ -e $docs/$doc ]] || printf '# %s\n\nA short note.\n' "${doc%.md}" >"$docs/$doc"
@@ -259,7 +263,7 @@ step doc-phrases - click 950 303                                               #
 "$sandbox" click 950 131 >/dev/null 2>&1 || true
 sleep 1
 "$sandbox" click 1032 97 >/dev/null 2>&1 || true
-for at in "521 207" "723 241" "815 275" "992 309"; do  # the + button's x after each tab, the doc's row
+for at in "521 207" "723 241" "789 275" "789 309"; do  # the + button's x after each tab, the doc's row
   "$sandbox" click "${at% *}" 97 >/dev/null 2>&1 || true
   sleep 1
   "$sandbox" click 600 "${at#* }" >/dev/null 2>&1 || true
@@ -274,6 +278,16 @@ step doc-outline - click 310 274
 "$sandbox" click 1232 97 >/dev/null 2>&1 || true
 sleep 1
 step doc-outline-split - click 310 328
+setup tab.close
+# The zoom levels: Points, then Outline, then a table at Points.
+setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/attention.md\"}}"
+sleep "$settle"
+step doc-zoom-points - click 923 97
+step doc-zoom-outline - click 980 97
+setup tab.close
+setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/tiers.md\"}}"
+sleep "$settle"
+step doc-zoom-table - click 923 97
 setup tab.close
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
 # A click on the added line opens a note on it; what is typed ends up in its card under the diff.
