@@ -271,6 +271,9 @@ test("Claude's picks are asked for once, only on a press, and a failed ask keeps
   expect([view.view.includes("Zero is first."), view.uncovered]).toEqual([true, true]);
   view.choose(true, cx, true); await settle();
   expect([asks.length, view.uncovered]).toEqual([3, false]);
+  // First ones pressed while Claude reads stays when the answer lands.
+  view.choose(true, cx, true); view.choose(false, cx); await settle();
+  expect([asks.length, view.claude, view.using, view.view.includes("Zero is first.")]).toEqual([4, false, null, true]);
 });
 const withoutJoiners = (s: string) => s.replaceAll("\u2060", "");
 

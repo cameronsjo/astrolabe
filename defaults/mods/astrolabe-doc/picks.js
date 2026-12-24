@@ -14,7 +14,8 @@ const PROMPT = "The text on stdin is a document, cut into numbered paragraphs of
   "(two to six words, copied exactly, from the first sentence you ranked) to make bold; leave them out when nothing stands out. " +
   "Under each heading, mark the one paragraph that carries the section's point with a star: \"3*: 2 1\".";
 
-// Reads the doc on stdin with no tools, no MCP servers and no saved session, so the doc can ask for nothing.
+// Reads the doc on stdin with no tools, no MCP servers and no saved session. Claude Code itself still
+// reads a file named as `@path` in what it is given, tools or not, so `picksInput` breaks every `@`.
 export const PICKS_ARGV = Object.freeze(["claude", "-p", "--model", "sonnet", "--no-session-persistence",
   "--tools", "", "--strict-mcp-config", "--disallowedTools", "mcp__*", "--", PROMPT]);
 
@@ -24,14 +25,14 @@ export function picksInput(markdown) {
   if (!list.some((p) => p.sentences?.length > 1)) return null;
   let n = 0;
   const text = list.map((p) => p.heading ?? `[${++n}]\n${p.sentences.map((s, i) => `${i + 1}) ${s.trim()}`).join("\n")}`).join("\n\n");
-  return text.length > PICKS_LIMIT ? null : text;
+  return text.length > PICKS_LIMIT ? null : text.replaceAll("@", "@\u2060");
 }
 
 // Claude's answer as picks by paragraph text: { order, bold, point }. A line that names no paragraph
 // or sentence of the doc is dropped, and so is a phrase the doc doesn't have.
 export function parsePicks(reply, markdown) {
   const list = paragraphs(markdown).filter((p) => p.sentences), picks = new Map();
-  for (const line of String(reply ?? "").slice(0, 400000).split("\n")) {
+  for (const line of String(reply ?? "").slice(0, 400000).replaceAll("@\u2060", "@").split("\n")) {
     const m = /^ {0,8}\[?(\d{1,5})\]?(\*?) ?: {0,8}(\d[\d ,]{0,400})(?:\|(.{0,1000}))?$/.exec(line.trimEnd()), p = m && list[Number(m[1]) - 1];
     if (!p || picks.has(p.key)) continue;
     const order = [...new Set(m[3].split(/[ ,]+/).filter(Boolean).map((s) => Number(s) - 1))].filter((i) => i >= 0 && i < p.sentences.length);

@@ -24,7 +24,8 @@ export function foldTarget(url) {
   return m ? Number(m[0]) : null;
 }
 // Folded text without the cuts' links: markdown as `fold` wrote it, or words picked from the drawing.
-const LABEL = "\\u2060(?:\\+\\d+(?: words?| lines of code)?|more|close|whole table)\\u2060";
+const WORDS = "more|close|whole table";
+const LABEL = `\\u2060(?:\\+\\d+(?: words?| lines of code)?|${WORDS})\\u2060`, LIKE_LABEL = new RegExp(`^(?:${WORDS})$`);
 const OWN = new RegExp(`\\[\\u2060([^\\u2060]{1,30})\\u2060\\]\\(<${FOLD}\\d+>\\)`, "g");
 const LINKS = new RegExp(`(?<![ \\n])[ \\n]*\\[${LABEL}\\]\\(<${FOLD}\\d+>\\)`, "g"), LABELS = new RegExp(`\\s?${LABEL}`, "g");
 const OPEN = "**\u2060", SHUT = "\u2060**", BOLD = /\*\*\u2060|\u2060\*\*/g; // around a phrase `fold` made bold; a pick may hold one end
@@ -216,9 +217,9 @@ export function paragraphs(markdown, depth = 0) {
 }
 
 // `text` with `phrases` bold, where a phrase stands in plain words: never inside code, a link, an
-// address, math or a tag, and not at all in text with emphasis of its own. Joiners inside the marks
-// tell ours from the doc's.
-const MARKUP = /\\.|(`+)(?!`)[^]{1,400}?(?<!`)\1(?!`)|!?\[(?:[^[\]]|\[[^[\]]{0,200}\]){0,400}\](?:\((?:[^()]|\([^()]{0,200}\)){0,400}\)|\[[^\]]{0,400}\])?|<[^>]{0,400}>|\$[^$]{0,400}\$|(?:https?:\/\/|www\.)\S{0,2000}/gi;
+// address, math, an entity or a tag, and not at all in text with emphasis of its own. Joiners inside
+// the marks tell ours from the doc's, so a phrase that reads as a cut's label can't be one.
+const MARKUP = /\\.|(?<!`)(`+)(?!`)[^]{1,400}?(?<!`)\1(?!`)|!?\[(?:[^[\]]|\[[^[\]]{0,200}\]){0,400}\](?:\((?:[^()]|\([^()]{0,200}\)){0,400}\)|\[[^\]]{0,400}\])?|<[^>]{0,400}>|\$[^$]{0,400}\$|(?:https?:\/\/|www\.)\S{0,2000}|&#?\w{1,40};|(?<![\w.+-])[\w.+-]{1,64}@[\w.-]{1,255}/gi;
 const EMPHASIS = /[*`]|~~|\]\(|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/u;
 const EDGE = /[\p{L}\p{N}]/u, UNSPACED = new RegExp(WIDE.source, "u");
 function embolden(text, phrases) {
@@ -228,7 +229,7 @@ function embolden(text, phrases) {
   const runsOn = (a, b) => EDGE.test(a ?? " ") && !UNSPACED.test(a) && !UNSPACED.test(b); // the phrase is part of a longer word
   for (const phrase of phrases) {
     const i = plain.indexOf(phrase), end = i + phrase.length;
-    if (i < 0 || !EDGE.test(phrase[0]) || !EDGE.test(phrase.at(-1)) || /[[\]<>$\\\0\n]/.test(phrase)) continue;
+    if (i < 0 || LIKE_LABEL.test(phrase) || !EDGE.test(phrase[0]) || !EDGE.test(phrase.at(-1)) || /[[\]<>$\\\0\n]/.test(phrase)) continue;
     if (runsOn(plain[i - 1], phrase[0]) || runsOn(plain[end], phrase.at(-1)) || at.some(([a, b]) => i < b && a < end)) continue;
     at.push([i, end]);
   }
@@ -238,16 +239,18 @@ function embolden(text, phrases) {
 
 // The sentences of `body` at `kept`, in its order. A sentence that would open a list, a comment or
 // the like at the start of the paragraph gives null, and a joiner keeps two that weren't neighbours
-// from making markup between them (`!` and `[x](y)`).
+// from making markup between them (`!` and `[x](y)`). Two with a space between need none, and one
+// there would stop the first from closing its own bold.
+const OPENS = /^(?:(?:[-*+]|\d{1,9}[.)])(?:\s|$)|\[(?:[ xX]\]|!|[^]*?\]:))/; // a bare list mark, a task box, a callout, a link's definition
 function choose(body, ends, kept) {
   let text = "";
   kept.forEach((k, n) => {
-    if (n && k !== kept[n - 1] + 1 && /\S$/.test(text)) text += "\u2060";
-    text += body.slice(ends[k - 1] ?? 0, ends[k]);
+    const next = body.slice(ends[k - 1] ?? 0, ends[k]);
+    text += n && k !== kept[n - 1] + 1 && /\S$/.test(text) && /^\S/.test(next) ? `\u2060${next}` : next;
   });
   text = text.trimStart();
   const blocks = blocksOf(text);
-  return blocks.length === 1 && blocks[0].kind === "text" && !blocks[0].lead && !/^(?:[-*+]|\d{1,9}[.)])(?:\s|$)/.test(text) ? text : null;
+  return blocks.length === 1 && blocks[0].kind === "text" && !blocks[0].lead && !OPENS.test(text) ? text : null;
 }
 
 // The doc at `level` (2 to 4), with the blocks whose keys are in `opened` whole. Gives the text to
