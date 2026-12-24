@@ -327,6 +327,7 @@ export default class KitchenSink extends View {
     });
     this.editor.set_tab_size(2, false);
     this.editor.set_soft_wrap(true);
+    this.editor.mark_lines([[1, 1], [1, 0]], "#d79aa3");
     this.editor.set_selected_range({ start: 0, end: 0 });
     this.editor.selected_range();
     this.editor.replace("// ");

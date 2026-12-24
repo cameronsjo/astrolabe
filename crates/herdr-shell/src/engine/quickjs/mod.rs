@@ -7570,6 +7570,7 @@ globalThis.__gpui = (() => {
           focus: () => __editor_focus(handle),
           blur: () => __editor_blur(handle),
           set_soft_wrap: (wrap) => __editor_set_soft_wrap(handle, Boolean(wrap)),
+          mark_lines: (ranges, color) => __editor_mark_lines(handle, JSON.stringify(ranges), String(color)), // FORK(mark-lines)
           release: () => __editor_release(handle),
         };
       },

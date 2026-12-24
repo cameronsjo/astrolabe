@@ -78,6 +78,7 @@ export default class Diff extends View {
     this.input.on("submit", (_e, cx) => this.saveNote(cx));
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+    if (typeof props()?.file === "string") this.open = props().file; // the file to start on, from the repo's root
     this.load(cx);
     cx.timer.every(15000, (cx) => { if (window()?.active !== false && !this.loading && !this.busy) this.load(cx, false, { poll: true }); });
     // Merge's second click is good for five seconds; then the button reads Merge again.
