@@ -592,11 +592,11 @@ export default class Doc extends View {
   // kept until `again`. The doc can change meanwhile; a paragraph it no longer has is just not found.
   choose(claude, cx, again = false) {
     const key = this.docKey(), doc = this.unfolded;
-    const show = () => { this.preview(this.previewed, cx); cx.notify(); };
+    const show = (cx) => { this.preview(this.previewed, cx); cx.notify(); };
     if (this.choosing.has(key)) this.choosing.set(key, claude); // the last press wins when the answer lands
     if (!claude || (picked.has(key) && !again)) {
       this.claude = claude;
-      if (this.picks() !== this.using) show();
+      if (this.picks() !== this.using) show(cx);
       return;
     }
     if (this.choosing.has(key)) return;
@@ -617,7 +617,7 @@ export default class Doc extends View {
       this.choosing.delete(key);
       if (this.docKey() === key) {
         if (failed) this.status = { level: "error", text: `Claude didn't pick: ${failed}` };
-        else if (wanted) { this.claude = true; if (this.previewed != null) show(); }
+        else if (wanted) { this.claude = true; if (this.previewed != null) show(cx); }
       }
       cx.notify();
     });

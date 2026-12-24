@@ -258,7 +258,9 @@ test("Claude's picks are asked for once, only on a press, and a failed ask keeps
   view.choose(true, cx); view.choose(true, cx); await settle();
   expect([asks.length, view.claude, view.choosing.size, view.status]).toEqual([1, false, 0, { level: "error", text: "Claude didn't pick: Not logged in" }]);
   reply = { code: 0, stdout: "1*: 2 1 | the point", stderr: "" };
-  view.choose(true, cx); await settle();
+  // The press's own cx is dead once its event is over, as in the app: only the task's may be used after.
+  let over = false; const event = new Proxy(cx, { get: (c: any, k) => { if (over) throw new Error("stale cx"); return c[k]; } });
+  view.choose(true, event); over = true; await settle();
   expect(asks[1].stdin).toContain("2) Two is the point.");
   expect([withoutJoiners(view.view), view.status, view.uncovered]).toEqual(["# T\n\nTwo is **the point**. [+1](<astrolabe-fold:0>)", null, false]);
   // The words are the doc's: a quote and a copy leave our bold out.
