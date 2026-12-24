@@ -9,13 +9,16 @@
 //   sessionName(p)             FORK(astrolabe-head): an agent pane's session name on the astrolabe layout, else null;
 //                              a fork mod pane with no name of its own reads as the mod's title there, not its id
 //   hoverButtons()             FORK(astrolabe-head): false on the astrolabe layout (no hover buttons there)
+//   lookDraws(t, p)            FORK(astrolabe-parts): the theme names the look's colors, so headMark draws the status
+//   headMark(t, p)             FORK(astrolabe-parts): that status, from the shared parts (a list of zero or one)
 //   takeOver(t, p)             FORK(astrolabe-head): a browser pane's Take over (a list of zero or one)
 // Icons stay in mods/pane/, where the bar and the old pane header have always loaded them.
 
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { props, run, openOverlay, layout, terminals, spaces, browsers } from "herdr";
+import { props, run, openOverlay, layout, terminals, spaces, browsers, shared } from "herdr";
 import BrowserBar from "./browser.js";
+import { look, needsPill, spaceHue, statusMark } from "./parts.js";
 
 // A browser pane has no terminal. A mod pane has none either; it never shows the bar.
 export function browserBar(p, cx) {
@@ -117,6 +120,21 @@ export function workingMark(t) {
     : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
 }
 
+// FORK(astrolabe-parts): a theme that names the look's own colors has its header marks drawn by the
+// shared parts: a filled "Needs you", a check when done, and the working mark in the project's hue;
+// no program icon. A program that paints its own background keeps upstream's header, whose ink is
+// picked to read on that background.
+export const lookDraws = (t, p) => !p?.program_background && look(t) !== null;
+
+export function headMark(t, p) {
+  if (!lookDraws(t, p)) return [];
+  if (p.status === "blocked") return [needsPill(t)];
+  if (p.status === "done") return [statusMark(t, { status: "done" })];
+  if (p.status !== "working") return [];
+  const space = (spaces() ?? []).find((sp) => (sp?.tabs ?? []).some((tab) => tab?.id === p.tab));
+  return [workingMark({ ...t, working: spaceHue(t, space?.id, shared("space.colors")) ?? t.working })];
+}
+
 // FORK(astrolabe-head): the pane header as the design draws it (CAM-2609), astrolabe layout only.
 //
 // An agent pane reads its session's name, not its program's: the name someone gave the pane,
@@ -190,6 +208,7 @@ export function flipButton(t, p, all = terminals) {
   const isSession = p?.mod === "astrolabe-session";
   const hasRelaySession = Boolean(p?.terminal) && Boolean((all() ?? []).find((x) => x?.address === p.terminal)?.labels?.["astrolabe.session"]);
   if (!isSession && !hasRelaySession) return [];
+  const words = lookDraws(t, p); // FORK(astrolabe-parts): the look says where it goes, in words
   return [div()
     .id(`ph-flip-${p.pane}`)
     .flex_none()
@@ -198,9 +217,9 @@ export function flipButton(t, p, all = terminals) {
     .flex()
     .items_center()
     .rounded(4)
-    .border_1()
-    .border_color(t.border)
-    .text_size(11)
+    .when(words, (el) => el.underline())
+    .when(!words, (el) => el.border_1().border_color(t.border))
+    .text_size(words ? 12 : 11)
     .text_color(t.dim)
     .cursor_pointer()
     .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -209,5 +228,5 @@ export function flipButton(t, p, all = terminals) {
       cx.stop_propagation();
       run("session.flip", { pane: p.pane });
     })
-    .child("⇄")];
+    .child(words ? (isSession ? "Terminal view" : "Chat view") : "⇄")];
 }

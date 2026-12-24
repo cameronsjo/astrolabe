@@ -2,7 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home } from "herdr";
 // FORK(browser, move, astrolabe-net, astrolabe-still, astrolabe-head, astrolabe-session): the browser bar, the move button, the network pill, the working mark, the session name, no hover buttons on the astrolabe layout, and the session flip button (next line; fork.js); above, not on the line, so upstream tests that strip import lines still match.
-import { browserBar, browserHead, moveButton, netPill, workingMark, sessionName, hoverButtons, flipButton } from "./fork.js";
+import { browserBar, browserHead, moveButton, netPill, workingMark, sessionName, hoverButtons, flipButton, lookDraws, headMark } from "./fork.js";
 // FORK(astrolabe-cost): the context chip past 80% (next line; context.js).
 import { contextBadge } from "./context.js";
 // FORK(astrolabe-trouble): a crashed or stalled agent's header (next line; trouble.js).
@@ -68,8 +68,8 @@ export default class Pane extends View {
     // A program that sets no title leaves the terminal's address ("t16"): that isn't a name.
     const title = p.title && p.title !== p.terminal && !/^t\d+$/.test(p.title) ? p.title : null;
     const name = sessionName(p) || p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal"; // FORK(astrolabe-head): sessionName
-    const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);
-    const st = p.status;
+    const pic = lookDraws(base, p) ? null : icon(p.program, 14, p.focused ? t.foreground : t.dim); // FORK(astrolabe-parts)
+    const st = lookDraws(base, p) ? null : p.status; // FORK(astrolabe-parts): headMark draws it
     const trouble = troubleOf(p); if (trouble) return troubleHead(this, t, p, name, pic, trouble); // FORK(astrolabe-trouble)
     return h_flex()
       .id(`pane-head-${pane}`)
@@ -93,6 +93,7 @@ export default class Pane extends View {
       .children(netPill(t, p)) // FORK(astrolabe-net): an agent pane's network pill, after the folder
       .children(flipButton(t, p)) // FORK(astrolabe-session): flip between terminal and native session view
       .children([contextBadge(t, p)].filter(Boolean)) // FORK(astrolabe-cost)
+      .children(headMark(base, p)) // FORK(astrolabe-parts): the status, when the theme names the look
       .when(st === "working", el => el.child(workingMark(t))) // FORK(astrolabe-still): still on the astrolabe layout
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))

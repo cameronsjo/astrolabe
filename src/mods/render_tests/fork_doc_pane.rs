@@ -87,6 +87,10 @@ fn the_doc_pane_rail_folds_away(cx: &mut TestAppContext) {
     assert!(open.contains("doc-rail") && open.contains("doc-outline"), "{open}");
     let shut = doc(cx, "t2", "this.railOpen = false;");
     assert!(shut.contains("doc-rail"), "{shut}");
+    // The row's zoom levels have an Outline of their own.
+    let levels = subtree(&shut, "doc-levels").join("\n");
+    assert!(levels.contains("\"Outline\""), "{levels}");
+    let shut = shut.replace(&levels, "");
     for gone in ["doc-outline", "\"Outline\"", "\"Links in\""] {
         assert!(!shut.contains(gone), "{gone}: {shut}");
     }
