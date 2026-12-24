@@ -288,6 +288,11 @@ setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"
 sleep "$settle"
 step doc-zoom-points - click 923 97
 step doc-zoom-outline - key 4                                                  # the level's click left the keys on the text
+"$sandbox" key 3 >/dev/null 2>&1 || true
+sleep 1
+"$sandbox" click 1125 690 >/dev/null 2>&1 || true                               # Claude's picks: the stand-in answers `claude -p`
+sleep 2
+step doc-zoom-picks - move 1000 760 700 760
 setup tab.close
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/tiers.md\"}}"
 sleep "$settle"
