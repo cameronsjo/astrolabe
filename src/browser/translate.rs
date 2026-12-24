@@ -170,7 +170,8 @@ pub const SCOPE: &str = "__herdr_w";
 /// run a script in a frame by our ids, and a string eval in the frame would
 /// meet its CSP. For the page's own window the `with` holds nothing. The
 /// wrapper's own names stay outside it: a frame's global of the same name
-/// would take them.
+/// would take them. A global the frame doesn't define is the page's own
+/// window's, if that has one: the `with` falls through to it.
 pub fn spliced_in(code: &str) -> String {
     format!(
         "const {GOT} = await (function () {{ with ({SCOPE} === globalThis ? Object.create(null) : {SCOPE}) {{ return (async function () {{ try {{ return {{ ok: (\n{code}\n) }}; }} catch (e) {{ return {{ err: e }}; }} }}).call(this); }} }}).call({SCOPE});\n"

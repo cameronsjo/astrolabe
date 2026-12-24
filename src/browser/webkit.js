@@ -22,7 +22,7 @@
   const fromOid = (oid) => {
     if (typeof oid !== "string") throw new Error("Invalid remote object id");
     if (oid.startsWith("n:")) return node(+oid.slice(2));
-    const k = +oid.slice(2); if (!objs.has(k)) throw new Error("Could not find object with given id"); return objs.get(k);
+    const k = +oid.slice(2); if (!objs.has(k)) throw new Error("Could not find object with given id"); return objs.get(k).v;
   };
   const pick = (p) => p.objectId ? fromOid(p.objectId) : node(p.backendNodeId ?? p.nodeId);
   const descr = (n) => n.nodeType === 1 ? n.localName + (n.id ? "#" + n.id : "") : n.nodeName;
@@ -87,7 +87,8 @@
     return { x, y };
   };
 
-  const remote = (v, byValue) => {
+  // `doc`: the document whose code gave `v`; `scopeDoc` runs its functions there.
+  const remote = (v, byValue, doc = document) => {
     const t = typeof v;
     if (v === undefined) return { type: "undefined" };
     if (v === null) return { type: "object", subtype: "null", value: null };
@@ -96,7 +97,7 @@
     if (t === "bigint") return { type: t, unserializableValue: v + "n" };
     if (byValue) { let value; try { value = JSON.parse(JSON.stringify(v)); } catch (_) {} return { type: t === "function" ? "function" : "object", value }; }
     if (isNode(v)) return { type: "object", subtype: "node", className: v.constructor.name, description: descr(v), objectId: "n:" + idOf(v) };
-    const k = nextObj++; objs.set(k, v);
+    const k = nextObj++; objs.set(k, { v, doc: new WeakRef(doc) });
     const sub = Array.isArray(v) ? "array" : v instanceof Error ? "error" : undefined;
     return { type: t === "function" ? "function" : "object", subtype: sub, className: v.constructor?.name, description: v instanceof Error ? v.name + ": " + v.message : (v.constructor?.name || "Object"), objectId: "o:" + k };
   };
@@ -293,6 +294,19 @@
   const toQuads = (rects, at) => [...rects].filter((r) => r && r.width > 0 && r.height > 0).map((r) => quad(r, at));
   const offscreen = (r, w) => r.top < 0 || r.left < 0 || r.bottom > w.innerHeight || r.right > w.innerWidth;
 
+  const scopeDoc = (p) => {
+    const context = p.contextId ?? p.executionContextId;
+    if (context !== undefined || !p.objectId) return docInContext(context);
+    // An object that is gone is callFunctionOn's to report.
+    let v = null;
+    try { v = fromOid(p.objectId); } catch (_) {}
+    const doc = isNode(v) ? docOf(v) : objs.get(+String(p.objectId).slice(2))?.doc.deref();
+    return doc && live(doc) ? doc : document;
+  };
+
+  // For what the code gave: that code may have taken its own frame away.
+  const homeDoc = (p) => { try { return scopeDoc(p); } catch (_) { return document; } };
+
   globalThis.__cdp = {
     getFullAXTree: (p) => axTree(docById(p?.frameId)),
     // The page's same-origin frames, for translate.rs `frame_tree`.
@@ -318,17 +332,7 @@
     },
     // The window an agent's code runs in: its context's, or its object's.
     // Not CDP: webkit.rs calls it for `translate::spliced_in`.
-    scope: (p) => {
-      const context = p.contextId ?? p.executionContextId;
-      if (context === undefined && p.objectId) {
-        // An object that is gone is callFunctionOn's to report.
-        let v = null;
-        try { v = fromOid(p.objectId); } catch (_) {}
-        const doc = isNode(v) ? docOf(v) : document;
-        return live(doc) ? windowOf(doc) : window;
-      }
-      return windowOf(docInContext(context));
-    },
+    scope: (p) => windowOf(scopeDoc(p)),
     resolveNode: (p) => ({ object: remote(pick(p), false) }),
     getDocument: (p) => ({ root: describe(document, p.depth ?? 1) }),
     querySelectorAll: (p) => ({ nodeIds: [...node(p.nodeId).querySelectorAll(p.selector)].map(idOf) }),
@@ -432,17 +436,18 @@
     // agent's expression or function in the call's own script, which WebKit
     // compiles itself, and hands over what it gave: { ok: value } or { err: thrown }.
     evaluate: async (p, got) => {
-      try { if ("err" in got) throw got.err; let v = got.ok; if (p.awaitPromise) v = await v; return { result: remote(v, p.returnByValue) }; } catch (e) { return exc(e); }
+      try { if ("err" in got) throw got.err; let v = got.ok; const doc = homeDoc(p); if (p.awaitPromise) v = await v; return { result: remote(v, p.returnByValue, doc) }; } catch (e) { return exc(e); }
     },
     callFunctionOn: async (p, got) => {
       try {
         if ("err" in got) throw got.err;
         const fn = got.ok;
         if (typeof fn !== "function") throw new Error("Given expression does not evaluate to a function");
+        const doc = homeDoc(p);
         const self = p.objectId ? fromOid(p.objectId) : undefined;
         const args = (p.arguments || []).map((a) => a.objectId ? fromOid(a.objectId) : "unserializableValue" in a ? unserializable(a.unserializableValue) : a.value);
         let v = fn.apply(self, args); if (p.awaitPromise) v = await v;
-        return { result: remote(v, p.returnByValue) };
+        return { result: remote(v, p.returnByValue, doc) };
       } catch (e) { return exc(e); }
     },
     releaseObject: (p) => { if (typeof p.objectId === "string" && p.objectId.startsWith("o:")) objs.delete(+p.objectId.slice(2)); return {}; },

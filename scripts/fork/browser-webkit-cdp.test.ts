@@ -517,7 +517,7 @@ describe("webkit.js same-origin frames (#231)", () => {
     const iframe = new MockElement("iframe", { id: "chat", checkVisibility: () => true, bbox: rect(57, 145, 400, 200) });
     const cross = new MockElement("iframe", { id: "cross", checkVisibility: () => true });
     const body = new MockElement("body", { children: [cross, iframe], checkVisibility: () => true });
-    const cdp = loadCdp(body, { elementFromPoint: () => iframe }) as unknown as Record<string, (p: Record<string, unknown>) => any>;
+    const cdp = loadCdp(body, { elementFromPoint: () => iframe }) as unknown as Record<string, (p: Record<string, unknown>, got?: unknown) => any>;
     const top = mockDocument as Record<string, any>;
     // The frames of a document, as `querySelectorAll("iframe, frame")` finds them.
     const all = top.querySelectorAll;
@@ -572,6 +572,20 @@ describe("webkit.js same-origin frames (#231)", () => {
     const { nodes } = cdp.getFullAXTree({ frameId: cdp.frames({}).frames[0].id });
     expect(nodes.map((n: unknown[]) => [n[1], n[2]])).toEqual([["RootWebArea", "Chat"], ["button", "Send"]]);
     expect(() => cdp.getFullAXTree({ frameId: "E999" })).toThrow("No frame for given id found");
+  });
+
+  test("a function on an object a frame's code gave runs in that frame", async () => {
+    const { cdp, first } = page();
+    const { executionContextId } = cdp.createIsolatedWorld({ frameId: cdp.frames({}).frames[0].id });
+    const inFrame = (await cdp.evaluate({ contextId: executionContextId }, { ok: { infos: [1] } })).result.objectId;
+    expect(cdp.scope({ objectId: inFrame })).toBe(first.defaultView);
+    // What that function returns belongs to the frame too.
+    const next = (await cdp.callFunctionOn({ objectId: inFrame }, { ok: function (this: { infos: number[] }) { return this.infos; } })).result.objectId;
+    expect(cdp.scope({ objectId: next })).toBe(first.defaultView);
+    // Code that took its own frame away still answers.
+    expect((await cdp.evaluate({ contextId: 999 }, { ok: 7 })).result.value).toBe(7);
+    const inPage = (await cdp.evaluate({}, { ok: {} })).result.objectId;
+    expect(cdp.scope({ objectId: inPage })).toBe(mockWindow);
   });
 
   test("a context names one document: code in it gets that window until the frame navigates", () => {
