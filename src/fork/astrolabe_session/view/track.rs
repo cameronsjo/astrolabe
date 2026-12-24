@@ -181,7 +181,7 @@ fn header_room(width: f32) -> usize {
 }
 
 /// A plan's status words: Claude Code's, and Codex's `inProgress`, which the relay passes on as sent.
-fn step_at(status: &str) -> StepAt {
+pub(super) fn step_at(status: &str) -> StepAt {
     match status {
         "completed" | "done" | "cancelled" => StepAt::Done,
         "in_progress" | "inProgress" => StepAt::Now,

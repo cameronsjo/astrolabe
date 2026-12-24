@@ -136,6 +136,11 @@ test("astrolabe-doc: the text runs along a line only on a theme with the look", 
   const text = (t: any) => trail(view.reader(t), "doc-text")!.at(-1)!;
   expect(text(plain).calls.some((c: any[]) => c[0] === "page_track")).toBe(false);
   expect(has(text(skin), "page_track", "#d79aa3", "#fff", "#000", "Bodoni Moda", "#b8cad4", 13)).toBe(true);
+  // The line under folded text starts where the text does.
+  view.folded = { shown: 40, total: 200, level: 2 };
+  expect(has(trail(view.reader(plain), "doc-fold")!.at(-1)!, "pl", 48)).toBe(false);
+  expect(has(trail(view.reader(skin), "doc-fold")!.at(-1)!, "pl", 48)).toBe(true);
+  view.folded = null;
   // Big headings scale the track's own titles, which no fixed size then replaces.
   const chosen = view.look();
   view.look = () => ({ ...chosen, head: "Big" });

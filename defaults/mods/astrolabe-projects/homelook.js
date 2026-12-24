@@ -68,10 +68,13 @@ export function dial(t, { runs, now, size, usage, hueOf }) {
     .child(div().absolute().left(cx - 5 * k).top(cy - 5 * k).size(10 * k).rounded(RADIUS.pill).bg("#fffaf0"));
 }
 
+// Cards of agents that wait, at most.
+const SHOWN = 3;
+
 // The whole view.
 //   list: home.js cards, with `where` (folder or machine) and `ago` (its last session), as words. steps: shared "astrolabe.steps". waits(address): "4m" since it blocked, or "".
 //   colors: shared "space.colors". stats: home.js stats. message: the projects file's error, or "".
-//   act: { go(click), openProject(name), action(card, a), other(), reopen(), start() }. last: a last session no card shows, as words.
+//   act: { go(click), openProject(name), action(card, a), other(), reopen(), start(), needs() }. last: a last session no card shows, as words.
 //   hovered: the project under the pointer. onHover(position, on).
 export function homeLook(t, { width, height, list, pending, runs, now, usage, stats, steps, colors, waits, message, last, act, hovered, onHover }) {
   const own = look(t);
@@ -132,7 +135,9 @@ export function homeLook(t, { width, height, list, pending, runs, now, usage, st
       .when(startable, (el) => el.child(button("home-new", "New agent", act.start))))
     // The dial shows usage; without one the numbers sit here.
     .when(!room.dial, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child([stats.agents, stats.spend && `${stats.spend} today`, stats.limit && `${stats.limit} of limit`].filter(Boolean).join(" · "))))
-    .children(asks.slice(0, 3).map(ask))
+    .children(asks.slice(0, SHOWN).map(ask))
+    // The heading counts what waits outside these cards too: a pull request, a script, a page.
+    .when(pending > Math.min(asks.length, SHOWN), (el) => el.child(link("home-needs-more", asks.length ? `${pending - Math.min(asks.length, SHOWN)} more in Needs you` : "Open Needs you", act.needs)))
     .when(Boolean(message), (el) => el.child(div().id("first-open-message").text_size(TEXT.meta).text_color(t.blocked).child(message)))
     .child(v_flex().pt(6).gap(8).children(list.map(project)))
     .child(h_flex().pt(8).gap(18).items_center()

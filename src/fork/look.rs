@@ -7,7 +7,7 @@ use std::{cell::RefCell, collections::HashMap};
 
 use gpui::{Hsla, IntoElement, ParentElement as _, PathBuilder, Pixels, Styled as _, WindowId, canvas, div, point, px};
 
-use crate::fork::tokens;
+use crate::{fork::tokens, layout::HeaderContent};
 
 /// The project colors in the order spaces take them (`parts.js` `PROJECT_TOKENS`; a test holds them equal).
 const PROJECT_TOKENS: [&str; 6] = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
@@ -46,6 +46,13 @@ pub fn look(space: Option<&str>) -> Option<Look> {
 /// Whether the theme names the look.
 pub fn on() -> bool {
     look(None).is_some()
+}
+
+/// The height of a header `content` draws: at least two lines with the look for `sheet-pane`'s, which
+/// names an agent's steps under their marks. Another layout's own headers keep theirs.
+pub fn header_height(content: &HeaderContent, height: f32) -> f32 {
+    let names_steps = matches!(content, HeaderContent::Mod { name, .. } if name == "sheet-pane");
+    if names_steps && height > 0. && on() { height.max(44.) } else { height }
 }
 
 /// Which of the three hues a project color draws in: the first for a project with no color yet, and
@@ -270,6 +277,12 @@ mod tests {
     #[test]
     fn a_theme_that_names_no_look_has_none() {
         assert!(look(None).is_none() && look(Some("s1")).is_none() && !on());
+    }
+
+    #[test]
+    fn a_theme_without_the_look_keeps_its_header_height() {
+        let head = |name: &str| HeaderContent::Mod { name: name.into(), props: serde_json::Value::Null };
+        assert_eq!([header_height(&head("sheet-pane"), 32.), header_height(&head("win98"), 25.)], [32., 25.]);
     }
 
     #[test]

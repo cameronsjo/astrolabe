@@ -883,7 +883,7 @@ export default class Projects extends View {
           const fresh = list.flatMap((c) => c.actions.filter((a) => a.id === "new" && a.run));
           if (fresh.length === 1) go(fresh[0].run); else run("app.palette");
         },
-        go, other: () => void this.other(), reopen: () => this.reopen(last), openProject: (name) => openFromFile(name),
+        go, needs: () => run("astrolabe-asks.show", {}), other: () => void this.other(), reopen: () => this.reopen(last), openProject: (name) => openFromFile(name),
         action: (c, a) => { if (a.id === "resume") return this.reopen(c.last); if (a.run) return go(a.run); openFromFile(c.project.name); },
       },
     });

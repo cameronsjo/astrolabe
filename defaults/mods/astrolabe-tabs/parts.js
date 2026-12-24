@@ -129,3 +129,31 @@ export function stepLine(t, steps, { hue = null, waiting = false, words = false,
     .when(words, (el) => el.px(4).max_w(width + 16 + Math.min(180, label.length * 7))
       .child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(waiting ? own.needs : t.muted).child(label)));
 }
+
+// The same steps with each one's name under its mark, for a pane header with the room: at most
+// `room` of them, around the one it is on. Null as `stepLine` is.
+export function namedSteps(t, steps, room, { hue = null, waiting = false } = {}) {
+  const own = look(t);
+  if (!own || !Array.isArray(steps) || steps.length < 2) return null;
+  const color = hue ?? t.muted ?? t.dim, faint = t.dim + "4d";
+  const on = steps.findIndex((s) => s.state === "now"), at = on >= 0 ? on : steps.findIndex((s) => s.state !== "done");
+  // The one it is on sits second from the end, so what comes next still shows.
+  const end = Math.min(steps.length, Math.max(room, (at < 0 ? steps.length : at) + 2));
+  const shown = steps.slice(Math.max(0, end - room), end);
+  const now = shown.find((s) => s.state === "now") ?? shown.find((s) => s.state === "todo") ?? null;
+  const reached = (s) => s.state === "done" || s === now;
+  const half = (on) => div().flex_1().h(2).bg(on ? color : faint);
+  const mark = (s) => s === now
+    ? waiting ? star(own.needs, 14) : div().size(10).flex_none().rounded(RADIUS.pill).border(2).border_color(color).bg(t.background)
+    : s.state === "done" ? div().size(8).flex_none().rounded(RADIUS.pill).bg(color)
+      : div().size(8).flex_none().rounded(RADIUS.pill).border(1.5).border_color(t.dim + "80");
+  const done = steps.filter((s) => s.state === "done").length;
+  return div().flex().min_w(0).tooltip([`${done} of ${steps.length} steps done`, now && `${now.state === "now" ? "On" : "Next"}: ${now.name}`].filter(Boolean).join(" · ")).children(shown.map((s, i) => div()
+    .flex().flex_col().flex_1().min_w(0).max_w(96)
+    .child(div().flex().items_center().w_full().h(14)
+      .child(i > 0 ? half(reached(s)) : div().flex_1())
+      .child(mark(s))
+      .child(i < shown.length - 1 ? half(s.state === "done") : div().flex_1()))
+    .child(div().w_full().px(4).text_center().truncate().text_size(TEXT.meta)
+      .text_color(s === now ? waiting ? own.needs : t.foreground : t.dim).child(s.name))));
+}

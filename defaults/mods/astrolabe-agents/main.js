@@ -12,7 +12,7 @@ import { agents, terminals, focused, spaces, run, theme, shared, setShared, setA
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
 import { buildTree, urgencyList, runCounts, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, withUnder, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, chatText, updateState, PICKS_KEY, livePicks, clickPicks, machineOfTab } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
-import { TEXT, RADIUS, calm, lift, liftText, brighten, sink, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, calm, lift, liftText, brighten, sink, dim, dimMore } from "./tokens.js";
 import { look, projectHue, star, statusMark, stepLine } from "./parts.js"; // FORK(astrolabe-parts)
 import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
 import { STEPS_KEY, STEPS_EVERY_MS, pollSteps } from "./steps.js"; // FORK(astrolabe-steps)
@@ -1180,10 +1180,14 @@ export default class Agents extends View {
         h_flex()
           .flex_none()
           .px(8)
+          // FORK(astrolabe-head): the mark opens Home.
+          .when(Boolean(skin), (el) => el.gap(8).items_center().child(
+            div().id("ag-logo").size(32).flex_none().rounded(RADIUS.control).cursor_pointer().hover(dim).active(dimMore).tooltip("Home")
+              .on_click(() => run("astrolabe-projects.home")).child(image("mods/astrolabe-agents/logo.svg").w(32).h(32))))
           .child(
             h_flex()
               .id("ag-search")
-              .h(28)
+              .h(skin ? 32 : 28)
               .flex_1()
               .min_w(0)
               .px(8)
@@ -1196,7 +1200,8 @@ export default class Agents extends View {
               .cursor_pointer()
               .hover((s) => s.bg(t.selected).text_color(t.foreground)).active(sink)
               .on_click(() => run("app.palette"))
-              .child(svg("mods/workspace-chrome/search.svg").size(14).flex_none())
+              // With the look the mark stands beside the field, which then needs no icon of its own.
+              .when(!skin, (el) => el.child(svg("mods/workspace-chrome/search.svg").size(14).flex_none()))
               .child(div().flex_1().min_w(0).truncate().child("Search or run"))
               .when(Boolean(hint), (el) => el.child(div().flex_none().text_size(TEXT.meta).child(hint))),
           ),
