@@ -13,16 +13,24 @@ thread_local! {
     static MARKS: RefCell<HashMap<EntityId, (WeakEntity<EditorState>, GutterDecorationCollection)>> = RefCell::default();
 }
 
+/// The most ranges one editor takes; the rest are left out.
+const MOST: usize = 5_000;
+
 pub(crate) fn mark(editor: &Entity<EditorState>, ranges: &[(usize, usize)], color: Hsla, cx: &mut App) {
     let decorations = {
         let text = editor.read(cx).text();
         let lines = text.lines_len();
         ranges
             .iter()
+            .take(MOST)
             .filter_map(|&(start, count)| {
                 let range = if count == 0 {
-                    // Past the last line there is no next one to stand before.
-                    let at = if start < lines { text.line_start_offset(start) } else { text.len() };
+                    // After the last line there is no next one to stand before.
+                    let at = match start.cmp(&lines) {
+                        std::cmp::Ordering::Less => text.line_start_offset(start),
+                        std::cmp::Ordering::Equal => text.len(),
+                        std::cmp::Ordering::Greater => return None,
+                    };
                     at..at
                 } else {
                     let first = start.checked_sub(1).filter(|first| *first < lines)?;
@@ -63,7 +71,7 @@ mod tests {
         // Removed lines leave a mark after the line they followed: the first, none, the last.
         assert_eq!(ranges(&[(1, 0), (0, 0), (4, 0)], cx), [4..4, 0..0, 13..13]);
         // Longer than the text (it was cut), past its end, and no line at all.
-        assert_eq!(ranges(&[(2, 900), (40, 2), (0, 3)], cx), [4..13]);
+        assert_eq!(ranges(&[(2, 900), (40, 2), (0, 3), (5, 0)], cx), [4..13]);
         assert!(ranges(&[], cx).is_empty());
     }
 }
