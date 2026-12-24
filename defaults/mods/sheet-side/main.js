@@ -5,6 +5,7 @@ import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
+import { settingsTip } from "./build-fork.js"; // FORK(update-line)
 
 export default class SheetSide extends View {
   init(_props, cx) {
@@ -99,7 +100,7 @@ export default class SheetSide extends View {
     const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320,
       props: { menu: "machines" } });
     const { app, mode } = updates();
-    const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
+    const settings = this.button(t, "sheet-settings", "settings", settingsTip(), () => run("app.settings")) // FORK(update-line): which build runs, on the astrolabe layout
       .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
     if (narrow) return h_flex().size_full().items_center().justify_center()
       .child(this.button(t, "sheet-machines", machine ? "server" : "monitor", label, openMachines).w(22))

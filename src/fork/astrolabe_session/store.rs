@@ -618,11 +618,18 @@ impl ThreadStore {
         true
     }
 
-    /// Withdraws a queued/steering message locally by `client_id`.
-    pub fn withdraw_queued(&mut self, client_id: &str) -> bool {
+    /// Takes one queued/steering message off the tray by `client_id`. `unsent`: the
+    /// client still held it, so it never reaches the agent; otherwise a notice says the
+    /// relay was handed it. The relay may have refused it: its `send` error names no message,
+    /// so the notice does not claim the agent has it.
+    pub fn withdraw_queued(&mut self, client_id: &str, unsent: bool) {
         let before = self.queued_messages.len();
         self.queued_messages.retain(|m| m.client_id != client_id);
-        self.queued_messages.len() != before
+        if self.queued_messages.len() != before && !unsent {
+            self.push_error_notice(
+                "Too late to withdraw: the message was already handed to the relay. If the relay took it, the agent may still act on it.".into(),
+            );
+        }
     }
 
     /// Applies one `SessionSocketFrame` from `astrolabe-relay` and updates the
@@ -1964,8 +1971,9 @@ mod tests {
         store.record_local_send("cid-2".into(), "Steer A".into(), Some("steer".into()));
         store.record_local_send("cid-3".into(), "Follow B".into(), Some("followUp".into()));
         assert_eq!(store.queued_messages.len(), 2);
-        assert!(store.withdraw_queued("cid-3"));
-        assert_eq!(store.queued_messages.len(), 1);
+        store.withdraw_queued("cid-3", true);
+        assert_eq!(store.queued_messages.iter().map(|q| q.client_id.as_str()).collect::<Vec<_>>(), ["cid-2"]);
+        assert_eq!(store.timeline_len(), 1, "a withdrawn message leaves no notice");
 
         store.apply_frame(ev(2, RelayEvent::UserMessage {
             session_id: "s1".into(),
@@ -1977,6 +1985,19 @@ mod tests {
         }));
         assert!(store.queued_messages.is_empty());
         assert_eq!(store.timeline_len(), 2);
+    }
+
+    #[test]
+    fn withdrawing_a_message_already_written_says_so_and_keeps_the_others() {
+        let mut store = ThreadStore::new("s1");
+        store.record_local_send("cid-1".into(), "Steer A".into(), Some("steer".into()));
+        store.record_local_send("cid-2".into(), "Steer B".into(), Some("steer".into()));
+        store.withdraw_queued("cid-1", false);
+        assert_eq!(store.queued_messages.iter().map(|q| q.client_id.as_str()).collect::<Vec<_>>(), ["cid-2"]);
+        assert!(matches!(&store.blocks[0].kind, BlockKind::SystemNotice { message, .. } if message.contains("handed to the relay") && message.contains("If the relay took it")));
+        // A second click on a row that is gone adds nothing.
+        store.withdraw_queued("cid-1", false);
+        assert_eq!(store.blocks.len(), 1);
     }
 
     #[test]
