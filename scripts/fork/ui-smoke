@@ -289,6 +289,17 @@ setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"
 sleep "$settle"
 step doc-zoom-table - click 923 97
 setup tab.close
+# What changed since a doc was last read: an agent saves the file while it is open.
+printf '# Retry failed webhooks\n\nThe queue drops a webhook when the receiver answers slowly.\n\n## What changes\n\nThe worker waits and sends the event again. After three tries it stops and flags the event.\n\n- Store every failed event with its next send time.\n- Double the wait after each failure.\n- Show stuck events on the admin page.\n\n## Rollout\n\nTurn it on for Email first and watch it for a day.\n\nTell support before Billing goes live.\n\n## Out of scope\n\nThe event format.\n' >"$zoom/webhooks.md"
+setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/webhooks.md\"}}"
+sleep "$settle"
+sleep 2  # the first open is written down as read
+sed -e 's/three tries/six tries/' -e 's/^- Show stuck.*/&\n- Send each event with an id, so a receiver can ignore a repeat./' -e '/^Tell support/d' "$zoom/webhooks.md" >"$zoom/webhooks.md.new"
+mv "$zoom/webhooks.md.new" "$zoom/webhooks.md"
+sleep 3  # the pane watches the folder
+step doc-marks - click 1092 131                                                # the strip's ↓: the first change
+step doc-marks-list - click 1150 131                                           # Show changes
+setup tab.close
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
 # A click on the added line opens a note on it; what is typed ends up in its card under the diff.
 pointer_or_sandbox click 1140 271 >/dev/null 2>&1 || true
