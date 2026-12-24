@@ -583,6 +583,7 @@ Added 2026-12-23. A second fork theme pair, `astrolabe-dark` and `astrolabe-ligh
 - `defaults/themes/astrolabe-{dark,light}.json` (fork-only files). Gold is only `accent` (needs you, now) and ANSI yellow; `working` is steel, `done` sage, `blocked` coral, and the focus `ring` a grey lilac.
 - `src/settings.rs`: two `THEMES` entries and two `SHIPPED_THEMES` names (`FORK(astrolabe-theme)`). `defaults/AGENTS.md` names the pair.
 - `scripts/fork/theme-contrast.test.ts` holds both pairs to 4.5:1 for every text color on every surface (moved from `scripts/`, where no CI job ran it).
+- `needs`, `needs_fill`, `needs_ink` and `hue1` to `hue3` are extra names in the pair's `colors`: the needs-you mark, the needs-you row, and the project colors. A mod reads them from `theme()`, where any other theme leaves them unset, so a screen can follow a look without checking a theme's name. Nothing draws with them yet.
 - Changing a color later: an installed theme file is only rewritten when it equals a known earlier text, so add the old text to `PREVIOUS` in `src/settings/fork_artificer.rs` in the same change.
 - `scripts/fork/ui-smoke` shoots the busy window in each half (`astrolabe-dark`, `astrolabe-light`), then goes back to Artificer.
 

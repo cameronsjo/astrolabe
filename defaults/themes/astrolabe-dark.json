@@ -41,6 +41,12 @@
     "unknown": "#b9b4c6",
     "solid": "#eceaf0",
     "solid_foreground": "#1c1a2b",
-    "ring": "#8f8ba8"
+    "ring": "#8f8ba8",
+    "needs": "#e6c778",
+    "needs_fill": "#e6c778",
+    "needs_ink": "#241c08",
+    "hue1": "#d79aa3",
+    "hue2": "#b9a0e8",
+    "hue3": "#8fbf9b"
   }
 }

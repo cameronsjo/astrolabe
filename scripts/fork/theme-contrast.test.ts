@@ -37,3 +37,17 @@ describe("fork theme text contrast", () => {
     }
   }
 });
+
+// FORK(astrolabe-theme): the colors only this pair names, which the shared parts draw with.
+describe("astrolabe look colors", () => {
+  for (const name of ["astrolabe-dark", "astrolabe-light"]) {
+    const { colors } = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "defaults", "themes", `${name}.json`), "utf8"));
+    test(`${name}: project hues read at 4.5:1 on every surface`, () => {
+      for (const hue of ["hue1", "hue2", "hue3"]) for (const surface of SURFACES) expect(contrast(colors[hue], colors[surface]), `${hue} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+    });
+    test(`${name}: the needs-you mark shows at 3:1 on every surface, and its row's text reads at 4.5:1`, () => {
+      for (const surface of SURFACES) expect(contrast(colors.needs, colors[surface]), `needs on ${surface}`).toBeGreaterThanOrEqual(3);
+      expect(contrast(colors.needs_ink, colors.needs_fill)).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+});
