@@ -119,14 +119,14 @@ test.skipIf(skip)("a person's branch without auto-merge passes, protected paths 
   expect(check({ files: ["scripts/fork/mac-sign", ".github/workflows/fork-sync-paths.yml"] }).code).toBe(0);
 });
 
-for (const path of [".github/workflows/fork-sync-paths.yml", ".github/actions/x/action.yml", ".github/CODEOWNERS", ".claude/settings.json", ".claude/agents/a.md", ".mcp.json", "docs/fork/weekly-sync.md", "docs/fork/auto-merge.md", "CLAUDE.md"]) {
+for (const path of [".github/workflows/fork-sync-paths.yml", ".github/actions/x/action.yml", ".github/CODEOWNERS", ".claude/settings.json", ".claude/agents/a.md", ".mcp.json", "docs/fork/weekly-sync.md", "docs/fork/auto-merge.md", "docs/fork/runbooks/install-the-relay.md", "docs/browser-dev.md", "CLAUDE.md"]) {
   test.skipIf(skip)(`a claude/* branch touching ${path} fails`, () => {
     expect(check({ ref: "claude/project-thread-x", files: ["src/a.rs", path] }).code).toBe(1);
   });
 }
 
 // scripts/fork/: only the scripts handed a signing or tracker key stay protected.
-for (const path of ["scripts/fork/mac-sign", "scripts/fork/mac-notarize", "scripts/fork/queue-linear", "scripts/fork/macos-entitlements.plist", "scripts/fork/app-latest"]) {
+for (const path of ["scripts/fork/mac-sign", "scripts/fork/mac-notarize", "scripts/fork/queue-linear", "scripts/fork/macos-entitlements.plist", "scripts/fork/verify-helpers", "scripts/fork/app-latest", "scripts/fork/app-install", "scripts/fork/app-install.test.ts", "scripts/browser-daily"]) {
   test.skipIf(skip)(`a claude/* branch touching ${path} fails`, () => {
     const r = check({ ref: "claude/project-thread-x", files: ["defaults/mods/a/index.js", path] });
     expect(r.code).toBe(1);
@@ -139,7 +139,7 @@ for (const path of ["scripts/fork/mac-sign", "scripts/fork/mac-notarize", "scrip
 for (const path of [
   "scripts/fork/sync-upstream", "scripts/fork/sync-upstream.test.ts", "scripts/fork/seams",
   "scripts/fork/fork-sync-paths.test.ts", "scripts/fork/fork-workflow-filters.test.ts", "scripts/fork/fork-mac-build-spctl.test.ts",
-  "scripts/fork/daily-update", "scripts/fork/daily-update-download-only.test.ts", "scripts/fork/bootstrap-download-only",
+  "scripts/fork/browser-daily-signing.test.ts",
   "scripts/fork/app-update.test.ts", "scripts/fork/stamp-version",
   "scripts/fork/toolchain.sh", "scripts/fork/bootstrap", "scripts/fork/bootstrap.test.ts",
   "scripts/fork/astrolabe-asks.test.ts", "scripts/fork/decisions.test.ts", "scripts/fork/new-mod.test.ts",

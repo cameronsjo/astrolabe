@@ -484,6 +484,17 @@ export function updatedVersion(value, options) {
   return typeof v === "string" && v.trim() ? v.trim() : null;
 }
 
+// FORK(update-line): what the sidebar's update line says, or null (CAM-2829). A newer build waiting
+// for the app to quit (shared "fork.update_ready", which the window publishes) wins over the
+// "Updated to" note, since it is the one with something to do: { kind: "ready", version } or
+// { kind: "updated", version }. Both only while the layout asks for the line.
+export function updateState(updated, ready, options) {
+  const waiting = updatedVersion(ready, options);
+  if (waiting) return { kind: "ready", version: waiting };
+  const done = updatedVersion(updated, options);
+  return done ? { kind: "updated", version: done } : null;
+}
+
 // FORK(tab-batch): rows picked to act on together. A row stands for its tab, so picks are tab ids,
 // kept in shared `PICKS_KEY` so the astrolabe-tab-batch menu reads them and clears them after it acts.
 export const PICKS_KEY = "astrolabe.picked";

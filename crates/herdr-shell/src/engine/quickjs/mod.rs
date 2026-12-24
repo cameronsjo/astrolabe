@@ -3471,11 +3471,13 @@ impl ShellRuntime {
                 (self.call_render(object, generation), policy)
             })
         };
+        let bench = crate::fork_bench::begin(); // FORK(panel-bench)
         let (root, policy) = if first_render {
             self.with_jit_suspended(|| Ok(render()))?
         } else {
             render()
         };
+        crate::fork_bench::end(bench, policy.application()); // FORK(panel-bench)
 
         let root = match root {
             Ok(root) => {
@@ -4223,6 +4225,52 @@ impl ShellRuntime {
         scheduler::drain_runtime_jobs(self, window, cx);
     }
 
+    /// FORK(on-paste-hook): runs a pre-insertion paste interceptor.
+    /// Returns `true` when the script consumed the paste.
+    pub(super) fn dispatch_input_paste(
+        self: &Rc<Self>,
+        handler: &Persistent<Function<'static>>,
+        owner: &InputCallbackOwner,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        if owner
+            .application
+            .as_ref()
+            .is_some_and(|application| !application.is_active())
+        {
+            tracing::debug!("paste callback belongs to a retired application");
+            return false;
+        }
+        let view = owner.view.as_ref().and_then(WeakEntity::upgrade);
+        let (_guard, generation) = scope::enter_with_application(
+            self,
+            window,
+            cx,
+            ScopePhase::Event,
+            view,
+            owner.policy.clone(),
+            owner.application.clone(),
+        );
+
+        let result = self.with_js(|ctx| {
+            let handler = handler.clone().restore(ctx)?;
+            let returned: Value<'_> =
+                handler.call((context_object(ctx, ContextBinding::Call(generation))?,))?;
+            Ok(returned.as_bool() == Some(true))
+        });
+
+        let consumed = match result {
+            Ok(consumed) => consumed,
+            Err(error) => {
+                tracing::error!("error in input paste handler: {error}");
+                false
+            }
+        };
+        scheduler::drain_runtime_jobs(self, window, cx);
+        consumed
+    }
+
     /// Delivers a slider event to a long-lived script subscription.
     ///
     /// The value is the whole payload rather than a field of an object,
@@ -4515,7 +4563,7 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let paths = external_paths_to_strings(paths);
         self.dispatch_simple_event(id, "file drop", window, cx, move |ctx| {
             let payload = Object::new(ctx.clone())?;
             let files = rquickjs::Array::new(ctx.clone())?;
@@ -6444,6 +6492,10 @@ globalThis.__gpui = (() => {
       __apply(this.__id, "panel_visible", [Boolean(value)]);
       return this;
     };
+    object.fixed = function (value) {
+      __apply(this.__id, "panel_fixed", [value === undefined ? true : Boolean(value)]);
+      return this;
+    };
     return object;
   };
 
@@ -6570,6 +6622,9 @@ globalThis.__gpui = (() => {
     __handle: handle,
     value: () => __input_value(handle),
     set_value: setValue(handle, __input_set_value, __input_token_call),
+    placeholder: () => __input_placeholder(handle),
+    set_placeholder: (placeholder) => __input_set_placeholder(handle, String(placeholder ?? "")),
+    on_paste: (handler) => __input_on_paste(handle, handler),
     on: (event, handler) => __input_on(handle, String(event), handler),
     // What makes a text state a number state. There is no `NumberInputState`:
     // the step, the bounds and the mask are fields on this one, so a plain
@@ -6591,6 +6646,9 @@ globalThis.__gpui = (() => {
     __handle: handle,
     value: () => __textarea_value(handle),
     set_value: setValue(handle, __textarea_set_value, __textarea_token_call),
+    placeholder: () => __textarea_placeholder(handle),
+    set_placeholder: (placeholder) => __textarea_set_placeholder(handle, String(placeholder ?? "")),
+    on_paste: (handler) => __textarea_on_paste(handle, handler),
     on: (event, handler) => __textarea_on(handle, String(event), handler),
     set_rows: (rows) => __textarea_set_rows(handle, oneBased(rows, "set_rows(rows)")),
     set_auto_grow: (min_rows, max_rows) =>
@@ -6600,6 +6658,9 @@ globalThis.__gpui = (() => {
         oneBased(max_rows, "set_auto_grow(min_rows, max_rows) max_rows"),
       ),
     set_soft_wrap: (wrap) => __textarea_set_soft_wrap(handle, Boolean(wrap)),
+    // FORK(spellcheck): per-textarea spell-checking toggle and query.
+    spellcheck: () => __textarea_spellcheck(handle),
+    set_spellcheck: (enabled) => __textarea_set_spellcheck(handle, Boolean(enabled)),
     focus: () => __textarea_focus(handle),
     blur: () => __textarea_blur(handle),
     release: () => __textarea_release(handle),
@@ -7199,6 +7260,14 @@ globalThis.__gpui = (() => {
       check();
       return __clipboard_read_text();
     },
+    read_clipboard_files: () => {
+      check();
+      return __clipboard_read_files();
+    },
+    read_clipboard_image: () => {
+      check();
+      return __clipboard_read_image();
+    },
     write_to_clipboard: (text) => {
       check();
       return __clipboard_write_text(String(text));
@@ -7515,6 +7584,9 @@ globalThis.__gpui = (() => {
             options?.rows === undefined || options?.rows === null
               ? null
               : oneBased(options.rows, "TextareaState.new rows"),
+            options?.spellcheck === undefined || options?.spellcheck === null
+              ? null
+              : Boolean(options.spellcheck),
           ),
         ),
     },
@@ -7674,6 +7746,9 @@ impl ShellRuntime {
                 "selectable",
                 "highlight_range",
                 "scroll_to_offset", // FORK(textview-scroll)
+                "code_color", // FORK(textview-colors)
+                "word_color", // FORK(word-colors)
+                "mark_phrases", // FORK(phrase-marks)
                 "scrollable",
                 "raw_html",
                 "selected",
@@ -7695,6 +7770,7 @@ impl ShellRuntime {
                 "overflow_y_scrollbar",
                 "viewport_from_layout",
                 "controls_right",
+                "occlude",
                 "on_resize",
                 "on_size_change",
                 "set_position",
@@ -8732,6 +8808,9 @@ impl ShellRuntime {
             | "selectable"
             | "highlight_range"
             | "scroll_to_offset" // FORK(textview-scroll)
+            | "code_color" // FORK(textview-colors)
+            | "word_color" // FORK(word-colors)
+            | "mark_phrases" // FORK(phrase-marks)
             | "scrollable"
             | "raw_html"
             | "selected"
@@ -8763,7 +8842,9 @@ impl ShellRuntime {
             | "scroll_size"
             | "viewport_from_layout"
             | "controls_right"
+            | "occlude"
             | "panel_visible"
+            | "panel_fixed"
             | "panel_size"
             | "size_range"
             | "set_position"
@@ -8793,6 +8874,9 @@ impl ShellRuntime {
                     "selectable" => "selectable",
                     "highlight_range" => "highlight_range",
                     "scroll_to_offset" => "scroll_to_offset", // FORK(textview-scroll)
+                    "code_color" => "code_color", // FORK(textview-colors)
+                    "word_color" => "word_color", // FORK(word-colors)
+                    "mark_phrases" => "mark_phrases", // FORK(phrase-marks)
                     "scrollable" => "scrollable",
                     "raw_html" => "raw_html",
                     "selected" => "selected",
@@ -8821,7 +8905,9 @@ impl ShellRuntime {
                     "scroll_size" => "scroll_size",
                     "viewport_from_layout" => "viewport_from_layout",
                     "controls_right" => "controls_right",
+                    "occlude" => "occlude",
                     "panel_visible" => "panel_visible",
+                    "panel_fixed" => "panel_fixed",
                     "panel_size" => "panel_size",
                     "size_range" => "size_range",
                     "set_position" => "set_position",
@@ -10716,6 +10802,15 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_open_change" => "on_open_change",
         _ => return None,
     })
+}
+
+/// FORK(clipboard-files-images): shared conversion for external file paths across
+/// `dispatch_file_drop` and `cx.read_clipboard_files()` so both stay in lockstep.
+pub(super) fn external_paths_to_strings(paths: &[std::path::PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// The element methods the prelude checks against a fixed vocabulary, read out

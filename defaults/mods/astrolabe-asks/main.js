@@ -26,7 +26,8 @@ import { v_flex, h_flex, InputState, Input, ScrollHandle, TextView } from "gpui-
 import { agents, askAnswer, askAnswerReady, checking, closeOverlay, exec, layout, nextCommand, notify, openOverlay, panes, props, reviewAnswer, reviewFile, run, settings, setShared, shared, spaces, theme, window } from "herdr";
 import { arrange, countRows, listedRows, restLine, laterLine, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, snapshot, recapLines, recapLine, awayLabel, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, waitingRows, inboxCount, inboxLine, ageLabel, agentName, askView, askLinkConfirm, typedAnswer, answerHint, answerResult, tidied, clean, reviewRows, openReviews, changedReviews, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
-import { TEXT, RADIUS, rise, riseSoon, lift, sink, liftText, brighten, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, rise, riseSoon, lift, sink, liftText, brighten, dim, dimMore } from "./tokens.js";
+import { look, star } from "./parts.js"; // FORK(astrolabe-parts)
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
 const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
@@ -301,40 +302,54 @@ export default class Asks extends View {
       const tip = `Needs you: ${[n, why, rest || (!why && known && n === 0 ? "all clear" : "")].filter((w) => w !== "").join(", ")}`;
       return h_flex().size_full().bg(t.chrome).items_center().justify_center().child(
         div().id("asks-rail").size(22).rounded(RADIUS.control).flex().items_center().justify_center().cursor_pointer()
-          .bg(n > 0 ? t.accent : t.raised).text_color(n > 0 ? ink : t.dim).text_size(TEXT.meta).font_semibold()
+          .bg(n > 0 ? look(t)?.fill ?? t.accent : t.raised).text_color(n > 0 ? look(t)?.ink ?? ink : t.dim).text_size(TEXT.meta).font_semibold()
           .tooltip(tip)
           .on_click(() => togglePanel())
           .child(known || n > 0 ? String(n) : "?"),
       );
     }
 
-    const dot = (on) => div().size(8).rounded(RADIUS.pill).flex_none().bg(on ? t.accent : t.border);
+    const own = look(t); // the look's own colors: the row that waits on you is filled, with a star
+    const dot = (on) => (own && on ? star(own.ink) : div().size(8).rounded(RADIUS.pill).flex_none().bg(on ? t.accent : t.border));
     const row = h_flex().id("asks-row").h(34).px(12).rounded(RADIUS.card).items_center().gap(8).cursor_pointer()
       .text_size(TEXT.body)
-      .hover(lift(t)).active(sink)
       .on_click(() => togglePanel());
-    let styled;
-    if (n > 0 || changes > 0) {
-      // Something waits, or changed while away: the mock's gold-edged row with the count.
+    const quietRow = (el) => el.hover(lift(t)).active(sink);
+    // The row's words after "Needs you", and the tooltip that has them in full with the count.
+    const notes = () => {
       // An approval or an unreadable relay file outranks the away note: either may time out as a deny.
       const urgent = apr > 0 || relay.unreadable;
       const away = changes > 0 && !urgent ? `${changes} ${changes === 1 ? "change" : "changes"} while away` : "";
       // The row is narrow and cuts its end, so what is listed but not counted goes before a note that
-      // can wait; the tooltip has the count and the notes in full.
+      // can wait.
       const said = (urgent ? [why, rest] : [rest, away || why]).filter(Boolean).join(", ");
+      return { said, tip: `Needs you: ${[n, why, rest, away].filter(Boolean).join(", ")}` };
+    };
+    let styled;
+    if (own && n > 0) {
+      const { said, tip } = notes();
+      // Outlined while its panel is open; the outline is there, unseen, when it is closed, so nothing moves.
+      styled = row.tooltip(tip).bg(own.fill).border_1().border_color(open ? own.ink : own.fill).text_color(own.ink).hover(dim).active(dimMore)
+        .child(dot(true))
+        .child(div().flex_none().font_semibold().child("Needs you"))
+        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).child(said ? `· ${said}` : ""))
+        .child(div().id("asks-count").flex_none().font_semibold().child(String(n)));
+    } else if (n > 0 || changes > 0) {
+      // Something waits, or changed while away: the mock's gold-edged row with the count.
+      const { said, tip } = notes();
       const words = said ? `· ${said}` : "";
-      styled = row.when(said !== "", (el) => el.tooltip(`Needs you: ${[n, why, rest, away].filter(Boolean).join(", ")}`)).bg(open ? t.selected ?? t.hover : t.accent + "14").border_1().border_color(t.accent + "40")
+      styled = quietRow(row).when(said !== "", (el) => el.tooltip(tip)).bg(open ? t.selected ?? t.hover : t.accent + "14").border_1().border_color(t.accent + "40")
         .child(dot(n > 0))
         .child(div().flex_none().font_medium().text_color(t.foreground).child("Needs you"))
         .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.muted).child(words));
       if (n > 0) styled = pill(styled);
     } else if (!known) {
       // No full read: never "all clear".
-      styled = row.when(open, (el) => el.bg(t.hover)).child(dot(false))
+      styled = quietRow(row).when(open, (el) => el.bg(t.hover)).child(dot(false))
         .child(div().flex_none().font_medium().text_color(t.foreground).child("Needs you"))
         .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.muted).child(why ? `· ${[rest, why].filter(Boolean).join(", ")}` : data && relay.read ? "· could not read" : "· reading…"));
     } else {
-      styled = row.when(open, (el) => el.bg(t.hover)).child(dot(false))
+      styled = quietRow(row).when(open, (el) => el.bg(t.hover)).child(dot(false))
         .child(div().flex_none().font_medium().text_color(t.muted).child("Needs you"))
         .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(rest ? `· ${rest}` : "· all clear"));
     }

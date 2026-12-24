@@ -16,6 +16,13 @@
 //!
 //! The start request itself still goes through the normal peer check, so a
 //! process that took the socket in the meantime is refused as before.
+//!
+//! Before it starts the relay, it runs the relay installer bundled in the app
+//! (`<passwd home>/Applications/Astrolabe.app/Contents/Helpers/astrolabe-ctl
+//! stack install-relay --actor app`), which copies a newer signed relay trio
+//! into `~/.local/bin`. Whatever the installer does (installs, defers,
+//! refuses, fails, hangs past [`INSTALL_TIMEOUT`], or is missing), the relay
+//! at [`super::astrolabe::relay_exe`] is started afterwards as before.
 
 // Only macOS starts the relay (`start_session`); elsewhere these are kept for the tests.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -26,6 +33,10 @@ use std::time::{Duration, Instant};
 /// How long to wait for a started relay's `operator.sock` to accept. A busy Mac
 /// can take more than 5 s; herdr core's client waits 15 s for the same reason.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long the app waits for the relay installer before killing it and
+/// starting the installed relay anyway. A normal run takes well under a second.
+pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Variables passed from the app to the relay as they are. Everything else is cleared.
 const PASSED: &[&str] = &["TMPDIR", "USER", "LOGNAME", "LANG", "SHELL"];
@@ -95,6 +106,80 @@ pub fn start(relay: &Path, home: &Path, state_dir: &Path, sock: &Path, ready: Du
     wait_ready(sock, ready)
 }
 
+/// The relay installer inside the everyday app bundle. A fixed path under the
+/// account's home, like [`super::astrolabe::relay_exe`]; never from the environment.
+pub fn installer_path(home: &Path) -> PathBuf {
+    home.join("Applications/Astrolabe.app/Contents/Helpers/astrolabe-ctl")
+}
+
+/// Runs the installer with the relay's cleared environment, its stderr
+/// appended to `relay.stderr.log`, killed after `timeout`. Returns what
+/// happened, for the log; every outcome is fine for the caller.
+pub fn run_installer(ctl: &Path, home: &Path, state_dir: &Path, timeout: Duration) -> Result<String, String> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    if !ctl.is_file() {
+        return Ok(format!("no relay installer at {}", ctl.display()));
+    }
+    let mut child = Command::new(ctl)
+        .args(["stack", "install-relay", "--actor", "app"])
+        .env_clear()
+        .envs(relay_env(home, |k| std::env::var_os(k)))
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log_file(state_dir))
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("could not run the relay installer {}: {e}", ctl.display()))?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return match status.code() {
+                    Some(0) => Ok("relay installer: installed or unchanged".into()),
+                    Some(3) => Ok("relay installer: deferred (see relay.stderr.log)".into()),
+                    Some(4) => Err("relay installer refused the bundled relay's signature (see relay.stderr.log)".into()),
+                    _ => Err(format!("relay installer failed: {status} (see relay.stderr.log)")),
+                };
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                kill_group(&mut child);
+                return Err(format!("relay installer did not finish within {}s; killed", timeout.as_secs()));
+            }
+            Err(e) => return Err(format!("waiting for the relay installer failed: {e}")),
+        }
+    }
+}
+
+/// Kills the installer's whole process group (it was spawned with `process_group(0)`, so the
+/// group id is its pid), so nothing it started keeps renaming files after the timeout, then
+/// reaps it.
+fn kill_group(child: &mut std::process::Child) {
+    match libc::pid_t::try_from(child.id()) {
+        // SAFETY: killpg takes plain integers and touches no memory; the group is the
+        // installer's own, created at spawn, and the child is not yet reaped, so its pid (the
+        // group id) cannot have been reused.
+        Ok(pgid) if pgid > 0 => unsafe {
+            libc::killpg(pgid, libc::SIGKILL);
+        },
+        _ => {}
+    }
+    // Also the direct child, in case the group signal could not be sent.
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Runs `install`, logs its result, then runs `start` whatever the result was.
+pub fn install_then_start(install: impl FnOnce() -> Result<String, String>, start: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    match install() {
+        Ok(msg) => tracing::info!("astrolabe: {msg}"),
+        Err(msg) => tracing::warn!("astrolabe: {msg}; starting the installed relay"),
+    }
+    start()
+}
+
 fn log_file(state_dir: &Path) -> std::process::Stdio {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(state_dir);
@@ -134,8 +219,12 @@ pub fn ensure_running(sock: &Path) -> Result<(), String> {
     let home: PathBuf = super::astrolabe::account_home()?;
     let state_dir = super::astrolabe::state_dir()?;
     let relay = super::astrolabe::relay_exe()?;
-    tracing::info!("astrolabe: relay is not running; starting {}", relay.display());
-    start(&relay, &home, &state_dir, sock, READY_TIMEOUT)
+    tracing::info!("astrolabe: relay is not running; installing the bundled relay if newer, then starting {}", relay.display());
+    // FORK(astrolabe): the bundled relay installer runs first; any outcome still starts the installed relay.
+    install_then_start(
+        || run_installer(&installer_path(&home), &home, &state_dir, INSTALL_TIMEOUT),
+        || start(&relay, &home, &state_dir, sock, READY_TIMEOUT),
+    )
 }
 
 #[cfg(test)]
@@ -220,6 +309,73 @@ mod tests {
         assert!(!names.iter().any(|n| n.starts_with("ASTROLABE_")), "{names:?}");
         assert!(names.iter().all(|n| ["HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "LANG", "SHELL", "__CF_USER_TEXT_ENCODING", "PWD", "LC_CTYPE"].contains(n)), "{names:?}");
         assert!(dir.join("relay.stderr.log").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_installer_error_still_starts_the_relay() {
+        for result in [
+            Err("relay installer refused the bundled relay's signature".to_owned()),
+            Err("relay installer did not finish within 20s; killed".to_owned()),
+            Err("could not run the relay installer".to_owned()),
+            Ok("relay installer: deferred".to_owned()),
+            Ok("no relay installer at /x".to_owned()),
+        ] {
+            let mut started = false;
+            let got = install_then_start(|| result.clone(), || {
+                started = true;
+                Ok(())
+            });
+            assert!(got.is_ok(), "{result:?}");
+            assert!(started, "the relay was not started after {result:?}");
+        }
+        // The start's own failure is what the caller sees.
+        let got = install_then_start(|| Err("x".into()), || Err("start failed".into()));
+        assert_eq!(got.unwrap_err(), "start failed");
+    }
+
+    #[test]
+    fn the_installer_is_the_bundled_ctl_and_a_missing_one_is_skipped() {
+        let home = Path::new("/Users/op");
+        assert_eq!(installer_path(home), Path::new("/Users/op/Applications/Astrolabe.app/Contents/Helpers/astrolabe-ctl"));
+        let dir = scratch("noinstaller");
+        let msg = run_installer(&dir.join("astrolabe-ctl"), &dir, &dir, Duration::from_millis(10)).unwrap();
+        assert!(msg.contains("no relay installer"), "{msg}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // macOS only, for the same ETXTBSY reason as the start test below.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_hung_installer_is_killed_at_the_timeout_and_exit_codes_map() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("installer");
+        let ctl = dir.join("astrolabe-ctl");
+        let write = |body: &str| {
+            std::fs::write(&ctl, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&ctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        write("sleep 30");
+        let t = Instant::now();
+        let err = run_installer(&ctl, &dir, &dir, Duration::from_millis(300)).unwrap_err();
+        assert!(err.contains("killed"), "{err}");
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        write("exit 3");
+        assert!(run_installer(&ctl, &dir, &dir, Duration::from_secs(5)).unwrap().contains("deferred"));
+        // A child the installer started (its rename loop, say) dies with it at the timeout.
+        let ticks = dir.join("ticks");
+        write(&format!("(i=0; while [ $i -lt 200 ]; do echo t >> '{}'; i=$((i+1)); sleep 0.05; done) &\nwait", ticks.display()));
+        let err = run_installer(&ctl, &dir, &dir, Duration::from_millis(300)).unwrap_err();
+        assert!(err.contains("killed"), "{err}");
+        let count = || std::fs::read_to_string(&ticks).unwrap_or_default().lines().count();
+        let at_kill = count();
+        assert!(at_kill > 0, "the installer's child never ran");
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(count(), at_kill, "the installer's child kept running after the timeout");
+        write("exit 4");
+        assert!(run_installer(&ctl, &dir, &dir, Duration::from_secs(5)).unwrap_err().contains("refused"));
+        write("[ \"$*\" = 'stack install-relay --actor app' ] || exit 9");
+        assert!(run_installer(&ctl, &dir, &dir, Duration::from_secs(5)).is_ok(), "the installer got other arguments");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

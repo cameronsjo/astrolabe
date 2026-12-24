@@ -118,6 +118,23 @@ mod tests {
         assert!(seen >= 13, "found only {seen} blocks; did the files move?");
     }
 
+    /// A native view left in a thread-local at exit aborts the app, so both
+    /// engines' quit hooks release them (`browser::view::remove_all`).
+    #[test]
+    fn both_browser_engines_release_their_views_at_quit() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        for (file, from, to) in [
+            ("src/browser/webkit.rs", "\nfn shutdown() {\n", "\n}\n"),
+            ("src/browser/runtime.rs", "cx.on_app_quit(", ".detach();"),
+        ] {
+            // Windows checkouts have CRLF line endings.
+            let text = std::fs::read_to_string(format!("{root}/{file}")).unwrap().replace("\r\n", "\n");
+            let body = &text[text.find(from).unwrap() + from.len()..];
+            let body = &body[..body.find(to).unwrap()];
+            assert!(body.contains("view::remove_all();"), "{file}: quitting leaves the browser containers for exit() to drop");
+        }
+    }
+
     #[test]
     fn the_fallback_runs_only_on_a_panic() {
         assert_eq!(run("ok", || panic!("fallback ran without a panic"), || "body"), "body");

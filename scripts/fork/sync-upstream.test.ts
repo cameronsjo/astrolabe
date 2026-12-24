@@ -34,8 +34,10 @@ function commit(cwd: string, file: string, body: string, msg: string) {
   git(cwd, "commit", "-qm", msg);
 }
 
-function run() {
-  const r = spawnSync(BASH, [join(root, "scripts/fork/sync-upstream")], { cwd: root, encoding: "utf8", env });
+// Reviewed by default: upstream as it is now. undefined leaves the variable unset.
+function run(extra: Record<string, string | undefined> = {}) {
+  extra = { REVIEWED_UPSTREAM: git(up, "rev-parse", "master"), ...extra };
+  const r = spawnSync(BASH, [join(root, "scripts/fork/sync-upstream")], { cwd: root, encoding: "utf8", env: { ...env, ...extra } });
   return { rc: r.status, out: (r.stdout ?? "") + (r.stderr ?? "") };
 }
 
@@ -177,6 +179,40 @@ test.skipIf(skip)("a clean merge gets past the conflict check to regeneration", 
   expect(r.out).not.toContain("Conflicts remain");
   expect(r.out).toMatch(/regenerating|bun not found/);
 });
+
+test.skipIf(skip)("REVIEWED_UPSTREAM stops the run when upstream is at another commit, before anything is made", () => {
+  const u = join(dir, "u");
+  git(dir, "clone", "-q", UP_URL, u);
+  commit(u, "fork.txt", "upstream\n", "the reviewed commit");
+  const reviewed = git(u, "rev-parse", "HEAD");
+  commit(u, "later.txt", "later\n", "pushed after the review");
+  git(u, "push", "-q", "origin", "master");
+  const r = run({ REVIEWED_UPSTREAM: reviewed });
+  expect(r.rc).toBe(2);
+  expect(r.out).toContain("not the reviewed " + reviewed);
+  expect(syncWorktrees()).toEqual([]);
+  // The commit it is at now is let through, and so is resuming that merge.
+  const now = git(u, "rev-parse", "HEAD");
+  for (const out of [run({ REVIEWED_UPSTREAM: now }), run({ REVIEWED_UPSTREAM: now })]) {
+    expect(out.rc).toBe(1);
+    expect(out.out).toContain("Conflicts remain");
+  }
+  const other = run({ REVIEWED_UPSTREAM: reviewed });
+  expect(other.rc).toBe(2);
+  expect(other.out).toContain("an unfinished sync in " + join(wts, syncWorktrees()[0]!) + " is merging " + now);
+});
+
+for (const bad of [undefined, "", "HEAD", "abc123"])
+  test.skipIf(skip)("REVIEWED_UPSTREAM that is not a full commit stops the run: " + (bad === undefined ? "unset" : JSON.stringify(bad)), () => {
+    const u = join(dir, "u");
+    git(dir, "clone", "-q", UP_URL, u);
+    commit(u, "new-upstream.txt", "new\n", "upstream adds a file");
+    git(u, "push", "-q", "origin", "master");
+    const r = run({ REVIEWED_UPSTREAM: bad });
+    expect(r.rc).toBe(2);
+    expect(r.out).toContain("set REVIEWED_UPSTREAM to the full 40-character upstream commit");
+    expect(syncWorktrees()).toEqual([]);
+  });
 
 test.skipIf(skip)("a merge in progress from an earlier day is resumed, not swept or duplicated", () => {
   const u = join(dir, "u");

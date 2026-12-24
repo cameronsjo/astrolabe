@@ -15,6 +15,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 mod fork_artificer; // FORK(artificer)
+mod fork_look; // FORK(astrolabe-parts)
 
 /// A terminal palette, as herdr-app shipped them.
 #[derive(Clone)]
@@ -102,8 +103,10 @@ const THEMES: &[(&str, &str)] = &[
     ("win98", include_str!("../defaults/themes/win98.json")),
     ("artificer-dark", include_str!("../defaults/themes/artificer-dark.json")), // FORK(artificer)
     ("artificer-light", include_str!("../defaults/themes/artificer-light.json")), // FORK(artificer)
+    ("astrolabe-dark", include_str!("../defaults/themes/astrolabe-dark.json")), // FORK(astrolabe-theme)
+    ("astrolabe-light", include_str!("../defaults/themes/astrolabe-light.json")), // FORK(astrolabe-theme)
 ];
-pub const SHIPPED_THEMES: &[&str] = &["atom-one-dark", "win98", "artificer-dark", "artificer-light"]; // FORK(artificer)
+pub const SHIPPED_THEMES: &[&str] = &["atom-one-dark", "win98", "artificer-dark", "artificer-light", "astrolabe-dark", "astrolabe-light"]; // FORK(artificer) FORK(astrolabe-theme)
 
 /// `themes/<name>.json`: a palette, plus `colors` overrides like settings.json's.
 #[derive(Deserialize)]
@@ -366,6 +369,7 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     for (k, v) in overrides {
         t.insert(k.clone(), v.clone());
     }
+    fork_look::add_focus_outline(&mut t); // FORK(astrolabe-parts)
     t
 }
 
@@ -1078,6 +1082,13 @@ pub const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/GeistMono-Variable.ttf"),
     include_bytes!("../assets/fonts/GeistMono-Italic-Variable.ttf"),
     include_bytes!("../assets/fonts/Geist.ttf"),
+    // FORK(ui-fonts): Geist's other weights and italics. Without them bold draws as Regular.
+    include_bytes!("../assets/fonts/Geist-Medium.ttf"),
+    include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Geist-Bold.ttf"),
+    include_bytes!("../assets/fonts/Geist-Italic.ttf"),
+    include_bytes!("../assets/fonts/Geist-SemiBoldItalic.ttf"),
+    include_bytes!("../assets/fonts/Geist-BoldItalic.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Italic-Variable.ttf"),
     SYMBOLS_FONT_FILE,

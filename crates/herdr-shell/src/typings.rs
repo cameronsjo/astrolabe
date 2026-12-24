@@ -1026,6 +1026,10 @@ const CONTEXT_AND_VIEW: &str = r#"  /**
 
     /** `App::read_from_clipboard`. `undefined` when it holds no text. */
     read_from_clipboard(): string | undefined;
+    /** External file paths currently on the clipboard, converted like `on_drop`. Empty when none. */
+    read_clipboard_files(): string[];
+    /** The first image currently on the clipboard, or `undefined` when it holds no image or exceeds the 32 MiB limit. */
+    read_clipboard_image(): { format: "png" | "jpeg" | "gif" | "webp" | "svg" | "tiff" | "bmp" | "ico" | "pnm"; bytes: Uint8Array } | undefined;
     /** `App::write_to_clipboard`. */
     write_to_clipboard(text: string): void;
 
@@ -1486,6 +1490,12 @@ const ELEMENT_METHODS: &str = r#"    /**
      * for any button.
      */
     on_mouse_down_out<Self extends Element>(this: Self, handler: (event: MouseButtonEvent, cx: Context) => void): Self;
+    /**
+     * GPUI `InteractiveElement::occlude`: blocks pointer hit-testing from
+     * reaching elements drawn behind this one (for example, a drag strip or
+     * overlay sitting above clickable rows).
+     */
+    occlude<Self extends Element>(this: Self): Self;
     /**
      * Makes a plain layout element a native file/folder drag source. Paths are
      * absolute on `on` (a host-owned machine name); omitted/null means local.
@@ -2527,6 +2537,30 @@ const BASE: &str = r#"  /** A row. */
      */
     scroll_to_offset(offset: number, align?: "nearest" | "top" | "center", request?: number): this;
     /**
+     * FORK(textview-colors): highlights the fenced code blocks and gives the
+     * parts called `name` this color. Chain once per name; a name left out
+     * keeps the default `EditorState.new({ syntax })` gives it. Without any,
+     * code is drawn plain. A block needs a language after its fence.
+     */
+    code_color(
+      name: "comment" | "string" | "number" | "keyword" | "boolean" | "constant" | "function" | "type" | "operator" | "variable" | "punctuation",
+      color: Color,
+    ): this;
+    /**
+     * FORK(word-colors): gives the words of one part of speech this color in
+     * the running text. Chain once per kind. Headings, a table's header row,
+     * code, links and `<mark>`ed text keep their own color. English only. A
+     * paragraph is drawn plain until its words are known, a moment later.
+     */
+    word_color(kind: "noun" | "verb" | "adjective" | "adverb" | "conjunction", color: Color): this;
+    /**
+     * FORK(phrase-marks): draws a wavy line in `color` under each of `phrases`,
+     * one a line, in the running text: whole words, in any case. Headings, a
+     * table's header row, code, links and `<mark>`ed text get none, nor does a
+     * phrase partly in one, or a paragraph over 16 KB.
+     */
+    mark_phrases(phrases: string, color: Color): this;
+    /**
      * FORK(textview-scroll): called with where a `scrollable(true)` view is
      * scrolled after its first layout and whenever that changes. Markdown
      * only.
@@ -2875,8 +2909,13 @@ const BASE: &str = r#"  /** A row. */
    * - `visible(value)` is whether the panel is drawn at all, not the
    *   `visibility` style. A hidden panel keeps its place in the group, so its
    *   siblings' sizes are undisturbed while it is away. Default `true`.
+   * - `fixed(fixed?)` keeps this panel's size when the group's container
+   *   resizes (defaulting omitted arg to `true`). Requires `size(pixels)`.
    */
-  export function resizable_panel(): NativeElement;
+  export interface ResizablePanelElement extends NativeElement {
+    fixed(fixed?: boolean): this;
+  }
+  export function resizable_panel(): ResizablePanelElement;
 
   /**
    * A region whose `content` is materialized and rendered only while `open` is
@@ -3215,6 +3254,12 @@ const BASE: &str = r#"  /** A row. */
     value(): string;
     /** Plain text, or a content snapshot to restore its tokens as well. */
     set_value(next: string | InputContent): void;
+    /** The current placeholder text. */
+    placeholder(): string;
+    /** Updates the placeholder text without disturbing text, selection, undo history, or focus. */
+    set_placeholder(placeholder: string): void;
+    /** Runs before paste insertion or `paste_other`; returning `true` cancels default paste handling. */
+    on_paste(handler: (cx: Context) => boolean | void): boolean;
     /** `change`, `submit`, `focus`, `blur`, or `paste_other`: a paste found no text (an image, say). */
     on(event: "change" | "submit" | "focus" | "blur" | "paste_other", handler: (event: InputEvent, cx: Context) => void): boolean;
     /**
@@ -3292,6 +3337,12 @@ const BASE: &str = r#"  /** A row. */
     value(): string;
     /** Plain text, or a content snapshot to restore its tokens as well. */
     set_value(next: string | InputContent): void;
+    /** The current placeholder text. */
+    placeholder(): string;
+    /** Updates the placeholder text without disturbing text, selection, undo history, or focus. */
+    set_placeholder(placeholder: string): void;
+    /** Runs before paste insertion or `paste_other`; returning `true` cancels default paste handling. */
+    on_paste(handler: (cx: Context) => boolean | void): boolean;
     /** `change`, `submit`, `focus`, `blur`, or `paste_other`: a paste found no text (an image, say). */
     on(event: "change" | "submit" | "focus" | "blur" | "paste_other", handler: (event: InputEvent, cx: Context) => void): boolean;
     /** Shows this many rows. */
@@ -3300,6 +3351,10 @@ const BASE: &str = r#"  /** A row. */
     set_auto_grow(min_rows: number, max_rows: number): void;
     /** Wraps long lines instead of scrolling sideways. Default is on. */
     set_soft_wrap(wrap: boolean): void;
+    /** Whether native spell checking is enabled. Default is on. */
+    spellcheck(): boolean;
+    /** Enables or disables native spell checking; turning it off clears underlines immediately. */
+    set_spellcheck(enabled: boolean): void;
     /** Moves the keyboard onto the textarea. */
     focus(): void;
     /**
@@ -3312,7 +3367,7 @@ const BASE: &str = r#"  /** A row. */
   }
 
   export const TextareaState: {
-    new: (options?: { placeholder?: string; value?: string; rows?: number }) => TextareaState;
+    new: (options?: { placeholder?: string; value?: string; rows?: number; spellcheck?: boolean }) => TextareaState;
   };
 
   /** The frame around retained multi-line text state. */
@@ -4191,6 +4246,7 @@ mod tests {
         "on_mouse_up",
         "on_window_mouse_up",
         "on_mouse_down_out",
+        "occlude",
         "on_drop",
         "on_size_change",
         "drag_paths",

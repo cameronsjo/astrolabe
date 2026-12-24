@@ -4,6 +4,12 @@
 # across the switch, as they do across an update.
 #
 #   bash scripts/browser-daily on [--cef]   quit Herdr, open the browser build
+#   bash scripts/browser-daily on --signed <app>
+#                                           the same with a published build:
+#                                           refuses, before quitting anything,
+#                                           unless <app> is the fork's notarized
+#                                           Developer ID build; never signs
+#                                           (scripts/fork/app-install calls it)
 #   bash scripts/browser-daily off          quit it, open /Applications/Herdr.app
 #   bash scripts/browser-daily status       which one runs
 #   bash scripts/browser-daily pages        the open pages' titles and addresses
@@ -16,7 +22,7 @@
 # `on` copies the bundle `just browser-build [--webkit]` made to
 # ~/Applications/Astrolabe.app first, so later dev rebuilds never remove
 # the binary your everyday app runs from. Re-run `on` to take a newer build.
-# A WebKit bundle that daily-update downloaded from a signed release keeps its
+# A WebKit bundle from a signed release keeps its
 # Developer ID signature; any other WebKit bundle gets the everyday bundle id
 # and an ad hoc signature.
 # It then adds Herdr's provider to ~/.agent-browser/config.json
@@ -30,7 +36,7 @@ daily="$HOME/Applications/Astrolabe.app"
 daily_id=com.artificermade.astrolabe
 stock="/Applications/Herdr.app"
 # The real home and core: none of the dev runner's overrides.
-unset HERDR_APP_HOME XDG_STATE_HOME HC_SESSION HERDR_APP_ID
+unset ASTROLABE_HOME HERDR_APP_HOME XDG_CONFIG_HOME XDG_STATE_HOME HC_SESSION HERDR_APP_ID
 
 run() {
   if [ "${DRY_RUN:-}" = 1 ]; then printf 'would run:'; printf ' %q' "$@"; echo; else "$@"; fi
@@ -49,8 +55,7 @@ running() {
   ps -axo comm= | awk -v exe="$exe" '$0 == exe { found = 1 } END { exit !found }'
 }
 # FORK(signing): a release fork-mac-build signed with the fork's Developer ID,
-# notarized and stapled for the everyday bundle id. Kept byte-identical to
-# scripts/fork/daily-update's copy (a test compares them). Returns 0 for that
+# notarized and stapled for the everyday bundle id. Returns 0 for that
 # build; 1 when the app is not signed by the fork's Developer ID for that id; 2
 # when it is, but spctl does not accept it as a notarized Developer ID app, or
 # stapler validate fails for any reason other than not reaching Apple
@@ -66,8 +71,7 @@ genuine_devid() {
   codesign --verify --deep --strict \
     -R "=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$fork_team\" and identifier \"$daily_id\"" "$app" >/dev/null 2>&1 || return 1
   # Each capture ends in a line rc=<exit status>. The `&& ... ||` sits inside
-  # the $(...): under /bin/bash 3.2 a command that fails there runs
-  # daily-update's ERR trap in the subshell, even inside an `if`.
+  # the $(...), so a failing check stays a value and never trips `set -e`.
   devid_why="signed by the fork's Developer ID, but spctl does not accept it as notarized"
   out=$(spctl -a -t exec -vv "$app" 2>&1 && echo "rc=0" || echo "rc=$?")
   rc=${out##*rc=}
@@ -117,6 +121,11 @@ quit_herdr() {
   for _ in $(seq 1 40); do running "$app" || return 0; sleep 0.5; done
   echo "browser-daily: $(basename "$app") is still running after 20 s; quit it yourself (Cmd+Q), then run this again." >&2
   exit 1
+}
+
+# Without the caller's GitHub settings: the app would hand them to every mod.
+open_daily() {
+  run env -u GH_TOKEN -u GITHUB_TOKEN -u GH_HOST -u GH_CONFIG_DIR open -n "$daily"
 }
 
 wait_for_window() {
@@ -169,8 +178,69 @@ for line in lines:
     print(line)'
 }
 
+# FORK(app-install): `on --signed <app>`. The copy that will run is made beside
+# the installed app and checked there before anything quits, so a build that
+# fails leaves the running app alone. The swap is two renames; when the second
+# fails, the first is undone. The app it replaces stays at $old until the new
+# one's window answers, and a run that died between the renames is put right first.
+# A build the updater downloaded earlier goes too: it would offer Restart, and
+# one click would undo a roll back.
+install_signed() {
+  local src=$1 new="$daily.signed-new.noindex" old="$daily.signed-old.noindex" checked rc=0
+  [ -d "$src" ] && [ ! -L "$src" ] && [ -x "$src/Contents/MacOS/Herdr" ] || { echo "browser-daily: no app at $src; nothing changed" >&2; exit 1; }
+  if [ ! -e "$daily" ] && [ -e "$old" ]; then
+    echo "putting back $daily, which an earlier run left at $old" >&2
+    run mv "$old" "$daily" || { echo "browser-daily: could not put it back; it is still at $old, and nothing was quit" >&2; exit 1; }
+  fi
+  run mkdir -p "$(dirname "$daily")" && run rm -rf "$new" || { echo "browser-daily: could not prepare $(dirname "$daily"); nothing changed" >&2; exit 1; }
+  run ditto "$src" "$new" || { rm -rf "$new"; echo "browser-daily: could not copy the app beside $daily; nothing changed" >&2; exit 1; }
+  checked=$new
+  [ "${DRY_RUN:-}" = 1 ] && checked=$src
+  genuine_devid "$checked" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    run rm -rf "$new"
+    echo "browser-daily: refused: $devid_why; nothing changed" >&2
+    exit 1
+  fi
+  if [ -n "$devid_note" ]; then echo "browser-daily: $devid_note" >&2; fi
+  quit_herdr "$daily"
+  # In a subshell: its exit must not skip saying that the everyday app is closed.
+  (quit_herdr "$stock") || { [ ! -e "$daily" ] || echo "browser-daily: $(basename "$daily") is closed and unchanged; open it again, or quit $(basename "$stock") and run this again" >&2; exit 1; }
+  # The receipt first: without it the updater ignores the staged app.
+  run rm -rf "$daily.new.json.noindex" "$daily.new.noindex" "$old" || {
+    if [ -e "$daily" ]; then echo "browser-daily: could not clear old copies beside $daily; it is unchanged, but not running: open it again" >&2
+    else echo "browser-daily: could not clear old copies beside $daily; no app is installed there; the checked copy is $new" >&2; fi
+    exit 1
+  }
+  if [ -e "$daily" ]; then
+    run mv "$daily" "$old" || { echo "browser-daily: could not move $daily aside; it is still installed, but not running: open it again" >&2; exit 1; }
+  fi
+  if ! run mv "$new" "$daily"; then
+    if [ ! -e "$old" ]; then echo "browser-daily: could not put the new app in place, and there was no old one; the checked copy is $new" >&2; exit 1; fi
+    mv "$old" "$daily" || { echo "browser-daily: could not put the new app in place or the old one back; the old one is $old" >&2; exit 1; }
+    echo "browser-daily: could not put the new app in place; the old one is back, but not running: open it again" >&2
+    exit 1
+  fi
+  open_daily || {
+    echo "browser-daily: the new app is installed, but macOS would not open it; open $daily yourself" >&2
+    [ ! -e "$old" ] || echo "browser-daily: the one it replaced is still at $old" >&2
+    exit 1
+  }
+  # In a subshell: its exit must not skip saying where the old app is.
+  (wait_for_window "$daily") || { [ ! -e "$old" ] || echo "browser-daily: the new app is installed; the one it replaced is still at $old" >&2; exit 1; }
+  run rm -rf "$old" || echo "browser-daily: could not remove $old; delete it yourself" >&2
+  run "$daily/Contents/MacOS/Herdr" "do" browser.agent_browser_setup ||
+    echo "browser-daily: the new app is installed and running; only the agent-browser setup failed. Try it again with: \"$daily/Contents/MacOS/Herdr\" do browser.agent_browser_setup" >&2
+  echo "on: $(which_runs). Switch back with: bash scripts/browser-daily off"
+}
+
 case "${1:-}" in
   on)
+    if [ "${2:-}" = --signed ]; then
+      [ $# -eq 3 ] || { echo "usage: bash scripts/browser-daily on --signed <app>" >&2; exit 2; }
+      install_signed "$3"
+      exit 0
+    fi
     bundle=browser-dev-webkit
     [ "${2:-}" = --cef ] && bundle=browser-dev
     src="$root/target/$bundle/Herdr Dev.app"
@@ -179,8 +249,8 @@ case "${1:-}" in
       exit 1
     fi
     # The stock app is only needed to switch back, and `off` checks for it
-    # itself. A machine that runs only the browser build (daily-update's
-    # `apply` on a fresh Mac) must still get it (CAM-1564).
+    # itself. A machine that runs only the browser build (a fresh Mac) must
+    # still get it (CAM-1564).
     [ -x "$stock/Contents/MacOS/Herdr" ] || echo "browser-daily: no $stock, so \`off\` has nothing to switch back to until you install Herdr; continuing." >&2
     quit_herdr "$daily"
     quit_herdr "$stock"
@@ -191,8 +261,8 @@ case "${1:-}" in
     run ditto "$src" "$daily"
     now="ad hoc"  # the CEF bundle is only ever built and signed ad hoc locally
     if [ "$bundle" = browser-dev-webkit ]; then
-      # Check the copy that runs, not the source, which a daily-update run
-      # can replace meanwhile. Under DRY_RUN there is no copy: check the
+      # Check the copy that runs, not the source, which a rebuild can replace
+      # meanwhile. Under DRY_RUN there is no copy: check the
       # source to show which path a real run would take.
       checked=$daily
       [ "${DRY_RUN:-}" = 1 ] && checked=$src
@@ -206,8 +276,6 @@ case "${1:-}" in
         # The app is already quit, so even a Developer ID build that fails the
         # notarization check (spctl, or stapler for a reason other than not
         # reaching Apple) is re-signed ad hoc rather than left uninstalled.
-        # `daily-update apply` comes through here too; only daily-update's
-        # unattended install holds such a build back for the next check.
         [ "$rc" -eq 2 ] && echo "browser-daily: $devid_why; signing it ad hoc instead" >&2
         # WebKit keeps the person's cookies and storage per bundle id: its own
         # id keeps them apart from the dev app's (CEF keeps them per app home).
@@ -221,7 +289,7 @@ case "${1:-}" in
       echo "the app's code identity changed ($was -> $now): macOS asks once more for camera, microphone and keychain access"
     fi
     echo "opening the browser build on your real home"
-    run open -n "$daily"
+    open_daily
     wait_for_window "$daily"
     run "$daily/Contents/MacOS/Herdr" "do" browser.agent_browser_setup
     echo "on: $(which_runs). Switch back with: bash scripts/browser-daily off"
@@ -247,6 +315,10 @@ case "${1:-}" in
     [ "${2:-}" = --data ] && data=1
     quit_herdr "$daily"
     if [ -e "$daily" ]; then echo "removing $daily"; run rm -rf "$daily"; fi
+    # What an `on --signed` that failed half-way left behind.
+    for s in "$daily.signed-old.noindex" "$daily.signed-new.noindex"; do
+      if [ -e "$s" ]; then echo "removing $s"; run rm -rf "$s"; fi
+    done
     config="$HOME/.agent-browser/config.json"
     if [ -f "$config" ]; then
       if [ "${DRY_RUN:-}" = 1 ]; then
@@ -279,12 +351,12 @@ PY
     done
     [ "$data" = 1 ] || echo "delete it with: bash scripts/browser-daily uninstall --data"
     # The copy's own preferences (macOS makes them per bundle id); no browsing data in them.
-    if defaults read "$daily_id" >/dev/null 2>&1; then echo "removing preferences for $daily_id"; run defaults delete "$daily_id"; fi
+    if defaults read "$daily_id" >/dev/null 2>&1; then echo "removing preferences for $daily_id"; run defaults delete "$daily_id" || echo "browser-daily: could not remove them; continuing" >&2; fi
     if ! running "$stock" && [ -x "$stock/Contents/MacOS/Herdr" ]; then echo "opening $stock"; run open "$stock"; fi
     echo "uninstalled. Browser panes now show as browser-prototype, a mod that didn't load: close them."
     ;;
   *)
-    echo "usage: bash scripts/browser-daily on [--cef] | off | status | pages | uninstall [--data]" >&2
+    echo "usage: bash scripts/browser-daily on [--cef | --signed <app>] | off | status | pages | uninstall [--data]" >&2
     exit 2
     ;;
 esac

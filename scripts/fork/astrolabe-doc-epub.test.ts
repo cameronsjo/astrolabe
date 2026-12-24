@@ -131,7 +131,8 @@ async function loadDocClass(overrides: {
     },
   };
   const plan = await import(new URL("../../defaults/mods/astrolabe-doc/plan.js", import.meta.url).href);
-  const env = { ...ui, ...overrides.ui, ...herdr, ...doc, ...epub, cut: plan.cut, localStorage };
+  const fold = await import(new URL("../../defaults/mods/astrolabe-doc/fold.js", import.meta.url).href);
+  const env = { ...ui, ...overrides.ui, ...herdr, ...doc, ...epub, ...fold, cut: plan.cut, localStorage };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
   const view = new Doc();
   const pending: Promise<unknown>[] = [];
@@ -197,6 +198,57 @@ test("a highlight outlives a press outside the text, until another, a send or it
   expect([view.selection, held.length]).toEqual([null, 2]);
 });
 
+test("zoom levels fold Read alone, open a paragraph from its link, and keep the file, copies and quotes whole", async () => {
+  const text = "# T\n\nOne is first. Two is next.\n\n## S\n\nThree here. Four here. Five here.\n";
+  const { view, cx, settle, sent, reload } = await docOn(text);
+  expect([view.level, view.view]).toEqual([1, text]);
+  view.zoom(3, cx);
+  expect(withoutJoiners(view.view)).toBe("# T\n\nOne is first. [+1](<astrolabe-fold:0>)\n\n## S\n\nThree here. [+2](<astrolabe-fold:1>)");
+  expect(view.heads.map((h: any) => view.view.slice(h.offset).split("\n")[0])).toEqual(["# T", "## S"]);
+  // The file's text is untouched: a whole copy is the whole doc.
+  expect([view.text, view.copySource()]).toEqual([text, { markdown: text, part: false }]);
+  // A link opens its paragraph; a change elsewhere in the file leaves it open; the link closes it.
+  view.followLink("astrolabe-fold:1", cx);
+  expect(withoutJoiners(view.view)).toEndWith("Three here. Four here. Five here. [close](<astrolabe-fold:1>)");
+  await reload(text.replace("One is", "Zero is"));
+  expect(withoutJoiners(view.view)).toEndWith("Five here. [close](<astrolabe-fold:1>)");
+  view.followLink("astrolabe-fold:1", cx); view.followLink("astrolabe-fold:99", cx);
+  expect(withoutJoiners(view.view)).toEndWith("Three here. [+2](<astrolabe-fold:1>)");
+  // Words picked across a cut are quoted and copied without its label.
+  view.selected({ text: "first. \u2060+1\u2060\nS", range: { start: view.view.indexOf("first."), end: view.view.indexOf("S") + 1 } }, cx);
+  expect(view.selection.text).toBe("first.\nS");
+  expect(view.copySource()).toEqual({ markdown: "first.\n\n## S", part: true });
+  view.comment.set_value("why?"); view.send(cx); await settle();
+  expect(sent[0]?.at(-1)).toContain("> first.\n> S\n\nwhy?");
+  view.selected({ text: "\u2060+1\u2060", range: { start: 0, end: 1 } }, cx);
+  expect(view.selection).toBeNull();
+  // Split and Edit show every word; back in Read the level is still on, and holds for the next doc.
+  view.splitRoom = true; view.setMode("Split", cx); expect(view.view).toBe(view.text);
+  view.setMode("Read", cx); expect(view.view).toContain("astrolabe-fold:");
+  view.open("/r/b.md", cx); await settle();
+  expect([view.level, view.view.includes("astrolabe-fold:")]).toEqual([3, true]);
+  // A plan opens at Full: it can be approved from the row under it. A later change to it keeps the level.
+  const kept = view.text; view.text = null; view.adopt("---\nstatus: proposed\n---\n# Plan\n\nOne. Two.", cx);
+  expect([view.level, view.folded]).toEqual([1, null]);
+  view.text = null; view.adopt(kept, cx); view.zoom(3, cx);
+  // The paragraph at the top of the view stays there; at the doc's start nothing moves.
+  view.top = { offset: view.view.indexOf("Three"), at_top: false, at_end: false };
+  view.zoom(1, cx);
+  expect([view.view, view.jump.align, view.jump.offset]).toEqual([view.text, "top", view.text.indexOf("Three")]);
+  view.jump = null; view.top = { offset: 0, at_top: true, at_end: false }; view.zoom(4, cx);
+  expect(view.jump).toBeNull();
+  // Keys 1 to 4 pick a level; a chord or another key is left for others.
+  const press = (key: string, modifiers = {}) => { let took = false; view.key({ key, modifiers }, { ...cx, stop_propagation() { took = true; } }); return [view.level, took]; };
+  expect([press("2"), press("5"), press("1", { platform: true }), press("3")]).toEqual([[2, true], [2, false], [2, false], [3, true]]);
+  // Fingers together show less, apart show more, one level a step; past the ends nothing happens.
+  const pinch = (...deltas: number[]) => { deltas.forEach((delta, i) => view.pinch({ delta, touch_phase: i ? "moved" : "started" }, cx)); return view.level; };
+  expect([pinch(-0.1, -0.1), pinch(-0.1, -0.1), pinch(-0.2, -0.1), pinch(-0.3), pinch(0.3, 0.3, 0.3, 0.3)]).toEqual([3, 3, 4, 4, 1]);
+  // A review item is answered as raised: never folded.
+  view.review = { holds: () => true };
+  expect(view.folds()).toBe(false);
+});
+const withoutJoiners = (s: string) => s.replaceAll("\u2060", "");
+
 test("a highlight stays on its words when the text changes elsewhere, and never points at others", async () => {
   const { view, cx, settle, pick, reload } = await docOn("a test and a test.");
   const at = () => view.selection && [view.selection.text, view.view.slice(view.selection.range.start, view.selection.range.end), view.selection.range.start];
@@ -234,6 +286,96 @@ test("a highlight in Split outlives typing elsewhere, a change on disk under an 
   d.pick("path");
   d.view.draws(d.view.view.replace(/```mermaid[^`]*```/, "![](data:image/svg+xml,path)"));
   expect(d.view.selection).toEqual({ text: "path", range: { start: 4, end: 8 } });
+});
+
+// The outline, pressed as in the pane: every row's click, in order.
+async function outlinePane(text: string) {
+  const rows: any[] = [];
+  const el = (): any => {
+    let id = ""; const p: any = new Proxy({}, { get: (_, k) => (...a: any[]) => {
+      if (k === "id") id = a[0];
+      if (k === "on_click" && id.startsWith("doc-h-")) rows.push(() => a[0](null, d.cx));
+      return p;
+    } });
+    return p;
+  };
+  const d = await loadDocClass({ props: { file: "/r/a.md" }, readTextFile: async () => text, ui: { div: el } });
+  d.view.init({}, d.cx); await d.settle();
+  const press = (i: number) => { rows.length = 0; d.view.outlineRows({}); rows[i](); };
+  const landed = () => d.view.view.slice(d.view.jump.offset).split("\n")[0];
+  return { ...d, press, landed };
+}
+const LONG_DOC = "---\nstatus: draft\n---\n# Top ==now==\n\nSee [[other note]] 😀.\n\n## Same\n\none\n\n```sh\n# not a heading\n```\n\n## Same\n\ntwo\n\n## End [[x]]\n";
+
+test("a press on an outline row scrolls Read to that heading, each time", async () => {
+  const { view, press, landed } = await outlinePane(LONG_DOC);
+  expect(view.heads.length).toBe(4);
+  view.railOver = true; view.outlineOpen = true;
+  press(2);
+  expect(landed()).toBe("## Same");
+  expect(view.jump.offset).toBe(view.view.lastIndexOf("## Same"));
+  expect([view.jump.align, view.railOver, view.outlineOpen]).toEqual(["top", false, false]);
+  const first = view.jump.request;
+  press(2); // scrolled away and pressed again: a new request, or the view would leave it alone
+  expect(view.jump.request).toBe(first + 1);
+  press(3);
+  expect(landed()).toStartWith("## End");
+});
+
+test("an outline press moves the editor in Edit, both sides in Split, and doesn't outlive the doc or view", async () => {
+  const { view, cx, press: row, landed } = await outlinePane(LONG_DOC);
+  const at: number[] = [], later: (() => void)[] = [];
+  const press = (i: number) => { row(i); later.splice(0).forEach((f) => f()); };
+  (cx.timer as any).after = (_ms: number, f: () => void) => { later.push(f); };
+  view.setMode("Edit", cx);
+  view.editor.set_selected_range = (r: any) => { expect(r.end).toBe(r.start); at.push(r.start); };
+  press(2);
+  // From the end of the text, so the heading comes to rest at the top of the editor.
+  expect([at, view.jump]).toEqual([[LONG_DOC.length, LONG_DOC.lastIndexOf("## Same")], null]);
+  row(1); view.editor.type(`${LONG_DOC}!`, cx); later.splice(0).forEach((f) => f());
+  expect(at.at(-1)).toBe(LONG_DOC.length); // typing since keeps its own caret
+  view.editor.type(LONG_DOC, cx);
+  // Edit redraws the outline only on a save: a heading typed above since doesn't throw it off.
+  const typed = LONG_DOC.replace("# Top", "# New\n\n# Top");
+  view.editor.type(typed, cx); press(2);
+  expect(at.at(-1)).toBe(typed.lastIndexOf("## Same"));
+  press(0); // a highlight is written ==so== here and drawn as <mark>so</mark>
+  expect(at.at(-1)).toBe(typed.indexOf("# Top"));
+  view.splitRoom = true; view.setMode("Split", cx);
+  press(4);
+  expect([at.at(-1), landed().slice(0, 6)]).toEqual([typed.indexOf("## End"), "## End"]);
+  view.setMode("Read", cx);
+  expect(view.jump).toBeNull();
+  view.text = view.previewed; press(0);
+  expect(view.drawsText()).toBe(true);
+  view.picking = true; // the list covers the doc: the jump must not run again when it's back
+  try { view.render(cx); } catch { /* the stand-in elements draw no list */ }
+  expect(view.jump).toBeNull();
+  view.picking = false; press(0); view.show("/r/b.md", cx);
+  expect(view.jump).toBeNull();
+});
+
+test("the outline reads headings as drawn, and a long run of spaces doesn't stall it", async () => {
+  const { outline } = await docMod();
+  const read = (s: string) => outline(s).map((h: any) => [h.level, h.text]);
+  expect(read("# A ==b== #\n## C## \n# #\n#\n#no\n### `a == b` <mark>c</mark>")).toEqual([[1, "A b"], [2, "C"], [3, "a == b c"]]);
+  // Only a pair outside code is a highlight, and Windows line ends don't hide a heading.
+  expect(read("# The `==` operator\n# `===` vs `!==`\n# abc== and x==y\n# `<mark>`")).toEqual([[1, "The == operator"], [1, "=== vs !=="], [1, "abc== and x==y"], [1, "<mark>"]]);
+  expect(read("# One\r\n\r\n## Two ##\r\n")).toEqual([[1, "One"], [2, "Two"]]);
+  const start = performance.now();
+  outline(`# a${" ".repeat(20000)}b`); outline(`# ${" #".repeat(10000)}b`);
+  expect(performance.now() - start).toBeLessThan(200);
+});
+
+test("an outline press on a review item leaves Changes for the heading, and finds it in Source", async () => {
+  const { view, press, landed } = await outlinePane(LONG_DOC);
+  view.review = { holds: () => true, showing: true };
+  press(1);
+  expect([view.review.showing, landed()]).toEqual([false, "## Same"]);
+  const { sourceText } = await import(new URL("../../defaults/mods/astrolabe-doc/plan.js", import.meta.url).href);
+  view.mode = "Source"; view.view = sourceText(LONG_DOC);
+  press(2);
+  expect(view.jump.offset).toBe(view.view.lastIndexOf("## Same"));
 });
 
 describe("EPUB extractor: EPUB3 nav, EPUB2 NCX, spine fallbacks, and XHTML-to-Markdown", () => {
@@ -724,7 +866,7 @@ describe("Doc pane runtime: EPUB reader & PDF handoff", () => {
     });
     const chapters: Record<string, string> = {
       "0": JSON.stringify({ index: 0, title: "Intro", href: "c0.xhtml", markdown: "# Intro\n\n![x](https://evil.invalid/i.png)", anchors: [] }),
-      "1": JSON.stringify({ index: 1, title: "Deep Dive", href: "c1.xhtml", markdown: "# Deep Dive\n\nDetails.", anchors: [] }),
+      "1": JSON.stringify({ index: 1, title: "Deep Dive", href: "c1.xhtml", markdown: "# Deep Dive\n\nDetails.\n\n## More", anchors: [{ id: "details" }, { id: "more", text: "More", level: 2 }] }),
     };
     const { view, cx, settle } = await loadDocClass({
       props: { file: "/books/sample.epub", agent: "t1" },
@@ -764,6 +906,16 @@ describe("Doc pane runtime: EPUB reader & PDF handoff", () => {
     expect(view.epubChapter.title).toBe("Deep Dive");
     expect(execCalls.length).toBe(beforeCalls);
     expect(view.readSavedEpubChapter("/books/sample.epub")).toBe(1);
+    // The anchor keeps the heading's inline markup; the outline doesn't.
+    view.jump = null;
+    view.applyEpubChapter({ ...view.epubChapter, markdown: "# A\n\n## The `map_x` *fn*", anchors: [{ id: "m", text: "The `map_x` *fn*", level: 2 }] }, cx, "m");
+    expect(view.jump.offset).toBe(5);
+    view.loadEpubChapter(1, cx);
+    // An anchor on no heading starts the chapter at its top; one on a heading scrolls to it.
+    expect(view.jump).toMatchObject({ offset: 0, align: "top" });
+    const before = view.jump.request;
+    view.followLink("epub-chapter:1#more", cx);
+    expect(view.jump).toEqual({ offset: view.view.indexOf("## More"), align: "top", request: before + 1 });
 
     // A highlight doesn't cross into another chapter, even where the same words stand.
     view.selection = { text: "a", range: { start: view.view.indexOf("e"), end: view.view.indexOf("e") + 1 } };

@@ -1,5 +1,8 @@
-//! Records the source commit for `astrolabe-relay --version` (cameronsjo/herdr-app#463).
-//! Outside a git checkout, or without git, the version says `unknown`.
+//! Records the source commit (`ASTROLABE_RELAY_REV`) and HEAD's commit time in Unix seconds
+//! (`ASTROLABE_BUILD_TIME`) for `astrolabe-relay --version` (cameronsjo/herdr-app#463).
+//! Outside a git checkout, or without git, they are `unknown` and `0`. The installer orders
+//! relays by (version, build time), so a build with time `0` is never installed over another.
+//! A shallow checkout (`fetch-depth: 1`) still has HEAD's commit, so its time is read there too.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -20,6 +23,11 @@ fn main() {
         .map(|r| r[..12].to_string())
         .unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=ASTROLABE_RELAY_REV={rev}");
+    let time = git(&["show", "-s", "--format=%ct", "HEAD"])
+        .filter(|t| t.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|t| t.parse::<u64>().ok())
+        .unwrap_or(0);
+    println!("cargo:rustc-env=ASTROLABE_BUILD_TIME={time}");
     println!("cargo:rerun-if-changed=build.rs");
     // Rebuild when the checkout moves to another commit. `--git-path` resolves the common dir
     // in a linked worktree; a branch ref may be a loose file under refs/heads (watched as a

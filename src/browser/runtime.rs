@@ -399,6 +399,7 @@ pub fn start(cx: &mut gpui::App) -> anyhow::Result<()> {
     // Quit closes the browsers and shuts CEF down while the window still exists.
     cx.on_app_quit(|_| {
         shutdown();
+        super::view::remove_all();
         async {}
     })
     .detach();

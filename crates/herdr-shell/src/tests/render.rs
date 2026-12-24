@@ -5601,6 +5601,50 @@ export default class Note extends View {
     draw(&mut context, &view);
 }
 
+// FORK(spellcheck): verify TextareaState defaults spellcheck on and respects opt-out/toggle from JS.
+#[gpui::test]
+fn a_textarea_exposes_spellcheck_option_and_toggle(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { Textarea, TextareaState } from "gpui-base";
+
+export default class SpellcheckNote extends View {
+  init() {
+    this.defaulted = TextareaState.new({ value: "hello", rows: 2 });
+    this.optedOut = TextareaState.new({ value: "hello", rows: 2, spellcheck: false });
+    this.before = `${this.defaulted.spellcheck()},${this.optedOut.spellcheck()}`;
+    this.defaulted.set_spellcheck(false);
+    this.optedOut.set_spellcheck(true);
+    this.after = `${this.defaulted.spellcheck()},${this.optedOut.spellcheck()}`;
+  }
+  render(cx) {
+    return div()
+      .child(Textarea.new(this.defaulted).h(60))
+      .child(Textarea.new(this.optedOut).h(60))
+      .child(`before=${this.before} after=${this.after}`);
+  }
+}
+"#;
+    let view_type = runtime.load_source("spellcheck-note", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+
+    let tree = context
+        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
+        .expect("render");
+    assert!(
+        tree.contains("before=true,false after=false,true"),
+        "unexpected spellcheck toggle output: {tree}"
+    );
+}
+
 // HERDR: exercise editor exports, retained value/events, and materialization beside an input.
 #[gpui::test]
 fn an_editor_holds_highlighted_code_beside_an_input(cx: &mut TestAppContext) {
@@ -11515,4 +11559,570 @@ fn a_list_reports_which_item_was_clicked(cx: &mut TestAppContext) {
     // Alternating heights: row 0 covers 0..20, row 1 covers 20..60, row 2
     // covers 60..80.
     assert_a_click_reports_the_row_key(cx, measured_list_source(), 70.);
+}
+
+/// FORK(resizable-panel-fixed): narrowing a window keeps a `.fixed()` panel at
+/// its initial size while an unfixed sibling shrinks proportionally.
+#[gpui::test]
+fn a_fixed_resizable_panel_keeps_its_size_when_the_window_narrows(cx: &mut TestAppContext) {
+    let source = |fixed_call: &str, id: &str| {
+        format!(
+            r#"
+import {{ View, div }} from "gpui-kit";
+import {{ h_resizable, resizable_panel }} from "gpui-base";
+
+export default class FixedWorkspace extends View {{
+  init() {{ this.sizes = []; }}
+  render() {{
+    return h_resizable("{id}")
+      .size_full()
+      .on_resize((sizes, cx) => {{ this.sizes = sizes.map((s) => Math.round(s)); cx.notify(); }})
+      .child(
+        resizable_panel()
+          .size(200)
+          .size_range(100, 300)
+          {fixed_call}
+          .child(div().size_full().child("Sidebar"))
+      )
+      .child(
+        resizable_panel()
+          .child(div().size_full().child(`Editor ${{this.sizes.join("/")}}`))
+      );
+  }}
+}}
+"#
+        )
+    };
+
+    let measure_first_panel_after_narrow = |fixed_call: &str, id: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| crate::init(cx));
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        cx.update(|cx| runtime.set_global(cx));
+        let src = source(fixed_call, id);
+        let view_type = runtime.load_source(&format!("{id}.js"), &src).expect("load");
+        let runtime_for_view = Rc::clone(&runtime);
+        let window = cx.add_window(move |window, cx| {
+            let object = runtime_for_view
+                .instantiate(&view_type, window, cx)
+                .expect("instantiate");
+            ScriptView::new(runtime_for_view, object)
+        });
+        let mut context = VisualTestContext::from_window(*window.deref(), cx);
+        context.simulate_resize(gpui::size(px(600.), px(200.)));
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.update(|window, cx| window.draw(cx).clear(cx));
+
+        let view = window.root(&mut context).expect("view");
+        let described = context.update(|_, cx| {
+            view.read(cx)
+                .snapshot()
+                .map(crate::RenderSnapshot::debug_tree)
+                .unwrap_or_default()
+        });
+        if !fixed_call.is_empty() {
+            assert!(
+                described.contains(":panel_fixed[Bool(true)]"),
+                "expected :panel_fixed[Bool(true)] in description: {described}"
+            );
+        }
+
+        // Narrow the window from 600 px to 350 px.
+        context.simulate_resize(gpui::size(px(350.), px(200.)));
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Probe the divider position by dragging right 0px at the candidate boundary:
+        // easier and exact: trigger a tiny mouse down/up on the expected divider OR check
+        // the `Sidebar` element's painted bounds via a click/move event.
+        // We actually read the `sizes` reported by `on_resize` after clicking the divider
+        // at x = 200 vs x = expected. Better: simulate a click inside a wrapper element
+        // or check `debug_tree`? Let's click every 5px — or simply drag at the divider!
+        let probe_source = format!(
+            r#"
+import {{ View, div }} from "gpui-kit";
+import {{ h_resizable, resizable_panel }} from "gpui-base";
+
+export default class FixedProbe extends View {{
+  init() {{ this.sidebarWidth = -1; }}
+  render() {{
+    return h_resizable("{id}-probe")
+      .size_full()
+      .child(
+        resizable_panel()
+          .size(200)
+          .size_range(100, 300)
+          {fixed_call}
+          .child(
+            div()
+              .id("sidebar")
+              .size_full()
+              .on_size_change((sz, cx) => {{ this.sidebarWidth = Math.round(sz.width); cx.notify(); }})
+              .child("Sidebar")
+          )
+      )
+      .child(
+        resizable_panel()
+          .child(div().size_full().child(`width=${{this.sidebarWidth}}`))
+      );
+  }}
+}}
+"#
+        );
+        let probe_type = runtime
+            .load_source(&format!("{id}-probe.js"), &probe_source)
+            .expect("load probe");
+        let rt2 = Rc::clone(&runtime);
+        let probe_win = cx.add_window(move |window, cx| {
+            let object = rt2.instantiate(&probe_type, window, cx).expect("instantiate");
+            ScriptView::new(rt2, object)
+        });
+        let mut pctx = VisualTestContext::from_window(*probe_win.deref(), cx);
+        pctx.simulate_resize(gpui::size(px(600.), px(200.)));
+        pctx.update(|window, cx| window.draw(cx).clear(cx));
+        pctx.update(|window, cx| window.draw(cx).clear(cx));
+        pctx.simulate_resize(gpui::size(px(350.), px(200.)));
+        pctx.update(|window, cx| window.draw(cx).clear(cx));
+        pctx.update(|window, cx| window.draw(cx).clear(cx));
+        let pview = probe_win.root(&mut pctx).expect("probe view");
+        pctx.update(|_, cx| {
+            pview
+                .read(cx)
+                .snapshot()
+                .map(crate::RenderSnapshot::debug_tree)
+                .unwrap_or_default()
+        })
+    };
+
+    let fixed_tree = measure_first_panel_after_narrow(".fixed()", "fixed-ws", cx);
+    let unfixed_tree = measure_first_panel_after_narrow("", "unfixed-ws", cx);
+
+    assert!(
+        fixed_tree.contains("text \"width=200\""),
+        "fixed panel should stay at width 200 when window narrows to 350: {fixed_tree}"
+    );
+    assert!(
+        !unfixed_tree.contains("text \"width=200\""),
+        "unfixed panel should shrink when window narrows from 600 to 350: {unfixed_tree}"
+    );
+}
+
+/// FORK(occlude): a 7 px `.occlude()` strip placed over a clickable row blocks
+/// pointer press + release from firing the row's `on_click`, while clicks
+/// outside the strip still trigger the row.
+#[gpui::test]
+fn an_occlude_strip_blocks_clicks_on_the_row_behind_it(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+
+export default class OccludeProbe extends View {
+  init() { this.clicks = 0; }
+  render() {
+    return div()
+      .relative()
+      .w(200)
+      .h(40)
+      .child(
+        div()
+          .id("row")
+          .size_full()
+          .on_click((_e, cx) => { this.clicks += 1; cx.notify(); })
+          .child(`clicks=${this.clicks}`)
+      )
+      .child(
+        div()
+          .absolute()
+          .left(100)
+          .top(0)
+          .w(7)
+          .h(40)
+          .occlude()
+      );
+  }
+}
+"#;
+    let view_type = runtime.load_source("occlude.js", source).expect("load");
+    let rt = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let object = rt.instantiate(&view_type, window, cx).expect("instantiate");
+        ScriptView::new(rt, object)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window.root(&mut context).expect("view");
+    let tree = |ctx: &mut VisualTestContext| {
+        ctx.update(|_, cx| {
+            view.read(cx)
+                .snapshot()
+                .map(crate::RenderSnapshot::debug_tree)
+                .unwrap_or_default()
+        })
+    };
+
+    // Click inside the 7 px occluding strip (x = 103, y = 20).
+    context.simulate_click(point(px(103.), px(20.)), Modifiers::default());
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        tree(&mut context).contains("text \"clicks=0\""),
+        "click on the 7 px occlude strip must not reach the row behind it"
+    );
+
+    // Click outside the strip (x = 40, y = 20).
+    context.simulate_click(point(px(40.), px(20.)), Modifiers::default());
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        tree(&mut context).contains("text \"clicks=1\""),
+        "click outside the occlude strip must still reach the row"
+    );
+}
+
+/// FORK(dynamic-placeholder): changing placeholder via `set_placeholder` leaves
+/// text, selection, undo history, and keyboard focus intact on both
+/// `InputState` and `TextareaState`.
+#[gpui::test]
+fn set_placeholder_preserves_text_selection_undo_and_focus(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { Input, InputState, Textarea, TextareaState } from "gpui-base";
+
+export default class PlaceholderProbe extends View {
+  init(_props, cx) {
+    this.input = InputState.new({ placeholder: "old input", value: "hello world" });
+    this.textarea = TextareaState.new({ placeholder: "old area", value: "line one\nline two", rows: 3 });
+    this.status = "initial";
+  }
+  render() {
+    return div()
+      .relative()
+      .w(300)
+      .h(200)
+      .child(
+        div()
+          .id("swap")
+          .w(100)
+          .h(24)
+          .on_click((_e, cx) => {
+            this.input.set_placeholder("new input");
+            this.textarea.set_placeholder("new area");
+            this.status = `${this.input.placeholder()}|${this.textarea.placeholder()}`;
+            cx.notify();
+          })
+          .child(this.status)
+      )
+      .child(Input.new(this.input))
+      .child(Textarea.new(this.textarea));
+  }
+}
+"#;
+    let view_type = runtime.load_source("placeholder.js", source).expect("load");
+    let rt = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let object = rt.instantiate(&view_type, window, cx).expect("instantiate");
+        ScriptView::new(rt, object)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    let input = runtime.entities().first_input().expect("input state");
+    let textarea = runtime.entities().first_textarea().expect("textarea state");
+
+    // Prepare focus, selection, and an undo entry on the input.
+    context.update(|window, cx| {
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.set_selected_range(11..11, cx);
+            state.insert("!", window, cx);
+            state.set_selected_range(2..5, cx);
+        });
+        textarea.update(cx, |state, cx| {
+            state.set_selected_range(17..17, cx);
+            state.insert("!", window, cx);
+            state.set_selected_range(1..4, cx);
+        });
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    let input_sel_before = context.update(|_, cx| input.read(cx).selected_range());
+    let input_focus_before = context
+        .update(|window, cx| input.read(cx).presentation().focus_handle().is_focused(window));
+    assert!(input_focus_before, "input must start focused");
+
+    // Call JS .set_placeholder() / .placeholder() via the swap element click.
+    // Note: clicking `swap` blurs the input on mouse-down unless we re-check focus
+    // via direct `set_placeholder_value` below too; here we verify JS binding AND
+    // direct focus preservation separately.
+    context.simulate_click(point(px(20.), px(12.)), Modifiers::default());
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window.root(&mut context).expect("view");
+    let status_tree = context.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(crate::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        status_tree.contains("text \"new input|new area\""),
+        "JS set_placeholder()/placeholder() round-trip failed: {status_tree}"
+    );
+
+    // Now test focus preservation while focused (no mouse click to blur it).
+    context.update(|window, cx| {
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.set_selected_range(2..5, cx);
+        });
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|window, cx| {
+        assert!(
+            input.read(cx).presentation().focus_handle().is_focused(window),
+            "input must be focused before set_placeholder_value"
+        );
+        input.update(cx, |state, cx| state.set_placeholder_value("focused input", cx));
+        textarea.update(cx, |state, cx| state.set_placeholder_value("focused area", cx));
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    context.update(|window, cx| {
+        assert_eq!(input.read(cx).presentation().placeholder().as_ref(), "focused input");
+        assert_eq!(textarea.read(cx).presentation().placeholder().as_ref(), "focused area");
+        assert_eq!(input.read(cx).value().as_ref(), "hello world!");
+        assert_eq!(textarea.read(cx).value().as_ref(), "line one\nline two!");
+        assert_eq!(input.read(cx).selected_range(), input_sel_before);
+        assert_eq!(textarea.read(cx).selected_range(), 1..4);
+        assert!(
+            input.read(cx).presentation().focus_handle().is_focused(window),
+            "set_placeholder must not steal focus"
+        );
+        // Undo history must remain intact.
+        window.dispatch_action(Box::new(gpui_base::input::Undo), cx);
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|window, cx| {
+        assert_eq!(
+            input.read(cx).value().as_ref(),
+            "hello world",
+            "undo history must survive set_placeholder"
+        );
+        // Also verify textarea undo history survives set_placeholder.
+        textarea.update(cx, |state, cx| state.focus(window, cx));
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|window, cx| {
+        window.dispatch_action(Box::new(gpui_base::input::Undo), cx);
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|_, cx| {
+        assert_eq!(
+            textarea.read(cx).value().as_ref(),
+            "line one\nline two",
+            "textarea undo history must survive set_placeholder"
+        );
+    });
+}
+
+/// FORK(on-paste-hook): returning `true` from `on_paste` cancels text insertion,
+/// selection changes, undo history mutation, and `paste_other` emission.
+#[gpui::test]
+fn on_paste_hook_cancels_default_paste_when_returning_true(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+    crate::set_capabilities(
+        crate::Capabilities::new()
+            .clipboard_read(true)
+            .clipboard_write(true),
+    );
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { Input, InputState } from "gpui-base";
+
+export default class PasteHookProbe extends View {
+  init() {
+    this.intercepted = 0;
+    this.pasteOther = 0;
+    this.consume = true;
+    this.input = InputState.new({ value: "keep" });
+    this.input.on("paste_other", () => { this.pasteOther += 1; });
+    this.input.on_paste((cx) => {
+      this.intercepted += 1;
+      const img = cx.read_clipboard_image();
+      if (img) {
+        this.lastFormat = img.format;
+        return true;
+      }
+      return this.consume;
+    });
+  }
+  render() {
+    return div()
+      .w(300)
+      .h(100)
+      .child(Input.new(this.input))
+      .child(`intercepted=${this.intercepted}|other=${this.pasteOther}|fmt=${this.lastFormat || "none"}`);
+  }
+}
+"#;
+    let view_type = runtime.load_source("paste-hook.js", source).expect("load");
+    let rt = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let object = rt.instantiate(&view_type, window, cx).expect("instantiate");
+        ScriptView::new(rt, object)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    let input = runtime.entities().first_input().expect("input state");
+    context.update(|window, cx| {
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.set_selected_range(1..3, cx);
+        });
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Text paste consumed by on_paste must leave text, selection, and undo intact.
+    context.update(|window, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("REPLACED".to_owned()));
+        window.dispatch_action(Box::new(gpui_base::input::Paste), cx);
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    context.update(|_, cx| {
+        assert_eq!(input.read(cx).value().as_ref(), "keep");
+        assert_eq!(input.read(cx).selected_range(), 1..3);
+    });
+
+    // Non-text (image) clipboard paste consumed by on_paste must NOT emit paste_other.
+    context.update(|window, cx| {
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3, 4]);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+        window.dispatch_action(Box::new(gpui_base::input::Paste), cx);
+    });
+    let view = window.root(&mut context).expect("view");
+    context.update(|window, cx| {
+        view.update(cx, |v, cx| v.refresh(cx));
+        window.draw(cx).clear(cx);
+    });
+    let rendered = context.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(crate::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        rendered.contains("intercepted=2|other=0|fmt=png"),
+        "expected both pastes intercepted with paste_other suppressed: {rendered}"
+    );
+}
+
+/// FORK(on-paste-hook): JS `on_paste` runs outside the entity lease and
+/// `PasteGuard`'s `RefCell` borrow so it may safely read, mutate, and
+/// re-register handlers on the same `InputState` or `TextareaState`.
+#[gpui::test]
+fn on_paste_can_read_mutate_and_reregister_same_state_without_panicking(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+    crate::set_capabilities(
+        crate::Capabilities::new()
+            .clipboard_read(true)
+            .clipboard_write(true),
+    );
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { Input, InputState, Textarea, TextareaState } from "gpui-base";
+
+export default class ReentrantPasteProbe extends View {
+  init() {
+    this.log = [];
+    this.input = InputState.new({ placeholder: "in0", value: "a" });
+    this.textarea = TextareaState.new({ placeholder: "ta0", value: "b", rows: 2 });
+
+    const install = (state, tag) => {
+      state.on_paste((_cx) => {
+        const beforeVal = state.value();
+        const beforePh = state.placeholder();
+        state.set_placeholder(`${tag}-ph1`);
+        state.set_value(`${beforeVal}|${beforePh}|1`);
+        this.log.push(`${tag}:1`);
+        state.on_paste((_cx2) => {
+          const val2 = state.value();
+          state.set_placeholder(`${tag}-ph2`);
+          state.set_value(`${val2}|2`);
+          this.log.push(`${tag}:2`);
+          return true;
+        });
+        return true;
+      });
+    };
+
+    install(this.input, "in");
+    install(this.textarea, "ta");
+  }
+  render() {
+    return div()
+      .w(300)
+      .h(160)
+      .child(Input.new(this.input))
+      .child(Textarea.new(this.textarea))
+      .child(this.log.join(","));
+  }
+}
+"#;
+    let view_type = runtime.load_source("reentrant-paste.js", source).expect("load");
+    let rt = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let object = rt.instantiate(&view_type, window, cx).expect("instantiate");
+        ScriptView::new(rt, object)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    let input = runtime.entities().first_input().expect("input state");
+    let textarea = runtime.entities().first_textarea().expect("textarea state");
+
+    // InputState: paste twice — first re-registers handler, second runs the new one.
+    context.update(|window, cx| {
+        input.update(cx, |state, cx| state.focus(window, cx));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("IGNORED".to_owned()));
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|window, cx| {
+        window.dispatch_action(Box::new(gpui_base::input::Paste), cx);
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|window, cx| {
+        window.dispatch_action(Box::new(gpui_base::input::Paste), cx);
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    context.update(|_, cx| {
+        assert_eq!(input.read(cx).value().as_ref(), "a|in0|1|2");
+        assert_eq!(input.read(cx).presentation().placeholder().as_ref(), "in-ph2");
+    });
+
+    // TextareaState: paste twice — first re-registers handler, second runs the new one.
+    context.update(|window, cx| {
+        textarea.update(cx, |state, cx| state.focus(window, cx));
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|window, cx| {
+        window.dispatch_action(Box::new(gpui_base::input::Paste), cx);
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|window, cx| {
+        window.dispatch_action(Box::new(gpui_base::input::Paste), cx);
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    context.update(|_, cx| {
+        assert_eq!(textarea.read(cx).value().as_ref(), "b|ta0|1|2");
+        assert_eq!(textarea.read(cx).presentation().placeholder().as_ref(), "ta-ph2");
+    });
 }

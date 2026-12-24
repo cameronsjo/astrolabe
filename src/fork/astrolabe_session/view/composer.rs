@@ -136,8 +136,7 @@ impl SessionView {
                                 .hover(|h| h.text_color(blocked))
                                 .active(|s| s.opacity(tokens::state::PRESS))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.store.withdraw_queued(&cid);
-                                    this.send_interrupt(true, cx);
+                                    this.withdraw_message(&cid, cx);
                                 }))
                                 .child("✕"),
                         ),
@@ -436,7 +435,7 @@ impl SessionView {
                         this.open_menu = None;
                         cx.notify();
                     } else if ev.keystroke.key == "escape" && this.store.is_busy() {
-                        this.send_interrupt(false, cx);
+                        this.send_interrupt(cx);
                     }
                 }))
                 .child(Textarea::new(&self.composer))

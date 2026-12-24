@@ -580,13 +580,63 @@ struct LineProcessor {
     /// Set when ACP finishes a turn so the next ACP chunk bumps `turn_seq` and clears `last_text`.
     acp_after_turn_end: bool,
     last_reported_remote_id: Option<String>,
+    /// Each running Codex turn's latest aggregated diff, by turn id (a subagent's turns share
+    /// this stream). Codex resends the whole diff on every change, so it is held and emitted
+    /// once, when the turn or the child ends.
+    held_turn_diffs: Vec<(String, RelayEvent)>,
 }
 
 impl LineProcessor {
+    /// Refuses a JSON-RPC server request the relay does not queue as an approval.
+    fn refuse_unhandled_request(&self, frame: &Value) {
+        let reply = match self.harness {
+            HarnessKind::Codex => codex_app::unhandled_request_reply(frame),
+            HarnessKind::Acp => acp::unhandled_request_reply(frame),
+            _ => None,
+        };
+        let Some(reply) = reply else {
+            return;
+        };
+        let method = frame["method"].as_str().unwrap_or_default();
+        crate::relay_log!(
+            "[astrolabe-relay] refused an unsupported harness request. SessionId: {}, Method: {}",
+            self.sid,
+            crate::relay::log_text(&method.chars().take(128).collect::<String>())
+        );
+        if self
+            .stdin_tx
+            .send(QueuedLine::fire_and_forget(reply.to_string()))
+            .is_err()
+        {
+            crate::relay_log!(
+                "[astrolabe-relay] session writer closed; refusal dropped. SessionId: {}",
+                self.sid
+            );
+        }
+    }
+
+    /// Emits the diff held for `turn_id`, or every held diff when it is `None`.
+    fn flush_turn_diffs(&mut self, turn_id: Option<&str>) {
+        let (flush, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_turn_diffs)
+            .into_iter()
+            .partition(|(id, _)| turn_id.is_none_or(|t| t == id));
+        self.held_turn_diffs = keep;
+        for (_, ev) in flush {
+            emit_event(
+                &self.event_log,
+                &self.fallback_seq,
+                &self.events_tx,
+                &self.sid,
+                ev,
+            );
+        }
+    }
+
     fn handle_line(&mut self, line: &str) {
         let Ok(frame) = serde_json::from_str::<Value>(line.trim()) else {
             return;
         };
+        self.refuse_unhandled_request(&frame);
         let mut suppress_turn_end = false;
         if self.harness == HarnessKind::Codex {
             let flush_prompts = {
@@ -783,6 +833,20 @@ impl LineProcessor {
             }
             HarnessKind::Acp => acp::normalize_acp_frame(&self.sid, "default", false, &frame),
         };
+        if self.harness == HarnessKind::Codex
+            && frame.get("method").and_then(Value::as_str) == Some("turn/diff/updated")
+        {
+            // An empty diff (the turn undid its changes) normalizes to nothing and clears it.
+            let turn_id = frame
+                .pointer("/params/turnId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            self.held_turn_diffs.retain(|(id, _)| id != turn_id);
+            if let Some(ev) = normalized.into_iter().next() {
+                self.held_turn_diffs.push((turn_id.to_string(), ev));
+            }
+            return;
+        }
         for mut ev in normalized {
             if suppress_turn_end
                 && matches!(
@@ -874,6 +938,9 @@ impl LineProcessor {
                     }
                     keep_tail(&mut self.last_text, delta);
                 }
+            }
+            if matches!(ev, RelayEvent::TurnEnd { .. }) {
+                self.flush_turn_diffs(frame.pointer("/params/turn/id").and_then(Value::as_str));
             }
             if self.harness == HarnessKind::Acp && matches!(ev, RelayEvent::TurnEnd { .. }) {
                 self.acp_after_turn_end = true;
@@ -1318,6 +1385,7 @@ impl SessionRuntime {
             fresh_message: false,
             acp_after_turn_end: false,
             last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
         };
         tokio::spawn(async move {
             let mut reader = child_stdout.lines();
@@ -1339,6 +1407,7 @@ impl SessionRuntime {
                     }
                 }
             }
+            processor.flush_turn_diffs(None);
             // Every way out (kill, stdout EOF, a read error): mark the child exited before it is
             // reaped, since from the reap on its pid may be reused; then make sure it is gone,
             // so a child whose stdout closed cannot run on with grants the relay shows as none.
@@ -1489,6 +1558,7 @@ impl SessionRuntime {
             fresh_message: false,
             acp_after_turn_end: false,
             last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
         };
 
         tokio::spawn(async move {
@@ -1592,6 +1662,7 @@ impl SessionRuntime {
                     }
                 }
             }
+            processor.flush_turn_diffs(None);
             exited_flag.store(true, Ordering::SeqCst);
             reaped_flag.store(true, Ordering::SeqCst);
             if let Some(p) = pid {
@@ -2318,6 +2389,7 @@ mod from_state_dir_tests {
             fresh_message: false,
             acp_after_turn_end: false,
             last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
         };
 
         // Invalid thread id must be ignored.
@@ -2409,6 +2481,7 @@ mod from_state_dir_tests {
             fresh_message: false,
             acp_after_turn_end: false,
             last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
         };
 
         // Failed steer error must keep error delta, suppress TurnEnd & Idle, and remove id.
@@ -2448,6 +2521,175 @@ mod from_state_dir_tests {
         assert!(matches!(ev_rx.try_recv().unwrap().event, RelayEvent::SessionState { status: SessionStatus::Idle, .. }));
     }
 
+    fn rpc_processor(
+        harness: HarnessKind,
+        sid: &str,
+        events_tx: EventBus,
+    ) -> (
+        LineProcessor,
+        mpsc::UnboundedReceiver<QueuedLine>,
+        mpsc::UnboundedReceiver<RuntimeNotice>,
+    ) {
+        let (notice_tx, notice_rx) = mpsc::unbounded_channel();
+        let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<QueuedLine>();
+        let proc = LineProcessor {
+            harness,
+            sid: sid.into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx,
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx,
+            rpc: Arc::new(Mutex::new(RpcSessionState::default())),
+            stdin_tx,
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
+        };
+        (proc, stdin_rx, notice_rx)
+    }
+
+    #[test]
+    fn unhandled_rpc_requests_are_answered_and_approvals_still_queue() {
+        for (harness, sid, unhandled, approval) in [
+            (
+                HarnessKind::Codex,
+                "cx-req",
+                "item/tool/requestUserInput",
+                "item/commandExecution/requestApproval",
+            ),
+            (
+                HarnessKind::Acp,
+                "acp-req",
+                "fs/read_text_file",
+                "session/request_permission",
+            ),
+        ] {
+            let (mut proc, mut stdin_rx, mut notice_rx) =
+                rpc_processor(harness, sid, EventBus::new(16));
+            proc.handle_line(&json!({ "id": 7, "method": unhandled, "params": {} }).to_string());
+            let sent: Value = serde_json::from_str(&stdin_rx.try_recv().unwrap().line).unwrap();
+            assert_eq!(sent["id"], 7, "{sent}");
+            assert_eq!(sent["error"]["code"], -32601, "{sent}");
+            assert!(notice_rx.try_recv().is_err(), "{unhandled} must not queue");
+
+            // The operator answers this one, so the relay writes nothing yet.
+            proc.handle_line(&json!({ "id": 8, "method": approval, "params": {} }).to_string());
+            assert!(stdin_rx.try_recv().is_err());
+            assert!(matches!(
+                notice_rx.try_recv(),
+                Ok(RuntimeNotice::Approval { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn codex_turn_diffs_become_one_notice_before_the_turn_ends() {
+        let events_tx = EventBus::new(16);
+        let mut ev_rx = events_tx.subscribe("cx-diff");
+        let (mut proc, _stdin_rx, _notice_rx) =
+            rpc_processor(HarnessKind::Codex, "cx-diff", events_tx);
+        let diff = |turn: &str, d: &str| {
+            json!({ "method": "turn/diff/updated", "params": { "turnId": turn, "diff": d } })
+                .to_string()
+        };
+        let completed = |turn: &str| {
+            json!({
+                "method": "turn/completed",
+                "params": { "turn": { "id": turn, "status": "completed" } }
+            })
+            .to_string()
+        };
+        let mut drain = || {
+            let mut seen = Vec::new();
+            while let Ok(ev) = ev_rx.try_recv() {
+                match &ev.event {
+                    RelayEvent::SystemNotice {
+                        subtype,
+                        detail: Some(d),
+                        ..
+                    } if subtype == "turn_diff" => seen.push(d.clone()),
+                    RelayEvent::TurnEnd { .. } => seen.push("end".into()),
+                    _ => {}
+                }
+            }
+            seen
+        };
+
+        for d in ["+one", "+one\n+two", "+one\n+two\n+three"] {
+            proc.handle_line(&diff("parent", d));
+        }
+        assert!(drain().is_empty(), "no notice while the turn runs");
+        // A subagent's turn on the same stream posts its own diff and leaves the parent's held.
+        proc.handle_line(&diff("child", "+child"));
+        proc.handle_line(&completed("child"));
+        assert_eq!(drain(), ["+child", "end"]);
+        proc.handle_line(&completed("parent"));
+        assert_eq!(drain(), ["+one\n+two\n+three", "end"]);
+
+        // A turn that undid its changes reports no diff.
+        proc.handle_line(&diff("undone", "+gone"));
+        proc.handle_line(&diff("undone", ""));
+        proc.handle_line(&completed("undone"));
+        assert_eq!(drain(), ["end"]);
+    }
+
+    #[tokio::test]
+    async fn a_held_turn_diff_is_emitted_when_the_child_exits_mid_turn() {
+        let dir = PathBuf::from(format!("/tmp/ah-df-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = json!({ "method": "turn/diff/updated", "params": { "diff": "+kept" } });
+        let spec = crate::holder::HolderLaunchSpec {
+            program: "python3".into(),
+            args: vec![
+                "-c".into(),
+                // Exits only on the line sent after adoption, so the socket is still there.
+                format!("print({:?}, flush=True)\ninput()", line.to_string()),
+            ],
+            cwd: dir.clone(),
+            env_changes: Vec::new(),
+        };
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let d = dir.clone();
+        let holder_task = tokio::spawn(async move {
+            let _ = crate::holder::run_holder("cx-adp", &d, spec, Some(ready_tx)).await;
+        });
+        let wait = std::time::Duration::from_secs(5);
+        let sock = tokio::time::timeout(wait, ready_rx).await.unwrap().unwrap();
+        let (notice_tx, _notice_rx) = mpsc::unbounded_channel();
+        let mut rt = SessionRuntime::new(HarnessBins::default(), notice_tx);
+        let events_tx = EventBus::new(16);
+        let mut ev_rx = events_tx.subscribe("cx-adp");
+        let writer = rt
+            .adopt_holder(
+                "cx-adp",
+                dir.clone(),
+                None,
+                sock,
+                Some("thr-1".into()),
+                events_tx,
+                None,
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(Mutex::new(HashSet::new())),
+            )
+            .unwrap();
+        assert!(writer.send(QueuedLine::fire_and_forget("go".into())).is_ok());
+        let ev = tokio::time::timeout(wait, ev_rx.recv()).await.unwrap().unwrap();
+        assert!(matches!(
+            &ev.event,
+            RelayEvent::SystemNotice { subtype, detail: Some(d), .. }
+                if subtype == "turn_diff" && d == "+kept"
+        ));
+        rt.kill_session("cx-adp");
+        let _ = tokio::time::timeout(wait, holder_task).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn acp_stream_message_id_and_turn_seq_bump_after_turn_end() {
         let (notice_tx, _notice_rx) = mpsc::unbounded_channel();
@@ -2470,6 +2712,7 @@ mod from_state_dir_tests {
             fresh_message: false,
             acp_after_turn_end: false,
             last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
         };
 
         let chunk = |text: &str| {
@@ -2547,6 +2790,7 @@ mod from_state_dir_tests {
             fresh_message: false,
             acp_after_turn_end: false,
             last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
         };
         acp_proc.handle_line(&json!({ "jsonrpc": "2.0", "id": 2, "result": {} }).to_string());
         assert_eq!(
@@ -2583,6 +2827,7 @@ mod from_state_dir_tests {
             fresh_message: false,
             acp_after_turn_end: false,
             last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
         };
         err_proc.handle_line(
             &json!({ "jsonrpc": "2.0", "id": 2, "error": { "code": -32000, "message": "not found" } })
@@ -2612,6 +2857,7 @@ mod from_state_dir_tests {
             fresh_message: false,
             acp_after_turn_end: false,
             last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
         };
         cx_proc.handle_line(
             &json!({

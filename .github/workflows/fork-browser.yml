@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 concurrency:
-  # Master: one group per commit, so no run is cancelled; app-latest and
-  # daily-update need this run passed on the commit they ship.
+  # Master: one group per commit, so no run is cancelled; app-latest
+  # needs this run passed on the commit it points the app at.
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 

@@ -1,26 +1,30 @@
 #!/usr/bin/env bash
-# Build and install astrolabe-relay + astrolabe-ctl into ~/.local/bin, or roll back to the
-# previous pair.
+# Build and install the relay trio (astrolabe-relay, astrolabe-ctl, astrolabe-hook) into
+# ~/.local/bin, or roll back to the previous trio. This is the dev install; the app installs
+# release builds itself (astrolabe-ctl stack install-relay).
 #
 #   scripts/install.sh install [--force] [--no-launchd]
-#       build --release, back up the installed pair to <bin>.prev, install the pair, render
+#       build --release, back up the installed trio to <bin>.prev, install the trio, render
 #       distribution/com.cameronsjo.astrolabe-relay.plist.in with $HOME into
 #       ~/Library/LaunchAgents/, and (re)start the relay through launchd
 #   scripts/install.sh rollback [--force] [--no-launchd]
-#       put the .prev pair back and restart the relay (through launchd when its plist exists)
+#       put the .prev trio back and restart the relay (through launchd when its plist exists)
 #
 # Both refuse while the relay has live sessions (restarting it kills them) unless --force
 # is given. --no-launchd leaves the LaunchAgent alone (nothing rendered, nothing bootstrapped);
 # the relay then runs only when astrolabe-ctl autostarts it. The agent is also left alone when
 # ASTROLABE_BIN_DIR or ASTROLABE_STATE_DIR is overridden without ASTROLABE_LAUNCH_AGENTS_DIR, so a
 # trial install into a scratch dir never repoints the real agent, and when a path holds a character
-# the plist cannot carry (the rest of the install still runs). The pair is replaced together: both
-# are staged first, and if the second rename fails the first is restored, so a mixed pair is
-# never left installed. Every install and rollback is recorded in
-# ~/.local/state/astrolabe/installed (SHA-256s, git revision, time).
+# the plist cannot carry (the rest of the install still runs). The trio is replaced together: all
+# three are staged first, and if a rename fails the ones already moved are restored, so a mixed
+# trio is never left installed. Every install and rollback appends a line to
+# ~/.local/state/astrolabe/installed in astrolabe-ctl's format (actor=install.sh, a dev build)
+# and sets ~/.local/state/astrolabe/install-hold, so the app's installer never replaces a dev
+# build. To replace one: `astrolabe-ctl stack release-hold`, then
+# `astrolabe-ctl stack install-relay --force-dev --stop-idle`.
 set -euo pipefail
 
-BINS=(astrolabe-relay astrolabe-ctl)
+BINS=(astrolabe-relay astrolabe-ctl astrolabe-hook)
 
 usage() {
   sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p;}' "${BASH_SOURCE[0]}"
@@ -49,7 +53,10 @@ require_tools() {
   done
 }
 
-# Prints the relay's live session list, or nothing when no relay is running. Never starts
+# Prints the relay's session list when a session in it is running, else nothing. `ps` also
+# lists sessions that ended or were handed to a terminal ("live":false), which a restart
+# does not stop. A list
+# without either mark is one this script can't read, so it counts as running. Never starts
 # a relay: astrolabe-ctl ps would autostart one, so check for the process first.
 live_sessions() {
   local ctl="$1" out rc=0
@@ -62,6 +69,8 @@ live_sessions() {
   out="$("$ctl" ps)" || die "astrolabe-ctl ps failed; refusing to restart a relay whose state is unknown"
   case "$out" in
     *'"sessions":[]'*) return 0 ;;
+    *'"live":true'*) printf '%s\n' "$out" ;;
+    *'"live":false'*) return 0 ;;
     *) printf '%s\n' "$out" ;;
   esac
 }
@@ -81,18 +90,37 @@ guard_live_sessions() {
 
 sha() { shasum -a 256 "$1" | cut -c1-64; }
 
+# The workspace version from Cargo.toml, or "unknown" when it is not x.y.z.
+workspace_version() {
+  local v
+  v="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' "$(repo_root)/Cargo.toml" | head -1)"
+  case "$v" in
+    *[!0-9.]* | '' | .* | *. | *..*) printf 'unknown\n' ;;
+    *.*.*.*) printf 'unknown\n' ;;
+    *.*.*) printf '%s\n' "$v" ;;
+    *) printf 'unknown\n' ;;
+  esac
+}
+
+# Appends one line to the install record, in the format astrolabe-ctl's installer reads
+# (crates/astrolabe-ctl/src/install.rs): actor=install.sh marks a dev build. Then sets the
+# hold marker, so the app's installer leaves this trio alone. The dev record does that too, so
+# replacing it takes `stack release-hold` and then `stack install-relay --force-dev --stop-idle`.
+#   record <installed|rollback> <version> <reason>
 record() {
-  local action="$1" extra="${2:-}" dir rev line b
+  local outcome="$1" version="$2" reason="$3" dir rev line b
   dir="$(state_dir)"
   mkdir -p "$dir"
-  rev="$(git -C "$(repo_root)" rev-parse HEAD 2>/dev/null || printf 'unknown')"
-  line="$(date -u +%Y-%m-%dT%H:%M:%SZ) $action rev=$rev"
-  for b in "${BINS[@]}"; do
-    line="$line $b=$(sha "$(bin_dir)/$b")"
+  rev="$(git -C "$(repo_root)" rev-parse --short=12 HEAD 2>/dev/null || printf 'unknown')"
+  line="$(date -u +%Y-%m-%dT%H:%M:%SZ) $outcome actor=install.sh version=$version rev=$rev"
+  for b in relay ctl hook; do
+    line="$line $b=$(sha "$(bin_dir)/astrolabe-$b")"
   done
-  if [ -n "$extra" ]; then line="$line $extra"; fi
+  line="$line app=- reason=$reason"
   (umask 077 && printf '%s\n' "$line" >>"$dir/installed")
   log "recorded: $line"
+  (umask 077 && printf '%s %s actor=install.sh\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$outcome" >"$dir/install-hold")
+  log "set $dir/install-hold: the app will not replace this build; to replace it, run \`astrolabe-ctl stack release-hold\`, then \`astrolabe-ctl stack install-relay --force-dev --stop-idle\`"
 }
 
 # Prints 1 when this run manages the LaunchAgent, else 0 (and why, on stderr). It is off under
@@ -203,35 +231,43 @@ restart_relay() {
   return "$rc"
 }
 
-# Replaces both binaries as a pair: $1 and $2 are the new relay and ctl, staged beside the targets first. Each rename is atomic; if the second fails, the first target is put back as it was, so the pair never mixes versions.
-place_pair() {
-  local dir src_relay="$1" src_ctl="$2" b
+# Replaces the trio together. $1 is the source directory and $2 a suffix on each source name
+# (empty for a build, .prev for a rollback). Each is staged beside its target first; each rename
+# is atomic, and if one fails the ones already moved are put back, so the trio never mixes.
+place_bins() {
+  local dir src_dir="$1" suffix="$2" b moved=() m
   dir="$(bin_dir)"
-  local new_relay="$dir/.astrolabe-relay.new.$$" new_ctl="$dir/.astrolabe-ctl.new.$$"
-  local old_relay="$dir/.astrolabe-relay.old.$$"
-  if ! { cp "$src_relay" "$new_relay" && chmod 755 "$new_relay"; }; then
-    rm -f "$new_relay"
-    die "staging astrolabe-relay failed"
-  fi
-  if ! { cp "$src_ctl" "$new_ctl" && chmod 755 "$new_ctl"; }; then
-    rm -f "$new_relay" "$new_ctl"
-    die "staging astrolabe-ctl failed"
-  fi
-  if [ -e "$dir/astrolabe-relay" ]; then
-    cp -p "$dir/astrolabe-relay" "$old_relay" || { rm -f "$new_relay" "$new_ctl"; die "snapshotting astrolabe-relay failed"; }
-  fi
-  mv -f "$new_relay" "$dir/astrolabe-relay" || { rm -f "$new_relay" "$new_ctl" "$old_relay"; die "installing astrolabe-relay failed; nothing changed"; }
-  if ! mv -f "$new_ctl" "$dir/astrolabe-ctl"; then
-    rm -f "$new_ctl"
-    if [ -e "$old_relay" ]; then
-      mv -f "$old_relay" "$dir/astrolabe-relay" || die "installing astrolabe-ctl failed AND restoring astrolabe-relay failed; restore it from $old_relay"
-    else
-      rm -f "$dir/astrolabe-relay"
+  for b in "${BINS[@]}"; do
+    if ! { cp "$src_dir/$b$suffix" "$dir/.$b.new.$$" && chmod 755 "$dir/.$b.new.$$"; }; then
+      for m in "${BINS[@]}"; do rm -f "$dir/.$m.new.$$"; done
+      die "staging $b failed"
     fi
-    die "installing astrolabe-ctl failed; astrolabe-relay restored, nothing changed"
-  fi
-  rm -f "$old_relay"
-  for b in "${BINS[@]}"; do log "installed $dir/$b"; done
+  done
+  for b in "${BINS[@]}"; do
+    if [ -e "$dir/$b" ]; then
+      cp -p "$dir/$b" "$dir/.$b.old.$$" || {
+        for m in "${BINS[@]}"; do rm -f "$dir/.$m.new.$$" "$dir/.$m.old.$$"; done
+        die "snapshotting $b failed"
+      }
+    fi
+  done
+  for b in "${BINS[@]}"; do
+    if mv -f "$dir/.$b.new.$$" "$dir/$b"; then
+      moved+=("$b")
+      continue
+    fi
+    # ${moved[@]+…}: an empty array under set -u is an error on bash 3.2.
+    for m in ${moved[@]+"${moved[@]}"}; do
+      if [ -e "$dir/.$m.old.$$" ]; then
+        mv -f "$dir/.$m.old.$$" "$dir/$m" || log "restoring $m failed; restore it from $dir/.$m.old.$$"
+      else
+        rm -f "$dir/$m"
+      fi
+    done
+    for m in "${BINS[@]}"; do rm -f "$dir/.$m.new.$$"; done
+    die "installing $b failed; the trio was put back"
+  done
+  for b in "${BINS[@]}"; do rm -f "$dir/.$b.old.$$"; log "installed $dir/$b"; done
 }
 
 do_install() {
@@ -258,10 +294,10 @@ do_install() {
       changed=1
     fi
   done
-  # .prev is a pair: when either binary changes, back up both, so rollback restores a pair that
-  # ran together. Re-installing the same build keeps the existing pair as the real previous version.
+  # .prev is a trio: when any binary changes, back up all three, so rollback restores a trio that
+  # ran together. Re-installing the same build keeps the existing trio as the real previous version.
   if [ "$changed" -eq 0 ]; then
-    log "build unchanged; keeping the existing .prev pair"
+    log "build unchanged; keeping the existing .prev trio"
   else
     for b in "${BINS[@]}"; do
       if [ -e "$dir/$b" ]; then
@@ -269,8 +305,8 @@ do_install() {
       fi
     done
   fi
-  place_pair "$root/target/release/astrolabe-relay" "$root/target/release/astrolabe-ctl"
-  record install "$extra"
+  place_bins "$root/target/release" ""
+  record installed "$(workspace_version)" "dev install${extra:+ $extra}"
   restart_relay "$agent"
 }
 
@@ -287,8 +323,8 @@ do_rollback() {
   if [ "$agent" = 1 ] && [ -f "$(plist_path)" ]; then
     render_plist "$(repo_root)" "$(plist_path)"
   fi
-  place_pair "$dir/astrolabe-relay.prev" "$dir/astrolabe-ctl.prev"
-  record rollback
+  place_bins "$dir" .prev
+  record rollback unknown "install.sh rollback"
   restart_relay "$agent"
 }
 

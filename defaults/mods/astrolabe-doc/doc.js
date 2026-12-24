@@ -19,16 +19,37 @@ export function outline(markdown) {
       if (!fence) fence = f[1][0];
       else if (f[1][0] === fence) fence = null;
     } else if (!fence) {
-      const h = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
-      if (h && h[2]) out.push({ level: h[1].length, text: plain(h[2]), offset });
+      const h = /^\s{0,3}(#{1,6})\s+(\S[^]*)$/.exec(line), text = h ? unclosed(h[2]) : "";
+      if (text) out.push({ level: h[1].length, text: plain(text), offset });
     }
     offset += line.length + 1;
   }
   return out;
 }
 
-// Heading text without inline markup.
-const plain = (s) => s.replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1")
+// A heading's words without the #s that may close it. No regex: one here is slow on a long run of spaces.
+function unclosed(words) {
+  let end = words.trimEnd().length;
+  while (end > 0 && words[end - 1] === "#") end--;
+  return words.slice(0, end).trimEnd();
+}
+
+// Row `i` of the outline `rows` as it stands in `others`, the outline of the same doc in another
+// form (as typed, or as Source draws it), or null. An edit since can add or drop headings, so it is
+// the one with the same words, counting from the top when several share them; words changed since
+// leave its place in the list, while both list as many.
+export function sameHeading(rows, i, others) {
+  const { text } = rows[i];
+  if (rows.length === others.length && others[i].text === text) return others[i];
+  const nth = rows.slice(0, i).filter((h) => h.text === text).length;
+  const alike = others.filter((h) => h.text === text);
+  return alike[nth] ?? alike.at(-1) ?? (rows.length === others.length ? others[i] : null);
+}
+
+// Heading text without inline markup, the same whether its highlight is as typed or as Read draws it.
+const unmarked = (s) => s.split(/(`[^`]*`)/).map((part, i) => i % 2 ? part
+  : part.replace(/==(?=\S)([^=\n]*?\S)==/g, "$1").replace(/<\/?mark>/g, "")).join(""); // code spans keep theirs
+const plain = (s) => unmarked(s).replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1")
   .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "");
 
 // Wikilinks become ordinary links the view can catch: [[note]] and [[note|shown]] point at
@@ -359,12 +380,16 @@ export function svgDataUrl(svg) {
 }
 // The colors a diagram is drawn in, from the theme: dark when the surface is dark.
 export function diagramColors(t, font) {
-  const hex = /^#([0-9a-f]{6})/i.exec(t.surface ?? "");
-  const lum = hex ? [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16)).reduce((a, c, i) => a + c * [0.299, 0.587, 0.114][i], 0) / 255 : 1;
-  const c = { dark: lum < 0.5, fill: t.raised ?? t.surface, border: t.accent, line: t.dim, text: t.foreground, background: t.surface };
+  const c = { dark: isDark(t), fill: t.raised ?? t.surface, border: t.accent, line: t.dim, text: t.foreground, background: t.surface };
   if (font) c.font = font;
   for (const k of Object.keys(c)) if (c[k] == null) delete c[k];
   return c;
+}
+
+// Whether the theme's page is dark; one that can't be read counts as light.
+export function isDark(t) {
+  const hex = /^#([0-9a-f]{6})/i.exec(t.surface ?? "");
+  return Boolean(hex) && [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16)).reduce((a, c, i) => a + c * [0.299, 0.587, 0.114][i], 0) / 255 < 0.5;
 }
 
 // The pane's layout by its width (CAM-3211): "narrow" folds the rail into a menu and the toolbar

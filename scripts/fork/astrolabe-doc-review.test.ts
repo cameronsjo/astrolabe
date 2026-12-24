@@ -457,6 +457,8 @@ test("doc versions: the Changes view is bounded, and front matter counts as a ch
   expect(plan.reviewStrip("open", { changes: "many", minutes: 4 })).toEqual({ level: "wait", title: "Revised plan", detail: "too long to compare · 4 min" });
   // A note's quote goes back to the plan from the Changes view.
   p.review.showing = true;
+  const jumps: any[] = [];
+  p.view.jumpTo = (offset: number, align: string) => { jumps.push([offset, align]); };
   p.review.jumpTo({ range: { start: 3, end: 5 } }, p.cx);
-  expect([p.review.showing, p.review.jump]).toEqual([false, { offset: 3, request: 1 }]);
+  expect([p.review.showing, jumps]).toEqual([false, [[3, "center"]]]);
 });

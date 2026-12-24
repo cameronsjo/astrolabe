@@ -5,14 +5,17 @@
 #
 #   scripts/fork/ui-smoke [out-dir]     default out-dir: target/ui-smoke
 #
-# Linux only: needs weston, Xwayland, python3, uv (pointer and key input) and herdr-core
-# (`hc`) on PATH.
+# On Linux needs weston, Xwayland, python3, uv (pointer and key input) and herdr-core
+# (`hc`) on PATH. On macOS pointer ops (move|click|drag) run via `herdr-app pointer`
+# without Weston/Xwayland; keyboard ops (key|type) still require Linux Xwayland/XTest.
 # CI runs it in .github/workflows/fork-ui-smoke.yml and posts the shots on the PR.
 # Writes <out-dir>/NN-step.png, <out-dir>/steps.tsv (step, result, errors) and app.log.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
+is_macos=false
+[[ $(uname -s) == Darwin ]] && is_macos=true
 out=${1:-$repo/target/ui-smoke}
 fixtures=$here/ui-smoke-fixtures
 export HERDR_APP_SANDBOX=ui-smoke
@@ -26,8 +29,27 @@ settle=${UI_SMOKE_SETTLE:-2}
 
 # The same environment scripts/sandbox gives the window, so `do`, `shot` and `status` reach it.
 app() {
-  env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
-    HERDR_APP_HOME=$root/home HC_SESSION=herdr-app-$HERDR_APP_SANDBOX XDG_STATE_HOME=$root/state "$bin" "$@"
+  env -u ASTROLABE_HOME -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
+    HERDR_APP_SANDBOX=$HERDR_APP_SANDBOX HERDR_APP_HOME=$root/home HC_SESSION=herdr-app-$HERDR_APP_SANDBOX XDG_STATE_HOME=$root/state "$bin" "$@"
+}
+
+# FORK(test-pointer): route move/click/drag through `herdr-app pointer` on macOS.
+pointer_or_sandbox() {
+  if [[ $is_macos == true && ${1:-} =~ ^(move|click|drag)$ ]]; then
+    local op=$1 out
+    shift
+    if [[ $op == move && $# -eq 4 ]]; then
+      if ! out=$(app pointer move "$1" "$2" 2>&1); then
+        printf '%s\n' "$out" >&2
+        return 1
+      fi
+      app pointer move "$3" "$4"
+      return
+    fi
+    app pointer "$op" "$@"
+    return
+  fi
+  "$sandbox" "$@"
 }
 
 # On any exit: keep the logs, then stop the sandbox (it deletes $root).
@@ -66,9 +88,15 @@ for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
 # Docs with long names for the Doc pane, newest first in this order (the picker sorts by time).
 docs=$user/Projects/alpha/docs long=review_notes_3b7d20c4-8e15-4f6a-a2d9-6c01e5f8b394.md
 mkdir -p "$docs"
-printf '# Review notes\n\nWhat the review found, in the order it matters. The `withRetry` helper is right about counts and wrong about time, so a slow server still gets three calls at once.\n\n## Findings\n\n| Where | What | Severity |\n|---|---|---|\n| `retry.js` | No wait between tries | High |\n| `config.js` | The timeout is longer than the caller waits | Medium |\n\n## Fix\n\n```js\nconst wait = Math.min(1000 * 2 ** attempt, 8000) + Math.random() * 250; // spread retries so callers do not line up\n```\n\n- [x] Count tries\n- [ ] Wait between tries\n\n> A retry with no wait is a second outage.\n' >"$docs/$long"
+printf '# Review notes\n\nWhat the review found, in the order it matters. The `withRetry` helper is right about counts and wrong about time, so a slow server still gets three calls at once.\n\n## Findings\n\n| Where | What | Severity |\n|---|---|---|\n| `retry.js` | No wait between tries | High |\n| `config.js` | The timeout is longer than the caller waits | Medium |\n\n## Fix\n\n```js\nconst wait = Math.min(1000 * 2 ** attempt, 8000) + Math.random() * 250; // spread retries so callers do not line up\n```\n\n- [x] Count tries\n- [ ] Wait between tries\n\n> At the end of the day, a retry with no wait is a second outage.\n' >"$docs/$long"
+# Longer than the pane, for the outline: eight parts of twelve short paragraphs.
+{ printf '# Field guide\n'; for part in 1 2 3 4 5 6 7 8; do printf '\n## Part %s\n' "$part"; for n in 1 2 3 4 5 6 7 8 9 10 11 12; do printf '\nPart %s, note %s.\n' "$part" "$n"; done; done; } >"$docs/field-guide.md"
+# Prose and a table for the zoom levels, in a folder of their own so the lists above keep their rows.
+zoom=$user/Projects/alpha/zoom; mkdir -p "$zoom"
+cp "$here/../../docs/fork/attention.md" "$zoom/"
+printf '# How hard things are\n\n| Tier | What it means | Typical cost | Where it lives |\n|---|---|---|---|\n| **Easy** | A JavaScript mod. No Rust. It reloads while the app runs. | Hours | `defaults/mods/` |\n| **Some work** | A Rust change in the fork. It goes behind a marked seam. | Days | `src/fork/` |\n| **Hard** | It fights the engine or the OS. Expect a new subsystem. | Weeks, or not possible | n/a |\n\nA mod comes first. A Rust change is only right when a mod cannot do it.\n' >"$zoom/tiers.md"
 i=0
-for doc in "$long" 2026-12-07-retry-plan-review.md ideas.md release-notes-draft-for-the-next-version.md session-tokens.md; do
+for doc in "$long" 2026-12-07-retry-plan-review.md ideas.md release-notes-draft-for-the-next-version.md session-tokens.md field-guide.md; do
   [[ -e $docs/$doc ]] || printf '# %s\n\nA short note.\n' "${doc%.md}" >"$docs/$doc"
   touch -d "-$((++i)) minutes" "$docs/$doc"
 done
@@ -114,6 +142,10 @@ errors_now() { app status 2>/dev/null | python3 -c 'import json,sys; print("; ".
 shot() {
   local file=$1
   if ! app shot "$file" >/dev/null 2>"$out/.shot.err"; then
+    if [[ $is_macos == true ]]; then
+      echo "herdr-app shot failed ($(cat "$out/.shot.err"))" >&2
+      return 1
+    fi
     echo "herdr-app shot failed ($(cat "$out/.shot.err")); falling back to an X grab" >&2
     import -display "$(cat "$root/display")" -window Herdr "$file"
   fi
@@ -129,7 +161,7 @@ step() {
   file=$(printf '%s/%02d-%s.png' "$out" "$n" "$name")
   if [[ ${1:-} == - ]]; then
     shift
-    "$sandbox" "$@" >"$out/.do.out" 2>&1 || result="$1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
+    pointer_or_sandbox "$@" >"$out/.do.out" 2>&1 || result="$1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
   elif (($#)); then
     app "do" "$@" >"$out/.do.out" 2>&1 || result="do $1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
   fi
@@ -179,25 +211,30 @@ sleep 2  # the release notes stand-in works 1.5 s before it finishes (fake-agent
 step busy-day                                                                  # 1
 step sidebar-by-state - click 230 65
 step sidebar-state-folded - click 100 107                                      # the Needs you heading folds its group
-"$sandbox" click 100 107 >/dev/null 2>&1 || true
+pointer_or_sandbox click 100 107 >/dev/null 2>&1 || true
 step sidebar-by-project - click 181 65
 step sidebar-folded-project - click 242 103                                    # alpha's chevron: what a folded project says
-"$sandbox" click 242 103 >/dev/null 2>&1 || true
+pointer_or_sandbox click 242 103 >/dev/null 2>&1 || true
 # FORK(tab-batch): ⇧-click two rows (login fix's tab, then release notes: the run between), right-click
 # for the picks' menu, its third item for the Move dialog. A plain click on beta's row clears the picks.
 # Then beta's lone agent: its tab's menu, the list of spaces in it, and Rename in the row.
-"$sandbox" hold Shift_L >/dev/null 2>&1 || true
-"$sandbox" click 140 129 >/dev/null 2>&1 || true
-step sidebar-picked - click 140 217
-"$sandbox" release Shift_L >/dev/null 2>&1 || true
-"$sandbox" click 230 65 >/dev/null 2>&1 || true
+if [[ $is_macos == true ]]; then
+  app pointer click 140 129 --shift >/dev/null 2>&1 || true
+  step sidebar-picked - click 140 217 --shift
+else
+  "$sandbox" hold Shift_L >/dev/null 2>&1 || true
+  "$sandbox" click 140 129 >/dev/null 2>&1 || true
+  step sidebar-picked - click 140 217
+  "$sandbox" release Shift_L >/dev/null 2>&1 || true
+fi
+pointer_or_sandbox click 230 65 >/dev/null 2>&1 || true
 step picked-by-state                                                           # boxes, Pick all on each heading, the strip
-"$sandbox" click 181 65 >/dev/null 2>&1 || true
+pointer_or_sandbox click 181 65 >/dev/null 2>&1 || true
 step picks-menu - click 140 217 3
 for k in Down Down; do "$sandbox" key "$k" >/dev/null 2>&1 || true; done
 step move-tabs - key Return
 close_overlays
-"$sandbox" click 140 277 >/dev/null 2>&1 || true
+pointer_or_sandbox click 140 277 >/dev/null 2>&1 || true
 sleep 1
 step tab-menu - click 140 277 3
 for k in Down Down Down Down; do "$sandbox" key "$k" >/dev/null 2>&1 || true; done
@@ -219,7 +256,14 @@ setup pane.close
 # Wide, with more tabs than the row holds, in Split: + lists the folder's docs, and each pick opens a tab.
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/$long\"}}"
 sleep "$settle"
-for at in "521 207" "723 241" "815 275" "1017 309"; do  # the + button's x after each tab, the doc's row
+step doc-look - click 1032 97                                                  # the Aa menu, over a doc with code
+step doc-words - click 950 131                                                 # its first row: word colors on
+step doc-phrases - click 950 303                                               # stock phrases underlined
+"$sandbox" click 950 303 >/dev/null 2>&1 || true
+"$sandbox" click 950 131 >/dev/null 2>&1 || true
+sleep 1
+"$sandbox" click 1032 97 >/dev/null 2>&1 || true
+for at in "521 207" "723 241" "789 275" "789 309"; do  # the + button's x after each tab, the doc's row
   "$sandbox" click "${at% *}" 97 >/dev/null 2>&1 || true
   sleep 1
   "$sandbox" click 600 "${at#* }" >/dev/null 2>&1 || true
@@ -227,9 +271,27 @@ for at in "521 207" "723 241" "815 275" "1017 309"; do  # the + button's x after
 done
 step doc-tabs - click 1232 97
 setup tab.close
+# A press on an outline row puts that heading at the top: Part 4 in Read, then Part 6 on both sides of Split.
+setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/field-guide.md\"}}"
+sleep "$settle"
+step doc-outline - click 310 274
+"$sandbox" click 1232 97 >/dev/null 2>&1 || true
+sleep 1
+step doc-outline-split - click 310 328
+setup tab.close
+# The zoom levels: Points, then Outline, then a table at Points.
+setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/attention.md\"}}"
+sleep "$settle"
+step doc-zoom-points - click 923 97
+step doc-zoom-outline - key 4                                                  # the level's click left the keys on the text
+setup tab.close
+setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/tiers.md\"}}"
+sleep "$settle"
+step doc-zoom-table - click 923 97
+setup tab.close
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
 # A click on the added line opens a note on it; what is typed ends up in its card under the diff.
-"$sandbox" click 1140 271 >/dev/null 2>&1 || true
+pointer_or_sandbox click 1140 271 >/dev/null 2>&1 || true
 sleep 1
 "$sandbox" type "why three tries" >/dev/null 2>&1 || true
 step diff-note - key Return
@@ -319,7 +381,14 @@ step palette-category - key Return
 step palette-back - key BackSpace
 close_overlays
 for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"extra $i\"]}"; done
-step tab-overflow
+step tab-overflow                                                              # the last tab shown: a fade on the left, "N tabs"
+# CAM-2811: a tab in the middle of the overflowing row, so both ends fade.
+# Prints the space id and tab id of the tab with this name, tab-separated.
+tab_ids() { app ls 2>/dev/null | python3 -c 'import json,sys; print(next(("%s\t%s" % (s["id"], t["id"]) for s in json.load(sys.stdin)["spaces"] for t in s["tabs"] if t["name"] == sys.argv[1]), "\t"))' "$1"; }
+# Shows that tab's space (a setup, no shot); the step after selects the tab in "$tab_json".
+show_space_of() { local ids; ids=$(tab_ids "$1"); setup space.select "{\"id\":\"${ids%%$'\t'*}\"}"; tab_json="{\"id\":\"${ids#*$'\t'}\"}"; }
+show_space_of "extra tab 6"
+step tab-overflow-middle tab.select "$tab_json"
 step settings app.settings
 # FORK(browser-links): Settings > Browser, where web links from terminals open.
 step settings-browser app.settings '{"section":"browser"}'
@@ -348,8 +417,13 @@ mkdir -p "$(dirname "$transcript")"
 python3 "$fixtures/transcript.py" "$transcript"
 # A saved recap for that session, so the shot shows the pinned card (asks after 13:45 count as since).
 mkdir -p "$root/home/astrolabe/recaps"
+if [[ $is_macos == true ]]; then
+  recap_ts=$(date -u -j -f "%Y-%m-%dT%H:%M:%SZ" 2026-12-11T13:45:00Z +%s)
+else
+  recap_ts=$(date -u -d 2026-12-11T13:45:00Z +%s)
+fi
 printf '{"at":%s,"lead":"Retry is in; one review finding fixed and one question filed.","items":[{"label":"Yours","text":"the 401 question, filed"},{"label":"Found","text":"a missing backoff"}]}\n' \
-  "$(date -u -d 2026-12-11T13:45:00Z +%s)000" >"$root/home/astrolabe/recaps/$(basename "$transcript" .jsonl).json"
+  "${recap_ts}000" >"$root/home/astrolabe/recaps/$(basename "$transcript" .jsonl).json"
 setup tab.new "{\"name\":\"login fix\",\"folder\":\"$alpha\",\"argv\":[\"claude\",\"@working\",\"--transcript=$transcript\",\"login fix\"]}"
 for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $transcript.terminal ]] && break; sleep 0.5; done
 # Without the label the pane shows a note, not an error: count it here so the run fails.
@@ -444,6 +518,19 @@ step auto-sort auto-sort.preview
 # A long task name in a "needs you" toast: the name gives way with an ellipsis, never running
 # under the Review button (astrolabe-toast's quiet card, 2026-12-17).
 step toast-long-name tab.new "{\"name\":\"Studio v2 done-check\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"pi\",\"@blocked:kind=permission\",\"done check\"]}"
+
+# FORK(astrolabe-theme): the second theme pair, dark then light, on the same busy window.
+step astrolabe-dark app.theme '{"name":"astrolabe-dark"}'
+step astrolabe-dark-state - click 230 65                                          # its sidebar By state
+pointer_or_sandbox click 181 65 >/dev/null 2>&1 || true
+show_space_of "extra tab 6"
+step astrolabe-dark-tab-overflow tab.select "$tab_json"                           # CAM-2811: both fades and "N tabs" in this theme
+setup app.theme '{"name":"astrolabe-light"}'
+appearance light
+step astrolabe-light
+appearance dark
+setup app.theme '{"name":"artificer-dark"}'
+setup app.theme '{"name":"artificer-light"}'
 
 app ls >"$out/ls.json" 2>&1 || true
 # Last: on the main layout (no Asks panel) the Needs you pane lists the review items as cards.

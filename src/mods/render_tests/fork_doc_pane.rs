@@ -87,12 +87,31 @@ fn the_doc_pane_rail_folds_away(cx: &mut TestAppContext) {
     assert!(open.contains("doc-rail") && open.contains("doc-outline"), "{open}");
     let shut = doc(cx, "t2", "this.railOpen = false;");
     assert!(shut.contains("doc-rail"), "{shut}");
+    // The row's zoom levels have an Outline of their own.
+    let levels = subtree(&shut, "doc-levels").join("\n");
+    assert!(levels.contains("\"Outline\""), "{levels}");
+    let shut = shut.replace(&levels, "");
     for gone in ["doc-outline", "\"Outline\"", "\"Links in\""] {
         assert!(!shut.contains(gone), "{gone}: {shut}");
     }
     assert!(shut.contains("doc-text"), "{shut}");
     // The vault and agent line moves to the row.
     assert!(shut.contains("Vault: Work · linked from Done"), "{shut}");
+}
+
+/// A press on an outline row sends the drawn text to that heading, at every width (the narrow and
+/// medium outlines close over it).
+#[gpui::test]
+fn the_doc_pane_outline_scrolls_to_a_heading(cx: &mut TestAppContext) {
+    for layout in ["narrow", "medium", "wide"] {
+        let still = doc(cx, "t2", &format!("this.layout = '{layout}'; this.railOver = true;"));
+        assert!(subtree(&still, "doc-h-2").join("\n").contains("cursor_pointer"), "{layout}: {still}");
+        assert!(!still.contains("scroll_to_offset"), "{layout}: nothing scrolls by itself: {still}");
+        let gone = doc(cx, "t2", &format!("this.layout = '{layout}'; this.railOver = true; this.outlineOpen = true; this.goToHeading(2, cx);"));
+        assert!(gone.contains("scroll_to_offset"), "{layout}: {gone}");
+        assert!(!gone.contains(":open[Bool(true)]"), "{layout}: the outline menu stays open: {gone}");
+        assert_eq!(gone.contains("doc-outline"), layout != "medium", "{layout}: {gone}");
+    }
 }
 
 /// The + button lists the folder's docs in place of the doc; the tabs stay.
@@ -154,6 +173,48 @@ fn the_doc_pane_copy_menu_offers_three_forms(cx: &mut TestAppContext) {
         assert!(open.contains(want), "missing {want}: {open}");
     }
     assert!(open.contains(":open[Bool(true)]"), "{open}");
+}
+
+/// The Aa menu: code colors start on and reach the text; Edit has no such menu.
+#[gpui::test]
+fn the_doc_pane_aa_menu_turns_code_colors_on_and_off(cx: &mut TestAppContext) {
+    let tree = doc(cx, "t2", "this.lookOpen = true;");
+    for want in ["doc-look-pop", "doc-look-code", "\"Code colors\"", ":code_color[Str(\"keyword\")"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    assert!(subtree(&tree, "doc-look-code").join("\n").contains("\"✓\""), "{tree}");
+    assert!(tree.contains(":open[Bool(true)]"), "{tree}");
+    let off = doc(cx, "t2", "setShared('astrolabe.doc.look', { code: false });");
+    assert!(!off.contains(":code_color"), "{off}");
+    assert!(!subtree(&off, "doc-look-code").join("\n").contains("\"✓\""), "{off}");
+    let narrow = doc(cx, "t2", "this.layout = 'narrow';");
+    assert!(!narrow.contains("doc-look-pop") && subtree(&narrow, "doc-more-pop").join("\n").contains("doc-look-code"), "{narrow}");
+    let edit = doc(cx, "t2", "this.setMode('Edit', cx);");
+    assert!(!edit.contains("doc-look-pop"), "{edit}");
+}
+
+/// Word colors start off, and only the picked kinds reach the text.
+#[gpui::test]
+fn the_doc_pane_aa_menu_colors_the_kinds_picked(cx: &mut TestAppContext) {
+    let off = doc(cx, "t2", "");
+    assert!(!off.contains(":word_color"), "{off}");
+    assert!(subtree(&off, "doc-look-words").join("\n").contains("\"Off\""), "{off}");
+    let on = doc(cx, "t2", "setShared('astrolabe.doc.look', { words: true, kinds: ['verb', 'noun'] });");
+    for want in [":word_color[Str(\"noun\")", ":word_color[Str(\"verb\")"] {
+        assert!(on.contains(want), "missing {want}: {on}");
+    }
+    assert!(!on.contains(":word_color[Str(\"adverb\")"), "{on}");
+    assert!(subtree(&on, "doc-look-noun").join("\n").contains("\"✓\"") && !subtree(&on, "doc-look-adverb").join("\n").contains("\"✓\""), "{on}");
+}
+
+/// Stock phrases start plain; the menu's row underlines them.
+#[gpui::test]
+fn the_doc_pane_aa_menu_underlines_stock_phrases(cx: &mut TestAppContext) {
+    let off = doc(cx, "t2", "");
+    assert!(off.contains("\"Underline stock phrases\"") && !off.contains(":mark_phrases"), "{off}");
+    let on = doc(cx, "t2", "setShared('astrolabe.doc.look', { stock: true });");
+    assert!(on.contains(":mark_phrases[Str(\"") && !on.contains(":word_color"), "{on}");
+    assert!(subtree(&on, "doc-look-stock").join("\n").contains("\"✓\""), "{on}");
 }
 
 /// Narrow (CAM-3211): the rail folds into the outline menu, the tabs into one switcher, the view

@@ -1,10 +1,9 @@
 # FORK(browser): the everyday browser build, made here instead of on
 # Cameron's Mac. Each push to master builds the WebKit dev bundle (the same
-# `scripts/browser-dev-bundle --webkit --release` that scripts/fork/daily-update
-# runs locally), signs and notarizes it with the fork's Developer ID, attests where
-# it was built, and publishes it as the prerelease `browser-<sha>`.
-# daily-update downloads it, checks the attestation and the signature, and
-# installs it as is. FORK(app-update): each build has its own version
+# `scripts/browser-dev-bundle --webkit --release` a checkout runs), signs and
+# notarizes it with the fork's Developer ID, attests where it was built, and
+# publishes it as the prerelease `browser-<sha>`.
+# FORK(app-update): each build has its own version
 # (scripts/fork/stamp-version), and a signed build's release also holds a
 # tarball and app-latest.json for the app's built-in updater, which
 # fork-app-latest.yml points the app at once CI passed.
@@ -14,11 +13,11 @@
 #   sign     the only job on the apple-signing environment; runs no repo code
 #            but the fork's signing scripts
 #   relay    FORK(astrolabe): builds the Astrolabe relay's three programs
-#            (astrolabe/); holds no secret and no write token
-#   publish  attests and releases what sign made, with this commit's
-#            scripts/fork/daily-update (for download-only Macs) and what relay
-#            built, and attaches upstream's herdr-core macOS tarballs
-#            (sha256-checked, unattested)
+#            (astrolabe/); holds no secret and no write token. sign puts them
+#            in the app's Contents/Helpers and signs them with it, so a relay
+#            failure fails the release
+#   publish  attests and releases what sign made, and attaches upstream's
+#            herdr-core macOS tarballs (sha256-checked, unattested)
 name: fork-mac-build
 run-name: ${{ format('browser build {0}', github.sha) }}
 
@@ -37,8 +36,9 @@ env:
   RELAY_TOOLCHAIN: 1.100.1
   ZIG_VERSION: 0.16.0
   CARGO_INCREMENTAL: "0"
-  # How many browser-* prereleases to keep.
-  KEEP: 10
+  # How many browser-* prereleases to keep: about a week, so an older build
+  # is still there to go back to (scripts/fork/app-install).
+  KEEP: 100
 
 jobs:
   # Runs every build script and proc macro, so it holds no write token and no
@@ -140,14 +140,13 @@ jobs:
           retention-days: 3
 
   # FORK(astrolabe): astrolabe-relay, astrolabe-ctl and astrolabe-hook for
-  # Apple silicon, with the relay's license notices, as one tarball that
-  # daily-update installs into ~/.local/bin (the path the app and the relay
-  # trust). Like build: no secret, no write token, no cache. Not Developer ID
-  # signed (the linker signs them ad hoc): they run from ~/.local/bin, never
-  # from a download Gatekeeper checks, and daily-update trusts them through
-  # publish's attestation. A failure here does not hold the app's release:
-  # publish then releases it without the relay, and daily-update keeps the
-  # relay it has.
+  # Apple silicon, with the relay's license notices, as one tarball. Like
+  # build: no secret, no write token, no cache; the linker signs them ad hoc.
+  # sign checks the tarball's digest and shape, puts the three programs in
+  # Astrolabe.app's Contents/Helpers and signs them with the fork's
+  # Developer ID, so the app's notarization covers them. A failure here fails
+  # the release: sign needs this job. The tarball only carries them to sign:
+  # it is not released, and the app installs the copies inside it.
   relay:
     if: github.ref == 'refs/heads/master'
     concurrency:
@@ -208,6 +207,11 @@ jobs:
           fi
           bash scripts/notices.sh --check
           cargo build --release --locked -p astrolabe-relay -p astrolabe-ctl -p astrolabe-hook --bins
+          # The installer orders relays by (version, commit time) and never installs one
+          # whose time is 0 (built without git), so a release must carry its time.
+          ver=$(target/release/astrolabe-relay --version)
+          [[ $ver =~ ^astrolabe-relay\ [0-9]+\.[0-9]+\.[0-9]+\ \([0-9a-f]{12},\ [1-9][0-9]*\)$ ]] ||
+            { echo "::error::astrolabe-relay --version has no git rev or commit time: $ver"; exit 1; }
       - name: Pack
         id: pack
         run: |
@@ -221,7 +225,7 @@ jobs:
           done
           install -m 0644 THIRD-PARTY-NOTICES "$pack/THIRD-PARTY-NOTICES"
           cd "$RUNNER_TEMP/dist"
-          # No AppleDouble ._ entries for extended attributes: publish checks the list.
+          # No AppleDouble ._ entries for extended attributes: sign checks the list.
           COPYFILE_DISABLE=1 tar --no-mac-metadata -C "$RUNNER_TEMP/pack" -czf astrolabe-macos-aarch64.tar.gz astrolabe
           shasum -a 256 astrolabe-macos-aarch64.tar.gz > astrolabe-macos-aarch64.tar.gz.sha256
           cat astrolabe-macos-aarch64.tar.gz.sha256
@@ -236,11 +240,11 @@ jobs:
   # The only job that can read the Apple secrets (environment apple-signing,
   # master only). It checks out nothing but the fork's signing files, runs no
   # setup action and restores no cache; the secrets reach only the sign and
-  # notarize steps. With no certificate in the environment it signs ad hoc,
-  # unless the repo variable FORK_REQUIRE_DEVID is true, which makes a missing
-  # certificate a failure.
+  # notarize steps. FORK(astrolabe): a missing certificate is a failure
+  # (FORK_REQUIRE_DEVID), because the relay helpers it signs into the app must
+  # pass a Developer ID check (scripts/fork/verify-helpers).
   sign:
-    needs: build
+    needs: [build, relay]
     if: github.ref == 'refs/heads/master'
     concurrency:
       # One group per commit: a queued sign is never replaced by a newer one.
@@ -261,7 +265,8 @@ jobs:
     env:
       # Whether the certificate is set, as true/false; never the value.
       HAS_CERT: ${{ secrets.APPLE_CERTIFICATE_P12 != '' }}
-      REQUIRE_DEVID: ${{ vars.FORK_REQUIRE_DEVID == 'true' }}
+      # FORK(astrolabe): always true; the helpers' check needs Developer ID.
+      FORK_REQUIRE_DEVID: true
       DAILY_ID: com.artificermade.astrolabe
       TEAM: 5H883FMW6H
     steps:
@@ -273,10 +278,16 @@ jobs:
             scripts/fork/mac-sign
             scripts/fork/mac-notarize
             scripts/fork/macos-entitlements.plist
+            scripts/fork/verify-helpers
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: herdr-browser-webkit-unsigned
           path: ${{ runner.temp }}/in
+      # FORK(astrolabe): the relay's tarball, for Contents/Helpers.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: astrolabe-macos-aarch64
+          path: ${{ runner.temp }}/relay
       # The zip comes from a job that ran every build script, so check its
       # shape before anything signs it: one app, one Mach-O, no symlinks.
       - name: Unpack and check
@@ -299,9 +310,53 @@ jobs:
           done < <(find "$APP" -type f -print0)
           [[ ${#machos[@]} -eq 1 && ${machos[0]} == "$APP/Contents/MacOS/$exe" ]] ||
             { echo "::error::expected one Mach-O, Contents/MacOS/$exe; got ${#machos[@]}: ${machos[*]}"; exit 1; }
+      # FORK(astrolabe): the relay tarball also comes from a job that ran build
+      # scripts, so before anything signs it: its sha256 is the one relay
+      # reported, it holds exactly the three programs and the notices, all
+      # regular files, and each program is Mach-O. Only then do the three go
+      # into Contents/Helpers, where mac-sign signs them before the app.
+      - name: Check the relay artifact
+        env:
+          WANT: ${{ needs.relay.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          in="$RUNNER_TEMP/relay" t=astrolabe-macos-aarch64.tar.gz
+          files=$(cd "$in" && find . -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')
+          [[ $files == "./$t ./$t.sha256 " ]] || { echo "::error::expected only $t and $t.sha256, got: $files"; exit 1; }
+          (cd "$in" && shasum -a 256 -c "$t.sha256") || { echo "::error::$t does not match its .sha256"; exit 1; }
+          got=$(shasum -a 256 "$in/$t" | cut -d' ' -f1)
+          [[ -n $WANT && $got == "$WANT" ]] || { echo "::error::$t sha256 $got is not the one relay made ($WANT)"; exit 1; }
+          got=$(tar -tzf "$in/$t" | LC_ALL=C sort | tr '\n' ' ')
+          want="astrolabe/ astrolabe/THIRD-PARTY-NOTICES astrolabe/astrolabe-ctl astrolabe/astrolabe-hook astrolabe/astrolabe-relay "
+          [[ $got == "$want" ]] || { echo "::error::$t holds: $got"; exit 1; }
+          kinds=$(tar -tvzf "$in/$t" | cut -c1 | LC_ALL=C sort -u | tr -d '\n')
+          [[ $kinds == "-d" ]] || { echo "::error::$t holds entries that are not plain files or its folder ($kinds)"; exit 1; }
+          x="$RUNNER_TEMP/relay-x"
+          mkdir "$x"
+          tar -xzf "$in/$t" -C "$x"
+          links=$(find "$x" -type l)
+          [[ -z $links ]] || { echo "::error::$t unpacked symlinks: $links"; exit 1; }
+          for b in astrolabe-relay astrolabe-ctl astrolabe-hook; do
+            f="$x/astrolabe/$b"
+            [[ -f $f && ! -L $f && $(file -b "$f") == Mach-O* ]] || { echo "::error::$b in $t is not a regular Mach-O file"; exit 1; }
+          done
+          helpers="$APP/Contents/Helpers"
+          [[ ! -e $helpers ]] || { echo "::error::the app already has Contents/Helpers"; exit 1; }
+          mkdir "$helpers"
+          for b in astrolabe-relay astrolabe-ctl astrolabe-hook; do
+            install -m 0755 "$x/astrolabe/$b" "$helpers/$b"
+          done
+          ls -l "$helpers"
+      # FORK(astrolabe): the license notices of what the three programs link
+      # ship inside the app with them.
+      - name: Add the relay's license notices
+        run: |
+          set -euo pipefail
+          mkdir -p "$APP/Contents/Resources"
+          install -m 0644 "$RUNNER_TEMP/relay-x/astrolabe/THIRD-PARTY-NOTICES" "$APP/Contents/Resources/astrolabe-THIRD-PARTY-NOTICES"
       # Info.plist is sealed by the signature, so Astrolabe's identity (bundle
       # id com.artificermade.astrolabe, name Astrolabe) goes in before signing;
-      # daily-update then installs it unchanged as ~/Applications/Astrolabe.app.
+      # it then installs unchanged as ~/Applications/Astrolabe.app.
       # The executable keeps upstream's name, Contents/MacOS/Herdr: the in-app
       # updater (src/update.rs) looks for it there.
       - name: Set the everyday Astrolabe identity
@@ -321,7 +376,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ $HAS_CERT != true ]]; then
-            if [[ $REQUIRE_DEVID == true ]]; then
+            if [[ $FORK_REQUIRE_DEVID == true ]]; then
               echo "::error::FORK_REQUIRE_DEVID is true but the apple-signing environment has no APPLE_CERTIFICATE_P12"
               exit 1
             fi
@@ -330,6 +385,11 @@ jobs:
           fi
           "$GITHUB_WORKSPACE/scripts/fork/mac-sign" "$APP"
           echo "signed=$HAS_CERT" >> "$GITHUB_OUTPUT"
+      # FORK(astrolabe): each helper is Developer ID signed by the fork's team
+      # with its own identifier, hardened runtime and no entitlements; any
+      # miss fails the job before anything goes to Apple.
+      - name: Check the helpers
+        run: '"$GITHUB_WORKSPACE/scripts/fork/verify-helpers" "$APP/Contents/Helpers"'
       - name: Notarize and staple
         if: env.HAS_CERT == 'true'
         env:
@@ -391,11 +451,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Attests and publishes what sign made, plus this commit's
-  # scripts/fork/daily-update as a file; runs none of the repo's code.
+  # Attests and publishes what sign made. The only repo code it runs is this
+  # commit's scripts/fork/release-notes.
   publish:
     needs: [build, sign, relay]
-    # Runs when sign passed, whatever relay did (see relay).
+    # Runs when sign passed (sign needs relay, so relay passed too).
     if: ${{ !cancelled() && needs.sign.result == 'success' }}
     concurrency:
       group: fork-mac-build-publish-${{ github.ref }}
@@ -429,9 +489,6 @@ jobs:
           sha256sum -c herdr-browser-webkit.tar.gz.sha256
           got=$(sha256sum herdr-browser-webkit.tar.gz | cut -d' ' -f1)
           [[ -n $WANT_TAR && $got == "$WANT_TAR" ]] || { echo "::error::tar.gz sha256 $got is not the one sign made ($WANT_TAR)"; exit 1; }
-      # The updater script, for a Mac with no checkout (daily-update
-      # --download-only stages it; a person adopts it). Taken from this commit
-      # only, never from build or sign, and never run here. Also
       # release-notes, which Publish runs: this commit's master copy, the
       # same trust as this workflow file.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -441,19 +498,8 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            scripts/fork/daily-update
             scripts/fork/release-notes
             /Cargo.toml
-      - name: Add the updater script
-        run: |
-          set -euo pipefail
-          f=src/scripts/fork/daily-update
-          # Byte for byte the blob at this commit: no filter or line-ending change.
-          want=$(git -C src rev-parse "$GITHUB_SHA:scripts/fork/daily-update")
-          got=$(git -C src hash-object --no-filters "scripts/fork/daily-update")
-          [[ $got == "$want" ]] || { echo "::error::$f is blob $got, not $GITHUB_SHA's $want"; exit 1; }
-          cp "$f" dist/daily-update
-          sha256sum dist/daily-update
       # Upstream's herdr-core for macOS, from releases.herdr.dev, so a Mac on a
       # network that cuts off downloads from that host can take it from this
       # release and install it with `hc update --from` (docs/browser-dev.md §
@@ -484,58 +530,16 @@ jobs:
           # Into dist only once both are complete and checked.
           mv core/herdr-core-macos-* dist/
           echo "CORE_VERSION=$version" >> "$GITHUB_ENV"
-      # FORK(astrolabe): the relay tarball, when relay passed. Its digest is
-      # the one relay reported, and its shape is checked here as well as on
-      # install: three programs and the notices in one astrolabe/ folder, all
-      # regular files. Either step failing leaves the relay out of this
-      # release (RELAY_TARBALL unset), never the app.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.relay.result == 'success'
-        continue-on-error: true
-        with:
-          name: astrolabe-macos-aarch64
-          path: relay
-      - name: Add the relay
-        if: needs.relay.result == 'success'
-        continue-on-error: true
-        env:
-          WANT: ${{ needs.relay.outputs.sha256 }}
-        run: |
-          set -euo pipefail
-          t=astrolabe-macos-aarch64.tar.gz
-          (cd relay && sha256sum -c "$t.sha256")
-          got=$(sha256sum "relay/$t" | cut -d' ' -f1)
-          [[ -n $WANT && $got == "$WANT" ]] || { echo "::error::$t sha256 $got is not the one relay made ($WANT)"; exit 1; }
-          got=$(tar -tzf "relay/$t" | LC_ALL=C sort | tr '\n' ' ')
-          want="astrolabe/ astrolabe/THIRD-PARTY-NOTICES astrolabe/astrolabe-ctl astrolabe/astrolabe-hook astrolabe/astrolabe-relay "
-          [[ $got == "$want" ]] || { echo "::error::$t holds: $got"; exit 1; }
-          kinds=$(tar -tvzf "relay/$t" | cut -c1 | LC_ALL=C sort -u | tr -d '\n')
-          [[ $kinds == "-d" ]] || { echo "::error::$t holds entries that are not plain files or its folder ($kinds)"; exit 1; }
-          mv "relay/$t" "relay/$t.sha256" dist/
-          echo "RELAY_TARBALL=1" >> "$GITHUB_ENV"
       - name: Attest where it was built
         uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
         with:
           subject-path: |
             dist/herdr-browser-webkit.zip
             dist/herdr-browser-webkit.tar.gz
-            dist/daily-update
-      # Its own attestation, so the one above never depends on relay;
-      # daily-update looks attestations up by the file's digest either way.
-      # It too may fail without holding the app: Publish then leaves the
-      # tarball out (daily-update refuses an unattested one anyway).
-      - name: Attest where the relay was built
-        id: relay-attest
-        if: env.RELAY_TARBALL == '1'
-        continue-on-error: true
-        uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
-        with:
-          subject-path: dist/astrolabe-macos-aarch64.tar.gz
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           SIGNED: ${{ needs.sign.outputs.signed }}
-          RELAY_ATTESTED: ${{ steps.relay-attest.outcome }}
           VERSION: ${{ needs.build.outputs.version }}
           TAR_SHA: ${{ needs.sign.outputs.tar_sha256 }}
         run: |
@@ -548,18 +552,12 @@ jobs:
           want="$base-fork-$(printf %06d "$GITHUB_RUN_NUMBER")"
           [[ $VERSION == "$want" ]] || { echo "::error::build reported version '$VERSION', not $want"; exit 1; }
           if [ "$SIGNED" = true ]; then
-            notes="Astrolabe WebKit build of $GITHUB_SHA, for scripts/fork/daily-update. Developer ID signed, notarized and stapled, bundle id com.artificermade.astrolabe; daily-update installs it as ~/Applications/Astrolabe.app."
+            notes="Astrolabe WebKit build of $GITHUB_SHA. Developer ID signed, notarized and stapled, bundle id com.artificermade.astrolabe; it installs as ~/Applications/Astrolabe.app."
           else
-            notes="The WebKit browser build of $GITHUB_SHA, for scripts/fork/daily-update. Ad hoc signed; daily-update re-signs it on install."
+            notes="The WebKit browser build of $GITHUB_SHA. Ad hoc signed."
           fi
           files=(dist/herdr-browser-webkit.zip dist/herdr-browser-webkit.zip.sha256
-            dist/herdr-browser-webkit.tar.gz dist/herdr-browser-webkit.tar.gz.sha256 dist/daily-update)
-          if [ -n "${RELAY_TARBALL:-}" ] && [ "$RELAY_ATTESTED" = success ]; then
-            files+=(dist/astrolabe-macos-aarch64.tar.gz dist/astrolabe-macos-aarch64.tar.gz.sha256)
-            notes="$notes astrolabe-macos-aarch64.tar.gz: the Astrolabe relay (astrolabe-relay, astrolabe-ctl, astrolabe-hook) built from this commit, attested; daily-update installs it into ~/.local/bin."
-          else
-            echo "::warning::no relay files: the relay job, its checks or its attestation did not pass"
-          fi
+            dist/herdr-browser-webkit.tar.gz dist/herdr-browser-webkit.tar.gz.sha256)
           # FORK(app-update): the manifest the app's updater reads, in
           # upstream's latest.json shape. Only a Developer ID build gets one;
           # fork-app-latest.yml copies it to app-latest once CI passed.

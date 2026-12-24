@@ -34,6 +34,7 @@ use crate::{
     theme::ActiveTheme as _,
 };
 
+use super::fork_ink; // FORK(word-colors)
 use super::{
     SelectionFormat, TextViewStyle,
     utils::{data_url_image, list_item_prefix, ordered_list_ordinal},
@@ -3097,6 +3098,7 @@ impl Paragraph {
             if text.is_empty() && self.leaf_key().is_none() {
                 return div().into_any_element();
             }
+            let highlights = fork_ink::inked(highlights, &text); // FORK(word-colors)
             let highlights = fade_highlights(highlights, &slice_fades(fades, 0, text.len()));
             let backgrounds = slice_backgrounds(backgrounds, 0, text.len());
             let reveal = node_cx.reveal_at(fade_key, 0, text.len());
@@ -3138,7 +3140,7 @@ impl Paragraph {
                             inline_node.state.clone(),
                             links.clone(),
                             fade_highlights(
-                                highlights.clone(),
+                                fork_ink::inked(highlights.clone(), &text), // FORK(word-colors)
                                 &slice_fades(fades, consumed, consumed + text.len()),
                             ),
                             node_cx.link_click_handler.clone(),
@@ -3196,6 +3198,7 @@ impl Paragraph {
         // Add the last text node
         if text.len() > 0 {
             let text_end = consumed + text.len();
+            let highlights = fork_ink::inked(highlights, &text); // FORK(word-colors)
             let highlights = fade_highlights(highlights, &slice_fades(fades, consumed, text_end));
             if let Ok(mut state) = self.state.lock() {
                 state.set_text(text.into());
@@ -3309,7 +3312,7 @@ impl Paragraph {
                     text: flow_text.text.clone(),
                     links: flow_text.links.clone(),
                     highlights: fade_highlights(
-                        flow_text.highlights.clone(),
+                        fork_ink::inked(flow_text.highlights.clone(), &flow_text.text), // FORK(word-colors)
                         &slice_fades(fades, consumed, text_end),
                     ),
                     backgrounds: slice_backgrounds(backgrounds, consumed, text_end),
@@ -4470,7 +4473,8 @@ impl BlockNode {
                         .span
                         .map(|span| TextLeafKey::table_cell(span.start, cell_ordinal));
                     cell_ordinal += 1;
-                    cell.children.render(fade_key, node_cx, window, cx)
+                    // FORK(word-colors): the header row keeps its own look.
+                    fork_ink::without_ink(row_ix == 0, || cell.children.render(fade_key, node_cx, window, cx))
                 });
 
                 let grow = SLACK_GROW * column.max / total_w;
@@ -4638,12 +4642,13 @@ impl BlockNode {
                         this.text_color(node_cx.style.muted_foreground())
                     })
                     .refine_style(&refinement)
-                    .child(children.render(
+                    // FORK(word-colors): a heading keeps its own look.
+                    .child(fork_ink::without_ink(true, || children.render(
                         span.map(|span| TextLeafKey::block(span.start)),
                         node_cx,
                         window,
                         cx,
-                    ))
+                    )))
                     .into_any_element()
             }
             BlockNode::Blockquote { children, .. } => gapped(

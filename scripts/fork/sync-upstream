@@ -17,9 +17,13 @@
 # new, and it removes sync worktrees and branches that are already merged into
 # the fork (clean, no merge in progress, nothing the fork lacks).
 #
-# Usage: scripts/fork/sync-upstream
+# Usage: REVIEWED_UPSTREAM=<40-hex commit> scripts/fork/sync-upstream
 # Env:   ORIGIN_REMOTE, FORK_REMOTE (override the remote found by URL),
 #        BASE_BRANCH (default master, the fork branch to sync)
+#        REVIEWED_UPSTREAM (required when there is something to merge): the
+#        upstream commit that was reviewed; no other one is merged.
+#        This script fetches again and then runs code from the merged tree
+#        (scripts/notices.ts), so a commit pushed after the review must stop it.
 # Exit:  0 merged or already current; 1 conflicts (or conflict markers) remain:
 #        resolve, re-run; 2 any other failure (setup, a git or regeneration step).
 set -Eeuo pipefail
@@ -157,6 +161,24 @@ if [[ -z "$resume_dir" ]] && git merge-base --is-ancestor "$ORIGIN_REMOTE/master
   exit 0
 fi
 
+# The commit this run merges, looked up once: the check and the merge use the same one.
+to_merge=$(git rev-parse "$ORIGIN_REMOTE/master")
+reviewed=${REVIEWED_UPSTREAM:-}
+if ! [[ "$reviewed" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "error: set REVIEWED_UPSTREAM to the full 40-character upstream commit you reviewed (it is '$reviewed'); this script runs code from what it merges" >&2
+  exit 2
+fi
+if [[ -n "$resume_dir" ]]; then
+  resuming=$(git -C "$resume_dir" rev-parse MERGE_HEAD)
+  if [[ "$resuming" != "$reviewed" ]]; then
+    echo "error: an unfinished sync in $resume_dir is merging $resuming, not the reviewed $reviewed; finish it with REVIEWED_UPSTREAM=$resuming if that one was reviewed, or drop it with: git -C $resume_dir merge --abort" >&2
+    exit 2
+  fi
+elif [[ "$to_merge" != "$reviewed" ]]; then
+  echo "error: upstream moved to $to_merge, not the reviewed $reviewed; review the new commits, then run this again with the new one" >&2
+  exit 2
+fi
+
 # Pattern matches, not `command grep`: bash 3.2 (macOS /bin/bash) fires the ERR
 # trap when a command run through the `command` builtin fails, even inside an
 # `if` or before `|| true`.
@@ -188,8 +210,8 @@ if "$merge_in_progress"; then
   echo "==> resuming the in-progress merge"
   merge_rc=1
 else
-  echo "==> merging $ORIGIN_REMOTE/master ($(git rev-list --count "HEAD..$ORIGIN_REMOTE/master") commits)"
-  git merge "$ORIGIN_REMOTE/master" --no-commit --no-ff || merge_rc=$?
+  echo "==> merging $ORIGIN_REMOTE/master ($(git rev-list --count "HEAD..$to_merge") commits)"
+  git merge "$to_merge" --no-commit --no-ff || merge_rc=$?
 fi
 
 if [[ ! -f "$(git rev-parse --git-dir)/MERGE_HEAD" ]]; then
