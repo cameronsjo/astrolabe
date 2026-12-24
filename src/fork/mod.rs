@@ -4,6 +4,7 @@
 
 pub mod a11y;
 pub mod app_home;
+pub mod app_notify;
 pub mod approval;
 pub mod arrange;
 pub mod astrolabe;
@@ -24,6 +25,7 @@ pub mod crash;
 pub mod frame_names;
 pub mod guard;
 pub mod keys_fill;
+pub mod look; // FORK(astrolabe-chat)
 pub mod mermaid;
 pub mod mod_pane_title; // FORK(mod-pane-title): manifest title fallback & per-copy setPaneTitle
 pub mod mod_threads; // FORK(test-threads)
@@ -42,6 +44,9 @@ pub mod spaces;
 pub mod spend; // FORK(spend)
 pub mod terminal_perf; // FORK(terminal-perf): VT/renderer benchmark & fast paths
 pub mod test_pointer; // FORK(test-pointer)
+pub mod text_look; // FORK(text-look)
 pub mod tokens;
+#[cfg(test)]
+mod ui_fonts; // FORK(ui-fonts)
 pub mod untrusted;
 pub mod update;

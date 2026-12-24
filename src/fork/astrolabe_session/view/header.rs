@@ -37,12 +37,17 @@ impl SessionView {
                 .child(label)
         };
 
+        let look = self.look;
+        // The run's numbers move beside the composer's own words, and the plan takes their place.
+        let steps = look.and_then(|look| self.render_header_steps(look));
+        let measure = self.header_measure(cx);
         div()
             .flex()
             .flex_row()
             .items_center()
             .w_full()
-            .h(px(40.))
+            .h(px(if look.is_some() { 46. } else { 40. }))
+            .when(look.is_some(), |d| d.relative().border_b_1().border_color(border).child(measure))
             .px(px(12.))
             .gap(px(10.))
             .flex_none()
@@ -52,7 +57,7 @@ impl SessionView {
                     .flex_row()
                     .flex_none()
                     .rounded(tokens::radius::CONTROL)
-                    .bg(hover)
+                    .when(look.is_none(), |d| d.bg(hover))
                     .p(px(2.))
                     .gap(px(2.))
                     .child(tab_btn(SessionTab::Chat, "Chat".into(), cx))
@@ -66,7 +71,8 @@ impl SessionView {
                     .truncate()
                     .text_size(tokens::text::META)
                     .text_color(dim)
-                    .child(SharedString::from(metrics_text)),
+                    .when(look.is_none(), |d| d.child(SharedString::from(metrics_text)))
+                    .when_some(steps, |d, steps| d.child(steps.w_full().justify_end())),
             )
             .child(
                 div()
@@ -93,7 +99,7 @@ impl SessionView {
 }
 
 /// Header numbers in words: "41% context · $1.24".
-fn header_metrics(context_pct: Option<f32>, cost_usd: Option<f64>) -> String {
+pub(super) fn header_metrics(context_pct: Option<f32>, cost_usd: Option<f64>) -> String {
     let mut parts = Vec::new();
     if let Some(pct) = context_pct {
         parts.push(format!("{pct:.0}% context"));

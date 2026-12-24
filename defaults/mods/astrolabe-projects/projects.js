@@ -49,7 +49,7 @@ const INVISIBLE = /[\u{0}-\u{1f}\u{7f}-\u{9f}\u{ad}\u{34f}\u{61c}\u{115f}\u{1160
 
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const quoted = (v) => JSON.stringify(String(v)).slice(0, 60);
+const quoted = (v) => Array.from(JSON.stringify(String(v))).slice(0, 60).join(""); // never half an emoji
 
 // UTF-8 bytes in `text`, counting no further than `max + 1`.
 export function bytes(text, max) {

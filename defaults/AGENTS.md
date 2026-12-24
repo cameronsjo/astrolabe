@@ -505,6 +505,7 @@ layout's look and a block can differ:
   writing hex when a layout should work light and dark. `terminal_bold`
   (`#rrggbb`) draws bold text that has no color of its own in that color, like
   Ghostty's `bold-color` set to a color (bold palette colors stay as they are); unset, bold keeps the terminal foreground <!-- FORK(bold-color) -->.
+  `focus_outline` is the line around the focused pane on the `astrolabe` layout; unset, it is `accent`, or `ring` in a theme that names `needs` <!-- FORK(astrolabe-parts) -->.
 - `themes/<name>.json`: `{ "background", "foreground", "selection",
   "cursor"?, "ansi": [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
   colors are derived from these, `colors` overrides them. Herdr ships
@@ -1097,7 +1098,9 @@ What's about the user, never a look:
   Rare spotlight releases open What’s new after restart, once; otherwise a
   quiet Updated pill lasts for that launch. A layout whose `update_line` switch is on (astrolabe)
   says "Updated to" at the foot of its sidebar instead (shared `fork.updated`, `{version}`, set once a
-  launch and cleared by its What's new); the Restart pill stays. <!-- FORK(update-line) --> A build from source never updates.
+  launch and cleared by its What's new), and "<version> is ready · Quit to update" there in place of the
+  Restart pill while a downloaded update waits (shared `fork.update_ready`; Quit to update runs `app.update`).
+  Its foot's Settings tooltip names the running build (shared `fork.build`, `{version, sha, latest}`). <!-- FORK(update-line) --> A build from source never updates.
   Curated notes come from the bundled root `CHANGELOG.md`; remote notes and
   media are optional. `update-notes.json` records the last successful app
   version and presented spotlights; `update-notes-cache.md` caches remote
@@ -1687,7 +1690,8 @@ text in that view gives you. When `s.range` is present, use
 `.highlight_range(start, end, color)` paints behind the text rendered from any
 Markdown source range, including offsets found with `markdown.indexOf(query)`.
 On a `.scrollable(true)` view, `.scroll_to_offset(offset, align, request)`
-scrolls to a UTF-16 source offset (`"nearest"`, `"top"` or `"center"`; once per
+scrolls to a UTF-16 source offset (`"nearest"`, `"top"`, `"center"`, or `"hold"`
+with a changed text, to keep the reader's place: the block goes where the top one was; once per
 distinct call, so pass a new `request` number to repeat a jump; an offset past
 the end waits for the text to grow; on a view that does not scroll it waits
 unspent), and
@@ -1700,6 +1704,16 @@ colors; the names are `EditorState`'s `syntax` names (`keyword`, `string`,
 `adverb`, `conjunction`), colors those words in English running text. <!-- FORK(word-colors) -->
 `.mark_phrases(phrases, color)`, phrases one a line, draws a wavy line under
 each in running text. <!-- FORK(phrase-marks) -->
+The body, headings, lists and tables follow the `text_size`, `font_family` and
+`line_height` of the element around the view. `.text_part(part, property, value)`
+sets the rest: `code` `size`; `paragraph` `gap` (rems); `heading` `color`;
+`heading1` to `heading6` `size` and `line` (a line under it); `table` `lines` (row
+lines only, this color under the header); `list` `color`; `quote` `fill` and
+`bar`. <!-- FORK(textview-style) -->
+`.page_track(line, ring, ground, face, link?, size?)` on a `.scrollable(true)` view draws a line
+down its left: a ring at each level 1 heading, a tick at each level 2 one, titles in
+the font `face`, code on `ground`, tables with only thin rules, links and ticks in `link`,
+headings in step with a body of `size` px (13). <!-- FORK(page-track) -->
 When `s.position` is present, place a popup with
 `openOverlay({ mod: "selection-actions", kind: "popup", at: s.position })`.
 `EditorState.new({
@@ -1811,7 +1825,7 @@ All of it is in `herdr.d.ts`. In short:
   clears it.
 - No mod API approves or denies an Astrolabe approval. `astrolabe-needs-you` draws `approvalCard(id)` from `herdr-native`, a read-only summary with Review and Deny; Approve exists only in the review window Herdr draws above every mod. <!-- FORK(astrolabe) -->
 - The astrolabe layout's sidebar is one tree, drawn by `astrolabe-agents`: each space is a project row (click shows it, right click opens `sheet-side`'s space menu), each tab a group row (click shows the tab; a one-agent tab is that agent's row), each agent a row with its harness mark, name and one status (click focuses its pane). Each project opens and folds on its own by its chevron (kept across restarts); a click on a folded project opens and shows it, and never folds another. A folded project keeps a row for each blocked, crashed or pinned agent in it, and its own row says what it hides: a "!" when an agent needs you, how many are working, its total, and a green dot when one has finished. A project's tabs sort with a pinned agent's tab first (its row shows a pin), then as the Agents view's sections do: Needs you, Done, Working, Idle, newest change first, empty tabs last; projects keep their order. A working agent spins. A header over the tree counts the agents and switches the view: Projects (the tree) or State (headed groups with a count: Pinned, Needs you, Working, Idle, which has finished agents first, Frozen: idle agents whose prompt cache ran out, the snowflake on a row, and Idle over 8 h: those that last changed longer ago than that (the shown tab and a finish nobody has looked at stay in Idle); each tab goes under its most urgent agent's group, and each project is named once per group, except in Pinned, when two or more hold agents; a click on a heading folds its group, and Frozen and Idle over 8 h start folded; the view and the folds are kept). The tree sets the order `agent.next` / `agent.prev` walk, keeps `space.colors`, lists helpers whose parent session is gone or loops under a "Helpers with no parent" header (blocked ones always; a click on the header shows the rest; not on the narrow rail), and ends with Elsewhere (agents outside Herdr) and a Parked row that opens the `parked` list. Spaces come in `spaces()` order, which `astrolabe-projects` keeps in the projects file's order; to move a space, list it there. <!-- FORK(astrolabe) -->
-- The astrolabe layout's Doc pane is `astrolabe-doc`: `pane.split {direction, pane, mod: "astrolabe-doc", props: {file?, agent?, folder?, on?}}` shows a markdown file (`file` absolute) tied to agent terminal `agent`, with an outline, the notes linking in, Read, Edit and Split, and a comment box that sends a selection and a note to that agent with `hc send`, only while the agent is idle or done. Without `file` it lists `folder`'s markdown files. On that layout a Cmd-click on a local markdown path in a terminal opens one beside it. Docs open in tabs; the agent's Claude Code session journal (found through its `transcript_path` label) is the first tab; a tab's right-click menu has Open beside; the row's Copy menu copies markdown, formatted text (macOS) or HTML. Needs you opens a review item with `review_dir` and `review_id` too: the pane then shows a strip with the item's state, collects notes, and answers with Approve or Send feedback (`docs/fork/review-items.md`). <!-- FORK(astrolabe-doc) -->
+- The astrolabe layout's Doc pane is `astrolabe-doc`: `pane.split {direction, pane, mod: "astrolabe-doc", props: {file?, agent?, folder?, on?}}` shows a markdown file (`file` absolute) tied to agent terminal `agent`, with an outline, the notes linking in, Read, Edit and Split, and a comment box that sends a selection and a note to that agent with `hc send`, only while the agent is idle or done. Without `file` it lists `folder`'s markdown files. On that layout a Cmd-click on a local markdown path in a terminal opens one beside it. Docs open in tabs; the agent's Claude Code session journal (found through its `transcript_path` label) is the first tab; a tab's right-click menu has Open beside; the row's Copy menu copies markdown, formatted text (macOS) or HTML. The row's Full, Brief, Points and Outline draw less of the doc in Read, in its own sentences (keys `1` to `4` with the text focused, or a pinch); `+2` opens a cut paragraph, and Claude's picks (a press sends the doc to `claude -p`) keeps the sentences Claude chose. The Aa menu sets the text size, a style (Standard, Compact, Book, Strong, or your own in Customize) and the colors, one choice for every Doc pane, and for agent messages in chat unless Use in chat too is off; the zoom keys change that size while a Doc pane has the keyboard. A doc whose file changed since it was last read tints the new words and shows a strip with Show changes and Mark read; only Mark read clears it, and another open tab whose doc changed has a dot. The text last read of each doc is kept in `<app home>/astrolabe/docs-read.json`. Needs you opens a review item with `review_dir` and `review_id` too: the pane then shows a strip with the item's state, collects notes, and answers with Approve or Send feedback (`docs/fork/review-items.md`). <!-- FORK(astrolabe-doc) -->
 - The astrolabe tab row's Queue toggle opens `astrolabe-queue`, the tracker's tasks for the tab's project. It holds no tracker key: it runs the commands named in `<app home>/astrolabe/queue.json` (`{"tracker": "Linear", "list": ["queue-linear", "list", "{project}"], "start": ["queue-linear", "start", "{id}"]}`), and `list` prints `{"tasks": [{"id", "title", "state": "ready" | "in_progress" | "in_review", "needs_spec"?, "pr"?: {"number", "url"}}]}`. A Ready row's Claude, Pi or Codex opens a tab named "<id> <title>" in the project folder with the task as its first message, then runs `start`. <!-- FORK(astrolabe-queue) -->
 - The astrolabe tab row's Timeline toggle opens `astrolabe-timeline` beside the tab's agent (`pane.split {direction, pane, mod: "astrolabe-timeline", props: {agent}}`): what that Claude Code session was asked, live, one row per message (another session's in a hollow dot), the PRs and issues each created, and compactions. Herdr reads the transcript (`sessionTimeline(path, offset)` from `herdr-native`); the mod finds it through the agent terminal's `transcript_path` label, which the person's Claude Code status line sets: `hc label "$HC_TERMINAL_ID" transcript_path="$(jq -r .transcript_path)"`. Without the label the pane says how to set it. Recap runs a command on a throwaway copy of the session (default `claude -p --resume <transcript> --fork-session --no-session-persistence --tools "" --strict-mcp-config --disallowedTools "mcp__*" -- <prompt>`: a throwaway copy with no tools, so it can only answer; a command of your own should keep those flags; set it in `<app home>/astrolabe/timeline.json` as `{"recap": [argv...]}` with `{transcript}` and `{session}`), saves the answer in `<app home>/astrolabe/recaps/<session>.md` and `.json`, and pins its first line and bullets over the list with how many asks came after it (`sessionTimeline(...).since(atMs).child(body)`). It uses the model; nothing runs until it is clicked. <!-- FORK(session-timeline) -->
 - System notifications: `systemNotify({ tag, title, body })` posts a native notification
@@ -1824,6 +1838,17 @@ All of it is in `herdr.d.ts`. In short:
   Check `window().active` if a mod's notification should only show while the person is away.
   On macOS, run Herdr from an app bundle and use Send a test notification in Settings > Alerts
   (`app.test_notification`) to request permission the first time.
+<!-- FORK(app-notify): the shell's way in; see docs/fork/CHANGES.md. -->
+- System notifications from a shell: `herdr-app do app.notify --title <t> --body <b> [--tag <id>] [--terminal <id>]`
+  posts one as Herdr (`app.notify {title, body, tag?, terminal?}`). A later one with the same `tag` (1 to 64 letters,
+  digits, `-` or `_`) replaces it, and `app.withdraw_notification {tag}` takes it down. A click shows `terminal`'s tab
+  (an id from `herdr-app ls`), or just brings Herdr forward; after Herdr restarts, older ones only bring it forward.
+  On Linux and Windows, replacing and taking down reach only notifications posted since Herdr started.
+  The reply is `{"ok":true}` once it is handed to the system, with `"superseded":true` when it was never shown
+  because a newer one with its tag, or a withdrawal, came while it waited for macOS's answer. On macOS an error that starts with `notifications_denied`,
+  `notifications_not_asked` (run `app.test_notification` with the person there), `notifications_unavailable` (no app
+  bundle) or `notifications_unknown` means nothing was posted: use another way. Linux and Windows have no permission
+  to check, so `ok` there does not prove it was shown. In a mod, use `systemNotify`.
 - `notify({ ..., action: { name, args } })` runs the command when clicked. System
   notification actions for `notify()` are available in the session that posted them.
 - This copy: `props()`, `shared(key)` / `setShared(key, value)` (every mod

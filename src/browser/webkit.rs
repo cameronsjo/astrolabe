@@ -29,6 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr::NonNull;
+use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -1108,6 +1109,20 @@ fn run(id: &str, generation: u64, web: &WKWebView, pid: i64, step: Step, params:
         Step::World(op) => in_world(web, op, params, move |r| done(same_document(r))),
         Step::AxTree => in_world(web, "getFullAXTree", params, move |r| done(same_document(r).and_then(|raw| translate::ax_tree(&raw)))),
         Step::PageEval => page_eval(web, params, move |r| done(same_document(r))),
+        Step::FrameTree(main) => ask_frames(web, "frames", move |r| done(Ok(translate::frame_tree(main, same_document(r).ok().as_ref())))),
+        Step::Contexts => {
+            let owned = id.to_owned();
+            ask_frames(web, "contexts", move |r| {
+                let r = same_document(r).ok();
+                let page = STATE.with_borrow(|s| s.pages.get(&owned).filter(|p| p.generation == generation).map(|p| (p.page.url.clone(), p.loader)));
+                if let Some((url, loader)) = page {
+                    for e in translate::contexts(&url, loader, r.as_ref()) {
+                        emit(&owned, &e);
+                    }
+                }
+                done(Ok(json!({})));
+            });
+        }
         Step::Navigate(url) => {
             let Some(r) = request(&url).filter(|_| agent::allowed_url(&url)) else {
                 return done(Err(format!("only http, https and about:blank pages open, not {}", agent::loggable(&url))));
@@ -1268,20 +1283,20 @@ fn markdown_world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
     world
 }
 
-/// The isolated world's call of `__cdp[op](params, got)`. When `include_runtime` is false
+/// The isolated world's call of `__cdp[op](params, got)`. `code` (an
+/// agent's, for "evaluate" and "callFunctionOn") runs first, in its context's
+/// window (`translate::spliced_in`). When `include_runtime` is false
 /// (the fast path: `WKUserScript` already installed `__cdp` at document start), it omits the
 /// 13 KB runtime and returns `{ __missing_cdp: true }` if a pre-navigation document lacks it.
-fn world_body(op: &str, params: &Value, pre: Option<&str>, include_runtime: bool) -> String {
-    let (pre, got) = pre.map_or(("", "undefined"), |p| (p, translate::GOT));
-    if include_runtime {
-        format!(
-            "{pre}const __herdr_p = {params};\nif (!globalThis.__cdp) {{\n{RUNTIME}\n}}\ntry {{ return JSON.stringify(await globalThis.__cdp[{op:?}](__herdr_p, {got})); }} catch (e) {{ return JSON.stringify({{ __error: String(e && e.message || e) }}); }}"
-        )
-    } else {
-        format!(
-            "{pre}const __herdr_p = {params};\nif (!globalThis.__cdp) return '{{\"__missing_cdp\":true}}';\ntry {{ return JSON.stringify(await globalThis.__cdp[{op:?}](__herdr_p, {got})); }} catch (e) {{ return JSON.stringify({{ __error: String(e && e.message || e) }}); }}"
-        )
-    }
+fn world_body(op: &str, params: &Value, code: Option<&str>, include_runtime: bool) -> String {
+    let runtime = if include_runtime { format!("{{\n{RUNTIME}\n}}") } else { "return '{\"__missing_cdp\":true}';".to_owned() };
+    let (pre, got) = match code {
+        Some(code) => (format!("const {} = globalThis.__cdp.scope(__herdr_p);\n{}", translate::SCOPE, translate::spliced_in(code)), translate::GOT),
+        None => (String::new(), "undefined"),
+    };
+    format!(
+        "const __herdr_p = {params};\nif (!globalThis.__cdp) {runtime}\ntry {{ {pre}return JSON.stringify(await globalThis.__cdp[{op:?}](__herdr_p, {got})); }} catch (e) {{ return JSON.stringify({{ __error: String(e && e.message || e) }}); }}"
+    )
 }
 
 /// What the helper answered: its result, or the error it reported.
@@ -1314,6 +1329,27 @@ fn in_world(web: &WKWebView, op: &'static str, params: &Value, done: impl FnOnce
     });
 }
 
+/// How long the page has to name its frames (`ask_frames`).
+const FRAMES_WAIT: Duration = Duration::from_secs(1);
+
+/// `op` ("frames" or "contexts") in the isolated world, or an error after
+/// `FRAMES_WAIT`: an agent asks for these as it attaches, and a page whose
+/// script never yields must not keep it from attaching and navigating away.
+fn ask_frames(web: &WKWebView, op: &'static str, done: impl FnOnce(Result<Value, String>) + 'static) {
+    let done = Rc::new(Cell::new(Some(done)));
+    let late = done.clone();
+    in_world(web, op, &json!({}), move |r| {
+        if let Some(done) = done.take() {
+            done(r);
+        }
+    });
+    after(FRAMES_WAIT, move || {
+        if let Some(done) = late.take() {
+            done(Err("the page is busy".into()));
+        }
+    });
+}
+
 /// The agent's code in `params[key]`.
 fn agent_code(params: &Value, key: &str) -> Result<String, String> {
     params.get(key).and_then(Value::as_str).map(str::to_owned).ok_or_else(|| format!("Invalid parameters: {key} must be a string"))
@@ -1321,7 +1357,7 @@ fn agent_code(params: &Value, key: &str) -> Result<String, String> {
 
 /// `Runtime.evaluate` (`op` "evaluate") or `Runtime.callFunctionOn` in the
 /// isolated world: the agent's code is spliced into the call
-/// (`translate::spliced`), so a page's CSP doesn't apply. An expression
+/// (`translate::spliced_in`), so a page's CSP doesn't apply. An expression
 /// that is a statement list runs as a script instead (`run_script`, by
 /// value); a function that doesn't compile is CDP's exception.
 fn world_code(web: &WKWebView, op: &'static str, params: &Value, done: impl FnOnce(Result<Value, String>) + 'static) {
@@ -1332,16 +1368,19 @@ fn world_code(web: &WKWebView, op: &'static str, params: &Value, done: impl FnOn
         Err(e) => return done(Err(e)),
     };
     let world = isolated_world(mtm);
-    let spliced = translate::spliced(&code);
-    let body = world_body(op, params, Some(&spliced), false);
+    let script = match translate::context(params) {
+        translate::CONTEXT => code.clone(),
+        frame => translate::script_in(&format!("globalThis.__cdp.scope({{ contextId: {frame} }})"), &code),
+    };
+    let body = world_body(op, params, Some(&code), false);
     let web_ref: Retained<WKWebView> = web.retain();
     let params_fallback = params.clone();
     call_js(web, &body, &world.clone(), move |r| match r {
         Ok(v) if v.get("__missing_cdp").and_then(Value::as_bool) == Some(true) => {
-            let fallback = world_body(op, &params_fallback, Some(&spliced), true);
+            let fallback = world_body(op, &params_fallback, Some(&code), true);
             call_js(&web_ref, &fallback, &world, move |r| done(r.and_then(helper_answer)));
         }
-        Err(e) if translate::is_syntax_error(&e) && op == "evaluate" => run_script(&web_ref, &code, &world, done),
+        Err(e) if translate::is_syntax_error(&e) && op == "evaluate" => run_script(&web_ref, &script, &world, done),
         Err(e) if translate::is_syntax_error(&e) => done(Ok(translate::thrown(&e))),
         r => done(r.and_then(helper_answer)),
     });
@@ -1358,19 +1397,37 @@ fn page_eval(web: &WKWebView, params: &Value, done: impl FnOnce(Result<Value, St
         Err(e) => return done(Err(e)),
     };
     let wait = params.get("awaitPromise").and_then(Value::as_bool).unwrap_or(false);
+    if translate::context(params) == translate::CONTEXT {
+        return page_code(web, mtm, &translate::spliced(&code), code, wait, done);
+    }
+    // A frame's context: the isolated world knows which window that is.
+    let web_ref: Retained<WKWebView> = web.retain();
+    in_world(web, "framePath", params, move |r| {
+        let window = match r.map(|raw| translate::window_at(&raw)) {
+            Ok(Some(w)) => w,
+            Ok(None) => return done(Err("Cannot find context with specified id".into())),
+            Err(e) => return done(Err(e)),
+        };
+        let pre = format!("const {} = {window};\n{}", translate::SCOPE, translate::spliced_in(&code));
+        page_code(&web_ref, mtm, &pre, translate::script_in(&window, &code), wait, done);
+    });
+}
+
+/// `page_eval`'s call: `pre` leaves the outcome in `translate::GOT`; `script`
+/// runs instead when that doesn't compile.
+fn page_code(web: &WKWebView, mtm: MainThreadMarker, pre: &str, script: String, wait: bool, done: impl FnOnce(Result<Value, String>) + 'static) {
     let got = translate::GOT;
     let body = format!(
         r#"{pre}const __herdr_ser = (v) => {{ const t = typeof v; if (v === undefined) return {{ type: "undefined" }}; if (v === null) return {{ type: "object", subtype: "null", value: null }};
   if (t === "string" || t === "boolean" || t === "number") return {{ type: t, value: v }}; let value; try {{ value = JSON.parse(JSON.stringify(v)); }} catch (_) {{}} return {{ type: t === "function" ? "function" : "object", value }}; }};
 try {{ if ("err" in {got}) throw {got}.err; let v = {got}.ok; if ({wait}) v = await v; return JSON.stringify({{ result: __herdr_ser(v) }}); }}
 catch (e) {{ const d = e instanceof Error ? e.name + ": " + e.message : String(e); return JSON.stringify({{ result: {{ type: "object", subtype: "error", description: d }}, exceptionDetails: {{ exceptionId: 1, text: "Uncaught", lineNumber: 0, columnNumber: 0, exception: {{ type: "object", subtype: "error", description: d }} }} }}); }}"#,
-        pre = translate::spliced(&code),
     );
     // SAFETY: a main-thread WebKit constructor.
     let world = unsafe { WKContentWorld::pageWorld(mtm) };
     let web_ref: Retained<WKWebView> = web.retain();
     call_js(web, &body, &world.clone(), move |r| match r {
-        Err(e) if translate::is_syntax_error(&e) => run_script(&web_ref, &code, &world, done),
+        Err(e) if translate::is_syntax_error(&e) => run_script(&web_ref, &script, &world, done),
         r => done(r),
     });
 }
@@ -2807,6 +2864,7 @@ impl Delegate {
                     "browser: {} popup with empty url dropped on agent pane",
                     super::log_safe(id)
                 );
+                emit(id, &translate::new_window("about:blank", false, now_secs() * 1000.0));
                 send(Event::Notice {
                     browser: id.clone(),
                     title: "Popup blocked".into(),
@@ -2817,6 +2875,7 @@ impl Delegate {
             }
             if agent::popup_allowed(&url, &frame_url, &main_url, is_main, gesture) {
                 tracing::info!("browser: {} popup {} opens in its pane", super::log_safe(id), agent::loggable(&url));
+                emit(id, &translate::new_window(&agent::loggable(&url), true, now_secs() * 1000.0));
                 // After this callback returns, not inside it.
                 let (id, generation) = (id.clone(), *generation);
                 after(Duration::ZERO, move || {
@@ -2829,6 +2888,7 @@ impl Delegate {
                     "browser: {} popup to {} dropped (link click {gesture}, main frame {is_main}): only http, https and about:blank, and a cross-origin frame needs a click",
                     super::log_safe(id), agent::loggable(&url)
                 );
+                emit(id, &translate::new_window(&agent::loggable(&url), false, now_secs() * 1000.0));
                 send(Event::Notice {
                     browser: id.clone(),
                     title: "Popup blocked".into(),

@@ -7,6 +7,7 @@
 mod display;
 mod display_link;
 mod events;
+mod fork_notification_permission; // FORK(app-notify): may the app show notifications
 mod keyboard;
 mod pasteboard;
 mod system_notifications;
@@ -43,6 +44,7 @@ pub(crate) use platform::*;
 pub(crate) use window::*;
 
 pub use events::{OptionAsAlt, option_as_alt, set_option_as_alt};
+pub use fork_notification_permission::notification_authorization_status; // FORK(app-notify)
 pub use platform::MacPlatform;
 
 trait BoolExt {

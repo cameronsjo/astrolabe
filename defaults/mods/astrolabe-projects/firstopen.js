@@ -2,6 +2,8 @@
 // session record, its words, and the band's fixed art. No herdr import, so
 // scripts/fork-mods.test.ts runs each on plain fixtures. main.js draws what these return.
 
+import { mix, rgb } from "./draw.js";
+
 // The space palette's order (astrolabe-agents/tree.js PALETTE). A project's color dot uses
 // its position in the file, which is the color its space gets when spaces open in file order.
 export const DOTS = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
@@ -86,19 +88,6 @@ export function finishedWords(at, now) {
 // so the light theme doesn't get a dark strip.
 export const NIGHT = "#221d32";
 export const DUSK = "#b9b4c9";
-
-// "#rrggbb" as [r, g, b], else null.
-function rgb(hex) {
-  const m = /^#([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?$/.exec(hex ?? "");
-  return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : null;
-}
-
-// `a` mixed into `b` by `k` (0 = all b, 1 = all a), as "#rrggbb"; `b` when either can't be read.
-export function mix(a, b, k) {
-  const x = rgb(a), y = rgb(b);
-  if (!x || !y) return b;
-  return `#${x.map((v, i) => Math.round(v * k + y[i] * (1 - k)).toString(16).padStart(2, "0")).join("")}`;
-}
 
 // The sky over the home view, fading into the sheet with no edge: a few two-color steps, each
 // [top %, height %, from, to], that ease out (most of the change near the top). The painter

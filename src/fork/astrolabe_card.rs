@@ -1089,7 +1089,10 @@ fn summary(card: Card) -> AnyElement {
     // Compact, so several cards fit: kind and title with the time left, one
     // preview line, then the buttons beside who asked.
     let left = card.remaining_awake_ms.filter(|ms| *ms > 0).map(|ms| format!("{}m left", ms.div_ceil(60_000)));
+    // FORK(astrolabe-chat): under the look, what waits for you wears the needs-you color.
+    let needs = super::look::look(None).map(|look| look.needs);
     frame()
+        .when_some(needs, |el, needs| el.border_color(needs))
         .child(
             div()
                 .flex()
@@ -1102,7 +1105,7 @@ fn summary(card: Card) -> AnyElement {
                         .flex_none()
                         .text_size(tokens::text::META)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(crate::settings::color("blocked"))
+                        .text_color(needs.unwrap_or_else(|| crate::settings::color("blocked")))
                         .child(SharedString::from(kind_label(&card.kind))),
                 )
                 .child(title(&card).flex_1().min_w(px(0.)).truncate())

@@ -80,3 +80,4 @@ Written by \`scripts/fork/vendor-defuddle $version\`; do not edit \`index.full.j
 | License | MIT (\`LICENSE\`); bundles turndown, mathml-to-latex, temml and @xmldom/xmldom, MIT each (\`licenses/\`) |
 EOF
 echo "vendor-defuddle: wrote $dest for defuddle $version ($sha)"
+echo "next: bun test scripts/fork/browser-markdown.test.ts scripts/fork/browser-markdown-pages.test.ts shows what it changes on whole pages (docs/fork/CHANGES.md, Vendoring)"

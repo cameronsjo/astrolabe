@@ -13,17 +13,20 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, checking, focused, nextCommand, notify, panes, props, run, setShared, shared, spendHistory, spendScan, terminals, theme } from "herdr";
+import { agents, checking, focused, nextCommand, notify, panes, props, run, setShared, settings, shared, spendHistory, spendScan, terminals, theme } from "herdr";
 import {
   DASH, LEDGER_KEY, LINE_KEY, PACE_WARN, WINDOW_MS, advance, clock, contextOf, dailyLine, money, pace, paceStep, percent,
   runsOutAt, sameLedger, sessionToday, spentToday, spentYesterday,
 } from "./cost.js";
+import { costLook } from "./costlook.js";
 import { BY, HISTORY_KEY, PROGRESS_MS, RANGES, SCAN_MS, SCAN_SOON_MS, SCAN_START_MS, historyNote, historyRow, readingNote, transcripts } from "./history.js";
+import { look } from "./parts.js";
 import { TEXT, RADIUS, sink } from "./tokens.js";
 
 export const PANE_NAME = "Cost and limits";
 // Spend and pace move slowly; the background copy is never drawn, so it polls.
 const TICK_MS = 5000;
+const PANE_MS = 30000;
 // The narrowest a summary tile gets (px) before the row wraps.
 const TILE_MIN = 180;
 
@@ -58,6 +61,7 @@ export function sessions(agentList, terminalList, ledger, now) {
       return {
         address: a.address,
         pane: a.pane ?? null,
+        space: a.space ?? null,
         name: a.pane_name || t?.name || a.tab_name || a.program?.name || a.address,
         harness: a.program?.name ?? DASH,
         context: contextOf(t),
@@ -103,7 +107,8 @@ export default class Cost extends View {
         this.line.set_value(saved === null ? "" : String(saved));
       };
       this.line.on("submit", save);
-      this.line.on("blur", save);
+      this.line.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
+      this.line.on("blur", (_e, cx) => { this.typing = false; save(); cx.notify(); });
       this.range = "7d";
       this.by = "project";
       this.history = null; // the last sums, dimmed while those for another choice load
@@ -111,10 +116,11 @@ export default class Cost extends View {
       this.historyError = null;
       this.asked = null; // what those sums are for
       this.asks = 0;
-      // The ranges end now, so they move on even when no turn ends.
-      if (!checking()) cx.timer.every(SCAN_MS, () => { this.asked = null; cx.notify(); });
     }
-    if (checking() || this.role !== "background") return;
+    if (checking()) return;
+    // The pane redraws as time passes, not only when a value changes: the dial tells the time.
+    // The history's ranges end now, so its sums are asked for again too.
+    if (this.role === "pane") return void cx.timer.every(PANE_MS, (cx) => { this.asked = null; cx.notify(); });
     cx.spawn(async (cx) => {
       for (;;) {
         const c = String(await nextCommand()).split(":")[0];
@@ -213,6 +219,13 @@ export default class Cost extends View {
     const fullest = rows.filter((r) => r.context !== null).sort((a, b) => b.context - a.context)[0] ?? null;
     const yesterday = spentYesterday(ledger, now);
 
+    if (look(t)) {
+      // Fullest context first: that is the agent to look at.
+      const sorted = [...rows].sort((a, b) => (b.context ?? -1) - (a.context ?? -1));
+      return div().size_full().on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
+        .child(costLook(t, { width: (this.width ?? 720) / (settings().zoom || 1), now, limit, rows: sorted, spend, yesterday, line, input: Input.new(this.line).h(22).bg(t.background).text_color(t.foreground), typing: this.typing, colors: shared("space.colors"), go: (pane) => run("pane.focus", { pane }), history: this.drawHistory(t, 32) }));
+    }
+
     const warn = (pct) => (pct !== null && pct >= PACE_WARN ? t.blocked : t.accent);
     const track = (id, pct, color, h = 10) => div().id(id).w_full().h(h).rounded(h / 2).bg(t.raised)
       .when(pct !== null, (el) => el.child(div().h(h).rounded(h / 2).bg(color).w(`${Math.max(0, Math.min(100, pct))}%`)));
@@ -260,12 +273,15 @@ export default class Cost extends View {
       .child(head)
       .children(rows.map(row))
       .when(rows.length === 0, (el) => el.child(div().id("cost-empty").px(16).py(12).text_color(t.dim).child("No sessions running.")))
-      .child(this.drawHistory(t, grid, cell));
+      .child(this.drawHistory(t, 16));
   }
 
   // The history: a range, a grouping, and a row per group. Cache reads have a column of their own.
-  drawHistory(t, grid, cell) {
+  //   side: the space at its left and right.
+  drawHistory(t, side) {
     const h = this.history;
+    const grid = (el) => el.px(side).py(side > 16 ? 8 : 12).items_center().border_b(1).border_color(t.border);
+    const cell = (w, child) => div().w(w).min_w(w / 2).flex_shrink(1).truncate().child(child);
     const pick = (field, [key, label]) => {
       const on = this[field] === key;
       return div().id(`cost-${field}-${key}`).px(8).py(4).rounded(RADIUS.control).text_size(TEXT.meta)
@@ -280,18 +296,18 @@ export default class Cost extends View {
     const words = { turns: "Turns", input: "New in", output: "Out", cacheRead: "Cached", cacheWrite: "To cache", cost: "Cost" };
     const groups = Array.isArray(h?.groups) ? h.groups : [];
     const old = h !== null && (this.shown.range !== this.range || this.shown.by !== this.by);
-    return v_flex().id("cost-history").flex_none()
-      .child(h_flex().px(16).pt(24).pb(8).gap(16).items_center().flex_wrap()
+    return v_flex().id("cost-history").w_full().flex_none()
+      .child(h_flex().px(side).pt(24).pb(8).gap(16).items_center().flex_wrap()
         .child(div().font_semibold().child("History"))
         .child(h_flex().gap(4).children(RANGES.map((o) => pick("range", o))))
         .child(h_flex().gap(4).children(BY.map((o) => pick("by", o)))))
-      .when(Boolean(this.historyError), (el) => el.child(div().id("cost-history-error").px(16).py(8).text_size(TEXT.meta).text_color(t.blocked).child(this.historyError)))
-      .when(Boolean(readingNote(h)), (el) => el.child(div().id("cost-history-reading").px(16).py(8).text_size(TEXT.meta).text_color(t.foreground).child(readingNote(h))))
+      .when(Boolean(this.historyError), (el) => el.child(div().id("cost-history-error").px(side).py(8).text_size(TEXT.meta).text_color(t.blocked).child(this.historyError)))
+      .when(Boolean(readingNote(h)), (el) => el.child(div().id("cost-history-reading").px(side).py(8).text_size(TEXT.meta).text_color(t.foreground).child(readingNote(h))))
       .when(groups.length > 0, (el) => el.child(v_flex().id("cost-history-table").when(old, (b) => b.opacity(0.5))
         .child(line("cost-history-head", BY.find(([k]) => k === this.shown.by)[1], words).text_size(TEXT.meta).text_color(t.dim))
         .children(groups.map((g) => line(`cost-history-${g.key}`, g.label, historyRow(g))))
         .child(line("cost-history-total", readingNote(h) ? "Total so far" : "Total", historyRow(h.total)).font_semibold())
-        .child(div().id("cost-history-note").px(16).py(8).text_size(TEXT.meta).text_color(t.dim).child(historyNote(h)))))
-      .when(h !== null && groups.length === 0, (el) => el.child(div().id("cost-history-empty").px(16).py(12).text_color(t.dim).child(readingNote(h) ? "No turns read in this range yet." : "No turns recorded in this range.")));
+        .child(div().id("cost-history-note").px(side).py(8).text_size(TEXT.meta).text_color(t.dim).child(historyNote(h)))))
+      .when(h !== null && groups.length === 0, (el) => el.child(div().id("cost-history-empty").px(side).py(12).text_color(t.dim).child(readingNote(h) ? "No turns read in this range yet." : "No turns recorded in this range.")));
   }
 }
