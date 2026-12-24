@@ -107,6 +107,7 @@ export default class Doc extends View {
     else if (file) this.error = `Give an absolute path, not "${file}"`;
     else this.pick(cx);
     if (checking()) return;
+    this.tellChat(this.look()); // a look picked before chat could follow, or worked out by an older look.js
     this.sizeKeys(cx);
     this.review?.start(cx);
     this.findJournal(cx);
@@ -1337,8 +1338,11 @@ export default class Doc extends View {
 
   setLook(next) {
     setShared(LOOK_KEY, next);
-    setShared(CHAT_KEY, chatText(next, settings().font_family));
+    this.tellChat(next);
   }
+
+  // Leaves chat its half of the look; the same value again changes nothing.
+  tellChat(look) { setShared(CHAT_KEY, chatText(look, settings().font_family)); }
 
   // ⌘+, ⌘− and ⌘0 (ctrl off a Mac) while a Doc pane has the keyboard (keys.json, "mod:astrolabe-doc").
   sizeKeys(cx) {
