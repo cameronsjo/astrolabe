@@ -78,6 +78,10 @@ test("blocks that run over blank lines, or open on a list item, keep their end",
   expect(at("- ```\n  a\n\nOne. Two.", 3)).toBe("- ```\n  a\n\nOne. [+1]");
   expect(at("> ```\n> a. b.\nOne. Two.", 3)).toBe("> ```\n> a. b.\nOne. [+1]");
   expect(at("Hi.\n\n    ```\n\nOne. Two.", 3)).toBe("Hi.\n\n    ```\n\nOne. [+1]");
+  expect(at("- ```\n\ta. b.\n\t```\nOne. Two.", 3)).toBe("- ```\n\ta. b.\n\t```\nOne. [+1]");
+  // A heading may be underlined, with its text right below; under a list item the dashes are a rule.
+  expect(at("Use. It\n---\nOne. Two.\n\nNext\n===", 4)).toBe("Use. It\n---\n\nOne. [+1 word]\n\nNext\n===");
+  expect(at("- item\n---\nOne. Two.", 3)).toBe("- item\n---\nOne. [+1]");
   // Headings inside a comment aren't headings.
   expect(at("# A\n\nIntro.\n\n<!--\n\n# Hidden\n\n-->", 4)).toBe("# A\n\nIntro. [+1 word]");
   // A quote's lazy line is the quote's; a table in an item keeps its place in it.
@@ -91,6 +95,8 @@ test("Outline opens a whole section from its link, and keeps link definitions", 
   // A cut with no words in it still says so.
   expect(at("## H\n\nIntro.\n\n![](a.png)", 4)).toBe("## H\n\nIntro. [more]");
   expect(at("## H\n\n![](a.png)", 4)).toBe("## H\n\n[more]");
+  // A link the doc wrote in our form is only text to us.
+  for (const level of [2, 3, 4]) expect(fold("# H\n> > [a](<astrolabe-fold:1>) One. Two. Three.", level).text).toContain("[a](<astrolabe-fold:1>)");
   // A joiner that keeps an image from loading stays, whatever label the doc wrote around it.
   for (const level of [2, 3, 4]) expect(fold("# H\n\n> !\u2060+1\u2060[x](http://e/a.png) one. Two. Three.", level).text).not.toContain("![");
   expect(plain(fold(text, 4, new Set(folded.keys)).text)).toContain("- One. Two.\n\n- Three.\n\n[close]");

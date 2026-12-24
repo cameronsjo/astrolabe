@@ -25,6 +25,7 @@ export function foldTarget(url) {
 }
 // Folded text without the cuts' links: markdown as `fold` wrote it, or words picked from the drawing.
 const LABEL = "\\u2060(?:\\+\\d+(?: words?| lines of code)?|more|close|whole table)\\u2060";
+const OWN = new RegExp(`\\[\\u2060([^\\u2060]{1,30})\\u2060\\]\\(<${FOLD}\\d+>\\)`, "g");
 const LINKS = new RegExp(`(?<![ \\n])[ \\n]*\\[${LABEL}\\]\\(<${FOLD}\\d+>\\)`, "g"), LABELS = new RegExp(`\\s?${LABEL}`, "g");
 export const withoutFolds = (text) => text.replace(LINKS, "").replace(LABELS, "");
 
@@ -109,7 +110,9 @@ const RULE = /^\s{0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/;
 const DEFINITION = /^\s{0,3}\[[^\]]{1,500}\]:\s/;
 // Raw blocks that run to their own end, blank lines included: [how one starts, what ends it].
 const RAW = [[/^\s*<!--/, /-->/g], [/^\s*<(?:pre|script|style|textarea)\b/i, /<\/(?:pre|script|style|textarea)>/gi], [/^\s*<\?/, /\?>/g], [/^\s*<![A-Za-z]/, />/g], [/^\s*<!\[CDATA\[/, /\]\]>/g], [/^\s*\$\$/, /\$\$/g]];
-const indent = (line) => line.length - line.trimStart().length;
+// Columns before a line's text; a tab counts as four.
+const indent = (line) => /^\s*/.exec(line)[0].replaceAll("\t", "    ").length;
+const UNDERLINE = /^\s{0,3}(?:=+|-+)\s*$/;
 const isTable = (lines, i) => lines[i].includes("|") && (lines[i + 1] ?? "").includes("|") && cells(lines[i + 1]).every((c) => /^:?-+:?$/.test(c));
 
 // The markdown as blocks, in order: { kind, lines, start } with `start` its offset in the text.
@@ -132,19 +135,19 @@ function blocksOf(markdown) {
     if (!line.trim()) { gap = true; offset += line.length + 1; i++; continue; }
     const item = RULE.test(line) ? null : ITEM.exec(line);
     const lead = item ? item[1] : /^\s*/.exec(line)[0], body = item ? item[2] : line;
+    if (!item && gap) content = lead === "" ? -1 : Math.min(content, indent(line)); // back out of an inner item
     // Four spaces in from the text around it is code, which keeps its lines.
-    if (!item && (gap || !out.length || out.at(-1).kind === "heading") && lead.length >= Math.max(content, 0) + 4) { add("whole", span((l) => !l.trim())); continue; }
+    if (!item && (gap || !out.length || out.at(-1).kind === "heading") && indent(line) >= Math.max(content, 0) + 4) { add("whole", span((l) => !l.trim())); continue; }
     const fence = FENCE.exec(body);
     if (fence) {
       const run = fence[1] ?? fence[2], close = new RegExp(`^\\s*\\${run[0]}{${run.length},}\\s*$`);
       if (item) content = lead.length;
       // It ends at its closing line, or before the first line that has left its list item.
-      const inside = item ? /^\s*\S+\s+/.exec(line)[0].length : lead.length >= content ? Math.max(content, 0) : 0;
-      const left = (l) => l.trim() !== "" && indent(l) < Math.min(inside, lead.length);
+      const inside = item ? /^\s*\S+\s+/.exec(line)[0].length : indent(line) >= content ? Math.max(content, 0) : 0;
+      const left = (l) => l.trim() !== "" && indent(l) < inside;
       const n = span((l) => close.test(l) || left(l)), end = lines[i + n];
       add("code", end !== undefined && close.test(end) && !left(end) ? n + 1 : n, lead); continue;
     }
-    if (!item && lead === "") content = -1;
     const raw = RAW.find(([start]) => start.test(body));
     if (raw) {
       let n = 0, from = /^\s*(?:<!--|\$\$|<[?!]?\w*)/.exec(body)[0].length + line.length - body.length;
@@ -167,8 +170,11 @@ function blocksOf(markdown) {
     if (DEFINITION.test(line)) { add("definition", span((l) => !l.trim())); continue; }
     if (/^\s*<[A-Za-z!/?]/.test(body) && !/^\s*<(?:mark|b|i|em|strong|code|kbd|a|sub|sup|https?:)\b/i.test(body)) { add("whole", span((l) => !l.trim() || HEADING.test(l))); continue; }
     if (item) content = lead.length;
-    const n = span(breaks), last = lines[i + n - 1];
-    if (n > 1 && /^\s{0,3}(?:=+|-+)\s*$/.test(last)) { add("heading", n); continue; } // underlined
+    if (item && HEADING.test(body)) { add("whole", 1, lead); continue; }
+    // A line of dashes underlines the text above it as a heading, or ends a list item as a rule.
+    let under = false;
+    const n = span((l, at) => under || breaks(l, at) || (item ? RULE.test(l) && indent(l) < content : (under = UNDERLINE.test(l), false)));
+    if (under) { add("heading", n); continue; }
     const image = !item && lines.slice(i, i + n).every((l) => /^\s*!\[[^\]]{0,500}\]\(/.test(l) && l.trimEnd().endsWith(")"));
     add(image ? "image" : "text", n, lead);
   }
@@ -192,7 +198,8 @@ function cells(row) {
 
 // The doc at `level` (2 to 4), with the blocks whose keys are in `opened` whole. Gives the text to
 // draw; `keys` by link number; `spots`, where each kept block starts in the doc (`from`) and in the
-// text (`at`); and the words shown and in all. `depth` is how many quotes this text is inside; `bare` leaves
+// text (`at`); the words shown and in all; and the `level` drawn, Points where
+// there is no heading to outline. `depth` is how many quotes this text is inside; `bare` leaves
 // the cuts' links out.
 export function fold(markdown, level, opened = new Set(), depth = 0, bare = false) {
   const keys = [], spots = [], blocks = blocksOf(markdown);
@@ -229,7 +236,9 @@ export function fold(markdown, level, opened = new Set(), depth = 0, bare = fals
     if (depth >= 2) return whole;
     const inner = fold(block.lines.map((l) => l.replace(/^\s*>\s?/, "")).join("\n"), at, undefined, depth + 1, plain);
     if (!inner.keys.length) return whole;
-    return inner.text.replace(/\(<astrolabe-fold:\d+>\)/g, () => /\(.*\)/.exec(cut(key, "close"))[0]).split("\n").map((l) => `${block.lead}> ${l}`.trimEnd()).join("\n");
+    if (plain) keys.push(key);
+    // The inner text's links, not ones the doc wrote, become this text's.
+    return (plain ? inner.text : inner.text.replace(OWN, (_m, label) => cut(key, label))).split("\n").map((l) => `${block.lead}> ${l}`.trimEnd()).join("\n");
   };
 
   if (level === 4) {
@@ -281,7 +290,7 @@ export function fold(markdown, level, opened = new Set(), depth = 0, bare = fals
       } else put(block, whole);
     }
   }
-  return { text, keys, spots, shown: countWords(withoutFolds(text)), total: countWords(markdown) };
+  return { text, keys, spots, level, shown: countWords(withoutFolds(text)), total: countWords(markdown) };
 }
 
 // The place in one text of a doc that shows what `offset` shows in another: `before` and `after`

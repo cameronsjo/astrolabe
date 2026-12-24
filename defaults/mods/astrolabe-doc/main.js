@@ -510,7 +510,7 @@ export default class Doc extends View {
         this.truncated = text.length > LIMIT;
         if (this.review?.holds(file)) this.review.cut = this.truncated;
         // An unsaved edit wins over the disk: its save meets the stale check and says so.
-        if (this.dirty) { this.preview(this.editor.value(), cx); this.text = next; }
+        if (this.dirty) { this.planAtFull(next); this.preview(this.editor.value(), cx); this.text = next; }
         else this.adopt(next, cx);
         this.error = null;
         if (this.editor && !this.dirty) { this.saved = next; this.editor.set_value(next); this.dirty = false; }
@@ -521,11 +521,12 @@ export default class Doc extends View {
 
   // The doc's text, and what Read and the outline draw from it.
   // The view comes first: a text is never there to answer over what was drawn before it.
+  adopt(text, cx) { this.planAtFull(text); this.preview(text, cx); this.text = text; }
+
   // A plan opens at Full, and so does a doc that becomes one: it can be approved from here.
-  adopt(text, cx) {
+  planAtFull(text) {
     const plan = (doc) => doc !== null && isPlan(this.file ?? "", doc);
     if (plan(text) && !plan(this.text)) this.level = 1;
-    this.preview(text, cx); this.text = text;
   }
 
   // What Read draws. A highlight stays on its words when the change is all after them, or all before
@@ -1291,9 +1292,9 @@ export default class Doc extends View {
 
   // Under folded text: what is shown of the doc, so a short page is never taken for the whole one.
   foldLine(t) {
-    const { shown, total } = this.folded;
+    const { shown, total, level } = this.folded;
     return div().id("doc-fold").flex_none().truncate().text_size(TEXT.meta).text_color(t.dim)
-      .child(`${LEVELS[this.level - 1]}: ${SAYS[this.level - 1]} · ${shown} of ${total} words · ${readingTime(shown)}`);
+      .child(`${LEVELS[level - 1]}: ${SAYS[level - 1]} · ${shown} of ${total} words · ${readingTime(shown)}`);
   }
 
   // A tab's right-click menu.
