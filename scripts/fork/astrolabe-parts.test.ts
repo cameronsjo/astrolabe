@@ -104,7 +104,7 @@ test("parts: a step line has a dot per step, filled up to the one it is on", asy
   const t = await theme("astrolabe-dark");
   const line = stepLine(t, plan("done", "done", "now", "todo", "todo"), { hue: t.hue2 });
   // Two done dots and the filled line; two still to do; the one it is on is a ring.
-  expect([has(line, "bg", t.hue2), has(line, "bg", t.dim), has(line, "border_color", t.hue2)]).toEqual([3, 2, 1]);
+  expect([has(line, "bg", t.hue2), has(line, "bg", t.dim + "80"), has(line, "border_color", t.hue2)]).toEqual([3, 2, 1]);
   expect(line.node.calls).toContainEqual(["tooltip", "2 of 5 steps done · On: Step 3"]);
   // Evenly along the 40 px line, first dot at its start and last ending at its end; the ring is centered on its step.
   const lefts = all(line).filter((n) => n.calls.some((c: any[]) => c[0] === "size" && c[1] === 4)).map((n) => n.calls.find((c: any[]) => c[0] === "left")[1]);
@@ -112,14 +112,14 @@ test("parts: a step line has a dot per step, filled up to the one it is on", asy
   expect(all(line).find((n) => n.calls.some((c: any[]) => c[0] === "border")).calls).toContainEqual(["left", 17]);
   // An idle agent's line has no hue, and its done steps still stand out.
   const idle = stepLine(t, plan("done", "todo", "todo"), {});
-  expect([has(idle, "bg", t.muted) > 0, t.muted === t.dim]).toEqual([true, false]);
+  expect([has(idle, "bg", t.muted), has(idle, "bg", t.dim + "80")]).toEqual([2, 1]);
   // Finished: every dot filled, no ring. Not started: the ring is on the first.
   const done = stepLine(t, plan("done", "done"), { hue: t.hue2 });
   expect([has(done, "bg", t.hue2), has(done, "border_color", t.hue2)]).toEqual([3, 0]);
   expect(stepLine(t, plan("todo", "todo"), {}).node.calls).toContainEqual(["tooltip", "0 of 2 steps done · Next: Step 1"]);
   // A long list is a plain line with the ring.
   const long = stepLine(t, plan(...Array(12).fill("done"), "now", ...Array(12).fill("todo")), { hue: t.hue2 });
-  expect([has(long, "bg", t.hue2), has(long, "bg", t.dim), has(long, "border_color", t.hue2)]).toEqual([1, 0, 1]);
+  expect([has(long, "bg", t.hue2), has(long, "bg", t.dim + "80"), has(long, "border_color", t.hue2)]).toEqual([1, 0, 1]);
 });
 
 test("parts: in a header the step it waits on is the star, with the step's name", async () => {

@@ -19,7 +19,7 @@ const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180e\
 // The folder a transcript's session keeps its tasks in, or null. The label is any process's text:
 // only an absolute path that ends `projects/<folder>/<session id>.jsonl` and never climbs counts.
 export function tasksDir(transcript) {
-  if (typeof transcript !== "string") return null;
+  if (typeof transcript !== "string" || transcript.includes("\\")) return null;
   const parts = transcript.trim().split("/");
   if (parts[0] !== "" || parts[1] === "" || parts.length < 5 || parts.includes("..") || parts.at(-3) !== "projects") return null;
   const session = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/i.exec(parts.at(-1))?.[1];

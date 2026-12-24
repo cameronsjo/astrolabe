@@ -93,8 +93,8 @@ export function statusMark(t, a, { compact = false, rail = false, hue = null, br
 export function stepLine(t, steps, { hue = null, waiting = false, words = false } = {}) {
   const own = look(t);
   if (!own || !Array.isArray(steps) || steps.length < 2) return null;
-  const quiet = t.dim;
-  const color = hue ?? t.muted ?? quiet;
+  const quiet = t.dim + "80"; // faint, so the steps done stand out
+  const color = hue ?? t.muted ?? t.dim;
   const done = steps.filter((s) => s.state === "done").length;
   // Steps can finish out of order: the line is how many are done, not which.
   const now = steps.find((s) => s.state === "now") ?? steps.find((s) => s.state === "todo") ?? null;
@@ -108,8 +108,8 @@ export function stepLine(t, steps, { hue = null, waiting = false, words = false 
   const spot = Math.min(done, steps.length - 1);
   const dots = each ? steps.map((_s, i) => i) : [];
   const line = div().relative().w(width).h(tall).flex_none()
-    .child(div().absolute().left(0).top(tall / 2 - 1).w(width).h(1).bg(t.input ?? quiet))
-    .when(spot > 0, (el) => el.child(div().absolute().left(0).top(tall / 2 - 1).w(at(spot) + dot / 2).h(words ? 2 : 1).bg(color)))
+    .child(div().absolute().left(0).top(tall / 2 - 1).w(width).h(1).bg(t.dim + "4d"))
+    .when(spot > 0, (el) => el.child(div().absolute().left(0).top(tall / 2 - 1).w(at(spot) + dot / 2).h(2).bg(color)))
     .children(dots.filter((i) => i !== done || !now).map((i) => place(div().size(dot).rounded(RADIUS.pill).bg(i < done ? color : quiet), at(i), dot)))
     .when(Boolean(now), (el) => el.child(waiting && words
       ? place(star(own.needs, 12), at(spot), 12)

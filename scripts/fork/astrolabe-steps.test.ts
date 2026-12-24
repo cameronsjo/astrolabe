@@ -22,7 +22,7 @@ async function home(files: Record<string, string>) {
 
 test("steps: the task folder comes from a Claude Code transcript path, and nothing else", () => {
   expect(tasksDir(`/h/.claude/projects/-work/${SESSION}.jsonl\n`)).toBe(`/h/.claude/tasks/${SESSION}`);
-  for (const bad of [undefined, 7, "", `projects/x/${SESSION}.jsonl`, `//host/projects/x/${SESSION}.jsonl`, `/h/../projects/x/${SESSION}.jsonl`, "/h/.claude/projects/x/notes.jsonl", `/h/.claude/other/x/${SESSION}.jsonl`, `/h/.claude/projects/x/${SESSION}.json`]) {
+  for (const bad of [undefined, 7, "", `projects/x/${SESSION}.jsonl`, `//host/projects/x/${SESSION}.jsonl`, `/\\\\host/projects/x/${SESSION}.jsonl`, `/h/../projects/x/${SESSION}.jsonl`, "/h/.claude/projects/x/notes.jsonl", `/h/.claude/other/x/${SESSION}.jsonl`, `/h/.claude/projects/x/${SESSION}.json`]) {
     expect(tasksDir(bad)).toBeNull();
   }
 });
