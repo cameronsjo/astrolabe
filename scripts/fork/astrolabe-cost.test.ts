@@ -212,7 +212,7 @@ test("a history row keeps cache reads apart from new input and marks estimates",
 
 test("the history's note says what is estimated, left out and covered", () => {
   const note = (total: object, more = 0) => history.historyNote({ total, more, prices: "2026-12-24" });
-  expect(note(sum())).toMatch(/^Tokens: New in .* Claude Code and Pi on this computer\.$/);
+  expect(note(sum())).toMatch(/^Tokens: New in .* Claude Code and Pi on this computer; a Pi turn has a branch only if .*\.$/);
   expect(note(sum())).not.toContain("~");
   expect(note(sum({ estimated: true }))).toContain("table of 2026-12-24");
   expect(note(sum({ unpriced: 1 }))).toContain("leaves out 1 turn (subagents' included)");

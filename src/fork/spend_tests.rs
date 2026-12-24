@@ -398,3 +398,56 @@ fn a_reused_branch_and_another_repository_s_link_keep_pull_requests_apart() {
     desk.scan(&mut l, SETTLED_MS);
     assert_eq!(l.rows.last().unwrap().pr.as_deref(), Some("https://github.com/o/app/pull/7"));
 }
+
+/// Claude Code writes a session's old links again after a branch switch, with no `gitBranch`.
+#[test]
+fn a_link_written_again_on_another_branch_stays_with_its_first() {
+    let desk = Desk::new("relink");
+    let link = json!({"type": "pr-link", "sessionId": "s1", "prUrl": "https://github.com/o/app/pull/12"});
+    let on = |mut v: Value, branch: &str| {
+        v["gitBranch"] = json!(branch);
+        v
+    };
+    let path = desk.claude("s1.jsonl");
+    append(&path, &[on(user("a"), "feat-a"), on(said("m1", 1, "tool_use"), "feat-a"), link.clone(), on(said("m2", 1, "end_turn"), "feat-a")]);
+    let mut l = desk.open();
+    desk.scan(&mut l, SETTLED_MS);
+    drop(l);
+    // The first link is remembered across a restart.
+    append(&path, &[on(user("b"), "feat-b"), link.clone(), on(said("m3", 1, "end_turn"), "feat-b")]);
+    // A link first written on a shared branch is not some later branch's either.
+    let main = desk.claude("s2.jsonl");
+    let other = json!({"type": "pr-link", "sessionId": "s2", "prUrl": "https://github.com/o/app/pull/13"});
+    append(&main, &[on(user("c"), "main"), on(said("m4", 1, "tool_use"), "main"), other.clone(), on(user("d"), "feat-c"), other, on(said("m5", 1, "end_turn"), "feat-c")]);
+    let mut l = desk.open();
+    desk.scan(&mut l, SETTLED_MS);
+    let mut rows: Vec<(&str, Option<&str>)> = l.rows.iter().map(|r| (r.branch.as_deref().unwrap(), r.pr.as_deref())).collect();
+    rows.sort_unstable();
+    assert_eq!(rows, [("feat-a", Some("https://github.com/o/app/pull/12")), ("feat-b", None), ("feat-c", None), ("main", None)]);
+}
+
+#[test]
+fn a_fresh_pi_turn_has_its_folder_s_branch_and_an_old_one_none() {
+    let desk = Desk::new("pi-branch");
+    let (main, tree) = (desk.home.join("app"), desk.home.join("trees/fix"));
+    let gitdir = main.join(".git/worktrees/fix");
+    fs::create_dir_all(&gitdir).unwrap();
+    fs::create_dir_all(tree.join("src")).unwrap();
+    fs::write(main.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(gitdir.join("HEAD"), "ref: refs/heads/feat/login\n").unwrap();
+    fs::write(tree.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+    let path = desk.home.join(".pi/agent/sessions/x/1_ab.jsonl");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // `timestamp` may be a number of ms as well as text.
+    let said = |id: &str, at: i64| json!({"type": "message", "id": id, "timestamp": at, "message": {"role": "assistant", "model": "m", "stopReason": "stop", "usage": {"input": 1, "output": 1, "cost": {"total": 0.1}}}});
+    let asked = json!({"type": "message", "id": "u", "message": {"role": "user", "content": "go"}});
+    append(&path, &[json!({"type": "session", "id": "p1", "cwd": tree.join("src")}), said("a", now_ms() - 86_400_000), asked, said("b", now_ms())]);
+    let mut l = desk.open();
+    assert_eq!(desk.scan(&mut l, SETTLED_MS).added, 2);
+    let rows: Vec<(&str, Option<&str>)> = l.rows.iter().map(|r| (&*r.project, r.branch.as_deref())).collect();
+    assert_eq!(rows, [("app", None), ("app", Some("feat/login"))]);
+    let text = |p: &Path| p.to_string_lossy().into_owned();
+    assert_eq!(head_branch(&text(&main)).as_deref(), Some("main"));
+    fs::write(main.join(".git/HEAD"), "0123456789abcdef0123456789abcdef01234567\n").unwrap();
+    assert_eq!(head_branch(&text(&main)), None, "a detached head is no branch");
+}

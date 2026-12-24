@@ -26,7 +26,7 @@
 //! else the version of the [`PRICES`] table the estimate used. A model the table
 //! doesn't know leaves the cost empty, never zero.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -52,6 +52,8 @@ const HEAD_BYTES: u64 = 256;
 const SETTLED_MS: i64 = 10_000;
 /// A turn cut off mid-way (the agent was killed) is recorded after this long.
 const ABANDONED_MS: i64 = 30 * 60_000;
+/// A Pi turn read this soon after it was written is on the branch its folder has now.
+const FRESH_MS: i64 = 2 * 60_000;
 /// Most groups one history answer lists.
 const MAX_GROUPS: usize = 200;
 /// Most transcripts looked at in one scan.
@@ -237,6 +239,9 @@ struct Cursor {
     branch: Option<String>,
     /// The pull request the session last linked on each branch.
     prs: BTreeMap<String, String>,
+    /// Every pull request the session linked. Claude Code writes old links again later, with no
+    /// branch, so only a link's first line says which branch it is for.
+    linked: BTreeSet<String>,
     open: Option<Open>,
     /// The last row was recorded because the file went quiet; no prompt came since.
     quieted: bool,
@@ -285,6 +290,8 @@ struct Ledger {
     moved: bool,
     /// Length of the ledger file these rows were read from.
     read_len: u64,
+    /// When the running scan started.
+    now: i64,
     roots: HashMap<String, String>,
 }
 
@@ -312,7 +319,7 @@ impl Ledger {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&dir)?;
-        let mut ledger = Self { dir, lock: None, rows: Vec::new(), seen: HashSet::new(), cursors: BTreeMap::new(), unsaved: Vec::new(), moved: false, read_len: 0, roots: HashMap::new() };
+        let mut ledger = Self { dir, lock: None, rows: Vec::new(), seen: HashSet::new(), cursors: BTreeMap::new(), unsaved: Vec::new(), moved: false, read_len: 0, now: 0, roots: HashMap::new() };
         ledger.take_lock()?;
         ledger.load()?;
         Ok(ledger)
@@ -368,6 +375,7 @@ impl Ledger {
             }
             self.load()?;
         }
+        self.now = now;
         let rows = self.rows.len();
         // Oldest first: a resumed copy of a session never claims the original's turns.
         let mut found: Vec<(i64, u64, Source)> = Vec::new();
@@ -516,8 +524,10 @@ impl Ledger {
         }
         match &*kind {
             "pr-link" => {
-                if let (Some(url), Some(branch)) = (text("prUrl"), cursor.branch.clone())
+                if let Some(url) = text("prUrl")
                     && github_url(url, MadeKind::PullRequest)
+                    && cursor.linked.insert(url.to_owned())
+                    && let Some(branch) = cursor.branch.clone()
                     && !shared_branch(&branch)
                 {
                     // A link into another repository never replaces one into this one.
@@ -564,7 +574,6 @@ impl Ledger {
             (Some("session"), _) => {
                 cursor.session = clean(row["id"].as_str().unwrap_or_default(), 72);
                 cursor.cwd = clean(row["cwd"].as_str().unwrap_or_default(), 1024);
-                cursor.branch = row["branch"].as_str().filter(|b| !b.is_empty()).map(|b| clean(b, 240));
             }
             (Some("message"), Some("user")) => {
                 self.close(source, cursor);
@@ -583,7 +592,11 @@ impl Ledger {
                     ..Message::default()
                 };
                 let ended = message["stopReason"].as_str().is_some_and(|s| s != "toolUse");
-                self.count(cursor, &id, counted, json_ms(&row["timestamp"]).unwrap_or(changed), ended);
+                let at = json_ms(&row["timestamp"]).unwrap_or(changed);
+                // Pi names no branch. The folder's own says it for an answer just written; for an
+                // older one the folder may have moved on since, so it stays unknown.
+                cursor.branch = if (self.now - at).abs() <= FRESH_MS { head_branch(&cursor.cwd) } else { None };
+                self.count(cursor, &id, counted, at, ended);
             }
             _ => {}
         }
@@ -846,6 +859,21 @@ fn utc_day(ms: i64) -> String {
     let mp = (5 * doy + 2) / 153;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     format!("{:04}-{:02}-{:02}", yoe + era * 400 + i64::from(month <= 2), month, doy - (153 * mp + 2) / 5 + 1)
+}
+
+/// The branch checked out in the repository or worktree `cwd` is in.
+fn head_branch(cwd: &str) -> Option<String> {
+    let read = |path: &Path| {
+        let mut text = String::new();
+        open_regular(path).and_then(|f| f.take(4096).read_to_string(&mut text)).ok().map(|_| text)
+    };
+    let path = Path::new(cwd);
+    let git = path.is_absolute().then(|| path.ancestors().map(|d| d.join(".git")).find(|g| fs::symlink_metadata(g).is_ok()))??;
+    let dir = if git.is_file() { git.parent()?.join(read(&git)?.strip_prefix("gitdir:")?.trim()) } else { git };
+    let head = read(&dir.join("HEAD"))?;
+    // A reftable repository writes `.invalid` here; its branch stays unknown.
+    let branch = head.strip_prefix("ref: refs/heads/")?.trim();
+    (!branch.is_empty() && branch != ".invalid").then(|| clean(branch, 240))
 }
 
 fn repo_root(cwd: &str) -> String {
