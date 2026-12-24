@@ -226,7 +226,8 @@ export function placeInDiagrams(at, swaps) {
 
 // The ranges of the whole text, in the text a zoom level draws of it (`folded`, fold.js's
 // answer). A kept block starts as it does in the whole text; a mark past the point where they part
-// is on words the level leaves out, so it isn't drawn.
+// is on words the level leaves out, so it isn't drawn. `upto` ends the block sooner, where a
+// sentence Claude's picks leave out could start like the next one.
 export function inFolded(ranges, whole, folded) {
   // A block's own text comes first; a second spot for it holds only its link.
   const out = [], spots = folded.spots.filter((spot, i, all) => spot.from !== all[i - 1]?.from);
@@ -235,7 +236,7 @@ export function inFolded(ranges, whole, folded) {
   const kept = (n) => {
     if (known === n) return same;
     known = n; same = 0;
-    const spot = spots[n], most = Math.min((spots[n + 1]?.from ?? whole.length) - spot.from, folded.text.length - spot.at);
+    const spot = spots[n], most = Math.min(spot.upto, (spots[n + 1]?.from ?? whole.length) - spot.from, folded.text.length - spot.at);
     while (same < most && whole.charCodeAt(spot.from + same) === folded.text.charCodeAt(spot.at + same)) same++;
     return same;
   };

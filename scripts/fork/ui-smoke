@@ -295,6 +295,11 @@ setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"
 sleep "$settle"
 step doc-zoom-points - click 923 97
 step doc-zoom-outline - key 4                                                  # the level's click left the keys on the text
+"$sandbox" key 3 >/dev/null 2>&1 || true
+sleep 1
+"$sandbox" click 1125 690 >/dev/null 2>&1 || true                               # Claude's picks: the stand-in answers `claude -p`
+sleep 2
+step doc-zoom-picks - move 1000 760 700 760
 setup tab.close
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/tiers.md\"}}"
 sleep "$settle"
@@ -308,8 +313,8 @@ sleep 2  # the first open is written down as read
 sed -e 's/three tries/six tries/' -e 's/^- Show stuck.*/&\n- Send each event with an id, so a receiver can ignore a repeat./' -e '/^Tell support/d' "$zoom/webhooks.md" >"$zoom/webhooks.md.new"
 mv "$zoom/webhooks.md.new" "$zoom/webhooks.md"
 sleep 3  # the pane watches the folder
-step doc-marks - click 1092 131                                                # the strip's ↓: the first change
-step doc-marks-list - click 1150 131                                           # Show changes
+step doc-marks - click 1053 131                                                # the strip's ↓: the first change
+step doc-marks-list - click 1122 131                                           # Show changes
 setup tab.close
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
 # A click on the added line opens a note on it; what is typed ends up in its card under the diff.
