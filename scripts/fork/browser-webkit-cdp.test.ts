@@ -1,4 +1,4 @@
-// FORK(browser): Unit tests for src/browser/webkit.js CDP helpers (#550, #551).
+// FORK(browser): Unit tests for src/browser/webkit.js CDP helpers (#550, #551, #231).
 // Uses minimal zero-dependency DOM mocks so it runs anywhere under `bun test`.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -18,7 +18,15 @@ const rect = (left: number, top: number, width: number, height: number): Rect =>
 
 type Style = { display: string; visibility: string; opacity: string; fontSize: string; overflowX: string; overflowY: string };
 
+// The page's document, as every mock node's ownerDocument (set by loadCdp).
+let mockDocument: unknown = null;
+// The page's window (set by loadCdp).
+let mockWindow: Record<string, any> = {};
+
 class MockNode {
+  get ownerDocument() {
+    return mockDocument;
+  }
   nodeType: number;
   nodeName: string;
   isConnected = true;
@@ -191,6 +199,7 @@ function loadCdp(body: MockElement, opts: {
       };
     },
   };
+  mockDocument = doc;
   const g: Record<string, unknown> = {
     Node: MockNode,
     document: doc,
@@ -200,8 +209,9 @@ function loadCdp(body: MockElement, opts: {
     scrollX: 0,
     scrollY: 0,
   };
-  const fn = new Function("globalThis", "document", "Node", "getComputedStyle", "innerWidth", "innerHeight", "scrollX", "scrollY", WEBKIT_JS);
-  fn(g, doc, MockNode, g.getComputedStyle, 800, 600, 0, 0);
+  const fn = new Function("window", "globalThis", "document", "Node", "getComputedStyle", "innerWidth", "innerHeight", "scrollX", "scrollY", WEBKIT_JS);
+  mockWindow = { innerWidth: 800, innerHeight: 600, document: doc };
+  fn(mockWindow, g, doc, MockNode, g.getComputedStyle, 800, 600, 0, 0);
   return g.__cdp as Cdp;
 }
 
@@ -495,5 +505,107 @@ describe("webkit.js getNodeForLocation (#551)", () => {
     const body = new MockElement("body");
     const cdp = loadCdp(body, { elementFromPoint: () => null });
     expect(() => cdp.getNodeForLocation({ x: 999, y: 999 })).toThrow("No node found at given location");
+  });
+});
+
+describe("webkit.js same-origin frames (#231)", () => {
+  // The page holds an iframe whose content box starts at (60, 150); in it, a
+  // button at (8, 10) of the frame's own viewport.
+  function page() {
+    const btn = new MockElement("button", { id: "send", attrs: { "aria-label": "Send" }, checkVisibility: () => true, rects: [rect(8, 10, 40, 20)], bbox: rect(8, 10, 40, 20) });
+    const frameBody = new MockElement("body", { children: [btn], checkVisibility: () => true });
+    const iframe = new MockElement("iframe", { id: "chat", checkVisibility: () => true, bbox: rect(57, 145, 400, 200) });
+    const cross = new MockElement("iframe", { id: "cross", checkVisibility: () => true });
+    const body = new MockElement("body", { children: [cross, iframe], checkVisibility: () => true });
+    const cdp = loadCdp(body, { elementFromPoint: () => iframe }) as unknown as Record<string, (p: Record<string, unknown>, got?: unknown) => any>;
+    const top = mockDocument as Record<string, any>;
+    // The frames of a document, as `querySelectorAll("iframe, frame")` finds them.
+    const all = top.querySelectorAll;
+    top.querySelectorAll = (s: string) => (s === "iframe, frame" ? [cross, iframe] : all(s));
+    const show = (url: string) => {
+      const doc: Record<string, any> = {
+        nodeType: 9, nodeName: "#document", isConnected: true, title: "Chat", URL: url, body: frameBody, childNodes: [frameBody],
+        querySelectorAll: () => [],
+        elementFromPoint: (x: number, y: number) => (x === 20 && y === 15 ? btn : null),
+      };
+      doc.defaultView = { frameElement: iframe, origin: "https://a.test", document: doc, innerWidth: 400, innerHeight: 200 };
+      for (const n of [frameBody, btn]) Object.defineProperty(n, "ownerDocument", { value: doc, configurable: true });
+      const old = (iframe as any).contentDocument;
+      if (old) old.defaultView = null; // a frame's navigation takes the old document's window
+      Object.assign(iframe, { contentDocument: doc, contentWindow: doc.defaultView, clientLeft: 3, clientTop: 5 });
+      return doc;
+    };
+    // Cross-origin: no document from here.
+    Object.assign(cross, { contentDocument: null, contentWindow: {} });
+    const first = show("https://a.test/chat/");
+    Object.defineProperties(mockWindow, { length: { value: 2 }, 0: { get: () => (cross as any).contentWindow }, 1: { get: () => (iframe as any).contentWindow } });
+    // `<iframe name="defaultView">` in the page: the name takes the property.
+    top.defaultView = (cross as any).contentWindow;
+    const idOf = (selector: string) => cdp.querySelector({ nodeId: cdp.getDocument({ depth: 0 }).root.nodeId, selector }).nodeId;
+    return { cdp, show, first, idOf };
+  }
+
+  test("an iframe is described with its frame id, and the tree lists it; a cross-origin one has none", () => {
+    const { cdp, idOf } = page();
+    const { frames } = cdp.frames({});
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toMatchObject({ id: "E" + idOf("#chat"), url: "https://a.test/chat/", origin: "https://a.test", children: [] });
+    const { node } = cdp.describeNode({ backendNodeId: idOf("#chat") });
+    expect(node.frameId).toBe(frames[0].id);
+    expect(node.contentDocument.frameId).toBe(frames[0].id);
+    expect(cdp.describeNode({ backendNodeId: idOf("#cross") }).node.frameId).toBeUndefined();
+  });
+
+  test("a node in a frame has its box in the page's coordinates, and a point there finds it", () => {
+    const { cdp } = page();
+    const { nodes } = cdp.getFullAXTree({});
+    const btn = nodes.find((n: unknown[]) => n[1] === "button")[0];
+    // 57 + border 3 + 8, 145 + border 5 + 10.
+    expect(cdp.getContentQuads({ backendNodeId: btn }).quads).toEqual([[68, 160, 108, 160, 108, 180, 68, 180]]);
+    expect(cdp.getBoxModel({ backendNodeId: btn }).model.content.slice(0, 2)).toEqual([68, 160]);
+    // (20, 15) in the frame.
+    expect(cdp.getNodeForLocation({ x: 80, y: 165 })).toEqual({ backendNodeId: btn, nodeId: btn, frameId: cdp.frames({}).frames[0].id });
+  });
+
+  test("a frame's snapshot holds that frame only", () => {
+    const { cdp } = page();
+    const { nodes } = cdp.getFullAXTree({ frameId: cdp.frames({}).frames[0].id });
+    expect(nodes.map((n: unknown[]) => [n[1], n[2]])).toEqual([["RootWebArea", "Chat"], ["button", "Send"]]);
+    expect(() => cdp.getFullAXTree({ frameId: "E999" })).toThrow("No frame for given id found");
+  });
+
+  test("a function on an object a frame's code gave runs in that frame", async () => {
+    const { cdp, first } = page();
+    const { executionContextId } = cdp.createIsolatedWorld({ frameId: cdp.frames({}).frames[0].id });
+    const inFrame = (await cdp.evaluate({ contextId: executionContextId }, { ok: { infos: [1] } })).result.objectId;
+    expect(cdp.scope({ objectId: inFrame })).toBe(first.defaultView);
+    // What that function returns belongs to the frame too.
+    const next = (await cdp.callFunctionOn({ objectId: inFrame }, { ok: function (this: { infos: number[] }) { return this.infos; } })).result.objectId;
+    expect(cdp.scope({ objectId: next })).toBe(first.defaultView);
+    // Code that took its own frame away still answers.
+    expect((await cdp.evaluate({ contextId: 999 }, { ok: 7 })).result.value).toBe(7);
+    const inPage = (await cdp.evaluate({}, { ok: {} })).result.objectId;
+    expect(cdp.scope({ objectId: inPage })).toBe(mockWindow);
+  });
+
+  test("a context names one document: code in it gets that window until the frame navigates", () => {
+    const { cdp, show, first } = page();
+    const [context] = cdp.contexts({}).contexts;
+    const { executionContextId } = cdp.createIsolatedWorld({ frameId: context.frame });
+    // translate.rs plan() tells the worlds apart by number.
+    expect(context.id).toBeLessThan(1_000_000);
+    expect(executionContextId).toBeGreaterThanOrEqual(1_000_000);
+    expect(cdp.contexts({}).contexts[0].id).toBe(context.id);
+    expect(cdp.scope({ contextId: executionContextId })).toBe(first.defaultView);
+    expect(cdp.scope({})).toBe(mockWindow);
+    // The second window of the page: the cross-origin frame is the first.
+    expect(cdp.framePath({ contextId: context.id })).toEqual({ path: [1] });
+    const second = show("https://a.test/chat/2");
+    for (const contextId of [context.id, executionContextId]) expect(() => cdp.scope({ contextId })).toThrow("Cannot find context with specified id");
+    // The frame keeps its id; its document's context is a new one.
+    const [next] = cdp.contexts({}).contexts;
+    expect(next.frame).toBe(context.frame);
+    expect(next.id).not.toBe(context.id);
+    expect(cdp.scope({ contextId: next.id })).toBe(second.defaultView);
   });
 });

@@ -16,7 +16,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
-use super::{RUNTIME_FOR_TEST, ax_tree};
+use super::{GOT, RUNTIME_FOR_TEST, SCOPE, ax_tree, spliced_in};
 
 const FIXTURE_HTML: &str = r#"<!doctype html>
 <html>
@@ -45,6 +45,7 @@ const FIXTURE_HTML: &str = r#"<!doctype html>
   <div style="margin-top: 12px;">
     <a id="direct-text-link" style="display: contents" href="https://example.com">Direct Text Link</a>
   </div>
+  <iframe id="chat" style="width: 300px; height: 120px; border: 3px solid" srcdoc="<!doctype html><title>Chat</title><button id=send>Send</button><a id=__herdr_got></a><iframe name=defaultView></iframe><script>var held = 'page global', __herdr_got = 1</script>"></iframe>
 </body>
 </html>"#;
 
@@ -115,7 +116,7 @@ static id cdpCall(WKWebView *web, WKContentWorld *world, NSString *op, NSDiction
 
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
-    if (argc != 3) fail(@"usage: probe <webkit.js> <fixture.html>");
+    if (argc != 5) fail(@"usage: probe <webkit.js> <fixture.html> <frame world body> <frame page body>");
     NSError *err = nil;
     NSString *runtimeJS = [NSString stringWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]
                                                     encoding:NSUTF8StringEncoding
@@ -125,6 +126,11 @@ int main(int argc, const char *argv[]) {
                                                encoding:NSUTF8StringEncoding
                                                   error:&err];
     if (err || !html) fail([NSString stringWithFormat:@"read fixture.html: %@", err]);
+
+    NSString *frameWorldJS = [NSString stringWithContentsOfFile:[NSString stringWithUTF8String:argv[3]] encoding:NSUTF8StringEncoding error:&err];
+    if (err || !frameWorldJS) fail([NSString stringWithFormat:@"read frame world body: %@", err]);
+    NSString *framePageJS = [NSString stringWithContentsOfFile:[NSString stringWithUTF8String:argv[4]] encoding:NSUTF8StringEncoding error:&err];
+    if (err || !framePageJS) fail([NSString stringWithFormat:@"read frame page body: %@", err]);
 
     [NSApplication sharedApplication];
     NSRect frame = NSMakeRect(0, 0, 800, 600);
@@ -147,7 +153,8 @@ int main(int argc, const char *argv[]) {
 
     BOOL loaded = pumpUntil(10.0, ^BOOL {
       id v = evalWorldJSON(web, world,
-        @"return JSON.stringify(document.readyState === 'complete' && !!document.getElementById('vis-btn') && !!globalThis.__cdp);");
+        @"return JSON.stringify(document.readyState === 'complete' && !!document.getElementById('vis-btn') && !!globalThis.__cdp"
+         " && !!document.getElementById('chat').contentDocument?.getElementById('send'));");
       return [v isKindOfClass:[NSNumber class]] && [(NSNumber *)v boolValue];
     });
     if (!loaded) fail(@"fixture HTML failed to finish loading in WKWebView");
@@ -181,6 +188,8 @@ int main(int argc, const char *argv[]) {
       @"hidQuads": hidQuads,
       @"linkQuads": linkQuads,
       @"directLinkQuads": directLinkQuads,
+      @"frameWorld": evalWorldJSON(web, world, frameWorldJS) ?: @{},
+      @"framePage": evalWorldJSON(web, WKContentWorld.pageWorld, framePageJS) ?: @{},
     };
     NSData *out = [NSJSONSerialization dataWithJSONObject:report options:0 error:&err];
     if (err || !out) fail([NSString stringWithFormat:@"serialize report: %@", err]);
@@ -216,6 +225,25 @@ fn display_contents_and_quads_in_wkwebview() {
     std::fs::write(&src_m, OBJC_PROBE).expect("write probe.m");
     std::fs::write(&js, RUNTIME_FOR_TEST).expect("write webkit.js");
     std::fs::write(&html, FIXTURE_HTML).expect("write fixture.html");
+    // herdr-app#231: what webkit.rs runs for an agent's code in a frame, in each world.
+    let (frame_world, frame_page) = (dir.0.join("frame-world.js"), dir.0.join("frame-page.js"));
+    let in_frame = spliced_in("[document.title, location.href, this === window, typeof held]");
+    let world_body = format!(
+        r#"const cdp = globalThis.__cdp;
+const frame = cdp.frames({{}}).frames[0];
+const {{ executionContextId }} = cdp.createIsolatedWorld({{ frameId: frame.id }});
+const {SCOPE} = cdp.scope({{ contextId: executionContextId }});
+{in_frame}
+const iframe = document.getElementById("chat"), send = iframe.contentDocument.getElementById("send");
+const box = iframe.getBoundingClientRect(), own = send.getBoundingClientRect();
+const button = cdp.getFullAXTree({{ frameId: frame.id }}).nodes.find((n) => n[1] === "button");
+const quad = cdp.getContentQuads({{ backendNodeId: button[0] }}).quads[0];
+const hit = cdp.getNodeForLocation({{ x: (quad[0] + quad[2]) / 2, y: (quad[1] + quad[5]) / 2 }});
+return JSON.stringify({{ ran: {GOT}.ok, frame, path: cdp.framePath({{ contextId: executionContextId }}).path, button, hit,
+  corner: [quad[0] - (box.left + 3 + own.left), quad[1] - (box.top + 3 + own.top)] }});"#
+    );
+    std::fs::write(&frame_world, world_body).expect("write frame-world.js");
+    std::fs::write(&frame_page, format!("const {SCOPE} = window[0];\n{in_frame}return JSON.stringify({{ ran: {GOT}.ok }});")).expect("write frame-page.js");
 
     let cc = Command::new("/usr/bin/clang")
         .args(["-fobjc-arc", "-framework", "AppKit", "-framework", "Foundation", "-framework", "WebKit"])
@@ -234,6 +262,8 @@ fn display_contents_and_quads_in_wkwebview() {
     let run = Command::new(&bin)
         .arg(&js)
         .arg(&html)
+        .arg(&frame_world)
+        .arg(&frame_page)
         .output()
         .expect("run ObjC WKWebView probe");
     assert!(
@@ -290,4 +320,16 @@ fn display_contents_and_quads_in_wkwebview() {
     let direct_link_quads = report["directLinkQuads"]["quads"].as_array().expect("directLinkQuads.quads");
     assert!(!direct_link_quads.is_empty(), "expected non-empty quads for display:contents <a> wrapping direct text");
     assert_eq!(direct_link_quads[0].as_array().expect("direct link quad").len(), 8);
+
+    // herdr-app#231: code runs in the frame's window (the page's globals only in
+    // the page world), and the frame's button is where the page draws it.
+    let world = &report["frameWorld"];
+    assert_eq!(world["ran"], serde_json::json!(["Chat", "about:srcdoc", true, "undefined"]), "{world}");
+    assert_eq!(report["framePage"]["ran"], serde_json::json!(["Chat", "about:srcdoc", true, "string"]), "{report}");
+    assert_eq!(world["path"], serde_json::json!([0]), "{world}");
+    assert_eq!(world["button"][2], "Send", "{world}");
+    assert_eq!((&world["hit"]["backendNodeId"], &world["hit"]["frameId"]), (&world["button"][0], &world["frame"]["id"]), "{world}");
+    for d in world["corner"].as_array().expect("corner") {
+        assert!(d.as_f64().expect("offset").abs() < 1.0, "the frame's button is off its place in the page: {world}");
+    }
 }
