@@ -339,6 +339,8 @@ struct Ledger {
     /// Transcripts past [`MAX_FILES`] that were never read to their end.
     skipped: usize,
     max_files: usize,
+    /// Transcripts the last scan could not read: their spend is missing.
+    unreadable: BTreeSet<String>,
     /// Length of the ledger file these rows were read from.
     read_len: u64,
     /// When the running scan started.
@@ -371,7 +373,7 @@ impl Ledger {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&dir)?;
-        let mut ledger = Self { dir, lock: None, rows: Vec::new(), seen: HashSet::new(), cursors: BTreeMap::new(), unsaved: Vec::new(), changed: BTreeSet::new(), places_len: 0, compact_len: 0, reading: Some(0), saved_reading: None, skipped: 0, max_files: MAX_FILES, read_len: 0, now: 0, roots: HashMap::new(), home: SourceRoots::system().home };
+        let mut ledger = Self { dir, lock: None, rows: Vec::new(), seen: HashSet::new(), cursors: BTreeMap::new(), unsaved: Vec::new(), changed: BTreeSet::new(), places_len: 0, compact_len: 0, reading: Some(0), saved_reading: None, skipped: 0, max_files: MAX_FILES, unreadable: BTreeSet::new(), read_len: 0, now: 0, roots: HashMap::new(), home: SourceRoots::system().home };
         ledger.take_lock()?;
         ledger.load()?;
         Ok(ledger)
@@ -395,8 +397,8 @@ impl Ledger {
         Ok(())
     }
 
-    /// Reads both files anew. A line that isn't a row (a write cut off) is skipped:
-    /// its messages were not marked seen, so the transcript gives them again.
+    /// Reads both files anew. A row that doesn't read is logged and left out. When it was the
+    /// last one, cut off by a crash, its transcript's cursor had not moved: it is made again.
     fn load(&mut self) -> std::io::Result<()> {
         self.rows.clear();
         self.seen.clear();
@@ -404,8 +406,16 @@ impl Ledger {
         match File::open(self.turns()) {
             Ok(file) => {
                 self.read_len = file.metadata()?.len();
+                let mut bad = 0;
                 for line in BufReader::new(file).split(b'\n') {
-                    let Ok(mut row) = serde_json::from_slice::<Row>(&line?) else { continue };
+                    let line = line?;
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let Ok(mut row) = serde_json::from_slice::<Row>(&line) else {
+                        bad += 1;
+                        continue;
+                    };
                     // Written twice: an append that failed part way was tried again.
                     if row.ids.iter().any(|id| self.seen.contains(id)) {
                         continue;
@@ -413,6 +423,9 @@ impl Ledger {
                     self.seen.extend(std::mem::take(&mut row.ids));
                     row.price_late();
                     self.rows.push(row);
+                }
+                if bad > 0 {
+                    tracing::warn!("spend ledger: {bad} lines of turns.jsonl don't read; their spend may be missing");
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -499,12 +512,15 @@ impl Ledger {
         // A transcript known only from a label is still read once its terminal closed.
         let listed: HashSet<PathBuf> = sources.iter().map(|s| s.path.clone()).collect();
         sources.extend(self.cursors.keys().map(PathBuf::from).filter(|p| !listed.contains(p)).map(Source::known));
-        let mut deleted = Vec::new();
+        let (mut deleted, mut unreadable) = (Vec::new(), BTreeSet::new());
         for source in sources.drain(..) {
             match fs::symlink_metadata(&source.path) {
                 Ok(meta) if meta.is_file() => found.push((mtime(&meta), meta.len(), source)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => deleted.push(source.path.to_string_lossy().into_owned()),
-                _ => {}
+                Err(_) => {
+                    unreadable.insert(source.path.to_string_lossy().into_owned());
+                }
+                Ok(_) => {}
             }
         }
         found.sort_by(|a, b| (a.0, &a.2.path).cmp(&(b.0, &b.2.path)));
@@ -526,7 +542,10 @@ impl Ledger {
             }
             let mut cursor = known.cloned().unwrap_or_default();
             // One unreadable transcript must not stop the rest.
-            let Ok(done) = self.read(source, &mut cursor, *changed, &mut budget) else { continue };
+            let Ok(done) = self.read(source, &mut cursor, *changed, &mut budget) else {
+                unreadable.insert(key);
+                continue;
+            };
             behind |= !done;
             let quiet = now - changed;
             if done && cursor.open.as_ref().is_some_and(|o| quiet >= if o.ended { SETTLED_MS } else { ABANDONED_MS }) {
@@ -538,6 +557,11 @@ impl Ledger {
                 self.cursors.insert(key, cursor);
             }
         }
+        let new = unreadable.difference(&self.unreadable).count();
+        if new > 0 {
+            tracing::warn!("spend ledger: {new} transcripts can't be read; their spend is missing");
+        }
+        self.unreadable = unreadable;
         self.reading = behind.then(|| {
             let total: u64 = found.iter().map(|f| f.1).sum();
             let left: u64 = found.iter().map(|(_, len, source)| unread(&self.cursors, *len, source)).sum();
@@ -944,6 +968,7 @@ impl Ledger {
             "prices": PRICES_VERSION,
             "reading": self.reading,
             "skipped": self.skipped,
+            "unreadable": self.unreadable.len(),
         })
     }
 }
@@ -1066,7 +1091,7 @@ fn pr_create(command: &str) -> Option<Create> {
         let to = to.strip_prefix('"').and_then(|t| t.strip_suffix('"')).or_else(|| to.strip_prefix('\'').and_then(|t| t.strip_suffix('\''))).unwrap_or(to);
         let quoted = words.get(at + 1).is_some_and(|w| w.starts_with(['"', '\'']));
         let home = to.starts_with("~/") && !quoted;
-        if cds.next().is_some() || !(home || to.starts_with('/') || Path::new(to).is_absolute()) || to.contains(['"', '\'', '$', '`', '\\']) {
+        if cds.next().is_some() || !(home || to.starts_with('/') || Path::new(to).is_absolute()) || !local(Path::new(to)) || to.contains(['"', '\'', '$', '`', '\\']) {
             create.lost = true;
         } else {
             let to = if to.len() > 1 { to.trim_end_matches('/') } else { to };
@@ -1209,6 +1234,15 @@ fn utc_day(ms: i64) -> String {
     format!("{:04}-{:02}-{:02}", yoe + era * 400 + i64::from(month <= 2), month, doy - (153 * mp + 2) / 5 + 1)
 }
 
+/// Not a network path (`//host/share`): on Windows even a look at one connects to its host, and
+/// these paths come from transcripts, where anything an agent read can put text.
+fn local(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let mut chars = text.chars();
+    let two = [chars.next(), chars.next()].iter().all(|c| matches!(c, Some('/' | '\\')));
+    !two || (text.starts_with(r"\\?\") && text.as_bytes().get(5) == Some(&b':'))
+}
+
 /// The branch checked out in the repository or worktree `cwd` is in.
 fn head_branch(cwd: &str) -> Option<String> {
     let read = |path: &Path| {
@@ -1216,9 +1250,9 @@ fn head_branch(cwd: &str) -> Option<String> {
         open_regular(path).and_then(|f| f.take(4096).read_to_string(&mut text)).ok().map(|_| text)
     };
     let path = Path::new(cwd);
-    let git = path.is_absolute().then(|| path.ancestors().map(|d| d.join(".git")).find(|g| fs::symlink_metadata(g).is_ok()))??;
+    let git = (path.is_absolute() && local(path)).then(|| path.ancestors().map(|d| d.join(".git")).find(|g| fs::symlink_metadata(g).is_ok()))??;
     let dir = if git.is_file() { git.parent()?.join(read(&git)?.strip_prefix("gitdir:")?.trim()) } else { git };
-    let head = read(&dir.join("HEAD"))?;
+    let head = local(&dir).then(|| read(&dir.join("HEAD")))??;
     // A reftable repository writes `.invalid` here; its branch stays unknown.
     let branch = head.strip_prefix("ref: refs/heads/")?.trim();
     (!branch.is_empty() && branch != ".invalid").then(|| clean(branch, 240))
@@ -1226,7 +1260,7 @@ fn head_branch(cwd: &str) -> Option<String> {
 
 fn repo_root(cwd: &str) -> String {
     let path = Path::new(cwd);
-    if path.is_absolute() {
+    if path.is_absolute() && local(path) {
         for dir in path.ancestors() {
             let git = dir.join(".git");
             let Ok(meta) = fs::symlink_metadata(&git) else { continue };
@@ -1286,7 +1320,7 @@ fn subagents(session: &Path, out: &mut Vec<Source>) {
 fn labeled(path: &str) -> Option<PathBuf> {
     let path = Path::new(path);
     let parts: Vec<_> = path.components().collect();
-    let plain = path.is_absolute() && !parts.contains(&std::path::Component::ParentDir);
+    let plain = path.is_absolute() && local(path) && !parts.contains(&std::path::Component::ParentDir);
     let projects = path.parent()?.parent()?.file_name()? == "projects";
     (plain && projects && path.extension()? == "jsonl").then(|| path.to_owned())
 }

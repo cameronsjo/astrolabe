@@ -218,6 +218,7 @@ test("the history's note says what is estimated, left out and covered", () => {
   expect(note(sum({ unpriced: 1 }))).toContain("leaves out 1 turn (subagents' included)");
   expect(note(sum(), 4)).toContain("4 more not listed");
   expect(history.historyNote({ total: sum(), more: 0, prices: "", skipped: 12 })).toContain("12 older transcripts are not read");
+  expect(history.historyNote({ total: sum(), more: 0, prices: "", unreadable: 1 })).toContain("1 transcript can't be read");
   expect(history.readingNote({ reading: 0 })).toContain("0% done. Sums are partial");
   for (const done of [null, {}, { reading: null }]) expect(history.readingNote(done)).toBeNull();
 });

@@ -71,8 +71,9 @@ export function spendScan(transcripts: string[]): Promise<{ added: number; behin
 export interface SpendSum { key: string; label: string; turns: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number | null; estimated: boolean; unpriced: number }
 /** The recorded turns of a range, summed. `more`: groups past the first 200. `prices`: the date of the price list that
  *  estimates use now. `reading`: percent of the transcripts read while a backlog waits, so the sums are partial; null
- *  when done. `skipped`: older transcripts never read, past the limit of files. Only the astrolabe-cost mod may call it. */
-export function spendHistory(query: { range: "24h" | "7d" | "30d" | "all"; by: "session" | "project" | "pr" | "day" | "model" }): Promise<{ groups: SpendSum[]; total: SpendSum; more: number; prices: string; reading: number | null; skipped: number }>;
+ *  when done. `skipped`: older transcripts never read, past the limit of files.
+ *  `unreadable`: transcripts that can't be read. Only the astrolabe-cost mod may call it. */
+export function spendHistory(query: { range: "24h" | "7d" | "30d" | "all"; by: "session" | "project" | "pr" | "day" | "model" }): Promise<{ groups: SpendSum[]; total: SpendSum; more: number; prices: string; reading: number | null; skipped: number; unreadable: number }>;
 
 /** Reads UTF-8 text (up to 1 MiB), or null if absent. Runs off the UI thread.
  *  `on`: from that machine (a space's `machine`). */

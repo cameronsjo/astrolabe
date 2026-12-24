@@ -293,7 +293,7 @@ fn a_worktree_counts_for_its_main_checkout() {
 #[test]
 fn labels_must_name_a_claude_transcript() {
     assert!(labeled("/c/projects/-work/abc.jsonl").is_some());
-    for bad in ["projects/a/b.jsonl", "/c/projects/../projects/a/b.jsonl", "/c/projects/a/b.json", "/etc/passwd", "/a.jsonl", ""] {
+    for bad in ["projects/a/b.jsonl", "/c/projects/../projects/a/b.jsonl", "/c/projects/a/b.json", "/etc/passwd", "/a.jsonl", "//host/projects/a/b.jsonl", ""] {
         assert_eq!(labeled(bad), None, "{bad}");
     }
 }
@@ -505,7 +505,7 @@ fn a_create_command_says_its_branch_or_nothing() {
         assert_eq!(pr_create(unclear), None, "{unclear}");
     }
     // Where it went is unclear: only its `--head` counts then.
-    for lost in ["cd $DIR", "cd ../x", "cd /a && cd /b", "cd '~/x'", "git -C /a push", "pushd /a"] {
+    for lost in ["cd $DIR", "cd ../x", "cd /a && cd /b", "cd '~/x'", "git -C /a push", "pushd /a", "cd //host/share", "cd '//host/share/app'"] {
         let c = pr_create(&format!("{lost} && gh pr create --head y")).unwrap();
         assert_eq!((c.lost, c.dir, c.head.as_deref()), (true, None, Some("y")), "{lost}");
     }
@@ -711,4 +711,40 @@ fn a_restart_and_a_second_process_know_how_far_the_first_read() {
     assert_eq!(desk.open().reading, None, "a ledger read to the end starts whole");
     fs::remove_file(desk.home.join("ledger/cursors.jsonl")).unwrap();
     assert_eq!(desk.open().reading, Some(0));
+}
+
+#[test]
+fn network_paths_are_never_looked_at() {
+    for path in ["//host/share", r"\\host\share", r"/\host\share", r"\\?\UNC\host\share", r"\\.\pipe\x"] {
+        assert!(!local(Path::new(path)), "{path}");
+        assert_eq!(repo_root(path), path);
+        assert_eq!(head_branch(path), None);
+    }
+    for path in ["/w/app", r"C:\w\app", "C:/w/app", r"\\?\C:\w\app", "", "/"] {
+        assert!(local(Path::new(path)), "{path}");
+    }
+    // A repository's own `.git` file can name one too.
+    let desk = Desk::new("network");
+    let away = desk.home.join("away/.git/worktrees/x");
+    fs::create_dir_all(&away).unwrap();
+    fs::write(away.join("HEAD"), "ref: refs/heads/theirs\n").unwrap();
+    let tree = desk.home.join("tree");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join(".git"), format!("gitdir: /{}\n", away.display())).unwrap();
+    assert_eq!(head_branch(&tree.to_string_lossy()), None);
+}
+
+/// Reading `/proc/self/mem` from its start fails, for root too.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_transcript_that_can_t_be_read_is_told_and_stops_no_other() {
+    let desk = Desk::new("unreadable");
+    append(&desk.claude("a.jsonl"), &[user("go"), said("m1", 1, "end_turn")]);
+    let mut l = desk.open();
+    let mut found = desk.found();
+    found.push(Source { path: "/proc/self/mem".into(), harness: Harness::Claude, sub: false });
+    assert_eq!(l.scan(found, now_ms() + SETTLED_MS, SCAN_BYTES).unwrap(), Scan { added: 1, behind: false });
+    assert_eq!(l.history(i64::MIN, By::Day)["unreadable"], 1);
+    desk.scan(&mut l, SETTLED_MS);
+    assert_eq!(l.history(i64::MIN, By::Day)["unreadable"], 0);
 }

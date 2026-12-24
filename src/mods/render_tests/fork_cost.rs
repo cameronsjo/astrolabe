@@ -66,7 +66,7 @@ pub(super) fn history() -> HostValue {
     };
     crate::mods::to_host(&json!({
         "groups": [sum("a1", "herdr-app", json!(7.5), 0), sum("b2", "dotfiles", Value::Null, 12)],
-        "total": sum("", "", json!(7.5), 12), "more": 0, "prices": "2026-12-24", "reading": 42, "skipped": 0,
+        "total": sum("", "", json!(7.5), 12), "more": 0, "prices": "2026-12-24", "reading": 42, "skipped": 0, "unreadable": 0,
     }))
 }
 
