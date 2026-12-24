@@ -169,6 +169,13 @@
       ]
     },
     {
+      "name": "Bodoni Moda font",
+      "source": "https://github.com/indestructible-type/Bodoni",
+      "files": [
+        "assets/fonts/OFL-BodoniModa.txt"
+      ]
+    },
+    {
       "name": "JetBrains Mono fonts",
       "source": "https://github.com/JetBrains/JetBrainsMono",
       "files": [

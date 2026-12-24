@@ -19,6 +19,9 @@ const STEP_DOTS = 7;
 // get three different hues.
 const PROJECT_TOKENS = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 
+// The look's display face, for a screen's one headline (and a number that stands alone).
+export const HEADLINE = { face: "Bodoni Moda", size: 42, line: 50 };
+
 // The look's own colors, or null when the theme doesn't name them all.
 //   needs: the mark for "needs you". fill, ink: a row filled with it, and the text on that row.
 export function look(t) {
@@ -90,7 +93,8 @@ export function statusMark(t, a, { compact = false, rail = false, hue = null, br
 //   steps: [{ name, state }], state "done", "now" or "todo". hue: the project's; null draws it quiet.
 //   waiting: the agent needs you, so the step it is on takes the star. words: the step's name after
 //   the line, for a place with room (a pane header); without it the line is small.
-export function stepLine(t, steps, { hue = null, waiting = false, words = false } = {}) {
+//   wide: a line that many px long with larger marks, for a list with room (the home view).
+export function stepLine(t, steps, { hue = null, waiting = false, words = false, wide = 0 } = {}) {
   const own = look(t);
   if (!own || !Array.isArray(steps) || steps.length < 2) return null;
   const quiet = t.dim + "80"; // faint, so the steps done stand out
@@ -98,10 +102,13 @@ export function stepLine(t, steps, { hue = null, waiting = false, words = false 
   const done = steps.filter((s) => s.state === "done").length;
   // Steps can finish out of order: the line is how many are done, not which.
   const now = steps.find((s) => s.state === "now") ?? steps.find((s) => s.state === "todo") ?? null;
-  const dot = words ? 6 : 4;
-  const tall = words ? 12 : 8;
+  const big = words || wide > 0;
+  const dot = big ? 6 : 4;
+  const tall = wide ? 18 : words ? 12 : 8;
+  const mark = wide ? 16 : 12; // the star
+  const ring = wide ? 10 : dot + 2;
   const each = steps.length <= STEP_DOTS;
-  const width = words ? Math.min(20 * (steps.length - 1), 120) + dot : 40;
+  const width = wide || (words ? Math.min(20 * (steps.length - 1), 120) + dot : 40);
   // Where step i's dot starts.
   const at = (i) => Math.round((i * (width - dot)) / (steps.length - 1));
   const place = (el, x, size) => el.absolute().left(x - (size - dot) / 2).top((tall - size) / 2);
@@ -111,9 +118,9 @@ export function stepLine(t, steps, { hue = null, waiting = false, words = false 
     .child(div().absolute().left(0).top(tall / 2 - 1).w(width).h(1).bg(t.dim + "4d"))
     .when(spot > 0, (el) => el.child(div().absolute().left(0).top(tall / 2 - 1).w(at(spot) + dot / 2).h(2).bg(color)))
     .children(dots.filter((i) => i !== done || !now).map((i) => place(div().size(dot).rounded(RADIUS.pill).bg(i < done ? color : quiet), at(i), dot)))
-    .when(Boolean(now), (el) => el.child(waiting && words
-      ? place(star(own.needs, 12), at(spot), 12)
-      : place(div().size(dot + 2).rounded(RADIUS.pill).border(words ? 2 : 1).border_color(color).bg(t.background), at(spot), dot + 2)));
+    .when(Boolean(now), (el) => el.child(waiting && big
+      ? place(star(own.needs, mark), at(spot), mark)
+      : place(div().size(ring).rounded(RADIUS.pill).border(big ? 2 : 1).border_color(color).bg(t.background), at(spot), ring)));
   const tip = [`${done} of ${steps.length} steps done`, now && `${now.state === "now" ? "On" : "Next"}: ${now.name}`].filter(Boolean).join(" · ");
   const label = now ? now.name : "All done";
   // In a header the box may grow to the line, its name (7 px a letter, a little over) and the 4 px at

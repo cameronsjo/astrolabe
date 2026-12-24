@@ -7,6 +7,7 @@ const mods = new URL("../../defaults/mods/astrolabe-doc/", import.meta.url);
 const { unread, RANGES_MAX, inDiagrams, placeInDiagrams, changedIn, withOwnEdit, inFolded, withDoc, parseDocs, docsText, asRead, print, DOC_CHARS, FILE_CHARS } = await import(new URL("changed.js", mods).href);
 const { withDiagrams, diagramSwaps } = await import(new URL("doc.js", mods).href);
 const { fold } = await import(new URL("fold.js", mods).href);
+const { parsePicks } = await import(new URL("picks.js", mods).href);
 
 const DOC = "# Retry\n\nTry three times, then stop and tell a person.\n\n- Store it.\n- Show it.\n\n## Out\n\nThe format stays.\n";
 const marked = (a: string, b: string) => changedIn(a, b).ranges.map((r: any) => b.slice(r.start, r.end));
@@ -114,6 +115,13 @@ test("marks follow the words into a zoom level, and stay off words it leaves out
   // Several new paragraphs are one range of the doc, and each is marked at every level.
   const start = "# A\n\nOld one. Old two.\n", more = `${start}\nNew first. And more.\n\nNew second. And more.\n`, brief = fold(more, 3);
   expect(inFolded(changedIn(start, more).ranges, more, brief).map((r: any) => brief.text.slice(r.start, r.end).trim())).toEqual(["New first.", "New second."]);
+  // Claude's picks can start a paragraph with a later sentence, which may open like the one left out.
+  const plan = (w: string) => `The ${w} plan stands. The new queue is full. The end.`;
+  const tints = (reply: string, level: number, doc = plan) => {
+    const text = doc("new"), f = fold(text, level, new Set(), parsePicks(reply, text));
+    return inFolded(changedIn(doc("old"), text).ranges, text, f).map((r: any) => f.text.slice(r.start, r.end).trim());
+  };
+  expect([tints("1: 2", 3), tints("1: 1", 3), tints("1: 1 3", 2), tints("1: 2", 3, (w) => `> ${plan(w)}`), tints("1*: 2", 4, (w) => `# A\n\n${plan(w)}`)]).toEqual([[], ["new"], ["new"], [], []]);
 });
 
 test("the kept texts stay under their size, the oldest down to a print, and a long doc keeps only its print", () => {
