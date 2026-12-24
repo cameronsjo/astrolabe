@@ -58,6 +58,12 @@ test("a drawn diagram moves the marks after it, and has none of its own", () => 
   const added = "Text.\n\nNew one.\n```mermaid\ngraph TD\n```\nNew two.\n", drawn = () => ({ url: "d:x" });
   const whole = withDiagrams(added, drawn);
   expect(inDiagrams(changedIn("Text.\n", added).ranges, diagramSwaps(added, drawn)).map((r: any) => whole.slice(r.start, r.end).trim())).toEqual(["New one.", "New two."]);
+  // The same with one that didn't draw: its text is marked, the app's note under it is not.
+  const bad = () => ({ error: "bad" }), noted = withDiagrams(added, bad);
+  const pieces = inDiagrams(changedIn("Text.\n", added).ranges, diagramSwaps(added, bad)).map((r: any) => noted.slice(r.start, r.end));
+  expect(pieces[0]).toStartWith("New one.\n```mermaid");
+  expect(pieces.map((p: string) => p.trim()).at(-1)).toBe("New two.");
+  expect(pieces.join("")).not.toContain("didn't draw");
 });
 
 test("many new lines are one range, and a doc full of small edits stays under the cap", () => {
@@ -65,6 +71,12 @@ test("many new lines are one range, and a doc full of small edits stays under th
   const rows = (w: string) => Array.from({ length: 900 }, (_x, i) => `Line ${i} has the ${w} in it.\nSame ${i}.\n`).join("");
   const d = changedIn(rows("old"), rows("new"));
   expect([d.places.length, d.ranges.length]).toEqual([900, RANGES_MAX]);
+  // A long rewrite sharing common words with the old text is weighed within a budget.
+  const long = (w: string) => Array.from({ length: 1900 }, (_x, i) => `the ${w}${i} of a ${w} and the ${w}${i * 7} is in it`).join("\n");
+  const began = performance.now();
+  expect(changedIn(long("old"), long("new"))).toMatchObject({ rewritten: true, ranges: [] });
+  withOwnEdit(long("old"), long("new"), long("new") + "\nmine");
+  expect(performance.now() - began).toBeLessThan(2000);
 });
 
 test("the person's own edit is read; what an agent changed around it is not", () => {
@@ -82,6 +94,13 @@ test("the person's own edit is read; what an agent changed around it is not", ()
   // An agent's deletion next to a line both changed stays unread.
   const base = "Intro\n\nNever delete the backups.\nRetry three times a day.\n\nEnd\n", theirs = base.replace("Never delete the backups.\n", "").replace("three", "nine"), own = theirs.replace("nine", "ten");
   expect(withOwnEdit(base, theirs, own).split("\n")).toEqual(["Intro", "", "Never delete the backups.", "Retry ten times a day.", "", "End"]);
+  // List markers, check boxes and table bars don't make two lines alike.
+  for (const [gone, old] of [["- [ ] Never delete the backups", "- [ ] Retry three times"], ["| backups | keep |", "| retries | three times |"], ["- backups", "- three logs"], ["1. backups", "2. three logs"]]) {
+    const agent = old.replace("three", "nine");
+    expect(withOwnEdit(`${gone}\n${old}\n`, `${agent}\n`, `${agent.replace("nine", "ten")}\n`)).toBe(`${gone}\n${old.replace("three", "ten")}`);
+  }
+  // The likest line is the pair, not the first one that would do.
+  expect(withOwnEdit("Delete the backups\nKeep the backups nightly\n", "Keep the backups weekly\n", "Keep the backups hourly\n")).toBe("Delete the backups\nKeep the backups hourly");
 });
 
 test("marks follow the words into a zoom level, and stay off words it leaves out", () => {
@@ -92,6 +111,9 @@ test("marks follow the words into a zoom level, and stay off words it leaves out
   // At Outline a section's first table has a second spot, for its link: the table's own is used.
   const table = (w: string) => `# A\n\n| Name | Is |\n| --- | --- |\n| one | ${w} |\n\nMore text. And more.\n`, t2 = table("blue"), top = fold(t2, 4);
   expect(inFolded(changedIn(table("red"), t2).ranges, t2, top).map((r: any) => top.text.slice(r.start, r.end))).toEqual(["blue"]);
+  // Several new paragraphs are one range of the doc, and each is marked at every level.
+  const start = "# A\n\nOld one. Old two.\n", more = `${start}\nNew first. And more.\n\nNew second. And more.\n`, brief = fold(more, 3);
+  expect(inFolded(changedIn(start, more).ranges, more, brief).map((r: any) => brief.text.slice(r.start, r.end).trim())).toEqual(["New first.", "New second."]);
 });
 
 test("the kept texts stay under their size, the oldest down to a print, and a long doc keeps only its print", () => {

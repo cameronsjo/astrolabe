@@ -32,7 +32,8 @@ export const asRead = (text) => (text.length > DOC_CHARS ? { print: print(text) 
 export function parseDocs(json) {
   let v = null;
   try { v = JSON.parse(json ?? "null"); } catch { /* starts over */ }
-  return (Array.isArray(v?.docs) ? v.docs : []).filter((d) => typeof d?.key === "string" && (typeof d.text === "string" || typeof d.print === "string"));
+  return (Array.isArray(v?.docs) ? v.docs : []).filter((d) => typeof d?.key === "string" && (typeof d.text === "string" || typeof d.print === "string"))
+    .map(({ key, text, print }) => (typeof text === "string" ? { key, text } : { key, print }));
 }
 export const docsText = (docs) => JSON.stringify({ v: 1, docs });
 
@@ -53,10 +54,9 @@ export function withDoc(docs, key, read) {
 const pieces = (line) => line.match(/`[^`]+`|[^\s`]+|\s+|`/g) ?? [];
 // Pairs of pieces weighed for one line, and for a whole doc: past either, a line is marked whole.
 const LINE_PAIRS = 40000;
-export const WORD_PAIRS = 200000;
+const WORD_PAIRS = 200000;
 
-// The new words of `after`, as [start, end] in it, when most of its words were in `before`; else
-// null: the line was reworded, and marking it word by word would only speckle it.
+// The new words of `after`, as [start, end] in it, or null when there is no room to weigh them.
 function newWords(before, after, room) {
   const a = pieces(before), b = pieces(after), pairs = a.length * b.length;
   if (pairs > LINE_PAIRS || pairs > room.left) return null;
@@ -64,20 +64,17 @@ function newWords(before, after, room) {
   const L = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
   for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) L[i][j] = a[i] === b[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
   const out = [];
-  let i = 0, at = 0, words = 0, kept = 0;
+  let i = 0, at = 0;
   for (let j = 0; j < b.length; j++) {
-    const word = Boolean(b[j].trim()), start = at;
+    const start = at;
     at += b[j].length;
     while (i < a.length && a[i] !== b[j] && L[i + 1][j] >= L[i][j + 1]) i++;
-    const same = i < a.length && a[i] === b[j];
-    if (same) i++;
-    if (!word) continue;
-    words++;
-    if (same) { kept++; continue; }
+    if (i < a.length && a[i] === b[j]) { i++; continue; }
+    if (!b[j].trim()) continue;
     const last = out.at(-1);
     if (last && !after.slice(last[1], start).trim()) last[1] = at; else out.push([start, at]);
   }
-  return kept * 2 >= words ? out : null;
+  return out;
 }
 
 // The app walks the text once for every range on every draw. Past this many, each change is one
@@ -92,11 +89,19 @@ function wholePlaces(ranges) {
 
 const filled = (line) => line !== null && line.trim() !== "";
 
+// The words two lines are likened by: list markers, check boxes and table bars say nothing.
+const MARKER = /^[\s>]*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?/;
+const likeWords = (line) => new Set(pieces(line.replace(MARKER, "")).filter((w) => /[\p{L}\p{N}]/u.test(w)));
+// Shared words counted over a whole doc. Past it no more lines are paired: each is removed or added.
+const LIKE_MAX = 200000;
+
 // lineChanges' rows with each run of changes paired by likeness, in order: a "changed" row is one
-// line reworded, with its new `words` (newWords), and any other line is removed or added. Pairing by
-// position alone would set a removed line beside a neighbor it has nothing to do with.
-function likeRows(rows, room) {
+// line reworded, set beside the removed line that has most of its words (half at least), and any
+// other line is removed or added. Pairing by position alone would set a removed line beside a
+// neighbor it has nothing to do with.
+function likeRows(rows) {
   const out = [];
+  let left = LIKE_MAX;
   for (let k = 0; k < rows.length;) {
     if (rows[k].kind === "same") { out.push(rows[k++]); continue; }
     const del = [], add = [];
@@ -104,12 +109,16 @@ function likeRows(rows, room) {
       if (rows[k].before !== null) del.push(rows[k].before);
       if (rows[k].after !== null) add.push(rows[k].after);
     }
+    const having = new Map(); // each word, and the removed lines that have it, last first
+    if (add.length) for (let d = del.length - 1; d >= 0; d--) for (const w of likeWords(del[d])) { const at = having.get(w); if (at) at.push(d); else having.set(w, [d]); }
     let i = 0;
     const gone = (to) => { while (i < to) out.push({ kind: "removed", before: del[i++], after: null }); };
     for (const after of add) {
-      let words = null, at = i;
-      if (filled(after)) for (; at < del.length; at++) if (filled(del[at]) && (words = newWords(del[at], after, room))) break;
-      if (words) { gone(at); out.push({ kind: "changed", before: del[i++], after, words }); }
+      const words = having.size && left > 0 ? likeWords(after) : new Set(), shared = new Map();
+      for (const w of words) for (const d of having.get(w) ?? []) { if (d < i || left-- <= 0) break; shared.set(d, (shared.get(d) ?? 0) + 1); }
+      let best = -1, most = 0;
+      for (const [d, n] of shared) if (n > most || (n === most && d < best)) { best = d; most = n; }
+      if (best >= 0 && most * 2 >= words.size) { gone(best); out.push({ kind: "changed", before: del[i++], after }); }
       else out.push({ kind: "added", before: null, after });
     }
     gone(del.length);
@@ -127,9 +136,9 @@ function likeRows(rows, room) {
 export function changedIn(before, after) {
   const lines = lineChanges(before, after);
   if (lines.tooBig) return { places: [], ranges: [], rewritten: false, tooBig: true };
-  const rows = likeRows(lines.rows, { left: WORD_PAIRS });
-  const was = rows.filter((r) => filled(r.before)).length, kept = rows.filter((r) => r.kind === "same" && filled(r.before)).length;
+  const was = lines.rows.filter((r) => filled(r.before)).length, kept = lines.rows.filter((r) => r.kind === "same" && filled(r.before)).length;
   const rewritten = was >= 5 && kept < was * 0.4;
+  const rows = rewritten ? lines.rows : likeRows(lines.rows), room = { left: WORD_PAIRS };
   // Where each line of `after` starts: its breaks may be two characters long.
   const starts = [0];
   for (const m of after.matchAll(/\r\n?|\n/g)) starts.push(m.index + m[0].length);
@@ -144,13 +153,14 @@ export function changedIn(before, after) {
     const place = places.length;
     let first = null, seen = false;
     for (; k < rows.length && rows[k].kind !== "same"; k++) {
-      const { before: old, after: now, words } = rows[k];
+      const { kind, before: old, after: now } = rows[k];
       if (filled(old) || filled(now)) seen = true;
       if (now === null) continue;
       const start = starts[line++];
       if (!filled(now)) continue;
       first ??= start;
       if (rewritten) continue;
+      const words = kind === "changed" ? newWords(old, now, room) : null;
       if (words) for (const [from, to] of words) mark(start + from, start + to, place);
       else mark(start + now.length - now.trimStart().length, start + now.trimEnd().length, place);
     }
@@ -169,7 +179,7 @@ export function withOwnEdit(read, was, now) {
   if (read === was) return now;
   const theirs = lineChanges(read, was), own = lineChanges(was, now);
   if (theirs.tooBig || own.tooBig) return now;
-  const like = likeRows(theirs.rows, { left: WORD_PAIRS });
+  const like = likeRows(theirs.rows);
   const out = [];
   let i = 0;
   const removed = () => { while (i < like.length && like[i].after === null) out.push(like[i++].before); };
@@ -194,12 +204,16 @@ export function inDiagrams(ranges, swaps) {
   for (const r of ranges) {
     while (s < swaps.length && swaps[s].to <= r.start) by += swaps[s++].by;
     let { start } = r, on = by;
-    // A run of new lines may hold drawings: the words on each side of one are marked.
+    const upTo = (end) => { if (start < end) out.push({ ...r, start: start + on, end: end + on }); };
+    // A run of new lines may hold blocks: the words on each side of a drawing are marked, and the
+    // text of one that didn't draw, but not the app's note under it.
     for (let i = s; i < swaps.length && swaps[i].from < r.end; i++) {
-      if (swaps[i].image) { if (start < swaps[i].from) out.push({ ...r, start: start + on, end: swaps[i].from + on }); start = swaps[i].to; }
-      if (swaps[i].to < r.end || swaps[i].image) on += swaps[i].by;
+      const { from, to, by: more, image } = swaps[i];
+      if (!image && to > r.end) break;
+      upTo(image ? from : to);
+      start = to; on += more;
     }
-    if (start < r.end) out.push({ ...r, start: start + on, end: r.end + on });
+    upTo(r.end);
   }
   return out;
 }
@@ -216,18 +230,23 @@ export function placeInDiagrams(at, swaps) {
 export function inFolded(ranges, whole, folded) {
   // A block's own text comes first; a second spot for it holds only its link.
   const out = [], spots = folded.spots.filter((spot, i, all) => spot.from !== all[i - 1]?.from);
+  // How much of a spot's block the level keeps: worked out once for each spot, in order.
   let s = 0, known = -1, same = 0;
+  const kept = (n) => {
+    if (known === n) return same;
+    known = n; same = 0;
+    const spot = spots[n], most = Math.min((spots[n + 1]?.from ?? whole.length) - spot.from, folded.text.length - spot.at);
+    while (same < most && whole.charCodeAt(spot.from + same) === folded.text.charCodeAt(spot.at + same)) same++;
+    return same;
+  };
   for (const r of ranges) {
     while (s + 1 < spots.length && spots[s + 1].from <= r.start) s++;
-    const spot = spots[s];
-    if (!spot || spot.from > r.start) continue;
-    if (known !== s) {
-      known = s; same = 0;
-      const most = Math.min((spots[s + 1]?.from ?? whole.length) - spot.from, folded.text.length - spot.at);
-      while (same < most && whole.charCodeAt(spot.from + same) === folded.text.charCodeAt(spot.at + same)) same++;
+    // A run of new lines may cross several blocks: each keeps its own start.
+    for (let n = s; n < spots.length && spots[n].from < r.end; n++) {
+      if (out.length >= RANGES_MAX) return out;
+      const { from, at } = spots[n], start = Math.max(0, r.start - from), end = Math.min(r.end - from, kept(n));
+      if (start < end) out.push({ ...r, start: at + start, end: at + end });
     }
-    const start = r.start - spot.from, end = Math.min(r.end - spot.from, same);
-    if (start < end) out.push({ ...r, start: spot.at + start, end: spot.at + end });
   }
   return out;
 }

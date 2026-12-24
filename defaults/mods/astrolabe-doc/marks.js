@@ -29,6 +29,9 @@ export function changeRows(t, { lines, more }, rest) {
 // Bumped when any pane writes down what was read, so the others look again.
 const READ_KEY = "astrolabe.doc.read";
 const sameRead = (a, b) => a?.text === b?.text && a?.print === b?.print;
+// What the file holds for a doc, or this pane's own copy of the same text where the file has room
+// only for its print.
+const readOf = (had, mine) => (had.text !== undefined ? { text: had.text } : mine?.text !== undefined && had.print === print(mine.text) ? mine : { print: had.print });
 
 export class Marks {
   // `view` is the Doc pane and `file` the doc it shows. One of these lives as long as the doc is shown.
@@ -76,7 +79,7 @@ export class Marks {
     try { docs = parseDocs(await readTextFile(readDocsFile(appHome()))); }
     catch { this.read ??= asRead(text); return; } // unreadable: this pane still marks what changes from here on
     const had = docs.find((d) => d.key === this.key);
-    if (had) { const read = had.text === undefined ? { print: had.print } : { text: had.text }; if (!sameRead(read, this.read)) this.read = read; }
+    if (had) { const read = readOf(had, this.read); if (!sameRead(read, this.read)) this.read = read; }
     // Written down when it is new, and once each time it is opened: the docs opened last are kept longest.
     if (!had || (!this.opened && docs.at(-1) !== had)) await this.keep((read) => read ?? this.read ?? asRead(text));
     this.opened = true;
@@ -90,10 +93,10 @@ export class Marks {
     for (let tries = 0; tries < 3; tries++) {
       try {
         const now = await readTextFile(file), docs = parseDocs(now), had = docs.find((d) => d.key === this.key);
-        this.read = next(had ? (had.text === undefined ? { print: had.print } : { text: had.text }) : mine);
+        this.read = next(had ? readOf(had, mine) : mine);
         const json = docsText(withDoc(docs, this.key, this.read));
         if (json !== now) await writeTextFile(file, json, now);
-        if (!had || !sameRead(had, this.read)) setShared(READ_KEY, this.seen = `${this.key}#${Date.now()}`);
+        if (!had || !sameRead(had, this.read)) setShared(READ_KEY, this.seen = `${this.key}#${Math.random()}`);
         return;
       } catch { /* changed since it was read, or can't be written: again */ }
     }
