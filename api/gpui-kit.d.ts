@@ -20852,10 +20852,20 @@ declare module "gpui-base" {
     /**
      * FORK(textview-style): sets one property of one part of the text. The body
      * takes its size, font and line height from the element around the view, and
-     * headings, lists and tables follow it; fenced code stays at the theme's
-     * mono size unless given one here, in pixels from 6 to 96.
+     * headings, lists and tables follow it. Sizes are pixels from 6 to 96;
+     * fenced code stays at the theme's mono size unless given one here. The
+     * paragraph gap is in rems (0.75 unless set).
      */
-    text_part(part: "code", property: "size", value: number): this;
+    text_part(part: "code" | "heading1" | "heading2" | "heading3" | "heading4" | "heading5" | "heading6", property: "size", value: number): this;
+    text_part(part: "paragraph", property: "gap", value: number): this;
+    /** The color of every heading, or of a list's bullets and numbers. */
+    text_part(part: "heading" | "list", property: "color", value: Color): this;
+    /** A line in this color under the headings of one level. */
+    text_part(part: "heading1" | "heading2" | "heading3" | "heading4" | "heading5" | "heading6", property: "line", value: Color): this;
+    /** A table with lines between its rows only; the one under the header row takes this color. */
+    text_part(part: "table", property: "lines", value: Color): this;
+    /** A quote's background, or the bar at its left. */
+    text_part(part: "quote", property: "fill" | "bar", value: Color): this;
     /**
      * FORK(textview-scroll): called with where a `scrollable(true)` view is
      * scrolled after its first layout and whenever that changes. Markdown

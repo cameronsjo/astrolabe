@@ -6584,14 +6584,14 @@ test("astrolabe-doc: code colors start on, and come from the half of the theme t
 test("astrolabe-doc: word colors start off; a kind pressed while off shows alone, and the last one out turns them off", async () => {
   const { KINDS, lookOf, toggleKind, wordColors } = await import(new URL("../defaults/mods/astrolabe-doc/look.js", import.meta.url).href);
   const all = KINDS.map(([kind]: string[]) => kind);
-  for (const odd of [undefined, null, 3, {}, { words: "yes", kinds: "noun" }]) expect(lookOf(odd)).toEqual({ size: 13, words: false, kinds: all, stock: false, code: true });
-  expect(lookOf({ words: true, kinds: ["adverb", "pronoun", 3, "noun"] })).toEqual({ size: 13, words: true, kinds: ["noun", "adverb"], stock: false, code: true });
+  for (const odd of [undefined, null, 3, {}, { words: "yes", kinds: "noun" }]) expect(lookOf(odd)).toMatchObject({ words: false, kinds: all, stock: false, code: true });
+  expect(lookOf({ words: true, kinds: ["adverb", "pronoun", 3, "noun"] })).toMatchObject({ words: true, kinds: ["noun", "adverb"], stock: false, code: true });
   let look = toggleKind(lookOf(null), "verb");
-  expect(look).toEqual({ size: 13, words: true, kinds: ["verb"], stock: false, code: true });
+  expect(look).toMatchObject({ words: true, kinds: ["verb"], stock: false, code: true });
   look = toggleKind(look, "noun");
   expect(look.kinds).toEqual(["verb", "noun"]);
   look = toggleKind(toggleKind(look, "verb"), "noun");
-  expect(look).toEqual({ size: 13, words: false, kinds: all, stock: false, code: true });
+  expect(look).toMatchObject({ words: false, kinds: all, stock: false, code: true });
   expect(wordColors({ surface: "#313540" })[1]).toEqual(["verb", "Verbs", "#00c8f9"]);
   expect(wordColors({ surface: "#f5ead0" })[1]).toEqual(["verb", "Verbs", "#0077a5"]);
 });
@@ -6612,6 +6612,35 @@ test("astrolabe-doc: the text size steps through its sizes, stops at the ends an
   expect(answered({ by: "a", at: 1000 }, "a", 1030)).toBe(false);
   expect(answered({ by: "a", at: 1000 }, "b", 1500)).toBe(false);
   expect(answered({ by: "a", at: 9000 }, "b", 1000)).toBe(false);
+});
+
+test("astrolabe-doc: the styles are whole looks, and Customize changes one thing at a time", async () => {
+  const { OPTIONS, SIZES, STYLES, columnWidth, lookOf, styleOf, textBox, textParts } = await import(new URL("../defaults/mods/astrolabe-doc/look.js", import.meta.url).href);
+  const t = { accent: "#aa0000", border: "#222222", dim: "#333333", hover: "#ffffff0e" };
+  expect(styleOf(lookOf(undefined))).toBe("Standard");
+  for (const [name, style] of Object.entries(STYLES) as [string, any][]) {
+    // Every value of a style is one the menu offers, so it survives being saved and read back.
+    expect(styleOf(lookOf({ ...style, stock: true }))).toBe(name);
+    expect(Object.keys(style).sort()).toEqual(["size", ...OPTIONS.map(([field]: any) => field)].sort());
+    expect(SIZES).toContain(style.size);
+  }
+  expect(styleOf(lookOf({ ...STYLES.Book, quote: "Filled" }))).toBe(null);
+  expect(lookOf({ font: "Comic Sans", line: 3, table: null })).toEqual(lookOf({}));
+  // Standard asks for nothing the app doesn't already do.
+  const standard = lookOf({});
+  expect(textParts(standard, t)).toEqual([["code", "size", 13], ["paragraph", "gap", 0.75]]);
+  expect(textParts(lookOf({ size: 16 }), t)).toEqual([["code", "size", 16], ["paragraph", "gap", 0.75 * 16 / 13]]);
+  expect([textBox(standard, "Mono"), columnWidth(standard)]).toEqual([{ family: null, line: null }, 680]);
+  const strong = textParts(lookOf(STYLES.Strong), t);
+  expect(strong).toContainEqual(["quote", "fill", "#ffffff0e"]);
+  expect(strong).toContainEqual(["heading1", "size", 30.1]);
+  expect(strong).toContainEqual(["heading", "color", "#aa0000"]);
+  expect(strong).toContainEqual(["table", "lines", "#333333"]);
+  // A theme that keeps its accent for "needs you" names a hue for the rest.
+  expect(textParts(lookOf(STYLES.Strong), { ...t, hue2: "#b9a0e8" })).toContainEqual(["heading", "color", "#b9a0e8"]);
+  expect(textParts(lookOf({ hstyle: "Line" }), t)).toContainEqual(["heading2", "line", "#222222"]);
+  expect(textBox(lookOf({ font: "Mono", line: "Loose" }), "JetBrains Mono")).toEqual({ family: "JetBrains Mono", line: 1.85 });
+  expect(["Narrow", "Normal", "Full"].map((width) => columnWidth(lookOf({ width })))).toEqual([544, 680, null]);
 });
 
 test("astrolabe-doc: stock phrases start off, and the list is clean", async () => {
