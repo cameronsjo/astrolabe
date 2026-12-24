@@ -20,11 +20,14 @@ import { LEVELS, SAYS, fold, foldTarget, readingTime, samePlace, withoutFolds } 
 import { toHtml } from "./html.js";
 import { LOOK_KEY, lookOf, codeColors, toggleKind, wordColors } from "./look.js";
 import { STOCK_PHRASES } from "./phrases.js";
+import { PICKS_ARGV, parsePicks, picksCover, picksInput } from "./picks.js";
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
 import { Review } from "./review.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
 const LIMIT = 400000;
+const PICKS_TIMEOUT = 180000, PICKED_DOCS = 20;
+const picked = new Map(); // Claude's picks by doc, for every Doc pane until the app restarts
 const PINCH = 0.25; // the change in scale that moves one zoom level
 // Formatted copy passes the HTML as one argument, in bytes; macOS allows about 1 MB for all of them.
 const COPY_LIMIT = 500000;
@@ -83,6 +86,7 @@ export default class Doc extends View {
     // The zoom level Read draws at (fold.js), the blocks opened in it, and the last `fold` (null at Full). A new pane
     // starts at Full; the level holds for every doc this pane shows.
     this.level = 1; this.opened = new Set(); this.folded = null; this.levelOpen = false;
+    this.claude = false; this.choosing = null; // a fold keeps Claude's picks; the doc Claude is reading
     this.pinched = 0; // how far the fingers have moved since the last level a pinch changed
     this.handle = cx.focus_handle?.() ?? null; // Read's own: a level's click leaves the keys on the text
     this.top = null; // where Read is scrolled, as the view reports it
@@ -567,7 +571,9 @@ export default class Doc extends View {
     // An untrusted file: a word joiner between every `!` and `[`, so no image is drawn, and its
     // diagrams stay code (a drawn diagram is an image made from the file's text).
     const whole = this.untrusted ? read.text.replace(/!(?=\[)/g, "!\u2060") : withDiagrams(read.text, (source) => this.diagrams.get(key + source));
-    this.folded = this.level > 1 && this.folds() ? fold(whole, this.level, this.opened) : null;
+    this.unfolded = whole;
+    this.folded = this.level > 1 && this.folds() ? fold(whole, this.level, this.opened, this.picks()) : null;
+    this.uncovered = Boolean(this.folded && this.picks()) && !picksCover(this.picks(), whole);
     this.draws(this.folded?.text ?? whole);
     if (!item || this.mode !== "Source") this.heads = outline(this.view); // Source keeps Read's outline
     if (cx && !this.untrusted && this.mode !== "Edit" && this.wantedDiagram(read.text, key) != null) this.drawDiagrams(cx);
@@ -576,6 +582,38 @@ export default class Doc extends View {
   // Whether the zoom levels apply: a markdown file in Read. A review item is answered as raised, so
   // it is always drawn whole, and Split shows what is being typed.
   folds() { return this.mode === "Read" && Boolean(this.file) && !isEpub(this.file) && !isPdf(this.file) && !this.review?.holds(this.file); }
+
+  docKey() { return JSON.stringify([this.on ?? null, this.file]); }
+  picks() { return this.claude ? picked.get(this.docKey()) ?? null : null; }
+
+  // First sentences or Claude's. Claude reads the doc only when asked here, and once: its picks are
+  // kept until `again`. The doc can change meanwhile; a paragraph it no longer has is just not found.
+  choose(claude, cx, again = false) {
+    const key = this.docKey(), doc = this.unfolded;
+    const show = () => { this.opened = new Set(); this.selection = null; this.preview(this.previewed, cx); cx.notify(); };
+    if (!claude || (picked.has(key) && !again)) { if (this.claude !== claude) { this.claude = claude; show(); } return; }
+    if (this.choosing) return;
+    const input = picksInput(doc);
+    if (!input) { this.status = { level: "info", text: "This doc is too long for Claude's picks, or has nothing to choose from." }; cx.notify(); return; }
+    this.choosing = key; this.status = null; cx.notify();
+    cx.spawn(async (cx) => {
+      let failed = null;
+      try {
+        const r = await exec(PICKS_ARGV[0], PICKS_ARGV.slice(1), { cwd: home(), stdin: input, timeout: PICKS_TIMEOUT });
+        const picks = r.code === 0 ? parsePicks(r.stdout, doc) : null;
+        if (picks?.size) {
+          picked.delete(key); picked.set(key, picks);
+          if (picked.size > PICKED_DOCS) picked.delete(picked.keys().next().value);
+        } else failed = picks ? "its answer named no sentences" : clean(r.stderr || r.stdout || `exit ${r.code}`).slice(0, 160);
+      } catch (e) { failed = clean(String(e?.message ?? e)).slice(0, 160); }
+      this.choosing = null;
+      if (this.docKey() === key) {
+        if (failed) this.status = { level: "error", text: `Claude didn't pick: ${failed}` };
+        else { this.claude = true; if (this.previewed != null) show(); }
+      }
+      cx.notify();
+    });
+  }
 
   // Zooms Read to `level`, keeping the paragraph at the top of the view in place.
   zoom(level, cx) {
@@ -1315,8 +1353,18 @@ export default class Doc extends View {
   // Under folded text: what is shown of the doc, so a short page is never taken for the whole one.
   foldLine(t) {
     const { shown, total, level } = this.folded;
-    return div().id("doc-fold").flex_none().truncate().text_size(TEXT.meta).text_color(t.dim)
-      .child(`${LEVELS[level - 1]}: ${SAYS[level - 1]} · ${shown} of ${total} words · ${readingTime(shown)}`);
+    const picks = this.picks(), key = this.docKey();
+    const source = (id, name, on, tip, act) => {
+      const chip = div().id(id).flex_none().px(8).py(2).rounded(RADIUS.control).tooltip(tip);
+      return (on ? chip.bg(t.selected).text_color(t.foreground) : chip.cursor_pointer().text_color(t.muted).hover(liftText(t)).active(sink).on_click((_e, cx) => act(cx))).child(name);
+    };
+    return h_flex().id("doc-fold").flex_none().flex_wrap().gap(4).items_center().text_size(TEXT.meta).text_color(t.dim)
+      .child(div().min_w(0).truncate().child(`${LEVELS[level - 1]}: ${SAYS[level - 1]} · ${shown} of ${total} words · ${readingTime(shown)}`))
+      .child(div().flex_1())
+      .when(Boolean(picks) && !this.choosing && this.uncovered, (el) => el.child(source("doc-picks-again", "Pick again", false, "The doc changed since Claude read it", (cx) => this.choose(true, cx, true))))
+      .child(source("doc-picks-first", "First ones", !picks, "Keep how each paragraph starts", (cx) => this.choose(false, cx)))
+      .child(this.choosing === key ? div().id("doc-picks-wait").flex_none().px(8).py(2).child("Claude is reading…")
+        : source("doc-picks-claude", "Claude's picks", Boolean(picks), "Sends this doc to Claude, which picks the sentences", (cx) => this.choose(true, cx)));
   }
 
   // A tab's right-click menu.
@@ -1541,7 +1589,7 @@ export default class Doc extends View {
   // followed (the text was being replaced), so it ends then. A review holds its words itself.
   selected(s, cx) {
     const held = this.review?.holds(this.file);
-    if (s?.text && this.folded) { const text = withoutFolds(s.text).trim(); s = text ? { ...s, text } : null; } // a cut's link is not the doc's
+    if (s?.text && this.folded) { const text = withoutFolds(s.text).replaceAll("\u2060", "").trim(); s = text ? { ...s, text } : null; } // a cut's link is not the doc's
     if (s?.text) this.selection = s; else if (held || !this.selection?.range) this.selection = null;
     if (held) this.review.selected(s);
     cx.notify();

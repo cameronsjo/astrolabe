@@ -27,7 +27,8 @@ export function foldTarget(url) {
 const LABEL = "\\u2060(?:\\+\\d+(?: words?| lines of code)?|more|close|whole table)\\u2060";
 const OWN = new RegExp(`\\[\\u2060([^\\u2060]{1,30})\\u2060\\]\\(<${FOLD}\\d+>\\)`, "g");
 const LINKS = new RegExp(`(?<![ \\n])[ \\n]*\\[${LABEL}\\]\\(<${FOLD}\\d+>\\)`, "g"), LABELS = new RegExp(`\\s?${LABEL}`, "g");
-export const withoutFolds = (text) => text.replace(LINKS, "").replace(LABELS, "");
+const BOLD = /\*\*\u2060([^\u2060\n]{1,80})\u2060\*\*/g; // a phrase `fold` made bold
+export const withoutFolds = (text) => text.replace(LINKS, "").replace(LABELS, "").replace(BOLD, "$1");
 
 const LONG = 20000; // characters: a longer paragraph stays whole, so one odd line can't stall the pane
 const LONG_CODE = 8; // lines: Points folds a longer block of code
@@ -196,12 +197,47 @@ function cells(row) {
   return parts.map((c) => c.trim());
 }
 
+const HARD = /(?: {2}|\\)$/; // a line that ends in a hard break
+const hard = (block) => block.lines.some((l, i) => i < block.lines.length - 1 && HARD.test(l));
+const bodyOf = (block) => block.lines.join("\n").slice(block.lead.length);
+const unquoted = (block) => block.lines.map((l) => l.replace(/^\s*>\s?/, "")).join("\n");
+
+// What there is to choose from, in order: each heading as { heading }, and each paragraph or item
+// `fold` can cut as { key, sentences }, its text and that text in sentences.
+export function paragraphs(markdown, depth = 0) {
+  return blocksOf(markdown).flatMap((block) => {
+    if (block.kind === "heading") return [{ heading: block.lines.join("\n") }];
+    if (block.kind === "quote" && depth < 2) return paragraphs(unquoted(block), depth + 1).filter((p) => p.sentences);
+    if (block.kind !== "text" || hard(block)) return [];
+    const key = bodyOf(block);
+    let from = 0;
+    return [{ key, sentences: sentenceEnds(key).map((to) => { const s = key.slice(from, to); from = to; return s; }) }];
+  });
+}
+
+// `text` with its first `phrases` bold, where a phrase stands in plain words: never inside code, a
+// link, math, a tag or other emphasis. Joiners inside the marks tell ours from the doc's.
+const MARKUP = /`+[^`]{0,400}`+|!?\[[^\]]{0,400}\](?:\([^)]{0,400}\)|\[[^\]]{0,400}\])?|<[^>]{0,400}>|\$[^$]{0,400}\$|(\*{1,3}|_{1,3}|~~)(?=\S)[\s\S]{0,400}?\S\1|\\./g;
+function embolden(text, phrases) {
+  if (text.length > LONG) return text;
+  const plain = text.replace(MARKUP, (m) => "\0".repeat(m.length)), at = [];
+  for (const phrase of phrases) {
+    const i = plain.indexOf(phrase), end = i + phrase.length;
+    if (i < 0 || !WORD.test(phrase[0]) || !WORD.test(phrase.at(-1)) || /[*_`[\]<>$~\\\0\n]/.test(phrase)) continue;
+    if (WORD.test(plain[i - 1] ?? " ") || WORD.test(plain[end] ?? " ") || at.some(([a, b]) => i < b && a < end)) continue;
+    at.push([i, end]);
+  }
+  for (const [a, b] of at.sort((x, y) => y[0] - x[0])) text = `${text.slice(0, a)}**\u2060${text.slice(a, b)}\u2060**${text.slice(b)}`;
+  return text;
+}
+
 // The doc at `level` (2 to 4), with the blocks whose keys are in `opened` whole. Gives the text to
 // draw; `keys` by link number; `spots`, where each kept block starts in the doc (`from`) and in the
 // text (`at`); the words shown and in all; and the `level` drawn, Points where
-// there is no heading to outline. `depth` is how many quotes this text is inside; `bare` leaves
-// the cuts' links out.
-export function fold(markdown, level, opened = new Set(), depth = 0, bare = false) {
+// there is no heading to outline. `picks` (picks.js) says which sentences to keep and which phrases
+// to make bold; a paragraph without one keeps its first. `depth` is how many quotes this text is
+// inside; `bare` leaves the cuts' links out.
+export function fold(markdown, level, opened = new Set(), picks = null, depth = 0, bare = false) {
   const keys = [], spots = [], blocks = blocksOf(markdown);
   if (level === 4 && !blocks.some((b) => b.kind === "heading")) level = 3; // no sections to outline
   let text = "", apart = false; // apart: a cut's link closed the last block, so the next can't run on from it
@@ -212,12 +248,15 @@ export function fold(markdown, level, opened = new Set(), depth = 0, bare = fals
     text += drawn;
   };
   const cut = (key, label) => { keys.push(key); return bare ? "" : link(label, keys.length - 1); };
-  // A paragraph's or item's first sentences, and how many more there are.
+  // A paragraph's or item's picked sentences, else its first ones, in the doc's order; and how many more there are.
   const sentences = (block, keep) => {
-    const whole = block.lines.join("\n"), body = whole.slice(block.lead.length);
-    if (block.lines.some((l, i) => i < block.lines.length - 1 && /(?: {2}|\\)$/.test(l))) return { drawn: whole, more: 0 };
-    const ends = sentenceEnds(body);
-    return ends.length <= keep ? { drawn: whole, more: 0 } : { drawn: block.lead + body.slice(0, ends[keep - 1]), more: ends.length - keep };
+    const whole = block.lines.join("\n"), body = bodyOf(block);
+    if (hard(block)) return { drawn: whole, more: 0 };
+    const ends = sentenceEnds(body), pick = picks?.get(body);
+    const bold = (text) => pick?.bold.length ? embolden(text, pick.bold) : text;
+    if (ends.length <= keep) return { drawn: block.lead + bold(body), more: 0 };
+    const kept = pick ? pick.order.slice(0, keep).sort((a, b) => a - b) : [...Array(keep).keys()];
+    return { drawn: block.lead + bold(kept.map((i) => body.slice(ends[i - 1] ?? 0, ends[i])).join("").trimStart()), more: ends.length - keep };
   };
   const table = (block, columns) => {
     const rows = block.lines.map(cells);
@@ -234,9 +273,9 @@ export function fold(markdown, level, opened = new Set(), depth = 0, bare = fals
   const quote = (block, at, key, plain = bare) => {
     const whole = block.lines.join("\n");
     if (depth >= 2) return whole;
-    const inner = fold(block.lines.map((l) => l.replace(/^\s*>\s?/, "")).join("\n"), at, undefined, depth + 1, plain);
-    if (!inner.keys.length) return whole;
-    if (plain) keys.push(key);
+    const inner = fold(unquoted(block), at, undefined, picks, depth + 1, plain);
+    if (!inner.keys.length && !picks) return whole;
+    if (plain && inner.keys.length) keys.push(key);
     // The inner text's links, not ones the doc wrote, become this text's.
     return (plain ? inner.text : inner.text.replace(OWN, (_m, label) => cut(key, label))).split("\n").map((l) => `${block.lead}> ${l}`.trimEnd()).join("\n");
   };
@@ -254,11 +293,12 @@ export function fold(markdown, level, opened = new Set(), depth = 0, bare = fals
           for (const b of section) { put(b, b.lines.join("\n")); }
           put(last, cut(key, "close"));
         } else {
-          const first = section.find((b) => b.kind === "text" || b.kind === "table" || b.kind === "quote");
+          const first = section.find((b) => b.kind === "text" && picks?.get(bodyOf(b))?.point)
+            ?? section.find((b) => b.kind === "text" || b.kind === "table" || b.kind === "quote");
           const drawn = !first ? "" : first.kind === "text" ? sentences(first, 1).drawn : first.kind === "table" ? table(first, 2).drawn
             : quote(first, 3, key, true);
           const more = countWords(body) - countWords(drawn);
-          const less = section.length > 1 || drawn !== first?.lines.join("\n");
+          const less = section.length > 1 || withoutFolds(drawn) !== first?.lines.join("\n");
           if (first) put(first, drawn);
           if (less) {
             const rest = cut(key, more > 0 ? `+${more} word${more === 1 ? "" : "s"}` : "more");
