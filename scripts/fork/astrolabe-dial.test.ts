@@ -85,7 +85,7 @@ const card = (rows: any[], over = {}) => ({ project: { position: 1, name: "app",
 async function draw(over: Record<string, unknown> = {}) {
   const t = JSON.parse(await readFile(new URL("../themes/astrolabe-dark.json", mods), "utf8")).colors;
   const ran: any[] = [];
-  const act = Object.fromEntries(["go", "openProject", "action", "other", "reopen", "start"].map((k) => [k, (...a: any[]) => ran.push([k, ...a])]));
+  const act = Object.fromEntries(["go", "openProject", "action", "other", "reopen", "start", "needs"].map((k) => [k, (...a: any[]) => ran.push([k, ...a])]));
   const view = homeLook(t, {
     width: 1172, height: 844, pending: 1, runs: [{ a: "p1", s: "s1", held: true, from: at(9), to: null }], now: at(10), usage: 38, stats: { agents: "2 agents", spend: "$1.00", limit: "38%" },
     list: [card([row("p1", "Fix login", "blocked", { why: "Approval" }), row("p2", "Docs", "working")])], steps: { p2: [{ name: "A", state: "done" }, { name: "B", state: "now" }] },
@@ -102,6 +102,12 @@ test("home look: what needs you leads, with its Review, then each agent with its
   expect(all(view).flatMap((n) => n.calls).some((c: any[]) => c[0] === "tooltip" && c[1] === "1 of 2 steps done · On: B")).toBe(true);
   click(byId(view, "home-ask-0-review"));
   expect(ran).toEqual([["go", { command: "pane.focus", args: { pane: "p1" } }]]);
+  expect(text).not.toContain("Needs you");
+  const more = await draw({ pending: 6 }); // what waits outside the cards is one click away
+  expect(words(more.view)).toContain("5 more in Needs you");
+  click(byId(more.view, "home-needs-more"));
+  expect(more.ran).toEqual([["needs"]]);
+  expect(words((await draw({ pending: 2, list: [card([])] })).view)).toContain("Open Needs you");
   expect(text).not.toContain("Diff"); // a project's buttons come up under the pointer
 });
 
