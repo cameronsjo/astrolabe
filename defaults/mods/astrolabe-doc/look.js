@@ -50,7 +50,8 @@ export const columnWidth = (look) => look.width === "Full" ? null : look.width =
 
 // The look as TextView's text_part calls: [part, property, value]. The app draws headings at 1.8,
 // 1.33 and 1.13 times the body and leaves 0.75 rem below a paragraph,
-// which grows with the text here so a big size doesn't look cramped.
+// which grows with the text here so a big size doesn't look cramped. A filled quote takes
+// the tint code blocks have: a theme's `surface` is often the page's own color.
 export function textParts(look, t) {
   const em = (n) => Math.round(look.size * n * 10) / 10;
   const heads = { Big: [2.15, 1.6, 1.25], Small: [1.4, 1.15, 1] }[look.head] ?? [];
@@ -62,7 +63,7 @@ export function textParts(look, t) {
     ...(look.hstyle === "Line" ? [["heading2", "line", t.border]] : []),
     ...(look.table === "Lines" ? [["table", "lines", t.dim]] : []),
     ...(look.bullet === "Color" ? [["list", "color", tint(t)]] : []),
-    ...(look.quote === "Filled" ? [["quote", "fill", t.surface], ["quote", "bar", tint(t)]] : []),
+    ...(look.quote === "Filled" ? [["quote", "fill", t.hover], ["quote", "bar", tint(t)]] : []),
   ];
 }
 

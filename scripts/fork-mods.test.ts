@@ -6615,7 +6615,7 @@ test("astrolabe-doc: the text size steps through its sizes, stops at the ends an
 
 test("astrolabe-doc: the styles are whole looks, and Customize changes one thing at a time", async () => {
   const { OPTIONS, SIZES, STYLES, columnWidth, lookOf, styleOf, textBox, textParts } = await import(new URL("../defaults/mods/astrolabe-doc/look.js", import.meta.url).href);
-  const t = { accent: "#aa0000", border: "#222222", dim: "#333333", surface: "#444444" };
+  const t = { accent: "#aa0000", border: "#222222", dim: "#333333", hover: "#ffffff0e" };
   expect(styleOf(lookOf(undefined))).toBe("Standard");
   for (const [name, style] of Object.entries(STYLES) as [string, any][]) {
     // Every value of a style is one the menu offers, so it survives being saved and read back.
@@ -6631,6 +6631,7 @@ test("astrolabe-doc: the styles are whole looks, and Customize changes one thing
   expect(textParts(lookOf({ size: 16 }), t)).toEqual([["code", "size", 16], ["paragraph", "gap", 0.75 * 16 / 13]]);
   expect([textBox(standard, "Mono"), columnWidth(standard)]).toEqual([{ family: null, line: null }, 680]);
   const strong = textParts(lookOf(STYLES.Strong), t);
+  expect(strong).toContainEqual(["quote", "fill", "#ffffff0e"]);
   expect(strong).toContainEqual(["heading1", "size", 30.1]);
   expect(strong).toContainEqual(["heading", "color", "#aa0000"]);
   expect(strong).toContainEqual(["table", "lines", "#333333"]);
