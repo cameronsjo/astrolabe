@@ -9,6 +9,7 @@
 //! - `header.rs`: the view switch, run numbers, and terminal hand-off.
 //! - `timeline.rs`: one function per `TimelineRow` kind. A new row kind adds a
 //!   `TimelineRow` variant in `store.rs` and a match arm in `render_timeline_row`.
+//! - `track.rs`: the timeline and the header's steps on a track, when the theme names the look.
 //! - `message_actions.rs`: the actions under a message (Copy).
 //! - `rows.rs`: the step row shared by thinking, activity groups, and tool calls.
 //! - `tools.rs`: tool call rows and their diff and output previews.
@@ -59,9 +60,12 @@ mod rows;
 mod tabs;
 mod timeline;
 mod tools;
+mod track;
 
 /// 16 ms frame-coalescing interval for draining background socket events.
 const FRAME_COALESCE_MS: u64 = 16;
+/// What the empty composer says; the look has a shorter one.
+const HINT: &str = "Message agent… (Enter sends, Shift+Enter newline, Esc interrupts)";
 
 /// Shared syntect code-block highlighter reused across every `TextView` render
 /// so `CodeBlock`'s internal highlight cache hits via `Arc::ptr_eq`.
@@ -75,6 +79,8 @@ pub struct SessionView {
     client: SessionClient,
     focus_handle: FocusHandle,
     list_state: ListState,
+    /// The header's width when it last drew, for how many steps it names.
+    header_width: Option<f32>,
     rendered_row_count: usize,
     /// New rows and opened steps, for their fade-in.
     motion: motion::ChatMotion,
@@ -112,6 +118,8 @@ pub struct SessionView {
     tick_task: Option<gpui::Task<()>>,
     /// The window this view draws in: a terminal handoff opens there (CAM-2824).
     window_handle: gpui::AnyWindowHandle,
+    /// The look the theme names, in this session's project color; `None` draws the plain chat.
+    look: Option<crate::fork::look::Look>,
     /// Retained foreground event-drain task; cancels deterministically on drop.
     _drain_task: gpui::Task<()>,
 }
@@ -144,7 +152,7 @@ impl SessionView {
             TextareaState::new(window, cx)
                 .soft_wrap(true)
                 .auto_grow(1, 6)
-                .placeholder("Message agent… (Enter sends, Shift+Enter newline, Esc interrupts)")
+                .placeholder(HINT)
         });
 
         let sub = cx.subscribe_in(&composer, window, |this, input, ev: &InputEvent, window, cx| {
@@ -195,6 +203,7 @@ impl SessionView {
             client,
             focus_handle,
             list_state,
+            header_width: None,
             rendered_row_count: 0,
             motion: motion::ChatMotion::default(),
             composer,
@@ -216,6 +225,7 @@ impl SessionView {
             tick_task: None,
             next_attachment_id: 1,
             window_handle: window.window_handle(),
+            look: None,
             _drain_task: drain_task,
         }
     }
@@ -613,8 +623,17 @@ impl Focusable for SessionView {
 impl Render for SessionView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = crate::settings::color("background");
-        let accent = crate::settings::color("accent");
         let fg = crate::settings::color("foreground");
+        let space = crate::fork::look::space_of(self.window_handle.window_id(), &self.store.session_id);
+        let look = crate::fork::look::look(space.as_deref());
+        if look.is_some() != self.look.is_some() {
+            let hint = if look.is_some() { "Message the agent" } else { HINT };
+            self.composer.update(cx, |input, cx| input.set_placeholder_value(hint, cx));
+        }
+        self.look = look;
+        // Under the look the accent is the needs-you gold, so a plain action is filled with the text color.
+        let (jump, jump_ink) = if self.look.is_some() { ("solid", "solid_foreground") } else { ("accent", "background") };
+        let (jump, jump_ink) = (crate::settings::color(jump), crate::settings::color(jump_ink));
 
         let body: AnyElement = match self.store.active_tab {
             SessionTab::Chat if self.store.timeline_len() == 0 => {
@@ -647,8 +666,8 @@ impl Render for SessionView {
                                 .px(px(10.))
                                 .py(px(5.))
                                 .rounded(tokens::radius::PILL)
-                                .bg(accent)
-                                .text_color(bg)
+                                .bg(jump)
+                                .text_color(jump_ink)
                                 .cursor_pointer()
                                 .text_size(tokens::text::META)
                                 .font_weight(FontWeight::MEDIUM)

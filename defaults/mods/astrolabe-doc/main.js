@@ -18,7 +18,7 @@ import {
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { LEVELS, SAYS, fold, foldTarget, readingTime, samePlace, withoutFolds } from "./fold.js";
 import { toHtml } from "./html.js";
-import { BODY, LOOK_KEY, STEP_KEY, answered, lookOf, codeColors, sizeCommand, stepSize, toggleKind, wordColors } from "./look.js";
+import { BODY, LOOK_KEY, OPTIONS, STEP_KEY, STYLES, answered, columnWidth, lookOf, codeColors, sizeCommand, stepSize, styleOf, textBox, textParts, tint, toggleKind, wordColors } from "./look.js";
 import { STOCK_PHRASES } from "./phrases.js";
 import { PICKS_ARGV, parsePicks, picksCover, picksInput } from "./picks.js";
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
@@ -43,10 +43,9 @@ const fromView = (text) => text.replace(/<mark>([\s\S]*?)<\/mark>/g, "==$1==")
 const DIAGRAM_QUIET_MS = 300;
 const TRANSCRIPT_LABEL = "transcript_path"; // the Timeline pane's label (astrolabe-timeline/timeline.js)
 const ABSOLUTE = /^\//;
+const LOOK_W = 300; // the Aa menu, and the ⋯ menu that holds its rows
 const MODES = ["Read", "Edit", "Split"];
 const REVIEW_MODES = ["Read", "Source"]; // FORK(astrolabe-doc): a review item: as drawn, and every character of it
-// On a wide pane the text column stops near 72 characters a line; the rest is margin.
-const READ_MAX = 680;
 
 export default class Doc extends View {
   init(_props, cx) {
@@ -74,6 +73,7 @@ export default class Doc extends View {
     this.tabScroll = ScrollHandle.new(); this.tabInView = null; // the tab row scrolls; the shown tab stays in view
     this.copyOpen = false; // the Copy menu
     this.lookOpen = false; // the Aa menu
+    this.lookPage = "main"; // its page: main, customize or words; it opens on main
     // Mermaid drawings by colors + source (newest last, at most MAX_DIAGRAMS), and by image URL.
     this.diagrams = new Map(); this.diagramSources = new Map(); this.drawingDiagrams = false; this.typedAt = 0;
     this.userPicked = false; // the + list was opened: a journal found later doesn't take the view
@@ -131,18 +131,18 @@ export default class Doc extends View {
     if (typeof file !== "string" || !ABSOLUTE.test(file)) return;
     this.picking = false; this.railOver = false; this.outlineOpen = false; this.tabsOpen = false;
     if (file === this.file) { cx.notify(); return; }
-    this.afterSave(cx, () => this.show(file, cx, where));
+    this.afterSave(cx, (cx) => this.show(file, cx, where));
   }
 
   // Runs `next` now, or once an unsaved edit is saved; a failed save (or newer typing during
-  // the write) stays put.
+  // the write) stays put. `next` gets the cx to use: the caller's is dead once a save was waited for.
   afterSave(cx, next) {
     if (this.dirty || this.saving) {
       const pending = this.dirty ? this.save(cx) : this.saving;
-      cx.spawn(async (cx) => { if (await pending && !this.dirty) next(); });
+      cx.spawn(async (cx) => { if (await pending && !this.dirty) next(cx); });
       return;
     }
-    next();
+    next(cx);
   }
 
   show(file, cx, where = "here") {
@@ -1041,7 +1041,7 @@ export default class Doc extends View {
         return;
       }
       // Read again when it runs: a save may finish after the person picked another doc or a third session began.
-      const swap = () => {
+      const swap = (cx) => {
         if (path === this.journal) return;
         const old = this.journal, oldShown = Boolean(old) && this.file === old;
         this.journal = path;
@@ -1051,7 +1051,7 @@ export default class Doc extends View {
         cx.notify();
       };
       // The old journal on screen saves first; a failed save keeps it (and its tab), and a later poll tries again.
-      if (this.journal && this.file === this.journal) this.afterSave(cx, swap); else swap();
+      if (this.journal && this.file === this.journal) this.afterSave(cx, swap); else swap(cx);
     });
   }
 
@@ -1074,7 +1074,7 @@ export default class Doc extends View {
     const leaving = this.tabs[i];
     if (!leaving) return;
     // Found again by its file when it runs: a save may have finished after other tabs closed.
-    const drop = () => {
+    const drop = (cx) => {
       const at = this.tabs.indexOf(leaving);
       if (at < 0) return;
       const wasShown = at === this.active;
@@ -1089,7 +1089,7 @@ export default class Doc extends View {
       this.picking = true; this.pick(cx);
       cx.notify();
     };
-    if (i === this.active) this.afterSave(cx, drop); else drop();
+    if (i === this.active) this.afterSave(cx, drop); else drop(cx);
   }
 
   // What Copy takes: the highlighted part's markdown when something is highlighted in Read, else
@@ -1375,16 +1375,60 @@ export default class Doc extends View {
       .child(step("doc-look-bigger", "+", "Bigger text", stepSize(look, 1)));
   }
 
+  // The ready-made styles, each a small sample of itself. The one in use has the accent's border.
+  styleTiles(t, look, set) {
+    const using = styleOf(look);
+    const sample = (name) => {
+      const { family } = textBox(STYLES[name], settings().font_family);
+      return div().h(24).flex().items_center().text_size(STYLES[name].size).text_color(name === "Strong" ? tint(t) : t.foreground)
+        .when(Boolean(family), (el) => el.font_family(family)).when(name === "Strong", (el) => el.font_bold()).child("Aa");
+    };
+    return h_flex().id("doc-look-styles").px(6).pt(4).pb(6).gap(4).children(Object.keys(STYLES).map((name) =>
+      v_flex().id(`doc-look-style-${name}`).flex_1().min_w(0).py(6).items_center().rounded(RADIUS.control).border_1().cursor_pointer()
+        .border_color(name === using ? t.accent : t.border).text_color(name === using ? t.foreground : t.muted).hover(lift(t)).active(sink)
+        .on_click((_e, cx) => { set({ ...look, ...STYLES[name] }); cx.notify(); }).child(sample(name)).child(name)));
+  }
+
+  // One row of Customize: its name and its choices side by side.
+  choiceRow(t, look, set, [field, name, choices]) {
+    return h_flex().id(`doc-look-${field}`).h(28).pl(10).pr(4).gap(2).items_center().text_color(t.foreground)
+      .child(div().flex_1().child(name))
+      .children(choices.map((choice) => {
+        const on = look[field] === choice;
+        return h_flex().id(`doc-look-${field}-${choice}`).h(24).px(8).flex_none().items_center().rounded(RADIUS.control).cursor_pointer()
+          .text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.selected).font_semibold())
+          .hover(lift(t)).active(sink).on_click((_e, cx) => { set({ ...look, [field]: choice }); cx.notify(); }).child(choice);
+      }));
+  }
+
   lookItems(t) {
     const look = this.look();
     const set = (next) => setShared(LOOK_KEY, next);
+    const page = (name) => () => { this.lookPage = name; };
+    if (this.lookPage === "customize") {
+      return [
+        this.menuItem(t, "doc-look-back", "‹  Customize", page("main")),
+        this.menuRule(t, "doc-look-rule-back"),
+        ...OPTIONS.map((option) => this.choiceRow(t, look, set, option)),
+        this.menuRule(t, "doc-look-rule-reset"),
+        this.menuItem(t, "doc-look-reset", "Reset to Standard", () => set({ ...look, ...STYLES.Standard })),
+      ];
+    }
+    if (this.lookPage === "words") {
+      return [
+        this.menuItem(t, "doc-look-back", "‹  Word colors", page("main")),
+        this.menuRule(t, "doc-look-rule-back"),
+        this.checkItem(t, "doc-look-words", "Color words", look.words, () => set({ ...look, words: !look.words })),
+        ...wordColors(t).map(([kind, name, color]) => this.checkItem(t, `doc-look-${kind}`, name, look.kinds.includes(kind),
+          () => set(toggleKind(look, kind)), { swatch: color, dim: !look.words })),
+      ];
+    }
     return [
       this.sizeRow(t, look, set),
-      this.menuRule(t, "doc-look-rule-size"),
-      this.checkItem(t, "doc-look-words", "Word colors", look.words, () => set({ ...look, words: !look.words }), { mark: look.words ? "On" : "Off" }),
-      ...wordColors(t).map(([kind, name, color]) => this.checkItem(t, `doc-look-${kind}`, name, look.kinds.includes(kind),
-        () => set(toggleKind(look, kind)), { swatch: color, dim: !look.words })),
+      this.styleTiles(t, look, set),
+      this.checkItem(t, "doc-look-customize", "Customize", false, page("customize"), { mark: styleOf(look) ? "›" : "Changed ›" }),
       this.menuRule(t, "doc-look-rule"),
+      this.checkItem(t, "doc-look-word-page", "Word colors", look.words, page("words"), { mark: look.words ? "On ›" : "Off ›" }),
       this.checkItem(t, "doc-look-stock", "Underline stock phrases", look.stock, () => set({ ...look, stock: !look.stock })),
       this.checkItem(t, "doc-look-code", "Code colors", look.code, () => set({ ...look, code: !look.code })),
     ];
@@ -1399,11 +1443,11 @@ export default class Doc extends View {
   // The Aa menu in the pane's row; narrow has its rows under ⋯.
   lookMenu(t) {
     return Popover.new("doc-look-pop").anchor("top_right").open(this.lookOpen)
-      .on_open_change((open, cx) => { this.lookOpen = open; cx.notify(); })
+      .on_open_change((open, cx) => { this.lookOpen = open; this.lookPage = "main"; cx.notify(); })
       .trigger(h_flex().id("doc-look").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
         .text_color(t.accent).when(this.lookOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
-        .tooltip("Text size and colors").child("Aa").child(div().text_color(t.dim).child("⌄")))
-      .content(this.menuBox(t, "doc-look-items", 210).children(this.lookItems(t)));
+        .tooltip("Text size and style").child("Aa").child(div().text_color(t.dim).child("⌄")))
+      .content(this.menuBox(t, "doc-look-items", LOOK_W).children(this.lookItems(t)));
   }
 
   // The zoom levels: side by side in a wide pane's row, else a menu named for the one shown.
@@ -1575,9 +1619,9 @@ export default class Doc extends View {
     const close = () => { this.moreOpen = false; };
     const file = this.file;
     return Popover.new("doc-more-pop").anchor("top_right").open(this.moreOpen)
-      .on_open_change((open, cx) => { this.moreOpen = open; cx.notify(); })
+      .on_open_change((open, cx) => { this.moreOpen = open; this.lookPage = "main"; cx.notify(); })
       .trigger(this.glyphButton(t, "doc-more", "⋯", this.moreOpen).tooltip("More"))
-      .content(this.menuBox(t, "doc-more-items", 220)
+      .content(this.menuBox(t, "doc-more-items", LOOK_W)
         .when(this.modes().length > 1, (el) => el.children(this.modeItems(t, close, "more-mode")).child(this.menuRule(t, "doc-more-rule-0")))
         .when(this.readable(), (el) => el.children(this.lookItems(t)).child(this.menuRule(t, "doc-more-rule-look")))
         .children(this.copyItems(t, close))
@@ -1696,7 +1740,8 @@ export default class Doc extends View {
       .on_scroll_change((at) => { this.top = at; });
     const look = this.look();
     // Fenced code keeps the theme's size, whatever the app's zoom, unless told; the rest follows the box around the view.
-    view = view.text_part("code", "size", look.size);
+    for (const [part, property, value] of textParts(look, t)) view = view.text_part(part, property, value);
+    const { family, line } = textBox(look, settings().font_family);
     if (look.code) for (const [name, color] of codeColors(t)) view = view.code_color(name, color);
     if (look.words) for (const [kind, , color] of wordColors(t)) if (look.kinds.includes(kind)) view = view.word_color(kind, color);
     if (look.stock) view = view.mark_phrases(STOCK_PHRASES, t.ansi1);
@@ -1713,22 +1758,29 @@ export default class Doc extends View {
       .when(props.length > 0, (el) => el.child(h_flex().id("doc-props").flex_none().flex_wrap().gap(6).text_size(TEXT.meta)
         .children(props.map((p, i) => h_flex().id(`doc-prop-${i}`).gap(4).px(9).py(2).rounded(RADIUS.pill).bg(t.surface)
           .child(div().text_color(t.dim).child(p.key)).child(div().text_color(t.foreground).font_medium().child(p.value))))))
-      .child(div().id("doc-body").flex_1().min_h(0).text_size(look.size).child(view))
+      .child(div().id("doc-body").flex_1().min_h(0).text_size(look.size)
+        .when(Boolean(family), (el) => el.font_family(family)).when(Boolean(line), (el) => el.line_height(`${line * 100}%`)).child(view))
       .when(Boolean(this.folded), (el) => el.child(this.foldLine(t)));
     return this.capped(column);
   }
 
-  // Wide: the column stops at READ_MAX and sits centered. Narrower layouts use the whole width.
+  // Wide: the column stops at the look's width and sits centered. Narrower layouts use the whole width.
+  // `less` is the padding the text has and `el` doesn't.
+  within(el, less = 0) {
+    const max = columnWidth(this.look());
+    return max === null ? el : el.max_w(max - less);
+  }
+
   capped(el) {
     if (this.layout !== "wide") return el;
-    return h_flex().flex_1().min_w(0).min_h(0).justify_center().child(el.h_full().max_w(READ_MAX));
+    return h_flex().flex_1().min_w(0).min_h(0).justify_center().child(this.within(el.h_full()));
   }
 
   foot(t) {
     if (this.review?.holds(this.file)) {
       const foot = this.review.foot(t);
       if (!foot || this.layout !== "wide") return foot ?? div();
-      return h_flex().flex_none().justify_center().child(foot.flex_1().max_w(READ_MAX - 64));
+      return h_flex().flex_none().justify_center().child(this.within(foot.flex_1(), 64));
     }
     const agent = agentOf(agents(), this.agent);
     const refusal = sendRefusal(agent);
@@ -1742,7 +1794,7 @@ export default class Doc extends View {
           .child(Input.new(this.comment).flex_1().text_size(TEXT.body).text_color(t.foreground))))
       .when(plan && Boolean(agent), (el) => el.child(this.button(t, "doc-approve", "Approve plan", false, !refusal && !this.sending, (cx) => this.approve(cx))))
       .child(this.button(t, "doc-send", this.sending ? "Sending…" : "Send", true, Boolean(agent) && !refusal && !this.sending, (cx) => this.send(cx)));
-    return this.layout === "wide" ? h_flex().flex_none().justify_center().child(foot.flex_1().max_w(READ_MAX - 64)) : foot;
+    return this.layout === "wide" ? h_flex().flex_none().justify_center().child(this.within(foot.flex_1(), 64)) : foot;
   }
 
   // Narrow: one row (the box and a ↑ send), the label only when it quotes a highlight, and

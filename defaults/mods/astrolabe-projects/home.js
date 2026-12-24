@@ -53,7 +53,7 @@ const clean = (s) => s.replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{E
 // The agent's own title when it says something: not its program, a path or user@host. pi's is
 // "π - <session> - <folder>", and without a session it says nothing.
 function ownTitle(a, isProgram) {
-  const all = clip(a?.title, 200);
+  const all = clip(a?.title, 1000); // whole: a cut would lose the " - <folder>" pi's name is read by
   const pi = /(?:^|— )π - (.*)$/u.exec(all);
   if (pi) return clip(pi[1].split(" - ").slice(0, -1).join(" - "), 40);
   const title = clean(all);
