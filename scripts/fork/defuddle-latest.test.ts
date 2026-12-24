@@ -58,6 +58,7 @@ test.skipIf(skip)("a newer npm release opens one issue naming both versions", ()
   expect(r.out).toContain("opened #77");
   expect(r.log).toContain("gh api repos/o/r/issues -f title=Vendored Defuddle is behind npm: 0.19.13 → 0.20.1");
   expect(r.log).toContain("scripts/fork/vendor-defuddle 0.20.1");
+  expect(r.log).toContain("Closes #<this issue>");
 });
 
 test.skipIf(skip)("an open issue is updated, not duplicated", () => {
@@ -122,12 +123,14 @@ test.skipIf(skip)("npm not answering, or a tag that is not a version, fails and 
 });
 
 test.skipIf(skip)("only SemVer 2.0.0 passes: no fourth part, trailing - or +, or leading zero", () => {
-  for (const v of ["1.0.0.4", "1.0.0-", "1.0.0+", "01.0.0", "1.0.0-rc..1"]) {
+  for (const v of ["1.0.0.4", "1.0.0-", "1.0.0+", "01.0.0", "1.0.0-rc..1", "1.0.0-01", "1.0.0-rc.01"]) {
     const r = run({ NPM_JSON: `{"latest":"${v}"}` }, ["--dry-run"]);
     expect(r.rc).toBe(1);
     expect(r.out).toContain("not a version");
   }
-  expect(run({ NPM_JSON: '{"latest":"1.0.0-rc.1+build.5"}' }, ["--dry-run"]).rc).toBe(0);
+  for (const v of ["1.0.0-rc.1+build.5", "1.0.0-0", "1.0.0-01a", "1.0.0-rc.0-1", "1.0.0+001"]) {
+    expect(run({ NPM_JSON: `{"latest":"${v}"}` }, ["--dry-run"]).rc).toBe(0);
+  }
 });
 
 test.skipIf(skip)("numeric parts past the signed 64-bit range still compare", () => {
