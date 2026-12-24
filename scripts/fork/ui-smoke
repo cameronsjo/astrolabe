@@ -343,8 +343,9 @@ step files-pane pane.split "$(pane_mod files)"
 setup pane.close
 step queue-pane pane.split "$(pane_mod astrolabe-queue)"                        # 10
 setup pane.close
-step cost-pane astrolabe-cost.open                                             # 11
-step cost-history pane.zoom                                                   # the whole pane, down to the History's rows
+setup astrolabe-cost.open                                                      # 11
+sleep 1
+step cost-pane pane.zoom                                                       # the whole pane, down to the History's rows; one step, as only 90 shots are posted
 setup pane.zoom
 step needs-you-pane astrolabe-needs-you.open                                   # opens the inbox (the Needs you panel)
 step asks-panel                                                                # 4, still open (astrolabe-asks.open would toggle it shut)
