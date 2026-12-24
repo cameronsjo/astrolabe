@@ -47,17 +47,27 @@ const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 // Rows a card shows; the rest is "+N more".
 export const ROWS_MAX = 6;
 
-// An agent's name, close to the sidebar's rule (astrolabe-agents paneLabel): its pane's name, its
-// tab's name when that names something (not a position or the program), its own title when that says
-// something (not the program, a path or user@host), else its program.
-function agentName(a) {
+// What an agent puts before its title goes: a status mark, Codex's "[ ! ] " (astrolabe-agents clean).
+const clean = (s) => s.replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
+
+// The agent's own title when it says something: not its program, a path or user@host. pi's is
+// "π - <session> - <folder>", and without a session it says nothing.
+function ownTitle(a, isProgram) {
+  const all = clip(a?.title, 200);
+  const pi = /(?:^|— )π - (.*)$/u.exec(all);
+  if (pi) return clip(pi[1].split(" - ").slice(0, -1).join(" - "), 40);
+  const title = clean(all);
+  return /^[~/]|^[A-Za-z]:\\/.test(all.replace(/^[^\p{L}\p{N}~/]+/u, "")) || title.includes("@") || isProgram(title) ? "" : clip(title, 40);
+}
+
+// An agent's name by the sidebar's rule (astrolabe-agents paneLabel): its pane's name; its tab's, when
+// it is alone there and that names something (not a position or the program); its own title; else its program.
+function agentName(a, alone) {
   const program = clip(a?.program?.name, 40);
   const isProgram = (s) => [program, a?.program?.key].some((p) => typeof p === "string" && s.toLowerCase() === p.toLowerCase());
   const tab = clip(a?.tab_name, 40);
-  // The status mark an agent puts before its title goes ("✳ Fix login").
-  const title = clip(a?.title, 80).replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}~/]+/u, "").slice(0, 40).trim();
-  const telling = title && !isProgram(title) && !/^[~/]|^[A-Za-z]:\\|@/.test(title);
-  return clip(a?.pane_name, 40) || (tab && !/^\d+$/.test(tab) && !isProgram(tab) ? tab : "") || (telling ? title : "") || program || title || "agent";
+  const named = tab && !/^\d+$/.test(tab) && !isProgram(tab) ? tab : "";
+  return clip(a?.pane_name, 40) || (alone ? named : "") || ownTitle(a, isProgram) || named || program || "agent";
 }
 
 // What the right of a row says: "14m · $0.92" while working, "done 3m ago", "idle 40m".
@@ -99,7 +109,7 @@ export function cards({ projects, spaces, agents, panes, chats, terminals = [], 
       const pane = typeof a.pane === "string" ? a.pane : null;
       rows.push({
         key: `agent-${a.address ?? pane ?? rows.length}`,
-        name: agentName(a),
+        name: agentName(a, ag.every((o) => o === a || o?.tab !== a.tab)),
         why: a.status === "blocked" ? whyWord(a.reason) : "",
         status: a.status,
         needs: a.status === "blocked",

@@ -158,7 +158,7 @@ test("home look: a project's folder, its last session, and a last session no car
 test("mods give a line height in px as words, not as a bare number", async () => {
   const bad: string[] = [];
   for await (const file of new Bun.Glob("**/*.js").scan({ cwd: mods.pathname }))
-    for (const [i, line] of (await readFile(new URL(file, mods), "utf8")).split("\n").entries())
-      for (const [, arg] of line.matchAll(/\.line_height\(\s*([^)]*)/g)) if (!/^["'`]/.test(arg) && !(Number(arg) < 4)) bad.push(`${file}:${i + 1} ${arg}`);
+    for (const [, arg] of (await readFile(new URL(file, mods), "utf8")).matchAll(/\.line_height\(\s*([^)]*)/g))
+      if (!/^["'`]/.test(arg) && !(Number(arg) < 4)) bad.push(`${file}: ${arg}`);
   expect(bad).toEqual([]);
 });
