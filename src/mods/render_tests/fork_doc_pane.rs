@@ -226,6 +226,7 @@ fn the_doc_pane_styles_reach_the_text(cx: &mut TestAppContext) {
     }
     assert!(book.contains(":text_part[Str(\"table\"), Str(\"lines\")"), "{book}");
     assert!(!subtree(&book, "doc-look-customize").join("\n").contains("Changed"), "{book}");
+    assert!(subtree(&book, "doc-look-chat").join("\n").contains("\"✓\""), "chat follows until told not to: {book}");
     let changed = "setShared('astrolabe.doc.look', { size: 16, font: 'Serif', line: 'Loose', table: 'Lines', quote: 'Filled' });";
     let main = doc(cx, "t2", changed);
     assert!(subtree(&main, "doc-look-customize").join("\n").contains("\"Changed ›\""), "{main}");

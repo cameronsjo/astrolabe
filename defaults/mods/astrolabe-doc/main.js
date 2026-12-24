@@ -18,7 +18,7 @@ import {
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { LEVELS, SAYS, fold, foldTarget, readingTime, samePlace, withoutFolds } from "./fold.js";
 import { toHtml } from "./html.js";
-import { BODY, LOOK_KEY, OPTIONS, STEP_KEY, STYLES, answered, columnWidth, lookOf, codeColors, sizeCommand, stepSize, styleOf, textBox, textParts, tint, toggleKind, wordColors } from "./look.js";
+import { BODY, CHAT_KEY, LOOK_KEY, OPTIONS, STEP_KEY, STYLES, answered, chatText, columnWidth, lookOf, codeColors, sizeCommand, stepSize, styleOf, textBox, textParts, tint, toggleKind, wordColors } from "./look.js";
 import { STOCK_PHRASES } from "./phrases.js";
 import { PICKS_ARGV, parsePicks, picksCover, picksInput } from "./picks.js";
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
@@ -109,6 +109,7 @@ export default class Doc extends View {
     else if (file) this.error = `Give an absolute path, not "${file}"`;
     else this.pick(cx);
     if (checking()) return;
+    this.tellChat(this.look()); // a look picked before chat could follow, or worked out by an older look.js
     this.sizeKeys(cx);
     this.review?.start(cx);
     this.findJournal(cx);
@@ -1345,6 +1346,14 @@ export default class Doc extends View {
   // How Read draws the text: one choice for every Doc pane, kept by the app.
   look() { return lookOf(shared(LOOK_KEY)); }
 
+  setLook(next) {
+    setShared(LOOK_KEY, next);
+    this.tellChat(next);
+  }
+
+  // Leaves chat its half of the look; the same value again changes nothing.
+  tellChat(look) { setShared(CHAT_KEY, chatText(look, settings().font_family)); }
+
   // ⌘+, ⌘− and ⌘0 (ctrl off a Mac) while a Doc pane has the keyboard (keys.json, "mod:astrolabe-doc").
   sizeKeys(cx) {
     const me = Math.random().toString(36).slice(2);
@@ -1355,7 +1364,7 @@ export default class Doc extends View {
         const next = answered(shared(STEP_KEY), me, now) ? null : sizeCommand(this.look(), command);
         if (!next) continue;
         setShared(STEP_KEY, { by: me, at: now });
-        setShared(LOOK_KEY, next);
+        this.setLook(next);
       }
     });
   }
@@ -1403,7 +1412,7 @@ export default class Doc extends View {
 
   lookItems(t) {
     const look = this.look();
-    const set = (next) => setShared(LOOK_KEY, next);
+    const set = (next) => this.setLook(next);
     const page = (name) => () => { this.lookPage = name; };
     if (this.lookPage === "customize") {
       return [
@@ -1427,6 +1436,7 @@ export default class Doc extends View {
       this.sizeRow(t, look, set),
       this.styleTiles(t, look, set),
       this.checkItem(t, "doc-look-customize", "Customize", false, page("customize"), { mark: styleOf(look) ? "›" : "Changed ›" }),
+      this.checkItem(t, "doc-look-chat", "Use in chat too", look.chat, () => set({ ...look, chat: !look.chat })),
       this.menuRule(t, "doc-look-rule"),
       this.checkItem(t, "doc-look-word-page", "Word colors", look.words, page("words"), { mark: look.words ? "On ›" : "Off ›" }),
       this.checkItem(t, "doc-look-stock", "Underline stock phrases", look.stock, () => set({ ...look, stock: !look.stock })),

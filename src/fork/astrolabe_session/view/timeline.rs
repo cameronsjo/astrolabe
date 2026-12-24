@@ -88,9 +88,13 @@ impl SessionView {
             return div().into_any_element();
         };
         let has_copy = *complete && !text.trim().is_empty();
-        let style = TextViewStyle::from_theme(&Theme::global(cx));
+        // FORK(text-look): the look picked in the Doc pane's Aa menu, when chat follows it.
+        let style = self.text_look.as_ref().map_or_else(|| TextViewStyle::from_theme(&Theme::global(cx)), |look| look.style(cx));
 
         let mut container = div().w_full().flex().flex_col().gap(px(4.));
+        if let Some(look) = &self.text_look {
+            container = look.frame(container).gap(TextLook::block_gap(&style, px(4.)));
+        }
         for chunk in &chunks.completed {
             let state = cached_markdown_entity(
                 &mut self.markdown_cache,
