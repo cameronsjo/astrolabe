@@ -189,6 +189,23 @@ fn the_doc_pane_aa_menu_turns_code_colors_on_and_off(cx: &mut TestAppContext) {
     assert!(!edit.contains("doc-look-pop"), "{edit}");
 }
 
+/// The size row (CAM-3218): the text, its code and the source follow the size; the ends stop.
+#[gpui::test]
+fn the_doc_pane_text_size_follows_the_aa_menu(cx: &mut TestAppContext) {
+    let start = doc(cx, "t2", "");
+    assert!(subtree(&start, "doc-body")[0].contains("text_size[Number(13.0)]"), "{start}");
+    assert!(!start.contains(":text_part"), "{start}");
+    assert!(subtree(&start, "doc-look-size").join("\n").contains("\"13\""), "{start}");
+    let big = doc(cx, "t2", "setShared('astrolabe.doc.look', { size: 22 });");
+    assert!(subtree(&big, "doc-body")[0].contains("text_size[Number(22.0)]"), "{big}");
+    assert!(big.contains(":text_part[Str(\"code\"), Str(\"size\"), Number(22.0)]"), "{big}");
+    let step = |tree: &str, id: &str| subtree(tree, id).join("\n").contains("cursor_pointer");
+    assert!(step(&start, "doc-look-smaller") && step(&start, "doc-look-bigger"), "{start}");
+    assert!(step(&big, "doc-look-smaller") && !step(&big, "doc-look-bigger"), "{big}");
+    let edit = doc(cx, "t2", "setShared('astrolabe.doc.look', { size: 18 }); this.setMode('Edit', cx);");
+    assert!(subtree(&edit, "doc-edit").join("\n").contains("text_size[Number(18.0)]"), "{edit}");
+}
+
 /// Word colors start off, and only the picked kinds reach the text.
 #[gpui::test]
 fn the_doc_pane_aa_menu_colors_the_kinds_picked(cx: &mut TestAppContext) {

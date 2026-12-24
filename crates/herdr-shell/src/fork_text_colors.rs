@@ -44,6 +44,7 @@ use gpui_base::{
 use crate::{
     ShellRuntime,
     fork_phrases::{self, Phrases},
+    fork_text_style,
     fork_words::{self, Kind, Lookup, Waiting},
     spec::{SpecNode, SpecOp, TextViewSpec},
     syntax::{SyntaxStyles, highlight_code_block_with},
@@ -100,6 +101,7 @@ pub(crate) fn materialize<P>(
     parts: P,
     cx: &mut App,
 ) -> AnyElement {
+    fork_text_style::hold(node.ops());
     DRAWING.set(read(CODE_COLOR, node.ops()));
     let colors: WordColors = read(WORD_COLOR, node.ops())
         .into_iter()
@@ -129,8 +131,10 @@ pub(crate) fn materialize<P>(
     .into_any_element()
 }
 
-/// Hands `view` the highlighter for the colors its node asked for.
-pub(crate) fn apply(view: TextView) -> TextView {
+/// Hands `view` the highlighter for the colors its node asked for, and the look
+/// of its parts.
+pub(crate) fn apply(view: TextView, cx: &App) -> TextView {
+    let view = fork_text_style::apply(view, cx);
     let colors = DRAWING.take();
     if colors.is_empty() {
         return view;
