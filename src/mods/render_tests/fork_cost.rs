@@ -77,7 +77,7 @@ fn the_cost_pane_shows_the_history_without_any_label(cx: &mut TestAppContext) {
     // One description is drawn here: ask for the sums before it, as the first render does.
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-cost", json!({"view":"pane"}), 268, "this.load(cx);", |_| {});
     for want in [
-        "\"History\"", "\"24 hours\"", "\"All time\"", "\"PR\"", "\"Model\"", "\"New input\"", "\"Cache read\"",
+        "\"History\"", "\"24 hours\"", "\"All time\"", "\"PR\"", "\"Model\"", "\"New in\"", "\"Cached\"", "\"To cache\"",
         "cost-history-a1", "\"herdr-app\"", "\"1.2K\"", "\"4.5M\"", "\"~$7.50\"", "cost-history-total", "\"~$7.50+\"",
     ] {
         assert!(tree.contains(want), "missing {want}: {tree}");

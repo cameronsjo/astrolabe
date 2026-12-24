@@ -47,7 +47,7 @@ export const historyRow = (sum) => ({
 
 // What the figures are, under the table.
 export function historyNote({ total, more, prices }) {
-  const out = [];
+  const out = ["Tokens: New in is input sent fresh, Cached is input read back from the prompt cache, To cache is input written to it."];
   if (total?.estimated) out.push(`~ is an estimate at API list prices (table of ${prices}; older turns keep the table they were priced with). A subscription is not billed this way.`);
   if (total?.unpriced > 0) out.push(`+ leaves out ${total.unpriced} ${total.unpriced === 1 ? "turn" : "turns"} (subagents' included) on models with no known price.`);
   if (more > 0) out.push(`${more} more not listed; the total counts them.`);

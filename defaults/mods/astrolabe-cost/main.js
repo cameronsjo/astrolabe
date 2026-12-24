@@ -266,10 +266,11 @@ export default class Cost extends View {
         .when(!on, (el) => el.cursor_pointer().hover((s) => s.bg(t.raised)).active(sink).on_click((_e, cx) => { this[field] = key; cx.notify(); }))
         .child(label);
     };
-    const line = (id, name, r) => grid(h_flex().id(id))
+    // Words and widths that fit half a window: two cut-off "Cache…" headings read the same.
+    const line = (id, name, r) => grid(h_flex().id(id)).gap(8)
       .child(div().flex_1().min_w(70).truncate().child(name))
-      .child(cell(60, r.turns)).child(cell(80, r.input)).child(cell(80, r.output)).child(cell(80, r.cacheRead)).child(cell(80, r.cacheWrite)).child(cell(90, r.cost));
-    const words = { turns: "Turns", input: "New input", output: "Output", cacheRead: "Cache read", cacheWrite: "Cache write", cost: "Cost" };
+      .child(cell(44, r.turns)).child(cell(56, r.input)).child(cell(56, r.output)).child(cell(56, r.cacheRead)).child(cell(64, r.cacheWrite)).child(cell(80, r.cost));
+    const words = { turns: "Turns", input: "New in", output: "Out", cacheRead: "Cached", cacheWrite: "To cache", cost: "Cost" };
     const groups = Array.isArray(h?.groups) ? h.groups : [];
     const old = h !== null && (this.shown.range !== this.range || this.shown.by !== this.by);
     return v_flex().id("cost-history").flex_none()
