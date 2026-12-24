@@ -8,6 +8,10 @@
 //!   (requiring `shown` v3 on Approve). Only options with ACP kind `allow_once` resolve to
 //!   allow; every Deny, timeout, child exit, hang-up, or unknown option id fails closed with
 //!   `{"outcome":{"outcome":"cancelled"}}`.
+//! - Every other agent request is refused at once ([`unhandled_request_reply`]), so it
+//!   grants nothing and the turn does not wait on an answer that never comes.
+//!
+//! The `codex-acp` preset is untested: it has not been exercised live.
 
 use astrolabe_protocol::{
     ApprovalKind, ApprovalOption, ApprovalProvenance, ApprovalScope, HarnessKind, RelayEvent,
@@ -242,6 +246,29 @@ pub fn permission_rpc_id(frame: &Value) -> Option<Value> {
         return None;
     }
     frame.get("id").filter(|v| !v.is_null()).cloned()
+}
+
+/// The refusal for an agent request (`id` + `method`) the relay does not queue for the
+/// operator: `decline` for an elicitation, otherwise JSON-RPC `-32601` (the relay advertises
+/// no `fs` or `terminal` capability). `None` for responses, notifications, and queued
+/// permission requests.
+pub fn unhandled_request_reply(frame: &Value) -> Option<Value> {
+    let method = frame.get("method").and_then(Value::as_str)?;
+    let id = frame.get("id").filter(|v| !v.is_null())?;
+    match method {
+        // Queued for the operator, unless its id is one the queue cannot key.
+        "session/request_permission" => rpc_id_key(id)
+            .is_none()
+            .then(|| permission_cancel_response(id)),
+        "elicitation/create" => {
+            Some(json!({ "jsonrpc": "2.0", "id": id, "result": { "action": "decline" } }))
+        }
+        _ => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32601, "message": "Method not supported by Astrolabe" }
+        })),
+    }
 }
 
 /// Parses ACP `session/request_permission` options, skipping empty `optionId` strings
@@ -643,6 +670,37 @@ mod tests {
         assert!(resolve_preset(Some("/bin/sh")).is_err());
         assert!(resolve_preset(Some("unknown")).is_err());
         assert!(find_in_path_env("../sh", std::ffi::OsStr::new("/bin")).is_none());
+    }
+
+    #[test]
+    fn unhandled_agent_requests_are_refused_and_grant_nothing() {
+        let reply = |id: Value, method: &str| {
+            unhandled_request_reply(
+                &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": {} }),
+            )
+        };
+        assert_eq!(
+            reply(json!("e1"), "elicitation/create"),
+            Some(json!({ "jsonrpc": "2.0", "id": "e1", "result": { "action": "decline" } }))
+        );
+        for other in ["fs/read_text_file", "fs/write_text_file", "terminal/create", "_vendor/ask"] {
+            let r = reply(json!(3), other).unwrap();
+            assert_eq!(r["jsonrpc"], "2.0", "{other}");
+            assert_eq!(r["id"], 3, "{other}");
+            assert_eq!(r["error"]["code"], -32601, "{other}");
+            assert!(r.get("result").is_none(), "{other}");
+        }
+
+        // A queued permission is the operator's to answer; an id the queue cannot key is cancelled.
+        assert_eq!(reply(json!(4), "session/request_permission"), None);
+        assert_eq!(
+            reply(json!(""), "session/request_permission"),
+            Some(permission_cancel_response(&json!("")))
+        );
+        // Notifications and responses get no answer.
+        assert_eq!(unhandled_request_reply(&json!({ "method": "session/update" })), None);
+        assert_eq!(reply(Value::Null, "session/update"), None);
+        assert_eq!(unhandled_request_reply(&json!({ "id": 5, "result": {} })), None);
     }
 
     #[test]

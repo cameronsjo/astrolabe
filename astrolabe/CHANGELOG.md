@@ -6,6 +6,8 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Fixed
 
+- A Codex App Server or ACP request the relay does not queue for approval (such as `item/permissions/requestApproval`, `item/tool/requestUserInput`, `mcpServer/elicitation/request` or `fs/read_text_file`) was dropped, which hung the turn. The relay now refuses it at once: the method's own decline where it has one, otherwise JSON-RPC `-32601` (cameronsjo/herdr-app#554).
+- A Codex turn posted a `turn_diff` notice with the whole diff on every change. It now posts one, with the last diff, just before the turn ends or when Codex exits (cameronsjo/herdr-app#554).
 - A successful `astrolabe-ctl stack rollback` printed `installed: installed the bundled relay`. It now says it rolled back to the previous relay and that installs are held until `astrolabe-ctl stack release-hold`. Exit codes are unchanged.
 
 ### Added
