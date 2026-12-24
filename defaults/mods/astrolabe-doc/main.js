@@ -521,9 +521,10 @@ export default class Doc extends View {
 
   // The doc's text, and what Read and the outline draw from it.
   // The view comes first: a text is never there to answer over what was drawn before it.
-  // A plan always opens at Full, since it can be approved from here.
+  // A plan opens at Full, and so does a doc that becomes one: it can be approved from here.
   adopt(text, cx) {
-    if (this.text === null && isPlan(this.file ?? "", text)) this.level = 1;
+    const plan = (doc) => doc !== null && isPlan(this.file ?? "", doc);
+    if (plan(text) && !plan(this.text)) this.level = 1;
     this.preview(text, cx); this.text = text;
   }
 
@@ -1413,7 +1414,7 @@ export default class Doc extends View {
       .on_open_change((open, cx) => { this.modeOpen = open; cx.notify(); })
       .trigger(h_flex().id("doc-mode").flex_none().px(8).py(4).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
         .text_color(t.accent).when(this.modeOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
-        .child(this.folded ? LEVELS[this.level - 1] : this.shownMode()).child(div().text_color(t.dim).child("⌄")))
+        .child(this.folded && this.shownMode() === "Read" ? LEVELS[this.level - 1] : this.shownMode()).child(div().text_color(t.dim).child("⌄")))
       .content(this.menuBox(t, "doc-mode-items", this.folds() ? 260 : 180).children(this.modeItems(t, close, "mode-item"))
         .when(this.folds(), (el) => el.child(this.menuRule(t, "doc-mode-rule-level")).children(this.levelItems(t, close))));
   }

@@ -20,7 +20,7 @@ test("sentences end where a reader would say, and never inside markup", () => {
   expect(split("<mark>Hot. Very.</mark> Cold.")).toEqual(["<mark>Hot. Very.</mark>", "Cold."]);
   expect(split("一つ。二つ。")).toEqual(["一つ。", "二つ。"]);
   expect(split("_One. Two._ __Three. Four.__ ~~Five. Six.~~ End.")).toEqual(["_One. Two._", "__Three. Four.__", "~~Five. Six.~~", "End."]);
-  expect(split("Let $f(x) = 1. 2$ hold. It costs $5. Then $6. <!-- a. b --> Done.")).toEqual(["Let $f(x) = 1. 2$ hold.", "It costs $5.", "Then $6.", "<!-- a. b --> Done."]);
+  expect(split("Let $f(x) = 1. 2$ and $$a. b$$ hold. It costs $5. Then $6. <!-- a. b --> Done.")).toEqual(["Let $f(x) = 1. 2$ and $$a. b$$ hold.", "It costs $5.", "Then $6.", "<!-- a. b --> Done."]);
   // Markup left open: no cut after it.
   expect(split("One. **Two. Three. Four.")).toEqual(["One.", "**Two. Three. Four."]);
 });
@@ -72,6 +72,12 @@ test("what can't be cut with certainty stays whole", () => {
 test("blocks that run over blank lines, or open on a list item, keep their end", () => {
   const next = "\n\n## H\n\nOne. Two.", drawn = "\n\n## H\n\nOne. [+1]";
   for (const text of ["<!-- draft:\n\nSecret. More.\n-->", "<pre>\na. b.\n\nc. d.\n</pre>", "$$\na. b.\n\nc. d.\n$$", "- ```sh\n  cd a. ls. pwd.\n  ```", "``` x ``` is code."]) expect(at(text + next, 3)).toBe(text + drawn);
+  // The same right under a line of text.
+  for (const text of ["<!-- old: a. b.\n\nc. d. -->", "<pre>\na. b.\n\nc. d.</pre>", "$$\na. b.\n$$", "<pre>a</pre>"]) expect(at(`Some. Text.\n${text}${next}`, 3)).toBe(`Some. [+1]\n${text}${drawn}`);
+  // Code ends with its list item or quote, and deep backticks are only code themselves.
+  expect(at("- ```\n  a\n\nOne. Two.", 3)).toBe("- ```\n  a\n\nOne. [+1]");
+  expect(at("> ```\n> a. b.\nOne. Two.", 3)).toBe("> ```\n> a. b.\nOne. [+1]");
+  expect(at("Hi.\n\n    ```\n\nOne. Two.", 3)).toBe("Hi.\n\n    ```\n\nOne. [+1]");
   // Headings inside a comment aren't headings.
   expect(at("# A\n\nIntro.\n\n<!--\n\n# Hidden\n\n-->", 4)).toBe("# A\n\nIntro. [+1 word]");
   // A quote's lazy line is the quote's; a table in an item keeps its place in it.
@@ -82,6 +88,11 @@ test("blocks that run over blank lines, or open on a list item, keep their end",
 test("Outline opens a whole section from its link, and keeps link definitions", () => {
   const text = "## H\n\nSee [the doc][d]:\n\n- One. Two.\n- Three.\n\n[d]: http://e.com\n\n## I", folded = fold(text, 4);
   expect(plain(folded.text)).toBe("## H\n\nSee [the doc][d]: [+3 words]\n\n[d]: http://e.com\n\n## I");
+  // A cut with no words in it still says so.
+  expect(at("## H\n\nIntro.\n\n![](a.png)", 4)).toBe("## H\n\nIntro. [more]");
+  expect(at("## H\n\n![](a.png)", 4)).toBe("## H\n\n[more]");
+  // A joiner that keeps an image from loading stays, whatever label the doc wrote around it.
+  for (const level of [2, 3, 4]) expect(fold("# H\n\n> !\u2060+1\u2060[x](http://e/a.png) one. Two. Three.", level).text).not.toContain("![");
   expect(plain(fold(text, 4, new Set(folded.keys)).text)).toContain("- One. Two.\n\n- Three.\n\n[close]");
 });
 
@@ -128,6 +139,6 @@ test("a cut's link names its block; times read as a person says them", () => {
 
 test("odd text doesn't stall the pane", () => {
   const started = performance.now();
-  for (const text of ["` `` ``` ".repeat(2200), "[".repeat(20000), "](a(".repeat(5000), "![a](".repeat(4000), "a. ".repeat(6000), "- ".repeat(9000), "a" + " ".repeat(60000) + "b", ">".repeat(20000) + " a", "a.\n\n" + "#".repeat(80000), "a|b\n" + " ".repeat(80000) + "x|", "<!--\n\n".repeat(20000), "|".repeat(20000) + "\n|-|-|\n" + "a|".repeat(9000)]) for (const level of [2, 3, 4]) fold(text, level);
+  for (const text of ["` `` ``` ".repeat(2200), "[".repeat(20000), "](a(".repeat(5000), "![a](".repeat(4000), "a. ".repeat(6000), "- ".repeat(9000), "a" + " ".repeat(60000) + "b", ">".repeat(20000) + " a", "a.\n\n" + "#".repeat(80000), "a|b\n" + " ".repeat(80000) + "x|", "<!--\n\n".repeat(20000), "](a".repeat(60000), "|".repeat(20000) + "\n|-|-|\n" + "a|".repeat(9000)]) for (const level of [2, 3, 4]) fold(text, level);
   expect(performance.now() - started).toBeLessThan(3000);
 });

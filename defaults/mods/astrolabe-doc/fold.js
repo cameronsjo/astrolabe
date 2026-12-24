@@ -24,7 +24,7 @@ export function foldTarget(url) {
   return m ? Number(m[0]) : null;
 }
 // Folded text without the cuts' links: markdown as `fold` wrote it, or words picked from the drawing.
-const LABEL = "\\u2060(?:\\+\\d+(?: words?| lines of code)?|close|whole table)\\u2060";
+const LABEL = "\\u2060(?:\\+\\d+(?: words?| lines of code)?|more|close|whole table)\\u2060";
 const LINKS = new RegExp(`(?<![ \\n])[ \\n]*\\[${LABEL}\\]\\(<${FOLD}\\d+>\\)`, "g"), LABELS = new RegExp(`\\s?${LABEL}`, "g");
 export const withoutFolds = (text) => text.replace(LINKS, "").replace(LABELS, "");
 
@@ -38,7 +38,7 @@ const ABBREVIATION = /(?:^|[\s(])(?:e\.g|i\.e|etc|vs|cf|al|approx|Dr|Mr|Mrs|Ms|S
 // together.
 const MARK = new RegExp([
   /\\./, /`+/, /<!--/, /<\/?[A-Za-z][^<>\n]{0,500}>/, /<[a-z][a-z0-9+.-]*:[^<>\s]{0,1000}>/,
-  /\$(?=\S)[^$\n]{0,300}\$(?!\d)/, /\*+/, /_+/, /~~/,
+  /\$\$[^$]{1,300}\$\$/, /\$(?=\S)[^$\n]{0,300}\$(?!\d)/, /\*+/, /_+/, /~~/,
   /\]\(<[^<>\n]{0,400}>\)/, /\]\([^()\s]{0,400}(?:\([^()\s]{0,100}\)[^()\s]{0,100})?(?:\s+"[^"\n]{0,200}")?\)/,
   /[[\]()]/, /[.!?]+|[。！？]/,
 ].map((r) => r.source).join("|"), "g");
@@ -108,7 +108,7 @@ const HEADING = /^\s{0,3}#{1,6}(?:\s|$)/;
 const RULE = /^\s{0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/;
 const DEFINITION = /^\s{0,3}\[[^\]]{1,500}\]:\s/;
 // Raw blocks that run to their own end, blank lines included: [how one starts, what ends it].
-const RAW = [[/^\s*<!--/, /-->/g], [/^\s*<(?:pre|script|style|textarea)\b/i, /<\/(?:pre|script|style|textarea)>/gi], [/^\s*<\?/, /\?>/g], [/^\s*<!\[CDATA\[/, /\]\]>/g], [/^\s*\$\$/, /\$\$/g]];
+const RAW = [[/^\s*<!--/, /-->/g], [/^\s*<(?:pre|script|style|textarea)\b/i, /<\/(?:pre|script|style|textarea)>/gi], [/^\s*<\?/, /\?>/g], [/^\s*<![A-Za-z]/, />/g], [/^\s*<!\[CDATA\[/, /\]\]>/g], [/^\s*\$\$/, /\$\$/g]];
 const indent = (line) => line.length - line.trimStart().length;
 const isTable = (lines, i) => lines[i].includes("|") && (lines[i + 1] ?? "").includes("|") && cells(lines[i + 1]).every((c) => /^:?-+:?$/.test(c));
 
@@ -126,24 +126,28 @@ function blocksOf(markdown) {
   };
   const span = (stop) => { let n = 1; while (i + n < lines.length && !stop(lines[i + n], i + n)) n++; return n; };
   // The line a paragraph can't run on into.
-  const breaks = (l, at) => !l.trim() || FENCE.test(l) || HEADING.test(l) || /^\s*>/.test(l) || ITEM.test(l) || isTable(lines, at) || RULE.test(l) && !/^\s*-+\s*$/.test(l);
+  const breaks = (l, at) => !l.trim() || FENCE.test(l) || HEADING.test(l) || /^\s*>/.test(l) || ITEM.test(l) || RAW.some(([start]) => start.test(l)) || isTable(lines, at) || RULE.test(l) && !/^\s*-+\s*$/.test(l);
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) { gap = true; offset += line.length + 1; i++; continue; }
     const item = RULE.test(line) ? null : ITEM.exec(line);
     const lead = item ? item[1] : /^\s*/.exec(line)[0], body = item ? item[2] : line;
+    // Four spaces in from the text around it is code, which keeps its lines.
+    if (!item && (gap || !out.length || out.at(-1).kind === "heading") && lead.length >= Math.max(content, 0) + 4) { add("whole", span((l) => !l.trim())); continue; }
     const fence = FENCE.exec(body);
     if (fence) {
       const run = fence[1] ?? fence[2], close = new RegExp(`^\\s*\\${run[0]}{${run.length},}\\s*$`);
       if (item) content = lead.length;
-      add("code", Math.min(span((l) => close.test(l)) + 1, lines.length - i), lead); continue;
+      // It ends at its closing line, or before the first line that has left its list item.
+      const inside = item ? /^\s*\S+\s+/.exec(line)[0].length : lead.length >= content ? Math.max(content, 0) : 0;
+      const left = (l) => l.trim() !== "" && indent(l) < Math.min(inside, lead.length);
+      const n = span((l) => close.test(l) || left(l)), end = lines[i + n];
+      add("code", end !== undefined && close.test(end) && !left(end) ? n + 1 : n, lead); continue;
     }
     if (!item && lead === "") content = -1;
-    // Four spaces in from the text around it is code, which keeps its lines.
-    if (!item && (gap || !out.length || out.at(-1).kind === "heading") && lead.length >= Math.max(content, 0) + 4) { add("whole", span((l) => !l.trim())); continue; }
     const raw = RAW.find(([start]) => start.test(body));
     if (raw) {
-      let n = 0, from = /^\s*(?:<!--|\$\$|<\S*)/.exec(body)[0].length + line.length - body.length;
+      let n = 0, from = /^\s*(?:<!--|\$\$|<[?!]?\w*)/.exec(body)[0].length + line.length - body.length;
       for (; i + n < lines.length; n++, from = 0) { const end = new RegExp(raw[1].source, raw[1].flags); end.lastIndex = from; if (end.test(lines[i + n])) break; }
       // What follows the end on its line, and up to a blank one, stays with it.
       n = Math.min(n + 1, lines.length - i);
@@ -153,8 +157,13 @@ function blocksOf(markdown) {
     if (HEADING.test(line)) { add("heading", 1); continue; }
     if (RULE.test(line)) { add("rule", 1); continue; }
     if (!item && isTable(lines, i)) { add("table", span((l) => !l.trim() || !l.includes("|")), lead); continue; }
-    // A quote holds the lines that run on from it without their own mark.
-    if (/^\s*>/.test(line)) { add("quote", span((l, at) => !/^\s*>/.test(l) && (breaks(l, at) || /^\s*>\s*$/.test(lines[at - 1]))), lead); continue; }
+    // A quote holds the lines that run on from its last paragraph without their own mark.
+    if (/^\s*>/.test(line)) {
+      let fenced = false, runs = false; // inside code; the last line can be run on from
+      const see = (l) => { const words = l.replace(/^[\s>]+/, ""), mark = FENCE.test(words); if (mark) fenced = !fenced; runs = !fenced && !mark && words !== "" && !HEADING.test(words); };
+      see(line);
+      add("quote", span((l, at) => { if (/^\s*>/.test(l)) { see(l); return false; } return !runs || breaks(l, at); }), lead); continue;
+    }
     if (DEFINITION.test(line)) { add("definition", span((l) => !l.trim())); continue; }
     if (/^\s*<[A-Za-z!/?]/.test(body) && !/^\s*<(?:mark|b|i|em|strong|code|kbd|a|sub|sup|https?:)\b/i.test(body)) { add("whole", span((l) => !l.trim() || HEADING.test(l))); continue; }
     if (item) content = lead.length;
@@ -168,10 +177,10 @@ function blocksOf(markdown) {
 
 // Words, for "how much is shown": runs with a letter or digit in them, and each Chinese or Japanese
 // character, which are written without spaces.
-const WIDE = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/g;
+const WIDE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
 function countWords(text) {
   let n = 0;
-  for (const run of text.replace(/\]\([^)\s]{0,400}\)/g, "]").split(/[\s|]+/)) if (WORD.test(run)) n += run.match(WIDE)?.length ?? 1;
+  for (const run of text.replace(/\]\([^)\s[\]]{0,400}\)/g, "]").split(/[\s|]+/)) if (WORD.test(run)) n += run.match(WIDE)?.length ?? 1;
   return n;
 }
 
@@ -183,8 +192,9 @@ function cells(row) {
 
 // The doc at `level` (2 to 4), with the blocks whose keys are in `opened` whole. Gives the text to
 // draw; `keys` by link number; `spots`, where each kept block starts in the doc (`from`) and in the
-// text (`at`); and the words shown and in all. `depth` is how many quotes this text is inside.
-export function fold(markdown, level, opened = new Set(), depth = 0) {
+// text (`at`); and the words shown and in all. `depth` is how many quotes this text is inside; `bare` leaves
+// the cuts' links out.
+export function fold(markdown, level, opened = new Set(), depth = 0, bare = false) {
   const keys = [], spots = [], blocks = blocksOf(markdown);
   if (level === 4 && !blocks.some((b) => b.kind === "heading")) level = 3; // no sections to outline
   let text = "", apart = false; // apart: a cut's link closed the last block, so the next can't run on from it
@@ -194,7 +204,7 @@ export function fold(markdown, level, opened = new Set(), depth = 0) {
     spots.push({ from: block.start, at: text.length });
     text += drawn;
   };
-  const cut = (key, label) => { keys.push(key); return link(label, keys.length - 1); };
+  const cut = (key, label) => { keys.push(key); return bare ? "" : link(label, keys.length - 1); };
   // A paragraph's or item's first sentences, and how many more there are.
   const sentences = (block, keep) => {
     const whole = block.lines.join("\n"), body = whole.slice(block.lead.length);
@@ -214,10 +224,10 @@ export function fold(markdown, level, opened = new Set(), depth = 0) {
   };
   // The words inside a quote, folded the same way, each line quoted again. Its cuts open the whole
   // quote. A quote in a quote in a quote stays whole.
-  const quote = (block, at, key) => {
+  const quote = (block, at, key, plain = bare) => {
     const whole = block.lines.join("\n");
     if (depth >= 2) return whole;
-    const inner = fold(block.lines.map((l) => l.replace(/^\s*>\s?/, "")).join("\n"), at, undefined, depth + 1);
+    const inner = fold(block.lines.map((l) => l.replace(/^\s*>\s?/, "")).join("\n"), at, undefined, depth + 1, plain);
     if (!inner.keys.length) return whole;
     return inner.text.replace(/\(<astrolabe-fold:\d+>\)/g, () => /\(.*\)/.exec(cut(key, "close"))[0]).split("\n").map((l) => `${block.lead}> ${l}`.trimEnd()).join("\n");
   };
@@ -237,11 +247,12 @@ export function fold(markdown, level, opened = new Set(), depth = 0) {
         } else {
           const first = section.find((b) => b.kind === "text" || b.kind === "table" || b.kind === "quote");
           const drawn = !first ? "" : first.kind === "text" ? sentences(first, 1).drawn : first.kind === "table" ? table(first, 2).drawn
-            : withoutFolds(quote(first, 3, key));
+            : quote(first, 3, key, true);
           const more = countWords(body) - countWords(drawn);
+          const less = section.length > 1 || drawn !== first?.lines.join("\n");
           if (first) put(first, drawn);
-          if (more > 0) {
-            const rest = cut(key, `+${more} word${more === 1 ? "" : "s"}`);
+          if (less) {
+            const rest = cut(key, more > 0 ? `+${more} word${more === 1 ? "" : "s"}` : "more");
             if (first?.kind === "text") text += ` ${rest}`; else put(first ?? section[0], rest);
           }
         }
