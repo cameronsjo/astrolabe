@@ -279,7 +279,7 @@ step doc-outline - click 310 274
 sleep 1
 step doc-outline-split - click 310 328
 setup tab.close
-# The zoom levels: Points, then a cut's link opens its paragraph, then Outline. A table at Points.
+# The zoom levels: Points, then Outline, then a table at Points.
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/attention.md\"}}"
 sleep "$settle"
 step doc-zoom-points - click 923 97

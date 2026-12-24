@@ -19,6 +19,8 @@ test("sentences end where a reader would say, and never inside markup", () => {
   expect(split("Run `a. b` now. See [x. y](z.md). Ok.")).toEqual(["Run `a. b` now.", "See [x. y](z.md).", "Ok."]);
   expect(split("<mark>Hot. Very.</mark> Cold.")).toEqual(["<mark>Hot. Very.</mark>", "Cold."]);
   expect(split("一つ。二つ。")).toEqual(["一つ。", "二つ。"]);
+  expect(split("_One. Two._ __Three. Four.__ ~~Five. Six.~~ End.")).toEqual(["_One. Two._", "__Three. Four.__", "~~Five. Six.~~", "End."]);
+  expect(split("Let $f(x) = 1. 2$ hold. It costs $5. Then $6. <!-- a. b --> Done.")).toEqual(["Let $f(x) = 1. 2$ hold.", "It costs $5.", "Then $6.", "<!-- a. b --> Done."]);
   // Markup left open: no cut after it.
   expect(split("One. **Two. Three. Four.")).toEqual(["One.", "**Two. Three. Four."]);
 });
@@ -55,7 +57,7 @@ test("each level keeps a doc's own first sentences and says how many it left out
   expect(at(DOC, 2)).toContain("Intro one. Intro two. [+1]");
   const points = at(DOC, 3);
   for (const want of ["Intro one. [+2]", "- Item one. [+2]\n  - Nested. [+1]\n- [ ] Short\n1. Num one. [+1]", "# not a heading. Really.", "| one | Two. | four |\n\n[whole table]\n\nLast one. [+1]"]) expect(points).toContain(want);
-  expect(at(DOC, 4)).toBe("# Title\n\nIntro one. [+2]\n\n## List\n\n- Item one. [+2]\n\n## Code\n\nAfter code. [+1]\n\n## Table\n\n| A | B |\n| --- | --- |\n| one | Two. |\n\n[whole table]");
+  expect(at(DOC, 4)).toBe("# Title\n\nIntro one. [+4 words]\n\n## List\n\n- Item one. [+13 words]\n\n## Code\n\nAfter code. [+7 words]\n\n## Table\n\n| A | B |\n| --- | --- |\n| one | Two. |\n\n[+7 words]");
   // With no headings there is nothing to outline: it reads as Points.
   expect(at("One. Two.\n\nThree. Four.", 4)).toBe("One. [+1]\n\nThree. [+1]");
 });
@@ -65,6 +67,26 @@ test("what can't be cut with certainty stays whole", () => {
   // Long code folds at Points only, to its length.
   const code = "```js\n" + "a();\n".repeat(12) + "```";
   expect([at(code, 2), at(code, 3)]).toEqual([code, "[+12 lines of code]"]);
+});
+
+test("blocks that run over blank lines, or open on a list item, keep their end", () => {
+  const next = "\n\n## H\n\nOne. Two.", drawn = "\n\n## H\n\nOne. [+1]";
+  for (const text of ["<!-- draft:\n\nSecret. More.\n-->", "<pre>\na. b.\n\nc. d.\n</pre>", "$$\na. b.\n\nc. d.\n$$", "- ```sh\n  cd a. ls. pwd.\n  ```", "``` x ``` is code."]) expect(at(text + next, 3)).toBe(text + drawn);
+  // Headings inside a comment aren't headings.
+  expect(at("# A\n\nIntro.\n\n<!--\n\n# Hidden\n\n-->", 4)).toBe("# A\n\nIntro. [+1 word]");
+  // A quote's lazy line is the quote's; a table in an item keeps its place in it.
+  expect(at("> First. Second\nruns on. Third.", 3)).toBe("> First. [+2]");
+  expect(at("- item\n\n  | a |b|\n  |---|---|\n  | One. Two. | x |", 3)).toBe("- item\n\n  | a | b |\n  | --- | --- |\n  | One. | x |\n\n  [whole table]");
+});
+
+test("Outline opens a whole section from its link, and keeps link definitions", () => {
+  const text = "## H\n\nSee [the doc][d]:\n\n- One. Two.\n- Three.\n\n[d]: http://e.com\n\n## I", folded = fold(text, 4);
+  expect(plain(folded.text)).toBe("## H\n\nSee [the doc][d]: [+3 words]\n\n[d]: http://e.com\n\n## I");
+  expect(plain(fold(text, 4, new Set(folded.keys)).text)).toContain("- One. Two.\n\n- Three.\n\n[close]");
+});
+
+test("words are counted in text written without spaces", () => {
+  expect(fold("先运行。然后删除。", 3)).toMatchObject({ shown: 3, total: 7 });
 });
 
 test("a quote folds inside its marks and opens as one", () => {
@@ -84,7 +106,7 @@ test("no level writes, reorders or loses a word, and every heading stays", async
       expect(outline(folded.text).map((h: any) => h.text)).toEqual(outline(text).map((h: any) => h.text));
       expect(folded.shown).toBeLessThan(folded.total);
       // Every cut opened: the whole doc again.
-      if (level < 4) expect(squash(withoutFolds(fold(text, level, new Set(folded.keys)).text)) === whole).toBe(true);
+      expect(squash(withoutFolds(fold(text, level, new Set(folded.keys)).text)) === whole).toBe(true);
     }
   }
 });
@@ -96,7 +118,7 @@ test("a place in the doc is found again at another level", () => {
   // Outline leaves the code out: the heading above it stands in.
   expect(here(top, samePlace(points, top, points.text.indexOf("```sh")))).toBe("## Code");
   expect(DOC.slice(samePlace(top, null, top.text.indexOf("## Table")))).toStartWith("## Table");
-  expect(samePlace(null, points, 0)).toBeNull();
+  expect(samePlace(null, points, 0)).toBe(0);
 });
 
 test("a cut's link names its block; times read as a person says them", () => {
@@ -106,6 +128,6 @@ test("a cut's link names its block; times read as a person says them", () => {
 
 test("odd text doesn't stall the pane", () => {
   const started = performance.now();
-  for (const text of ["` `` ``` ".repeat(2200), "[".repeat(20000), "](a(".repeat(5000), "![a](".repeat(4000), "a. ".repeat(6000), "- ".repeat(9000), "a" + " ".repeat(60000) + "b", "|".repeat(20000) + "\n|-|-|\n" + "a|".repeat(9000)]) for (const level of [2, 3, 4]) fold(text, level);
+  for (const text of ["` `` ``` ".repeat(2200), "[".repeat(20000), "](a(".repeat(5000), "![a](".repeat(4000), "a. ".repeat(6000), "- ".repeat(9000), "a" + " ".repeat(60000) + "b", ">".repeat(20000) + " a", "a.\n\n" + "#".repeat(80000), "a|b\n" + " ".repeat(80000) + "x|", "<!--\n\n".repeat(20000), "|".repeat(20000) + "\n|-|-|\n" + "a|".repeat(9000)]) for (const level of [2, 3, 4]) fold(text, level);
   expect(performance.now() - started).toBeLessThan(3000);
 });

@@ -28,7 +28,7 @@ const LIMIT = 400000;
 // Formatted copy passes the HTML as one argument, in bytes; macOS allows about 1 MB for all of them.
 const COPY_LIMIT = 500000;
 // The text Read draws back to the doc's markdown: highlights and wikilinks as written.
-const fromView = (text) => withoutFolds(text).replace(/<mark>([\s\S]*?)<\/mark>/g, "==$1==")
+const fromView = (text) => text.replace(/<mark>([\s\S]*?)<\/mark>/g, "==$1==")
   .replace(/\[([^\]]*)\]\(<wikilink:([^>]*)>\)/g, (_m, shown, note) => {
     let name = note; try { name = decodeURIComponent(note); } catch { /* as is */ }
     return shown === name ? `[[${name}]]` : `[[${name}|${shown}]]`;
@@ -521,7 +521,11 @@ export default class Doc extends View {
 
   // The doc's text, and what Read and the outline draw from it.
   // The view comes first: a text is never there to answer over what was drawn before it.
-  adopt(text, cx) { this.preview(text, cx); this.text = text; }
+  // A plan always opens at Full, since it can be approved from here.
+  adopt(text, cx) {
+    if (this.text === null && isPlan(this.file ?? "", text)) this.level = 1;
+    this.preview(text, cx); this.text = text;
+  }
 
   // What Read draws. A highlight stays on its words when the change is all after them, or all before
   // them (then it moves along). Otherwise its range may point at other words, so it goes.
@@ -574,8 +578,7 @@ export default class Doc extends View {
     const before = this.folded, top = this.top;
     this.level = level; this.opened = new Set(); this.selection = null;
     this.preview(this.previewed, cx);
-    const place = top && !top.at_top ? samePlace(before, this.folded, top.offset) : null;
-    if (place !== null) this.jumpTo(place, "top", cx);
+    if (top && !top.at_top) this.jumpTo(samePlace(before, this.folded, top.offset), "top", cx);
     cx.notify();
   }
 
@@ -988,7 +991,8 @@ export default class Doc extends View {
   copySource() {
     if (this.selection?.range && this.view && this.mode !== "Edit") {
       const stripJoiner = this.untrusted || isEpub(this.file) || isPdf(this.file);
-      const part = this.view.slice(this.selection.range.start, this.selection.range.end).replaceAll(stripJoiner ? "\u2060" : "\u0000", "");
+      const picked = this.view.slice(this.selection.range.start, this.selection.range.end);
+      const part = (this.folded ? withoutFolds(picked) : picked).replaceAll(stripJoiner ? "\u2060" : "\u0000", "");
       if (part.trim()) return { markdown: withoutDiagrams(fromView(part), (url) => this.diagramSources.get(url)), part: true };
     }
     return { markdown: this.editor ? this.editor.value() : this.text ?? "", part: false };
@@ -1364,7 +1368,7 @@ export default class Doc extends View {
       .when(ready, (el) => el.child(this.outlineMenu(t)))
       .child(this.tabSwitcher(t))
       .child(div().flex_1())
-      .when(ready, (el) => el.when(this.modes().length > 1, (x) => x.child(this.modeMenu(t))).child(this.moreMenu(t)));
+      .when(ready, (el) => el.when(this.modes().length > 1 || this.folds(), (x) => x.child(this.modeMenu(t))).child(this.moreMenu(t)));
   }
 
   outlineMenu(t) {
@@ -1409,8 +1413,9 @@ export default class Doc extends View {
       .on_open_change((open, cx) => { this.modeOpen = open; cx.notify(); })
       .trigger(h_flex().id("doc-mode").flex_none().px(8).py(4).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
         .text_color(t.accent).when(this.modeOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
-        .child(this.shownMode()).child(div().text_color(t.dim).child("⌄")))
-      .content(this.menuBox(t, "doc-mode-items", 180).children(this.modeItems(t, close, "mode-item")));
+        .child(this.folded ? LEVELS[this.level - 1] : this.shownMode()).child(div().text_color(t.dim).child("⌄")))
+      .content(this.menuBox(t, "doc-mode-items", this.folds() ? 260 : 180).children(this.modeItems(t, close, "mode-item"))
+        .when(this.folds(), (el) => el.child(this.menuRule(t, "doc-mode-rule-level")).children(this.levelItems(t, close))));
   }
 
   moreMenu(t) {
@@ -1421,7 +1426,6 @@ export default class Doc extends View {
       .trigger(this.glyphButton(t, "doc-more", "⋯", this.moreOpen).tooltip("More"))
       .content(this.menuBox(t, "doc-more-items", 220)
         .when(this.modes().length > 1, (el) => el.children(this.modeItems(t, close, "more-mode")).child(this.menuRule(t, "doc-more-rule-0")))
-        .when(this.folds(), (el) => el.children(this.levelItems(t, close)).child(this.menuRule(t, "doc-more-rule-level")))
         .when(this.readable(), (el) => el.children(this.lookItems(t)).child(this.menuRule(t, "doc-more-rule-look")))
         .children(this.copyItems(t, close))
         .child(this.menuRule(t, "doc-more-rule-1"))

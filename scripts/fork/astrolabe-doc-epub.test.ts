@@ -227,6 +227,10 @@ test("zoom levels fold Read alone, open a paragraph from its link, and keep the 
   view.setMode("Read", cx); expect(view.view).toContain("astrolabe-fold:");
   view.open("/r/b.md", cx); await settle();
   expect([view.level, view.view.includes("astrolabe-fold:")]).toEqual([3, true]);
+  // A plan opens at Full: it can be approved from the row under it. A later change to it keeps the level.
+  const kept = view.text; view.text = null; view.adopt("---\nstatus: proposed\n---\n# Plan\n\nOne. Two.", cx);
+  expect([view.level, view.folded]).toEqual([1, null]);
+  view.text = null; view.adopt(kept, cx); view.zoom(3, cx);
   // The paragraph at the top of the view stays there; at the doc's start nothing moves.
   view.top = { offset: view.view.indexOf("Three"), at_top: false, at_end: false };
   view.zoom(1, cx);
