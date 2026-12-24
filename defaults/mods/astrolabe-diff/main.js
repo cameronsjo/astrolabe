@@ -637,9 +637,9 @@ export default class Diff extends View {
         .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
         .child(diffLook(t, {
           title: title(this.pr, this.branch), subtitle: subtitle(this.pr, this.branch, this.base, this.repo), hasPr: Boolean(this.pr), mode: this.mode, onMode: (m, cx) => this.setMode(m, cx),
-          commits: (this.commits ?? []).map((c) => ({ sha: c.sha, subject: visible(c.subject) })), lastLook: this.lastLookKnown === false ? null : this.lastLook, picked: this.mode === "commits" ? this.commitIndex : null,
+          commits: (this.commits ?? []).map((c) => ({ sha: c.sha, parents: c.parents, subject: visible(c.subject) })), capped: (this.commits?.length ?? 0) >= MAX_COMMITS, lastLook: this.lastLookKnown === false ? null : this.lastLook, picked: this.mode === "commits" ? this.commitIndex : null,
           width: (this.width ?? 720) / (settings().zoom || 1), hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0], onCommit: (i, cx) => this.pickCommit(i, cx),
-          files: this.files, path: this.open, onFile: (path, cx) => this.pick(path, cx), mono: settings().font_family ?? "JetBrains Mono", show: visible, minCode: DIFF_MIN,
+          files: this.files, totals: `+${add} -${del}`, path: this.open, onFile: (path, cx) => this.pick(path, cx), mono: settings().font_family ?? "JetBrains Mono", show: visible, minCode: DIFF_MIN,
           code, notes: noteList, bar,
         }));
     }

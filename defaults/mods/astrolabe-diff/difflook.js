@@ -23,8 +23,9 @@ function tabs(t, { mode, hasPr, onMode }) {
 }
 
 // The commits, oldest first. A click reviews that one alone.
+//   capped: older commits were not read, so the count before the line is a floor.
 //   hue: the project's. picked: the commit on screen, or null.
-function commitLine(t, { commits, lastLook, picked, width, hue, onCommit }) {
+function commitLine(t, { commits, capped, lastLook, picked, width, hue, onCommit }) {
   const { stops, earlier, later } = stopsOf(commits, lastLook, picked, Math.floor((width - 32) / STOP_W));
   if (!stops.length) return null;
   const color = (s) => (s.word === "seen" ? t.dim : hue);
@@ -40,24 +41,25 @@ function commitLine(t, { commits, lastLook, picked, width, hue, onCommit }) {
     .on_click((_e, cx) => onCommit(s.index, cx))
     // The line up to a stop you have seen, or looked at, is behind you; past it is new.
     .child(h_flex().w_full().h(16).items_center()
-      .child(half(i > 0 || earlier > 0, s.word === "looked" ? t.dim : color(s))).child(mark(s))
+      .child(half(i > 0 || earlier > 0 || capped, s.word === "looked" ? t.dim : color(s))).child(mark(s))
       .child(half(i < stops.length - 1 || later > 0, s.word === "looked" ? hue : color(s))))
     .child(div().w_full().px(4).text_center().truncate().when(s.index === picked, (el) => el.font_semibold()).child(s.subject))
     .when(Boolean(s.word), (el) => el.child(div().w_full().text_center().truncate().text_size(TEXT.meta).text_color(t.dim).child(s.word === "looked" ? "you looked here" : s.word)));
   return h_flex().id("diff-commits").flex_none().items_start().px(16).py(8).border_b(1).border_color(t.border)
-    .when(earlier > 0, (el) => el.child(more("commits-earlier", earlier, "earlier", stops[0].index - 1)))
+    .when(earlier > 0, (el) => el.child(more("commits-earlier", `${earlier}${capped ? "+" : ""}`, "earlier", stops[0].index - 1)))
+    .when(earlier === 0 && capped, (el) => el.child(div().flex_none().w(64).pt(4).text_size(TEXT.meta).text_color(t.dim).child("not all")))
     .children(stops.map(stop))
     .when(later > 0, (el) => el.child(more("commits-later", later, "later", stops.at(-1).index + 1)));
 }
 
-function fileList(t, { files, open, mono, onFile, show }) {
+function fileList(t, { files, totals, open, mono, onFile, show }) {
   const row = (f) => v_flex().id(`file-${f.path}`).flex_none().px(8).py(8).rounded(RADIUS.control).cursor_pointer().hover(lift(t)).active(sink)
     .when(open === f.path, (el) => el.bg(t.raised)).on_click((_e, cx) => onFile(f.path, cx)).tooltip(show(f.path))
     .child(div().w_full().truncate().font_family(mono).when(open === f.path, (el) => el.font_semibold()).child(show(f.path)))
     .child(h_flex().gap(4).text_size(TEXT.meta).when(f.binary, (el) => el.text_color(t.dim).child("binary"))
       .when(!f.binary, (el) => el.child(div().text_color(t.ansi2).child(`+${f.add}`)).child(div().text_color(t.ansi1).child(`-${f.del}`))));
   return v_flex().id("diff-nav").w(NAV_W).min_w(NAV_MIN).flex_shrink(1).h_full().p(8).border_r(1).border_color(t.border)
-    .child(div().px(8).pb(8).text_color(t.dim).child(`${files.length} ${files.length === 1 ? "file" : "files"}`))
+    .child(div().id("diff-count").px(8).pb(8).text_color(t.dim).tooltip(totals).child(`${files.length} ${files.length === 1 ? "file" : "files"}`))
     .child(div().flex_1().min_h(0).relative()
       .child(v_flex().id("diff-files").absolute().inset_0().overflow_y_scroll().gap(2).children(files.map(row)))
       .child(Scrollbar.vertical("diff-files").absolute().inset_0()));

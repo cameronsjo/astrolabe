@@ -33,8 +33,8 @@ test("astrolabe-diff: numstat and log parse, binary and odd paths included", () 
     { path: "weird\tname", add: 1, del: 0, binary: false },
   ]);
   expect(review.parseLog(`${SHA_B}\0${SHA_A}\0Fix the race\n${SHA_C}\0\0first\nnot-a-sha\0\0x\n`)).toEqual([
-    { sha: SHA_B, parent: SHA_A, subject: "Fix the race" },
-    { sha: SHA_C, parent: null, subject: "first" },
+    { sha: SHA_B, parent: SHA_A, parents: [SHA_A], subject: "Fix the race" },
+    { sha: SHA_C, parent: null, parents: [], subject: "first" },
   ]);
 });
 
@@ -1187,7 +1187,7 @@ test("astrolabe-diff: a PR is from a fork unless GitHub says it isn't", () => {
 });
 
 test("astrolabe-diff: the commits as stops: seen, where you looked, new, and only what fits", () => {
-  const commits = Array.from({ length: 10 }, (_, i) => ({ sha: `sha${i}`, subject: `s${i}` }));
+  const commits = Array.from({ length: 10 }, (_, i) => ({ sha: `sha${i}`, parents: i ? [`sha${i - 1}`] : ["base"], subject: `s${i}` }));
   const words = (r: any) => r.stops.map((s: any) => `${s.index}:${s.word}`);
   const four = commits.slice(0, 4);
   expect(words(stops.stopsOf(four, "sha1", null, 5))).toEqual(["0:seen", "1:looked", "2:new", "3:new"]);
@@ -1202,6 +1202,9 @@ test("astrolabe-diff: the commits as stops: seen, where you looked, new, and onl
     expect(got.stops.some((s: any) => s.index === picked)).toBe(true);
     expect(got.earlier + got.stops.length + got.later).toBe(10);
   }
+  // A branch merged in after the look, with an older date, sits before it and is still new.
+  const merged = [{ sha: "one", parents: ["base"] }, { sha: "side", parents: ["base"] }, { sha: "looked", parents: ["one"] }, { sha: "merge", parents: ["looked", "side"] }];
+  expect(words(stops.stopsOf(merged, "looked", null, 5))).toEqual(["0:seen", "1:new", "2:looked", "3:new"]);
   expect(stops.stopsOf([], "sha1", null, 5)).toEqual({ stops: [], earlier: 0, later: 0 });
 });
 
