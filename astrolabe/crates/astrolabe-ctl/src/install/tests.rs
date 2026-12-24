@@ -1401,6 +1401,13 @@ fn only_a_mix_of_the_two_releases_is_repaired() {
         let (got, mixed) = describe(&mix, &text, &mut |_| {}).unwrap();
         assert_eq!(mixed, want, "old dev {old_dev}, new dev {new_dev}");
         assert_eq!(provenance(&got).is_ok(), want, "{got:?}");
+        // A dev run that supplied no file (a rollback that was undone) does not matter.
+        let undone = line("started", true, H3);
+        let (_, mixed) = describe(&mix, &format!("{text}\n{undone}"), &mut |_| {}).unwrap();
+        assert_eq!(
+            mixed, want,
+            "old dev {old_dev}, new dev {new_dev}, undone dev run"
+        );
         // A later finished run settles it: the mix is then no longer that run's.
         let (_, mixed) = describe(
             &mix,

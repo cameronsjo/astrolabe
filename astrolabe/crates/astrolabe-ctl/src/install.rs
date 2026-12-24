@@ -573,7 +573,7 @@ fn matches_record(record: &InstalledRecord, files: &Trio) -> bool {
 /// one when a later run was cut short or undone too):
 /// - all three files are one such run's trio: it finished but could not say so, so its line
 ///   is the record;
-/// - each file is the old trio's or one of those runs', and all are releases: a mix. The old line
+/// - each file is the old trio's or one of those runs', and those are releases: a mix. The old line
 ///   describes it, so the next install replaces it as it would the old trio.
 ///
 /// Anything else keeps the old line, which does not match the files and reads as a dev build.
@@ -596,17 +596,17 @@ pub fn describe(
     if let Some(run) = started.iter().rev().find(|r| &r.hashes == files) {
         return with(Some(run.clone()), false);
     }
-    let Some(first) = started.first().cloned() else {
+    let old = last.as_ref().map(|r| r.hashes.clone()).unwrap_or_default();
+    // A dev run counts for nothing here: one that supplied a file leaves that file unexplained,
+    // and one that was undone supplied none.
+    let is_release = |r: &InstalledRecord| r.provenance == Provenance::Release;
+    let releases: Vec<_> = started.into_iter().filter(is_release).collect();
+    let from_either = (0..HELPERS.len())
+        .all(|i| files[i] == old[i] || releases.iter().any(|r| r.hashes[i] == files[i]));
+    let Some(first) = releases.first().cloned() else {
         return with(last, false);
     };
-    let old = last.as_ref().map(|r| r.hashes.clone()).unwrap_or_default();
-    let releases = last
-        .iter()
-        .chain(&started)
-        .all(|r| r.provenance == Provenance::Release);
-    let from_either = (0..HELPERS.len())
-        .all(|i| files[i] == old[i] || started.iter().any(|r| r.hashes[i] == files[i]));
-    if !releases || !from_either {
+    if !last.as_ref().is_none_or(is_release) || !from_either {
         return with(last, false);
     }
     // With no earlier install there is no older build to order against.
