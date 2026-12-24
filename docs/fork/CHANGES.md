@@ -398,6 +398,14 @@ With those colors, the Files pane draws the tree beside the open file (one at a 
 - Fork files: `defaults/mods/files/{fileslook,branch,parts,tokens}.js`. Seams in `files/main.js`: the import and one line in `render()`.
 - Pins: `scripts/fork/astrolabe-files.test.ts` (branch reads on real git, the drawing on stand-ins), the Rust unit test beside `mark`; `ui-smoke` step `astrolabe-dark-files`.
 
+### Work queue, on tracks (`FORK(astrolabe-queue)`)
+
+With those colors, the Work queue opens with how many tasks are ready, then lists each state under its own heading. A task sits on a three-stop track (Ready, In progress, In review) in the project's color, with the star where its agent needs you; at the right are its hand-off buttons, a link to its agent, or a link to its PR. Under 700 px the track goes, and under 560 px the buttons sit below the title. Any other theme draws the table as before, and so does a pane with no tasks read yet.
+
+- `queuelook.js` only draws: the tracker, the hand-off and the clicks stay in `main.js`, shared by both drawings (`offers`, `openPr`, `openAgent`). `parts.js` is the shared copy.
+- An agent's own "Done" isn't shown on a task in review, where it would read as the task's.
+- Pins: `scripts/fork/astrolabe-queue.test.ts`; `ui-smoke` step `astrolabe-dark-queue`.
+
 ## Spacing grid (`FORK(astrolabe-tokens)`)
 
 Changed 2026-12-11 (polish pass, item 7, first batch): `tokens.js` gains `SPACE`, a 4 px grid with 1 and 2 for hairlines (0, 1, 2, 4, 8, 12, 16, 24, 32, 48). Asks, Capture, the menu, the toast, the status line, the Timeline header, Trouble, the Work queue and the tab row snap their padding, margins and gaps onto it (3 and 5 to 4; 6, 7 and 9 to 8; 10 and 11 to 12; 14 and 18 to 16; 20 and 22 to 24). A pane toggle trades 1 px of side padding for 1 px of gap, so a labeled toggle and the label widths in `toggles.js` are unchanged; an icon-only toggle is 2 px narrower (`ICON_WIDTH` 30), and the active tab reserves 16 px for its slot padding. The menu is 2 px shorter and still fits its popup. A test fails those mods on an off-grid literal; Capture's 150 px drop below the window top is a named layout offset, not spacing. The sidebar, Needs you, Cost, Doc, Diff and the home page follow after the PRs in flight there, with row heights.

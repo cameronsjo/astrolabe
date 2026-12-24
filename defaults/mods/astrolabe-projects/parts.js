@@ -94,7 +94,8 @@ export function statusMark(t, a, { compact = false, rail = false, hue = null, br
 //   waiting: the agent needs you, so the step it is on takes the star. words: the step's name after
 //   the line, for a place with room (a pane header); without it the line is small.
 //   wide: a line that many px long with larger marks, for a list with room (the home view).
-export function stepLine(t, steps, { hue = null, waiting = false, words = false, wide = 0 } = {}) {
+//   says: the tooltip, for steps that are not an agent's own.
+export function stepLine(t, steps, { hue = null, waiting = false, words = false, wide = 0, says = null } = {}) {
   const own = look(t);
   if (!own || !Array.isArray(steps) || steps.length < 2) return null;
   const quiet = t.dim + "80"; // faint, so the steps done stand out
@@ -121,7 +122,7 @@ export function stepLine(t, steps, { hue = null, waiting = false, words = false,
     .when(Boolean(now), (el) => el.child(waiting && big
       ? place(star(own.needs, mark), at(spot), mark)
       : place(div().size(ring).rounded(RADIUS.pill).border(big ? 2 : 1).border_color(color).bg(t.background), at(spot), ring)));
-  const tip = [`${done} of ${steps.length} steps done`, now && `${now.state === "now" ? "On" : "Next"}: ${now.name}`].filter(Boolean).join(" · ");
+  const tip = says ?? [`${done} of ${steps.length} steps done`, now && `${now.state === "now" ? "On" : "Next"}: ${now.name}`].filter(Boolean).join(" · ");
   const label = now ? now.name : "All done";
   // In a header the box may grow to the line, its name (7 px a letter, a little over) and the 4 px at
   // each end that keep the star, wider than a dot, from being cut.
