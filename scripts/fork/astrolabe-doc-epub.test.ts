@@ -133,7 +133,7 @@ async function loadDocClass(overrides: {
   const plan = await import(new URL("../../defaults/mods/astrolabe-doc/plan.js", import.meta.url).href);
   const fold = await import(new URL("../../defaults/mods/astrolabe-doc/fold.js", import.meta.url).href);
   const picks = await import(new URL("../../defaults/mods/astrolabe-doc/picks.js", import.meta.url).href);
-  const env = { ...ui, ...overrides.ui, ...herdr, ...doc, ...epub, ...fold, ...picks, cut: plan.cut, localStorage };
+  const env = { OtherTabs: class { look() {} }, ...ui, ...overrides.ui, ...herdr, ...doc, ...epub, ...fold, ...picks, cut: plan.cut, localStorage };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
   const view = new Doc();
   const pending: Promise<unknown>[] = [];
