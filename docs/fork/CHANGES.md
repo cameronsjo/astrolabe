@@ -371,6 +371,13 @@ With those colors, the session chat runs along one line in its project's color: 
 - An approval card has the needs-you color for its border and label with those colors, wherever it shows.
 - The UI check seeds one short conversation from a stand-in relay (`scripts/fork/ui-smoke-fixtures/relay.py`), in CI only.
 
+### Doc along a line (`FORK(page-track)`)
+
+With those colors, the Doc pane's Read view runs along one line in the color of the project its agent works in: a ring at the title, a tick at each section. Titles take the display face, tables keep only thin rules, code sits on the darker ground, and the comment box is one filled row. Any other theme draws the doc as before.
+
+- The line is a `TextView` call any mod can make, `page_track(line, ring, ground, face)` (`crates/herdr-shell/src/fork_page_track.rs`), on a Markdown view that scrolls itself. After the view's list has laid out, it measures the rows in sight, so a long doc costs no more than a short one. It needs no change in `vendor/`; its seams are the method name in `materialize.rs` and `engine/quickjs/mod.rs`, and the typings.
+- `astrolabe-doc` gets its copy of `parts.js`.
+
 ## Spacing grid (`FORK(astrolabe-tokens)`)
 
 Changed 2026-12-11 (polish pass, item 7, first batch): `tokens.js` gains `SPACE`, a 4 px grid with 1 and 2 for hairlines (0, 1, 2, 4, 8, 12, 16, 24, 32, 48). Asks, Capture, the menu, the toast, the status line, the Timeline header, Trouble, the Work queue and the tab row snap their padding, margins and gaps onto it (3 and 5 to 4; 6, 7 and 9 to 8; 10 and 11 to 12; 14 and 18 to 16; 20 and 22 to 24). A pane toggle trades 1 px of side padding for 1 px of gap, so a labeled toggle and the label widths in `toggles.js` are unchanged; an icon-only toggle is 2 px narrower (`ICON_WIDTH` 30), and the active tab reserves 16 px for its slot padding. The menu is 2 px shorter and still fits its popup. A test fails those mods on an off-grid literal; Capture's 150 px drop below the window top is a named layout offset, not spacing. The sidebar, Needs you, Cost, Doc, Diff and the home page follow after the PRs in flight there, with row heights.

@@ -114,7 +114,9 @@ pub(crate) fn materialize<P>(
         })
         .collect();
     let id = spec.id.clone();
-    let view = crate::fork_text_scroll::materialize(draw, runtime, node, spec, parts, cx);
+    let view = crate::fork_page_track::along(node, id.clone(), cx, |cx| {
+        crate::fork_text_scroll::materialize(draw, runtime, node, spec, parts, cx)
+    });
     let marks: Marks = read(MARK_PHRASES, node.ops())
         .into_iter()
         .map(|(list, color)| (fork_phrases::phrases(&list), color))

@@ -9,7 +9,7 @@
 // (review.js).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popover, ScrollHandle } from "gpui-base";
-import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared, nextCommand } from "herdr";
+import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared, nextCommand, spaces } from "herdr";
 import {
   outline, sameHeading, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalsOf, withJournal, forReading,
@@ -22,6 +22,7 @@ import { BODY, LOOK_KEY, STEP_KEY, answered, lookOf, codeColors, sizeCommand, st
 import { STOCK_PHRASES } from "./phrases.js";
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
 import { Marks } from "./marks.js";
+import { HEADLINE, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
 import { Review } from "./review.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
@@ -43,6 +44,8 @@ const MODES = ["Read", "Edit", "Split"];
 const REVIEW_MODES = ["Read", "Source"]; // FORK(astrolabe-doc): a review item: as drawn, and every character of it
 // On a wide pane the text column stops near 72 characters a line; the rest is margin.
 const READ_MAX = 680;
+// FORK(page-track): on a theme with the look, the room `page_track`'s gutter takes on the left.
+const TRACK = 48;
 
 export default class Doc extends View {
   init(_props, cx) {
@@ -1632,18 +1635,29 @@ export default class Doc extends View {
     if (isEpub(this.file) || isPdf(this.file)) view = view.raw_html(false);
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
     if (this.review?.holds(this.file)) view = this.review.mark(view, t); else if (this.marks) view = this.marks.mark(view, t);
+    const track = this.track(t);
+    if (track) view = view.page_track(track.line, track.ring, track.ground, HEADLINE.face);
     if (this.jump) view = view.scroll_to_offset(this.jump.offset, this.jump.align, this.jump.request);
     const props = this.props ?? [];
     const column = v_flex().id("doc-read").flex_1().min_w(0).min_h(0).gap(12)
       .when(Boolean(this.handle), (el) => el.track_focus(this.handle))
       .on_key_down((e, cx) => this.key(e, cx)).on_pinch((e, cx) => this.pinch(e, cx))
       .when(this.layout === "narrow", (el) => el.p(16)).when(this.layout === "medium", (el) => el.p(24)).when(this.layout === "wide", (el) => el.px(32).py(24))
-      .when(props.length > 0, (el) => el.child(h_flex().id("doc-props").flex_none().flex_wrap().gap(6).text_size(TEXT.meta)
+      .when(Boolean(track), (el) => el.pl(4)) // the gutter is the margin
+      .when(props.length > 0, (el) => el.child(h_flex().id("doc-props").flex_none().when(Boolean(track), (el) => el.pl(TRACK)).flex_wrap().gap(6).text_size(TEXT.meta)
         .children(props.map((p, i) => h_flex().id(`doc-prop-${i}`).gap(4).px(9).py(2).rounded(RADIUS.pill).bg(t.surface)
           .child(div().text_color(t.dim).child(p.key)).child(div().text_color(t.foreground).font_medium().child(p.value))))))
       .child(div().id("doc-body").flex_1().min_h(0).text_size(look.size).child(view))
       .when(Boolean(this.folded), (el) => el.child(this.foldLine(t)));
     return this.capped(column);
+  }
+
+  // FORK(page-track): the line down the left of the text, in the hue of the project the doc's
+  // agent works in (or the one on screen), or null when the theme doesn't name the look.
+  track(t) {
+    if (!look(t)) return null;
+    const space = agents().find((a) => a.address === this.agent)?.space ?? (spaces() ?? []).find((s) => s?.active)?.id;
+    return { line: spaceHue(t, space, shared("space.colors")) ?? t.dim, ring: t.foreground, ground: t.chrome };
   }
 
   // Wide: the column stops at READ_MAX and sits centered. Narrower layouts use the whole width.
@@ -1663,6 +1677,7 @@ export default class Doc extends View {
     const plan = isPlan(this.file, this.text);
     const label = agent ? `Comment to ${agent.name}` : "No agent tied to this doc";
     if (this.layout === "narrow") return this.narrowFoot(t, agent, refusal, plan, label);
+    if (look(t)) return this.oneRowFoot(t, agent, refusal, plan, label);
     const foot = h_flex().id("doc-foot").flex_none().gap(10).items_end().pt(12).mx(32).mb(16).border_t(1).border_color(t.border)
       .child(v_flex().flex_1().min_w(0).gap(4)
         .child(this.footLabel(t, label))
@@ -1671,6 +1686,20 @@ export default class Doc extends View {
       .when(plan && Boolean(agent), (el) => el.child(this.button(t, "doc-approve", "Approve plan", false, !refusal && !this.sending, (cx) => this.approve(cx))))
       .child(this.button(t, "doc-send", this.sending ? "Sending…" : "Send", true, Boolean(agent) && !refusal && !this.sending, (cx) => this.send(cx)));
     return this.layout === "wide" ? h_flex().flex_none().justify_center().child(foot.flex_1().max_w(READ_MAX - 64)) : foot;
+  }
+
+  // FORK(page-track): on a theme with the look, the box and its buttons are one filled row with
+  // no border, and the label shows only when it quotes a highlight: the box names the agent itself.
+  oneRowFoot(t, agent, refusal, plan, label) {
+    const ok = Boolean(agent) && !refusal && !this.sending;
+    if (agent && this.named !== label) { this.named = label; this.comment.set_placeholder(label); }
+    const foot = v_flex().id("doc-foot").flex_none().gap(8).mx(12).mt(8).mb(12)
+      .when(Boolean(this.selection) || !agent, (el) => el.child(div().px(16).child(this.footLabel(t, label))))
+      .child(h_flex().h(48).pl(16).pr(8).gap(8).items_center().rounded(RADIUS.card).bg(t.chrome).tooltip(label)
+        .child(Input.new(this.comment).flex_1().text_size(TEXT.body).text_color(t.foreground))
+        .when(plan && Boolean(agent), (el) => el.child(this.button(t, "doc-approve", "Approve plan", false, !refusal && !this.sending, (cx) => this.approve(cx))))
+        .child(this.button(t, "doc-send", this.sending ? "Sending…" : "Send", false, ok, (cx) => this.send(cx))));
+    return this.layout === "wide" ? h_flex().flex_none().justify_center().child(foot.flex_1().max_w(READ_MAX)) : foot;
   }
 
   // Narrow: one row (the box and a ↑ send), the label only when it quotes a highlight, and

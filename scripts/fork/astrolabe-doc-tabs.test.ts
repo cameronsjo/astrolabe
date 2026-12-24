@@ -45,7 +45,7 @@ async function pane(tabs: string[], active: number, layout: string) {
     Popover: { new: (id: string) => el("Popover", id) }, Editor: { new: () => el("Editor") }, EditorState: {},
     TextView: { markdown: (id: string) => el("TextView", id) }, Input: { new: () => el("Input") },
     InputState: { new: () => ({ on() {} }) }, ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => { revealed.push(i); } }) },
-    props: () => ({}), home: () => "/h", agents: () => [], terminals: () => [], theme: () => ({}), settings: () => ({}), checking: () => true, run() {},
+    props: () => ({}), home: () => "/h", agents: () => [], spaces: () => [], terminals: () => [], theme: () => ({}), settings: () => ({}), checking: () => true, run() {},
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     ...(await import(new URL("doc.js", mods).href)), ...(await import(new URL("epub.js", mods).href)),
     ...(await import(new URL("look.js", mods).href)), ...(await import(new URL("phrases.js", mods).href)), ...(await import(new URL("fold.js", mods).href)), shared: () => null, setShared() {},
@@ -122,4 +122,18 @@ test("astrolabe-doc: the narrow outline menu scrolls inside its box, so the box 
   expect(has(path.at(-1)!, "overflow_y_scrollbar")).toBe(true);
   expect(path.at(-2)!.key).toBe("doc-outline-box");
   expect(has(path.at(-2)!, "overflow_y_scrollbar")).toBe(false);
+});
+
+// FORK(page-track)
+test("astrolabe-doc: the text runs along a line only on a theme with the look", async () => {
+  const { view } = await pane(["/r/a.md"], 0, "wide");
+  const plain = { foreground: "#fff", dim: "#888", chrome: "#000", solid: "#fff", border: "#333" };
+  const skin = { ...plain, needs: "#e6c778", needs_fill: "#e6c778", needs_ink: "#000", hue1: "#d79aa3", hue2: "#b9a0e8", hue3: "#8fbf9b" };
+  const text = (t: any) => trail(view.reader(t), "doc-text")!.at(-1)!;
+  expect(text(plain).calls.some((c: any[]) => c[0] === "page_track")).toBe(false);
+  expect(has(text(skin), "page_track", "#d79aa3", "#fff", "#000", "Bodoni Moda")).toBe(true);
+  // One filled row for the comment, and the plain box elsewhere.
+  expect(trail(view.foot(plain), "doc-foot")!.at(-1)!.kind).toBe("h_flex");
+  expect(trail(view.foot(skin), "doc-foot")!.at(-1)!.kind).toBe("v_flex");
+  expect(trail(view.foot(skin), "doc-send")).not.toBeNull();
 });

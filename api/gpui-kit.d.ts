@@ -20856,6 +20856,13 @@ declare module "gpui-base" {
      */
     text_part(part: "code", property: "size", value: number): this;
     /**
+     * FORK(page-track): lays a `scrollable(true)` document along a line in
+     * a gutter on its left: a ring in `ring` at each level 1 heading, a tick in
+     * `line` at each level 2 one. Level 1 headings draw in the font `face`,
+     * code sits on `ground`, and tables keep only thin rules between rows.
+     */
+    page_track(line: Color, ring: Color, ground: Color, face: string): this;
+    /**
      * FORK(textview-scroll): called with where a `scrollable(true)` view is
      * scrolled after its first layout and whenever that changes. Markdown
      * only.

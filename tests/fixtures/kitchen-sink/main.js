@@ -970,7 +970,8 @@ export default class KitchenSink extends View {
             .text_part("code", "size", 16)) // FORK(textview-style)
           // FORK(word-colors): one part of speech in a color.
           .child(TextView.markdown("ks-md-words", "The fox jumps.").scrollable(false).word_color("noun", "#334155")
-            .mark_phrases("fox jumps", "#aa3333")) // FORK(phrase-marks)
+            .mark_phrases("fox jumps", "#aa3333") // FORK(phrase-marks)
+            .page_track("#334155", "#ffffff", "#000000", "Geist")) // FORK(page-track)
           // FORK(textview-scroll): scroll to a source offset and hear the position.
           .child(
             TextView.markdown("ks-md-scroll", "# Top\n\nbody")

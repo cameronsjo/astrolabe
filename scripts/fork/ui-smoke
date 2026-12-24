@@ -566,6 +566,7 @@ step astrolabe-dark-state - click 230 65                                        
 pointer_or_sandbox click 181 65 >/dev/null 2>&1 || true
 show_space_of "extra tab 6"
 step astrolabe-dark-tab-overflow tab.select "$tab_json"                           # CAM-2811: both fades and "N tabs" in this theme
+step astrolabe-dark-doc tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/$long\"}}"  # FORK(page-track): the doc along its line
 step astrolabe-dark-chat tab.new '{"mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'  # FORK(astrolabe-chat): the chat on its track
 step astrolabe-dark-home astrolabe-projects.home                                 # FORK(astrolabe-home): the dial, the sky and the corgi
 setup app.theme '{"name":"astrolabe-light"}'
@@ -573,6 +574,8 @@ appearance light
 step astrolabe-light-home
 setup astrolabe-projects.main
 step astrolabe-light-chat
+setup tab.close
+step astrolabe-light-doc                                                          # the tab beside the chat's
 setup tab.close
 step astrolabe-light
 appearance dark
