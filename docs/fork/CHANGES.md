@@ -354,6 +354,15 @@ With those colors, an agent that planned its work shows a step line: small dots 
 - Claude Code gives newer models no task list unless `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` is set where it starts ([docs](https://code.claude.com/docs/en/tools-reference#task-tool-availability)), so their agents have no line without it. The app doesn't set it.
 - A row that says why it waits ("Approval") leaves the line out in a sidebar under 320 px, so its name keeps the room.
 
+### Home view (`FORK(astrolabe-home)`)
+
+With those colors, the home view leads with what needs you, lists every project's agents with their step lines, and shows today on a 24-hour dial under a night sky (a dawn one in light), with the corgi. Any other theme keeps the cards.
+
+- `astrolabe-projects/homelook.js` draws it from the same data as the cards (`home.js`), and `main.js` runs its clicks. `dial.js` holds the pure parts: today's runs, the arcs, how the view splits its room. In a narrow window the dial goes and the numbers show in words.
+- The dial: noon on top, midnight at the foot, one track per agent (the 11 that moved last), gold while one waits. The small ring is the usage limit. The background copy keeps the runs in shared `astrolabe.day`, written only when an agent starts or stops, and only with such a theme on. It starts empty the day the theme is first used.
+- A needs-you card has one button, Review: an approval is still given on the approval card.
+- `dial.svg` (the rim, with its numerals as outlines) and `corgi.svg` are pictures; what changes is drawn as paths. `assets/fonts/BodoniModa-Display.ttf` is Bodoni Moda (OFL) at weight 500 and optical size 28, basic Latin only, for the headline and the dial's number. Seam: one marked line in `BUNDLED_FONTS` (`src/settings.rs`).
+
 ## Spacing grid (`FORK(astrolabe-tokens)`)
 
 Changed 2026-12-11 (polish pass, item 7, first batch): `tokens.js` gains `SPACE`, a 4 px grid with 1 and 2 for hairlines (0, 1, 2, 4, 8, 12, 16, 24, 32, 48). Asks, Capture, the menu, the toast, the status line, the Timeline header, Trouble, the Work queue and the tab row snap their padding, margins and gaps onto it (3 and 5 to 4; 6, 7 and 9 to 8; 10 and 11 to 12; 14 and 18 to 16; 20 and 22 to 24). A pane toggle trades 1 px of side padding for 1 px of gap, so a labeled toggle and the label widths in `toggles.js` are unchanged; an icon-only toggle is 2 px narrower (`ICON_WIDTH` 30), and the active tab reserves 16 px for its slot padding. The menu is 2 px shorter and still fits its popup. A test fails those mods on an off-grid literal; Capture's 150 px drop below the window top is a named layout offset, not spacing. The sidebar, Needs you, Cost, Doc, Diff and the home page follow after the PRs in flight there, with row heights.
@@ -616,7 +625,8 @@ Added 2026-12-23. A second fork theme pair, `astrolabe-dark` and `astrolabe-ligh
 - `scripts/fork/theme-contrast.test.ts` holds both pairs to 4.5:1 for every text color on every surface (moved from `scripts/`, where no CI job ran it).
 - `needs`, `needs_fill`, `needs_ink` and `hue1` to `hue3` are extra names in the pair's `colors`: the needs-you mark, the needs-you row, and the project colors. A mod reads them from `theme()`, where any other theme leaves them unset, so a screen can follow a look without checking a theme's name. `parts.js` draws with them.
 - Changing a color later: an installed theme file is only rewritten when it equals a known earlier text, so add the old text to `PREVIOUS` in `src/settings/fork_artificer.rs` in the same change.
-- `scripts/fork/ui-smoke` shoots the busy window in each half (`astrolabe-dark`, `astrolabe-light`), then goes back to Artificer.
+- `sky1`, `sky2`, `star`, `dial1`, `dial2` and `dial_hub` color the home view's sky and dial (`FORK(astrolabe-home)`).
+- `scripts/fork/ui-smoke` shoots the busy window and the home view in each half (`astrolabe-dark`, `astrolabe-dark-home`, `astrolabe-light-home`, `astrolabe-light`), then goes back to Artificer.
 
 ## Decisions pane
 

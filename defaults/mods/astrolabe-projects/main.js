@@ -30,7 +30,10 @@ import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLas
 import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, clipCheck, clipCommand, clipMessage, clipPath, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, remove, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
 import { TEXT, RADIUS, fade, riseSoon, lift, brighten, sink, dimMore, dim } from "./tokens.js";
 import { LEDGER_KEY, pace, sessionToday, spentToday } from "./cost.js";
-import { cards, needsWords, stats } from "./home.js";
+import { cards, needsWords, span, stats } from "./home.js";
+import { look } from "./parts.js"; // FORK(astrolabe-home)
+import { DAY_KEY, nextDay, runsOf } from "./dial.js"; // FORK(astrolabe-home)
+import { homeLook } from "./homelook.js"; // FORK(astrolabe-home)
 
 const KEY = "astrolabe.projects";
 // A thought the Capture box hands to a new agent ({terminal, thought, at}), used once within CAPTURED_MS.
@@ -355,6 +358,13 @@ export default class Projects extends View {
     setShared(LAST, this.last);
   }
 
+  // FORK(astrolabe-home): today's runs for the home view's dial, kept only while a theme draws one.
+  dayTick() {
+    if (!look(theme())) return;
+    const next = nextDay(shared(DAY_KEY), (agents() ?? []).filter((a) => typeof a?.address === "string"), Date.now());
+    if (next) setShared(DAY_KEY, next);
+  }
+
   // One look at this computer's agents: an agent that left, or one done or idle, may be a newer
   // finished session. Only a newer one is written (compare-and-swap, once more after losing to
   // another window's write) and published.
@@ -363,6 +373,7 @@ export default class Projects extends View {
     // While this computer's layout loads, agents are missing, not gone.
     const local = (machines() ?? []).find((m) => m.name == null);
     if (local && local.layout !== "ready") return;
+    this.dayTick(); // FORK(astrolabe-home)
     const ps = panes() ?? [];
     const now = (agents() ?? [])
       .filter((a) => typeof a?.address === "string" && !a.address.includes("/"))
@@ -840,6 +851,31 @@ export default class Projects extends View {
 
   // ---- the home view (Linear CAM-2799): the day's top line, then one card per project ----
 
+  // FORK(astrolabe-home): homelook.js draws; here is what its clicks do, the same as the cards'.
+  renderLook(t, { list, now, ag, stats, pending, usage, last, message }) {
+    const view = globalThis.window.viewport_size?.() ?? { width: 1280, height: 820 };
+    const side = sidebarWidth(layout());
+    const since = new Map(ag.map((a) => [a.address, Number(a.since)]));
+    const go = (c) => { if (!c) return; run(c.command, c.args ?? {}); run("astrolabe-projects.main", {}); };
+    return homeLook(t, {
+      width: view.width - side, height: view.height - 46, list, now, stats, usage, message,
+      pending: Number.isFinite(pending) ? Math.floor(pending) : 0,
+      runs: runsOf(shared(DAY_KEY), now), steps: shared("astrolabe.steps"), colors: shared("space.colors"),
+      waits: (address) => (since.get(address) > 0 ? span(now - since.get(address)) : ""),
+      last: last?.name && last.folder && !list.some((c) => c.last) ? { name: clip(last.name, 40) } : null,
+      hovered: this.hovered, onHover: (position, on, cx) => { if (on) this.hovered = position; else if (this.hovered === position) this.hovered = null; cx.notify(); },
+      act: {
+        // One project that can start an agent: start it there. More: the palette lists each one.
+        start: () => {
+          const fresh = list.flatMap((c) => c.actions.filter((a) => a.id === "new" && a.run));
+          if (fresh.length === 1) go(fresh[0].run); else run("app.palette");
+        },
+        go, other: () => void this.other(), reopen: () => this.reopen(last), openProject: (name) => openFromFile(name),
+        action: (c, a) => { if (a.id === "resume") return this.reopen(c.last); if (a.run) return go(a.run); openFromFile(c.project.name); },
+      },
+    });
+  }
+
   renderHome(t) {
     const data = shared(KEY);
     const projects = Array.isArray(data?.projects) ? data.projects : [];
@@ -859,6 +895,8 @@ export default class Projects extends View {
       projects, spaces: spaces() ?? [], agents: ag, panes: panes() ?? [], chats: shared("astrolabe.sessions"), terminals: all,
       homeDir, now, spendOf: (address) => sessionToday(ledger, address, now), last,
     });
+    // FORK(astrolabe-home): a theme that names the look's colors gets the dial and the sky.
+    if (look(t)) return this.renderLook(t, { list, now, ag, stats: top, pending, usage: pace(all, now)?.pct ?? null, last, message: data?.message ? clip(data.message, 400) : "" });
     // Gold and filled when it is the row's one action (Review); else a plain text link.
     const button = (id, label, onClick, gold = false) =>
       div().id(id).flex_none().h(26).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta)
@@ -1018,6 +1056,14 @@ export default class Projects extends View {
           .when(Boolean(lastRow), (el) => el.child(lastRow)),
       );
   }
+}
+
+// FORK(astrolabe-home): the sidebar's width in the layout, 0 when it isn't shown.
+function sidebarWidth(node) {
+  if (!node || typeof node !== "object") return 0;
+  if (node.id === "sidebar") return node.hidden ? 0 : Number(node.size?.px) || 268;
+  for (const c of Array.isArray(node.children) ? node.children : []) { const w = sidebarWidth(c); if (w) return w; }
+  return 0;
 }
 
 const RECT = () => PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
