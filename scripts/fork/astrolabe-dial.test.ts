@@ -131,10 +131,10 @@ test("dial: time nobody looked is not work, and an agent that worked through it 
   // While it goes on, the last look is kept fresh.
   expect(D.nextDay(eve, [agent("a", "working", at(9))], at(9, 30, 40))).toBeNull();
   expect(D.nextDay(eve, [agent("a", "working", at(9))], at(9, 31))!.at).toBe(at(9, 31));
-  // With everyone idle too, so the needle still moves; on a day with no run yet there is nothing to keep.
+  // With everyone idle too, or on a day with no run yet, so the needle still moves.
   const idle = { ...eve, runs: [{ ...eve.runs[0], to: at(9, 30) }] };
   expect(D.nextDay(idle, [agent("a", "idle", at(9, 30))], at(9, 31))!.at).toBe(at(9, 31));
-  expect(D.nextDay({ ...eve, runs: [] }, [agent("a", "idle", at(9))], at(9, 31))).toBeNull();
+  expect(D.nextDay({ ...eve, runs: [] }, [agent("a", "idle", at(9))], at(9, 31))!.at).toBe(at(9, 31));
 });
 
 test("dial: short bursts with short pauses are one long run", () => {

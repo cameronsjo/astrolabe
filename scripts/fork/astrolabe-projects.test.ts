@@ -1527,6 +1527,7 @@ test("home view: an agent goes by its pane, its tab or its title, never by a mar
   expect(nameOf({ pane_name: "api", tab_name: "Fix login" })).toBe("api");
   for (const title of ["Claude Code", "✳ claude", "~/src", "/tmp/x", "me@host:~", "", "✳", "π - app"]) expect(nameOf({ title })).toBe("Claude Code");
   expect(nameOf({ title: "⠋ Working — π - fix login - app" })).toBe("fix login");
+  expect(nameOf({ title: `π - ${"x".repeat(300)} - app` })).toMatch(/^x+…?$/);
   expect(nameOf({ title: "[ ! ] Action needed" })).toBe("Action needed");
   // Two in one tab go by their own titles.
   expect(nameOf({ tab_name: "auth", title: "Fix login" }, [{ address: "a2", tab: "t1", status: "idle" }])).toBe("Fix login");
