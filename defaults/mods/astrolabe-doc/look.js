@@ -67,8 +67,18 @@ export function textParts(look, t) {
   ];
 }
 
-// One choice for every Doc pane, kept by the app as a shared value: { size, words, kinds, stock, code }
-// and a field for each of OPTIONS, where `size` is the body text's, `words` is whether words are colored, `kinds` which of them and `stock` whether stock
+// Agent messages in the chat pane are drawn by the app (src/fork/text_look.rs), which knows no
+// styles: it gets the look worked out, under this key, with theme color names for the app to look
+// up as it draws. Null leaves chat as it is.
+export const CHAT_KEY = "astrolabe.chat.text";
+const NAMES = { accent: "tint", border: "border", dim: "dim", hover: "hover" };
+export function chatText(look, mono) {
+  if (!look.chat || styleOf(look) === "Standard") return null;
+  return { size: look.size, ...textBox(look, mono), parts: textParts(look, NAMES) };
+}
+
+// One choice for every Doc pane, kept by the app as a shared value: { size, chat, words, kinds, stock, code }
+// and a field for each of OPTIONS, where `size` is the body text's, `chat` whether chat follows it all, `words` is whether words are colored, `kinds` which of them and `stock` whether stock
 // phrases (phrases.js) are underlined. Anything missing or odd takes its
 // default.
 export const LOOK_KEY = "astrolabe.doc.look";
@@ -76,7 +86,7 @@ export function lookOf(value) {
   const v = value && typeof value === "object" ? value : {};
   const kinds = KINDS.map(([kind]) => kind);
   const style = Object.fromEntries(OPTIONS.map(([field, , choices]) => [field, choices.includes(v[field]) ? v[field] : STANDARD[field]]));
-  return { size: SIZES.includes(v.size) ? v.size : BODY, ...style, words: v.words === true, kinds: Array.isArray(v.kinds) ? kinds.filter((kind) => v.kinds.includes(kind)) : kinds, stock: v.stock === true, code: v.code !== false };
+  return { size: SIZES.includes(v.size) ? v.size : BODY, ...style, chat: v.chat !== false, words: v.words === true, kinds: Array.isArray(v.kinds) ? kinds.filter((kind) => v.kinds.includes(kind)) : kinds, stock: v.stock === true, code: v.code !== false };
 }
 
 // The look one size up (`by` 1) or down (-1), or null at the end of the sizes.

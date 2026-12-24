@@ -6654,6 +6654,20 @@ test("astrolabe-doc: the styles are whole looks, and Customize changes one thing
   expect(["Narrow", "Normal", "Full"].map((width) => columnWidth(lookOf({ width })))).toEqual([544, 680, null]);
 });
 
+test("astrolabe-doc: chat gets the look worked out, in theme color names, unless it is off or Standard", async () => {
+  const { CHAT_KEY, STYLES, chatText, lookOf } = await import(new URL("../defaults/mods/astrolabe-doc/look.js", import.meta.url).href);
+  expect(lookOf({}).chat).toBe(true);
+  expect(chatText(lookOf({}), "Mono")).toBe(null);
+  expect(chatText(lookOf({ ...STYLES.Strong, chat: false }), "Mono")).toBe(null);
+  const strong = chatText(lookOf(STYLES.Strong), "Mono");
+  expect(strong).toMatchObject({ size: 14, family: null, line: null });
+  expect(strong.parts.filter(([, , v]: any) => typeof v === "string")).toEqual([["heading", "color", "tint"], ["table", "lines", "dim"], ["list", "color", "tint"], ["quote", "fill", "hover"], ["quote", "bar", "tint"]]);
+  // The native view and the mod that hosts it read the same key.
+  for (const f of ["src/fork/text_look.rs", "defaults/mods/astrolabe-session/main.js"]) expect(await readFile(new URL(`../${f}`, import.meta.url), "utf8")).toContain(`"${CHAT_KEY}"`);
+  // A look picked before chat could follow it reaches chat when a Doc pane opens, not only on the next pick.
+  expect(await readFile(new URL("../defaults/mods/astrolabe-doc/main.js", import.meta.url), "utf8")).toContain("this.tellChat(this.look());");
+});
+
 test("astrolabe-doc: stock phrases start off, and the list is clean", async () => {
   const at = (f: string) => new URL(`../defaults/mods/astrolabe-doc/${f}`, import.meta.url).href;
   const { lookOf } = await import(at("look.js"));

@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::fork::tokens;
+use crate::fork::{text_look::TextLook, tokens};
 use gpui::{
     AnyElement, App, ClipboardEntry, Context, ElementId, Entity, FocusHandle, Focusable,
     FontWeight, FollowMode, HighlightStyle, ImageFormat, IntoElement, KeyDownEvent, ListAlignment,
@@ -81,6 +81,8 @@ pub struct SessionView {
     list_state: ListState,
     /// The header's width when it last drew, for how many steps it names.
     header_width: Option<f32>,
+    /// The text look chosen for agent messages, read once a render.
+    text_look: Option<TextLook>,
     rendered_row_count: usize,
     /// New rows and opened steps, for their fade-in.
     motion: motion::ChatMotion,
@@ -204,6 +206,7 @@ impl SessionView {
             focus_handle,
             list_state,
             header_width: None,
+            text_look: None,
             rendered_row_count: 0,
             motion: motion::ChatMotion::default(),
             composer,
@@ -634,6 +637,13 @@ impl Render for SessionView {
         // Under the look the accent is the needs-you gold, so a plain action is filled with the text color.
         let (jump, jump_ink) = if self.look.is_some() { ("solid", "solid_foreground") } else { ("accent", "background") };
         let (jump, jump_ink) = (crate::settings::color(jump), crate::settings::color(jump_ink));
+
+        let text_look = TextLook::current();
+        if text_look != self.text_look {
+            self.text_look = text_look;
+            // Rows off screen keep their old heights until they are measured again.
+            self.list_state.remeasure();
+        }
 
         let body: AnyElement = match self.store.active_tab {
             SessionTab::Chat if self.store.timeline_len() == 0 => {

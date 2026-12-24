@@ -268,12 +268,12 @@ step doc-style - click 1008 178                                                #
 step doc-customize - click 900 226                                             # its choices
 pointer_or_sandbox click 900 131 >/dev/null 2>&1 || true                       # back
 pointer_or_sandbox click 796 178 >/dev/null 2>&1 || true                       # Standard
-pointer_or_sandbox click 900 263 >/dev/null 2>&1 || true                       # the Word colors page
+pointer_or_sandbox click 900 290 >/dev/null 2>&1 || true                       # the Word colors page
 step doc-words - click 950 168                                                 # word colors on
 pointer_or_sandbox click 900 131 >/dev/null 2>&1 || true
-step doc-phrases - click 950 290                                               # stock phrases underlined
-pointer_or_sandbox click 950 290 >/dev/null 2>&1 || true
-pointer_or_sandbox click 900 263 >/dev/null 2>&1 || true
+step doc-phrases - click 950 317                                               # stock phrases underlined
+pointer_or_sandbox click 950 317 >/dev/null 2>&1 || true
+pointer_or_sandbox click 900 290 >/dev/null 2>&1 || true
 pointer_or_sandbox click 950 168 >/dev/null 2>&1 || true
 pointer_or_sandbox click 900 131 >/dev/null 2>&1 || true
 for _ in 1 2 3; do pointer_or_sandbox click 1031 131 >/dev/null 2>&1 || true; done     # + in the size row: 14, 15, 16

@@ -14,6 +14,8 @@
 //! - `list` `color`: the bullets and numbers, bold.
 //! - `quote` `fill` and `bar`: its background, and the bar at its left.
 //!
+//! A native view gets the same look from [`text_view_style`].
+//!
 //! The calls are read off the node and left for [`apply`], as
 //! `fork_text_colors.rs` does and for the same reason.
 
@@ -57,6 +59,26 @@ struct Parts {
 thread_local! {
     /// The parts of the `TextView` being drawn right now.
     static DRAWING: RefCell<Parts> = RefCell::default();
+}
+
+/// What one property is set to.
+#[derive(Clone, Copy, Debug)]
+pub enum PartValue {
+    Number(f64),
+    Color(Hsla),
+}
+
+/// The theme's text style with `calls` applied, each a part, a property and its
+/// value as `text_part` takes them. One no part takes is skipped.
+pub fn text_view_style<'a>(
+    calls: impl IntoIterator<Item = (&'a str, &'a str, PartValue)>,
+    cx: &App,
+) -> TextViewStyle {
+    let mut parts = Parts::default();
+    for (part, property, value) in calls {
+        let _ = set(&mut parts, part, property, value);
+    }
+    styled(TextViewStyle::from_theme(&Theme::global(cx)), parts)
 }
 
 /// Keeps the node's calls for [`apply`], which runs while it is drawn.
@@ -140,7 +162,15 @@ fn read(ops: &[SpecOp]) -> Parts {
         let SpecOp::Method(TEXT_PART, args) = op else {
             continue;
         };
-        if set(&mut parts, args).is_none() {
+        let done = match args.as_ref() {
+            [Bridged::Str(part), Bridged::Str(property), value] => match value {
+                Bridged::Number(n) => Some(PartValue::Number(*n)),
+                value => value.as_color().ok().map(PartValue::Color),
+            }
+            .and_then(|value| set(&mut parts, part, property, value)),
+            _ => None,
+        };
+        if done.is_none() {
             tracing::warn!("{TEXT_PART} ignored: no part takes {args:?}");
         }
     }
@@ -148,17 +178,17 @@ fn read(ops: &[SpecOp]) -> Parts {
 }
 
 /// Sets what one call asks for, or `None` when no part takes it.
-fn set(parts: &mut Parts, args: &[Bridged]) -> Option<()> {
-    let [Bridged::Str(part), Bridged::Str(property), value] = args else {
-        return None;
-    };
+fn set(parts: &mut Parts, part: &str, property: &str, value: PartValue) -> Option<()> {
     let number = |range: std::ops::RangeInclusive<f64>| match value {
-        Bridged::Number(n) if range.contains(n) => Some(*n as f32),
+        PartValue::Number(n) if range.contains(&n) => Some(n as f32),
         _ => None,
     };
     let size = || number(SIZES).map(scaled_px);
-    let color = || value.as_color().ok();
-    match (part.as_ref(), property.as_ref()) {
+    let color = || match value {
+        PartValue::Color(color) => Some(color),
+        PartValue::Number(_) => None,
+    };
+    match (part, property) {
         ("code", "size") => parts.code_size = Some(size()?),
         ("paragraph", "gap") => parts.paragraph_gap = Some(number(GAPS)?),
         ("heading", "color") => parts.heading_color = Some(color()?),
