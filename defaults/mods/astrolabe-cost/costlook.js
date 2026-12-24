@@ -57,9 +57,9 @@ export function windowDial(t, limit, now, size) {
 }
 
 // The whole pane.
-//   limit: cost.js pace. rows: main.js sessions. spend, yesterday, line: dollars or null. input: the
-//   daily line's field. colors: shared "space.colors". go(pane): a click on an agent's name.
-export function costLook(t, { width, now, limit, rows, spend, yesterday, line, input, colors, go }) {
+//   width: the pane's, in layout px. limit: cost.js pace. rows: main.js sessions. spend, yesterday, line: dollars or null. input: the
+//   daily line's field, typing: whether it has the keyboard. colors: shared "space.colors". go(pane): a click on an agent's name.
+export function costLook(t, { width, now, limit, rows, spend, yesterday, line, input, typing, colors, go }) {
   const wide = width >= WIDE, roomy = width - 64 - (wide ? 448 : 0) >= ROOMY;
   const size = wide ? 400 : Math.max(240, Math.min(360, width - 64));
   const at = windowOf(limit, now);
@@ -81,7 +81,7 @@ export function costLook(t, { width, now, limit, rows, spend, yesterday, line, i
       .when(yesterday !== null, (el) => el.child(div().flex_none().pb(8).text_color(t.dim).child(`Yesterday ${money(yesterday)}`))))
     .when(line !== null, (el) => el.child(h_flex().pt(12).child(bar("cost-spend-bar", ((spend ?? 0) / line) * 100, over ? t.blocked : t.working, 8))))
     .child(h_flex().pt(8).gap(8).items_center().justify_end().text_color(t.dim).child("Warn me at")
-      .child(h_flex().h(30).w(76).px(8).gap(2).items_center().rounded(RADIUS.control).border_1().border_color(t.input).text_color(t.foreground).child("$").child(div().flex_1().min_w(0).child(input))));
+      .child(h_flex().h(30).w(76).px(8).gap(2).items_center().rounded(RADIUS.control).border_1().border_color(typing ? t.ring : t.input).text_color(t.foreground).child("$").child(div().flex_1().min_w(0).child(input))));
 
   const right = (w, child) => div().w(w).flex_none().flex().justify_end().child(child);
   const names = h_flex().h(30).gap(12).items_center().text_color(t.dim)

@@ -13,7 +13,8 @@ const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", 
 export function windowOf(limit, now) {
   if (!limit) return null;
   const start = limit.reset - WINDOW_MS;
-  return now < start ? null : { start, gone: Math.min(1, (now - start) / WINDOW_MS) };
+  // A minute early is this clock running behind the one that set the reset.
+  return now < start - 60000 ? null : { start, gone: Math.max(0, Math.min(1, (now - start) / WINDOW_MS)) };
 }
 
 // The hours inside a window from `start`: [{ deg, label }], degrees clockwise from the top, where

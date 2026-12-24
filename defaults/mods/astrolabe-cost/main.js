@@ -9,7 +9,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, checking, focused, nextCommand, notify, panes, props, run, setShared, shared, terminals, theme } from "herdr";
+import { agents, checking, focused, nextCommand, notify, panes, props, run, setShared, settings, shared, terminals, theme } from "herdr";
 import {
   DASH, LEDGER_KEY, LINE_KEY, PACE_WARN, WINDOW_MS, advance, clock, contextOf, dailyLine, money, pace, paceStep, percent,
   runsOutAt, sameLedger, sessionToday, spentToday, spentYesterday,
@@ -21,6 +21,7 @@ import { TEXT, RADIUS } from "./tokens.js";
 export const PANE_NAME = "Cost and limits";
 // Spend and pace move slowly; the background copy is never drawn, so it polls.
 const TICK_MS = 5000;
+const PANE_MS = 30000;
 // The narrowest a summary tile gets (px) before the row wraps.
 const TILE_MIN = 180;
 
@@ -101,9 +102,12 @@ export default class Cost extends View {
         this.line.set_value(saved === null ? "" : String(saved));
       };
       this.line.on("submit", save);
-      this.line.on("blur", save);
+      this.line.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
+      this.line.on("blur", (_e, cx) => { this.typing = false; save(); cx.notify(); });
     }
-    if (checking() || this.role !== "background") return;
+    if (checking()) return;
+    // The pane redraws as time passes, not only when a value changes: the dial tells the time.
+    if (this.role === "pane") return void cx.timer.every(PANE_MS, (cx) => cx.notify());
     cx.spawn(async (cx) => {
       for (;;) {
         const c = String(await nextCommand()).split(":")[0];
@@ -163,7 +167,7 @@ export default class Cost extends View {
       // Fullest context first: that is the agent to look at.
       const sorted = [...rows].sort((a, b) => (b.context ?? -1) - (a.context ?? -1));
       return div().size_full().on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
-        .child(costLook(t, { width: this.width ?? 720, now, limit, rows: sorted, spend, yesterday, line, input: Input.new(this.line).h(22).bg(t.background).text_color(t.foreground), colors: shared("space.colors"), go: (pane) => run("pane.focus", { pane }) }));
+        .child(costLook(t, { width: (this.width ?? 720) / (settings().zoom || 1), now, limit, rows: sorted, spend, yesterday, line, input: Input.new(this.line).h(22).bg(t.background).text_color(t.foreground), typing: this.typing, colors: shared("space.colors"), go: (pane) => run("pane.focus", { pane }) }));
     }
 
     const warn = (pct) => (pct !== null && pct >= PACE_WARN ? t.blocked : t.accent);

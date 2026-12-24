@@ -181,7 +181,9 @@ test("astrolabe-cost uses only its allowed imports, commands and shared keys", a
   expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./cost.js", "./costlook.js", "./parts.js", "./tokens.js"]);
   expect(`${code.match(/\bimport\s*\*|\bimport\s*\(|^\s*export\b[^;\n]*\bfrom\b/m)?.[0] ?? "none"}`).toBe("none");
   const herdr = [...code.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
-  expect(herdr).toEqual(["agents", "checking", "focused", "nextCommand", "notify", "panes", "props", "run", "setShared", "shared", "terminals", "theme"]);
+  expect(herdr).toEqual(["agents", "checking", "focused", "nextCommand", "notify", "panes", "props", "run", "setShared", "settings", "shared", "terminals", "theme"]);
+  // What it draws with reaches nothing: values and callbacks are handed in.
+  for (const f of ["costlook.js", "window.js", "draw.js", "parts.js"]) expect(`${f}: ${(await read(`astrolabe-cost/${f}`)).match(/from "herdr[^"]*"|\bimport\s*\(|(?<!\.)\b(run|setShared|exec)\s*\(/)?.[0] ?? "none"}`).toBe(`${f}: none`);
   const body = code.replace(/^\s*import\b[^;]*;/gm, "");
   expect(`${body.match(/(^|[=:(,])\s*(run|setShared|notify)\b(?!\s*\()/m)?.[0] ?? "none"}`).toBe("none");
   const COMMANDS = ["pane.focus", "pane.split", "pane.rename", "astrolabe-cost.open"];
@@ -204,6 +206,7 @@ test("the window: how much has gone, and its hours where they fall", () => {
   const limit = (reset: number, pct = 38) => ({ pct, reset });
   expect(W.windowOf(limit(at(19)), at(16, 42))).toEqual({ start: at(14), gone: 0.54 });
   expect(W.windowOf(limit(at(19)), at(12))).toBeNull(); // a longer window: its start is not known
+  expect(W.windowOf(limit(at(19)), at(14) - 5000)?.gone).toBe(0); // a clock a little behind
   expect(W.windowOf(null, at(12))).toBeNull();
   expect(W.hourMarks(at(14))).toEqual([2, 3, 4, 5, 6].map((h, i) => ({ deg: i * 72, label: String(h) })));
   expect(W.hourMarks(at(10, 30)).map((x: any) => [Math.round(x.deg), x.label])).toEqual([[36, "11"], [108, "12"], [180, "1"], [252, "2"], [324, "3"]]);
