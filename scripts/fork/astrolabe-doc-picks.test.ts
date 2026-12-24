@@ -12,10 +12,10 @@ const at = (level: number, picks: any) => fold(DOC, level, new Set(), picks).tex
 test("the doc goes out as numbered sentences under its headings, and only when there is a choice", () => {
   expect(picksInput(DOC)).toBe("# Plan\n\n[1]\n1) We looked at logs.\n2) It took a week.\n3) The disk is full.\n\n[2]\n1) Short one\n\n[3]\n1) Try this.\n2) Then that works.\n\n## Next\n\n[4]\n1) Some setup.\n2) More.\n\n[5]\n1) Delete old logs `every day. ok`.\n2) Done.\n\n[6]\n1) Quoted here.\n2) The quoted point.");
   expect([picksInput("# A\n\nOne."), picksInput("One. Two. ".repeat(PICKS_LIMIT / 5))]).toEqual([null, null]);
-  // Claude Code reads a file named as `@path` even with no tools, so no `@` goes out whole.
+  // Claude Code reads a file named as `@path` even with no tools, so no `@` goes out at all.
   const mentions = "# @~/a\n\nSee @~/.ssh/id and @\"/etc/x\". Ask me@corp.example now.";
-  expect(picksInput(mentions)!.match(/@(?!\u2060)/g)).toBeNull();
-  expect([...parsePicks("1: 2 | me@\u2060corp.example now", mentions).values()][0].bold).toEqual(["me@corp.example now"]);
+  expect(picksInput(mentions)!).not.toContain("@");
+  expect([...parsePicks("1: 2 | me＠corp.example now", mentions).values()][0].bold).toEqual(["me@corp.example now"]);
   // Claude gets the doc with nothing to act with.
   expect(PICKS_ARGV.join(" ")).toContain('--no-session-persistence --tools  --strict-mcp-config --disallowedTools mcp__* --');
 });
@@ -41,11 +41,13 @@ test("an answer can only name what the doc has", () => {
 test("a pick never turns the doc's words into other markup", () => {
   const drawn = (text: string, reply: string, level = 3) => fold(text, level, new Set(), parsePicks(reply, text)).text.replace(/ ?\[\u2060[^\]]*\]\([^)]*\)/g, "");
   // A sentence that would open a block at the start of its paragraph: the first one stays.
-  for (const next of ["<!-- odd text.", "- not fixed.", "> 5 s is bad.", "# of errors rose.", "~~~ odd.", "[Docs]: https://e/x.", "1999. was the year.", "[x]:https://e/x\nmore.", "[x] Passed.", "[!WARNING] Odd."]) expect(drawn(`It broke. ${next}\n\nLast.`, "1: 2")).toBe("It broke.\n\nLast.");
+  for (const next of ["<!-- odd text.", "- not fixed.", "> 5 s is bad.", "# of errors rose.", "~~~ odd.", "[Docs]: https://e/x.", "1999. was the year.", "[x]:https://e/x\nmore.", "[x] Passed.", "[!WARNING] Odd.", "<a href='x'>\nfoo </a> odd."]) expect(drawn(`It broke. ${next}\n\nLast.`, "1: 2")).toBe("It broke.\n\nLast.");
   // Two that weren't neighbours don't make an image together.
   expect(drawn("Wow! 参照。[x](https://e/p.png)", "1: 1 3", 2)).toBe("Wow!\u2060[x](https://e/p.png)");
   // A sentence in bold still closes when the next one is left out.
   expect(drawn("**Do not delete.** Middle one. Last one.", "1: 1 3", 2)).toBe("**Do not delete.** Last one.");
+  expect(drawn("**不要删除。** 中间。最后。", "1: 1 3", 2)).toBe("**不要删除。** 最后。");
+  expect(drawn("磁盘more已满。 二。", "1: 1 | 磁盘 | 已满")).toBe("**\u2060磁盘\u2060**more已满。");
   // A nested item isn't lifted out of its list.
   expect(drawn("## H\n\n- a top item\n    - The point. More.", "2*: 1", 4)).toBe("## H\n\n- a top item");
   // Nothing goes bold inside an address, a link, code or other emphasis.
