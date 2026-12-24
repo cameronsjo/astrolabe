@@ -17,7 +17,7 @@ test("dial: a run opens when an agent works, turns gold when it waits, and close
   expect(two.runs).toEqual([{ a: "a", s: "s1", held: false, from: at(9), to: at(10) }, { a: "a", s: "s1", held: true, from: at(10), to: null }]);
   const three = D.nextDay({ ...two, at: at(11) }, [agent("a", "idle", at(11))], at(11, 0, 2))!;
   expect(three.runs[1].to).toBe(at(11));
-  expect(D.nextDay(three, [agent("a", "idle", at(11))], at(12))).toBeNull();
+  expect(D.nextDay(three, [agent("a", "idle", at(11))], at(11, 0, 40))).toBeNull();
 });
 
 test("dial: a short pause is the same run, a blink isn't kept, and an agent that left stops now", () => {
@@ -130,6 +130,10 @@ test("dial: time nobody looked is not work, and an agent that worked through it 
   // While it goes on, the last look is kept fresh.
   expect(D.nextDay(eve, [agent("a", "working", at(9))], at(9, 30, 40))).toBeNull();
   expect(D.nextDay(eve, [agent("a", "working", at(9))], at(9, 31))!.at).toBe(at(9, 31));
+  // With everyone idle too, so the needle still moves; on a day with no run yet there is nothing to keep.
+  const idle = { ...eve, runs: [{ ...eve.runs[0], to: at(9, 30) }] };
+  expect(D.nextDay(idle, [agent("a", "idle", at(9, 30))], at(9, 31))!.at).toBe(at(9, 31));
+  expect(D.nextDay({ ...eve, runs: [] }, [agent("a", "idle", at(9))], at(9, 31))).toBeNull();
 });
 
 test("dial: short bursts with short pauses are one long run", () => {
@@ -148,4 +152,13 @@ test("home look: a project's folder, its last session, and a last session no car
     last: { name: "old", program: "claude", ago: "3h ago", folder: "/x/old" },
   })).view);
   for (const w of ["~/code/app · last session 2h ago", "box · nothing running", "Reopen old · claude · 3h ago"]) expect(text).toContain(w);
+});
+
+// A bare number there is a multiple of the text size: 50 pushed the whole view out of the window.
+test("mods give a line height in px as words, not as a bare number", async () => {
+  const bad: string[] = [];
+  for await (const file of new Bun.Glob("**/*.js").scan({ cwd: mods.pathname }))
+    for (const [i, line] of (await readFile(new URL(file, mods), "utf8")).split("\n").entries())
+      for (const [, arg] of line.matchAll(/\.line_height\(\s*([^)]*)/g)) if (!/^["'`]/.test(arg) && !(Number(arg) < 4)) bad.push(`${file}:${i + 1} ${arg}`);
+  expect(bad).toEqual([]);
 });

@@ -5,7 +5,7 @@
 
 export const DAY_KEY = "astrolabe.day"; // shared: { day, at, runs: [{ a, s, held, from, to }] }, `to` null while it goes on, `at` the last look
 const MAX_RUNS = 200;
-// `at` is written this often while an agent works or waits, which also redraws the needle and the
+// Once there is a run today, `at` is written this often, which also redraws the needle and the
 // waits. A longer hole is time nobody looked: the app was
 // closed, the computer slept, or another theme was on.
 const BEAT_MS = 60000;
@@ -64,7 +64,7 @@ export function nextDay(day, agents, now) {
     runs = runs.filter((r) => keep.has(r));
   }
   const same = runs.length === before.length && runs.every((r, i) => r.a === before[i].a && r.from === before[i].from && r.to === before[i].to && r.held === before[i].held);
-  const beat = runs.some((r) => r.to === null) && now - looked >= BEAT_MS;
+  const beat = runs.length > 0 && now - looked >= BEAT_MS;
   return same && day?.day === start && !beat ? null : { day: start, at: now, runs };
 }
 

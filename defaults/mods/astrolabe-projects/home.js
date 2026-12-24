@@ -47,12 +47,17 @@ const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 // Rows a card shows; the rest is "+N more".
 export const ROWS_MAX = 6;
 
-// An agent's name as the sidebar shows it: its pane's name, its tab's name when that names
-// something (not a position, not the title), else its program.
+// An agent's name, close to the sidebar's rule (astrolabe-agents paneLabel): its pane's name, its
+// tab's name when that names something (not a position or the program), its own title when that says
+// something (not the program, a path or user@host), else its program.
 function agentName(a) {
+  const program = clip(a?.program?.name, 40);
+  const isProgram = (s) => [program, a?.program?.key].some((p) => typeof p === "string" && s.toLowerCase() === p.toLowerCase());
   const tab = clip(a?.tab_name, 40);
-  const named = tab && !/^\d+$/.test(tab) && tab !== clip(a?.title, 40);
-  return clip(a?.pane_name, 40) || (named ? tab : "") || clip(a?.program?.name, 40) || clip(a?.title, 40) || "agent";
+  // The status mark an agent puts before its title goes ("✳ Fix login").
+  const title = clip(a?.title, 80).replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}~/]+/u, "").slice(0, 40).trim();
+  const telling = title && !isProgram(title) && !/^[~/]|^[A-Za-z]:\\|@/.test(title);
+  return clip(a?.pane_name, 40) || (tab && !/^\d+$/.test(tab) && !isProgram(tab) ? tab : "") || (telling ? title : "") || program || title || "agent";
 }
 
 // What the right of a row says: "14m · $0.92" while working, "done 3m ago", "idle 40m".

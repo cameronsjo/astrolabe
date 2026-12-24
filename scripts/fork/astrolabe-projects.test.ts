@@ -1518,6 +1518,16 @@ test("home: shared state that isn't a session or an agent row shows nothing", ()
   expect(H.cards({ projects: "x", spaces: null, agents: null, panes: null, chats: null, homeDir: HOME, now: 1 })).toEqual([]);
 });
 
+test("home view: an agent goes by its pane, its tab or its title, never by a mark or its program while one of them says more", () => {
+  const claude = { key: "claude", name: "Claude Code" };
+  const nameOf = (over: any) => H.cards({ projects: [proj({})], spaces: [space("s1", "/h/alpha", ["t1"])], agents: [{ address: "a1", tab: "t1", status: "idle", program: claude, tab_name: "1", title: "", ...over }], panes: [], chats: [], homeDir: HOME, now: 100 })[0].rows[0].name;
+  expect(nameOf({ tab_name: "Fix login", title: "Fix login" })).toBe("Fix login"); // the tab is named from the title
+  expect(nameOf({ title: "✳ Fix login" })).toBe("Fix login");
+  expect(nameOf({ tab_name: "Claude Code", title: "Fix login" })).toBe("Fix login");
+  expect(nameOf({ pane_name: "api", tab_name: "Fix login" })).toBe("api");
+  for (const title of ["Claude Code", "✳ claude", "~/src", "/tmp/x", "me@host:~", "", "✳"]) expect(nameOf({ title })).toBe("Claude Code");
+});
+
 test("home: at most ROWS_MAX rows, the rest counted", () => {
   const agents = Array.from({ length: H.ROWS_MAX + 2 }, (_, i) => ({ address: `a${i}`, pane: `p${i}`, tab: "t1", status: "idle", since: i, tab_name: `n${i}` }));
   const [alpha] = H.cards({ projects: [proj({})], spaces: [space("s1", "/h/alpha", ["t1"])], agents, panes: [], chats: [], homeDir: HOME, now: 100 });

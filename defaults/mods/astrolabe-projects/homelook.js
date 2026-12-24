@@ -3,7 +3,7 @@
 // the sky, with the corgi. It draws what main.js hands it and runs only the callbacks it is given.
 // The rim and the corgi are pictures (dial.svg, corgi.svg); everything that changes is drawn here.
 
-import { Background, PathBuilder, div, image, svg } from "gpui-kit";
+import { Background, PathBuilder, div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { TEXT, RADIUS, brighten, dim, dimMore, lift, sink } from "./tokens.js";
 import { HEADLINE, look, spaceHue, star, statusMark, stepLine } from "./parts.js";
@@ -57,10 +57,10 @@ export function dial(t, { runs, now, size, usage, hueOf }) {
       return [paint(arc(cx, cy, r, a.a0, a.a1, line), color), cap(a.a0, r, color), cap(a.a1, r, color)];
     }))
     .child(paint(disc(ux, uy, ur), t.dial_hub ?? t.canvas))
-    .child(paint(arc(ux, uy, ur, 0, 359.9, 8 * k), own.hues[1]).opacity(0.45))
+    .child(paint(arc(ux, uy, ur, 0, 359.9, 8 * k), mix(own.hues[1], t.dial_hub ?? t.canvas, 0.55)))
     .when(pct !== null && pct > 0, (el) => el.child(paint(arc(ux, uy, ur, 0, Math.min(359.9, pct * 3.6), 8 * k), t.working)))
     .child(v_flex().id("home-usage").absolute().left(ux - ur).top(uy - ur).size(ur * 2).items_center().justify_center()
-      .child(div().when(pct !== null, (el) => el.font_family(HEADLINE.face)).text_size(Math.max(16, 26 * k)).line_height(Math.max(18, 28 * k)).text_color(t.foreground).child(pct === null ? "–" : `${Math.round(pct)}%`))
+      .child(div().when(pct !== null, (el) => el.font_family(HEADLINE.face)).text_size(Math.max(16, 26 * k)).line_height(`${Math.max(18, 28 * k)}px`).text_color(t.foreground).child(pct === null ? "–" : `${Math.round(pct)}%`))
       .child(div().text_size(TEXT.meta).text_color(t.dim).child("usage")))
     .child(paint(PathBuilder.fill().move_to(...left).line_to(...tip).line_to(...right).close().build(), own.needs))
     .child(paint(point4(cx, cy, 38 * k, needle), own.needs))
@@ -104,7 +104,7 @@ export function homeLook(t, { width, height, list, pending, runs, now, usage, st
       .child(statusMark(t, { status: r.status }, { compact: true, hue }))
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).text_color(quiet ? t.muted : t.foreground).child(r.name))
       .when(Boolean(line), (el) => el.child(line))
-      .child(div().flex_none().min_w(76).flex().justify_end().text_size(TEXT.meta).text_color(r.needs ? own.needs : t.dim)
+      .child(div().flex_none().min_w(76).flex().justify_end().text_size(TEXT.meta).text_color(r.needs ? t.accent : t.dim)
         .child(r.needs ? (wait ? `waits ${wait}` : "waits") : r.meta || r.why || r.status));
   };
 
@@ -127,7 +127,7 @@ export function homeLook(t, { width, height, list, pending, runs, now, usage, st
   const startable = list.some((c) => c.actions.some((a) => a.id === "new"));
   const left = v_flex().id("home-list").relative().w(room.list).max_w_full().h_full().min_h(0).pt(26).pb(24).pl(30).pr(20).gap(10).overflow_y_scrollbar()
     .child(h_flex().gap(16).items_center().min_w(0)
-      .child(div().id("home-needs").flex_1().min_w(0).truncate().font_family(HEADLINE.face).text_size(HEADLINE.size).line_height(HEADLINE.line).text_color(t.foreground).child(headline(pending)))
+      .child(div().id("home-needs").flex_1().min_w(0).pb(4).truncate().font_family(HEADLINE.face).text_size(HEADLINE.size).line_height(`${HEADLINE.line}px`).text_color(t.foreground).child(headline(pending)))
       .when(startable, (el) => el.child(button("home-new", "New agent", act.start))))
     // The dial shows usage; without one the numbers sit here.
     .when(!room.dial, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child([stats.agents, stats.spend && `${stats.spend} today`, stats.limit && `${stats.limit} of limit`].filter(Boolean).join(" · "))))
