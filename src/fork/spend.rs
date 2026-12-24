@@ -18,7 +18,7 @@
 //! **Files**, in `<app home>/astrolabe/spend/`: `turns.jsonl`, append-only, the
 //! ledger itself; `cursors.jsonl`, how far each transcript was read (a later
 //! line for a file replaces an earlier one, and the file is rewritten when most of
-//! it is stale); `lock`, held by
+//! it is stale); `reading.json`, how far a backlog is read; `lock`, held by
 //! the one app process that writes. Each row lists hashes of the messages it
 //! counted. A message is never counted twice, so a crash between the two writes, a
 //! lost `cursors.jsonl`, or a resumed session that copied its history into a new
@@ -332,8 +332,10 @@ struct Ledger {
     /// Length of `cursors.jsonl`, and what it was when last rewritten whole.
     places_len: u64,
     compact_len: u64,
-    /// How far the transcripts are read, in percent; `None` when to the end.
+    /// How far the transcripts are read, in percent; `None` when to the end. Kept in
+    /// `reading.json` for the next start, and for a process that only reads.
     reading: Option<u8>,
+    saved_reading: Option<Option<u8>>,
     /// Transcripts past [`MAX_FILES`] that were never read to their end.
     skipped: usize,
     max_files: usize,
@@ -369,7 +371,7 @@ impl Ledger {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&dir)?;
-        let mut ledger = Self { dir, lock: None, rows: Vec::new(), seen: HashSet::new(), cursors: BTreeMap::new(), unsaved: Vec::new(), changed: BTreeSet::new(), places_len: 0, compact_len: 0, reading: Some(0), skipped: 0, max_files: MAX_FILES, read_len: 0, now: 0, roots: HashMap::new(), home: SourceRoots::system().home };
+        let mut ledger = Self { dir, lock: None, rows: Vec::new(), seen: HashSet::new(), cursors: BTreeMap::new(), unsaved: Vec::new(), changed: BTreeSet::new(), places_len: 0, compact_len: 0, reading: Some(0), saved_reading: None, skipped: 0, max_files: MAX_FILES, read_len: 0, now: 0, roots: HashMap::new(), home: SourceRoots::system().home };
         ledger.take_lock()?;
         ledger.load()?;
         Ok(ledger)
@@ -416,7 +418,31 @@ impl Ledger {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        self.load_cursors()
+        self.load_cursors()?;
+        self.load_reading();
+        // Whoever writes starts over when the cursors are gone.
+        if self.lock.is_some() && self.cursors.is_empty() {
+            self.reading = Some(0);
+        }
+        Ok(())
+    }
+
+    /// Without the lock, another process writes: takes in what it added.
+    fn catch_up(&mut self) -> std::io::Result<()> {
+        if self.lock.is_some() {
+            return Ok(());
+        }
+        if fs::metadata(self.turns()).map_or(0, |m| m.len()) != self.read_len {
+            return self.load();
+        }
+        self.load_reading();
+        Ok(())
+    }
+
+    /// How far the writer was when it last said; nothing said yet is nothing read.
+    fn load_reading(&mut self) {
+        self.saved_reading = fs::read(self.dir.join("reading.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        self.reading = self.saved_reading.unwrap_or(Some(0));
     }
 
     /// A line that doesn't read costs a re-read of that transcript, so it is logged.
@@ -461,7 +487,7 @@ impl Ledger {
         if self.lock.is_none() {
             self.take_lock()?;
             if self.lock.is_none() {
-                self.reading = None;
+                self.load_reading();
                 return Ok(Scan::default()); // Another app process keeps this ledger.
             }
             self.load()?;
@@ -544,6 +570,12 @@ impl Ledger {
             file.sync_data()?;
             self.unsaved.clear();
             self.read_len = file.metadata()?.len();
+        }
+        if self.saved_reading != Some(self.reading) {
+            let tmp = self.dir.join("reading.json.tmp");
+            private().write(true).create(true).truncate(true).open(&tmp)?.write_all(&serde_json::to_vec(&self.reading)?)?;
+            fs::rename(tmp, self.dir.join("reading.json"))?;
+            self.saved_reading = Some(self.reading);
         }
         if self.changed.is_empty() {
             return Ok(());
@@ -1346,10 +1378,7 @@ pub fn history_future(caller: String, query: Value) -> impl std::future::Future<
             _ => return Err("by is session, project, pr, day or model".into()),
         };
         with_ledger(|l| {
-            // Another process writes: read what it added.
-            if l.lock.is_none() && fs::metadata(l.turns()).map_or(0, |m| m.len()) != l.read_len {
-                l.load()?;
-            }
+            l.catch_up()?;
             Ok(l.history(hours.map_or(i64::MIN, |h| now_ms() - h * 3_600_000), by))
         })
     })

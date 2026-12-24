@@ -680,3 +680,35 @@ fn past_the_limit_the_newest_transcripts_are_read_and_the_rest_told() {
     desk.scan(&mut l, 0);
     assert_eq!(l.history(i64::MIN, By::Day)["skipped"], 2);
 }
+
+#[test]
+fn a_restart_and_a_second_process_know_how_far_the_first_read() {
+    let desk = Desk::new("progress");
+    for n in 0..4 {
+        append(&desk.claude(&format!("s{n}.jsonl")), &[user("go"), said(&format!("m{n}"), 1, "end_turn")]);
+    }
+    let one = fs::metadata(desk.claude("s0.jsonl")).unwrap().len();
+    let mut writer = desk.open();
+    let mut reader = desk.open();
+    assert_eq!(reader.reading, Some(0));
+    writer.scan(desk.found(), now_ms() + SETTLED_MS, 2 * one).unwrap();
+    reader.catch_up().unwrap();
+    assert_eq!((reader.rows.len(), reader.reading), (2, Some(50)));
+    desk.scan(&mut reader, SETTLED_MS);
+    assert_eq!(reader.reading, Some(50), "a scan without the lock knows no more");
+    drop(writer);
+    drop(reader);
+    let mut l = desk.open();
+    assert_eq!(l.reading, Some(50));
+    let mut reader = desk.open();
+    desk.scan(&mut l, SETTLED_MS);
+    // The last scan may add no row: the progress alone changed.
+    reader.read_len = l.read_len;
+    reader.catch_up().unwrap();
+    assert_eq!(reader.reading, None);
+    drop(l);
+    drop(reader);
+    assert_eq!(desk.open().reading, None, "a ledger read to the end starts whole");
+    fs::remove_file(desk.home.join("ledger/cursors.jsonl")).unwrap();
+    assert_eq!(desk.open().reading, Some(0));
+}
