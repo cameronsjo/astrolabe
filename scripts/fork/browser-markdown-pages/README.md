@@ -26,6 +26,6 @@ The test runs on happy-dom, not WebKit, and loads no stylesheet: text a site hid
 
 Accepted because they are what the clipper gives today (Chromium answers the same), not because they are right. A change that fixes one is an improvement to accept.
 
-- `readme-github`: the task list is dropped.
-- `encyclopedia-wikipedia`: with merged header cells unmerged, "Spring" and "Neap" sit one column to the left of their numbers.
+- `readme-github`: the task list is dropped, and the shell code block loses its language.
+- `encyclopedia-wikipedia`: the infobox is dropped. With merged header cells unmerged, "Spring" and "Neap" sit one column to the left of their numbers.
 - `docs-code-blocks`: the admonition's "Note" label appears twice.
