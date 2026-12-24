@@ -4589,7 +4589,7 @@ test("astrolabe-agents main.js: Quit to update runs app.update, What's new runs 
 test("astrolabe-agents: each file uses only its allowed imports, commands and shared keys", async () => {
   const { readdir } = await import("node:fs/promises");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
-  expect((await readdir(dir)).sort()).toEqual(["fork.js", "main.js", "mod.json", "parts.js", "star.svg", "steps.js", "tokens.js", "tree.js", "trouble.js", "update.js"]);
+  expect((await readdir(dir)).sort()).toEqual(["fork.js", "logo.svg", "main.js", "mod.json", "parts.js", "star.svg", "steps.js", "tokens.js", "tree.js", "trouble.js", "update.js"]);
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const read = async (f: string) => code(await readFile(new URL(f, dir), "utf8"));
   const [main, tree, fork, trouble, update] = await Promise.all(["main.js", "tree.js", "fork.js", "trouble.js", "update.js"].map(read));
@@ -4619,12 +4619,12 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   // keys: the search field's hint reads the palette's binding (CAM-2608).
   expect(herdrNames(main).sort()).toEqual(["agents", "focused", "home", "keys", "layout", "layoutOptions", "machines", "nextCommand", "openOverlay", "panes", "run", "setAgentOrder", "setShared", "shared", "spaces", "terminals", "theme", "window"].sort());
   // Every command-shaped string in main.js and tree.js is a command or key it may name.
-  // app.palette: the search field opens the palette, as sheet-side's does (CAM-2608).
+  // app.palette: the search field opens the palette, as sheet-side's does (CAM-2608). astrolabe-projects.home: the mark opens it.
   // astrolabe-projects.main: lets go of the home view (CAM-2799).
   // app.whats_new: the update line's "What's new" (update.js).
   // tab.rename and pane.rename: FORK(tab-batch) a name edited in its row; nextCommand hears the menu's Rename.
   // app.update: the update line's "Quit to update" (update.js), the pill's Restart (CAM-2829).
-  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette", "session.flip", "tab.new", "astrolabe-projects.main", "app.whats_new", "tab.rename", "pane.rename", "app.update"];
+  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette", "session.flip", "tab.new", "astrolabe-projects.main", "astrolabe-projects.home", "app.whats_new", "tab.rename", "pane.rename", "app.update"];
   // astrolabe.projects: read only, for projects with no space yet (CAM-2610).
   // astrolabe.session: read only, to offer Flip/Open in Chat on relay-backed sessions.
   // astrolabe.sessions: read only, the relay's live sessions for the Chats section (no approval state).
@@ -6032,6 +6032,9 @@ test("sheet-pane: the look's header fills Needs you, words the Chat link and col
   expect(headMark(theme, pane("idle"))).toEqual([]);
   // FORK(astrolabe-steps): the agent's step line, only with the look and only for a terminal with steps.
   expect(headSteps(theme, pane("working"))[0].calls).toContainEqual(["tooltip", "1 of 2 steps done · On: Fix it"]);
+  // Named under their marks once the header has room for two or more.
+  expect(headSteps(theme, pane("working"), 460)[0].calls).toContainEqual(["tooltip", "1 of 2 steps done"]);
+  expect(headSteps(theme, pane("working"), 400)[0].calls).toContainEqual(["tooltip", "1 of 2 steps done · On: Fix it"]);
   for (const [t, p] of [[plain, pane("working")], [theme, pane("working", { terminal: "t2" })], [theme, pane("working", { terminal: null })], [theme, pane("working", { program_background: "#000000" })]] as const) {
     expect(headSteps(t, p)).toEqual([]);
   }

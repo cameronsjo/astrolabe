@@ -20,7 +20,7 @@ function el(kind: string): any {
   } });
   return self;
 }
-const { look, projectHue, statusMark, stepLine } = new Function("div", "svg", `${inlineTokens('import { look, projectHue, statusMark, stepLine } from "./parts.js";\n')}return { look, projectHue, statusMark, stepLine };`)(
+const { look, projectHue, namedSteps, statusMark, stepLine } = new Function("div", "svg", `${inlineTokens('import { look, projectHue, namedSteps, statusMark, stepLine } from "./parts.js";\n')}return { look, projectHue, namedSteps, statusMark, stepLine };`)(
   () => el("div"), (path: string) => el(path));
 const flat = (node: any): any[] => [node, ...node.calls.filter((c: any[]) => c[0] === "child").flatMap((c: any[]) => (c[1]?.calls ? flat(c[1]) : [c[1]]))];
 const drawn = (mark: any) => flat(mark.node);
@@ -136,4 +136,17 @@ test("parts: no step line without the look, or for fewer than two steps", async 
   expect(stepLine(await theme("artificer-dark"), plan("done", "now"))).toBeNull();
   const t = await theme("astrolabe-dark");
   for (const steps of [undefined, null, {}, [], plan("now")]) expect(stepLine(t, steps)).toBeNull();
+});
+
+test("parts: named steps show as many as fit, around the one it is on", async () => {
+  const t = await theme("astrolabe-dark");
+  const names = (line: any) => all(line).flatMap((n) => n.calls.filter((c: any[]) => c[0] === "child" && typeof c[1] === "string").map((c: any[]) => c[1]));
+  expect(names(namedSteps(t, plan("done", "done", "done", "now", "todo", "todo"), 3))).toEqual(["Step 3", "Step 4", "Step 5"]);
+  expect(names(namedSteps(t, plan("done", "now"), 5))).toEqual(["Step 1", "Step 2"]);
+  expect(names(namedSteps(t, plan("done", "done", "done"), 2))).toEqual(["Step 2", "Step 3"]);
+  const waiting = namedSteps(t, plan("done", "now", "todo"), 3, { hue: t.hue2, waiting: true });
+  expect(all(waiting).find((n) => n.kind?.endsWith("star.svg"))).toBeDefined();
+  expect(has(waiting, "text_color", t.needs)).toBe(2); // the star and the step's name
+  expect(namedSteps(t, plan("now"), 5)).toBeNull();
+  expect(namedSteps(await theme("artificer-dark"), plan("done", "now"), 5)).toBeNull();
 });

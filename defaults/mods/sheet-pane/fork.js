@@ -19,7 +19,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { props, run, openOverlay, layout, terminals, spaces, browsers, shared } from "herdr";
 import BrowserBar from "./browser.js";
-import { look, needsPill, spaceHue, statusMark, stepLine } from "./parts.js";
+import { look, namedSteps, needsPill, spaceHue, statusMark, stepLine } from "./parts.js";
 
 // A browser pane has no terminal. A mod pane has none either; it never shows the bar.
 export function browserBar(p, cx) {
@@ -145,9 +145,18 @@ function paneHue(t, p) {
 // shared "astrolabe.steps" (its steps.js). Only on the layout with that sidebar: elsewhere nothing
 // keeps the list fresh. It shares the free room with the folder, three parts to one up to its own
 // width, so neither pushes the other out.
-export function headSteps(t, p) {
+// `width`: the header's, once measured. With room for two steps or more they are named under their
+// marks; a narrower pane gets the short line and the name of the one it is on.
+const STEP_ROOM = 76, HEAD_REST = 300, MOST_STEPS = 5;
+export const stepsRoom = (width) => Math.min(MOST_STEPS, Math.max(0, Math.floor(((width ?? 0) - HEAD_REST) / STEP_ROOM)));
+
+export function headSteps(t, p, width) {
   if (!p?.terminal || !stillMarks() || !lookDraws(t, p)) return [];
-  const line = stepLine(t, shared("astrolabe.steps")?.[p.terminal], { hue: p.status === "idle" ? null : paneHue(t, p), waiting: p.status === "blocked", words: true });
+  const steps = shared("astrolabe.steps")?.[p.terminal], room = stepsRoom(width);
+  const drawn = { hue: p.status === "idle" ? null : paneHue(t, p), waiting: p.status === "blocked" };
+  const named = room >= 2 ? namedSteps(t, steps, room, drawn) : null;
+  if (named) return [named.id(`ph-steps-${p.pane}`).w(Math.min(room, steps.length) * 88).flex_shrink(1)];
+  const line = stepLine(t, steps, { ...drawn, words: true });
   return line ? [line.id(`ph-steps-${p.pane}`).flex_grow(3).flex_basis(0).overflow_hidden()] : [];
 }
 

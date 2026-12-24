@@ -354,6 +354,8 @@ With those colors, an agent that planned its work shows a step line: small dots 
 - Claude Code gives newer models no task list unless `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` is set where it starts ([docs](https://code.claude.com/docs/en/tools-reference#task-tool-availability)), so their agents have no line without it. The app doesn't set it.
 - A row that says why it waits ("Approval") leaves the line out in a sidebar under 320 px, so its name keeps the room.
 
+A pane header with room names the steps under their marks, at most five around the one it is on (`parts.js` `namedSteps`); a narrower pane keeps the short line. With those colors every pane header is at least 44 px tall (`fork::look::header_height`, one line in `src/window/pane_size.rs`), and the sidebar shows the app's mark beside the search field, which opens Home (`astrolabe-agents/logo.svg`).
+
 ### Home view (`FORK(astrolabe-home)`)
 
 With those colors, the home view leads with what needs you, lists every project's agents with their step lines, and shows today on a 24-hour dial under a night sky (a dawn one in light), with the corgi. Any other theme keeps the cards.

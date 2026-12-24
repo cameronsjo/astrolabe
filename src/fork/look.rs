@@ -48,6 +48,12 @@ pub fn on() -> bool {
     look(None).is_some()
 }
 
+/// A pane header's height: at least two lines with the look, whose headers name an agent's steps
+/// under their marks.
+pub fn header_height(height: f32) -> f32 {
+    if height > 0. && on() { height.max(44.) } else { height }
+}
+
 /// Which of the three hues a project color draws in: the first for a project with no color yet, and
 /// none for one picked by hand, as in `parts.js` `spaceHue`.
 fn hue_index(token: Option<&str>) -> Option<usize> {

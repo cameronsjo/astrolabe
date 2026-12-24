@@ -41,7 +41,7 @@ impl<'a> TabFrame<'a> {
 }
 
 pub(super) fn header_height(header: &Header) -> f32 {
-    header.height.unwrap_or(HEADER_HEIGHT)
+    crate::fork::look::header_height(header.height.unwrap_or(HEADER_HEIGHT)) // FORK(astrolabe-head): room for named steps
 }
 
 pub(super) fn gap(n: &Node, frame: Option<&PaneFrame>) -> f32 {
