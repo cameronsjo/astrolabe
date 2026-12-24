@@ -270,6 +270,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("reviewAnswer", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
     module = module.async_function("askAnswerReady", |_| Ok(async { Ok(HostValue::Bool(true)) })); // FORK(ask-answer)
     module = module.async_function("askAnswer", |_| Ok(async { Ok(HostValue::Null) })); // FORK(ask-answer)
+    module = module.async_function("spendScan", |_| Ok(async { Ok(HostValue::Null) })); // FORK(spend)
+    module = module.async_function("spendHistory", |_| Ok(async { Ok(fork_cost::history()) })); // FORK(spend)
     module = module.async_function("nextCommand", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.async_function("nextSystemNotificationClick", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
@@ -1863,7 +1865,7 @@ fn shipped_layouts_and_keys(cx: &mut gpui::TestAppContext) {
         layouts.insert(path.file_stem().unwrap().to_str().unwrap().to_owned());
     }
     assert_eq!(layouts, crate::window::shipped_layouts().into_iter().map(str::to_owned).collect());
-    let mod_commands = ["ribbon.next", "astrolabe-needs-you.oldest-ask", "sheet-pane.focus-address"]; // FORK(astrolabe, browser): shipped keys naming mod commands
+    let mod_commands = ["ribbon.next", "astrolabe-needs-you.oldest-ask", "sheet-pane.focus-address", "astrolabe-doc.bigger-text", "astrolabe-doc.smaller-text", "astrolabe-doc.reset-text-size"]; // FORK(astrolabe, browser, astrolabe-doc): shipped keys naming mod commands
     for text in [
         include_str!("../../defaults/keys.json"),
         include_str!("../../defaults/keys.macos.json"),

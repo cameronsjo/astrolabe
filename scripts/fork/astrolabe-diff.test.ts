@@ -7,6 +7,16 @@ import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const dir = new URL("../../defaults/mods/astrolabe-diff/", import.meta.url);
 const review = await import(new URL("review.js", dir).href);
+const stops = await import(new URL("stops.js", dir).href);
+const LOOK_NAMES = ["needs", "needs_fill", "needs_ink", "hue1", "hue2", "hue3"];
+// A theme with the look's colors, or one without them (Artificer).
+const themed = (own: boolean) => () => new Proxy({}, { get: (_t, k) => (!own && LOOK_NAMES.includes(String(k)) ? undefined : "#202020") });
+// difflook.js on the same stand-ins as the pane that draws through it.
+async function lookModule(env: Record<string, unknown>) {
+  const source = inlineTokens(await readFile(new URL("difflook.js", dir), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
+  const all = { ...env, ...stops };
+  return new Function(...Object.keys(all), `${source}; return { checkWords, diffLook, noteBox };`)(...Object.values(all));
+}
 const SHA_A = "a".repeat(40), SHA_B = "b".repeat(40), SHA_C = "c".repeat(40);
 
 test("astrolabe-diff: diff rows carry the side and number a note binds to", () => {
@@ -23,8 +33,8 @@ test("astrolabe-diff: numstat and log parse, binary and odd paths included", () 
     { path: "weird\tname", add: 1, del: 0, binary: false },
   ]);
   expect(review.parseLog(`${SHA_B}\0${SHA_A}\0Fix the race\n${SHA_C}\0\0first\nnot-a-sha\0\0x\n`)).toEqual([
-    { sha: SHA_B, parent: SHA_A, subject: "Fix the race" },
-    { sha: SHA_C, parent: null, subject: "first" },
+    { sha: SHA_B, parent: SHA_A, parents: [SHA_A], subject: "Fix the race" },
+    { sha: SHA_C, parent: null, parents: [], subject: "first" },
   ]);
 });
 
@@ -167,12 +177,17 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   const pure = code(await readFile(new URL("review.js", dir), "utf8"));
   expect(pure).not.toMatch(/\bimport\b/);
   const imports = main.match(/^\s*import\b[^;]*;/gm) ?? [];
-  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./review.js", "./tokens.js"]);
+  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./review.js", "./tokens.js", "./difflook.js", "./parts.js"]);
+  // The look's drawing has no powers of its own: no host module, no command, no program.
+  const drawn = code(await readFile(new URL("difflook.js", dir), "utf8"));
+  expect((drawn.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "./tokens.js", "./stops.js"]);
+  expect(drawn).not.toMatch(/\bimport\s*\(|\b(?:run|exec|hc|fetch)\(/);
+  expect(code(await readFile(new URL("stops.js", dir), "utf8"))).not.toMatch(/\bimport\b/);
   const herdr = imports[2].match(/\{([^}]*)\}/)![1].split(",").map((s) => s.trim());
   expect(herdr).toEqual(["agents", "panes", "focused", "exec", "hc", "run", "shared", "setShared", "theme", "settings", "window", "props"]);
   expect(main).not.toMatch(/\bimport\s*\(|\bopenOverlay\b|\bwriteTextFile\b|\breadTextFile\b|\bfetch\(/);
-  // The one command: a PR page in a browser pane.
-  for (const [, , c] of main.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(c).toBe("browser.open");
+  // The one command: a PR page in a browser pane. (The space colors are a value it reads.)
+  for (const [, , c] of main.replace('shared("space.colors")', "").matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(c).toBe("browser.open");
   expect([...main.matchAll(/\brun\(/g)].length).toBe(1);
   // Programs: git and gh, by literal name; hc once, and only `send`.
   for (const [, p] of main.matchAll(/\bexec\(\s*([^,]+),/g)) expect(["\"git\"", "\"gh\""]).toContain(p.trim());
@@ -197,7 +212,7 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   for (const word of ["approve", "astrolabe-needs-you", "herdr-native", "send_key", "\"approval\""]) expect(`${word}: ${main.toLowerCase().includes(word.toLowerCase())}`).toBe(`${word}: false`);
 });
 
-type Scene = { agents?: any[]; panes?: any[]; tab?: string; props?: any; exec?: (cmd: string, args: string[], opts?: any) => any };
+type Scene = { own?: boolean; agents?: any[]; panes?: any[]; tab?: string; props?: any; exec?: (cmd: string, args: string[], opts?: any) => any };
 
 // main.js with stand-ins: every element is a no-op chain; exec, hc and run record their calls.
 async function pane(scene: Scene) {
@@ -214,10 +229,11 @@ async function pane(scene: Scene) {
     hc: async (args: string[]) => { calls.hc.push(args); return { code: 0, stdout: "", stderr: "" }; },
     run: (c: string, a: any) => { calls.run.push([c, a]); return null; },
     shared: (k: string) => sharedState[k] ?? null, setShared: (k: string, v: unknown) => { sharedState[k] = v; return null; },
-    theme: () => new Proxy({}, { get: () => "#202020" }), settings: () => ({ font_size: 12 }),
+    theme: themed(scene.own ?? true), settings: () => ({ font_size: 12 }),
     window: () => ({ active: true }), props: () => scene.props ?? { bare: true, folder: "/repo" },
     ...review,
   };
+  Object.assign(env, await lookModule(env));
   const Diff = new Function(...Object.keys(env), `${source}; return Diff;`)(...Object.values(env));
   const view = new Diff();
   const tasks: Promise<unknown>[] = [];
@@ -672,7 +688,7 @@ test("astrolabe-diff: a click on a row opens a note on its line, and a click on 
 
 // Every builder method render() calls is one gpui-kit declares, on every path: rows, notes, the
 // editor, the commit stepper and the disabled buttons. (A real render runs in the app's own tests.)
-test("astrolabe-diff: render calls only gpui-kit's declared builders, on every path", async () => {
+for (const own of [true, false]) test(`astrolabe-diff: render calls only gpui-kit's declared builders, on every path (${own ? "the look" : "a plain theme"})`, async () => {
   const dts = await readFile(new URL("../../api/gpui-kit.d.ts", import.meta.url), "utf8");
   const declared = new Set([...dts.matchAll(/^\s+(\w+)\s*(?:<[^>(]*>)?\s*\(/gm)].map((m) => m[1]));
   const unknown = new Set<string>();
@@ -704,7 +720,7 @@ test("astrolabe-diff: render calls only gpui-kit's declared builders, on every p
   const strict = await strictPane(el, (count: number, render: any) => {
     inRows = true;
     try { rowsDrawn += render({ start: 0, end: count }).length; } finally { inRows = false; }
-  });
+  }, own);
   Object.setPrototypeOf(v, strict);
   v.render({ notify() {} });
   expect([...unknown]).toEqual([]);
@@ -712,7 +728,7 @@ test("astrolabe-diff: render calls only gpui-kit's declared builders, on every p
   expect(rowsDrawn).toBe(5);
 });
 
-async function strictPane(el: () => any, list: (count: number, render: any) => void) {
+async function strictPane(el: () => any, list: (count: number, render: any) => void, own = true) {
   const source = inlineTokens(await readFile(new URL("main.js", dir), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export default class (\w+)/m, "class $1");
   const env: Record<string, unknown> = {
@@ -725,10 +741,11 @@ async function strictPane(el: () => any, list: (count: number, render: any) => v
     InputState: { new: () => ({}) },
     agents: () => [agent("t1", "p1", "tabA", "idle")], panes: () => [{ pane: "p1", branch: "auth-fix", cwd: "/repo" }], focused: () => ({ tab: "tabA" }),
     exec: async () => ({ code: 0 }), hc: async () => ({ code: 0 }), run: () => null,
-    shared: () => null, setShared: () => null, theme: () => new Proxy({}, { get: () => "#202020" }), settings: () => ({ font_size: 12 }),
+    shared: () => null, setShared: () => null, theme: themed(own), settings: () => ({ font_size: 12 }),
     window: () => ({ active: true }), props: () => ({}),
     ...review,
   };
+  Object.assign(env, await lookModule(env));
   const Diff = new Function(...Object.keys(env), `${source}; return Diff;`)(...Object.values(env));
   return Diff.prototype;
 }
@@ -1119,7 +1136,7 @@ test("astrolabe-diff: sparse padding, stacked marks and hidden path ends keep Me
   expect(prose.view.cut).toEqual([]);
 });
 
-test("astrolabe-diff: the open file's whole path is drawn above its diff and as the list row's tooltip", async () => {
+for (const own of [true, false]) test(`astrolabe-diff: the open file's whole path is drawn above its diff and as the list row's tooltip (${own ? "the look" : "a plain theme"})`, async () => {
   const children: string[] = [], tips: string[] = [];
   const el = (): any => new Proxy(() => {}, {
     get: (_t, k) => {
@@ -1137,7 +1154,7 @@ test("astrolabe-diff: the open file's whole path is drawn above its diff and as 
   showing(v);
   Object.assign(v, { files: [{ path: long, add: 1, del: 0, binary: false }], open: long, range: { from: SHA_A, to: SHA_B } });
   v.setLines(["@@ -1 +1 @@", "+x"]);
-  Object.setPrototypeOf(v, await strictPane(el, () => {}));
+  Object.setPrototypeOf(v, await strictPane(el, () => {}, own));
   v.render({ notify() {} });
   // Once in the (truncated) list row, once whole above the diff.
   expect(children.filter((c) => c === long).length).toBe(2);
@@ -1167,4 +1184,48 @@ test("astrolabe-diff: a PR is from a fork unless GitHub says it isn't", () => {
   expect(pr({ isCrossRepository: true }).crossRepo).toBe(true);
   expect(pr({ isCrossRepository: false }).crossRepo).toBe(false);
   expect(review.PR_FIELDS.split(",")).toContain("isCrossRepository");
+});
+
+test("astrolabe-diff: the commits as stops: seen, where you looked, new, and only what fits", () => {
+  const commits = Array.from({ length: 10 }, (_, i) => ({ sha: `sha${i}`, parents: i ? [`sha${i - 1}`] : ["base"], subject: `s${i}` }));
+  const words = (r: any) => r.stops.map((s: any) => `${s.index}:${s.word}`);
+  const four = commits.slice(0, 4);
+  expect(words(stops.stopsOf(four, "sha1", null, 5))).toEqual(["0:seen", "1:looked", "2:new", "3:new"]);
+  // A first look, or a look at a commit that isn't here (a rewritten history): no words.
+  for (const look of [null, "gone"]) expect(words(stops.stopsOf(four, look, null, 5))).toEqual(["0:null", "1:null", "2:null", "3:null"]);
+  // Too many: around the last look, with the rest counted.
+  expect(stops.stopsOf(commits, "sha4", null, 4)).toMatchObject({ earlier: 3, later: 3, stops: [{ index: 3 }, { index: 4 }, { index: 5 }, { index: 6 }] });
+  // With no look the newest show; the picked commit always does.
+  expect(stops.stopsOf(commits, null, null, 4)).toMatchObject({ earlier: 6, later: 0 });
+  for (let picked = 0; picked < 10; picked++) for (const room of [0, 1, 2, 3, 7, 50, NaN]) {
+    const got = stops.stopsOf(commits, "sha9", picked, room);
+    expect(got.stops.some((s: any) => s.index === picked)).toBe(true);
+    expect(got.earlier + got.stops.length + got.later).toBe(10);
+  }
+  // A branch merged in after the look, with an older date, sits before it and is still new.
+  const merged = [{ sha: "one", parents: ["base"] }, { sha: "side", parents: ["base"] }, { sha: "looked", parents: ["one"] }, { sha: "merge", parents: ["looked", "side"] }];
+  expect(words(stops.stopsOf(merged, "looked", null, 5))).toEqual(["0:seen", "1:new", "2:looked", "3:new"]);
+  expect(stops.stopsOf([], "sha1", null, 5)).toEqual({ stops: [], earlier: 0, later: 0 });
+});
+
+test("astrolabe-diff: a click on a stop reviews that commit alone", async () => {
+  const p = await pane({});
+  showing(p.view);
+  let loads = 0;
+  Object.assign(p.view, { commits: [{ sha: SHA_A, subject: "one" }, { sha: SHA_B, subject: "two" }], reloadFiles() { loads++; } });
+  p.view.pickCommit(1, p.cx);
+  expect([p.view.mode, p.view.commitIndex, loads]).toEqual(["commits", 1, 1]);
+  p.view.pickCommit(1, p.cx);   // already on screen
+  p.view.pickCommit(7, p.cx);   // gone
+  expect([p.view.commitIndex, loads]).toEqual([1, 1]);
+});
+
+test("astrolabe-diff: a caller can name the file to start on", async () => {
+  const two = [`diff --git a/src/a.ts b/src/a.ts\n@@ -1,1 +1,2 @@\n x\n+y\n`, `diff --git a/src/b.ts b/src/b.ts\n@@ -1,1 +1,2 @@\n x\n+z\n`].join("");
+  for (const [file, open] of [["src/b.ts", "src/b.ts"], ["src/gone.ts", "src/a.ts"], [undefined, "src/a.ts"]]) {
+    const p = await pane({ props: { bare: true, folder: "/repo", file }, exec: repoExec({ ghDiff: two }) });
+    p.view.init({}, p.cx);
+    await p.settle();
+    expect(p.view.open).toBe(open);
+  }
 });

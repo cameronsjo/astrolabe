@@ -4,6 +4,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { inlineTokens } from "./astrolabe-tokens-inline.ts";
+import { loadMarks } from "./astrolabe-doc-marks-load.ts";
 
 type El = { kind: string; key: string | null; calls: [string, any[]][]; kids: any[] };
 
@@ -35,26 +36,29 @@ function trail(root: any, id: string): El[] | null {
   return null;
 }
 
-async function pane(tabs: string[], active: number, layout: string) {
+async function pane(tabs: string[], active: number, layout: string, working: any[] = [], live = false) {
   const mods = new URL("../../defaults/mods/astrolabe-doc/", import.meta.url);
   const source = inlineTokens(await readFile(new URL("main.js", mods), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
-  const revealed: number[] = [];
+  const revealed: number[] = [], hints: string[] = [];
   const env = {
     View: class {}, div: () => el("div"), svg: () => el("svg"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"),
     Popover: { new: (id: string) => el("Popover", id) }, Editor: { new: () => el("Editor") }, EditorState: {},
     TextView: { markdown: (id: string) => el("TextView", id) }, Input: { new: () => el("Input") },
-    InputState: { new: () => ({ on() {} }) }, ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => { revealed.push(i); } }) },
-    props: () => ({}), home: () => "/h", agents: () => [], terminals: () => [], theme: () => ({}), settings: () => ({}), checking: () => true, run() {},
+    InputState: { new: () => ({ on() {}, set_placeholder(text: string) { hints.push(text); } }) }, ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => { revealed.push(i); } }) },
+    props: () => ({}), home: () => "/h", agents: () => working, spaces: () => [], terminals: () => [], theme: () => ({}), settings: () => ({}), checking: () => !live, run() {},
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     ...(await import(new URL("doc.js", mods).href)), ...(await import(new URL("epub.js", mods).href)),
-    ...(await import(new URL("look.js", mods).href)), shared: () => null, setShared() {},
+    ...(await import(new URL("look.js", mods).href)), ...(await import(new URL("phrases.js", mods).href)), ...(await import(new URL("fold.js", mods).href)), ...(await import(new URL("picks.js", mods).href)), shared: () => null, setShared() {},
+    OtherTabs: (await loadMarks({ div: () => el("div") })).OtherTabs,
   };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
   const view = new Doc();
-  view.init({}, { spawn() {}, notify() {}, timer: { every() {} } });
+  if (live) for (const name of ["load", "locate", "follow", "findJournal", "sizeKeys", "newMarks"]) view[name] = () => null;
+  let tick = (_cx: any) => {};
+  view.init({}, { spawn() {}, notify() {}, timer: { every(_ms: number, f: any) { tick = f; } } });
   Object.assign(view, { tabs, active, file: tabs[active], text: "# A", view: "# A", heads: [], props: [], picking: false, layout });
-  return { view, revealed, head: () => view.header({}) };
+  return { view, revealed, hints, tick: () => tick({ notify() {} }), head: () => view.header({}) };
 }
 
 const LONG = "/r/review_notes_3b7d20c4-8e15-4f6a-a2d9-6c01e5f8b394.md";
@@ -122,4 +126,65 @@ test("astrolabe-doc: the narrow outline menu scrolls inside its box, so the box 
   expect(has(path.at(-1)!, "overflow_y_scrollbar")).toBe(true);
   expect(path.at(-2)!.key).toBe("doc-outline-box");
   expect(has(path.at(-2)!, "overflow_y_scrollbar")).toBe(false);
+});
+
+// FORK(page-track)
+test("astrolabe-doc: the text runs along a line only on a theme with the look", async () => {
+  const { view } = await pane(["/r/a.md"], 0, "wide");
+  const plain = { foreground: "#fff", dim: "#888", chrome: "#000", solid: "#fff", border: "#333" };
+  const skin = { ...plain, working: "#b8cad4", needs: "#e6c778", needs_fill: "#e6c778", needs_ink: "#000", hue1: "#d79aa3", hue2: "#b9a0e8", hue3: "#8fbf9b" };
+  const text = (t: any) => trail(view.reader(t), "doc-text")!.at(-1)!;
+  expect(text(plain).calls.some((c: any[]) => c[0] === "page_track")).toBe(false);
+  expect(has(text(skin), "page_track", "#d79aa3", "#fff", "#000", "Bodoni Moda", "#b8cad4", 13)).toBe(true);
+  // The line under folded text starts where the text does.
+  view.folded = { shown: 40, total: 200, level: 2 };
+  expect(has(trail(view.reader(plain), "doc-fold")!.at(-1)!, "pl", 48)).toBe(false);
+  expect(has(trail(view.reader(skin), "doc-fold")!.at(-1)!, "pl", 48)).toBe(true);
+  view.folded = null;
+  // Big headings scale the track's own titles, which no fixed size then replaces.
+  const chosen = view.look();
+  view.look = () => ({ ...chosen, head: "Big" });
+  const sizes = (t: any) => text(t).calls.filter(([name, args]) => name === "text_part" && args[1] === "size").map(([, args]) => args[0]);
+  expect(sizes(plain)).toEqual(["code", "heading1", "heading2", "heading3"]);
+  expect(sizes(skin)).toEqual(["code", "heading3"]);
+  expect(text(skin).calls.find(([name]) => name === "page_track")![1].at(-1)).toBeCloseTo(13 * 1.2);
+  view.look = () => chosen;
+  // One filled row for the comment, and the plain box elsewhere.
+  expect(trail(view.foot(plain), "doc-foot")!.at(-1)!.kind).toBe("h_flex");
+  expect(trail(view.foot(skin), "doc-foot")!.at(-1)!.kind).toBe("v_flex");
+  expect(trail(view.foot(skin), "doc-send")).not.toBeNull();
+});
+
+test("astrolabe-doc: the comment box names its agent with the look, and lets the name go", async () => {
+  const working = [{ address: "t2", pane_name: "Retry", app: "claude", status: "working" }];
+  const { view, hints } = await pane(["/r/a.md"], 0, "wide", working);
+  view.agent = "t2";
+  const plain = { foreground: "#fff", chrome: "#000" };
+  const skin = { ...plain, working: "#b8cad4", needs: "#1", needs_fill: "#2", needs_ink: "#3", hue1: "#4", hue2: "#5", hue3: "#6" };
+  view.foot(plain); view.foot(skin); view.foot(skin); view.foot(plain); view.foot(skin);
+  working.length = 0;
+  view.foot(skin);
+  expect(hints).toEqual(["Comment to Retry", "Comment to the agent", "Comment to Retry", "Comment to the agent"]);
+});
+
+test("astrolabe-doc: a tab whose doc changed has a dot, but not the one on screen", async () => {
+  const tabs = ["/r/a.md", "/r/b.md", "/r/c.md"], wide = await pane(tabs, 0, "wide");
+  wide.view.others.changed = new Set(["/r/a.md", "/r/c.md"]);
+  expect([0, 1, 2].map((i) => Boolean(trail(wide.head(), `doc-tab-dot-${i}`)))).toEqual([false, false, true]);
+  // Narrow, the switcher says so before its menu is open.
+  const narrow = await pane(tabs, 0, "narrow");
+  expect(trail(narrow.view.tabSwitcher({}), "doc-tabs-dot")).toBeNull();
+  narrow.view.others.changed = new Set(["/r/c.md"]);
+  expect(trail(narrow.view.tabSwitcher({}), "doc-tabs-dot")).not.toBeNull();
+});
+
+test("astrolabe-doc: the timer and a newly shown doc have the other tabs looked at", async () => {
+  const { view, tick } = await pane(["/r/a.md", "/r/b.md", "/r/log.md", "/r/book.epub", "/r/x.pdf", "/r/item.md"], 0, "wide", [], true);
+  Object.assign(view, { journal: "/r/log.md", review: { holds: (f: string) => f === "/r/item.md" } });
+  const looks: string[][] = [];
+  view.others.look = (files: string[]) => { looks.push(files); };
+  tick(); expect(looks).toEqual([]);
+  tick(); expect(looks).toEqual([["/r/b.md"]]); // not the doc on screen, the journal, a book, a PDF or a review item
+  view.show("/r/b.md", { notify() {} }, "new");
+  expect(looks[1]).toEqual(["/r/a.md"]);
 });

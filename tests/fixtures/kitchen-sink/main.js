@@ -114,6 +114,8 @@ import {
   reviewAnswer, // FORK(review-items)
   askAnswerReady, // FORK(ask-answer)
   askAnswer, // FORK(ask-answer)
+  spendScan, // FORK(spend)
+  spendHistory, // FORK(spend)
   spaces,
   agents,
   panes,
@@ -327,6 +329,7 @@ export default class KitchenSink extends View {
     });
     this.editor.set_tab_size(2, false);
     this.editor.set_soft_wrap(true);
+    this.editor.mark_lines([[1, 1], [1, 0]], "#d79aa3");
     this.editor.set_selected_range({ start: 0, end: 0 });
     this.editor.selected_range();
     this.editor.replace("// ");
@@ -518,6 +521,8 @@ export default class KitchenSink extends View {
       await reviewAnswer("/fixture/review", "retry-plan", "closed", {}, { waiting: true }); // FORK(review-items)
       await askAnswerReady(); // FORK(ask-answer)
       await askAnswer("ask-1a2b3c4d", "reply", "main"); // FORK(ask-answer)
+      await spendScan([]); // FORK(spend)
+      await spendHistory({ range: "7d", by: "project" }); // FORK(spend)
       await readTextFile("/fixture/app/settings.json");
       await writeTextFile("/fixture/app/ks.txt", "ok", null);
       await knownAgents();
@@ -966,7 +971,12 @@ export default class KitchenSink extends View {
               .on_selection_change((_sel, cx) => cx.notify()),
           )
           // FORK(textview-colors): code in a mod's colors.
-          .child(TextView.markdown("ks-md-code", "```js\nconst a = 1;\n```").scrollable(false).code_color("keyword", "#334155"))
+          .child(TextView.markdown("ks-md-code", "```js\nconst a = 1;\n```").scrollable(false).code_color("keyword", "#334155")
+            .text_part("code", "size", 16).text_part("heading", "color", "#334155").text_part("heading2", "line", "#334155")) // FORK(textview-style)
+          // FORK(word-colors): one part of speech in a color.
+          .child(TextView.markdown("ks-md-words", "The fox jumps.").scrollable(false).word_color("noun", "#334155")
+            .mark_phrases("fox jumps", "#aa3333") // FORK(phrase-marks)
+            .page_track("#334155", "#ffffff", "#000000", "Geist")) // FORK(page-track)
           // FORK(textview-scroll): scroll to a source offset and hear the position.
           .child(
             TextView.markdown("ks-md-scroll", "# Top\n\nbody")

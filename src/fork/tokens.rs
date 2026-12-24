@@ -204,6 +204,8 @@ mod tests {
             ("astrolabe_session/view/tabs.rs", include_str!("astrolabe_session/view/tabs.rs")),
             ("astrolabe_session/view/timeline.rs", include_str!("astrolabe_session/view/timeline.rs")),
             ("astrolabe_session/view/tools.rs", include_str!("astrolabe_session/view/tools.rs")),
+            ("astrolabe_session/view/track.rs", include_str!("astrolabe_session/view/track.rs")),
+            ("look.rs", include_str!("look.rs")),
         ] {
             let lines: Vec<&str> = src.lines().collect();
             for (i, line) in lines.iter().enumerate() {

@@ -50,6 +50,55 @@ left="$(find "$T/bin" -name '.astrolabe-*.new.*' -o -name '.astrolabe-*.old.*' |
 if [ "$left" != 0 ]; then echo "FAIL: $left staging files left in the bin dir"; exit 1; fi
 if [ "$got" != "relay r2+ctl c2+hook h2" ]; then echo "FAIL: rollback gave a never-run trio"; exit 1; fi
 if [ "$pair2" != "relay r2+ctl c2+hook h2" ]; then echo "FAIL: a same-build reinstall replaced .prev"; exit 1; fi
+# A helper that is not installed keeps no older .prev beside the others' new ones.
+rm -f "$T/bin/astrolabe-hook"; mk r4 c4 h4; run install
+[ ! -e "$T/bin/astrolabe-hook.prev" ] || { echo "FAIL: an absent hook kept a stale .prev"; exit 1; }
+run install; mk r5 c5 h5; run install   # a whole .prev trio again
+# install.lock and the hold. $T/seen is what the swap saw: a stub mv looks while it runs.
+fails() { # $1=what, then install.sh's arguments
+  local what="$1"; shift
+  if bash "$T/root/scripts/install.sh" "$@" >/dev/null 2>"$T/err"; then echo "FAIL: $what: install.sh $* passed"; exit 1; fi
+}
+state() { find "$T/bin" -type f -exec shasum {} + | sort; cat "$T/state/installed"; }
+locked() { ! perl -e 'use Fcntl ":flock"; open(my $f, ">>", $ARGV[0]) or exit 0; flock($f, LOCK_EX | LOCK_NB) or exit 1' "$T/state/install.lock"; }
+mk r6 c6 h6; rm -f "$T/state/install-hold"
+before="$(state)"
+exec 8>>"$T/state/install.lock"
+perl -e 'use Fcntl ":flock"; open(my $f, ">>&=", 8) or exit 2; flock($f, LOCK_EX | LOCK_NB) or exit 1' || { echo "FAIL: the test could not take install.lock"; exit 1; }
+for verb in install rollback; do
+  fails "install.lock held" "$verb"
+  grep -q "another install is running" "$T/err" || { echo "FAIL: $verb refused for another reason"; cat "$T/err"; exit 1; }
+  [ "$(state)" = "$before" ] && [ ! -e "$T/state/install-hold" ] || { echo "FAIL: $verb changed something without the lock"; exit 1; }
+done
+exec 8>&-
+cat > "$T/stubs/mv" <<EOF
+#!/bin/bash
+[ -f "$T/state/install-hold" ] && echo held >> "$T/seen"
+perl -e 'use Fcntl ":flock"; open(my \$f, ">>", \$ARGV[0]) or exit 0; flock(\$f, LOCK_EX | LOCK_NB) or exit 1' "$T/state/install.lock" || echo locked >> "$T/seen"
+if [ -e "$T/break" ]; then case "\$*" in *.new.*/astrolabe-ctl) exit 1 ;; esac; fi
+exec /bin/mv "\$@"
+EOF
+chmod +x "$T/stubs/mv"
+bins() { local b; for b in relay ctl hook; do shasum "$T/bin/astrolabe-$b"; done; }
+for verb in install rollback; do
+  # The second rename fails: the trio is put back, and a hold this run set goes again.
+  before="$(bins)"
+  : > "$T/break"; rm -f "$T/state/install-hold"
+  fails "a failed rename" "$verb"
+  [ "$(bins)" = "$before" ] || { echo "FAIL: $verb left a mixed trio"; exit 1; }
+  [ ! -e "$T/state/install-hold" ] || { echo "FAIL: a failed $verb left its new hold"; exit 1; }
+  echo x > "$T/state/install-hold"; fails "a failed rename under a hold" "$verb"
+  [ -e "$T/state/install-hold" ] || { echo "FAIL: a failed $verb dropped a hold it did not set"; exit 1; }
+  rm -f "$T/break" "$T/seen" "$T/state/install-hold"; run "$verb"
+  [ "$(sort "$T/seen" | tr '\n' ' ')" = "held held held locked locked locked " ] ||
+    { echo "FAIL: $verb swapped without the hold or the lock: $(cat "$T/seen")"; exit 1; }
+  if locked; then echo "FAIL: $verb left install.lock taken"; exit 1; fi
+done
+rm "$T/stubs/mv"
+# The relay the restart starts must not inherit the lock: this ctl leaves a child behind.
+printf '#!/bin/sh\n# ctl child\n[ "$1" = status ] && { sleep 5 >/dev/null 2>&1 & }\necho ok\n' > "$T/root/target/release/astrolabe-ctl"
+run install
+if locked; then echo "FAIL: a process the restart started holds install.lock"; exit 1; fi
 # The live-session guard, with a relay "running": only a running session, or a list the
 # script can't read, refuses. $T/ps is what the installed ctl's `ps` answers, $T/status its
 # `status`; no file is a call that fails.
@@ -96,13 +145,15 @@ approvals refuse "a count that is no whole number" "$(status '"pendingApprovals"
 approvals refuse "not a status" 'something else'
 approvals die "status fails" ''
 approvals allow "one waiting, forced" "$(status '"pendingApprovals":1,')" --force
-# Both commands ask, before they change a file or stop the relay.
+# Both commands ask, before they set the hold, change a file or stop the relay.
+rm -f "$T/state/install-hold"
 printf '{"ok":true,"data":{"sessions":[]}}\n' > "$T/ps"; status '"pendingApprovals":1,' > "$T/status"
 was="$(cat "$T/bin/"astrolabe-* "$T/state/installed" | cksum)"
 for cmd in install rollback; do
   if bash "$T/root/scripts/install.sh" "$cmd" >/dev/null 2>"$T/err"; then echo "FAIL: $cmd ran with an approval waiting"; exit 1; fi
   case "$(cat "$T/err")" in *"refusing; answer them"*) ;; *) echo "FAIL: $cmd failed for another reason: $(cat "$T/err")"; exit 1 ;; esac
   [ "$(cat "$T/bin/"astrolabe-* "$T/state/installed" | cksum)" = "$was" ] || { echo "FAIL: a refused $cmd changed the install"; exit 1; }
+  [ ! -e "$T/state/install-hold" ] || { echo "FAIL: a refused $cmd set the hold"; exit 1; }
 done
 # With no relay running nothing is asked, so astrolabe-ctl never starts one.
 printf '#!/bin/sh\nexit 1\n' > "$T/stubs/pgrep"

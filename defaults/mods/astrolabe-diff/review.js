@@ -34,7 +34,7 @@ export const NO_FETCH = ["-c", "protocol.allow=never",
   "-c", "credential.helper="];
 
 // The config keys configRefusal reads, for `git config --show-scope --get-regexp`.
-export const RISKY_CONFIG = "^(extensions\\.partialclone|remote\\..*\\.promisor|remote\\..*\\.vcs|protocol\\..*\\.allow)$";
+export const RISKY_CONFIG = "^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter)|remote\\..*\\.vcs|protocol\\..*\\.allow)$";
 // Why this repo's config is refused, or null. Input is `git config -z --show-scope --get-regexp`:
 // "<scope>\0<key>\n<value>\0" per entry (no "\n<value>" for a key with no value); a subsection
 // name may hold spaces. A partial-clone or remote-helper key refuses whatever its value: a
@@ -46,7 +46,7 @@ export function configRefusal(stdout) {
   for (let i = 0; i + 1 < parts.length; i += 2) {
     const scope = parts[i], entry = parts[i + 1], nl = entry.indexOf("\n");
     const key = (nl < 0 ? entry : entry.slice(0, nl)).toLowerCase(), value = nl < 0 ? "" : entry.slice(nl + 1).trim();
-    if (key === "extensions.partialclone" || /^remote\..*\.promisor$/.test(key)) return "This checkout is set up as a partial clone, which fetches missing files on demand. The pane doesn't read partial clones";
+    if (key === "extensions.partialclone" || /^remote\..*\.(promisor|partialclonefilter)$/.test(key)) return "This checkout is set up as a partial clone, which fetches missing files on demand. The pane doesn't read partial clones";
     if (/^remote\..*\.vcs$/.test(key)) return "This repo's git config names a remote helper (remote.<name>.vcs). The pane doesn't read it";
     if (/^protocol\..*\.allow$/.test(key) && scope !== "global" && scope !== "system" && value.toLowerCase() !== "never") return "This repo's own git config allows a network protocol (protocol.<name>.allow). The pane doesn't read it";
   }
@@ -362,7 +362,8 @@ export function rangeFor(mode, s) {
 export function parseLog(stdout) {
   return (stdout ?? "").split("\n").filter(Boolean).map((line) => {
     const [sha, parents, ...rest] = line.split("\0");
-    return { sha, parent: (parents ?? "").split(" ")[0] || null, subject: rest.join(" ") };
+    const from = (parents ?? "").split(" ").filter(Boolean);
+    return { sha, parent: from[0] ?? null, parents: from, subject: rest.join(" ") };
   }).filter((c) => /^[0-9a-f]{40}$/.test(c.sha));
 }
 

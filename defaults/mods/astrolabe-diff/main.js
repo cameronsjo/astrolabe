@@ -8,6 +8,8 @@ import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gp
 import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
 import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, ownerFolders, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blanks, untab, SETTLED } from "./review.js";
 import { TEXT, RADIUS, lift, brighten, sink, dimMore, quiet } from "./tokens.js";
+import { checkWords, diffLook, noteBox } from "./difflook.js";
+import { look, spaceHue } from "./parts.js";
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
 const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
@@ -76,6 +78,7 @@ export default class Diff extends View {
     this.input.on("submit", (_e, cx) => this.saveNote(cx));
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+    if (typeof props()?.file === "string") this.open = props().file; // the file to start on, from the repo's root
     this.load(cx);
     cx.timer.every(15000, (cx) => { if (window()?.active !== false && !this.loading && !this.busy) this.load(cx, false, { poll: true }); });
     // Merge's second click is good for five seconds; then the button reads Merge again.
@@ -371,6 +374,13 @@ export default class Diff extends View {
     this.reloadFiles(cx);
   }
 
+  // One commit, picked on the line of stops.
+  pickCommit(index, cx) {
+    if (!this.commits[index] || (this.mode === "commits" && this.commitIndex === index)) return;
+    this.mode = "commits"; this.commitIndex = index;
+    this.reloadFiles(cx);
+  }
+
   step(by, cx) {
     const next = this.commitIndex + by;
     if (next < 0 || next >= this.commits.length) return;
@@ -541,17 +551,24 @@ export default class Diff extends View {
     const add = row.kind === "+", del = row.kind === "-";
     return h_flex().id(`r${i}`).w_full().h(height).flex_none().gap(12).px(4)
       .when(add, (e) => e.bg(t.ansi2 + "22").text_color(t.ansi2))
-      .when(del, (e) => e.bg(t.ansi1 + "22").text_color(t.ansi1).line_through())
+      .when(del, (e) => e.bg(t.ansi1 + "22").text_color(t.ansi1).when(!look(t), (e) => e.line_through()))
       .when(row.number !== undefined, (e) => e.cursor_pointer().hover(lift(t)).active(sink))
-      .child(div().w(this.gutter(size)).flex_none().text_right().text_color(noted ? t.accent : t.dim).when(noted, (e) => e.font_medium()).child(row.number === undefined ? "" : String(row.number)))
+      .child(div().w(this.gutter(size)).flex_none().text_right().text_color(noted ? look(t) ? t.foreground : t.accent : t.dim).when(noted, (e) => e.font_medium()).child(row.number === undefined ? "" : String(row.number)))
       // No ellipsis: a cut-off tail would hide code. The row's box is sized to the widest line.
       .child(div().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().child(row.text));
   }
 
   noteCard(n, t, owner, block) {
     const where = n.side === "old" ? `removed line ${n.line}` : `line ${n.line}`;
+    if (look(t)) {
+      return noteBox(t, `note-${n.id}`, where, div().w_full().whitespace_normal().child(n.text), [
+        this.button(t, `drop-${n.id}`, "Remove", { onClick: (cx) => { this.notes = this.notes.filter((m) => m !== n); cx.notify(); } }),
+        n.sent ? div().text_color(t.dim).child(`Sent to ${agentName(owner)}`)
+          : this.button(t, `send-${n.id}`, owner ? `Send to ${agentName(owner)}` : "Send to the agent", { block, onClick: (cx) => this.send(noteMessage(n, this.pr), [n], cx) }),
+      ]);
+    }
     return div().id(`note-${n.id}`).flex_none().py(4).px(16).child(
-      v_flex().w_full().px(12).py(8).gap(8).rounded(RADIUS.card).border_1().border_color(t.input).bg(t.background).font_family(settings().ui_font ?? "Recursive").text_size(TEXT.body)
+      v_flex().w_full().px(12).py(8).gap(8).rounded(RADIUS.card).border_1().border_color(t.input).bg(t.background).font_family(settings().ui_font_family).text_size(TEXT.body)
         .child(h_flex().gap(8).min_w(0).child(div().flex_none().font_semibold().child(`Your note on ${where}`)).child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(n.text)))
         .child(h_flex().gap(16)
           .child(n.sent ? div().text_color(t.dim).child(`Sent to ${agentName(owner)}`)
@@ -564,12 +581,15 @@ export default class Diff extends View {
 
   editor(t) {
     const where = this.editing.side === "old" ? `removed line ${this.editing.line}` : `line ${this.editing.line}`;
+    const escape = (e, cx) => { if (e.key === "escape") { this.editing = null; this.handle.focus(); cx.stop_propagation(); cx.notify(); } };
+    const field = div().id("note-input").h(28).px(8).flex().items_center().rounded(RADIUS.control).border_1().border_color(this.typing ? look(t) ? t.ring : t.accent : t.input)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(TEXT.body).text_color(t.foreground));
+    if (look(t)) return noteBox(t, "note-editor", where, field, []).on_key_down(escape);
     return div().id("note-editor").flex_none().py(4).px(16).child(
-      v_flex().w_full().px(12).py(8).gap(8).rounded(RADIUS.card).border_1().border_color(t.accent).bg(t.background).font_family(settings().ui_font ?? "Recursive").text_size(TEXT.body)
-        .on_key_down((e, cx) => { if (e.key === "escape") { this.editing = null; this.handle.focus(); cx.stop_propagation(); cx.notify(); } })
+      v_flex().w_full().px(12).py(8).gap(8).rounded(RADIUS.card).border_1().border_color(t.accent).bg(t.background).font_family(settings().ui_font_family).text_size(TEXT.body)
+        .on_key_down(escape)
         .child(div().font_semibold().child(`Your note on ${where}`))
-        .child(div().id("note-input").h(28).px(8).flex().items_center().rounded(RADIUS.control).border_1().border_color(this.typing ? t.accent : t.input)
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(TEXT.body).text_color(t.foreground))));
+        .child(field));
   }
 
   button(t, id, label, { primary = false, block = null, onClick }) {
@@ -593,6 +613,37 @@ export default class Diff extends View {
     const spot = (n) => `${n.side}:${n.line}`, noted = new Set([...notes, ...(editing ? [editing] : [])].map(spot));
     const modeLabel = (m) => m.key === "whole" && !this.pr ? "Whole branch" : m.label;
     const commit = this.mode === "commits" ? this.commits?.[this.commitIndex] : null;
+    const code = div().flex_1().min_h(0).relative().pt(12).font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
+      .child(div().id("diff-x").size_full().overflow_x_scrollbar()
+        .child(div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + this.gutter(size) + 40)).h_full()
+          .child(v_virtual_list("diff-rows", this.rows.length, rowHeight(size), (i) => `${this.rowsGen}:${i}`,
+            (range) => this.rows.slice(range.start, range.end).map((row, k) => this.diffRow(row, t, size, range.start + k, row.number !== undefined && noted.has(`${row.side}:${row.number}`))))
+            .on_item_click((key, cx) => this.clickRow(key, cx)).size_full())))
+      .child(Scrollbar.vertical("diff-rows").viewport_from_layout().absolute().inset_0())
+      .when(!this.rows.length, (e) => e.child(div().absolute().inset_0().flex().font_family(settings().ui_font_family)
+        .child(quiet(div, t, this.loading || this.pending > 0 ? { id: "diff-loading", title: "Loading…" }
+          : this.message ? { id: "diff-message", title: this.message }
+          : this.files.length ? { id: "diff-pick", title: "Pick a file", hint: "Its changes show here." }
+          : { id: "diff-none", title: "No changes" }))));
+    const noteList = notes.length > 0 || editing ? v_flex().id("diff-notes").flex_none().max_h(NOTES_MAX_H).overflow_y_scroll().py(8).border_t(1).border_color(t.border)
+      .when(Boolean(editing), (e) => e.child(this.editor(t))).children(notes.map((n) => this.noteCard(n, t, owner, block))) : null;
+    const bar = h_flex().flex_none().flex_wrap().gap(12).px(16).py(12).items_center().border_t(1).border_color(t.border)
+      .child(div().flex_1().min_w(STATUS_MIN).truncate().text_size(TEXT.meta).text_color(t.muted).child(this.status ?? (this.cut.length ? `Not all shown: ${this.cut.join("; ")}` : this.rows.length ? this.message ?? (look(t) ? checkWords(this.pr) : "") : "")))
+      .child(this.button(t, "ask-fix", "Ask agent to fix", { block: fixOff, onClick: (cx) => this.send(fixMessage(batch, this.pr), batch, cx, unsent.length - batch.length) }))
+      .child(this.button(t, "open-github", "Open on GitHub", { block: githubUrl(this.pr?.url) ? null : "No PR for this branch", onClick: () => this.openOnGithub() }))
+      .child(this.button(t, "merge", this.armed && Date.now() < this.armed.until ? `Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)}?` : "Merge", { primary: true, block: mergeOff, onClick: (cx) => this.merge(cx) }));
+    const own = look(t);
+    if (own) {
+      return v_flex().id("astrolabe-diff").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).track_focus(this.handle)
+        .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
+        .child(diffLook(t, {
+          title: title(this.pr, this.branch), subtitle: subtitle(this.pr, this.branch, this.base, this.repo), hasPr: Boolean(this.pr), mode: this.mode, onMode: (m, cx) => this.setMode(m, cx),
+          commits: (this.commits ?? []).map((c) => ({ sha: c.sha, parents: c.parents, subject: visible(c.subject) })), capped: (this.commits?.length ?? 0) >= MAX_COMMITS, lastLook: this.lastLookKnown === false ? null : this.lastLook, picked: this.mode === "commits" ? this.commitIndex : null,
+          width: (this.width ?? 720) / (settings().zoom || 1), hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0], onCommit: (i, cx) => this.pickCommit(i, cx),
+          files: this.files, totals: `+${add} -${del}`, path: this.open, onFile: (path, cx) => this.pick(path, cx), mono: settings().font_family ?? "JetBrains Mono", show: visible, minCode: DIFF_MIN,
+          code, notes: noteList, bar,
+        }));
+    }
     return v_flex().id("astrolabe-diff").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
       .track_focus(this.handle)
       .child(h_flex().h(32).flex_none().px(16).gap(8).items_center().text_size(TEXT.meta).font_medium()
@@ -623,25 +674,9 @@ export default class Diff extends View {
           // truncates it, and its end (conftest.py, build.rs) decides what runs it.
           .when(Boolean(this.open), (e) => e.child(div().id("diff-path").flex_none().w_full().min_w(0).px(16).pt(12).text_size(TEXT.meta).text_color(t.muted)
             .font_family(settings().font_family ?? "JetBrains Mono").whitespace_normal().child(visible(this.open))))
-          .child(div().flex_1().min_h(0).relative().pt(12).font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
-            .child(div().id("diff-x").size_full().overflow_x_scrollbar()
-              .child(div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + this.gutter(size) + 40)).h_full()
-                .child(v_virtual_list("diff-rows", this.rows.length, rowHeight(size), (i) => `${this.rowsGen}:${i}`,
-                  (range) => this.rows.slice(range.start, range.end).map((row, k) => this.diffRow(row, t, size, range.start + k, row.number !== undefined && noted.has(`${row.side}:${row.number}`))))
-                  .on_item_click((key, cx) => this.clickRow(key, cx)).size_full())))
-            .child(Scrollbar.vertical("diff-rows").viewport_from_layout().absolute().inset_0())
-            .when(!this.rows.length, (e) => e.child(div().absolute().inset_0().flex().font_family(settings().ui_font ?? "Recursive")
-              .child(quiet(div, t, this.loading || this.pending > 0 ? { id: "diff-loading", title: "Loading…" }
-                : this.message ? { id: "diff-message", title: this.message }
-                : this.files.length ? { id: "diff-pick", title: "Pick a file", hint: "Its changes show here." }
-                : { id: "diff-none", title: "No changes" })))))
+          .child(code)
           // The file's notes and the editor sit under the diff: a row of the list can't hold a button.
-          .when(notes.length > 0 || Boolean(editing), (e) => e.child(v_flex().id("diff-notes").flex_none().max_h(NOTES_MAX_H).overflow_y_scroll().py(8).border_t(1).border_color(t.border)
-            .when(Boolean(editing), (e) => e.child(this.editor(t))).children(notes.map((n) => this.noteCard(n, t, owner, block)))))
-          .child(h_flex().flex_none().flex_wrap().gap(12).px(16).py(12).items_center().border_t(1).border_color(t.border)
-            .child(div().flex_1().min_w(STATUS_MIN).truncate().text_size(TEXT.meta).text_color(t.muted).child(this.status ?? (this.cut.length ? `Not all shown: ${this.cut.join("; ")}` : this.rows.length ? this.message ?? "" : "")))
-            .child(this.button(t, "ask-fix", "Ask agent to fix", { block: fixOff, onClick: (cx) => this.send(fixMessage(batch, this.pr), batch, cx, unsent.length - batch.length) }))
-            .child(this.button(t, "open-github", "Open on GitHub", { block: githubUrl(this.pr?.url) ? null : "No PR for this branch", onClick: () => this.openOnGithub() }))
-            .child(this.button(t, "merge", this.armed && Date.now() < this.armed.until ? `Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)}?` : "Merge", { primary: true, block: mergeOff, onClick: (cx) => this.merge(cx) })))));
+          .when(Boolean(noteList), (e) => e.child(noteList))
+          .child(bar)));
   }
 }

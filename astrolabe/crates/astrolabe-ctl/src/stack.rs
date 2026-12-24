@@ -10,16 +10,14 @@
 //! the installer does.
 
 use std::fmt;
-use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime};
+use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 use crate::install::{
-    self, Action, Actor, Bundle, BundledTrio, DeferReason, Installed, Installer, Mode, Outcome,
-    RelayState, Survey, Trio,
+    self, Action, Actor, Bundle, BundledTrio, DeferReason, Installer, Mode, Outcome, RelayState,
+    RunError, Survey, Trio,
 };
 
 /// The app updater's feed (`src/fork/update.rs` `MANIFEST_URL`; a test compares them).
@@ -88,6 +86,8 @@ pub struct AppProbe {
 pub struct RelayProbe {
     /// The bundle against the installed trio; `Err` is the installer's outcome for it.
     pub trio: Result<Survey, Outcome>,
+    /// The bundled trio's hashes, as far as they were read (also when `trio` is `Err`).
+    pub bundled: Trio,
     pub record_text: Result<String, String>,
     pub held: bool,
     pub state: RelayState,
@@ -293,17 +293,23 @@ pub fn parse_outdated(out: &CmdOut, name: &str) -> Result<Option<String>, String
     Ok(found)
 }
 
-/// The feed's `version`.
+/// The feed's `version`: `x.y.z`, with or without a `-suffix`. Anything else is an error, since
+/// [`newer`] reads a part that is not a number as 0, which would look up to date.
 pub fn parse_feed(out: &CmdOut) -> Result<String, String> {
     if !out.ok() {
         return Err(format!("feed unreachable: {}", out.text().trim()));
     }
     let v: serde_json::Value =
         serde_json::from_str(out.stdout.trim()).map_err(|e| format!("feed is not JSON: {e}"))?;
-    v.get("version")
+    let version = v
+        .get("version")
         .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .ok_or_else(|| "feed has no version".to_string())
+        .ok_or_else(|| "feed has no version".to_string())?;
+    let (core, suffix) = version.split_once('-').unwrap_or((version, "none"));
+    if install::Version::parse(core).is_none() || suffix.is_empty() {
+        return Err(format!("feed has an unreadable version {version:?}"));
+    }
+    Ok(version.to_string())
 }
 
 /// `ps -o etime=` (`[[dd-]hh:]mm:ss`) in seconds.
@@ -371,17 +377,6 @@ pub fn last_install_secs(record_text: &str) -> Option<u64> {
         .next_back()
 }
 
-/// The last record line's outcome word and its `reason=` text.
-pub fn last_outcome(record_text: &str) -> Option<(String, String)> {
-    let line = record_text.lines().rev().find(|l| !l.trim().is_empty())?;
-    let outcome = line.split_whitespace().nth(1)?.to_string();
-    let reason = line
-        .split_once(" reason=")
-        .map(|(_, r)| r.to_string())
-        .unwrap_or_default();
-    Some((outcome, reason))
-}
-
 fn app_row(p: &AppProbe) -> Row {
     const NAME: &str = "Astrolabe";
     let latest = parse_feed_result(&p.feed);
@@ -437,6 +432,9 @@ pub const UPGRADE_MODE: Mode = Mode {
     stop_idle: true,
 };
 
+/// Why a relay row whose trio [`install::describe`] calls a mix needs a step.
+const MIXED: &str = "an interrupted install or rollback left a mix of two relay releases";
+
 fn relay_row(p: &RelayProbe) -> Row {
     const NAME: &str = "relay";
     let record_text = match &p.record_text {
@@ -447,21 +445,21 @@ fn relay_row(p: &RelayProbe) -> Row {
                 .then("check ~/.local/state/astrolabe/installed");
         }
     };
-    let record = install::last_installed(record_text, &mut |_| {});
-    let last = last_outcome(record_text);
-    let refused = last
-        .as_ref()
-        .filter(|(o, _)| o == "refused")
-        .map(|(_, r)| r.clone());
+    // A recorded refusal counts only for the bundle it refused.
+    let refused = install::last_outcome(record_text)
+        .filter(|(outcome, _, trio)| {
+            outcome == "refused" && trio.iter().all(Option::is_some) && *trio == p.bundled
+        })
+        .map(|(_, why, _)| why);
     let survey = match &p.trio {
         Ok(s) => s,
         Err(Outcome::Refused(why)) => {
-            let reason = refused.unwrap_or_else(|| why.clone());
-            let state = if last.as_ref().is_some_and(|(o, _)| o == "refused") {
+            let state = if refused.is_some() {
                 State::InstallRefused
             } else {
                 State::Unknown
             };
+            let reason = refused.unwrap_or_else(|| why.clone());
             return row(NAME, "-", "-", state).because(reason).then(
                 "the relay inside Astrolabe.app failed its signature check; update Astrolabe.app",
             );
@@ -473,17 +471,15 @@ fn relay_row(p: &RelayProbe) -> Row {
         }
     };
     let any_installed = survey.files.iter().any(Option::is_some);
-    let installed_obj = any_installed.then(|| Installed {
-        files: survey.files.clone(),
-        record: record.clone(),
-    });
+    let (installed_obj, mixed) = install::describe(&survey.files, record_text, &mut |_| {}).unzip();
+    let mixed = mixed.unwrap_or(false);
+    let record = installed_obj.as_ref().and_then(|i| i.record.as_ref());
     let installed_ver = match &installed_obj {
         None => "-".to_string(),
         Some(inst) => match install::provenance(inst) {
             Err(_) => "dev".to_string(),
-            Ok(_) => record
-                .as_ref()
-                .map_or_else(|| "unrecorded".to_string(), record_label),
+            Ok(_) if mixed => "mixed".to_string(),
+            Ok(_) => record.map_or_else(|| "unrecorded".to_string(), record_label),
         },
     };
     let started_before_install = match (p.started_secs, last_install_secs(record_text)) {
@@ -496,6 +492,11 @@ fn relay_row(p: &RelayProbe) -> Row {
                 return row(NAME, "-", "-", State::Missing)
                     .because(why.clone())
                     .then("install Astrolabe.app; it carries the relay");
+            }
+            if mixed {
+                return row(NAME, &installed_ver, "-", State::InstallPending)
+                    .because(MIXED)
+                    .then("install an Astrolabe.app that carries the relay, then run astrolabe-ctl stack upgrade");
             }
             if started_before_install {
                 return row(NAME, &installed_ver, "-", State::InstallPending)
@@ -518,9 +519,15 @@ fn relay_row(p: &RelayProbe) -> Row {
     };
     let latest = bundled.version.to_string();
     if let Some(why) = refused {
+        // A refusal while staging is about a file in ~/.local/bin, not about the app.
+        let next = if why.contains("step=stage") {
+            "remove the .next file the reason names, then run astrolabe-ctl stack upgrade"
+        } else {
+            "the bundled relay was refused; update Astrolabe.app, then run astrolabe-ctl stack upgrade"
+        };
         return row(NAME, &installed_ver, &latest, State::InstallRefused)
             .because(why)
-            .then("the bundled relay was refused; update Astrolabe.app, then run astrolabe-ctl stack upgrade");
+            .then(next);
     }
     let r = |state| row(NAME, &installed_ver, &latest, state);
     match install::decide(
@@ -533,7 +540,8 @@ fn relay_row(p: &RelayProbe) -> Row {
     ) {
         Action::Unchanged => r(State::Current),
         Action::Install | Action::StopIdleThenInstall => {
-            r(State::InstallPending).then("run astrolabe-ctl stack upgrade")
+            let r = r(State::InstallPending).then("run astrolabe-ctl stack upgrade");
+            if mixed { r.because(MIXED) } else { r }
         }
         Action::Defer(DeferReason::LiveSessions(n)) => r(State::InstallPending)
             .because(format!("waits for {n} live session(s) or pending approval(s)"))
@@ -545,6 +553,9 @@ fn relay_row(p: &RelayProbe) -> Row {
                 .because(why.to_string())
                 .then("run astrolabe-ctl stack upgrade")
         }
+        Action::Defer(DeferReason::Held) if mixed => r(State::Held)
+            .because(MIXED)
+            .then("run astrolabe-ctl stack rollback again to finish it, or astrolabe-ctl stack upgrade --release-hold to install the app's relay"),
         Action::Defer(DeferReason::Held) => r(State::Held)
             .because("install-hold marker set")
             .then("run astrolabe-ctl stack upgrade --release-hold; for a dev build, astrolabe-ctl stack release-hold, then astrolabe-ctl stack install-relay --force-dev --stop-idle"),
@@ -836,59 +847,24 @@ impl Runner for System {
     fn run(&self, prog: &Path, args: &[&str], timeout: Duration) -> Result<CmdOut, String> {
         let path_var = std::env::join_paths(&self.search).map_err(|e| e.to_string())?;
         let shown = format!("{} {}", prog.display(), args.join(" "));
-        let mut child = Command::new(prog)
-            .args(args)
+        let mut cmd = Command::new(prog);
+        cmd.args(args)
             .env_clear()
             .env("PATH", path_var)
             .env("HOME", &self.home)
             .env("LC_ALL", "C")
             .env("HOMEBREW_NO_AUTO_UPDATE", "1")
-            .env("HOMEBREW_NO_ENV_HINTS", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()
-            .map_err(|e| format!("could not run {shown}: {e}"))?;
-        let mut so = child.stdout.take().ok_or("no stdout pipe")?;
-        let mut se = child.stderr.take().ok_or("no stderr pipe")?;
-        let out_t = std::thread::spawn(move || {
-            let mut b = Vec::new();
-            let _ = so.read_to_end(&mut b);
-            b
-        });
-        let err_t = std::thread::spawn(move || {
-            let mut b = Vec::new();
-            let _ = se.read_to_end(&mut b);
-            b
-        });
-        let deadline = Instant::now() + timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(s)) => break Some(s),
-                Ok(None) if Instant::now() >= deadline => {
-                    // The whole group, so a grandchild holding the pipes goes too.
-                    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-                        // SAFETY: kill has no memory preconditions; -pid names the group
-                        // process_group(0) made for this child.
-                        unsafe { libc::kill(-pid, libc::SIGKILL) };
-                    }
-                    let _ = child.wait();
-                    break None;
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Err(e) => return Err(format!("waiting for {shown} failed: {e}")),
-            }
-        };
-        let stdout = String::from_utf8_lossy(&out_t.join().unwrap_or_default()).into_owned();
-        let stderr = String::from_utf8_lossy(&err_t.join().unwrap_or_default()).into_owned();
-        match status {
-            None => Err(format!("{shown} timed out after {}s", timeout.as_secs())),
-            Some(s) => Ok(CmdOut {
-                code: s.code(),
-                stdout,
-                stderr,
+            .env("HOMEBREW_NO_ENV_HINTS", "1");
+        match install::run_bounded(&mut cmd, timeout) {
+            Ok((status, stdout, stderr)) => Ok(CmdOut {
+                code: status.code(),
+                stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&stderr).into_owned(),
             }),
+            Err(RunError::Failed(e)) => Err(format!("could not run {shown}: {e}")),
+            Err(RunError::TimedOut) => {
+                Err(format!("{shown} timed out after {}s", timeout.as_secs()))
+            }
         }
     }
 }
@@ -926,12 +902,18 @@ fn probe_app(ctx: &Ctx<'_>) -> AppProbe {
 
 fn probe_relay_row(ctx: &Ctx<'_>) -> RelayProbe {
     let paths = &ctx.installer.paths;
-    let mut ignored: Trio = Default::default();
-    let trio = install::survey_trio(&ctx.installer, &mut ignored);
+    let mut bundled: Trio = Default::default();
+    let trio = install::survey_trio(&ctx.installer, &mut bundled);
     let record_text = install::read_record_text(paths);
     let held = install::is_held(paths);
     let peek = install::peek_relay(paths);
     let started_secs = peek.pid.and_then(|pid| {
+        // Read before ps runs: a slow ps then makes the start look early (a restart shown as
+        // pending), never late (one hidden).
+        let now = (ctx.now)()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
         let out = ctx
             .runner
             .run(
@@ -941,14 +923,11 @@ fn probe_relay_row(ctx: &Ctx<'_>) -> RelayProbe {
             )
             .ok()?;
         let elapsed = parse_etime(&out.stdout).filter(|_| out.ok())?;
-        let now = (ctx.now)()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .ok()?
-            .as_secs();
         now.checked_sub(elapsed)
     });
     RelayProbe {
         trio,
+        bundled,
         record_text,
         held,
         state: peek.state,
@@ -1065,10 +1044,7 @@ fn relay_dry_run(ctx: &Ctx<'_>, r: &mut UpgradeReport, release_hold: bool) {
         Ok(t) => t,
         Err(e) => return r.fail(format!("relay: {e}")),
     };
-    let installed = survey.files.iter().any(Option::is_some).then(|| Installed {
-        files: survey.files.clone(),
-        record: install::last_installed(&record_text, &mut |_| {}),
-    });
+    let installed = install::describe(&survey.files, &record_text, &mut |_| {}).map(|(i, _)| i);
     let held = install::is_held(paths) && !release_hold;
     let peek = install::peek_relay(paths);
     let mut notes = Vec::new();
@@ -1083,11 +1059,22 @@ fn relay_dry_run(ctx: &Ctx<'_>, r: &mut UpgradeReport, release_hold: bool) {
     for note in notes {
         r.say(format!("relay: {note}"));
     }
+    if matches!(action, Action::StopIdleThenInstall) && !peek.can_stop {
+        return relay_needs(r, None, install::CANNOT_STOP_SAFELY);
+    }
+    if matches!(action, Action::Install | Action::StopIdleThenInstall)
+        && let Err(o) = install::preflight(&ctx.installer)
+    {
+        return r.fail(format!("relay: would be {}: {}", o.word(), o.reason()));
+    }
     match action {
         Action::Unchanged => r.say("relay: would leave it: installed trio is the bundled trio"),
-        Action::Install => r.say(format!("relay: would install the bundled relay {}", bundled.version)),
+        Action::Install => r.say(format!(
+            "relay: would install the bundled relay {}",
+            bundled.version
+        )),
         Action::StopIdleThenInstall => r.say(format!(
-            "relay: would stop the idle relay (only if it supports stop_if_idle) and install the bundled relay {}",
+            "relay: would stop the idle relay and install the bundled relay {}",
             bundled.version
         )),
         Action::Defer(DeferReason::LiveSessions(n)) => relay_needs(r, Some(n), ""),
@@ -1111,13 +1098,19 @@ pub fn upgrade(ctx: &Ctx<'_>, dry_run: bool, release_hold: bool) -> UpgradeRepor
             r.say("relay: no install-hold is set; nothing to release");
         }
         relay_dry_run(ctx, &mut r, release_hold);
-    } else if let Some(Outcome::Error(e)) = release_hold
+    } else if let Some(o) = release_hold
         .then(|| install::release_hold(&ctx.installer.paths, Actor::StackUpgrade))
         .filter(|o| o.exit_code() != 0)
     {
-        r.fail(format!(
-            "relay: release-hold failed: {e}; nothing installed"
-        ));
+        match o {
+            Outcome::Deferred(why) => {
+                r.need(format!("relay: the install-hold was not released: {why}"));
+            }
+            o => r.fail(format!(
+                "relay: release-hold failed: {}; nothing installed",
+                o.reason()
+            )),
+        }
     } else {
         if release_hold {
             r.say(if held {

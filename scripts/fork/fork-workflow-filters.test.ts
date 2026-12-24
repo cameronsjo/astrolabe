@@ -101,8 +101,10 @@ test("fork-mac-build.yml publish runs on sign passing, and releases no relay tar
 
 test("fork-mac-build.yml: the relay's license notices go into the app before it is signed", () => {
   const names = signStepNames();
+  const check = names.indexOf("Check the relay artifact");
   const notices = names.indexOf("Add the relay's license notices");
-  expect(notices).toBeGreaterThan(names.indexOf("Check the relay artifact"));
+  expect(check).toBeGreaterThanOrEqual(0); // indexOf gives -1 for a missing step
+  expect(notices).toBeGreaterThan(check);
   expect(names.indexOf("Sign")).toBeGreaterThan(notices);
   expect(signStep("Add the relay's license notices")).toContain(
     'install -m 0644 "$RUNNER_TEMP/relay-x/astrolabe/THIRD-PARTY-NOTICES" "$APP/Contents/Resources/astrolabe-THIRD-PARTY-NOTICES"',
@@ -289,11 +291,13 @@ test("fork-mac-build.yml: sign needs relay and requires Developer ID", () => {
 
 test("fork-mac-build.yml: the relay artifact is checked and placed before signing, and each helper verified after", () => {
   const names = signStepNames();
+  const unpack = names.indexOf("Unpack and check");
   const check = names.indexOf("Check the relay artifact");
   const sign = names.indexOf("Sign");
   const verify = names.indexOf("Check the helpers");
   const notarize = names.indexOf("Notarize and staple");
-  expect(check).toBeGreaterThan(names.indexOf("Unpack and check"));
+  expect(unpack).toBeGreaterThanOrEqual(0); // indexOf gives -1 for a missing step
+  expect(check).toBeGreaterThan(unpack);
   expect(sign).toBeGreaterThan(check);
   expect(verify).toBeGreaterThan(sign);
   expect(notarize).toBeGreaterThan(verify);

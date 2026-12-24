@@ -684,10 +684,12 @@ pub fn start_session(req: &StartSessionRequest) -> Result<StartedSession, String
         validate_start_request(req)?;
         // Off macOS the peer check refuses every start, so a started relay would only idle.
         #[cfg(target_os = "macos")]
-        super::astrolabe_autostart::ensure_running(&sock)?;
+        let installer_ran = std::cell::Cell::new(false);
+        #[cfg(target_os = "macos")]
+        super::astrolabe_autostart::ensure_running(&sock, &installer_ran)?;
         let restart = || {
             #[cfg(target_os = "macos")]
-            super::astrolabe_autostart::ensure_running(&sock)?;
+            super::astrolabe_autostart::ensure_running(&sock, &installer_ran)?;
             Ok(())
         };
         start_session_retrying(&sock, req, Some(&relay_exe()?), restart)

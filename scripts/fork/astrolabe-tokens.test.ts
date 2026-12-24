@@ -27,8 +27,7 @@ test("tokens: the set is the design's, and every copy is the same bytes", async 
   expect(MOTION).toEqual({ quick: 120, base: 180, slow: 240 });
   expect(RISE_PX).toBe(4);
   const canonical = await readFile(new URL("astrolabe-asks/tokens.js", mods), "utf8");
-  const astro = (await readdir(mods)).filter((d) => d.startsWith("astrolabe-"));
-  for (const m of astro) {
+  for (const m of await readdir(mods)) { // sheet-pane has one too, for its copy of parts.js
     const copy = await readFile(new URL(`${m}/tokens.js`, mods), "utf8").catch(() => null);
     if (copy !== null) expect(copy, `${m}/tokens.js`).toBe(canonical);
   }

@@ -696,6 +696,25 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         ),
     )?;
 
+    // FORK(mark-lines): a bar beside the lines a diff changed (src/fork_mark_lines.rs).
+    let mark_editor = runtime.clone();
+    globals.set(
+        "__editor_mark_lines",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle, ranges: String, color: String| -> JsResult<()> {
+                refuse_mutation_in_render(&ctx, "mark_lines(ranges, color)")?;
+                let ranges: Vec<(usize, usize)> = serde_json::from_str(&ranges)
+                    .map_err(|_| Exception::throw_type(&ctx, "mark_lines(ranges, color) takes [start, count] pairs of whole numbers"))?;
+                let color = crate::value::Bridged::Str(color)
+                    .as_color()
+                    .map_err(|error| Exception::throw_type(&ctx, &error.to_string()))?;
+                let editor = live_editor(&ctx, &mark_editor, handle)?;
+                scope::with_current(|_, cx| crate::fork_mark_lines::mark(&editor, &ranges, color, cx))
+                    .ok_or_else(|| needs_call(&ctx, "mark_lines()"))
+            },
+        ),
+    )?;
+
     let read_editor = runtime.clone();
     globals.set(
         "__editor_value",

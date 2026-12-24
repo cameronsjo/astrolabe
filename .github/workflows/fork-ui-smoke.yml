@@ -203,7 +203,7 @@ jobs:
           set -euo pipefail
           in=$RUNNER_TEMP/in
           work=$RUNNER_TEMP/shots
-          # Only NN-name.png files that really are PNGs, at most 40, each under 5 MB.
+          # Only NN-name.png files that really are PNGs, at most 99, each under 5 MB.
           mkdir -p "$work/pr-$PR"
           shopt -s nullglob
           files=()
@@ -214,7 +214,7 @@ jobs:
             [[ $(head -c 8 "$f" | od -An -tx1 | tr -d ' \n') == 89504e470d0a1a0a ]] || { echo "skipped $name: not a PNG"; continue; }
             (( $(stat -c %s "$f") < 5000000 )) || { echo "skipped $name: too big"; continue; }
             files+=("$name")
-            (( ${#files[@]} < 40 )) || break
+            (( ${#files[@]} < 99 )) || break
           done
           (( ${#files[@]} )) || { echo "no shots to post"; exit 0; }
 

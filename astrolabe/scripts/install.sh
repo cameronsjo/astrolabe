@@ -21,8 +21,9 @@
 # three are staged first, and if a rename fails the ones already moved are restored, so a mixed
 # trio is never left installed. Every install and rollback appends a line to
 # ~/.local/state/astrolabe/installed in astrolabe-ctl's format (actor=install.sh, a dev build)
-# and sets ~/.local/state/astrolabe/install-hold, so the app's installer never replaces a dev
-# build. To replace one: `astrolabe-ctl stack release-hold`, then
+# and sets ~/.local/state/astrolabe/install-hold before the swap, so the app's installer never
+# replaces a dev build. The swap, the hold and the record line happen under
+# ~/.local/state/astrolabe/install.lock, which astrolabe-ctl's installer takes too. To replace one: `astrolabe-ctl stack release-hold`, then
 # `astrolabe-ctl stack install-relay --force-dev --stop-idle`.
 set -euo pipefail
 
@@ -112,6 +113,36 @@ guard_pending_approvals() {
   die "refusing; answer them in Astrolabe or pass --force"
 }
 
+# Takes install.lock on fd 9, the flock astrolabe-ctl's installer takes, or refuses when it is
+# held. perl, because macOS has no flock command (shasum is perl too). The lock belongs to the
+# open file, so it outlives perl and ends with release_install_lock. That runs before the relay
+# is started: a relay that inherited fd 9 would hold the lock for as long as it runs.
+take_install_lock() {
+  local dir rc=0
+  dir="$(state_dir)"
+  (umask 077 && mkdir -p "$dir" && : >>"$dir/install.lock") || die "cannot create $dir/install.lock"
+  exec 9>>"$dir/install.lock"
+  perl -e 'use Fcntl ":flock"; open(my $f, ">>&=", 9) or exit 2; flock($f, LOCK_EX | LOCK_NB) or exit($!{EWOULDBLOCK} ? 1 : 2)' || rc=$?
+  case "$rc" in
+    0) ;;
+    1) die "another install is running (it holds $dir/install.lock); try again when it is done" ;;
+    *) die "could not lock $dir/install.lock (perl rc=$rc)" ;;
+  esac
+}
+release_install_lock() { exec 9>&-; }
+
+# Sets the hold marker, so the app's installer leaves the trio alone. NEW_HOLD is 1 when there
+# was none before, and drop_new_hold then takes it away again when nothing was installed.
+NEW_HOLD=0
+set_hold() {
+  local marker
+  marker="$(state_dir)/install-hold"
+  [ -e "$marker" ] || NEW_HOLD=1
+  (umask 077 && printf '%s %s actor=install.sh\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >"$marker") ||
+    die "cannot write $marker; nothing installed"
+}
+drop_new_hold() { if [ "$NEW_HOLD" = 1 ]; then rm -f "$(state_dir)/install-hold"; fi; }
+
 sha() { shasum -a 256 "$1" | cut -c1-64; }
 
 # The workspace version from Cargo.toml, or "unknown" when it is not x.y.z.
@@ -127,9 +158,9 @@ workspace_version() {
 }
 
 # Appends one line to the install record, in the format astrolabe-ctl's installer reads
-# (crates/astrolabe-ctl/src/install.rs): actor=install.sh marks a dev build. Then sets the
-# hold marker, so the app's installer leaves this trio alone. The dev record does that too, so
-# replacing it takes `stack release-hold` and then `stack install-relay --force-dev --stop-idle`.
+# (crates/astrolabe-ctl/src/install.rs): actor=install.sh marks a dev build. The app leaves one
+# alone, as it does while the hold (set_hold) is there, so replacing it takes
+# `stack release-hold` and then `stack install-relay --force-dev --stop-idle`.
 #   record <installed|rollback> <version> <reason>
 record() {
   local outcome="$1" version="$2" reason="$3" dir rev line b
@@ -143,7 +174,6 @@ record() {
   line="$line app=- reason=$reason"
   (umask 077 && printf '%s\n' "$line" >>"$dir/installed")
   log "recorded: $line"
-  (umask 077 && printf '%s %s actor=install.sh\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$outcome" >"$dir/install-hold")
   log "set $dir/install-hold: the app will not replace this build; to replace it, run \`astrolabe-ctl stack release-hold\`, then \`astrolabe-ctl stack install-relay --force-dev --stop-idle\`"
 }
 
@@ -257,13 +287,15 @@ restart_relay() {
 
 # Replaces the trio together. $1 is the source directory and $2 a suffix on each source name
 # (empty for a build, .prev for a rollback). Each is staged beside its target first; each rename
-# is atomic, and if one fails the ones already moved are put back, so the trio never mixes.
+# is atomic, and if one fails the ones already moved are put back, so the trio never mixes. A
+# failure that leaves the old trio in place also drops the hold this run set.
 place_bins() {
-  local dir src_dir="$1" suffix="$2" b moved=() m
+  local dir src_dir="$1" suffix="$2" b moved=() m restored=1
   dir="$(bin_dir)"
   for b in "${BINS[@]}"; do
     if ! { cp "$src_dir/$b$suffix" "$dir/.$b.new.$$" && chmod 755 "$dir/.$b.new.$$"; }; then
       for m in "${BINS[@]}"; do rm -f "$dir/.$m.new.$$"; done
+      drop_new_hold
       die "staging $b failed"
     fi
   done
@@ -271,6 +303,7 @@ place_bins() {
     if [ -e "$dir/$b" ]; then
       cp -p "$dir/$b" "$dir/.$b.old.$$" || {
         for m in "${BINS[@]}"; do rm -f "$dir/.$m.new.$$" "$dir/.$m.old.$$"; done
+        drop_new_hold
         die "snapshotting $b failed"
       }
     fi
@@ -283,12 +316,14 @@ place_bins() {
     # ${moved[@]+…}: an empty array under set -u is an error on bash 3.2.
     for m in ${moved[@]+"${moved[@]}"}; do
       if [ -e "$dir/.$m.old.$$" ]; then
-        mv -f "$dir/.$m.old.$$" "$dir/$m" || log "restoring $m failed; restore it from $dir/.$m.old.$$"
+        mv -f "$dir/.$m.old.$$" "$dir/$m" || { restored=0; log "restoring $m failed; restore it from $dir/.$m.old.$$"; }
       else
-        rm -f "$dir/$m"
+        rm -f "$dir/$m" || restored=0
       fi
     done
     for m in "${BINS[@]}"; do rm -f "$dir/.$m.new.$$"; done
+    [ "$restored" = 1 ] || die "installing $b failed and the trio may be mixed; installs stay held"
+    drop_new_hold
     die "installing $b failed; the trio was put back"
   done
   for b in "${BINS[@]}"; do rm -f "$dir/.$b.old.$$"; log "installed $dir/$b"; done
@@ -296,7 +331,7 @@ place_bins() {
 
 do_install() {
   local force="$1" agent root dir b changed=0 extra=""
-  require_tools cargo pgrep shasum
+  require_tools cargo pgrep shasum perl
   root="$(repo_root)"
   dir="$(bin_dir)"
   agent="$(launchd_mode "$2")"
@@ -313,6 +348,7 @@ do_install() {
     extra="launchd=1 plist=$(sha "$(plist_path)")"
   fi
 
+  take_install_lock
   for b in "${BINS[@]}"; do
     [ -x "$root/target/release/$b" ] || die "build produced no $root/target/release/$b"
     if [ ! -e "$dir/$b" ] || [ "$(sha "$dir/$b")" != "$(sha "$root/target/release/$b")" ]; then
@@ -320,24 +356,29 @@ do_install() {
     fi
   done
   # .prev is a trio: when any binary changes, back up all three, so rollback restores a trio that
-  # ran together. Re-installing the same build keeps the existing trio as the real previous version.
+  # ran together; one that is not installed has no previous version, so its old .prev goes.
+  # Re-installing the same build keeps the existing trio as the real previous version.
   if [ "$changed" -eq 0 ]; then
     log "build unchanged; keeping the existing .prev trio"
-  else
+  elif [ -e "$dir/astrolabe-relay" ] || [ -e "$dir/astrolabe-ctl" ] || [ -e "$dir/astrolabe-hook" ]; then
     for b in "${BINS[@]}"; do
       if [ -e "$dir/$b" ]; then
         cp -p "$dir/$b" "$dir/$b.prev"
+      else
+        rm -f "$dir/$b.prev"
       fi
     done
   fi
+  set_hold installed
   place_bins "$root/target/release" ""
   record installed "$(workspace_version)" "dev install${extra:+ $extra}"
+  release_install_lock
   restart_relay "$agent"
 }
 
 do_rollback() {
   local force="$1" agent dir b
-  require_tools pgrep shasum
+  require_tools pgrep shasum perl
   dir="$(bin_dir)"
   agent="$(launchd_mode "$2")"
   for b in "${BINS[@]}"; do
@@ -349,8 +390,11 @@ do_rollback() {
   if [ "$agent" = 1 ] && [ -f "$(plist_path)" ]; then
     render_plist "$(repo_root)" "$(plist_path)"
   fi
+  take_install_lock
+  set_hold rollback
   place_bins "$dir" .prev
   record rollback unknown "install.sh rollback"
+  release_install_lock
   restart_relay "$agent"
 }
 

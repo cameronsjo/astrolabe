@@ -20815,7 +20815,8 @@ declare module "gpui-base" {
      * `offset`, a UTF-16 offset into the Markdown source like
      * `selection.range`, is on screen once its text has parsed. `"nearest"`
      * (the default) scrolls the least that shows its line; `"top"` and
-     * `"center"` put the block holding it at the top or the middle. Runs once
+     * `"center"` put the block holding it at the top or the middle; `"hold"`,
+     * passed with a changed text, puts it where the top block was. Runs once
      * per distinct `(offset, align, request)`: chaining the same call on
      * later renders leaves the position alone, so pass a new `request` number
      * to repeat a jump. An offset past the end of the text waits and runs
@@ -20823,7 +20824,7 @@ declare module "gpui-base" {
      * the call does nothing and waits, running if the view becomes
      * scrollable. Markdown only.
      */
-    scroll_to_offset(offset: number, align?: "nearest" | "top" | "center", request?: number): this;
+    scroll_to_offset(offset: number, align?: "nearest" | "top" | "center" | "hold", request?: number): this;
     /**
      * FORK(textview-colors): highlights the fenced code blocks and gives the
      * parts called `name` this color. Chain once per name; a name left out
@@ -20834,6 +20835,46 @@ declare module "gpui-base" {
       name: "comment" | "string" | "number" | "keyword" | "boolean" | "constant" | "function" | "type" | "operator" | "variable" | "punctuation",
       color: Color,
     ): this;
+    /**
+     * FORK(word-colors): gives the words of one part of speech this color in
+     * the running text. Chain once per kind. Headings, a table's header row,
+     * code, links and `<mark>`ed text keep their own color. English only. A
+     * paragraph is drawn plain until its words are known, a moment later.
+     */
+    word_color(kind: "noun" | "verb" | "adjective" | "adverb" | "conjunction", color: Color): this;
+    /**
+     * FORK(phrase-marks): draws a wavy line in `color` under each of `phrases`,
+     * one a line, in the running text: whole words, in any case. Headings, a
+     * table's header row, code, links and `<mark>`ed text get none, nor does a
+     * phrase partly in one, or a paragraph over 16 KB.
+     */
+    mark_phrases(phrases: string, color: Color): this;
+    /**
+     * FORK(textview-style): sets one property of one part of the text. The body
+     * takes its size, font and line height from the element around the view, and
+     * headings, lists and tables follow it. Sizes are pixels from 6 to 96;
+     * fenced code stays at the theme's mono size unless given one here. The
+     * paragraph gap is in rems (0.75 unless set).
+     */
+    text_part(part: "code" | "heading1" | "heading2" | "heading3" | "heading4" | "heading5" | "heading6", property: "size", value: number): this;
+    text_part(part: "paragraph", property: "gap", value: number): this;
+    /** The color of every heading, or of a list's bullets and numbers. */
+    text_part(part: "heading" | "list", property: "color", value: Color): this;
+    /** A line in this color under the headings of one level. */
+    text_part(part: "heading1" | "heading2" | "heading3" | "heading4" | "heading5" | "heading6", property: "line", value: Color): this;
+    /** A table with lines between its rows only; the one under the header row takes this color. */
+    text_part(part: "table", property: "lines", value: Color): this;
+    /** A quote's background, or the bar at its left. */
+    text_part(part: "quote", property: "fill" | "bar", value: Color): this;
+    /**
+     * FORK(page-track): lays a `scrollable(true)` document along a line in
+     * a gutter on its left: a ring in `ring` at each level 1 heading, a tick in
+     * `line` at each level 2 one. Level 1 headings draw in the font `face`,
+     * code sits on `ground`, and tables keep only thin rules between rows.
+     * `link` colors links and ticked boxes. Headings keep in step with a
+     * body text of `size` pixels, 13 when not given.
+     */
+    page_track(line: Color, ring: Color, ground: Color, face: string, link?: Color, size?: number): this;
     /**
      * FORK(textview-scroll): called with where a `scrollable(true)` view is
      * scrolled after its first layout and whenever that changes. Markdown
@@ -21669,6 +21710,13 @@ declare module "gpui-base" {
     blur(): void;
     /** Wraps long lines instead of scrolling sideways, keeping the text and selection. */
     set_soft_wrap(wrap: boolean): void;
+    /**
+     * FORK(mark-lines): a bar in `color` beside the numbers of changed lines.
+     * Each range is `[start, count]` as a diff's hunk header gives it, from
+     * line 1; a count of 0 marks where lines were taken away, after `start`.
+     * A second call replaces the marks. Not while rendering.
+     */
+    mark_lines(ranges: [start: number, count: number][], color: Color): void;
     /** Frees the state; it can't be read or drawn afterwards. Not a blur. */
     release(): boolean;
   }

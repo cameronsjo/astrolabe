@@ -358,15 +358,30 @@ export function mermaidBlocks(markdown) {
   return found;
 }
 // `drawn(source)` gives `{url}` (draw it), `{error}` (keep the text, say why) or nothing (keep).
-export function withDiagrams(markdown, drawn) {
-  const lines = markdown.split("\n"), swaps = [];
+function swapsIn(lines, drawn) {
+  const swaps = [];
   fences(lines, (start, end, source) => {
     const d = source.trim() ? drawn(source) : null;
     if (d?.url) swaps.push([start, end, [`![${DIAGRAM_ALT}](${d.url})`]]);
     else if (d?.error) swaps.push([start, end, [...lines.slice(start, end + 1), "", `*⚠ Diagram didn't draw: ${mdText(d.error)}. Showing the text.*`]]);
   });
-  for (const [start, end, put] of swaps.reverse()) lines.splice(start, end - start + 1, ...put);
+  return swaps;
+}
+export function withDiagrams(markdown, drawn) {
+  const lines = markdown.split("\n");
+  for (const [start, end, put] of swapsIn(lines, drawn).reverse()) lines.splice(start, end - start + 1, ...put);
   return lines.join("\n");
+}
+// The blocks withDiagrams changes, as { from, to, by, image }: offsets into `markdown`, how much
+// longer the text gets there, and whether a drawing took the block's place.
+export function diagramSwaps(markdown, drawn) {
+  const lines = markdown.split("\n"), starts = [];
+  let at = 0;
+  for (const line of lines) { starts.push(at); at += line.length + 1; }
+  return swapsIn(lines, drawn).map(([start, end, put]) => {
+    const from = starts[start], to = starts[end] + lines[end].length;
+    return { from, to, by: put.join("\n").length - (to - from), image: put.length === 1 };
+  });
 }
 // The drawn images back to their mermaid blocks: what Copy as markdown gives for a highlighted part.
 export function withoutDiagrams(markdown, sourceOf) {
@@ -410,4 +425,36 @@ export function widthLayout(width, prev) {
 export function splitFits(width, prev = true) {
   if (!Number.isFinite(width) || width <= 0) return prev;
   return width >= (prev ? WIDTH_CUTS.split - HYSTERESIS : WIDTH_CUTS.split + HYSTERESIS);
+}
+
+// Where the line at `offset` of `before` is in `after`, the same doc drawn again: the reader's place
+// when text came in or went above it. A line that is there twice, or changed, goes by the nearest
+// one that is there once in both.
+export function movedPlace(before, after, offset) {
+  if (before === after) return offset;
+  // The block must be the same to its end, and the line after it: text put in above often begins
+  // like it does (a heading of the same name, a table with the same columns).
+  const past = /\n[ \t\r]*\n\s*[^\n]*\n?/g;
+  past.lastIndex = offset;
+  const end = past.exec(before) ? past.lastIndex : before.length;
+  if (before.slice(0, end) === after.slice(0, end)) return offset;
+  // By pieces first: drawings make the text megabytes long, and a step has 500 ms.
+  const n = Math.min(before.length, after.length), from = (s, k, size) => s.slice(s.length - k - size, s.length - k);
+  let tail = 0;
+  for (const size of [65536, 4096, 256, 16, 1]) while (tail + size <= n && from(before, tail, size) === from(after, tail, size)) tail += size;
+  if (offset >= before.length - tail) return offset + after.length - before.length;
+  const a = before.split("\n"), b = after.split("\n"), starts = [];
+  let line = 0;
+  for (let at = 0, i = 0; i < b.length; i++) { starts.push(at); at += b[i].length + 1; }
+  for (let at = 0; line < a.length - 1 && at + a[line].length < offset; line++) at += a[line].length + 1;
+  const once = (list) => { const at = new Map(); list.forEach((x, i) => { if (x.length < 4000 && x.trim()) at.set(x, at.has(x) ? -1 : i); }); return at; };
+  const inA = once(a), inB = once(b);
+  for (let d = 0; d < a.length; d++) for (const i of d ? [line + d, line - d] : [line]) {
+    if (i < 0 || i >= a.length || inA.get(a[i]) !== i) continue;
+    const j = inB.get(a[i]) ?? -1;
+    if (j < 0) continue;
+    const to = Math.max(0, Math.min(j - (i - line), b.length - 1));
+    return starts[to] + b[to].length - b[to].trimStart().length; // a block starts after its indent
+  }
+  return Math.min(offset, after.length); // nothing of it is left
 }

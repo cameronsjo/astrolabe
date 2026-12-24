@@ -13,6 +13,7 @@ mod fork_desktop_notices; // FORK(desktop-notices): agents that need you, as sys
 mod fork_attention; // FORK(attention): the attention queue's part of the window
 mod fork_browser; // FORK(browser): the browser pane's part of the window
 mod fork_mods; // FORK(background-mods): fork mods with no block of their own
+mod fork_notify; // FORK(app-notify): system notifications posted from the CLI
 mod fork_pane_title; // FORK(mod-pane-title): manifest title fallback & per-copy setPaneTitle
 pub(crate) mod fork_session; // FORK(astrolabe-session): flipping a pane between terminal and native session view
 mod fork_spaces; // FORK(spaces): moving a tab to another space, merging spaces
@@ -469,6 +470,7 @@ pub fn follow_notification_clicks(cx: &mut App) {
     cx.on_system_notification_response(|response, cx| {
         cx.activate(true);
         if fork_desktop_notices::clicked(&response.tag, cx) { return; } // FORK(desktop-notices): an agent notice's click
+        if fork_notify::clicked(&response.tag, cx) { return; } // FORK(app-notify): a CLI notification's click shows its terminal
         if let Some(main) = cx.windows().into_iter().find_map(|w| w.downcast::<AppWindow>()) {
             let _ = main.update(cx, |this, window, cx| {
                 window.activate_window();
@@ -4367,6 +4369,7 @@ impl AppWindow {
                     return self.fail(error);
                 }
             }
+            "app.notify" | "app.withdraw_notification" => self.fork_notify(name, a, reply, window, cx), // FORK(app-notify)
             "app.test_notification" => cx.show_system_notification(crate::alert::test_notification()),
             "app.update_core" => {
                 if crate::update::disabled_by_env() {
@@ -4994,6 +4997,7 @@ impl AppWindow {
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_documents(false, window, cx);
         let ready = Self::update_label();
+        let ready = self.update_pill_label(ready); // FORK(update-line): the sidebar may say a build waits
         if ready != self.update_ready {
             self.update_ready = ready;
             cx.notify();
@@ -5003,6 +5007,7 @@ impl AppWindow {
         if status != self.update_status {
             reconcile_core_update_error(&mut self.core_update_error_dismissed, &crate::update::core());
             self.update_status = status;
+            fork_update_line::publish_state(); // FORK(update-line): the waiting and running builds, for the sidebar
             self.refresh_mods(cx);
         }
         if let Some(r) = &self.runtime {
@@ -6144,6 +6149,7 @@ impl AppWindow {
 
     fn render_update_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let app_version = crate::update::ready();
+        let app_version = self.update_pill_ready(app_version); // FORK(update-line): the sidebar may offer it
         let app_ready = app_version.is_some();
         let success = self.update_ready.is_none() && self.update_success;
         let success = self.update_pill_success(success); // FORK(update-line): the sidebar may say it

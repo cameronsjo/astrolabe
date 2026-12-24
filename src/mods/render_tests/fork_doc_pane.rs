@@ -87,6 +87,10 @@ fn the_doc_pane_rail_folds_away(cx: &mut TestAppContext) {
     assert!(open.contains("doc-rail") && open.contains("doc-outline"), "{open}");
     let shut = doc(cx, "t2", "this.railOpen = false;");
     assert!(shut.contains("doc-rail"), "{shut}");
+    // The row's zoom levels have an Outline of their own.
+    let levels = subtree(&shut, "doc-levels").join("\n");
+    assert!(levels.contains("\"Outline\""), "{levels}");
+    let shut = shut.replace(&levels, "");
     for gone in ["doc-outline", "\"Outline\"", "\"Links in\""] {
         assert!(!shut.contains(gone), "{gone}: {shut}");
     }
@@ -189,6 +193,73 @@ fn the_doc_pane_aa_menu_turns_code_colors_on_and_off(cx: &mut TestAppContext) {
     assert!(!edit.contains("doc-look-pop"), "{edit}");
 }
 
+/// The size row (CAM-3218): the text, its code and the source follow the size; the ends stop.
+#[gpui::test]
+fn the_doc_pane_text_size_follows_the_aa_menu(cx: &mut TestAppContext) {
+    let start = doc(cx, "t2", "");
+    assert!(subtree(&start, "doc-body")[0].contains("text_size[Number(13.0)]"), "{start}");
+    assert!(start.contains(":text_part[Str(\"code\"), Str(\"size\"), Number(13.0)]"), "code follows the app's zoom too: {start}");
+    assert!(subtree(&start, "doc-look-size").join("\n").contains("\"13\""), "{start}");
+    let big = doc(cx, "t2", "setShared('astrolabe.doc.look', { size: 22 });");
+    assert!(subtree(&big, "doc-body")[0].contains("text_size[Number(22.0)]"), "{big}");
+    assert!(big.contains(":text_part[Str(\"code\"), Str(\"size\"), Number(22.0)]"), "{big}");
+    let step = |tree: &str, id: &str| subtree(tree, id).join("\n").contains("cursor_pointer");
+    assert!(step(&start, "doc-look-smaller") && step(&start, "doc-look-bigger"), "{start}");
+    assert!(step(&big, "doc-look-smaller") && !step(&big, "doc-look-bigger"), "{big}");
+    let edit = doc(cx, "t2", "setShared('astrolabe.doc.look', { size: 18 }); this.setMode('Edit', cx);");
+    assert!(subtree(&edit, "doc-edit").join("\n").contains("text_size[Number(18.0)]"), "{edit}");
+}
+
+/// The styles (CAM-3517): a style reaches the text and its tile is the lit one; Customize shows
+/// what the style chose, and a change to it leaves no tile lit.
+#[gpui::test]
+fn the_doc_pane_styles_reach_the_text(cx: &mut TestAppContext) {
+    let start = doc(cx, "t2", "");
+    for tile in ["Standard", "Compact", "Book", "Strong"] {
+        assert!(start.contains(&format!("\"doc-look-style-{tile}\"")), "{start}");
+    }
+    assert!(!subtree(&start, "doc-body")[0].contains("font_family") && !start.contains("Str(\"heading"), "{start}");
+    let book = doc(cx, "t2", "setShared('astrolabe.doc.look', { size: 16, font: 'Serif', line: 'Loose', table: 'Lines' });");
+    let body = subtree(&book, "doc-body")[0];
+    for want in ["text_size[Number(16.0)]", "font_family[Str(\"Georgia\")]", "line_height[Str(\"185%\")]"] {
+        assert!(body.contains(want), "missing {want}: {body}");
+    }
+    assert!(book.contains(":text_part[Str(\"table\"), Str(\"lines\")"), "{book}");
+    assert!(!subtree(&book, "doc-look-customize").join("\n").contains("Changed"), "{book}");
+    assert!(subtree(&book, "doc-look-chat").join("\n").contains("\"✓\""), "chat follows until told not to: {book}");
+    let changed = "setShared('astrolabe.doc.look', { size: 16, font: 'Serif', line: 'Loose', table: 'Lines', quote: 'Filled' });";
+    let main = doc(cx, "t2", changed);
+    assert!(subtree(&main, "doc-look-customize").join("\n").contains("\"Changed ›\""), "{main}");
+    let page = doc(cx, "t2", &format!("this.lookPage = 'customize'; {changed}"));
+    let lit = |id: &str| subtree(&page, id)[0].contains("font_semibold");
+    assert!(lit("doc-look-font-Serif") && !lit("doc-look-font-Geist") && lit("doc-look-quote-Filled"), "{page}");
+    assert!(page.contains("doc-look-reset") && !page.contains("doc-look-styles"), "{page}");
+}
+
+/// Word colors start off, and only the picked kinds reach the text.
+#[gpui::test]
+fn the_doc_pane_aa_menu_colors_the_kinds_picked(cx: &mut TestAppContext) {
+    let off = doc(cx, "t2", "");
+    assert!(!off.contains(":word_color"), "{off}");
+    assert!(subtree(&off, "doc-look-word-page").join("\n").contains("\"Off ›\"") && !off.contains("doc-look-noun"), "{off}");
+    let on = doc(cx, "t2", "this.lookPage = 'words'; setShared('astrolabe.doc.look', { words: true, kinds: ['verb', 'noun'] });");
+    for want in [":word_color[Str(\"noun\")", ":word_color[Str(\"verb\")"] {
+        assert!(on.contains(want), "missing {want}: {on}");
+    }
+    assert!(!on.contains(":word_color[Str(\"adverb\")"), "{on}");
+    assert!(subtree(&on, "doc-look-noun").join("\n").contains("\"✓\"") && !subtree(&on, "doc-look-adverb").join("\n").contains("\"✓\""), "{on}");
+}
+
+/// Stock phrases start plain; the menu's row underlines them.
+#[gpui::test]
+fn the_doc_pane_aa_menu_underlines_stock_phrases(cx: &mut TestAppContext) {
+    let off = doc(cx, "t2", "");
+    assert!(off.contains("\"Underline stock phrases\"") && !off.contains(":mark_phrases"), "{off}");
+    let on = doc(cx, "t2", "setShared('astrolabe.doc.look', { stock: true });");
+    assert!(on.contains(":mark_phrases[Str(\"") && !on.contains(":word_color"), "{on}");
+    assert!(subtree(&on, "doc-look-stock").join("\n").contains("\"✓\""), "{on}");
+}
+
 /// Narrow (CAM-3211): the rail folds into the outline menu, the tabs into one switcher, the view
 /// into a menu and the rest under ⋯; the comment box is one row with ↑, and Approve plan gets a
 /// line of its own.
@@ -265,6 +336,24 @@ fn the_doc_pane_caps_the_text_column_when_wide(cx: &mut TestAppContext) {
 
 /// A pane opened on a review item. The host stand-ins read nothing, so the setup drops the read
 /// `init` began (`reads`) and gives the item its state and hash.
+/// A doc an agent changed since it was last read: a strip counts the changes, and Show changes lists
+/// the old text over the new. Edit shows neither.
+#[gpui::test]
+fn the_doc_pane_shows_what_changed_since_it_was_read(cx: &mut TestAppContext) {
+    let setup = "this.marks = this.newMarks(this.file); this.marks.read = { text: this.text.replace('logout', 'login') }; this.marks.compare(this.text, this.plain);";
+    let read = doc(cx, "t2", setup);
+    for want in ["\"doc-marks\"", "\"1 change\"", "\"since you last read\"", "doc-marks-next", "\"Show changes\"", "\"Mark read\"", "doc-text"] {
+        assert!(read.contains(want), "missing {want}: {read}");
+    }
+    let list = doc(cx, "t2", &format!("{setup} this.marks.showing = true;"));
+    for want in ["doc-changes", "\"Show doc\"", "\"2. Cover the login path.\"", "\"2. Cover the logout path.\""] {
+        assert!(list.contains(want), "missing {want}: {list}");
+    }
+    assert!(!list.contains("doc-text") && !list.contains("doc-marks-next"), "{list}");
+    let unread = doc(cx, "t2", "this.marks = this.newMarks(this.file);");
+    assert!(!unread.contains("\"doc-marks\""), "{unread}");
+}
+
 fn review(cx: &mut TestAppContext, extra: &str) -> String {
     let props = json!({ "file": "/fixture/Work/plans/auth-fix.md", "untrusted": true, "review_dir": "/fixture/r", "review_id": "plan-1", "agent": "t2" });
     doc_with(cx, props, "t2", &format!("this.reads++; this.review.state = 'open'; this.review.sha = 'abc'; {extra}"))

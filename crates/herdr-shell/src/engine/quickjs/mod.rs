@@ -7570,6 +7570,7 @@ globalThis.__gpui = (() => {
           focus: () => __editor_focus(handle),
           blur: () => __editor_blur(handle),
           set_soft_wrap: (wrap) => __editor_set_soft_wrap(handle, Boolean(wrap)),
+          mark_lines: (ranges, color) => __editor_mark_lines(handle, JSON.stringify(ranges), String(color)), // FORK(mark-lines)
           release: () => __editor_release(handle),
         };
       },
@@ -7747,6 +7748,10 @@ impl ShellRuntime {
                 "highlight_range",
                 "scroll_to_offset", // FORK(textview-scroll)
                 "code_color", // FORK(textview-colors)
+                "word_color", // FORK(word-colors)
+                "mark_phrases", // FORK(phrase-marks)
+                "text_part", // FORK(textview-style)
+                "page_track", // FORK(page-track)
                 "scrollable",
                 "raw_html",
                 "selected",
@@ -8807,6 +8812,10 @@ impl ShellRuntime {
             | "highlight_range"
             | "scroll_to_offset" // FORK(textview-scroll)
             | "code_color" // FORK(textview-colors)
+            | "word_color" // FORK(word-colors)
+            | "mark_phrases" // FORK(phrase-marks)
+            | "text_part" // FORK(textview-style)
+            | "page_track" // FORK(page-track)
             | "scrollable"
             | "raw_html"
             | "selected"
@@ -8871,6 +8880,10 @@ impl ShellRuntime {
                     "highlight_range" => "highlight_range",
                     "scroll_to_offset" => "scroll_to_offset", // FORK(textview-scroll)
                     "code_color" => "code_color", // FORK(textview-colors)
+                    "word_color" => "word_color", // FORK(word-colors)
+                    "mark_phrases" => "mark_phrases", // FORK(phrase-marks)
+                    "text_part" => "text_part", // FORK(textview-style)
+                    "page_track" => "page_track", // FORK(page-track)
                     "scrollable" => "scrollable",
                     "raw_html" => "raw_html",
                     "selected" => "selected",

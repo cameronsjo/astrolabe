@@ -33,7 +33,10 @@ latest=$(curl -fsSL --max-time 30 "$registry/-/package/defuddle/dist-tags" | jq 
 # rejected value is printed with every character outside letters, digits and
 # . + - turned into ?, so it cannot form a `::` or `##[` workflow command in
 # the Actions log.
-semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+# A prerelease identifier: a number without a leading zero, or anything with a
+# letter or hyphen in it. Build metadata may start with a zero.
+pre='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-'"$pre"'(\.'"$pre"')*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
 if ! [[ ${#latest} -le 64 && $latest =~ $semver ]]; then
   shown=${latest:0:80}
   echo "defuddle-latest: npm's latest tag is not a version: '${shown//[^0-9A-Za-z.+-]/?}'" >&2
@@ -104,7 +107,7 @@ title="$title_prefix: $pinned → $latest"
 body="The vendored Defuddle (\`src/browser/defuddle/\`) is \`$pinned\`; npm's \`latest\` is \`$latest\`.
 
 - Changes: https://github.com/kepano/defuddle/releases
-- Refresh: review the release, add its pins to \`scripts/fork/vendor-defuddle\`, then run \`scripts/fork/vendor-defuddle $latest\` in a PR.
+- Refresh: review the release, add its pins to \`scripts/fork/vendor-defuddle\`, then run \`scripts/fork/vendor-defuddle $latest\` in a PR. Put \`Closes #<this issue>\` in that PR: nothing else closes this issue.
 
 Opened by \`fork-defuddle-latest.yml\`; it updates this issue while it stays open."
 

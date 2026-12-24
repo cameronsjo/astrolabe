@@ -169,6 +169,13 @@
       ]
     },
     {
+      "name": "Bodoni Moda font",
+      "source": "https://github.com/indestructible-type/Bodoni",
+      "files": [
+        "assets/fonts/OFL-BodoniModa.txt"
+      ]
+    },
+    {
       "name": "JetBrains Mono fonts",
       "source": "https://github.com/JetBrains/JetBrainsMono",
       "files": [
@@ -237,6 +244,20 @@
       "source": "https://www.npmjs.com/package/@xmldom/xmldom/v/0.9.12",
       "files": [
         "licenses/xmldom.txt"
+      ]
+    },
+    {
+      "name": "wink-nlp 2.4.0 (crates/herdr-shell/src/fork_words/wink.js)",
+      "source": "https://www.npmjs.com/package/wink-nlp/v/2.4.0",
+      "files": [
+        "licenses/wink-nlp.txt"
+      ]
+    },
+    {
+      "name": "wink-eng-lite-web-model 1.8.1 (crates/herdr-shell/src/fork_words/wink.js)",
+      "source": "https://www.npmjs.com/package/wink-eng-lite-web-model/v/1.8.1",
+      "files": [
+        "licenses/wink-eng-lite-web-model.txt"
       ]
     }
   ]

@@ -182,6 +182,9 @@ those files or the generated guide. The app rewrites them on start.
 - Settings > Alerts chooses In-app or System delivery for app and agent
   notifications (`notifications` in settings.json). Use
   `herdr-app do app.test_notification` to send a test system notification.
+- `herdr-app do app.notify --title <t> --body <b> [--tag <id>] [--terminal <id>]`
+  posts a system notification as Herdr; a click shows that terminal. An error that
+  starts with `notifications_` means nothing was posted. `app.withdraw_notification --tag <id>` removes it. <!-- FORK(app-notify) -->
 - `terminal_line_height` (default 1, 0.8..2) adjusts terminal rows;
   `terminal_cell_width` (default 1, 0.8..2) adjusts terminal columns;
   `terminal_scroll_speed` (default 1, 0.1..5) adjusts wheel and trackpad
@@ -303,6 +306,9 @@ set wins.
 with agent access stay live and draw fresh frames in background tabs. Hidden
 pages that cannot draw return an explicit error on screenshots and input instead
 of stale frames or blind events.
+A pane has no tabs: a link or script that opens a new window replaces the page
+in the pane, or is blocked. `agent-browser console` then has a `herdr:` warning.
+For a same-origin iframe use `agent-browser frame <selector>`, then `frame main`.
 
 ## Problems and safety
 
