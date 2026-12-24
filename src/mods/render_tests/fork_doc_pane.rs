@@ -310,6 +310,24 @@ fn the_doc_pane_caps_the_text_column_when_wide(cx: &mut TestAppContext) {
 
 /// A pane opened on a review item. The host stand-ins read nothing, so the setup drops the read
 /// `init` began (`reads`) and gives the item its state and hash.
+/// A doc an agent changed since it was last read: a strip counts the changes, and Show changes lists
+/// the old text over the new. Edit shows neither.
+#[gpui::test]
+fn the_doc_pane_shows_what_changed_since_it_was_read(cx: &mut TestAppContext) {
+    let setup = "this.marks = this.newMarks(this.file); this.marks.read = { text: this.text.replace('logout', 'login') }; this.marks.compare(this.text, this.plain);";
+    let read = doc(cx, "t2", setup);
+    for want in ["\"doc-marks\"", "\"1 change\"", "\"since you last read\"", "doc-marks-next", "\"Show changes\"", "\"Mark read\"", "doc-text"] {
+        assert!(read.contains(want), "missing {want}: {read}");
+    }
+    let list = doc(cx, "t2", &format!("{setup} this.marks.showing = true;"));
+    for want in ["doc-changes", "\"Show doc\"", "\"2. Cover the login path.\"", "\"2. Cover the logout path.\""] {
+        assert!(list.contains(want), "missing {want}: {list}");
+    }
+    assert!(!list.contains("doc-text") && !list.contains("doc-marks-next"), "{list}");
+    let unread = doc(cx, "t2", "this.marks = this.newMarks(this.file);");
+    assert!(!unread.contains("\"doc-marks\""), "{unread}");
+}
+
 fn review(cx: &mut TestAppContext, extra: &str) -> String {
     let props = json!({ "file": "/fixture/Work/plans/auth-fix.md", "untrusted": true, "review_dir": "/fixture/r", "review_id": "plan-1", "agent": "t2" });
     doc_with(cx, props, "t2", &format!("this.reads++; this.review.state = 'open'; this.review.sha = 'abc'; {extra}"))
