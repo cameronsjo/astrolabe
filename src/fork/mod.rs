@@ -42,5 +42,7 @@ pub mod spaces;
 pub mod terminal_perf; // FORK(terminal-perf): VT/renderer benchmark & fast paths
 pub mod test_pointer; // FORK(test-pointer)
 pub mod tokens;
+#[cfg(test)]
+mod ui_fonts; // FORK(ui-fonts)
 pub mod untrusted;
 pub mod update;

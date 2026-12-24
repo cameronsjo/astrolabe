@@ -1164,3 +1164,10 @@ Added 2026-12-23. `docs/fork/runbooks/` holds one short page per job that comes 
 - `astrolabe/scripts/install.sh` refuses to restart the relay only for a session that is running. It also refused for ended ones, which `ps` keeps listing and nothing in the app removes.
 - `scripts/fork/app-install` (`FORK(app-install)`, same date) installs any kept build, older ones included, after the feed's CI and attestation checks and the updater's signature and notarization checks. It hands the app to `scripts/browser-daily on --signed`, which checks its own copy before anything quits, swaps by rename, and never signs ad hoc. An older build needs `updates` set to `"off"`. `fork-mac-build.yml` keeps 100 builds, not 10, and `sync-paths` protects both scripts.
 
+
+## Real bold in the interface font (`FORK(ui-fonts)`)
+
+Added 2026-12-24 (Linear CAM-3516). Upstream bundles only the Regular face of Geist, the interface font. A bundled family wins over an installed one and the text system never makes a bold of its own, so every heading, medium label and bold word drew as Regular. The fork adds Medium, SemiBold, Bold, Italic, SemiBold Italic and Bold Italic (0.8 MB), the static files of `geist` 1.7.2 on npm, whose Regular is byte for byte the `Geist.ttf` already here. Same license file (`assets/fonts/OFL.txt`).
+
+- Seam: the marked lines in `BUNDLED_FONTS` (`src/settings.rs`). `src/fork/ui_fonts.rs` tests that each weight and slant gets its own face.
+- On a sync that updates `Geist.ttf`, take the other six from the same release. If upstream ships them itself, drop the fork's.
