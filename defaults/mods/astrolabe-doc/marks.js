@@ -43,6 +43,7 @@ export class OtherTabs {
   // the file asked longest ago goes first: on a slow machine every tab still gets its turn.
   look(files, cut, says, cx) {
     const run = ++this.runs, { on } = this.view;
+    for (const file of this.last.keys()) if (!this.view.tabs.includes(file)) { this.last.delete(file); this.asked.delete(file); this.changed.delete(file); }
     cx.spawn(async (cx) => {
       await cx.sleep(500); // the person's own save of the doc they just left is written down as read first
       const turn = (f) => this.asked.get(f) ?? 0;
@@ -57,7 +58,12 @@ export class OtherTabs {
           const docs = known ? parseDocs(await readTextFile(readDocsFile(appHome()))) : [], had = docs.find((d) => d.key === key), was = had?.text ?? had?.print;
           const last = this.last.get(file);
           if (last && last.was === was && last.text === text) is = last.is; // both as they were: no need to draw them again
-          else { is = typeof text === "string" && !text.includes("\0") && unread(docs, key, cut(text), says); this.last.set(file, { was, text, is }); }
+          else {
+            // Kept before the compare too: a doc too slow to draw is cut off once, not at every look.
+            this.last.set(file, { was, text, is: this.changed.has(file) });
+            is = typeof text === "string" && !text.includes("\0") && unread(docs, key, cut(text), says);
+            this.last.set(file, { was, text, is });
+          }
         } catch { continue; } // not reached: as it was
         if (is === this.changed.has(file)) continue;
         if (is) this.changed.add(file); else this.changed.delete(file);

@@ -260,8 +260,9 @@ test("the other tabs are compared with what was read of each", async () => {
   let drawn = 0;
   const cx: any = { notify() { drawn++; }, sleep: async () => {}, spawn: (f: any) => { tasks.push(f(cx)); } };
   const { OtherTabs } = await loadMarks({ div: el, appHome: () => "/app", readTextFile: async (p: string) => { read.push(p); if (!(p in files)) throw new Error("no answer"); return files[p]; } });
-  const others = new OtherTabs({ on: null, file: "/shown", tabs: ["/a", "/shown"] });
-  const look = async () => { others.look(["/a", "/b", "/c", "/new", "/gone", "/lost", "/f", "/g"], (s: string) => s, says, cx); while (tasks.length) await tasks.shift(); };
+  const names = ["/a", "/b", "/c", "/new", "/gone", "/lost", "/f", "/g"];
+  const others = new OtherTabs({ on: null, file: "/shown", tabs: [...names, "/shown"] });
+  const look = async () => { others.look(names, (s: string) => s, says, cx); while (tasks.length) await tasks.shift(); };
   await look();
   expect([[...others.changed], others.any(), read.includes("/new")]).toEqual([["/a", "/c", "/g"], true, false]); // f's change is one Read doesn't draw: the strip has nothing to say either
   await look();
@@ -276,6 +277,15 @@ test("the other tabs are compared with what was read of each", async () => {
   others.view.file = "/a";
   expect([others.has("/a"), others.any()]).toEqual([false, false]);
   expect(unread([], ":/a", "x", says)).toBe(false);
+  // A compare the app cuts off (it throws here) isn't tried again on the same text.
+  let tries = 0;
+  const dies = () => { tries++; throw new Error("cut off"); };
+  files["/b"] = "One. Slow.";
+  for (let i = 0; i < 2; i++) { others.look(["/b"], (s: string) => s, dies, cx); while (tasks.length) await tasks.shift(); }
+  expect([tries, others.changed.has("/b")]).toEqual([1, false]);
+  others.view.tabs = ["/a", "/b"]; others.view.file = "/shown"; await look(); // the first thing a look does is let closed tabs go
+  others.look([], (s: string) => s, says, cx); while (tasks.length) await tasks.shift();
+  expect([...others.last.keys()].sort()).toEqual(["/a", "/b"]);
   // On a slow machine a newer look takes over mid-way: it goes on with the tabs not yet asked.
   read.length = 0; others.asked.clear();
   const slow = [...["/b", "/c", "/f"]];
