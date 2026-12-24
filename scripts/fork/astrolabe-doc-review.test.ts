@@ -2,11 +2,13 @@
 // sends, when it may, and that notes are never lost or cut without a word.
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { loadMarks } from "./astrolabe-doc-marks-load.ts";
 import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const mods = new URL("../../defaults/mods/astrolabe-doc/", import.meta.url);
 const plan = await import(new URL("plan.js", mods).href);
 const versions = await import(new URL("versions.js", mods).href);
+const changed = await import(new URL("changed.js", mods).href);
 
 // Elements that keep their ids, text and clicks.
 function el(): any {
@@ -36,7 +38,7 @@ async function open({ state = "open", kind = "plan", terminals = LIVE, store = n
   const raw = await readFile(new URL("review.js", mods), "utf8");
   // Only what the file imports is in scope, as in the app: a missing import fails here too.
   const imported = new Set([...raw.matchAll(/^import \{([^}]*)\} from/gm)].flatMap((m) => m[1].split(",").map((n) => n.trim())));
-  const rules = Object.fromEntries(Object.entries({ ...plan, ...versions }).filter(([name]) => imported.has(name)));
+  const rules = Object.fromEntries(Object.entries({ ...plan, ...versions, ...changed, changeRows: (await loadMarks({ div: el })).changeRows }).filter(([name]) => imported.has(name)));
   const source = inlineTokens(raw).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
   const world: any = { rows: [{ folder: id, id, state, kind, raisedMs: Date.now() - 4 * 60000 }], more: false, sent: [], refuse: null, reads: 0, scans: [] };
   const box = { text: "" };
