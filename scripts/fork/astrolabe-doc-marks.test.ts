@@ -159,7 +159,7 @@ async function pane(disk: { text: string | null }, text: string, extra: any = {}
   const tasks: Promise<any>[] = [];
   const cx: any = { notify() {}, sleep: async () => {}, spawn: (f: any) => { tasks.push(f(cx)); } };
   const settle = async () => { while (tasks.length) await tasks.shift(); };
-  const view: any = { on: null, layout: "wide", folded: null, mode: "Read", jumps: [], shownMode() { return this.mode; }, jumpTo(o: number) { this.jumps.push(o); }, swaps: [], drawnFrom: (s: string) => ({ plain: s.replace(/^---\n[\s\S]*?---\n/, ""), props: /^---\n([\s\S]*?)---\n/.exec(s)?.slice(1) ?? [] }), ...extra };
+  const view: any = { look: () => ({ size: 13 }), on: null, layout: "wide", folded: null, mode: "Read", jumps: [], shownMode() { return this.mode; }, jumpTo(o: number) { this.jumps.push(o); }, swaps: [], drawnFrom: (s: string) => ({ plain: s.replace(/^---\n[\s\S]*?---\n/, ""), props: /^---\n([\s\S]*?)---\n/.exec(s)?.slice(1) ?? [] }), ...extra };
   const marks = view.marks = new Marks(view, "/d/a.md");
   const show = async (next: string) => { const d = view.drawnFrom(next); view.text = view.previewed = next; view.whole = view.plain = d.plain; view.props = d.props; marks.drew(cx); await settle(); };
   const press = async (id: string) => { find(marks.strip(T), id).click(null, cx); await settle(); };
@@ -244,22 +244,31 @@ test("front matter, a long doc and a store that can't be used still say somethin
 });
 
 test("the other tabs are compared with what was read of each", async () => {
-  const files: Record<string, string | null> = { "/app/astrolabe/docs-read.json": docsText([{ key: ":/a", text: "One." }, { key: ":/b", text: "One. Two." }, { key: ":/c", print: print("Three.") }, { key: ":/gone", text: "x" }, { key: ":/lost", text: "x" }]),
-    "/a": "One. More.", "/b": "One.\n  Two.\n", "/c": "Three", "/new": "Never opened.", "/gone": null };
+  const files: Record<string, string | null> = { "/app/astrolabe/docs-read.json": docsText([{ key: ":/a", text: "One." }, { key: ":/b", text: "One. Two." }, { key: ":/c", print: print("Three.") }, { key: ":/f", text: "---\ntags:\n  - draft\n---\nOne." }, { key: ":/g", text: "---\nstatus: draft\n---\nOne." }, { key: ":/gone", text: "x" }, { key: ":/lost", text: "x" }]),
+    "/a": "One. More.", "/b": "One. Two.  \n\n", "/c": "Three", "/new": "Never opened.", "/gone": null, "/f": "---\ntags:\n  - final\n---\nOne.", "/g": "---\nstatus: done\n---\nOne." };
+  const { forReading } = await import(new URL("../../defaults/mods/astrolabe-doc/doc.js", import.meta.url).href);
+  const says = (s: string) => { const r = forReading(s); return { plain: r.text, props: r.props }; };
   const read: string[] = [], tasks: Promise<any>[] = [];
   let drawn = 0;
-  const cx: any = { notify() { drawn++; }, spawn: (f: any) => { tasks.push(f(cx)); } };
+  const cx: any = { notify() { drawn++; }, sleep: async () => {}, spawn: (f: any) => { tasks.push(f(cx)); } };
   const { OtherTabs } = await loadMarks({ div: el, appHome: () => "/app", readTextFile: async (p: string) => { read.push(p); if (!(p in files)) throw new Error("no answer"); return files[p]; } });
   const others = new OtherTabs({ on: null, file: "/shown", tabs: ["/a", "/shown"] });
-  const look = async () => { others.look(["/a", "/b", "/c", "/new", "/gone", "/lost"], (s: string) => s, cx); while (tasks.length) await tasks.shift(); };
+  const look = async () => { others.look(["/a", "/b", "/c", "/new", "/gone", "/lost", "/f", "/g"], (s: string) => s, says, cx); while (tasks.length) await tasks.shift(); };
   await look();
-  expect([[...others.changed], others.any(), read.includes("/new")]).toEqual([["/a", "/c"], true, false]);
+  expect([[...others.changed], others.any(), read.includes("/new")]).toEqual([["/a", "/c", "/g"], true, false]); // f's change is one Read doesn't draw: the strip has nothing to say either
   await look();
-  expect(drawn).toBe(1); // nothing new, nothing drawn
-  delete files["/a"]; files["/c"] = "Three."; // one can't be reached: it stays as it was
+  expect(drawn).toBe(3); // nothing new, nothing drawn
+  delete files["/a"]; files["/c"] = "Three."; files["/g"] = null; // one can't be reached: it stays as it was
   await look();
   expect([...others.changed]).toEqual(["/a"]);
   others.view.file = "/a";
   expect([others.has("/a"), others.any()]).toEqual([false, false]);
-  expect(unread([], ":/a", "x")).toBe(false);
+  expect(unread([], ":/a", "x", says)).toBe(false);
+  // On a slow machine a newer look takes over mid-way: it goes on with the tabs not yet asked.
+  read.length = 0; others.asked.clear();
+  const slow = [...["/b", "/c", "/f"]];
+  others.look(slow, (s: string) => s, says, { ...cx, notify() {}, spawn: (f: any) => { tasks.push(f({ sleep: async () => {} })); } });
+  while (!read.includes("/b")) await Promise.resolve();
+  others.look(slow, (s: string) => s, says, cx); while (tasks.length) await tasks.shift();
+  expect(read.filter((p) => !p.startsWith("/app"))).toEqual(["/b", "/c", "/f", "/b"]);
 });

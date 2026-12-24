@@ -597,7 +597,11 @@ export default class Doc extends View {
     return { text: this.untrusted ? plain : withDiagrams(plain, drawn), props: read.props, source: read.text, plain, swaps: this.untrusted ? [] : diagramSwaps(plain, drawn) };
   }
 
-  lookAtOthers(cx) { this.others.look(this.tabs.filter((f) => f !== this.file && !isEpub(f) && !isPdf(f) && !this.review?.holds(f)), cutOff, cx); }
+  // Not the journal: its agent writes in it all the time, so its dot would never go out.
+  lookAtOthers(cx) {
+    const files = this.tabs.filter((f) => f !== this.file && f !== this.journal && !isEpub(f) && !isPdf(f) && !this.review?.holds(f));
+    this.others.look(files, cutOff, (text) => { const { text: plain, props } = forReading(withWikilinks(text)); return { plain, props }; }, cx);
+  }
   newMarks(file) { return new Marks(this, file); }
   // Whether a list of changes is drawn in place of the doc.
   listsChanges() { return this.review?.holds(this.file) ? Boolean(this.review.showing && this.review.diff?.changes) : Boolean(this.marks?.listing()); }

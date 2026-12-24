@@ -50,14 +50,16 @@ export function withDoc(docs, key, read) {
   return out;
 }
 
-// Whether `text` says something other than what was last read of doc `key`. Spacing doesn't count
-// where the text read is known, and a doc never opened has nothing unread.
-export function unread(docs, key, text) {
+// Whether the strip would show for `text`, the doc `key` now: its lines or its front matter as Read
+// draws them (`says(text)`, { plain, props }) are not those last read. A doc never opened has
+// nothing unread.
+export function unread(docs, key, text, says) {
   const had = docs.find((d) => d.key === key);
   if (!had) return false;
   if (had.text === undefined) return had.print !== print(text);
-  const said = (s) => s.replace(/\s+/g, " ").trim();
-  return had.text !== text && said(had.text) !== said(text);
+  if (had.text === text || text.length > DOC_CHARS) return had.text !== text;
+  const drawn = (s) => { const { plain, props } = says(s); return JSON.stringify([plain.split(/\r\n?|\n/).map((l) => l.trimEnd()).filter(Boolean), props]); };
+  return drawn(had.text) !== drawn(text);
 }
 
 // Words, code spans and the space between them. Joined, they are the line again.
