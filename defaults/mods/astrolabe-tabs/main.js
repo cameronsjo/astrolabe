@@ -2,7 +2,7 @@
 // sheet-tabs/main.js (CLONED_FROM in scripts/fork-mods.test.ts), cut to tabs (the group's agent
 // squares and its name) and extended with pane toggles at
 // the right, then the cost chip (CAM-2386). No +, close, done dot, spinner, panel buttons or Needs you button: those stay in upstream's sheet-tabs for the main layout.
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, Background, PathBuilder } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { spaces, panes, browsers, run, notify, openOverlay, theme, window, shared, setShared, layout, layoutOptions, settings, terminals } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
@@ -17,14 +17,26 @@ import { dash, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
 // "100% · $188" at 12.5 px (about 80 px).
 const CHIP_WIDTH = 160;
 
-// Less than the all-tabs button's narrowest width (4 px gap, 6 px padding each side, one digit,
-// 2 px gap, 12 px chevron: about 37 px). Counting this much of it back in when the button shows
+// Less than the all-tabs button's narrowest width (4 px gap, 8 px padding each side, "2 tabs",
+// 4 px gap, 12 px chevron: about 75 px). Counting this much of it back in when the button shows
 // leaves a band where either state is stable, so the button can't blink at the edge.
 const LIST_MARGIN = 32;
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 const TAB_HEIGHT = 35;
+
+// The fade over a clipped end of the tab row (CAM-2811), in the row's own color.
+const FADE_WIDTH = 56;
+// The all-tabs button's words.
+const tabCount = (n) => (n === 1 ? "1 tab" : `${n} tabs`);
+// Which ends of a scroll area hide content: a tab cut at the left or the right edge.
+function clippedEdges(offset, viewport, content) {
+  if (!(viewport > 0) || !(content > viewport + 1)) return { left: false, right: false };
+  return { left: offset > 1, right: offset + viewport < content - 1 };
+}
+// A color with its alpha set to zero: where the fade starts. Takes #rgb, #rrggbb or #rrggbbaa.
+const clear = (hex) => (/^#[0-9a-f]{3}$/i.test(hex) ? `#${[...hex.slice(1)].map((c) => c + c).join("")}` : hex.slice(0, 7)) + "00";
 
 // A tab Herdr named (unnamed, or after its program) follows its agent's live
 // title, as the agents list does; a name the person gave stays.
@@ -55,16 +67,19 @@ export default class Tabs extends View {
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     this.overflow = false;
+    // Which ends of the tab row hide a tab, from the last layout read (checkOverflow).
+    this.edges = { left: false, right: false };
     // Whether the last render drew the all-tabs button: what the measured layout holds.
     this.drawn = false;
     // A closed trailing tab can shrink the tabs with no element changing size, so no size handler
-    // fires. A task waits for render to see the tab count change, lets that frame lay out, and
-    // rechecks. It sleeps on a promise in between: no timer runs while nothing changes.
+    // fires; a scroll moves the tabs under the edges the same way. A task waits for render to see
+    // the tab count change (or for a scroll), lets that frame lay out, and rechecks. It sleeps on a
+    // promise in between: no timer runs while nothing changes.
     this.count = 0;
-    this.countChanged = null;
+    this.wake = null;
     cx.spawn(async (cx) => {
       for (;;) {
-        await new Promise((resolve) => { this.countChanged = resolve; });
+        await new Promise((resolve) => { this.wake = resolve; });
         // Recheck until the count holds still across a frame's wait.
         for (let seen = -1; seen !== this.count; ) {
           seen = this.count;
@@ -79,11 +94,15 @@ export default class Tabs extends View {
   // all-tabs button shows, the area is that much narrower: the tabs fit again only once they fit
   // without it, so the button doesn't flicker on and off at the edge. The allowance follows what
   // was laid out, not this.overflow, so several handlers reading one layout agree.
+  // The same read says which ends hide a tab, for the fades.
   checkOverflow(count, cx) {
-    const room = this.scroll.viewport_size().width + (this.drawn ? LIST_MARGIN : 0);
-    const overflow = count > 1 && this.scroll.content_size().width > room + 1;
-    if (overflow !== this.overflow) {
+    const view = this.scroll.viewport_size().width, content = this.scroll.content_size().width;
+    const room = view + (this.drawn ? LIST_MARGIN : 0);
+    const overflow = count > 1 && content > room + 1;
+    const edges = clippedEdges(this.scroll.offset().x, view, content);
+    if (overflow !== this.overflow || edges.left !== this.edges.left || edges.right !== this.edges.right) {
       this.overflow = overflow;
+      this.edges = edges;
       cx.notify();
     }
   }
@@ -193,6 +212,8 @@ export default class Tabs extends View {
       this.selected = selected;
       this.selectedIndex = active;
       if (active >= 0) this.scroll.scroll_to_item(active);
+      // The scroll lands after layout and may change no size: recheck the edges then.
+      this.wake?.();
     }
     const windows = w?.platform === "windows";
     const rowWidth = (this.rowWidth ?? Infinity) / settings().zoom;
@@ -208,7 +229,7 @@ export default class Tabs extends View {
     this.drawn = overflow;
     if (shown.length !== this.count) {
       this.count = shown.length;
-      this.countChanged?.();
+      this.wake?.();
     }
     // Chips the person switched off in the layout's options take no room. The all-tabs button isn't
     // taken from tabRoom: the active tab's width would then depend on the button, and the button on
@@ -234,6 +255,12 @@ export default class Tabs extends View {
     const onSheet = allPanes.filter(p => p.tab === selected);
     const sheetColor = (onSheet.find(p => p.zoomed) ?? (onSheet.length === 1 ? onSheet[0] : null))?.program_background ?? null;
     const sheetInk = sheetColor && inkOn(sheetColor);
+    // A clipped end of the row fades into the row's own color, so a cut glyph reads as "more this
+    // way". Drawn only while the tabs overflow, and only on an end that hides a tab.
+    const rowColor = t.chrome ?? t.background;
+    const rect = PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
+    const fade = side => div().id(`tab-fade-${side}`).absolute().top(0).h_full().w(FADE_WIDTH).when(side === "left", el => el.left(0)).when(side === "right", el => el.right(0))
+      .child(globalThis.window.paint_path(rect, Background.linear_gradient(side === "left" ? 270 : 90, clear(rowColor), rowColor)).absolute().top(0).left(0).size_full());
     const foot = side => svg(`mods/sheet-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
     const item = (c, i) => {
       const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
@@ -298,9 +325,11 @@ export default class Tabs extends View {
         this.rowWidth = width;
         cx.notify();
       })
-      .on_window_mouse_move(e => { if (e.pressed_button !== "left") this.pressed = null; })
-      .on_mouse_up("left", () => { this.pressed = null; })
-      .on_scroll_wheel(e => this.wheel(e))
+      // A drag on the scrollbar or a sideways swipe scrolls the tabs with no size change: the task
+      // rereads the edges after it.
+      .on_window_mouse_move(e => { if (e.pressed_button !== "left") this.pressed = null; else if (overflow) this.wake?.(); })
+      .on_mouse_up("left", () => { this.pressed = null; this.wake?.(); })
+      .on_scroll_wheel(e => { this.wheel(e); this.wake?.(); })
       .when(Boolean(sidebar?.hidden), el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .child(Button.new("restore-sidebar").size(28).flex_none().flex().items_center().justify_center().rounded(RADIUS.control).border(1).border_color("#00000000")
           .text_color(t.muted).hover(liftText(t)).active(sink).focus(s => s.bg(t.selected).border_color(t.ring)) /* CAM-2392: the keyboard ring is gold */
@@ -310,13 +339,17 @@ export default class Tabs extends View {
         .child(h_flex().id("tab-scroll").h_full().items_end().overflow_x_scroll().track_scroll(this.scroll)
           .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } this.checkOverflow(shown.length, cx); })
           .children(shown.map(item)))
+        .when(overflow && this.edges.left, el => el.child(fade("left")))
+        .when(overflow && this.edges.right, el => el.child(fade("right")))
         .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().top(6).left(0).right(0).h(9))))
       .when(overflow, el => el.child(h_flex().id("all-tabs-slot").h(TAB_HEIGHT).self_end().flex_none().items_center().pl(4)
-        .child(h_flex().id("all-tabs").h(28).px(8).gap(2).flex_none().items_center().rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.muted)
-          .hover(liftText(t)).active(sink)
-          .tooltip("Go to a tab").accessibility_label(`Go to a tab: ${shown.length} tabs`).on_mouse_down("left", stop)
+        // "13 tabs" on a quiet fill, as the cost chip, so it reads as a control (CAM-2811). The
+        // label is the tabs' size and color and sits on the same center line as theirs.
+        .child(h_flex().id("all-tabs").h(28).px(8).gap(4).flex_none().items_center().rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.muted)
+          .bg(t.hover).hover(s => s.bg(t.selected).text_color(t.foreground)).active(sink)
+          .tooltip("Go to a tab").accessibility_label(`Go to a tab: ${tabCount(shown.length)}`).on_mouse_down("left", stop)
           .on_click(() => openOverlay({ mod: "picker", kind: "popup", at: "top", offset: 40, width: 640, height: 0.8 }))
-          .child(div().child(String(shown.length))).child(svg("mods/workspace-chrome/chevron-down.svg").size(12)))))
+          .child(div().id("all-tabs-label").child(tabCount(shown.length))).child(svg("mods/workspace-chrome/chevron-down.svg").size(12)))))
       .child(div().flex_1())
       .child(h_flex().id("tab-toggles").h(TAB_HEIGHT).self_end().flex_none().items_center()
         .when(toggleIcons, el => el.children(toggles.map(toggleChip))))

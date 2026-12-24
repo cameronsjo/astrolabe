@@ -2789,16 +2789,17 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
 
 // The tab row's main.js and sidebar.js, imports replaced by stand-ins: every element records its id
 // and the handlers it is given, and run() records each call with the element whose handler made it.
-async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown>; scroll?: { viewport: number; content: number }; tabs?: any[] }) {
+async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown>; scroll?: { viewport: number; content: number; offset?: number }; tabs?: any[] }) {
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export default class (\w+)/m, "class $1").replace(/^export /gm, "");
-  const nodes: { id: string | null; handlers: [string, Function][] }[] = [];
+  const nodes: { id: string | null; handlers: [string, Function][]; texts: string[] }[] = [];
   const el = (): any => {
-    const node = { id: null as string | null, handlers: [] as [string, Function][] };
+    const node = { id: null as string | null, handlers: [] as [string, Function][], texts: [] as string[] };
     nodes.push(node);
     const p: any = new Proxy(() => {}, {
       get: (_t, k) => {
         if (k === "id") return (v: string) => ((node.id = v), p);
+        if (k === "child") return (v: unknown) => (typeof v === "string" && node.texts.push(v), p);
         if (k === "when") return (c: unknown, f: (e: any) => any) => (c ? f(p) : p);
         if (typeof k === "string" && k.startsWith("on_")) return (...a: any[]) => (node.handlers.push([k, a[a.length - 1]]), p);
         return () => p;
@@ -2809,6 +2810,7 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
   const calls: { from: string; command: string; args: any }[] = [];
   let from = "render";
   const notes: any[] = [];
+  const overlays: any[] = [];
   const herdr = {
     spaces: () => [{ id: "s1", active: true, folder: "/s", machine: null, tabs: scene.tabs ?? [{ id: "t1", name: "Work", active: true, status: "working" }, { id: "t2", name: "Other", active: false, status: "blocked" }] }],
     panes: () => scene.panes,
@@ -2819,7 +2821,7 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
       return null;
     },
     notify: (n: any) => notes.push(n),
-    openOverlay: () => "o1",
+    openOverlay: (o: any) => (overlays.push(o), "o1"),
     theme: () => scene.theme ?? new Proxy({}, { get: (_t, k) => (/^(needs|hue)/.test(String(k)) ? undefined : "#202020") }),
     window: () => ({ platform: scene.platform ?? "macos", titlebar: "none", buttons: true, fullscreen: false }),
     shared: () => null,
@@ -2835,8 +2837,10 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
   const marks = await tabsModule("marks.js");
   const cost = await tabsModule("cost.js");
   const ui = { View: class {}, div: el, svg: el, Button: { new: (id: string) => el().id(id) }, h_flex: el, Scrollbar: { horizontal: el }, ScrollHandle: { new: () => scene.scroll
-    ? { viewport_size: () => ({ width: scene.scroll!.viewport, height: 35 }), content_size: () => ({ width: scene.scroll!.content, height: 35 }), scroll_to_item() {} }
-    : el() } };
+    ? { viewport_size: () => ({ width: scene.scroll!.viewport, height: 35 }), content_size: () => ({ width: scene.scroll!.content, height: 35 }), offset: () => ({ x: scene.scroll!.offset ?? 0, y: 0 }), scroll_to_item() {} }
+    : el() },
+    // The fades' gradient: mods paint it through the window global, which main.js reads as globalThis.window.
+    Background: { linear_gradient: () => null }, PathBuilder: { fill: el }, globalThis: { window: { paint_path: el } } };
   const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, lastTerminals: toggles.lastTerminals, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
   const Tabs = new Function(...Object.keys(env), `${strip(inlineTokens(await read("main.js")))}; return Tabs;`)(...Object.values(env));
   const row = new Tabs();
@@ -2851,7 +2855,7 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
     from = node.id ?? "<no id>";
     handler(event, cx);
   }
-  return { calls, notes, row, task: () => task, ids: nodes.map((n) => n.id), clicks: (id: string) => nodes.filter((n) => n.id === id).flatMap((n) => n.handlers.filter(([k]) => k === "on_click")),
+  return { calls, notes, row, task: () => task, ids: nodes.map((n) => n.id), nodes, overlays, clicks: (id: string) => nodes.filter((n) => n.id === id).flatMap((n) => n.handlers.filter(([k]) => k === "on_click")),
     // The size-change handlers of the first render: the scroll area's and every tab slot's.
     sizeHandlers: () => nodes.slice(rendered).filter((n) => n.id === "tab-scroll" || n.id?.startsWith("tab-slot-")).flatMap((n) => n.handlers.filter(([k]) => k === "on_size_change").map(([, h]) => h)) };
 }
@@ -2924,6 +2928,62 @@ test("astrolabe-tabs: a closed trailing tab rechecks overflow with no size chang
   expect(scene.row.overflow).toBe(false);
   expect(notified).toBe(1);
   expect(slept.length).toBe(0);
+});
+
+// CAM-2811: a clipped end of the row fades into the row's color, on that side only, and the
+// all-tabs button says how many tabs there are and still opens the tab picker.
+test("astrolabe-tabs: a fade marks each clipped end of the row, and none while every tab fits", async () => {
+  const tabs = Array.from({ length: 13 }, (_, i) => ({ id: `t${i + 1}`, name: `Tab ${i + 1}`, active: i === 0 }));
+  // What one layout shows, read the way the size handlers read it, then drawn.
+  const drawnAt = async (scroll: { viewport: number; content: number; offset: number }) => {
+    const scene = await tabRowScene({ panes: [], scroll, tabs });
+    for (const h of scene.sizeHandlers()) h({ width: scroll.viewport, height: 35 }, { notify() {} });
+    const start = scene.nodes.length;
+    scene.row.render({ notify() {} });
+    const ids = scene.nodes.slice(start).map((n) => n.id);
+    return { scene, fades: ["left", "right"].filter((side) => ids.includes(`tab-fade-${side}`)), ids };
+  };
+  expect((await drawnAt({ viewport: 600, content: 500, offset: 0 })).fades).toEqual([]);
+  expect((await drawnAt({ viewport: 600, content: 1500, offset: 0 })).fades).toEqual(["right"]);
+  expect((await drawnAt({ viewport: 600, content: 1500, offset: 400 })).fades).toEqual(["left", "right"]);
+  expect((await drawnAt({ viewport: 600, content: 1500, offset: 900 })).fades).toEqual(["left"]);
+  // No fade and no button with every tab in view.
+  expect((await drawnAt({ viewport: 600, content: 500, offset: 0 })).ids).not.toContain("all-tabs");
+
+  // A scroll changes no size: the scrollbar drag's mouse moves wake the recheck, which moves the fade.
+  const scroll = { viewport: 600, content: 1500, offset: 0 };
+  const { scene } = await drawnAt(scroll);
+  const slept: (() => void)[] = [];
+  let notified = 0;
+  void scene.task()!({ sleep: () => new Promise<void>((r) => slept.push(r)), notify: () => notified++ });
+  const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+  await flush();
+  scroll.offset = 900;
+  const before = scene.nodes.length;
+  scene.row.render({ notify() {} });
+  for (const node of scene.nodes.slice(before).filter((n) => n.id === "sheet-tab-row"))
+    for (const [k, h] of node.handlers) if (k === "on_window_mouse_move") h({ pressed_button: "left" }, { notify() {} });
+  await flush();
+  expect(slept.length).toBe(1);
+  slept.shift()!();
+  await flush();
+  expect(scene.row.edges).toEqual({ left: true, right: false });
+  expect(notified).toBe(1);
+});
+
+test("astrolabe-tabs: the all-tabs button reads \"13 tabs\" and opens the tab picker", async () => {
+  const tabs = Array.from({ length: 13 }, (_, i) => ({ id: `t${i + 1}`, name: `Tab ${i + 1}`, active: i === 0 }));
+  const scroll = { viewport: 600, content: 1500, offset: 0 };
+  const scene = await tabRowScene({ panes: [], scroll, tabs });
+  for (const h of scene.sizeHandlers()) h({ width: 600, height: 35 }, { notify() {} });
+  const start = scene.nodes.length;
+  scene.row.render({ notify() {} });
+  const drawn = scene.nodes.slice(start);
+  expect(drawn.filter((n) => n.id === "all-tabs-label").flatMap((n) => n.texts)).toEqual(["13 tabs"]);
+  const [button] = drawn.filter((n) => n.id === "all-tabs");
+  scene.overlays.length = 0;
+  button.handlers.find(([k]) => k === "on_click")![1]({ click_count: 1 }, { stop_propagation() {}, notify() {} });
+  expect(scene.overlays).toEqual([expect.objectContaining({ mod: "picker", kind: "popup" })]);
 });
 
 test("astrolabe-tabs: every click the row can make sends only allowed commands, and a close names only its own kind of pane", async () => {
