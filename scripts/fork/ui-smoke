@@ -604,6 +604,10 @@ setup tab.new "{\"name\":\"spend two\",\"folder\":\"$beta\",\"focus\":false,\"ar
 sleep 6
 step astrolabe-dark-usage tab.new '{"mod":"astrolabe-cost","props":{"view":"pane"}}'  # FORK(astrolabe-cost): the limit dial
 setup tab.close
+# One more commit than the Diff pane last showed: the line has a ring, then a new stop.
+git -C "$beta" commit -q -am "config: two tries, with backoff"
+step astrolabe-dark-diff tab.new "{\"mod\":\"astrolabe-diff\",\"props\":{\"bare\":true,\"folder\":\"$beta\"}}"  # FORK(astrolabe-diff): the commits as stops
+setup tab.close
 setup app.theme '{"name":"artificer-dark"}'
 setup app.theme '{"name":"artificer-light"}'
 
