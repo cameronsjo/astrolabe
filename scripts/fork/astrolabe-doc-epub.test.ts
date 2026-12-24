@@ -132,7 +132,8 @@ async function loadDocClass(overrides: {
   };
   const plan = await import(new URL("../../defaults/mods/astrolabe-doc/plan.js", import.meta.url).href);
   const fold = await import(new URL("../../defaults/mods/astrolabe-doc/fold.js", import.meta.url).href);
-  const env = { ...ui, ...overrides.ui, ...herdr, ...doc, ...epub, ...fold, cut: plan.cut, localStorage };
+  const picks = await import(new URL("../../defaults/mods/astrolabe-doc/picks.js", import.meta.url).href);
+  const env = { ...ui, ...overrides.ui, ...herdr, ...doc, ...epub, ...fold, ...picks, cut: plan.cut, localStorage };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
   const view = new Doc();
   const pending: Promise<unknown>[] = [];
@@ -150,7 +151,7 @@ async function loadDocClass(overrides: {
 
 // A Doc pane on `text`, tied to an agent that takes messages. `disk.text` is the file; `reload`
 // reads it again.
-async function docOn(text: string) {
+async function docOn(text: string, exec?: (cmd: string, args: string[], opts?: any) => Promise<any>) {
   // An element that takes any call; `click` runs the last on_click under it.
   const el = (): any => {
     let click: any = null; const kids: any[] = [];
@@ -162,7 +163,7 @@ async function docOn(text: string) {
   const sent: string[][] = [], disk = { text };
   const d = await loadDocClass({
     props: { file: "/r/a.md", agent: "t1" }, readTextFile: async () => disk.text, ui: { div: el, h_flex: el, v_flex: el },
-    hc: async (args) => { sent.push(args); return { code: 0, stdout: "", stderr: "" }; }, agents: () => [{ address: "t1", name: "Pi", status: "idle" }],
+    ...(exec ? { exec } : {}), hc: async (args) => { sent.push(args); return { code: 0, stdout: "", stderr: "" }; }, agents: () => [{ address: "t1", name: "Pi", status: "idle" }],
   });
   d.view.init({}, d.cx); await d.settle();
   const pick = (words: string) => { const start = d.view.view.indexOf(words); d.view.selected({ text: words, range: { start, end: start + words.length } }, d.cx); d.view.selected(null, d.cx); };
@@ -235,7 +236,14 @@ test("zoom levels fold Read alone, open a paragraph from its link, and keep the 
   view.top = { offset: view.view.indexOf("Three"), at_top: false, at_end: false };
   view.zoom(1, cx);
   expect([view.view, view.jump.align, view.jump.offset]).toEqual([view.text, "top", view.text.indexOf("Three")]);
-  view.jump = null; view.top = { offset: 0, at_top: true, at_end: false }; view.zoom(4, cx);
+  // A reload with a paragraph more above it holds that place, twice in a row; at the doc's start it doesn't.
+  for (const more of ["New.", "Newer."]) {
+    view.adopt(view.text.replace("Three", `${more}\n\nThree`), cx);
+    expect([view.jump.align, view.jump.offset]).toEqual(["hold", view.view.indexOf("Three")]);
+  }
+  view.jump = null; view.top = { offset: 0, at_top: true, at_end: false }; view.adopt(kept, cx);
+  expect(view.jump).toBeNull();
+  view.zoom(4, cx);
   expect(view.jump).toBeNull();
   // Keys 1 to 4 pick a level; a chord or another key is left for others.
   const press = (key: string, modifiers = {}) => { let took = false; view.key({ key, modifiers }, { ...cx, stop_propagation() { took = true; } }); return [view.level, took]; };
@@ -246,6 +254,35 @@ test("zoom levels fold Read alone, open a paragraph from its link, and keep the 
   // A review item is answered as raised: never folded.
   view.review = { holds: () => true };
   expect(view.folds()).toBe(false);
+});
+
+test("Claude's picks are asked for once, only on a press, and a failed ask keeps the first sentences", async () => {
+  const asks: any[] = []; let reply: any = { code: 1, stdout: "", stderr: "Not logged in" };
+  const text = "# T\n\nOne is first. Two is the point.\n";
+  const { view, cx, settle, reload } = await docOn(text, async (cmd, args, opts) => { if (cmd === "claude") asks.push(opts); return cmd === "claude" ? reply : { code: 1, stdout: "", stderr: "" }; });
+  view.zoom(3, cx); await settle();
+  expect([asks.length, view.view.includes("One is first.")]).toEqual([0, true]);
+  view.choose(true, cx); view.choose(true, cx); await settle();
+  expect([asks.length, view.claude, view.choosing.size, view.status]).toEqual([1, false, 0, { level: "error", text: "Claude didn't pick: Not logged in" }]);
+  reply = { code: 0, stdout: "1*: 2 1 | the point", stderr: "" };
+  // The press's own cx is dead once its event is over, as in the app: only the task's may be used after.
+  let over = false; const event = new Proxy(cx, { get: (c: any, k) => { if (over) throw new Error("stale cx"); return c[k]; } });
+  view.choose(true, event); over = true; await settle();
+  expect(asks[1].stdin).toContain("2) Two is the point.");
+  expect([withoutJoiners(view.view), view.status, view.uncovered]).toEqual(["# T\n\nTwo is **the point**. [+1](<astrolabe-fold:0>)", null, false]);
+  // The words are the doc's: a quote and a copy leave our bold out.
+  view.selected({ text: "Two is \u2060the point\u2060.", range: { start: view.view.indexOf("Two"), end: view.view.indexOf(" [") } }, cx);
+  expect([view.selection.text, view.copySource().markdown]).toEqual(["Two is the point.", "Two is the point."]);
+  // Back and forth asks nothing again; a changed paragraph falls back and offers to pick again.
+  view.choose(false, cx); expect(view.view).toContain("One is first.");
+  view.choose(true, cx); expect(asks.length).toBe(2);
+  await reload(text.replace("One is", "Zero is"));
+  expect([view.view.includes("Zero is first."), view.uncovered]).toEqual([true, true]);
+  view.choose(true, cx, true); await settle();
+  expect([asks.length, view.uncovered]).toEqual([3, false]);
+  // First ones pressed while Claude reads stays when the answer lands.
+  view.choose(true, cx, true); view.choose(false, cx); await settle();
+  expect([asks.length, view.claude, view.using, view.view.includes("Zero is first.")]).toEqual([4, false, null, true]);
 });
 const withoutJoiners = (s: string) => s.replaceAll("\u2060", "");
 
@@ -1258,4 +1295,30 @@ describe("CAM-3428 regressions", () => {
     expect(journalsOf(`${good}\r\n`, "/h")).toEqual([]);
     expect(journalsOf(`${good}\n\n`, "/h")).toEqual([]);
   });
+});
+
+test("the reader's place is found again in a changed text", async () => {
+  const { movedPlace } = await docMod();
+  const doc = "# A\n\nOne.\n\nSame.\n\nTwo.\n\nSame.\n\nThree.\n", at = (t: string, x: string) => t.indexOf(x);
+  const line = (after: string, offset: number) => after.slice(movedPlace(doc, after, offset)).split("\n")[0];
+  expect(line(doc.replace("One.", "New.\n\nOne."), at(doc, "Two."))).toBe("Two."); // text above
+  expect(line(doc.replace("One.", "New.\n\nOne."), at(doc, "One."))).toBe("One."); // right above
+  expect(line(doc.replace("One.\n\n", ""), at(doc, "Two."))).toBe("Two.");
+  expect(movedPlace(doc, doc.replace("Three", "Four"), at(doc, "Two."))).toBe(at(doc, "Two.")); // text below
+  const both = doc.replace("One.", "New.\n\nOne.").replace("Three.", "Three.\n\nMore.");
+  expect(line(both, at(doc, "Two."))).toBe("Two.");
+  expect(movedPlace(doc, both, doc.lastIndexOf("Same."))).toBe(both.lastIndexOf("Same.")); // there twice: by its neighbor
+  expect(line(both.replace("Two.", "Reworded."), at(doc, "Two."))).toBe("Reworded.");
+  // Text put in above often begins like the line it pushes down, or ends like it.
+  for (const [top, more] of [["## A", "## New\n\nx"], ["The cache is warm.", "The queue is empty."], ["- one", "- on\n\nx"], ["Same end.", "The end."],
+    ["```bash\nmake old\n```", "```bash\nmake new\n```"], ["| N | V |\n| - | - |\n| a | b |", "| N | V |\n| - | - |\n| c | d |"], ["### Fixed\n\n- old bug", "### Fixed\n\n- new bug"]]) {
+    const was = `# T\n\n${top}\n\nRest.\n`, now = was.replace(top, `${more}\n\n${top}`);
+    expect(movedPlace(was, now, was.indexOf(top))).toBe(now.indexOf(`${top}\n`));
+    expect(movedPlace(was, `${now}More.\n`, was.indexOf(top))).toBe(now.indexOf(`${top}\n`));
+  }
+  // An indented block starts after its indent, and a drawing's megabytes cost little.
+  expect(movedPlace("a\n\n  - b\n\nc\n", "x\n\na\n\n  - b\n\nd\n", 5)).toBe(8);
+  const drawn = `${doc}![d](data:${"x".repeat(5_000_000)})\n`;
+  expect(movedPlace(drawn, `${drawn.replace("One.", "New.\n\nOne.")}More.\n`, at(doc, "Two."))).toBe(at(doc, "Two.") + 6);
+  expect(movedPlace(doc, "x", at(doc, "Two."))).toBeLessThanOrEqual(1);
 });
