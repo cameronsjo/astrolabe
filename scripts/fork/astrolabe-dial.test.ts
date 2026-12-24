@@ -50,6 +50,14 @@ test("dial: noon is on top, midnight at the foot, one track per agent and one pr
   expect(many.every((x: any) => x.a1 >= D.angleOf(at(9, 9)))).toBe(true);
 });
 
+test("dial: an arc is drawn a quarter circle at a time at most", () => {
+  expect(D.quarters(0, 360)).toEqual([90, 180, 270, 360]);
+  expect(D.quarters(0, 180)).toEqual([90, 180]);
+  expect(D.quarters(-45, -30)).toEqual([-30]);
+  expect(D.quarters(10, 10)).toEqual([10]);
+  expect(D.quarters(0, 1e12)).toEqual([90, 180, 270, 360]); // a run that says it ends years from now
+});
+
 test("dial: the headline and how the view splits its room", () => {
   expect([0, 1, 2, 12, 13, -1, NaN].map(D.headline)).toEqual(["Nothing needs you", "One needs you", "Two need you", "Twelve need you", "13 need you", "Nothing needs you", "Nothing needs you"]);
   expect(D.split(1172, 844)).toEqual({ list: 612, dial: 480 });
