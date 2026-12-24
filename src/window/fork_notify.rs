@@ -47,11 +47,14 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             let refusal = permission.await.unwrap_or(Permission::Unknown).refusal();
             let _ = this.update_in(cx, |this, window, cx| {
-                if app_notify::finish(post) && refusal.is_none() {
+                let current = app_notify::finish(post);
+                if current && refusal.is_none() {
                     app_notify::set_target(&tag, terminal);
                     cx.show_system_notification(notification);
                 }
                 match (reply, refusal) {
+                    // Not an error: a caller's fallback would show what was replaced or withdrawn.
+                    (Some(reply), None) if !current => drop(reply.send(json!({ "ok": true, "superseded": true }))),
                     (Some(reply), None) => drop(reply.send(json!({ "ok": true }))),
                     (Some(reply), Some(error)) => drop(reply.send(json!({ "error": error }))),
                     // A key or a mod ran it: nobody reads a reply. With alerts on System the
@@ -169,17 +172,23 @@ mod tests {
 
         // Posts still waiting for the answer: a newer one with the tag wins, a withdrawn one never shows.
         ANSWER.set(Some(Permission::Allowed));
-        view.update_in(cx, |this, window, cx| {
+        let answers = view.update_in(cx, |this, window, cx| {
+            let mut answers = Vec::new();
             for (name, args) in [
                 ("app.notify", json!({ "title": "first", "body": "b", "tag": "race" })),
                 ("app.notify", json!({ "title": "second", "body": "b", "tag": "race" })),
                 ("app.notify", json!({ "title": "gone", "body": "b", "tag": "gone" })),
                 ("app.withdraw_notification", json!({ "tag": "gone" })),
             ] {
-                this.run_as(name, args, false, window, cx);
+                let (reply, answer) = std::sync::mpsc::channel();
+                this.handle(Request::Control { cmd: json!({ "do": name, "args": args }), reply }, window, cx);
+                answers.push(answer);
             }
+            answers
         });
         cx.run_until_parked();
+        let superseded: Vec<bool> = answers.iter().map(|a| a.try_recv().unwrap()["superseded"] == true).collect();
+        assert_eq!(superseded, [true, false, true, false]);
         let titles: Vec<String> = cx.shown_system_notifications()[posted..].iter().map(|n| n.title.to_string()).collect();
         assert_eq!(titles, ["second"]);
     }

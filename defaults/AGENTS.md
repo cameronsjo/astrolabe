@@ -1820,7 +1820,9 @@ All of it is in `herdr.d.ts`. In short:
   posts one as Herdr (`app.notify {title, body, tag?, terminal?}`). A later one with the same `tag` (1 to 64 letters,
   digits, `-` or `_`) replaces it, and `app.withdraw_notification {tag}` takes it down. A click shows `terminal`'s tab
   (an id from `herdr-app ls`), or just brings Herdr forward; after Herdr restarts, older ones only bring it forward.
-  The reply is `{"ok":true}` once it is handed to the system. On macOS an error that starts with `notifications_denied`,
+  On Linux and Windows, replacing and taking down reach only notifications posted since Herdr started.
+  The reply is `{"ok":true}` once it is handed to the system, with `"superseded":true` when it was never shown
+  because a newer one with its tag, or a withdrawal, came while it waited for macOS's answer. On macOS an error that starts with `notifications_denied`,
   `notifications_not_asked` (run `app.test_notification` with the person there), `notifications_unavailable` (no app
   bundle) or `notifications_unknown` means nothing was posted: use another way. Linux and Windows have no permission
   to check, so `ok` there does not prove it was shown. In a mod, use `systemNotify`.

@@ -295,6 +295,39 @@ mod tests {
         assert_eq!(parse_args(&args).unwrap(), json!({ "name": "eng-123", "focus": false, "argv": ["claude"] }));
     }
 
+    /// FORK(app-notify): what `client` puts on the socket, so losing its `as_typed` line fails
+    /// here. In a process of its own: the socket's path comes from the app home.
+    #[test]
+    fn notification_text_is_sent_as_typed() {
+        const CHILD: &str = "HERDR_TEST_NOTIFY_CLIENT";
+        if std::env::var_os(CHILD).is_none() {
+            let home = crate::test_tmp().join(format!("herdr-notify-{}", std::process::id()));
+            std::fs::create_dir_all(&home).unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "control::tests::notification_text_is_sent_as_typed", "--nocapture"])
+                .env("HERDR_APP_HOME", &home)
+                .env(CHILD, "1")
+                .env_remove("HC_TERMINAL_ID")
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&home);
+            let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        }
+        let listener = UnixListener::bind(socket()).unwrap();
+        let asked = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            (&stream).write_all(b"{\"ok\":true}\n").unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        });
+        let args = ["do", "app.notify", "--title", "404", "--body", "1.10"].map(String::from);
+        assert_eq!(client(&args), 0);
+        assert_eq!(asked.join().unwrap(), json!({ "do": "app.notify", "args": { "title": "404", "body": "1.10" } }));
+    }
+
     #[test]
     fn a_second_launch_raises_the_running_window() {
         let dir = std::env::temp_dir().join(format!("herdr-app-raise-{}", std::process::id()));
