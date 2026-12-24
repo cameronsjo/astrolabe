@@ -26,6 +26,17 @@ fn trio(a: &str, b: &str, c: &str) -> Trio {
     [Some(a.into()), Some(b.into()), Some(c.into())]
 }
 
+/// The trio of the record lines written here.
+fn line_trio() -> LineTrio {
+    LineTrio {
+        version: Some(V2),
+        rev: Some("abcdef123456".into()),
+        built: T1,
+        hashes: trio(H1, H2, H3),
+        dev: false,
+    }
+}
+
 /// HEAD commit times of two builds, an hour apart.
 const T1: u64 = 1_765_000_000;
 const T2: u64 = T1 + 3600;
@@ -448,10 +459,7 @@ fn new_lines_round_trip_and_only_installs_change_state() {
         "2026-12-17T04:00:00Z",
         "installed",
         Actor::App,
-        Some(V2),
-        "abcdef123456",
-        T1,
-        &trio(H1, H2, H3),
+        &line_trio(),
         "0.9.3",
         "installed the bundled relay",
     );
@@ -489,10 +497,7 @@ fn new_lines_round_trip_and_only_installs_change_state() {
         "2026-12-17T04:00:00Z",
         "deferred",
         Actor::App,
-        Some(V2),
-        "abcdef123456",
-        T1,
-        &trio(H1, H2, H3),
+        &line_trio(),
         "x y",
         "relay has 2 live session(s)\nreason=forged",
     );
@@ -521,7 +526,8 @@ fn unreadable_lines_are_skipped_and_logged_never_fatal() {
          2026-12-17T01:00:00Z deferred actor=app version=0.2.0 rev=x relay={H4} ctl={H4} hook={H4} app=- reason=live\n\n"
     );
     let mut logged = Vec::new();
-    let last = last_installed(&text, &mut |m| logged.push(m)).unwrap();
+    let (last, _) = last_lines(&text, &mut |m| logged.push(m));
+    let last = last.unwrap();
     assert_eq!(
         last.hashes,
         trio(H1, H2, H3),
@@ -1239,6 +1245,501 @@ fn rollback_writes_the_hold_before_the_swap() {
     assert_eq!(rollback(&p, Actor::Cli), Outcome::Installed);
     assert!(exists_no_follow(&p.hold_marker()));
     fs::remove_dir_all(h).unwrap();
+}
+
+// ---- interrupted runs, the record and the lock (cameronsjo/herdr-app#466) -------------------
+
+/// `HELPERS`' installed files, or their `.prev` with `suffix`.
+fn contents(p: &Paths, suffix: &str) -> Vec<Option<String>> {
+    HELPERS
+        .iter()
+        .map(|n| fs::read_to_string(sibling(&p.bin, n, suffix)).ok())
+        .collect()
+}
+
+fn leftovers(p: &Paths) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(&p.bin)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".next") || n.ends_with(".undo"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// Drops the record's last line, as when a run was killed before it could write one.
+fn drop_last_line(p: &Paths) {
+    let mut lines = record_lines(p);
+    lines.pop();
+    fs::write(p.record_file(), lines.join("\n") + "\n").unwrap();
+}
+
+/// A scratch home where an install of `v2` over the old release was killed after it had
+/// replaced `n` of the three files. (The old files are taken back from `.prev`.)
+fn killed_after(n: usize) -> (PathBuf, Paths) {
+    let h = home();
+    let p = bundle(&h, "v2");
+    installed_old(&p, "release");
+    assert_eq!(run(&p, &Accept, CLI), Outcome::Installed);
+    drop_last_line(&p);
+    assert!(
+        record_lines(&p)
+            .last()
+            .unwrap()
+            .contains(" started actor=cli ")
+    );
+    for name in &HELPERS[n..] {
+        fs::copy(sibling(&p.bin, name, ".prev"), p.bin.join(name)).unwrap();
+    }
+    (h, p)
+}
+
+#[test]
+fn an_install_killed_between_renames_is_repaired_and_keeps_the_whole_prev() {
+    let _io = io_serial();
+    for n in [1, 2] {
+        let (h, p) = killed_after(n);
+        let prev = contents(&p, ".prev");
+        assert_eq!(run(&p, &Accept, APP), Outcome::Installed, "after {n}");
+        for name in HELPERS {
+            assert_eq!(
+                fs::read(p.bin.join(name)).unwrap(),
+                fs::read(p.helpers.join(name)).unwrap(),
+                "after {n}: {name}"
+            );
+        }
+        assert_eq!(
+            contents(&p, ".prev"),
+            prev,
+            "after {n}: the mix went to .prev"
+        );
+        assert!(leftovers(&p).is_empty(), "{:?}", leftovers(&p));
+        fs::remove_dir_all(h).unwrap();
+    }
+}
+
+/// Killed (or out of disk) after the last rename: the trio is whole, so it is the release that
+/// was going in, not a dev build, and the next app update replaces it.
+#[test]
+fn an_install_that_could_not_record_its_end_is_still_a_release() {
+    let _io = io_serial();
+    let (h, p) = killed_after(3);
+    let files: Trio = HELPERS.map(|n| hash_installed(&p.bin.join(n)).unwrap());
+    let text = read_record_text(&p).unwrap();
+    let (got, mixed) = describe(&files, &text, &mut |_| {}).unwrap();
+    assert!(!mixed);
+    assert_eq!(got.record.unwrap().version, Some(V2));
+    bundle(&h, "v3");
+    assert_eq!(run(&p, &Accept, APP), Outcome::Installed);
+    // The release it replaced can be rolled back to, and is still known.
+    assert_eq!(rollback(&p, Actor::Cli), Outcome::Installed);
+    let last = record_lines(&p).pop().unwrap();
+    assert!(last.contains(" version=0.2.0 "), "{last}");
+    assert!(!last.contains(" build=dev "), "{last}");
+    fs::remove_dir_all(h).unwrap();
+}
+
+/// A release whose end went unrecorded is still known after a later run was undone or cut short.
+#[test]
+fn a_second_interruption_does_not_turn_a_release_into_a_dev_build() {
+    let _io = io_serial();
+    // The next install fails at its last rename and puts the unrecorded v2 back.
+    let (h, p) = killed_after(3);
+    bundle(&h, "v3");
+    let blocked = sibling(&p.bin, "astrolabe-hook", ".prev");
+    fs::remove_file(&blocked).unwrap();
+    fs::create_dir_all(blocked.join("x")).unwrap();
+    assert!(matches!(run(&p, &Accept, APP), Outcome::Error(_)));
+    fs::remove_dir_all(&blocked).unwrap();
+    assert_eq!(run(&p, &Accept, APP), Outcome::Installed);
+    fs::remove_dir_all(h).unwrap();
+
+    // Two installs killed in turn: one file each of v3, v2 and the old release.
+    let (h, p) = killed_after(2);
+    bundle(&h, "v3");
+    let ctl = fs::read(p.bin.join("astrolabe-ctl")).unwrap();
+    let hook = fs::read(p.bin.join("astrolabe-hook")).unwrap();
+    assert_eq!(run(&p, &Accept, APP), Outcome::Installed);
+    drop_last_line(&p);
+    fs::write(p.bin.join("astrolabe-ctl"), ctl).unwrap();
+    fs::write(p.bin.join("astrolabe-hook"), hook).unwrap();
+    assert_eq!(run(&p, &Accept, APP), Outcome::Installed);
+    fs::remove_dir_all(h).unwrap();
+}
+
+#[test]
+fn only_a_mix_of_the_two_releases_is_repaired() {
+    let _io = io_serial();
+    // One file is neither the old one nor the new one: someone's own build.
+    let (h, p) = killed_after(1);
+    fs::write(p.bin.join("astrolabe-hook"), "my own hook").unwrap();
+    let before = bin_bytes(&p);
+    let got = run(&p, &Accept, APP);
+    assert!(
+        matches!(&got, Outcome::Deferred(m) if m.starts_with("dev build")),
+        "{got:?}"
+    );
+    assert_eq!(bin_bytes(&p), before);
+    fs::remove_dir_all(h).unwrap();
+
+    // A dev build was being replaced (`--force-dev`): the mix still holds dev files.
+    let line = |outcome, dev, h: &str| {
+        let t = LineTrio {
+            hashes: trio(h, h, h),
+            dev,
+            ..line_trio()
+        };
+        record_line("2026-12-17T04:00:00Z", outcome, Actor::Cli, &t, "-", "r")
+    };
+    let mix = trio(H2, H1, H1);
+    for (old_dev, new_dev, want) in [
+        (false, false, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let text = [line("installed", old_dev, H1), line("started", new_dev, H2)].join("\n");
+        let (got, mixed) = describe(&mix, &text, &mut |_| {}).unwrap();
+        assert_eq!(mixed, want, "old dev {old_dev}, new dev {new_dev}");
+        assert_eq!(provenance(&got).is_ok(), want, "{got:?}");
+        // A dev run that supplied no file (a rollback that was undone) does not matter.
+        let undone = line("started", true, H3);
+        let (_, mixed) = describe(&mix, &format!("{text}\n{undone}"), &mut |_| {}).unwrap();
+        assert_eq!(
+            mixed, want,
+            "old dev {old_dev}, new dev {new_dev}, undone dev run"
+        );
+        // A later finished run settles it: the mix is then no longer that run's.
+        let (_, mixed) = describe(
+            &mix,
+            &format!("{text}\n{}", line("installed", false, H3)),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(!mixed);
+    }
+}
+
+#[test]
+fn an_interrupted_first_install_is_finished() {
+    let _io = io_serial();
+    let h = home();
+    let p = bundle(&h, "v2");
+    assert_eq!(run(&p, &Accept, APP), Outcome::Installed);
+    drop_last_line(&p);
+    fs::remove_file(p.bin.join("astrolabe-hook")).unwrap();
+    assert_eq!(run(&p, &Accept, APP), Outcome::Installed);
+    assert!(p.bin.join("astrolabe-hook").exists());
+    fs::remove_dir_all(h).unwrap();
+}
+
+/// Without a `started` line an interrupted run could not be told from a dev build, so nothing
+/// is changed when it cannot be written.
+#[test]
+fn nothing_is_installed_or_rolled_back_when_the_record_cannot_be_written() {
+    let _io = io_serial();
+    let h = home();
+    let p = bundle(&h, "v2");
+    installed_old(&p, "release");
+    assert_eq!(run(&p, &Accept, CLI), Outcome::Installed);
+    bundle(&h, "v3");
+    let before = bin_bytes(&p);
+    // The record reads as before, but O_NOFOLLOW refuses to open it for the append.
+    let real = h.join("record");
+    fs::rename(p.record_file(), &real).unwrap();
+    symlink(&real, p.record_file()).unwrap();
+    for got in [run(&p, &Accept, CLI), rollback(&p, Actor::Cli)] {
+        assert!(
+            matches!(&got, Outcome::Error(m) if m.contains("could not write the install record")),
+            "{got:?}"
+        );
+        assert_eq!(bin_bytes(&p), before);
+        assert!(leftovers(&p).is_empty(), "{:?}", leftovers(&p));
+        assert!(!is_held(&p));
+    }
+    fs::remove_dir_all(h).unwrap();
+}
+
+#[test]
+fn a_repeated_unchanged_line_is_written_once() {
+    let _io = io_serial();
+    let h = home();
+    let p = bundle(&h, "v2");
+    installed_old(&p, "release");
+    assert_eq!(run(&p, &Accept, APP), Outcome::Installed);
+    let n = record_lines(&p).len();
+    for _ in 0..3 {
+        assert!(matches!(run(&p, &Accept, APP), Outcome::Unchanged(_)));
+    }
+    assert_eq!(record_lines(&p).len(), n + 1, "{:?}", record_lines(&p));
+    // Nor does a hold add a line at every relay start.
+    bundle(&h, "v3");
+    fs::write(p.hold_marker(), "x").unwrap();
+    for _ in 0..3 {
+        assert!(matches!(run(&p, &Accept, APP), Outcome::Deferred(_)));
+    }
+    assert_eq!(record_lines(&p).len(), n + 2, "{:?}", record_lines(&p));
+    bundle(&h, "v2");
+    let n = n + 1;
+    // Another actor's, or one after something else happened, is news.
+    assert!(matches!(run(&p, &Accept, CLI), Outcome::Unchanged(_)));
+    release_hold(&p, Actor::Cli);
+    assert!(matches!(run(&p, &Accept, CLI), Outcome::Unchanged(_)));
+    assert_eq!(record_lines(&p).len(), n + 4, "{:?}", record_lines(&p));
+    fs::remove_dir_all(h).unwrap();
+}
+
+#[test]
+fn the_record_names_the_app_version_herdr_prints() {
+    let _io = io_serial();
+    let h = home();
+    let p = bundle(&h, "v2");
+    let macos = p.app.join("Contents/MacOS");
+    fs::create_dir_all(&macos).unwrap();
+    fs::write(
+        p.app.join("Contents/Info.plist"),
+        "<key>CFBundleShortVersionString</key>\n<string>0.0.1</string>",
+    )
+    .unwrap();
+    assert_eq!(app_version(&p.app), "unknown", "no Herdr to ask");
+    let herdr = macos.join("Herdr");
+    fs::write(
+        &herdr,
+        "#!/bin/sh\n[ \"$*\" = --version ] && echo 'herdr-app 0.1.21-fork-000412'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(run(&p, &Accept, CLI), Outcome::Installed);
+    let last = record_lines(&p).pop().unwrap();
+    assert!(last.contains(" app=0.1.21-fork-000412 "), "{last}");
+    fs::remove_dir_all(h).unwrap();
+}
+
+/// A helper that was not installed has no previous version, so an older `.prev` of it must not
+/// be rolled back beside the other two.
+#[test]
+fn an_absent_helpers_stale_prev_is_dropped() {
+    let _io = io_serial();
+    let h = home();
+    let p = bundle(&h, "v2");
+    installed_old(&p, "release");
+    for suffix in [".prev", ".prev.next"] {
+        fs::write(sibling(&p.bin, "astrolabe-hook", suffix), "ancient").unwrap();
+    }
+    fs::remove_file(p.bin.join("astrolabe-hook")).unwrap();
+    let force = Mode {
+        force_dev: true,
+        ..CLI
+    };
+    assert_eq!(run(&p, &Accept, force), Outcome::Installed);
+    assert_eq!(contents(&p, ".prev")[2], None);
+    let before = bin_bytes(&p);
+    let got = rollback(&p, Actor::Cli);
+    assert!(
+        matches!(&got, Outcome::Error(m) if m.contains("astrolabe-hook.prev")),
+        "{got:?}"
+    );
+    assert_eq!(bin_bytes(&p), before);
+    fs::remove_dir_all(h).unwrap();
+}
+
+/// A `.prev` set an older installer left mixed is recognized by the record.
+#[test]
+fn a_prev_mixed_from_two_installs_is_not_rolled_back() {
+    let _io = io_serial();
+    let h = home();
+    let p = bundle(&h, "v2");
+    installed_old(&p, "release");
+    assert_eq!(run(&p, &Accept, CLI), Outcome::Installed);
+    let old_hook = fs::read(sibling(&p.bin, "astrolabe-hook", ".prev")).unwrap();
+    bundle(&h, "v3");
+    assert_eq!(run(&p, &Accept, CLI), Outcome::Installed);
+    fs::write(sibling(&p.bin, "astrolabe-hook", ".prev"), old_hook).unwrap();
+    let before = bin_bytes(&p);
+    let got = rollback(&p, Actor::Cli);
+    assert!(
+        matches!(&got, Outcome::Error(m) if m.contains("never ran together")),
+        "{got:?}"
+    );
+    assert_eq!(bin_bytes(&p), before);
+    assert!(!is_held(&p));
+    fs::remove_dir_all(h).unwrap();
+}
+
+#[test]
+fn a_failed_backup_puts_every_prev_back() {
+    let _io = io_serial();
+    let h = home();
+    let p = bundle(&h, "v2");
+    installed_old(&p, "release");
+    for name in ["astrolabe-relay", "astrolabe-ctl"] {
+        fs::write(sibling(&p.bin, name, ".prev"), format!("older {name}")).unwrap();
+    }
+    // A directory cannot be linked aside or renamed over, so the third backup fails.
+    let blocked = sibling(&p.bin, "astrolabe-hook", ".prev");
+    fs::create_dir_all(blocked.join("x")).unwrap();
+    let before = bin_bytes(&p);
+    let got = run(&p, &Accept, CLI);
+    assert!(
+        matches!(&got, Outcome::Error(m) if m.contains("could not keep .prev") && m.contains("put back")),
+        "{got:?}"
+    );
+    assert_eq!(bin_bytes(&p), before);
+    assert!(leftovers(&p).is_empty(), "{:?}", leftovers(&p));
+    fs::remove_dir_all(h).unwrap();
+}
+
+/// A dev build stays one through a rollback: once the hold is released the app still leaves it
+/// alone.
+#[test]
+fn a_rolled_back_dev_build_still_needs_force_dev() {
+    let _io = io_serial();
+    let force = Mode {
+        force_dev: true,
+        ..CLI
+    };
+    // Recorded by install.sh, and not recorded at all.
+    for recorded in [true, false] {
+        let h = home();
+        let p = bundle(&h, "v2");
+        installed_old(&p, "release");
+        let text = record_lines(&p).pop().unwrap();
+        let hashes = parse_record_line(&text).unwrap().unwrap().hashes;
+        let line = format!(
+            "2026-12-17T04:00:00Z installed actor=install.sh version=0.1.0 rev=abc relay={} ctl={} hook={} app=- reason=dev install\n",
+            hashes[0].as_ref().unwrap(),
+            hashes[1].as_ref().unwrap(),
+            hashes[2].as_ref().unwrap()
+        );
+        fs::write(p.record_file(), if recorded { line } else { String::new() }).unwrap();
+        assert_eq!(run(&p, &Accept, force), Outcome::Installed);
+        assert_eq!(rollback(&p, Actor::Cli), Outcome::Installed);
+        assert_eq!(release_hold(&p, Actor::Cli).exit_code(), 0);
+        let before = bin_bytes(&p);
+        let got = run(&p, &Accept, APP);
+        assert!(
+            matches!(&got, Outcome::Deferred(m) if m.starts_with("dev build: a rollback")),
+            "recorded {recorded}: {got:?}"
+        );
+        assert_eq!(bin_bytes(&p), before);
+        assert_eq!(run(&p, &Accept, force), Outcome::Installed);
+        fs::remove_dir_all(h).unwrap();
+    }
+}
+
+/// A rename that fails on the last file puts the first two back, and drops only a hold this
+/// run made.
+#[test]
+fn a_failed_rollback_puts_the_installed_trio_back() {
+    let _io = io_serial();
+    for held in [false, true] {
+        let h = home();
+        let p = bundle(&h, "v2");
+        installed_old(&p, "release");
+        assert_eq!(run(&p, &Accept, CLI), Outcome::Installed);
+        if held {
+            fs::write(p.hold_marker(), "x").unwrap();
+        }
+        let hook = p.bin.join("astrolabe-hook");
+        fs::remove_file(&hook).unwrap();
+        fs::create_dir_all(hook.join("x")).unwrap();
+        let before = bin_bytes(&p);
+        let got = rollback(&p, Actor::Cli);
+        assert!(
+            matches!(&got, Outcome::Error(m) if m.contains("was put back")),
+            "{got:?}"
+        );
+        assert_eq!(bin_bytes(&p), before);
+        assert_eq!(is_held(&p), held);
+        assert!(leftovers(&p).is_empty(), "{:?}", leftovers(&p));
+        fs::remove_dir_all(h).unwrap();
+    }
+}
+
+#[test]
+fn a_stale_next_of_a_later_helper_does_not_fail_the_rollback() {
+    let _io = io_serial();
+    let h = home();
+    let p = bundle(&h, "v2");
+    installed_old(&p, "release");
+    assert_eq!(run(&p, &Accept, CLI), Outcome::Installed);
+    fs::write(sibling(&p.bin, "astrolabe-hook", ".next"), "stale").unwrap();
+    assert_eq!(rollback(&p, Actor::Cli), Outcome::Installed);
+    assert_eq!(contents(&p, "")[2].as_deref(), Some("old astrolabe-hook\n"));
+    // A planted one is refused, with nothing staged beside it.
+    let planted = sibling(&p.bin, "astrolabe-hook", ".next");
+    symlink(h.join("victim"), &planted).unwrap();
+    let before = bin_bytes(&p);
+    assert!(matches!(rollback(&p, Actor::Cli), Outcome::Refused(_)));
+    assert_eq!(bin_bytes(&p), before);
+    assert_eq!(leftovers(&p), ["astrolabe-hook.next"]);
+    fs::remove_dir_all(h).unwrap();
+}
+
+/// The hold and the record change only under `install.lock`, and the lock outlives the record
+/// line: whoever sees the lock free sees the line.
+#[test]
+fn release_hold_waits_its_turn_and_records_are_written_under_the_lock() {
+    let _io = io_serial();
+    let h = home();
+    let p = bundle(&h, "v2");
+    installed_old(&p, "release");
+    fs::write(p.hold_marker(), "x").unwrap();
+    let lock = take_install_lock(&p).unwrap();
+    let got = release_hold(&p, Actor::Cli);
+    assert!(
+        matches!(&got, Outcome::Deferred(m) if m.starts_with("lock taken")),
+        "{got:?}"
+    );
+    assert!(is_held(&p));
+    assert!(record_lines(&p).pop().unwrap().contains(" deferred "));
+    drop(lock);
+    assert_eq!(release_hold(&p, Actor::Cli).exit_code(), 0);
+
+    // The record is a FIFO here, so the writer blocks in its append until this reads it; the
+    // lock must still be taken then. The writer has the lock once it made the lock file anew.
+    fs::remove_file(p.record_file()).unwrap();
+    let fifo = std::ffi::CString::new(p.record_file().to_str().unwrap()).unwrap();
+    // SAFETY: fifo is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let lock_file = p.state.join("install.lock");
+    fs::remove_file(&lock_file).unwrap();
+    let writer = {
+        let p = p.clone();
+        std::thread::spawn(move || release_hold(&p, Actor::Cli))
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !lock_file.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        matches!(take_install_lock(&p), Err(Outcome::Deferred(_))),
+        "the lock was free while the record line was unwritten"
+    );
+    let text = fs::read_to_string(p.record_file()).unwrap();
+    assert!(text.contains(" release-hold "), "{text}");
+    assert_eq!(writer.join().unwrap().exit_code(), 0);
+    fs::remove_dir_all(h).unwrap();
+}
+
+/// A child that exits while something it started holds its output open: the probe ends at its
+/// timeout, and that something is killed with the group.
+#[test]
+fn a_grandchild_holding_the_output_open_cannot_hang_a_probe() {
+    let _io = io_serial();
+    let started = Instant::now();
+    let sh =
+        |script: &str, timeout| run_bounded(Command::new("/bin/sh").args(["-c", script]), timeout);
+    let got = sh("sleep 20 & echo done", Duration::from_millis(300));
+    assert!(matches!(got, Err(RunError::TimedOut)), "{got:?}");
+    let got = sh("exec >&- 2>&-; sleep 20", Duration::from_millis(300));
+    assert!(matches!(got, Err(RunError::TimedOut)), "{got:?}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let (status, out, err) = sh("echo out; echo err >&2; exit 3", Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        (status.code(), &out[..], &err[..]),
+        (Some(3), &b"out\n"[..], &b"err\n"[..])
+    );
 }
 
 /// The real `codesign` refuses an ad hoc signed file against the Developer ID requirement.

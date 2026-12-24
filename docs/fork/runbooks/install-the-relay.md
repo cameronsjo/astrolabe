@@ -42,6 +42,7 @@ Step 3 prints an `installed` line for each of the three programs and ends with a
 
 - **`Could not resolve: "@codemirror/state"`**: the web packages are missing. Run step 1 whole, including `bun install`.
 - **`refusing; finish them or pass --force`**: sessions are still live. Go back to step 2. Do not pass `--force`: it kills them.
+- **`another install is running`**: the app or `astrolabe-ctl stack` is installing right now. Nothing was changed. Wait a few seconds and run step 3 again.
 - **`required tool not found on PATH: cargo`**: run `export PATH="$HOME/.cargo/bin:$PATH"`, then step 3 again.
 
 ## Undo

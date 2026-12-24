@@ -1282,6 +1282,14 @@ Retired 2026-12-22. Astrolabe's own updater updates the app, and the app carries
 - A Mac that still has the agent keeps running it until it is removed (`docs/browser-dev.md` § Removing the old `daily-update` agent; cameronsjo/herdr-app#582).
 - The install record's old `release rev=` lines are still read.
 
+## The relay installer's rough edges (`FORK(astrolabe)`)
+
+2026-12-23, cameronsjo/herdr-app#466. Fork-only files; what changed in the installer is in `astrolabe/CHANGELOG.md`.
+
+- The install record has a new outcome, `started`, written before the swap. An older `astrolabe-ctl` skips it as a line it can't read, and says so in its log. A rollback to a dev or unrecorded build carries `build=dev`, which an older one ignores.
+- `src/fork/astrolabe_autostart.rs`: one session start runs the bundled installer at most once, also when it has to start the relay a second time. The wait blocks on the installer (`waitid` with `WNOWAIT`, so the group can still be killed safely) and no longer polls.
+- `scripts/fork/app-latest` says a relay run that ended `neutral` or `stale` did not pass. It said the run had not finished. Neither ever moved the feed.
+
 ## Runbooks
 
 Added 2026-12-23. `docs/fork/runbooks/` holds one short page per job that comes up often: build and try the app, install or update it, install the relay, sync from upstream, check a UI change. `CLAUDE.md` § Runbooks says when to open each. Fork-only files; the steps that were in `docs/browser-dev.md` § Build and run moved there. The same change corrected two docs that still called the everyday app `Herdr Browser.app`, and the claim that a local build never updates.
