@@ -51,13 +51,21 @@ export const historyRow = (sum) => ({
 export const readingNote = (history) => (typeof history?.reading === "number"
   ? `Reading older transcripts: ${history.reading}% done. Sums are partial until then.` : null);
 
+// Transcripts whose spend the sums leave out, or null. Told with or without rows: with none, the
+// spend may all be in these.
+export function missingNote(history) {
+  const { skipped, unreadable } = history ?? {};
+  const out = [];
+  if (skipped > 0) out.push(`${skipped} older ${skipped === 1 ? "transcript is" : "transcripts are"} not read: there are too many.`);
+  if (unreadable > 0) out.push(`${unreadable} ${unreadable === 1 ? "transcript" : "transcripts"} can't be read, so what they cost is missing.`);
+  return out.join(" ") || null;
+}
+
 // What the figures are, under the table.
-export function historyNote({ total, more, prices, skipped, unreadable }) {
+export function historyNote({ total, more, prices }) {
   const out = ["Tokens: New in is input sent fresh, Cached is input read back from the prompt cache, To cache is input written to it."];
   if (total?.estimated) out.push(`~ is an estimate at API list prices (table of ${prices}; older turns keep the table they were priced with). A subscription is not billed this way.`);
   if (total?.unpriced > 0) out.push(`+ leaves out ${total.unpriced} ${total.unpriced === 1 ? "turn" : "turns"} (subagents' included) on models with no known price.`);
-  if (skipped > 0) out.push(`${skipped} older ${skipped === 1 ? "transcript is" : "transcripts are"} not read: there are too many.`);
-  if (unreadable > 0) out.push(`${unreadable} ${unreadable === 1 ? "transcript" : "transcripts"} can't be read, so what they cost is missing.`);
   if (more > 0) out.push(`${more} more not listed; the total counts them.`);
   out.push("Claude Code and Pi on this computer; a Pi or subagent turn has a branch only if it ran while the app was open. A PR has the turns on its branch, when the agent's own gh pr create says which one that is; other turns are listed by branch.");
   return out.join(" ");

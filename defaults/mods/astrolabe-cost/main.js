@@ -19,7 +19,7 @@ import {
   runsOutAt, sameLedger, sessionToday, spentToday, spentYesterday,
 } from "./cost.js";
 import { costLook } from "./costlook.js";
-import { BY, HISTORY_KEY, PROGRESS_MS, RANGES, SCAN_MS, SCAN_SOON_MS, SCAN_START_MS, historyNote, historyRow, readingNote, transcripts } from "./history.js";
+import { BY, HISTORY_KEY, PROGRESS_MS, RANGES, SCAN_MS, SCAN_SOON_MS, SCAN_START_MS, historyNote, historyRow, missingNote, readingNote, transcripts } from "./history.js";
 import { look } from "./parts.js";
 import { TEXT, RADIUS, sink } from "./tokens.js";
 
@@ -303,6 +303,7 @@ export default class Cost extends View {
         .child(h_flex().gap(4).children(BY.map((o) => pick("by", o)))))
       .when(Boolean(this.historyError), (el) => el.child(div().id("cost-history-error").px(side).py(8).text_size(TEXT.meta).text_color(t.blocked).child(this.historyError)))
       .when(Boolean(readingNote(h)), (el) => el.child(div().id("cost-history-reading").px(side).py(8).text_size(TEXT.meta).text_color(t.foreground).child(readingNote(h))))
+      .when(Boolean(missingNote(h)), (el) => el.child(div().id("cost-history-missing").px(side).py(8).text_size(TEXT.meta).text_color(t.foreground).child(missingNote(h))))
       .when(groups.length > 0, (el) => el.child(v_flex().id("cost-history-table").when(old, (b) => b.opacity(0.5))
         .child(line("cost-history-head", BY.find(([k]) => k === this.shown.by)[1], words).text_size(TEXT.meta).text_color(t.dim))
         .children(groups.map((g) => line(`cost-history-${g.key}`, g.label, historyRow(g))))

@@ -18,8 +18,9 @@
 //! **Files**, in `<app home>/astrolabe/spend/`: `turns.jsonl`, append-only, the
 //! ledger itself; `cursors.jsonl`, how far each transcript was read (a later
 //! line for a file replaces an earlier one, and the file is rewritten when most of
-//! it is stale); `reading.json`, how far a backlog is read; `lock`, held by
-//! the one app process that writes. Each row lists hashes of the messages it
+//! it is stale); `reading.json`, how far a backlog is read and
+//! how many transcripts are missing from the sums; `lock`, held by the one app process
+//! that writes. Each row lists hashes of the messages it
 //! counted. A message is never counted twice, so a crash between the two writes, a
 //! lost `cursors.jsonl`, or a resumed session that copied its history into a new
 //! file only costs a re-read. Rows outlive the transcripts, which agents delete.
@@ -318,6 +319,28 @@ impl Source {
     }
 }
 
+/// `reading.json`: what the last scan says of the sums, for the next start and for a
+/// process that only reads.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct Reading {
+    /// How far the transcripts are read, in percent; `None` when to the end.
+    percent: Option<u8>,
+    /// Transcripts past [`MAX_FILES`] that were never read to their end.
+    skipped: usize,
+    /// Transcripts that could not be read: their spend is missing.
+    unreadable: usize,
+}
+
+impl Reading {
+    /// Nothing said yet is nothing read.
+    const NONE: Self = Self { percent: Some(0), skipped: 0, unreadable: 0 };
+
+    /// The file held the percent alone at first; the next scan writes it whole.
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        serde_json::from_slice(bytes).ok().or_else(|| Some(Self { percent: serde_json::from_slice(bytes).ok()?, ..Self::NONE }))
+    }
+}
+
 struct Ledger {
     dir: PathBuf,
     /// Held while this process writes; `None` when another one does.
@@ -332,14 +355,10 @@ struct Ledger {
     /// Length of `cursors.jsonl`, and what it was when last rewritten whole.
     places_len: u64,
     compact_len: u64,
-    /// How far the transcripts are read, in percent; `None` when to the end. Kept in
-    /// `reading.json` for the next start, and for a process that only reads.
-    reading: Option<u8>,
-    saved_reading: Option<Option<u8>>,
-    /// Transcripts past [`MAX_FILES`] that were never read to their end.
-    skipped: usize,
+    reading: Reading,
+    saved_reading: Option<Reading>,
     max_files: usize,
-    /// Transcripts the last scan could not read: their spend is missing.
+    /// Transcripts this process's last scan could not read, so each is logged once.
     unreadable: BTreeSet<String>,
     /// Length of the ledger file these rows were read from.
     read_len: u64,
@@ -373,7 +392,7 @@ impl Ledger {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&dir)?;
-        let mut ledger = Self { dir, lock: None, rows: Vec::new(), seen: HashSet::new(), cursors: BTreeMap::new(), unsaved: Vec::new(), changed: BTreeSet::new(), places_len: 0, compact_len: 0, reading: Some(0), saved_reading: None, skipped: 0, max_files: MAX_FILES, unreadable: BTreeSet::new(), read_len: 0, now: 0, roots: HashMap::new(), home: SourceRoots::system().home };
+        let mut ledger = Self { dir, lock: None, rows: Vec::new(), seen: HashSet::new(), cursors: BTreeMap::new(), unsaved: Vec::new(), changed: BTreeSet::new(), places_len: 0, compact_len: 0, reading: Reading::NONE, saved_reading: None, max_files: MAX_FILES, unreadable: BTreeSet::new(), read_len: 0, now: 0, roots: HashMap::new(), home: SourceRoots::system().home };
         ledger.take_lock()?;
         ledger.load()?;
         Ok(ledger)
@@ -435,7 +454,7 @@ impl Ledger {
         self.load_reading();
         // Whoever writes starts over when the cursors are gone.
         if self.lock.is_some() && self.cursors.is_empty() {
-            self.reading = Some(0);
+            self.reading.percent = Some(0);
         }
         Ok(())
     }
@@ -452,10 +471,10 @@ impl Ledger {
         Ok(())
     }
 
-    /// How far the writer was when it last said; nothing said yet is nothing read.
+    /// What the writer last said.
     fn load_reading(&mut self) {
-        self.saved_reading = fs::read(self.dir.join("reading.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        self.reading = self.saved_reading.unwrap_or(Some(0));
+        self.saved_reading = fs::read(self.dir.join("reading.json")).ok().and_then(|b| Reading::parse(&b));
+        self.reading = self.saved_reading.unwrap_or(Reading::NONE);
     }
 
     /// A line that doesn't read costs a re-read of that transcript, so it is logged.
@@ -528,7 +547,7 @@ impl Ledger {
             cursors.get(&*source.path.to_string_lossy()).map_or(len, |c| if c.size == len { 0 } else { len.saturating_sub(c.offset) })
         };
         let over = found.len().saturating_sub(self.max_files);
-        self.skipped = found.drain(..over).filter(|(_, len, source)| unread(&self.cursors, *len, source) > 0).count();
+        let skipped = found.drain(..over).filter(|(_, len, source)| unread(&self.cursors, *len, source) > 0).count();
         let mut behind = false;
         for (changed, len, source) in &found {
             let key = source.path.to_string_lossy().into_owned();
@@ -562,11 +581,12 @@ impl Ledger {
             tracing::warn!("spend ledger: {new} transcripts can't be read; their spend is missing");
         }
         self.unreadable = unreadable;
-        self.reading = behind.then(|| {
+        let percent = behind.then(|| {
             let total: u64 = found.iter().map(|f| f.1).sum();
             let left: u64 = found.iter().map(|(_, len, source)| unread(&self.cursors, *len, source)).sum();
             ((total - left.min(total)) as f64 / total.max(1) as f64 * 100.0).min(99.0) as u8
         });
+        self.reading = Reading { percent, skipped, unreadable: self.unreadable.len() };
         self.forget(deleted);
         self.save()?;
         Ok(Scan { added: self.rows.len() - rows, behind })
@@ -966,9 +986,9 @@ impl Ledger {
             "total": total.json(""),
             "more": more,
             "prices": PRICES_VERSION,
-            "reading": self.reading,
-            "skipped": self.skipped,
-            "unreadable": self.unreadable.len(),
+            "reading": self.reading.percent,
+            "skipped": self.reading.skipped,
+            "unreadable": self.reading.unreadable,
         })
     }
 }

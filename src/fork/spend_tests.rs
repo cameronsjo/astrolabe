@@ -690,27 +690,27 @@ fn a_restart_and_a_second_process_know_how_far_the_first_read() {
     let one = fs::metadata(desk.claude("s0.jsonl")).unwrap().len();
     let mut writer = desk.open();
     let mut reader = desk.open();
-    assert_eq!(reader.reading, Some(0));
+    assert_eq!(reader.reading.percent, Some(0));
     writer.scan(desk.found(), now_ms() + SETTLED_MS, 2 * one).unwrap();
     reader.catch_up().unwrap();
-    assert_eq!((reader.rows.len(), reader.reading), (2, Some(50)));
+    assert_eq!((reader.rows.len(), reader.reading.percent), (2, Some(50)));
     desk.scan(&mut reader, SETTLED_MS);
-    assert_eq!(reader.reading, Some(50), "a scan without the lock knows no more");
+    assert_eq!(reader.reading.percent, Some(50), "a scan without the lock knows no more");
     drop(writer);
     drop(reader);
     let mut l = desk.open();
-    assert_eq!(l.reading, Some(50));
+    assert_eq!(l.reading.percent, Some(50));
     let mut reader = desk.open();
     desk.scan(&mut l, SETTLED_MS);
     // The last scan may add no row: the progress alone changed.
     reader.read_len = l.read_len;
     reader.catch_up().unwrap();
-    assert_eq!(reader.reading, None);
+    assert_eq!(reader.reading.percent, None);
     drop(l);
     drop(reader);
-    assert_eq!(desk.open().reading, None, "a ledger read to the end starts whole");
+    assert_eq!(desk.open().reading.percent, None, "a ledger read to the end starts whole");
     fs::remove_file(desk.home.join("ledger/cursors.jsonl")).unwrap();
-    assert_eq!(desk.open().reading, Some(0));
+    assert_eq!(desk.open().reading.percent, Some(0));
 }
 
 #[test]
@@ -747,4 +747,59 @@ fn a_transcript_that_can_t_be_read_is_told_and_stops_no_other() {
     assert_eq!(l.history(i64::MIN, By::Day)["unreadable"], 1);
     desk.scan(&mut l, SETTLED_MS);
     assert_eq!(l.history(i64::MIN, By::Day)["unreadable"], 0);
+}
+
+/// FORK(spend) #633: without the counts, a process that only reads shows its sums as whole.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_process_and_a_restart_know_which_transcripts_are_missing() {
+    let desk = Desk::new("missing");
+    let missing = |l: &Ledger| {
+        let h = l.history(i64::MIN, By::Day);
+        (h["skipped"].clone(), h["unreadable"].clone())
+    };
+    for n in 0..3 {
+        let path = desk.claude(&format!("s{n}.jsonl"));
+        append(&path, &[user("go"), said(&format!("m{n}"), 1, "end_turn")]);
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + n);
+        fs::OpenOptions::new().append(true).open(path).unwrap().set_modified(at).unwrap();
+    }
+    let with_bad = || {
+        let mut found = desk.found();
+        found.push(Source { path: "/proc/self/mem".into(), harness: Harness::Claude, sub: false });
+        found
+    };
+    let mut writer = desk.open();
+    let mut reader = desk.open();
+    assert!(reader.lock.is_none());
+    // `/proc/self/mem` is newer than the three, so the two oldest of them are left out.
+    writer.max_files = 2;
+    writer.scan(with_bad(), now_ms() + SETTLED_MS, SCAN_BYTES).unwrap();
+    assert_eq!(missing(&writer), (json!(2), json!(1)));
+    reader.catch_up().unwrap();
+    assert_eq!(missing(&reader), (json!(2), json!(1)));
+    assert_eq!(reader.reading.percent, None);
+    desk.scan(&mut reader, SETTLED_MS);
+    assert_eq!(missing(&reader), (json!(2), json!(1)), "a scan without the lock knows no more");
+    // A restart knows before its first scan.
+    drop(writer);
+    let mut writer = desk.open();
+    assert_eq!(missing(&writer), (json!(2), json!(1)));
+    // Every transcript fits now: only the unreadable one is missing.
+    writer.scan(with_bad(), now_ms() + SETTLED_MS, SCAN_BYTES).unwrap();
+    reader.catch_up().unwrap();
+    assert_eq!(missing(&reader), (json!(0), json!(1)));
+    // Only the counts change: no turn is added, and the reader still hears of it.
+    let rows = writer.rows.len();
+    desk.scan(&mut writer, SETTLED_MS);
+    assert_eq!(writer.rows.len(), rows);
+    reader.catch_up().unwrap();
+    assert_eq!(missing(&reader), (json!(0), json!(0)));
+}
+
+#[test]
+fn a_percent_saved_alone_still_reads() {
+    assert_eq!(Reading::parse(b"50"), Some(Reading { percent: Some(50), skipped: 0, unreadable: 0 }));
+    assert_eq!(Reading::parse(b"null"), Some(Reading { percent: None, skipped: 0, unreadable: 0 }));
+    assert_eq!(Reading::parse(b""), None);
 }
