@@ -9,14 +9,14 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { reviewItems, reviewFile, reviewAnswer, terminals, appHome, readTextFile, writeTextFile } from "herdr";
 import { answerFields, canAnswer, reviewStrip, isWaiting, visible, cut, noteFates, foldSame, NOTES_MAX, NOTE_MAX } from "./plan.js";
 import { readFileOf, parseRead, withRead, readText, previousRead, compare, changeLines, newerPlan, TEXT_MAX } from "./versions.js";
+import { ROWS_MAX, TINT } from "./changed.js";
+import { changeRows } from "./marks.js";
 import { TEXT, RADIUS, STATE, brighten, liftText, sink, dim, dimMore } from "./tokens.js";
 
 // How often the item's state is read: as often as Needs you reads it.
 const POLL_MS = 4000;
 // Nothing more happens to an item in one of these.
 const OVER = new Set(["delivered", "closed", "gone"]);
-// The Changes view draws at most this many rows; past it, it says how many are left.
-const ROWS_MAX = 600;
 
 // Two notes with the same words on the same quote are one.
 const noteKey = (n) => JSON.stringify([n.quote ?? "", n.text]);
@@ -299,7 +299,7 @@ export class Review {
   // one's.
   mark(text, t) {
     if (this.view.mode === "Source") return text;
-    for (const r of this.diff?.ranges ?? []) text = text.highlight_range(r.start, r.end, t.done + "26");
+    for (const r of this.diff?.ranges ?? []) text = text.highlight_range(r.start, r.end, t.done + TINT);
     if (this.pin?.range && !this.view.selection) text = text.highlight_range(this.pin.range.start, this.pin.range.end, t.accent + "40");
     for (const n of this.notes) if (Number.isInteger(n.range?.start) && Number.isInteger(n.range?.end)) text = text.highlight_range(n.range.start, n.range.end, t.accent + "30");
     return text;
@@ -335,13 +335,7 @@ export class Review {
   changes(t) {
     if (!this.showing || !this.diff?.changes) return null;
     const pad = { narrow: 16, medium: 24, wide: 32 }[this.view.layout];
-    const line = (id, text, kind) => div().id(id).flex_none().px(8).py(2).rounded(RADIUS.mark).text_color(kind === "same" ? t.muted : t.foreground)
-      .when(kind === "removed", (el) => el.bg(t.ansi1 + "22").text_color(t.ansi1).line_through()).when(kind === "added", (el) => el.bg(t.ansi2 + "22"))
-      .child(text.trim() ? text : " ");
     const quietLine = (id, text) => div().id(id).flex_none().px(8).py(4).text_size(TEXT.meta).text_color(t.dim).child(text);
-    const { lines, more } = this.lines;
-    const out = lines.map((l) => l.kind === "fold" ? quietLine(l.id, `${l.count} lines unchanged`) : line(l.id, l.text, l.kind));
-    if (more) out.push(quietLine("doc-change-more", "More changed than fits here: read the plan for the rest."));
     const FATE = { changed: "changed", "still there": "still there", general: "whole plan" };
     const notes = this.before.notes;
     return v_flex().id("doc-changes").flex_1().min_w(0).min_h(0).px(pad).py(16).gap(2).text_size(TEXT.body).overflow_y_scrollbar()
@@ -353,7 +347,7 @@ export class Review {
             .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).tooltip(n.text).child(n.text))
             .child(div().flex_none().text_color(fate === "changed" ? t.done : t.dim).tooltip(fate === "changed" ? "The words you quoted are gone or reworded" : fate === "still there" ? "The words you quoted are still in the plan" : "This note was on the whole plan").child(FATE[fate]));
         })).child(div().flex_none().h(1).my(8).bg(t.border)))
-      .children(out);
+      .children(changeRows(t, this.lines, "read the plan for the rest."));
   }
 
   noteRow(t, n, i, open) {
