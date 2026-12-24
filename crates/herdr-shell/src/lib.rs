@@ -66,6 +66,7 @@ mod fork_svg; // FORK(mermaid): drawings the app made, shown in a document
 pub use fork_svg::allow_drawing; // FORK(mermaid)
 pub mod fork_bench; // FORK(panel-bench): which mod's script renders cost what
 mod fork_text_colors; // FORK(textview-colors): TextView code_color and word_color
+mod fork_text_style; // FORK(textview-style): TextView text_part
 mod fork_phrases; // FORK(phrase-marks): where a mod's phrases are in a text
 mod fork_words; // FORK(word-colors): which words are nouns, verbs, ...
 mod fork_text_scroll; // FORK(textview-scroll): TextView scroll_to_offset and on_scroll_change

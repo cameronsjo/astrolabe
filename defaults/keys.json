@@ -62,6 +62,12 @@
     "f2": "tab.rename",
     "shift-f2": "space.rename"
   },
+  "mod:astrolabe-doc": {
+    "ctrl-=": "astrolabe-doc.bigger-text",
+    "ctrl-+": "astrolabe-doc.bigger-text",
+    "ctrl--": "astrolabe-doc.smaller-text",
+    "ctrl-0": "astrolabe-doc.reset-text-size"
+  },
   "terminal": {
     "ctrl-backspace": "send:\u0017",
     "ctrl-left": "send:\u001bb",

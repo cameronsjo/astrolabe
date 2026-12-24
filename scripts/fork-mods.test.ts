@@ -2405,11 +2405,11 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     // double-quoted literal or button()'s parameter, never a template.
     // "astrolabe.trouble" is a shared-state key trouble.js reads, not a command.
     // FORK(astrolabe-head, astrolabe-session): fork.js's Take over turns a browser's agent access off, and flipButton runs session.flip when astrolabe.session is set.
-    const commandOk = (c: string) => COMMANDS.includes(c) || (f === "fork.js" && (c === "space.colors" || c === "browser.agent_access" || c === "session.flip" || c === "astrolabe.session")) || (f === "context.js" && c === "astrolabe-cost.open") || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c)));
+    const commandOk = (c: string) => COMMANDS.includes(c) || (f === "fork.js" && (c === "space.colors" || c === "browser.agent_access" || c === "session.flip" || c === "astrolabe.session" || c === "astrolabe.steps")) || (f === "context.js" && c === "astrolabe-cost.open") || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c)));
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${commandOk(c) ? c : "<not allowed>"}`);
     for (const [, arg] of src.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(`${f}: ${arg.startsWith('"') || arg === "command" || (f === "trouble.js" && TEMPLATES.includes(arg)) ? "ok" : arg}`).toBe(`${f}: ok`);
     // FORK(astrolabe-parts): fork.js reads one shared value, the project colors; tokens.js, Reduce motion.
-    if (f === "fork.js") expect([...src.matchAll(/\bshared\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['"space.colors"']);
+    if (f === "fork.js") expect([...src.matchAll(/\bshared\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['"space.colors"', '"astrolabe.steps"']); // FORK(astrolabe-steps)
     if (f !== "trouble.js") expect(src).not.toContain("astrolabe-trouble.");
     // The only overlay is the move dialog.
     const overlays = [...src.matchAll(/\bopenOverlay\(([^)]*)/g)].map((m) => m[1]);
@@ -2789,7 +2789,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
 
 // The tab row's main.js and sidebar.js, imports replaced by stand-ins: every element records its id
 // and the handlers it is given, and run() records each call with the element whose handler made it.
-async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown>; scroll?: { viewport: number; content: number; offset?: number }; tabs?: any[] }) {
+async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown>; scroll?: { viewport: number; content: number; offset?: number }; tabs?: any[]; zoom?: number }) {
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export default class (\w+)/m, "class $1").replace(/^export /gm, "");
   const nodes: { id: string | null; handlers: [string, Function][]; texts: string[] }[] = [];
@@ -2828,7 +2828,7 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
     setShared: () => null,
     layout: () => ({ id: "root", children: [{ id: "sidebar", hidden: Boolean(scene.sidebarHidden), size: { px: 268 } }, { id: "sheet-left-margin", hidden: !scene.sidebarHidden }] }),
     layoutOptions: () => scene.options ?? {},
-    settings: () => ({ zoom: 1 }),
+    settings: () => ({ zoom: scene.zoom ?? 1 }),
     terminals: () => [],
   };
   const sidebarNames = ["SIDEBAR", "DEFAULT_SIDEBAR_WIDTH", "expanded", "findNode", "railWidth", "sidebarMode", "sidebarWidthKey", "resizeSidebar", "rememberWidth", "toggleSidebar", "hideSidebar", "showSidebar"];
@@ -2937,7 +2937,9 @@ test("astrolabe-tabs: a fade marks each clipped end of the row, and none while e
   // What one layout shows, read the way the size handlers read it, then drawn.
   const drawnAt = async (scroll: { viewport: number; content: number; offset: number }) => {
     const scene = await tabRowScene({ panes: [], scroll, tabs });
-    for (const h of scene.sizeHandlers()) h({ width: scroll.viewport, height: 35 }, { notify() {} });
+    // The scroll area takes the viewport's width; each slot its share of the content.
+    for (const n of scene.nodes.filter((n) => n.id === "tab-scroll" || n.id?.startsWith("tab-slot-")))
+      for (const [k, h] of n.handlers) if (k === "on_size_change") h({ width: n.id === "tab-scroll" ? scroll.viewport : scroll.content / tabs.length, height: 35 }, { notify() {} });
     const start = scene.nodes.length;
     scene.row.render({ notify() {} });
     const ids = scene.nodes.slice(start).map((n) => n.id);
@@ -2969,6 +2971,36 @@ test("astrolabe-tabs: a fade marks each clipped end of the row, and none while e
   await flush();
   expect(scene.row.edges).toEqual({ left: true, right: false });
   expect(notified).toBe(1);
+});
+
+// CAM-2811: scroll_to_item scrolls the least it can, so the active tab often sits flush against a
+// clipped end; that end's fade would dim its label, so it is not drawn. The other end keeps its fade.
+test("astrolabe-tabs: no fade lies over the active tab", async () => {
+  // Thirteen 100 px tabs in a 600 px area; `active` is the shown tab's index, `offset` the scroll.
+  const fadesAt = async (active: number, offset: number, zoom = 1) => {
+    const tabs = Array.from({ length: 13 }, (_, i) => ({ id: `t${i + 1}`, name: `Tab ${i + 1}`, active: i === active }));
+    const scene = await tabRowScene({ panes: [], scroll: { viewport: 600, content: 1300, offset }, tabs, zoom });
+    // Size handlers get window px; the scroll handle reads in the script's px.
+    for (const n of scene.nodes.filter((n) => n.id === "tab-scroll" || n.id?.startsWith("tab-slot-")))
+      for (const [k, h] of n.handlers) if (k === "on_size_change") h({ width: (n.id === "tab-scroll" ? 600 : 100) * zoom, height: 35 }, { notify() {} });
+    const start = scene.nodes.length;
+    scene.row.render({ notify() {} });
+    const ids = scene.nodes.slice(start).map((n) => n.id);
+    return ["left", "right"].filter((side) => ids.includes(`tab-fade-${side}`));
+  };
+  // Tab 8 (700-800) flush at the right edge of 200-800, tabs hidden both ways: only the left fades.
+  expect(await fadesAt(7, 200)).toEqual(["left"]);
+  // Tab 6 flush right at offset 0 (the astrolabe-dark shot): nothing hidden left, so no fade at all.
+  expect(await fadesAt(5, 0)).toEqual([]);
+  // Tab 5 (400-500) in the middle: both ends fade.
+  expect(await fadesAt(4, 200)).toEqual(["left", "right"]);
+  // Tab 3 (200-300) flush at the left edge: only the right fades.
+  expect(await fadesAt(2, 200)).toEqual(["right"]);
+  // The active tab scrolled out of view leaves both fades.
+  expect(await fadesAt(0, 200)).toEqual(["left", "right"]);
+  // At 2x zoom the slots measure 200 window px each: still 100 px in the scroll handle's units.
+  expect(await fadesAt(7, 200, 2)).toEqual(["left"]);
+  expect(await fadesAt(4, 200, 2)).toEqual(["left", "right"]);
 });
 
 test("astrolabe-tabs: the all-tabs button reads \"13 tabs\" and opens the tab picker", async () => {
@@ -3374,6 +3406,17 @@ test("astrolabe-agents: a theme with the look's colors changes how rows draw, no
   // Rows with no program icon name the programs in their tooltips: a tab's, and a helper's.
   expect(at("grp-tA").tooltip).toBe("Fix login · Claude Code · Codex");
   expect(picking.filter((n: any) => n.id.startsWith("sub-")).map((n: any) => [n.id, n.tooltip])).toEqual([["sub-h1", "Claude Code"]]);
+  // FORK(astrolabe-steps): a planned agent's row has its step line; without the look it never does,
+  // and a row that says why it waits keeps the room for its name unless the sidebar is wide.
+  const plan = [{ name: "Find", state: "done" }, { name: "Fix it", state: "now" }, { name: "Test", state: "todo" }];
+  const lineOf = async (opts: object, id: string) => {
+    const scene = await treeScene({ folded: [], ...opts });
+    scene.written["astrolabe.steps"] = { c1: plan, o1: plan };
+    return nodesOf(scene.redraw().nodes.find((n: any) => n.id === id)).map((n) => n.tooltip).find((tip) => /steps done/.test(tip ?? ""));
+  };
+  expect(await lineOf({ theme }, "ag-c1")).toBe("1 of 3 steps done · On: Fix it");
+  expect(await lineOf({}, "ag-c1")).toBeUndefined();
+  expect([await lineOf({ theme }, "ag-o1"), await lineOf({ theme, width: 340 }, "ag-o1")]).toEqual([undefined, "1 of 3 steps done · On: Fix it"]);
   const folded = await treeScene({ theme });
   expect(nodesOf(folded.nodes.find((n) => n.id === "folded-needs-s2")).some((n) => n.svg?.endsWith("star.svg"))).toBe(true);
   // The rail draws too, with its star.
@@ -4546,7 +4589,7 @@ test("astrolabe-agents main.js: Quit to update runs app.update, What's new runs 
 test("astrolabe-agents: each file uses only its allowed imports, commands and shared keys", async () => {
   const { readdir } = await import("node:fs/promises");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
-  expect((await readdir(dir)).sort()).toEqual(["fork.js", "main.js", "mod.json", "parts.js", "star.svg", "tokens.js", "tree.js", "trouble.js", "update.js"]);
+  expect((await readdir(dir)).sort()).toEqual(["fork.js", "main.js", "mod.json", "parts.js", "star.svg", "steps.js", "tokens.js", "tree.js", "trouble.js", "update.js"]);
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const read = async (f: string) => code(await readFile(new URL(f, dir), "utf8"));
   const [main, tree, fork, trouble, update] = await Promise.all(["main.js", "tree.js", "fork.js", "trouble.js", "update.js"].map(read));
@@ -4567,7 +4610,12 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(imports(update).map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "./tokens.js"]);
   // main.js: these sources, and from herdr only these names.
   const sources = imports(main).map((i) => i.match(/"([^"]+)";$/)?.[1]);
-  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js", "./tokens.js", "./parts.js", "./update.js"]);
+  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js", "./tokens.js", "./parts.js", "./update.js", "./steps.js"]);
+  // FORK(astrolabe-steps): steps.js only reads files: `fs`, and only to list and read.
+  const steps = await read("steps.js");
+  expect(imports(steps)).toEqual(['import * as fs from "fs/promises";']);
+  expect([...new Set([...steps.matchAll(/\bio\.(\w+)/g)].map((m) => m[1]))].sort()).toEqual(["readFile", "readdir"]);
+  expect(steps.match(/\bfs\.\w+/)).toBeNull();
   // keys: the search field's hint reads the palette's binding (CAM-2608).
   expect(herdrNames(main).sort()).toEqual(["agents", "focused", "home", "keys", "layout", "layoutOptions", "machines", "nextCommand", "openOverlay", "panes", "run", "setAgentOrder", "setShared", "shared", "spaces", "terminals", "theme", "window"].sort());
   // Every command-shaped string in main.js and tree.js is a command or key it may name.
@@ -4594,7 +4642,7 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect([...tree.matchAll(/command: "mod\.open", args: (\{[^}]*\})/g)].map((m) => m[1])).toEqual(['{ name: "parked" }']);
   // Shared keys written: the space colors, the rail flag, this layout's sidebar width, the
   // cleared update line and the picked rows (PICKS_KEY, FORK(tab-batch)).
-  expect([...main.matchAll(/\bsetShared\(\s*([^,]+),/g)].map((m) => m[1].trim()).sort()).toEqual(['"fork.updated"', '"sidebar.collapsed"', '"space.colors"', "PICKS_KEY", "key"]);
+  expect([...main.matchAll(/\bsetShared\(\s*([^,]+),/g)].map((m) => m[1].trim()).sort()).toEqual(['"fork.updated"', '"sidebar.collapsed"', '"space.colors"', "PICKS_KEY", "STEPS_KEY", "key"]);
   expect(main).toContain('const widthKey = () => JSON.stringify(["sidebar.width", shared("layout")]);');
   // The overlays: the picked tabs' menu (FORK(tab-batch)), sheet-side's space menu, the layout's pane menu, and astrolabe-projects' remove menu on a spaceless project's right-click (CAM-2610, herdr-app#235).
   expect([...main.matchAll(/\bopenOverlay\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['{ mod: "astrolabe-tab-batch", kind: "popup", width: 280, height: BATCH_MENU_H, props: { part: "menu", tabs: batch, pane, name } }', '{ kind: "popup", ...paneMenu(a', '{ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }', '{ mod: "astrolabe-projects", kind: "popup", width: 200, height: 84, props: { part: "project-menu", name: q.name } }']);
@@ -4875,8 +4923,8 @@ async function loadSheetPaneFork(shown: unknown, host: { terminals?: () => unkno
     return proxy;
   };
   return new Function("div", "svg", "h_flex", "props", "run", "openOverlay", "layout", "terminals", "spaces", "browsers", "BrowserBar", "shared",
-    `${source}; return { netLabel, showsNet, netPill, stillMarks, workingMark, sessionName, hoverButtons, takeOver, lookDraws, headMark, flipButton };`)(el, el, el, () => null, host.run ?? (() => {}), () => {}, () => shown,
-    host.terminals ?? (() => []), host.spaces ?? (() => []), host.browsers ?? (() => []), class {}, () => null);
+    `${source}; return { netLabel, showsNet, netPill, stillMarks, workingMark, sessionName, hoverButtons, takeOver, lookDraws, headMark, headSteps, flipButton };`)(el, el, el, () => null, host.run ?? (() => {}), () => {}, () => shown,
+    host.terminals ?? (() => []), host.spaces ?? (() => []), host.browsers ?? (() => []), class {}, host.shared ?? (() => null));
 }
 
 test("sheet-pane: an agent pane on the astrolabe layout gets a network pill that never reads unknown as Off", async () => {
@@ -5972,7 +6020,8 @@ test("sheet-pane: a working agent's mark is a still dot on the astrolabe layout 
 test("sheet-pane: the look's header fills Needs you, words the Chat link and colors working by project; other themes and painted programs keep upstream's marks", async () => {
   const theme = JSON.parse(await readFile(new URL("../defaults/themes/astrolabe-dark.json", import.meta.url), "utf8")).colors;
   const plain = JSON.parse(await readFile(new URL("../defaults/themes/artificer-dark.json", import.meta.url), "utf8")).colors;
-  const { headMark, lookDraws, flipButton } = await loadSheetPaneFork({ terminal_menu: "astrolabe-menu" }, { spaces: () => [{ id: "s1", tabs: [{ id: "c1" }] }] });
+  const steps = { t1: [{ name: "Find", state: "done" }, { name: "Fix it", state: "now" }] };
+  const { headMark, headSteps, lookDraws, flipButton } = await loadSheetPaneFork({ terminal_menu: "astrolabe-menu" }, { spaces: () => [{ id: "s1", tabs: [{ id: "c1" }] }], shared: (k: string) => (k === "astrolabe.steps" ? steps : null) });
   const pane = (status: string, extra = {}) => ({ pane: "p1", terminal: "t1", tab: "c1", status, ...extra });
   const [needs] = headMark(theme, pane("blocked"));
   expect(needs.calls).toContainEqual(["bg", theme.needs_fill]);
@@ -5981,6 +6030,14 @@ test("sheet-pane: the look's header fills Needs you, words the Chat link and col
   expect(working.calls).toContainEqual(["bg", theme.hue1]);
   expect(headMark(theme, pane("done")).length).toBe(1);
   expect(headMark(theme, pane("idle"))).toEqual([]);
+  // FORK(astrolabe-steps): the agent's step line, only with the look and only for a terminal with steps.
+  expect(headSteps(theme, pane("working"))[0].calls).toContainEqual(["tooltip", "1 of 2 steps done · On: Fix it"]);
+  for (const [t, p] of [[plain, pane("working")], [theme, pane("working", { terminal: "t2" })], [theme, pane("working", { terminal: null })], [theme, pane("working", { program_background: "#000000" })]] as const) {
+    expect(headSteps(t, p)).toEqual([]);
+  }
+  // Another layout has no sidebar to keep the list fresh.
+  const main = await loadSheetPaneFork({}, { spaces: () => [], shared: () => steps });
+  expect(main.headSteps(theme, pane("working"))).toEqual([]);
   // Upstream's own marks draw for any other theme, and on a program's own background.
   for (const [t, p] of [[plain, pane("blocked")], [theme, pane("blocked", { program_background: "#000000" })]] as const) {
     expect([lookDraws(t, p), headMark(t, p)]).toEqual([false, []]);
@@ -6429,7 +6486,7 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   expect(Object.fromEntries(imports(files["review.js"])).herdr.sort()).toEqual(["appHome", "readTextFile", "reviewAnswer", "reviewFile", "reviewItems", "terminals", "writeTextFile"]);
   expect(imports(files["versions.js"])).toEqual([["./plan.js", ["lineChanges"]]]);
   const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
-  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "mermaidSvg", "props", "readTextFile", "run", "setShared", "settings", "shared", "terminals", "theme", "watchFolder", "writeTextFile"]);
+  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "mermaidSvg", "nextCommand", "props", "readTextFile", "run", "setShared", "settings", "shared", "terminals", "theme", "watchFolder", "writeTextFile"]);
   const runs = Object.entries(files).flatMap(([f, s]) => [...s.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => `${f}:${m[1]}`));
   expect(runs.sort()).toEqual(["link.js:pane.split", "main.js:browser.open", "main.js:pane.split"]);
   expect(files["main.js"].match(/\bhc\(/g)?.length).toBe(1);
@@ -6527,16 +6584,34 @@ test("astrolabe-doc: code colors start on, and come from the half of the theme t
 test("astrolabe-doc: word colors start off; a kind pressed while off shows alone, and the last one out turns them off", async () => {
   const { KINDS, lookOf, toggleKind, wordColors } = await import(new URL("../defaults/mods/astrolabe-doc/look.js", import.meta.url).href);
   const all = KINDS.map(([kind]: string[]) => kind);
-  for (const odd of [undefined, null, 3, {}, { words: "yes", kinds: "noun" }]) expect(lookOf(odd)).toEqual({ words: false, kinds: all, stock: false, code: true });
-  expect(lookOf({ words: true, kinds: ["adverb", "pronoun", 3, "noun"] })).toEqual({ words: true, kinds: ["noun", "adverb"], stock: false, code: true });
+  for (const odd of [undefined, null, 3, {}, { words: "yes", kinds: "noun" }]) expect(lookOf(odd)).toEqual({ size: 13, words: false, kinds: all, stock: false, code: true });
+  expect(lookOf({ words: true, kinds: ["adverb", "pronoun", 3, "noun"] })).toEqual({ size: 13, words: true, kinds: ["noun", "adverb"], stock: false, code: true });
   let look = toggleKind(lookOf(null), "verb");
-  expect(look).toEqual({ words: true, kinds: ["verb"], stock: false, code: true });
+  expect(look).toEqual({ size: 13, words: true, kinds: ["verb"], stock: false, code: true });
   look = toggleKind(look, "noun");
   expect(look.kinds).toEqual(["verb", "noun"]);
   look = toggleKind(toggleKind(look, "verb"), "noun");
-  expect(look).toEqual({ words: false, kinds: all, stock: false, code: true });
+  expect(look).toEqual({ size: 13, words: false, kinds: all, stock: false, code: true });
   expect(wordColors({ surface: "#313540" })[1]).toEqual(["verb", "Verbs", "#00c8f9"]);
   expect(wordColors({ surface: "#f5ead0" })[1]).toEqual(["verb", "Verbs", "#0077a5"]);
+});
+
+test("astrolabe-doc: the text size steps through its sizes, stops at the ends and resets", async () => {
+  const { BODY, SIZES, answered, lookOf, sizeCommand, stepSize } = await import(new URL("../defaults/mods/astrolabe-doc/look.js", import.meta.url).href);
+  for (const odd of [undefined, {}, { size: "15" }, { size: 17 }, { size: 400 }]) expect(lookOf(odd).size).toBe(BODY);
+  expect(lookOf({ size: 16 }).size).toBe(16);
+  const walk = (by: number) => { const sizes = []; for (let look = lookOf({ stock: true }); look; look = stepSize(look, by)) { expect(look.stock).toBe(true); sizes.push(look.size); } return sizes; };
+  expect(walk(1)).toEqual(SIZES.filter((s: number) => s >= BODY));
+  expect(walk(-1)).toEqual([13, 12, 11]);
+  const press = (size: number, command: string) => sizeCommand(lookOf({ size }), command)?.size ?? null;
+  expect(["bigger-text", "smaller-text", "reset-text-size", "focus"].map((c) => press(16, c))).toEqual([18, 15, 13, null]);
+  expect([press(22, "bigger-text"), press(11, "smaller-text"), press(13, "reset-text-size")]).toEqual([null, null, null]);
+  // Two panes hear each press: one acts, and goes on acting while the key is held.
+  expect(answered(null, "a", 1000)).toBe(false);
+  expect(answered({ by: "a", at: 1000 }, "b", 1001)).toBe(true);
+  expect(answered({ by: "a", at: 1000 }, "a", 1030)).toBe(false);
+  expect(answered({ by: "a", at: 1000 }, "b", 1500)).toBe(false);
+  expect(answered({ by: "a", at: 9000 }, "b", 1000)).toBe(false);
 });
 
 test("astrolabe-doc: stock phrases start off, and the list is clean", async () => {

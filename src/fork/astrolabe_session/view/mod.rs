@@ -435,20 +435,20 @@ impl SessionView {
         cx.notify();
     }
 
-    fn send_interrupt(&mut self, cancel_queued: bool, cx: &mut Context<Self>) {
-        // Clear the tray and any optimistic user bubbles either way: a cancel
-        // discards the client's unsent messages even when the Interrupt itself can't be sent.
-        if cancel_queued {
-            self.store.queued_messages.clear();
-            if self.store.discard_optimistic_users() {
-                self.sync_list_state();
-            }
-        }
+    /// The tray's ✕: takes back that one message. The running turn and the other queued
+    /// messages are left alone (herdr-app#219).
+    fn withdraw_message(&mut self, client_id: &str, cx: &mut Context<Self>) {
+        withdraw_one(&self.client, &mut self.store, client_id);
+        self.sync_list_state();
+        cx.notify();
+    }
+
+    fn send_interrupt(&mut self, cx: &mut Context<Self>) {
         if !self.client.send(SessionSocketRequest::Interrupt {
             session_id: self.store.session_id.clone(),
-            cancel_queued,
+            cancel_queued: false,
         }) {
-            self.store.record_control_not_sent("Interrupt", cancel_queued);
+            self.store.record_control_not_sent("Interrupt", false);
             self.sync_list_state();
         }
         cx.notify();
@@ -718,6 +718,12 @@ fn is_openable_link(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"));
     rest.is_some_and(|r| r.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '['))
+}
+
+/// Takes one queued message back from the client and off the tray.
+pub(super) fn withdraw_one(client: &SessionClient, store: &mut ThreadStore, client_id: &str) {
+    let unsent = client.withdraw(client_id);
+    store.withdraw_queued(client_id, unsent);
 }
 
 /// Applies a coalesced batch of `ClientEvent`s in strict arrival order by

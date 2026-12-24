@@ -72,6 +72,12 @@
     "cmd-p": "browser.print",
     "cmd-shift-m": "browser.markdown"
   },
+  "mod:astrolabe-doc": {
+    "cmd-=": "astrolabe-doc.bigger-text",
+    "cmd-+": "astrolabe-doc.bigger-text",
+    "cmd--": "astrolabe-doc.smaller-text",
+    "cmd-0": "astrolabe-doc.reset-text-size"
+  },
   "terminal": {
     "cmd-f": "terminal.search",
     "cmd-a": "terminal.select_all",

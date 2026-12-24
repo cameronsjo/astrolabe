@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Readings - The Soundings Book</title>
+</head>
+<body>
+<nav class="sidebar"><ol><li><a href="intro.html">Introduction</a></li><li><a href="readings.html">Readings</a></li><li><a href="charts.html">Charts</a></li></ol></nav>
+<div id="search" style="display:none"><input type="search"><p>Type to search the whole book</p></div>
+<div class="content"><main><h1 id="readings"><a class="header" href="#readings">Readings</a></h1>
+<p>A lead line tells you the depth where you drop it and nothing about the rock two metres to the left, so the crew learned to work in tight parallel runs.</p>
+<pre><code class="language-rust hljs"><span class="hljs-keyword">fn</span> <span class="hljs-title">depth</span>(reading: <span class="hljs-type">f64</span>, datum: <span class="hljs-type">f64</span>) -&gt; <span class="hljs-type">f64</span> {
+    reading - datum <span class="hljs-comment">// metres</span>
+}
+</code></pre>
+<p>Call <code>depth</code> once per row; a generic such as <code>Vec&lt;f64&gt;</code> holds the result.</p>
+<div class="admonition note"><p class="title">Note</p><p>A reading marked with a cross is a guess.</p></div>
+<h2 id="files"><a class="header" href="#files">File format</a></h2>
+<pre><code class="language-toml">[station]
+name = "north pier"
+datum = 0.4
+</code></pre>
+<dl><dt>name</dt><dd>What the keeper calls it.</dd><dt>datum</dt><dd>Metres taken off each reading.</dd></dl>
+<p>Tides were read from a painted board on the north pier. When ice covered the board, the keeper guessed, and the guesses are marked in the log with a small cross.</p>
+<p>By March the soundings covered the whole channel. The chart drawn from them stayed in use for forty years, corrections and all.</p>
+<p>Later crews added buoys, then lights, then a radio mast, and each change moved the safe line a little further from the old one.</p></main><nav class="nav-wrapper"><a rel="prev" href="intro.html">Previous</a><a rel="next" href="charts.html">Next</a></nav></div>
+</body>
+</html>
