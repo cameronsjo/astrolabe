@@ -123,6 +123,10 @@ if [[ ${GITHUB_ACTIONS:-} == true ]]; then
     for _ in $(seq 20); do [[ -S $relay_socket ]] && break; sleep 0.25; done
     [[ -S $relay_socket ]] || { echo "the stand-in relay didn't start:" >&2; cat "$out/relay.log" >&2; exit 1; }
   fi
+  # The Cost pane's History (FORK(spend)) reads the account's transcripts too.
+  if [[ -n $account && ! -e $account/.claude && ! -L $account/.claude ]]; then
+    python3 "$fixtures/spend.py" "$account/.claude/projects"
+  fi
 fi
 # The first-run welcome is upstream's screen and would cover every shot.
 printf '{"frame.welcomed":"ui-smoke"}\n' >"$root/home/shared.json"
@@ -339,7 +343,10 @@ step files-pane pane.split "$(pane_mod files)"
 setup pane.close
 step queue-pane pane.split "$(pane_mod astrolabe-queue)"                        # 10
 setup pane.close
-step cost-pane astrolabe-cost.open                                             # 11
+setup astrolabe-cost.open                                                      # 11
+sleep 1
+step cost-pane pane.zoom                                                       # the whole pane, down to the History's rows; one step, as only 90 shots are posted
+setup pane.zoom
 step needs-you-pane astrolabe-needs-you.open                                   # opens the inbox (the Needs you panel)
 step asks-panel                                                                # 4, still open (astrolabe-asks.open would toggle it shut)
 step approve-card - click 340 228                                              # 3

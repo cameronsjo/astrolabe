@@ -1472,7 +1472,10 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let click_mod = inst.name.clone();
     let (notify_as, withdraw_as) = (inst.name.clone(), inst.name.clone());
     let (ready_mod, answer_mod) = (inst.name.clone(), inst.name.clone()); // FORK(ask-answer): ask_host.rs answers for one mod only
+    let (scan_mod, history_mod) = (inst.name.clone(), inst.name.clone()); // FORK(spend): spend.rs answers one mod only
     let module = HostModule::new("herdr")
+        .async_function("spendScan", move |a| Ok(crate::fork::spend::scan_future(scan_mod.clone(), strings(a.get(0))))) // FORK(spend): src/fork/spend.rs
+        .async_function("spendHistory", move |a| Ok(crate::fork::spend::history_future(history_mod.clone(), a.get(0).map(from_host).unwrap_or(Value::Null)))) // FORK(spend)
         .async_function("exec", |a| {
             let command = a.string(0)?.to_owned();
             if checking() { tracing::warn!("check: mod exec'd `{command}`; the child runs for real"); }

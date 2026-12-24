@@ -270,6 +270,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("reviewAnswer", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
     module = module.async_function("askAnswerReady", |_| Ok(async { Ok(HostValue::Bool(true)) })); // FORK(ask-answer)
     module = module.async_function("askAnswer", |_| Ok(async { Ok(HostValue::Null) })); // FORK(ask-answer)
+    module = module.async_function("spendScan", |_| Ok(async { Ok(HostValue::Null) })); // FORK(spend)
+    module = module.async_function("spendHistory", |_| Ok(async { Ok(fork_cost::history()) })); // FORK(spend)
     module = module.async_function("nextCommand", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.async_function("nextSystemNotificationClick", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));

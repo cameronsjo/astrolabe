@@ -1960,7 +1960,7 @@ fn is_regular_file(path: &Path) -> bool {
 }
 
 /// Opens `path` only when it is a regular file, without blocking on a pipe.
-fn open_regular(path: &Path) -> std::io::Result<File> {
+pub(super) fn open_regular(path: &Path) -> std::io::Result<File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -2022,11 +2022,11 @@ fn parse_maybe_json(val: Option<&Value>) -> Value {
     }
 }
 
-fn is_shell_tool(name: &str) -> bool {
+pub(super) fn is_shell_tool(name: &str) -> bool {
     matches!(name, "Bash" | "bash" | "run_command" | "shell" | "shell_command" | "exec_command" | "local_shell")
 }
 
-fn shell_command(input: &Value) -> Option<&str> {
+pub(super) fn shell_command(input: &Value) -> Option<&str> {
     input["command"]
         .as_str()
         .or_else(|| input["CommandLine"].as_str())
@@ -2139,7 +2139,7 @@ fn typed_text(content: &Value) -> String {
 }
 
 /// The text of a message's content: a string, or the text blocks of a list.
-fn text_of(content: &Value) -> String {
+pub(super) fn text_of(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(parts) => parts
@@ -2305,7 +2305,7 @@ fn flag_title(command: &str) -> Option<String> {
 }
 
 /// A line that is exactly a GitHub pull request or issue URL of `kind`.
-fn github_url(line: &str, kind: MadeKind) -> bool {
+pub(super) fn github_url(line: &str, kind: MadeKind) -> bool {
     let Some(rest) = line.strip_prefix("https://github.com/") else { return false };
     let parts: Vec<&str> = rest.split('/').collect();
     let want = match kind {
@@ -2342,7 +2342,7 @@ fn is_tracker_id(id: &str) -> bool {
         && number.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn json_ms(v: &Value) -> Option<i64> {
+pub(super) fn json_ms(v: &Value) -> Option<i64> {
     match v {
         Value::String(s) => iso_ms(s),
         Value::Number(n) => n.as_i64(),

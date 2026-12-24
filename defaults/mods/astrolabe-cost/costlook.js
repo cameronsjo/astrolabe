@@ -59,7 +59,8 @@ export function windowDial(t, limit, now, size) {
 // The whole pane.
 //   width: the pane's, in layout px. limit: cost.js pace. rows: main.js sessions. spend, yesterday, line: dollars or null. input: the
 //   daily line's field, typing: whether it has the keyboard. colors: shared "space.colors". go(pane): a click on an agent's name.
-export function costLook(t, { width, now, limit, rows, spend, yesterday, line, input, typing, colors, go }) {
+//   history: main.js's drawHistory, across the pane under everything else.
+export function costLook(t, { width, now, limit, rows, spend, yesterday, line, input, typing, colors, go, history }) {
   const wide = width >= WIDE, roomy = width - 64 - (wide ? 448 : 0) >= ROOMY;
   const size = wide ? 400 : Math.max(240, Math.min(360, width - 64));
   const at = windowOf(limit, now);
@@ -108,5 +109,6 @@ export function costLook(t, { width, now, limit, rows, spend, yesterday, line, i
       .when(rows.length === 0, (el) => el.child(div().id("cost-empty").py(12).border_t(1).border_color(t.border).text_color(t.dim).child("No agents running."))));
 
   return v_flex().id("cost-pane").size_full().bg(t.background).text_size(TEXT.body).text_color(t.foreground).overflow_y_scrollbar()
-    .child((wide ? h_flex().items_start().gap(48) : v_flex().items_center().gap(24)).w_full().px(32).pt(24).pb(24).child(left).child(numbers));
+    .child((wide ? h_flex().items_start().gap(48) : v_flex().items_center().gap(24)).w_full().px(32).pt(24).pb(24).child(left).child(numbers))
+    .when(Boolean(history), (el) => el.child(history));
 }
