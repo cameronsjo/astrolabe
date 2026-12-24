@@ -1,7 +1,7 @@
 //! FORK(ui-fonts): the interface font, Geist, ships in every weight and slant
-//! the app draws with. A text system never makes a bold of its own: a family
-//! with one face draws that face for every weight, so headings and bold words
-//! looked like body text while only Regular was bundled.
+//! the app draws with. A family with one face draws that face for every weight,
+//! so headings and bold words looked like body text while only Regular was
+//! bundled.
 
 #[cfg(target_os = "linux")]
 mod tests {

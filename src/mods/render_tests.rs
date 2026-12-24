@@ -1863,7 +1863,7 @@ fn shipped_layouts_and_keys(cx: &mut gpui::TestAppContext) {
         layouts.insert(path.file_stem().unwrap().to_str().unwrap().to_owned());
     }
     assert_eq!(layouts, crate::window::shipped_layouts().into_iter().map(str::to_owned).collect());
-    let mod_commands = ["ribbon.next", "astrolabe-needs-you.oldest-ask", "sheet-pane.focus-address"]; // FORK(astrolabe, browser): shipped keys naming mod commands
+    let mod_commands = ["ribbon.next", "astrolabe-needs-you.oldest-ask", "sheet-pane.focus-address", "astrolabe-doc.bigger-text", "astrolabe-doc.smaller-text", "astrolabe-doc.reset-text-size"]; // FORK(astrolabe, browser, astrolabe-doc): shipped keys naming mod commands
     for text in [
         include_str!("../../defaults/keys.json"),
         include_str!("../../defaults/keys.macos.json"),

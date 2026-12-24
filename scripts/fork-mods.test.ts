@@ -6485,7 +6485,7 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   expect(Object.fromEntries(imports(files["review.js"])).herdr.sort()).toEqual(["appHome", "readTextFile", "reviewAnswer", "reviewFile", "reviewItems", "terminals", "writeTextFile"]);
   expect(imports(files["versions.js"])).toEqual([["./plan.js", ["lineChanges"]]]);
   const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
-  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "mermaidSvg", "props", "readTextFile", "run", "setShared", "settings", "shared", "terminals", "theme", "watchFolder", "writeTextFile"]);
+  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "mermaidSvg", "nextCommand", "props", "readTextFile", "run", "setShared", "settings", "shared", "terminals", "theme", "watchFolder", "writeTextFile"]);
   const runs = Object.entries(files).flatMap(([f, s]) => [...s.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => `${f}:${m[1]}`));
   expect(runs.sort()).toEqual(["link.js:pane.split", "main.js:browser.open", "main.js:pane.split"]);
   expect(files["main.js"].match(/\bhc\(/g)?.length).toBe(1);
@@ -6583,16 +6583,34 @@ test("astrolabe-doc: code colors start on, and come from the half of the theme t
 test("astrolabe-doc: word colors start off; a kind pressed while off shows alone, and the last one out turns them off", async () => {
   const { KINDS, lookOf, toggleKind, wordColors } = await import(new URL("../defaults/mods/astrolabe-doc/look.js", import.meta.url).href);
   const all = KINDS.map(([kind]: string[]) => kind);
-  for (const odd of [undefined, null, 3, {}, { words: "yes", kinds: "noun" }]) expect(lookOf(odd)).toEqual({ words: false, kinds: all, stock: false, code: true });
-  expect(lookOf({ words: true, kinds: ["adverb", "pronoun", 3, "noun"] })).toEqual({ words: true, kinds: ["noun", "adverb"], stock: false, code: true });
+  for (const odd of [undefined, null, 3, {}, { words: "yes", kinds: "noun" }]) expect(lookOf(odd)).toEqual({ size: 13, words: false, kinds: all, stock: false, code: true });
+  expect(lookOf({ words: true, kinds: ["adverb", "pronoun", 3, "noun"] })).toEqual({ size: 13, words: true, kinds: ["noun", "adverb"], stock: false, code: true });
   let look = toggleKind(lookOf(null), "verb");
-  expect(look).toEqual({ words: true, kinds: ["verb"], stock: false, code: true });
+  expect(look).toEqual({ size: 13, words: true, kinds: ["verb"], stock: false, code: true });
   look = toggleKind(look, "noun");
   expect(look.kinds).toEqual(["verb", "noun"]);
   look = toggleKind(toggleKind(look, "verb"), "noun");
-  expect(look).toEqual({ words: false, kinds: all, stock: false, code: true });
+  expect(look).toEqual({ size: 13, words: false, kinds: all, stock: false, code: true });
   expect(wordColors({ surface: "#313540" })[1]).toEqual(["verb", "Verbs", "#00c8f9"]);
   expect(wordColors({ surface: "#f5ead0" })[1]).toEqual(["verb", "Verbs", "#0077a5"]);
+});
+
+test("astrolabe-doc: the text size steps through its sizes, stops at the ends and resets", async () => {
+  const { BODY, SIZES, answered, lookOf, sizeCommand, stepSize } = await import(new URL("../defaults/mods/astrolabe-doc/look.js", import.meta.url).href);
+  for (const odd of [undefined, {}, { size: "15" }, { size: 17 }, { size: 400 }]) expect(lookOf(odd).size).toBe(BODY);
+  expect(lookOf({ size: 16 }).size).toBe(16);
+  const walk = (by: number) => { const sizes = []; for (let look = lookOf({ stock: true }); look; look = stepSize(look, by)) { expect(look.stock).toBe(true); sizes.push(look.size); } return sizes; };
+  expect(walk(1)).toEqual(SIZES.filter((s: number) => s >= BODY));
+  expect(walk(-1)).toEqual([13, 12, 11]);
+  const press = (size: number, command: string) => sizeCommand(lookOf({ size }), command)?.size ?? null;
+  expect(["bigger-text", "smaller-text", "reset-text-size", "focus"].map((c) => press(16, c))).toEqual([18, 15, 13, null]);
+  expect([press(22, "bigger-text"), press(11, "smaller-text"), press(13, "reset-text-size")]).toEqual([null, null, null]);
+  // Two panes hear each press: one acts, and goes on acting while the key is held.
+  expect(answered(null, "a", 1000)).toBe(false);
+  expect(answered({ by: "a", at: 1000 }, "b", 1001)).toBe(true);
+  expect(answered({ by: "a", at: 1000 }, "a", 1030)).toBe(false);
+  expect(answered({ by: "a", at: 1000 }, "b", 1500)).toBe(false);
+  expect(answered({ by: "a", at: 9000 }, "b", 1000)).toBe(false);
 });
 
 test("astrolabe-doc: stock phrases start off, and the list is clean", async () => {
