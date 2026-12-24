@@ -617,7 +617,7 @@ step astrolabe-dark-diff tab.new "{\"mod\":\"astrolabe-diff\",\"props\":{\"bare\
 setup tab.close
 setup tab.new "{\"mod\":\"files\",\"props\":{\"bare\":true,\"folder\":\"$beta\"}}"
 sleep 2
-step astrolabe-dark-files - click 330 104                                         # FORK(files-look): config.js, its changed lines marked
+step astrolabe-dark-files - click 330 260                                         # FORK(files-look): config.js, its changed lines marked
 setup tab.close
 step astrolabe-dark-queue tab.new "{\"mod\":\"astrolabe-queue\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"  # FORK(astrolabe-queue): each task on its track
 setup tab.close

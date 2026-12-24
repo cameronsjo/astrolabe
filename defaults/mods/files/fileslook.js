@@ -123,7 +123,7 @@ export function filesLook(view, cx) {
     .on_size_change(({ width }, cx) => { if (width !== view.width) { view.width = width; cx.notify(); } })
     .when(!bare, (el) => el.rounded(RADIUS.card).border(1).border_color(t.border))
     .child(h_flex().h(36).flex_none().px(16).gap(8).items_center().border_b(1).border_color(t.border)
-      .child(div().flex_none().font_semibold().child("Files"))
+      .when(!bare, (el) => el.child(div().flex_none().font_semibold().child("Files"))) // bare, the pane's own header says it
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(view.root?.split(/[\\/]/).pop() ?? "")))
     .child(h_flex().flex_1().min_h(0).items_start().when(!alone, (el) => el.child(tree())).when(Boolean(view.file), (el) => el.child(openFile(view, t, alone))))
     .when(Boolean(view.branch?.here), (el) => el.child(h_flex().h(36).flex_none().px(16).gap(8).items_center().border_t(1).border_color(t.border)
