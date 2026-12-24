@@ -2789,7 +2789,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
 
 // The tab row's main.js and sidebar.js, imports replaced by stand-ins: every element records its id
 // and the handlers it is given, and run() records each call with the element whose handler made it.
-async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown>; scroll?: { viewport: number; content: number; offset?: number }; tabs?: any[] }) {
+async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown>; scroll?: { viewport: number; content: number; offset?: number }; tabs?: any[]; zoom?: number }) {
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export default class (\w+)/m, "class $1").replace(/^export /gm, "");
   const nodes: { id: string | null; handlers: [string, Function][]; texts: string[] }[] = [];
@@ -2828,7 +2828,7 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
     setShared: () => null,
     layout: () => ({ id: "root", children: [{ id: "sidebar", hidden: Boolean(scene.sidebarHidden), size: { px: 268 } }, { id: "sheet-left-margin", hidden: !scene.sidebarHidden }] }),
     layoutOptions: () => scene.options ?? {},
-    settings: () => ({ zoom: 1 }),
+    settings: () => ({ zoom: scene.zoom ?? 1 }),
     terminals: () => [],
   };
   const sidebarNames = ["SIDEBAR", "DEFAULT_SIDEBAR_WIDTH", "expanded", "findNode", "railWidth", "sidebarMode", "sidebarWidthKey", "resizeSidebar", "rememberWidth", "toggleSidebar", "hideSidebar", "showSidebar"];
@@ -2937,7 +2937,9 @@ test("astrolabe-tabs: a fade marks each clipped end of the row, and none while e
   // What one layout shows, read the way the size handlers read it, then drawn.
   const drawnAt = async (scroll: { viewport: number; content: number; offset: number }) => {
     const scene = await tabRowScene({ panes: [], scroll, tabs });
-    for (const h of scene.sizeHandlers()) h({ width: scroll.viewport, height: 35 }, { notify() {} });
+    // The scroll area takes the viewport's width; each slot its share of the content.
+    for (const n of scene.nodes.filter((n) => n.id === "tab-scroll" || n.id?.startsWith("tab-slot-")))
+      for (const [k, h] of n.handlers) if (k === "on_size_change") h({ width: n.id === "tab-scroll" ? scroll.viewport : scroll.content / tabs.length, height: 35 }, { notify() {} });
     const start = scene.nodes.length;
     scene.row.render({ notify() {} });
     const ids = scene.nodes.slice(start).map((n) => n.id);
@@ -2969,6 +2971,36 @@ test("astrolabe-tabs: a fade marks each clipped end of the row, and none while e
   await flush();
   expect(scene.row.edges).toEqual({ left: true, right: false });
   expect(notified).toBe(1);
+});
+
+// CAM-2811: scroll_to_item scrolls the least it can, so the active tab often sits flush against a
+// clipped end; that end's fade would dim its label, so it is not drawn. The other end keeps its fade.
+test("astrolabe-tabs: no fade lies over the active tab", async () => {
+  // Thirteen 100 px tabs in a 600 px area; `active` is the shown tab's index, `offset` the scroll.
+  const fadesAt = async (active: number, offset: number, zoom = 1) => {
+    const tabs = Array.from({ length: 13 }, (_, i) => ({ id: `t${i + 1}`, name: `Tab ${i + 1}`, active: i === active }));
+    const scene = await tabRowScene({ panes: [], scroll: { viewport: 600, content: 1300, offset }, tabs, zoom });
+    // Size handlers get window px; the scroll handle reads in the script's px.
+    for (const n of scene.nodes.filter((n) => n.id === "tab-scroll" || n.id?.startsWith("tab-slot-")))
+      for (const [k, h] of n.handlers) if (k === "on_size_change") h({ width: (n.id === "tab-scroll" ? 600 : 100) * zoom, height: 35 }, { notify() {} });
+    const start = scene.nodes.length;
+    scene.row.render({ notify() {} });
+    const ids = scene.nodes.slice(start).map((n) => n.id);
+    return ["left", "right"].filter((side) => ids.includes(`tab-fade-${side}`));
+  };
+  // Tab 8 (700-800) flush at the right edge of 200-800, tabs hidden both ways: only the left fades.
+  expect(await fadesAt(7, 200)).toEqual(["left"]);
+  // Tab 6 flush right at offset 0 (the astrolabe-dark shot): nothing hidden left, so no fade at all.
+  expect(await fadesAt(5, 0)).toEqual([]);
+  // Tab 5 (400-500) in the middle: both ends fade.
+  expect(await fadesAt(4, 200)).toEqual(["left", "right"]);
+  // Tab 3 (200-300) flush at the left edge: only the right fades.
+  expect(await fadesAt(2, 200)).toEqual(["right"]);
+  // The active tab scrolled out of view leaves both fades.
+  expect(await fadesAt(0, 200)).toEqual(["left", "right"]);
+  // At 2x zoom the slots measure 200 window px each: still 100 px in the scroll handle's units.
+  expect(await fadesAt(7, 200, 2)).toEqual(["left"]);
+  expect(await fadesAt(4, 200, 2)).toEqual(["left", "right"]);
 });
 
 test("astrolabe-tabs: the all-tabs button reads \"13 tabs\" and opens the tab picker", async () => {

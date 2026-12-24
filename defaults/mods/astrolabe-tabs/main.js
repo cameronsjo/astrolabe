@@ -30,10 +30,17 @@ const TAB_HEIGHT = 35;
 const FADE_WIDTH = 56;
 // The all-tabs button's words.
 const tabCount = (n) => (n === 1 ? "1 tab" : `${n} tabs`);
-// Which ends of a scroll area hide content: a tab cut at the left or the right edge.
-function clippedEdges(offset, viewport, content) {
+// Which ends of a scroll area hide content and get a fade: a tab cut at the left or the right
+// edge. An end whose fade band would lie over the active tab (`active`: its start and end in
+// content px, when known) gets none, so the fade never dims the tab you are on; scroll_to_item
+// scrolls the least it can, which leaves the active tab flush against an edge.
+function clippedEdges(offset, viewport, content, active = null) {
   if (!(viewport > 0) || !(content > viewport + 1)) return { left: false, right: false };
-  return { left: offset > 1, right: offset + viewport < content - 1 };
+  const under = (from, to) => Boolean(active) && active.start < to && active.end > from;
+  return {
+    left: offset > 1 && !under(offset, offset + FADE_WIDTH),
+    right: offset + viewport < content - 1 && !under(offset + viewport - FADE_WIDTH, offset + viewport),
+  };
 }
 // A color with its alpha set to zero: where the fade starts. Takes #rgb, #rrggbb or #rrggbbaa.
 const clear = (hex) => (/^#[0-9a-f]{3}$/i.test(hex) ? `#${[...hex.slice(1)].map((c) => c + c).join("")}` : hex.slice(0, 7)) + "00";
@@ -69,6 +76,10 @@ export default class Tabs extends View {
     this.overflow = false;
     // Which ends of the tab row hide a tab, from the last layout read (checkOverflow).
     this.edges = { left: false, right: false };
+    // Each tab slot's width by tab id, from its size handler, in the scroll handle's px: where
+    // the active tab sits in the row, so the fades can stay off it.
+    this.slotWidths = new Map();
+    this.order = [];
     // Whether the last render drew the all-tabs button: what the measured layout holds.
     this.drawn = false;
     // A closed trailing tab can shrink the tabs with no element changing size, so no size handler
@@ -99,12 +110,27 @@ export default class Tabs extends View {
     const view = this.scroll.viewport_size().width, content = this.scroll.content_size().width;
     const room = view + (this.drawn ? LIST_MARGIN : 0);
     const overflow = count > 1 && content > room + 1;
-    const edges = clippedEdges(this.scroll.offset().x, view, content);
+    const edges = clippedEdges(this.scroll.offset().x, view, content, this.activeSpan());
     if (overflow !== this.overflow || edges.left !== this.edges.left || edges.right !== this.edges.right) {
       this.overflow = overflow;
       this.edges = edges;
       cx.notify();
     }
+  }
+
+  // The active tab's start and end in the row's content px: the slots before it laid end to end
+  // (the row has no gap or padding), or null before every one of them has been measured.
+  activeSpan() {
+    const i = this.order.indexOf(this.selected);
+    if (i < 0) return null;
+    let start = 0;
+    for (const id of this.order.slice(0, i)) {
+      const width = this.slotWidths.get(id);
+      if (width === undefined) return null;
+      start += width;
+    }
+    const width = this.slotWidths.get(this.selected);
+    return width === undefined ? null : { start, end: start + width };
   }
 
   syncSidebar(sidebar) {
@@ -227,6 +253,8 @@ export default class Tabs extends View {
     // checkOverflow after layout.
     const overflow = this.overflow && shown.length > 1;
     this.drawn = overflow;
+    this.order = shown.map(tab => tab.id);
+    for (const id of this.slotWidths.keys()) if (!this.order.includes(id)) this.slotWidths.delete(id);
     if (shown.length !== this.count) {
       this.count = shown.length;
       this.wake?.();
@@ -256,7 +284,8 @@ export default class Tabs extends View {
     const sheetColor = (onSheet.find(p => p.zoomed) ?? (onSheet.length === 1 ? onSheet[0] : null))?.program_background ?? null;
     const sheetInk = sheetColor && inkOn(sheetColor);
     // A clipped end of the row fades into the row's own color, so a cut glyph reads as "more this
-    // way". Drawn only while the tabs overflow, and only on an end that hides a tab.
+    // way". Drawn only while the tabs overflow, only on an end that hides a tab, and never over
+    // the active tab (clippedEdges).
     const rowColor = t.chrome ?? t.background;
     const rect = PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
     const fade = side => div().id(`tab-fade-${side}`).absolute().top(0).h_full().w(FADE_WIDTH).when(side === "left", el => el.left(0)).when(side === "right", el => el.right(0))
@@ -295,7 +324,8 @@ export default class Tabs extends View {
         .when(c.active && !compact && !skin, el => el.px(8))
         // A rename on this or an earlier tab can push the active one out.
         // Any tab that appears or changes width can tip the row into overflow or out of it.
-        .on_size_change((_size, cx) => {
+        .on_size_change(({ width }, cx) => {
+          this.slotWidths.set(c.id, width / settings().zoom);
           if (i <= active) { this.scroll.scroll_to_item(active); cx.notify(); }
           this.checkOverflow(shown.length, cx);
           // The scroll lands at the next prepaint, after this read: read the edges again then.
