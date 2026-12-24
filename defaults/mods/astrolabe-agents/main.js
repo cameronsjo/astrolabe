@@ -395,6 +395,7 @@ export default class Agents extends View {
       .text_size(TEXT.meta)
       .when(on, (el) => el.bg(t.raised))
       .hover(lift(t)).active(sink)
+      .when(Boolean(look(t)) && Boolean(k.program?.name), (el) => el.tooltip(k.program.name)) // no icon says it
       .on_click(() => (this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)))
       .children(s.lines.map(l => div().self_start().mt(-4).w(7).h(17).mr(2).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
@@ -929,6 +930,8 @@ export default class Agents extends View {
         .when(isPicked(g.tab.id), pickedLook) // FORK(tab-batch)
         .when(foreign(g.tab.id), (el) => el.opacity(0.45)) // FORK(tab-batch)
         .hover(lift(t)).active(sink)
+        // No icons under a look: the tooltip names the tab's programs, as an agent's row does.
+        .when(Boolean(skin), (el) => el.tooltip([g.tab.name || label(g.members[0]), ...new Set(g.members.map((a) => a.program?.name).filter(Boolean))].join(" · ")))
         .on_click(rowClick(g.tab.id, g.tab.id, () => go({ kind: "group", id: g.tab.id })))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); batchMenu(g.tab.id); }) // FORK(tab-batch)
         .when(pics.length > 0, (el) => el.child(h_flex().flex_none().items_center().gap(2).children(pics)))

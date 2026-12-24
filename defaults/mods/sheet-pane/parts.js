@@ -1,0 +1,84 @@
+// FORK(astrolabe-parts): the marks the Astrolabe screens share. Every mod that draws one keeps a
+// byte-for-byte copy of this file, as it does tokens.js (scripts/fork/astrolabe-parts.test.ts holds
+// the copies equal). A screen asks for a part and never for a theme's name, so a new look is a theme
+// file and a change here, not an edit in every screen.
+//
+// A theme opts in by naming the look's own colors (defaults/themes/astrolabe-dark.json): `needs`,
+// `needs_fill`, `needs_ink` and `hue1` to `hue3`. With any of them missing, every part draws as
+// Astrolabe always has.
+
+import { div, svg } from "gpui-kit";
+import { TEXT, RADIUS } from "./tokens.js";
+
+const STAR = "mods/astrolabe-agents/star.svg";
+// The width of a mark, and of its column.
+const MARK = 14;
+// The project colors in the order spaces take them (tree.js PALETTE), so the first three projects
+// get three different hues.
+const PROJECT_TOKENS = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
+
+// The look's own colors, or null when the theme doesn't name them all.
+//   needs: the mark for "needs you". fill, ink: a row filled with it, and the text on that row.
+export function look(t) {
+  const hues = [t.hue1, t.hue2, t.hue3];
+  if (!t.needs || !t.needs_fill || !t.needs_ink || !hues.every(Boolean)) return null;
+  return { needs: t.needs, fill: t.needs_fill, ink: t.needs_ink, hues };
+}
+
+// The hue a project's name and marks take, or null: no look, or a color someone picked by hand,
+// which may not read as text and keeps its square.
+export function projectHue(t, token) {
+  const i = PROJECT_TOKENS.indexOf(token);
+  return i < 0 ? null : look(t)?.hues[i % 3] ?? null;
+}
+
+// The hue of a space by its id, from the colors the sidebar keeps in shared "space.colors". A space
+// with none yet draws in the first color, as the sidebar's own mark does.
+export const spaceHue = (t, id, colors) => projectHue(t, colors?.[id] ?? PROJECT_TOKENS[0]);
+
+// A short dash in a project's hue: which project a tab belongs to.
+export const dash = (color) => div().w(12).h(3).flex_none().rounded(RADIUS.pill).bg(color);
+
+// The four-point star: something needs you.
+export const star = (color, size = MARK) => svg(STAR).size(size).flex_none().text_color(color);
+
+// A status mark's column, so marks of different sizes line up.
+const box = (child) => div().size(14).flex_none().flex().items_center().justify_center().child(child);
+
+// "Needs you" said in full on the look's filled color, for a place with room for words, or null
+// when the theme doesn't name the look.
+export function needsPill(t) {
+  const own = look(t);
+  return own && div().flex_none().h(24).px(8).gap(4).flex().items_center().rounded(RADIUS.control).bg(own.fill).text_size(TEXT.meta).font_semibold().text_color(own.ink)
+    .child(star(own.ink, 12)).child("Needs you");
+}
+
+// An agent's status as one mark.
+//   a: { status, stalled, address, pane }. compact: the narrow form. rail: the sidebar's rail.
+//   hue: its project's (projectHue). breathe: the loop a new needs-you mark plays, or null.
+//   onNeeds(cx): what a click on the needs-you mark does; without it the mark takes no click.
+export function statusMark(t, a, { compact = false, rail = false, hue = null, breathe = null, onNeeds = null } = {}) {
+  const own = look(t);
+  const quiet = t.muted ?? t.dim;
+  const chip = (words) => div().flex_none().h(18).rounded(RADIUS.control).text_size(TEXT.meta).font_semibold().flex().items_center().child(words);
+  const small = (words) => div().size(14).flex_none().rounded(RADIUS.control).text_size(TEXT.meta).font_bold().flex().items_center().justify_center().child(words);
+  const breathing = (el) => el.when(Boolean(breathe), (x) => x.loop("opacity", breathe));
+  if (a.status === "crashed") return chip(compact ? "!" : "Crashed").px(compact ? 4 : 8).bg(t.blocked).text_color(t.chrome); // FORK(astrolabe-trouble)
+  // FORK(attention): no sign of life for a while; "…" in the rail's 14 px.
+  if (a.status === "working" && a.stalled) return (rail ? small("…") : chip("Stalled").px(8)).bg(t.dim + "26").text_color(quiet);
+  if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").id("working").size(12).mx(1).flex_none().text_color((own && hue) ?? t.working ?? t.dim).spin(900);
+  if (a.status === "blocked" && compact) return own ? breathing(box(star(own.needs))) : breathing(small("!").bg(t.blocked + "26").text_color(t.blocked));
+  if (a.status === "blocked") {
+    const mark = own
+      ? box(star(own.needs)).tooltip("Needs you")
+      // Gold words like the footer's row, not a tinted pill; the row says why before it.
+      : div().flex_none().h(18).text_size(TEXT.meta).font_medium().text_color(t.accent).max_w(160).flex().items_center().child(div().truncate().child("Needs you"));
+    return breathing(mark.id(`needs-${a.address ?? a.pane ?? "sub"}`))
+      .when(Boolean(onNeeds), (el) => el.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); onNeeds(cx); }));
+  }
+  if (own && a.status === "done") return box(svg("mods/workspace-chrome/check.svg").size(12).flex_none().text_color(quiet));
+  if (own && a.status === "idle") return box(div().size(4).rounded(RADIUS.pill).bg(t.idle ?? t.dim));
+  // Idle: a ring; done: a dot; anything else keeps the column.
+  if (a.status === "idle") return div().size(7).mx(4).flex_none().rounded(RADIUS.pill).border(1.5).border_color(t.idle ?? t.dim);
+  return div().size(7).mx(4).flex_none().rounded(RADIUS.pill).bg(a.status === "done" ? t.done ?? t.dim : t.dim + "00");
+}
