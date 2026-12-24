@@ -17,7 +17,8 @@
 //! A `started` line goes in before any installed file changes. If the run is then killed, or
 //! its last line cannot be written, the next run reads from it which trio was going in, so an
 //! interrupted release install is repaired and never mistaken for a dev build ([`describe`]).
-//! An `unchanged` line equal to the one before it (but for the time) is not repeated.
+//! An `unchanged` or `deferred` line equal to the one before it (but for the time) is not
+//! repeated.
 //!
 //! Exit codes: 0 installed or unchanged, 3 deferred, 4 refused (signature), 1 internal error.
 //!
@@ -535,20 +536,20 @@ fn rev_field(v: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The last line of `text` that changed what is installed, and the last `started` line after
-/// it, if any. A line it cannot read is skipped and named in `log`, never fatal.
+/// The last line of `text` that changed what is installed, and every `started` line after
+/// it, oldest first. A line it cannot read is skipped and named in `log`, never fatal.
 fn last_lines(
     text: &str,
     log: &mut dyn FnMut(String),
-) -> (Option<InstalledRecord>, Option<InstalledRecord>) {
-    let (mut last, mut started) = (None, None);
+) -> (Option<InstalledRecord>, Vec<InstalledRecord>) {
+    let (mut last, mut started) = (None, Vec::new());
     for (n, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
         match parse_line(line) {
-            Ok((LineKind::Changed, r)) => (last, started) = (Some(r), None),
-            Ok((LineKind::Started, r)) => started = Some(r),
+            Ok((LineKind::Changed, r)) => (last, started) = (Some(r), Vec::new()),
+            Ok((LineKind::Started, r)) => started.push(r),
             Ok((LineKind::Kept, _)) => {}
             Err(e) => log(format!("install record line {} skipped: {e}", n + 1)),
         }
@@ -568,10 +569,11 @@ fn matches_record(record: &InstalledRecord, files: &Trio) -> bool {
 /// The installed files with the record that describes them, and whether they are a mix an
 /// interrupted run left. `None` when none of the trio is installed.
 ///
-/// The record is the last line that changed the files, unless a run started after it:
-/// - all three files are that run's trio: it finished but could not say so, so its line is
-///   the record;
-/// - each file is the old trio's or that run's, and both are releases: a mix. The old line
+/// The record is the last line that changed the files, unless runs started after it (more than
+/// one when a later run was cut short or undone too):
+/// - all three files are one such run's trio: it finished but could not say so, so its line
+///   is the record;
+/// - each file is the old trio's or one of those runs', and all are releases: a mix. The old line
 ///   describes it, so the next install replaces it as it would the old trio.
 ///
 /// Anything else keeps the old line, which does not match the files and reads as a dev build.
@@ -588,22 +590,22 @@ pub fn describe(
         let files = files.clone();
         Some((Installed { files, record }, mixed))
     };
-    let Some(started) = started else {
-        return with(last, false);
-    };
     if last.as_ref().is_some_and(|r| matches_record(r, files)) {
         return with(last, false);
     }
-    if &started.hashes == files {
-        return with(Some(started), false);
+    if let Some(run) = started.iter().rev().find(|r| &r.hashes == files) {
+        return with(Some(run.clone()), false);
     }
+    let Some(first) = started.first().cloned() else {
+        return with(last, false);
+    };
     let old = last.as_ref().map(|r| r.hashes.clone()).unwrap_or_default();
-    let releases = started.provenance == Provenance::Release
-        && last
-            .as_ref()
-            .is_none_or(|r| r.provenance == Provenance::Release);
-    let from_either =
-        (0..HELPERS.len()).all(|i| files[i] == old[i] || files[i] == started.hashes[i]);
+    let releases = last
+        .iter()
+        .chain(&started)
+        .all(|r| r.provenance == Provenance::Release);
+    let from_either = (0..HELPERS.len())
+        .all(|i| files[i] == old[i] || started.iter().any(|r| r.hashes[i] == files[i]));
     if !releases || !from_either {
         return with(last, false);
     }
@@ -611,7 +613,7 @@ pub fn describe(
     let base = last.unwrap_or(InstalledRecord {
         version: None,
         built: None,
-        ..started
+        ..first
     });
     let hashes = files.clone();
     with(Some(InstalledRecord { hashes, ..base }), true)
@@ -1650,11 +1652,13 @@ fn stage_verify_swap(
     let keep_prev = mixed || installed.iter().all(Option::is_none);
     for name in HELPERS {
         let target = paths.bin.join(name);
+        let tmp = sibling(&paths.bin, name, ".prev.next");
+        // Also for a helper that is not installed: the swap below takes this file's presence
+        // to mean there is a copy to keep.
+        let _ = fs::remove_file(&tmp);
         if keep_prev || !exists_no_follow(&target) {
             continue;
         }
-        let tmp = sibling(&paths.bin, name, ".prev.next");
-        let _ = fs::remove_file(&tmp);
         if let Err(e) = fs::hard_link(&target, &tmp) {
             remove_staged(paths);
             return Outcome::Error(format!(
@@ -1931,8 +1935,10 @@ pub fn install_relay_report(inst: &Installer<'_>, mode: Mode) -> Report {
         &app,
         &reason,
     );
-    // The app runs this at every relay start, so an unchanged trio is recorded once.
-    if !(matches!(outcome, Outcome::Unchanged(_)) && repeats_last_line(paths, &line)) {
+    // The app runs this at every relay start, so an unchanged trio, or a held or dev one it
+    // leaves alone, is recorded once.
+    let kept = matches!(outcome, Outcome::Unchanged(_) | Outcome::Deferred(_));
+    if !(kept && repeats_last_line(paths, &line)) {
         append_record(paths, &line);
     }
     drop(lock);

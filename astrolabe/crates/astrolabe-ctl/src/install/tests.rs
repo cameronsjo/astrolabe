@@ -1339,6 +1339,34 @@ fn an_install_that_could_not_record_its_end_is_still_a_release() {
     fs::remove_dir_all(h).unwrap();
 }
 
+/// A release whose end went unrecorded is still known after a later run was undone or cut short.
+#[test]
+fn a_second_interruption_does_not_turn_a_release_into_a_dev_build() {
+    let _io = io_serial();
+    // The next install fails at its last rename and puts the unrecorded v2 back.
+    let (h, p) = killed_after(3);
+    bundle(&h, "v3");
+    let blocked = sibling(&p.bin, "astrolabe-hook", ".prev");
+    fs::remove_file(&blocked).unwrap();
+    fs::create_dir_all(blocked.join("x")).unwrap();
+    assert!(matches!(run(&p, &Accept, APP), Outcome::Error(_)));
+    fs::remove_dir_all(&blocked).unwrap();
+    assert_eq!(run(&p, &Accept, APP), Outcome::Installed);
+    fs::remove_dir_all(h).unwrap();
+
+    // Two installs killed in turn: one file each of v3, v2 and the old release.
+    let (h, p) = killed_after(2);
+    bundle(&h, "v3");
+    let ctl = fs::read(p.bin.join("astrolabe-ctl")).unwrap();
+    let hook = fs::read(p.bin.join("astrolabe-hook")).unwrap();
+    assert_eq!(run(&p, &Accept, APP), Outcome::Installed);
+    drop_last_line(&p);
+    fs::write(p.bin.join("astrolabe-ctl"), ctl).unwrap();
+    fs::write(p.bin.join("astrolabe-hook"), hook).unwrap();
+    assert_eq!(run(&p, &Accept, APP), Outcome::Installed);
+    fs::remove_dir_all(h).unwrap();
+}
+
 #[test]
 fn only_a_mix_of_the_two_releases_is_repaired() {
     let _io = io_serial();
@@ -1436,6 +1464,15 @@ fn a_repeated_unchanged_line_is_written_once() {
         assert!(matches!(run(&p, &Accept, APP), Outcome::Unchanged(_)));
     }
     assert_eq!(record_lines(&p).len(), n + 1, "{:?}", record_lines(&p));
+    // Nor does a hold add a line at every relay start.
+    bundle(&h, "v3");
+    fs::write(p.hold_marker(), "x").unwrap();
+    for _ in 0..3 {
+        assert!(matches!(run(&p, &Accept, APP), Outcome::Deferred(_)));
+    }
+    assert_eq!(record_lines(&p).len(), n + 2, "{:?}", record_lines(&p));
+    bundle(&h, "v2");
+    let n = n + 1;
     // Another actor's, or one after something else happened, is news.
     assert!(matches!(run(&p, &Accept, CLI), Outcome::Unchanged(_)));
     release_hold(&p, Actor::Cli);
@@ -1478,7 +1515,9 @@ fn an_absent_helpers_stale_prev_is_dropped() {
     let h = home();
     let p = bundle(&h, "v2");
     installed_old(&p, "release");
-    fs::write(sibling(&p.bin, "astrolabe-hook", ".prev"), "ancient").unwrap();
+    for suffix in [".prev", ".prev.next"] {
+        fs::write(sibling(&p.bin, "astrolabe-hook", suffix), "ancient").unwrap();
+    }
     fs::remove_file(p.bin.join("astrolabe-hook")).unwrap();
     let force = Mode {
         force_dev: true,
@@ -1665,7 +1704,7 @@ fn release_hold_waits_its_turn_and_records_are_written_under_the_lock() {
     while !lock_file.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
-    std::thread::sleep(Duration::from_millis(100));
+    std::thread::sleep(Duration::from_millis(500));
     assert!(
         matches!(take_install_lock(&p), Err(Outcome::Deferred(_))),
         "the lock was free while the record line was unwritten"

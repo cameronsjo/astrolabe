@@ -263,23 +263,40 @@ fn foreign_state_dir(set: Option<std::ffi::OsString>, default: &Path) -> Option<
         .filter(|dir| dir != default)
 }
 
-/// Refuses (`false`) a verb that changes something while `ASTROLABE_STATE_DIR` names another
-/// folder; a verb that only reads says so and goes on.
-fn state_dir_ok(state: &Path, read_only: bool) -> bool {
-    let Some(dir) = foreign_state_dir(std::env::var_os("ASTROLABE_STATE_DIR"), state) else {
-        return true;
+/// What to say about `ASTROLABE_STATE_DIR` (`set`) before a stack verb: nothing when it is
+/// unset or the account's own `state`, a refusal (`Err`) for a verb that changes something, and
+/// a note (`Ok`) for one that only reads.
+fn state_dir_note(
+    set: Option<std::ffi::OsString>,
+    state: &Path,
+    read_only: bool,
+) -> Result<Option<String>, String> {
+    let Some(dir) = foreign_state_dir(set, state) else {
+        return Ok(None);
     };
-    let what = if read_only {
-        "a relay running from it is not shown"
-    } else {
-        "nothing was changed; unset it and run this again"
-    };
-    eprintln!(
-        "[astrolabe-ctl] stack: ASTROLABE_STATE_DIR is {}, but the stack verbs use only {}: {what}",
+    let says = format!(
+        "ASTROLABE_STATE_DIR is {}, but the stack verbs use only {}",
         dir.display(),
         state.display()
     );
-    read_only
+    if read_only {
+        Ok(Some(format!(
+            "{says}: a relay running from it is not shown"
+        )))
+    } else {
+        Err(format!(
+            "{says}: nothing was changed; unset it and run this again"
+        ))
+    }
+}
+
+/// Prints [`state_dir_note`]; `false` when the verb must not run.
+fn state_dir_ok(state: &Path, read_only: bool) -> bool {
+    let note = state_dir_note(std::env::var_os("ASTROLABE_STATE_DIR"), state, read_only);
+    if let Ok(Some(m)) | Err(m) = &note {
+        eprintln!("[astrolabe-ctl] stack: {m}");
+    }
+    note.is_ok()
 }
 
 /// `astrolabe-ctl stack …`. Runs before anything touches `operator.sock`, so no stack verb
@@ -495,6 +512,20 @@ mod tests {
             assert_eq!(foreign(own), None, "{own:?}");
         }
         assert_eq!(foreign(Some("/trial")), Some("/trial".into()));
+
+        // The verbs themselves are not run here: on a Mac a broken check would let them reach
+        // the account's real relay.
+        let note =
+            |v: Option<&str>, read_only| state_dir_note(v.map(Into::into), default, read_only);
+        assert_eq!(note(None, false), Ok(None));
+        let refused = note(Some("/trial"), false).unwrap_err();
+        assert!(refused.contains("/trial") && refused.contains("nothing was changed"));
+        assert!(
+            note(Some("/trial"), true)
+                .unwrap()
+                .unwrap()
+                .contains("not shown")
+        );
     }
 
     #[test]

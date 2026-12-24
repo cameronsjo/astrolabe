@@ -179,7 +179,8 @@ fn exited_within(child: &std::process::Child, timeout: Duration) -> std::io::Res
 
 /// Kills the installer's whole process group (it was spawned with `process_group(0)`, so the
 /// group id is its pid), so nothing it started keeps renaming files after the timeout, then
-/// reaps it.
+/// reaps it. The installer's `--version` probes run in groups of their own; they change nothing
+/// and are not reached here.
 fn kill_group(child: &mut std::process::Child) {
     match libc::pid_t::try_from(child.id()) {
         // SAFETY: killpg takes plain integers and touches no memory; the group is the

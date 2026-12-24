@@ -1,7 +1,7 @@
 //! `astrolabe-ctl stack …` is dispatched before anything touches `operator.sock`, so no stack
 //! verb can start a relay. These run the built binary with a scratch state dir and a stand-in
-//! relay that leaves a marker when started; only refusals that come before any file is touched
-//! are exercised, so nothing reads or writes this account's real `~/.local`.
+//! relay that leaves a marker when started; only argument errors are exercised, so nothing
+//! reads or writes this account's real `~/.local`.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -72,35 +72,6 @@ fn stack_verbs_with_bad_arguments_exit_2_and_never_start_a_relay() {
         assert_eq!(code, Some(2), "{args:?}");
         assert!(!started, "{args:?} started a relay");
         assert!(!dir.join("operator.sock").exists(), "{args:?}");
-        fs::remove_dir_all(dir).unwrap();
-    }
-}
-
-/// The stack verbs look only at the account's own folders, so one that would change something
-/// refuses while ASTROLABE_STATE_DIR points elsewhere: a relay running from there is not seen.
-/// (It refuses before it reads or writes anything, so the real account is not touched.)
-#[test]
-fn stack_verbs_that_change_something_refuse_another_state_dir() {
-    for args in [
-        &["stack", "install-relay"][..],
-        &["stack", "rollback"],
-        &["stack", "release-hold"],
-        &["stack", "upgrade"],
-        &["stack", "upgrade", "--release-hold"],
-    ] {
-        let dir = scratch("elsewhere");
-        let out = Command::new(env!("CARGO_BIN_EXE_astrolabe-ctl"))
-            .args(args)
-            .env("ASTROLABE_STATE_DIR", &dir)
-            .output()
-            .unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{args:?}: {err}");
-        assert!(
-            err.contains("ASTROLABE_STATE_DIR") && err.contains("nothing was changed"),
-            "{args:?}: {err}"
-        );
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "{args:?}");
         fs::remove_dir_all(dir).unwrap();
     }
 }
