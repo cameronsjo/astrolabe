@@ -431,11 +431,14 @@ export function splitFits(width, prev = true) {
 // when text came in or went above it. A line that is there twice, or changed, goes by the nearest
 // one that is there once in both.
 export function movedPlace(before, after, offset) {
-  const n = Math.min(before.length, after.length);
-  let head = 0, tail = 0;
-  while (head < n && before.charCodeAt(head) === after.charCodeAt(head)) head++;
-  if (offset < head || before === after) return offset;
-  while (tail < n - head && before.charCodeAt(before.length - 1 - tail) === after.charCodeAt(after.length - 1 - tail)) tail++;
+  if (before === after) return offset;
+  // The line must be the same to its end: text put in above it often begins like it does.
+  const eol = before.indexOf("\n", offset), end = eol < 0 ? before.length : eol + 1;
+  if (before.slice(0, end) === after.slice(0, end)) return offset;
+  // By pieces first: drawings make the text megabytes long, and a step has 500 ms.
+  const n = Math.min(before.length, after.length), from = (s, k, size) => s.slice(s.length - k - size, s.length - k);
+  let tail = 0;
+  for (const size of [65536, 4096, 256, 16, 1]) while (tail + size <= n && from(before, tail, size) === from(after, tail, size)) tail += size;
   if (offset >= before.length - tail) return offset + after.length - before.length;
   const a = before.split("\n"), b = after.split("\n"), starts = [];
   let line = 0;
@@ -446,7 +449,9 @@ export function movedPlace(before, after, offset) {
   for (let d = 0; d < a.length; d++) for (const i of d ? [line + d, line - d] : [line]) {
     if (i < 0 || i >= a.length || inA.get(a[i]) !== i) continue;
     const j = inB.get(a[i]) ?? -1;
-    if (j >= 0) return starts[Math.max(0, Math.min(j - (i - line), b.length - 1))];
+    if (j < 0) continue;
+    const to = Math.max(0, Math.min(j - (i - line), b.length - 1));
+    return starts[to] + b[to].length - b[to].trimStart().length; // a block starts after its indent
   }
   return Math.min(offset, after.length); // nothing of it is left
 }

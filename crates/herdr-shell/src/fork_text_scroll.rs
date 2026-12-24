@@ -190,6 +190,12 @@ impl Seen {
     }
 }
 
+/// The top block each frame laid the list out from, for the tests.
+#[cfg(test)]
+thread_local! {
+    static LAID_FROM: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// What a view remembers between frames.
 #[derive(Default)]
 struct Memory {
@@ -388,6 +394,10 @@ impl Scroll {
         };
         // Offsets index the script's text; wait for its parse to land.
         if self.parsed(&state, &memory, cx) {
+            #[cfg(test)]
+            LAID_FROM.with_borrow_mut(|laid| {
+                laid.push(state.read(cx).list_state().logical_scroll_top().item_ix)
+            });
             self.carry_out(&state, &memory, window, cx);
             self.report(&state, &memory, window, cx);
         }
@@ -1081,10 +1091,13 @@ export default class Held extends View {
             let (view, mut context) = mount_source(cx, HOLD_SOURCE);
             wheel(&mut context, 1330.);
             assert_eq!(top(&view, &mut context), at);
+            super::super::LAID_FROM.take();
             next(&mut context);
+            // No frame laid the new text out from its start.
+            let laid = super::super::LAID_FROM.take();
+            assert!(!laid.is_empty() && !laid.contains(&0), "{laid:?}");
             let held = at + "One.\n\nTwo.\n\nThree.\n\n".len();
             assert_eq!(top(&view, &mut context), held);
-            // No frame showed the new text from its start.
             assert_eq!(label(&view, &mut context, "all"), format!("{held},"));
             // Scrolled as far into the block as before.
             assert_eq!(left_of_block(&view, &mut context), left);
