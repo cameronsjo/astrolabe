@@ -10,6 +10,7 @@ import { ICON_WIDTH, chipShown, costAction, costPane, lastTerminals, litToggles,
 import { agentMarks } from "./marks.js";
 import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "./cost.js";
 import { TEXT, RADIUS, lift, liftText, sink } from "./tokens.js";
+import { dash, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
 
 
 // The cost chip's room (CAM-2386): the 8 px gap, 16 px padding, the 44 px bar, an 8 px gap and
@@ -156,12 +157,13 @@ export default class Tabs extends View {
     const hot = limit !== null && limit.pct >= PACE_WARN;
     const click = () => this.act(costAction(panes(), selected), "Cost and limits");
     return h_flex().id("cost-chip").h(28).px(8).gap(8).flex_none().items_center().rounded(RADIUS.control).text_size(TEXT.meta).font_medium()
-      .bg(open ? t.selected : t.hover).text_color(open ? t.foreground : t.muted).hover(s => s.bg(t.selected)).active(sink)
+      .when(open || !look(t), el => el.bg(open ? t.selected : t.hover)).text_color(open ? t.foreground : t.muted).hover(s => s.bg(t.selected)).active(sink)
       .tooltip("Cost and limits").accessibility_label(`Cost and limits: pace ${text.replace(" · ", ", spend today ")}`)
       .on_mouse_down("left", stop).on_click(click)
-      .child(div().id("cost-pace").w(44).h(4).rounded(RADIUS.control).flex_none().bg(t.border)
-        .when(limit !== null, el => el.child(div().h(4).rounded(RADIUS.control).bg(hot ? t.blocked : t.accent).w(`${limit.pct}%`))))
-      .child(div().id("cost-text").child(text));
+      .when(Boolean(look(t)), el => el.child(div().child("Usage")))
+      .when(!look(t), el => el.child(div().id("cost-pace").w(44).h(4).rounded(RADIUS.control).flex_none().bg(t.border)
+        .when(limit !== null, el => el.child(div().h(4).rounded(RADIUS.control).bg(hot ? t.blocked : t.accent).w(`${limit.pct}%`)))))
+      .child(div().id("cost-text").when(Boolean(look(t)) && hot, el => el.text_color(t.blocked)).child(text));
   }
 
   render(cx) {
@@ -172,6 +174,10 @@ export default class Tabs extends View {
     const selected = shown[active]?.id;
     const allPanes = panes();
     this.lastTerminal = lastTerminals(this.lastTerminal, allPanes).last;
+    // FORK(astrolabe-parts): with the look's own colors a tab is a rounded chip with one dash in its
+    // project's hue, off the sheet; toggles and the cost chip read as words.
+    const skin = look(t);
+    const hue = skin && (spaceHue(t, space?.id, shared("space.colors")) ?? t.dim); // a color picked by hand has no hue
     const root = layout(), sidebar = findNode(root, SIDEBAR.id), w = window();
     rememberWidth(root, sidebar);
     this.syncSidebar(sidebar);
@@ -232,12 +238,12 @@ export default class Tabs extends View {
     const item = (c, i) => {
       const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
       const name = label(c, lead);
-      const programSheet = c.active && sheetColor;
-      const ink = c.active ? sheetInk ?? t.foreground : t.muted;
+      const programSheet = c.active && sheetColor && !skin;
+      const ink = c.active ? (skin ? null : sheetInk) ?? t.foreground : t.muted;
       const squeeze = c.active && narrowTab;
-      const marks = agentMarks(allPanes, c.id, t);
-      const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 12).gap(squeeze ? 4 : 8).rounded_t(9).items_center().flex_none().text_size(TEXT.meta)
-        .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
+      const marks = skin ? [] : agentMarks(allPanes, c.id, t);
+      const tab = h_flex().id(`tab-${c.id}`).h(skin ? 28 : TAB_HEIGHT).px(squeeze ? 4 : 12).gap(squeeze ? 4 : 8).when(!skin, el => el.rounded_t(9)).when(Boolean(skin), el => el.rounded(RADIUS.card)).items_center().flex_none().text_size(TEXT.meta)
+        .when(c.active, el => el.bg(skin ? t.raised : sheetColor ?? t.background).font_medium()
           .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 16))).tooltip(name)))
         .when(!programSheet, el => el.hover(lift(t)).active(sink))
         .text_color(ink)
@@ -250,11 +256,13 @@ export default class Tabs extends View {
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(marks.length > 0, el => el.child(h_flex().id(`tab-marks-${c.id}`).flex_none().gap(4).opacity(c.active ? 1 : 0.7)
           .children(marks.map((mark, n) => div().id(`tab-sq-${c.id}-${n}`).size(7).rounded(RADIUS.mark).bg(mark.color)))))
+        .when(Boolean(skin), el => el.child(dash(hue)))
         // No status mark on a tab (CAM-2613, as the design draws the row): the sidebar and the pane
         // headers say which agent needs you.
         .child(div().min_w(0).max_w(170).truncate().child(name));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
-        .when(c.active && !compact, el => el.px(8))
+        .when(Boolean(skin), el => el.items_center().pr(4))
+        .when(c.active && !compact && !skin, el => el.px(8))
         // A rename on this or an earlier tab can push the active one out.
         // Any tab that appears or changes width can tip the row into overflow or out of it.
         .on_size_change((_size, cx) => {
@@ -262,8 +270,8 @@ export default class Tabs extends View {
           this.checkOverflow(shown.length, cx);
         })
         .child(tab)
-        .when(c.active && !compact, el => el.child(foot("left").left(0)))
-        .when(c.active && !compact, el => el.child(foot("right").right(0)));
+        .when(c.active && !compact && !skin, el => el.child(foot("left").left(0)))
+        .when(c.active && !compact && !skin, el => el.child(foot("right").right(0)));
     };
     // A lit toggle is a filled chip, never an underline or a border. One whose pane is the tab's only
     // pane can't close it (that would close the tab): it stays lit, dimmed, with no click, and says why.
@@ -277,7 +285,7 @@ export default class Tabs extends View {
         .when(last, el => el.opacity(0.55))
         .when(!on, el => el.hover(lift(t)).active(sink)).on_mouse_down("left", stop)
         .when(!last, el => el.on_click(() => this.toggle(toggle, space, selected)))
-        .child(svg(toggle.icon).size(14)).when(toggleLabels, el => el.child(toggle.label));
+        .when(!skin || !toggleLabels, el => el.child(svg(toggle.icon).size(14))).when(toggleLabels, el => el.child(toggle.label));
     };
     const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(windows && !compact ? 16 : 14);
     const captionSize = compact ? 20 : windows ? 28 : 22;
