@@ -10,7 +10,7 @@ const SHA = /^[0-9a-f]{40,64}$/;
 // names a transport these flags don't is refused first (`safeConfig`).
 export const READ = ["--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never",
   ...["file", "git", "ssh", "http", "https", "ftp", "ftps", "ext", "fd"].flatMap((p) => ["-c", `protocol.${p}.allow=never`]), "-c", "credential.helper="];
-export const RISKY_CONFIG = "^(extensions\\.partialclone|remote\\..*\\.promisor|remote\\..*\\.vcs|protocol\\..*\\.allow)$";
+export const RISKY_CONFIG = "^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter)|remote\\..*\\.vcs|protocol\\..*\\.allow)$";
 
 // Whether git may read objects here: not in a partial clone, nor with a remote helper or a protocol
 // the repo's own config lets in. The rule and the key list are astrolabe-diff's (review.js).

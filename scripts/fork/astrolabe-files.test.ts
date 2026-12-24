@@ -71,9 +71,11 @@ const THEME = { background: "#000", foreground: "#fff", dim: "#888", muted: "#99
 const LOOK = { needs: "#fc0", needs_fill: "#fc1", needs_ink: "#100", hue1: "#d79aa3", hue2: "#b9a0e8", hue3: "#8fbf9b" };
 
 // The whole mod on stand-ins that keep what is drawn: every text, and each click by its element id.
+const THEMES: { now: any } = { now: null };
 async function pane(theme: any, answers: (args: string[]) => string = () => "", terminal: string | null = "p1") {
   const source = (await inlineForkImports(await readFile(new URL("main.js", dir), "utf8"), dir)).replace(/^import .*;.*$/gm, "").replace("export default class", "class");
-  const words: string[] = [], ids: string[] = [], clicks = new Map<string, any>(), ran: any[] = [], git: string[][] = [], marked: any[] = [];
+  const words: string[] = [], ids: string[] = [], clicks = new Map<string, any>(), ran: any[] = [], git: string[][] = [], dirs: string[] = [], marked: any[] = [];
+  let drawing = false; // the host refuses to change an editor inside a draw
   const el = (): any => {
     let id = "";
     const self: any = new Proxy(() => {}, { get: (_t, k) => {
@@ -89,25 +91,25 @@ async function pane(theme: any, answers: (args: string[]) => string = () => "", 
   const tasks: Promise<unknown>[] = [];
   const cx: any = { notify() {}, sleep: async () => {}, spawn: (f: any) => { let done = false; tasks.push(f(cx).finally(() => { done = true; })); return { is_done: () => done, cancel() {} }; }, timer: { every() {} } };
   const env: Record<string, unknown> = {
-    View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Editor: { new: el }, TextView: { markdown: el }, EditorState: { new: (o: any) => ({ value: () => o.value, release() {}, mark_lines: (l: any, c: string) => marked.push([l, c]) }) },
+    View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Editor: { new: el }, TextView: { markdown: el }, EditorState: { new: (o: any) => ({ value: () => o.value, release() {}, mark_lines: (l: any, c: string) => { if (drawing) throw new Error("mark_lines cannot run during render"); marked.push([l, c]); } }) },
     spaces: () => [{ id: "s1", active: true, folder: "/r" }], panes: () => [], focused: () => ({ tab: "t1", pane: terminal, terminal: "1", space: "s1" }), watchFolder: async () => { throw new Error("no watch here"); },
-    exec: async (cmd: string, args: string[]) => {
+    exec: async (cmd: string, args: string[], opts: any) => {
       if (cmd === "sh") return { code: 0, stdout: args[3] === "/r" ? "d\0src\0f\0new.js\0" : "f\0a.js\0f\0b.js\0", stderr: "" };
       const plain = args.slice(args.findIndex((a, i) => i > 0 && !a.startsWith("-") && args[i - 1] !== "-c"));
       const rest = args[0] === "rev-parse" ? args : plain;
-      git.push(rest);
+      git.push(rest); if (rest[0] === "diff") dirs.push(opts.cwd);
       return { code: 0, stdout: answers(rest), stderr: "" };
     },
-    readTextFile: async () => "one\ntwo\n", theme: () => theme, settings: () => ({ zoom: 1 }), window: () => ({ active: true, platform: "macos" }), props: () => ({ bare: true, folder: "/r" }),
+    readTextFile: async () => "one\ntwo\n", theme: () => THEMES.now ?? theme, settings: () => ({ zoom: 1 }), window: () => ({ active: true, platform: "macos" }), props: () => ({ bare: true, folder: "/r" }),
     run: (c: string, a: any) => ran.push([c, a]), shared: () => null, setShared: () => null, now: Date.now,
   };
   const Files = new Function(...Object.keys(env), `${source}; return Files;`)(...Object.values(env));
   const view = new Files();
   const settle = async () => { while (tasks.length) await tasks.shift(); };
-  const draw = () => { words.length = 0; ids.length = 0; clicks.clear(); view.render(cx); };
+  const draw = () => { words.length = 0; ids.length = 0; clicks.clear(); drawing = true; try { view.render(cx); } finally { drawing = false; } };
   view.init({}, cx);
   await settle();
-  return { view, cx, draw, settle, words, ids, clicks, ran, git, marked };
+  return { view, cx, draw, settle, words, ids, clicks, ran, git, dirs, marked };
 }
 
 const HEAD = "b".repeat(40), BASE = "a".repeat(40);
@@ -122,6 +124,10 @@ test("files look: a changed file is named, marked and opens its diff", async () 
   p.clicks.get("file-src")({}, p.cx); await p.settle(); p.draw();
   p.clicks.get("file-src/a.js")({}, p.cx); await p.settle(); p.draw(); await p.settle(); p.draw(); await p.settle();
   expect(p.marked).toEqual([[[[2, 1]], LOOK.hue1]]);
+  // Another project color: the same bars again, in it.
+  THEMES.now = { ...THEME, ...LOOK, hue1: "#123456" }; p.draw(); await p.settle();
+  expect(p.marked.slice(1)).toEqual([[[[2, 1]], "#123456"]]);
+  THEMES.now = null;
   p.clicks.get("files-see-change")({}, p.cx);
   expect(p.ran).toEqual([["pane.split", { direction: "down", mod: "astrolabe-diff", props: { bare: true, folder: "/r", on: null, file: "src/a.js" } }]]);
   // Narrow, the file takes the tree's place; wide, they stand side by side.
@@ -131,7 +137,23 @@ test("files look: a changed file is named, marked and opens its diff", async () 
   // A file with nothing committed has no diff to see there.
   p.clicks.get("file-src/b.js")({}, p.cx); await p.settle(); p.draw(); await p.settle();
   expect(p.ids).not.toContain("files-see-change");
-  expect(p.marked.length).toBe(1);
+  expect(p.marked.length).toBe(2);
+});
+
+test("files look: a refused config reads nothing, and the bars are read where the config was", async () => {
+  const no = await pane({ ...THEME, ...LOOK }, (args) => args[0] === "config" ? "local\0remote.o.vcs\nx/h\0" : answers(args));
+  no.draw(); await no.settle();
+  no.view.show("src/a.js", no.cx); await no.settle();
+  no.view.marks = { "/r/src/a.js": "M" };
+  for (let i = 0; i < 3; i++) { no.draw(); await no.settle(); }
+  expect(no.git.filter(([c]) => c === "diff" || c === "merge-base")).toEqual([]);
+  expect(no.marked).toEqual([]);
+  // git may call another folder the top of this repo: that one's config was checked.
+  const p = await pane({ ...THEME, ...LOOK }, (args) => args.includes("--show-toplevel") ? "/r/src\n" : args.includes("--name-status") ? "M\0a.js\0" : answers(args));
+  p.draw(); await p.settle();
+  p.view.show("src/a.js", p.cx); await p.settle(); p.draw(); await p.settle();
+  expect(p.dirs).toEqual(["/r/src", "/r/src"]);
+  expect(p.git.findLast(([c]) => c === "diff")!.at(-1)).toBe("a.js");
 });
 
 test("files look: an edit git has not reported yet gets its bars when it is", async () => {
@@ -166,7 +188,7 @@ test.skipIf(process.platform === "win32")("files look: a config that names a tra
   try {
     r.raw(["init", "-q", "-b", "main"]);
     expect(await branch.safeConfig(r.git)).toBe(true);
-    for (const [key, value, ok] of [["protocol.https.allow", "never", true], ["protocol.x/h.allow", "always", false], ["remote.o.vcs", "x/h", false], ["remote.o.promisor", "true", false], ["extensions.partialClone", "o", false]] as const) {
+    for (const [key, value, ok] of [["protocol.https.allow", "never", true], ["protocol.x/h.allow", "always", false], ["remote.o.vcs", "x/h", false], ["remote.o.promisor", "true", false], ["remote.o.partialCloneFilter", "blob:none", false], ["extensions.partialClone", "o", false]] as const) {
       r.raw(["config", key, value]);
       expect(`${key} ${await branch.safeConfig(r.git)}`).toBe(`${key} ${ok}`);
       r.raw(["config", "--unset", key]);

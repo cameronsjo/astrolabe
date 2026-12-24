@@ -40,13 +40,15 @@ function readBranch(view, cx) {
 // The open file's changed lines, once per copy of its text, and only while the disk still holds that
 // text: it is as old as the click that opened it, and a later diff's numbers would not fit it.
 function markLines(view, hue, cx) {
-  const { code, file, root, on, branch, lines } = view;
+  const { code, file, root, on, branch, lines } = view, full = under(root, file ?? "");
   if (!code || (lines?.code === code && (lines.hue === hue || !lines.ranges))) return;
-  if (lines?.code !== code && (!branch?.safe || branch.changed.get(under(root, file)) !== "M")) return;
+  if (lines?.code !== code && (!branch?.safe || branch.changed.get(full) !== "M")) return;
   const mine = view.lines = { code, hue, ranges: lines?.code === code ? lines.ranges : null };
   cx.spawn(async (cx) => {
+    await cx.sleep(0); // a task starts inside the draw that spawned it, where the editor refuses a change
     if (!mine.ranges) {
-      const ranges = await changedLines(gitIn(root, on), branch.found?.base ?? null, file), disk = await readTextFile(under(root, file), { on }).catch(() => null);
+      // In the repo whose config was checked: git in the pane's own folder can answer to another one.
+      const ranges = await changedLines(gitIn(branch.repo, on), branch.found?.base ?? null, full.slice(under(branch.repo, "").length)), disk = await readTextFile(full, { on }).catch(() => null);
       if (view.code !== code || disk === null || (disk.length > SHOWN ? !code.value().startsWith(disk.slice(0, SHOWN)) : disk !== code.value())) return;
       mine.ranges = ranges;
     }
