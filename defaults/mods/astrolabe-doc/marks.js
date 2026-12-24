@@ -11,7 +11,7 @@ import { appHome, readTextFile, setShared, shared, writeTextFile } from "herdr";
 import { samePlace } from "./fold.js";
 import { foldSame, lineChanges } from "./plan.js";
 import { changeLines } from "./versions.js";
-import { DOC_CHARS, ROWS_MAX, STEPPED, TINT, asRead, changedIn, docsText, inDiagrams, inFolded, parseDocs, placeInDiagrams, print, readDocsFile, withDoc, withOwnEdit } from "./changed.js";
+import { DOC_CHARS, ROWS_MAX, STEPPED, TINT, asRead, changedIn, docsText, inDiagrams, inFolded, parseDocs, placeInDiagrams, print, readDocsFile, unread, withDoc, withOwnEdit } from "./changed.js";
 import { TEXT, RADIUS, liftText, sink } from "./tokens.js";
 
 // The list of changes (changeLines' answer): removed lines in red over added ones in green, the
@@ -32,6 +32,50 @@ const sameRead = (a, b) => a?.text === b?.text && a?.print === b?.print;
 // What the file holds for a doc, or this pane's own copy of the same text where the file has room
 // only for its print.
 const readOf = (had, mine) => (had.text !== undefined ? { text: had.text } : mine?.text !== undefined && had.print === print(mine.text) ? mine : { print: had.print });
+
+// Which of the pane's other tabs changed since they were last read: each gets a dot. They are read
+// one after another in steps of their own, and nothing is written.
+export class OtherTabs {
+  constructor(view) { this.view = view; this.changed = new Set(); this.runs = 0; this.turns = 0; this.asked = new Map(); this.last = new Map(); }
+
+  // `files` are the tabs that can have marks, `cut` the text the pane would show of a file and
+  // `says` what it draws of that text. A newer look takes over, so each answer counts at once and
+  // the file asked longest ago goes first: on a slow machine every tab still gets its turn.
+  look(files, cut, says, cx) {
+    const run = ++this.runs, { on } = this.view;
+    for (const file of this.last.keys()) if (!this.view.tabs.includes(file)) { this.last.delete(file); this.asked.delete(file); this.changed.delete(file); }
+    cx.spawn(async (cx) => {
+      await cx.sleep(500); // the person's own save of the doc they just left is written down as read first
+      const turn = (f) => this.asked.get(f) ?? 0;
+      for (const file of [...files].sort((a, b) => turn(a) - turn(b))) {
+        if (run !== this.runs) return;
+        this.asked.set(file, ++this.turns);
+        let is;
+        try {
+          const key = `${on ?? ""}:${file}`, known = parseDocs(await readTextFile(readDocsFile(appHome()))).some((d) => d.key === key);
+          const text = known ? await readTextFile(file, { on }) : null;
+          // What was read is asked again: it may have been marked read meanwhile.
+          const docs = known ? parseDocs(await readTextFile(readDocsFile(appHome()))) : [], had = docs.find((d) => d.key === key), was = had?.text ?? had?.print;
+          const last = this.last.get(file);
+          if (last && last.was === was && last.text === text) is = last.is; // both as they were: no need to draw them again
+          else {
+            // Kept before the compare too: a doc too slow to draw is cut off once, not at every look.
+            this.last.set(file, { was, text, is: this.changed.has(file) });
+            is = typeof text === "string" && !text.includes("\0") && unread(docs, key, cut(text), says);
+            this.last.set(file, { was, text, is });
+          }
+        } catch { continue; } // not reached: as it was
+        if (is === this.changed.has(file)) continue;
+        if (is) this.changed.add(file); else this.changed.delete(file);
+        cx.notify();
+      }
+    });
+  }
+
+  has(file) { return file !== this.view.file && file !== this.view.journal && this.changed.has(file); }
+  any() { return [...this.changed].some((f) => this.has(f) && this.view.tabs.includes(f)); }
+  dot(t, id, says = "Changed since you last read it") { return div().id(id).size(6).flex_none().rounded(RADIUS.pill).bg(t.done).tooltip(says); }
+}
 
 export class Marks {
   // `view` is the Doc pane and `file` the doc it shows. One of these lives as long as the doc is shown.
@@ -132,6 +176,7 @@ export class Marks {
     const { text, of } = this.diff, now = asRead(text);
     this.runs++;
     this.read = now;
+    this.view.others?.changed.delete(this.file);
     this.compare(text, of);
     cx.spawn(async (cx) => { await this.keep(() => now); this.drew(cx); });
     cx.notify();
@@ -205,7 +250,7 @@ export class Marks {
   // The list of changes in place of the doc, or null while Read shows.
   changes(t) {
     if (!this.listing()) return null;
-    return v_flex().id("doc-changes").flex_1().min_w(0).min_h(0).px({ narrow: 16, medium: 24, wide: 32 }[this.view.layout]).py(16).gap(2).text_size(TEXT.body).overflow_y_scrollbar()
+    return v_flex().id("doc-changes").flex_1().min_w(0).min_h(0).px({ narrow: 16, medium: 24, wide: 32 }[this.view.layout]).py(16).gap(2).text_size(this.view.look().size).overflow_y_scrollbar()
       .children(changeRows(t, this.list(), "read the doc for the rest."));
   }
 }
