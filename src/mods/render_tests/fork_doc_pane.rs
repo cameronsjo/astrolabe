@@ -210,13 +210,38 @@ fn the_doc_pane_text_size_follows_the_aa_menu(cx: &mut TestAppContext) {
     assert!(subtree(&edit, "doc-edit").join("\n").contains("text_size[Number(18.0)]"), "{edit}");
 }
 
+/// The styles (CAM-3517): a style reaches the text and its tile is the lit one; Customize shows
+/// what the style chose, and a change to it leaves no tile lit.
+#[gpui::test]
+fn the_doc_pane_styles_reach_the_text(cx: &mut TestAppContext) {
+    let start = doc(cx, "t2", "");
+    for tile in ["Standard", "Compact", "Book", "Strong"] {
+        assert!(start.contains(&format!("\"doc-look-style-{tile}\"")), "{start}");
+    }
+    assert!(!subtree(&start, "doc-body")[0].contains("font_family") && !start.contains("Str(\"heading"), "{start}");
+    let book = doc(cx, "t2", "setShared('astrolabe.doc.look', { size: 16, font: 'Serif', line: 'Loose', table: 'Lines' });");
+    let body = subtree(&book, "doc-body")[0];
+    for want in ["text_size[Number(16.0)]", "font_family[Str(\"Georgia\")]", "line_height[Number(1.85)]"] {
+        assert!(body.contains(want), "missing {want}: {body}");
+    }
+    assert!(book.contains(":text_part[Str(\"table\"), Str(\"lines\")"), "{book}");
+    assert!(!subtree(&book, "doc-look-customize").join("\n").contains("Changed"), "{book}");
+    let changed = "setShared('astrolabe.doc.look', { size: 16, font: 'Serif', line: 'Loose', table: 'Lines', quote: 'Filled' });";
+    let main = doc(cx, "t2", changed);
+    assert!(subtree(&main, "doc-look-customize").join("\n").contains("\"Changed ›\""), "{main}");
+    let page = doc(cx, "t2", &format!("this.lookPage = 'customize'; {changed}"));
+    let lit = |id: &str| subtree(&page, id)[0].contains("font_semibold");
+    assert!(lit("doc-look-font-Serif") && !lit("doc-look-font-Geist") && lit("doc-look-quote-Filled"), "{page}");
+    assert!(page.contains("doc-look-reset") && !page.contains("doc-look-styles"), "{page}");
+}
+
 /// Word colors start off, and only the picked kinds reach the text.
 #[gpui::test]
 fn the_doc_pane_aa_menu_colors_the_kinds_picked(cx: &mut TestAppContext) {
     let off = doc(cx, "t2", "");
     assert!(!off.contains(":word_color"), "{off}");
-    assert!(subtree(&off, "doc-look-words").join("\n").contains("\"Off\""), "{off}");
-    let on = doc(cx, "t2", "setShared('astrolabe.doc.look', { words: true, kinds: ['verb', 'noun'] });");
+    assert!(subtree(&off, "doc-look-word-page").join("\n").contains("\"Off ›\"") && !off.contains("doc-look-noun"), "{off}");
+    let on = doc(cx, "t2", "this.lookPage = 'words'; setShared('astrolabe.doc.look', { words: true, kinds: ['verb', 'noun'] });");
     for want in [":word_color[Str(\"noun\")", ":word_color[Str(\"verb\")"] {
         assert!(on.contains(want), "missing {want}: {on}");
     }

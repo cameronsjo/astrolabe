@@ -13,15 +13,67 @@ export const KINDS = Object.freeze([
 export const BODY = 13;
 export const SIZES = Object.freeze([11, 12, 13, 14, 15, 16, 18, 20, 22]);
 
-// One choice for every Doc pane, kept by the app as a shared value: { size, words, kinds, stock, code },
-// where `size` is the body text's, `words` is whether words are colored, `kinds` which of them and `stock` whether stock
+// What Customize offers, in its order: the look's field, the row's name and its choices.
+export const OPTIONS = Object.freeze([
+  ["font", "Font", ["Geist", "Serif", "Mono"]], ["line", "Line spacing", ["Tight", "Normal", "Loose"]], ["width", "Text width", ["Narrow", "Normal", "Full"]],
+  ["head", "Headings", ["Small", "Normal", "Big"]], ["hstyle", "Heading style", ["Plain", "Color", "Line"]], ["table", "Tables", ["Grid", "Lines"]],
+  ["bullet", "Bullets", ["Quiet", "Color"]], ["quote", "Quotes", ["Bar", "Filled"]],
+]);
+
+// The ready-made styles. Standard is the text as the app draws it with nothing set.
+const STANDARD = { size: BODY, font: "Geist", line: "Normal", width: "Normal", head: "Normal", hstyle: "Plain", table: "Grid", bullet: "Quiet", quote: "Bar" };
+export const STYLES = Object.freeze({
+  Standard: STANDARD,
+  Compact: { ...STANDARD, size: 12, line: "Tight", head: "Small", table: "Lines" },
+  Book: { ...STANDARD, size: 16, font: "Serif", line: "Loose", table: "Lines" },
+  Strong: { ...STANDARD, size: 14, head: "Big", hstyle: "Color", table: "Lines", bullet: "Color", quote: "Filled" },
+});
+
+// The name of the style a look is, or null once something in it was changed.
+export function styleOf(look) {
+  return Object.keys(STYLES).find((name) => Object.entries(STYLES[name]).every(([field, value]) => look[field] === value)) ?? null;
+}
+
+// The color that marks headings, bullets and quotes: a theme that keeps its accent for "needs you"
+// names a hue for the rest.
+export const tint = (t) => t.hue2 ?? t.accent;
+
+// The box around the text: its font (null: the app's) and line height (null: the app's).
+export function textBox(look, mono) {
+  return { family: { Serif: "Georgia", Mono: mono }[look.font] ?? null, line: { Tight: 1.4, Loose: 1.85 }[look.line] ?? null };
+}
+
+// How wide the text column gets on a wide pane, padding included; null is as wide as the pane.
+// Normal stops near 72 characters a line at the starting size.
+export const columnWidth = (look) => look.width === "Full" ? null : look.width === "Narrow" ? 544 : 680;
+
+// The look as TextView's text_part calls: [part, property, value]. The app draws headings at 1.8,
+// 1.33 and 1.13 times the body and leaves 0.75 rem below a paragraph.
+export function textParts(look, t) {
+  const em = (n) => Math.round(look.size * n * 10) / 10;
+  const heads = { Big: [2.15, 1.6, 1.25], Small: [1.4, 1.15, 1] }[look.head] ?? [];
+  return [
+    ["code", "size", look.size],
+    ["paragraph", "gap", ({ Tight: 0.525, Loose: 1.125 }[look.line] ?? 0.75) * look.size / BODY],
+    ...heads.map((n, i) => [`heading${i + 1}`, "size", em(n)]),
+    ...(look.hstyle === "Color" ? [["heading", "color", tint(t)]] : []),
+    ...(look.hstyle === "Line" ? [["heading2", "line", t.border]] : []),
+    ...(look.table === "Lines" ? [["table", "lines", t.dim]] : []),
+    ...(look.bullet === "Color" ? [["list", "color", tint(t)]] : []),
+    ...(look.quote === "Filled" ? [["quote", "fill", t.surface], ["quote", "bar", tint(t)]] : []),
+  ];
+}
+
+// One choice for every Doc pane, kept by the app as a shared value: { size, words, kinds, stock, code }
+// and a field for each of OPTIONS, where `size` is the body text's, `words` is whether words are colored, `kinds` which of them and `stock` whether stock
 // phrases (phrases.js) are underlined. Anything missing or odd takes its
 // default.
 export const LOOK_KEY = "astrolabe.doc.look";
 export function lookOf(value) {
   const v = value && typeof value === "object" ? value : {};
   const kinds = KINDS.map(([kind]) => kind);
-  return { size: SIZES.includes(v.size) ? v.size : BODY, words: v.words === true, kinds: Array.isArray(v.kinds) ? kinds.filter((kind) => v.kinds.includes(kind)) : kinds, stock: v.stock === true, code: v.code !== false };
+  const style = Object.fromEntries(OPTIONS.map(([field, , choices]) => [field, choices.includes(v[field]) ? v[field] : STANDARD[field]]));
+  return { size: SIZES.includes(v.size) ? v.size : BODY, ...style, words: v.words === true, kinds: Array.isArray(v.kinds) ? kinds.filter((kind) => v.kinds.includes(kind)) : kinds, stock: v.stock === true, code: v.code !== false };
 }
 
 // The look one size up (`by` 1) or down (-1), or null at the end of the sizes.

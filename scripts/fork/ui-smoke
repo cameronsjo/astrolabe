@@ -257,10 +257,18 @@ setup pane.close
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/$long\"}}"
 sleep "$settle"
 step doc-look - click 1032 97                                                  # the Aa menu, over a doc with code
+step doc-style - click 1008 178                                                # Strong
+step doc-customize - click 900 226                                             # its choices
+pointer_or_sandbox click 900 131 >/dev/null 2>&1 || true                       # back
+pointer_or_sandbox click 796 178 >/dev/null 2>&1 || true                       # Standard
+pointer_or_sandbox click 900 263 >/dev/null 2>&1 || true                       # the Word colors page
 step doc-words - click 950 168                                                 # word colors on
-step doc-phrases - click 950 340                                               # stock phrases underlined
-"$sandbox" click 950 340 >/dev/null 2>&1 || true
-"$sandbox" click 950 168 >/dev/null 2>&1 || true
+pointer_or_sandbox click 900 131 >/dev/null 2>&1 || true
+step doc-phrases - click 950 290                                               # stock phrases underlined
+pointer_or_sandbox click 950 290 >/dev/null 2>&1 || true
+pointer_or_sandbox click 900 263 >/dev/null 2>&1 || true
+pointer_or_sandbox click 950 168 >/dev/null 2>&1 || true
+pointer_or_sandbox click 900 131 >/dev/null 2>&1 || true
 for _ in 1 2 3; do pointer_or_sandbox click 1031 131 >/dev/null 2>&1 || true; done     # + in the size row: 14, 15, 16
 sleep 1
 "$sandbox" click 1032 97 >/dev/null 2>&1 || true
