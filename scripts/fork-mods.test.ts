@@ -6628,6 +6628,7 @@ test("astrolabe-doc: the styles are whole looks, and Customize changes one thing
   // Standard asks for nothing the app doesn't already do.
   const standard = lookOf({});
   expect(textParts(standard, t)).toEqual([["code", "size", 13], ["paragraph", "gap", 0.75]]);
+  expect(textParts(lookOf({ size: 16 }), t)).toEqual([["code", "size", 16], ["paragraph", "gap", 0.75 * 16 / 13]]);
   expect([textBox(standard, "Mono"), columnWidth(standard)]).toEqual([{ family: null, line: null }, 680]);
   const strong = textParts(lookOf(STYLES.Strong), t);
   expect(strong).toContainEqual(["heading1", "size", 30.1]);

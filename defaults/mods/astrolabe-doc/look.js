@@ -21,6 +21,7 @@ export const OPTIONS = Object.freeze([
 ]);
 
 // The ready-made styles. Standard is the text as the app draws it with nothing set.
+// Each has a size, so another size is a change from the style, and picking a style sets its size.
 const STANDARD = { size: BODY, font: "Geist", line: "Normal", width: "Normal", head: "Normal", hstyle: "Plain", table: "Grid", bullet: "Quiet", quote: "Bar" };
 export const STYLES = Object.freeze({
   Standard: STANDARD,
@@ -48,7 +49,8 @@ export function textBox(look, mono) {
 export const columnWidth = (look) => look.width === "Full" ? null : look.width === "Narrow" ? 544 : 680;
 
 // The look as TextView's text_part calls: [part, property, value]. The app draws headings at 1.8,
-// 1.33 and 1.13 times the body and leaves 0.75 rem below a paragraph.
+// 1.33 and 1.13 times the body and leaves 0.75 rem below a paragraph,
+// which grows with the text here so a big size doesn't look cramped.
 export function textParts(look, t) {
   const em = (n) => Math.round(look.size * n * 10) / 10;
   const heads = { Big: [2.15, 1.6, 1.25], Small: [1.4, 1.15, 1] }[look.head] ?? [];
