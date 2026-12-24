@@ -2022,11 +2022,11 @@ fn parse_maybe_json(val: Option<&Value>) -> Value {
     }
 }
 
-fn is_shell_tool(name: &str) -> bool {
+pub(super) fn is_shell_tool(name: &str) -> bool {
     matches!(name, "Bash" | "bash" | "run_command" | "shell" | "shell_command" | "exec_command" | "local_shell")
 }
 
-fn shell_command(input: &Value) -> Option<&str> {
+pub(super) fn shell_command(input: &Value) -> Option<&str> {
     input["command"]
         .as_str()
         .or_else(|| input["CommandLine"].as_str())
@@ -2139,7 +2139,7 @@ fn typed_text(content: &Value) -> String {
 }
 
 /// The text of a message's content: a string, or the text blocks of a list.
-fn text_of(content: &Value) -> String {
+pub(super) fn text_of(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(parts) => parts

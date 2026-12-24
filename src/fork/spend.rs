@@ -26,7 +26,7 @@
 //! else the version of the [`PRICES`] table the estimate used. A model the table
 //! doesn't know leaves the cost empty, never zero.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::session_timeline::{MadeKind, SourceRoots, clean, github_url, json_ms, open_regular};
+use super::session_timeline::{MadeKind, SourceRoots, clean, github_url, is_shell_tool, json_ms, open_regular, shell_command, text_of};
 
 /// The one mod that reads and moves the ledger.
 const MOD: &str = "astrolabe-cost";
@@ -54,6 +54,8 @@ const SETTLED_MS: i64 = 10_000;
 const ABANDONED_MS: i64 = 30 * 60_000;
 /// A Pi turn read this soon after it was written is on the branch its folder has now.
 const FRESH_MS: i64 = 2 * 60_000;
+/// Most calls that open a pull request waiting for their result at once.
+const MAX_OPENING: usize = 32;
 /// Most groups one history answer lists.
 const MAX_GROUPS: usize = 200;
 /// Most transcripts looked at in one scan.
@@ -177,7 +179,9 @@ struct Row {
     root: String,
     project: String,
     branch: Option<String>,
-    pr: Option<String>,
+    /// The pull requests this turn opened, each on the branch it was opened from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    opened: Vec<Opened>,
     model: String,
     #[serde(flatten)]
     tokens: Tokens,
@@ -223,6 +227,24 @@ struct Open {
     ended: bool,
 }
 
+/// A pull request and the branch it was opened from. Only the call that opened it says so:
+/// Claude Code's own `pr-link` lines name the branch the session happened to be on, for pull
+/// requests it only looked at too.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Opened {
+    root: String,
+    branch: String,
+    url: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Opening {
+    root: String,
+    branch: String,
+    /// The call named a repository: its folder must have that name.
+    named: bool,
+}
+
 /// How far one transcript was read.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Cursor {
@@ -237,11 +259,10 @@ struct Cursor {
     session: String,
     cwd: String,
     branch: Option<String>,
-    /// The pull request the session last linked on each branch.
-    prs: BTreeMap<String, String>,
-    /// Every pull request the session linked. Claude Code writes old links again later, with no
-    /// branch, so only a link's first line says which branch it is for.
-    linked: BTreeSet<String>,
+    /// Calls that open a pull request, waiting for the result that names it.
+    opening: BTreeMap<String, Opening>,
+    /// Pull requests opened since the last row.
+    opened: Vec<Opened>,
     open: Option<Open>,
     /// The last row was recorded because the file went quiet; no prompt came since.
     quieted: bool,
@@ -510,7 +531,7 @@ impl Ledger {
             kind: Option<std::borrow::Cow<'a, str>>,
         }
         let Ok(Peek { kind: Some(kind) }) = serde_json::from_slice(line) else { return };
-        if !matches!(&*kind, "assistant" | "user" | "pr-link") {
+        if !matches!(&*kind, "assistant" | "user") {
             return;
         }
         let Ok(row) = serde_json::from_slice::<Value>(line) else { return };
@@ -523,25 +544,14 @@ impl Ledger {
             cursor.branch = text("gitBranch").filter(|b| *b != "HEAD").map(|b| clean(b, 240));
         }
         match &*kind {
-            "pr-link" => {
-                if let Some(url) = text("prUrl")
-                    && github_url(url, MadeKind::PullRequest)
-                    && cursor.linked.insert(url.to_owned())
-                    && let Some(branch) = cursor.branch.clone()
-                    && !shared_branch(&branch)
-                {
-                    // A link into another repository never replaces one into this one.
-                    let root = self.root(&cursor.cwd);
-                    let here = |url: &str| url.split('/').nth(4).is_some_and(|repo| Path::new(&root).file_name().is_some_and(|n| n.eq_ignore_ascii_case(repo)));
-                    if here(url) || !cursor.prs.get(&branch).is_some_and(|old| here(old)) {
-                        cursor.prs.insert(branch, url.to_owned());
-                    }
-                }
-            }
             // A person's (or another agent's) message starts a turn, so the one before has
             // ended. Tool results, injected notes and a compaction's summary are inside one.
             "user" => {
-                let result = row["message"]["content"].as_array().is_some_and(|c| c.iter().any(|p| p["type"] == "tool_result"));
+                let mut result = false;
+                for part in row["message"]["content"].as_array().into_iter().flatten().filter(|p| p["type"] == "tool_result") {
+                    result = true;
+                    opened(cursor, part["tool_use_id"].as_str().unwrap_or_default(), &part["content"], part["is_error"] == true);
+                }
                 let inside = result || row["isMeta"] == true || row["isCompactSummary"] == true || (row["isSidechain"] == true && !source.sub);
                 if !inside {
                     self.close(source, cursor);
@@ -562,7 +572,11 @@ impl Ledger {
                     cost: dollars(&row["costUSD"]),
                 };
                 let ended = message["stop_reason"].as_str().is_some_and(|s| !matches!(s, "tool_use" | "pause_turn"));
-                self.count(cursor, id, counted, json_ms(&row["timestamp"]).unwrap_or(changed), ended);
+                let at = json_ms(&row["timestamp"]).unwrap_or(changed);
+                self.count(cursor, id, counted, at, ended);
+                for part in message["content"].as_array().into_iter().flatten().filter(|p| p["type"] == "tool_use") {
+                    self.opening(cursor, &part["id"], &part["name"], &part["input"], at);
+                }
             }
         }
     }
@@ -579,6 +593,7 @@ impl Ledger {
                 self.close(source, cursor);
                 cursor.quieted = false;
             }
+            (Some("message"), Some("toolResult")) => opened(cursor, message["toolCallId"].as_str().unwrap_or_default(), &message["content"], message["isError"] == true),
             (Some("message"), Some("assistant")) => {
                 let Some(id) = row["id"].as_str() else { return };
                 // An entry id is short and unique only in its session; a fork keeps both parts.
@@ -597,8 +612,40 @@ impl Ledger {
                 // older one the folder may have moved on since, so it stays unknown.
                 cursor.branch = if (self.now - at).abs() <= FRESH_MS { head_branch(&cursor.cwd) } else { None };
                 self.count(cursor, &id, counted, at, ended);
+                for part in message["content"].as_array().into_iter().flatten().filter(|p| p["type"] == "toolCall") {
+                    self.opening(cursor, &part["id"], &part["name"], &part["arguments"], at);
+                }
             }
             _ => {}
+        }
+    }
+
+    /// Notes a tool call that opens a pull request, when it says from which branch.
+    fn opening(&mut self, cursor: &mut Cursor, id: &Value, name: &Value, input: &Value, at: i64) {
+        let (Some(id), Some(name)) = (id.as_str(), name.as_str()) else { return };
+        let create = if is_shell_tool(name) {
+            shell_command(input).and_then(pr_create)
+        } else if name.ends_with("create_pull_request") {
+            input["head"].as_str().map(|h| Create { head: Some(h.to_owned()), named: true, ..Create::default() })
+        } else {
+            None
+        };
+        let Some(create) = create else { return };
+        let dir = create.dir.unwrap_or_else(|| cursor.cwd.clone());
+        let branch = match create.head {
+            // `owner:branch` names a fork's.
+            Some(head) => Some(head.rsplit(':').next().unwrap_or_default().to_owned()),
+            None if create.switched => None,
+            None if dir == cursor.cwd => cursor.branch.clone(),
+            None if (self.now - at).abs() <= FRESH_MS => head_branch(&dir),
+            None => None,
+        };
+        let plain = |b: &String| !b.is_empty() && !shared_branch(b) && !b.contains(['$', '`']);
+        if let Some(branch) = branch.filter(plain)
+            && cursor.opening.len() < MAX_OPENING
+        {
+            let opening = Opening { root: self.root(&dir), branch: clean(&branch, 240), named: create.named };
+            cursor.opening.insert(id.to_owned(), opening);
         }
     }
 
@@ -656,7 +703,7 @@ impl Ledger {
             harness: source.harness.slug().to_owned(),
             root,
             project,
-            pr: open.branch.as_ref().and_then(|b| cursor.prs.get(b)).cloned(),
+            opened: std::mem::take(&mut cursor.opened),
             branch: open.branch,
             model,
             tokens,
@@ -688,18 +735,19 @@ impl Ledger {
 
     /// The ledger since `since` (ms), summed by `by`.
     fn history(&self, since: i64, by: By) -> Value {
-        // A turn with no pull request of its own belongs to the next one its branch got (it was
-        // not open yet), else to the last one before it.
-        let mut prs: HashMap<(&str, &str), Vec<(i64, &str)>> = HashMap::new();
+        // A turn belongs to the pull request its session opened last on its branch, else to the
+        // next one opened there (it was not open yet), else to the last one before it.
+        let mut prs: HashMap<(&str, &str), Vec<(i64, &str, &str)>> = HashMap::new();
         for r in &self.rows {
-            if let (Some(branch), Some(pr)) = (&r.branch, &r.pr) {
-                prs.entry((&r.root, branch)).or_default().push((r.at, pr));
+            for o in &r.opened {
+                prs.entry((&o.root, &o.branch)).or_default().push((r.at, &r.session, &o.url));
             }
         }
         prs.values_mut().for_each(|list| list.sort_unstable());
         let of_branch = |r: &Row| {
             let list = prs.get(&(r.root.as_str(), r.branch.as_deref()?))?;
-            list.iter().find(|p| p.0 >= r.at).or(list.last()).map(|p| p.1)
+            let own = list.iter().rfind(|p| p.0 <= r.at && p.1 == r.session);
+            own.or_else(|| list.iter().find(|p| p.0 >= r.at)).or(list.last()).map(|p| p.2)
         };
         let mut groups: HashMap<String, Sum> = HashMap::new();
         let mut total = Sum::default();
@@ -717,7 +765,7 @@ impl Ledger {
                     (day.clone(), day)
                 }
                 By::Pr => {
-                    let pr = r.pr.as_deref().or_else(|| of_branch(r));
+                    let pr = of_branch(r);
                     match (pr, &r.branch) {
                         (Some(url), _) => (url.to_owned(), pr_label(url)),
                         (None, Some(b)) => (format!("{}\n{b}", r.root), place(b)),
@@ -798,6 +846,134 @@ impl Sum {
             "unpriced": self.unpriced,
         })
     }
+}
+
+/// The result of a call [`Ledger::opening`] noted: the one pull request it names.
+fn opened(cursor: &mut Cursor, id: &str, content: &Value, failed: bool) {
+    let Some(Opening { root, branch, named }) = cursor.opening.remove(id) else { return };
+    if failed {
+        return;
+    }
+    let text = text_of(content);
+    let mut urls: Vec<&str> = text.split(|c: char| c.is_whitespace() || matches!(c, '"' | ',')).filter(|w| github_url(w, MadeKind::PullRequest)).collect();
+    urls.sort_unstable();
+    urls.dedup();
+    let [url] = urls[..] else { return };
+    let here = url.split('/').nth(4).is_some_and(|repo| Path::new(&root).file_name().is_some_and(|n| n.eq_ignore_ascii_case(repo)));
+    if here || !named {
+        cursor.opened.push(Opened { root, branch, url: url.to_owned() });
+    }
+}
+
+/// What a shell command says about the pull request it opens.
+#[derive(Debug, Default, PartialEq)]
+struct Create {
+    head: Option<String>,
+    /// The folder it went to first.
+    dir: Option<String>,
+    /// It changed branch first.
+    switched: bool,
+    named: bool,
+}
+
+/// Reads a command with one `gh pr create`. `None` when there is none, or when it says
+/// something this can't follow: a wrong branch is worse than none.
+fn pr_create(command: &str) -> Option<Create> {
+    let mut create = Create::default();
+    let mut found = None;
+    for (at, _) in command.match_indices("gh ") {
+        if command[..at].chars().next_back().is_some_and(|c| !c.is_whitespace() && !matches!(c, ';' | '&' | '|' | '(')) {
+            continue;
+        }
+        let mut rest = command[at + 3..].trim_start();
+        let mut named = false;
+        while let Some(tail) = rest.strip_prefix("-R ").or_else(|| rest.strip_prefix("--repo ")).or_else(|| rest.strip_prefix("--repo=")) {
+            rest = tail.trim_start().split_once(char::is_whitespace)?.1.trim_start();
+            named = true;
+        }
+        let Some(flags) = rest.strip_prefix("pr").and_then(|r| r.trim_start().strip_prefix("create")) else { continue };
+        if flags.starts_with(|c: char| c.is_alphanumeric() || c == '-') {
+            continue; // Another word.
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some((&command[..at], flags));
+        create.named = named;
+    }
+    let (before, flags) = found?;
+
+    create.switched = ["git checkout", "git switch", "git worktree", "git branch"].iter().any(|g| before.contains(g));
+    if [" -C ", "pushd", "popd", "GH_REPO"].iter().any(|g| before.contains(g)) {
+        return None;
+    }
+    let words: Vec<&str> = before.split_whitespace().collect();
+    let mut cds = words.iter().enumerate().filter(|(_, w)| w.trim_start_matches('(') == "cd");
+    if let Some((at, _)) = cds.next() {
+        let to = words.get(at + 1)?.trim_end_matches(';');
+        let to = to.strip_prefix('"').and_then(|t| t.strip_suffix('"')).or_else(|| to.strip_prefix('\'').and_then(|t| t.strip_suffix('\''))).unwrap_or(to);
+        if cds.next().is_some() || !to.starts_with('/') || to.contains(['"', '\'', '$', '`', '\\']) {
+            return None;
+        }
+        create.dir = Some(if to.len() > 1 { to.trim_end_matches('/') } else { to }.to_owned());
+    }
+
+    let (flags, rest) = flag_words(flags);
+    let mut flags = flags.into_iter();
+    while let Some(flag) = flags.next() {
+        let (name, value) = flag.split_once('=').map_or((flag.as_str(), None), |(n, v)| (n, Some(v.to_owned())));
+        match name {
+            "--head" | "-H" => create.head = Some(value.or_else(|| flags.next())?),
+            "--repo" | "-R" => {
+                create.named = true;
+                if value.is_none() {
+                    flags.next()?;
+                }
+            }
+            _ => {}
+        }
+    }
+    // Past the body, quotes nest too freely to tell a flag from the text.
+    if ["--head", "-H ", "--repo", "-R "].iter().any(|f| rest.contains(f)) {
+        return None;
+    }
+    Some(create)
+}
+
+/// The words of a command up to its end or its `--body`, quotes taken off, and what follows.
+fn flag_words(command: &str) -> (Vec<String>, &str) {
+    let (mut words, mut word, mut quote, mut any) = (Vec::new(), String::new(), None, false);
+    let mut chars = command.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (None, '"' | '\'') => (quote, any) = (Some(c), true),
+            (None | Some('"'), '\\') => {
+                // A backslash at a line's end joins the lines.
+                if let Some((_, next)) = chars.next().filter(|n| n.1 != '\n') {
+                    word.push(next);
+                }
+            }
+            (None, _) if c.is_whitespace() || matches!(c, ';' | '&' | '|' | ')') => {
+                if any || !word.is_empty() {
+                    let body = matches!(word.split('=').next(), Some("--body" | "-b" | "--body-file" | "-F"));
+                    if body {
+                        return (words, &command[at..]);
+                    }
+                    words.push(std::mem::take(&mut word));
+                    any = false;
+                }
+                if c == '\n' || !c.is_whitespace() {
+                    return (words, "");
+                }
+            }
+            _ => word.push(c),
+        }
+    }
+    if any || !word.is_empty() {
+        words.push(word);
+    }
+    (words, "")
 }
 
 /// `https://github.com/o/r/pull/12` as `r #12`.

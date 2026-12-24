@@ -1398,7 +1398,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 - The Cost pane's History sums what agents spent by project, PR, session, day or model over 24
   hours, 7 days, 30 days or all time, with no label needed. Herdr reads Claude Code's and Pi's
   transcripts on this computer and keeps one row per ended turn in `<app home>/astrolabe/spend/turns.jsonl`
-  (read it; don't write it): `at` (ms), `session`, `harness`, `project`, `root`, `branch`, `pr`, `model`,
+  (read it; don't write it): `at` (ms), `session`, `harness`, `project`, `root`, `branch`, `opened` (the pull requests the turn opened: `root`, `branch`, `url`), `model`,
   `input`, `output`, `cache_read`, `cache_write` (tokens), `cost` (dollars, or null when the model has no known
   price), `from` (`agent`: its own figure; a date: estimated from that day's price table) `sub` (a subagent's)
   and `rest` (the rest of the turn before it).

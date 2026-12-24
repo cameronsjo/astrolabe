@@ -262,28 +262,6 @@ fn prices_follow_the_table() {
 }
 
 #[test]
-fn a_pull_request_has_its_branch_s_earlier_turns_and_no_shared_branch() {
-    let desk = Desk::new("pr");
-    let link = json!({"type": "pr-link", "sessionId": "s1", "prUrl": "https://github.com/o/app/pull/12"});
-    let on = |mut v: Value, branch: &str| {
-        v["gitBranch"] = json!(branch);
-        v
-    };
-    append(&desk.claude("s1.jsonl"), &[
-        user("go"), said("m1", 1, "end_turn"),
-        user("open it"), said("m2", 1, "tool_use"), link.clone(), said("m3", 1, "end_turn"),
-        on(user("other work"), "main"), on(said("m4", 1, "tool_use"), "main"), link, on(said("m5", 1, "end_turn"), "main"),
-    ]);
-    let mut l = desk.open();
-    assert_eq!(desk.scan(&mut l, SETTLED_MS).added, 3);
-    // The turn that ended when `main`'s prompt came keeps its own branch.
-    assert_eq!(l.rows[1].branch.as_deref(), Some("fix"));
-    let h = l.history(i64::MIN, By::Pr);
-    let labels: Vec<(&str, u64)> = h["groups"].as_array().unwrap().iter().map(|g| (g["label"].as_str().unwrap(), g["turns"].as_u64().unwrap())).collect();
-    assert_eq!(labels, [("app #12", 2), ("app · main", 1)]);
-}
-
-#[test]
 fn ranges_and_days() {
     let desk = Desk::new("range");
     let mut l = desk.open();
@@ -382,58 +360,13 @@ fn a_row_without_a_price_gets_one_once_the_table_knows_the_model() {
 }
 
 #[test]
-fn a_reused_branch_and_another_repository_s_link_keep_pull_requests_apart() {
-    let desk = Desk::new("reuse");
-    let mut l = desk.open();
-    let row = |at, pr: Option<&str>| Row { at, root: "/work/app".into(), branch: Some("fix".into()), pr: pr.map(str::to_owned), ..Row::default() };
-    let url = |n: u32| format!("https://github.com/o/app/pull/{n}");
-    l.rows = vec![row(1, None), row(2, Some(&url(1))), row(3, None), row(4, Some(&url(2))), row(5, None)];
-    let h = l.history(i64::MIN, By::Pr);
-    let mut turns: Vec<(String, u64)> = h["groups"].as_array().unwrap().iter().map(|g| (g["label"].as_str().unwrap().to_owned(), g["turns"].as_u64().unwrap())).collect();
-    turns.sort();
-    assert_eq!(turns, [("app #1".to_owned(), 2), ("app #2".to_owned(), 3)]);
-
-    let link = |repo: &str| json!({"type": "pr-link", "prUrl": format!("https://github.com/o/{repo}/pull/7")});
-    append(&desk.claude("s1.jsonl"), &[user("go"), link("app"), link("other"), said("m1", 1, "end_turn")]);
-    desk.scan(&mut l, SETTLED_MS);
-    assert_eq!(l.rows.last().unwrap().pr.as_deref(), Some("https://github.com/o/app/pull/7"));
-}
-
-/// Claude Code writes a session's old links again after a branch switch, with no `gitBranch`.
-#[test]
-fn a_link_written_again_on_another_branch_stays_with_its_first() {
-    let desk = Desk::new("relink");
-    let link = json!({"type": "pr-link", "sessionId": "s1", "prUrl": "https://github.com/o/app/pull/12"});
-    let on = |mut v: Value, branch: &str| {
-        v["gitBranch"] = json!(branch);
-        v
-    };
-    let path = desk.claude("s1.jsonl");
-    append(&path, &[on(user("a"), "feat-a"), on(said("m1", 1, "tool_use"), "feat-a"), link.clone(), on(said("m2", 1, "end_turn"), "feat-a")]);
-    let mut l = desk.open();
-    desk.scan(&mut l, SETTLED_MS);
-    drop(l);
-    // The first link is remembered across a restart.
-    append(&path, &[on(user("b"), "feat-b"), link.clone(), on(said("m3", 1, "end_turn"), "feat-b")]);
-    // A link first written on a shared branch is not some later branch's either.
-    let main = desk.claude("s2.jsonl");
-    let other = json!({"type": "pr-link", "sessionId": "s2", "prUrl": "https://github.com/o/app/pull/13"});
-    append(&main, &[on(user("c"), "main"), on(said("m4", 1, "tool_use"), "main"), other.clone(), on(user("d"), "feat-c"), other, on(said("m5", 1, "end_turn"), "feat-c")]);
-    let mut l = desk.open();
-    desk.scan(&mut l, SETTLED_MS);
-    let mut rows: Vec<(&str, Option<&str>)> = l.rows.iter().map(|r| (r.branch.as_deref().unwrap(), r.pr.as_deref())).collect();
-    rows.sort_unstable();
-    assert_eq!(rows, [("feat-a", Some("https://github.com/o/app/pull/12")), ("feat-b", None), ("feat-c", None), ("main", None)]);
-}
-
-#[test]
 fn a_fresh_pi_turn_has_its_folder_s_branch_and_an_old_one_none() {
     let desk = Desk::new("pi-branch");
     let (main, tree) = (desk.home.join("app"), desk.home.join("trees/fix"));
     let gitdir = main.join(".git/worktrees/fix");
     fs::create_dir_all(&gitdir).unwrap();
     fs::create_dir_all(tree.join("src")).unwrap();
-    fs::write(main.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(main.join(".git/HEAD"), "ref: refs/heads/feat/main-side\n").unwrap();
     fs::write(gitdir.join("HEAD"), "ref: refs/heads/feat/login\n").unwrap();
     fs::write(tree.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
     let path = desk.home.join(".pi/agent/sessions/x/1_ab.jsonl");
@@ -442,12 +375,128 @@ fn a_fresh_pi_turn_has_its_folder_s_branch_and_an_old_one_none() {
     let said = |id: &str, at: i64| json!({"type": "message", "id": id, "timestamp": at, "message": {"role": "assistant", "model": "m", "stopReason": "stop", "usage": {"input": 1, "output": 1, "cost": {"total": 0.1}}}});
     let asked = json!({"type": "message", "id": "u", "message": {"role": "user", "content": "go"}});
     append(&path, &[json!({"type": "session", "id": "p1", "cwd": tree.join("src")}), said("a", now_ms() - 86_400_000), asked, said("b", now_ms())]);
+    // Pi opens a pull request from the worktree, for the main checkout it goes to first.
+    let mut call = said("c", now_ms());
+    call["message"]["stopReason"] = json!("toolUse");
+    call["message"]["content"] = json!([{"type": "toolCall", "id": "t", "name": "bash", "arguments": {"command": format!("cd {} && gh pr create --fill", main.display())}}]);
+    let result = json!({"type": "message", "id": "r", "message": {"role": "toolResult", "toolCallId": "t", "content": [{"type": "text", "text": "https://github.com/o/app/pull/5"}]}});
+    append(&path, &[call, result, said("d", now_ms())]);
     let mut l = desk.open();
     assert_eq!(desk.scan(&mut l, SETTLED_MS).added, 2);
+    let opened: Vec<(&str, &str)> = l.rows[1].opened.iter().map(|o| (&*o.branch, &*o.url)).collect();
+    assert_eq!(opened, [("feat/main-side", "https://github.com/o/app/pull/5")]);
     let rows: Vec<(&str, Option<&str>)> = l.rows.iter().map(|r| (&*r.project, r.branch.as_deref())).collect();
     assert_eq!(rows, [("app", None), ("app", Some("feat/login"))]);
     let text = |p: &Path| p.to_string_lossy().into_owned();
-    assert_eq!(head_branch(&text(&main)).as_deref(), Some("main"));
+    assert_eq!(head_branch(&text(&main)).as_deref(), Some("feat/main-side"));
     fs::write(main.join(".git/HEAD"), "0123456789abcdef0123456789abcdef01234567\n").unwrap();
     assert_eq!(head_branch(&text(&main)), None, "a detached head is no branch");
+}
+
+fn on(mut v: Value, branch: &str) -> Value {
+    v["gitBranch"] = json!(branch);
+    v
+}
+
+/// A Bash call and its result.
+fn ran(id: &str, command: &str, output: &str) -> [Value; 2] {
+    let mut call = said(id, 1, "tool_use");
+    call["message"]["content"] = json!([{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}]);
+    let mut result = tool_result();
+    result["message"]["content"] = json!([{"type": "tool_result", "tool_use_id": id, "content": output}]);
+    [call, result]
+}
+
+/// Label and turns of each pull request or branch.
+fn by_pr(l: &Ledger) -> Vec<(String, u64)> {
+    let h = l.history(i64::MIN, By::Pr);
+    let mut out: Vec<(String, u64)> = h["groups"].as_array().unwrap().iter().map(|g| (g["label"].as_str().unwrap().to_owned(), g["turns"].as_u64().unwrap())).collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_pull_request_has_the_turns_of_the_branch_it_was_opened_from() {
+    let desk = Desk::new("pr");
+    let [create, made] = ran("c1", "git push -u origin fix && gh pr create --title 'Fix it' --body \"$(cat <<'EOF'\nit's \"done\"\nEOF\n)\"", "https://github.com/o/app/pull/12\n");
+    append(&desk.claude("s1.jsonl"), &[
+        user("go"), said("m1", 1, "end_turn"),
+        user("open it"), create, made, said("m3", 1, "end_turn"),
+        user("fix the review"), said("m4", 1, "end_turn"),
+        on(user("other work"), "main"), on(said("m5", 1, "end_turn"), "main"),
+    ]);
+    let mut l = desk.open();
+    desk.scan(&mut l, SETTLED_MS);
+    assert_eq!(by_pr(&l), [("app #12".to_owned(), 3), ("app · main".to_owned(), 1)]);
+    // What was opened is on disk too.
+    let before = by_pr(&l);
+    drop(l);
+    assert_eq!(by_pr(&desk.open()), before);
+}
+
+/// `pr-link` lines carry the branch the session is on, not the pull request's.
+#[test]
+fn a_pull_request_only_seen_ties_to_no_branch() {
+    let desk = Desk::new("seen");
+    let link = |n: u32| json!({"type": "pr-link", "sessionId": "s1", "gitBranch": "feat-a", "prUrl": format!("https://github.com/o/app/pull/{n}")});
+    let url = |n: u32| format!("https://github.com/o/app/pull/{n}");
+    let mut lines = vec![on(user("look"), "feat-a"), link(7)];
+    for (n, command) in ["gh pr view 7 --json url", "gh pr list", "gh pr checks 7", "echo gh pr created"].iter().enumerate() {
+        lines.extend(ran(&format!("v{n}"), command, &url(7)).map(|v| on(v, "feat-a")));
+    }
+    // Opened from feat-a, but for feat-b, whose turns another session has.
+    lines.extend(ran("c", "gh pr create -R o/app --head feat-b --fill", &url(8)).map(|v| on(v, "feat-a")));
+    lines.push(on(said("m1", 1, "end_turn"), "feat-a"));
+    append(&desk.claude("s1.jsonl"), &lines);
+    append(&desk.claude("s2.jsonl"), &[on(user("b"), "feat-b"), on(said("m2", 1, "end_turn"), "feat-b")]);
+    let mut l = desk.open();
+    desk.scan(&mut l, SETTLED_MS);
+    assert_eq!(by_pr(&l), [("app #8".to_owned(), 1), ("app · feat-a".to_owned(), 1)]);
+}
+
+#[test]
+fn a_failed_or_unclear_result_opens_nothing() {
+    let desk = Desk::new("unclear");
+    let url = "https://github.com/o/app/pull/";
+    let mut lines = vec![user("go")];
+    let [call, mut failed] = ran("a", "gh pr create --fill", &format!("already exists:\n{url}1"));
+    failed["message"]["content"][0]["is_error"] = json!(true);
+    lines.extend([call, failed]);
+    lines.extend(ran("b", "gh pr create --fill", &format!("{url}1\n{url}2")));
+    lines.extend(ran("c", "gh pr create -R o/other --fill", "https://github.com/o/other/pull/3"));
+    lines.push(said("m", 1, "end_turn"));
+    append(&desk.claude("s1.jsonl"), &lines);
+    let mut l = desk.open();
+    desk.scan(&mut l, SETTLED_MS);
+    assert_eq!(by_pr(&l), [("app · fix".to_owned(), 1)]);
+}
+
+#[test]
+fn a_reused_branch_keeps_its_pull_requests_apart() {
+    let desk = Desk::new("reuse");
+    let mut l = desk.open();
+    let row = |at, session: &str, n: Option<u32>| {
+        let opened = n.map(|n| Opened { root: "/work/app".into(), branch: "fix".into(), url: format!("https://github.com/o/app/pull/{n}") });
+        Row { at, session: session.into(), root: "/work/app".into(), branch: Some("fix".into()), opened: opened.into_iter().collect(), ..Row::default() }
+    };
+    // Session a goes on with its own after opening it; b's work before the second is the second's.
+    l.rows = vec![row(1, "a", None), row(2, "a", Some(1)), row(3, "a", None), row(3, "b", None), row(4, "b", Some(2)), row(5, "c", None)];
+    assert_eq!(by_pr(&l), [("app #1".to_owned(), 3), ("app #2".to_owned(), 3)]);
+}
+
+#[test]
+fn a_create_command_says_its_branch_or_nothing() {
+    let head = |h: &str| Some(Create { head: Some(h.into()), ..Create::default() });
+    assert_eq!(pr_create("gh pr create --fill"), Some(Create::default()));
+    assert_eq!(pr_create("gh pr create \\\n  --draft --head feat/x --title \"a --head b\""), head("feat/x"));
+    assert_eq!(pr_create("gh pr create --head='o:x' -b 'text'"), head("o:x"));
+    assert_eq!(pr_create("gh -R o/r pr create -H x"), Some(Create { named: true, ..head("x").unwrap() }));
+    assert_eq!(pr_create("cd /w/tree && gh pr create --repo o/r --fill; gh pr view"), Some(Create { dir: Some("/w/tree".into()), named: true, ..Create::default() }));
+    assert_eq!(pr_create("git switch -c y && gh pr create"), Some(Create { switched: true, ..Create::default() }));
+    for unclear in [
+        "gh pr list", "echo xgh pr create", "gh issue create -t x", "gh pr create; gh pr create", "cd $DIR && gh pr create", "cd ../x && gh pr create",
+        "cd /a && cd /b && gh pr create", "git -C /a push && gh pr create", "gh pr create --body \"$(cat x)\" --head y", "gh pr create --head", "",
+    ] {
+        assert_eq!(pr_create(unclear), None, "{unclear}");
+    }
 }
