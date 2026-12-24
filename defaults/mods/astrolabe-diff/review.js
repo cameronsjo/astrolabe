@@ -362,7 +362,8 @@ export function rangeFor(mode, s) {
 export function parseLog(stdout) {
   return (stdout ?? "").split("\n").filter(Boolean).map((line) => {
     const [sha, parents, ...rest] = line.split("\0");
-    return { sha, parent: (parents ?? "").split(" ")[0] || null, subject: rest.join(" ") };
+    const from = (parents ?? "").split(" ").filter(Boolean);
+    return { sha, parent: from[0] ?? null, parents: from, subject: rest.join(" ") };
   }).filter((c) => /^[0-9a-f]{40}$/.test(c.sha));
 }
 
