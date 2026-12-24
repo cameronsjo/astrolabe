@@ -3119,7 +3119,7 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 type Worker = { address: string; space: string; tab: string; parent: string; // "" for an agent with no parent
   status?: string; pinned?: boolean; reason?: string; dismissed?: boolean };
 // `opts.folded`: the space ids folded by hand (default ["s2"]: Other folded, Work open).
-async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[]; trouble?: unknown; extraPanes?: object[]; stored?: Record<string, string>; only?: string; noBlocked?: boolean; otherMachine?: string; empty?: string } = {}) {
+async function treeScene(opts: { theme?: Record<string, string>; width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[]; trouble?: unknown; extraPanes?: object[]; stored?: Record<string, string>; only?: string; noBlocked?: boolean; otherMachine?: string; empty?: string } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
@@ -3172,7 +3172,7 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
   const globals: Record<string, unknown> = {
     View: class {}, localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
     props: () => ({}), run: (command: string, args: unknown) => { runs.push([command, args]); return null; }, agents: () => list, terminals: () => terminals,
-    focused: () => null, spaces: () => sp, theme: () => ({}),
+    focused: () => null, spaces: () => sp, theme: () => opts.theme ?? {},
     shared: (k: string) => (k === "fork.outside-agents" ? opts.outside ?? [] : k === "astrolabe.trouble" ? opts.trouble :  k === "layout" ? "astrolabe" : k === "astrolabe.projects" ? opts.projects : k === "astrolabe.sessions" ? opts.sessions : written[k]),
     home: () => "/home/me",
     setShared: (k: string, v: unknown) => { written[k] = v; }, setAgentOrder: (o: string[]) => orders.push(o),
@@ -3278,6 +3278,27 @@ test("astrolabe-agents: tabs of one state sort by the agent's own status time wh
   expect(older.ids.filter((id: string) => ["ag-o1", "ag-w9"].includes(id))).toEqual(["ag-w9", "ag-o1"]);
   const newer = await treeScene({ folded: [], workers: [worker], since: { o1: 3000, w9: 2000 } });
   expect(newer.ids.filter((id: string) => ["ag-o1", "ag-w9"].includes(id))).toEqual(["ag-o1", "ag-w9"]);
+});
+
+// FORK(astrolabe-parts): a theme that names the look's colors draws the same rows, in the same order,
+// with the same clicks: project names lose their squares, and needs you is a star.
+test("astrolabe-agents: a theme with the look's colors changes how rows draw, not which rows or clicks", async () => {
+  const theme = JSON.parse(await readFile(new URL("../defaults/themes/astrolabe-dark.json", import.meta.url), "utf8")).colors;
+  // Check boxes aside: the fixture's programs have no icon to stand in for one, so only the look's rows have them.
+  const clicks = (scene: { nodes: any[] }) => scene.nodes.filter((n) => n.handlers.on_click && !n.id.startsWith("box-")).map((n) => n.id).sort();
+  for (const view of ["projects", "state"]) {
+    const plain = await treeScene({ folded: [], stored: { view } });
+    const look = await treeScene({ folded: [], stored: { view }, theme });
+    expect(look.ids).toEqual(plain.ids);
+    expect(clicks(look)).toEqual(clicks(plain));
+    const star = (scene: { nodes: any[] }) => nodesOf(scene.nodes.find((n) => n.id === "needs-o1")).some((n) => n.svg?.endsWith("star.svg"));
+    expect([star(plain), star(look)]).toEqual([false, true]);
+  }
+  const folded = await treeScene({ theme });
+  expect(nodesOf(folded.nodes.find((n) => n.id === "folded-needs-s2")).some((n) => n.svg?.endsWith("star.svg"))).toBe(true);
+  // The rail draws too, with its star.
+  const rail = await treeScene({ theme, width: 60 });
+  expect(rail.nodes.some((n) => n.svg?.endsWith("star.svg"))).toBe(true);
 });
 
 // Cameron, 2026-12-21 (from a mock): a folded project says what it hides.
@@ -4268,7 +4289,7 @@ test("astrolabe-agents: only the Needs you chip and the working spinner move in 
   expect(working.length).toBeGreaterThan(0);
   expect(working.every((n) => n.motion.join() === "spin")).toBe(true);
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
-  const code = (await Promise.all(["main.js", "tree.js", "fork.js"].map((f) => readFile(new URL(f, dir), "utf8")))).join("\n");
+  const code = (await Promise.all(["main.js", "tree.js", "fork.js", "parts.js"].map((f) => readFile(new URL(f, dir), "utf8")))).join("\n");
   expect(code).not.toMatch(/\.frames\s*\(/);
   expect(code.match(/\.spin\(/g)).toEqual([".spin("]);
 });
@@ -4310,7 +4331,7 @@ test("astrolabe-agents: the update line shows only while the layout asks and a v
 test("astrolabe-agents: each file uses only its allowed imports, commands and shared keys", async () => {
   const { readdir } = await import("node:fs/promises");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
-  expect((await readdir(dir)).sort()).toEqual(["fork.js", "main.js", "mod.json", "tokens.js", "tree.js", "trouble.js", "update.js"]);
+  expect((await readdir(dir)).sort()).toEqual(["fork.js", "main.js", "mod.json", "parts.js", "star.svg", "tokens.js", "tree.js", "trouble.js", "update.js"]);
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const read = async (f: string) => code(await readFile(new URL(f, dir), "utf8"));
   const [main, tree, fork, trouble, update] = await Promise.all(["main.js", "tree.js", "fork.js", "trouble.js", "update.js"].map(read));
@@ -4331,7 +4352,7 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(imports(update).map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "./tokens.js"]);
   // main.js: these sources, and from herdr only these names.
   const sources = imports(main).map((i) => i.match(/"([^"]+)";$/)?.[1]);
-  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js", "./tokens.js", "./update.js"]);
+  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js", "./tokens.js", "./parts.js", "./update.js"]);
   // keys: the search field's hint reads the palette's binding (CAM-2608).
   expect(herdrNames(main).sort()).toEqual(["agents", "focused", "home", "keys", "layout", "layoutOptions", "machines", "nextCommand", "openOverlay", "panes", "run", "setAgentOrder", "setShared", "shared", "spaces", "terminals", "theme", "window"].sort());
   // Every command-shaped string in main.js and tree.js is a command or key it may name.
@@ -6930,19 +6951,23 @@ test("astrolabe motion: spinners only as the sidebar's working mark, no frames; 
   let loops = 0;
   for (const mod of mods) {
     for (const file of (await readdir(new URL(`${mod}/`, root))).filter((f) => f.endsWith(".js"))) {
+      if (file === "parts.js" && mod !== "astrolabe-agents") continue; // a copy (astrolabe-parts.test.ts)
       const src = await readFile(new URL(`${mod}/${file}`, root), "utf8");
       expect(src, `${mod}/${file}`).not.toMatch(/\.frames\(/);
       // The home view's rows are sidebar rows, so a working one spins the same (CAM-2799).
-      for (const m of src.matchAll(/\.spin\(([^)]*)\)/g)) expect(["astrolabe-agents/main.js: 900", "astrolabe-projects/main.js: 900"]).toContain(`${mod}/${file}: ${m[1]}`);
+      for (const m of src.matchAll(/\.spin\(([^)]*)\)/g)) expect(["astrolabe-agents/parts.js: 900", "astrolabe-projects/main.js: 900"]).toContain(`${mod}/${file}: ${m[1]}`);
       for (const m of src.matchAll(/\.(loop|transition|spring)\("(\w+)"/g)) {
         expect(["opacity", "width", "height", "left", "top"], `${mod}/${file}: ${m[0]}`).toContain(m[2]);
       }
       const here = [...src.matchAll(/\.loop\(([^)]*)\)/g)];
-      for (const m of here) expect(`${mod}/${file}: ${m[1]}`).toBe(`astrolabe-agents/main.js: "opacity", BREATHE`);
+      for (const m of here) expect(`${mod}/${file}: ${m[1]}`).toBe(`astrolabe-agents/parts.js: "opacity", breathe`);
       loops += here.length;
     }
   }
-  expect(loops).toBe(2); // the full chip and the rail's "!"
+  expect(loops).toBe(1); // the shared needs-you mark, full or on the rail
+  // The one breath a caller hands that mark.
+  const agentsMain = await readFile(new URL("astrolabe-agents/main.js", root), "utf8");
+  expect([...agentsMain.matchAll(/\bbreathe: ([^\n]*),\n/g)].map((m) => m[1])).toEqual(['a.status === "blocked" && this.breathing(a) ? BREATHE : null']);
   const { BREATHE, BREATHE_FOR, Agents } = await load("astrolabe-agents", ["BREATHE", "BREATHE_FOR", "Agents"], Object.fromEntries(
     ["h_flex", "v_flex", "svg", "img", "props", "theme", "run", "shared", "setShared", "terminals", "spaces", "panes", "layout", "machines", "keys", "focused", "agents", "openOverlay", "notify", "window"].map((k) => [k, () => null])));
   expect(BREATHE).toEqual({ from: 1, to: 0.6, period: 3200 });
