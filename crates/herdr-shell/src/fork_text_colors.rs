@@ -1,4 +1,5 @@
-//! FORK(textview-colors): a mod colors the fenced code in a `TextView`.
+//! FORK(textview-colors), FORK(word-colors): a mod colors the fenced code and
+//! the words in a `TextView`.
 //!
 //! `code_color(name, color)` on a `TextView` turns on syntax highlighting for
 //! its code blocks and gives the parts called `name` that color. The names are
@@ -11,6 +12,12 @@
 //! don't carry the node, so [`materialize`] leaves the colors for [`apply`],
 //! the one line in that function, to pick up. Both run on the UI thread within
 //! one call.
+//!
+//! `word_color(kind, color)` colors the words of one part of speech in the
+//! running text. [`crate::fork_words`] says which those are; the view asks it
+//! paragraph by paragraph as they are drawn, through gpui-base's `fork_ink.rs`.
+//! A paragraph not tagged yet is drawn plain, and the view draws again soon
+//! after the first of those it waits for is, until all in sight are.
 
 use std::{
     cell::{Cell, RefCell},
@@ -21,11 +28,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{AnyElement, App, HighlightStyle, Hsla, SharedString};
-use gpui_base::{TextView, text::CodeBlock};
+use gpui::{
+    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, HighlightStyle, Hsla,
+    InspectorElementId, IntoElement, LayoutId, Pixels, SharedString, Task, Window,
+};
+use gpui_base::{
+    TextView,
+    text::{CodeBlock, ForkInk, fork_text_view_state, fork_with_ink},
+};
 
 use crate::{
     ShellRuntime,
+    fork_words::{self, Kind, Lookup, Waiting},
     spec::{SpecNode, SpecOp, TextViewSpec},
     syntax::{SyntaxStyles, highlight_code_block_with},
     value::Bridged,
@@ -33,6 +47,8 @@ use crate::{
 
 /// The method that colors one kind of code.
 pub(crate) const CODE_COLOR: &str = "code_color";
+/// The method that colors one kind of word.
+pub(crate) const WORD_COLOR: &str = "word_color";
 
 /// Name and color, in the order the script gave them.
 type Colors = Vec<(String, Hsla)>;
@@ -76,8 +92,28 @@ pub(crate) fn materialize<P>(
     parts: P,
     cx: &mut App,
 ) -> AnyElement {
-    DRAWING.set(read(node.ops()));
-    crate::fork_text_scroll::materialize(draw, runtime, node, spec, parts, cx)
+    DRAWING.set(read(CODE_COLOR, node.ops()));
+    let colors: WordColors = read(WORD_COLOR, node.ops())
+        .into_iter()
+        .filter_map(|(name, color)| {
+            let kind = Kind::parse(&name);
+            if kind.is_none() {
+                tracing::warn!("{WORD_COLOR} ignored: no kind of word is called {name:?}");
+            }
+            Some((kind?, color))
+        })
+        .collect();
+    let id = spec.id.clone();
+    let view = crate::fork_text_scroll::materialize(draw, runtime, node, spec, parts, cx);
+    if colors.is_empty() {
+        return view;
+    }
+    WordColoredText {
+        inner: view,
+        id,
+        colors: colors.into(),
+    }
+    .into_any_element()
 }
 
 /// Hands `view` the highlighter for the colors its node asked for.
@@ -90,19 +126,22 @@ pub(crate) fn apply(view: TextView) -> TextView {
     view.shared_code_block_highlighter(highlighter(colors))
 }
 
-fn read(ops: &[SpecOp]) -> Colors {
+fn read(method: &str, ops: &[SpecOp]) -> Colors {
     let mut colors = Colors::new();
     for op in ops {
-        let SpecOp::Method(CODE_COLOR, args) = op else {
+        let SpecOp::Method(name, args) = op else {
             continue;
         };
+        if *name != method {
+            continue;
+        }
         match (args.first(), args.get(1).map(Bridged::as_color)) {
             (Some(Bridged::Str(name)), Some(Ok(color))) => {
                 colors.retain(|(known, _)| known != name);
                 colors.push((name.clone(), color));
             }
-            (_, Some(Err(error))) => tracing::warn!("code_color ignored: {error}"),
-            _ => tracing::warn!("code_color(name, color) ignored: needs a name and a color"),
+            (_, Some(Err(error))) => tracing::warn!("{method} ignored: {error}"),
+            _ => tracing::warn!("{method}(name, color) ignored: needs a name and a color"),
         }
     }
     colors
@@ -173,10 +212,145 @@ impl Runs {
     }
 }
 
+type WordColors = Vec<(Kind, Hsla)>;
+
+/// A drawn `TextView` whose words are colored.
+struct WordColoredText {
+    inner: AnyElement,
+    id: SharedString,
+    colors: Rc<[(Kind, Hsla)]>,
+}
+
+/// The key the redraw is kept under, inside the view's id.
+const REDRAW_KEY: SharedString = SharedString::new_static("fork-word-colors");
+
+/// How often a view with plain paragraphs looks for tagged ones. It asks
+/// instead of being woken: GPUI's test scheduler fails a test that another
+/// thread wakes, and one redraw takes all that is tagged by then.
+const CHECK: Duration = Duration::from_millis(40);
+
+impl WordColoredText {
+    /// Runs `draw` with the words colored, and draws the view again when
+    /// paragraphs it had to leave plain are tagged.
+    fn inked<R>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut App,
+        draw: impl FnOnce(&mut AnyElement, &mut Window, &mut App) -> R,
+    ) -> R {
+        let missing: Rc<Cell<Vec<Waiting>>> = Rc::default();
+        let ink = ink(self.colors.clone(), missing.clone());
+        let drawn = fork_with_ink(ink, || draw(&mut self.inner, window, cx));
+        let missing = missing.take();
+        if !missing.is_empty() {
+            self.redraw_after(missing, window, cx);
+        }
+        drawn
+    }
+
+    fn redraw_after(&self, missing: Vec<Waiting>, window: &mut Window, cx: &mut App) {
+        let id = ElementId::Name(self.id.clone());
+        let view = fork_text_view_state(&id, window, cx).downgrade();
+        let redraw = window.with_id(id, |window| {
+            window.use_keyed_state(REDRAW_KEY, cx, |_, _| None::<Task<()>>)
+        });
+        let task = cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(CHECK).await;
+                if missing.iter().any(Waiting::is_done) {
+                    break;
+                }
+            }
+            let _ = view.update(cx, |_, cx| cx.notify());
+        });
+        // The last frame's wait goes: this one covers all that is on screen.
+        redraw.update(cx, |redraw, _| *redraw = Some(task));
+    }
+}
+
+/// Colors a paragraph's words, and notes the ones not tagged yet in `missing`.
+fn ink(colors: Rc<[(Kind, Hsla)]>, missing: Rc<Cell<Vec<Waiting>>>) -> Rc<ForkInk> {
+    Rc::new(move |text| match fork_words::look_up(text) {
+        Lookup::Tagged(words) => {
+            let styles: Vec<_> = words
+                .iter()
+                .filter_map(|(range, kind)| {
+                    let (_, color) = colors.iter().find(|(known, _)| known == kind)?;
+                    let style = HighlightStyle {
+                        color: Some(*color),
+                        ..Default::default()
+                    };
+                    Some((range.clone(), style))
+                })
+                .collect();
+            (!styles.is_empty()).then(|| styles.into())
+        }
+        Lookup::Waiting(waiting) => {
+            let mut all = missing.take();
+            all.push(waiting);
+            missing.set(all);
+            None
+        }
+    })
+}
+
+impl Element for WordColoredText {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        // A view that doesn't scroll builds its paragraphs here.
+        let layout = self.inked(window, cx, |view, window, cx| {
+            view.request_layout(window, cx)
+        });
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // A scrollable view's list builds the paragraphs in sight here.
+        self.inked(window, cx, |view, window, cx| {
+            view.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner.paint(window, cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use gpui::{IntoElement, Window};
-
     use super::*;
 
     fn call(name: &str, color: &str) -> SpecOp {
@@ -201,7 +375,7 @@ mod tests {
             call("keyword", "#00ff00"),
         ];
         assert_eq!(
-            read(&ops),
+            read(CODE_COLOR, &ops),
             [
                 ("number".to_string(), hex(0x0000ff)),
                 ("keyword".to_string(), hex(0x00ff00)),
@@ -217,11 +391,12 @@ import { View } from "gpui-kit";
 import { TextView } from "gpui-base";
 export default class Doc extends View {
   render() {
-    return TextView.markdown("doc", "```js\nconst a = 1;\n```").scrollable(false)
-      .code_color("keyword", "#abcdef");
+    return TextView.markdown("doc", "# A heading\n\nThe **fox** jumps.\n\n```js\nconst a = 1;\n```").scrollable(false)
+      .code_color("keyword", "#abcdef").word_color("noun", "#fedcba");
   }
 }
 "##;
+        fork_words::hold();
         cx.update(crate::init);
         let runtime = ShellRuntime::new_isolated().expect("runtime");
         cx.update(|cx| runtime.set_global(cx));
@@ -234,13 +409,25 @@ export default class Doc extends View {
             )
         });
         LEFT.set(Duration::ZERO);
-        gpui::VisualTestContext::from_window(*window, cx)
-            .update(|window, cx| window.draw(cx).clear(cx));
+        let mut context = gpui::VisualTestContext::from_window(*window, cx);
+        context.update(|window, cx| window.draw(cx).clear(cx));
         // Only `apply` makes a highlighter, from the colors of the view drawn.
         assert!(!LEFT.get().is_zero(), "each draw has time of its own");
         let made = HIGHLIGHTERS
             .with_borrow(|kept| kept.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>());
         assert_eq!(made, [vec![("keyword".to_string(), hex(0xabcdef))]]);
+        let fox = || fork_words::asked("The fox jumps.");
+        assert_eq!(fork_words::asked("A heading"), None, "keeps its own look");
+        assert_eq!(fork_words::asked("const a = 1;"), None, "is code");
+        assert_eq!(fox(), Some(false), "by its rendered text, drawn plain");
+        context.run_until_parked();
+        assert_eq!(fox(), Some(false), "nothing to draw again for yet");
+        fork_words::release();
+        assert_eq!(fox(), Some(false), "only drawing picks the words up");
+        context.run_until_parked();
+        context.executor().advance_clock(CHECK);
+        context.run_until_parked();
+        assert_eq!(fox(), Some(true), "drawn again with its words");
     }
 
     struct Root(gpui::Entity<crate::ScriptView>);
@@ -317,6 +504,28 @@ export default class Doc extends View {
             .sum();
         assert_eq!(runs.bytes, kept);
         assert!(kept > 0 && kept <= KEPT_BYTES, "{kept}");
+    }
+
+    #[test]
+    fn only_the_kinds_asked_for_are_colored() {
+        let missing: Rc<Cell<Vec<Waiting>>> = Rc::default();
+        let ink = ink(
+            Rc::from([(Kind::Verb, hex(0x00c8f9)), (Kind::Noun, hex(0xff8d76))]),
+            missing.clone(),
+        );
+        let text = SharedString::from("The quick fox quietly jumps.");
+        let styles = ink(&text).unwrap();
+        let color = |word: &str| {
+            styles
+                .iter()
+                .find(|(range, _)| &text[range.clone()] == word)
+                .and_then(|(_, style)| style.color)
+        };
+        assert_eq!(color("fox"), Some(hex(0xff8d76)));
+        assert_eq!(color("jumps"), Some(hex(0x00c8f9)));
+        assert_eq!(color("quietly"), None, "adverbs weren't asked for");
+        assert!(ink(&"12 + 30".into()).is_none(), "nothing to color");
+        assert!(missing.take().is_empty(), "tests tag in place");
     }
 
     #[test]

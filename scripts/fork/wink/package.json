@@ -1,0 +1,12 @@
+{
+  "name": "herdr-app-wink",
+  "private": true,
+  "description": "Pins for scripts/fork/vendor-wink. Nothing here is installed to build or run the app.",
+  "dependencies": {
+    "wink-eng-lite-web-model": "1.8.1",
+    "wink-nlp": "2.4.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

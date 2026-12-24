@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# FORK(word-colors): bundles wink-nlp and its English model, with scripts/fork/wink/entry.js, into
+# crates/herdr-shell/src/fork_words/wink.js, the word tagger behind TextView's word_color.
+#
+#   scripts/fork/vendor-wink           writes wink.js, SOURCE.md and licenses/wink-*.txt
+#   scripts/fork/vendor-wink --check   writes nothing; fails if wink.js isn't what this would write
+#
+# npm checks every download against the sha512 in scripts/fork/wink/package-lock.json, and no
+# package's install script runs. To move to a new version, change package.json and the lock file,
+# read what changed in the packages, run this, and re-run the tagging tests in fork_words.
+set -euo pipefail
+
+check=
+case ${1:-} in
+  "") ;;
+  --check) check=1 ;;
+  *) echo "usage: scripts/fork/vendor-wink [--check]" >&2; exit 2 ;;
+esac
+command -v npm >/dev/null || { echo "vendor-wink: npm is not installed" >&2; exit 1; }
+cd "$(dirname "$0")/../.."
+dest=crates/herdr-shell/src/fork_words
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+cp scripts/fork/wink/{entry.js,package.json,package-lock.json} "$tmp"
+(cd "$tmp" && npm ci --ignore-scripts --no-audit --no-fund --silent)
+(cd "$tmp" && ./node_modules/.bin/esbuild entry.js --bundle --format=esm --target=es2020 --charset=utf8 --log-level=warning --outfile=wink.js)
+if [[ -n $check ]]; then
+  cmp "$tmp/wink.js" "$dest/wink.js" || { echo "vendor-wink: $dest/wink.js differs from a fresh bundle" >&2; exit 1; }
+  echo "vendor-wink: $dest/wink.js is current"
+  exit
+fi
+
+pin() { node -p 'const p = require(process.argv[1]).packages["node_modules/" + process.argv[2]]; p[process.argv[3]]' "$tmp/package-lock.json" "$1" "$2"; }
+sha=$(shasum -a 256 "$tmp/wink.js" | cut -d' ' -f1)
+bytes=$(wc -c <"$tmp/wink.js" | tr -d ' ')
+mkdir -p "$dest"
+cp "$tmp/wink.js" "$dest/wink.js"
+cp "$tmp/node_modules/wink-nlp/LICENSE" licenses/wink-nlp.txt
+cp "$tmp/node_modules/wink-eng-lite-web-model/LICENSE" licenses/wink-eng-lite-web-model.txt
+cat >"$dest/SOURCE.md" <<EOF
+# Vendored wink tagger
+
+Written by \`scripts/fork/vendor-wink\`; do not edit \`wink.js\` by hand. \`scripts/fork/vendor-wink --check\` rebuilds it and compares.
+
+| Field | Value |
+|---|---|
+| Tagger | \`wink-nlp@$(pin wink-nlp version)\` (npm, MIT), \`$(pin wink-nlp integrity)\` |
+| Model | \`wink-eng-lite-web-model@$(pin wink-eng-lite-web-model version)\` (npm, MIT), \`$(pin wink-eng-lite-web-model integrity)\` |
+| Entry | \`scripts/fork/wink/entry.js\` |
+| Bundler | \`esbuild@$(pin esbuild version)\`, not minified |
+| File | \`wink.js\`, $bytes bytes |
+| sha256 | \`$sha\` |
+EOF
+echo "vendor-wink: wrote $dest/wink.js ($bytes bytes, $sha)"

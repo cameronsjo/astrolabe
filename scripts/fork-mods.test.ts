@@ -6238,14 +6238,29 @@ test("astrolabe-doc: Read swaps mermaid blocks for their drawings, and says why 
 
 test("astrolabe-doc: code colors start on, and come from the half of the theme that reads on the page", async () => {
   const { lookOf, codeColors } = await import(new URL("../defaults/mods/astrolabe-doc/look.js", import.meta.url).href);
-  for (const odd of [undefined, null, "off", 3, {}, { code: "no" }]) expect(lookOf(odd)).toEqual({ code: true });
-  expect(lookOf({ code: false })).toEqual({ code: false });
+  for (const odd of [undefined, null, "off", 3, {}, { code: "no" }]) expect(lookOf(odd).code).toBe(true);
+  expect(lookOf({ code: false }).code).toBe(false);
   const ansi = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`ansi${i}`, `#0000${i.toString(16).padStart(2, "0")}`]));
   const of = (surface: string) => Object.fromEntries(codeColors({ ...ansi, surface, dim: "#dddddd", muted: "#cccccc" }));
   expect(of("#313540")).toMatchObject({ comment: "#dddddd", keyword: "#00000d", string: "#00000a" });
   expect(of("#f5ead0")).toMatchObject({ comment: "#dddddd", keyword: "#000005", string: "#000002" });
   // A theme that names no such color leaves it to the app rather than passing nothing.
   expect(codeColors({ surface: "#000000" })).toEqual([]);
+});
+
+test("astrolabe-doc: word colors start off; a kind pressed while off shows alone, and the last one out turns them off", async () => {
+  const { KINDS, lookOf, toggleKind, wordColors } = await import(new URL("../defaults/mods/astrolabe-doc/look.js", import.meta.url).href);
+  const all = KINDS.map(([kind]: string[]) => kind);
+  for (const odd of [undefined, null, 3, {}, { words: "yes", kinds: "noun" }]) expect(lookOf(odd)).toEqual({ words: false, kinds: all, code: true });
+  expect(lookOf({ words: true, kinds: ["adverb", "pronoun", 3, "noun"] })).toEqual({ words: true, kinds: ["noun", "adverb"], code: true });
+  let look = toggleKind(lookOf(null), "verb");
+  expect(look).toEqual({ words: true, kinds: ["verb"], code: true });
+  look = toggleKind(look, "noun");
+  expect(look.kinds).toEqual(["verb", "noun"]);
+  look = toggleKind(toggleKind(look, "verb"), "noun");
+  expect(look).toEqual({ words: false, kinds: all, code: true });
+  expect(wordColors({ surface: "#313540" })[1]).toEqual(["verb", "Verbs", "#00c8f9"]);
+  expect(wordColors({ surface: "#f5ead0" })[1]).toEqual(["verb", "Verbs", "#0077a5"]);
 });
 
 test("astrolabe-doc: copied HTML keeps only the pane’s own diagram drawings as inline SVG images", async () => {

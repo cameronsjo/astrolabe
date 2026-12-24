@@ -17,7 +17,7 @@ import {
 } from "./doc.js";
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { toHtml } from "./html.js";
-import { LOOK_KEY, lookOf, codeColors } from "./look.js";
+import { LOOK_KEY, lookOf, codeColors, toggleKind, wordColors } from "./look.js";
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
 import { Review } from "./review.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
@@ -1185,10 +1185,12 @@ export default class Doc extends View {
   }
 
   // A menu row that is on or off. The menu stays open, so the text shows each change.
-  checkItem(t, id, text, on, act) {
-    return h_flex().id(id).h(26).px(10).gap(16).items_center().rounded(RADIUS.control).cursor_pointer().text_color(t.foreground)
+  // `swatch` is the color the row is for; `dim` a row that does nothing until pressed.
+  checkItem(t, id, text, on, act, { swatch = null, dim = false, mark = on ? "✓" : "" } = {}) {
+    return h_flex().id(id).h(26).px(10).gap(8).items_center().rounded(RADIUS.control).cursor_pointer().text_color(dim ? t.dim : t.foreground)
       .hover(lift(t)).active(sink).on_click((_e, cx) => { act(cx); cx.notify(); })
-      .child(div().flex_1().child(text)).child(div().text_color(t.dim).child(on ? "✓" : ""));
+      .when(Boolean(swatch), (el) => el.child(div().size(12).flex_none().rounded(RADIUS.mark).bg(swatch).opacity(dim ? STATE.disabled : 1)))
+      .child(div().flex_1().child(text)).child(div().text_color(t.dim).child(mark));
   }
 
   // How Read draws the text: one choice for every Doc pane, kept by the app.
@@ -1196,7 +1198,14 @@ export default class Doc extends View {
 
   lookItems(t) {
     const look = this.look();
-    return [this.checkItem(t, "doc-look-code", "Code colors", look.code, () => setShared(LOOK_KEY, { ...look, code: !look.code }))];
+    const set = (next) => setShared(LOOK_KEY, next);
+    return [
+      this.checkItem(t, "doc-look-words", "Word colors", look.words, () => set({ ...look, words: !look.words }), { mark: look.words ? "On" : "Off" }),
+      ...wordColors(t).map(([kind, name, color]) => this.checkItem(t, `doc-look-${kind}`, name, look.kinds.includes(kind),
+        () => set(toggleKind(look, kind)), { swatch: color, dim: !look.words })),
+      this.menuRule(t, "doc-look-rule"),
+      this.checkItem(t, "doc-look-code", "Code colors", look.code, () => set({ ...look, code: !look.code })),
+    ];
   }
 
   // Read's text is on screen: the Aa menu has something to change.
@@ -1455,7 +1464,9 @@ export default class Doc extends View {
     let view = TextView.markdown("doc-text", this.view).scrollable(true).selectable(true).size_full()
       .on_link_click((url, cx) => this.followLink(url, cx))
       .on_selection_change((s, cx) => this.selected(s, cx));
-    if (this.look().code) for (const [name, color] of codeColors(t)) view = view.code_color(name, color);
+    const look = this.look();
+    if (look.code) for (const [name, color] of codeColors(t)) view = view.code_color(name, color);
+    if (look.words) for (const [kind, , color] of wordColors(t)) if (look.kinds.includes(kind)) view = view.word_color(kind, color);
     if (this.untrusted) view = view.raw_html(false);
     if (isEpub(this.file) || isPdf(this.file)) view = view.raw_html(false);
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");

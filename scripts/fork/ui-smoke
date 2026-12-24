@@ -253,6 +253,9 @@ setup pane.close
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/$long\"}}"
 sleep "$settle"
 step doc-look - click 1032 97                                                  # the Aa menu, over a doc with code
+step doc-words - click 950 131                                                 # its first row: word colors on
+"$sandbox" click 950 131 >/dev/null 2>&1 || true
+sleep 1
 "$sandbox" click 1032 97 >/dev/null 2>&1 || true
 for at in "521 207" "723 241" "815 275" "992 309"; do  # the + button's x after each tab, the doc's row
   "$sandbox" click "${at% *}" 97 >/dev/null 2>&1 || true
