@@ -3286,14 +3286,20 @@ test("astrolabe-agents: a theme with the look's colors changes how rows draw, no
   const theme = JSON.parse(await readFile(new URL("../defaults/themes/astrolabe-dark.json", import.meta.url), "utf8")).colors;
   // Check boxes aside: the fixture's programs have no icon to stand in for one, so only the look's rows have them.
   const clicks = (scene: { nodes: any[] }) => scene.nodes.filter((n) => n.handlers.on_click && !n.id.startsWith("box-")).map((n) => n.id).sort();
+  const boxes = (scene: { nodes: any[] }) => scene.nodes.filter((n) => n.id.startsWith("box-") && n.handlers.on_click).map((n) => n.id).sort();
   for (const view of ["projects", "state"]) {
     const plain = await treeScene({ folded: [], stored: { view } });
     const look = await treeScene({ folded: [], stored: { view }, theme });
     expect(look.ids).toEqual(plain.ids);
     expect(clicks(look)).toEqual(clicks(plain));
+    // Every tab still has one check box to start picking with, whatever its level: o1 and o2 share theirs.
+    expect(boxes(look)).toEqual(view === "projects" ? ["box-ag-d1", "box-ag-p1", "box-tab-tA", "box-tab-tE", "box-tab-tO"] : ["box-ag-d1", "box-ag-p1", "box-grp-tA", "box-grp-tO"]);
     const star = (scene: { nodes: any[] }) => nodesOf(scene.nodes.find((n) => n.id === "needs-o1")).some((n) => n.svg?.endsWith("star.svg"));
     expect([star(plain), star(look)]).toEqual([false, true]);
   }
+  // One project, By state: its rows sit at level 0 and keep their boxes.
+  const lone = await treeScene({ only: "s1", stored: { view: "state" }, theme });
+  expect(boxes(lone)).toEqual(["box-ag-d1", "box-grp-tA"]);
   const folded = await treeScene({ theme });
   expect(nodesOf(folded.nodes.find((n) => n.id === "folded-needs-s2")).some((n) => n.svg?.endsWith("star.svg"))).toBe(true);
   // The rail draws too, with its star.

@@ -413,7 +413,7 @@ export default class Agents extends View {
   status(t, a, compact = false) {
     return statusMark(t, a, {
       compact,
-      rail: narrow(),
+      rail: a.stalled === true && narrow(),
       hue: a.hue ?? null,
       breathe: a.status === "blocked" && this.breathing(a) ? BREATHE : null,
       onNeeds: a.pane ? () => go({ kind: "chip", pane: a.pane }) : null,
@@ -644,12 +644,13 @@ export default class Agents extends View {
       if (on) boxes.add(key);
       return h_flex().id(`line-${key}`).flex_none().items_center().ml(INDENT * depth - 16)
         .when(on, (el) => el.on_hover(boxHover(key)))
-        .child(slot(key).when(on, (el) => el.cursor_pointer().on_click(boxClick(tab))).when(on && (picks.length > 0 || this.overBox === key), (el) => el.child(pickBox(isPicked(tab)))))
+        // Further rows of a tab have no box; while picking, a click there still means the tab's (as lead does).
+        .child(slot(key).when(on || (Boolean(skin) && Boolean(tab) && picks.length > 0 && !foreign(tab)), (el) => el.cursor_pointer().on_click(boxClick(tab))).when(on && (picks.length > 0 || this.overBox === key), (el) => el.child(pickBox(isPicked(tab)))))
         .child(row.flex_1().min_w(0));
     };
-    // A row at its level. With no icons a row's check box goes in the margin (gutter), so the name
-    // stays put; at level 0 there is no margin, and the box shows only while picking (lead).
-    const placed = (tab, key, depth, row) => (skin && depth > 0 ? gutter(tab, key, depth, row) : row.when(depth > 0, (el) => el.ml(INDENT * depth)));
+    // A row at its level. With no icons every row's check box goes in the margin (gutter), so the name
+    // stays put; level 0 takes level 1's margin, to have room for it.
+    const placed = (tab, key, depth, row) => (skin ? gutter(tab, key, Math.max(depth, 1), row) : row.when(depth > 0, (el) => el.ml(INDENT * depth)));
     // The shown tab's row: a fill, and a faint gold outline unless the look keeps gold for needs you.
     const shownLook = (el) => (skin ? el.bg(t.selected) : el.bg(t.selected).px(7).border_1().border_color(faintAccent(t))); // grid-exempt: 7 + the 1 px outline keeps the row still
     const agentTitles = new Map(all.map((x) => [x.address, typeof x?.labels?.["agent-title"] === "string" ? x.labels["agent-title"].trim() : ""]));
@@ -694,7 +695,7 @@ export default class Agents extends View {
     // and faint gold outline; depth: its level (1 under its project, 2 under a tab's group row; one more in the State view).
     const agentRow = (a, { edge = false, depth = 0, folded = false, project = null } = {}) => {
       drawn(a.tab);
-      const start = skin && depth > 0 ? null : lead(a.tab, `ag-${a.address}`, skin ? null : icon(a.program, 16, t.foreground)); // FORK(tab-batch)
+      const start = skin ? null : lead(a.tab, `ag-${a.address}`, icon(a.program, 16, t.foreground)); // FORK(tab-batch)
       const alone = tabCounts.get(a.tab) === 1;
       const own = label(a);
       const more = fork.detailOf(all, a.address, tabs.get(a.tab)?.named && alone, /^\d+$/.test(own) ? null : own); // FORK(agents)
@@ -910,12 +911,12 @@ export default class Agents extends View {
       // A tab of two or more agents is one row (its harness marks, name, count, most urgent mark),
       // folded until opened; folded, it still shows its agents that need you.
       // Its harness marks, the first one doubling as its check box.
-      const starts = (g, depth) => {
-        if (skin) return [depth > 0 ? null : lead(g.tab.id, `grp-${g.tab.id}`, null)].filter(Boolean);
+      const starts = (g) => {
+        if (skin) return []; // its box is in the margin
         const pics = [...new Map(g.members.map((a) => [a.program?.key ?? a.program?.name, a.program])).values()].slice(0, 3).map((p) => icon(p, 16, t.foreground)).filter(Boolean);
         return [lead(g.tab.id, `grp-${g.tab.id}`, pics[0] ?? null), ...pics.slice(1)].filter(Boolean);
       };
-      const tabRow = (g, open, depth, pics = starts(g, depth)) => placed(g.tab.id, `grp-${g.tab.id}`, depth, (drawn(g.tab.id), h_flex())
+      const tabRow = (g, open, depth, pics = starts(g)) => placed(g.tab.id, `grp-${g.tab.id}`, depth, (drawn(g.tab.id), h_flex())
         .id(`grp-${g.tab.id}`)
         .px(8)
         .h(30)

@@ -334,7 +334,7 @@ The session chat (polish pass, item 8, chat part): before its first row the Chat
 
 `parts.js` sits next to `tokens.js` in each `astrolabe-*` mod that draws a shared mark, a byte-for-byte copy of `astrolabe-agents/parts.js` (`scripts/fork/astrolabe-parts.test.ts`). It holds the status mark, the needs-you star and a project's hue. A theme opts in by naming `needs`, `needs_fill`, `needs_ink` and `hue1` to `hue3`; every other theme draws as before, and no mod may read a theme's name.
 
-- Sidebar (`astrolabe-agents`), with those colors: a project is its name in its hue, with no square; rows drop the program icon, and the row's tooltip names the program; needs you is a star, done a check, idle a small dot, and the working spinner takes the project's hue. A row's check box shows in the margin before it. A project color someone picked by hand keeps its square.
+- Sidebar (`astrolabe-agents`), with those colors: a project is its name in its hue, with no square; rows drop the program icon, and the row's tooltip names the program; needs you is a star, done a check, idle a small dot, and the working spinner takes the project's hue. A row's check box shows in the margin before it. The six project colors share three hues, in the order spaces take them; a hex color someone picked by hand keeps its square.
 - The sidebar's Needs you row (`astrolabe-asks`), with those colors: filled, with the star, while something waits.
 
 ## Spacing grid (`FORK(astrolabe-tokens)`)

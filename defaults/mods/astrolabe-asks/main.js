@@ -328,7 +328,8 @@ export default class Asks extends View {
     let styled;
     if (own && n > 0) {
       const { said, tip } = notes();
-      styled = row.tooltip(tip).bg(own.fill).text_color(own.ink).hover(dim).active(dimMore)
+      // Outlined while its panel is open; the outline is there, unseen, when it is closed, so nothing moves.
+      styled = row.tooltip(tip).bg(own.fill).border_1().border_color(open ? own.ink : own.fill).text_color(own.ink).hover(dim).active(dimMore)
         .child(dot(true))
         .child(div().flex_none().font_semibold().child("Needs you"))
         .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).child(said ? `· ${said}` : ""))
