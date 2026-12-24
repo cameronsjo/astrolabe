@@ -250,8 +250,8 @@ function choose(body, ends, kept) {
     text += n && k !== kept[n - 1] + 1 && /\S$/.test(text) && /^\S/.test(next) ? `${/[*_~]$/.test(text) ? " " : "\u2060"}${next}` : next;
   });
   text = text.trimStart();
-  const blocks = blocksOf(text);
-  return blocks.length === 1 && blocks[0].kind === "text" && !blocks[0].lead && !(kept[0] && OPENS.test(text)) ? text : null;
+  const blocks = blocksOf(text), ownTag = kept[0] === 0 && text[0] === "<"; // the paragraph's own start
+  return blocks.length === 1 && blocks[0].kind === "text" && !blocks[0].lead && (ownTag || !OPENS.test(text)) ? text : null;
 }
 
 // The doc at `level` (2 to 4), with the blocks whose keys are in `opened` whole. Gives the text to

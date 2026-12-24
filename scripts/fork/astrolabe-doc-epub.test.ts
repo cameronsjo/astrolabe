@@ -181,7 +181,7 @@ test("a tab opened or closed while an edit is being saved still opens or closes"
   const { view, cx, settle } = await docOn("one");
   const edit = (text: string) => { view.setMode("Edit", cx); view.editor.type(text, cx); expect(view.dirty).toBe(true); };
   edit("one two"); const open = pressCx(cx); view.open("/r/b.md", open.cx, "new"); open.over(); await settle();
-  expect([view.file, view.tabs]).toEqual(["/r/b.md", ["/r/a.md", "/r/b.md"]]);
+  expect([view.file, view.tabs, view.text]).toEqual(["/r/b.md", ["/r/a.md", "/r/b.md"], expect.any(String)]);
   edit("one three"); const close = pressCx(cx); view.closeTab(1, close.cx); close.over(); await settle();
   expect([view.file, view.tabs]).toEqual(["/r/a.md", ["/r/a.md"]]);
 });
