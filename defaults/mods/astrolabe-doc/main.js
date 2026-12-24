@@ -128,18 +128,18 @@ export default class Doc extends View {
     if (typeof file !== "string" || !ABSOLUTE.test(file)) return;
     this.picking = false; this.railOver = false; this.outlineOpen = false; this.tabsOpen = false;
     if (file === this.file) { cx.notify(); return; }
-    this.afterSave(cx, () => this.show(file, cx, where));
+    this.afterSave(cx, (cx) => this.show(file, cx, where));
   }
 
   // Runs `next` now, or once an unsaved edit is saved; a failed save (or newer typing during
-  // the write) stays put.
+  // the write) stays put. `next` gets the cx to use: the caller's is dead once a save was waited for.
   afterSave(cx, next) {
     if (this.dirty || this.saving) {
       const pending = this.dirty ? this.save(cx) : this.saving;
-      cx.spawn(async (cx) => { if (await pending && !this.dirty) next(); });
+      cx.spawn(async (cx) => { if (await pending && !this.dirty) next(cx); });
       return;
     }
-    next();
+    next(cx);
   }
 
   show(file, cx, where = "here") {
@@ -1032,7 +1032,7 @@ export default class Doc extends View {
         return;
       }
       // Read again when it runs: a save may finish after the person picked another doc or a third session began.
-      const swap = () => {
+      const swap = (cx) => {
         if (path === this.journal) return;
         const old = this.journal, oldShown = Boolean(old) && this.file === old;
         this.journal = path;
@@ -1042,7 +1042,7 @@ export default class Doc extends View {
         cx.notify();
       };
       // The old journal on screen saves first; a failed save keeps it (and its tab), and a later poll tries again.
-      if (this.journal && this.file === this.journal) this.afterSave(cx, swap); else swap();
+      if (this.journal && this.file === this.journal) this.afterSave(cx, swap); else swap(cx);
     });
   }
 
@@ -1065,7 +1065,7 @@ export default class Doc extends View {
     const leaving = this.tabs[i];
     if (!leaving) return;
     // Found again by its file when it runs: a save may have finished after other tabs closed.
-    const drop = () => {
+    const drop = (cx) => {
       const at = this.tabs.indexOf(leaving);
       if (at < 0) return;
       const wasShown = at === this.active;
@@ -1080,7 +1080,7 @@ export default class Doc extends View {
       this.picking = true; this.pick(cx);
       cx.notify();
     };
-    if (i === this.active) this.afterSave(cx, drop); else drop();
+    if (i === this.active) this.afterSave(cx, drop); else drop(cx);
   }
 
   // What Copy takes: the highlighted part's markdown when something is highlighted in Read, else
