@@ -1,5 +1,6 @@
 // FORK(astrolabe-home): the home view under a theme that names the look: the dial's runs and arcs
 // (astrolabe-projects/dial.js), and what the view draws and runs (homelook.js) on a stand-in element.
+import { fileURLToPath } from "node:url";
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as D from "../../defaults/mods/astrolabe-projects/dial.js";
@@ -157,7 +158,7 @@ test("home look: a project's folder, its last session, and a last session no car
 // A bare number there is a multiple of the text size: 50 pushed the whole view out of the window.
 test("mods give a line height in px as words, not as a bare number", async () => {
   const bad: string[] = [];
-  for await (const file of new Bun.Glob("**/*.js").scan({ cwd: mods.pathname }))
+  for await (const file of new Bun.Glob("**/*.js").scan({ cwd: fileURLToPath(mods) }))
     for (const [, arg] of (await readFile(new URL(file, mods), "utf8")).matchAll(/\.line_height\(\s*([^)]*)/g))
       if (!/^["'`]/.test(arg) && !(Number(arg) < 4)) bad.push(`${file}: ${arg}`);
   expect(bad).toEqual([]);
