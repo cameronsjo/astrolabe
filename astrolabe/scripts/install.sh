@@ -14,16 +14,16 @@
 # (restarting it drops them) unless --force is given. A relay that is running but does not answer
 # astrolabe-ctl is refused even with --force. --no-launchd leaves the LaunchAgent alone (nothing
 # rendered, nothing bootstrapped); the relay then runs only when astrolabe-ctl autostarts it. The
-# agent is also left alone when
-# ASTROLABE_BIN_DIR or ASTROLABE_STATE_DIR is overridden without ASTROLABE_LAUNCH_AGENTS_DIR, so a
-# trial install into a scratch dir never repoints the real agent, and when a path holds a character
-# the plist cannot carry (the rest of the install still runs). The trio is replaced together: all
-# three are staged first, and if a rename fails the ones already moved are restored, so a mixed
-# trio is never left installed. Every install and rollback appends a line to
-# ~/.local/state/astrolabe/installed in astrolabe-ctl's format (actor=install.sh, a dev build)
-# and sets ~/.local/state/astrolabe/install-hold before the swap, so the app's installer never
-# replaces a dev build. The swap, the hold and the record line happen under
-# ~/.local/state/astrolabe/install.lock, which astrolabe-ctl's installer takes too. To replace one: `astrolabe-ctl stack release-hold`, then
+# agent is also left alone when ASTROLABE_BIN_DIR or ASTROLABE_STATE_DIR is overridden without
+# ASTROLABE_LAUNCH_AGENTS_DIR, so a trial install into a scratch dir never repoints the real
+# agent, and when a path holds a character the plist cannot carry (the rest of the install still
+# runs). The trio is replaced together: all three are staged first, and if a rename fails the ones
+# already moved are restored, so a mixed trio is never left installed. Every install and rollback
+# appends a line to ~/.local/state/astrolabe/installed in astrolabe-ctl's format
+# (actor=install.sh, a dev build) and sets ~/.local/state/astrolabe/install-hold before the swap,
+# so the app's installer never replaces a dev build. The swap, the hold and the record line happen
+# under ~/.local/state/astrolabe/install.lock, which astrolabe-ctl's installer takes too. To
+# replace one: `astrolabe-ctl stack release-hold`, then
 # `astrolabe-ctl stack install-relay --force-dev --stop-idle`.
 set -euo pipefail
 
