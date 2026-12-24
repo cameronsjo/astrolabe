@@ -242,18 +242,21 @@ export default class Tabs extends View {
       const ink = c.active ? (skin ? null : sheetInk) ?? t.foreground : t.muted;
       const squeeze = c.active && narrowTab;
       const marks = skin ? [] : agentMarks(allPanes, c.id, t);
-      const tab = h_flex().id(`tab-${c.id}`).h(skin ? 28 : TAB_HEIGHT).px(squeeze ? 4 : 12).gap(squeeze ? 4 : 8).when(!skin, el => el.rounded_t(9)).when(Boolean(skin), el => el.rounded(RADIUS.card)).items_center().flex_none().text_size(TEXT.meta)
-        .when(c.active, el => el.bg(skin ? t.raised : sheetColor ?? t.background).font_medium()
-          .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 16))).tooltip(name)))
-        .when(!programSheet, el => el.hover(lift(t)).active(sink))
-        .text_color(ink)
+      // Click, drag and menu. Under a look they sit on the slot, so the edges around a chip work too.
+      const press = el => el
         .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = c.id; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
         .on_mouse_up("left", () => {
           const from = this.pressed; this.pressed = null;
           if (from && from !== c.id && shown.some(tab => tab.id === from)) run("tab.move", { id: from, index: i + 1 });
           else { run("astrolabe-projects.main", {}); run("tab.select", { id: c.id }); } // a tab click leaves the home view (CAM-2799)
         })
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); });
+      const tab = h_flex().id(`tab-${c.id}`).h(skin ? 28 : TAB_HEIGHT).px(squeeze ? 4 : 12).gap(squeeze ? 4 : 8).when(!skin, el => el.rounded_t(9)).when(Boolean(skin), el => el.rounded(RADIUS.card)).items_center().flex_none().text_size(TEXT.meta)
+        .when(c.active, el => el.bg(skin ? t.raised : sheetColor ?? t.background).font_medium()
+          .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 16))).tooltip(name)))
+        .when(!programSheet, el => el.hover(lift(t)).active(sink))
+        .text_color(ink)
+        .when(!skin, press)
         .when(marks.length > 0, el => el.child(h_flex().id(`tab-marks-${c.id}`).flex_none().gap(4).opacity(c.active ? 1 : 0.7)
           .children(marks.map((mark, n) => div().id(`tab-sq-${c.id}-${n}`).size(7).rounded(RADIUS.mark).bg(mark.color)))))
         .when(Boolean(skin), el => el.child(dash(hue)))
@@ -261,7 +264,7 @@ export default class Tabs extends View {
         // headers say which agent needs you.
         .child(div().min_w(0).max_w(170).truncate().child(name));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
-        .when(Boolean(skin), el => el.items_center().pr(4))
+        .when(Boolean(skin), el => press(el.items_center().pr(4)))
         .when(c.active && !compact && !skin, el => el.px(8))
         // A rename on this or an earlier tab can push the active one out.
         // Any tab that appears or changes width can tip the row into overflow or out of it.

@@ -5799,7 +5799,9 @@ test("astrolabe-tabs: a theme with the look's colors draws the same tabs, toggle
   const plain = await tabRowScene({ panes }), look = await tabRowScene({ panes, theme });
   const kept = (ids: (string | null)[]) => ids.filter((id) => id && !/^(tab-marks-|tab-sq-|cost-pace)/.test(id));
   expect(kept(look.ids)).toEqual(kept(plain.ids));
-  expect(look.calls).toEqual(plain.calls);
+  // Under the look a tab's slot takes the clicks, so the edges around the chip work.
+  const onTab = look.calls.map((c: any) => ({ ...c, from: c.from?.replace(/^tab-slot-/, "tab-") }));
+  expect(onTab).toEqual(plain.calls);
   expect(look.ids.some((id) => id?.startsWith("tab-sq-"))).toBe(false); // one dash, not a square per agent
 });
 

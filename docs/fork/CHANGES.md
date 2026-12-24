@@ -337,7 +337,7 @@ The session chat (polish pass, item 8, chat part): before its first row the Chat
 - Sidebar (`astrolabe-agents`), with those colors: a project is its name in its hue, with no square; rows drop the program icon, and the row's tooltip names the program; needs you is a star, done a check, idle a small dot, and the working spinner takes the project's hue. A row's check box shows in the margin before it. The six project colors share three hues, in the order spaces take them; a hex color someone picked by hand keeps its square.
 - Tab row (`astrolabe-tabs`), with those colors: a tab is a rounded chip with one dash in its project's hue; the toggles read as words and the cost chip as "Usage" with its percent and spend, red text when the limit is near.
 - Pane headers (`sheet-pane`, three marked seams in `main.js`), with those colors: a filled "Needs you", a check when done, the working mark in the project's hue, no program icon, and "Chat view" or "Terminal view" in place of ⇄. A program that paints its own background keeps upstream's marks, whose ink is picked for that background.
-- The Astrolabe layout outlines the focused pane in the theme's `ring`, not its `accent`. They are the same color in Artificer; in the Astrolabe pair the outline is lilac, so gold stays for what needs you.
+- The Astrolabe layout outlines the focused pane in `focus_outline` (`src/settings/fork_look.rs`, one marked call in `src/settings.rs`): the theme's `accent`, as before, or its `ring` when the theme names `needs`, so gold stays for what needs you. A theme or a setting can name `focus_outline` itself.
 - The sidebar's Needs you row (`astrolabe-asks`), with those colors: filled, with the star, while something waits.
 
 ## Spacing grid (`FORK(astrolabe-tokens)`)

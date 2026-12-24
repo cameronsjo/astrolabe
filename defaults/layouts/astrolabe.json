@@ -420,7 +420,7 @@
                           },
                           "focus": {
                             "width": 1,
-                            "color": "ring"
+                            "color": "focus_outline"
                           },
                           "focus_lone": false,
                           "veil": 0.45,
