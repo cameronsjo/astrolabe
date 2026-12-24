@@ -433,12 +433,7 @@ connected to it can show there too; tell the core from the rest with
 - Herdr never gives out a browser id (`b1`, `b2`, ...) twice while the app
   runs. A layout block can still open a page under any id, a closed
   browser's included.
-- A popup or a `target="_blank"` link opens in the same pane, in place of the
-  page that opened it (a person-profile page on WebKit gets a real popup
-  window). A pane has no tabs, so `agent-browser tab list` shows one. On
-  WebKit, an agent sees each new window an agent-profile page asked for,
-  opened or blocked, as a `herdr:` warning in `agent-browser console`
-  (cameronsjo/herdr-app#231).
+- A popup or a `target="_blank"` link opens in the same pane.
 - No remote-debugging port is opened. `browser.devtools` opens CEF's own
   DevTools window.
 - The profile (cookies, cache) is `<app home>/browser/profile`; delete it
@@ -576,20 +571,9 @@ token and the connection: Herdr shuts the socket itself, so an agent that
 stopped reading can't hold it open. A connection's own end (the agent
 closed it, a write it didn't take in 5 s, or more than 1024 messages or
 32 MiB waiting for it) ends its token too; agent-browser asks the provider
-for a new one. Whenever a connection ends, nothing the agent set (headers,
-overrides) stays. On WebKit the overrides are cleared in place and the page
-keeps running. On CEF the page reopens at its url; the reopen keeps the
+for a new one. Whenever a connection ends, the page reopens at its url so
+nothing the agent set (headers, overrides) stays. The reopen keeps the
 profile's storage (cookies, local storage).
-
-Frames on WebKit: `agent-browser frame <selector>` selects a same-origin
-iframe, and `snapshot`, `eval` and element commands then run in it; refs of
-its elements work from the page's own snapshot too. WebKit gives its host no
-frame ids or frame contexts, so `src/browser/webkit.js` names them, and code
-for a frame runs with that frame's window in scope (`translate::spliced_in`).
-A cross-origin iframe is not listed: agent-browser says it could not resolve
-its frame ID. Nor is one inside a shadow root, though refs of its elements
-work. In a frame, `eval` of several statements puts a `var` or an undeclared
-name on the page's own window; use `let` or `const`. An iframe scaled or rotated by CSS gets wrong click points.
 Every on, off and attach is a line in the app's log (closing or quitting
 logs the off even if no agent attached), never the token or port. The log
 is the app's stderr: `just browser-dev` keeps it in `/tmp/hbd.dev/app.log`, a
