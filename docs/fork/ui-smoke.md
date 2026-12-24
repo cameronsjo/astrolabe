@@ -51,7 +51,7 @@ close_overlays                     # dismiss what the step opened
 ```
 
 Step names are 1-40 characters of `[a-z0-9-]` and at most 99 steps. The post
-job drops other names and posts at most 40 shots. Keep fixture data
+job drops other names and posts at most 90 shots. Keep fixture data
 generic: this repo is public.
 
 ## Not covered
