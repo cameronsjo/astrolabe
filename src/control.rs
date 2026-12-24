@@ -307,6 +307,7 @@ mod tests {
                 .args(["--exact", "control::tests::notification_text_is_sent_as_typed", "--nocapture"])
                 .env("HERDR_APP_HOME", &home)
                 .env(CHILD, "1")
+                .env_remove("ASTROLABE_HOME") // it wins over HERDR_APP_HOME
                 .env_remove("HC_TERMINAL_ID")
                 .output()
                 .unwrap();
