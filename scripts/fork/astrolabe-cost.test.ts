@@ -3,6 +3,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as cost from "../../defaults/mods/astrolabe-cost/cost.js";
+import * as history from "../../defaults/mods/astrolabe-cost/history.js";
 
 const read = (p: string) => readFile(new URL(`../../defaults/mods/${p}`, import.meta.url), "utf8");
 const term = (address: string, labels: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({ address, labels, parent: null, ...extra });
@@ -176,20 +177,102 @@ test("limits warn once per window and step, and the daily line once per day", as
 test("astrolabe-cost uses only its allowed imports, commands and shared keys", async () => {
   const code = (await read("astrolabe-cost/main.js")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const imports = code.match(/^\s*import\b[^;]*;/gm) ?? [];
-  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./cost.js", "./tokens.js"]);
+  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./cost.js", "./history.js", "./tokens.js"]);
   expect(`${code.match(/\bimport\s*\*|\bimport\s*\(|^\s*export\b[^;\n]*\bfrom\b/m)?.[0] ?? "none"}`).toBe("none");
   const herdr = [...code.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
-  expect(herdr).toEqual(["agents", "checking", "focused", "nextCommand", "notify", "panes", "props", "run", "setShared", "shared", "terminals", "theme"]);
+  expect(herdr).toEqual(["agents", "checking", "focused", "nextCommand", "notify", "panes", "props", "run", "setShared", "shared", "spendHistory", "spendScan", "terminals", "theme"]);
   const body = code.replace(/^\s*import\b[^;]*;/gm, "");
   expect(`${body.match(/(^|[=:(,])\s*(run|setShared|notify)\b(?!\s*\()/m)?.[0] ?? "none"}`).toBe("none");
   const COMMANDS = ["pane.focus", "pane.split", "pane.rename", "astrolabe-cost.open"];
   for (const [, , c] of code.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${c}`).toBe(COMMANDS.includes(c) ? c : "<not allowed>");
   for (const [, arg] of code.matchAll(/\brun\s*\(\s*([^,)]+)/g)) expect(arg.trim()).toMatch(/^"(pane\.focus|pane\.split|pane\.rename)"$/);
-  for (const [, key] of code.matchAll(/\bsetShared\s*\(\s*([^,)]+)[,)]/g)) expect(["LEDGER_KEY", "LINE_KEY"]).toContain(key.trim());
+  for (const [, key] of code.matchAll(/\bsetShared\s*\(\s*([^,)]+)[,)]/g)) expect(["LEDGER_KEY", "LINE_KEY", "HISTORY_KEY"]).toContain(key.trim());
   for (const word of ["astrolabe.state", "herdr-native", "approval", "openOverlay", "exec", "writeTextFile"]) expect(`${word}: ${code.includes(word)}`).toBe(`${word}: false`);
   // A toast's click only opens the Cost pane.
   for (const [, action] of code.matchAll(/\baction\s*:\s*([^,\n}]*\}?)/g)) expect(action).toBe('{ name: "astrolabe-cost.open" }');
   expect(code.match(/\baction\s*:/g)?.length).toBe(1);
   expect(cost.LEDGER_KEY).toBe("astrolabe.cost.ledger");
   expect(cost.LINE_KEY).toBe("astrolabe.cost.dailyLine");
+  expect(history.HISTORY_KEY).toBe("astrolabe.cost.history");
+  expect((await read("astrolabe-cost/history.js")).match(/^import .*$/gm)).toEqual(['import { DASH, money } from "./cost.js";']);
+});
+
+// FORK(spend): the history under the live figures (#443).
+const sum = (over: Record<string, unknown> = {}) => ({ turns: 3, input: 1200, output: 950, cacheRead: 4_500_000, cacheWrite: 120_000, cost: 1.25, estimated: false, unpriced: 0, ...over });
+
+test("a history row keeps cache reads apart from new input and marks estimates", () => {
+  expect(history.historyRow(sum())).toEqual({ turns: "3", input: "1.2K", output: "950", cacheRead: "4.5M", cacheWrite: "120K", cost: "$1.25" });
+  expect(history.spent(sum({ estimated: true }))).toBe("~$1.25");
+  expect(history.spent(sum({ estimated: true, unpriced: 2 }))).toBe("~$1.25+");
+  expect(history.spent(sum({ cost: null, unpriced: 3 }))).toBe("–"); // unknown, never zero
+  expect(history.spent(sum({ cost: 0 }))).toBe("$0.00");
+  expect(history.spent(sum({ cost: 0.001, estimated: true }))).toBe("~<$0.01");
+  expect([999, 1000, 99_950, 999_499, 999_500, 2_000_000_000, null].map((n) => history.count(n as number))).toEqual(["999", "1K", "100K", "999K", "1M", "2B", "–"]);
+});
+
+test("the history's note says what is estimated, left out and covered", () => {
+  const note = (total: object, more = 0) => history.historyNote({ total, more, prices: "2026-12-24" });
+  expect(note(sum())).toBe("Claude Code and Pi on this computer.");
+  expect(note(sum({ estimated: true }))).toContain("table of 2026-12-24");
+  expect(note(sum({ unpriced: 1 }))).toContain("leaves out 1 turn (subagents' included)");
+  expect(note(sum(), 4)).toContain("4 more not listed");
+});
+
+test("only this computer's transcript labels are scanned", () => {
+  const path = "/c/projects/-w/a.jsonl";
+  expect(history.transcripts([term("t1", { transcript_path: ` ${path} ` }), term("t2", { transcript_path: path }), term("vps/t3", { transcript_path: "/other/projects/x/b.jsonl" }), term("t4"), null as any])).toEqual([path]);
+  expect(history.transcripts(undefined)).toEqual([]);
+});
+
+// The Cost class with its views stubbed: what a background copy and a pane do with the ledger.
+async function costClass(env: Record<string, unknown>) {
+  const source = (await read("astrolabe-cost/main.js")).replace(/^import [^;]*;\n/gm, "").replace("export default class", "class").replace(/^export /gm, "");
+  const all = { View: class {}, ...cost, ...history, ...env };
+  return new Function(...Object.keys(all), `${source}; return Cost;`)(...Object.values(all));
+}
+
+test("the background copy scans on, tells the pane only of new turns, and survives a failed scan", async () => {
+  const answers: any[] = [{ added: 0, behind: true }, new Error("disk full"), { added: 2, behind: false }];
+  const waits: number[] = [], told: string[] = [];
+  const Cost = await costClass({
+    terminals: () => [], console: { log() {} },
+    setShared: (key: string) => told.push(key),
+    spendScan: async () => { const a = answers.shift(); if (a instanceof Error) throw a; return a; },
+  });
+  const stop = new Error("stop");
+  const cx = { sleep: async (ms: number) => { waits.push(ms); if (!answers.length) throw stop; } };
+  await expect(new Cost().scan(cx)).rejects.toBe(stop);
+  expect(waits).toEqual([history.SCAN_START_MS, history.SCAN_SOON_MS, history.SCAN_MS, history.SCAN_MS]);
+  expect(told).toEqual(["astrolabe.cost.history"]);
+});
+
+test("the pane asks once per range, grouping and new turn, and a late answer never replaces a newer one", async () => {
+  const asked: any[] = [];
+  let rev = 1;
+  const Cost = await costClass({ shared: () => rev, spendHistory: (q: any) => new Promise((done, fail) => asked.push({ q, done, fail })) });
+  const pane = Object.assign(new Cost(), { range: "7d", by: "project", asks: 0, asked: null, history: null, shown: null });
+  const running: Promise<void>[] = [];
+  const cx: any = { notify() {}, spawn: (f: any) => running.push(f(cx)) };
+  pane.load(cx);
+  pane.load(cx);
+  expect(asked.map((a) => a.q)).toEqual([{ range: "7d", by: "project" }]);
+  pane.by = "day";
+  pane.load(cx);
+  asked[1].done("days");
+  asked[0].done("projects");
+  await Promise.all(running);
+  expect(pane.history).toBe("days");
+  expect(pane.shown).toEqual({ range: "7d", by: "day" }); // the table's heading follows its sums
+  rev = 2;
+  pane.load(cx);
+  expect(asked.length).toBe(3);
+  // A failed ask keeps sums for the same choice, and drops them for another.
+  asked[2].fail(new Error("no"));
+  await Promise.all(running);
+  expect([pane.history, pane.historyError]).toEqual(["days", "no"]);
+  pane.by = "pr";
+  pane.load(cx);
+  asked[3].fail(new Error("no"));
+  await Promise.all(running);
+  expect(pane.history).toBeNull();
 });

@@ -63,6 +63,16 @@ export function askAnswerReady(): Promise<boolean>;
  *  reply, the link or the snooze (`"7d"`); `done` takes none. Only the astrolabe-asks mod may call it. */
 export function askAnswer(id: string, kind: "done" | "reply" | "link" | "snooze", value?: string): Promise<{ code: number; stdout: string; stderr: string }>;
 
+// FORK(spend): the spend ledger behind the Cost pane's history (src/fork/spend.rs, CHANGES.md).
+/** Reads what agent transcripts gained since the last call and records each turn that ended. `transcripts`:
+ *  paths from terminals' `transcript_path` labels. `behind`: more is waiting, call again soon. Only the astrolabe-cost mod may call it. */
+export function spendScan(transcripts: string[]): Promise<{ added: number; behind: boolean }>;
+/** One group's sums. `cost` is null when no turn in it has a price; `unpriced` counts those that don't. */
+export interface SpendSum { key: string; label: string; turns: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number | null; estimated: boolean; unpriced: number }
+/** The recorded turns of a range, summed. `more`: groups past the first 200. `prices`: the date of the price list that
+ *  estimates use now. Only the astrolabe-cost mod may call it. */
+export function spendHistory(query: { range: "24h" | "7d" | "30d" | "all"; by: "session" | "project" | "pr" | "day" | "model" }): Promise<{ groups: SpendSum[]; total: SpendSum; more: number; prices: string }>;
+
 /** Reads UTF-8 text (up to 1 MiB), or null if absent. Runs off the UI thread.
  *  `on`: from that machine (a space's `machine`). */
 export function readTextFile(path: string, options?: { on?: string | null }): Promise<string | null>;

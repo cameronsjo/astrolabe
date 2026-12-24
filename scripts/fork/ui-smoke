@@ -112,6 +112,10 @@ if [[ ${GITHUB_ACTIONS:-} == true ]]; then
     mkdir -p "$account/.local/state/astrolabe"
     cp "$user/.local/state/astrolabe/state.json" "$target"
   fi
+  # The Cost pane's History (FORK(spend)) reads the account's transcripts too.
+  if [[ -n $account && ! -e $account/.claude && ! -L $account/.claude ]]; then
+    python3 "$fixtures/spend.py" "$account/.claude/projects"
+  fi
 fi
 # The first-run welcome is upstream's screen and would cover every shot.
 printf '{"frame.welcomed":"ui-smoke"}\n' >"$root/home/shared.json"

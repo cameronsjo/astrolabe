@@ -1394,6 +1394,15 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `astrolabe-cost.open` (in the palette as "Open cost and limits"), which opens the
   Cost pane beside the focused pane. The astrolabe tab row's cost chip shows the pace and spend
   today, and a pane header shows `Context 86%` only past 80%. Limits warn; nothing stops an agent.
+<!-- FORK(spend) -->
+- The Cost pane's History sums what agents spent by project, PR, session, day or model over 24
+  hours, 7 days, 30 days or all time, with no label needed. Herdr reads Claude Code's and Pi's
+  transcripts on this computer and keeps one row per ended turn in `<app home>/astrolabe/spend/turns.jsonl`
+  (read it; don't write it): `at` (ms), `session`, `harness`, `project`, `root`, `branch`, `pr`, `model`,
+  `input`, `output`, `cache_read`, `cache_write` (tokens), `cost` (dollars, or null when the model has no known
+  price), `from` (`agent`: its own figure; a date: estimated from that day's price table) `sub` (a subagent's)
+  and `rest` (the rest of the turn before it).
+  `spendScan` and `spendHistory` answer the `astrolabe-cost` mod only.
 <!-- FORK(move): moving and parking panes, in one block. -->
 - The astrolabe layout's Diff toggle opens `astrolabe-diff`, a PR (or a branch against its base) by file, with line notes sent to the agent that has the branch checked out and Merge. Open one on a PR with `pane.split {direction, mod: "astrolabe-diff", props: {bare: true, folder, on?, pr?, repo?}}` (`pr` a number, `repo` `owner/name`, which must be the folder's `origin` on github.com, any case, or the pane refuses the folder). <!-- FORK(astrolabe-diff) -->
 - Move a pane: the pane header's move button (terminal panes, on hover) opens the `move-pane`
