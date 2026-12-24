@@ -3422,6 +3422,13 @@ const BASE: &str = r#"  /** A row. */
     blur(): void;
     /** Wraps long lines instead of scrolling sideways, keeping the text and selection. */
     set_soft_wrap(wrap: boolean): void;
+    /**
+     * FORK(mark-lines): a bar in `color` beside the numbers of changed lines.
+     * Each range is `[start, count]` as a diff's hunk header gives it, from
+     * line 1; a count of 0 marks where lines were taken away, after `start`.
+     * A second call replaces the marks. Not while rendering.
+     */
+    mark_lines(ranges: [start: number, count: number][], color: Color): void;
     /** Frees the state; it can't be read or drawn afterwards. Not a blur. */
     release(): boolean;
   }

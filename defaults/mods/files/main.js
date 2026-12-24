@@ -3,6 +3,8 @@ import { View, div, svg } from "gpui-kit";
 // FORK(markdown): TextView (the next line) and run (the line after); above, not on the line, so upstream tests that strip import lines still match.
 import { v_flex, h_flex, Editor, EditorState, TextView } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run } from "herdr";
+// FORK(files-look): the pane under a theme with the look's colors.
+import { filesLook } from "./fileslook.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -276,6 +278,7 @@ export default class Files extends View {
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const t = theme();
+    const own = filesLook(this, cx); if (own) return own; // FORK(files-look)
     const font = this.code ? settings() : null;
     const bare = props()?.bare === true;
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)

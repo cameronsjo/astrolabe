@@ -608,6 +608,10 @@ setup tab.close
 git -C "$beta" commit -q -am "config: two tries, with backoff"
 step astrolabe-dark-diff tab.new "{\"mod\":\"astrolabe-diff\",\"props\":{\"bare\":true,\"folder\":\"$beta\"}}"  # FORK(astrolabe-diff): the commits as stops
 setup tab.close
+setup tab.new "{\"mod\":\"files\",\"props\":{\"bare\":true,\"folder\":\"$beta\"}}"
+sleep 2
+step astrolabe-dark-files - click 330 104                                         # FORK(files-look): config.js, its changed lines marked
+setup tab.close
 setup app.theme '{"name":"artificer-dark"}'
 setup app.theme '{"name":"artificer-light"}'
 

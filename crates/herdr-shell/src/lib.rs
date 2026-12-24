@@ -65,6 +65,7 @@ pub use syntax::highlight_code_block; // FORK(code-highlight): fenced code-block
 mod fork_svg; // FORK(mermaid): drawings the app made, shown in a document
 pub use fork_svg::allow_drawing; // FORK(mermaid)
 pub mod fork_bench; // FORK(panel-bench): which mod's script renders cost what
+mod fork_mark_lines; // FORK(mark-lines): EditorState mark_lines
 mod fork_page_track; // FORK(page-track): TextView page_track
 mod fork_text_colors; // FORK(textview-colors): TextView code_color and word_color
 pub mod fork_text_style; // FORK(textview-style): TextView text_part

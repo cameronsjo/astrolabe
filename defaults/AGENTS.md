@@ -1398,7 +1398,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   Cost pane beside the focused pane. The astrolabe tab row's cost chip shows the pace and spend
   today, and a pane header shows `Context 86%` only past 80%. Limits warn; nothing stops an agent.
 <!-- FORK(move): moving and parking panes, in one block. -->
-- The astrolabe layout's Diff toggle opens `astrolabe-diff`, a PR (or a branch against its base) by file, with line notes sent to the agent that has the branch checked out and Merge. Open one on a PR with `pane.split {direction, mod: "astrolabe-diff", props: {bare: true, folder, on?, pr?, repo?}}` (`pr` a number, `repo` `owner/name`, which must be the folder's `origin` on github.com, any case, or the pane refuses the folder). <!-- FORK(astrolabe-diff) -->
+- The astrolabe layout's Diff toggle opens `astrolabe-diff`, a PR (or a branch against its base) by file, with line notes sent to the agent that has the branch checked out and Merge. Open one on a PR with `pane.split {direction, mod: "astrolabe-diff", props: {bare: true, folder, on?, pr?, repo?, file?}}` (`file`: the one to start on, from the repo's root; `pr` a number, `repo` `owner/name`, which must be the folder's `origin` on github.com, any case, or the pane refuses the folder). <!-- FORK(astrolabe-diff) -->
 - Move a pane: the pane header's move button (terminal panes, on hover) opens the `move-pane`
   dialog: New tab and New space pinned on top, then this machine's tabs by space (same repo
   first); Enter
@@ -1705,6 +1705,9 @@ lines only, this color under the header); `list` `color`; `quote` `fill` and
 down its left: a ring at each level 1 heading, a tick at each level 2 one, titles in
 the font `face`, code on `ground`, tables with only thin rules, links and ticks in `link`,
 headings in step with a body of `size` px (13). <!-- FORK(page-track) -->
+On an `EditorState`, `state.mark_lines([[start, count], ...], color)` puts a bar beside the
+numbers of changed lines, as a diff's hunk headers count them (a count of 0 marks where
+lines were taken away); call it again to replace the marks, not while rendering. <!-- FORK(mark-lines) -->
 When `s.position` is present, place a popup with
 `openOverlay({ mod: "selection-actions", kind: "popup", at: s.position })`.
 `EditorState.new({

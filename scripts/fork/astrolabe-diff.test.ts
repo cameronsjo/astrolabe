@@ -1219,3 +1219,13 @@ test("astrolabe-diff: a click on a stop reviews that commit alone", async () => 
   p.view.pickCommit(7, p.cx);   // gone
   expect([p.view.commitIndex, loads]).toEqual([1, 1]);
 });
+
+test("astrolabe-diff: a caller can name the file to start on", async () => {
+  const two = [`diff --git a/src/a.ts b/src/a.ts\n@@ -1,1 +1,2 @@\n x\n+y\n`, `diff --git a/src/b.ts b/src/b.ts\n@@ -1,1 +1,2 @@\n x\n+z\n`].join("");
+  for (const [file, open] of [["src/b.ts", "src/b.ts"], ["src/gone.ts", "src/a.ts"], [undefined, "src/a.ts"]]) {
+    const p = await pane({ props: { bare: true, folder: "/repo", file }, exec: repoExec({ ghDiff: two }) });
+    p.view.init({}, p.cx);
+    await p.settle();
+    expect(p.view.open).toBe(open);
+  }
+});
