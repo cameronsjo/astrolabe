@@ -1,0 +1,3 @@
+# Compared byte for byte; Defuddle writes "> " lines with a trailing space.
+*.html -text
+*.md -text -whitespace
