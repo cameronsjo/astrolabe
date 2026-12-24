@@ -1280,7 +1280,8 @@ test("the reader's place is found again in a changed text", async () => {
   expect(movedPlace(doc, both, doc.lastIndexOf("Same."))).toBe(both.lastIndexOf("Same.")); // there twice: by its neighbor
   expect(line(both.replace("Two.", "Reworded."), at(doc, "Two."))).toBe("Reworded.");
   // Text put in above often begins like the line it pushes down, or ends like it.
-  for (const [top, more] of [["## A", "## New\n\nx"], ["The cache is warm.", "The queue is empty."], ["- one", "- on\n\nx"], ["Same end.", "The end."]]) {
+  for (const [top, more] of [["## A", "## New\n\nx"], ["The cache is warm.", "The queue is empty."], ["- one", "- on\n\nx"], ["Same end.", "The end."],
+    ["```bash\nmake old\n```", "```bash\nmake new\n```"], ["| N | V |\n| - | - |\n| a | b |", "| N | V |\n| - | - |\n| c | d |"], ["### Fixed\n\n- old bug", "### Fixed\n\n- new bug"]]) {
     const was = `# T\n\n${top}\n\nRest.\n`, now = was.replace(top, `${more}\n\n${top}`);
     expect(movedPlace(was, now, was.indexOf(top))).toBe(now.indexOf(`${top}\n`));
     expect(movedPlace(was, `${now}More.\n`, was.indexOf(top))).toBe(now.indexOf(`${top}\n`));

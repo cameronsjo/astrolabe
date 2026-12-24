@@ -432,8 +432,11 @@ export function splitFits(width, prev = true) {
 // one that is there once in both.
 export function movedPlace(before, after, offset) {
   if (before === after) return offset;
-  // The line must be the same to its end: text put in above it often begins like it does.
-  const eol = before.indexOf("\n", offset), end = eol < 0 ? before.length : eol + 1;
+  // The block must be the same to its end, and the line after it: text put in above often begins
+  // like it does (a heading of the same name, a table with the same columns).
+  const past = /\n[ \t\r]*\n\s*[^\n]*\n?/g;
+  past.lastIndex = offset;
+  const end = past.exec(before) ? past.lastIndex : before.length;
   if (before.slice(0, end) === after.slice(0, end)) return offset;
   // By pieces first: drawings make the text megabytes long, and a step has 500 ms.
   const n = Math.min(before.length, after.length), from = (s, k, size) => s.slice(s.length - k - size, s.length - k);
@@ -444,7 +447,7 @@ export function movedPlace(before, after, offset) {
   let line = 0;
   for (let at = 0, i = 0; i < b.length; i++) { starts.push(at); at += b[i].length + 1; }
   for (let at = 0; line < a.length - 1 && at + a[line].length < offset; line++) at += a[line].length + 1;
-  const once = (list) => { const at = new Map(); list.forEach((x, i) => { if (x.trim()) at.set(x, at.has(x) ? -1 : i); }); return at; };
+  const once = (list) => { const at = new Map(); list.forEach((x, i) => { if (x.length < 4000 && x.trim()) at.set(x, at.has(x) ? -1 : i); }); return at; };
   const inA = once(a), inB = once(b);
   for (let d = 0; d < a.length; d++) for (const i of d ? [line + d, line - d] : [line]) {
     if (i < 0 || i >= a.length || inA.get(a[i]) !== i) continue;
