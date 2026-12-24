@@ -50,11 +50,18 @@ pub(super) fn agent_of(tag: &str) -> Option<&str> {
 /// app's one click handler (a second registration replaces the first) and
 /// calls this first; `true` means the tag was an agent notice's.
 pub(super) fn clicked(tag: &str, cx: &mut App) -> bool {
-    let Some(agent) = agent_of(tag).map(str::to_owned) else { return false };
+    let Some(agent) = agent_of(tag) else { return false };
+    show_agent(agent, cx);
+    true
+}
+
+/// Brings up the first window running `agent` (any running terminal) and
+/// focuses it; `false` when no window does.
+pub(super) fn show_agent(agent: &str, cx: &mut App) -> bool {
     for handle in cx.windows() {
         let Some(handle) = handle.downcast::<AppWindow>() else { continue };
         let done = handle.update(cx, |this, window, cx| {
-            if !this.live.contains_key(&agent) {
+            if !this.live.contains_key(agent) {
                 return false;
             }
             window.activate_window();
@@ -62,10 +69,10 @@ pub(super) fn clicked(tag: &str, cx: &mut App) -> bool {
             true
         });
         if done.unwrap_or(false) {
-            break;
+            return true;
         }
     }
-    true
+    false
 }
 
 impl AppWindow {

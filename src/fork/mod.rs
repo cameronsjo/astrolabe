@@ -4,6 +4,7 @@
 
 pub mod a11y;
 pub mod app_home;
+pub mod app_notify;
 pub mod approval;
 pub mod arrange;
 pub mod astrolabe;

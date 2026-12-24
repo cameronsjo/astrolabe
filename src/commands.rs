@@ -142,6 +142,9 @@ pub const COMMANDS: &[Command] = &[
     cmd("app.check_updates", &[], "Look for a newer Herdr and herdr-core now, even when automatic checks are off."),
     cmd("app.download_update", &[], "Download an available Herdr update and stage it for restart."),
     cmd("app.test_notification", &[], "Send a test system notification now (macOS asks for permission the first time)."),
+    // FORK(app-notify): run by src/window/fork_notify.rs.
+    cmd("app.notify", &[req("title"), req("body"), opt("tag"), opt("terminal")], "Post a system notification as Herdr. A later one with the same tag (1 to 64 letters, digits, - or _) replaces it. A click shows `terminal` (an id from `herdr-app ls`), or just brings Herdr forward. Nothing is posted when macOS would not show it: the error starts with notifications_denied, notifications_not_asked, notifications_unavailable or notifications_unknown."),
+    cmd("app.withdraw_notification", &[req("tag")], "Take down the system notification app.notify posted with this tag."),
     cmd("app.update_core", &[], "Update herdr-core to its latest release of this generation; terminals keep running."),
     cmd("app.reset", &[], "The escape hatch: set the shown layout and keys aside, back to the default screen."),
     cmd("app.theme", &[req("name")], "Use a theme (a preset or themes/<name>.json)."),
