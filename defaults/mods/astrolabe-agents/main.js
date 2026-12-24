@@ -13,8 +13,9 @@ import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, 
 import { buildTree, urgencyList, runCounts, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, withUnder, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, chatText, updatedVersion, PICKS_KEY, livePicks, clickPicks, machineOfTab } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
 import { TEXT, RADIUS, calm, lift, liftText, brighten, sink, dimMore } from "./tokens.js";
-import { look, projectHue, star, statusMark } from "./parts.js"; // FORK(astrolabe-parts)
+import { look, projectHue, star, statusMark, stepLine } from "./parts.js"; // FORK(astrolabe-parts)
 import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
+import { STEPS_KEY, STEPS_EVERY_MS, pollSteps } from "./steps.js"; // FORK(astrolabe-steps)
 
 // FORK(tab-batch): the most the tab menu's popup takes; it is as tall as its items (that mod's mod.json says the same).
 const BATCH_MENU_H = 460;
@@ -195,6 +196,17 @@ export default class Agents extends View {
       }
     });
     cx.timer.every(30000, (cx) => cx.notify());
+    // FORK(astrolabe-steps): only a theme that draws step lines reads them.
+    this.stepsSeen = new Map();
+    this.stepsBusy = false;
+    cx.timer.every(STEPS_EVERY_MS, async () => {
+      if (this.stepsBusy || !look(theme())) return;
+      this.stepsBusy = true;
+      try {
+        const next = await pollSteps(agents(), terminals(), shared(STEPS_KEY), this.stepsSeen);
+        if (next) setShared(STEPS_KEY, next); // redraws the rows and pane headers that read it
+      } catch (e) { console.log(`steps: ${e?.message ?? e}`); } finally { this.stepsBusy = false; }
+    });
     // A Needs you chip breathes for BREATHE_FOR after it appears, then holds still: when any
     // chip's breath ends, one more render stills it (render can't start a timer of its own).
     this.breaths = new Set();
@@ -694,6 +706,8 @@ export default class Agents extends View {
 
     // An agent's row. edge: it stands for the shown tab (a one-agent tab), so it takes the group's fill
     // and faint gold outline; depth: its level (1 under its project, 2 under a tab's group row; one more in the State view).
+    const plans = skin ? shared(STEPS_KEY) : null;
+    const sideWidth = find(layout(), "sidebar")?.size?.px ?? 268;
     const agentRow = (a, { edge = false, depth = 0, folded = false, project = null } = {}) => {
       drawn(a.tab);
       const start = skin ? null : lead(a.tab, `ag-${a.address}`, icon(a.program, 16, t.foreground)); // FORK(tab-batch)
@@ -711,6 +725,8 @@ export default class Agents extends View {
       const idle = a.status === "idle" && !a.focused;
       const chat = chatActionFor(a, all); // FORK(astrolabe-session): one-motion Flip/Open in Chat
       const plainName = div().flex_1().min_w(0).truncate().text_color(idle || (skin && a.status === "done" && !a.focused) ? t.muted : t.foreground).when(Boolean(skin) && a.status === "blocked", (el) => el.font_semibold()).child(name);
+      const why = a.status === "blocked" && Boolean(reasonOf(a));
+      const steps = skin && !(why && sideWidth < 320) ? stepLine(t, plans?.[a.address], { hue: a.status === "idle" ? null : hues.get(a.space) }) : null;
       const row = h_flex()
         .id(`ag-${a.address}`)
         .px(8)
@@ -764,6 +780,8 @@ export default class Agents extends View {
         // FORK(attention): an error the person put away (agent.dismiss) says so, dim.
         .when(a.dismissed === true, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child("Error · dismissed")))
         .when(cacheShown(a, when, all, now), (el) => el.child(fork.timeColumn(a, when, now, t, duration, 11, all)))
+        // FORK(astrolabe-steps): the steps it planned. A row that says why it waits needs the room for its name.
+        .when(Boolean(steps), (el) => el.child(steps))
         // A blocked row says why in words, then the chip (CAM-2610).
         .when(a.status === "blocked" && Boolean(reasonOf(a)), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(TEXT.meta).text_color(t.muted).child(reasonOf(a))))
         .child(this.status(t, { ...a, hue: hues.get(a.space) }))
