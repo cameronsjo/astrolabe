@@ -1012,7 +1012,7 @@ export default class Asks extends View {
 
   mascot(t, mono) {
     const layer = (lines, color) => v_flex().children(lines.map((s, i) => div().id(`sp-${color}-${i}`).h(26).whitespace_nowrap().text_color(color).child(s.replace(/ /g, " "))));
-    return div().relative().font_family(mono).text_size(TEXT.title).line_height(26)
+    return div().relative().font_family(mono).text_size(TEXT.title).line_height("26px")
       .child(layer(MASCOT_BODY, t.accent))
       .child(div().absolute().top_0().left_0().child(layer(MASCOT_SCARF, t.ansi5)));
   }

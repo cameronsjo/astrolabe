@@ -559,8 +559,11 @@ step astrolabe-dark-state - click 230 65                                        
 pointer_or_sandbox click 181 65 >/dev/null 2>&1 || true
 show_space_of "extra tab 6"
 step astrolabe-dark-tab-overflow tab.select "$tab_json"                           # CAM-2811: both fades and "N tabs" in this theme
+step astrolabe-dark-home astrolabe-projects.home                                 # FORK(astrolabe-home): the dial, the sky and the corgi
 setup app.theme '{"name":"astrolabe-light"}'
 appearance light
+step astrolabe-light-home
+setup astrolabe-projects.main
 step astrolabe-light
 appearance dark
 setup app.theme '{"name":"artificer-dark"}'

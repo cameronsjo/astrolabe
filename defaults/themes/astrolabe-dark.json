@@ -47,6 +47,12 @@
     "needs_ink": "#241c08",
     "hue1": "#d79aa3",
     "hue2": "#b9a0e8",
-    "hue3": "#8fbf9b"
+    "hue3": "#8fbf9b",
+    "sky1": "#211f32",
+    "sky2": "#34304a",
+    "star": "#e9e4f5",
+    "dial1": "#4b3b5e",
+    "dial2": "#2d2b40",
+    "dial_hub": "#24223a"
   }
 }
