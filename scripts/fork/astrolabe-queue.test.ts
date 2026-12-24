@@ -60,6 +60,9 @@ test("queue look: each state's tasks, and the way on from each", async () => {
   p.clicks.get("queue-row-A-1-codex")({}, p.cx);
   expect(p.ran.map(([c]) => c)).toEqual(["pane.focus", "browser.open", "tab.new"]);
   expect(p.ran[0][1]).toEqual({ terminal: "t3" });
+  // Its agent waiting while the task is in review: both ways on.
+  AGENTS[1].status = "blocked"; p.draw(); AGENTS[1].status = "done";
+  expect(p.ids).toEqual(expect.arrayContaining(["queue-row-A-5-agent", "queue-row-A-5-pr"]));
   // One state alone, and an empty one says so.
   p.clicks.get("queue-chip-in_review")({}, p.cx); p.draw();
   expect(p.ids.filter((i) => /^queue-row-A-\d$/.test(i))).toEqual(["queue-row-A-5"]);

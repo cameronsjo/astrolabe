@@ -11,7 +11,6 @@ import { STATES, STATE_LABEL, agentFor, counts, headline, ordered, trackOf } fro
 // From these widths up a row holds: its actions beside its title, the track, a longer track. Above
 // the rows, the states sit beside the headline from HEAD up.
 const BESIDE = 560, TRACK = 700, LONG = 960, HEAD = 880;
-const ID_W = 72;
 
 function filter(t, { tasks, only, onFilter }) {
   const n = counts(tasks);
@@ -26,34 +25,37 @@ function filter(t, { tasks, only, onFilter }) {
 function ways(t, task, agent, id, { offers, prLabel, onAgent, onPr, agentTip }) {
   const own = look(t);
   if (task.state === "ready") return offers(task);
+  const toPr = task.state === "in_review" && task.pr;
   const link = (key, words, tip, go) => div().id(`${id}-${key}`).flex_none().underline().cursor_pointer().hover(brighten(t)).active(dimMore).tooltip(tip).on_click((_e, cx) => go(cx)).child(words);
   const needs = agent?.status === "blocked", on = agent && (task.state === "in_progress" || needs || agent.status === "working"); // "Done" on a task in review would read as the task's
   const word = needs ? "Needs you" : on ? agent.status[0].toUpperCase() + agent.status.slice(1) : !agent && task.state === "in_progress" ? "No agent here" : null;
   return [
     word && div().flex_none().text_color(needs ? own.needs : t.dim).child(word),
-    task.state === "in_review" && task.pr ? link("pr", `Open PR ${task.pr.number}`, prLabel(task, agent), () => onPr(task))
-      : agent ? link("agent", "Go to agent", agentTip(task, agent), () => onAgent(agent)) : null,
+    agent && (needs || !toPr) && link("agent", "Go to agent", agentTip(task, agent), () => onAgent(agent)),
+    toPr && link("pr", `Open PR ${task.pr.number}`, prLabel(task, agent), () => onPr(task)),
   ].filter(Boolean);
 }
 
 function row(t, task, view, last) {
   const { width, hue, all } = view, id = `queue-row-${task.id}`, agent = task.state === "ready" ? null : agentFor(task, all);
   const beside = width >= BESIDE;
-  const track = width >= TRACK ? stepLine(t, trackOf(task.state), { hue: task.state === "ready" ? t.muted : hue, waiting: agent?.status === "blocked", wide: width >= LONG ? 200 : 120 }) : null;
+  const track = width >= TRACK ? stepLine(t, trackOf(task.state), { hue: task.state === "ready" ? t.muted : hue, waiting: agent?.status === "blocked", wide: width >= LONG ? 200 : 120, says: STATE_LABEL[task.state] }) : null;
   const actions = h_flex().flex_none().gap(12).items_center().flex_wrap().when(beside, (el) => el.w(width >= LONG ? 256 : 232)).children(ways(t, task, agent, id, view));
   const name = h_flex().flex_1().min_w(0).gap(16).items_center().when(!beside, (el) => el.w_full())
-    .child(div().w(ID_W).flex_none().truncate().font_family(view.mono).text_color(t.dim).child(task.id))
+    .child(div().w(view.idWidth).flex_none().truncate().font_family(view.mono).text_color(t.dim).child(task.id))
     .child(div().flex_1().min_w(0).truncate().font_medium().child(task.title));
-  return div().id(id).flex().flex_none().min_h(52).py(8).gap(beside ? 24 : 8).when(!last, (el) => el.border_b(1).border_color(t.border)).tooltip(task.title)
+  return div().id(id).flex().flex_none().min_h(52).py(8).gap(beside ? 24 : 8).when(!last, (el) => el.border_b(1).border_color(t.border)).tooltip(`${task.id} ${task.title}`)
     .when(beside, (el) => el.items_center()).when(!beside, (el) => el.flex_col().justify_center())
-    .child(name).children(track ? [div().flex_none().child(track)] : []).child(beside || width < 360 ? actions : h_flex().gap(16).child(div().w(ID_W).flex_none()).child(actions.flex_1().min_w(0))); // under the title
+    .child(name).children(track ? [div().flex_none().child(track)] : []).child(beside || width < 360 ? actions : h_flex().gap(16).child(div().w(view.idWidth).flex_none()).child(actions.flex_1().min_w(0))); // under the title
 }
 
 // The pane under a theme with the look's colors.
 //   tasks, only, all: the tasks, the state shown alone or null, the agents. width: at zoom 1.
 //   where: the line under the headline. notes: [{ id, text, error }] above the rows. foot: a line under them, or null.
 //   offers(task): a ready task's buttons. The rest: what a click does, and the words behind a link.
-export function queueLook(t, view) {
+export function queueLook(t, held) {
+  // The ids' column fits the longest one shown, within reason (13 px mono is about 8 px a letter).
+  const view = { ...held, idWidth: Math.min(160, Math.max(72, ...held.tasks.map((task) => task.id.length * 8 + 4))) };
   const { tasks, only, where, notes, foot, width } = view, wide = width >= TRACK;
   const pad = wide ? 32 : 16, shown = ordered(tasks, only);
   const size = wide ? HEADLINE.size : TEXT.display, line = wide ? HEADLINE.line : 40;

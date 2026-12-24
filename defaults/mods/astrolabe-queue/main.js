@@ -219,7 +219,7 @@ export default class Queue extends View {
         .child(queueLook(t, {
           tasks: this.tasks, only: this.only, onFilter: (state, cx) => { this.only = state; cx.notify(); }, all: agents(), foot: skipped,
           width: (this.width ?? 720) / (settings().zoom || 1), mono: settings().font_family ?? "monospace", hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0],
-          where: [this.project, this.config?.tracker].filter(Boolean).join(", from "),
+          where: `${this.project ?? "This project"}${this.config?.tracker ? `, from ${this.config.tracker}` : ""}`,
           notes: [this.status && { id: "queue-status", text: this.status.text, error: this.status.level === "error" }, this.error && { id: "queue-stale", text: this.error, error: true }].filter(Boolean),
           offers: (task) => this.offers(t, task, ["claude", "codex", "pi"]), prLabel: prWords, agentTip: agentWords, onPr: (task) => this.openPr(task), onAgent: (agent) => this.openAgent(agent),
         }));
