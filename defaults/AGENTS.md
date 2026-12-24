@@ -1815,6 +1815,15 @@ All of it is in `herdr.d.ts`. In short:
   Check `window().active` if a mod's notification should only show while the person is away.
   On macOS, run Herdr from an app bundle and use Send a test notification in Settings > Alerts
   (`app.test_notification`) to request permission the first time.
+<!-- FORK(app-notify): the shell's way in; see docs/fork/CHANGES.md. -->
+- System notifications from a shell: `herdr-app do app.notify --title <t> --body <b> [--tag <id>] [--terminal <id>]`
+  posts one as Herdr (`app.notify {title, body, tag?, terminal?}`). A later one with the same `tag` (1 to 64 letters,
+  digits, `-` or `_`) replaces it, and `app.withdraw_notification {tag}` takes it down. A click shows `terminal`'s tab
+  (an id from `herdr-app ls`), or just brings Herdr forward; after Herdr restarts, older ones only bring it forward.
+  The reply is `{"ok":true}` once it is handed to the system. On macOS an error that starts with `notifications_denied`,
+  `notifications_not_asked` (run `app.test_notification` with the person there), `notifications_unavailable` (no app
+  bundle) or `notifications_unknown` means nothing was posted: use another way. Linux and Windows have no permission
+  to check, so `ok` there does not prove it was shown. In a mod, use `systemNotify`.
 - `notify({ ..., action: { name, args } })` runs the command when clicked. System
   notification actions for `notify()` are available in the session that posted them.
 - This copy: `props()`, `shared(key)` / `setShared(key, value)` (every mod

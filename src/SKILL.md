@@ -182,6 +182,9 @@ those files or the generated guide. The app rewrites them on start.
 - Settings > Alerts chooses In-app or System delivery for app and agent
   notifications (`notifications` in settings.json). Use
   `herdr-app do app.test_notification` to send a test system notification.
+- `herdr-app do app.notify --title <t> --body <b> [--tag <id>] [--terminal <id>]`
+  posts a system notification as Herdr; a click shows that terminal. An error that
+  starts with `notifications_` means nothing was posted. `app.withdraw_notification --tag <id>` removes it. <!-- FORK(app-notify) -->
 - `terminal_line_height` (default 1, 0.8..2) adjusts terminal rows;
   `terminal_cell_width` (default 1, 0.8..2) adjusts terminal columns;
   `terminal_scroll_speed` (default 1, 0.1..5) adjusts wheel and trackpad

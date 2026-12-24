@@ -802,6 +802,25 @@ Send a test system notification now (macOS asks for permission the first time).
 
 No arguments.
 
+## `app.notify`
+
+Post a system notification as Herdr. A later one with the same tag (1 to 64 letters, digits, - or _) replaces it. A click shows `terminal` (an id from `herdr-app ls`), or just brings Herdr forward. Nothing is posted when macOS would not show it: the error starts with notifications_denied, notifications_not_asked, notifications_unavailable or notifications_unknown.
+
+| Argument | Required |
+|---|---|
+| `title` | yes |
+| `body` | yes |
+| `tag` | no |
+| `terminal` | no |
+
+## `app.withdraw_notification`
+
+Take down the system notification app.notify posted with this tag.
+
+| Argument | Required |
+|---|---|
+| `tag` | yes |
+
 ## `app.update_core`
 
 Update herdr-core to its latest release of this generation; terminals keep running.

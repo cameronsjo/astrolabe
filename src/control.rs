@@ -188,7 +188,8 @@ pub fn client(args: &[String]) -> i32 {
             Err(e) => return fail(e),
         },
         [verb, command, rest @ ..] if verb == "do" => match parse_args(rest) {
-            Ok(a) => {
+            Ok(mut a) => {
+                crate::fork::app_notify::as_typed(command, rest, &mut a); // FORK(app-notify): "1.10" stays text
                 let mut cmd = json!({ "do": command, "args": a });
                 if let Some(info) = caller_info() { // FORK(caller)
                     cmd["caller"] = info;
