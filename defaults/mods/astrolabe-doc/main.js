@@ -13,18 +13,22 @@ import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec
 import {
   outline, sameHeading, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalsOf, withJournal, forReading,
-  mermaidBlocks, withDiagrams, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, widthLayout, splitFits, clean,
+  mermaidBlocks, withDiagrams, diagramSwaps, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, widthLayout, splitFits, clean,
 } from "./doc.js";
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { LEVELS, SAYS, fold, foldTarget, readingTime, samePlace, withoutFolds } from "./fold.js";
 import { toHtml } from "./html.js";
 import { BODY, LOOK_KEY, OPTIONS, STEP_KEY, STYLES, answered, columnWidth, lookOf, codeColors, sizeCommand, stepSize, styleOf, textBox, textParts, tint, toggleKind, wordColors } from "./look.js";
 import { STOCK_PHRASES } from "./phrases.js";
+import { PICKS_ARGV, parsePicks, picksCover, picksInput } from "./picks.js";
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
+import { Marks } from "./marks.js";
 import { Review } from "./review.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
 const LIMIT = 400000;
+const PICKS_TIMEOUT = 180000, PICKED_DOCS = 20;
+const picked = new Map(); // Claude's picks by doc, for every Doc pane until the app restarts
 const PINCH = 0.25; // the change in scale that moves one zoom level
 // Formatted copy passes the HTML as one argument, in bytes; macOS allows about 1 MB for all of them.
 const COPY_LIMIT = 500000;
@@ -83,6 +87,8 @@ export default class Doc extends View {
     // The zoom level Read draws at (fold.js), the blocks opened in it, and the last `fold` (null at Full). A new pane
     // starts at Full; the level holds for every doc this pane shows.
     this.level = 1; this.opened = new Set(); this.folded = null; this.levelOpen = false;
+    this.claude = false; this.choosing = new Map(); // a fold keeps Claude's picks; the docs Claude is reading, and whether to show its picks when it is done
+    this.using = null; // the picks in the text drawn now
     this.pinched = 0; // how far the fingers have moved since the last level a pinch changed
     this.handle = cx.focus_handle?.() ?? null; // Read's own: a level's click leaves the keys on the text
     this.top = null; // where Read is scrolled, as the view reports it
@@ -95,6 +101,7 @@ export default class Doc extends View {
     // answer to this one tab. Items live on this computer.
     const item = p.review_dir === undefined || this.on || isEpub(start) || isPdf(start) || !ABSOLUTE.test(start) ? null : reviewItemOf(p);
     this.review = item ? new Review(this, item, start) : null;
+    this.marks = null; // what changed since the doc was last read (marks.js)
     if (this.review) this.untrusted = true;
     if (start && ABSOLUTE.test(start)) this.open(start, cx);
     else if (file) this.error = `Give an absolute path, not "${file}"`;
@@ -110,6 +117,7 @@ export default class Doc extends View {
       this.pollTicks = (this.pollTicks + 1) % 6;
       if (this.file && !isEpub(this.file) && !isPdf(this.file) && (this.on || !this.watching || this.pollTicks === 0)) this.load(cx);
       this.findJournal(cx);
+      this.marks?.again(cx);
     });
   }
 
@@ -143,6 +151,7 @@ export default class Doc extends View {
     this.pdfMode = isPdf(file); this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfExtracting = false; this.pdfNote = null;
     this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];
     this.watch?.cancel?.(); this.watch = null; this.watching = false;
+    this.marks = checking() || isEpub(file) || isPdf(file) || this.review?.holds(file) ? null : this.newMarks(file);
     this.load(cx);
     if (checking()) return;
     if (this.review?.holds(file)) { this.root = null; this.vault = null; cx.notify(); return; } // a session's copy: in no vault, nothing links to it, and its text holds still
@@ -530,7 +539,7 @@ export default class Doc extends View {
   // A plan opens at Full, and so does a doc that becomes one: it can be approved from here.
   planAtFull(text) {
     const plan = (doc) => doc !== null && isPlan(this.file ?? "", doc);
-    if (plan(text) && !plan(this.text)) this.level = 1;
+    if (plan(text) && !plan(this.text)) { this.level = 1; this.pinched = 0; }
   }
 
   // What Read draws. A highlight stays on its words when the change is all after them, or all before
@@ -562,27 +571,84 @@ export default class Doc extends View {
     }
     // A review item has no vault to link into, and a link by name hides part of what it says.
     const item = Boolean(this.review?.holds(this.file));
-    const read = item && this.mode === "Source" ? { props: [], text: sourceText(text) } : forReading(item ? wholeText(text) : withWikilinks(text));
-    this.props = read.props;
-    const key = this.diagramKey();
-    // An untrusted file: a word joiner between every `!` and `[`, so no image is drawn, and its
-    // diagrams stay code (a drawn diagram is an image made from the file's text).
-    const whole = this.untrusted ? read.text.replace(/!(?=\[)/g, "!\u2060") : withDiagrams(read.text, (source) => this.diagrams.get(key + source));
-    this.folded = this.level > 1 && this.folds() ? fold(whole, this.level, this.opened) : null;
+    const key = this.diagramKey(), read = this.drawnFrom(text, key), whole = read.text;
+    this.props = read.props; this.whole = whole; this.plain = read.plain; this.swaps = read.swaps;
+    this.folded = this.level > 1 && this.folds() ? fold(whole, this.level, this.opened, this.picks()) : null;
+    this.using = this.folded ? this.picks() : null;
+    this.uncovered = Boolean(this.using) && !picksCover(this.using, whole);
     this.draws(this.folded?.text ?? whole);
     if (!item || this.mode !== "Source") this.heads = outline(this.view); // Source keeps Read's outline
-    if (cx && !this.untrusted && this.mode !== "Edit" && this.wantedDiagram(read.text, key) != null) this.drawDiagrams(cx);
+    if (cx && !this.untrusted && this.mode !== "Edit" && this.wantedDiagram(read.source, key) != null) this.drawDiagrams(cx);
+    if (cx) this.marks?.drew(cx);
   }
+
+  // A markdown text as Read draws it whole: { text, props, source, plain, swaps }. `props` is its
+  // front matter, `source` the text its diagrams are found in, `plain` the text before they are put
+  // in, and `swaps` what putting them in changed.
+  drawnFrom(text, key = this.diagramKey()) {
+    const item = Boolean(this.review?.holds(this.file));
+    const read = item && this.mode === "Source" ? { props: [], text: sourceText(text) } : forReading(item ? wholeText(text) : withWikilinks(text));
+    // An untrusted file: a word joiner between every `!` and `[`, so no image is drawn, and its
+    // diagrams stay code (a drawn diagram is an image made from the file's text).
+    const drawn = (source) => this.diagrams.get(key + source);
+    const plain = this.untrusted ? read.text.replace(/!(?=\[)/g, "!\u2060") : read.text;
+    return { text: this.untrusted ? plain : withDiagrams(plain, drawn), props: read.props, source: read.text, plain, swaps: this.untrusted ? [] : diagramSwaps(plain, drawn) };
+  }
+
+  newMarks(file) { return new Marks(this, file); }
+  // Whether a list of changes is drawn in place of the doc.
+  listsChanges() { return this.review?.holds(this.file) ? Boolean(this.review.showing && this.review.diff?.changes) : Boolean(this.marks?.listing()); }
+  // Back to the doc from the list of changes.
+  hideChanges() { if (this.review?.holds(this.file)) this.review.showing = false; else if (this.marks) this.marks.showing = false; }
 
   // Whether the zoom levels apply: a markdown file in Read. A review item is answered as raised, so
   // it is always drawn whole, and Split shows what is being typed.
   folds() { return this.mode === "Read" && Boolean(this.file) && !isEpub(this.file) && !isPdf(this.file) && !this.review?.holds(this.file); }
+
+  docKey() { return JSON.stringify([this.on ?? null, this.file]); }
+  picks() { return this.claude ? picked.get(this.docKey()) ?? null : null; }
+
+  // First sentences or Claude's. Claude reads the doc only when asked here, and once: its picks are
+  // kept until `again`. The doc can change meanwhile; a paragraph it no longer has is just not found.
+  choose(claude, cx, again = false) {
+    const key = this.docKey(), doc = this.whole;
+    const show = (cx) => { this.preview(this.previewed, cx); cx.notify(); };
+    if (this.choosing.has(key)) this.choosing.set(key, claude); // the last press wins when the answer lands
+    if (!claude || (picked.has(key) && !again)) {
+      this.claude = claude;
+      if (this.picks() !== this.using) show(cx);
+      return;
+    }
+    if (this.choosing.has(key)) return;
+    const input = picksInput(doc);
+    if (!input) { this.status = { level: "info", text: "This doc is too long for Claude's picks, or has nothing to choose from." }; cx.notify(); return; }
+    this.choosing.set(key, true); this.status = null; cx.notify();
+    cx.spawn(async (cx) => {
+      let failed = null;
+      try {
+        const r = await exec(PICKS_ARGV[0], PICKS_ARGV.slice(1), { cwd: home(), stdin: input, timeout: PICKS_TIMEOUT });
+        const picks = r.code === 0 ? parsePicks(r.stdout, doc) : null;
+        if (picks?.size) {
+          picked.delete(key); picked.set(key, picks);
+          if (picked.size > PICKED_DOCS) picked.delete(picked.keys().next().value);
+        } else failed = picks ? "its answer named no sentences" : clean(r.stderr || r.stdout || `exit ${r.code}`).slice(0, 160);
+      } catch (e) { failed = clean(String(e?.message ?? e)).slice(0, 160); }
+      const wanted = this.choosing.get(key);
+      this.choosing.delete(key);
+      if (this.docKey() === key) {
+        if (failed) this.status = { level: "error", text: `Claude didn't pick: ${failed}` };
+        else if (wanted) { this.claude = true; if (this.previewed != null) show(cx); }
+      }
+      cx.notify();
+    });
+  }
 
   // Zooms Read to `level`, keeping the paragraph at the top of the view in place.
   zoom(level, cx) {
     if (!LEVELS[level - 1] || level === this.level || !this.folds() || this.previewed == null) return;
     const before = this.folded, top = this.top;
     this.level = level; this.opened = new Set(); this.selection = null;
+    this.hideChanges();
     this.preview(this.previewed, cx);
     if (top && !top.at_top) this.jumpTo(samePlace(before, this.folded, top.offset), "top", cx);
     cx.notify();
@@ -777,7 +843,7 @@ export default class Doc extends View {
     if (!this.modes().includes(mode)) return;
     if (mode === this.mode || (mode === "Split" && !this.splitRoom)) return;
     this.selection = null; this.jump = null;
-    if (this.review?.holds(this.file)) this.review.showing = false;
+    this.hideChanges();
     if (this.dirty) { this.save(cx); this.preview(this.editor.value(), cx); }
     this.mode = mode;
     if (mode !== "Read" && !this.readOnly() && !this.editor && this.text !== null) this.editor = this.makeEditor();
@@ -798,11 +864,11 @@ export default class Doc extends View {
       await prior;
       let ok = true;
       if (this.editor && file === this.file && this.dirty) {
-        const next = this.editor.value();
+        const next = this.editor.value(), was = this.saved;
         try {
-          await writeTextFile(file, next, this.saved);
+          await writeTextFile(file, next, was);
           // The pane may show another file by now (a journal followed to a new path): leave its state alone.
-          if (file === this.file) { this.saved = next; this.dirty = this.editor?.value() !== next; this.adopt(next, cx); this.status = null; this.readStatus = null; this.coveredStatus = null; }
+          if (file === this.file) { this.marks?.saved(was, next); this.saved = next; this.dirty = this.editor?.value() !== next; this.adopt(next, cx); this.status = null; this.readStatus = null; this.coveredStatus = null; }
         } catch (e) {
           ok = false;
           if (file === this.file) this.status = { level: "error", text: `Not saved: the file changed on disk. Your edit is still here. (${e})` };
@@ -950,6 +1016,7 @@ export default class Doc extends View {
       if (this.journal === paths[1] && path === paths[0] && this.file === this.journal && this.dirty && text === this.saved) {
         const old = this.journal;
         this.file = path; this.journal = path; this.reads++;
+        this.marks?.moved(path, cx);
         this.tabs = this.tabs.filter((f) => f !== path).map((f) => (f === old ? path : f));
         this.active = this.tabs.indexOf(path);
         this.watch?.cancel?.(); this.watch = null; this.watching = false;
@@ -1101,8 +1168,7 @@ export default class Doc extends View {
 
   // Whether this draw has the text in it: not Edit, the list of docs, or a review's Changes.
   drawsText() {
-    return Boolean(this.file) && !this.picking && this.text !== null && this.shownMode() !== "Edit"
-      && !(this.review?.holds(this.file) && this.review.showing && this.review.diff?.changes);
+    return Boolean(this.file) && !this.picking && this.text !== null && this.shownMode() !== "Edit" && !this.listsChanges();
   }
 
   // Scrolls the drawn text to `offset` in it, once: the reader can scroll away again.
@@ -1121,7 +1187,7 @@ export default class Doc extends View {
       const typed = sameHeading(this.heads, i, outline(this.editor.value()));
       if (typed) this.editorTo(typed.offset, cx);
     }
-    if (this.review?.holds(this.file)) this.review.showing = false; // the Changes view has no headings
+    this.hideChanges(); // the Changes view has no headings
     let to = this.heads[i].offset;
     if (mode === "Source") { // drawn as one code block: its first line is the fence
       const from = this.view.indexOf("\n") + 1;
@@ -1171,7 +1237,10 @@ export default class Doc extends View {
   async close() {
     this.review?.keep();
     this.watch?.cancel?.();
-    if (this.dirty && this.editor && !this.on && !this.truncated && !this.saving) await writeTextFile(this.file, this.editor.value(), this.saved).catch(() => {});
+    if (this.dirty && this.editor && !this.on && !this.truncated && !this.saving) {
+      const was = this.saved, next = this.editor.value();
+      try { await writeTextFile(this.file, next, was); await this.marks?.close(was, next); } catch { /* left alone */ }
+    }
   }
 
   // ---- drawing ----
@@ -1353,7 +1422,7 @@ export default class Doc extends View {
   // Read's text is on screen: the Aa menu has something to change.
   readable() {
     const mode = this.shownMode();
-    return mode === "Split" || (mode === "Read" && !(this.review?.holds(this.file) && this.review.showing && this.review.diff?.changes));
+    return mode === "Split" || (mode === "Read" && !this.listsChanges());
   }
 
   // The Aa menu in the pane's row; narrow has its rows under ⋯.
@@ -1386,14 +1455,24 @@ export default class Doc extends View {
   levelTip(i) { return `${SAYS[i][0].toUpperCase()}${SAYS[i].slice(1)} (key ${i + 1})`; }
 
   levelItems(t, close) {
-    return LEVELS.map((name, i) => this.checkItem(t, `doc-level-item-${name}`, `${name}: ${SAYS[i]}`, this.level === i + 1, (cx) => { close(); this.zoom(i + 1, cx); this.handle?.focus(); }));
+    return LEVELS.map((name, i) => this.checkItem(t, `doc-level-item-${name}`, `${name}: ${SAYS[i]}`, this.level === i + 1, (cx) => { close(); if (this.level === i + 1) return; this.zoom(i + 1, cx); this.handle?.focus(); }));
   }
 
   // Under folded text: what is shown of the doc, so a short page is never taken for the whole one.
   foldLine(t) {
     const { shown, total, level } = this.folded;
-    return div().id("doc-fold").flex_none().truncate().text_size(TEXT.meta).text_color(t.dim)
-      .child(`${LEVELS[level - 1]}: ${SAYS[level - 1]} · ${shown} of ${total} words · ${readingTime(shown)}`);
+    const picks = this.using, key = this.docKey();
+    const source = (id, name, on, tip, act) => {
+      const chip = div().id(id).flex_none().px(8).py(2).rounded(RADIUS.control).tooltip(tip).on_click((_e, cx) => act(cx));
+      return (on ? chip.bg(t.selected).text_color(t.foreground) : chip.cursor_pointer().text_color(t.muted).hover(liftText(t)).active(sink)).child(name);
+    };
+    return h_flex().id("doc-fold").flex_none().flex_wrap().gap(4).items_center().text_size(TEXT.meta).text_color(t.dim)
+      .child(div().min_w(0).truncate().child(`${LEVELS[level - 1]}: ${SAYS[level - 1]} · ${shown} of ${total} words · ${readingTime(shown)}`))
+      .child(div().flex_1())
+      .when(Boolean(picks) && !this.choosing.has(key) && this.uncovered, (el) => el.child(source("doc-picks-again", "Pick again", false, "The doc changed since Claude read it", (cx) => this.choose(true, cx, true))))
+      .child(source("doc-picks-first", "First ones", !picks, "Keep how each paragraph starts", (cx) => this.choose(false, cx)))
+      .child(this.choosing.has(key) ? div().id("doc-picks-wait").flex_none().px(8).py(2).child("Claude is reading…")
+        : source("doc-picks-claude", "Claude's picks", Boolean(picks), "Sends this doc to Claude, which picks the sentences", (cx) => this.choose(true, cx)));
   }
 
   // A tab's right-click menu.
@@ -1618,7 +1697,7 @@ export default class Doc extends View {
   // followed (the text was being replaced), so it ends then. A review holds its words itself.
   selected(s, cx) {
     const held = this.review?.holds(this.file);
-    if (s?.text && this.folded) { const text = withoutFolds(s.text).trim(); s = text ? { ...s, text } : null; } // a cut's link is not the doc's
+    if (s?.text && this.folded) { const text = withoutFolds(s.text).replaceAll("\u2060", "").trim(); s = text ? { ...s, text } : null; } // a cut's link is not the doc's
     if (s?.text) this.selection = s; else if (held || !this.selection?.range) this.selection = null;
     if (held) this.review.selected(s);
     cx.notify();
@@ -1652,7 +1731,7 @@ export default class Doc extends View {
     if (this.untrusted) view = view.raw_html(false);
     if (isEpub(this.file) || isPdf(this.file)) view = view.raw_html(false);
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
-    if (this.review?.holds(this.file)) view = this.review.mark(view, t);
+    if (this.review?.holds(this.file)) view = this.review.mark(view, t); else if (this.marks) view = this.marks.mark(view, t);
     if (this.jump) view = view.scroll_to_offset(this.jump.offset, this.jump.align, this.jump.request);
     const props = this.props ?? [];
     const column = v_flex().id("doc-read").flex_1().min_w(0).min_h(0).gap(12)
@@ -1745,7 +1824,7 @@ export default class Doc extends View {
     if (this.text === null) return root.child(this.error ? failed() : quiet(div, t, { id: "doc-loading", title: "Loading…" }));
     const mode = this.shownMode();
     const editing = mode !== "Read" && this.editor;
-    const changes = this.review?.holds(this.file) ? this.review.changes(t) : null;
+    const changes = (this.review?.holds(this.file) ? this.review : this.marks)?.changes(t);
     const body = mode === "Edit" && editing
       ? div().id("doc-edit").flex_1().min_w(0).min_h(0).child(this.source())
       : mode === "Split" && editing
@@ -1754,7 +1833,7 @@ export default class Doc extends View {
           // A row centers its children: without its own full height the drawing side is 0 px tall.
           .child(this.reader(t).h_full())
         : changes ? this.capped(changes) : this.reader(t);
-    const strip = this.review?.holds(this.file) ? this.review.strip(t) : null;
+    const strip = (this.review?.holds(this.file) ? this.review : this.marks)?.strip(t);
     return root
       .when(Boolean(strip), (el) => el.child(strip))
       .when(Boolean(this.status), (el) => el.child(div().id("doc-status").flex_none().px(16).py(6).text_size(TEXT.meta)

@@ -358,15 +358,30 @@ export function mermaidBlocks(markdown) {
   return found;
 }
 // `drawn(source)` gives `{url}` (draw it), `{error}` (keep the text, say why) or nothing (keep).
-export function withDiagrams(markdown, drawn) {
-  const lines = markdown.split("\n"), swaps = [];
+function swapsIn(lines, drawn) {
+  const swaps = [];
   fences(lines, (start, end, source) => {
     const d = source.trim() ? drawn(source) : null;
     if (d?.url) swaps.push([start, end, [`![${DIAGRAM_ALT}](${d.url})`]]);
     else if (d?.error) swaps.push([start, end, [...lines.slice(start, end + 1), "", `*⚠ Diagram didn't draw: ${mdText(d.error)}. Showing the text.*`]]);
   });
-  for (const [start, end, put] of swaps.reverse()) lines.splice(start, end - start + 1, ...put);
+  return swaps;
+}
+export function withDiagrams(markdown, drawn) {
+  const lines = markdown.split("\n");
+  for (const [start, end, put] of swapsIn(lines, drawn).reverse()) lines.splice(start, end - start + 1, ...put);
   return lines.join("\n");
+}
+// The blocks withDiagrams changes, as { from, to, by, image }: offsets into `markdown`, how much
+// longer the text gets there, and whether a drawing took the block's place.
+export function diagramSwaps(markdown, drawn) {
+  const lines = markdown.split("\n"), starts = [];
+  let at = 0;
+  for (const line of lines) { starts.push(at); at += line.length + 1; }
+  return swapsIn(lines, drawn).map(([start, end, put]) => {
+    const from = starts[start], to = starts[end] + lines[end].length;
+    return { from, to, by: put.join("\n").length - (to - from), image: put.length === 1 };
+  });
 }
 // The drawn images back to their mermaid blocks: what Copy as markdown gives for a highlighted part.
 export function withoutDiagrams(markdown, sourceOf) {
