@@ -148,7 +148,7 @@ export function namedSteps(t, steps, room, { hue = null, waiting = false } = {})
     : s.state === "done" ? div().size(8).flex_none().rounded(RADIUS.pill).bg(color)
       : div().size(8).flex_none().rounded(RADIUS.pill).border(1.5).border_color(t.dim + "80");
   const done = steps.filter((s) => s.state === "done").length;
-  return div().flex().min_w(0).tooltip(`${done} of ${steps.length} steps done`).children(shown.map((s, i) => div()
+  return div().flex().min_w(0).tooltip([`${done} of ${steps.length} steps done`, now && `${now.state === "now" ? "On" : "Next"}: ${now.name}`].filter(Boolean).join(" · ")).children(shown.map((s, i) => div()
     .flex().flex_col().flex_1().min_w(0).max_w(96)
     .child(div().flex().items_center().w_full().h(14)
       .child(i > 0 ? half(reached(s)) : div().flex_1())

@@ -2393,7 +2393,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     // FORK(astrolabe-cost): only context.js reads terminals() and opens the Cost pane.
     // FORK(astrolabe-trouble): only trouble.js reads agents() for a stall and shared state for a crash.
     // FORK(astrolabe-head): fork.js reads terminals() and spaces() for an agent pane's session name.
-    const herdrOk = (n: string) => HERDR.includes(n) || ((f === "context.js" || f === "fork.js") && n === "terminals") || (f === "fork.js" && (n === "spaces" || n === "shared")) || (f === "tokens.js" && n === "shared") || (f === "trouble.js" && (n === "agents" || n === "shared"));
+    const herdrOk = (n: string) => HERDR.includes(n) || ((f === "context.js" || f === "fork.js") && n === "terminals") || (f === "fork.js" && (n === "spaces" || n === "shared" || n === "settings")) || (f === "tokens.js" && n === "shared") || (f === "trouble.js" && (n === "agents" || n === "shared"));
     for (const n of herdr) expect(`${f}: herdr.${n}`).toBe(`${f}: herdr.${herdrOk(n) ? n : "<not allowed>"}`);
     // CAM-2531: herdr-native gives only nativeView, and only the address slot: the bar never places
     // a page (or an approval card), it only says where the window paints the address.
@@ -4908,7 +4908,7 @@ test("astrolabe-status formats Space network posture pills accurately", async ()
 });
 
 // FORK(astrolabe-net): the pane header's network pill (CAM-2607, CAM-2397).
-async function loadSheetPaneFork(shown: unknown, host: { terminals?: () => unknown[]; spaces?: () => unknown[]; browsers?: () => unknown[]; run?: (...a: unknown[]) => unknown } = {}) {
+async function loadSheetPaneFork(shown: unknown, host: { terminals?: () => unknown[]; spaces?: () => unknown[]; browsers?: () => unknown[]; run?: (...a: unknown[]) => unknown; zoom?: () => number } = {}) {
   const source = inlineTokens(await readFile(new URL("../defaults/mods/sheet-pane/fork.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
   // A stand-in element that records each call, so the test reads what the pill would draw.
@@ -4922,9 +4922,9 @@ async function loadSheetPaneFork(shown: unknown, host: { terminals?: () => unkno
     });
     return proxy;
   };
-  return new Function("div", "svg", "h_flex", "props", "run", "openOverlay", "layout", "terminals", "spaces", "browsers", "BrowserBar", "shared",
-    `${source}; return { netLabel, showsNet, netPill, stillMarks, workingMark, sessionName, hoverButtons, takeOver, lookDraws, headMark, headSteps, flipButton };`)(el, el, el, () => null, host.run ?? (() => {}), () => {}, () => shown,
-    host.terminals ?? (() => []), host.spaces ?? (() => []), host.browsers ?? (() => []), class {}, host.shared ?? (() => null));
+  return new Function("div", "svg", "h_flex", "props", "run", "openOverlay", "layout", "terminals", "spaces", "browsers", "BrowserBar", "shared", "settings",
+    `${source}; return { netLabel, showsNet, netPill, stillMarks, workingMark, sessionName, hoverButtons, takeOver, lookDraws, headMark, headSteps, headSized, flipButton };`)(el, el, el, () => null, host.run ?? (() => {}), () => {}, () => shown,
+    host.terminals ?? (() => []), host.spaces ?? (() => []), host.browsers ?? (() => []), class {}, host.shared ?? (() => null), () => ({ zoom: host.zoom?.() ?? 1 }));
 }
 
 test("sheet-pane: an agent pane on the astrolabe layout gets a network pill that never reads unknown as Off", async () => {
@@ -6021,7 +6021,8 @@ test("sheet-pane: the look's header fills Needs you, words the Chat link and col
   const theme = JSON.parse(await readFile(new URL("../defaults/themes/astrolabe-dark.json", import.meta.url), "utf8")).colors;
   const plain = JSON.parse(await readFile(new URL("../defaults/themes/artificer-dark.json", import.meta.url), "utf8")).colors;
   const steps = { t1: [{ name: "Find", state: "done" }, { name: "Fix it", state: "now" }] };
-  const { headMark, headSteps, lookDraws, flipButton } = await loadSheetPaneFork({ terminal_menu: "astrolabe-menu" }, { spaces: () => [{ id: "s1", tabs: [{ id: "c1" }] }], shared: (k: string) => (k === "astrolabe.steps" ? steps : null) });
+  let zoom = 1;
+  const { headMark, headSteps, headSized, lookDraws, flipButton } = await loadSheetPaneFork({ terminal_menu: "astrolabe-menu" }, { zoom: () => zoom, spaces: () => [{ id: "s1", tabs: [{ id: "c1" }] }], shared: (k: string) => (k === "astrolabe.steps" ? steps : null) });
   const pane = (status: string, extra = {}) => ({ pane: "p1", terminal: "t1", tab: "c1", status, ...extra });
   const [needs] = headMark(theme, pane("blocked"));
   expect(needs.calls).toContainEqual(["bg", theme.needs_fill]);
@@ -6033,7 +6034,14 @@ test("sheet-pane: the look's header fills Needs you, words the Chat link and col
   // FORK(astrolabe-steps): the agent's step line, only with the look and only for a terminal with steps.
   expect(headSteps(theme, pane("working"))[0].calls).toContainEqual(["tooltip", "1 of 2 steps done · On: Fix it"]);
   // Named under their marks once the header has room for two or more.
-  expect(headSteps(theme, pane("working"), 460)[0].calls).toContainEqual(["tooltip", "1 of 2 steps done"]);
+  expect(headSteps(theme, pane("working"), 460)[0].calls).toContainEqual(["w", 176]);
+  zoom = 1.5; // the width is in window px
+  expect(headSteps(theme, pane("working"), 460)[0].calls).not.toContainEqual(["w", 176]);
+  zoom = 1;
+  let redraws = 0;
+  const view: { headWidth?: number } = {};
+  for (const width of [400, 440, 460, 470, 700]) headSized(view, width, { notify: () => redraws++ });
+  expect([view.headWidth, redraws]).toEqual([700, 3]); // room for one, for two, then for five
   expect(headSteps(theme, pane("working"), 400)[0].calls).toContainEqual(["tooltip", "1 of 2 steps done · On: Fix it"]);
   for (const [t, p] of [[plain, pane("working")], [theme, pane("working", { terminal: "t2" })], [theme, pane("working", { terminal: null })], [theme, pane("working", { program_background: "#000000" })]] as const) {
     expect(headSteps(t, p)).toEqual([]);

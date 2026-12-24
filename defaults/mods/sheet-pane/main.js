@@ -2,7 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home } from "herdr";
 // FORK(browser, move, astrolabe-net, astrolabe-steps, astrolabe-still, astrolabe-head, astrolabe-session): the browser bar, the move button, the network pill, the step line, the working mark, the session name, no hover buttons on the astrolabe layout, and the session flip button (next line; fork.js); above, not on the line, so upstream tests that strip import lines still match.
-import { browserBar, browserHead, moveButton, netPill, workingMark, sessionName, hoverButtons, flipButton, lookDraws, headMark, headSteps, stepsRoom } from "./fork.js";
+import { browserBar, browserHead, moveButton, netPill, workingMark, sessionName, hoverButtons, flipButton, lookDraws, headMark, headSteps, headSized } from "./fork.js";
 // FORK(astrolabe-cost): the context chip past 80% (next line; context.js).
 import { contextBadge } from "./context.js";
 // FORK(astrolabe-trouble): a crashed or stalled agent's header (next line; trouble.js).
@@ -80,7 +80,7 @@ export default class Pane extends View {
       .when(!background, el => el.bg(t.background))
       .text_size(12.5)
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
-      .when(lookDraws(base, p), el => el.on_size_change(({ width }, cx) => { if (stepsRoom(width) !== stepsRoom(this.headWidth)) { this.headWidth = width; cx.notify(); } })) // FORK(astrolabe-steps)
+      .when(lookDraws(base, p), el => el.on_size_change(({ width }, cx) => headSized(this, width, cx))) // FORK(astrolabe-steps)
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background ? 1 : 0.6).child(pic)))
       .child(div().flex_none().truncate().max_w(260).font_medium().text_color(p.focused ? t.foreground : t.muted).child(name))

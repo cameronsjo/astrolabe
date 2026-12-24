@@ -11,13 +11,14 @@
 //   hoverButtons()             FORK(astrolabe-head): false on the astrolabe layout (no hover buttons there)
 //   lookDraws(t, p)            FORK(astrolabe-parts): the theme names the look's colors, so headMark draws the status
 //   headMark(t, p)             FORK(astrolabe-parts): that status, from the shared parts (a list of zero or one)
-//   headSteps(t, p)            FORK(astrolabe-steps): the agent's step line (a list of zero or one)
+//   headSteps(t, p, width)     FORK(astrolabe-steps): the agent's step line (a list of zero or one)
+//   headSized(view, width, cx) FORK(astrolabe-steps): notes the header's width, and redraws when it names more or fewer steps
 //   takeOver(t, p)             FORK(astrolabe-head): a browser pane's Take over (a list of zero or one)
 // Icons stay in mods/pane/, where the bar and the old pane header have always loaded them.
 
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { props, run, openOverlay, layout, terminals, spaces, browsers, shared } from "herdr";
+import { props, run, openOverlay, layout, terminals, spaces, browsers, shared, settings } from "herdr";
 import BrowserBar from "./browser.js";
 import { look, namedSteps, needsPill, spaceHue, statusMark, stepLine } from "./parts.js";
 
@@ -143,12 +144,19 @@ function paneHue(t, p) {
 
 // FORK(astrolabe-steps): the steps the pane's agent planned, which astrolabe-agents reads into
 // shared "astrolabe.steps" (its steps.js). Only on the layout with that sidebar: elsewhere nothing
-// keeps the list fresh. It shares the free room with the folder, three parts to one up to its own
-// width, so neither pushes the other out.
-// `width`: the header's, once measured. With room for two steps or more they are named under their
-// marks; a narrower pane gets the short line and the name of the one it is on.
+// keeps the list fresh. The short line shares the free room with the folder, three parts to one up
+// to its own width, so neither pushes the other out.
+// `width`: the header's in window px, once measured. With room for two steps or more they are named
+// under their marks, ahead of the folder; a narrower pane gets the short line and the name of the
+// one it is on.
 const STEP_ROOM = 76, HEAD_REST = 300, MOST_STEPS = 5;
-export const stepsRoom = (width) => Math.min(MOST_STEPS, Math.max(0, Math.floor(((width ?? 0) - HEAD_REST) / STEP_ROOM)));
+const stepsRoom = (width) => Math.min(MOST_STEPS, Math.max(0, Math.floor(((width ?? 0) / (settings()?.zoom || 1) - HEAD_REST) / STEP_ROOM)));
+
+export function headSized(view, width, cx) {
+  const before = stepsRoom(view.headWidth);
+  view.headWidth = width;
+  if (stepsRoom(width) !== before) cx.notify();
+}
 
 export function headSteps(t, p, width) {
   if (!p?.terminal || !stillMarks() || !lookDraws(t, p)) return [];
