@@ -298,6 +298,8 @@ export default class Tabs extends View {
         .on_size_change((_size, cx) => {
           if (i <= active) { this.scroll.scroll_to_item(active); cx.notify(); }
           this.checkOverflow(shown.length, cx);
+          // The scroll lands at the next prepaint, after this read: read the edges again then.
+          this.wake?.();
         })
         .child(tab)
         .when(c.active && !compact && !skin, el => el.child(foot("left").left(0)))
@@ -337,16 +339,17 @@ export default class Tabs extends View {
           .on_click(toggleSidebar).child(svg("mods/workspace-chrome/sidebar.svg").size(15)))))
       .child(div().relative().flex_initial().min_w(0).h_full()
         .child(h_flex().id("tab-scroll").h_full().items_end().overflow_x_scroll().track_scroll(this.scroll)
-          .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } this.checkOverflow(shown.length, cx); })
+          .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } this.checkOverflow(shown.length, cx); this.wake?.(); })
           .children(shown.map(item)))
         .when(overflow && this.edges.left, el => el.child(fade("left")))
         .when(overflow && this.edges.right, el => el.child(fade("right")))
         .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().top(6).left(0).right(0).h(9))))
       .when(overflow, el => el.child(h_flex().id("all-tabs-slot").h(TAB_HEIGHT).self_end().flex_none().items_center().pl(4)
-        // "13 tabs" on a quiet fill, as the cost chip, so it reads as a control (CAM-2811). The
-        // label is the tabs' size and color and sits on the same center line as theirs.
+        // "13 tabs" on a quiet fill, as the cost chip, so it reads as a control (CAM-2811); under a
+        // theme with the look's colors the chips go unfilled, so it does too. The label is the
+        // tabs' size and color and sits on the same center line as theirs.
         .child(h_flex().id("all-tabs").h(28).px(8).gap(4).flex_none().items_center().rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.muted)
-          .bg(t.hover).hover(s => s.bg(t.selected).text_color(t.foreground)).active(sink)
+          .when(!look(t), el => el.bg(t.hover)).hover(s => s.bg(t.selected).text_color(t.foreground)).active(sink)
           .tooltip("Go to a tab").accessibility_label(`Go to a tab: ${tabCount(shown.length)}`).on_mouse_down("left", stop)
           .on_click(() => openOverlay({ mod: "picker", kind: "popup", at: "top", offset: 40, width: 640, height: 0.8 }))
           .child(div().id("all-tabs-label").child(tabCount(shown.length))).child(svg("mods/workspace-chrome/chevron-down.svg").size(12)))))
