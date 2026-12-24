@@ -236,7 +236,14 @@ test("zoom levels fold Read alone, open a paragraph from its link, and keep the 
   view.top = { offset: view.view.indexOf("Three"), at_top: false, at_end: false };
   view.zoom(1, cx);
   expect([view.view, view.jump.align, view.jump.offset]).toEqual([view.text, "top", view.text.indexOf("Three")]);
-  view.jump = null; view.top = { offset: 0, at_top: true, at_end: false }; view.zoom(4, cx);
+  // A reload with a paragraph more above it holds that place, twice in a row; at the doc's start it doesn't.
+  for (const more of ["New.", "Newer."]) {
+    view.adopt(view.text.replace("Three", `${more}\n\nThree`), cx);
+    expect([view.jump.align, view.jump.offset]).toEqual(["hold", view.view.indexOf("Three")]);
+  }
+  view.jump = null; view.top = { offset: 0, at_top: true, at_end: false }; view.adopt(kept, cx);
+  expect(view.jump).toBeNull();
+  view.zoom(4, cx);
   expect(view.jump).toBeNull();
   // Keys 1 to 4 pick a level; a chord or another key is left for others.
   const press = (key: string, modifiers = {}) => { let took = false; view.key({ key, modifiers }, { ...cx, stop_propagation() { took = true; } }); return [view.level, took]; };
@@ -1288,4 +1295,30 @@ describe("CAM-3428 regressions", () => {
     expect(journalsOf(`${good}\r\n`, "/h")).toEqual([]);
     expect(journalsOf(`${good}\n\n`, "/h")).toEqual([]);
   });
+});
+
+test("the reader's place is found again in a changed text", async () => {
+  const { movedPlace } = await docMod();
+  const doc = "# A\n\nOne.\n\nSame.\n\nTwo.\n\nSame.\n\nThree.\n", at = (t: string, x: string) => t.indexOf(x);
+  const line = (after: string, offset: number) => after.slice(movedPlace(doc, after, offset)).split("\n")[0];
+  expect(line(doc.replace("One.", "New.\n\nOne."), at(doc, "Two."))).toBe("Two."); // text above
+  expect(line(doc.replace("One.", "New.\n\nOne."), at(doc, "One."))).toBe("One."); // right above
+  expect(line(doc.replace("One.\n\n", ""), at(doc, "Two."))).toBe("Two.");
+  expect(movedPlace(doc, doc.replace("Three", "Four"), at(doc, "Two."))).toBe(at(doc, "Two.")); // text below
+  const both = doc.replace("One.", "New.\n\nOne.").replace("Three.", "Three.\n\nMore.");
+  expect(line(both, at(doc, "Two."))).toBe("Two.");
+  expect(movedPlace(doc, both, doc.lastIndexOf("Same."))).toBe(both.lastIndexOf("Same.")); // there twice: by its neighbor
+  expect(line(both.replace("Two.", "Reworded."), at(doc, "Two."))).toBe("Reworded.");
+  // Text put in above often begins like the line it pushes down, or ends like it.
+  for (const [top, more] of [["## A", "## New\n\nx"], ["The cache is warm.", "The queue is empty."], ["- one", "- on\n\nx"], ["Same end.", "The end."],
+    ["```bash\nmake old\n```", "```bash\nmake new\n```"], ["| N | V |\n| - | - |\n| a | b |", "| N | V |\n| - | - |\n| c | d |"], ["### Fixed\n\n- old bug", "### Fixed\n\n- new bug"]]) {
+    const was = `# T\n\n${top}\n\nRest.\n`, now = was.replace(top, `${more}\n\n${top}`);
+    expect(movedPlace(was, now, was.indexOf(top))).toBe(now.indexOf(`${top}\n`));
+    expect(movedPlace(was, `${now}More.\n`, was.indexOf(top))).toBe(now.indexOf(`${top}\n`));
+  }
+  // An indented block starts after its indent, and a drawing's megabytes cost little.
+  expect(movedPlace("a\n\n  - b\n\nc\n", "x\n\na\n\n  - b\n\nd\n", 5)).toBe(8);
+  const drawn = `${doc}![d](data:${"x".repeat(5_000_000)})\n`;
+  expect(movedPlace(drawn, `${drawn.replace("One.", "New.\n\nOne.")}More.\n`, at(doc, "Two."))).toBe(at(doc, "Two.") + 6);
+  expect(movedPlace(doc, "x", at(doc, "Two."))).toBeLessThanOrEqual(1);
 });

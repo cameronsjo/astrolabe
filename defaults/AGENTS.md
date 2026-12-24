@@ -1681,7 +1681,8 @@ text in that view gives you. When `s.range` is present, use
 `.highlight_range(start, end, color)` paints behind the text rendered from any
 Markdown source range, including offsets found with `markdown.indexOf(query)`.
 On a `.scrollable(true)` view, `.scroll_to_offset(offset, align, request)`
-scrolls to a UTF-16 source offset (`"nearest"`, `"top"` or `"center"`; once per
+scrolls to a UTF-16 source offset (`"nearest"`, `"top"`, `"center"`, or `"hold"`
+with a changed text, to keep the reader's place: the block goes where the top one was; once per
 distinct call, so pass a new `request` number to repeat a jump; an offset past
 the end waits for the text to grow; on a view that does not scroll it waits
 unspent), and

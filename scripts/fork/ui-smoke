@@ -306,8 +306,8 @@ sleep 2  # the first open is written down as read
 sed -e 's/three tries/six tries/' -e 's/^- Show stuck.*/&\n- Send each event with an id, so a receiver can ignore a repeat./' -e '/^Tell support/d' "$zoom/webhooks.md" >"$zoom/webhooks.md.new"
 mv "$zoom/webhooks.md.new" "$zoom/webhooks.md"
 sleep 3  # the pane watches the folder
-step doc-marks - click 1092 131                                                # the strip's ↓: the first change
-step doc-marks-list - click 1150 131                                           # Show changes
+step doc-marks - click 1053 131                                                # the strip's ↓: the first change
+step doc-marks-list - click 1122 131                                           # Show changes
 setup tab.close
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
 # A click on the added line opens a note on it; what is typed ends up in its card under the diff.
