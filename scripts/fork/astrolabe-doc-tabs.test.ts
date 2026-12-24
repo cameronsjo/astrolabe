@@ -132,6 +132,14 @@ test("astrolabe-doc: the text runs along a line only on a theme with the look", 
   const text = (t: any) => trail(view.reader(t), "doc-text")!.at(-1)!;
   expect(text(plain).calls.some((c: any[]) => c[0] === "page_track")).toBe(false);
   expect(has(text(skin), "page_track", "#d79aa3", "#fff", "#000", "Bodoni Moda", "#b8cad4", 13)).toBe(true);
+  // Big headings scale the track's own titles, which no fixed size then replaces.
+  const chosen = view.look();
+  view.look = () => ({ ...chosen, head: "Big" });
+  const sizes = (t: any) => text(t).calls.filter(([name, args]) => name === "text_part" && args[1] === "size").map(([, args]) => args[0]);
+  expect(sizes(plain)).toEqual(["code", "heading1", "heading2", "heading3"]);
+  expect(sizes(skin)).toEqual(["code", "heading3"]);
+  expect(text(skin).calls.find(([name]) => name === "page_track")![1].at(-1)).toBeCloseTo(13 * 1.2);
+  view.look = () => chosen;
   // One filled row for the comment, and the plain box elsewhere.
   expect(trail(view.foot(plain), "doc-foot")!.at(-1)!.kind).toBe("h_flex");
   expect(trail(view.foot(skin), "doc-foot")!.at(-1)!.kind).toBe("v_flex");
