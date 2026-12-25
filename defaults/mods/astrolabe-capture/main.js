@@ -44,8 +44,7 @@ export default class Capture extends View {
     this.problem = null;
     this.done = false; // the box is closing
     this.filed = null; // the thought last filed
-    this.where = null; // the place the write in hand goes to
-    this.unsure = false; // that write never answered
+    this.maybe = null; // { thought, where }: what a write in hand, or one that never answered, may have put there
     // A write can't be called back, so there is no Stop. Try again files what the box says now.
     this.files = action({ id: "capture-file", label: "File it", doing: "Filing", limit: 60000, stopped: "Nothing was filed.", failed: "Can't file that.",
       run: (go, thought) => this.send(go, thought), again: (cx) => this.file(cx) });
@@ -54,7 +53,13 @@ export default class Capture extends View {
     this.enterUp = true;
     this.input = TextareaState.new({ placeholder: "", rows: 3 });
     this.input.set_soft_wrap(true);
-    this.input.on("change", (_e, cx) => { this.touched ||= this.input.value() !== this.draft?.text; this.problem = null; if (this.files.state === "failed") this.files.drop(); cx.notify(); });
+    this.input.on("change", (_e, cx) => {
+      // Enter's own line break is no edit; it comes here before "submit".
+      this.touched ||= thoughtOf(this.input.value()) !== thoughtOf(this.draft?.text);
+      this.problem = null;
+      if (this.files.state === "failed") this.files.drop();
+      cx.notify();
+    });
     this.input.on("submit", (e, cx) => {
       // Enter files; Shift+Enter and Cmd+Enter keep the line break the textarea just put in.
       if (e?.shift || e?.secondary) return;
@@ -62,15 +67,18 @@ export default class Capture extends View {
       this.enterUp = false;
       const at = this.input.selected_range()?.start ?? 0;
       this.input.set_value(withoutEnter(this.input.value(), at));
-      // A draft is there to file from the start, so an Enter still held from opening waits longer.
-      const held = this.draft && !this.touched ? ENTER_QUIET_NO_KEY_UP_MS : ENTER_GUARD_MS;
-      if (Date.now() - this.opened < held) return;
+      const quiet = Date.now() - this.opened;
+      // A draft is there to file from the start, so an Enter still held from opening files nothing
+      // until it is let go, or quiet for longer than a held key ever is.
+      if (this.draft && !this.touched && quiet < ENTER_QUIET_NO_KEY_UP_MS) { this.opened = Date.now(); return; }
+      if (quiet < ENTER_GUARD_MS) return;
       this.file(cx);
     });
     if (checking()) return;
     const draft = shared(DRAFT);
     if (typeof draft?.text === "string" && draft.text) {
       this.draft = draft;
+      if (draft.maybe) this.maybe = { thought: thoughtOf(draft.text), where: draft.maybe };
       this.input.set_value(draft.text);
       this.input.set_selected_range({ start: draft.text.length, end: draft.text.length });
       // Not "agent": that starts one in the project the person is in now, maybe another than before.
@@ -128,9 +136,8 @@ export default class Capture extends View {
     const text = this.input.value(), thought = thoughtOf(text), same = this.draft?.text === text;
     // What was typed after the press that filed it is a new thought.
     if (!thought || thought === this.filed) return setShared(DRAFT, null);
-    const maybe = this.files.busy() || this.unsure ? this.where : same ? this.draft.maybe ?? null : null;
-    this.kept = same ? this.draft.at : Date.now();
-    setShared(DRAFT, { text, dest: this.dest, at: this.kept, maybe });
+    const maybe = this.maybe?.thought === thought ? this.maybe.where : null;
+    setShared(DRAFT, { text, dest: this.dest, at: same ? this.draft.at : Date.now(), maybe });
   }
 
   // Throws the kept draft away and starts with an empty box.
@@ -168,13 +175,12 @@ export default class Capture extends View {
   // Writes or hands over one thought, then leaves with a toast that says what happened.
   async send(go, thought) {
     go.commit();
-    this.where = null;
-    this.unsure = false;
     const said = await this.put(go, thought);
     this.filed = thought;
-    // A box closed meanwhile takes back only its own draft, not one typed since.
+    this.maybe = null;
+    // A box closed meanwhile takes back only this thought, not one typed since.
     if (!this.done) this.keep();
-    else if (shared(DRAFT)?.at === this.kept) setShared(DRAFT, null);
+    else if (thoughtOf(shared(DRAFT)?.text) === thought) setShared(DRAFT, null);
     for (let wait; !this.done && (wait = this.lastEnter + (this.enterUp ? ENTER_QUIET_MS : ENTER_QUIET_NO_KEY_UP_MS) - Date.now()) > 0; ) await go.cx.sleep(Math.min(wait, 50));
     this.leave();
     notify({ title: "Capture", body: said });
@@ -199,14 +205,19 @@ export default class Capture extends View {
     if (this.dest === "note") {
       const { name, text } = noteOf(thought, from, at);
       const folder = expandHome(set.notes, homeDir);
-      this.where = set.notes;
-      await this.newFile(go, folder, name, text, app);
+      await this.write(thought, set.notes, () => this.newFile(go, folder, name, text, app));
       return `Saved a note in ${clip(set.notes, 200)}.`;
     }
     const path = expandHome(this.dest === "task" ? set.tasks : set.inbox, homeDir);
-    this.where = path;
-    await this.append(go, path, entryOf(this.dest, thought, from, at), app);
+    await this.write(thought, path, () => this.append(go, path, entryOf(this.dest, thought, from, at), app));
     return `Filed to ${this.dest === "task" ? "tasks" : "the inbox"}: ${clip(path, 200)}.`;
+  }
+
+  // Runs one write, remembering where the thought may be until it is known that it isn't.
+  async write(thought, where, work) {
+    const before = this.maybe;
+    this.maybe = { thought, where };
+    try { await work(); } catch (e) { if (!e?.unsure) this.maybe = before; throw e; }
   }
 
   async append(go, path, text, app) {
@@ -233,7 +244,7 @@ export default class Capture extends View {
   // One short script. One that never answered may have written: it says to look before trying again.
   async shell(go, where, args) {
     try { return await go.exec("/bin/sh", ["-c", ...args], { timeout: 10000 }); }
-    catch (e) { this.unsure = true; throw failure(`Couldn't tell if it was filed. Look in ${clip(where, 200)} before you try again.`, String(e?.message ?? e)); }
+    catch (e) { throw Object.assign(failure(`Couldn't tell if it was filed. Look in ${clip(where, 200)} before you try again.`, String(e?.message ?? e)), { unsure: true }); }
   }
 
   // A new note; a name already taken gets " 2", " 3"… before ".md". Never replaces a file.

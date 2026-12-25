@@ -360,7 +360,7 @@ export default class NeedsYou extends View {
     this.scanning = false;
     this.opens = actions({ id: "ny-form", label: "Open form", doing: "Opening", limit: 15000, stopped: "Nothing was opened.",
       // No Stop: astrolabe-ctl may start the relay, and ending it would end the relay too.
-      run: (go, sessionId) => { go.commit(); return this.openSessionPane(sessionId, go.exec); } });
+      run: (go, sessionId) => { go.commit(); return this.openSessionPane(sessionId, (command, args) => go.exec(command, args, { timeout: 30000 })); } });
 
     if (checking()) return;
 

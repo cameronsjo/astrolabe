@@ -90,7 +90,7 @@ async function box(over: Record<string, unknown> = {}) {
   // A fake clock for the wait after filing: each sleep moves the last Enter back by its length.
   const cx = { notify() {}, spawn: (f: Function) => f(cx), sleep: async (ms: number) => { sleeps.push(ms); v.lastEnter -= ms; duringSleep?.(); } };
   const type = (s: string) => { value = s; cursor = s.length; };
-  const enter = async (shift = false) => { value += "\n"; cursor = value.length; handlers.submit({ shift, secondary: false }, cx); await new Promise((r) => setTimeout(r, 0)); };
+  const enter = async (shift = false) => { value += "\n"; cursor = value.length; handlers.change({}, cx); handlers.submit({ shift, secondary: false }, cx); await new Promise((r) => setTimeout(r, 0)); };
   return { v, calls, writes, files, cx, type, enter, sleeps, handlers, onSleep: (f: Function) => { duringSleep = f; }, get value() { return value; } };
 }
 
@@ -265,7 +265,12 @@ test("capture: what was typed is there the next time, until it is filed or start
   // An Enter still held from opening files nothing.
   d.v.opened = Date.now() - 1000;
   await d.enter();
+  d.v.opened -= 1900; // it repeats
+  await d.enter();
   expect(d.writes).toEqual([]);
+  d.v.opened -= 2100; // a press of its own
+  await d.enter();
+  expect(d.writes.length).toBe(1);
   d.v.fresh(d.cx);
   expect([d.value, d.v.draft]).toEqual(["", null]);
 });
@@ -318,6 +323,16 @@ test("capture: a draft that may already be filed keeps saying where, and what wa
   done();
   await new Promise((r) => setTimeout(r, 0));
   expect(draft().text).toBe("First, and then some");
+  // The same, with the box closed before the write lands.
+  delete kept["astrolabe.capture.draft"];
+  const e = await box({ ...env, writeTextFile: () => new Promise<void>((ok) => { done = ok; }) });
+  e.type("First");
+  await e.enter();
+  e.type("Second");
+  e.v.leave();
+  done();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(draft()).toMatchObject({ text: "Second", maybe: null });
 });
 
 test("capture: one key opens it, and the palette lists it", async () => {
