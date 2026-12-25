@@ -40,7 +40,7 @@ async function pane(theme: any) {
   };
   const cx: any = { notify() {}, spawn: (f: any) => f(cx), timer: { every() {} } };
   const env: Record<string, unknown> = {
-    View: class {}, div: el, svg: el, canvas: el, v_flex: el, h_flex: el, agents: () => AGENTS, appHome: () => "/h", checking: () => true, ...run(ran), focused: () => ({ space: "s1" }),
+    View: class {}, div: el, svg: el, canvas: el, v_flex: el, h_flex: el, agents: () => AGENTS, appHome: () => "/h", checking: () => true, copyId: () => 1, nextCommand: () => new Promise(() => {}), ...run(ran), focused: () => ({ space: "s1" }),
     props: () => ({ folder: "/r/app" }), readTextFile: async () => answers.setup ?? null, run: (c: string, a: any) => { ran.push([c, a]); }, settings: () => ({ zoom: 1, font_family: "Mono" }), shared: () => null, theme: () => theme,
   };
   const Queue = new Function(...Object.keys(env), `${source}; return Queue;`)(...Object.values(env));

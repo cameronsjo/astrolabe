@@ -477,6 +477,18 @@ impl SessionView {
         cx.notify();
     }
 
+    /// Whether the Stop button shows: the agent is busy, and not just asked to stop.
+    fn offers_stop(&self) -> bool {
+        self.store.is_busy() && self.store.stopping().is_none_or(|s| s.since.elapsed().as_secs() >= composer::STOP_AGAIN_SECS)
+    }
+
+    /// Stop from the keyboard: only while the button shows.
+    pub(super) fn press_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.offers_stop() {
+            self.send_stop(window, cx);
+        }
+    }
+
     fn send_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let back = stop_run(&self.client, &mut self.store);
         if !back.is_empty() {

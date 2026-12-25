@@ -109,6 +109,7 @@ import {
   browsers, // FORK(browser)
   mermaidSvg, // FORK(mermaid)
   execStoppable, // FORK(exec-stop)
+  copyId, // FORK(astrolabe-actions)
   monoFonts, // FORK(font-picker)
   reviewItems, // FORK(review-items)
   reviewFile, // FORK(review-items)
@@ -511,6 +512,7 @@ export default class KitchenSink extends View {
     this.watch = watchFolder("/fixture/project");
     this.watch.cancel();
     execStoppable("sleep", ["30"], { timeout: 5000 }).cancel(); // FORK(exec-stop)
+    copyId(); // FORK(astrolabe-actions)
 
     this.asyncTask = cx.spawn(async (acx) => {
       await acx.sleep(1);

@@ -81,7 +81,7 @@ impl SessionView {
                             })),
                     )
                     // A Stop that takes a while can be pressed again.
-                    .when(stopping.is_none_or(|secs| secs >= STOP_AGAIN_SECS), |el| el.child(
+                    .when(self.offers_stop(), |el| el.child(
                         div()
                             .id("as-stop-btn")
                             .flex_none()
@@ -620,7 +620,7 @@ fn next_recall(len: usize, current: Option<usize>, older: bool) -> Option<Option
 }
 
 /// How long a Stop may take before the button comes back.
-const STOP_AGAIN_SECS: u64 = 5;
+pub(super) const STOP_AGAIN_SECS: u64 = 5;
 
 /// "Running cargo test · 0:42". No timer until the first second has passed.
 fn status_text(step: String, secs: Option<u64>) -> String {

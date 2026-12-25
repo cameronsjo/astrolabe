@@ -9,7 +9,7 @@
 // (review.js).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popover, ScrollHandle } from "gpui-base";
-import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared, nextCommand, spaces } from "herdr";
+import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared, spaces } from "herdr";
 import {
   outline, sameHeading, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalsOf, withJournal, forReading,
@@ -25,7 +25,7 @@ import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js"
 import { Marks, OtherTabs } from "./marks.js";
 import { HEADLINE, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
 import { Review } from "./review.js";
-import { action, actions, failure, plain, pulse, waiting } from "./actions.js";
+import { action, actions, commands, failure, plain, pulse, waiting } from "./actions.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
 const LIMIT = 400000;
@@ -1402,15 +1402,12 @@ export default class Doc extends View {
   // ⌘+, ⌘− and ⌘0 (ctrl off a Mac) while a Doc pane has the keyboard (keys.json, "mod:astrolabe-doc").
   sizeKeys(cx) {
     const me = Math.random().toString(36).slice(2);
-    cx.spawn(async () => {
-      for (;;) {
-        const command = await nextCommand();
-        const now = Date.now();
-        const next = answered(shared(STEP_KEY), me, now) ? null : sizeCommand(this.look(), command);
-        if (!next) continue;
-        setShared(STEP_KEY, { by: me, at: now });
-        this.setLook(next);
-      }
+    commands(cx, (command) => {
+      const now = Date.now();
+      const next = answered(shared(STEP_KEY), me, now) ? null : sizeCommand(this.look(), command);
+      if (!next) return;
+      setShared(STEP_KEY, { by: me, at: now });
+      this.setLook(next);
     });
   }
 

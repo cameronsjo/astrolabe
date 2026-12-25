@@ -508,6 +508,12 @@ Swap a pane (default: the focused one) with its neighbor in a direction, or with
 | `pane` | no |
 | `target` | no |
 
+## `pane.stop`
+
+Stop what the focused pane is doing: a run with a Stop button, or a Chat's turn. Never touches a terminal.
+
+No arguments.
+
 ## `terminal.peek`
 
 Peek at a running terminal over the tab, with keep-as-tab and close controls.

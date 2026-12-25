@@ -44,9 +44,21 @@ function world() {
     return work;
   };
   const clock = { now: () => now };
-  const names = "action, load, actions, failure, elapsed, span, CLOCK";
-  const lib = new Function("div", "svg", "exec", "execStoppable", "settings", "Date", `${inlineTokens(`import { ${names} } from "./actions.js";\n`)}return { ${names} };`)(
-    el, el, command(false), command(true), () => ({ font_family: "Mono" }), clock);
+  const names = "action, load, actions, commands, failure, elapsed, span, CLOCK";
+  // Two copies of the mod, as two of its panes are: each has its own commands.
+  let copy = 0;
+  const queues = [0, 1].map(() => {
+    const waiting: string[] = [];
+    let next: any = null;
+    return {
+      take: () => (waiting.length ? Promise.resolve(waiting.shift()) : new Promise((ok) => { expect(next).toBeNull(); next = ok; })), // one reader
+      send: (text: string) => { const ok = next; next = null; if (ok) ok(text); else waiting.push(text); },
+    };
+  });
+  const send = async (text: string) => { queues[copy].send(text); await settle(); };
+  const inCopy = (n: number) => { copy = n; };
+  const lib = new Function("div", "svg", "exec", "execStoppable", "settings", "Date", "nextCommand", "copyId", `${inlineTokens(`import { ${names} } from "./actions.js";\n`)}return { ${names} };`)(
+    el, el, command(false), command(true), () => ({ font_family: "Mono" }), clock, () => queues[copy].take(), () => copy);
   const pass = async (ms: number) => {
     const until = now + ms;
     for (;;) {
@@ -60,7 +72,7 @@ function world() {
     now = until;
   };
   const press = async (e: any, id: string) => { flat(e.node).find((n) => n?.id === id && n.click).click({}, cx); await settle(); };
-  return { ...lib, cx, calls, copied, pass, press, settle };
+  return { ...lib, cx, calls, copied, pass, press, settle, send, inCopy, now: () => now };
 }
 const SPEC = { id: "r", label: "Recap", doing: "Recapping", done: "Recapped", limit: 600_000, stopped: "Nothing was saved." };
 
@@ -70,7 +82,7 @@ test("actions: every copy is the same bytes, and the file reaches only the two w
     const copy = await readFile(new URL(`${m}/actions.js`, mods), "utf8").catch(() => null);
     if (copy !== null) expect(copy, `${m}/actions.js`).toBe(canonical);
   }
-  expect(canonical.match(/^import [^\n]*$/gm)!.slice(0, 2)).toEqual(['import { div, svg } from "gpui-kit";', 'import { exec, execStoppable, settings } from "herdr";']);
+  expect(canonical.match(/^import [^\n]*$/gm)!.slice(0, 2)).toEqual(['import { div, svg } from "gpui-kit";', 'import { copyId, exec, execStoppable, nextCommand, settings } from "herdr";']);
 });
 
 test("actions: a pane that leaves out a required word doesn't load", () => {
@@ -119,6 +131,51 @@ test("actions: Stop ends the command, runs nothing after it, and says what is le
   await w.settle();
   expect(words(a.view(T))).toEqual(["Recap", "Stopped. Nothing was saved."]);
   expect([after, w.calls.length]).toEqual([false, 1]);
+});
+
+test("commands: ⌘. ends what shows Stop, and a press from before a run leaves it alone", async () => {
+  const w = world();
+  const run = async (go: any) => (await go.exec("claude", [])).stdout;
+  const a = w.action({ ...SPEC, run }), b = w.action({ ...SPEC, id: "b", run }), saving = w.action({ ...SPEC, id: "s", run: async (go: any) => { go.commit(); await go.exec("cp", []); } });
+  const timed = w.action({ ...SPEC, id: "t", run });
+  // Pressed with nothing running and nothing listening.
+  await w.send(`stop:${w.now() - 1}`);
+  for (const x of [a, b, saving]) x.start(w.cx);
+  timed.tick(w.cx);
+  await w.settle();
+  expect([a.state, b.state, saving.state, timed.state]).toEqual(["working", "working", "saving", "working"]);
+  await w.send(`stop:${w.now()}`);
+  // The pane's own timed read has no Stop on screen, so it goes on.
+  expect([a.state, b.state, saving.state, timed.state]).toEqual(["stopped", "stopped", "saving", "working"]);
+});
+
+test("commands: two panes of one mod: ⌘. in one leaves the other's work alone", async () => {
+  const w = world();
+  const run = async (go: any) => { await go.exec("claude", []); };
+  const a = w.action({ ...SPEC, run }), b = w.action({ ...SPEC, run });
+  a.start(w.cx);
+  await w.settle();
+  w.inCopy(1);
+  b.start(w.cx);
+  await w.settle();
+  await w.send(`stop:${w.now()}`);
+  expect([a.state, b.state]).toEqual(["working", "stopped"]);
+  w.inCopy(0);
+  await w.send(`stop:${w.now()}`);
+  expect(a.state).toBe("stopped");
+});
+
+test("commands: a pane's own commands and Stop share one reader", async () => {
+  const w = world();
+  const heard: string[] = [];
+  w.commands(w.cx, (text: string) => { heard.push(text); });
+  const a = w.action({ ...SPEC, run: async (go: any) => { await go.exec("claude", []); } });
+  a.start(w.cx); // `nextCommand` in world() fails a second reader
+  await w.send("bigger-text");
+  await w.send("stop:x");
+  expect([heard, a.state]).toEqual([["bigger-text", "stop:x"], "working"]);
+  await w.send(`stop:${w.now()}`);
+  expect([heard.length, a.state]).toEqual([2, "stopped"]);
 });
 
 test("actions: work that won't end still reads as stopped, and its late answer changes nothing", async () => {

@@ -20,7 +20,7 @@
 // a command there can't be ended from here, so while one runs there is no Stop.
 
 import { div, svg } from "gpui-kit";
-import { exec, execStoppable, settings } from "herdr";
+import { copyId, exec, execStoppable, nextCommand, settings } from "herdr";
 import { TEXT, RADIUS, PRESS, STATE, lift, liftText, sink, dim, dimMore } from "./tokens.js";
 
 // The clock (ms), the same for every action. A quick one never flashes a spinner, and a slow one
@@ -104,6 +104,33 @@ export function actions(spec) {
   };
 }
 
+// What each copy of the mod has going: its runs a person started, and whether it reads its commands.
+// Two panes of one mod share this file's state, so it is kept per copy.
+const COPIES = new Map();
+function here() {
+  const id = copyId();
+  if (!COPIES.has(id)) COPIES.set(id, { runs: new Set(), reading: false });
+  return COPIES.get(id);
+}
+
+// Reads what the app sends this copy. `pane.stop` (⌘.) arrives as "stop:<when it was pressed>" and
+// ends whatever has a Stop button. `other(text, cx)` gets everything else. A copy has one reader, so
+// a pane with commands of its own calls this in init(); else the first run starts it.
+export function commands(cx, other = () => {}) {
+  const copy = here();
+  if (copy.reading) return;
+  copy.reading = true;
+  cx.spawn(async (cx) => {
+    for (;;) {
+      const text = String(await nextCommand());
+      const pressed = /^stop:(\d+)$/.exec(text)?.[1];
+      // A press can wait here until something runs: it was never meant for that run.
+      if (pressed) for (const run of [...copy.runs]) { if (run.now?.at <= Number(pressed)) run.stop(cx); }
+      else await other(text, cx);
+    }
+  });
+}
+
 class Action {
   constructor(spec) {
     this.spec = spec;
@@ -137,7 +164,14 @@ class Action {
     const now = { at: Date.now(), args, again, commands: new Set(), remote: 0, saving: false, over: null };
     this.now = now;
     this.state = "working";
-    if (!quiet) { this.error = null; this.open = false; }
+    if (!quiet) {
+      this.error = null;
+      this.open = false;
+      // Over in any copy: a closed pane must not be kept by its runs.
+      for (const { runs } of COPIES.values()) for (const run of runs) if (!run.busy()) runs.delete(run);
+      here().runs.add(this);
+      commands(cx);
+    }
     cx.timer?.after?.(this.spec.limit, (cx) => this.end(cx, now, "late"));
     pulse(cx, () => this.now === now && this.busy());
     cx.notify();

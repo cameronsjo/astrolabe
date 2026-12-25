@@ -15,6 +15,9 @@ const LEFT: Record<string, number> = {
   "astrolabe-studio/main.js": 2,
 };
 
+// These read commands in their background copy, which starts no action.
+const OWN_READER = ["astrolabe-needs-you/main.js", "astrolabe-trouble/main.js"];
+
 // The lines (from 1) that run a command directly and give no reason. `go.exec(` is actions.js's own.
 function direct(source: string): number[] {
   return source.split("\n").flatMap((line, i) => {
@@ -45,6 +48,20 @@ test("actions: every Astrolabe pane runs its commands through actions.js", async
     }
   }
   for (const name of Object.keys(LEFT)) if (!seen.has(name)) bad.push(`${name} is gone. Take it out of LEFT.`);
+  expect(bad).toEqual([]);
+});
+
+// A copy has one queue of commands. A second reader beside actions.js's would take every other one,
+// so ⌘. would work only sometimes.
+test("actions: a pane that uses actions.js reads its commands through commands()", async () => {
+  const bad: string[] = [];
+  for (const m of await readdir(mods)) {
+    if (!(await Bun.file(new URL(`${m}/actions.js`, mods)).exists())) continue;
+    for (const f of (await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "actions.js")) {
+      if (OWN_READER.includes(`${m}/${f}`)) continue;
+      if (/^(?!\s*\/\/).*\bnextCommand\s*\(/m.test(await readFile(new URL(`${m}/${f}`, mods), "utf8"))) bad.push(`${m}/${f} calls nextCommand(). Use commands(cx, handler) from actions.js.`);
+    }
+  }
   expect(bad).toEqual([]);
 });
 
