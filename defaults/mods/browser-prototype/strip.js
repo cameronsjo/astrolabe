@@ -3,17 +3,25 @@
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Popover, ScrollHandle } from "gpui-base";
-import { run } from "herdr";
+import { run, shared } from "herdr";
+import { badge, profilesOf } from "./badge.js";
 import { TEXT, RADIUS, lift, liftText, sink } from "./tokens.js";
 
 /** Below this width (px) the row is one menu and the shown page's name. */
 export const NARROW = 340;
 
-/** What a tab says on hover: its name, where it is, and why it stands out. */
+/** FORK(browser-profiles): the name of the profile a page is in; null in Personal. */
+export function profileName(page) {
+  if (!page.profile_id) return null;
+  return profilesOf(shared("browser.profiles")).list.find((p) => p.id === page.profile_id)?.name ?? "Removed profile";
+}
+
+/** What a tab says on hover: its name, where it is, its profile, and why it stands out. */
 export function tip(page) {
+  const profile = profileName(page);
   const where = page.title === page.url ? null : page.url;
   const state = page.failed ? page.failed : page.asleep ? "Loads when you open it" : page.loading ? "Loading" : null;
-  return [page.title, where, state].filter(Boolean).join("\n");
+  return [page.title, where, profile && `Profile: ${profile}`, state].filter(Boolean).join("\n");
 }
 
 /** What a tab is called. */
@@ -65,6 +73,12 @@ export default class Strip {
     return [div().size(6).flex_none().mr(6).rounded(RADIUS.pill).bg(page.failed ? t.blocked : t.dim)];
   }
 
+  // FORK(browser-profiles): the letter of the profile, on a page that isn't in Personal.
+  letter(t, page) {
+    const name = profileName(page);
+    return name ? [badge(t, name, false).mr(6)] : [];
+  }
+
   item(t, id, text, act, key) {
     return div().id(id).h(26).px(10).flex().items_center().rounded(RADIUS.control).cursor_pointer()
       .text_color(t.foreground).hover(lift(t)).active(sink).on_click((_e, cx) => { act(); cx.notify(); }).child(div().min_w(0).truncate().child(text))
@@ -84,7 +98,7 @@ export default class Strip {
     const { browser, shown: on } = page;
     const name = div().id(`page-open-${browser}`).min_w(0).h(26).pl(10).pr(4).flex().items_center().tooltip(tip(page))
       .when(!on, (el) => el.cursor_pointer().on_click(() => run("browser.page_show", { browser })))
-      .children(this.dot(t, page))
+      .children([...this.letter(t, page), ...this.dot(t, page)])
       .child(div().min_w(0).truncate().when(page.asleep, (el) => el.italic().opacity(0.62)).child(label(page)));
     const menu = this.box(t, `page-menu-${browser}`, 220).children(menuRows(page, pages).map(([id, text, commands]) =>
       this.item(t, `page-menu-${browser}-${id}`, text, () => { this.menu = null; for (const [command, args] of commands) run(command, args); },
@@ -103,7 +117,7 @@ export default class Strip {
     const shown = pages.find((p) => p.shown) ?? pages[0];
     const row = (page) => h_flex().id(`page-${page.browser}`).h(26).pl(10).pr(4).gap(4).items_center().rounded(RADIUS.control)
       .text_color(page.shown ? t.foreground : t.muted).when(page.shown, (el) => el.bg(t.selected)).when(!page.shown, (el) => el.hover(lift(t)).active(sink))
-      .children(this.dot(t, page))
+      .children([...this.letter(t, page), ...this.dot(t, page)])
       .child(div().id(`page-open-${page.browser}`).flex_1().min_w(0).truncate().cursor_pointer().when(page.asleep, (el) => el.italic().opacity(0.62))
         .on_click((_e, cx) => { this.list = false; run("browser.page_show", { browser: page.browser }); cx.notify(); }).child(label(page)))
       .child(this.close(t, page));
@@ -114,6 +128,7 @@ export default class Strip {
           .hover(lift(t)).active(sink).child(`${pages.length} pages`).child(div().text_color(t.dim).child("⌄")))
         // The rows scroll inside the box: a box that scrolls itself loses its bottom edge to its top margin.
         .content(this.box(t, "page-list", 260).p(0).child(v_flex().id("page-rows").max_h(320).p(4).gap(1).overflow_y_scrollbar().children(pages.map(row))))),
+      ...this.letter(t, shown),
       ...this.dot(t, shown),
       div().min_w(0).truncate().text_color(t.foreground).child(label(shown)),
     ];

@@ -315,6 +315,19 @@ impl AppWindow {
     /// Brings back the page last closed in a pane, under a new id: an id is
     /// never given out twice, so one someone still holds can't name another page.
     /// `closed`, its old id, picks another than the last (the toast's).
+    /// FORK(browser-profiles): `url` as a page right of `browser`'s, in one of the
+    /// person's profiles (None: Personal), and shows it. The whole url reaches
+    /// neither the caller nor an error's words (CAM-2531).
+    pub(super) fn add_page_in(&mut self, pane: &str, browser: &str, url: &str, profile: Option<String>) -> Result<Value, String> {
+        let mut pages = self.pages_of(pane).ok_or("this browser pane holds no pages")?;
+        let at = pages.position(browser).ok_or("that page is closed")?;
+        self.may_hold_pages(&pages)?;
+        let (new, url) = self.fork.browsers.prepare_open_for(url, false, &self.model, &self.chrome).map_err(|_| "this page's address can't open in another page")?;
+        pages.insert(PageRef { browser: new.clone(), url, profile }, at + 1, true);
+        self.save_pages(pane, &pages);
+        Ok(json!({ "browser": new, "pane": pane }))
+    }
+
     fn reopen_page(&mut self, pane: &str, mut pages: Pages, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let old = match a.get("closed") {
             None | Some(Value::Null) => None,
@@ -405,6 +418,7 @@ impl AppWindow {
                 let info = self.fork.browsers.info(&p.browser, false);
                 let url = info.as_ref().and_then(|i| i["url"].as_str()).map_or_else(|| crate::browser::public_url(&p.url), str::to_owned);
                 json!({ "browser": p.browser, "title": self.page_title(&p.browser, &pages), "url": url,
+                    "profile_id": crate::browser::profiles::block_store(p.profile.as_deref()), // FORK(browser-profiles)
                     "loading": info.as_ref().is_some_and(|i| i["loading"] == true),
                     "failed": info.as_ref().map(|i| i["failed"].clone()),
                     "asleep": info.is_none() && p.browser != shown, "shown": p.browser == shown })

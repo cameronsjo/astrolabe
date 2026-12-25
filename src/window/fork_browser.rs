@@ -1307,8 +1307,8 @@ impl AppWindow {
         self.switch_browser_profile(browser, profile.as_deref().unwrap_or("person"), window, cx)
     }
 
-    /// FORK(browser-profiles): `browser`'s address in another profile, in a
-    /// pane to its right. Its own page stays.
+    /// FORK(browser-profiles): `browser`'s address in another profile, as a page
+    /// right of its own in the same pane. Its own page stays.
     fn open_profile_beside(&mut self, browser: &str, wanted: &str) -> Result<Value, String> {
         let pane = self.browser_pane(browser).ok_or_else(|| format!("no browser pane {browser:?}: see `herdr-app ls`"))?;
         if self.fork.browsers.agent_profile(browser) {
@@ -1317,11 +1317,9 @@ impl AppWindow {
         // None: a page behind the one on screen that hasn't opened since the app started.
         let url = self.fork.browsers.page_url(browser).ok_or_else(|| format!("no open browser {browser:?}: see `herdr-app ls`"))?;
         let url = if url.is_empty() { "about:blank".to_owned() } else { url };
-        self.fork.browsers.named_profile(wanted)?;
+        let profile = self.fork.browsers.named_profile(wanted)?;
         self.require_document(self.model.space_of(&pane).and_then(|s| s.machine.clone()).as_deref())?;
-        // The whole url reaches neither the caller nor an error's words (CAM-2531).
-        let opened = self.open_browser(&url, "right", Some(pane), Some(wanted), None, None).map_err(|_| "this page's address can't open in another pane")?;
-        Ok(json!({ "browser": opened["browser"], "pane": opened["pane"] }))
+        self.add_page_in(&pane, browser, &url, profile)
     }
 
     /// FORK(browser-profiles): what Settings does to one profile, or to Personal.

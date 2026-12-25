@@ -356,6 +356,8 @@ export interface BrowserPage {
   title: string;
   /** Scheme and host only, as in browsers(). */
   url: string;
+  /** The person's named profile it is in (settings.json's browser.profiles); null: Personal. */
+  profile_id: string | null;
   loading: boolean;
   /** Why it didn't load, in words to show; null when it did. */
   failed: string | null;

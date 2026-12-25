@@ -31,10 +31,11 @@ draws its button (`BrowserBar.profileButton`, `defaults/mods/sheet-pane/browser.
 only when the engine keeps named profiles, and never on an agent's page. Both
 read the shared value `browser.profiles` (`{ on, list: [{ id, name }] }`),
 which `profiles::share` keeps current. A row runs `browser.switch_profile`;
-its "New tab" adds `beside: true`, which keeps the page and opens the other in
-a pane to its right. "New profile…" runs `browser.new_profile`, which adds the
+its "New tab" adds `beside: true`, which keeps the page and opens the other as
+a page right of it in the same pane. "New profile…" runs `browser.new_profile`, which adds the
 name to `settings.json` and leaves every other entry as it was.
-A profile shows as its letter (`badge.js`, one file and a copy).
+A profile shows as its letter (`badge.js`, one file and its copies): in the bar,
+the menu, Settings, and on each page tab that isn't in Personal.
 
 ## Settings
 
