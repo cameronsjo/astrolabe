@@ -54,6 +54,8 @@ export default class Studio extends View {
     this.agent = typeof p.agent === "string" ? p.agent : null; // the terminal of the agent it opened beside
     this.sending = false; this.said = null; // what came of the last Send
     this.answered = new Map(); // what was kept (its part's or wire's id) or dropped (null), by its words
+    this.swept = new Set(); // those taken out of the file
+    this.stuck = null; // the file's text that couldn't be changed, so a write that fails isn't tried forever
     this.hintText = null; this.hints = []; // the suggestions file, and those the board can take
     this.keys = cx.focus_handle();
     this.find = InputState.new({ placeholder: "Find a part" });
@@ -129,7 +131,7 @@ export default class Studio extends View {
     if (!open?.board) return;
     const text = await readTextFile(this.hintPath()).catch(() => null);
     if (this.open !== open) return;
-    if (text === this.hintText) { this.sweep(cx); return; }
+    if (text === this.hintText) { if (text !== this.stuck) this.sweep(cx); return; }
     this.hintText = text;
     this.said = null;
     this.fresh();
@@ -151,9 +153,15 @@ export default class Studio extends View {
 
   // The hints this board can take as it is now: one whose part went is left out.
   fresh() {
-    this.hints = ((this.hintText && this.board && readHints(this.hintText, this.board)) || []).filter((h) => !this.answered.has(h.key));
+    const read = this.hintText && this.board ? readHints(this.hintText, this.board) : [], on = (id) => Boolean(this.node(id));
+    // While half a file is there, those already shown stay, but for one whose parts went.
+    const all = read ?? (this.board ? this.hints.filter((h) => (h.wire ? [h.wire.from, h.wire.to] : h.between ?? []).every(on)) : []);
+    const next = all.filter((h) => !this.isAnswered(h.key));
+    if (next.length !== this.hints.length || next.some((h, i) => h.key !== this.hints[i].key || h.at?.x !== this.hints[i].at?.x || h.at?.y !== this.hints[i].at?.y)) this.hints = next;
     if (this.sel?.startsWith("hint:") && !this.hint(this.sel)) this.sel = null;
   }
+  // Whether it was answered. One that was kept, undone, and then suggested again waits again.
+  isAnswered(key) { const id = this.answered.get(key); return this.answered.has(key) && (id === null || !this.swept.has(key) || Boolean(this.node(id) ?? this.link(id))); }
   hint(id) { return this.hints.find((h) => hintId(h.id) === id) ?? null; }
 
   // Keeps a suggestion as one edit to undo, or drops it. Either way it leaves the file.
@@ -185,9 +193,10 @@ export default class Studio extends View {
       await open.saving;
       for (let tries = 0; tries < 3; tries++) {
         if (open.unsaved) return;
-        const was = await readTextFile(path).catch(() => null), next = was && withoutHints(was, new Set(answered.keys()));
+        const was = await readTextFile(path).catch(() => null), next = was && withoutHints(was, new Set([...answered.keys()].filter((key) => this.isAnswered(key))));
         if (!next) return; // nothing of it there, or half written
-        try { await writeTextFile(path, next, was); if (this.open === open) { this.hintText = next; this.fresh(); cx.notify(); } return; } catch { /* changed under it: again */ }
+        this.stuck = was;
+        try { await writeTextFile(path, next, was); this.stuck = null; for (const key of answered.keys()) this.swept.add(key); if (this.open === open) { this.hintText = next; this.fresh(); cx.notify(); } return; } catch { /* changed under it: again */ }
       }
       this.trouble = "The suggestion's file can't be changed, so it may come back.";
       cx.notify();

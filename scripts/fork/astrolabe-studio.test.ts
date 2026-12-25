@@ -236,7 +236,7 @@ async function pane(files: Record<string, string> = { "/h/astrolabe/studio/board
   const path: any = new Proxy({}, { get: () => () => path });
   const env: Record<string, unknown> = {
     View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Input: { new: el }, InputState: input, PathBuilder: path, appHome: () => "/h", home: () => "/u", checking: () => false,
-    exec: async () => ({ code: 0, stdout: Object.keys(d.files).join("\0"), stderr: "" }), focused: () => ({ space: "s1", tab: "t1" }), props: () => ({}), agents: () => crew.agents, hc: async (args: string[]) => { crew.sent.push(args); await crew.wait; return crew.out; }, readTextFile: d.read, writeTextFile: d.write, settings: () => ({ zoom: 1 }), shared: () => null,
+    exec: async () => ({ code: 0, stdout: Object.keys(d.files).join("\0"), stderr: "" }), focused: () => ({ space: "s1", tab: "t1" }), props: () => ({}), agents: () => crew.agents, hc: async (args: string[]) => { crew.sent.push(args); await crew.wait; return crew.out; }, readTextFile: (p: string) => d.read(p), writeTextFile: (p: string, text: string, was: string | null) => d.write(p, text, was), settings: () => ({ zoom: 1 }), shared: () => null,
     theme: () => THEME, watchFolder: () => new Promise(() => {}), window: () => ({ platform: "macos" }), localStorage: { getItem: (k: string) => stored[k] ?? null, setItem: (k: string, v: string) => { stored[k] = v; } },
   };
   (globalThis as any).window = { paint_path: el };
@@ -625,4 +625,20 @@ test("pane: a suggestion far away, or half a file, leaves the view alone", async
   p.d.files[path] = JSON.stringify(HINTS).slice(0, 30); await p.view.readHints(p.cx);
   p.d.files[path] = JSON.stringify(HINTS); await p.view.readHints(p.cx);
   expect(p.view.view.x).toBe(-3000);
+});
+
+test("pane: a suggestions file that can't be written is tried once, not forever; one kept, undone and suggested again waits again", async () => {
+  const at = "/h/astrolabe/studio/boards/", path = `${at}b.suggest.json`, p = await pane({ [`${at}b.json`]: B.boardText(sample()), [path]: JSON.stringify(HINTS) });
+  const tick = () => new Promise((done) => setTimeout(done, 5)), write = p.d.write;
+  let tries = 0;
+  p.d.write = async (file: string, text: string, was: string | null) => { if (file === path) { tries++; throw new Error("locked"); } return write(file, text, was); };
+  p.press("studio-drop"); await tick();
+  expect(p.view.trouble).toContain("can't be changed");
+  const once = tries; for (let i = 0; i < 5; i++) { await p.view.readHints(p.cx); await tick(); }
+  expect(tries).toBe(once);
+  const two = JSON.stringify({ suggestions: HINTS.suggestions.slice(0, 2) }), q = await pane({ [`${at}b.json`]: B.boardText(sample()), [path]: two });
+  q.press("studio-keep"); await tick(); q.press("studio-undo"); await tick();
+  expect(q.view.hints.map((h: any) => h.id)).toEqual(["s2"]);
+  q.d.files[path] = two; await q.view.readHints(q.cx); await tick();
+  expect(q.view.hints.map((h: any) => h.id)).toEqual(["s1", "s2"]);
 });

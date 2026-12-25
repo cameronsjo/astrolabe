@@ -8,6 +8,8 @@
 import { LIMITS, PARTS, VERBS, addLink, addPart, cells, freeCell, isId, setLink, tidy } from "./board.js";
 
 const MOST = 20;
+// All a suggestion says; null for one nested too deep to write out.
+const keyOf = (s) => { try { return JSON.stringify(s); } catch { return null; } };
 const KIND = 40; // a kind starts its part's id, which has 64 letters at most
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -29,7 +31,8 @@ export function readHints(text, board) {
       ? { from: s.wire.from, to: s.wire.to, verb: VERBS.some((v) => v[0] === s.wire.verb) ? s.wire.verb : "hands-to", label: tidy(s.wire.label, LIMITS.label) } : null;
     if (!part && !wire) return [];
     seen.add(s.id);
-    const title = tidy(s.title, 80) || (part ? `Add ${part.label}?` : "Add this wire?"), base = { id: s.id, key: JSON.stringify(s), title, why: tidy(s.why, 280) };
+    const title = tidy(s.title, 80) || (part ? `Add ${part.label}?` : "Add this wire?"), key = keyOf(s), base = { id: s.id, key, title, why: tidy(s.why, 280) };
+    if (!key) return [];
     if (wire) return [{ ...base, wire }];
     // Where it asked to be, else beside what it follows; never on another part.
     const asked = cells({ x: s.part.x, y: s.part.y }), after = between && cells(board.nodes.find((n) => n.id === between[0]));
@@ -62,8 +65,8 @@ export function withoutHints(text, keys) {
   let raw;
   try { raw = JSON.parse(text); } catch { return null; }
   if (!Array.isArray(raw?.suggestions)) return null;
-  const left = raw.suggestions.filter((s) => !keys.has(JSON.stringify(s)));
-  return left.length < raw.suggestions.length ? `${JSON.stringify({ ...raw, suggestions: left }, null, 2)}\n` : null;
+  const left = raw.suggestions.filter((s) => !keys.has(keyOf(s)));
+  try { return left.length < raw.suggestions.length ? `${JSON.stringify({ ...raw, suggestions: left }, null, 2)}\n` : null; } catch { return null; }
 }
 
 // ---- the agent beside the board ----
