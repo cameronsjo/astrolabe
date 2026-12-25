@@ -66,7 +66,8 @@ fn a_chip_filters_the_rows_and_factory_shows_when_configured(cx: &mut TestAppCon
 
 #[gpui::test]
 fn the_queue_says_how_to_set_up_a_tracker_and_shows_a_failed_read(cx: &mut TestAppContext) {
-    let bare = queue(cx, "");
+    // What a read that finds no queue.json leaves (this copy reads nothing).
+    let bare = queue(cx, "this.missing = true;");
     for want in ["queue-setup", "No tracker on this Mac yet.", "/fixture/app/astrolabe/queue.json"] {
         assert!(bare.contains(want), "missing {want}: {bare}");
     }
