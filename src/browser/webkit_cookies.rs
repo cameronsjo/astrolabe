@@ -336,13 +336,17 @@ fn forget_all(folder: PathBuf) {
 pub fn forget(store: &WKWebsiteDataStore) {
     let Some((folder, key)) = folder().zip(store_key(store)) else { return };
     release(&key).into_iter().flatten().for_each(|load| load());
+    let path = session_cookies::file(&folder, &key);
+    // Gone now, so no page's first load reads it back while the writer is busy;
+    // the writer deletes it again after a save that was on its way, and says if it can't.
+    let _ = std::fs::remove_file(&path);
     COOKIES.with_borrow_mut(|c| {
         if let Some(s) = c.stores.get_mut(&key) {
             s.held.clear();
             s.record = Record::default();
         }
         if !c.down {
-            let _ = c.writer.get_or_insert_with(Writer::start).tx.send(Job::ForgetOne(session_cookies::file(&folder, &key)));
+            let _ = c.writer.get_or_insert_with(Writer::start).tx.send(Job::ForgetOne(path));
         }
     });
 }
