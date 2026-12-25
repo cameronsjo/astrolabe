@@ -1,0 +1,18 @@
+# Throwaway: shows that a matrix leg keeps its name on another machine. Never merged.
+name: ci-win-probe-names
+on:
+  push:
+    branches: [claude/ci-win-probe-names]
+permissions:
+  contents: read
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs: { run: "${{ steps.f.outputs.run }}" }
+    steps: [{ id: f, run: 'echo run=false >> "$GITHUB_OUTPUT"' }]
+  fork-mods:
+    needs: [changes]
+    if: ${{ !cancelled() }}
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, windows-latest, macos-latest] } }
+    runs-on: ${{ (github.event_name == 'none' || needs.changes.outputs.run != 'false') && matrix.os || 'ubuntu-latest' }}
+    steps: [{ run: 'echo "$RUNNER_OS"' }]
