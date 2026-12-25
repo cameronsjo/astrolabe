@@ -15,7 +15,7 @@ import { View, div } from "gpui-kit";
 import { h_flex, v_flex, TextareaState, Textarea } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, focused, home, notify, panes, props, readTextFile, run, setShared, shared, theme, window, writeTextFile } from "herdr";
 import { APPEND, DESTINATIONS, HANDOFF_KEY, NEW, agentLabel, clip, entryOf, expandHome, noteOf, settingsOf, targetOf, thoughtCheck, thoughtOf, withoutEnter } from "./capture.js";
-import { action, failure, plain, span } from "./actions.js";
+import { action, commands, failure, plain, span } from "./actions.js";
 import { TEXT, RADIUS, rise, riseSoon, brighten, dimMore } from "./tokens.js";
 
 // What was typed when the box closed without filing it: { text, dest, at, maybe }. `maybe`: where it
@@ -36,6 +36,7 @@ const ENTER_QUIET_NO_KEY_UP_MS = 2000;
 
 export default class Capture extends View {
   init(_props, cx) {
+    commands(cx); // Tab and ⌘. reach it from the start
     const f = focused();
     // Where the person was: the pane to give the keyboard back to, and its agent if any.
     this.pane = f?.pane ?? null;

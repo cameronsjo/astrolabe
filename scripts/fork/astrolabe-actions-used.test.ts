@@ -89,3 +89,13 @@ test("mods: a file imports what it calls from the files beside it", async () => 
   expect(checked).toBeGreaterThan(300);
   expect(missing).toEqual([]);
 });
+
+test("actions: every pane that uses it reads its keys from init on, or Tab and Stop would do nothing until a run", async () => {
+  const deaf: string[] = [];
+  for (const m of await readdir(mods)) {
+    const source = await readFile(new URL(`${m}/main.js`, mods), "utf8").catch(() => "");
+    const shared = await readFile(new URL(`${m}/actions.js`, mods), "utf8").catch(() => null);
+    if (shared !== null && !/^ {4}(if \([^\n]*\) )?commands\(cx[,)]/m.test(source)) deaf.push(m);
+  }
+  expect(deaf).toEqual([]);
+});

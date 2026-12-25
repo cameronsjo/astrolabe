@@ -16,6 +16,7 @@ function el(): any {
       if (name === "when") { if (a[0]) a[1](self); }
       else if (name === "id") node.id = a[0];
       else if (name === "on_click") node.click = a[0];
+      else if (name === "track_focus") node.handle = a[0];
       else if (name === "children") for (const x of a[0]) node.kids.push(x?.node ?? x);
       else if (name === "child" && a[0] == null) throw new TypeError("child(value) expects an element"); // as the app does
       else if (name === "child") node.kids.push(a[0]?.node ?? a[0]);
@@ -35,7 +36,11 @@ function world() {
   const calls: any[] = [];
   const copied: string[] = [];
   const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
-  const cx: any = { notify() {}, spawn: (f: any) => void f(cx), write_to_clipboard: (s: string) => copied.push(s), timer: { after: (ms: number, fn: any) => { timers.push({ at: now + ms, fn }); } } };
+  // The keyboard: who has it is the handle that took it last.
+  let keyboard: any = null;
+  const focus_handle = () => { const h: any = { focus: () => { keyboard = h; }, is_focused: () => keyboard === h }; return h; };
+  const blur = () => { keyboard = null; };
+  const cx: any = { focus_handle, notify() {}, spawn: (f: any) => void f(cx), write_to_clipboard: (s: string) => copied.push(s), timer: { after: (ms: number, fn: any) => { timers.push({ at: now + ms, fn }); } } };
   const command = (stoppable: boolean) => (cmd: string, args: string[], opts: any) => {
     const call: any = { cmd, args, opts, stoppable, cancelled: false };
     const work: any = new Promise((ok, no) => { call.answer = ok; call.reject = no; });
@@ -44,7 +49,7 @@ function world() {
     return work;
   };
   const clock = { now: () => now };
-  const names = "action, load, actions, commands, failure, elapsed, span, CLOCK";
+  const names = "action, load, actions, commands, failure, elapsed, span, plain, CLOCK";
   // Two copies of the mod, as two of its panes are: each has its own commands.
   let copy = 0;
   const queues = [0, 1].map(() => {
@@ -72,7 +77,7 @@ function world() {
     now = until;
   };
   const press = async (e: any, id: string) => { flat(e.node).find((n) => n?.id === id && n.click).click({}, cx); await settle(); };
-  return { ...lib, cx, calls, copied, pass, press, settle, send, inCopy, now: () => now };
+  return { ...lib, cx, calls, copied, pass, press, settle, send, inCopy, blur, now: () => now };
 }
 const SPEC = { id: "r", label: "Recap", doing: "Recapping", done: "Recapped", limit: 600_000, stopped: "Nothing was saved." };
 
@@ -364,6 +369,42 @@ test("actions: a failure ends what else was running, and Try again waits for its
   const off = a.view(T, { why: "Checks are still running" });
   expect(words(off)).toEqual(["A failed.", "Try again", "Checks are still running", "Details"]);
   expect(ids(off)).toEqual(["r-details"]);
+});
+
+test("actions: Tab moves one ring over the buttons of the pane it was pressed in", async () => {
+  const w = world();
+  const draw = async () => { const e = el(); for (const id of ["a", "b", "c"]) e.child(w.plain(T, id, id, () => {})); await w.settle(); return flat(e.node).filter((n) => n?.handle).map((n) => n.id); };
+  const tab = async (key = "tab", at = w.now()) => { await w.send(`${key}:${at}`); await draw(); await w.pass(50); return draw(); };
+  w.commands(w.cx);
+  // Until Tab, no button can take the keyboard.
+  expect(await draw()).toEqual([]);
+  expect([await tab(), await tab(), await tab(), await tab(), await tab("back")]).toEqual([["a"], ["b"], ["c"], ["a"], ["c"]]);
+  // One pressed long ago moves nothing, and after a click elsewhere it starts over.
+  expect(await tab("tab", w.now() - 5_000)).toEqual(["c"]);
+  w.blur();
+  expect(await tab()).toEqual(["a"]);
+  // Another pane of the mod has its own.
+  w.inCopy(1);
+  w.commands(w.cx);
+  expect(await draw()).toEqual([]);
+  expect(await tab("back")).toEqual(["c"]);
+  w.inCopy(0);
+  expect(await draw()).toEqual(["a"]);
+});
+
+test("actions: a button says the same with the ring on it, and one that can't be pressed never gets it", async () => {
+  const w = world();
+  const a = w.action({ ...SPEC, run: () => 1 });
+  w.commands(w.cx);
+  for (const options of [{}, { primary: true }, { primary: true, small: true }]) {
+    a.button(T, options);
+    await w.send(`tab:${w.now()}`);
+    const e = a.button(T, options);
+    expect([words(e), flat(e.node).filter((n) => n?.handle).map((n) => n.id)]).toEqual([["Recap"], ["r"]]);
+    await w.pass(50);
+  }
+  const off = a.button(T, { why: "No session" });
+  expect([words(off), flat(off.node).some((n) => n?.handle)]).toEqual([["Recap", "No session"], false]);
 });
 
 test("guide: every state is drawn, from the parts themselves", async () => {

@@ -109,9 +109,59 @@ const COPIES = new Map();
 function here() {
   // What is no longer on screen goes, or its runs would keep a closed pane.
   for (const { runs } of COPIES.values()) for (const run of runs) if (!shown(run)) runs.delete(run);
+  return mine();
+}
+
+function mine() {
   const id = copyId();
-  if (!COPIES.has(id)) COPIES.set(id, { runs: new Set(), reading: false });
+  if (!COPIES.has(id)) COPIES.set(id, { runs: new Set(), reading: false, ids: [], drawing: false, handle: null, at: null, taking: false, held: false });
   return COPIES.get(id);
+}
+
+// A button the keyboard can reach. Tab goes through a pane's buttons in the order they were drawn,
+// and Return presses the one with the ring. Only that one can take the keyboard: a click on any other
+// is a click on the pane, as before. Build a button only where it is shown: Tab counts it either way.
+//   small: as for button(). The ring takes its width from the side padding, so nothing moves.
+//   primary: filled in the ring's own color, so a gap parts the two.
+function reach(el, t, id, label, small = false, primary = false) {
+  const copy = mine();
+  // A draw is one piece of work, so the first button after it starts a new list.
+  if (!copy.drawing) {
+    copy.ids = [];
+    copy.drawing = true;
+    Promise.resolve().then(() => { copy.drawing = false; });
+  }
+  if (!copy.ids.includes(id)) copy.ids.push(id); // a pane may build a line twice to see if there is one
+  if (!copy.handle || copy.at !== id) return el.child(label);
+  copy.held = true;
+  const inset = small ? 8 : 12;
+  const ringed = el.track_focus(copy.handle).border(2).border_color("#00000000");
+  if (!primary) return ringed.px(inset - 2).focus((s) => s.border_color(t.foreground)).child(label);
+  return ringed.px(2).focus((s) => s.border_color(t.foreground).bg(t.background))
+    .child(div().flex().items_center().h(small ? 16 : 20).px(inset - 4).rounded(RADIUS.control - 4).bg(t.solid).child(label));
+}
+
+// Tab (1) or Shift-Tab (-1), from the app: the ring goes to the next button, round and round.
+// One that can't be shown soon after the press is dropped: the person may be typing elsewhere by then.
+const SOON = 400;
+function step(cx, copy, by, pressed) {
+  if (!copy.ids.length) return;
+  const has = copy.taking || Boolean(copy.handle?.is_focused());
+  const from = has ? copy.ids.indexOf(copy.at) : -1;
+  copy.at = copy.ids[from < 0 ? (by > 0 ? 0 : copy.ids.length - 1) : (from + by + copy.ids.length) % copy.ids.length];
+  copy.handle ??= cx.focus_handle();
+  cx.notify();
+  if (has) return;
+  // The app takes the keyboard back from a handle that isn't on screen, so the button is drawn first.
+  copy.taking = true;
+  copy.held = false;
+  const take = () => cx.timer.after(20, () => {
+    const late = Date.now() - pressed >= SOON;
+    if (!copy.held && !late) return take();
+    copy.taking = false;
+    if (!late) copy.handle.focus();
+  });
+  take();
 }
 
 // Whether a run's Stop is on screen. A run redraws its pane every second (pulse), so one not drawn
@@ -119,7 +169,7 @@ function here() {
 const shown = (run) => run.canStop() && Date.now() - (run.now.drawn ?? 0) < 1_500;
 
 // Reads what the app sends this copy. `pane.stop` (⌘.) arrives as "stop:<when it was pressed>" and
-// presses each Stop on screen. `other(text)` gets everything else. A copy has one reader, and the
+// presses each Stop on screen; Tab arrives as "tab:<when>" or "back:<when>". `other(text)` gets everything else. A copy has one reader, and the
 // first run starts it, so a pane with commands of its own calls this in init() before any run.
 export function commands(cx, other = null) {
   const copy = here();
@@ -129,12 +179,13 @@ export function commands(cx, other = null) {
   cx.spawn(async (cx) => {
     for (;;) {
       const text = String(await nextCommand());
-      const pressed = Number(/^stop:(\d+)$/.exec(text)?.[1] ?? NaN);
+      const [, key, when] = /^(stop|tab|back):(\d+)$/.exec(text) ?? [];
       // One failed command must not end the reader. A press can wait here until something runs: it was
       // never meant for that run.
       try {
-        if (Number.isNaN(pressed)) await other?.(text);
-        else for (const run of [...copy.runs]) if (shown(run) && run.now.at <= pressed) run.stop(cx);
+        if (!key) await other?.(text);
+        else if (key === "stop") { for (const run of [...copy.runs]) if (shown(run) && run.now.at <= Number(when)) run.stop(cx); }
+        else if (Date.now() - Number(when) < SOON) step(cx, copy, key === "tab" ? 1 : -1, Number(when));
       } catch (e) { console.log(`${text}: ${e?.message ?? e}`); }
     }
   });
@@ -353,21 +404,21 @@ class Action {
     const row = div().flex().flex_none().items_center().gap(8);
     if (this.spinning()) {
       return row.child(size(working(t, `${id}-busy`, this.word(), this.time())).px(0))
-        .when(this.canStop(), (el) => el.child(size(this.stopButton(t))));
+        .when(this.canStop(), (el) => el.child(this.stopButton(t, small)));
     }
     if (this.state === "done") return row.child(size(pill(id)).text_color(t.done).child(`✓ ${this.spec.done}`));
-    const face = size(pill(id)).font_medium().text_color(primary ? t.solid_foreground : t.foreground).bg(primary ? t.solid : t.raised).child(label);
-    if (why || off) return row.child(face.opacity(STATE.disabled)).when(Boolean(why), (el) => el.child(note(t, why)));
+    const face = size(pill(id)).font_medium().text_color(primary ? t.solid_foreground : t.foreground).bg(primary ? t.solid : t.raised);
+    if (why || off) return row.child(face.opacity(STATE.disabled).child(label)).when(Boolean(why), (el) => el.child(note(t, why)));
     // Pressed: held down until the spinner, so a second press can't start two.
-    if (this.busy()) return row.child(primary ? face.opacity(STATE.press) : face.bg(PRESS));
+    if (this.busy()) return row.child((primary ? face.opacity(STATE.press) : face.bg(PRESS)).child(label));
     const live = primary ? face.hover(dim).active(dimMore) : face.hover(lift(t)).active(sink);
-    return row.child(live.cursor_pointer().on_click((_e, cx) => press(cx)));
+    return row.child(reach(live.cursor_pointer().on_click((_e, cx) => press(cx)), t, id, label, small, primary));
   }
 
-  stopButton(t) {
+  stopButton(t, small = false) {
     here().runs.add(this);
     this.now.drawn = Date.now();
-    return plain(t, `${this.spec.id}-stop`, "Stop", (_e, cx) => this.stop(cx));
+    return plain(t, `${this.spec.id}-stop`, "Stop", (_e, cx) => this.stop(cx), false, small);
   }
 
   // What it says when it was stopped or failed, with Try again; null when there is nothing to say.
@@ -465,6 +516,6 @@ const working = (t, id, word, time) => pill(id).px(0).text_color(t.muted ?? t.di
   .child(svg(SPINNER).id(`${id}-spin`).size(12).flex_none().text_color(t.working ?? t.dim).spin(900)).child(word)
   .when(Boolean(time), (el) => el.child(div().text_color(t.dim).child(time)));
 
-// A quiet button. `ghost` has no fill until the pointer is on it.
-export const plain = (t, id, label, onClick, ghost = false) => pill(id).when(!ghost, (el) => el.bg(t.raised)).text_color(ghost ? t.dim : t.foreground)
-  .cursor_pointer().hover(ghost ? liftText(t) : lift(t)).active(sink).on_click(onClick).child(label);
+// A quiet button. `ghost` has no fill until the pointer is on it. small: for a row of small controls.
+export const plain = (t, id, label, onClick, ghost = false, small = false) => reach(pill(id).when(small, (el) => el.h(24).px(8)).when(!ghost, (el) => el.bg(t.raised)).text_color(ghost ? t.dim : t.foreground)
+  .cursor_pointer().hover(ghost ? liftText(t) : lift(t)).active(sink).on_click(onClick), t, id, label, small);

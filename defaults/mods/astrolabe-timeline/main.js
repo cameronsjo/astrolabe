@@ -20,14 +20,15 @@ import {
   agentName, blocker, configPath, digestFile, parseConfig, parseRecap,
   readAnswer, readRecord, recapFiles, recapFolder, recapPlan, sessionOf, sourceOf, terminalOf, utcOffsetMinutes, wantsDigest, withoutImages,
 } from "./timeline.js";
-import { actions, failure } from "./actions.js";
+import { actions, commands, failure } from "./actions.js";
 import { TEXT, RADIUS, dim, dimMore } from "./tokens.js";
 
 // A command of your own may take minutes: the model may read the whole session.
 const RECAP_TIMEOUT = 600000;
 
 export default class Timeline extends View {
-  init() {
+  init(_props, cx) {
+    commands(cx); // Tab and ⌘. reach it from the start
     this.session = null; // whose record is loaded
     this.record = null; // { at, lead, items }
     // One recap for each session, so one that runs holds up no other.
