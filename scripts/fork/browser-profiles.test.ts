@@ -6,8 +6,19 @@ const text = (path: string) => readFile(new URL(`../../${path}`, import.meta.url
 const strip = (src: string) => src.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
 const badgeOf = async () => new Function("div", "TEXT", "RADIUS", strip(await text("defaults/mods/browser-profiles/badge.js")) + "; return { profilesOf, letter };")(() => null, {}, {});
 
-test("the browser bar's letter is the menu's", async () => {
+test("the browser bar's and the page tabs' letter is the menu's", async () => {
+  expect(await text("defaults/mods/browser-prototype/badge.js")).toBe(await text("defaults/mods/browser-profiles/badge.js"));
   expect(await text("defaults/mods/sheet-pane/badge.js")).toBe(await text("defaults/mods/browser-profiles/badge.js"));
+});
+
+test("a page tab names its profile, and Personal's says nothing", async () => {
+  const src = await text("defaults/mods/browser-prototype/strip.js");
+  const { tip, profileName } = new Function("shared", "profilesOf", strip(src) + "; return { tip, profileName };")(
+    () => ({ on: true, list: [{ id: "A", name: "Work" }] }), (await badgeOf()).profilesOf);
+  const page = (profile_id: string | null) => ({ browser: "b1", title: "Shop", url: "https://a.test", profile_id });
+  expect(["A", "B", null].map((id) => profileName(page(id)))).toEqual(["Work", "Removed profile", null]);
+  expect(tip(page("A"))).toBe("Shop\nhttps://a.test\nProfile: Work");
+  expect(tip(page(null))).toBe("Shop\nhttps://a.test");
 });
 
 test("a profile's letter is its first whole character", async () => {

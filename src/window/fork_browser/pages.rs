@@ -312,6 +312,19 @@ impl AppWindow {
         self.fork.closed_pages.retain(|c| crate::browser::profiles::block_store(c.page.profile.as_deref()).as_deref() != Some(id));
     }
 
+    /// FORK(browser-profiles): `url` as a page right of `browser`'s, in one of the
+    /// person's profiles (None: Personal), and shows it. The whole url reaches
+    /// neither the caller nor an error's words (CAM-2531).
+    pub(super) fn add_page_in(&mut self, pane: &str, browser: &str, url: &str, profile: Option<String>) -> Result<Value, String> {
+        let mut pages = self.pages_of(pane).ok_or("this browser pane holds no pages")?;
+        let at = pages.position(browser).ok_or("that page is closed")?;
+        self.may_hold_pages(&pages)?;
+        let (new, url) = self.fork.browsers.prepare_open_for(url, false, &self.model, &self.chrome).map_err(|_| "this page's address can't open in another page")?;
+        pages.insert(PageRef { browser: new.clone(), url, profile }, at + 1, true);
+        self.save_pages(pane, &pages);
+        Ok(json!({ "browser": new, "pane": pane }))
+    }
+
     /// Brings back the page last closed in a pane, under a new id: an id is
     /// never given out twice, so one someone still holds can't name another page.
     /// `closed`, its old id, picks another than the last (the toast's).
@@ -404,7 +417,9 @@ impl AppWindow {
             .map(|p| {
                 let info = self.fork.browsers.info(&p.browser, false);
                 let url = info.as_ref().and_then(|i| i["url"].as_str()).map_or_else(|| crate::browser::public_url(&p.url), str::to_owned);
-                json!({ "browser": p.browser, "title": self.page_title(&p.browser, &pages), "url": url,
+                // FORK(browser-profiles): an open page keeps the store it was made in, whatever the layout says since.
+                let profile_id = info.as_ref().map_or_else(|| json!(crate::browser::profiles::block_store(p.profile.as_deref())), |i| i["profile_id"].clone());
+                json!({ "browser": p.browser, "title": self.page_title(&p.browser, &pages), "url": url, "profile_id": profile_id,
                     "loading": info.as_ref().is_some_and(|i| i["loading"] == true),
                     "failed": info.as_ref().map(|i| i["failed"].clone()),
                     "asleep": info.is_none() && p.browser != shown, "shown": p.browser == shown })
@@ -469,7 +484,7 @@ mod tests {
             let node = |this: &AppWindow| this.model.tab_of("p1").unwrap().root.find("p1").unwrap().clone();
             let seen = this.fork_pane_json(&node(this), "tb1", true, false).unwrap();
             assert_eq!(seen["pages"].as_array().map(Vec::len), Some(3));
-            assert_eq!(seen["pages"][1], json!({ "browser": "b2", "title": "https://two.test", "url": "https://two.test", "loading": false, "failed": null, "asleep": true, "shown": false }));
+            assert_eq!(seen["pages"][1], json!({ "browser": "b2", "title": "https://two.test", "url": "https://two.test", "profile_id": null, "loading": false, "failed": null, "asleep": true, "shown": false }));
             assert!(!seen.to_string().contains("code"), "no page's whole address reaches a mod: {seen}");
 
             run(this, "browser.page_show", json!({ "browser": "b3" }));
@@ -515,6 +530,9 @@ mod tests {
                     props["after"] = json!([{ "browser": "b10", "url": "https://ten.test/", "profile": "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01" }]);
                 }
             }
+            let p2 = this.model.tab_of("p2").unwrap().root.find("p2").unwrap().clone();
+            let profiled = this.fork_pane_json(&p2, "tb1", true, false).unwrap();
+            assert_eq!(profiled["pages"][1]["profile_id"], "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01", "a page's tab can say whose it is");
             let refused = |r: serde_json::Value| r["error"].as_str().is_some_and(|e| e.contains("browser profiles are refused"));
             assert!(refused(run(this, "browser.page_new", json!({ "pane": "p2", "url": "https://x.test/" }))));
             run(this, "browser.page_close", json!({ "browser": "b10" }));
@@ -604,6 +622,26 @@ mod tests {
             let r = this.run_as("browser.page_new", json!({ "pane": "p1", "url": "https://two.test/" }), true, window, cx);
             assert!(r["error"].as_str().is_some_and(|e| e.contains("holds one page")), "{r}");
             assert_eq!(this.pages_of("p1").map(|p: Pages| p.list().len()), Some(1));
+
+            // FORK(browser-profiles): the profile menu's New tab, a page right of this one in the chosen profile.
+            const WORK: &str = "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01";
+            let secret = "https://one.test/a?code=1";
+            assert!(this.add_page_in("p1", "b1", secret, Some(WORK.into())).is_err_and(|e| e.contains("holds one page")));
+            let Kind::Block { content } = &mut this.model.tab_mut("tb1").unwrap().root.find_mut("p1").unwrap().kind else { unreachable!() };
+            *content = block::content("b5", secret, None); // a new id: an open page keeps its profile
+            if let crate::layout::Content::Mod { props, .. } = content {
+                props["after"] = json!([{ "browser": "b2", "url": "https://two.test/" }]);
+            }
+            let r = this.add_page_in("p1", "b5", secret, Some(WORK.into()));
+            assert!(!format!("{r:?}").contains("code"), "the address stays out of the answer: {r:?}");
+            let pages = this.pages_of("p1").unwrap();
+            if crate::browser::AVAILABLE {
+                let new = &pages.list()[1];
+                assert_eq!((pages.list().len(), new.url.as_str(), new.profile.as_deref()), (3, secret, Some(WORK)));
+                assert_eq!((pages.shown().browser.as_str(), r.unwrap()["browser"].as_str()), (new.browser.as_str(), Some(new.browser.as_str())));
+            } else {
+                assert!(r.is_err() && pages.list().len() == 2);
+            }
         });
     }
 }
