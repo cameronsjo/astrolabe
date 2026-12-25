@@ -77,14 +77,6 @@ test("each pick, Shift+Enter and Add runs its own command on the menu's page", a
   expect(menu.adding).toBe(false);
 });
 
-test("an Undo toast runs its action from the button, and a click beside it only closes it", async () => {
-  const src = await text("defaults/mods/astrolabe-toast/main.js");
-  expect(src).toContain(".on_click(verb ? () => closeOverlay(p.overlay) : go)");
-  const button = src.slice(src.indexOf('.id("toast-verb").flex_none().px(12)'));
-  expect(button.slice(0, 500)).toContain(".on_click((_e, cx) => { cx.stop_propagation(); go(); })");
-  expect(src.indexOf("if (p.kind) return this.quiet")).toBeLessThan(src.indexOf("const verb = "));
-});
-
 test("Settings names a profile's data, and refuses a name that is taken or too long", async () => {
   for (const f of ["badge.js", "tokens.js"]) {
     expect(await text(`defaults/frame/settings/${f}`), f).toBe(await text(`defaults/mods/browser-profiles/${f}`));

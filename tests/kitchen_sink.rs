@@ -408,6 +408,15 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         );
     }
 
+    // FORK(astrolabe-actions)
+    {
+        let state = state.clone();
+        module = module.function("copyId", move |_| {
+            state.borrow_mut().called.insert("copyId".into());
+            Ok(HostValue::Number(1.))
+        });
+    }
+
     // FORK(exec-stop)
     {
         let state = state.clone();

@@ -64,7 +64,7 @@ async function box(over: Record<string, unknown> = {}) {
   let value = "";
   let cursor = 0;
   const handlers: Record<string, Function> = {};
-  const textarea = { set_soft_wrap() {}, on: (e: string, f: Function) => { handlers[e] = f; return true; }, focus() {}, release() {}, value: () => value, set_value: (v: string) => { value = v; }, selected_range: () => ({ start: cursor, end: cursor }) };
+  const textarea = { set_soft_wrap() {}, on: (e: string, f: Function) => { handlers[e] = f; return true; }, focus() {}, release() {}, value: () => value, set_value: (v: string) => { value = v; cursor = 0; }, set_selected_range: (r: any) => { cursor = r.start; }, selected_range: () => ({ start: cursor, end: cursor }) };
   const env: Record<string, unknown> = {
     ...C,
     TextareaState: { new: () => textarea }, Textarea: { new: () => el },
@@ -90,8 +90,8 @@ async function box(over: Record<string, unknown> = {}) {
   // A fake clock for the wait after filing: each sleep moves the last Enter back by its length.
   const cx = { notify() {}, spawn: (f: Function) => f(cx), sleep: async (ms: number) => { sleeps.push(ms); v.lastEnter -= ms; duringSleep?.(); } };
   const type = (s: string) => { value = s; cursor = s.length; };
-  const enter = async (shift = false) => { value += "\n"; cursor = value.length; handlers.submit({ shift, secondary: false }, cx); await new Promise((r) => setTimeout(r, 0)); };
-  return { v, calls, writes, files, cx, type, enter, sleeps, handlers, onSleep: (f: Function) => { duringSleep = f; }, get value() { return value; } };
+  const enter = async (shift = false) => { value += "\n"; cursor = value.length; handlers.change({}, cx); handlers.submit({ shift, secondary: false }, cx); await new Promise((r) => setTimeout(r, 0)); };
+  return { v, calls, writes, files, cx, type, enter, sleeps, handlers, onSleep: (f: Function) => { duringSleep = f; }, get value() { return value; }, get cursor() { return cursor; } };
 }
 
 test("capture: Enter files to the inbox in the app home and gives the pane the keyboard back", async () => {
@@ -226,7 +226,7 @@ test("capture: a note name already taken gets a number; an app-home refusal is n
   d.type("x");
   await d.enter();
   expect(d.calls.filter(([k]) => k === "exec")).toEqual([]);
-  expect(d.v.problem).toContain("not a regular file");
+  expect(d.v.files.error).toEqual({ says: "Can't write /h/app/astrolabe/inbox.md.", details: "not a regular file" });
 });
 
 test("capture: Cancel and Esc close without filing and still give the pane back", async () => {
@@ -238,6 +238,102 @@ test("capture: Cancel and Esc close without filing and still give the pane back"
   const e = await box();
   await e.v.close();
   expect(e.calls).toEqual([["pane.focus", { pane: "p1" }]]);
+});
+
+test("capture: what was typed is there the next time, until it is filed or started over", async () => {
+  const kept: Record<string, any> = {};
+  const env = { setShared: (k: string, v: unknown) => { kept[k] = v; }, shared: (k: string) => kept[k] ?? null };
+  const draft = () => kept["astrolabe.capture.draft"];
+  const a = await box(env);
+  a.v.dest = "task";
+  a.type("Half a thought");
+  a.v.leave();
+  expect(draft()).toMatchObject({ text: "Half a thought", dest: "task", maybe: null });
+  // Esc, or a click beside the box, closes it without leave().
+  const b = await box(env);
+  expect([b.value, b.v.dest, b.v.draft.text]).toEqual(["Half a thought", "task", "Half a thought"]);
+  b.type("Half a thought, finished");
+  await b.v.close();
+  expect(draft().text).toBe("Half a thought, finished");
+  const c = await box(env);
+  await c.enter();
+  expect(c.writes.length).toBe(1);
+  expect(draft()).toBeNull();
+  // An agent would start in the project the person is in now, so that place isn't kept.
+  const d = await box({ ...env, shared: () => ({ text: "old", dest: "agent", at: 0 }) });
+  expect(d.v.dest).toBe("inbox");
+  // An Enter still held from opening files nothing.
+  d.v.opened = Date.now() - 1000;
+  await d.enter();
+  d.v.opened -= 1900; // it repeats
+  await d.enter();
+  expect(d.writes).toEqual([]);
+  expect(d.cursor).toBe("old".length); // where it was, not at the start
+  d.v.opened -= 2100; // a press of its own
+  await d.enter();
+  expect(d.writes.length).toBe(1);
+  d.v.fresh(d.cx);
+  expect([d.value, d.v.draft]).toEqual(["", null]);
+});
+
+test("capture: a failure keeps the text, and Try again files what the box says then", async () => {
+  let broken = true;
+  const wrote: string[] = [];
+  const b = await box({ writeTextFile: async (_p: string, text: string) => { if (broken) throw new Error("disk is full"); wrote.push(text); } });
+  b.type("First");
+  await b.enter();
+  expect([b.value, b.v.files.error.details, b.v.filed]).toEqual(["First", "disk is full", null]);
+  broken = false;
+  b.type("First, fixed");
+  b.v.files.retry(b.cx);
+  await new Promise((r) => setTimeout(r, 0));
+  expect(wrote[0]).toContain("First, fixed");
+  // A script that never answered may have written.
+  const c = await box({ readTextFile: async (p: string) => (p.endsWith("capture.json") ? JSON.stringify({ inbox: "/v/In.md" }) : null), exec: async () => { throw new Error("/bin/sh took longer than 10s"); } });
+  c.type("x");
+  await c.enter();
+  expect(c.v.files.error.says).toBe("Couldn't tell if it was filed. Look in /v/In.md before you try again.");
+});
+
+test("capture: a draft that may already be filed keeps saying where, and what was typed while filing is kept", async () => {
+  const kept: Record<string, any> = {};
+  const env = { setShared: (k: string, v: unknown) => { kept[k] = v; }, shared: (k: string) => kept[k] ?? null };
+  const draft = () => kept["astrolabe.capture.draft"];
+  let done = () => {};
+  const a = await box({ ...env, writeTextFile: () => new Promise<void>((ok) => { done = ok; }) });
+  a.type("Slow disk");
+  await a.enter();
+  a.v.leave();
+  expect(draft()).toMatchObject({ text: "Slow disk", maybe: "/h/app/astrolabe/inbox.md" });
+  // Looking at it changes neither its age nor the warning.
+  draft().at = 5;
+  const b = await box(env);
+  b.v.leave();
+  expect(draft()).toMatchObject({ at: 5, maybe: "/h/app/astrolabe/inbox.md" });
+  // The first write lands late: a newer draft stays.
+  const c = await box(env);
+  c.type("Another");
+  c.v.leave();
+  done();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(draft()).toMatchObject({ text: "Another", maybe: null });
+  const d = await box({ ...env, writeTextFile: () => new Promise<void>((ok) => { done = ok; }) });
+  d.type("First");
+  await d.enter();
+  d.type("First, and then some");
+  done();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(draft().text).toBe("First, and then some");
+  // The same, with the box closed before the write lands.
+  delete kept["astrolabe.capture.draft"];
+  const e = await box({ ...env, writeTextFile: () => new Promise<void>((ok) => { done = ok; }) });
+  e.type("First");
+  await e.enter();
+  e.type("Second");
+  e.v.leave();
+  done();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(draft()).toMatchObject({ text: "Second", maybe: null });
 });
 
 test("capture: one key opens it, and the palette lists it", async () => {

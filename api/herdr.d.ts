@@ -37,6 +37,11 @@ export interface StoppableExec extends Promise<ExecResult | null> {
   cancel(): void;
 }
 
+// FORK(astrolabe-actions): telling a mod's copies apart.
+/** This copy's number: every pane or popup showing the mod has its own. Copies share one runtime, so a
+ *  `const` or `let` outside the class is the same one in each; key what belongs to one copy by this. */
+export function copyId(): number;
+
 // FORK(mermaid): a Mermaid diagram drawn natively.
 /** Draws Mermaid diagram text (up to 16 KiB, 200 lines, 8 `&` per line, 300 shapes, 80 links, 4 KiB of labels and 64 block columns) as an SVG document, one at a time, off the UI thread.
  *  Rejects with a one-line reason when the text isn't a diagram it can draw, or styles or links it with markup a drawing can't carry (only `#id` and http(s) links pass).

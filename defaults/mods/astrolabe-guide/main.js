@@ -3,9 +3,9 @@
 // top really run. The rules in words are in docs/fork/interactions.md.
 
 import { View, div } from "gpui-kit";
-import { v_flex } from "gpui-base";
+import { v_flex, h_flex } from "gpui-base";
 import { theme } from "herdr";
-import { action, load, failure } from "./actions.js";
+import { action, load, failure, plain } from "./actions.js";
 import { TEXT, RADIUS, quiet } from "./tokens.js";
 
 const RECAP = { id: "guide-recap", label: "Recap", doing: "Recapping", done: "Recapped", limit: 600_000, stopped: "Nothing was saved.", run: async () => {} };
@@ -41,6 +41,12 @@ const SECTIONS = [
     ["Failed", "Always has Try again.", (t) => posed(load, READ, "load-failed", "failed", 0, { error: { says: READ.failed, details: RAW } }).pane(t)],
     ["Out of date", "The old rows stay. A failed refresh never empties a list.", (t) => v_flex().w_full().px(8).gap(8).text_size(TEXT.body)
       .child("Retry backoff").child("Relay reconnect").child(posed(load, READ, "stale", "failed", 0, { at: Date.now() - 125_000, error: { says: READ.failed, details: "" } }).stale(t))],
+  ] },
+  { title: "Taking things away", hint: "Do it at once and offer Undo, instead of asking first.", cells: [
+    ["Can be put back", "Undo stays for 8 s. When it sends something out, the send waits those 8 s.", (t) => h_flex().gap(12).items_center().text_size(TEXT.meta)
+      .child(div().text_color(t.muted).child("Cleared")).child(plain(t, "guide-undo", "Undo", () => {}))],
+    ["Can't be put back", "Ask in place, name the thing, and put the verb on both buttons.", (t) => v_flex().gap(8).items_center().text_size(TEXT.body)
+      .child("End auth-fix? Its shell closes.").child(h_flex().gap(8).child(plain(t, "guide-end", "End it", () => {})).child(plain(t, "guide-keep", "Keep it", () => {}, true)))],
   ] },
 ];
 
