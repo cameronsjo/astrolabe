@@ -45,14 +45,36 @@ fn update(profile: Option<&str>, change: impl FnOnce(&mut Data)) {
     crate::mods::set_shared(super::profiles::DATA_KEY.to_owned(), Value::Object(all));
 }
 
+/// Has WebKit list the data of every origin. On its own it leaves out hosts
+/// with no public suffix, such as `http://nas` or `http://[::1]`. False when
+/// this WebKit doesn't know the call (macOS 10.13.4 added it).
+fn list_every_origin() -> bool {
+    let store = objc2::class!(WKWebsiteDataStore);
+    // SAFETY: a class-level selector check, then that method: no arguments, no result.
+    unsafe {
+        let can: bool = msg_send![store, respondsToSelector: sel!(_allowWebsiteDataRecordsForAllOrigins)];
+        if can {
+            let _: () = msg_send![store, _allowWebsiteDataRecordsForAllOrigins];
+        }
+        can
+    }
+}
+
+/// The records that aren't an extension's: WebKit names those "webkit-extension <host>".
+fn websites(records: &NSArray<WKWebsiteDataRecord>) -> Vec<Retained<WKWebsiteDataRecord>> {
+    // SAFETY: a plain getter on a live record.
+    records.iter().filter(|r| !unsafe { r.displayName() }.to_string().starts_with("webkit-extension")).collect()
+}
+
 /// Counts the sites with data in `profile` (None: Personal).
 pub fn count(profile: Option<String>) {
     let Some(mtm) = MainThreadMarker::new() else { return };
+    list_every_origin();
     let store = webkit::person_store(profile.as_deref(), mtm);
     let done = RcBlock::new(move |records: NonNull<NSArray<WKWebsiteDataRecord>>| {
         guard::quiet("website data counted", || {
             // SAFETY: WebKit hands a valid array for the length of this call.
-            let sites = unsafe { records.as_ref() }.len();
+            let sites = websites(unsafe { records.as_ref() }).len();
             let gone = profile.as_ref().is_some_and(|id| !super::prefs::get().profiles.iter().any(|p| p.id == *id));
             if !gone {
                 update(profile.as_deref(), |d| d.sites = Some(sites));
@@ -136,7 +158,7 @@ fn clear(profile: Option<String>, mtm: MainThreadMarker, then: impl FnOnce() + '
         webkit_cookies::forget(&kept);
         then();
     };
-    if profile.is_some() {
+    if profile.is_some() || !list_every_origin() {
         return remove_all(&store, &everything(mtm), finish);
     }
     let (sites, rest): (Vec<_>, Vec<_>) = everything(mtm).iter().partition(|t| SITE_STORAGE.contains(&t.to_string().as_str()));
@@ -161,8 +183,7 @@ fn remove_all(store: &WKWebsiteDataStore, types: &NSSet<NSString>, then: impl Fn
     unsafe { store.removeDataOfTypes_modifiedSince_completionHandler(types, &NSDate::distantPast(), &removed(then)) };
 }
 
-/// Removes `types` for websites only: WebKit's records name http, https and
-/// file origins, never an extension's.
+/// Removes `types` for every origin that isn't an extension's.
 fn remove_sites(store: Retained<WKWebsiteDataStore>, types: Retained<NSSet<NSString>>, then: impl FnOnce() + 'static) {
     let (from, which, then) = (store.clone(), types.clone(), Cell::new(Some(then)));
     let found = RcBlock::new(move |records: NonNull<NSArray<WKWebsiteDataRecord>>| {
@@ -170,7 +191,10 @@ fn remove_sites(store: Retained<WKWebsiteDataStore>, types: Retained<NSSet<NSStr
             let Some(then) = then.take() else { return };
             // SAFETY: WebKit hands a valid array for the length of this call; a main-thread
             // call on a live store; WebKit copies the block.
-            unsafe { from.removeDataOfTypes_forDataRecords_completionHandler(&which, records.as_ref(), &removed(then)) };
+            unsafe {
+                let sites = NSArray::from_retained_slice(&websites(records.as_ref()));
+                from.removeDataOfTypes_forDataRecords_completionHandler(&which, &sites, &removed(then));
+            }
         });
     });
     // SAFETY: as in `count`.

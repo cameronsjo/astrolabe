@@ -48,7 +48,8 @@ from their addresses. Nothing
 loads in them until WebKit says the data is gone. Going back in such a page
 passes the blank one. An extension's own storage, and its background page, are
 not touched when Personal signs out: extensions keep theirs in Personal's store,
-so there site storage goes by WebKit's list of websites, which leaves them out.
+so there site storage goes by WebKit's list of origins, without theirs. What an
+extension keeps inside a website goes with that website.
 Delete closes the pages (a tab or space with nothing else in it goes along), takes the profile off the list, removes the data
 twice (before and after the pages are gone), then removes the store. WebKit
 refuses that last step while it still holds the store, so it is tried again a
