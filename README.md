@@ -61,7 +61,7 @@ The screenshots are the real app with made-up projects. They show the Astrolabe 
 - **Sidebar.** One tree of projects, tabs and agents, or the same agents grouped by state. Pin one to keep it on top, or pick several rows to move them together.
 - **Queue.** The project's tracker tasks, from a command you configure, with a button to start an agent on one.
 - **Files.** The project's files, with the ones this branch changed marked.
-- **Browser.** A real web page in a pane, which stays signed in after a restart. An agent can use a separate test browser once you allow it.
+- **Browser.** Real web pages in a pane, in tabs, which stay signed in after a restart. An agent can use a separate test browser once you allow it.
 - **Capture.** `cmd-shift-k` jots down a thought, or hands it to a new agent.
 - **Stop.** `cmd-.` stops what the focused pane is doing. In a terminal it does nothing.
 
