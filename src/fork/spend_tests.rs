@@ -33,6 +33,20 @@ impl Desk {
             .collect()
     }
 
+    /// Opens once the lock is free: a child process another test just forked holds a dropped
+    /// lock until it execs, and a scan that takes the lock late reads the ledger again,
+    /// losing what a test set on it.
+    fn reopen(&self) -> Ledger {
+        for _ in 0..1000 {
+            let ledger = self.open();
+            if ledger.lock.is_some() {
+                return ledger;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the ledger's lock is still held after 10 seconds");
+    }
+
     /// Scans as if every file had been quiet for `quiet` ms.
     fn scan(&self, ledger: &mut Ledger, quiet: i64) -> Scan {
         ledger.scan(self.found(), now_ms() + quiet, SCAN_BYTES).unwrap()
@@ -607,7 +621,7 @@ fn one_grown_transcript_writes_one_cursor_and_the_file_stays_small() {
     let (cursors, reached) = (l.cursors.clone(), len());
     assert_eq!(cursors.len(), 199);
     drop(l);
-    let mut l = desk.open();
+    let mut l = desk.reopen();
     assert_eq!(l.cursors, cursors);
     // Rewritten whole once most of it is stale.
     l.places_len = 3 * COMPACT_SLACK + 3 * reached;
