@@ -476,8 +476,12 @@ export default class Studio extends View {
 
   removePicked(cx) {
     if (!this.sel) return;
-    const id = this.sel, hint = this.hint(id), ids = [id, ...this.also];
-    if (hint) { this.answer(hint, false, cx); return; }
+    const hint = this.hint(this.sel);
+    if (hint) this.answer(hint, false, cx);
+    else this.drop([this.sel, ...this.also], cx);
+  }
+
+  drop(ids, cx) {
     this.name = null; this.sel = null; this.also.clear(); this.hovered = null;
     this.edit(ids.reduce((board, id) => remove(board, id), this.board), cx);
     this.keys.focus();
@@ -485,12 +489,18 @@ export default class Studio extends View {
 
   // ---- copy and paste: the text Cadence Studio's own page reads and writes too ----
 
-  copy(cx) {
+  // What is picked as { text, ids }; null when it can't be copied, which is then said.
+  copied(cx) {
     this.commitName();
-    const text = copyParts(this.board, this.picks());
-    if (text) cx.write_to_clipboard(text);
-    return Boolean(text);
+    const made = copyParts(this.board, this.picks());
+    if (made?.error) { this.said = { text: made.error, error: false }; cx.notify(); }
+    return made?.text ? made : null;
   }
+
+  copy(cx) { const made = this.copied(cx); if (made) cx.write_to_clipboard(made.text); return made; }
+
+  // Takes away exactly what was copied: a box goes with what is in it.
+  cut(cx) { const made = this.copy(cx); if (made) this.drop(made.ids, cx); }
 
   paste(text, at, cx) {
     this.commitName();
@@ -504,7 +514,7 @@ export default class Studio extends View {
     cx.notify();
   }
 
-  duplicate(cx) { this.commitName(); const text = copyParts(this.board, this.picks()); if (text) this.paste(text, null, cx); }
+  duplicate(cx) { const made = this.copied(cx); if (made) this.paste(made.text, null, cx); }
 
   // ---- the hand ----
 
@@ -678,14 +688,15 @@ export default class Studio extends View {
     else if (e.keystroke === "escape") { if (this.gesture) this.gesture = null; else if (this.menu) this.menu = null; else this.pick(null); }
     else if (e.keystroke === "backspace" || e.keystroke === "delete") this.removePicked(cx);
     else if (e.keystroke === "enter" && this.name && this.name.kind !== "board") this.name.input.focus();
-    else if (step && picked && !this.live) { const by = fine ? 1 : FINE; this.edit(moveAll(this.board, this.picks(), step[0] * by, step[1] * by), cx); show(picked.id); }
+    else if (step && picked && !this.live) { const ids = this.picks(), by = fine && !ids.some((id) => isBox(this.node(id))) ? 1 : FINE; this.edit(moveAll(this.board, ids, step[0] * by, step[1] * by), cx); show(picked.id); }
     else if (/^(cmd|ctrl)-[acdvx]$/.test(e.keystroke)) {
       const does = e.keystroke.at(-1);
       if (does === "a") this.pickAll(this.board.nodes.filter((n) => placeOf(n)).map((n) => n.id));
       else if (does === "v") this.paste(cx.read_from_clipboard() ?? "", this.pointer, cx);
       else if (!picked) return; // nothing of ours to copy
       else if (does === "d") this.duplicate(cx);
-      else if (this.copy(cx) && does === "x") this.removePicked(cx);
+      else if (does === "x") this.cut(cx);
+      else this.copy(cx);
     }
     else if (step) { const view = this.now(); this.view = { ...view, x: view.x - step[0] * 60, y: view.y - step[1] * 60 }; this.regrip(); }
     else if (e.keystroke === "tab" || e.keystroke === "shift-tab") {

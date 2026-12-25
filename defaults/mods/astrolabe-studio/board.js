@@ -259,15 +259,21 @@ export function setKind(board, id, part, extra = []) {
 
 // ---- parts on the clipboard: the text Cadence Studio's page copies and pastes too ----
 
-const CLIP = "cadence-studio-parts", CLIP_MOST = 1e6, KIND = /^[a-z][a-z0-9-]{0,40}$/;
+const CLIP = "cadence-studio-parts", CLIP_MOST = 8e6, KIND = /^[a-z][a-z0-9-]{0,40}$/;
 const text = (v, max) => typeof v === "string" && Array.from(v.slice(0, max * 2 + 2)).length <= max && v.length <= max * 2;
 
-// The nodes with what their boxes hold and the wires between them, as text; null for none.
+// The nodes with what their boxes hold and the wires between them: { text, ids }, or { error } when pasting
+// wouldn't bring all of it back; null for none.
 export function copyParts(board, ids) {
   const take = new Set(ids.flatMap((id) => [id, ...within(board, id)])), nodes = board.nodes.filter((n) => take.has(n.id) && cells(n));
   if (!nodes.length) return null;
   const on = new Set(nodes.map((n) => n.id));
-  return JSON.stringify({ format: CLIP, nodes: nodes.map(({ id, inside: _i, contains: _c, ...data }) => ({ id, data })), links: board.links.filter((l) => on.has(l.from) && on.has(l.to)).map(({ id: _id, ...data }) => ({ data })) });
+  const links = board.links.filter((l) => on.has(l.from) && on.has(l.to));
+  const raw = JSON.stringify({ format: CLIP, nodes: nodes.map(({ id, inside: _i, contains: _c, ...data }) => ({ id, data })), links: links.map(({ id: _id, ...data }) => ({ data })) });
+  const back = readParts(raw), says = (v) => typeof v === "string" && v !== "";
+  const kept = back && nodes.filter((n) => { const b = back.nodes.find((v) => v.id === n.id)?.node; return b && ["note", "ref"].every((k) => !says(n[k]) || b[k] === n[k]); }).length + back.links.length;
+  const lost = nodes.length + links.length - (kept ?? 0);
+  return lost ? { error: `${lost} of these can't be copied whole, so nothing was copied.` } : { text: raw, ids: nodes.map((n) => n.id) };
 }
 
 // What copied text holds, which anyone may have written: only fields a board knows, each checked.
