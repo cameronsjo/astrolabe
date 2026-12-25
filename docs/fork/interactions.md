@@ -106,8 +106,10 @@ this.recap.view(t, { args: [session] })
 - Tab and Shift-Tab move a ring over the focused pane's buttons, in the order they are drawn, round
   and round. Return or Space presses the one with the ring. The ring is the text color; gold only ever
   means "needs you".
-- Only the button with the ring can take the keyboard. A click presses a button and leaves the keyboard
-  where it was, so a button never takes it from a terminal.
+- Only the button with the ring can take the keyboard, and only a Tab in its own pane puts the ring
+  there. Nothing outside a tab's panes gets one.
+- Call `commands(cx)` in `init`, so Tab works before anything has run (a test checks). Build a button
+  only where it is shown: Tab counts every one that is built.
 - `button()`, `view()`, `line()` and `plain()` in `actions.js` do this. A clickable `div` of your own is
   not reached, so draw buttons with those.
 - An input keeps its own Tab. Terminals, Chat, the sidebar and dialogs don't change.

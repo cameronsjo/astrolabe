@@ -35,7 +35,7 @@ impl AppWindow {
             let key = &event.keystroke;
             let mut others = key.modifiers;
             others.shift = false;
-            if key.key != "tab" || others.modified() || window.window_handle() != home {
+            if key.key != "tab" || others.modified() || window.window_handle() != home || window.has_pending_keystrokes() {
                 return;
             }
             let Some(this) = this.upgrade() else { return };
@@ -81,6 +81,11 @@ impl AppWindow {
         }
         self.focused_pane.clone().or_else(|| self.model.focused_pane())
     }
+}
+
+/// Whether a mod command reads as one of [`send_key`]'s, which a script must not send: the ring decides what Return presses.
+pub(super) fn is_key(command: &str) -> bool {
+    command.split_once(':').is_some_and(|(key, _)| ["stop", "tab", "back"].contains(&key))
 }
 
 /// With when it was pressed, so a mod that reads it late doesn't act on something newer.
@@ -214,7 +219,7 @@ export default class Probe extends View {
   init(_, cx) { this.box = InputState.new({}); this.seen = ""; commands(cx); }
   render() {
     const key = (id) => plain(theme(), id, id, () => { this.seen += id; setShared(`probe.${props().n}`, this.seen); });
-    return div().size_full().child(key("x")).child(key("y")).child(Input.new(this.box).h(30));
+    return div().size_full().child(key("x")).child(key("y")).child(key("y")).child(Input.new(this.box).h(30));
   }
 }
 "#;
@@ -262,15 +267,22 @@ export default class Probe extends View {
         assert_eq!(keys(cx, "tab enter tab enter"), [none.clone(), json!("xyx")], "round again, never into the other pane or the input");
         assert_eq!(keys(cx, "shift-tab enter"), [none.clone(), json!("xyxy")]);
 
+        // A script can't move the ring: Return still presses the same button.
+        view.update_in(cx, |this, window, cx| {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+            assert!(this.run_as(&format!("probe.tab:{now}"), json!({}), false, window, cx)["error"].is_string());
+        });
+        assert_eq!(keys(cx, "enter"), [none.clone(), json!("xyxyy")]);
+
         // A click presses a button without giving it the keyboard: here it goes back to the window.
         let slot = view.read_with(cx, |this, _| this.model.focused_pane().unwrap());
         let at = view.read_with(cx, |this, _| this.bounds.borrow()[&slot].origin) + gpui::point(gpui::px(8.), gpui::px(8.));
         cx.simulate_click(at, gpui::Modifiers::default());
-        assert_eq!(settle(cx), [none.clone(), json!("xyxyx")]);
-        assert_eq!(keys(cx, "enter"), [none.clone(), json!("xyxyx")]);
+        assert_eq!(settle(cx), [none.clone(), json!("xyxyyx")]);
+        assert_eq!(keys(cx, "enter"), [none.clone(), json!("xyxyyx")]);
 
         // A pane with no such buttons, as a terminal is, is left alone.
         view.update_in(cx, |this, window, cx| this.run("pane.focus", json!({ "pane": "pt" }), window, cx));
-        assert_eq!(keys(cx, "tab enter"), [none, json!("xyxyx")]);
+        assert_eq!(keys(cx, "tab enter"), [none, json!("xyxyyx")]);
     }
 }

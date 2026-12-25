@@ -101,13 +101,14 @@ async function pane(theme: any, answers: (args: string[]) => string = () => "", 
       return { code: 0, stdout: answers(rest), stderr: "" };
     },
     readTextFile: async () => "one\ntwo\n", theme: () => THEMES.now ?? theme, settings: () => ({ zoom: 1 }), window: () => ({ active: true, platform: "macos" }), props: () => ({ bare: true, folder: "/r" }),
-    run: (c: string, a: any) => ran.push([c, a]), shared: () => null, setShared: () => null, now: Date.now, copyId: () => 1,
+    run: (c: string, a: any) => ran.push([c, a]), shared: () => null, setShared: () => null, now: Date.now, copyId: () => 1, nextCommand: () => new Promise(() => {}),
   };
   const Files = new Function(...Object.keys(env), `${source}; return Files;`)(...Object.values(env));
   const view = new Files();
   const settle = async () => { while (tasks.length) await tasks.shift(); };
   const draw = () => { words.length = 0; ids.length = 0; clicks.clear(); drawing = true; try { view.render(cx); } finally { drawing = false; } };
   view.init({}, cx);
+  tasks.shift(); // the one that waits for keys, for as long as the pane is open
   await settle();
   return { view, cx, draw, settle, words, ids, clicks, ran, git, dirs, marked };
 }

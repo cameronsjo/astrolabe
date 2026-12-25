@@ -120,18 +120,18 @@ function mine() {
 
 // A button the keyboard can reach. Tab goes through a pane's buttons in the order they were drawn,
 // and Return presses the one with the ring. Only that one can take the keyboard: a click on any other
-// leaves it where it was, so a button never takes it from a terminal.
+// is a click on the pane, as before. Build a button only where it is shown: Tab counts it either way.
 //   small: as for button(). The ring takes its width from the side padding, so nothing moves.
 //   primary: filled in the ring's own color, so a gap parts the two.
 function reach(el, t, id, label, small = false, primary = false) {
   const copy = mine();
-  // A draw is one piece of work, so the first button after it, or one seen again, starts a new list.
-  if (!copy.drawing || copy.ids.includes(id)) copy.ids = [];
+  // A draw is one piece of work, so the first button after it starts a new list.
   if (!copy.drawing) {
+    copy.ids = [];
     copy.drawing = true;
     Promise.resolve().then(() => { copy.drawing = false; });
   }
-  copy.ids.push(id);
+  if (!copy.ids.includes(id)) copy.ids.push(id); // a pane may build a line twice to see if there is one
   if (!copy.handle || copy.at !== id) return el.child(label);
   copy.held = true;
   const inset = small ? 8 : 12;
@@ -142,7 +142,9 @@ function reach(el, t, id, label, small = false, primary = false) {
 }
 
 // Tab (1) or Shift-Tab (-1), from the app: the ring goes to the next button, round and round.
-function step(cx, copy, by) {
+// One that can't be shown soon after the press is dropped: the person may be typing elsewhere by then.
+const SOON = 400;
+function step(cx, copy, by, pressed) {
   if (!copy.ids.length) return;
   const has = copy.taking || Boolean(copy.handle?.is_focused());
   const from = has ? copy.ids.indexOf(copy.at) : -1;
@@ -153,12 +155,13 @@ function step(cx, copy, by) {
   // The app takes the keyboard back from a handle that isn't on screen, so the button is drawn first.
   copy.taking = true;
   copy.held = false;
-  const take = (tries) => cx.timer.after(20, () => {
-    if (!copy.held && tries > 0) return take(tries - 1);
+  const take = () => cx.timer.after(20, () => {
+    const late = Date.now() - pressed >= SOON;
+    if (!copy.held && !late) return take();
     copy.taking = false;
-    if (copy.held) copy.handle.focus();
+    if (!late) copy.handle.focus();
   });
-  take(10);
+  take();
 }
 
 // Whether a run's Stop is on screen. A run redraws its pane every second (pulse), so one not drawn
@@ -182,7 +185,7 @@ export function commands(cx, other = null) {
       try {
         if (!key) await other?.(text);
         else if (key === "stop") { for (const run of [...copy.runs]) if (shown(run) && run.now.at <= Number(when)) run.stop(cx); }
-        else if (Date.now() - Number(when) < 1_000) step(cx, copy, key === "tab" ? 1 : -1);
+        else if (Date.now() - Number(when) < SOON) step(cx, copy, key === "tab" ? 1 : -1, Number(when));
       } catch (e) { console.log(`${text}: ${e?.message ?? e}`); }
     }
   });

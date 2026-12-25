@@ -7,7 +7,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
 import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
 import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, ownerFolders, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blanks, untab, SETTLED } from "./review.js";
-import { action, actions, failure, plain, pulse, waiting } from "./actions.js";
+import { action, actions, commands, failure, plain, pulse, waiting } from "./actions.js";
 import { TEXT, RADIUS, lift, brighten, sink, dimMore, quiet } from "./tokens.js";
 import { checkWords, diffLook, noteBox } from "./difflook.js";
 import { look, spaceHue } from "./parts.js";
@@ -73,6 +73,7 @@ function location() {
 
 export default class Diff extends View {
   init(_props, cx) {
+    commands(cx); // Tab and ⌘. reach it from the start
     this.mode = "whole"; this.files = []; this.rows = []; this.notes = []; this.nextNote = 1; this.gen = 0; this.diffGen = 0; this.pending = 0;
     this.commits = []; this.commitIndex = 0; this.message = null; this.status = null; this.cut = []; this.handle = cx.focus_handle();
     this.input = InputState.new({ placeholder: "A note for the agent. Enter saves, Esc cancels" });
@@ -649,7 +650,7 @@ export default class Diff extends View {
     const where = n.side === "old" ? `removed line ${n.line}` : `line ${n.line}`;
     const act = this.acts.notes.of(n.id), says = act.line(on, { why: this.sending?.busy() ? "Another message is going out." : null });
     // A failed one has Try again in its line. Why it can't go now is said once, in the bottom row.
-    const send = act.state === "failed" ? null : act.button(on, { small: true, label: owner ? `Send to ${agentName(owner)}` : "Send to the agent",
+    const send = n.sent || act.state === "failed" ? null : act.button(on, { small: true, label: owner ? `Send to ${agentName(owner)}` : "Send to the agent",
       off: !act.busy() && (Boolean(block) || Boolean(this.sending?.busy())), press: (cx) => this.send(noteMessage(n, this.pr), [n], cx) });
     const remove = act.busy() ? null : plain(t, `drop-${n.id}`, "Remove", (_e, cx) => { this.notes = this.notes.filter((m) => m !== n); cx.notify(); }, true);
     const line = says && div().w_full().child(says);
@@ -714,7 +715,7 @@ export default class Diff extends View {
     const why = [this.pr && this.files.length && mergeOff && mergeOff !== "Loading" && mergeOff !== "Merging" && (this.status || stopped || !this.cut.length) ? `Can't merge: ${mergeOff}` : null, this.rows.length && !sending ? fixOff : null].filter(Boolean).join(" · ");
     const words = h_flex().flex_1().min_w(STATUS_MIN).gap(8).items_center().text_size(TEXT.meta)
       .child(div().min_w(0).truncate().text_color(t.muted).child(news))
-      .when(this.status === GITHUB_DOWN || (reads.busy() && this.files.length > 0), (e) => e.child(reads.button(t, { small: true, press: (cx) => this.readAgain(cx) })));
+      .when(!failed && (this.status === GITHUB_DOWN || (reads.busy() && this.files.length > 0)), (e) => e.child(reads.button(t, { small: true, press: (cx) => this.readAgain(cx) })));
     const bar = h_flex().flex_none().flex_wrap().gap(12).px(16).py(12).items_center().border_t(1).border_color(t.border)
       .when(Boolean(why) && !failed, (e) => e.child(div().id("diff-why").w_full().text_size(TEXT.meta).text_color(t.dim).whitespace_normal().child(why)))
       .child(failed ? div().flex_1().min_w(STATUS_MIN).child(failed) : words)
