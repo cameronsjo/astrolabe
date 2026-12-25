@@ -311,6 +311,11 @@ function loopbackUrl(text) {
   return u.protocol === "http:" && u.hostname === "127.0.0.1" && u.port && !u.username && !u.password ? u.href : null;
 }
 
+// The page in what `astrolabe-ctl pane-url` prints: {"ok":true,"data":{"url":"…"}}.
+function pageUrl(stdout) {
+  try { return loopbackUrl(JSON.parse(stdout).data.url); } catch { return null; }
+}
+
 function buildCtlArgs(action, id) {
   if (action === "pane-url") return ["pane-url", "session", id];
   return ["status"];
@@ -354,7 +359,8 @@ export default class NeedsYou extends View {
     this.reviewsSeen = new Map(); // when each delivered item was first seen
     this.scanning = false;
     this.opens = actions({ id: "ny-form", label: "Open form", doing: "Opening", limit: 15000, stopped: "Nothing was opened.",
-      run: (go, sessionId) => this.openSessionPane(sessionId, go.exec) });
+      // No Stop: astrolabe-ctl may start the relay, and ending it would end the relay too.
+      run: (go, sessionId) => { go.commit(); return this.openSessionPane(sessionId, go.exec); } });
 
     if (checking()) return;
 
@@ -579,7 +585,7 @@ export default class NeedsYou extends View {
   async openSessionPane(sessionId, ask) {
     const res = await ask("astrolabe-ctl", buildCtlArgs("pane-url", sessionId)).catch((e) => { throw failure(NO_PAGE, String(e?.message ?? e)); });
     if (res.code !== 0) throw failure(NO_PAGE, res.stderr);
-    const url = loopbackUrl((res.stdout || "").trim());
+    const url = pageUrl(res.stdout);
     if (!url) throw failure(NO_PAGE, "astrolabe-ctl gave no page on this computer.");
     run("browser.open", { url, profile: "agent" });
   }

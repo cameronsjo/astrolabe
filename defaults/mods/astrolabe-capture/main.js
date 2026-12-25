@@ -1,7 +1,7 @@
 // FORK(astrolabe-capture): the Capture box (Linear CAM-2387, design screen 5). One key
 // (`mod.open:astrolabe-capture`, also in the palette) opens a box over the work. The person
 // types one thought, picks where it goes (Inbox by default), and Enter files it; Esc closes
-// the box, and what was typed is there the next time (until the app quits).
+// the box, and what was typed is there the next time.
 // Either way the box closes and the pane they were in gets the keyboard back.
 //
 // Where things go on this Mac: <app home>/astrolabe/capture.json (capture.js `settingsOf`),
@@ -18,7 +18,8 @@ import { APPEND, DESTINATIONS, HANDOFF_KEY, NEW, agentLabel, clip, entryOf, expa
 import { action, failure, plain, span } from "./actions.js";
 import { TEXT, RADIUS, rise, riseSoon, brighten, dimMore } from "./tokens.js";
 
-// What was typed when the box closed without filing it: { text, dest, at, sending }.
+// What was typed when the box closed without filing it: { text, dest, at, maybe }. `maybe`: where it
+// may already be, when a write never answered. Shared values are kept on disk, so a restart keeps it.
 const DRAFT = "astrolabe.capture.draft";
 
 const MONO = "JetBrains Mono";
@@ -42,7 +43,9 @@ export default class Capture extends View {
     this.dest = "inbox";
     this.problem = null;
     this.done = false; // the box is closing
-    this.filed = false;
+    this.filed = null; // the thought last filed
+    this.where = null; // the place the write in hand goes to
+    this.unsure = false; // that write never answered
     // A write can't be called back, so there is no Stop. Try again files what the box says now.
     this.files = action({ id: "capture-file", label: "File it", doing: "Filing", limit: 60000, stopped: "Nothing was filed.", failed: "Can't file that.",
       run: (go, thought) => this.send(go, thought), again: (cx) => this.file(cx) });
@@ -51,7 +54,7 @@ export default class Capture extends View {
     this.enterUp = true;
     this.input = TextareaState.new({ placeholder: "", rows: 3 });
     this.input.set_soft_wrap(true);
-    this.input.on("change", (_e, cx) => { this.problem = null; if (this.files.state === "failed") this.files.drop(); cx.notify(); });
+    this.input.on("change", (_e, cx) => { this.touched ||= this.input.value() !== this.draft?.text; this.problem = null; if (this.files.state === "failed") this.files.drop(); cx.notify(); });
     this.input.on("submit", (e, cx) => {
       // Enter files; Shift+Enter and Cmd+Enter keep the line break the textarea just put in.
       if (e?.shift || e?.secondary) return;
@@ -59,7 +62,9 @@ export default class Capture extends View {
       this.enterUp = false;
       const at = this.input.selected_range()?.start ?? 0;
       this.input.set_value(withoutEnter(this.input.value(), at));
-      if (Date.now() - this.opened < ENTER_GUARD_MS) return;
+      // A draft is there to file from the start, so an Enter still held from opening waits longer.
+      const held = this.draft && !this.touched ? ENTER_QUIET_NO_KEY_UP_MS : ENTER_GUARD_MS;
+      if (Date.now() - this.opened < held) return;
       this.file(cx);
     });
     if (checking()) return;
@@ -68,7 +73,8 @@ export default class Capture extends View {
       this.draft = draft;
       this.input.set_value(draft.text);
       this.input.set_selected_range({ start: draft.text.length, end: draft.text.length });
-      if (DESTINATIONS.some((d) => d.id === draft.dest)) this.dest = draft.dest;
+      // Not "agent": that starts one in the project the person is in now, maybe another than before.
+      if (["task", "note"].includes(draft.dest)) this.dest = draft.dest;
     }
     this.input.focus();
     riseSoon(this, cx);
@@ -118,8 +124,13 @@ export default class Capture extends View {
 
   // Closed without filing: what was typed waits for the next time.
   keep() {
-    const text = this.filed || !this.input ? "" : this.input.value();
-    setShared(DRAFT, thoughtOf(text) ? { text, dest: this.dest, at: Date.now(), sending: this.files.busy() } : null);
+    if (!this.input) return;
+    const text = this.input.value(), thought = thoughtOf(text), same = this.draft?.text === text;
+    // What was typed after the press that filed it is a new thought.
+    if (!thought || thought === this.filed) return setShared(DRAFT, null);
+    const maybe = this.files.busy() || this.unsure ? this.where : same ? this.draft.maybe ?? null : null;
+    this.kept = same ? this.draft.at : Date.now();
+    setShared(DRAFT, { text, dest: this.dest, at: this.kept, maybe });
   }
 
   // Throws the kept draft away and starts with an empty box.
@@ -137,7 +148,7 @@ export default class Capture extends View {
     if (!this.draft) return line("Type or dictate.");
     const ago = Date.now() - this.draft.at;
     return h_flex().id("capture-draft").h(28).gap(8).items_center()
-      .child(line(`Your draft from ${ago < 60_000 ? "a moment" : span(ago)} ago.${this.draft.sending ? " It may already be filed." : ""}`))
+      .child(line(`Your draft from ${ago < 60_000 ? "a moment" : span(ago)} ago.${this.draft.maybe ? ` It may already be in ${clip(this.draft.maybe, 80)}.` : ""}`))
       .child(plain(t, "capture-fresh", "Start over", (_e, cx) => this.fresh(cx), true));
   }
 
@@ -157,9 +168,13 @@ export default class Capture extends View {
   // Writes or hands over one thought, then leaves with a toast that says what happened.
   async send(go, thought) {
     go.commit();
+    this.where = null;
+    this.unsure = false;
     const said = await this.put(go, thought);
-    this.filed = true;
-    this.keep();
+    this.filed = thought;
+    // A box closed meanwhile takes back only its own draft, not one typed since.
+    if (!this.done) this.keep();
+    else if (shared(DRAFT)?.at === this.kept) setShared(DRAFT, null);
     for (let wait; !this.done && (wait = this.lastEnter + (this.enterUp ? ENTER_QUIET_MS : ENTER_QUIET_NO_KEY_UP_MS) - Date.now()) > 0; ) await go.cx.sleep(Math.min(wait, 50));
     this.leave();
     notify({ title: "Capture", body: said });
@@ -172,6 +187,7 @@ export default class Capture extends View {
     const at = Date.now();
     if (this.dest === "agent") {
       const target = this.target();
+      if (!target) throw failure(this.handWhy());
       setShared(HANDOFF_KEY, { terminal: this.terminal, thought, at });
       run(`astrolabe-projects.capture:${this.terminal}:${target.grant}:${thoughtCheck(thought)}:${target.name}:${target.harness}:${target.mode ?? "-"}:${target.model ?? "-"}`, {});
       return `Asked for ${target.words}. A note here says if it can't start.`;
@@ -183,10 +199,12 @@ export default class Capture extends View {
     if (this.dest === "note") {
       const { name, text } = noteOf(thought, from, at);
       const folder = expandHome(set.notes, homeDir);
+      this.where = set.notes;
       await this.newFile(go, folder, name, text, app);
       return `Saved a note in ${clip(set.notes, 200)}.`;
     }
     const path = expandHome(this.dest === "task" ? set.tasks : set.inbox, homeDir);
+    this.where = path;
     await this.append(go, path, entryOf(this.dest, thought, from, at), app);
     return `Filed to ${this.dest === "task" ? "tasks" : "the inbox"}: ${clip(path, 200)}.`;
   }
@@ -215,7 +233,7 @@ export default class Capture extends View {
   // One short script. One that never answered may have written: it says to look before trying again.
   async shell(go, where, args) {
     try { return await go.exec("/bin/sh", ["-c", ...args], { timeout: 10000 }); }
-    catch (e) { throw failure(`Couldn't tell if it was filed. Look in ${clip(where, 200)} before you try again.`, String(e?.message ?? e)); }
+    catch (e) { this.unsure = true; throw failure(`Couldn't tell if it was filed. Look in ${clip(where, 200)} before you try again.`, String(e?.message ?? e)); }
   }
 
   // A new note; a name already taken gets " 2", " 3"… before ".md". Never replaces a file.
@@ -326,7 +344,7 @@ export default class Capture extends View {
       .items_center()
       .pt(HANG)
       .on_mouse_down("left", () => this.leave())
-      .on_key_up((e) => { if (e.key === "enter") this.enterUp = true; })
+      .on_key_up((e) => { if (e.key === "enter") this.enterUp = this.touched = true; })
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
           cx.stop_propagation();

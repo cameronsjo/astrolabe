@@ -5967,7 +5967,7 @@ test("needs-you: a form opens the relay's page only for a session the state file
   const execs: unknown[][] = [];
   const runs: unknown[][] = [];
   const toasts: unknown[] = [];
-  let out = "http://127.0.0.1:48110/session/ses_2\n";
+  let out = JSON.stringify({ ok: true, data: { url: "http://127.0.0.1:48110/session/ses_2" } });
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
     exec: async (...a: unknown[]) => (execs.push(a), { code: 0, stdout: out }),
     run: (...a: unknown[]) => runs.push(a),
@@ -5992,7 +5992,7 @@ test("needs-you: a form opens the relay's page only for a session the state file
   c.snapshot = c.good;
   runs.length = 1;
   // Only the relay's own loopback page opens; anything else says it could not.
-  out = "http://127.0.0.1:1@example.com/x";
+  out = JSON.stringify({ ok: true, data: { url: "http://127.0.0.1:1@example.com/x" } });
   await c.openForm("ses_2");
   expect(runs.length).toBe(1);
   expect(toasts.at(-1)).toMatchObject({ level: "warning" });
@@ -6001,7 +6001,7 @@ test("needs-you: a form opens the relay's page only for a session the state file
 test("needs-you: a form that can't open says so on its card, not in silence", async () => {
   let answer = { code: 3, stdout: "", stderr: "relay is not running" };
   const runs: unknown[] = [];
-  const env = { props: () => ({}), home: () => "/h", checking: () => true, run: (...a: unknown[]) => runs.push(a), execStoppable: () => Object.assign(Promise.resolve(answer), { cancel() {} }) };
+  const env = { props: () => ({}), home: () => "/h", checking: () => true, run: (...a: unknown[]) => runs.push(a), exec: async () => answer };
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], env);
   const c = new NeedsYou();
   c.init(null, {});
@@ -6010,7 +6010,7 @@ test("needs-you: a form that can't open says so on its card, not in silence", as
   open.start(cx, "ses_2");
   await new Promise((r) => setTimeout(r, 0));
   expect(open.error).toEqual({ says: "The relay's form page could not be opened: astrolabe-ctl did not answer.", details: "relay is not running" });
-  answer = { code: 0, stdout: "http://127.0.0.1:48110/session/ses_2", stderr: "" };
+  answer = { code: 0, stdout: '{"ok":true,"data":{"url":"http://127.0.0.1:48110/session/ses_2"}}', stderr: "" };
   open.retry(cx);
   await new Promise((r) => setTimeout(r, 0));
   expect([open.state, runs.length]).toEqual(["ready", 1]);

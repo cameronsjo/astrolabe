@@ -248,7 +248,7 @@ test("capture: what was typed is there the next time, until it is filed or start
   a.v.dest = "task";
   a.type("Half a thought");
   a.v.leave();
-  expect(draft()).toMatchObject({ text: "Half a thought", dest: "task", sending: false });
+  expect(draft()).toMatchObject({ text: "Half a thought", dest: "task", maybe: null });
   // Esc, or a click beside the box, closes it without leave().
   const b = await box(env);
   expect([b.value, b.v.dest, b.v.draft.text]).toEqual(["Half a thought", "task", "Half a thought"]);
@@ -259,8 +259,13 @@ test("capture: what was typed is there the next time, until it is filed or start
   await c.enter();
   expect(c.writes.length).toBe(1);
   expect(draft()).toBeNull();
-  const d = await box({ ...env, shared: () => ({ text: "old", dest: "gone", at: 0 }) });
+  // An agent would start in the project the person is in now, so that place isn't kept.
+  const d = await box({ ...env, shared: () => ({ text: "old", dest: "agent", at: 0 }) });
   expect(d.v.dest).toBe("inbox");
+  // An Enter still held from opening files nothing.
+  d.v.opened = Date.now() - 1000;
+  await d.enter();
+  expect(d.writes).toEqual([]);
   d.v.fresh(d.cx);
   expect([d.value, d.v.draft]).toEqual(["", null]);
 });
@@ -271,7 +276,7 @@ test("capture: a failure keeps the text, and Try again files what the box says t
   const b = await box({ writeTextFile: async (_p: string, text: string) => { if (broken) throw new Error("disk is full"); wrote.push(text); } });
   b.type("First");
   await b.enter();
-  expect([b.value, b.v.files.error.details, b.v.filed]).toEqual(["First", "disk is full", false]);
+  expect([b.value, b.v.files.error.details, b.v.filed]).toEqual(["First", "disk is full", null]);
   broken = false;
   b.type("First, fixed");
   b.v.files.retry(b.cx);
@@ -282,6 +287,37 @@ test("capture: a failure keeps the text, and Try again files what the box says t
   c.type("x");
   await c.enter();
   expect(c.v.files.error.says).toBe("Couldn't tell if it was filed. Look in /v/In.md before you try again.");
+});
+
+test("capture: a draft that may already be filed keeps saying where, and what was typed while filing is kept", async () => {
+  const kept: Record<string, any> = {};
+  const env = { setShared: (k: string, v: unknown) => { kept[k] = v; }, shared: (k: string) => kept[k] ?? null };
+  const draft = () => kept["astrolabe.capture.draft"];
+  let done = () => {};
+  const a = await box({ ...env, writeTextFile: () => new Promise<void>((ok) => { done = ok; }) });
+  a.type("Slow disk");
+  await a.enter();
+  a.v.leave();
+  expect(draft()).toMatchObject({ text: "Slow disk", maybe: "/h/app/astrolabe/inbox.md" });
+  // Looking at it changes neither its age nor the warning.
+  draft().at = 5;
+  const b = await box(env);
+  b.v.leave();
+  expect(draft()).toMatchObject({ at: 5, maybe: "/h/app/astrolabe/inbox.md" });
+  // The first write lands late: a newer draft stays.
+  const c = await box(env);
+  c.type("Another");
+  c.v.leave();
+  done();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(draft()).toMatchObject({ text: "Another", maybe: null });
+  const d = await box({ ...env, writeTextFile: () => new Promise<void>((ok) => { done = ok; }) });
+  d.type("First");
+  await d.enter();
+  d.type("First, and then some");
+  done();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(draft().text).toBe("First, and then some");
 });
 
 test("capture: one key opens it, and the palette lists it", async () => {

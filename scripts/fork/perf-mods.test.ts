@@ -142,8 +142,6 @@ test("astrolabe-cost: sessions counts exact and bare parent helpers in one pass"
     sessionToday: () => 0,
     spentToday: () => 0,
     spentYesterday: () => 0,
-    TEXT: {},
-    RADIUS: {},
   });
   const agentList = [
     { address: "t1", pane: "p1", pane_name: "local" },

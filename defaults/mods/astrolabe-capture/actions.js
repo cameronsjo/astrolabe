@@ -52,7 +52,7 @@ export function elapsed(ms) {
 
 // 600_000 → "10 minutes".
 export function span(ms) {
-  const [n, unit] = ms >= 60_000 ? [Math.round(ms / 60_000), "minute"] : [Math.round(ms / 1000), "second"];
+  const [n, unit] = ms >= 86_400_000 ? [Math.round(ms / 86_400_000), "day"] : ms >= 3_600_000 ? [Math.round(ms / 3_600_000), "hour"] : ms >= 60_000 ? [Math.round(ms / 60_000), "minute"] : [Math.round(ms / 1000), "second"];
   return `${n} ${unit}${n === 1 ? "" : "s"}`;
 }
 
