@@ -39,7 +39,7 @@ export function endsTerminals(c: Command): boolean {
 export function cheatSheet(commands: Command[]): string {
   const line = (c: Command) => {
     // `herdr-app do` can't run it: named, so nobody hunts for it, and no more.
-    if (c.about.endsWith("Refused on the control socket.")) return `${c.name} - Only the person can`;
+    if (c.about.endsWith("Refused on the control socket.")) return c.name;
     const args = c.args.map(a => (a.required ? `${a.name}*` : a.name)).join(" ");
     const mark = endsTerminals(c) ? " **ENDS TERMINALS**" : "";
     return `${c.name}${args ? " " + args : ""} - ${firstSentence(c.about)}${mark}`;
@@ -48,7 +48,7 @@ export function cheatSheet(commands: Command[]): string {
 # Herdr app actions
 
 Inspect: \`herdr-app ls\`, \`herdr-app status\`. Run: \`herdr-app do <action> --flag value\` or one JSON object, e.g. \`herdr-app do pane.split '{"direction":"right"}'\`.
-Unset targets mean the current selection. Args marked * are required. \`herdr-app commands\` prints this table as JSON with full descriptions; mods add actions it lacks.
+Unset targets mean the current selection. Args marked * are required. \`herdr-app commands\` prints this table as JSON with full descriptions; mods add actions it lacks. Bare names: only the person can.
 **ENDS TERMINALS** kills the programs running there: run only when the person asked. \`confirmed\` skips their confirmation prompt: pass it only after they said yes.
 Settings, layouts, keys and mods: read AGENTS.md beside this file.
 
