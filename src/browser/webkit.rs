@@ -387,6 +387,7 @@ fn shutdown() {
     }
     super::view::remove_all();
     super::webkit_extensions::shutdown();
+    super::webkit_cookies::shutdown();
 }
 
 /// Runs the proxy's queued work soon, on the main thread (any thread).
@@ -397,7 +398,7 @@ pub fn wake() {
 }
 
 /// Runs `f` on the main thread after `wait`.
-fn after(wait: Duration, f: impl FnOnce() + 'static) {
+pub(super) fn after(wait: Duration, f: impl FnOnce() + 'static) {
     let Some((fg, bg)) = STATE.with_borrow(|s| s.fg.clone().zip(s.bg.clone())) else { return };
     fg.spawn(async move {
         bg.timer(wait).await;
@@ -663,9 +664,23 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
             tracing::warn!("browser: {} failed to load local PDF: {e}", super::log_safe(id));
         }
     } else if let Some(r) = request(&url) {
-        // SAFETY: a main-thread call on a live view.
-        unsafe { web.loadRequest(&r) };
+        load(id, generation, &web, r);
     }
+}
+
+/// Loads `r` in the page once its store's saved sign-ins are back
+/// (webkit_cookies.rs). Loads that wait run in the order they were asked for.
+fn load(id: &str, generation: u64, web: &WKWebView, r: Retained<NSURLRequest>) {
+    let id = id.to_owned();
+    // SAFETY: a main-thread read of a live view.
+    let store = unsafe { web.configuration().websiteDataStore() };
+    super::webkit_cookies::when_ready(web.mtm(), &store, move || {
+        // None: closed or reopened while it waited.
+        if let Some(web) = current(&id, generation) {
+            // SAFETY: a main-thread call on a live view.
+            unsafe { web.loadRequest(&r) };
+        }
+    });
 }
 
 /// An agent drives its page while the person works elsewhere, so the page
@@ -741,8 +756,8 @@ pub fn close(id: &str) {
 }
 
 pub fn navigate(id: &str, url: &str) -> Result<(), String> {
-    let (web, agent_profile) = STATE
-        .with_borrow(|s| s.pages.get(id).map(|p| (p.web.clone(), p.agent_profile)))
+    let (web, agent_profile, generation) = STATE
+        .with_borrow(|s| s.pages.get(id).map(|p| (p.web.clone(), p.agent_profile, p.generation)))
         .ok_or_else(|| format!("browser {id} is still opening"))?;
     if agent::allowed_url(url) {
         STATE.with_borrow_mut(|s| {
@@ -751,8 +766,7 @@ pub fn navigate(id: &str, url: &str) -> Result<(), String> {
             }
         });
         let r = request(url).ok_or("not a url WebKit can load")?;
-        // SAFETY: a main-thread call on a live view.
-        unsafe { web.loadRequest(&r) };
+        load(id, generation, &web, r);
         return Ok(());
     }
     // FORK(browser): person-profile panes may navigate to one verified single-file local PDF.
@@ -1184,8 +1198,7 @@ fn run(id: &str, generation: u64, web: &WKWebView, pid: i64, step: Step, params:
                     p.waiting.push(pid);
                 }
             });
-            // SAFETY: a main-thread call on a live view.
-            unsafe { web.loadRequest(&r) };
+            load(id, generation, &web, r);
             let owned = id.to_owned();
             after(NAVIGATE_WAIT, move || answer_navigations(&owned, generation, Some(pid), None));
         }
@@ -3203,7 +3216,7 @@ mod background_visibility_tests {
         assert!(r0 > 200.0 && g0 < 55.0, "expected red baseline, got ({r0:.1}, {g0:.1}, {b0:.1})");
 
         // Probe alphaValue candidates empirically while hidden.
-        for (idx, (alpha, hex, expect_green)) in [(0.01_f64, "#00ff00", true), (0.0_f64, "#0000ff", false), (1.0_f64, "#00ff00", true)]
+        for (idx, (alpha, hex, expect_green)) in [(super::super::offscreen::ALPHA, "#00ff00", true), (0.0_f64, "#0000ff", false), (1.0_f64, "#00ff00", true)]
             .into_iter()
             .enumerate()
         {
@@ -3231,9 +3244,9 @@ mod background_visibility_tests {
                 "parked page must remain screenshot-able"
             );
 
-            if alpha == 0.01 {
-                assert_eq!(vis.as_str(), Some("visible"), "alpha=0.01 must report document.visibilityState === 'visible'");
-                assert!(g > 200.0 && r < 55.0, "alpha=0.01 must render fresh green frame, got ({r:.1}, {g:.1}, {b:.1})");
+            if alpha == super::super::offscreen::ALPHA {
+                assert_eq!(vis.as_str(), Some("visible"), "the default alpha must report document.visibilityState === 'visible'");
+                assert!(g > 200.0 && r < 55.0, "the default alpha must render fresh green frame, got ({r:.1}, {g:.1}, {b:.1})");
             } else if expect_green {
                 assert_eq!(vis.as_str(), Some("visible"), "alpha={alpha} must report visible");
                 assert!(g > 200.0 && r < 55.0, "alpha={alpha} must render fresh green frame, got ({r:.1}, {g:.1}, {b:.1})");
@@ -3252,7 +3265,7 @@ mod background_visibility_tests {
         }
 
         // Restore default alpha.
-        view::set_host_alpha_for_test(0.01);
+        view::set_host_alpha_for_test(super::super::offscreen::ALPHA);
 
         // Verify ancestor hide (how GPUI hides a tab) also parks the page.
         wrapper.setHidden(true);

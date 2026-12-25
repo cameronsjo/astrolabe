@@ -22,10 +22,30 @@
 //!    let go in a quit hook: that takes the page out of the window, and the
 //!    process then exits normally. The checks run in a child process, because
 //!    quitting ends the process: the parent needs a clean exit and check 7's line.
+//! 8. The helper window for hidden pages (`src/browser/offscreen.rs`, included
+//!    here) goes back off screen after something moves it, and a page in it
+//!    still draws at its near-zero opacity. Runs before 7, which quits.
 //!
 //! macOS only, with `--features browser-webkit` and `HERDR_NATIVE_VIEW_TEST=1`
 //! (it opens a real window); a no-op everywhere else, so `ci.yml` can run every
 //! test file. `.github/workflows/fork-browser.yml` runs it.
+
+/// The app's guard, for `offscreen.rs`: here a panic may end the test.
+#[cfg(all(target_os = "macos", feature = "browser-webkit"))]
+mod fork {
+    pub mod guard {
+        pub fn run<R>(_: &str, _: impl FnOnce() -> R, body: impl FnOnce() -> R) -> R {
+            body()
+        }
+        pub fn quiet(_: &str, body: impl FnOnce()) {
+            body();
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "browser-webkit"))]
+#[path = "../src/browser/offscreen.rs"]
+mod offscreen;
 
 #[cfg(all(target_os = "macos", feature = "browser-webkit"))]
 mod spike {
@@ -38,7 +58,7 @@ mod spike {
         rc::{Allocated, Retained},
         runtime::{AnyObject, Bool},
     };
-    use objc2_foundation::NSRect;
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
     use std::{
         cell::RefCell,
         ffi::{CStr, c_void},
@@ -278,11 +298,109 @@ mod spike {
                         }
                     }
                 }
-                println!("native view spike: checks 1 to 6 passed; quitting");
+
+                // 8. The helper window for hidden pages.
+                let mtm = objc2::MainThreadMarker::new().unwrap_or_else(|| fail("8. not on the main thread"));
+                let host = crate::offscreen::OffscreenHost::new(mtm, NSSize::new(320., 200.), crate::offscreen::ALPHA);
+                let home = host.frame().origin;
+                host.grow_to(NSSize::new(400., 300.));
+                if host.frame().origin != home || home.x > -10000. || home.y > -10000. {
+                    fail(&format!("8. the helper window is at {:?}, made at {home:?}", host.frame()));
+                }
+                // SAFETY: main-thread AppKit and WebKit calls on live objects.
+                let hidden_page = unsafe { parked_page(&host) };
+                let start = Instant::now();
+                loop {
+                    let loaded = unsafe {
+                        let loading: Bool = msg_send![&*hidden_page, isLoading];
+                        let progress: f64 = msg_send![&*hidden_page, estimatedProgress];
+                        !loading.as_bool() && progress >= 1.0
+                    };
+                    if loaded {
+                        break;
+                    }
+                    if start.elapsed() > Duration::from_secs(15) {
+                        fail("8. the page in the helper window did not load in 15s");
+                    }
+                    wait(100).await;
+                }
+                // Something puts the window on screen; the display-change notice sends it back.
+                host.setFrameOrigin(NSPoint::new(100., 100.));
+                if host.frame().origin.x != 100. {
+                    fail(&format!("8. could not move the helper window for the check: {:?}", host.frame()));
+                }
+                unsafe {
+                    let center: Retained<AnyObject> = msg_send![class!(NSNotificationCenter), defaultCenter];
+                    let name = ns_string(c"NSApplicationDidChangeScreenParametersNotification");
+                    let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+                    let _: () = msg_send![&*center, postNotificationName: &*name, object: &*app];
+                }
+                if host.frame().origin != home {
+                    fail(&format!("8. the helper window stayed at {:?} after the displays changed", host.frame()));
+                }
+                // The page recolors itself in animation frames, then says so in its title.
+                unsafe {
+                    let script = ns_string(c"requestAnimationFrame(() => { document.body.style.background = '#0000ff'; requestAnimationFrame(() => requestAnimationFrame(() => { document.title = 'drew ' + document.visibilityState; })); }); 0");
+                    let _: () = msg_send![&*hidden_page, evaluateJavaScript: &*script, completionHandler: ptr::null::<AnyObject>()];
+                }
+                let start = Instant::now();
+                loop {
+                    let drew = unsafe {
+                        let title: *mut AnyObject = msg_send![&*hidden_page, title];
+                        let want = ns_string(c"drew visible");
+                        !title.is_null() && {
+                            let same: Bool = msg_send![title, isEqualToString: &*want];
+                            same.as_bool()
+                        }
+                    };
+                    if drew {
+                        break;
+                    }
+                    if start.elapsed() > Duration::from_secs(10) {
+                        fail("8. the page in the helper window ran no animation frames, or reads hidden");
+                    }
+                    wait(100).await;
+                }
+                let (sender, receiver) = async_channel::bounded::<Option<Vec<u8>>>(1);
+                unsafe { snapshot(&hidden_page, sender) };
+                let tiff = receiver.recv().await.ok().flatten()
+                    .unwrap_or_else(|| fail("8. WebKit returned no snapshot from the helper window"));
+                let shot = image::load_from_memory_with_format(&tiff, image::ImageFormat::Tiff)
+                    .unwrap_or_else(|e| fail(&format!("8. cannot read the snapshot: {e}")))
+                    .to_rgba8();
+                let p = shot.get_pixel(shot.width() / 2, shot.height() / 2).0;
+                if !near(p, 0x0000ff) {
+                    fail(&format!("8. the helper window's page snapshot is {p:?}, not its new color"));
+                }
+                host.orderOut(None);
+                host.close();
+                println!("ok 8. the helper window went back off screen and its page still draws at {} opacity", crate::offscreen::ALPHA);
+                println!("native view spike: checks 1 to 6 and 8 passed; quitting");
                 let _ = cx.update(|cx| cx.quit());
             })
             .detach();
         });
+    }
+
+    /// A page in the helper window, set up as the browser pane's agent pages
+    /// are (`keep_visible_when_covered` in `src/browser/webkit.rs`).
+    ///
+    /// # Safety
+    /// Called on the main thread.
+    unsafe fn parked_page(host: &crate::offscreen::OffscreenHost) -> Retained<AnyObject> {
+        unsafe {
+            let page: Allocated<AnyObject> = msg_send![class!(WKWebView), alloc];
+            let page: Retained<AnyObject> = msg_send![page, init];
+            let supported: bool = msg_send![&*page, respondsToSelector: objc2::sel!(_setWindowOcclusionDetectionEnabled:)];
+            if supported {
+                let _: () = msg_send![&*page, _setWindowOcclusionDetectionEnabled: false];
+            }
+            let content: *mut AnyObject = msg_send![host, contentView];
+            let _: () = msg_send![content, addSubview: &*page];
+            let _: () = msg_send![&*page, setFrame: NSRect::new(NSPoint::new(0., 0.), NSSize::new(320., 200.))];
+            let _: *mut AnyObject = msg_send![&*page, loadHTMLString: &*ns_string(PAGE), baseURL: ptr::null::<AnyObject>()];
+            page
+        }
     }
 
     /// The window's number and the web view's frame in window coordinates.
