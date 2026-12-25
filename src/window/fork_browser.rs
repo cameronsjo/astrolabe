@@ -71,6 +71,8 @@ pub(super) struct ForkBrowser {
     session_flush_scheduled: bool,
     /// FORK(browser-tabs): pages closed this run, last closed last.
     closed_pages: Vec<pages::ClosedPage>,
+    /// FORK(browser-tabs): the toast offering one back, and that page's old id.
+    closed_toast: Option<(String, String)>,
 }
 
 impl ForkBrowser {
@@ -94,6 +96,7 @@ impl ForkBrowser {
             #[cfg(all(target_os = "macos", feature = "browser-pane"))]
             session_flush_scheduled: false,
             closed_pages: Vec::new(),
+            closed_toast: None,
         }
     }
 }
@@ -1666,7 +1669,8 @@ impl AppWindow {
         let root = self.copies.get(&n.id).and_then(|c| c.root.clone());
         let owns = self.fork.browsers.owns(&n.id, browser);
         let body = if let Some(root) = root.filter(|_| !self.fork.prototype_edited && self.fork.browsers.drawn_by_mod(&n.id, browser)) {
-            let place = owns.then(|| crate::browser::page(browser, false, look.surface)).flatten();
+            // An empty or failed page shows the mod's words: its view, bare white, hides.
+            let place = (owns && !self.fork.browsers.is_bare(browser)).then(|| crate::browser::page(browser, false, look.surface)).flatten();
             // The mod's root as `render_slot` draws a pane mod, without its
             // click handler: that one focuses the pane as a mod that keeps the
             // keyboard (publish, save), and the handler below would at once undo

@@ -95,6 +95,10 @@ impl Browsers {
         None
     }
 
+    pub fn is_bare(&self, _browser: &str) -> bool {
+        true // no engine, so never a page to show
+    }
+
     pub fn saved_title(&self, _browser: &str) -> Option<String> {
         None
     }
