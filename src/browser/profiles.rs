@@ -210,22 +210,41 @@ pub fn rename(id: &str, name: &str) -> Result<(), String> {
     }
     let name = clean_name(name).ok_or("a profile needs a name of its own")?;
     super::prefs::forget();
-    if super::prefs::get().profiles.iter().any(|p| p.id != id && p.name.to_lowercase() == name.to_lowercase()) {
-        return Err(format!("there is a profile called {name} already"));
+    if named(&super::prefs::get().profiles, &name, id) {
+        return Err(taken(&name));
     }
-    save(id, |p| {
-        p["name"] = name.as_str().into();
+    save(|text| with_name(text, id, &name))
+}
+
+/// Whether a profile other than `but` is called `name`.
+fn named(list: &[Profile], name: &str, but: &str) -> bool {
+    list.iter().any(|p| p.id != but && p.name.to_lowercase() == name.to_lowercase())
+}
+
+fn taken(name: &str) -> String {
+    format!("there is a profile called {name} already")
+}
+
+/// `text` with `id` called `name`, unless another profile there got the name
+/// since the check: one of the two would not be listed.
+fn with_name(text: &str, id: &str, name: &str) -> Result<String, String> {
+    let raw: Value = serde_json::from_str(text).unwrap_or_default(); // `with_changed` says what is wrong with it
+    if raw.pointer("/browser/profiles").is_some_and(|l| named(&read(l), name, id)) {
+        return Err(taken(name));
+    }
+    with_changed(text, id, |p| {
+        p["name"] = name.into();
         true
     })
 }
 
 /// Takes the profile `id` off the list.
 pub fn remove(id: &str) -> Result<(), String> {
-    save(id, |_| false)
+    save(|text| with_changed(text, id, |_| false))
 }
 
-fn save(id: &str, change: impl Fn(&mut Value) -> bool) -> Result<(), String> {
-    crate::settings::edit_browser(|text| with_changed(text, id, &change)).map_err(|e| format!("not saved to settings.json: {e}"))?;
+fn save(change: impl Fn(&str) -> Result<String, String>) -> Result<(), String> {
+    crate::settings::edit_browser(change).map_err(|e| format!("not saved to settings.json: {e}"))?;
     super::prefs::forget();
     Ok(())
 }
@@ -308,11 +327,9 @@ mod tests {
     fn a_rename_and_a_delete_change_only_that_profile() {
         let text = json!({ "theme": "x", "browser": { "links": 1, "profiles": [{ "id": WORK.to_lowercase(), "name": "Work", "note": "mine" }, { "id": HOUSE, "name": "House" }, 7] } }).to_string();
         let parse = |t: Result<String, String>| -> Value { serde_json::from_str(&t.unwrap()).unwrap() };
-        let renamed = parse(with_changed(&text, WORK, |p| {
-            p["name"] = "Job".into();
-            true
-        }));
+        let renamed = parse(with_name(&text, WORK, "Job"));
         assert_eq!(renamed["browser"]["profiles"], json!([{ "id": WORK.to_lowercase(), "name": "Job", "note": "mine" }, { "id": HOUSE, "name": "House" }, 7]));
+        assert!(with_name(&text, WORK, "house").is_err_and(|e| e.contains("already")) && with_name(&text, WORK, "WORK").is_ok());
         let gone = parse(with_changed(&text, WORK, |_| false));
         assert_eq!(gone, json!({ "theme": "x", "browser": { "links": 1, "profiles": [{ "id": HOUSE, "name": "House" }, 7] } }));
         assert!(with_changed("{}", WORK, |_| false).is_err() && with_changed("{", WORK, |_| false).is_err());
