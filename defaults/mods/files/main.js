@@ -5,6 +5,8 @@ import { v_flex, h_flex, Editor, EditorState, TextView } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run } from "herdr";
 // FORK(files-look): the pane under a theme with the look's colors.
 import { filesLook } from "./fileslook.js";
+// FORK(files-wait): what it says while it reads, and when it can't.
+import { folderNote, openNote, settled } from "./reading.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -275,6 +277,7 @@ export default class Files extends View {
   }
 
   render(cx) {
+    settled(this); // FORK(files-wait): before a refresh can start the next read
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const t = theme();
@@ -291,12 +294,11 @@ export default class Files extends View {
         .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim).child(this.file ?? this.root?.split(/[\\/]/).pop() ?? ""))
         // FORK(markdown): open the previewed file in a markdown pane beside the terminal (a new tab when a layout terminal, which can't split, is focused).
         .when(this.markdown != null, el => el.child(div().id("files-open-markdown").px(6).rounded(5).cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover)).on_click(() => { const md = { file: `${this.root}/${this.file}`, on: this.on }; focused()?.pane === null ? run("tab.new", { mod: "markdown", props: md }) : run("pane.split", { direction: "right", mod: "markdown", props: md }); }).child("Open"))))
-      .when(!this.file, el => el.child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.rows("", 0, [], t))
-        .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
+      .when(!this.file, el => el.child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children([folderNote(this, t, cx)].filter(Boolean)).children(this.rows("", 0, [], t)) // FORK(files-wait)
         .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
       .when(Boolean(this.file), el => el.child(this.markdown != null ? div().flex_1().min_h(0).p(12).child(TextView.markdown("files-markdown", this.markdown).scrollable(true).selectable(true).size_full()) /* FORK(markdown) */
         : this.code
         ? Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)
-        : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…")));
+        : openNote(this, t, cx))); // FORK(files-wait)
   }
 }

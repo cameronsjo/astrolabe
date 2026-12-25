@@ -256,6 +256,63 @@ test("astrolabe-projects: remove drops one named entry and keeps the rest", () =
   expect(P.remove(null, "lab").error).toBe("projects.json does not exist.");
   expect(P.remove("{nope", "lab").error).toStartWith("Fix projects.json before removing a project: not valid JSON");
   expect(P.remove(file(before), "missing").error).toBe("missing is not in projects.json.");
+  // Undo: the same entry, back in its place, over whatever else changed since.
+  const added = P.append(r.text, "/x/new", "/home/me");
+  const back = JSON.parse(P.restore(added.text, r).text);
+  expect(back.projects).toEqual([before.projects[0], before.projects[1], { name: "new", folder: "/x/new" }]);
+  expect(back.defaults).toEqual({ mode: "plan" });
+  expect(P.restore(file(before), r).error).toBe("lab is already in the list.");
+  expect(P.restore(null, r).error).toBe("projects.json does not exist.");
+  expect(P.restore("{nope", r).error).toStartWith("Fix projects.json before putting lab back: not valid JSON");
+});
+
+test("astrolabe-projects: a remove is undone from its toast, and a failed write stays with Try again", async () => {
+  const src = await readFile(here("main.js"), "utf8");
+  const at = (s: string) => { const i = src.indexOf(s); expect(i, s).toBeGreaterThan(0); return i; };
+  const methods = src.slice(at("  async removeNamed("), at("  render(_props, cx) {"));
+  let text: string = file({ projects: [{ name: "lab", folder: "~/lab" }, { name: "a", folder: "~/a" }] });
+  const first = text;
+  let fails: string[] = [];
+  const toasts: any[] = [];
+  const Home = new Function("remove", "restore", "readTextFile", "writeTextFile", "notify", "clip", "UNDO_MS", "STAYS_MS", `return class { removed = new Map(); order = []; path = "p"; ${methods} };`)(
+    P.remove, P.restore, async () => text,
+    async (_p: string, next: string, was: string) => { expect(was).toBe(text); const e = fails.shift(); if (e) throw new Error(e); text = next; },
+    (n: any) => toasts.push(n), (s: string) => s, 8000, 86_400_000);
+  const v = new Home();
+  // The file changed in between: read again, once.
+  fails = ["file changed"];
+  await v.removeNamed("lab");
+  expect(JSON.parse(text).projects.map((p: any) => p.name)).toEqual(["a"]);
+  expect(toasts.pop()).toEqual({ title: "Removed lab", body: "Click to put it back in the list.", level: "success", timeout: 8000, verb: "Undo", action: { name: "astrolabe-projects.restore:lab" } });
+  await v.restoreNamed("lab");
+  expect(JSON.parse(text)).toEqual(JSON.parse(first));
+  // A second click puts nothing back twice.
+  await v.restoreNamed("lab");
+  expect(toasts).toEqual([]);
+  fails = ["disk full"];
+  await v.removeNamed("lab");
+  expect(JSON.parse(text)).toEqual(JSON.parse(first));
+  expect(toasts.pop()).toMatchObject({ title: "lab wasn't removed", body: "Can't write projects.json: disk full. Click to try again.", level: "error", timeout: 86_400_000, verb: "Try again", action: { name: "astrolabe-projects.remove:lab" } });
+  // Two removes, undone either way round, come back in the order they were.
+  const three = file({ projects: ["A", "B", "C"].map((name) => ({ name, folder: `~/${name}` })) });
+  const names = (s: string) => JSON.parse(s).projects.map((p: any) => p.name).join("");
+  for (const [first, second] of ["AB", "BA", "BC", "CB", "AC", "CA"]) {
+    const x = P.remove(three, first), y = P.remove(x.text, second, x.order);
+    expect(names(P.restore(P.restore(y.text, x).text, y).text)).toBe("ABC");
+    expect(names(P.restore(P.restore(y.text, y).text, x).text)).toBe("ABC");
+  }
+  // One added or renamed by hand between two removes goes back where it was.
+  for (const hand of ["AXD", "DAB"]) {
+    const x = P.remove(file({ projects: [...hand].map((name) => ({ name, folder: `~/${name}` })) }), hand[hand === "AXD" ? 1 : 0], ["A", "B", "C", ...(hand === "AXD" ? ["D"] : [])]);
+    expect(names(P.restore(x.text, x).text)).toBe(hand);
+  }
+  // A list put in another order since is taken as it is now.
+  expect(P.remove(three, "A", ["C", "B", "A"]).order).toEqual(["A", "B", "C"]);
+  const c = P.remove(three, "C");
+  expect(names(P.restore(P.append(c.text, "/x/D", "/h").text, c).text)).toBe("ABDC");
+  // Nothing to try again when the name isn't there.
+  await v.removeNamed("zz");
+  expect(toasts.pop()).toEqual({ title: "zz wasn't removed", body: "zz is not in projects.json.", level: "error" });
 });
 
 test("astrolabe-projects: add refuses a bad file and a full file, and names an all-non-ASCII folder project", () => {

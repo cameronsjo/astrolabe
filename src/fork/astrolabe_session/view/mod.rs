@@ -18,7 +18,7 @@
 //! - `motion.rs`: new rows arriving and opened steps unfolding.
 //! - `quiet.rs`: the Chat view before its first row (empty, connecting, relay down).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -409,6 +409,11 @@ impl SessionView {
         }
     }
 
+    /// Whether a message sent now goes to the agent at work. One being ended reads nothing more.
+    fn steers(&self) -> bool {
+        self.store.is_busy() && !self.store.stopping().is_some_and(|s| s.ends_agent)
+    }
+
     fn submit_composer(&mut self, explicit_behavior: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.composer.read(cx).value().to_string();
         let text = format_prompt_with_attachments(&raw, &self.attachments);
@@ -421,7 +426,7 @@ impl SessionView {
 
         let behavior = explicit_behavior
             .map(str::to_owned)
-            .or_else(|| self.store.is_busy().then(|| "steer".to_owned()));
+            .or_else(|| self.steers().then(|| "steer".to_owned()));
 
         let queued = self.client.send(SessionSocketRequest::Send {
             session_id: self.store.session_id.clone(),
@@ -457,28 +462,46 @@ impl SessionView {
     }
 
     fn send_interrupt(&mut self, cx: &mut Context<Self>) {
-        if !self.client.send(SessionSocketRequest::Interrupt {
+        if self.store.stopping().is_some() {
+            return;
+        }
+        if self.client.send(SessionSocketRequest::Interrupt {
             session_id: self.store.session_id.clone(),
             cancel_queued: false,
         }) {
+            self.store.stop_sent(false);
+        } else {
             self.store.record_control_not_sent("Interrupt", false);
             self.sync_list_state();
         }
         cx.notify();
     }
 
-    fn send_stop(&mut self, cx: &mut Context<Self>) {
-        // Stop discards the client's unsent messages and optimistic bubbles either way.
-        self.store.queued_messages.clear();
-        if self.store.discard_optimistic_users() {
-            self.sync_list_state();
+    /// Whether the Stop button shows: the agent is busy, and not just asked to stop.
+    fn offers_stop(&self) -> bool {
+        self.store.is_busy() && self.store.stopping().is_none_or(|s| s.since.elapsed().as_secs() >= composer::STOP_AGAIN_SECS)
+    }
+
+    /// Stop from the keyboard: only while the button shows.
+    pub(super) fn press_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.offers_stop() {
+            self.send_stop(window, cx);
         }
-        if !self.client.send(SessionSocketRequest::Stop {
-            session_id: self.store.session_id.clone(),
-        }) {
-            self.store.record_control_not_sent("Stop", true);
-            self.sync_list_state();
+    }
+
+    fn send_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let back = stop_run(&self.client, &mut self.store);
+        if !back.is_empty() {
+            let draft = self.composer.read(cx).value().to_string();
+            let text = give_back(back, &draft);
+            self.composer.update(cx, |input, cx| {
+                input.set_value(&text, window, cx);
+                let end = input.value().len();
+                input.set_selected_range(end..end, cx);
+            });
+            self.store.composer_draft = text;
         }
+        self.sync_list_state();
         cx.notify();
     }
 
@@ -755,6 +778,29 @@ pub(super) fn withdraw_one(client: &SessionClient, store: &mut ThreadStore, clie
     store.withdraw_queued(client_id, unsent);
 }
 
+/// Stops the run and returns the text that never left the app, for the message box. Messages not
+/// yet sent are taken back whether or not the Stop itself goes out, so none of them starts
+/// the agent again.
+pub(super) fn stop_run(client: &SessionClient, store: &mut ThreadStore) -> Vec<String> {
+    let unsent: HashSet<String> = store.unechoed().into_iter().filter(|id| client.withdraw(id)).collect();
+    let sent = client.send(SessionSocketRequest::Stop { session_id: store.session_id.clone() });
+    let back = store.take_back_unsent(&unsent, sent);
+    if sent {
+        store.stop_sent(true);
+    } else {
+        store.record_control_not_sent("Stop", !back.is_empty());
+    }
+    back
+}
+
+/// Messages given back, oldest first, then what was already being written.
+fn give_back(mut back: Vec<String>, draft: &str) -> String {
+    if !draft.trim().is_empty() {
+        back.push(draft.to_owned());
+    }
+    back.join("\n\n")
+}
+
 /// Applies a coalesced batch of `ClientEvent`s in strict arrival order by
 /// flushing buffered frames before any connection-state transition.
 /// Returns `(saw_reseed, clear_pending_permission_mode)`.
@@ -784,6 +830,7 @@ fn apply_ordered_client_events(store: &mut ThreadStore, batch: Vec<ClientEvent>)
                 if !frames.is_empty() {
                     store.apply_frames(std::mem::take(&mut frames));
                 }
+                store.stop_lost();
                 store.connection = ConnectionState::Reconnecting { attempt, error };
                 clear_pending_perm = true;
             }
@@ -791,6 +838,7 @@ fn apply_ordered_client_events(store: &mut ThreadStore, batch: Vec<ClientEvent>)
                 if !frames.is_empty() {
                     store.apply_frames(std::mem::take(&mut frames));
                 }
+                store.stop_lost();
                 store.connection = ConnectionState::Error(e);
                 clear_pending_perm = true;
             }
@@ -798,6 +846,8 @@ fn apply_ordered_client_events(store: &mut ThreadStore, batch: Vec<ClientEvent>)
                 if !frames.is_empty() {
                     store.apply_frames(std::mem::take(&mut frames));
                 }
+                // The client's only notice: a Stop it could not deliver.
+                store.stop_lost();
                 store.push_error_notice(msg);
             }
         }
@@ -830,6 +880,23 @@ mod link_tests {
     fn markdown_loses_bidi_and_tag_characters() {
         assert_eq!(strip_invisible("a\u{202E}b\u{E0041}c\u{200B}d"), "abcd");
         assert_eq!(strip_invisible("line\n\tcode"), "line\n\tcode");
+    }
+
+    /// Nobody knows if a Stop arrived once the connection drops: "Stopping" must not outlive it.
+    #[test]
+    fn a_lost_connection_ends_the_wait_for_a_stop() {
+        for ev in [
+            ClientEvent::Reconnecting { attempt: 1, error: None },
+            ClientEvent::Error("too old".into()),
+            ClientEvent::Notice("Stop was not delivered".into()),
+        ] {
+            let mut store = ThreadStore::new("s1");
+            store.plan.state = "working".into();
+            store.stop_sent(true);
+            assert!(store.stopping().is_some());
+            apply_ordered_client_events(&mut store, vec![ev]);
+            assert!(store.stopping().is_none() && store.is_busy());
+        }
     }
 
     #[test]

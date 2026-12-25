@@ -1475,12 +1475,42 @@ pub async fn handoff_to_ui(
     Ok(sess)
 }
 
+/// Writes `state.json` after a stop and, when a child was `killed`, tells its chats it is
+/// idle: that child reports nothing more, so the log would end on `working`, and a chat
+/// opened later replays it and would show the agent busy for good.
+fn show_stopped(state: &SharedRelay, session_id: &str, killed: bool) {
+    let runtime = Arc::clone(&lock(state).runtime);
+    let mut st = lock(state);
+    st.write_state_file();
+    // A message sent since the kill may have started the next child: its reports stand.
+    if !killed || lock_runtime(&runtime).is_live(session_id) {
+        return;
+    }
+    let Some(sess) = st.sessions.get(session_id).cloned() else {
+        return;
+    };
+    emit_event_locked(
+        &st,
+        session_id,
+        RelayEvent::SessionState {
+            session_id: session_id.to_string(),
+            harness: sess.harness,
+            mode: sess.mode,
+            status: SessionStatus::Idle,
+            model: sess.model,
+            cwd: sess.cwd.display().to_string(),
+            worktree: None,
+            thread_child: false,
+        },
+    );
+}
+
 /// Drains pending approvals and stops `session_id`'s live child (used by `session.sock` `stop`).
 pub async fn stop_session(state: &SharedRelay, session_id: &str, peer_pid: Option<u32>) -> bool {
     deny_and_drain(state, Some(session_id), peer_pid).await;
     let runtime = Arc::clone(&lock(state).runtime);
     let killed = lock_runtime(&runtime).kill_session(session_id);
-    lock(state).write_state_file();
+    show_stopped(state, session_id, killed);
     killed
 }
 
@@ -3218,7 +3248,7 @@ async fn handle_other_request(
             };
             // The killed child left `live` before its kill was sent; show that now rather
             // than after its reap, which can take up to `CHILD_REAP_TIMEOUT`.
-            lock(state).write_state_file();
+            show_stopped(state, &session_id, killed);
             let data = Some(serde_json::json!({ "sessionId": session_id, "killed": killed }));
             if killed {
                 OperatorResponse::success(data)

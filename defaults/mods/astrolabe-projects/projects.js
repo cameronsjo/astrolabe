@@ -285,18 +285,46 @@ export function append(text, folder, homeDir) {
 }
 
 // "Remove from list" (herdr-app#235): the file's new text with the entry named `name`
-// removed, or {error}. Preserves every other entry and key the person wrote.
-export function remove(text, name) {
+// removed, that entry and `order` (for `restore`), or {error}. `order`: the names as they stood,
+// those a remove just before this one took out included, when that remove's own is passed in. Preserves every other entry and key the person wrote.
+export function remove(text, name, order = []) {
   if (text == null) return { error: "projects.json does not exist." };
   const parsed = parse(text);
   if (parsed.bad) return { error: `Fix projects.json before removing a project: ${parsed.bad.reason}.` };
   const raw = parsed.raw;
   const idx = raw.projects.findIndex((p) => isObject(p) && p.name === name);
   if (idx < 0) return { error: `${name} is not in projects.json.` };
-  raw.projects.splice(idx, 1);
+  const names = namesIn(raw);
+  const known = names.filter((n) => order.includes(n));
+  // The list was sorted or rewritten since: only what it says now counts.
+  const same = order.filter((n) => known.includes(n)).join("\n") === known.join("\n");
+  const all = same ? [...order] : [...names];
+  // One added or renamed since stands after the name before it.
+  names.forEach((n, i) => { if (!all.includes(n)) all.splice(i ? all.indexOf(names[i - 1]) + 1 : 0, 0, n); });
+  const [entry] = raw.projects.splice(idx, 1);
   const out = canonical(raw);
   const check = parse(out);
   if (check.bad) return { error: `Can't remove ${name}: ${check.bad.reason}.` };
+  return { text: out, name, entry, order: all };
+}
+
+const namesIn = (raw) => raw.projects.map((p) => (isObject(p) && typeof p.name === "string" ? p.name : null)).filter(Boolean);
+
+// Undo of a remove: the file's new text with `entry` back before the next project that followed it
+// and is still there (last when none is), or {error}. What else changed in
+// the file since stays. `again`: it can work once the person has mended the file.
+export function restore(text, { name, entry, order }) {
+  if (text == null) return { error: "projects.json does not exist." };
+  const parsed = parse(text);
+  if (parsed.bad) return { error: `Fix projects.json before putting ${name} back: ${parsed.bad.reason}.`, again: true };
+  const raw = parsed.raw;
+  if (raw.projects.some((p) => isObject(p) && String(p.name).toLowerCase() === name.toLowerCase())) return { error: `${name} is already in the list.` };
+  const names = namesIn(raw);
+  const next = order.slice(order.indexOf(name) + 1).find((n) => names.includes(n));
+  raw.projects.splice(next ? raw.projects.findIndex((p) => p?.name === next) : raw.projects.length, 0, entry);
+  const out = canonical(raw);
+  const check = parse(out);
+  if (check.bad) return { error: `Can't put ${name} back: ${check.bad.reason}.`, again: true };
   return { text: out, name };
 }
 
