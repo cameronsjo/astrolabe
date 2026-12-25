@@ -1,0 +1,331 @@
+// FORK(astrolabe-actions): the one way an Astrolabe pane runs something that takes time. A pane says
+// what to run and what to call it; busy, Stop, the time limit, the error and Try again come with it.
+// The rules are in docs/fork/interactions.md, and the Interaction guide pane draws every state from
+// this file. Every mod that uses it keeps a byte-for-byte copy, as it does tokens.js
+// (scripts/fork/astrolabe-actions.test.ts holds the copies equal).
+//
+//   this.recap = action({ id: "timeline-recap", label: "Recap", doing: "Recapping", done: "Recapped",
+//     limit: 600_000, stopped: "Nothing was saved.", run: async (go) => { ... } });
+//   in render: this.recap.view(t)
+//
+// `run(go, ...args)` runs its commands through `go`:
+//   go.exec(cmd, args, opts)        exec, ended by Stop, by the limit and by the pane closing.
+//   go.must(cmd, args, opts, says)  the same, and a failed command fails the action with `says`.
+//   go.commit()                     from here on it saves: Stop goes away, and closing the pane no
+//                                   longer ends its commands.
+//   go.check()                      call it after other slow work: a stopped run goes no further.
+//   go.cx                           the run's context, for `sleep` and `notify`.
+// Throw `failure(says, details)` for an error with a plain sentence. `on` (another machine) works, but
+// a command there can't be ended from here, so while one runs there is no Stop.
+
+import { div, svg } from "gpui-kit";
+import { exec, execStoppable, settings } from "herdr";
+import { TEXT, RADIUS, PRESS, STATE, lift, liftText, sink, dim, dimMore } from "./tokens.js";
+
+// The clock (ms), the same for every action. A quick one never flashes a spinner, and a slow one
+// always shows it is alive.
+//   spin: the spinner and Stop appear. time: the elapsed time appears. done: how long the tick stays.
+//   ending: how long to wait for work that won't end before calling it stopped.
+export const CLOCK = Object.freeze({ spin: 300, time: 5_000, done: 2_000, ending: 3_000 });
+
+const SPINNER = "mods/workspace-chrome/spinner.svg";
+const DETAILS_MAX = 4_000; // characters of raw output kept for Details
+const ENDED = Symbol("ended"); // thrown inside a run that was stopped, so nothing after it happens
+
+// An error that reads as one plain sentence, with the raw output kept apart for Details.
+export function failure(says, details = "") {
+  return Object.assign(new Error(says), { says, details: String(details) });
+}
+
+// 42_000 → "0:42".
+export function elapsed(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+// 600_000 → "10 minutes".
+export function span(ms) {
+  const [n, unit] = ms >= 60_000 ? [Math.round(ms / 60_000), "minute"] : [Math.round(ms / 1000), "second"];
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
+}
+
+const WORDS = ["id", "label", "doing", "stopped"];
+
+// One button's work. A missing word throws here, in the pane's init, so a pane can't ship without it.
+//   id: its element id. label: the verb. doing: the "-ing" word, no dots. done: the past word, shown
+//   for a moment; leave it out when the pane itself shows the result. limit: ms before it is stopped.
+//   stopped: what a stop leaves behind ("Nothing was saved."). failed: the sentence for an error that
+//   brings none of its own.
+export function action(spec) {
+  const missing = WORDS.filter((w) => typeof spec[w] !== "string" || !spec[w]);
+  if (!(spec.limit > 0)) missing.push("limit");
+  if (typeof spec.run !== "function") missing.push("run");
+  if (missing.length) throw new Error(`action ${spec.id ?? "?"} needs ${missing.join(", ")} (docs/fork/interactions.md)`);
+  return new Action(spec);
+}
+
+// What a pane reads to fill itself: the same clock, drawn over the whole pane until the first answer.
+//   id, doing ("Reading the tracker"), limit, failed ("The tracker didn't answer."), run(go) → value.
+//   `value` keeps the last answer, so a failed refresh never empties the pane.
+export function load(spec) {
+  if (typeof spec.failed !== "string" || !spec.failed) throw new Error(`load ${spec.id ?? "?"} needs failed (docs/fork/interactions.md)`);
+  return action({ label: "Try again", stopped: "Nothing was loaded.", ...spec });
+}
+
+// The same action for many things (one per session, per task), each with its own lock.
+export function actions(spec) {
+  action(spec);
+  const by = new Map();
+  return {
+    of(key) {
+      if (!by.has(key)) by.set(key, action({ ...spec, id: `${spec.id}-${key}` }));
+      return by.get(key);
+    },
+  };
+}
+
+class Action {
+  constructor(spec) {
+    this.spec = spec;
+    this.state = "ready"; // ready, working, saving, stopping, stopped, done, failed
+    this.now = null; // the run in hand; an older one that answers late is ignored
+    this.error = null; // { says, details }
+    this.value = undefined; // what the last good run returned
+    this.at = null; // when it did
+    this.open = false; // Details
+    this.copied = false;
+  }
+
+  busy() {
+    return this.state === "working" || this.state === "saving" || this.state === "stopping";
+  }
+
+  // Starts it, unless it is already going. `args` go to run(), now and on Try again.
+  start(cx, ...args) {
+    if (this.busy()) return false;
+    const now = { at: Date.now(), args, commands: new Set(), remote: 0, saving: false, over: null };
+    this.now = now;
+    this.state = "working";
+    this.error = null;
+    this.open = false;
+    const redraw = (cx) => { if (this.now === now) cx.notify(); };
+    cx.timer?.after(CLOCK.spin, redraw);
+    cx.timer?.after(this.spec.limit, (cx) => this.end(cx, now, "late"));
+    const tick = (cx) => {
+      if (this.now !== now || !this.busy()) return;
+      cx.notify();
+      cx.timer.after(1000, tick);
+    };
+    cx.timer?.after(CLOCK.time, tick);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const value = await this.spec.run(this.go(cx, now), ...args);
+        if (now.over) this.settle(cx, now);
+        else if (this.now === now) this.finish(cx, now, value);
+      } catch (e) {
+        if (now.over) this.settle(cx, now);
+        else if (this.now === now) this.fail(cx, e);
+      }
+    });
+    return true;
+  }
+
+  go(cx, now) {
+    const check = () => { if (now.over) throw ENDED; };
+    const run = async (command, args = [], { on = null, ...opts } = {}) => {
+      check();
+      const left = Math.max(1000, this.spec.limit - (Date.now() - now.at));
+      // A little past the limit, so it is the limit that ends the command and says so.
+      const timeout = opts.timeout ?? (now.saving ? undefined : left + 5_000);
+      // A save finishes even if the pane closes, and nothing here can end a command on another machine.
+      if (on || now.saving) {
+        now.remote += 1;
+        cx.notify();
+        let out;
+        try {
+          out = await exec(command, args, { ...opts, on, timeout });
+        } finally {
+          now.remote -= 1;
+        }
+        check();
+        return out;
+      }
+      const work = execStoppable(command, args, { ...opts, timeout });
+      now.commands.add(work);
+      try {
+        const out = await work;
+        check();
+        if (out === null) throw ENDED;
+        return out;
+      } finally {
+        now.commands.delete(work);
+      }
+    };
+    return {
+      cx,
+      check,
+      exec: run,
+      must: async (command, args, opts, says) => {
+        const out = await run(command, args, opts);
+        if (out.code !== 0) throw failure(says, out.stderr.trim() || out.stdout.trim() || `${command} ended with code ${out.code}`);
+        return out;
+      },
+      commit: () => {
+        check();
+        now.saving = true;
+        this.state = "saving";
+        cx.notify();
+      },
+    };
+  }
+
+  // The person pressed Stop.
+  stop(cx) {
+    if (this.canStop()) this.end(cx, this.now, "stopped");
+  }
+
+  canStop() {
+    return this.state === "working" && this.now.remote === 0 && this.spec.limit > CLOCK.time;
+  }
+
+  // Ends a run, on Stop or at the limit. It reads "Stopping" until the work has really ended.
+  end(cx, now, why) {
+    if (this.now !== now || now.over || now.saving || this.state !== "working") return;
+    now.over = why;
+    now.away = now.remote > 0;
+    this.state = "stopping";
+    for (const work of now.commands) work.cancel();
+    cx.timer?.after(CLOCK.ending, (cx) => this.settle(cx, now));
+    cx.notify();
+  }
+
+  settle(cx, now) {
+    if (this.now !== now || this.state !== "stopping") return;
+    const { limit, stopped } = this.spec;
+    this.state = now.over === "late" ? "failed" : "stopped";
+    if (now.over === "late") this.error = { says: now.away ? `No answer in ${span(limit)}. It may still be running on the other machine.` : `Stopped after ${span(limit)}. ${stopped}`, details: "" };
+    cx.notify();
+  }
+
+  finish(cx, now, value) {
+    this.value = value;
+    this.at = Date.now();
+    this.state = this.spec.done ? "done" : "ready";
+    if (this.spec.done) cx.timer?.after(CLOCK.done, (cx) => { if (this.now === now && this.state === "done") { this.state = "ready"; cx.notify(); } });
+    cx.notify();
+  }
+
+  fail(cx, e) {
+    const says = e?.says ?? this.spec.failed ?? `${this.spec.label} didn't work.`;
+    const details = e === ENDED ? "" : e?.says ? e.details : String(e?.message ?? e);
+    this.state = "failed";
+    // Cut by whole characters, or half an emoji could make the pane throw.
+    this.error = { says, details: Array.from(details).slice(0, DETAILS_MAX).join("") };
+    cx.notify();
+  }
+
+  // "Recapping", with the time once it has run a while.
+  word() {
+    if (this.state === "stopping") return "Stopping";
+    return this.spec.doing;
+  }
+
+  spinning() {
+    return this.state === "stopping" || (this.busy() && Date.now() - this.now.at >= CLOCK.spin);
+  }
+
+  time() {
+    const ms = this.busy() && this.state !== "stopping" ? Date.now() - this.now.at : 0;
+    return ms >= CLOCK.time ? elapsed(ms) : null;
+  }
+
+  // The button, with Stop beside it while it runs. It keeps its height, so nothing jumps.
+  //   primary: the pane's one filled button. args: what start() hands to run(). label: a label other
+  //   than the action's own. why: the reason it can't be pressed, written beside it.
+  button(t, { primary = false, args = [], label = this.spec.label, why = null } = {}) {
+    const { id } = this.spec;
+    const row = div().flex().flex_none().items_center().gap(8);
+    if (this.spinning()) {
+      return row.child(working(t, `${id}-busy`, this.word(), this.time()))
+        .when(this.canStop(), (el) => el.child(this.stopButton(t)));
+    }
+    if (this.state === "done") return row.child(pill(id).text_color(t.done).child(`✓ ${this.spec.done}`));
+    const face = pill(id).font_medium().text_color(primary ? t.accent_foreground ?? t.background : t.foreground).bg(primary ? t.accent : t.raised).child(label);
+    if (why) return row.child(face.opacity(STATE.disabled)).child(note(t, why));
+    // Pressed: held down until the spinner, so a second press can't start two.
+    if (this.busy()) return row.child(primary ? face.opacity(STATE.press) : face.bg(PRESS));
+    const live = primary ? face.hover(dim).active(dimMore) : face.hover(lift(t)).active(sink);
+    return row.child(live.cursor_pointer().on_click((_e, cx) => this.start(cx, ...args)));
+  }
+
+  stopButton(t) {
+    return plain(t, `${this.spec.id}-stop`, "Stop", (_e, cx) => this.stop(cx));
+  }
+
+  // What it says when it was stopped or failed, with Try again; null when there is nothing to say.
+  line(t) {
+    const { id, stopped } = this.spec;
+    if (this.state === "stopped") return div().id(`${id}-stopped`).child(note(t, `Stopped. ${stopped}`));
+    if (this.state !== "failed") return null;
+    const { says, details } = this.error;
+    return div().id(`${id}-failed`).flex().flex_col().gap(8).min_w(0)
+      .child(div().flex().items_center().gap(8).min_w(0).text_size(TEXT.meta).text_color(t.foreground)
+        .child(div().size(6).flex_none().rounded(RADIUS.pill).bg(t.blocked)).child(div().flex_1().min_w(0).child(says)))
+      .child(div().flex().items_center().gap(4)
+        .child(plain(t, `${id}-again`, "Try again", (_e, cx) => this.start(cx, ...this.now.args)))
+        .when(Boolean(details), (el) => el
+          .child(plain(t, `${id}-details`, this.open ? "Hide details" : "Details", (_e, cx) => { this.open = !this.open; cx.notify(); }, true))
+          .when(this.open, (el) => el.child(plain(t, `${id}-copy`, this.copied ? "Copied" : "Copy", (_e, cx) => this.copy(cx), true)))))
+      .when(this.open && Boolean(details), (el) => el.child(div().id(`${id}-raw`).max_h(160).w_full().overflow_y_scrollbar().p(8).rounded(RADIUS.control)
+        .bg(t.raised).font_family(settings().font_family).text_size(TEXT.mono).text_color(t.dim).child(details)));
+  }
+
+  copy(cx) {
+    cx.write_to_clipboard(this.error.details);
+    this.copied = true;
+    cx.timer?.after(CLOCK.done, (cx) => { this.copied = false; cx.notify(); });
+    cx.notify();
+  }
+
+  // The button with its line under it, for a place with room for both. After a failure the line's
+  // Try again is the button, so there is never a pair that does the same thing.
+  view(t, options) {
+    const line = this.line(t);
+    return div().flex().flex_col().gap(8).items_start().min_w(0)
+      .when(this.state !== "failed", (el) => el.child(this.button(t, options)))
+      .when(line !== null, (el) => el.child(line));
+  }
+
+  // For load(): what fills the pane while there is no answer yet, or null once there is one.
+  pane(t) {
+    if (this.at !== null) return null;
+    const fill = div().id(`${this.spec.id}-pane`).flex().flex_col().flex_1().min_h(0).items_center().justify_center().gap(8).p(24);
+    const time = this.time();
+    if (this.spinning()) {
+      const doing = this.state === "stopping" ? "Stopping" : time ? `Still ${this.spec.doing[0].toLowerCase()}${this.spec.doing.slice(1)}` : this.spec.doing;
+      return fill.child(working(t, `${this.spec.id}-busy`, doing, time)).when(Boolean(time) && this.canStop(), (el) => el.child(this.stopButton(t)));
+    }
+    if (this.state === "stopped") return fill.child(this.line(t)).child(plain(t, `${this.spec.id}-again`, "Try again", (_e, cx) => this.start(cx, ...this.now.args)));
+    return this.state === "failed" ? fill.child(this.line(t)) : fill;
+  }
+
+  // For load(): a line over the rows when the last refresh failed or was stopped, or null. The rows stay.
+  stale(t) {
+    if (this.at === null || (this.state !== "failed" && this.state !== "stopped")) return null;
+    const ago = Date.now() - this.at;
+    return div().id(`${this.spec.id}-stale`).flex().items_center().gap(8)
+      .child(note(t, `From ${ago < 60_000 ? "a moment" : ago < 3_600_000 ? `${Math.floor(ago / 60_000)} min` : `${Math.floor(ago / 3_600_000)} h`} ago. Couldn't refresh.`))
+      .child(plain(t, `${this.spec.id}-again`, "Try again", (_e, cx) => this.start(cx, ...this.now.args)));
+  }
+}
+
+const pill = (id) => div().id(id).flex_none().h(28).px(12).gap(8).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta);
+const note = (t, words) => div().min_w(0).text_size(TEXT.meta).text_color(t.dim).child(words);
+const working = (t, id, word, time) => pill(id).px(0).text_color(t.muted ?? t.dim)
+  .child(svg(SPINNER).id(`${id}-spin`).size(12).flex_none().text_color(t.working ?? t.dim).spin(900)).child(word)
+  .when(Boolean(time), (el) => el.child(div().text_color(t.dim).child(time)));
+
+// A quiet button. `ghost` has no fill until the pointer is on it.
+export const plain = (t, id, label, onClick, ghost = false) => pill(id).when(!ghost, (el) => el.bg(t.raised)).text_color(ghost ? t.dim : t.foreground)
+  .cursor_pointer().hover(ghost ? liftText(t) : lift(t)).active(sink).on_click(onClick).child(label);

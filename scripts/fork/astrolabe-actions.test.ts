@@ -1,0 +1,227 @@
+// FORK(astrolabe-actions): the shared button behind everything a pane runs (actions.js): the clock,
+// the lock, Stop, the limit, errors and Try again, on a hand-turned clock and stand-in commands.
+import { test, expect } from "bun:test";
+import { readFile, readdir } from "node:fs/promises";
+import { inlineTokens } from "./astrolabe-tokens-inline.ts";
+
+const mods = new URL("../../defaults/mods/", import.meta.url);
+const T = { foreground: "#f", dim: "#d", muted: "#m", raised: "#r", accent: "#a", blocked: "#b", done: "#g", working: "#w", hover: "#h", background: "#0" };
+
+// A stand-in element that keeps its text, ids and clicks.
+function el(): any {
+  const node: any = { id: null, click: null, kids: [] as any[] };
+  const self: any = new Proxy(node, { get: (_t, name) => {
+    if (name === "node") return node;
+    return (...a: any[]) => {
+      if (name === "when") { if (a[0]) a[1](self); }
+      else if (name === "id") node.id = a[0];
+      else if (name === "on_click") node.click = a[0];
+      else if (name === "children") for (const x of a[0]) node.kids.push(x?.node ?? x);
+      else if (name === "child") node.kids.push(a[0]?.node ?? a[0]);
+      return self;
+    };
+  } });
+  return self;
+}
+const flat = (n: any): any[] => (n === null || n === undefined ? [] : typeof n === "string" ? [n] : [n, ...n.kids.flatMap(flat)]);
+const words = (e: any) => flat(e?.node).filter((n) => typeof n === "string");
+const ids = (e: any) => flat(e?.node).filter((n) => n?.click).map((n) => n.id);
+
+// The file on a clock the test turns, with commands the test answers.
+function world() {
+  let now = 1_000_000;
+  let timers: { at: number; fn: (cx: any) => void }[] = [];
+  const calls: any[] = [];
+  const copied: string[] = [];
+  const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+  const cx: any = { notify() {}, spawn: (f: any) => void f(cx), write_to_clipboard: (s: string) => copied.push(s), timer: { after: (ms: number, fn: any) => { timers.push({ at: now + ms, fn }); } } };
+  const command = (stoppable: boolean) => (cmd: string, args: string[], opts: any) => {
+    const call: any = { cmd, args, opts, stoppable, cancelled: false };
+    const work: any = new Promise((ok, no) => { call.answer = ok; call.reject = no; });
+    work.cancel = () => { call.cancelled = true; if (!call.stuck) call.answer(null); };
+    calls.push(call);
+    return work;
+  };
+  const clock = { now: () => now };
+  const names = "action, load, actions, failure, elapsed, span, CLOCK";
+  const lib = new Function("div", "svg", "exec", "execStoppable", "settings", "Date", `${inlineTokens(`import { ${names} } from "./actions.js";\n`)}return { ${names} };`)(
+    el, el, command(false), command(true), () => ({ font_family: "Mono" }), clock);
+  const pass = async (ms: number) => {
+    const until = now + ms;
+    for (;;) {
+      const next = timers.filter((t) => t.at <= until).sort((a, b) => a.at - b.at)[0];
+      if (!next) break;
+      timers = timers.filter((t) => t !== next);
+      now = next.at;
+      next.fn(cx);
+      await settle();
+    }
+    now = until;
+  };
+  const press = async (e: any, id: string) => { flat(e.node).find((n) => n?.id === id && n.click).click({}, cx); await settle(); };
+  return { ...lib, cx, calls, copied, pass, press, settle };
+}
+const SPEC = { id: "r", label: "Recap", doing: "Recapping", done: "Recapped", limit: 600_000, stopped: "Nothing was saved." };
+
+test("actions: every copy is the same bytes, and the file reaches only the two ways to run a command", async () => {
+  const canonical = await readFile(new URL("astrolabe-guide/actions.js", mods), "utf8");
+  for (const m of await readdir(mods)) {
+    const copy = await readFile(new URL(`${m}/actions.js`, mods), "utf8").catch(() => null);
+    if (copy !== null) expect(copy, `${m}/actions.js`).toBe(canonical);
+  }
+  expect(canonical.match(/^import [^\n]*$/gm)!.slice(0, 2)).toEqual(['import { div, svg } from "gpui-kit";', 'import { exec, execStoppable, settings } from "herdr";']);
+});
+
+test("actions: a pane that leaves out a required word doesn't load", () => {
+  const w = world();
+  for (const word of ["id", "label", "doing", "stopped", "limit", "run"]) {
+    expect(() => w.action({ ...SPEC, run() {}, [word]: undefined }), word).toThrow(word);
+  }
+  expect(() => w.load({ id: "l", doing: "Reading", limit: 1000, run() {} })).toThrow("failed");
+  expect(() => w.actions({ ...SPEC })).toThrow("run");
+});
+
+test("actions: the clock: pressed, then a spinner with Stop, then the time, then a tick", async () => {
+  const w = world();
+  const a = w.action({ ...SPEC, run: async (go: any) => (await go.exec("claude", ["-p"])).stdout });
+  expect(words(a.view(T))).toEqual(["Recap"]);
+  await w.press(a.view(T), "r");
+  // Held down: no spinner yet, and nothing to press twice.
+  expect([words(a.view(T)), ids(a.view(T))]).toEqual([["Recap"], []]);
+  expect(a.start(w.cx)).toBe(false);
+  expect(w.calls.length).toBe(1);
+  await w.pass(300);
+  expect(words(a.view(T))).toEqual(["Recapping", "Stop"]);
+  await w.pass(4_700);
+  expect(words(a.view(T))).toEqual(["Recapping", "0:05", "Stop"]);
+  await w.pass(60_000);
+  expect(words(a.view(T))).toEqual(["Recapping", "1:05", "Stop"]);
+  w.calls[0].answer({ code: 0, stdout: "out", stderr: "" });
+  await w.settle();
+  expect([words(a.view(T)), a.value]).toEqual([["✓ Recapped"], "out"]);
+  await w.pass(2_000);
+  expect(words(a.view(T))).toEqual(["Recap"]);
+});
+
+test("actions: Stop ends the command, runs nothing after it, and says what is left", async () => {
+  const w = world();
+  let after = false;
+  const a = w.action({ ...SPEC, run: async (go: any) => { try { await go.exec("claude"); } catch (e) { await go.exec("cleanup"); } after = true; } });
+  a.start(w.cx);
+  await w.pass(1_000);
+  w.calls[0].stuck = true; // takes a moment to end
+  await w.press(a.view(T), "r-stop");
+  expect(w.calls[0].cancelled).toBe(true);
+  expect([words(a.view(T)), ids(a.view(T))]).toEqual([["Stopping"], []]);
+  w.calls[0].answer(null);
+  await w.settle();
+  expect(words(a.view(T))).toEqual(["Recap", "Stopped. Nothing was saved."]);
+  expect([after, w.calls.length]).toEqual([false, 1]);
+});
+
+test("actions: work that won't end still reads as stopped, and its late answer changes nothing", async () => {
+  const w = world();
+  const a = w.action({ ...SPEC, run: (go: any) => go.exec("claude") });
+  a.start(w.cx);
+  w.calls[0].stuck = true;
+  a.stop(w.cx);
+  await w.pass(3_000);
+  expect(a.state).toBe("stopped");
+  a.start(w.cx);
+  w.calls[0].answer({ code: 0, stdout: "old", stderr: "" });
+  await w.settle();
+  expect([a.state, a.value]).toEqual(["working", undefined]);
+});
+
+test("actions: at the limit it stops itself, says so, and Try again runs it with the same arguments", async () => {
+  const w = world();
+  const a = w.action({ ...SPEC, run: (go: any, session: string) => go.exec("claude", [session]) });
+  a.start(w.cx, "s1");
+  await w.pass(600_000);
+  expect(w.calls[0].cancelled).toBe(true);
+  expect(words(a.view(T))).toEqual(["Stopped after 10 minutes. Nothing was saved.", "Try again"]);
+  await w.press(a.view(T), "r-again");
+  expect(w.calls[1].args).toEqual(["s1"]);
+});
+
+test("actions: a failure is one sentence, with the raw output behind Details and Copy", async () => {
+  const w = world();
+  const a = w.action({ ...SPEC, run: (go: any) => go.must("gh", ["pr"], {}, "GitHub didn't answer.") });
+  a.start(w.cx);
+  await w.settle();
+  w.calls[0].answer({ code: 1, stdout: "", stderr: `no route\n${"😀".repeat(5_000)}` });
+  await w.settle();
+  expect(words(a.view(T))).toEqual(["GitHub didn't answer.", "Try again", "Details"]);
+  await w.press(a.view(T), "r-details");
+  await w.press(a.view(T), "r-copy");
+  expect(w.copied[0].startsWith("no route")).toBe(true);
+  expect(Array.from(w.copied[0]).length).toBe(4_000);
+  expect(words(a.view(T))).toContain("Copied");
+  // An error with no sentence of its own gets one, never the raw text.
+  const b = w.action({ ...SPEC, run: async () => { throw new Error("ENOENT"); } });
+  b.start(w.cx);
+  await w.settle();
+  expect(words(b.view(T))).toEqual(["Recap didn't work.", "Try again", "Details"]);
+});
+
+test("actions: once it saves, or runs on another machine, there is no Stop and closing the pane doesn't end it", async () => {
+  const w = world();
+  const a = w.action({ ...SPEC, run: async (go: any) => { await go.exec("claude"); go.commit(); await go.exec("mv"); } });
+  a.start(w.cx);
+  await w.settle();
+  w.calls[0].answer({ code: 0, stdout: "", stderr: "" });
+  await w.pass(1_000);
+  expect([w.calls[0].stoppable, w.calls[1].stoppable]).toEqual([true, false]);
+  expect(words(a.view(T))).toEqual(["Recapping"]);
+  await w.pass(600_000); // the limit doesn't cut a save in half
+  expect(a.state).toBe("saving");
+  const b = w.action({ ...SPEC, run: (go: any) => go.exec("git", ["push"], { on: "studio" }) });
+  b.start(w.cx);
+  await w.pass(1_000);
+  expect([w.calls[2].stoppable, w.calls[2].opts.on, ids(b.view(T))]).toEqual([false, "studio", []]);
+  await w.pass(603_000);
+  expect(words(b.view(T))[0]).toBe("No answer in 10 minutes. It may still be running on the other machine.");
+});
+
+test("actions: each key locks only itself, and a button that can't be pressed says why", () => {
+  const w = world();
+  const by = w.actions({ ...SPEC, run: (go: any) => go.exec("claude") });
+  by.of("s1").start(w.cx);
+  expect([by.of("s1").busy(), by.of("s2").busy(), by.of("s1") === by.of("s1")]).toEqual([true, false, true]);
+  const off = by.of("s2").view(T, { why: "Checks are still running" });
+  expect([words(off), ids(off)]).toEqual([["Recap", "Checks are still running"], []]);
+});
+
+test("load: the first answer fills the pane, and a failed refresh keeps the old rows", async () => {
+  const w = world();
+  const l = w.load({ id: "q", doing: "Reading the tracker", limit: 60_000, failed: "The tracker didn't answer.", run: async (go: any) => (await go.must("linear", [], {}, "The tracker didn't answer.")).stdout });
+  l.start(w.cx);
+  expect(words(l.pane(T))).toEqual([]);
+  await w.pass(300);
+  expect(words(l.pane(T))).toEqual(["Reading the tracker"]);
+  await w.pass(12_000);
+  expect(words(l.pane(T))).toEqual(["Still reading the tracker", "0:12", "Stop"]);
+  await w.press(l.pane(T), "q-stop");
+  expect(words(l.pane(T))).toEqual(["Stopped. Nothing was loaded.", "Try again"]);
+  await w.press(l.pane(T), "q-again");
+  w.calls[1].answer({ code: 0, stdout: "rows", stderr: "" });
+  await w.settle();
+  expect([l.pane(T), l.stale(T), l.value]).toEqual([null, null, "rows"]);
+  await w.pass(120_000);
+  l.start(w.cx);
+  await w.settle();
+  w.calls[2].reject(new Error("offline"));
+  await w.settle();
+  expect([l.pane(T), l.value]).toEqual([null, "rows"]);
+  expect(words(l.stale(T))).toEqual(["From 2 min ago. Couldn't refresh.", "Try again"]);
+});
+
+test("guide: every state is drawn, from the parts themselves", async () => {
+  const w = world();
+  const src = inlineTokens(await readFile(new URL("astrolabe-guide/main.js", mods), "utf8")).replace(/^import .*;$/gm, "").replace("export default class", "class");
+  const Guide = new Function("View", "div", "svg", "v_flex", "theme", "exec", "execStoppable", "settings", `${src}\nreturn Guide;`)(class {}, el, el, el, () => T, null, null, () => ({ font_family: "Mono" }));
+  const g = new Guide();
+  g.init({}, w.cx);
+  const seen = words(g.render(w.cx));
+  for (const name of ["Ready", "Pressed", "Working", "Working for a while", "Stopping", "Stopped", "Done", "Failed", "Not available", "Loading", "Slow", "Empty", "Nothing matches", "Out of date", "0:42", "✓ Recapped", "Still reading the tracker"]) expect(seen).toContain(name);
+});
