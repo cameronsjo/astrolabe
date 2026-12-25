@@ -1,7 +1,7 @@
 <!-- FORK(readme): this section is the fork's; everything from "# Herdr" down is upstream's README, unchanged. -->
 # Astrolabe: a Herdr fork
 
-This is a personal fork of [Herdr](https://github.com/herdrdev/herdr-app), the desktop app for terminals and coding agents. It ships on macOS as **Astrolabe** (`Astrolabe.app`, bundle ID `com.artificermade.astrolabe`, Developer ID signed and notarized on [Releases](https://github.com/cameronsjo/herdr-app/releases)), adding embedded WebKit browser panes and the Astrolabe layout for running many Claude Code (and Pi) sessions at once, plus features carried over from the archived fork of the Herdr terminal app ([cameronsjo/herdr](https://github.com/cameronsjo/herdr)). Nothing here goes back upstream.
+This is a personal fork of [Herdr](https://github.com/herdrdev/herdr-app), the desktop app for terminals and coding agents. It ships on macOS as **Astrolabe** (`Astrolabe.app`, bundle ID `com.artificermade.astrolabe`, Developer ID signed and notarized on [Releases](https://github.com/cameronsjo/astrolabe/releases)), adding embedded WebKit browser panes and the Astrolabe layout for running many Claude Code (and Pi) sessions at once, plus features carried over from the archived fork of the Herdr terminal app ([cameronsjo/herdr](https://github.com/cameronsjo/herdr)). Nothing here goes back upstream.
 
 The fork tracks upstream closely: a weekly job merges upstream's changes in. Everything below the line further down is upstream's own README, left as it is.
 

@@ -12,7 +12,7 @@ import { join } from "node:path";
 const BASH = existsSync("/bin/bash") ? "/bin/bash" : "bash";
 const skip = process.platform === "win32";
 const SCRIPT = join(import.meta.dir, "app-install");
-const REPO = "cameronsjo/herdr-app";
+const REPO = "cameronsjo/astrolabe", REPO_WAS = "cameronsjo/herdr-app";
 const NEW = "a".repeat(40), OLD = "b".repeat(40), RELAY = "c".repeat(40);
 const NEW_V = "0.1.21-fork-000420", OLD_V = "0.1.21-fork-000411";
 const WF = ".github/workflows/";
@@ -185,6 +185,21 @@ test.skipIf(skip)("the attestation is pinned to the workflow, master, the commit
     expect(line).toContain(pin);
 });
 
+// The repo was renamed: a build from before names the old one, for good.
+test.skipIf(skip)("a build made under the repo's old name installs, its attestation pinned to that name", () => {
+  const was = (sha: string) => ({ url: "https://github.com/" + REPO_WAS + "/releases/download/browser-" + sha + "/herdr-browser-webkit.tar.gz" });
+  build(OLD, OLD_V, was(OLD));
+  writeFileSync(join(fix, "app-latest/latest.json"), JSON.stringify(build(NEW, NEW_V, was(NEW))));
+  for (const args of [["411"], []]) {
+    const r = run(args);
+    expect(r.err).toBe("");
+    expect(r.code).toBe(0);
+    const line = r.gh.split("\n").filter((l) => l.startsWith("gh attestation verify")).at(-1) ?? "";
+    expect(line).toContain("--repo " + REPO_WAS + " ");
+    expect(line).toContain("--cert-identity https://github.com/" + REPO_WAS + "/.github/workflows/fork-mac-build.yml@refs/heads/master");
+  }
+});
+
 test.skipIf(skip)("DRY_RUN=1 makes every check and only prints browser-daily's steps", () => {
   const r = run(["411"], { DRY_RUN: "1" });
   expect(r.code).toBe(0);
@@ -226,6 +241,7 @@ const refusals: [name: string, why: string, setup: () => void, env?: Record<stri
   ["a manifest from another run", "but build 412 made it", () => build(OLD, OLD_V, { runs: green(412) })],
   ["a manifest with another version", "not build 411", () => build(OLD, OLD_V, { manifest: "0.1.21-fork-000410", runs: green(410) })],
   ["a tag holding another build's file", "points at another file", () => build(OLD, OLD_V, { url: "https://github.com/" + REPO + "/releases/download/browser-" + NEW + "/herdr-browser-webkit.tar.gz" })],
+  ["a manifest naming a third repo", "points at another file", () => build(OLD, OLD_V, { url: "https://github.com/someone/astrolabe/releases/download/browser-" + OLD + "/herdr-browser-webkit.tar.gz" })],
   ["a changed tarball", "does not match its manifest's sha256", () => build(OLD, OLD_V, { sum: "0".repeat(64) })],
   ["no attestation", "no attestation says", () => {}, { STUB_ATTEST: "1" }],
   ["another signature", "not signed by the fork's Developer ID", () => {}, { STUB_CODESIGN: "3" }],

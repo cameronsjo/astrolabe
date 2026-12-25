@@ -23,6 +23,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Added
 
+- The relay accepts approvals from, and `astrolabe-ctl` reads the version of, an Astrolabe.app whose executable is `Contents/MacOS/Astrolabe`, as well as today's `Contents/MacOS/Herdr`. No build has it yet.
 - `astrolabe-relay --version` prints `astrolabe-relay <version> (<rev12>, <commit time>)` and exits 0; `--help` or `-h` prints usage and exits 2, as does any other argument (usage on stderr). All of this happens before any socket, lock or runtime exists, so a probe never starts a relay (cameronsjo/herdr-app#463).
 - `state.json` `sessions` entries carry `topic` (once there is one), `state` (`starting`, `idle`, `working`, `blocked`, `done` or `exited`) and `createdAtMs`, so herdr-app can list relay sessions by name and state.
 - `state.json` lists every relay session under `sessions`, with its harness, space, mode, whether it is live, a pane handle for its session page, and its network entry: posture (always `unknown` for now), the hosts granted for the session through the relay, and whether that list is known and why not.

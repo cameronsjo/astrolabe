@@ -14,7 +14,7 @@ A pull request changes how the app looks, and you want to see it without buildin
 1. Open the pull request:
 
    ```sh
-   gh pr view <number> -R cameronsjo/herdr-app --web
+   gh pr view <number> -R cameronsjo/astrolabe --web
    ```
 
    Claude reads the same comment with `--comments` in place of `--web`, and opens the image links in it.
@@ -30,7 +30,7 @@ The comment says `UI smoke: PASS` and the screens look right. `PASS` alone means
 ## If it fails
 
 - **`UI smoke: FAIL`**: follow the `run` link in the comment. The step table is in the run's summary, and the `ui-smoke` artifact holds `app.log` and `status.json`.
-- **There is no comment, or its `Head` is an older commit**: the run is still going, or it failed before the first screenshot. `gh pr checks <number> -R cameronsjo/herdr-app` shows which: look at `shots`.
+- **There is no comment, or its `Head` is an older commit**: the run is still going, or it failed before the first screenshot. `gh pr checks <number> -R cameronsjo/astrolabe` shows which: look at `shots`.
 - **There is never a comment**: the pull request comes from a fork or Dependabot. Those never get a comment; their screenshots are in the run's `ui-smoke` artifact.
 - **The change is in the browser pane**: it is not in these screenshots, which are taken on Linux. [Build and try the app](build-and-try-the-app.md) instead.
 

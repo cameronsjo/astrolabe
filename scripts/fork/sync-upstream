@@ -40,7 +40,10 @@ FORK_OWNED=()
 REGENERATED=("Cargo.lock" "THIRD-PARTY-NOTICES" "api/herdr.d.ts")
 
 ORIGIN_REPO="herdrdev/herdr-app"
-FORK_REPO="cameronsjo/herdr-app"
+FORK_REPO="cameronsjo/astrolabe"
+# The fork's name before 2026-12-25. Clones made then still have it in their remote,
+# and GitHub redirects it.
+FORK_REPO_WAS="cameronsjo/herdr-app"
 
 # The primary checkout, from whichever worktree this copy of the script is in
 # (a relative dirname would nest worktrees when run from a sync worktree).
@@ -65,6 +68,7 @@ remote_for() {
 }
 ORIGIN_REMOTE=${ORIGIN_REMOTE:-$(remote_for "$ORIGIN_REPO")}
 FORK_REMOTE=${FORK_REMOTE:-$(remote_for "$FORK_REPO")}
+FORK_REMOTE=${FORK_REMOTE:-$(remote_for "$FORK_REPO_WAS")}
 if [[ -z "$FORK_REMOTE" ]]; then
   echo "error: no remote points at $FORK_REPO (remotes: $(git remote | tr '\n' ' '))" >&2
   exit 2
@@ -84,7 +88,7 @@ fork_push=$(git remote get-url --push "$FORK_REMOTE" 2>/dev/null) || { echo "err
 origin_url=$(printf '%s' "$origin_url" | tr '[:upper:]' '[:lower:]')
 fork_push=$(printf '%s' "$fork_push" | tr '[:upper:]' '[:lower:]')
 case "$origin_url" in *"$ORIGIN_REPO"|*"$ORIGIN_REPO.git") ;; *) echo "error: $ORIGIN_REMOTE is $origin_url, expected $ORIGIN_REPO" >&2; exit 2 ;; esac
-case "$fork_push" in *"$FORK_REPO"|*"$FORK_REPO.git") ;; *) echo "error: $FORK_REMOTE pushes to $fork_push, expected $FORK_REPO" >&2; exit 2 ;; esac
+case "$fork_push" in *"$FORK_REPO"|*"$FORK_REPO.git"|*"$FORK_REPO_WAS"|*"$FORK_REPO_WAS.git") ;; *) echo "error: $FORK_REMOTE pushes to $fork_push, expected $FORK_REPO" >&2; exit 2 ;; esac
 if [[ "$(git remote get-url --push "$ORIGIN_REMOTE" | tr '[:upper:]' '[:lower:]')" == *"$ORIGIN_REPO"* ]]; then
   git remote set-url --push "$ORIGIN_REMOTE" DISABLED
   echo "==> disabled pushes to $ORIGIN_REMOTE ($ORIGIN_REPO is fetch-only)"

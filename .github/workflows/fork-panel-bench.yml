@@ -4,7 +4,7 @@
 # upstream syncs never conflict on it.
 #
 # Runs when the bench itself changes, or by hand on any branch once this file is on master:
-#   gh workflow run fork-panel-bench.yml -R cameronsjo/herdr-app --ref <branch>
+#   gh workflow run fork-panel-bench.yml -R cameronsjo/astrolabe --ref <branch>
 name: fork-panel-bench
 
 on:

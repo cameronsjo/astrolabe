@@ -33,24 +33,24 @@ On a `claude/*` PR, don't turn auto-merge on by hand: its head has no `auto-merg
 ## Setting it up (Cameron, once)
 
 1. **Create the App.** GitHub → Settings → Developer settings → GitHub Apps → New GitHub App.
-   - Name: `herdr-app auto-merge` (any unused name works). Homepage URL: `https://github.com/cameronsjo/herdr-app`.
+   - Name: `herdr-app auto-merge` (any unused name works). Homepage URL: `https://github.com/cameronsjo/astrolabe`.
    - Webhook: untick Active.
    - Repository permissions: Contents read and write, Pull requests read and write, Commit statuses read and write. Leave every other permission at No access, Workflows included.
    - Where can this App be installed: Only on this account.
    - Create it, and note its Client ID.
 2. **Make a private key** on the App's page (Generate a private key, downloads a `.pem`).
-3. **Install it** on `cameronsjo/herdr-app` only.
+3. **Install it** on `cameronsjo/astrolabe` only.
 4. **Set up the environment first, then the secret.** The first `claude/*` PR event after this job reaches master may already have created `auto-merge` with no rule, so set the rule even if it exists. Never add the secret before the rule.
 
    ```bash
-   gh api -X PUT repos/cameronsjo/herdr-app/environments/auto-merge --input - <<'JSON'
+   gh api -X PUT repos/cameronsjo/astrolabe/environments/auto-merge --input - <<'JSON'
    {"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
    JSON
-   gh api -X POST repos/cameronsjo/herdr-app/environments/auto-merge/deployment-branch-policies -f name=master -f type=branch
-   gh api repos/cameronsjo/herdr-app/environments/auto-merge/deployment-branch-policies --jq '.branch_policies[].name'   # must print only: master
-   gh secret set AUTO_MERGE_APP_KEY --env auto-merge -R cameronsjo/herdr-app < path/to/the-key.pem
+   gh api -X POST repos/cameronsjo/astrolabe/environments/auto-merge/deployment-branch-policies -f name=master -f type=branch
+   gh api repos/cameronsjo/astrolabe/environments/auto-merge/deployment-branch-policies --jq '.branch_policies[].name'   # must print only: master
+   gh secret set AUTO_MERGE_APP_KEY --env auto-merge -R cameronsjo/astrolabe < path/to/the-key.pem
    ```
 
    Then delete the `.pem`. Never put the key in a repository secret: any same-repo PR's workflow can read those.
-5. **Turn it on:** `gh variable set AUTO_MERGE_APP_CLIENT_ID -R cameronsjo/herdr-app --body <Client ID>`.
+5. **Turn it on:** `gh variable set AUTO_MERGE_APP_CLIENT_ID -R cameronsjo/astrolabe --body <Client ID>`.
 6. **Check it.** The next Claude PR marked ready shows "auto-merge on" in the `auto-merge` job's log and auto-merge enabled on the PR.

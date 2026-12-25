@@ -10,8 +10,8 @@ You want this fork updated from upstream Herdr. A weekly job does it and opens a
 - See what is waiting:
 
   ```sh
-  gh pr list -R cameronsjo/herdr-app --search "head:sync/upstream" --json number,title,headRefName,isCrossRepository
-  gh issue list -R cameronsjo/herdr-app --search "sync in:title"
+  gh pr list -R cameronsjo/astrolabe --search "head:sync/upstream" --json number,title,headRefName,isCrossRepository
+  gh issue list -R cameronsjo/astrolabe --search "sync in:title"
   ```
 
   An open issue about a security hold stops everything until Cameron has read it. A pull request with `"isCrossRepository":false` means use the first section. Nothing means use the second.
@@ -21,7 +21,7 @@ You want this fork updated from upstream Herdr. A weekly job does it and opens a
 1. Read it, and note the commit on the first line, which is the one you are reading. One call gets both, so a push can't come between them:
 
    ```sh
-   gh pr view <number> -R cameronsjo/herdr-app --json headRefOid,title,body --jq '.headRefOid, .title, .body'
+   gh pr view <number> -R cameronsjo/astrolabe --json headRefOid,title,body --jq '.headRefOid, .title, .body'
    ```
 
    If its supply-chain review is missing, or it merges a later upstream commit than its review names, do steps 1 and 2 of the second section first.
@@ -36,12 +36,12 @@ You want this fork updated from upstream Herdr. A weekly job does it and opens a
 
    Pass or fail, clean up after: `cd ../../.. && git worktree remove --force .claude/worktrees/sync-review`.
 
-4. **Cameron runs this:** `gh pr ready <number> -R cameronsjo/herdr-app`
-5. Wait for its checks: `gh pr checks <number> -R cameronsjo/herdr-app --watch`
+4. **Cameron runs this:** `gh pr ready <number> -R cameronsjo/astrolabe`
+5. Wait for its checks: `gh pr checks <number> -R cameronsjo/astrolabe --watch`
 6. **Cameron runs this**, with the same commit:
 
    ```sh
-   gh pr merge <number> -R cameronsjo/herdr-app --merge --match-head-commit <commit>
+   gh pr merge <number> -R cameronsjo/astrolabe --merge --match-head-commit <commit>
    ```
 
    If it says the head changed, go back to step 1. If `sync-paths` is the only red check, it lists protected files. Cameron reads the changes to those files (`gh pr diff`), then adds `--admin`. Never add it while `test` or `browser-webkit` is red or unfinished.
@@ -78,7 +78,7 @@ The pull request shows as merged. The app offers the new build once CI passes on
 
 - **`already exists` in step 3**: an old test folder is in the way. Run the clean-up command from the checkout, without its `cd`, then step 3 again.
 - **A test fails**: do not merge. Leave the pull request a draft and say what failed in a comment.
-- **`gh` talks about `herdrdev/herdr-app`**: the `-R cameronsjo/herdr-app` is missing. Nothing may be posted there.
+- **`gh` talks about `herdrdev/herdr-app`**: the `-R cameronsjo/astrolabe` is missing. Nothing may be posted there.
 
 ## Undo
 

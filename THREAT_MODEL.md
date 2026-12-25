@@ -1,4 +1,4 @@
-# Threat model (cameronsjo/herdr-app fork)
+# Threat model (cameronsjo/astrolabe fork)
 
 FORK(threat-model): a fork-only file. Security reviews of this fork grade against it, so each one starts from the same model instead of assuming one. Upstream's own surface (mods, the app home, update checks) is in [docs/security.md](docs/security.md); this file covers what the fork adds.
 

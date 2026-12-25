@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   check:
-    if: github.repository == 'cameronsjo/herdr-app'
+    if: github.repository == 'cameronsjo/astrolabe'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
