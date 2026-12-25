@@ -1165,6 +1165,23 @@ mod tests {
         assert!(received[0].contains("text-c1") && received[1].contains("text-c3"), "got {received:?}");
     }
 
+    /// A Stop pressed offline: nothing waiting starts the agent later, and its text comes back.
+    #[test]
+    fn an_offline_stop_gives_the_waiting_text_back() {
+        let mut store = super::super::store::ThreadStore::new("s-off");
+        let received = lines_after_offline("stopback", |client| {
+            for id in ["c1", "c2"] {
+                assert!(client.send(send_with_id(id, &format!("text-{id}"))));
+                store.record_local_send(id.into(), format!("text-{id}"), Some("steer".into()));
+            }
+            assert_eq!(super::super::view::stop_run(client, &mut store), ["text-c1", "text-c2"]);
+        });
+        assert!(received.is_empty(), "got {received:?}");
+        assert!(store.queued_messages.is_empty() && store.stopping().is_none());
+        let said = store.blocks.iter().any(|b| matches!(&b.kind, super::super::store::BlockKind::SystemNotice { message, .. } if message.contains("back in the box")));
+        assert!(said, "the failed Stop did not say where the text went");
+    }
+
     #[test]
     fn a_withdrawn_message_frees_its_offline_place_once() {
         let received = lines_after_offline("withdrawcap", |client| {

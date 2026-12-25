@@ -2,7 +2,7 @@
 //! a prompt, records it under the relay's id, picks up what the child says about itself, and
 //! keeps the record across a relay restart. Runs on every platform.
 
-use astrolabe_protocol::{ClientCommand, HarnessKind, SessionMode};
+use astrolabe_protocol::{ClientCommand, HarnessKind, RelayEvent, SessionMode, SessionStatus};
 use astrolabe_relay::peer_auth::ApproverPolicy;
 use astrolabe_relay::error::ErrorCode;
 use astrolabe_relay::relay::{self, PreSpawnBarrier, RelayConfig, SharedRelay};
@@ -1005,8 +1005,17 @@ async fn stop_if_idle_refuses_a_relay_with_a_live_session_and_stops_an_idle_one(
     }
     assert_eq!(active(&state), 1, "the live session was killed");
 
+    let mut events = state.lock().unwrap().events_tx.subscribe("pi-1");
     relay::stop_session(&state, "pi-1", None).await;
     wait_until(|| active(&state) == 0).await;
+    // A chat replays the log: it must not end on the killed child's `working`.
+    let mut last = None;
+    while let Ok(ev) = events.try_recv() {
+        if let RelayEvent::SessionState { status, .. } = ev.event {
+            last = Some(status);
+        }
+    }
+    assert_eq!(last, Some(SessionStatus::Idle), "a stopped session did not say it is idle");
     let resp = relay::handle_operator_request(&state, 1, peer(), OperatorRequest::StopIfIdle).await;
     assert!(resp.ok, "an idle relay was not stopped: {resp:?}");
     {

@@ -220,7 +220,7 @@ impl SessionView {
                         .gap(px(8.))
                         .h(px(22.))
                         .child(div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::META).text_color(dim).child(SharedString::from(title)))
-                        .child(step_mark(StepState::of(node.complete, node.is_error))),
+                        .child(step_mark(StepState::of_tool(node))),
                 );
             }
             group = group.child(self.step_body_for(row_key, body));

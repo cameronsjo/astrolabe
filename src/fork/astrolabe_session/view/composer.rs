@@ -54,6 +54,7 @@ impl SessionView {
         // One status line while the agent runs: what it is doing, and Stop.
         if self.store.is_busy() {
             let waiting = self.store.waiting_on_approval();
+            let stopping = self.store.stopping().map(|s| s.since.elapsed().as_secs());
             let working = crate::settings::color("working");
             box_el = box_el.child(
                 div()
@@ -71,12 +72,16 @@ impl SessionView {
                             .truncate()
                             .text_size(tokens::text::META)
                             .text_color(working)
-                            .child(SharedString::from(status_text(
-                                if waiting { "Waiting on you".into() } else { self.current_step() },
-                                self.busy_since.map(|t| t.elapsed().as_secs()),
-                            ))),
+                            .child(SharedString::from(match stopping {
+                                Some(secs) => status_text("Stopping".into(), Some(secs)),
+                                None => status_text(
+                                    if waiting { "Waiting on you".into() } else { self.current_step() },
+                                    self.busy_since.map(|t| t.elapsed().as_secs()),
+                                ),
+                            })),
                     )
-                    .child(
+                    // A Stop that takes a while can be pressed again.
+                    .when(stopping.is_none_or(|secs| secs >= STOP_AGAIN_SECS), |el| el.child(
                         div()
                             .id("as-stop-btn")
                             .flex_none()
@@ -92,9 +97,9 @@ impl SessionView {
                             .text_color(dim)
                             .hover(|h| h.bg(hover).text_color(blocked))
                             .active(|s| s.bg(tokens::press()))
-                            .on_click(cx.listener(|this, _, _, cx| this.send_stop(cx)))
-                            .child("Stop"),
-                    ),
+                            .on_click(cx.listener(|this, _, window, cx| this.send_stop(window, cx)))
+                            .child(if stopping.is_some() { "Stop now" } else { "Stop" }),
+                    )),
             );
         }
 
@@ -337,7 +342,8 @@ impl SessionView {
             Some(p) if p != actual_perm => format!("{} → {}…", mode_chip_label(actual_perm), mode_chip_label(p)),
             _ => mode_chip_label(actual_perm),
         };
-        let busy = self.store.is_busy();
+        // While the agent is being ended, a message starts the next one: it steers nothing.
+        let busy = self.steers();
 
         let track = self.look.is_some();
         let chip = |id: &'static str, text: String| {
@@ -613,6 +619,9 @@ fn next_recall(len: usize, current: Option<usize>, older: bool) -> Option<Option
     }
 }
 
+/// How long a Stop may take before the button comes back.
+const STOP_AGAIN_SECS: u64 = 5;
+
 /// "Running cargo test · 0:42". No timer until the first second has passed.
 fn status_text(step: String, secs: Option<u64>) -> String {
     match secs {
@@ -715,6 +724,12 @@ mod tests {
         assert!(!model_chip_label(Some("op\u{202e}us")).contains('\u{202e}'));
         assert!(!effort_chip_label(Some("hi\u{202e}gh")).contains('\u{202e}'));
         assert!(!mode_chip_label("au\u{202e}to").contains('\u{202e}'));
+    }
+
+    #[test]
+    fn text_given_back_goes_before_what_is_being_written() {
+        assert_eq!(give_back(vec!["a".into(), "b".into()], "half a thought"), "a\n\nb\n\nhalf a thought");
+        assert_eq!(give_back(vec!["a".into()], "  "), "a");
     }
 
     #[test]
