@@ -10,6 +10,7 @@
 #![cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
 
 use super::block::{self, BrowserBlock};
+use super::pages::{Pages, is_agent};
 use crate::layout::Node;
 use crate::model::Model;
 use serde_json::{Value, json};
@@ -33,11 +34,9 @@ pub struct Block {
     /// through (chromeless only while on a trusted loopback Astrolabe URL).
     /// False for every block today (CAM-2564).
     pub chromeless: bool,
-}
-
-/// `profile: "agent"`; anything else (absent, `"person"`) is the person's profile.
-pub fn is_agent(profile: Option<&str>) -> bool {
-    profile == Some("agent")
+    /// The page its block has on screen; false for the other pages of a block
+    /// with several (`super::pages`).
+    pub shown: bool,
 }
 
 /// What the page in an open browser says about itself.
@@ -86,6 +85,8 @@ pub struct Entry {
     /// The url before the last move (empty: none): an engine can report the
     /// old page's title with the new url, so `json` cuts both (`public_title_after`).
     pub prev_url: String,
+    /// `Block::shown`.
+    pub shown: bool,
 }
 
 impl Entry {
@@ -109,7 +110,7 @@ impl Entry {
             "last_agent": self.last_agent,
             "loading": self.page.loading, "can_go_back": self.page.can_go_back, "can_go_forward": self.page.can_go_forward,
             "space": self.space, "pane": self.pane, "agent_access": self.agent_access, "focused": focused,
-            "visible": visible,
+            "visible": visible, "shown": self.shown,
             "zoom": super::emulate::shown(self.page.zoom), "viewport": self.page.viewport.as_ref().map(super::emulate::Viewport::json),
         })
     }
@@ -126,6 +127,8 @@ pub struct Changes {
     pub open: Vec<(String, String)>,
     /// Close these (their block is gone).
     pub close: Vec<String>,
+    /// These weren't open and their block is gone: drop what was saved for them.
+    pub forget: Vec<String>,
 }
 
 #[derive(Default)]
@@ -135,6 +138,9 @@ pub struct Registry {
     /// The highest `bN` issued or seen in a block this run: new ids go above
     /// it, so a closed browser's id never names another page (agents hold ids).
     highest: u64,
+    /// Pages of a block that aren't on screen and haven't opened this run
+    /// (after a restart): each opens when it is first shown.
+    asleep: Vec<String>,
 }
 
 /// The page a browser with no saved url opens on.
@@ -144,10 +150,12 @@ impl Registry {
     /// Makes the open browsers match the blocks. A block whose browser isn't
     /// open (new, or restored from a saved layout) opens at its saved url; an
     /// open browser with no block left closes. A moved block (another tab,
-    /// another space) only updates where the browser is.
+    /// another space) only updates where the browser is. A block's page that
+    /// isn't on screen stays open once it is, and doesn't open until it shows.
     pub fn reconcile(&mut self, blocks: &[Block]) -> Changes {
         let mut changes = Changes::default();
         let mut seen: Vec<&str> = Vec::new();
+        let slept = std::mem::take(&mut self.asleep);
         for b in blocks {
             self.highest = self.highest.max(id_number(&b.browser).unwrap_or(0));
             // The first block with an id owns the browser.
@@ -161,7 +169,9 @@ impl Registry {
                     e.node = b.node.clone();
                     e.space = b.space.clone();
                     e.pane = b.pane.clone();
+                    e.shown = b.shown;
                 }
+                None if !b.shown => self.asleep.push(b.browser.clone()),
                 None => {
                     let url = if b.url.trim().is_empty() { BLANK.to_owned() } else { b.url.clone() };
                     self.entries.push(Entry {
@@ -178,6 +188,7 @@ impl Registry {
                         last_agent: None,
                         focused_at: 0,
                         prev_url: String::new(),
+                        shown: b.shown,
                     });
                     changes.open.push((b.browser.clone(), url));
                 }
@@ -190,6 +201,7 @@ impl Registry {
             }
             keep
         });
+        changes.forget = slept.into_iter().filter(|b| !seen.contains(&b.as_str())).collect();
         changes
     }
 
@@ -228,9 +240,9 @@ impl Registry {
         &self.entries
     }
 
-    /// The browser a node shows, if that node owns it.
-    pub fn owned_by(&self, node: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| !e.held && e.node == node)
+    /// The open browser `browser`, if `node` owns it.
+    pub fn owned_by(&self, node: &str, browser: &str) -> Option<&Entry> {
+        self.get(browser).filter(|e| !e.held && e.node == node)
     }
 
     /// The page reported a change. True when its url changed (the layout's
@@ -268,7 +280,8 @@ impl Registry {
 }
 
 /// Every browser block: the tabs' panes (with their space), then the shown
-/// layout's own blocks (on every space, so none). An agent-profile block
+/// layout's own blocks (on every space, so none). A pane with several pages
+/// gives one for each, the page on screen first. An agent-profile block
 /// whose id isn't shaped like Herdr's (`herdr_id`) is left out, so it never
 /// opens and never reaches the consent dialog. Only the shape is checked:
 /// a block may use an id Herdr never gave out.
@@ -278,7 +291,7 @@ pub fn blocks(model: &Model, chrome: &Node) -> Vec<Block> {
         for tab in &space.tabs {
             for n in tab.root.walk() {
                 if let Some(BrowserBlock { browser, url, profile, chrome }) = n.content().and_then(block::block) {
-                    out.push(Block {
+                    let on_screen = Block {
                         browser,
                         url,
                         agent_profile: is_agent(profile.as_deref()),
@@ -287,7 +300,21 @@ pub fn blocks(model: &Model, chrome: &Node) -> Vec<Block> {
                         node: n.id.clone(),
                         space: Some(space.id.clone()),
                         pane: Some(n.id.clone()),
+                        shown: true,
+                    };
+                    let pages = n.content().and_then(Pages::read);
+                    let others = pages.iter().flat_map(Pages::list).filter(|p| p.browser != on_screen.browser).map(|p| Block {
+                        browser: p.browser.clone(),
+                        url: p.url.clone(),
+                        agent_profile: is_agent(p.profile.as_deref()),
+                        named: super::profiles::block_store(p.profile.as_deref()),
+                        chromeless: false,
+                        shown: false,
+                        ..on_screen.clone()
                     });
+                    let others: Vec<Block> = others.collect();
+                    out.push(on_screen);
+                    out.extend(others);
                 }
             }
         }
@@ -303,12 +330,19 @@ pub fn blocks(model: &Model, chrome: &Node) -> Vec<Block> {
                 node: n.id.clone(),
                 space: None,
                 pane: None,
+                shown: true,
             });
         }
     }
     // An agent-profile block with an id not shaped like Herdr's never opens.
     out.retain(may_open);
     out
+}
+
+/// FORK(browser-tabs): the ids blocks keep for their mod's copy
+/// (`pages::handle`): no new page may get one, though its first page is gone.
+pub fn handles(model: &Model) -> Vec<&str> {
+    model.tabs().flat_map(|t| t.root.walk()).filter_map(|n| n.content().and_then(super::pages::handle)).collect()
 }
 
 /// The number in an id Herdr gives out (`b12` → 12).
@@ -388,7 +422,7 @@ mod tests {
     }
 
     fn block(browser: &str, url: &str, node: &str, space: Option<&str>) -> Block {
-        Block { browser: browser.into(), url: url.into(), node: node.into(), space: space.map(Into::into), pane: space.map(|_| node.into()), agent_profile: false, named: None, chromeless: false }
+        Block { browser: browser.into(), url: url.into(), node: node.into(), space: space.map(Into::into), pane: space.map(|_| node.into()), agent_profile: false, named: None, chromeless: false, shown: true }
     }
 
     #[test]
@@ -443,7 +477,7 @@ mod tests {
         let mut r = Registry::default();
         // A restored layout: the browser isn't open yet.
         let changes = r.reconcile(&[block("b1", "https://example.com/a", "p1", Some("sp1"))]);
-        assert_eq!(changes, Changes { open: vec![("b1".into(), "https://example.com/a".into())], close: vec![] });
+        assert_eq!(changes, Changes { open: vec![("b1".into(), "https://example.com/a".into())], close: vec![], forget: vec![] });
         assert_eq!(r.get("b1").map(|e| e.page.url.as_str()), Some("https://example.com/a"));
         // Nothing changed: nothing to do.
         assert_eq!(r.reconcile(&[block("b1", "https://example.com/a", "p1", Some("sp1"))]), Changes::default());
@@ -481,7 +515,7 @@ mod tests {
         assert_eq!(r.get("b1").and_then(|e| e.space.as_deref()), Some("sp2"));
         // b2's pane closed.
         let changes = r.reconcile(&[block("b1", "https://a/", "p1", Some("sp2"))]);
-        assert_eq!(changes, Changes { open: vec![], close: vec!["b2".into()] });
+        assert_eq!(changes, Changes { open: vec![], close: vec!["b2".into()], forget: vec![] });
         assert_eq!(r.list().iter().map(|e| e.browser.as_str()).collect::<Vec<_>>(), ["b1"]);
     }
 
@@ -490,8 +524,8 @@ mod tests {
         let mut r = Registry::default();
         let changes = r.reconcile(&[block("b1", "https://a/", "p1", Some("sp1")), block("b1", "https://other/", "x", None)]);
         assert_eq!(changes.open.len(), 1);
-        assert_eq!(r.owned_by("p1").map(|e| e.browser.as_str()), Some("b1"));
-        assert!(r.owned_by("x").is_none());
+        assert_eq!(r.owned_by("p1", "b1").map(|e| e.browser.as_str()), Some("b1"));
+        assert!(r.owned_by("x", "b1").is_none());
     }
 
     #[test]
@@ -548,6 +582,41 @@ mod tests {
             assert!(!r.get(b).unwrap().effective_chromeless());
             assert_eq!(r.get(b).unwrap().json(false)["chrome"], "full");
         }
+    }
+
+    /// FORK(browser-tabs)
+    #[test]
+    fn a_blocks_other_pages_sleep_until_shown_and_then_stay_open() {
+        let hidden = |b: &str| Block { shown: false, ..block(b, &format!("https://{b}/"), "p1", Some("sp1")) };
+        let shown = |b: &str| block(b, &format!("https://{b}/"), "p1", Some("sp1"));
+        let mut r = Registry::default();
+        // A restart: only the page on screen opens.
+        let c = r.reconcile(&[shown("b1"), hidden("b2"), hidden("b9")]);
+        assert_eq!(c.open, vec![("b1".to_owned(), "https://b1/".to_owned())]);
+        assert!(r.get("b2").is_none());
+        assert_eq!(r.issue([]), "b10", "a sleeping page keeps its id");
+        // b2 shows: it opens, and b1 stays open behind it.
+        let c = r.reconcile(&[shown("b2"), hidden("b1"), hidden("b9")]);
+        assert_eq!((c.open.len(), c.close.len(), c.forget.len()), (1, 0, 0));
+        assert_eq!((r.get("b1").unwrap().shown, r.get("b2").unwrap().shown), (false, true));
+        assert!(r.owned_by("p1", "b1").is_some() && r.owned_by("p1", "b2").is_some());
+        assert_eq!(r.reconcile(&[shown("b2"), hidden("b1"), hidden("b9")]), Changes::default());
+        // Closed pages: an open one closes, a sleeping one is only forgotten.
+        let c = r.reconcile(&[shown("b2")]);
+        assert_eq!((c.close, c.forget), (vec!["b1".to_owned()], vec!["b9".to_owned()]));
+    }
+
+    #[test]
+    fn a_panes_pages_are_all_blocks_of_that_pane() {
+        let mut pane = browser_pane("p1", "b1", "https://a/");
+        let crate::layout::Kind::Block { content } = &mut pane.kind else { unreachable!() };
+        let mut pages = Pages::read(content).unwrap();
+        pages.insert(crate::browser::pages::PageRef { browser: "b2".into(), url: "https://b/".into(), profile: None }, 1, true);
+        pages.write(content);
+        let mut m = Model::default();
+        m.add_space("sp1", "one", "/", Tab::with_pane("tb1", "", pane));
+        let found = blocks(&m, &Node::container("root", Axis::Row, vec![]));
+        assert_eq!(found, vec![block("b2", "https://b/", "p1", Some("sp1")), Block { shown: false, ..block("b1", "https://a/", "p1", Some("sp1")) }]);
     }
 
     #[test]
@@ -614,6 +683,19 @@ mod tests {
         assert_eq!(r.get("b1").unwrap().named.as_deref(), Some(WORK));
     }
 
+    /// FORK(browser-tabs) pages keep their own profile, on screen or not.
+    #[test]
+    fn a_panes_pages_each_open_in_their_own_profile() {
+        const WORK: &str = "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01";
+        let mut content = block::content("b1", "https://a/", Some(WORK));
+        let crate::layout::Content::Mod { props, .. } = &mut content else { unreachable!() };
+        props["after"] = json!([{ "browser": "b2", "url": "https://b/" }, { "browser": "b3", "url": "https://c/", "profile": "Work" }]);
+        let mut m = Model::default();
+        m.add_space("sp1", "one", "/", Tab::with_pane("tb1", "", Node::block("p1", content)));
+        let found = blocks(&m, &Node::container("root", Axis::Row, vec![]));
+        assert_eq!(found.iter().map(|b| (b.browser.as_str(), b.named.as_deref())).collect::<Vec<_>>(), [("b1", Some(WORK)), ("b2", None), ("b3", Some("unknown"))]);
+    }
+
     #[test]
     fn a_held_page_outlives_its_block_until_its_released_or_shown() {
         let old = block("b1", "https://a/", "p1", Some("sp1"));
@@ -622,11 +704,11 @@ mod tests {
         r.reconcile(&[old.clone()]);
         r.hold("b1");
         assert!(r.reconcile(&[new.clone()]).close.is_empty());
-        assert_eq!(r.owned_by("p1").unwrap().browser, "b2", "the held page doesn't own the pane");
+        assert!(r.owned_by("p1", "b2").is_some() && r.owned_by("p1", "b1").is_none(), "the held page doesn't own the pane");
         // Undo: the old page is back as it was, and the new one closes.
         let undo = r.reconcile(&[old.clone()]);
         assert_eq!((undo.open.len(), undo.close), (0, vec!["b2".to_owned()]));
-        assert_eq!(r.owned_by("p1").unwrap().browser, "b1");
+        assert!(r.owned_by("p1", "b1").is_some());
         // Not undone: it closes once released.
         r.hold("b1");
         r.reconcile(&[new.clone()]);

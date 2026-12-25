@@ -67,7 +67,7 @@ impl Browsers {
         Err(UNAVAILABLE.into())
     }
 
-    pub fn prepare_switch(&mut self, _browser: &str, _profile: Option<String>, _model: &Model, _chrome: &Node) -> Result<Option<super::profiles::Shown>, String> {
+    pub fn prepare_switch(&mut self, _browser: &str, _profile: Option<String>, _model: &Model, _chrome: &Node) -> Result<Option<super::pages::PageRef>, String> {
         Err(UNAVAILABLE.into())
     }
 
@@ -75,11 +75,11 @@ impl Browsers {
         None
     }
 
-    pub fn switched(&mut self, _old: super::profiles::Shown, _new: &str) -> u64 {
+    pub fn switched(&mut self, _old: super::pages::PageRef, _new: &str) -> u64 {
         0
     }
 
-    pub fn undo_switch(&mut self, _browser: &str) -> Option<super::profiles::Shown> {
+    pub fn undo_switch(&mut self, _browser: &str) -> Option<super::pages::PageRef> {
         None
     }
 
@@ -92,6 +92,10 @@ impl Browsers {
     }
 
     pub fn page_url(&self, _browser: &str) -> Option<String> {
+        None
+    }
+
+    pub fn saved_title(&self, _browser: &str) -> Option<String> {
         None
     }
 
