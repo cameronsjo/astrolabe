@@ -71,13 +71,19 @@ impl Browsers {
         Err(UNAVAILABLE.into())
     }
 
-    pub fn switched(&mut self, _old: super::profiles::Shown, _new: &str) {}
+    pub fn named_of(&self, _browser: &str) -> Option<String> {
+        None
+    }
+
+    pub fn switched(&mut self, _old: super::profiles::Shown, _new: &str) -> u64 {
+        0
+    }
 
     pub fn undo_switch(&mut self, _browser: &str) -> Option<super::profiles::Shown> {
         None
     }
 
-    pub fn end_undo(&mut self, _old: &str) -> bool {
+    pub fn end_undo(&mut self, _number: u64) -> bool {
         false
     }
 

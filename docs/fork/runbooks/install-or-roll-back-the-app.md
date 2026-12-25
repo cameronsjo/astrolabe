@@ -25,6 +25,8 @@ You want the latest build of Astrolabe on this Mac, or the latest one broke some
 
 ## Steps: roll back
 
+A build from before browser profiles (2026-12-25) opens pages of a named profile in Personal. Close those panes first if that matters.
+
 1. **Cameron runs this:** turn updates off, in Astrolabe under Settings → Updates. If the app will not open, edit `~/.config/astrolabe/settings.json` instead: change its `"updates"` line to `"updates": "off"`. If it has no such line, add `"updates": "off",` right after the first `{`. If it is missing, empty or only `{}`, make it `{"updates": "off"}`. Otherwise the app puts the newer build straight back.
 2. List the builds you can go back to:
 

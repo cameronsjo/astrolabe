@@ -3621,6 +3621,7 @@ impl AppWindow {
         if let Err(error) = crate::commands::validate_args(command, &args) {
             return json!({ "error": error });
         }
+        if let Some(error) = fork_browser::named_block_refusal(person, &args) { return json!({ "error": error }); } // FORK(browser-profiles)
         // pane.go from a mod block starts at the block, not at the terminal block focused before it.
         if terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_some()
             && needs_model_pane(name, &args)

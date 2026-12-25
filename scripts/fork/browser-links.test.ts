@@ -110,11 +110,11 @@ test("a listed link opens right of its terminal; the rest go to the web browser"
   expect((await click(dev, {}, { raw: "{" })).answer).toBe("handled");
 });
 
-test("the space's browser is reused: the one in the same tab first, never a test-profile page", async () => {
+test("the space's browser is reused: the one in the same tab first, never a test-profile or named-profile page", async () => {
   const panes = [{ pane: "p1", tab: "t1", focused: true }, { pane: "p2", tab: "t2" }, { pane: "p3", tab: "t1" }];
   const browsers = [page("b1", "p2"), page("b2", "p3")];
   expect((await click(dev, {}, { browsers, panes })).calls).toEqual([["browser.navigate", { browser: "b2", url: dev }], ["pane.focus", { pane: "p3" }]]);
-  for (const other of [page("b1", "p2", { profile: "agent" }), page("b1", "p2", { space: "s2" }), page("b1", "p2", { pane: null })]) {
+  for (const other of [page("b1", "p2", { profile: "agent" }), page("b1", "p2", { profile_id: "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01" }), page("b1", "p2", { space: "s2" }), page("b1", "p2", { pane: null })]) {
     expect((await click(dev, {}, { browsers: [other], panes })).calls.map(([name]) => name)).toEqual(["browser.open"]);
   }
   expect((await click(dev, {}, { browsers, panes, settings: { where: "right" } })).calls[0][1].place).toBe("right");

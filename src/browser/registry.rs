@@ -282,7 +282,7 @@ pub fn blocks(model: &Model, chrome: &Node) -> Vec<Block> {
                         browser,
                         url,
                         agent_profile: is_agent(profile.as_deref()),
-                        named: profile.as_deref().and_then(super::profiles::store_id),
+                        named: super::profiles::block_store(profile.as_deref()),
                         chromeless: block::is_chromeless_honored(chrome.as_deref(), profile.as_deref()),
                         node: n.id.clone(),
                         space: Some(space.id.clone()),
@@ -298,7 +298,7 @@ pub fn blocks(model: &Model, chrome: &Node) -> Vec<Block> {
                 browser,
                 url,
                 agent_profile: is_agent(profile.as_deref()),
-                named: profile.as_deref().and_then(super::profiles::store_id),
+                named: super::profiles::block_store(profile.as_deref()),
                 chromeless: block::is_chromeless_honored(chrome.as_deref(), profile.as_deref()),
                 node: n.id.clone(),
                 space: None,
@@ -605,7 +605,7 @@ mod tests {
         m.split_with("p1", Axis::Row, Node::block("p2", block::content("b2", "https://a/", Some("agent"))));
         m.split_with("p2", Axis::Row, Node::block("p3", block::content("b3", "https://a/", Some("Agent"))));
         let found = blocks(&m, &Node::container("root", Axis::Row, vec![]));
-        assert_eq!(found.iter().map(|b| (b.agent_profile, b.named.as_deref())).collect::<Vec<_>>(), [(false, Some(WORK)), (true, None), (false, None)]);
+        assert_eq!(found.iter().map(|b| (b.agent_profile, b.named.as_deref())).collect::<Vec<_>>(), [(false, Some(WORK)), (true, None), (false, Some("unknown"))]);
         let mut r = Registry::default();
         r.reconcile(&found);
         let e = r.get("b1").unwrap();

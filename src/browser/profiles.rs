@@ -40,11 +40,39 @@ pub fn store_id(text: &str) -> Option<String> {
     (shaped && !zero && id != super::privacy::AGENT_STORE_UUID).then_some(id)
 }
 
+/// What `block_store` gives for a `profile` it can't read. No store has it.
+pub const UNKNOWN: &str = "unknown";
+
+/// The named profile a block's `profile` opens in; None: Personal, or the
+/// agent profile. A value that is neither of those nor a store id (a name, a
+/// mistyped id) is `UNKNOWN`: a store that forgets, never Personal's logins.
+pub fn block_store(profile: Option<&str>) -> Option<String> {
+    match profile {
+        None | Some("" | "person" | "agent") => None,
+        Some(other) => Some(store_id(other).unwrap_or_else(|| UNKNOWN.to_owned())),
+    }
+}
+
+/// Whether a command's arguments hold a browser block in a named profile, at
+/// any depth (`pane.split`'s props, a tree for `layout.set`): the control
+/// socket can't open one that way either.
+pub fn names_a_profile(args: &Value) -> bool {
+    match args {
+        Value::Array(items) => items.iter().any(names_a_profile),
+        Value::Object(map) => {
+            let block = map.get("mod").and_then(Value::as_str) == Some(super::block::BROWSER_MOD);
+            let profile = map.get("props").and_then(|p| p.get("profile")).and_then(Value::as_str);
+            block && block_store(profile).is_some() || map.values().any(names_a_profile)
+        }
+        _ => false,
+    }
+}
+
 /// A name as shown: trimmed, without control or invisible format characters,
 /// cut to `NAME_MAX`. None when nothing is left, and for the built-in names.
 fn clean_name(name: &str) -> Option<String> {
     let kept: String = name.chars().filter(|c| !c.is_control() && !matches!(*c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')).collect();
-    let name: String = kept.trim().chars().take(NAME_MAX).collect();
+    let name: String = kept.trim().chars().take(NAME_MAX).collect::<String>().trim_end().to_owned();
     let taken = [PERSONAL, "agent", "person"].iter().any(|b| b.eq_ignore_ascii_case(&name));
     (!name.is_empty() && !taken).then_some(name)
 }
@@ -137,6 +165,27 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_no_one_can_read_never_opens_on_personal() {
+        for personal in [None, Some(""), Some("person"), Some("agent")] {
+            assert_eq!(block_store(personal), None, "{personal:?}");
+        }
+        assert_eq!(block_store(Some(&WORK.to_lowercase())).as_deref(), Some(WORK));
+        for odd in ["Work", "Agent", crate::browser::privacy::AGENT_STORE_UUID] {
+            assert_eq!(block_store(Some(odd)).as_deref(), Some(UNKNOWN), "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_brings_a_named_block_is_seen_at_any_depth() {
+        let split = |profile: Value| json!({ "direction": "right", "mod": "browser-prototype", "props": { "browser": "b9", "url": "https://a.test/", "profile": profile } });
+        assert!(names_a_profile(&split(json!(WORK))) && names_a_profile(&split(json!("Work"))));
+        assert!(names_a_profile(&json!({ "layout": { "root": { "children": [{ "content": split(json!(WORK)) }] } } })));
+        for fine in [split(json!("agent")), split(json!("person")), split(Value::Null), json!({ "mod": "my-mod", "props": { "profile": "Work" } }), json!({})] {
+            assert!(!names_a_profile(&fine), "{fine}");
+        }
+    }
+
+    #[test]
     fn bad_entries_are_left_out_and_the_rest_stay() {
         let list = read(&json!([
             { "id": WORK.to_lowercase(), "name": "  Work\n" },
@@ -147,7 +196,7 @@ mod tests {
             7,
             { "id": HOME, "name": "A name that goes on for far too long" },
         ]));
-        assert_eq!(list.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect::<Vec<_>>(), [(WORK, "Work"), (HOME, "A name that goes on for ")]);
+        assert_eq!(list.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect::<Vec<_>>(), [(WORK, "Work"), (HOME, "A name that goes on for")]);
         assert!(read(&json!("Work")).is_empty() && read(&Value::Null).is_empty());
     }
 

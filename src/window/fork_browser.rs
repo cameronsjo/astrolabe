@@ -306,6 +306,12 @@ pub(super) fn capture_press(_: &mut AppWindow, _: &MouseDownEvent, window: &mut 
 /// test profile, and which account a page uses is the person's choice.
 const PROFILES_SOCKET: &str = "browser profiles are refused on the control socket: the person picks one from the browser bar; agents use profile \"agent\"";
 
+/// Why the control socket may not run a command with these `args`: they bring
+/// a browser block in one of the person's named profiles (`pane.split`, `tab.new`, `layout.set`).
+pub(super) fn named_block_refusal(person: bool, args: &Value) -> Option<&'static str> {
+    (!person && crate::browser::profiles::names_a_profile(args)).then_some(PROFILES_SOCKET)
+}
+
 /// Whether `browser.open` with this `profile` is refused: a named one, from the socket.
 fn named_open_refused(person: bool, profile: Option<&str>) -> bool {
     !person && !matches!(profile, None | Some("person" | "agent"))
@@ -664,7 +670,9 @@ impl AppWindow {
             self.open_overlay(mods::new_overlay_id(), spec, window, cx);
         }
         if let Some(url) = u.open_tab {
-            let r = self.run_as("browser.open", json!({ "url": url, "place": "tab" }), true, window, cx);
+            // FORK(browser-profiles): in the profile of the page the person is on.
+            let profile = self.focused_browser().and_then(|b| self.fork.browsers.named_of(&b));
+            let r = self.run_as("browser.open", json!({ "url": url, "place": "tab", "profile": profile.as_deref().unwrap_or("person") }), true, window, cx);
             if let Some(e) = r.get("error") {
                 tracing::warn!("browser: WebExtension openNewTab failed: {e}");
             }
@@ -1236,8 +1244,7 @@ impl AppWindow {
             return Ok(json!({ "browser": browser, "switched": false }));
         };
         let old = self.browser_content(browser).and_then(|c| crate::browser::profiles::swap_block(c, &new)).ok_or("the browser's pane went away")?;
-        let held = old.browser.clone();
-        self.fork.browsers.switched(old, &new.browser);
+        let number = self.fork.browsers.switched(old, &new.browser);
         let name = crate::browser::profiles::name_of(&crate::browser::prefs::get().profiles, new.profile.as_deref()).to_owned();
         let undo = json!({ "name": "browser.undo_profile", "args": { "browser": new.browser } });
         let ms = crate::browser::profiles::UNDO.as_millis() as u64;
@@ -1246,7 +1253,7 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(crate::browser::profiles::UNDO).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.fork.browsers.end_undo(&held) {
+                if this.fork.browsers.end_undo(number) {
                     this.fork_after_sync(window, cx);
                 }
             });

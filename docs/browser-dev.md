@@ -107,11 +107,17 @@ reaches a terminal, a keys.json action or a menu. Gaps against CEF:
   own store, never on another account's. A page keeps the store it was made
   with, so `browser.switch_profile` puts a new page in the block and holds the
   old one for 8 seconds (`Registry::hold`) for `browser.undo_profile`. Named
-  profiles are the person's: `profile` in the listing says `person`, agents
-  can't drive them, and the control socket can't open or pick one. On CEF, and
+  profiles are the person's: `profile` in the listing says `person`, an agent
+  can't attach to or read one, and the control socket can't open or pick one,
+  as `browser.open` or as a block. Commands such as `browser.reload` work on
+  them from the socket as on Personal's pages. A `profile` that can't be read
+  opens a store that forgets. While the old page is held it plays nothing and
+  opens no dialog, download or popup; one it had started ends when it closes.
+  Terminal links reuse and open Personal pages only. On CEF, and
   before macOS 14, choosing one is refused. One extension controller serves
-  every profile and is tied to the default store; whether an extension such as
-  a password manager fills in a named profile's pages has not been tried.
+  every profile and is tied to the default store, so an extension's own
+  requests and cookies are Personal's; whether a password manager fills in a
+  named profile's pages has not been tried.
 - **Popups from a cross-origin frame** open only from a clicked link:
   WebKit reports no gesture flag.
 - **Console relay.** Console calls and uncaught errors reach agents through

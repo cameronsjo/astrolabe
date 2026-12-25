@@ -106,6 +106,8 @@ struct Wk {
     web: Retained<WKWebView>,
     delegate: Retained<Delegate>,
     agent_profile: bool,
+    /// FORK(browser-profiles): waiting for Undo, out of sight (`set_held`).
+    held: bool,
     page: Page,
     /// Committed navigations so far: CDP's `loaderId`.
     loader: u64,
@@ -440,6 +442,22 @@ fn agent_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
     store
 }
 
+/// FORK(browser-profiles): a held page is out of sight, waiting for Undo. Its
+/// media pauses, and it opens no dialog, prompt, download or popup
+/// (`is_person_page`): they would look like the page that took its place.
+pub fn set_held(id: &str, held: bool) {
+    let web = STATE.with_borrow_mut(|s| {
+        s.pages.get_mut(id).filter(|p| p.held != held).map(|p| {
+            p.held = held;
+            p.web.clone()
+        })
+    });
+    if let Some(web) = web {
+        // SAFETY: a main-thread call on a live view, always in pairs.
+        unsafe { web.setAllMediaPlaybackSuspended_completionHandler(held, None) };
+    }
+}
+
 /// FORK(browser-profiles): whether this macOS keeps several stores (14+).
 pub fn named_profiles() -> bool {
     // SAFETY: a class-level selector check.
@@ -458,7 +476,7 @@ fn named_store(id: &str, mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> 
         // SAFETY: main-thread WebKit constructor with a valid non-nil UUID.
         Some(uuid) => unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm) },
         None => {
-            tracing::warn!("browser: named profiles need macOS 14 or later; this one forgets its logins");
+            tracing::warn!("browser: a named profile has no store here (macOS 14 or later, and an id, are needed); it forgets its logins");
             // SAFETY: a main-thread WebKit constructor.
             unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) }
         }
@@ -620,6 +638,7 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
                 web: web.clone(),
                 delegate,
                 agent_profile,
+                held: false,
                 page: page.clone(),
                 loader: 0,
                 user_agent: String::new(),
@@ -2092,13 +2111,13 @@ fn is_person_page(id: &str, generation: u64, agent_profile: bool) -> bool {
     STATE.with_borrow(|s| {
         s.pages
             .get(id)
-            .is_some_and(|p| p.generation == generation && webkit_helpers::allow_person_capability(p.agent_profile))
+            .is_some_and(|p| p.generation == generation && !p.held && webkit_helpers::allow_person_capability(p.agent_profile))
     })
 }
 
 /// Human-readable reason why a person-only capability was skipped.
 const fn person_skip_reason(agent_profile: bool) -> &'static str {
-    if agent_profile { "agent profile" } else { "page closed" }
+    if agent_profile { "agent profile" } else { "page closed or out of sight" }
 }
 
 /// Checks whether a person-profile page may show a JS dialog on the current
@@ -2111,7 +2130,7 @@ fn begin_js_dialog(id: &str, generation: u64, agent_profile: bool) -> Option<boo
     }
     STATE.with_borrow_mut(|s| {
         let p = s.pages.get_mut(id).filter(|p| p.generation == generation)?;
-        if !webkit_helpers::allow_person_capability(p.agent_profile) || p.js_dialogs_suppressed {
+        if !webkit_helpers::allow_person_capability(p.agent_profile) || p.held || p.js_dialogs_suppressed {
             return None;
         }
         p.js_dialogs_shown = p.js_dialogs_shown.saturating_add(1);
@@ -2876,7 +2895,7 @@ impl Delegate {
         features: &WKWindowFeatures,
     ) -> Option<Retained<WKWebView>> {
         let Ivars { id, generation, agent_profile } = self.ivars();
-        if current(id, *generation).is_none() {
+        if current(id, *generation).is_none() || STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.held)) {
             return None;
         }
         // SAFETY: main-thread reads of the action WebKit passed in and of a live view.

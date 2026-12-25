@@ -1264,10 +1264,10 @@ Added 2026-12-22. A web link from a local terminal opens in a browser pane when 
 
 Added 2026-12-25, WebKit engine on macOS 14+. Each profile in `settings.json`'s `browser.profiles` has its own WebKit store; Personal is the default store every page used before, so no sign-in moves.
 
-- **Fork code:** `src/browser/profiles.rs` (the list, ids and the block swap), `Entry.named` and `Entry.held` in `registry.rs`, `named_store` in `webkit.rs`, `switched` in `native.rs`, the two commands in `src/window/fork_browser.rs`. The only upstream-owned files touched are `src/commands.rs` and the docs and typings that list commands.
-- **Ids, not names, in the layout.** A block's `profile` holds the store's uuid. An unlisted id opens on its own store, and a store that can't be made becomes one that forgets, so a page never opens signed in to another account.
+- **Fork code:** `src/browser/profiles.rs` (the list, ids and the block swap), `Entry.named` and `Entry.held` in `registry.rs`, `named_store` in `webkit.rs`, `switched` in `native.rs`, the two commands in `src/window/fork_browser.rs`. Upstream-owned files touched: one line in `src/window.rs` (`named_block_refusal`), `src/commands.rs`, and the docs and typings that list commands.
+- **Ids, not names, in the layout.** A block's `profile` holds the store's uuid. An unlisted id opens on its own store, and a store that can't be made, or a `profile` that can't be read, becomes one that forgets, so a page never opens signed in to another account.
 - **A switch is a new page.** WebKit fixes a page's store when it is made. The old page stays open, unlisted, for 8 seconds so Undo brings it back with what was typed.
-- **Agents are unchanged.** They drive only the test profile. The control socket can't open or pick a named profile; the listing's `profile` still says `person`, with the id beside it as `profile_id`.
+- **Agents are unchanged.** They attach only to the test profile. The control socket can't open or pick a named profile, with `browser.open` or as a block; the listing's `profile` still says `person`, with the id beside it as `profile_id`.
 
 ## The Diff pane draws its lines (`FORK(astrolabe-diff)`)
 

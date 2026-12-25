@@ -65,10 +65,13 @@ pub struct Browsers {
     previous_epoch: Option<super::persist::ProviderEpoch>,
     /// FORK(browser-profiles): switched pages still open for Undo.
     switched: Vec<Switched>,
+    /// Switches so far, to number them.
+    switches: u64,
 }
 
 /// FORK(browser-profiles): a page a profile switch replaced.
 struct Switched {
+    number: u64,
     old: super::profiles::Shown,
     /// The browser that took its place.
     new: String,
@@ -229,6 +232,7 @@ impl Browsers {
             pending_zoom: Default::default(),
             previous_epoch,
             switched: Vec::new(),
+            switches: 0,
         }
     }
 
@@ -492,7 +496,7 @@ impl Browsers {
         if browser.is_empty() {
             return Err(format!("{name} needs browser (an id from `herdr-app ls`), or a focused browser pane"));
         }
-        if self.registry.get(browser).is_none() {
+        if self.registry.get(browser).is_none_or(|e| e.held) {
             return Err(format!("no open browser {browser:?}: see `herdr-app ls`"));
         }
         match name {
@@ -570,9 +574,14 @@ impl Browsers {
         Ok(found)
     }
 
+    /// FORK(browser-profiles): the named profile `browser`'s page is in; None: Personal.
+    pub fn named_of(&self, browser: &str) -> Option<String> {
+        self.registry.get(browser).and_then(|e| e.named.clone())
+    }
+
     /// FORK(browser-profiles): the page that replaces `browser`'s when it
-    /// switches to `profile`: a new browser at the same address, since a page
-    /// keeps the store it was made with. None: it is in that profile already.
+    /// switches to `profile`: a new browser at the same address and zoom, since
+    /// a page keeps the store it was made with. None: it is in that profile already.
     pub fn prepare_switch(&mut self, browser: &str, profile: Option<String>, model: &Model, chrome: &Node) -> Result<Option<super::profiles::Shown>, String> {
         let e = self.registry.get(browser).filter(|e| !e.held).ok_or_else(|| format!("no open browser {browser:?}: see `herdr-app ls`"))?;
         if e.agent_profile {
@@ -581,36 +590,55 @@ impl Browsers {
         if e.named == profile {
             return Ok(None);
         }
-        let url = e.page.url.clone();
+        let saved = super::persist::SavedBrowser {
+            url: e.page.url.clone(),
+            zoom: e.page.zoom,
+            profile: super::persist::profile_key(false, profile.as_deref()).to_owned(),
+        };
         let blocks = registry::blocks(model, chrome);
         let new = self.registry.issue(blocks.iter().map(|b| b.browser.as_str()));
+        let url = saved.url.clone();
+        // As after a restart: the new page opens at the zoom saved for it.
+        if let Some(clean) = super::persist::sanitize_entry(&saved) {
+            self.session_state.browsers.insert(new.clone(), clean);
+        }
         Ok(Some(super::profiles::Shown { browser: new, url, profile }))
     }
 
-    /// FORK(browser-profiles): the block now shows `new`; `old` stays open for Undo.
-    pub fn switched(&mut self, old: super::profiles::Shown, new: &str) {
+    /// FORK(browser-profiles): the block now shows `new`; `old` stays open for
+    /// Undo. Returns the switch's number, for `end_undo`.
+    pub fn switched(&mut self, old: super::profiles::Shown, new: &str) -> u64 {
         self.registry.hold(&old.browser);
+        engine::set_held(&old.browser, true);
         if self.session_state.browsers.remove(&old.browser).is_some() {
             self.session_saver.mark_dirty();
         }
-        self.switched.push(Switched { old, new: new.to_owned() });
+        self.switches += 1;
+        self.switched.push(Switched { number: self.switches, old, new: new.to_owned() });
+        self.switches
     }
 
-    /// FORK(browser-profiles): the page `browser` replaced, if it is still open.
+    /// FORK(browser-profiles): the page `browser` replaced, if it is still
+    /// open, at the address it is on now. The caller's block shows it again.
     pub fn undo_switch(&mut self, browser: &str) -> Option<super::profiles::Shown> {
         let i = self.switched.iter().position(|s| s.new == browser)?;
-        Some(self.switched.remove(i).old)
+        let mut old = self.switched.remove(i).old;
+        self.registry.release(&old.browser);
+        engine::set_held(&old.browser, false);
+        if let Some((url, zoom)) = self.registry.get(&old.browser).map(|e| (e.page.url.clone(), e.page.zoom)).filter(|(url, _)| !url.is_empty()) {
+            self.record_session_entry(&old.browser, &url, zoom);
+            old.url = url;
+        }
+        Some(old)
     }
 
-    /// FORK(browser-profiles): too late to undo; the next `reconcile` closes `old`.
-    pub fn end_undo(&mut self, old: &str) -> bool {
-        let before = self.switched.len();
-        self.switched.retain(|s| s.old.browser != old);
-        let ended = self.switched.len() != before;
-        if ended {
-            self.registry.release(old);
-        }
-        ended
+    /// FORK(browser-profiles): too late to undo switch `number`; the next
+    /// `reconcile` closes its old page.
+    pub fn end_undo(&mut self, number: u64) -> bool {
+        let Some(i) = self.switched.iter().position(|s| s.number == number) else { return false };
+        let old = self.switched.remove(i).old;
+        self.registry.release(&old.browser);
+        true
     }
 
     pub fn info(&self, browser: &str, focused: bool) -> Option<Value> {
