@@ -57,7 +57,7 @@ define_class!(
                 if scheme != "webkit-extension" {
                     return refuse(answer, "only extensions may ask");
                 }
-                let seconds = NSNumber::new_f64(if screen_locked() { LOCKED } else { idle_seconds() });
+                let seconds = NSNumber::new_f64(answer_for(screen_locked(), idle_seconds()));
                 answer.call((Retained::as_ptr(&seconds) as *mut AnyObject, std::ptr::null_mut()));
             });
         }
@@ -79,13 +79,22 @@ fn idle_seconds() -> f64 {
     unsafe { CGEventSourceSecondsSinceLastEventType(COMBINED_SESSION_STATE, ANY_INPUT) }.floor()
 }
 
-fn screen_locked() -> bool {
+/// Not knowing whether the screen is locked is not a number either.
+fn answer_for(locked: Option<bool>, idle: f64) -> f64 {
+    match locked {
+        Some(true) => LOCKED,
+        Some(false) => idle,
+        None => f64::NAN,
+    }
+}
+
+/// None when macOS doesn't say.
+fn screen_locked() -> Option<bool> {
     // SAFETY: returns null or a dictionary this code owns; CFDictionary is NSDictionary.
-    let session = unsafe { NonNull::new(CGSessionCopyCurrentDictionary()).and_then(|d| Retained::from_raw(d.as_ptr().cast::<NSDictionary<NSString, AnyObject>>())) };
-    session
-        .and_then(|s| s.objectForKey(&NSString::from_str("CGSSessionScreenIsLocked")))
-        .and_then(|v| v.downcast::<NSNumber>().ok())
-        .is_some_and(|v| v.boolValue())
+    let session = unsafe { NonNull::new(CGSessionCopyCurrentDictionary()).and_then(|d| Retained::from_raw(d.as_ptr().cast::<NSDictionary<NSString, AnyObject>>())) }?;
+    // The key is there only while the screen is locked.
+    let locked = session.objectForKey(&NSString::from_str("CGSSessionScreenIsLocked")).and_then(|v| v.downcast::<NSNumber>().ok());
+    Some(locked.is_some_and(|v| v.boolValue()))
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -103,6 +112,9 @@ mod tests {
         assert!(idle_seconds() >= 0.0);
         // Only that the read works: a test Mac can be locked or not.
         let _ = screen_locked();
+        assert_eq!(answer_for(Some(true), 3.0), LOCKED);
+        assert_eq!(answer_for(Some(false), 3.0), 3.0);
+        assert!(answer_for(None, 3.0).is_nan());
         assert!(super::super::webkit_ext_compat::SCRIPT.contains(&format!("messageHandlers.{NAME}.")));
     }
 }

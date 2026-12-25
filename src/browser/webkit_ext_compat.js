@@ -48,7 +48,13 @@
       const now = await state(interval);
       if (now === last) return;
       last = now;
-      for (const listener of listeners) listener(now);
+      for (const listener of listeners) {
+        try {
+          listener(now);
+        } catch (error) {
+          console.error(error); // The others still have to hear of a lock.
+        }
+      }
     };
     return {
       queryState(seconds, callback) {

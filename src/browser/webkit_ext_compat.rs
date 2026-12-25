@@ -28,15 +28,17 @@ const STAMP: &str = ".astrolabe-copied-from";
 const VERSION: u32 = 1;
 /// Permissions for APIs that WebKit lacks and the script fills in.
 const MISSING: [&str; 5] = ["downloads", "idle", "management", "notifications", "privacy"];
+
 /// The folder WebKit should load the extension in `source` from: `source`, or
 /// an up-to-date copy at `copy` when its background needs the page.
 pub fn loadable(source: &Path, copy: &Path) -> io::Result<PathBuf> {
+    // First: an update that lands while this runs must not look copied.
+    let from = fingerprint(source, true)?;
     let manifest = fs::read(source.join("manifest.json"))?;
     // Not JSON: WebKit says what is wrong with it.
     let Some((manifest, page)) = serde_json::from_slice(&manifest).ok().and_then(with_page) else {
         return Ok(source.to_owned());
     };
-    let from = fingerprint(source, true)?;
     // The copy is in a cache folder: a cleaner may have taken files out of it.
     if let Ok(stamp) = fs::read_to_string(copy.join(STAMP))
         && stamp == format!("{from}{}", fingerprint(copy, false)?)

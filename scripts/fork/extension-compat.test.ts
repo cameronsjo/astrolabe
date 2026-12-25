@@ -13,7 +13,7 @@ const runtime = (...permissions: string[]) => ({ id: "x", getManifest: () => ({ 
 
 function run(url: string, chrome: Record<string, any> | undefined) {
   const { protocol, pathname } = new URL(url);
-  const quiet = { warn() {} };
+  const quiet = { warn() {}, error() {} };
   const page = createContext({ location: { protocol, pathname }, chrome, webkit, console: quiet, queueMicrotask, setInterval, clearInterval }) as Record<string, any>;
   runInContext(script, page);
   return page;
@@ -49,6 +49,7 @@ test("idle tells the truth, so a password manager can lock itself", async () => 
   const again = (now: string) => heard.push(now);
   const heard: string[] = [];
   idle.onStateChanged.removeListener(first);
+  idle.onStateChanged.addListener(() => { throw new Error("a broken listener"); });
   idle.onStateChanged.addListener(again);
   await Bun.sleep(5_100);
   expect(heard).toEqual(["locked"]);
