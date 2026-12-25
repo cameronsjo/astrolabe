@@ -73,7 +73,7 @@ mod tests {
         ];
         let root = env!("CARGO_MANIFEST_DIR");
         let mut seen = 0;
-        for file in ["src/browser/webkit.rs", "src/browser/webkit_extensions.rs", "src/browser/view.rs"] {
+        for file in ["src/browser/webkit.rs", "src/browser/webkit_extensions.rs", "src/browser/view.rs", "src/browser/offscreen.rs"] {
             // Windows checkouts have CRLF line endings.
             let text = std::fs::read_to_string(format!("{root}/{file}")).unwrap().replace("\r\n", "\n");
             for (at, _) in text.match_indices("#[unsafe(method") {
@@ -101,7 +101,7 @@ mod tests {
     fn every_block_handed_to_native_code_is_guarded() {
         let root = env!("CARGO_MANIFEST_DIR");
         let mut seen = 0;
-        for file in ["src/browser/webkit.rs", "src/browser/webkit_extensions.rs", "src/browser/view.rs", "src/fork/hardware.rs"] {
+        for file in ["src/browser/webkit.rs", "src/browser/webkit_extensions.rs", "src/browser/view.rs", "src/browser/offscreen.rs", "src/fork/hardware.rs"] {
             // Windows checkouts have CRLF line endings.
             let text = std::fs::read_to_string(format!("{root}/{file}")).unwrap().replace("\r\n", "\n");
             for (at, _) in text.match_indices("RcBlock::new(") {

@@ -20,12 +20,12 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
 use objc2::{MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSBackingStoreType, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSResponder, NSView, NSWindow, NSWindowCollectionBehavior,
-    NSWindowOrderingMode, NSWindowStyleMask,
+    NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSResponder, NSView, NSWindowOrderingMode,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::keys::{self, Native, Press};
+use super::offscreen::{self, OffscreenHost};
 use super::{Responder, engine};
 use crate::fork::guard; // FORK(callback-guard)
 
@@ -111,65 +111,6 @@ define_class!(
     }
 );
 
-define_class!(
-    // SAFETY: NSWindow has no subclassing requirements; OffscreenHost has no
-    // ivars and no Drop.
-    #[unsafe(super(NSWindow, NSResponder, NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "HerdrBrowserOffscreenHost"]
-    struct OffscreenHost;
-
-    impl OffscreenHost {
-        #[unsafe(method(canBecomeKeyWindow))]
-        fn can_become_key_window(&self) -> bool {
-            guard::run("can_become_key_window", || false, || false)
-        }
-
-        #[unsafe(method(canBecomeMainWindow))]
-        fn can_become_main_window(&self) -> bool {
-            guard::run("can_become_main_window", || false, || false)
-        }
-    }
-);
-
-impl OffscreenHost {
-    fn new(mtm: MainThreadMarker, size: NSSize, alpha: f64) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(());
-        let rect = NSRect::new(NSPoint::new(HOST_ORIGIN, HOST_ORIGIN), size);
-        // SAFETY: NSWindow's designated initializer, called on the main thread.
-        let win: Retained<Self> = unsafe {
-            let win: Retained<Self> = msg_send![
-                super(this),
-                initWithContentRect: rect,
-                styleMask: NSWindowStyleMask::Borderless,
-                backing: NSBackingStoreType::Buffered,
-                defer: false
-            ];
-            // Prevent double-release when `Retained<OffscreenHost>` drops after `close()`.
-            win.setReleasedWhenClosed(false);
-            win
-        };
-        win.setIgnoresMouseEvents(true);
-        win.setExcludedFromWindowsMenu(true);
-        win.setHasShadow(false);
-        win.setOpaque(false);
-        win.setAlphaValue(alpha);
-        win.setCollectionBehavior(
-            NSWindowCollectionBehavior::Stationary
-                | NSWindowCollectionBehavior::IgnoresCycle
-                | NSWindowCollectionBehavior::Transient,
-        );
-        win.orderWindow_relativeTo(NSWindowOrderingMode::Below, 0);
-        win
-    }
-}
-
-/// Offscreen coordinates for the non-activating host window.
-const HOST_ORIGIN: f64 = -16000.0;
-/// Near-zero non-zero alpha keeps WindowServer/WebKit treating the host window
-/// as drawable without visible artifacts.
-const DEFAULT_HOST_ALPHA: f64 = 0.01;
-
 impl PageContainer {
     fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(());
@@ -217,7 +158,7 @@ struct Container {
 thread_local! {
     static VIEWS: RefCell<HashMap<String, Container>> = RefCell::new(HashMap::new());
     static OFFSCREEN_HOST: RefCell<Option<Retained<OffscreenHost>>> = const { RefCell::new(None) };
-    static HOST_ALPHA: RefCell<f64> = const { RefCell::new(DEFAULT_HOST_ALPHA) };
+    static HOST_ALPHA: RefCell<f64> = const { RefCell::new(offscreen::ALPHA) };
     static BINDINGS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
     static MONITOR: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
     /// The page the last mouse press landed in, and when.
@@ -253,11 +194,8 @@ fn ensure_offscreen_host(size: NSSize) -> Option<Retained<NSView>> {
         }
     };
     let content = host.contentView()?;
-    let current = content.bounds().size;
-    let needed = NSSize::new(current.width.max(size.width), current.height.max(size.height));
-    if needed.width > current.width || needed.height > current.height {
-        host.setContentSize(needed);
-    }
+    host.grow_to(size);
+    host.send_home();
     if !host.isVisible() {
         host.orderWindow_relativeTo(NSWindowOrderingMode::Below, 0);
     }
@@ -269,12 +207,7 @@ fn ensure_offscreen_host(size: NSSize) -> Option<Retained<NSView>> {
 #[cfg_attr(not(feature = "browser-webkit"), allow(dead_code))]
 pub fn ensure_host_size(size: NSSize) {
     let Some(host) = OFFSCREEN_HOST.with_borrow(|h| h.clone()) else { return };
-    let Some(content) = host.contentView() else { return };
-    let current = content.bounds().size;
-    let needed = NSSize::new(current.width.max(size.width), current.height.max(size.height));
-    if needed.width > current.width || needed.height > current.height {
-        host.setContentSize(needed);
-    }
+    host.grow_to(size);
 }
 
 /// Orders out and closes the offscreen host window once no page remains parked.
