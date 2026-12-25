@@ -60,10 +60,14 @@ impl SavedCookie {
         (&self.domain, &self.path, &self.name)
     }
 
-    /// The last two labels of the domain, so a site's subdomains share one
-    /// count. Rough (all of `co.uk` is one), which matters only past `MAX_COOKIES`.
+    /// Roughly the site the domain belongs to, so its subdomains share one count:
+    /// the last two labels, or three under a suffix like `co.uk`. Sites under
+    /// others (`github.io`) share a count, which matters only past `MAX_COOKIES`.
     fn site(&self) -> &str {
-        self.domain.rmatch_indices('.').nth(1).map_or(self.domain.as_str(), |(dot, _)| &self.domain[dot + 1..])
+        let mut from_end = self.domain.rsplit('.');
+        let (last, second) = (from_end.next().unwrap_or(""), from_end.next().unwrap_or(""));
+        let dots = if last.len() == 2 && second.len() <= 3 { 2 } else { 1 };
+        self.domain.rmatch_indices('.').nth(dots).map_or(self.domain.trim_start_matches('.'), |(dot, _)| &self.domain[dot + 1..])
     }
 }
 
@@ -258,6 +262,10 @@ mod tests {
         let next = full.next(live, &[], 200);
         assert_eq!(next.cookies.len(), MAX_COOKIES);
         assert!(next.cookies.iter().any(|c| c.name == "sid"));
+        let site = |domain: &str| SavedCookie { domain: domain.into(), ..cookie("n", "x") }.site().to_owned();
+        assert_eq!([".a.test", "b.a.test", "a.test"].map(site), ["a.test"; 3]);
+        assert_eq!([".www.bank.co.uk", "bank.co.uk", ".bank.co.uk"].map(site), ["bank.co.uk"; 3]);
+        assert_eq!(site("localhost"), "localhost");
     }
 
     #[test]
