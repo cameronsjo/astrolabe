@@ -100,9 +100,10 @@ export default class Doc extends View {
     // What the pane runs for the person (actions.js). Claude's picks are one per doc.
     this.picksFor = actions({ id: "doc-picks", label: "Claude's picks", doing: "Claude is reading", limit: PICKS_TIMEOUT, stopped: "Nothing was picked.", failed: "Claude didn't pick.", run: (go, key) => this.askPicks(go, key) });
     this.pdfText = action({ id: "doc-pdf-extract", label: "Extract text here", doing: "Extracting", limit: 60000, stopped: "Nothing was extracted.", run: (go, options) => this.readPdfText(go, options) });
-    const sent = { doing: "Sending", done: "Sent", limit: 60000, stopped: "Nothing was sent.", failed: "Not sent.", run: (go, ...message) => this.deliverNow(go, ...message) };
-    this.sends = action({ ...sent, id: "doc-send", label: "Send", again: (cx) => this.send(cx) });
-    this.approves = action({ ...sent, id: "doc-approve", label: "Approve plan", again: (cx) => this.approve(cx) });
+    const sent = { alone: true, doing: "Sending", done: "Sent", limit: 60000, stopped: "Nothing was sent.", failed: "Not sent.", run: (go, ...message) => this.deliverNow(go, ...message) };
+    // One per doc, so what failed for one doc is never tried again on another.
+    this.sendsFor = actions({ ...sent, id: "doc-send", label: "Send", again: (cx) => this.send(cx) });
+    this.approvesFor = actions({ ...sent, id: "doc-approve", label: "Approve plan", again: (cx) => this.approve(cx) });
     this.using = null; // the picks in the text drawn now
     this.pinched = 0; // how far the fingers have moved since the last level a pinch changed
     this.handle = cx.focus_handle?.() ?? null; // Read's own: a level's click leaves the keys on the text
@@ -167,7 +168,7 @@ export default class Doc extends View {
     this.opened = new Set(); this.folded = null;
     this.file = file; this.text = null; this.error = null; this.selection = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.mode = "Read";
     this.epubMeta = null; this.epubChapter = null; this.epubIndex = 0; this.epubLoading = false; this.epubReq = (this.epubReq ?? 0) + 1;
-    this.pdfMode = isPdf(file); this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfNote = null; this.settled();
+    this.pdfMode = isPdf(file); this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfNote = null; this.pdfText.drop();
     this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];
     this.watch?.cancel?.(); this.watch = null; this.watching = false;
     this.marks = checking() || isEpub(file) || isPdf(file) || this.review?.holds(file) ? null : this.newMarks(file);
@@ -506,7 +507,7 @@ export default class Doc extends View {
   reload(cx) {
     this.error = null; this.reading = Date.now();
     const at = this.reading;
-    pulse(cx, () => this.reading === at && this.text === null && this.error === null);
+    pulse(cx, () => this.reading === at && this.text === null && this.error === null && !this.pdfMode);
     this.load(cx);
     cx.notify();
   }
@@ -646,6 +647,7 @@ export default class Doc extends View {
     const show = (cx) => { this.preview(this.previewed, cx); cx.notify(); };
     if (this.choosing.has(key)) this.choosing.set(key, claude); // the last press wins when the answer lands
     if (!claude || (picked.has(key) && !again)) {
+      if (!this.picksFor.of(key).busy()) this.picksFor.of(key).drop();
       this.claude = claude;
       if (this.picks() !== this.using) show(cx);
       return;
@@ -994,8 +996,10 @@ export default class Doc extends View {
     if (agent && !this.agentApp) this.agentApp = agent.app;
     const refusal = sendRefusal(agent) ?? (this.agentApp && agent.app !== this.agentApp ? `${agent.name} is not the agent this doc came from.` : null);
     if (refusal) { this.status = { level: "info", text: refusal }; cx.notify(); return; }
-    if (this.sends.busy() || this.approves.busy()) return;
+    if (this.sending?.busy()) return;
     this.status = null;
+    this.sends.drop(); this.approves.drop(); // what the last try said, on either button
+    this.sending = by;
     by.start(cx, agent, message, after);
   }
 
@@ -1005,26 +1009,24 @@ export default class Doc extends View {
     if (again) throw failure(again);
     go.commit(); // a message on its way can't be called back
     let r;
-    try { r = await hc(["send", agent.terminal, message]); } catch (e) { throw failure(`${agent.name} didn't get the message.`, clean(String(e))); }
+    try { r = await hc(["send", agent.terminal, message]); } catch (e) { throw failure(`Couldn't tell if ${agent.name} got the message. Look at its terminal before you send again.`, clean(String(e))); }
     if (r.code !== 0) throw failure(`${agent.name} didn't take the message.`, clean((r.stderr || r.stdout).trim()));
     this.status = { level: "info", text: `Sent to ${agent.name}.` };
     after?.();
   }
 
-  // Another doc is shown: what a button said about the last one goes.
-  settled() {
-    this.pdfText.drop(); this.sends.drop(); this.approves.drop();
-  }
+  get sends() { return this.sendsFor.of(this.docKey()); }
+  get approves() { return this.approvesFor.of(this.docKey()); }
 
   get pdfExtracting() { return this.pdfText.busy(); }
 
   // The two ways to answer the doc's agent, and what they said when it didn't work. The box keeps its
   // words until they have arrived. A button that can't be pressed has its reason in the label or box.
   sendButton(t, agent, refusal, { primary = true, label } = {}) {
-    return this.sends.button(t, { primary, label, off: !this.sends.busy() && (!agent || Boolean(refusal) || this.approves.busy()), press: (cx) => this.send(cx) });
+    return this.sends.button(t, { primary, label, off: !this.sends.busy() && (!agent || Boolean(refusal) || Boolean(this.sending?.busy())), press: (cx) => this.send(cx) });
   }
   approveButton(t, refusal) {
-    return this.approves.button(t, { off: !this.approves.busy() && (Boolean(refusal) || this.sends.busy()), press: (cx) => this.approve(cx) });
+    return this.approves.button(t, { off: !this.approves.busy() && (Boolean(refusal) || Boolean(this.sending?.busy())), press: (cx) => this.approve(cx) });
   }
   sendLine(t) { return this.sends.line(t) ?? this.approves.line(t); }
 
@@ -1035,10 +1037,10 @@ export default class Doc extends View {
     const targetPath = isBook && this.epubMeta && this.epubChapter
       ? epubCommentPrefix(this.path(), this.epubChapter.index, this.epubChapter.title)
       : this.path();
-    const message = commentMessage(targetPath, quote, this.comment.value());
+    const typed = this.comment.value(), message = commentMessage(targetPath, quote, typed);
     if (!message) return;
     const words = this.selection?.text;
-    this.deliver(message, cx, () => { this.comment.set_value(""); if (this.selection?.text === words) this.selection = null; });
+    this.deliver(message, cx, () => { if (this.comment.value() === typed) this.comment.set_value(""); if (this.selection?.text === words) this.selection = null; });
   }
 
   // The journal of the agent's Claude Code session, named by its terminal's `transcript_path`
@@ -1120,7 +1122,7 @@ export default class Doc extends View {
       if (this.active >= 0) { this.picking = false; this.show(this.tabs[this.active], cx, "here"); return; }
       this.file = null; this.text = null; this.error = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.selection = null; this.mode = "Read";
       this.epubMeta = null; this.epubChapter = null; this.epubIndex = 0; this.epubLoading = false; this.epubReq = (this.epubReq ?? 0) + 1;
-      this.pdfMode = false; this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.settled(); this.pdfNote = null;
+      this.pdfMode = false; this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfText.drop(); this.pdfNote = null;
       this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];
       this.watch?.cancel?.(); this.watch = null; this.reads++;
       this.picking = true; this.pick(cx);
@@ -1922,7 +1924,9 @@ export default class Doc extends View {
           // A row centers its children: without its own full height the drawing side is 0 px tall.
           .child(this.reader(t).h_full())
         : changes ? this.capped(changes) : this.reader(t);
-    const says = this.review?.holds(this.file) ? null : this.sendLine(t);
+    const says = this.review?.holds(this.file) ? null : this.sendLine(t)
+      // Claude's picks speak under the folded text; with that off screen, here.
+      ?? (this.folded && mode !== "Edit" && !changes ? null : this.picksFor.of(this.docKey()).line(t));
     const strip = (this.review?.holds(this.file) ? this.review : this.marks)?.strip(t);
     return root
       .when(Boolean(strip), (el) => el.child(strip))

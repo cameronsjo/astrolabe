@@ -318,6 +318,29 @@ test("a message that didn't go keeps its words, says why, and Try again sends wh
   expect(view.sends.state).toBe("ready");
 });
 
+test("a send that fails after another doc is shown stays with its own doc, and Try again can't act on the new one", async () => {
+  const { view, cx, sent } = await docOn("Some text.");
+  const a = view.file;
+  let fail!: () => void;
+  const held = new Promise<void>((_ok, no) => { fail = () => no(Object.assign(new Error("x"), { says: "Not sent.", details: "" })); });
+  view.approves.spec.run = async (go: any) => { go.commit(); await held; };
+  view.approve(cx);
+  await Promise.resolve();
+  view.open("/r/b.md", cx);
+  // One message at a time, whichever doc it is about.
+  view.comment.set_value("for b");
+  view.send(cx);
+  expect([view.sends.state, view.approves.state, view.sending.busy()]).toEqual(["ready", "ready", true]);
+  fail();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  expect([view.sends.state, view.approves.state, view.sending.state, sent.length]).toEqual(["ready", "ready", "failed", 0]);
+  view.open(a, cx);
+  expect(view.approves.state).toBe("failed");
+  // Starting the other button takes down what this one said.
+  view.send(cx);
+  expect(view.approves.state).toBe("ready");
+});
+
 const withoutJoiners = (s: string) => s.replaceAll("\u2060", "");
 
 test("a highlight stays on its words when the text changes elsewhere, and never points at others", async () => {

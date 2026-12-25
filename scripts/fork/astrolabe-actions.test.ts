@@ -151,12 +151,12 @@ test("actions: a failure is one sentence, with the raw output behind Details and
   const a = w.action({ ...SPEC, run: (go: any) => go.must("gh", ["pr"], {}, "GitHub didn't answer.") });
   a.start(w.cx);
   await w.settle();
-  w.calls[0].answer({ code: 1, stdout: "", stderr: `no route\n${"😀".repeat(5_000)}` });
+  w.calls[0].answer({ code: 1, stdout: "", stderr: `\x1b[31mno\u202e route\n${"😀".repeat(5_000)}` });
   await w.settle();
   expect(words(a.view(T))).toEqual(["GitHub didn't answer.", "Try again", "Details"]);
   await w.press(a.view(T), "r-details");
   await w.press(a.view(T), "r-copy");
-  expect(w.copied[0].startsWith("no route")).toBe(true);
+  expect(w.copied[0].startsWith("no route\n😀")).toBe(true); // no colour codes, nothing that turns the text around
   expect(Array.from(w.copied[0]).length).toBe(4_000);
   expect(words(a.view(T))).toContain("Copied");
   // An error with no sentence of its own gets one, never the raw text.

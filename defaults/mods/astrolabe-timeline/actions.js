@@ -39,6 +39,10 @@ export function failure(says, details = "") {
   return Object.assign(new Error(says), { says, details: String(details) });
 }
 
+// A command's output without what a person can't see: colour codes, control characters, and marks that
+// turn the reading direction. It is drawn and can be copied into a terminal.
+const inked = (text) => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+
 // 42_000 → "0:42".
 export function elapsed(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -87,12 +91,13 @@ export function load(spec) {
 }
 
 // The same action for many things (one per session, per task), each with its own lock.
+//   alone: only one is on screen at a time, so they share the id.
 export function actions(spec) {
   action(spec);
   const by = new Map();
   return {
     of(key) {
-      if (!by.has(key)) by.set(key, action({ ...spec, id: `${spec.id}-${key}` }));
+      if (!by.has(key)) by.set(key, action({ ...spec, id: spec.alone ? spec.id : `${spec.id}-${key}` }));
       return by.get(key);
     },
   };
@@ -247,7 +252,7 @@ class Action {
     const details = e === ENDED ? "" : e?.says ? e.details : String(e?.message ?? e);
     this.state = "failed";
     // Cut by whole characters, or half an emoji could make the pane throw.
-    this.error = { says, details: Array.from(details).slice(0, DETAILS_MAX).join("") };
+    this.error = { says, details: Array.from(inked(details)).slice(0, DETAILS_MAX).join("") };
     cx.notify();
   }
 
