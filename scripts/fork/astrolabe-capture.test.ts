@@ -64,7 +64,7 @@ async function box(over: Record<string, unknown> = {}) {
   let value = "";
   let cursor = 0;
   const handlers: Record<string, Function> = {};
-  const textarea = { set_soft_wrap() {}, on: (e: string, f: Function) => { handlers[e] = f; return true; }, focus() {}, release() {}, value: () => value, set_value: (v: string) => { value = v; }, set_selected_range: (r: any) => { cursor = r.start; }, selected_range: () => ({ start: cursor, end: cursor }) };
+  const textarea = { set_soft_wrap() {}, on: (e: string, f: Function) => { handlers[e] = f; return true; }, focus() {}, release() {}, value: () => value, set_value: (v: string) => { value = v; cursor = 0; }, set_selected_range: (r: any) => { cursor = r.start; }, selected_range: () => ({ start: cursor, end: cursor }) };
   const env: Record<string, unknown> = {
     ...C,
     TextareaState: { new: () => textarea }, Textarea: { new: () => el },
@@ -91,7 +91,7 @@ async function box(over: Record<string, unknown> = {}) {
   const cx = { notify() {}, spawn: (f: Function) => f(cx), sleep: async (ms: number) => { sleeps.push(ms); v.lastEnter -= ms; duringSleep?.(); } };
   const type = (s: string) => { value = s; cursor = s.length; };
   const enter = async (shift = false) => { value += "\n"; cursor = value.length; handlers.change({}, cx); handlers.submit({ shift, secondary: false }, cx); await new Promise((r) => setTimeout(r, 0)); };
-  return { v, calls, writes, files, cx, type, enter, sleeps, handlers, onSleep: (f: Function) => { duringSleep = f; }, get value() { return value; } };
+  return { v, calls, writes, files, cx, type, enter, sleeps, handlers, onSleep: (f: Function) => { duringSleep = f; }, get value() { return value; }, get cursor() { return cursor; } };
 }
 
 test("capture: Enter files to the inbox in the app home and gives the pane the keyboard back", async () => {
@@ -268,6 +268,7 @@ test("capture: what was typed is there the next time, until it is filed or start
   d.v.opened -= 1900; // it repeats
   await d.enter();
   expect(d.writes).toEqual([]);
+  expect(d.cursor).toBe("old".length); // where it was, not at the start
   d.v.opened -= 2100; // a press of its own
   await d.enter();
   expect(d.writes.length).toBe(1);

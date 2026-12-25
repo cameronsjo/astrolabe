@@ -209,3 +209,42 @@ test("files look: any other theme draws upstream's pane and never reads the bran
   expect(p.words).toContain("A");
   expect(p.words).not.toContain("Changed on this branch");
 });
+
+test("files: a folder or a file that can't be read says so in plain words, with Try again", async () => {
+  for (const theme of [THEME, { ...THEME, ...LOOK }]) {
+    const p = await pane(theme, answers);
+    const has = (...words: string[]) => expect(p.words).toEqual(expect.arrayContaining(words));
+    p.view.entries = new Map(); p.view.error = "Error: herdr.exec: timed out"; p.draw();
+    has("Couldn't read this folder.", "Try again", "Details");
+    expect(p.words.join()).not.toContain("herdr.exec");
+    p.clicks.get("files-read-again")({}, p.cx);
+    // It reads: nothing at first, then what it does, then for how long.
+    p.draw();
+    expect(p.words).not.toContain("Couldn't read this folder.");
+    const { since } = p.view.reading;
+    since.set(p.view.context, Date.now() - 6000); p.draw();
+    has("Still reading the folder");
+    await p.settle(); p.draw();
+    expect([p.view.error, p.ids.includes("file-new.js"), p.words.includes("Try again")]).toEqual([null, true, false]);
+    // The file.
+    p.view.show("new.js", p.cx); p.draw();
+    since.set("open:new.js", Date.now() - 1000); p.draw();
+    has("Opening the file");
+    await p.settle(); p.view.code = null; p.view.fileError = "Cannot preview this file"; p.draw();
+    p.clicks.get("files-open-again")({}, p.cx);
+    expect(p.view.fileError).toBeNull();
+    await p.settle();
+    p.view.code = null; p.view.fileError = "Binary file · no text preview"; p.draw();
+    expect(p.ids).not.toContain("files-open-again");
+  }
+});
+
+test("files look: an open folder says that it is empty, or that it reads", async () => {
+  const p = await pane({ ...THEME, ...LOOK }, answers);
+  p.view.folders.add("src"); p.view.entries.set("src", []); p.draw();
+  expect(p.words).toContain("Empty");
+  p.view.entries.delete("src"); p.view.pending.add("src"); p.draw();
+  expect(p.words).not.toContain("Reading");
+  p.view.reading.since.set("in:src", Date.now() - 400); p.draw();
+  expect(p.words).toContain("Reading");
+});

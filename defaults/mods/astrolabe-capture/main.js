@@ -66,7 +66,11 @@ export default class Capture extends View {
       this.lastEnter = Date.now();
       this.enterUp = false;
       const at = this.input.selected_range()?.start ?? 0;
-      this.input.set_value(withoutEnter(this.input.value(), at));
+      const typed = this.input.value(), kept = withoutEnter(typed, at);
+      this.input.set_value(kept);
+      // Setting the text moves the cursor to the start.
+      const back = at - (typed.length - kept.length);
+      this.input.set_selected_range({ start: back, end: back });
       const quiet = Date.now() - this.opened;
       // A draft is there to file from the start, so an Enter still held from opening files nothing
       // until it is let go, or quiet for longer than a held key ever is.
@@ -155,7 +159,7 @@ export default class Capture extends View {
     if (!this.draft) return line("Type or dictate.");
     const ago = Date.now() - this.draft.at;
     return h_flex().id("capture-draft").h(28).gap(8).items_center()
-      .child(line(`Your draft from ${ago < 60_000 ? "a moment" : span(ago)} ago.${this.draft.maybe ? ` It may already be in ${clip(this.draft.maybe, 80)}.` : ""}`))
+      .child(line(`Your draft from ${ago < 60_000 ? "a moment" : span(ago)} ago.${this.maybe?.thought === thoughtOf(this.input.value()) ? ` It may already be in ${clip(this.maybe.where, 80)}.` : ""}`))
       .child(plain(t, "capture-fresh", "Start over", (_e, cx) => this.fresh(cx), true));
   }
 
