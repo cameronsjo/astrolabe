@@ -2609,7 +2609,7 @@ test("astrolabe-timeline: the list is Herdr's native view; no transcript text pa
   expect(reads.length).toBe(3);
   for (const arg of reads) expect(arg, arg).toMatch(/^(configPath\(appHome\(\)\)|recapFiles\(appHome\(\), session\)\.record|file)$/);
   // One program runs: the recap command, with the time limit.
-  expect([...main.matchAll(/\bexec\(/g)].length).toBe(1);
+  expect([...main.matchAll(/\bexec\w*\(/g)].length).toBe(1);
   expect(main).toContain("timeout: RECAP_TIMEOUT");
 });
 
@@ -2629,6 +2629,53 @@ test("astrolabe-timeline: the recap runs a throwaway copy of the session, from t
   // A value is inserted as is: no `$&` pattern, no second pass over an inserted value.
   expect(fillArgv(["{transcript}|{session}"], { transcript: "/a/$&{session}", session: "s$1" })).toEqual(["/a/$&{session}|s$1"]);
   expect(recapFiles("/h", id)).toEqual({ record: `/h/astrolabe/recaps/${id}.json`, full: `/h/astrolabe/recaps/${id}.md` });
+});
+
+test("astrolabe-timeline: a stopped recap's late answer is dropped, and another session's recap is not held up", async () => {
+  const rules = await timelineModule();
+  const ends: ((r: unknown) => void)[] = [];
+  let cancelled = 0;
+  const saved: string[] = [];
+  const env = {
+    ...rules,
+    appHome: () => "/h",
+    readTextFile: async () => null,
+    writeTextFile: async (file: string) => { saved.push(file); },
+    execStoppable: () => Object.assign(new Promise((r) => ends.push(r)), { cancel: () => { cancelled++; } }),
+  };
+  const { Timeline } = await load("astrolabe-timeline", ["Timeline"], env);
+  const view = new Timeline();
+  view.init();
+  const tasks: Promise<unknown>[] = [];
+  const cx = { notify() {}, spawn: (f: (cx: unknown) => Promise<unknown>) => tasks.push(f(cx)) };
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const transcript = (s: string) => `/u/.claude/projects/-w/${s}.jsonl`;
+  const [a, b] = ["0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718", "1b1c2d3e-4f50-4a61-8b72-c3d4e5f60718"];
+  view.recap(cx, { transcript: transcript(a), session: a, folder: null });
+  view.recap(cx, { transcript: transcript(a), session: a, folder: null });
+  view.recap(cx, { transcript: transcript(b), session: b, folder: null });
+  await settle();
+  expect(ends.length).toBe(2);
+  view.session = a;
+  view.stop(a);
+  expect(cancelled).toBe(1);
+  expect([...view.runs.keys()]).toEqual([b]);
+  // Recap again at once: the stopped run ending must not end the new one.
+  view.recap(cx, { transcript: transcript(a), session: a, folder: null });
+  await settle();
+  ends[0](null);
+  ends[1]({ code: 0, stdout: "All done.", stderr: "" });
+  await Promise.all(tasks.slice(0, 2));
+  expect(saved).toEqual([`/h/astrolabe/recaps/${b}.md`, `/h/astrolabe/recaps/${b}.json`]);
+  expect(view.error).toBeNull();
+  expect([...view.runs.keys()]).toEqual([a]);
+  await view.close();
+  expect(cancelled).toBe(2);
+  // Stopped before its command started: none starts.
+  view.recap(cx, { transcript: transcript(b), session: b, folder: null });
+  view.stop(b);
+  await settle();
+  expect(ends.length).toBe(3);
 });
 
 test("astrolabe-timeline: a saved recap keeps no images, so opening it fetches nothing", async () => {
@@ -4886,7 +4933,7 @@ test("no shipped mod execs astrolabe-ctl to approve or deny, or talks to operato
   for (const f of files) {
     const source = await readFile(new URL(String(f), root), "utf8");
     if (source.includes("operator.sock")) bad.push(`${f}: names operator.sock`);
-    if (/exec\(\s*["'`]astrolabe-ctl["'`][\s\S]{0,200}?["'`](approve|deny)["'`]/.test(source)) bad.push(`${f}: execs astrolabe-ctl approve/deny`);
+    if (/exec\w*\(\s*["'`]astrolabe-ctl["'`][\s\S]{0,200}?["'`](approve|deny)["'`]/.test(source)) bad.push(`${f}: execs astrolabe-ctl approve/deny`);
     if (/astrolabe-ctl/.test(source) && /\b(approve|deny)\b/.test(source)) bad.push(`${f}: names astrolabe-ctl and the word approve/deny`);
   }
   expect(bad).toEqual([]);
@@ -6242,7 +6289,7 @@ test("sheet-side machines menu: Connect is spaces.js's remove-then-add, with wor
   expect(view.repairs.vps).toBeUndefined();
   // The menu file reaches hc for machine rm and add only, and runs no shell.
   const src = await readFile(new URL("../defaults/mods/sheet-side/machines-fork.js", import.meta.url), "utf8");
-  expect(src).not.toMatch(/\bexec\(|\brun\(|hc send|"send"/);
+  expect(src).not.toMatch(/\bexec\w*\(|\brun\(|hc send|"send"/);
   expect([...src.matchAll(/\["machine", "([a-z]+)"/g)].map((x) => x[1]).sort()).toEqual(["add", "rm"]);
 });
 

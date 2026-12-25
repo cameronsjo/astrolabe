@@ -63,7 +63,7 @@ pub(crate) fn spawn(work: impl FnOnce() + Send + 'static) {
 
 /// Polls `future` to its end on this thread, parking between polls.
 #[cfg(test)]
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
+pub(crate) fn block_on<F: std::future::Future>(future: F) -> F::Output {
     use std::sync::Arc;
     use std::task::{Context, Poll, Wake};
     struct Unpark(std::thread::Thread);

@@ -1228,7 +1228,7 @@ fn run_with_stdin(command: &str, args: &[String], cwd: Option<String>, stdin: Op
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
-            Ok(None) if start.elapsed() > limit => {
+            Ok(None) if start.elapsed() > limit || crate::fork::exec_stop::asked() => { // FORK(exec-stop): a stopped `execStoppable` ends as one over its limit does
                 // detached_command made the child a session (and group) leader with setsid: stop the whole
                 // group, or a grandchild (ssh, a shell pipeline) keeps running after the limit.
                 #[cfg(unix)]
@@ -1480,6 +1480,12 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let command = a.string(0)?.to_owned();
             if checking() { tracing::warn!("check: mod exec'd `{command}`; the child runs for real"); }
             Ok(exec_future(command, strings(a.get(1)), opt_str(a.get(2), "cwd"), opt_str(a.get(2), "on"), opt_str(a.get(2), "stdin"), exec_limit(a.get(2))?))
+        })
+        .cancellable_async_function("execStoppable", HostValue::Null, |a| { // FORK(exec-stop): src/fork/exec_stop.rs
+            if opt_str(a.get(2), "on").is_some() { return Err(HostError::new("execStoppable runs on this machine only; use exec with `on`")); }
+            let (command, args, cwd, stdin, limit) = (a.string(0)?.to_owned(), strings(a.get(1)), opt_str(a.get(2), "cwd"), opt_str(a.get(2), "stdin"), exec_limit(a.get(2))?);
+            if checking() { tracing::warn!("check: mod exec'd `{command}`; the child runs for real"); }
+            Ok(crate::fork::exec_stop::future(move || run_with_stdin(&command, &args, cwd, stdin, limit)))
         })
         .async_function("mermaidSvg", |a| Ok(crate::fork::mermaid::svg_future(a.string(0)?.to_owned(), crate::fork::mermaid::Colors::from_host(a.get(1))))) // FORK(mermaid): diagrams drawn natively, src/fork/mermaid.rs
         .async_function("reviewItems", |a| Ok(crate::fork::review_host::items_future(a.string(0)?.to_owned(), a.boolean(1)?))) // FORK(review-items): src/fork/review_host.rs

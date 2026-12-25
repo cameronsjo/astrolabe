@@ -421,7 +421,7 @@ test("astrolabe-asks: no mod hands `desk run` to exec, and the script detail has
       expect(/["']desk["']\s*,\s*["']run["']/.test(src), `${m}/${f}`).toBe(false);
       expect(/desk run\b[^\n]*--sha/.test(src.replace(/^\s*\/\/.*$/gm, "")), `${m}/${f}`).toBe(false);
       // Every forgectl call in a shipped mod names a literal verb from this list.
-      for (const call of src.matchAll(/exec\(\s*["']forgectl["']\s*,\s*([^)]*)/g)) {
+      for (const call of src.matchAll(/exec\w*\(\s*["']forgectl["']\s*,\s*([^)]*)/g)) {
         const verb = /^\[\s*["']([a-z-]+)["']\s*,\s*["']([a-z-]+)["']/.exec(call[1].trim());
         const ok = verb && ["attention list", "desk status", "desk asks", "desk tidy"].includes(`${verb[1]} ${verb[2]}`);
         // The Asks detail's Skip passes skipArgv's literal argv.

@@ -8,14 +8,15 @@
 // throwaway `--fork-session` copy. For non-Claude (or `auto:`) sources, pipes Rust's bounded
 // sanitized digest (`<app home>/astrolabe/recaps/<session>.digest.txt`, <= 48 KB) via `exec`
 // `stdin` to tool-less `claude -p`. Saves the answer under `<app home>/astrolabe/recaps/` and
-// pins the lead line and bullets above the list; Herdr marks how many asks came after it.
+// pins the lead line and bullets above the list; Herdr marks how many asks came after it. Stop,
+// or closing the pane, ends the command and everything it started.
 //
 // Open it with `pane.split {direction, pane, mod: "astrolabe-timeline", props: {agent?, session?, on?, folder?}}`;
 // the tab row's Timeline toggle does.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { sessionTimeline } from "herdr-native";
-import { agents, appHome, exec, props, readTextFile, run, terminals, theme, writeTextFile } from "herdr";
+import { agents, appHome, execStoppable, props, readTextFile, run, terminals, theme, writeTextFile } from "herdr";
 import {
   RECAP_DEFAULT, agentName, blocker, configPath, digestFile, isClaudeTranscript, parseConfig, parseRecap,
   readRecord, recapFiles, recapFolder, recapPlan, sessionOf, sourceOf, terminalOf, utcOffsetMinutes, withoutImages,
@@ -29,7 +30,7 @@ export default class Timeline extends View {
   init() {
     this.session = null; // whose record is loaded
     this.record = null; // { at, lead, items }
-    this.running = null; // the session a recap runs for
+    this.runs = new Map(); // session → { command, stopped }: the recap running for it
     this.error = null;
     this.loads = 0; // bumps with each load and each saved recap, so an older read can't land late
   }
@@ -51,14 +52,15 @@ export default class Timeline extends View {
   }
 
   recap(cx, { transcript, session, folder }) {
-    if (this.running) return;
-    this.running = session;
+    if (this.runs.has(session)) return;
+    const run = { command: null, stopped: false };
+    this.runs.set(session, run);
     this.error = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         // Only the session still shown hears how its recap went.
-        const fail = (text) => { if (this.session === session) this.error = text; };
+        const fail = (text) => { if (!run.stopped && this.session === session) this.error = text; };
         const config = parseConfig(await readTextFile(configPath(appHome())));
         if (config.error) { fail(config.error); return; }
         let digest = null;
@@ -70,12 +72,16 @@ export default class Timeline extends View {
           }
         }
         const plan = recapPlan({ source: transcript, session, argv: config.argv, digest });
+        if (run.stopped) return;
         const at = Date.now();
-        const res = await exec(plan.argv[0], plan.argv.slice(1), {
+        run.command = execStoppable(plan.argv[0], plan.argv.slice(1), {
           cwd: recapFolder(plan, folder),
           timeout: RECAP_TIMEOUT,
           ...(plan.stdin != null ? { stdin: plan.stdin } : {}),
         });
+        const res = await run.command;
+        if (run.stopped) return;
+        this.runs.delete(session); // the command is over: nothing left to stop while the answer is saved
         if (res.code !== 0) { fail(`The recap command failed: ${short(res.stderr || res.stdout) || `exit ${res.code}`}`); return; }
         const card = parseRecap(res.stdout);
         if (!card) { fail("The recap command printed nothing to show."); return; }
@@ -85,12 +91,26 @@ export default class Timeline extends View {
         await save(files.record, `${JSON.stringify(record, null, 2)}\n`);
         if (this.session === session) { this.record = record; this.loads++; }
       } catch (e) {
-        if (this.session === session) this.error = `The recap didn't run: ${short(e?.message ?? e)}`;
+        if (!run.stopped && this.session === session) this.error = `The recap didn't run: ${short(e?.message ?? e)}`;
       } finally {
-        this.running = null;
+        if (this.runs.get(session) === run) this.runs.delete(session);
         cx.notify();
       }
     });
+  }
+
+  // Ends the session's recap. The button is free at once; a late answer is dropped.
+  stop(session) {
+    const run = this.runs.get(session);
+    if (!run) return;
+    run.stopped = true;
+    this.runs.delete(session);
+    run.command?.cancel();
+  }
+
+  // A closed pane can't show or save an answer, so its recaps stop too.
+  async close() {
+    for (const session of [...this.runs.keys()]) this.stop(session);
   }
 
   openFull(session, agent) {
@@ -111,19 +131,18 @@ export default class Timeline extends View {
     const stop = blocker({ agent: subject, on: typeof p.on === "string" && p.on ? p.on : null, path });
     const session = stop ? null : sessionOf(path);
     this.load(session, cx);
-    // A recap runs for one session at a time; another session's button waits with it.
-    const busy = Boolean(this.running);
-    const mine = this.running === session;
+    const running = this.runs.has(session);
+    const button = (id, label, act) => h_flex().id(id).flex_none().h(24).px(8).items_center().rounded(RADIUS.control)
+      .border_1().border_color(t.border).text_size(TEXT.meta).font_medium().text_color(t.foreground)
+      .cursor_pointer().hover(dim).active(dimMore).on_click(act).child(label);
     const head = h_flex().id("timeline-head").h(44).flex_none().px(16).gap(8).items_center().border_b(1).border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_medium().child(agentName(agent, address ?? propSession)))
       .when(!stop, (el) => el.child(h_flex().flex_none().gap(8).items_center().text_size(TEXT.meta).text_color(t.done)
         .child(div().size(6).rounded(RADIUS.pill).bg(t.done)).child("Live")))
-      .when(Boolean(session), (el) => el.child(h_flex().id("timeline-recap").flex_none().h(24).px(8).items_center().rounded(RADIUS.control)
-        .border_1().border_color(t.border).text_size(TEXT.meta).font_medium().text_color(t.foreground)
-        .when(busy, (b) => b.opacity(0.6))
-        .when(!busy, (b) => b.cursor_pointer().hover(dim).active(dimMore)
-          .on_click((_e, cx) => this.recap(cx, { transcript: path, session, folder })))
-        .child(mine ? "Recapping…" : this.record ? "Recap again" : "Recap")));
+      .when(running, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.muted).child("Recapping…"))
+        .child(button("timeline-recap-stop", "Stop", (_e, cx) => { this.stop(session); cx.notify(); })))
+      .when(Boolean(session) && !running, (el) => el.child(button("timeline-recap", this.record ? "Recap again" : "Recap",
+        (_e, cx) => this.recap(cx, { transcript: path, session, folder }))));
     const root = v_flex().id("astrolabe-timeline").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).child(head);
     if (stop) {
       return root.child(v_flex().id("timeline-empty").p(16).gap(8).text_size(TEXT.meta)
