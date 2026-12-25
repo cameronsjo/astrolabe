@@ -42,16 +42,26 @@ export class OpenBoard {
     this.clash = null; // the file's text, when it changed under an unsaved edit
     this.saving = null;
     this.dirty = false;
+    this.saves = 0; // how many were asked for, so a read knows one happened meanwhile
   }
+
+  // True while an edit isn't on disk: a save that failed, or one waiting on a choice.
+  get unsaved() { return this.dirty || this.clash !== null; }
 
   // Reads the file, or takes what someone else wrote to it. An edit here that isn't saved yet wins
   // until its save finds the clash.
   async load() {
     if (this.dirty || this.saving || this.clash !== null) return;
+    const saves = this.saves;
     let text = null, failed = null;
     try { text = await this.io.read(this.path); } catch (e) { failed = `it can't be read: ${tidy(String(e?.message ?? e), 160)}`; }
-    // An edit made while it read goes first.
-    if (this.dirty || this.saving || (text !== null && text === this.disk)) return;
+    // An edit made while it read goes first. Once that is saved, what was read is older than the file.
+    if (this.dirty || this.saving) return;
+    if (this.saves !== saves) return this.load();
+    if (text !== null && text === this.disk) {
+      if (this.problem) { this.problem = null; this.changed(); }
+      return;
+    }
     if (text === null) {
       // A board already open stays as it is: the next edit writes it again.
       if (this.board && !failed) { this.disk = null; return; }
@@ -100,6 +110,7 @@ export class OpenBoard {
   // Writes the board as it stands. → once it is on disk, or has failed.
   save() {
     this.dirty = true;
+    this.saves++;
     this.failed = null;
     this.changed();
     if (this.clash === null) this.saving ??= this.write().finally(() => { this.saving = null; this.changed(); });
@@ -109,14 +120,16 @@ export class OpenBoard {
   async write() {
     while (this.dirty) {
       this.dirty = false;
-      const text = boardText(this.board);
-      if (text === this.disk) continue;
+      let text = null;
       try {
+        text = boardText(this.board);
+        if (text === this.disk) continue;
         await this.io.write(this.path, text, this.disk);
         this.disk = text;
         this.problem = null;
       } catch (e) {
         this.dirty = true;
+        if (text === null) { this.failed = tidy(String(e?.message ?? e), 160); return; }
         const now = await this.io.read(this.path).catch(() => this.disk);
         if (now === text) { this.disk = text; this.dirty = false; continue; }
         if (now === null) { if (this.disk === null) { this.failed = tidy(String(e?.message ?? e), 160); return; } this.disk = null; continue; }
@@ -136,5 +149,6 @@ export class OpenBoard {
     this.dirty = false;
     this.take(text);
     this.changed();
+    return this.load(); // the file may have changed again since
   }
 }

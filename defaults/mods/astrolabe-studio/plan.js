@@ -49,7 +49,7 @@ export function route(from, to, between = false) {
 export function wires(board, shift = null) {
   const nodes = new Map(board.nodes.map((n) => [n.id, n])), places = new Map(board.nodes.map((n) => [n.id, placeOf(n, shift)]));
   const rows = new Map();
-  for (const n of board.nodes) if (cells(n) && !isBox(n)) rows.set(n.y, [...(rows.get(n.y) ?? []), n]);
+  for (const n of board.nodes) if (cells(n) && !isBox(n)) rows.has(n.y) ? rows.get(n.y).push(n) : rows.set(n.y, [n]);
   return board.links.flatMap((link) => {
     const a = places.get(link.from), b = places.get(link.to);
     if (!a || !b || link.from === link.to) return [];
@@ -57,6 +57,13 @@ export function wires(board, shift = null) {
     const between = !a.box && !b.box && from.y === to.y && (rows.get(from.y) ?? []).some((n) => n.x > from.x && n.x < to.x && !shift?.ids.has(n.id));
     return [{ link, ...route(a, b, between) }];
   });
+}
+
+// The rectangle a way stays in: [left, top, right, bottom].
+export function bounds(steps) {
+  let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+  for (const [, ...v] of steps) for (let i = 0; i < v.length; i += 2) { l = Math.min(l, v[i]); r = Math.max(r, v[i]); t = Math.min(t, v[i + 1]); b = Math.max(b, v[i + 1]); }
+  return [l, t, r, b];
 }
 
 // Points along a way, close enough to measure to.

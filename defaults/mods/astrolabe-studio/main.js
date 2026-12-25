@@ -47,7 +47,7 @@ export default class Studio extends View {
     this.size = null;
     this.sel = null; this.hovered = null; this.gesture = null;
     this.menu = null; // "boards", or { family, from?, at? } while a part is picked for a place
-    this.name = null; // { id, input, was }: the picked part's name, or the board's
+    this.name = null; // { kind: "part" | "board", id, input, was, max }: the name being typed
     this.extra = []; // the plugin's parts
     this.trouble = null; // what went wrong outside a board
     this.keys = cx.focus_handle();
@@ -77,6 +77,7 @@ export default class Studio extends View {
     for (;;) {
       try {
         this.watch = watchFolder(this.folder);
+        this.watch.catch?.(() => {}); // awaited below, after the read
         await this.open?.load();
         await this.watch;
         if (this.menu === "boards") await this.relist(cx);
@@ -102,22 +103,34 @@ export default class Studio extends View {
     } catch { /* a plugin that can't be read adds nothing */ }
   }
 
-  async show(file, cx) {
+  // Saves what is open. False when it can't be: the board stays, with its note saying why.
+  async leave(cx) {
     this.commitName();
+    await this.open?.saving;
+    if (!this.open?.unsaved) return true;
+    this.menu = null; this.name = null; this.sel = null;
+    cx.notify();
+    return false;
+  }
+
+  async show(file, cx) {
+    if (!(await this.leave(cx))) return false;
     this.pick(null);
     this.menu = null; this.view = null; this.gesture = null;
-    const open = new OpenBoard(io, this.folder, file, () => cx.notify());
+    const open = new OpenBoard(io, this.folder, file, () => { if (this.open === open) this.settle(); cx.notify(); });
     this.open = open;
     localStorage.setItem(LAST, file);
     await open.load();
     cx.notify();
+    return true;
   }
 
   create(cx) {
-    this.commitName();
-    const taken = new Set((this.boards ?? []).map((b) => b.file)), n = (this.boards ?? []).filter((b) => /^New board(?: \d+)?$/.test(b.title)).length;
-    const title = n ? `New board ${n + 1}` : "New board", file = boardId(title, taken);
     cx.spawn(async (cx) => {
+      if (!(await this.leave(cx))) return;
+      await this.relist(cx); // another pane or an agent may have taken the name
+      const taken = new Set(this.boards.map((b) => b.file)), n = this.boards.filter((b) => /^New board(?: \d+)?$/.test(b.title)).length;
+      const title = n ? `New board ${n + 1}` : "New board", file = boardId(title, taken);
       try {
         await writeTextFile(`${this.folder}/${file}.json`, boardText(newBoard(file, title)), null);
       } catch (e) {
@@ -125,7 +138,7 @@ export default class Studio extends View {
         cx.notify();
         return;
       }
-      await this.show(file, cx);
+      if (!(await this.show(file, cx))) return;
       await this.relist(cx);
       this.openBoards(cx); // its name is the first thing to give it
     });
@@ -143,9 +156,9 @@ export default class Studio extends View {
   node(id) { return this.board?.nodes.find((n) => n.id === id) ?? null; }
   link(id) { return this.board?.links.find((l) => l.id === id) ?? null; }
 
-  nameField(id, was, max) {
+  nameField(kind, id, was, max) {
     const input = InputState.new({ value: was });
-    this.name = { id, input, was, max };
+    this.name = { kind, id, input, was, max };
     input.on("submit", (_e, cx) => { this.commitName(); this.menu = null; this.keys.focus(); cx.notify(); });
     input.on("blur", (_e, cx) => { this.commitName(); cx.notify(); });
   }
@@ -156,7 +169,7 @@ export default class Studio extends View {
     this.sel = id;
     this.name = null;
     const node = this.node(id);
-    if (node) this.nameField(id, tidy(node.label, LIMITS.label), LIMITS.label);
+    if (node) this.nameField("part", id, tidy(node.label, LIMITS.label), LIMITS.label);
   }
 
   // Keeps a typed name. An empty one puts the old one back.
@@ -167,7 +180,7 @@ export default class Studio extends View {
     if (!typed) { n.input.set_value(n.was); return; }
     if (typed === n.was) return;
     n.was = typed;
-    if (n.id === "board") this.open.edit(setBoard(this.board, { title: typed }));
+    if (n.kind === "board") this.open.edit(setBoard(this.board, { title: typed }));
     else if (this.node(n.id)) this.open.edit(setNode(this.board, n.id, { label: typed }));
   }
 
@@ -181,18 +194,22 @@ export default class Studio extends View {
     return done;
   }
 
-  // After an undo, or a change from elsewhere: nothing stays picked that is gone, and a name field
-  // shows the name as it is now.
+  // After any change to the board, from here or elsewhere: nothing stays picked or held that is gone,
+  // and a name field nobody is typing in shows the name as it is now.
   settle() {
-    if (this.sel && !this.node(this.sel) && !this.link(this.sel)) { this.sel = null; this.name = null; }
-    const node = this.name && this.node(this.name.id), label = node && tidy(node.label, LIMITS.label);
-    if (label && label !== this.name.was) { this.name.was = label; this.name.input.set_value(label); }
+    const gone = (id) => id && !this.node(id) && !this.link(id), n = this.name;
+    if (gone(this.gesture?.id)) this.gesture = null;
+    if (gone(this.sel)) { this.sel = null; if (n?.kind === "part") this.name = null; }
+    if (!n || !this.board || n.input.value() !== n.was) return;
+    const now = n.kind === "board" ? tidy(this.board.board.title, n.max) : tidy(this.node(n.id)?.label, n.max);
+    if (now && now !== n.was) { n.was = now; n.input.set_value(now); }
   }
 
   undo(cx, redo = false) {
     this.commitName();
     this.view = this.now();
-    if (redo ? this.open?.redo() : this.open?.undo()) { this.settle(); cx.notify(); }
+    if (this.menu !== "boards") this.menu = null; // what a new part would follow may go
+    if (redo ? this.open?.redo() : this.open?.undo()) cx.notify();
   }
 
   choices() { return partsFor(this.menu?.family, this.find.value(), this.extra); }
@@ -213,7 +230,7 @@ export default class Studio extends View {
     const view = this.now(), size = this.stage();
     const middle = cellAt((size.width / 2 - view.x) / view.s, (size.height / 2 - 36 - view.y) / view.s);
     const spot = at ?? (next ? { x: next.x + (next.w ?? 1), y: next.y } : freeCell(this.board, middle.x, middle.y));
-    const made = addPart(this.board, part, spot, from);
+    const made = addPart(this.board, part, spot, next ? from : null);
     this.menu = null;
     if (!made) { this.trouble = `A board holds ${LIMITS.nodes} parts at most.`; cx.notify(); return; }
     this.edit(made.board, cx);
@@ -235,13 +252,26 @@ export default class Studio extends View {
 
   zoomed() { return settings().zoom || 1; }
   stage() { return this.size ?? { width: 800, height: 560 }; }
-  now() { const { width, height } = this.stage(); return this.view ?? (this.board ? fit(this.board, width, height) : { x: 0, y: 0, s: 1 }); }
+  now() {
+    if (this.view) return this.view;
+    const { width, height } = this.stage(), board = this.board, was = this.whole;
+    if (!board) return { x: 0, y: 0, s: 1 };
+    if (was?.board !== board || was.width !== width || was.height !== height) this.whole = { board, width, height, view: fit(board, width, height) };
+    return this.whole.view;
+  }
 
   // A mouse event as a point on the stage, and on the board.
   point(e) {
     const z = this.zoomed(), view = this.now(), x = (e.local_position?.x ?? 0) / z, y = (e.local_position?.y ?? 0) / z;
     return { x, y, bx: (x - view.x) / view.s, by: (y - view.y) / view.s };
   }
+
+  // How far a held part has come, in board pixels. Scrolling moves the board under the pointer, so
+  // it is measured on the board, not on the screen.
+  pulled(g) { const v = this.now(); return { bx: (g.to.x - v.x) / v.s, by: (g.to.y - v.y) / v.s, dx: (g.to.x - v.x) / v.s - g.at.bx, dy: (g.to.y - v.y) / v.s - g.at.by }; }
+
+  // The view moved under a drag of the board itself: it goes on from here.
+  regrip() { const g = this.gesture; if (g && (g.type === "pan" || g.type === "wire")) { g.at = g.to; g.view = this.view; } }
 
   handles() { return new Set([this.sel, this.hovered].filter((id) => id && this.node(id))); }
 
@@ -253,7 +283,7 @@ export default class Studio extends View {
     const at = this.point(e), view = this.now(), found = hit(this.board, at.bx, at.by, { showPort: this.handles(), scale: view.s });
     this.view = view;
     if (!found && e.click_count === 2) { this.gesture = null; this.pick(null); this.offer("flow", { at: cellAt(at.bx, at.by) }, cx); return; }
-    this.gesture = { type: found?.type ?? "pan", id: found?.id ?? null, at, view, moved: false, dx: 0, dy: 0, to: at,
+    this.gesture = { type: found?.type ?? "pan", id: found?.id ?? null, at, view, moved: false, to: at,
       ids: found && ["part", "box"].includes(found.type) ? new Set([found.id, ...within(this.board, found.id)]) : null };
     cx.notify();
   }
@@ -266,7 +296,6 @@ export default class Studio extends View {
     const to = this.point(e);
     if (!g.moved && Math.hypot(to.x - g.at.x, to.y - g.at.y) < SLOP) return;
     g.moved = true; g.to = to;
-    g.dx = (to.x - g.at.x) / g.view.s; g.dy = (to.y - g.at.y) / g.view.s;
     if (g.type === "pan" || g.type === "wire") this.view = { ...g.view, x: g.view.x + to.x - g.at.x, y: g.view.y + to.y - g.at.y };
     cx.notify();
   }
@@ -276,18 +305,20 @@ export default class Studio extends View {
     if (!g) return;
     this.gesture = null;
     if (!g.moved) { this.pick(g.id); cx.notify(); return; }
+    const { bx, by, dx, dy } = this.pulled(g);
     if (g.type === "part" || g.type === "box") {
-      this.edit(move(this.board, g.id, Math.round(g.dx / CELL.w), Math.round(g.dy / CELL.h)), cx);
+      this.edit(move(this.board, g.id, Math.round(dx / CELL.w), Math.round(dy / CELL.h)), cx);
       this.pick(g.id);
     } else if (g.type === "grip") {
       const n = this.node(g.id);
-      if (n) this.edit(resize(this.board, g.id, (n.w ?? 1) + g.dx / CELL.w, (n.h ?? 1) + g.dy / CELL.h), cx);
+      if (n) this.edit(resize(this.board, g.id, (n.w ?? 1) + dx / CELL.w, (n.h ?? 1) + dy / CELL.h), cx);
     } else if (g.type === "port") {
-      const to = dropAt(this.board, g.to.bx, g.to.by);
+      const to = dropAt(this.board, bx, by);
       // Onto nothing: a new part there, with this wire to it.
-      if (!to) { this.pick(g.id); this.offer("flow", { from: g.id, at: cellAt(g.to.bx, g.to.by) }, cx); return; }
+      if (!to) { this.pick(g.id); this.offer("flow", { from: g.id, at: cellAt(bx, by) }, cx); return; }
       const made = addLink(this.board, g.id, to);
       if (made) { this.edit(made.board, cx); this.pick(made.id); }
+      else if (this.board.links.length >= LIMITS.links) this.trouble = `A board holds ${LIMITS.links} wires at most.`;
     }
     cx.notify();
   }
@@ -305,6 +336,7 @@ export default class Studio extends View {
     this.view = e.modifiers?.platform || e.modifiers?.control
       ? zoomAt(view, Math.exp((e.delta.y / z) * 0.004), at.x, at.y)
       : { ...view, x: view.x + e.delta.x / z, y: view.y + e.delta.y / z };
+    this.regrip();
     cx.notify();
   }
 
@@ -312,6 +344,7 @@ export default class Studio extends View {
     if (!this.board) return;
     const at = this.point(e);
     this.view = zoomAt(this.now(), Math.max(0.2, 1 + e.delta), at.x, at.y);
+    this.regrip();
     cx.notify();
   }
 
@@ -344,7 +377,7 @@ export default class Studio extends View {
     this.commitName();
     this.pick(null);
     this.menu = "boards";
-    if (this.board) { this.nameField("board", tidy(this.board.board.title, LIMITS.title) || this.open.file, LIMITS.title); this.name.input.focus(); }
+    if (this.board) { this.nameField("board", null, tidy(this.board.board.title, LIMITS.title) || this.open.file, LIMITS.title); this.name.input.focus(); }
     cx.notify();
   }
 
@@ -368,7 +401,7 @@ export default class Studio extends View {
   // The one thing to say over the board, the most pressing first.
   note() {
     const open = this.open;
-    if (open?.clash != null) return { text: "This board changed on disk while you edited it.", error: true, actions: [{ id: "mine", label: "Keep mine", onClick: () => open.keepMine() }, { id: "theirs", label: "Use the new one", onClick: () => { open.useTheirs(); this.settle(); } }] };
+    if (open?.clash != null) return { text: "This board changed on disk while you edited it.", error: true, actions: [{ id: "mine", label: "Keep mine", onClick: () => open.keepMine() }, { id: "theirs", label: "Use the new one", onClick: () => open.useTheirs() }] };
     if (open?.failed) return { text: `Not saved: ${open.failed}`, error: true, actions: [{ id: "again", label: "Try again", onClick: () => open.save() }] };
     if (open?.board && open.problem) return { text: `Showing the last good copy: ${open.problem}.`, error: true, actions: [] };
     if (this.trouble) return { text: this.trouble, error: true, actions: [{ id: "ok", label: "OK", onClick: (cx) => { this.trouble = null; cx.notify(); } }] };
@@ -407,10 +440,10 @@ export default class Studio extends View {
       return root.child(stage.flex().flex_col().child(this.empty(t))
         .when(this.menu === "boards", (el) => el.child(this.list(t, height))));
     }
-    const shift = g?.moved && g.ids ? { ids: g.ids, dx: g.dx, dy: g.dy } : null;
+    const pulled = g?.moved ? this.pulled(g) : null, shift = pulled && g.ids ? { ids: g.ids, dx: pulled.dx, dy: pulled.dy } : null;
     const port = g?.moved && g.type === "port" ? placeOf(this.node(g.id)) : null;
     // A box being sized draws at the size it will take.
-    const shown = g?.moved && g.type === "grip" && this.node(g.id) ? resize(board, g.id, (this.node(g.id).w ?? 1) + g.dx / CELL.w, (this.node(g.id).h ?? 1) + g.dy / CELL.h) : board;
+    const shown = g?.moved && g.type === "grip" && this.node(g.id) ? resize(board, g.id, (this.node(g.id).w ?? 1) + pulled.dx / CELL.w, (this.node(g.id).h ?? 1) + pulled.dy / CELL.h) : board;
     const surface = div().id("studio-board").absolute().top(0).left(0).size_full().track_focus(this.keys)
       .on_key_down((e, cx) => this.key(e, cx)).on_mouse_down("left", (e, cx) => this.down(e, cx)).on_mouse_move((e, cx) => this.over(e, cx))
       .on_window_mouse_move((e, cx) => this.drag(e, cx)).on_window_mouse_up("left", (_e, cx) => this.up(cx))
@@ -431,7 +464,7 @@ export default class Studio extends View {
 
   list(t, height) {
     return boardList(t, { boards: this.boards, file: this.board ? this.open.file : null, archived: this.board?.board.archived === true, height,
-      input: this.board && this.name?.id === "board" ? this.field(t, this.name.input, "studio-board-name") : div(),
+      input: this.board && this.name?.kind === "board" ? this.field(t, this.name.input, "studio-board-name") : div(),
       act: { open: (file, cx) => cx.spawn((cx) => this.show(file, cx)), create: (cx) => this.create(cx),
         archive: (cx) => { this.commitName(); this.edit(setBoard(this.board, { archived: !this.board.board.archived }), cx); cx.spawn(async (cx) => { await this.open.saving; await this.relist(cx); }); } } });
   }

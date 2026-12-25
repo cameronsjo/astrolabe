@@ -35,7 +35,8 @@ export const isId = (v) => typeof v === "string" && ID.test(v);
 // Text from a file as one safe line: no control or invisible characters, `max` characters at most.
 export function tidy(v, max = 200) {
   if (typeof v !== "string") return "";
-  const line = Array.from(v.replace(/[\p{Cc}\p{Cf}\u2028\u2029\u115F\u1160\u3164\uFFA0\u2800]/gu, " ").replace(/\s+/g, " ").trim());
+  // A label can be a whole document: only as much as could show is looked at.
+  const line = Array.from(v.slice(0, max * 8).replace(/[\p{Cc}\p{Cf}\u2028\u2029\u115F\u1160\u3164\uFFA0\u2800]/gu, " ").replace(/\s+/g, " ").trim());
   return line.length > max ? `${line.slice(0, max - 1).join("")}…` : line.join("");
 }
 
@@ -156,11 +157,12 @@ export function freeCell(board, x, y) {
 
 // ---- edits: each returns a new board, or the same one when nothing changes ----
 
-const patch = (list, id, change) => list.map((item) => (item.id === id ? { ...item, ...change } : item));
+const differs = (item, change) => Object.keys(change).some((k) => item[k] !== change[k]);
+const patch = (board, list, id, change) => (board[list].some((item) => item.id === id && differs(item, change)) ? { ...board, [list]: board[list].map((item) => (item.id === id ? { ...item, ...change } : item)) } : board);
 
-export const setBoard = (board, change) => ({ ...board, board: { ...board.board, ...change } });
-export const setNode = (board, id, change) => ({ ...board, nodes: patch(board.nodes, id, change) });
-export const setLink = (board, id, change) => ({ ...board, links: patch(board.links, id, change) });
+export const setBoard = (board, change) => (differs(board.board, change) ? { ...board, board: { ...board.board, ...change } } : board);
+export const setNode = (board, id, change) => patch(board, "nodes", id, change);
+export const setLink = (board, id, change) => patch(board, "links", id, change);
 
 // A new part at a cell, wired from `from` when given. → { board, id } or null when the board is full.
 export function addPart(board, part, at, from = null, random = Math.random) {
@@ -171,15 +173,17 @@ export function addPart(board, part, at, from = null, random = Math.random) {
   return { board: from ? addLink(next, from, id, random)?.board ?? next : next, id };
 }
 
-// A wire, "hands to". → { board, id } or null: to itself, there already, or no room.
+// A wire, "hands to". → { board, id } or null: to itself, there already, an end that is gone, or no room.
 export function addLink(board, from, to, random = Math.random) {
-  if (from === to || board.links.length >= LIMITS.links || board.links.some((l) => l.from === from && l.to === to)) return null;
+  if (from === to || ![from, to].every((end) => board.nodes.some((n) => n.id === end)) || board.links.length >= LIMITS.links || board.links.some((l) => l.from === from && l.to === to)) return null;
   const id = freshId("wire", new Set(board.links.map((l) => l.id)), random);
   return { board: { ...board, links: [...board.links, { id, from, to, verb: "hands-to" }] }, id };
 }
 
 // Removes a part with its wires, or a wire. A box goes alone; what it held stays.
-export const remove = (board, id) => ({ ...board, nodes: board.nodes.filter((n) => n.id !== id), links: board.links.filter((l) => l.id !== id && l.from !== id && l.to !== id) });
+export const remove = (board, id) => (board.nodes.some((n) => n.id === id)
+  ? { ...board, nodes: board.nodes.filter((n) => n.id !== id), links: board.links.filter((l) => l.from !== id && l.to !== id) }
+  : { ...board, links: board.links.filter((l) => l.id !== id) });
 
 // Moves a node by whole cells, a box with everything in it. The same board when a part would land
 // on another, or off the grid.
@@ -193,12 +197,13 @@ export function move(board, id, dx, dy) {
   return { ...board, nodes: board.nodes.map((n) => at.get(n.id) ?? n) };
 }
 
-// A node over w by h cells: 1 to 12 each way.
+// A node over w by h cells: 1 to 12 each way. A box shrunk onto a part it held moves beside it.
 export function resize(board, id, w, h) {
   const n = board.nodes.find((node) => node.id === id);
   const fit = (v) => Math.max(1, Math.min(LIMITS.span, Math.round(v)));
   if (!n || (span(n.w) === fit(w) && span(n.h) === fit(h))) return board;
-  return setNode(board, id, { w: fit(w), h: fit(h) });
+  const alone = fit(w) * fit(h) === 1 && board.nodes.some((node) => node.id !== id && !isBox(node) && node.x === n.x && node.y === n.y);
+  return setNode(board, id, { w: fit(w), h: fit(h), ...(alone ? freeCell(board, n.x, n.y) : {}) });
 }
 
 // How many parts have no place on the grid, so aren't drawn.

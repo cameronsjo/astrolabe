@@ -8,7 +8,9 @@ const PLUGIN = /^cadence-studio@/;
 const KIND = /^[a-z][a-z0-9-]{0,40}$/;
 const FAMILY = { "needs-you": "needs" };
 const MOST = 60;
-const DRAWN = /^(?:<\/?(?:g|path|polygon|polyline|line|rect|circle|ellipse)(?: [a-z-]+='[^'<>&]*')*\/?>)+$/;
+const SHAPE = "g|path|polygon|polyline|line|rect|circle|ellipse";
+const ATTRIBUTE = "class|d|points|x|y|x1|y1|x2|y2|cx|cy|r|rx|ry|width|height|transform|opacity|fill|fill-rule|fill-opacity|stroke|stroke-width|stroke-linecap|stroke-linejoin|stroke-dasharray|stroke-opacity|stroke-miterlimit";
+const DRAWN = new RegExp(`^(?:</?(?:${SHAPE})(?: (?:${ATTRIBUTE})='[^'<>&:]*')*/?>)+$`);
 
 // Where the plugin's icons are, from Claude Code's installed_plugins.json text; null without it.
 export function iconsPath(text) {

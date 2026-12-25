@@ -326,7 +326,108 @@ test("pane: with no boards it offers one, and the new board is a file with its n
   p.press("studio-first-action");
   await new Promise((done) => setTimeout(done, 0));
   expect(JSON.parse(p.d.files["/h/astrolabe/studio/boards/new-board.json"]!).board.title).toBe("New board");
-  expect([p.view.menu, p.view.name.id, p.stored.board]).toEqual(["boards", "board", "new-board"]);
+  expect([p.view.menu, p.view.name.kind, p.stored.board]).toEqual(["boards", "board", "new-board"]);
   p.view.name.input.set_value("Build loop"); p.view.commitName(); await p.view.open.saving;
   expect(JSON.parse(p.d.files["/h/astrolabe/studio/boards/new-board.json"]!).board).toMatchObject({ id: "new-board", title: "Build loop" });
+});
+
+// ---- what review found ----
+
+test("board: an edit that changes nothing is no step; a wire needs both ends; a shrunk box makes room", () => {
+  const b = sample();
+  expect(B.setNode(b, "idea", { label: "idea" })).toBe(b);
+  expect(B.setBoard(b, { title: b.board.title })).toBe(b);
+  expect(B.addLink(b, "gone", "idea")).toBeNull();
+  const small = B.resize(B.setNode(b, "idea", { x: 0, y: 0 }), "loop", 1, 1), loop = small.nodes.find((n: any) => n.id === "loop");
+  expect([loop.x, loop.y]).not.toEqual([0, 0]);
+  const twin = B.setNode(b, "idea", { id: "l2" });
+  expect(B.remove(twin, "l2").links.some((l: any) => l.id === "l2")).toBe(true);
+  expect(B.tidy("x".repeat(1e6), 20)).toHaveLength(20);
+});
+
+test("files: a save during a slow read wins over what was read", async () => {
+  const d = disk({ "/s/b.json": B.boardText(sample()) }), o = await open(d);
+  o.edit(B.setBoard(o.board, { title: "One" })); await o.saving;
+  let go = () => {};
+  const read = d.read, old = d.files["/s/b.json"]!;
+  d.read = () => new Promise((done) => { go = () => done(old); });
+  const loading = o.load();
+  d.read = read;
+  o.edit(B.setBoard(o.board, { title: "Two" })); await o.saving;
+  go(); await loading;
+  expect([o.board.board.title, o.past.length]).toEqual(["Two", 2]);
+});
+
+test("files: the new one is the newest one, a mended file clears its warning, and a board that can't be written says so", async () => {
+  const d = disk({ "/s/b.json": B.boardText(sample()) }), o = await open(d), theirs = (title: string) => { d.files["/s/b.json"] = B.boardText(B.setBoard(sample(), { title })); };
+  theirs("T1"); o.edit(B.setBoard(o.board, { title: "Mine" })); await o.saving;
+  expect(o.unsaved).toBe(true);
+  theirs("T2"); await o.useTheirs();
+  expect([o.board.board.title, o.unsaved]).toEqual(["T2", false]);
+  const good = d.files["/s/b.json"]!;
+  d.files["/s/b.json"] = "{"; await o.load(); expect(o.problem).toBeTruthy();
+  d.files["/s/b.json"] = good; await o.load(); expect(o.problem).toBeNull();
+  const loop: any = {}; loop.self = loop;
+  o.edit({ ...o.board, odd: loop }); await o.saving;
+  expect([Boolean(o.failed), o.unsaved]).toEqual([true, true]);
+});
+
+test("plugin: a picture may only use plain attributes", () => {
+  const made = (svg: string) => G.pluginParts(JSON.stringify({ shed: { family: "estate", label: "Shed", svg } }), "f").length;
+  expect(["<rect x='1'/>", "<rect onload='x'/>", "<rect style='a'/>", "<rect fill='url(http://x)'/>"].map(made)).toEqual([1, 0, 0, 0]);
+});
+
+test("pane: a board with an unsaved edit isn't left behind", async () => {
+  const at = "/h/astrolabe/studio/boards/", p = await pane({ [`${at}b.json`]: B.boardText(sample()), [`${at}c.json`]: B.boardText(B.newBoard("c", "Other")) });
+  p.d.fail = "No space left on device";
+  p.drag([75, 218], [75, 218 + 160]); await p.view.open.saving;
+  expect(await p.view.show("c", p.cx)).toBe(false);
+  expect(p.view.open.file).toBe("b");
+  expect(p.draw()).toContain("Not saved: No space left on device");
+  p.d.fail = null; await p.view.open.save();
+  expect(await p.view.show("c", p.cx)).toBe(true);
+});
+
+test("pane: scrolling while a part is held drops it under the pointer", async () => {
+  const p = await pane(), s = p.view.now().s, from = { x: 75 * s + p.view.now().x, y: 218 * s + p.view.now().y };
+  p.view.down({ local_position: from, click_count: 1 }, p.cx);
+  p.view.drag({ local_position: { x: from.x + 6, y: from.y }, pressed_button: "left" }, p.cx);
+  p.view.scroll({ local_position: from, delta: { x: 0, y: -2 * 156 * s } }, p.cx);
+  p.view.up(p.cx);
+  expect((await p.file()).nodes.find((n: any) => n.id === "idea")).toMatchObject({ x: 0, y: 3 });
+});
+
+test("pane: a change from elsewhere reaches the name field, and lets go of a part that went", async () => {
+  const p = await pane(), path = "/h/astrolabe/studio/boards/b.json";
+  p.drag([75, 218]);
+  p.d.files[path] = B.boardText(B.setNode(sample(), "idea", { label: "Theirs" })); await p.view.open.load();
+  expect(p.view.name.input.value()).toBe("Theirs");
+  p.view.down({ local_position: { x: 75 * p.view.now().s + p.view.now().x, y: 218 * p.view.now().s + p.view.now().y }, click_count: 1 }, p.cx);
+  expect(p.view.gesture.id).toBe("idea");
+  p.d.files[path] = B.boardText(B.remove(sample(), "idea")); await p.view.open.load();
+  expect([p.view.gesture, p.view.sel, p.view.name]).toEqual([null, null, null]);
+  p.draw();
+});
+
+test("pane: a part called board is named as a part, and undo closes the picker", async () => {
+  const b = sample(), path = "/h/astrolabe/studio/boards/b.json";
+  const p = await pane({ [path]: B.boardText({ ...b, nodes: b.nodes.map((n: any) => (n.id === "idea" ? { ...n, id: "board" } : n)), links: [] }) });
+  p.drag([75, 218]); p.view.name.input.set_value("Renamed"); p.view.commitName();
+  const saved = await p.file();
+  expect([saved.board.title, saved.nodes.find((n: any) => n.id === "board").label]).toEqual(["Build loop", "Renamed"]);
+  p.press("studio-next"); expect(p.view.menu.from).toBe("board");
+  p.press("studio-undo"); expect(p.view.menu).toBeNull();
+});
+
+test("pane: a name another pane took is not asked for twice", async () => {
+  const p = await pane({}), at = "/h/astrolabe/studio/boards/";
+  p.d.files[`${at}new-board.json`] = B.boardText(B.newBoard("new-board", "New board"));
+  p.press("studio-first-action"); await new Promise((done) => setTimeout(done, 5));
+  expect([p.view.open.file, p.view.trouble]).toEqual(["new-board-2", null]);
+});
+
+test("pane: a verb nobody knows draws as a plain wire", async () => {
+  const b = sample(), p = await pane({ "/h/astrolabe/studio/boards/b.json": B.boardText({ ...b, links: b.links.map((l: any) => ({ ...l, verb: "constructor" })) }) });
+  p.view.pick("l1"); p.draw();
+  p.view.pick("l2"); expect(p.draw().length).toBeGreaterThan(3);
 });
