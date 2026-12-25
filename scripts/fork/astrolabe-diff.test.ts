@@ -949,6 +949,51 @@ test("astrolabe-diff: a merge GitHub refuses keeps its words behind Details, and
   }
 });
 
+test("astrolabe-diff: a note's Try again waits for the message going out, so nothing is sent twice", async () => {
+  const agents = [agent("t1", "p1", "tabA", "working")], panes = [{ pane: "p1", branch: "auth-fix", cwd: "/repo" }];
+  const p = await pane({ agents, panes, exec: topLevel({ "/repo": "/repo" }) });
+  showing(p.view); p.view.pr = null;
+  const note: any = { id: 1, path: "src/a.ts", line: 3, side: "new", text: "Check this", sent: false, target: p.view.targetKey() };
+  p.view.notes = [note];
+  p.view.send(review.noteMessage(note, null), [note], p.cx);
+  await p.settle();
+  expect(p.view.acts.notes.of(1).state).toBe("failed");
+  agents[0] = agent("t1", "p1", "tabA", "idle");
+  p.view.askFix(p.cx);
+  p.view.acts.notes.of(1).retry(p.cx);
+  await p.settle();
+  expect(p.calls.hc.length).toBe(1);
+});
+
+test("astrolabe-diff: a stopped Send leaves the agent as known as it was", async () => {
+  const panes = [{ pane: "p1", branch: "auth-fix", cwd: "/repo" }];
+  const p = await pane({ agents: [agent("t1", "p1", "tabA", "idle")], panes, exec: () => new Promise((ok) => setTimeout(() => ok({ code: 0, stdout: "/repo\n", stderr: "" }), 5)) });
+  showing(p.view); p.view.pr = null;
+  const note: any = { id: 1, path: "src/a.ts", line: 3, side: "new", text: "Check this", sent: false, target: p.view.targetKey() };
+  p.view.send(review.noteMessage(note, null), [note], p.cx);
+  p.view.sending.stop(p.cx);
+  await p.settle();
+  expect([p.view.sending.state, p.calls.hc.length, p.view.sendGate().block]).toEqual(["stopped", 0, null]);
+});
+
+test("astrolabe-diff: a mode switch that fails stays failed until a read has filled the pane", async () => {
+  let bad = false;
+  const p = await pane({ exec: (cmd, args) => bad && args.includes("--numstat") ? { code: 1, stdout: "", stderr: "fatal: bad object" } : repoExec()(cmd, args) });
+  p.view.init({}, p.cx);
+  await p.settle();
+  bad = true;
+  p.view.setMode("commits", p.cx);
+  await p.settle();
+  expect(p.view.reads.state).toBe("failed");
+  p.view.load(p.cx, false, { poll: true });
+  await p.settle();
+  expect(p.view.reads.state).toBe("failed");
+  bad = false;
+  p.view.load(p.cx, false, { poll: true });
+  await p.settle();
+  expect(p.view.reads.state).toBe("ready");
+});
+
 test("astrolabe-diff: closing a note keeps what was typed for its line, and no other", async () => {
   const p = await pane({ exec: repoExec() });
   p.view.init({}, p.cx);

@@ -39,9 +39,10 @@ export function failure(says, details = "") {
   return Object.assign(new Error(says), { says, details: String(details) });
 }
 
-// A command's output without what a person can't see: colour codes, control characters, and marks that
-// turn the reading direction. It is drawn and can be copied into a terminal.
-const inked = (text) => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "");
+// Text without what a person can't see: colour codes, control characters, and marks that hide or turn
+// text around. What a command printed is drawn and can be copied into a terminal.
+const inked = (text) => String(text).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+  .replace(/(?![\n\t])[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u{e0100}-\u{e01ef}]/gu, "");
 
 // 42_000 → "0:42".
 export function elapsed(ms) {
@@ -260,7 +261,7 @@ class Action {
     const details = e === ENDED ? "" : e?.says ? e.details : String(e?.message ?? e);
     this.state = "failed";
     // Cut by whole characters, or half an emoji could make the pane throw.
-    this.error = { says, details: Array.from(inked(details)).slice(0, DETAILS_MAX).join("") };
+    this.error = { says: inked(says), details: Array.from(inked(details)).slice(0, DETAILS_MAX).join("") };
   }
 
   // "Recapping", with the time once it has run a while.
@@ -279,8 +280,9 @@ class Action {
   }
 
   retry(cx) {
-    if (this.spec.again) this.spec.again(cx);
-    else this.start(cx, ...this.now.args);
+    const args = this.now?.args ?? [];
+    if (this.spec.again) this.spec.again(cx, ...args);
+    else this.start(cx, ...args);
   }
 
   // The button, with Stop beside it while it runs. It keeps its height, so nothing jumps.

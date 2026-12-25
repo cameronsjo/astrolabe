@@ -125,7 +125,7 @@ export default class Diff extends View {
     cx.spawn(async (cx) => {
       const { error, quiet } = await this.read(keepStatus, poll);
       if (error) this.reads.report(error);
-      else if (this.reads.state === "failed") { this.reads.drop(); cx.notify(); }
+      else if (!quiet && this.reads.state === "failed") { this.reads.drop(); cx.notify(); }
       if (!quiet) cx.notify();
     });
   }
@@ -217,7 +217,8 @@ export default class Diff extends View {
     if (this.actsMade) return this.actsMade;
     const sent = { doing: "Sending", limit: 60000, stopped: "Nothing was sent.", failed: "Not sent.", run: (go, ...message) => this.deliver(go, ...message) };
     return (this.actsMade = {
-      notes: actions({ ...sent, id: "send", label: "Send" }),
+      // Through send(), which lets one message go at a time.
+      notes: actions({ ...sent, id: "send", label: "Send", again: (cx, text, notes, left) => this.send(text, notes, cx, left) }),
       fixes: actions({ ...sent, id: "ask-fix", label: "Ask agent to fix", alone: true, again: (cx) => this.askFix(cx) }),
       // Try again asks for the two presses again, on the PR as it is drawn now.
       merges: actions({ id: "merge", label: "Merge", doing: "Merging", limit: 240000, stopped: "Nothing was merged.", failed: "Not merged.", alone: true,
@@ -449,7 +450,7 @@ export default class Diff extends View {
     this.wait(cx);
     this.closeNote(); this.open = null; this.shown = null; this.files = []; this.range = null; this.cut = []; this.setLines([]);
     cx.spawn(async (cx) => {
-      try { await this.loadFiles(gen); if (gen === this.gen && this.reads.state === "failed") this.reads.drop(); } catch (e) { if (gen === this.gen) this.reads.report(this.unread(e)); }
+      try { await this.loadFiles(gen); if (gen === this.gen && this.reads.state === "failed") this.reads.drop(); } catch (e) { if (gen === this.gen) { this.loadedState = null; this.reads.report(this.unread(e)); } }
       finally { this.pending--; cx.notify(); }
     });
     cx.notify();
@@ -536,6 +537,7 @@ export default class Diff extends View {
       const r = await this.git(["rev-parse", "--show-toplevel"], cwd, 5000, go.exec).catch(() => null);
       return [cwd, r?.code === 0 ? r.stdout.trim() : null];
     })));
+    go.check(); // stopped meanwhile: those roots say nothing
     if (this.root !== root || this.on !== on || this.targetKey() !== target) throw failure("Not sent. The pane moved to other work, so look again.");
     this.roots = roots;
     // Strict: a folder whose root wasn't read just now (an agent that moved) doesn't count.
@@ -644,7 +646,7 @@ export default class Diff extends View {
     // The look's card is as light as a button: its buttons take the pane's color to stand out on it.
     const on = look(t) ? { ...t, raised: t.background } : t;
     const where = n.side === "old" ? `removed line ${n.line}` : `line ${n.line}`;
-    const act = this.acts.notes.of(n.id), says = act.line(on);
+    const act = this.acts.notes.of(n.id), says = act.line(on, { why: this.sending?.busy() ? "Another message is going out." : null });
     // A failed one has Try again in its line. Why it can't go now is said once, in the bottom row.
     const send = act.state === "failed" ? null : act.button(on, { small: true, label: owner ? `Send to ${agentName(owner)}` : "Send to the agent",
       off: !act.busy() && (Boolean(block) || Boolean(this.sending?.busy())), press: (cx) => this.send(noteMessage(n, this.pr), [n], cx) });
@@ -704,12 +706,14 @@ export default class Diff extends View {
     const noteList = notes.length > 0 || editing ? v_flex().id("diff-notes").flex_none().max_h(NOTES_MAX_H).overflow_y_scroll().py(8).border_t(1).border_color(t.border)
       .when(Boolean(editing), (e) => e.child(this.editor(t))).children(notes.map((n) => this.noteCard(n, t, owner, block))) : null;
     // What went wrong last, else the news, then why a button is off: said here, not left to a tooltip.
-    const failed = merges.line(t) ?? fixes.line(t) ?? (this.files.length ? reads.line(t) : null);
-    const news = this.status ?? (this.cut.length ? `Not all shown: ${this.cut.join("; ")}` : this.rows.length ? this.message ?? (look(t) ? checkWords(this.pr) : "") : "");
-    const why = [this.pr && this.files.length && mergeOff && mergeOff !== "Loading" && mergeOff !== "Merging" && !this.cut.length ? `Can't merge: ${mergeOff}` : null, this.rows.length && !sending ? fixOff : null].filter(Boolean).join(" · ");
+    const wrong = [merges, fixes, reads].find((a) => a.state === "failed" && (a !== reads || this.files.length));
+    const failed = wrong ? wrong.line(t, { why: wrong === merges ? mergeOff : wrong === fixes ? fixOff ?? (sending ? "Another message is going out" : null) : null }) : null;
+    const stopped = [merges, fixes].find((a) => a.state === "stopped");
+    const news = this.status ?? (stopped ? `Stopped. ${stopped.spec.stopped}` : this.cut.length ? `Not all shown: ${this.cut.join("; ")}` : this.rows.length ? this.message ?? (look(t) ? checkWords(this.pr) : "") : "");
+    const why = [this.pr && this.files.length && mergeOff && mergeOff !== "Loading" && mergeOff !== "Merging" && (this.status || stopped || !this.cut.length) ? `Can't merge: ${mergeOff}` : null, this.rows.length && !sending ? fixOff : null].filter(Boolean).join(" · ");
     const words = h_flex().flex_1().min_w(STATUS_MIN).gap(8).items_center().text_size(TEXT.meta)
       .child(div().min_w(0).truncate().text_color(t.muted).child(news))
-      .when(this.status === GITHUB_DOWN, (e) => e.child(reads.button(t, { small: true, press: (cx) => this.readAgain(cx) })));
+      .when(this.status === GITHUB_DOWN || reads.spinning(), (e) => e.child(reads.button(t, { small: true, press: (cx) => this.readAgain(cx) })));
     const bar = h_flex().flex_none().flex_wrap().gap(12).px(16).py(12).items_center().border_t(1).border_color(t.border)
       .when(Boolean(why) && !failed, (e) => e.child(div().id("diff-why").w_full().text_size(TEXT.meta).text_color(t.dim).whitespace_normal().child(why)))
       .child(failed ? div().flex_1().min_w(STATUS_MIN).child(failed) : words)
