@@ -8,6 +8,7 @@ on:
   push:
     branches: [master]
   # No paths-ignore here: CI is required to merge, so every PR needs it.
+  # FORK(ci-scope): the platform tests can be skipped inside it, and `test` still reports.
   pull_request:
 
 permissions:
@@ -32,6 +33,10 @@ env:
   SAVE_CACHES: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
 
 jobs:
+  # FORK(ci-scope): false on a PR that touches nothing the app is built from or tested with.
+  scope:
+    uses: ./.github/workflows/fork-ci-scope.yml
+
   dependencies:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -54,6 +59,9 @@ jobs:
           rust-version: ${{ env.RUST_TOOLCHAIN }}
 
   platform-tests:
+    # FORK(ci-scope): no answer runs the tests; `test` below checks why they were skipped.
+    needs: [scope]
+    if: ${{ !cancelled() && needs.scope.outputs.app != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -195,9 +203,14 @@ jobs:
 
   # Keep the required check name stable while requiring every platform and the dependency check.
   test:
-    needs: [platform-tests, dependencies]
+    needs: [scope, platform-tests, dependencies]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: '[ "${{ needs.platform-tests.result }}" = success ] && [ "${{ needs.dependencies.result }}" = success ]'
+      # FORK(ci-scope): passes without the platform tests only when scope itself passed and said so.
+      - run: |
+          echo "tests: ${{ needs.platform-tests.result }}, dependencies: ${{ needs.dependencies.result }}, scope: ${{ needs.scope.result }} (app: ${{ needs.scope.outputs.app }})"
+          [ "${{ needs.dependencies.result }}" = success ] || exit 1
+          [ "${{ needs.platform-tests.result }}" != success ] || exit 0
+          [ "${{ needs.platform-tests.result }}" = skipped ] && [ "${{ needs.scope.result }}" = success ] && [ "${{ needs.scope.outputs.app }}" = false ]

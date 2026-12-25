@@ -737,6 +737,17 @@ Added 2026-12-22 (Linear CAM-3349). `scripts/fork/panel-bench` opens each Astrol
 
 Added 2026-12-10 (cameronsjo/herdr-app#261). `fork-ui-smoke.yml` runs the app in the headless sandbox with fixture state, shoots each scripted step, and comments the shots on the PR (`docs/fork/ui-smoke.md`). Fork-only files: `.github/workflows/fork-ui-smoke.yml`, `scripts/fork/ui-smoke`, `scripts/fork/ui-smoke-fixtures/`. No seams.
 
+## PRs that can't change the app skip its tests (`FORK(ci-scope)`)
+
+Added 2026-12-25. About one PR run in eight touches only fork docs, fork scripts, the relay's workspace or fork workflows. The app it builds is master's, yet it ran the whole Rust matrix (Linux, macOS and Windows) and the UI smoke run. `.github/workflows/fork-ci-scope.yml` lists the PR's files and answers two questions, and `ci.yml` and `fork-ui-smoke.yml` call it first:
+
+- `app=false`: nothing the app is built from or tested with changed. `ci.yml` skips `platform-tests`; the dependency check still runs, and the required `test` check still reports. It passes without the platform tests only when the scope job itself passed and answered `false`.
+- `ui=false`: besides, nothing the smoke run uses changed (its script, its fixtures, the docs it opens). No shots are taken and no comment is posted.
+
+Everything else runs: a push to master, an API error, no answer, an unknown path, 299 files or more. Some files under the safe folders are read by the app's tests, so they count as the app: `scripts/fork/app-latest`, `.github/workflows/fork-mac-build.yml` and `astrolabe/tests/fixtures/`. `scripts/fork/fork-ci-scope.test.ts` searches the Rust sources for every included file and fails when a new one sits where the filter would skip it.
+
+- Seams: `ci.yml`, the `scope` job, two lines on `platform-tests` and the `test` job's step.
+
 ## Pane close refuses a tab id
 
 Added 2026-11-30 (cameronsjo/herdr-app#69). Upstream's `pane.close` finds the pane's tab with `tab_of`, which also matches a tab's own id and a split's id, since both are nodes in the tab's tree. So `herdr-app do pane.close --pane <tab id>` answered `ok` and closed nothing. In a one-pane tab it closed the whole tab. The fork refuses any id that isn't a pane, as `pane.rename` already does. A tab id gets a hint to use `tab.close`.
