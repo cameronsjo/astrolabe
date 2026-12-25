@@ -628,11 +628,11 @@ mod tests {
             let secret = "https://one.test/a?code=1";
             assert!(this.add_page_in("p1", "b1", secret, Some(WORK.into())).is_err_and(|e| e.contains("holds one page")));
             let Kind::Block { content } = &mut this.model.tab_mut("tb1").unwrap().root.find_mut("p1").unwrap().kind else { unreachable!() };
-            *content = block::content("b1", secret, None);
+            *content = block::content("b5", secret, None); // a new id: an open page keeps its profile
             if let crate::layout::Content::Mod { props, .. } = content {
                 props["after"] = json!([{ "browser": "b2", "url": "https://two.test/" }]);
             }
-            let r = this.add_page_in("p1", "b1", secret, Some(WORK.into()));
+            let r = this.add_page_in("p1", "b5", secret, Some(WORK.into()));
             assert!(!format!("{r:?}").contains("code"), "the address stays out of the answer: {r:?}");
             let pages = this.pages_of("p1").unwrap();
             if crate::browser::AVAILABLE {
