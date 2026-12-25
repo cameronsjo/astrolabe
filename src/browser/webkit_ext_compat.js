@@ -36,6 +36,7 @@
     const state = async (seconds) => {
       try {
         const idleFor = await webkit.messageHandlers.astrolabeIdle.postMessage(null);
+        if (!Number.isFinite(idleFor)) throw new Error("no number");
         if (idleFor < 0) return "locked";
         return idleFor >= seconds ? "idle" : "active";
       } catch (error) {
@@ -61,6 +62,8 @@
       getAutoLockDelay: answer(0),
       onStateChanged: {
         addListener(listener) {
+          // A password manager listens again after each unlock: tell it anew.
+          if (!listeners.size) last = "active";
           listeners.add(listener);
           timer ??= setInterval(check, 5000);
         },

@@ -7,7 +7,7 @@ import { createContext, runInContext } from "node:vm";
 
 const script = readFileSync(join(import.meta.dir, "../../src/browser/webkit_ext_compat.js"), "utf8");
 
-let idleFor: number | Error = 0;
+let idleFor: number | undefined | Error = 0;
 const webkit = { messageHandlers: { astrolabeIdle: { postMessage: async () => { if (idleFor instanceof Error) throw idleFor; return idleFor; } } } };
 const runtime = (...permissions: string[]) => ({ id: "x", getManifest: () => ({ permissions }) });
 
@@ -42,10 +42,21 @@ test("idle tells the truth, so a password manager can lock itself", async () => 
   expect(await new Promise((done) => idle.queryState(60, done))).toBe("idle");
   idleFor = -1;
   expect(await idle.queryState(60)).toBe("locked");
-  const told = new Promise((done) => idle.onStateChanged.addListener(done));
+  let first: (now: string) => void = () => {};
+  const told = new Promise<string>((done) => idle.onStateChanged.addListener((first = done)));
   expect(await told).toBe("locked");
-  idleFor = new Error("no answer");
-  expect(await idle.queryState(60)).toBe("idle");
+  // Unlocked, and locked again at once: a new listener hears it too.
+  const again = (now: string) => heard.push(now);
+  const heard: string[] = [];
+  idle.onStateChanged.removeListener(first);
+  idle.onStateChanged.addListener(again);
+  await Bun.sleep(5_100);
+  expect(heard).toEqual(["locked"]);
+  idle.onStateChanged.removeListener(again);
+  for (const failure of [new Error("no answer"), undefined, NaN]) {
+    idleFor = failure;
+    expect(await idle.queryState(60)).toBe("idle");
+  }
 }, 15_000);
 
 test("the popup gets no service worker globals", () => {

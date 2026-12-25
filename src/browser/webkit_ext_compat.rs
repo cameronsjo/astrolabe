@@ -63,6 +63,10 @@ fn with_page(mut manifest: Value) -> Option<(Value, String)> {
     if !asks("permissions") {
         return None;
     }
+    // Version 2 lists its public files in another shape, and predates workers.
+    if manifest["manifest_version"] != 3 {
+        return None;
+    }
     let background = manifest["background"].as_object()?;
     if background.contains_key("scripts") || background.contains_key("page") || background.get("type")? != "module" {
         return None;
@@ -218,6 +222,7 @@ mod tests {
         for manifest in [
             json!({}),
             json!([1]),
+            change("manifest_version", json!(2)),
             change("permissions", json!(["storage"])),
             change("background", json!({ "service_worker": "sw.js" })),
             change("background", json!({ "service_worker": "sw.js", "type": "module", "scripts": ["a.js"] })),

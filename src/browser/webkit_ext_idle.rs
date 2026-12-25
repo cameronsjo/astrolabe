@@ -69,12 +69,14 @@ fn refuse(answer: &block2::DynBlock<dyn Fn(*mut AnyObject, *mut NSString)>, why:
     answer.call((std::ptr::null_mut(), Retained::as_ptr(&why) as *mut NSString));
 }
 
-/// Seconds since the last key press, click or pointer move, as Chrome counts them.
+/// Whole seconds since the last key press, click or pointer move: anything finer
+/// would tell an extension when each key was pressed. A failed read stays "not a
+/// number", which the script takes for idle.
 fn idle_seconds() -> f64 {
     const COMBINED_SESSION_STATE: i32 = 0;
     const ANY_INPUT: u32 = u32::MAX;
     // SAFETY: takes two plain numbers.
-    unsafe { CGEventSourceSecondsSinceLastEventType(COMBINED_SESSION_STATE, ANY_INPUT) }.max(0.0)
+    unsafe { CGEventSourceSecondsSinceLastEventType(COMBINED_SESSION_STATE, ANY_INPUT) }.floor()
 }
 
 fn screen_locked() -> bool {
@@ -98,7 +100,7 @@ mod tests {
 
     #[test]
     fn the_mac_answers() {
-        assert!(idle_seconds().is_finite());
+        assert!(idle_seconds() >= 0.0);
         // Only that the read works: a test Mac can be locked or not.
         let _ = screen_locked();
         assert!(super::super::webkit_ext_compat::SCRIPT.contains(&format!("messageHandlers.{NAME}.")));
