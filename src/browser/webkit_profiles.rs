@@ -20,8 +20,8 @@ use serde_json::{Value, json};
 use super::{webkit, webkit_cookies};
 use crate::fork::guard;
 
-/// After this a sign-out that WebKit never finished no longer shows as busy.
-const BUSY_LIMIT: Duration = Duration::from_secs(30);
+/// A sign-out that takes longer than this is written to the log.
+const SLOW: Duration = Duration::from_secs(30);
 /// WebKit refuses to remove a store while a page that used it is going away.
 const REMOVE_TRIES: u32 = 5;
 const REMOVE_FIRST: Duration = Duration::from_millis(200);
@@ -75,24 +75,39 @@ fn everything(mtm: MainThreadMarker) -> Retained<NSSet<NSString>> {
 
 /// Signs `profile` out of every site. Its open pages go blank first, so none
 /// can sign itself back in; the data goes twice, since an answer already on
-/// its way can bring a cookie; then the pages load again, signed out.
+/// its way can bring a cookie; then the pages load again, signed out. Until
+/// WebKit says the data is gone they stay blank: loaded sooner, they would be
+/// signed in still.
 pub fn sign_out(profile: Option<String>) {
     let Some(mtm) = MainThreadMarker::new() else { return };
+    if signing_out(profile.as_deref()) {
+        return;
+    }
     tracing::info!("browser: signing profile {} out of every site", profile.as_deref().unwrap_or("person"));
     update(profile.as_deref(), |d| d.busy = true);
     webkit::empty_pages(&webkit::person_store(profile.as_deref(), mtm));
     let late = profile.clone();
-    webkit::after(BUSY_LIMIT, move || signed_out(late, mtm));
+    webkit::after(SLOW, move || {
+        if signing_out(late.as_deref()) {
+            tracing::warn!("browser: signing profile {} out has taken over {SLOW:?}", late.as_deref().unwrap_or("person"));
+        }
+    });
     clear(profile.clone(), mtm, move || {
         clear(profile.clone(), mtm, move || signed_out(profile, mtm));
     });
 }
 
-/// The end of a sign-out, once: when WebKit is done, or at `BUSY_LIMIT`.
+/// Whether `profile` is signing out now.
+pub(super) fn signing_out(profile: Option<&str>) -> bool {
+    DATA.with_borrow(|d| d.get(profile.unwrap_or("person")).is_some_and(|d| d.busy))
+}
+
 fn signed_out(profile: Option<String>, mtm: MainThreadMarker) {
-    if !DATA.with_borrow(|d| d.get(profile.as_deref().unwrap_or("person")).is_some_and(|d| d.busy)) {
+    // Deleted meanwhile: its pages are gone.
+    if !signing_out(profile.as_deref()) {
         return;
     }
+    tracing::info!("browser: signed profile {} out of every site", profile.as_deref().unwrap_or("person"));
     update(profile.as_deref(), |d| d.busy = false);
     webkit::refill_pages(&webkit::person_store(profile.as_deref(), mtm));
     count(profile);

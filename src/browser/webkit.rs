@@ -100,6 +100,17 @@ pub const DEVTOOLS_NOTE: Option<&str> = Some(
     "This page can be inspected now. In Safari, turn on Settings > Advanced > \"Show features for web developers\", then open Develop > this Mac > Herdr's page.",
 );
 
+/// FORK(browser-profiles): a page whose profile signs out is blank meanwhile.
+/// Its pane keeps the address (`Page.url`) through both stages.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Blank {
+    No,
+    /// The data is going: `decide_action` lets nothing but a blank page load.
+    Held,
+    /// The address is loading again; a load that fails still leaves it blank.
+    Returning,
+}
+
 /// One open page.
 struct Wk {
     generation: u64,
@@ -108,8 +119,8 @@ struct Wk {
     agent_profile: bool,
     /// FORK(browser-profiles): waiting for Undo, out of sight (`set_held`).
     held: bool,
-    /// FORK(browser-profiles): blank while its profile signs out (`empty_pages`).
-    emptied: bool,
+    /// FORK(browser-profiles): `empty_pages`.
+    blank: Blank,
     page: Page,
     /// Committed navigations so far: CDP's `loaderId`.
     loader: u64,
@@ -506,8 +517,8 @@ pub(super) fn drop_named_store(id: &str) {
 }
 
 /// FORK(browser-profiles): blanks the open pages of `store` and closes their
-/// popups, so nothing running there can sign itself back in while the data
-/// goes. The blank page is not reported: the pane keeps its address.
+/// popups. Nothing loads in them until `refill_pages`, so no page can sign
+/// itself back in while the data goes. The blank page is not reported.
 pub(super) fn empty_pages(store: &WKWebsiteDataStore) {
     let webs: Vec<_> = STATE.with_borrow(|s| s.pages.iter().map(|(id, p)| (id.clone(), p.web.clone())).collect());
     for (id, web) in webs {
@@ -517,7 +528,7 @@ pub(super) fn empty_pages(store: &WKWebsiteDataStore) {
         }
         let popups: Vec<u64> = STATE.with_borrow_mut(|s| {
             if let Some(p) = s.pages.get_mut(&id) {
-                p.emptied = true;
+                p.blank = Blank::Held;
             }
             s.popups.iter().filter(|p| p.parent_id == id).map(|p| p.id).collect()
         });
@@ -532,7 +543,7 @@ pub(super) fn empty_pages(store: &WKWebsiteDataStore) {
 /// FORK(browser-profiles): loads each blanked page of `store` again from its
 /// address. Pages that are back already stay as they are.
 pub(super) fn refill_pages(store: &WKWebsiteDataStore) {
-    let webs: Vec<_> = STATE.with_borrow(|s| s.pages.iter().filter(|(_, p)| p.emptied).map(|(id, p)| (id.clone(), p.web.clone())).collect());
+    let webs: Vec<_> = STATE.with_borrow(|s| s.pages.iter().filter(|(_, p)| p.blank == Blank::Held).map(|(id, p)| (id.clone(), p.web.clone())).collect());
     for (id, web) in webs {
         // SAFETY: a main-thread read of a live view.
         if !std::ptr::eq(&*unsafe { web.configuration().websiteDataStore() }, store) {
@@ -540,7 +551,7 @@ pub(super) fn refill_pages(store: &WKWebsiteDataStore) {
         }
         let Some((url, pdf)) = STATE.with_borrow_mut(|s| {
             s.pages.get_mut(&id).map(|p| {
-                p.emptied = false;
+                p.blank = Blank::Returning;
                 (p.page.url.clone(), p.allowed_local_pdf.clone())
             })
         }) else {
@@ -711,7 +722,8 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
                 delegate,
                 agent_profile,
                 held: false,
-                emptied: false,
+                // FORK(browser-profiles): opened while its profile signs out, it waits too.
+                blank: if !agent_profile && super::webkit_profiles::signing_out(named) { Blank::Held } else { Blank::No },
                 page: page.clone(),
                 loader: 0,
                 user_agent: String::new(),
@@ -827,14 +839,27 @@ pub fn close(id: &str) {
     tracing::info!("browser: closed {} (WebKit)", super::log_safe(id));
 }
 
+/// FORK(browser-profiles): refuses to move a page whose profile is signing out.
+/// One that is moved while it comes back from that goes there instead.
+fn may_move(id: &str) -> Result<(), String> {
+    STATE.with_borrow_mut(|s| match s.pages.get_mut(id) {
+        Some(p) if p.blank == Blank::Held => Err("this browser profile is signing out: try again in a moment".to_owned()),
+        Some(p) => {
+            p.blank = Blank::No;
+            Ok(())
+        }
+        None => Ok(()),
+    })
+}
+
 pub fn navigate(id: &str, url: &str) -> Result<(), String> {
+    may_move(id)?;
     let (web, agent_profile, generation) = STATE
         .with_borrow(|s| s.pages.get(id).map(|p| (p.web.clone(), p.agent_profile, p.generation)))
         .ok_or_else(|| format!("browser {id} is still opening"))?;
     if agent::allowed_url(url) {
         STATE.with_borrow_mut(|s| {
             if let Some(p) = s.pages.get_mut(id) {
-                p.emptied = false; // FORK(browser-profiles): it goes somewhere new, not back
                 p.allowed_local_pdf = None;
             }
         });
@@ -857,6 +882,7 @@ pub fn navigate(id: &str, url: &str) -> Result<(), String> {
 
 /// -1 back, 1 forward.
 pub fn history(id: &str, step: i32) -> Result<(), String> {
+    may_move(id)?;
     let web = need(id)?;
     // SAFETY: main-thread calls on a live view.
     unsafe {
@@ -871,6 +897,11 @@ pub fn history(id: &str, step: i32) -> Result<(), String> {
 }
 
 pub fn reload(id: &str) -> Result<(), String> {
+    // FORK(browser-profiles): after a sign-out whose load failed, the address and not the blank page.
+    if let Some(url) = STATE.with_borrow(|s| s.pages.get(id).filter(|p| p.blank == Blank::Returning).map(|p| p.page.url.clone())) {
+        return navigate(id, &url);
+    }
+    may_move(id)?;
     // SAFETY: a main-thread call on a live view.
     drop(unsafe { need(id)?.reload() });
     Ok(())
@@ -1111,7 +1142,7 @@ fn changed(id: &str, change: impl FnOnce(&mut Page)) {
 /// Coalesces bursts of KVO property updates per browser per main-run-loop tick.
 fn schedule_refresh(id: &str, generation: u64) {
     let schedule = STATE.with_borrow_mut(|s| {
-        if s.pages.get(id).is_none_or(|p| p.generation != generation || p.emptied) {
+        if s.pages.get(id).is_none_or(|p| p.generation != generation || p.blank != Blank::No) {
             return false;
         }
         s.kvo.mark_dirty(id, generation)
@@ -1139,7 +1170,7 @@ fn flush_pending_refreshes() {
 /// The view's title, url, loading and history state, read again (KVO said one changed).
 fn refresh(id: &str, generation: u64) {
     let Some(web) = current(id, generation) else { return };
-    if STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.emptied)) {
+    if STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.blank != Blank::No)) {
         return; // FORK(browser-profiles): the blank page is not the pane's address
     }
     // SAFETY: main-thread reads of a live view.
@@ -2344,6 +2375,11 @@ define_class!(
                 };
                 let Ivars { id: raw_id, generation, agent_profile } = self.ivars();
                 let id = super::log_safe(raw_id);
+                // FORK(browser-profiles): `empty_pages`.
+                if url != "about:blank" && STATE.with_borrow(|s| s.pages.get(raw_id).is_some_and(|p| p.blank == Blank::Held)) {
+                    handler.call((WKNavigationActionPolicy::Cancel,));
+                    return;
+                }
                 if !translate::may_load(&url, target) {
                     let allow_pdf = target == Some(true)
                         && !download
@@ -2463,7 +2499,10 @@ define_class!(
                     p.loader += 1;
                     p.js_dialogs_shown = 0;
                     p.js_dialogs_suppressed = false;
-                    if agent::allowed_url(&url) && !p.emptied {
+                    if p.blank == Blank::Returning && !matches!(url.as_str(), "" | "about:blank") {
+                        p.blank = Blank::No; // FORK(browser-profiles)
+                    }
+                    if agent::allowed_url(&url) && p.blank == Blank::No {
                         p.allowed_local_pdf = None;
                     }
                     Some(p.loader)
@@ -2984,7 +3023,7 @@ impl Delegate {
         features: &WKWindowFeatures,
     ) -> Option<Retained<WKWebView>> {
         let Ivars { id, generation, agent_profile } = self.ivars();
-        if current(id, *generation).is_none() || STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.held)) {
+        if current(id, *generation).is_none() || STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.held || p.blank == Blank::Held)) {
             return None;
         }
         // SAFETY: main-thread reads of the action WebKit passed in and of a live view.

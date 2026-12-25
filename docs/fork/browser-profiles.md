@@ -44,7 +44,10 @@ does the rest on WebKit's own calls: it counts the sites with data, and it
 signs out by blanking the profile's open pages and closing their popups,
 removing every kind of website data twice, the saved session cookies and the
 passwords typed into the browser's own prompt too, then loading the pages again
-from their addresses. Going back in such a page passes the blank one.
+from their addresses. Nothing
+loads in them until WebKit says the data is gone. Going back in such a page
+passes the blank one. An extension's own storage, and its background page, are
+not touched when Personal signs out.
 Delete closes the pages (a tab or space with nothing else in it goes along), takes the profile off the list, removes the data
 twice (before and after the pages are gone), then removes the store. WebKit
 refuses that last step while it still holds the store, so it is tried again a
