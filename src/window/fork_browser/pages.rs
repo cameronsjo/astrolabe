@@ -1,0 +1,314 @@
+//! FORK(browser-tabs): the window's side of a browser pane's pages
+//! (`browser::pages`): the `browser.page_*` commands and what mods see.
+
+use super::*;
+use crate::browser::pages::{PageRef, Pages};
+
+/// How many closed pages the window remembers for `browser.page_reopen`.
+const CLOSED_MAX: usize = 20;
+
+/// A page closed this run, whole, so it can come back where it was. In memory
+/// only: its url never reaches a mod, the socket or a file.
+pub(super) struct ClosedPage {
+    pane: String,
+    at: usize,
+    title: String,
+    page: PageRef,
+}
+
+/// Whether a command is one of this module's.
+pub(super) fn is_page_command(name: &str) -> bool {
+    name.starts_with("browser.page_")
+}
+
+impl AppWindow {
+    fn pages_of(&self, pane: &str) -> Option<Pages> {
+        self.model.tab_of(pane)?.root.find(pane)?.content().and_then(Pages::read)
+    }
+
+    /// Saves a pane's pages into the tab document.
+    fn save_pages(&mut self, pane: &str, pages: &Pages) {
+        if let Some(tab) = self.model.tab_of(pane).map(|t| t.id.clone())
+            && let Some(n) = self.model.tab_mut(&tab).and_then(|t| t.root.find_mut(pane))
+            && let Kind::Block { content } = &mut n.kind
+        {
+            pages.write(content);
+        }
+    }
+
+    /// The pane a page command is about, with its pages: `browser`'s, else
+    /// `pane`, else the pane of the page the person is on.
+    fn page_target(&self, a: &Value) -> Result<(String, Pages), String> {
+        let pane = if let Some(b) = Self::arg(a, "browser") {
+            self.browser_pane(b).ok_or_else(|| format!("no browser {b:?} in a pane: see `herdr-app ls`"))?
+        } else if let Some(p) = Self::owned(a, "pane") {
+            p
+        } else {
+            self.focused_browser().and_then(|b| self.browser_pane(&b)).ok_or("no browser pane is focused: pass browser or pane")?
+        };
+        let pages = self.pages_of(&pane).ok_or_else(|| format!("pane {pane:?} is not a browser pane"))?;
+        let machine = self.model.space_of(&pane).and_then(|s| s.machine.clone());
+        self.require_document(machine.as_deref())?;
+        Ok((pane, pages))
+    }
+
+    /// The `browser.page_*` commands. Returns what `fork_dispatch` does: true
+    /// when another command took over and already did what follows a dispatch.
+    pub(super) fn page_dispatch(&mut self, name: &str, a: &Value, person: bool, reply: &mut Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (pane, mut pages) = match self.page_target(a) {
+            Ok(t) => t,
+            Err(e) => {
+                self.answer(Err(e));
+                return true;
+            }
+        };
+        let r = match name {
+            "browser.page_new" => self.new_page(&pane, pages, a),
+            "browser.page_reopen" => self.reopen_page(&pane, pages),
+            "browser.page_show" => {
+                let b = Self::arg(a, "browser").unwrap_or_default();
+                pages.show(b);
+                self.save_pages(&pane, &pages);
+                Ok(json!({ "browser": b, "pane": pane }))
+            }
+            "browser.page_move" => match a.get("index").and_then(Value::as_u64) {
+                Some(to) => {
+                    let b = Self::arg(a, "browser").unwrap_or_default();
+                    pages.move_to(b, usize::try_from(to).unwrap_or(usize::MAX));
+                    self.save_pages(&pane, &pages);
+                    Ok(json!({ "browser": b, "pane": pane, "index": pages.position(b) }))
+                }
+                None => Err("browser.page_move needs index (0 is the first)".to_owned()),
+            },
+            // One page: the key does what it does everywhere else.
+            "browser.page_next" => {
+                let by = a.get("by").and_then(Value::as_i64).unwrap_or(1);
+                if pages.list().len() == 1 {
+                    self.dispatch(if by < 0 { "tab.prev" } else { "tab.next" }, &json!({}), person, reply, window, cx);
+                    return true;
+                }
+                pages.step(by);
+                self.save_pages(&pane, &pages);
+                Ok(json!({ "browser": pages.shown().browser, "pane": pane }))
+            }
+            "browser.page_close" => {
+                let named = Self::owned(a, "browser");
+                if pages.list().len() == 1 {
+                    // A named last page takes its pane; the key closes the tab, as it does everywhere else.
+                    match named {
+                        Some(_) => self.dispatch("pane.close", &json!({ "pane": pane }), person, reply, window, cx),
+                        None => self.dispatch("tab.close", &json!({}), person, reply, window, cx),
+                    }
+                    return true;
+                }
+                let b = named.unwrap_or_else(|| pages.shown().browser.clone());
+                self.close_page(&pane, pages, &b);
+                Ok(json!({ "browser": b, "pane": pane }))
+            }
+            other => Err(format!("unknown command {other:?}")),
+        };
+        self.answer(r);
+        false
+    }
+
+    /// Opens a page in a pane, right of the one named (else the one on screen).
+    /// It takes that page's profile, so a link stays signed in as its page is.
+    fn new_page(&mut self, pane: &str, mut pages: Pages, a: &Value) -> Result<Value, String> {
+        let focus = match a.get("focus") {
+            None | Some(Value::Null) => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err("browser.page_new focus is true or false".into()),
+        };
+        let from = Self::arg(a, "browser").and_then(|b| pages.position(b)).unwrap_or_else(|| pages.shown_at());
+        let profile = pages.list()[from].profile.clone();
+        self.may_hold_pages(&pages)?;
+        let (browser, url) = self.fork.browsers.prepare_open_for(Self::arg(a, "url").unwrap_or("about:blank"), false, &self.model, &self.chrome)?;
+        pages.insert(PageRef { browser: browser.clone(), url: url.clone(), profile }, from + 1, focus);
+        self.save_pages(pane, &pages);
+        Ok(json!({ "browser": browser, "pane": pane, "url": crate::browser::public_url(&url) }))
+    }
+
+    /// An agent test browser keeps one page: agent access is given to a page
+    /// the person sees, never to ones behind it.
+    fn may_hold_pages(&self, pages: &Pages) -> Result<(), String> {
+        let agent = |p: &PageRef| p.profile.as_deref() == Some("agent") || self.fork.browsers.agent_state(&p.browser).is_some();
+        if pages.list().iter().any(agent) {
+            return Err("an agent test browser holds one page: use browser.open for another".into());
+        }
+        Ok(())
+    }
+
+    /// Closes one of a pane's several pages, keeping it for `browser.page_reopen`.
+    pub(super) fn close_page(&mut self, pane: &str, mut pages: Pages, browser: &str) {
+        let title = self.page_title(browser, &pages);
+        let Some((page, at)) = pages.close(browser) else { return };
+        self.save_pages(pane, &pages);
+        let model = &self.model;
+        self.fork.closed_pages.retain(|c| model.tab_of(&c.pane).is_some());
+        self.fork.closed_pages.push(ClosedPage { pane: pane.to_owned(), at, title, page });
+        if self.fork.closed_pages.len() > CLOSED_MAX {
+            self.fork.closed_pages.remove(0);
+        }
+    }
+
+    /// Brings back the page last closed in a pane, under a new id: an id is
+    /// never given out twice, so one someone still holds can't name another page.
+    fn reopen_page(&mut self, pane: &str, mut pages: Pages) -> Result<Value, String> {
+        let last = self.fork.closed_pages.iter().rposition(|c| c.pane == pane).ok_or("no closed page to bring back in this pane")?;
+        self.may_hold_pages(&pages)?;
+        let c = &self.fork.closed_pages[last];
+        let (browser, url) = self.fork.browsers.prepare_open_for(&c.page.url, false, &self.model, &self.chrome)?;
+        let c = self.fork.closed_pages.remove(last);
+        pages.insert(PageRef { browser: browser.clone(), url, profile: c.page.profile }, c.at, true);
+        self.save_pages(pane, &pages);
+        Ok(json!({ "browser": browser, "pane": pane }))
+    }
+
+    /// A page's name: its title, else its host.
+    fn page_title(&self, browser: &str, pages: &Pages) -> String {
+        let info = self.fork.browsers.info(browser, false);
+        let of = |k: &str| info.as_ref().and_then(|i| i.get(k)).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned);
+        of("title")
+            .or_else(|| if info.is_none() { self.fork.browsers.saved_title(browser) } else { None })
+            .or_else(|| of("url"))
+            .unwrap_or_else(|| pages.position(browser).map(|i| crate::browser::public_url(&pages.list()[i].url)).unwrap_or_default())
+    }
+
+    /// A browser pane's pages for mods, in strip order. Addresses are scheme
+    /// and host, as in `browsers()`.
+    pub(super) fn pages_json(&self, pane: &Node) -> Value {
+        let Some(pages) = pane.content().and_then(Pages::read) else { return json!([]) };
+        let shown = pages.shown().browser.as_str();
+        pages
+            .list()
+            .iter()
+            .map(|p| {
+                let info = self.fork.browsers.info(&p.browser, false);
+                let url = info.as_ref().and_then(|i| i["url"].as_str()).map_or_else(|| crate::browser::public_url(&p.url), str::to_owned);
+                json!({ "browser": p.browser, "title": self.page_title(&p.browser, &pages), "url": url,
+                    "loading": info.as_ref().is_some_and(|i| i["loading"] == true),
+                    "asleep": info.is_none() && p.browser != shown, "shown": p.browser == shown })
+            })
+            .collect()
+    }
+
+    /// The names of the pages closed in a pane, last closed first.
+    pub(super) fn closed_pages_json(&self, pane: &str) -> Value {
+        self.fork.closed_pages.iter().rev().filter(|c| c.pane == pane).map(|c| json!(c.title)).collect()
+    }
+
+    /// The pane holding a page, on screen in it or not.
+    pub(super) fn browser_pane(&self, browser: &str) -> Option<String> {
+        self.model.tabs().flat_map(|t| t.root.walk()).find(|n| n.content().is_some_and(|c| crate::browser::pages::holds(c, browser))).map(|n| n.id.clone())
+    }
+
+    /// A pane's page closed itself, or `browser.close` named it: with others
+    /// beside it, only it goes. False when it is the pane's only page.
+    pub(super) fn close_page_of_several(&mut self, pane: &str, browser: &str) -> bool {
+        let Some(pages) = self.pages_of(pane).filter(|p| p.list().len() > 1) else { return false };
+        self.close_page(pane, pages, browser);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppWindow, Pages, json};
+    use crate::browser::block;
+    use crate::layout::{Axis, Kind, Node};
+    use crate::window::fork_mods::tests::running_alone;
+
+    #[test]
+    fn a_panes_pages_show_move_and_close() {
+        crate::window::fork_mods::tests::in_own_process("window::fork_browser::pages::tests", "window_pages_show_move_and_close");
+    }
+
+    /// Everything but opening a page, which needs a browser engine.
+    #[gpui::test]
+    fn window_pages_show_move_and_close(cx: &mut gpui::TestAppContext) {
+        if !running_alone("window_pages_show_move_and_close") {
+            return;
+        }
+        let (view, cx) = crate::window::tests::open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        let mut content = block::content("b1", "https://one.test/a?code=1", None);
+        if let crate::layout::Content::Mod { props, .. } = &mut content {
+            props["after"] = json!([{ "browser": "b2", "url": "https://two.test/b?code=2" }, { "browser": "b3", "url": "https://three.test/" }]);
+        }
+        let mut tab = crate::model::Tab::with_pane("tb1", "", Node::block("p1", content));
+        tab.root.split("p1", Axis::Row, Node::block("p2", block::content("b9", "https://nine.test/", None)), "row".into());
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("sp1", "", "/tmp", tab);
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.focus_pane("p1");
+            this.sync(window, cx);
+        });
+        let strip = |this: &AppWindow| {
+            let p = this.pages_of("p1").unwrap();
+            (p.list().iter().map(|p| p.browser.clone()).collect::<Vec<_>>().join(" "), p.shown().browser.clone())
+        };
+        let is = |ids: &str, shown: &str| (ids.to_owned(), shown.to_owned());
+        view.update_in(cx, |this, window, cx| {
+            let mut run = |this: &mut AppWindow, name: &str, args: serde_json::Value| this.run_as(name, args, false, window, cx);
+            let node = |this: &AppWindow| this.model.tab_of("p1").unwrap().root.find("p1").unwrap().clone();
+            let seen = this.fork_pane_json(&node(this), "tb1", true, false).unwrap();
+            assert_eq!(seen["pages"].as_array().map(Vec::len), Some(3));
+            assert_eq!(seen["pages"][1], json!({ "browser": "b2", "title": "https://two.test", "url": "https://two.test", "loading": false, "asleep": true, "shown": false }));
+            assert!(!seen.to_string().contains("code"), "no page's whole address reaches a mod: {seen}");
+
+            run(this, "browser.page_show", json!({ "browser": "b3" }));
+            assert_eq!(strip(this), is("b1 b2 b3", "b3"));
+            run(this, "browser.page_next", json!({}));
+            assert_eq!(strip(this), is("b1 b2 b3", "b1"));
+            run(this, "browser.page_next", json!({ "by": -1, "pane": "p1" }));
+            assert_eq!(strip(this), is("b1 b2 b3", "b3"));
+            let moved = run(this, "browser.page_move", json!({ "browser": "b3", "index": 0 }));
+            assert_eq!((moved["index"].as_u64(), strip(this)), (Some(0), is("b3 b1 b2", "b3")));
+
+            // browser.close and the key close one page while others are left.
+            run(this, "browser.close", json!({ "browser": "b2" }));
+            assert_eq!(strip(this), is("b3 b1", "b3"));
+            run(this, "browser.page_close", json!({}));
+            assert_eq!(strip(this), is("b1", "b1"));
+            let left = this.fork_pane_json(&node(this), "tb1", true, false).unwrap();
+            assert_eq!(left["closed_pages"], json!(["https://three.test", "https://two.test"]));
+            assert_eq!(left["handle"], "b1");
+            // The last page's props are what a one-page block always had.
+            let Kind::Block { content: crate::layout::Content::Mod { props, .. } } = &node(this).kind else { unreachable!() };
+            assert_eq!(props, &json!({ "browser": "b1", "url": "https://one.test/a?code=1" }));
+
+            // Without an engine nothing comes back, and nothing is lost.
+            if !crate::browser::AVAILABLE {
+                assert!(run(this, "browser.page_reopen", json!({})).get("error").is_some());
+                assert_eq!(this.fork.closed_pages.len(), 2);
+            }
+            assert!(run(this, "browser.page_reopen", json!({ "pane": "p2" }))["error"].as_str().is_some_and(|e| e.contains("no closed page")));
+            for (name, args) in [("browser.page_show", json!({ "browser": "nope" })), ("browser.page_new", json!({ "pane": "nope" })), ("browser.page_move", json!({ "browser": "b1", "index": -1 }))] {
+                assert!(run(this, name, args).get("error").is_some(), "{name}");
+            }
+            // A named last page takes its pane.
+            run(this, "browser.page_close", json!({ "browser": "b1" }));
+            assert!(this.model.tab_of("p1").is_none() && this.model.tab_of("p2").is_some());
+        });
+    }
+
+    #[test]
+    fn an_agent_test_browser_holds_one_page() {
+        crate::window::fork_mods::tests::in_own_process("window::fork_browser::pages::tests", "window_an_agent_test_browser_holds_one_page");
+    }
+
+    #[gpui::test]
+    fn window_an_agent_test_browser_holds_one_page(cx: &mut gpui::TestAppContext) {
+        if !running_alone("window_an_agent_test_browser_holds_one_page") {
+            return;
+        }
+        let (view, cx) = crate::window::tests::open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("sp1", "", "/tmp", crate::model::Tab::with_pane("tb1", "", Node::block("p1", block::content("b1", "https://one.test/", Some("agent")))));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            let r = this.run_as("browser.page_new", json!({ "pane": "p1", "url": "https://two.test/" }), true, window, cx);
+            assert!(r["error"].as_str().is_some_and(|e| e.contains("holds one page")), "{r}");
+            assert_eq!(this.pages_of("p1").map(|p: Pages| p.list().len()), Some(1));
+        });
+    }
+}

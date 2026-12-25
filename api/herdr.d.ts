@@ -309,6 +309,12 @@ export interface PaneInfo {
   mod?: string;
   browser?: string; // FORK(browser)
   url?: string; // FORK(browser): a browser pane's page, scheme and host only
+  /** FORK(browser-tabs): a browser pane's pages, left to right; `browser` is the one on screen. */
+  pages?: BrowserPage[];
+  /** FORK(browser-tabs): the names of the pages closed in this pane this run, last closed first (browser.page_reopen). */
+  closed_pages?: string[];
+  /** FORK(browser-tabs): the `browser` its block's mod gets in props(): the same whichever page shows. */
+  handle?: string;
   tab: string;
   /** The terminal's title (what the program set), or for a mod pane its `setPaneTitle`, `mod.json` `"title"`, or folder name. */
   title: string;
@@ -336,6 +342,20 @@ export interface PaneInfo {
  *  `panes().find((p) => p.pane === props().pane)`. Live. */
 export function panes(): PaneInfo[];
 
+// FORK(browser-tabs): one page of a browser pane.
+export interface BrowserPage {
+  /** Its id, for browser.page_show, browser.page_close, ... */
+  browser: string;
+  /** Its title, or its address until it has one. */
+  title: string;
+  /** Scheme and host only, as in browsers(). */
+  url: string;
+  loading: boolean;
+  /** Not opened since the app started: it opens when it is shown. */
+  asleep: boolean;
+  shown: boolean;
+}
+
 // FORK(browser): to browsers().
 export interface BrowserInfo {
   /** Its id (`b1`), for browser.navigate, browser.close, ... */
@@ -355,6 +375,8 @@ export interface BrowserInfo {
   /** Where it is: null for a browser block in the layout itself. */
   space: string | null;
   pane: string | null;
+  /** FORK(browser-tabs): the page its pane has on screen, not one behind it. */
+  shown: boolean;
   /** Whether agents may drive it. Off until the person turns it on in the pane's header. */
   agent_access: boolean;
   /** Its pane is the focused one. */

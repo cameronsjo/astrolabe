@@ -8,6 +8,9 @@ use super::*;
 use crate::browser::block::{self, BrowserNode};
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 
+/// FORK(browser-tabs): the pages a browser pane holds.
+mod pages;
+
 /// The height of an agent browser's header (`AppWindow::agent_bar`).
 const AGENT_HEADER: f32 = 26.0;
 
@@ -66,6 +69,8 @@ pub(super) struct ForkBrowser {
     /// Whether a debounced `session-state.json` flush timer is already queued.
     #[cfg(all(target_os = "macos", feature = "browser-pane"))]
     session_flush_scheduled: bool,
+    /// FORK(browser-tabs): pages closed this run, last closed last.
+    closed_pages: Vec<pages::ClosedPage>,
 }
 
 impl ForkBrowser {
@@ -88,6 +93,7 @@ impl ForkBrowser {
             find_input: None,
             #[cfg(all(target_os = "macos", feature = "browser-pane"))]
             session_flush_scheduled: false,
+            closed_pages: Vec::new(),
         }
     }
 }
@@ -271,7 +277,7 @@ fn is_web_link(url: &str) -> bool {
 
 /// Whether a command changes the tab document (`dispatch`'s structural list).
 pub(super) fn structural(name: &str) -> bool {
-    matches!(name, "browser.open" | "browser.close")
+    matches!(name, "browser.open" | "browser.close") || pages::is_page_command(name)
 }
 
 /// `needs_model_pane` for browser commands.
@@ -595,11 +601,6 @@ impl AppWindow {
         self.fork.layout_page.clone().or_else(|| self.pane_page())
     }
 
-    /// The pane showing a browser.
-    fn browser_pane(&self, browser: &str) -> Option<String> {
-        self.model.tabs().flat_map(|t| t.root.walk()).find(|n| n.browser() == Some(browser)).map(|n| n.id.clone())
-    }
-
     /// A page changed, took the keyboard or asked to close.
     fn browser_event(&mut self, event: crate::browser::Event, window: &mut Window, cx: &mut Context<Self>) {
         let u = self.fork.browsers.apply(event);
@@ -661,6 +662,10 @@ impl AppWindow {
             return;
         }
         if u.close && let Some(pane) = &pane {
+            if self.close_page_of_several(pane, &u.browser) {
+                self.sync(window, cx);
+                return;
+            }
             let r = self.run_as("pane.close", json!({ "pane": pane }), false, window, cx);
             if let Some(e) = r.get("error") {
                 tracing::warn!("browser {}: the page asked to close: {e}", crate::browser::log_safe(&u.browser));
@@ -1146,7 +1151,7 @@ impl AppWindow {
         if let Some(n) = self.model.tab_of(&pane).map(|t| t.id.clone()).and_then(|t| self.model.tab_mut(&t)).and_then(|t| t.root.find_mut(&pane))
             && let Kind::Block { content } = &mut n.kind
         {
-            block::set_url(content, url);
+            crate::browser::pages::set_url(content, browser, url);
         }
     }
 
@@ -1270,6 +1275,10 @@ impl AppWindow {
             "browser.close" => {
                 let b = Self::arg(a, "browser").unwrap_or_default();
                 if let Some(pane) = self.browser_pane(b) {
+                    if self.close_page_of_several(&pane, b) {
+                        self.answer(Ok(json!({ "browser": b, "pane": pane })));
+                        return false;
+                    }
                     self.dispatch("pane.close", &json!({ "pane": pane }), person, reply, window, cx);
                     return true;
                 }
@@ -1279,6 +1288,7 @@ impl AppWindow {
                 };
                 self.answer(r);
             }
+            n if pages::is_page_command(n) => return self.page_dispatch(n, a, person, reply, window, cx),
             // FORK(browser-links): a program's link takes the way a click on it takes.
             "browser.open_link" => {
                 let r = self.open_program_link(Self::arg(a, "url").unwrap_or_default(), window, cx);
@@ -1491,9 +1501,10 @@ impl AppWindow {
         let url = &crate::browser::public_url(url);
         let info = self.fork.browsers.info(browser, focused);
         let field = |k: &str| info.as_ref().and_then(|i| i.get(k)).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned);
-        let title = field("title").or_else(|| field("url")).unwrap_or_else(|| url.clone());
+        let title = field("title").or_else(|| if info.is_none() { self.fork.browsers.saved_title(browser) } else { None }).or_else(|| field("url")).unwrap_or_else(|| url.clone());
         Some(json!({ "pane": p.id, "terminal": null, "browser": browser, "url": field("url").unwrap_or_else(|| url.clone()),
             "chrome": if chromeless { "none" } else { "full" },
+            "handle": p.content().and_then(crate::browser::pages::handle), "pages": self.pages_json(p), "closed_pages": self.closed_pages_json(&p.id),
             "tab": tab, "title": title, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }))
     }
 

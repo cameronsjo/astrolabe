@@ -30,6 +30,8 @@ compile_error!("browser-pane (or dev-agent-access) needs an engine: add the `bro
 pub mod socket;
 /// Browser blocks: mod blocks the fork reads as browsers (every build).
 pub mod block;
+/// FORK(browser-tabs): the pages one browser block holds.
+pub mod pages;
 /// The page's whole address, painted by the window in its header (every build).
 pub mod address;
 /// `nativeView`: the mod element a browser block's page, and its header's
