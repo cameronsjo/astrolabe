@@ -136,26 +136,42 @@ test("actions: Stop ends the command, runs nothing after it, and says what is le
 test("commands: ⌘. presses each Stop on screen, and nothing else", async () => {
   const w = world();
   const run = async (go: any) => (await go.exec("claude", [])).stdout;
-  const make = (id: string) => w.action({ ...SPEC, id, limit: 600_000, run });
-  const a = make("a"), b = make("b"), read = w.load({ id: "read", doing: "Reading", limit: 60_000, failed: "No answer.", run });
+  const [a, b] = ["a", "b"].map((id) => w.action({ ...SPEC, id, run }));
+  const read = w.load({ id: "read", doing: "Reading", limit: 60_000, failed: "No answer.", run });
   // Pressed with nothing running and nothing listening: it waits for the first run, and isn't for it.
   await w.send(`stop:${w.now() - 1}`);
   for (const x of [a, b]) x.start(w.cx);
   read.tick(w.cx);
   await w.pass(1_000);
-  const draw = (...shown: any[]) => { for (const x of shown) x === read ? x.pane(T) : x.view(T); };
-  draw(a, b, read);
+  for (const x of [a, b]) x.view(T);
   await w.settle();
-  expect([a.state, b.state, read.state]).toEqual(["working", "working", "working"]);
-  // Later the pane shows something else, so b is no longer drawn. The slow read now has its Stop.
-  await w.pass(9_000);
-  draw(a, read);
+  expect([a.state, b.state]).toEqual(["working", "working"]);
+  // The pane now shows something else, so b is no longer drawn. The slow read now has its Stop.
+  await w.pass(4_500);
+  a.view(T);
+  read.pane(T);
   await w.send(`stop:${w.now()}`);
   expect([a.state, b.state, read.state]).toEqual(["stopped", "working", "stopped"]);
-  // Drawn again, it can be stopped.
-  draw(b);
+  // The next read is routine, and draws no Stop of its own.
+  read.at = w.now();
+  read.tick(w.cx);
+  await w.pass(400);
+  expect(read.stale(T)).toBeNull();
+  b.view(T);
   await w.send(`stop:${w.now()}`);
-  expect(b.state).toBe("stopped");
+  expect([b.state, read.state]).toEqual(["stopped", "working"]);
+});
+
+test("commands: a run still going redraws every second, so its Stop counts as on screen", async () => {
+  const w = world();
+  let drawn = 0;
+  const a = w.action({ ...SPEC, run: async (go: any) => { await go.exec("claude", []); } });
+  w.cx.notify = () => { drawn += 1; a.view(T); };
+  a.start(w.cx);
+  await w.pass(3_900);
+  expect(drawn).toBeGreaterThan(3);
+  await w.send(`stop:${w.now()}`);
+  expect(a.state).toBe("stopped");
 });
 
 test("commands: two panes of one mod: ⌘. in one leaves the other's work alone", async () => {
@@ -178,12 +194,13 @@ test("commands: two panes of one mod: ⌘. in one leaves the other's work alone"
   expect(a.state).toBe("stopped");
 });
 
-test("commands: a pane's own commands and Stop share one reader, in either order, and one failure doesn't end it", async () => {
+test("commands: a pane's own commands and Stop share one reader, and one failure doesn't end it", async () => {
   const w = world();
   const heard: string[] = [];
   const a = w.action({ ...SPEC, run: async (go: any) => { await go.exec("claude", []); } });
-  a.start(w.cx); // starts the reader; `take` in world() fails a second one
   w.commands(w.cx, (text: string) => { heard.push(text); if (text === "bad") throw new Error("no"); });
+  a.start(w.cx); // `take` in world() fails a second reader
+  expect(() => w.commands(w.cx, () => {})).toThrow("before the pane's first run");
   for (const text of ["bigger-text", "bad", "stop:x"]) await w.send(text);
   await w.pass(1_000);
   a.view(T);

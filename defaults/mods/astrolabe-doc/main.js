@@ -121,12 +121,12 @@ export default class Doc extends View {
     this.marks = null; // what changed since the doc was last read (marks.js)
     this.others = new OtherTabs(this); // and which other tabs' docs did
     if (this.review) this.untrusted = true;
+    if (!checking()) this.sizeKeys(cx); // before the first run: commands()
     if (start && ABSOLUTE.test(start)) this.open(start, cx);
     else if (file) this.error = `Give an absolute path, not "${file}"`;
     else this.pick(cx);
     if (checking()) return;
     this.tellChat(this.look()); // a look picked before chat could follow, or worked out by an older look.js
-    this.sizeKeys(cx);
     this.review?.start(cx);
     this.findJournal(cx);
     // The poll also catches a save made before the folder watch started, and a journal started later.

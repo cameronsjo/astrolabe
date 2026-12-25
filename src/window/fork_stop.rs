@@ -17,6 +17,10 @@ impl AppWindow {
         }
         let Some(slot) = self.stop_slot(window, cx) else { return };
         let Some(copy) = self.copies.get(&slot) else { return };
+        // A Chat behind Home is still the focused pane. (A mod off screen gets no commands at all.)
+        if !slot.starts_with("overlay:") && !self.mod_block_shown(&slot) {
+            return;
+        }
         if copy.inst.name == "astrolabe-session" {
             if let Some(session) = copy.inst.props.get("session").and_then(Value::as_str).map(|s| s.trim().to_owned()) {
                 crate::fork::astrolabe_session::press_stop(window.window_handle().window_id(), &session, window, cx);
@@ -28,17 +32,20 @@ impl AppWindow {
         mods::send_command_to(copy.id, &format!("stop:{now}"));
     }
 
-    /// The open dialog or popup, else the mod whose input or window has the keyboard, else the focused pane.
+    /// The open dialog or popup, else the mod whose input or window has the keyboard, else, while the
+    /// window itself holds it, the focused pane. None in a terminal or on a page.
     fn stop_slot(&self, window: &Window, cx: &App) -> Option<String> {
         if let Some(top) = self.overlays.iter().rev().find(|o| o.kind.modal_keys()) {
             return Some(top.slot.clone());
         }
         // As in `block_with_keyboard`: the stack describes the last drawn frame.
-        if window.focused(cx).is_some_and(|f| f.is_rendered(window))
-            && let Some(block) = window.context_stack().iter().rev().find_map(|c| c.get("block"))
-            && self.copies.contains_key(block.as_ref())
-        {
-            return Some(block.to_string());
+        if window.focused(cx).is_some_and(|f| f != self.focus && f.is_rendered(window)) {
+            let stack = window.context_stack();
+            let block = stack.iter().rev().find_map(|c| c.get("block")).filter(|b| self.copies.contains_key(b.as_ref()));
+            return block.map(|b| b.to_string());
+        }
+        if self.on_layout_page() {
+            return None;
         }
         self.focused_block.clone().or_else(|| self.focused_pane.clone()).or_else(|| self.model.focused_pane())
     }
