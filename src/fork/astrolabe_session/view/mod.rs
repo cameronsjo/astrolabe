@@ -870,6 +870,23 @@ mod link_tests {
         assert_eq!(strip_invisible("line\n\tcode"), "line\n\tcode");
     }
 
+    /// Nobody knows if a Stop arrived once the connection drops: "Stopping" must not outlive it.
+    #[test]
+    fn a_lost_connection_ends_the_wait_for_a_stop() {
+        for ev in [
+            ClientEvent::Reconnecting { attempt: 1, error: None },
+            ClientEvent::Error("too old".into()),
+            ClientEvent::Notice("Stop was not delivered".into()),
+        ] {
+            let mut store = ThreadStore::new("s1");
+            store.plan.state = "working".into();
+            store.stop_sent(true);
+            assert!(store.stopping().is_some());
+            apply_ordered_client_events(&mut store, vec![ev]);
+            assert!(store.stopping().is_none() && store.is_busy());
+        }
+    }
+
     #[test]
     fn batch_preserves_connection_state_order() {
         let mut store = ThreadStore::new("s1");

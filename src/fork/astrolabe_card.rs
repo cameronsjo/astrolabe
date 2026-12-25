@@ -406,8 +406,12 @@ pub fn visible_rows(content: Bounds<Pixels>, mask: Bounds<Pixels>) -> Option<(f3
 pub fn outcome(answer: Result<Value, String>) -> Result<String, String> {
     let answer = answer?;
     if answer.get("ok").and_then(Value::as_bool) == Some(true) {
-        let decision = answer.pointer("/data/decision").and_then(Value::as_str).unwrap_or("sent");
-        return Ok(format!("Sent: {decision}"));
+        let decision = answer.pointer("/data/decision").and_then(Value::as_str).unwrap_or("answer");
+        return Ok(match decision {
+            "allow" => "Approved".into(),
+            "deny" => "Denied".into(),
+            other => format!("Sent: {other}"),
+        });
     }
     let error = answer.get("error").and_then(Value::as_str).unwrap_or("the Astrolabe relay refused the decision").to_owned();
     Err(astrolabe::with_hint(error, astrolabe::hint_of(&answer)))
@@ -428,9 +432,69 @@ pub fn fingerprint(card: &Card) -> u64 {
 /// status line says. Never consulted to allow an Approve.
 #[derive(Clone, Default)]
 struct Status {
-    busy: bool,
+    /// The answer on its way to the relay.
+    sending: Option<Sending>,
     outcome: Option<Result<String, String>>,
+    /// The answer `outcome` is about.
+    answer: Option<Answer>,
+    /// The reason typed for a Deny that was not confirmed, for the next Review.
+    reason: Option<String>,
 }
+
+impl Status {
+    /// No press counts while an answer is on its way, nor once the relay took one: the item
+    /// only waits to leave `state.json`.
+    fn closed(&self) -> bool {
+        self.sending.is_some() || matches!(self.outcome, Some(Ok(_)))
+    }
+}
+
+/// The two answers a click can send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Answer {
+    Approve,
+    Deny,
+}
+
+impl Answer {
+    fn doing(self) -> &'static str {
+        match self {
+            Self::Approve => "Approving",
+            Self::Deny => "Denying",
+        }
+    }
+
+    /// The plain line over what the relay (or the way to it) said. "Confirm", because an answer
+    /// whose reply was lost may have arrived.
+    fn unconfirmed(self) -> &'static str {
+        match self {
+            Self::Approve => "Couldn't confirm the Approve.",
+            Self::Deny => "Couldn't confirm the Deny.",
+        }
+    }
+}
+
+/// An answer sent and not yet answered.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Sending {
+    pub answer: Answer,
+    pub since: Instant,
+}
+
+impl Sending {
+    pub fn now(answer: Answer) -> Self {
+        Self { answer, since: Instant::now() }
+    }
+
+    /// The word, once the wait is long enough to notice (`docs/fork/interactions.md`, 0.3 s).
+    /// A quicker answer never flashes one.
+    pub fn word(&self) -> Option<&'static str> {
+        (self.since.elapsed() >= WORD_AFTER).then(|| self.answer.doing())
+    }
+}
+
+/// How long a send runs before it says so.
+const WORD_AFTER: Duration = Duration::from_millis(300);
 
 /// Parsed `state.json` snapshot cached across frames so `current(id)` is an O(1)
 /// lookup instead of re-parsing up to 8 MiB of JSON on every card and animation frame.
@@ -513,10 +577,14 @@ fn status_of(id: &str) -> Status {
     STATUS.with_borrow(|s| s.get(id).cloned().unwrap_or_default())
 }
 
-fn set_status(id: &str, busy: bool, outcome: Option<Result<String, String>>) {
-    STATUS.with_borrow_mut(|s| {
-        s.insert(id.to_owned(), Status { busy, outcome });
-    });
+fn set_sending(id: &str, answer: Answer) {
+    let status = Status { sending: Some(Sending::now(answer)), outcome: None, answer: Some(answer), reason: None };
+    STATUS.with_borrow_mut(|s| s.insert(id.to_owned(), status));
+}
+
+fn set_outcome(id: &str, answer: Answer, outcome: Result<String, String>) {
+    let status = Status { sending: None, outcome: Some(outcome), answer: Some(answer), reason: None };
+    STATUS.with_borrow_mut(|s| s.insert(id.to_owned(), status));
 }
 
 #[cfg(unix)]
@@ -608,6 +676,13 @@ pub(super) fn send(line: String, id: String, window: &mut Window, cx: &mut App, 
         SENT.with_borrow_mut(|s| s.push(line));
         let _ = tx.try_send(Err("tests send nothing".into()));
     }
+    // Draws again when the wait is long enough to say what is going on.
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor().timer(WORD_AFTER + Duration::from_millis(20)).await;
+            let _ = cx.update(|window, _| window.refresh());
+        })
+        .detach();
     window
         .spawn(cx, async move |cx| {
             let answer = rx.recv().await.unwrap_or_else(|_| Err("the Astrolabe request was lost".into()));
@@ -638,28 +713,40 @@ pub(super) fn deny(card: &Card, window: &mut Window, cx: &mut App) {
 /// Sends a Deny for `card` with the operator's `reason` for the agent, when
 /// the card [`takes_reason`]; any other card's reason is not sent.
 pub(super) fn deny_with(card: &Card, reason: Option<&str>, window: &mut Window, cx: &mut App) {
-    if status_of(&card.id).busy {
+    if status_of(&card.id).closed() {
         return;
     }
     let reason = reason.filter(|_| takes_reason(card));
     let line = match reason.map_or_else(|| request(card, &Action::Deny), |r| astrolabe::deny_line(&card.id, Some(r))) {
         Ok(line) => line,
-        Err(e) => return set_status(&card.id, false, Some(Err(e))),
+        Err(e) => return set_outcome(&card.id, Answer::Deny, Err(e)),
     };
-    set_status(&card.id, true, None);
+    set_sending(&card.id, Answer::Deny);
     let id = card.id.clone();
-    send(line, card.id.clone(), window, cx, move |result| set_status(&id, false, Some(result)));
+    let typed = reason.map(str::to_owned);
+    send(line, card.id.clone(), window, cx, move |result| {
+        let failed = result.is_err();
+        set_outcome(&id, Answer::Deny, result);
+        if failed {
+            STATUS.with_borrow_mut(|s| s.entry(id).or_default().reason = typed);
+        }
+    });
     window.refresh();
+}
+
+/// The reason a Deny of `id` carried when it was not confirmed.
+pub(super) fn unsent_reason(id: &str) -> Option<String> {
+    status_of(id).reason
 }
 
 /// The modal's Approve went to the relay: the summary shows it busy, then the answer.
 pub(super) fn approve_sent(id: &str) {
-    set_status(id, true, None);
+    set_sending(id, Answer::Approve);
 }
 
 /// The relay answered the modal's Approve.
 pub(super) fn approve_answered(id: &str, result: Result<String, String>) {
-    set_status(id, false, Some(result));
+    set_outcome(id, Answer::Approve, result);
 }
 
 /// Registers `approvalCard(id)` in `herdr-native`'s catalog (`src/browser/element.rs`).
@@ -1029,17 +1116,37 @@ pub(super) fn button_frame(id: String, primary: bool, enabled: bool) -> Stateful
         .when(!enabled, |b| b.opacity(0.45))
 }
 
-pub(super) fn status_line(status: Option<Result<String, String>>) -> Option<gpui::Div> {
+/// What came of an answer. `answer` names the one the relay didn't confirm; `None` for the
+/// app's own refusal of a click, which says it all itself.
+pub(super) fn status_line(status: Option<Result<String, String>>, answer: Option<Answer>) -> Option<gpui::Div> {
     status.map(|status| match status {
         Ok(t) => div().w_full().text_size(tokens::text::META).text_color(crate::settings::color("dim")).child(SharedString::from(visible(&t, false))),
-        Err(e) => error_lines(&e),
+        Err(e) => error_block(answer.map(Answer::unconfirmed), &e),
     })
+}
+
+/// A spinner and what is going on, one text line high.
+pub(super) fn working(word: &'static str) -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .text_size(tokens::text::META)
+        .child(tokens::spinner(px(10.), crate::settings::color("working")))
+        .child(word)
 }
 
 /// A relay error as drawn everywhere it shows: the error, and under it the relay's next
 /// step, if it sent one. A thin bar on the left ties the two lines together.
 pub(crate) fn error_lines(text: &str) -> gpui::Div {
+    error_block(None, text)
+}
+
+/// [`error_lines`] under a plain `lead`, which then takes the red and leaves the error dim.
+fn error_block(lead: Option<&'static str>, text: &str) -> gpui::Div {
     let (error, hint) = astrolabe::split_hint(text);
+    let error_color = crate::settings::color(if lead.is_some() { "dim" } else { "blocked" });
     div()
         .w_full()
         .flex()
@@ -1048,7 +1155,8 @@ pub(crate) fn error_lines(text: &str) -> gpui::Div {
         .pl(px(8.))
         .border_l_2()
         .border_color(crate::settings::color("blocked"))
-        .child(div().text_size(tokens::text::META).text_color(crate::settings::color("blocked")).child(SharedString::from(visible(error, false))))
+        .when_some(lead, |el, lead| el.child(div().text_size(tokens::text::META).text_color(crate::settings::color("blocked")).child(lead)))
+        .child(div().text_size(tokens::text::META).text_color(error_color).child(SharedString::from(visible(error, false))))
         .when_some(hint, |el, hint| {
             el.child(
                 div()
@@ -1067,6 +1175,16 @@ pub(crate) fn error_lines(text: &str) -> gpui::Div {
 /// The read-only summary: no detail, no Approve.
 fn summary(card: Card) -> AnyElement {
     let status = status_of(&card.id);
+    let open = !status.closed();
+    // The button pressed says what is going on. An Approve is pressed in the modal Review opens.
+    let word = |answer| status.sending.filter(|s| s.answer == answer).and_then(|s| s.word());
+    let labelled = |id: String, label: &'static str, primary, word: Option<&'static str>| {
+        let frame = button_frame(id, primary, open);
+        match word {
+            Some(word) => frame.opacity(1.).bg(gpui::transparent_black()).text_color(crate::settings::color("dim")).child(working(word)),
+            None => frame.child(label),
+        }
+    };
     let card = Rc::new(card);
     let reviewed = card.clone();
     let denied = card.clone();
@@ -1077,15 +1195,15 @@ fn summary(card: Card) -> AnyElement {
         .items_center()
         .gap(px(6.))
         .child(
-            button(format!("astrolabe-card-{}-review", card.id), "Review".into(), true, !status.busy)
+            labelled(format!("astrolabe-card-{}-review", card.id), "Review", true, word(Answer::Approve))
                 .on_click(move |_, window, cx| {
-                    // A Deny is on its way: nothing to review.
-                    if !status_of(&reviewed.id).busy {
+                    // An answer is on its way or in: nothing to review.
+                    if !status_of(&reviewed.id).closed() {
                         super::astrolabe_modal::open((*reviewed).clone(), window, cx);
                     }
                 }),
         )
-        .child(button(format!("astrolabe-card-{}-deny", card.id), "Deny".into(), false, !status.busy).on_click(move |_, window, cx| deny(&denied, window, cx)));
+        .child(labelled(format!("astrolabe-card-{}-deny", card.id), "Deny", false, word(Answer::Deny)).on_click(move |_, window, cx| deny(&denied, window, cx)));
     // Compact, so several cards fit: kind and title with the time left, one
     // preview line, then the buttons beside who asked.
     let left = card.remaining_awake_ms.filter(|ms| *ms > 0).map(|ms| format!("{}m left", ms.div_ceil(60_000)));
@@ -1113,7 +1231,7 @@ fn summary(card: Card) -> AnyElement {
         )
         .when_some(preview(&card), |el, p| el.child(preview_row(p)))
         .child(row.child(who_line(&card, false).flex_1().min_w(px(0.)).truncate()))
-        .children(status_line(status.outcome))
+        .children(status_line(status.outcome, status.answer))
         .into_any_element()
 }
 
@@ -1613,8 +1731,26 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn an_answer_on_its_way_locks_the_card_and_says_so_once_it_takes_time() {
+        let id = "apr_status";
+        assert!(!status_of(id).closed());
+        approve_sent(id);
+        assert!(status_of(id).closed());
+        assert_eq!(status_of(id).sending.unwrap().word(), None, "a quick answer flashed a word");
+        let since = Instant::now().checked_sub(WORD_AFTER).unwrap();
+        assert_eq!(Sending { answer: Answer::Approve, since }.word(), Some("Approving"));
+        assert_eq!(Sending { answer: Answer::Deny, since }.word(), Some("Denying"));
+        approve_answered(id, Err("no relay".into()));
+        assert!(!status_of(id).closed(), "a failed answer can be given again");
+        approve_answered(id, Ok("Approved".into()));
+        assert!(status_of(id).closed(), "an answered item took another press");
+    }
+
+    #[test]
     fn the_relays_answer_becomes_the_status_line() {
-        assert_eq!(outcome(Ok(serde_json::json!({"ok": true, "data": {"decision": "allow"}}))), Ok("Sent: allow".into()));
+        assert_eq!(outcome(Ok(serde_json::json!({"ok": true, "data": {"decision": "allow"}}))), Ok("Approved".into()));
+        assert_eq!(outcome(Ok(serde_json::json!({"ok": true, "data": {"decision": "deny"}}))), Ok("Denied".into()));
+        assert_eq!(outcome(Ok(serde_json::json!({"ok": true}))), Ok("Sent: answer".into()));
         assert_eq!(outcome(Ok(serde_json::json!({"ok": false, "error": "approval apr_x refused (shown_mismatch)"}))), Err("approval apr_x refused (shown_mismatch)".into()));
         assert_eq!(outcome(Err("no relay".into())), Err("no relay".into()));
         // The relay's next step rides on a second line, and splits back out for drawing.

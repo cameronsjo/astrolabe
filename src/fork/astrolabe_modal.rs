@@ -226,7 +226,8 @@ pub struct Modal {
     /// Where the panel was last painted.
     panel: Option<Bounds<Pixels>>,
     focus: Option<FocusHandle>,
-    busy: bool,
+    /// The Approve on its way to the relay.
+    sending: Option<card::Sending>,
     status: Option<Result<String, String>>,
     /// The option whose Approve was clicked too early: the quiet hint shows
     /// under it until that Approve is ready or the next press.
@@ -259,7 +260,7 @@ impl Modal {
             presses: vec![None; n],
             panel: None,
             focus,
-            busy: false,
+            sending: None,
             status: None,
             early: None,
             local_refusal: false,
@@ -280,7 +281,7 @@ impl Modal {
 
     /// Whether the Approve for option `index` is drawn enabled.
     pub fn approve_enabled(&self, index: usize) -> bool {
-        !self.busy && self.coverage.complete() && card::approves(&self.card, index) && self.blocked.get(index).is_some_and(Option::is_none)
+        self.sending.is_none() && self.coverage.complete() && card::approves(&self.card, index) && self.blocked.get(index).is_some_and(Option::is_none)
     }
 
     /// Whether the Approve for option `index` would take a press at `now`, as
@@ -370,7 +371,7 @@ impl Modal {
         if !matches!(click, ClickEvent::Mouse(_)) {
             return Err("Approve takes a click with the trackpad or mouse, never a key".into());
         }
-        if self.busy {
+        if self.sending.is_some() {
             return Err("a decision for this approval is already being sent".into());
         }
         if !card::approves(&self.card, index) {
@@ -455,10 +456,11 @@ pub fn open(card: Card, window: &mut Window, cx: &mut App) {
     DISPATCH.take();
     let focus = cx.focus_handle();
     let takes_reason = card::takes_reason(&card);
+    let typed = card::unsent_reason(&card.id).unwrap_or_default();
     let mut modal = Modal::new(card, Some(window.window_handle().window_id()), Some(focus.clone()));
     modal.reduce_motion = super::a11y::reduce_motion();
     if takes_reason {
-        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Why not? Sent to the agent with Deny (optional)"));
+        let field = cx.new(|cx| InputState::new(window, cx).default_value(typed).placeholder("Why not? Sent to the agent with Deny (optional)"));
         let focus = field.read(cx).focus_handle(cx);
         modal.reason = Some((field, focus));
     }
@@ -472,7 +474,7 @@ pub fn open(card: Card, window: &mut Window, cx: &mut App) {
 /// and its item is still the one it opened on.
 pub fn layer(window: &mut Window) -> Option<AnyElement> {
     let here = window.window_handle().window_id();
-    let (shown, print, busy) = with_open(|m| (m.window.is_none_or(|w| w == here)).then(|| (m.card.clone(), m.print, m.busy))).flatten()?;
+    let (shown, print, busy) = with_open(|m| (m.window.is_none_or(|w| w == here)).then(|| (m.card.clone(), m.print, m.sending.is_some()))).flatten()?;
     if !busy && !matches!(card::current(&shown.id), Lookup::Found(now) if card::fingerprint(&now) == print) {
         // The item changed or went: what was read is no longer what Approve would answer.
         close();
@@ -506,11 +508,11 @@ fn backdrop(shown: &Rc<Card>) -> impl IntoElement {
 
 fn panel(shown: &Rc<Card>) -> impl IntoElement {
     let now = Instant::now();
-    let (focus, busy, read_all, status, looks, early, reduce_motion, reasons) = with_open(|m| {
+    let (focus, sending, read_all, status, looks, early, reduce_motion, reasons) = with_open(|m| {
         let looks: Vec<Look> = (0..m.card.options.len())
             .map(|i| Look { enabled: m.approve_enabled(i), ready: m.approve_ready(i, now), progress: m.approve_progress(i, now) })
             .collect();
-        (m.focus.clone(), m.busy, m.read_all(), m.status.clone(), looks, m.early, m.reduce_motion, m.blocked.clone())
+        (m.focus.clone(), m.sending, m.read_all(), (m.status.clone(), m.local_refusal), looks, m.early, m.reduce_motion, m.blocked.clone())
     })
     .unwrap_or_default();
     // The early-click hint, until that Approve is ready.
@@ -532,7 +534,7 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
             Action::Deny => {
                 let denied = shown.clone();
                 denies.push(
-                    card::button(id, label, false, !busy)
+                    card::button(id, label, false, sending.is_none())
                         .on_click(move |_, window, cx| deny_clicked(&denied, window, cx))
                         .into_any_element(),
                 );
@@ -593,10 +595,11 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         // The early hint and the status line keep their lines whenever there is
         // an Approve, so the panel's height doesn't jump as they come and go.
         .when(has_choice, |el| el.child(card::small(hint.unwrap_or_else(|| "\u{a0}".to_owned()))))
-        .map(|el| match card::status_line(status) {
-            Some(line) => el.child(line),
-            None if has_choice => el.child(div().w_full().text_size(tokens::text::META).child("\u{a0}")),
-            None => el,
+        .map(|el| match (sending.and_then(|s| s.word()), card::status_line(status.0, (!status.1).then_some(card::Answer::Approve))) {
+            (Some(word), _) => el.child(card::working(word)),
+            (None, Some(line)) => el.child(line),
+            (None, None) if has_choice => el.child(div().w_full().text_size(tokens::text::META).child("\u{a0}")),
+            (None, None) => el,
         })
 }
 
@@ -832,7 +835,7 @@ fn approve_click(index: usize, click: &ClickEvent, window: &mut Window, cx: &mut
         let line = m.may_approve(index, click).and_then(|()| card::request(&m.card, &Action::Approve(index)).map_err(Refusal::Blocked));
         match &line {
             Ok(_) => {
-                m.busy = true;
+                m.sending = Some(card::Sending::now(card::Answer::Approve));
                 m.status = None;
                 m.local_refusal = false;
             }
@@ -858,7 +861,7 @@ fn approve_click(index: usize, click: &ClickEvent, window: &mut Window, cx: &mut
                 if result.is_ok() {
                     *open = None;
                 } else if let Some(m) = open.as_mut() {
-                    m.busy = false;
+                    m.sending = None;
                     m.status = Some(result);
                     m.local_refusal = false;
                 }
@@ -1421,6 +1424,9 @@ mod tests {
         assert_eq!(at(), plain, "the status line moved Approve");
         with_open(|m| m.status = Some(Ok("Sent.".into())));
         assert_eq!(at(), plain, "a relay answer moved Approve");
+        with_open(|m| (m.status, m.sending) = (None, Some(card::Sending { answer: card::Answer::Approve, since: Instant::now().checked_sub(Duration::from_secs(1)).unwrap() })));
+        assert_eq!(at(), plain, "the spinner moved Approve");
+        with_open(|m| m.sending = None);
         let long = "a refusal long enough to wrap onto several lines of the panel, naming a program path such as /Applications/Some Long Application Name.app/Contents/MacOS/some-helper-binary ".repeat(3);
         with_open(|m| (m.early, m.status) = (Some(0), Some(Err(long))));
         assert_eq!(at(), plain, "a wrapped status line moved Approve");
@@ -1548,6 +1554,12 @@ mod tests {
         let sent = card::SENT.with_borrow(Clone::clone);
         assert_eq!(sent, ["{\"op\":\"deny\",\"id\":\"apr_1\",\"reason\":\"use\"}\n"]);
         assert!(with_open(|_| ()).is_none(), "Deny closes");
+        // Tests get no answer, so this Deny failed: the next Review still has the reason.
+        assert_eq!(card::unsent_reason("apr_1").as_deref(), Some("use"));
+        cx.update(|window, cx| open(found(&doc.to_string(), "apr_1"), window, cx));
+        let (field, _) = with_open(|m| m.reason.clone()).flatten().expect("a reason field");
+        assert_eq!(cx.update(|_, cx| field.read(cx).value().to_string()), "use");
+        close();
         card::TEST_STATE.with_borrow_mut(|s| *s = None);
     }
 

@@ -40,6 +40,8 @@ this.recap.view(t, { args: [session] })
 - Native views (chat, approval cards) can't use the file. They follow the same rules by hand.
   In chat, Stop says "Stopping" at once and comes back as "Stop now" after 5 s. Messages
   not sent yet go back in the message box, before anything already written there.
+  An approval's button says "Denying" or "Approving" while its answer is on the way. A failure says
+  which answer wasn't confirmed, with the relay's own words under it.
 
 ## The clock
 
