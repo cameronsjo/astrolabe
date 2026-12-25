@@ -129,6 +129,7 @@ export default class Queue extends View {
     const argv = this.config?.factory ? fill(this.config.factory, { id: task.id, project: this.project ?? "" }) : null;
     if (!argv || this.away(task.id)) return;
     this.forget(task.id);
+    this.status = null;
     this.sends.of(task.id).start(cx, task.id, argv);
   }
 
@@ -138,7 +139,12 @@ export default class Queue extends View {
   async tell(go, id, argv, says, unsure) {
     go.commit();
     let res;
-    try { res = await go.exec(argv[0], argv.slice(1), { timeout: 30000 }); } catch (e) { throw failure(unsure, String(e?.message ?? e)); }
+    try { res = await go.exec(argv[0], argv.slice(1), { timeout: 30000 }); } catch (e) {
+      const why = String(e?.message ?? e);
+      if (why.includes("cannot run ")) throw failure(says, why); // it never started
+      this.handed.set(id, Date.now()); // it may be taken: no second worker until the tracker is read again
+      throw failure(unsure, why);
+    }
     if (res.code !== 0) throw failure(says, (res.stderr || res.stdout).trim() || `exit ${res.code}`);
     this.handed.set(id, Date.now());
     this.refresh(go.cx);
@@ -188,7 +194,7 @@ export default class Queue extends View {
     const id = `queue-row-${task.id}`, start = this.starts.of(task.id), send = this.sends.of(task.id);
     // Handed off: what is happening to it, or what went wrong, stands where its buttons were.
     if (start.spinning()) return [start.button(t, { small: true })];
-    if (send.spinning()) return [send.button(t, { small: true })];
+    if (send.busy()) return [send.button(t, { small: true })];
     const failed = [start, send].filter((last) => last.state === "failed").map((last) => div().w_full().child(last.line(t)));
     if (this.away(task.id)) return failed.length ? failed : [div().text_color(t.dim).text_size(TEXT.meta).child("Handed off")];
     // The tracker was read since and still says Ready, so it can be handed off again.

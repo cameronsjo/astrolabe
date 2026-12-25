@@ -294,6 +294,8 @@ class Action {
   retry(cx) {
     // The pane's own run is already on its way: show that one.
     if (this.busy()) { this.error = null; this.now.again = true; cx.notify(); return; }
+    // The press was on its way when the pane dropped this run: nothing is left to try.
+    if (!this.error && this.state !== "stopped") return;
     const args = this.now?.args ?? [];
     if (this.spec.again) this.spec.again(cx, ...args);
     else this.start(cx, ...args);

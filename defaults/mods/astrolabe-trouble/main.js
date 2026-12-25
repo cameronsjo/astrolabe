@@ -75,7 +75,7 @@ export default class AstrolabeTrouble extends View {
     console.log(`astrolabe-trouble: crash in ${pane} forgotten`);
     const { [pane]: _, ...rest } = this.crashed;
     this.crashed = rest;
-    setShared(KEY, { crashed: this.crashed, offline: this.offline ?? [], at: Date.now() });
+    setShared(KEY, { crashed: this.crashed, offline: this.offline ?? [], since: this.since, at: Date.now() });
   }
 
   // Only a pane this copy saw crash, on this computer, once: the crash is forgotten before the
@@ -116,12 +116,12 @@ export default class AstrolabeTrouble extends View {
     const off = offline(machines());
     const offChanged = this.offline === null || off.join("\n") !== this.offline.join("\n");
     if (r.changed) this.crashed = r.crashed;
-    if (offChanged) this.offline = off;
+    if (offChanged) { this.offline = off; this.since = now; } // which outage the banner is about
     // Every look, not only on a change: the banner exists only on the astrolabe layout, which may
     // show after the machine went away, and a saved click may have left it shown.
     const node = find(layout(), BANNER);
     if (node && Boolean(node.hidden) === off.length > 0) run(off.length ? "layout.show" : "layout.hide", { id: BANNER });
-    if (r.changed || offChanged) setShared(KEY, { crashed: this.crashed, offline: this.offline, at: now });
+    if (r.changed || offChanged) setShared(KEY, { crashed: this.crashed, offline: this.offline, since: this.since, at: now });
   }
 
   // `hc machine ls` asks each core again; the layout follows when one answers, and the banner goes.
@@ -142,13 +142,13 @@ export default class AstrolabeTrouble extends View {
     const text = bannerText(shared(KEY)?.offline ?? []);
     if (!text) return div().size_full();
     // A failure is about the outage it was asked in, not a later one.
-    const { asks } = this, at = shared(KEY)?.at, failed = asks.state === "failed" && this.askedAt === at;
+    const { asks } = this, { since } = shared(KEY), failed = asks.state === "failed" && this.asked === since;
     return h_flex().size_full().px(16).pt(8).bg(t.background).child(
       h_flex().w_full().h(44).px(16).gap(12).items_center().rounded(RADIUS.card).border_1().border_dashed().border_color(t.blocked)
         .bg(t.hover).text_size(TEXT.body).text_color(t.blocked)
         .child(div().flex_none().font_semibold().child(text.title))
         .child(div().id("trouble-says").flex_1().min_w(0).truncate().when(Boolean(failed && asks.error.details), (el) => el.tooltip(asks.error.details)).child(failed ? asks.error.says : text.body))
-        .child(asks.button({ ...t, raised: t.background }, { press: (cx) => { this.askedAt = at; asks.start(cx); } }))
+        .child(asks.button({ ...t, raised: t.background }, { press: (cx) => { this.asked = since; asks.start(cx); } }))
         .child(plain(t, "trouble-details", "Machines", () => run("app.settings", { section: "machines" }), true)));
   }
 

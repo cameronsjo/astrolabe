@@ -19,7 +19,7 @@ const AGENTS = [{ tab_name: "A-3 stuck", status: "blocked", app: "claude-code", 
 // `answers`: what each program says, by its name; a function is called.
 const answers: Record<string, any> = {};
 const run = (ran: any[]) => {
-  const exec = async (cmd: string, args: string[]) => { ran.push([cmd, ...args]); return { code: 0, stdout: "", stderr: "", ...answers[cmd] }; };
+  const exec = async (cmd: string, args: string[]) => { ran.push([cmd, ...args]); if (answers[cmd]?.throws) throw new Error(answers[cmd].throws); return { code: 0, stdout: "", stderr: "", ...answers[cmd] }; };
   return { exec, execStoppable: (cmd: string, args: string[]) => Object.assign(exec(cmd, args), { cancel() {} }) };
 };
 
@@ -163,6 +163,22 @@ test("queue: one task, one worker, however the reads fall", async () => {
   p.clicks.get("queue-row-A-1-claude")({}, p.cx); await rest();
   p.view.refresh(p.cx); await rest(); p.draw();
   expect(p.words).not.toContain("Factory didn't take it.");
+  // No answer: Factory may have it, so no agent is offered until the tracker is read again.
+  answers["make-it"] = { throws: "make-it took longer than 30s" };
+  const late = p.clicks.get("queue-row-A-1-factory");
+  late({}, p.cx); await rest(); p.draw();
+  expect(p.words).toContain("Couldn't tell if Factory took it. Look there before you send it again.");
+  expect(p.ids).not.toContain("queue-row-A-1-claude");
+  const again = p.clicks.get("queue-factory-A-1-again");
+  p.view.refresh(p.cx); await rest(); p.draw();
+  expect(p.ids).toContain("queue-row-A-1-claude");
+  p.clicks.get("queue-row-A-1-claude")({}, p.cx); again({}, p.cx); await rest(); p.draw();
+  expect(count("make-it")).toBe(3);
+  expect(p.view.sends.of("A-1").state).toBe("ready");
+  answers["make-it"] = { throws: "cannot run make-it: not found" };
+  p.view.refresh(p.cx); await rest(); p.draw();
+  p.clicks.get("queue-row-A-1-factory")({}, p.cx); await rest(); p.draw();
+  expect(p.words).toContain("Factory didn't take it.");
   for (const k of Object.keys(answers)) delete answers[k];
 });
 
