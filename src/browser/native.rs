@@ -57,6 +57,8 @@ pub struct Browsers {
     /// FORK(browser): debounced persisted browser session state (`url`, `zoom`, `profile`).
     session_state: super::persist::SessionState,
     session_saver: super::persist::SessionSaver,
+    /// FORK(browser-tabs): titles saved per page since its address last changed (`persist::record`).
+    title_saves: std::collections::HashMap<String, u8>,
     /// FORK(browser): restored URLs waiting for `fork_after_sync` to mirror into the tab document.
     restored_urls: Vec<(String, String)>,
     /// FORK(browser): restored zoom levels waiting for engine view readiness.
@@ -72,7 +74,7 @@ pub struct Browsers {
 /// FORK(browser-profiles): a page a profile switch replaced.
 struct Switched {
     number: u64,
-    old: super::profiles::Shown,
+    old: super::pages::PageRef,
     /// The browser that took its place.
     new: String,
 }
@@ -228,6 +230,7 @@ impl Browsers {
             browser_dir,
             session_state,
             session_saver: super::persist::SessionSaver::default(),
+            title_saves: Default::default(),
             restored_urls: Vec::new(),
             pending_zoom: Default::default(),
             previous_epoch,
@@ -243,14 +246,16 @@ impl Browsers {
             return;
         }
         let profile = super::persist::profile_key(entry.agent_profile, entry.named.as_deref());
+        // A page still loading reports the old page's title: none until it's done.
+        let title = if entry.page.loading { String::new() } else { super::public_title_after(&entry.page.title, url, &entry.prev_url) };
         let candidate = super::persist::SavedBrowser {
             url: url.to_owned(),
             zoom,
             profile: profile.to_owned(),
+            title,
         };
         let Some(clean) = super::persist::sanitize_entry(&candidate) else { return };
-        if self.session_state.browsers.get(browser) != Some(&clean) {
-            self.session_state.browsers.insert(browser.to_owned(), clean);
+        if super::persist::record(&mut self.session_state, &mut self.title_saves, browser, clean) {
             self.session_saver.mark_dirty();
         }
     }
@@ -414,7 +419,8 @@ impl Browsers {
     pub fn prepare_open_for(&mut self, url: &str, agent_profile: bool, model: &Model, chrome: &Node) -> Result<(String, String), String> {
         let url = normalize_open_url(url, agent_profile)?;
         let blocks = registry::blocks(model, chrome);
-        Ok((self.registry.issue(blocks.iter().map(|b| b.browser.as_str())), url))
+        let handles = registry::handles(model);
+        Ok((self.registry.issue(blocks.iter().map(|b| b.browser.as_str()).chain(handles)), url))
     }
 
     /// Opens browsers for new blocks (and blocks restored from a saved
@@ -447,6 +453,9 @@ impl Browsers {
             {
                 let _ = tx.send(json!({ "error": "browser closed before markdown finished" }));
             }
+        }
+        for id in changes.close.iter().chain(&changes.forget) {
+            self.title_saves.remove(id);
             if self.session_state.browsers.remove(id).is_some() {
                 self.session_saver.mark_dirty();
             }
@@ -454,8 +463,8 @@ impl Browsers {
         if changes.open.is_empty() {
             if changed_epoch {
                 self.record_epoch();
-                self.flush_session_if_due(false);
             }
+            self.flush_session_if_due(false);
             return;
         }
         if let Err(e) = engine::start(cx) {
@@ -606,7 +615,7 @@ impl Browsers {
     /// FORK(browser-profiles): the page that replaces `browser`'s when it
     /// switches to `profile`: a new browser at the same address and zoom, since
     /// a page keeps the store it was made with. None: it is in that profile already.
-    pub fn prepare_switch(&mut self, browser: &str, profile: Option<String>, model: &Model, chrome: &Node) -> Result<Option<super::profiles::Shown>, String> {
+    pub fn prepare_switch(&mut self, browser: &str, profile: Option<String>, model: &Model, chrome: &Node) -> Result<Option<super::pages::PageRef>, String> {
         let e = self.registry.get(browser).filter(|e| !e.held).ok_or_else(|| format!("no open browser {browser:?}: see `herdr-app ls`"))?;
         if e.agent_profile {
             return Err("an agent's test browser keeps its own profile".to_owned());
@@ -618,20 +627,21 @@ impl Browsers {
             url: e.page.url.clone(),
             zoom: e.page.zoom,
             profile: super::persist::profile_key(false, profile.as_deref()).to_owned(),
+            title: String::new(),
         };
         let blocks = registry::blocks(model, chrome);
-        let new = self.registry.issue(blocks.iter().map(|b| b.browser.as_str()));
+        let new = self.registry.issue(blocks.iter().map(|b| b.browser.as_str()).chain(registry::handles(model)));
         let url = saved.url.clone();
         // As after a restart: the new page opens at the zoom saved for it.
         if let Some(clean) = super::persist::sanitize_entry(&saved) {
             self.session_state.browsers.insert(new.clone(), clean);
         }
-        Ok(Some(super::profiles::Shown { browser: new, url, profile }))
+        Ok(Some(super::pages::PageRef { browser: new, url, profile }))
     }
 
     /// FORK(browser-profiles): the block now shows `new`; `old` stays open for
     /// Undo. Returns the switch's number, for `end_undo`.
-    pub fn switched(&mut self, old: super::profiles::Shown, new: &str) -> u64 {
+    pub fn switched(&mut self, old: super::pages::PageRef, new: &str) -> u64 {
         self.registry.hold(&old.browser);
         engine::set_held(&old.browser, true);
         if self.session_state.browsers.remove(&old.browser).is_some() {
@@ -644,7 +654,7 @@ impl Browsers {
 
     /// FORK(browser-profiles): the page `browser` replaced, if it is still
     /// open, at the address it is on now. The caller's block shows it again.
-    pub fn undo_switch(&mut self, browser: &str) -> Option<super::profiles::Shown> {
+    pub fn undo_switch(&mut self, browser: &str) -> Option<super::pages::PageRef> {
         let i = self.switched.iter().position(|s| s.new == browser)?;
         let mut old = self.switched.remove(i).old;
         self.registry.release(&old.browser);
@@ -677,12 +687,18 @@ impl Browsers {
         self.registry.get(browser).map(|e| e.page.url.clone())
     }
 
+    /// FORK(browser-tabs): the saved title of a page that hasn't opened this
+    /// run, cut as an open page's is (`public_title_after`).
+    pub fn saved_title(&self, browser: &str) -> Option<String> {
+        self.session_state.browsers.get(browser).map(|b| b.title.clone()).filter(|t| !t.is_empty())
+    }
+
     pub fn list(&self, focused_pane: Option<&str>) -> Vec<Value> {
         self.registry
             .list()
             .iter()
             .filter(|e| !e.held)
-            .map(|e| e.json_with_visible(e.pane.is_some() && e.pane.as_deref() == focused_pane, view::is_visible(&e.browser)))
+            .map(|e| e.json_with_visible(e.shown && e.pane.is_some() && e.pane.as_deref() == focused_pane, view::is_visible(&e.browser)))
             .collect()
     }
 
@@ -867,7 +883,7 @@ impl Browsers {
     /// (an error, another block owns the page, an id that can't open).
     pub fn drawn_by_mod(&self, node: &str, browser: &str) -> bool {
         self.error.is_none()
-            && match self.registry.owned_by(node).filter(|e| e.browser == browser) {
+            && match self.registry.owned_by(node, browser) {
                 Some(_) => true,
                 None => self.registry.get(browser).is_none() && registry::herdr_id(browser),
             }
@@ -875,7 +891,7 @@ impl Browsers {
 
     /// Whether this block owns the open page, so its frame places the page.
     pub fn owns(&self, node: &str, browser: &str) -> bool {
-        self.registry.owned_by(node).is_some_and(|e| e.browser == browser)
+        self.registry.owned_by(node, browser).is_some()
     }
 
     /// What a browser block shows when the mod doesn't draw it
@@ -883,7 +899,7 @@ impl Browsers {
     /// `surface`. The page itself never shows here, and its address shows as
     /// scheme and host: `herdr-app shot` gives this to any control client.
     pub fn element(&self, node: &str, browser: &str, url: &str, look: Look) -> AnyElement {
-        let owner = self.registry.owned_by(node).filter(|e| e.browser == browser);
+        let owner = self.registry.owned_by(node, browser);
         let (title, note) = match (&self.error, owner) {
             (Some(e), _) => (None, format!("The browser can't start: {e}")),
             (None, Some(e)) => page_text(&e.page.url, &e.page.title, &e.prev_url, e.page.loading),

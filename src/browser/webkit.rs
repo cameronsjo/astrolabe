@@ -3203,7 +3203,7 @@ mod background_visibility_tests {
         assert!(r0 > 200.0 && g0 < 55.0, "expected red baseline, got ({r0:.1}, {g0:.1}, {b0:.1})");
 
         // Probe alphaValue candidates empirically while hidden.
-        for (idx, (alpha, hex, expect_green)) in [(0.01_f64, "#00ff00", true), (0.0_f64, "#0000ff", false), (1.0_f64, "#00ff00", true)]
+        for (idx, (alpha, hex, expect_green)) in [(super::super::offscreen::ALPHA, "#00ff00", true), (0.0_f64, "#0000ff", false), (1.0_f64, "#00ff00", true)]
             .into_iter()
             .enumerate()
         {
@@ -3231,9 +3231,9 @@ mod background_visibility_tests {
                 "parked page must remain screenshot-able"
             );
 
-            if alpha == 0.01 {
-                assert_eq!(vis.as_str(), Some("visible"), "alpha=0.01 must report document.visibilityState === 'visible'");
-                assert!(g > 200.0 && r < 55.0, "alpha=0.01 must render fresh green frame, got ({r:.1}, {g:.1}, {b:.1})");
+            if alpha == super::super::offscreen::ALPHA {
+                assert_eq!(vis.as_str(), Some("visible"), "the default alpha must report document.visibilityState === 'visible'");
+                assert!(g > 200.0 && r < 55.0, "the default alpha must render fresh green frame, got ({r:.1}, {g:.1}, {b:.1})");
             } else if expect_green {
                 assert_eq!(vis.as_str(), Some("visible"), "alpha={alpha} must report visible");
                 assert!(g > 200.0 && r < 55.0, "alpha={alpha} must render fresh green frame, got ({r:.1}, {g:.1}, {b:.1})");
@@ -3252,7 +3252,7 @@ mod background_visibility_tests {
         }
 
         // Restore default alpha.
-        view::set_host_alpha_for_test(0.01);
+        view::set_host_alpha_for_test(super::super::offscreen::ALPHA);
 
         // Verify ancestor hide (how GPUI hides a tab) also parks the page.
         wrapper.setHidden(true);
