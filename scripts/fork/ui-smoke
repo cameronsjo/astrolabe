@@ -65,7 +65,7 @@ finish() {
 "$sandbox" down >/dev/null 2>&1 || true
 # Only this script's own outputs go: out-dir may be any folder the caller names.
 mkdir -p "$out"
-rm -f "$out"/[0-9]*-*.png "$out"/{steps.tsv,app.log,weston.log,ls.json,status.json}
+rm -f "$out"/[0-9][0-9]-*.png "$out"/[0-9][0-9][0-9]-*.png "$out"/{steps.tsv,app.log,weston.log,ls.json,status.json}
 trap finish EXIT
 mkdir -p "$root/bin" "$root/home/astrolabe" "$user/.local/state/astrolabe"
 for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
