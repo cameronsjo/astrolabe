@@ -767,7 +767,8 @@ Smaller ones:
 - **Session cookies come back after a restart (WebKit).** WebKit writes only
   cookies with an expiry date to disk; the app saves the others itself and
   restores them at launch (`src/browser/webkit_cookies.rs`). A sign-in made in
-  the last second before a quit can still be lost. "Sign me out when I close the
+  the last second before a quit can still be lost, and a sign-out in that
+  second undone. The saved file is in Time Machine like WebKit's own. "Sign me out when I close the
   browser" cookies come back too, as in other browsers that restore tabs;
   `"browser": { "keep_sign_ins": false }` in `settings.json` turns it off.
 - **WebKit WebExtensions and password manager autofill + passkeys (macOS 15.4+,

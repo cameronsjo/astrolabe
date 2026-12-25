@@ -7,8 +7,9 @@
 //! 2. An observer on the store's cookies then asks for a save. Saves are at
 //!    most one per `SAVE_EVERY`, and a thread writes the file.
 //!
-//! Nothing is saved before the restore is over, so a restore that never
-//! finishes leaves the saved file as it was.
+//! Nothing is saved before the restore is over. A restore that is too late, or
+//! a file that can't be read, means no saving in this run: the file stays as it
+//! was for the next one.
 //!
 //! Everything but the writer runs on the main thread. WebKit can call back from
 //! inside a call into it, so no `COOKIES` borrow is held across one.
@@ -18,13 +19,14 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send};
 use objc2_foundation::{
     NSArray, NSBundle, NSDictionary, NSHTTPCookie, NSHTTPCookieDiscard, NSHTTPCookieDomain, NSHTTPCookieName, NSHTTPCookiePath,
     NSHTTPCookieSameSitePolicy, NSHTTPCookieSecure, NSHTTPCookieValue, NSString,
@@ -51,6 +53,8 @@ struct Store {
     /// WebKit does not retain its observers. Set once the restore is over.
     observer: Option<Retained<CookieObserver>>,
     record: Record,
+    /// Saved cookies WebKit did not take back.
+    held: Vec<SavedCookie>,
     save_asked: bool,
 }
 
@@ -63,8 +67,16 @@ struct Cookies {
 }
 
 struct Writer {
-    tx: mpsc::Sender<(PathBuf, Record)>,
+    tx: mpsc::Sender<Job>,
     done: mpsc::Receiver<()>,
+    /// A save failed: the next one is written even if nothing changed.
+    failed: Arc<AtomicBool>,
+}
+
+enum Job {
+    Save(PathBuf, Record),
+    /// Delete this folder (`browser.keep_sign_ins` is off).
+    Forget(PathBuf),
 }
 
 thread_local! {
@@ -79,7 +91,13 @@ fn now() -> u64 {
 /// saved session cookies back: at once when it has them already, when it is in
 /// memory only, or when `browser.keep_sign_ins` is off.
 pub fn when_ready(mtm: MainThreadMarker, store: &WKWebsiteDataStore, load: impl FnOnce() + 'static) {
-    let Some((key, path)) = saved_file(store) else { return load() };
+    let Some(folder) = folder() else { return load() };
+    if !super::prefs::get().keep_sign_ins {
+        // Every store's file, also one whose store is not used any more.
+        forget_all(folder);
+        return load();
+    }
+    let Some(key) = store_key(store) else { return load() };
     let load: Load = Box::new(load);
     // The store is known: wait with the others, or go on.
     let load = COOKIES.with_borrow_mut(|c| match c.stores.get_mut(&key) {
@@ -94,22 +112,26 @@ pub fn when_ready(mtm: MainThreadMarker, store: &WKWebsiteDataStore, load: impl 
     if known {
         return load();
     }
-    if !super::prefs::get().keep_sign_ins {
-        if let Err(e) = session_cookies::forget(&path) {
-            tracing::warn!("browser: could not delete the saved sign-ins of store {key}: {e}");
+    let path = session_cookies::file(&folder, &key);
+    let record = match session_cookies::load(&path) {
+        Ok(record) => record,
+        // Damaged: there is nothing in it to keep.
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            tracing::warn!("browser: the saved sign-ins of store {key} are damaged, starting without them");
+            Record::default()
         }
-        return load();
-    }
-    let record = session_cookies::load(&path).unwrap_or_else(|e| {
-        tracing::warn!("browser: could not read the saved sign-ins of store {key}, starting without them: {e}");
-        Record::default()
-    });
+        // The next page tries again.
+        Err(e) => {
+            tracing::warn!("browser: could not read the saved sign-ins of store {key}: {e}");
+            return load();
+        }
+    };
     // SAFETY: a main-thread read of a live store.
     let cookies = unsafe { store.httpCookieStore() };
     COOKIES.with_borrow_mut(|c| {
         c.stores.insert(
             key.clone(),
-            Store { path, cookies: cookies.clone(), waiting: Some(vec![load]), observer: None, record: record.clone(), save_asked: false },
+            Store { path, cookies: cookies.clone(), waiting: Some(vec![load]), observer: None, record: record.clone(), held: Vec::new(), save_asked: false },
         )
     });
     let late = key.clone();
@@ -120,12 +142,16 @@ pub fn when_ready(mtm: MainThreadMarker, store: &WKWebsiteDataStore, load: impl 
         }
     });
     if record.cookies.is_empty() {
-        return restored(mtm, &key, 0);
+        return restored(mtm, &key);
     }
     // What WebKit read from its own disk copy wins over a saved cookie.
     let to = cookies.clone();
     let done = RcBlock::new(move |live: NonNull<NSArray<NSHTTPCookie>>| {
         guard::quiet("cookies read before the restore", || {
+            // Pages went on without waiting: a saved cookie could now replace a newer one.
+            if !waiting(&key) {
+                return;
+            }
             // SAFETY: WebKit hands a valid array for the length of this call.
             let filled: Vec<SavedCookie> = unsafe { live.as_ref() }.iter().map(|c| read(&c)).collect();
             restore(mtm, &key, &to, record.to_restore(now(), &filled));
@@ -135,39 +161,41 @@ pub fn when_ready(mtm: MainThreadMarker, store: &WKWebsiteDataStore, load: impl 
     unsafe { cookies.getAllCookies(&done) };
 }
 
-/// The store's key and file. None: it is in memory only, or the app has no
-/// bundle id (a bare binary), so there is no folder of its own.
-fn saved_file(store: &WKWebsiteDataStore) -> Option<(String, PathBuf)> {
+/// Where saved files go. None: the app has no bundle id (a bare binary), so
+/// there is no folder of its own.
+fn folder() -> Option<PathBuf> {
+    let bundle_id = NSBundle::mainBundle().bundleIdentifier()?.to_string();
+    Some(session_cookies::folder(&crate::fork::astrolabe::account_home().ok()?, &bundle_id))
+}
+
+/// The store's key. None: it is in memory only.
+fn store_key(store: &WKWebsiteDataStore) -> Option<String> {
     // SAFETY: main-thread reads of a live store. An identifier exists only on a
     // store made with one, which needs the macOS 14 that has the getter.
     let (persistent, key) = unsafe {
         let named: bool = msg_send![store, respondsToSelector: objc2::sel!(identifier)];
         (store.isPersistent(), named.then(|| store.identifier()).flatten())
     };
-    if !persistent {
-        return None;
-    }
-    let key = key.map_or_else(|| "default".to_owned(), |id| id.UUIDString().to_string().to_lowercase());
-    let bundle_id = NSBundle::mainBundle().bundleIdentifier()?.to_string();
-    let home = crate::fork::astrolabe::account_home().ok()?;
-    let path = session_cookies::file(&home, &bundle_id, &key);
-    Some((key, path))
+    persistent.then(|| key.map_or_else(|| "default".to_owned(), |id| id.UUIDString().to_string().to_lowercase()))
 }
 
-/// Sets each cookie, then ends the restore when WebKit has stored the last one.
+/// Sets each cookie, then checks what the store has when WebKit is done with the
+/// last one: `setCookie` does not say when it refuses a cookie.
 fn restore(mtm: MainThreadMarker, key: &str, to: &WKHTTPCookieStore, saved: Vec<SavedCookie>) {
     let cookies: Vec<_> = saved.iter().filter_map(build).collect();
     if cookies.is_empty() {
-        return restored(mtm, key, 0);
+        hold(key, saved);
+        return restored(mtm, key);
     }
-    let (count, left) = (cookies.len(), Rc::new(Cell::new(cookies.len())));
+    let left = Rc::new(Cell::new(cookies.len()));
+    let saved = Rc::new(saved);
     for cookie in cookies {
-        let (key, left) = (key.to_owned(), left.clone());
+        let (key, left, saved, store) = (key.to_owned(), left.clone(), saved.clone(), to.retain());
         let done = RcBlock::new(move || {
             guard::quiet("cookie restored", || {
                 left.set(left.get() - 1);
                 if left.get() == 0 {
-                    restored(mtm, &key, count);
+                    check(mtm, &key, &store, saved.clone());
                 }
             });
         });
@@ -176,12 +204,44 @@ fn restore(mtm: MainThreadMarker, key: &str, to: &WKHTTPCookieStore, saved: Vec<
     }
 }
 
+/// Holds on to the saved cookies the store does not have, then ends the restore.
+fn check(mtm: MainThreadMarker, key: &str, store: &WKHTTPCookieStore, saved: Rc<Vec<SavedCookie>>) {
+    let key = key.to_owned();
+    let done = RcBlock::new(move |live: NonNull<NSArray<NSHTTPCookie>>| {
+        guard::quiet("cookies read after the restore", || {
+            // SAFETY: WebKit hands a valid array for the length of this call.
+            let live: Vec<SavedCookie> = unsafe { live.as_ref() }.iter().map(|c| read(&c)).collect();
+            let missing: Vec<SavedCookie> = saved.iter().filter(|s| !live.iter().any(|c| c.slot() == s.slot())).cloned().collect();
+            tracing::info!("browser: put {} of {} session cookie(s) back in store {key}", saved.len() - missing.len(), saved.len());
+            // Once pages stopped waiting, a site may have removed one itself.
+            if waiting(&key) {
+                hold(&key, missing);
+            }
+            restored(mtm, &key);
+        });
+    });
+    // SAFETY: a main-thread call on a live store; WebKit copies the block.
+    unsafe { store.getAllCookies(&done) };
+}
+
+fn hold(key: &str, cookies: Vec<SavedCookie>) {
+    COOKIES.with_borrow_mut(|c| {
+        if let Some(s) = c.stores.get_mut(key) {
+            s.held = cookies;
+        }
+    });
+}
+
+/// Whether page loads still wait on `key`'s restore.
+fn waiting(key: &str) -> bool {
+    COOKIES.with_borrow(|c| c.stores.get(key).is_some_and(|s| s.waiting.is_some()))
+}
+
 /// The restore is over: pages load, and changes are saved from here on.
-fn restored(mtm: MainThreadMarker, key: &str, count: usize) {
+fn restored(mtm: MainThreadMarker, key: &str) {
     let cookies = COOKIES.with_borrow(|c| c.stores.get(key).filter(|s| s.observer.is_none()).map(|s| s.cookies.clone()));
     // None: the app is quitting.
     let Some(cookies) = cookies else { return };
-    tracing::info!("browser: put {count} session cookie(s) back in store {key}");
     let observer = CookieObserver::new(mtm, key);
     // SAFETY: a main-thread call; `shutdown` removes the observer before it is released.
     unsafe { cookies.addObserver(ProtocolObject::from_ref(&*observer)) };
@@ -234,29 +294,56 @@ fn save(key: &str, live: Vec<SavedCookie>) {
             return;
         }
         let Some(s) = c.stores.get_mut(key) else { return };
-        let next = s.record.next(live, now());
-        if next == s.record {
+        let writer = c.writer.get_or_insert_with(Writer::start);
+        // Turned off while the app runs. Turned on again, all of it is saved anew.
+        if !super::prefs::get().keep_sign_ins {
+            s.held.clear();
+            if std::mem::take(&mut s.record) != Record::default()
+                && let Some(folder) = s.path.parent()
+            {
+                let _ = writer.tx.send(Job::Forget(folder.to_owned()));
+            }
+            return;
+        }
+        let next = s.record.next(live, &s.held, now());
+        if next == s.record && !writer.failed.swap(false, Ordering::Relaxed) {
             return;
         }
         s.record = next.clone();
-        let _ = c.writer.get_or_insert_with(Writer::start).tx.send((s.path.clone(), next));
+        let _ = writer.tx.send(Job::Save(s.path.clone(), next));
+    });
+}
+
+/// Deletes every saved file, after any save already on its way.
+fn forget_all(folder: PathBuf) {
+    COOKIES.with_borrow_mut(|c| {
+        if !c.down && folder.exists() {
+            let _ = c.writer.get_or_insert_with(Writer::start).tx.send(Job::Forget(folder));
+        }
     });
 }
 
 impl Writer {
     /// One thread, so saves reach the disk in order. It ends with its sender.
     fn start() -> Self {
-        let (tx, rx) = mpsc::channel::<(PathBuf, Record)>();
+        let (tx, rx) = mpsc::channel::<Job>();
         let (ended, done) = mpsc::channel();
+        let failed = Arc::new(AtomicBool::new(false));
+        let failure = failed.clone();
         std::thread::spawn(move || {
-            for (path, record) in rx {
-                if let Err(e) = super::persist::write_private_json(&path, &record) {
-                    tracing::warn!("browser: could not save sign-ins: {e}");
+            for job in rx {
+                let result = match job {
+                    Job::Save(path, record) => super::persist::write_private_json(&path, &record).map_err(|e| ("save", e)),
+                    Job::Forget(folder) => session_cookies::forget_all(&folder).map_err(|e| ("delete saved", e)),
+                };
+                if let Err((what, e)) = result {
+                    failure.store(true, Ordering::Relaxed);
+                    tracing::warn!("browser: could not {what} sign-ins: {e}");
                 }
             }
             let _ = ended.send(());
         });
-        Writer { tx, done }
+        Writer { tx, done, failed }
     }
 }
 
@@ -272,7 +359,7 @@ pub fn shutdown() {
             unsafe { s.cookies.removeObserver(ProtocolObject::from_ref(&**observer)) };
         }
     }
-    if let Some(Writer { tx, done }) = writer {
+    if let Some(Writer { tx, done, .. }) = writer {
         drop(tx);
         if done.recv_timeout(QUIT_LIMIT).is_err() {
             tracing::warn!("browser: quitting before the last sign-in save finished");
@@ -299,7 +386,9 @@ fn read(c: &NSHTTPCookie) -> SavedCookie {
 
 /// Whether the cookie belongs to one embedding site only (`Partitioned`).
 /// Foundation can't set that back, and without it the cookie would reach more
-/// pages than its site allowed, so it is not saved.
+/// pages than its site allowed, so it is not saved. Some WebKit releases hide
+/// the property on macOS (the 7623 and 7624 branches do); there only
+/// `Record::next`'s check for two cookies in one slot is left.
 fn partitioned(c: &NSHTTPCookie) -> bool {
     c.properties().is_some_and(|p| p.objectForKey(&NSString::from_str("StoragePartition")).is_some())
 }

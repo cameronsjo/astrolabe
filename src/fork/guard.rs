@@ -115,7 +115,7 @@ mod tests {
                 assert!(first.starts_with("guard::"), "{file}: a block handed to native code doesn't start with a guard (src/fork/guard.rs): {line}");
             }
         }
-        assert!(seen >= 16, "found only {seen} blocks; did the files move?");
+        assert!(seen >= 17, "found only {seen} blocks; did the files move?");
     }
 
     /// A native view left in a thread-local at exit aborts the app, so both

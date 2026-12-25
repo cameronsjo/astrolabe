@@ -79,7 +79,11 @@ pub fn parse(text: &str) -> BrowserPrefs {
     let Some(section) = val.get("browser") else {
         return BrowserPrefs::default();
     };
-    serde_json::from_value(section.clone()).unwrap_or_default()
+    // A mistake in another field must not turn saving sign-ins back on.
+    serde_json::from_value(section.clone()).unwrap_or_else(|_| BrowserPrefs {
+        keep_sign_ins: section.get("keep_sign_ins").and_then(serde_json::Value::as_bool).unwrap_or(true),
+        ..BrowserPrefs::default()
+    })
 }
 
 const STAT_TTL: Duration = Duration::from_millis(250);
@@ -142,6 +146,7 @@ mod tests {
         assert!(p.persistent_agent_profile);
         assert!(p.keep_sign_ins);
         assert!(!parse(r#"{ "browser": { "keep_sign_ins": false } }"#).keep_sign_ins);
+        assert!(!parse(r#"{ "browser": { "keep_sign_ins": false, "agent_strip": "yes" } }"#).keep_sign_ins);
         assert!(p.block_trackers);
         assert!(p.extensions.is_empty());
         assert_eq!(p.clips_folder, None);

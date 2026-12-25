@@ -13,7 +13,7 @@
 //! 0600. That is the protection WebKit's own cookie file has. `<store>` is
 //! `default` or the store's identifier; an in-memory store saves nothing.
 //! `browser.keep_sign_ins: false` in `settings.json` turns this off and deletes
-//! each store's file when the store is next used.
+//! every store's file the next time a page opens or a cookie changes.
 //!
 //! This half is plain Rust, tested on every platform; `webkit_cookies.rs` talks
 //! to WebKit.
@@ -26,13 +26,16 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// How long a saved cookie is brought back, counted from when its value was
-/// first seen. 400 days is the longest life browsers give any cookie.
+/// How long a saved cookie is brought back, counted from when it was first
+/// seen. A new value does not restart the count. 400 days is the longest life browsers give any cookie.
 pub const KEEP_SECS: u64 = 400 * 24 * 60 * 60;
 
-/// The most cookies saved per store. Past it, the longest-held are kept, so a
-/// page that sets many new ones can't push out a sign-in.
+/// The most cookies saved per store. Past it, the longest-held are kept: a page
+/// that sets many new ones can't push out a sign-in saved before it.
 pub const MAX_COOKIES: usize = 3000;
+
+/// The most cookies saved per domain, so one site can't fill a store's file.
+pub const MAX_PER_DOMAIN: usize = 180;
 
 /// One session cookie. No `Debug`: its value must never reach a log.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,7 +52,7 @@ pub struct SavedCookie {
     /// WebKit's own `SameSite` text, when the site set one.
     #[serde(default)]
     pub same_site: Option<String>,
-    /// When this value was first seen, in seconds since the UNIX epoch.
+    /// When this cookie, with any value, was first seen, in seconds since the UNIX epoch.
     #[serde(default)]
     pub seen: u64,
 }
@@ -69,20 +72,33 @@ pub struct Record {
 }
 
 impl Record {
-    /// The record for the store's session cookies as they are `now`. A cookie
-    /// whose value did not change keeps the time it was first seen.
-    pub fn next(&self, live: Vec<SavedCookie>, now: u64) -> Record {
-        let before: HashMap<_, _> = self.cookies.iter().map(|c| (c.slot(), c)).collect();
+    /// The record for the store's session cookies as they are `now`. `held` are
+    /// saved cookies WebKit did not take back at launch: they stay saved until
+    /// the site sets them again.
+    ///
+    /// Two cookies in one slot can only be one site's cookie kept apart per
+    /// embedding site, on a WebKit that hides which is whose. Neither is saved:
+    /// brought back, one would reach pages its site kept it from.
+    pub fn next(&self, live: Vec<SavedCookie>, held: &[SavedCookie], now: u64) -> Record {
+        let before: HashMap<_, _> = self.cookies.iter().map(|c| (c.slot(), c.seen)).collect();
+        let mut in_slot: HashMap<_, usize> = HashMap::new();
+        for c in &live {
+            *in_slot.entry(c.slot()).or_default() += 1;
+        }
         let mut cookies: Vec<SavedCookie> = live
-            .into_iter()
-            .map(|mut c| {
-                c.seen = before.get(&c.slot()).filter(|old| old.value == c.value).map_or(now, |old| old.seen);
-                c
-            })
+            .iter()
+            .filter(|c| in_slot[&c.slot()] == 1)
+            .chain(held.iter().filter(|c| !in_slot.contains_key(&c.slot())))
+            .map(|c| SavedCookie { seen: before.get(&c.slot()).copied().unwrap_or(now), ..c.clone() })
             .collect();
-        cookies.retain(|c| fresh(c, now));
         // A fixed order, so an unchanged store gives an equal record.
         cookies.sort_by(|a, b| (a.seen, a.slot()).cmp(&(b.seen, b.slot())));
+        let mut per_domain: HashMap<String, usize> = HashMap::new();
+        cookies.retain(|c| {
+            let n = per_domain.entry(c.domain.clone()).or_default();
+            *n += 1;
+            *n <= MAX_PER_DOMAIN
+        });
         cookies.truncate(MAX_COOKIES);
         Record { cookies }
     }
@@ -100,12 +116,18 @@ fn fresh(c: &SavedCookie, now: u64) -> bool {
     now.saturating_sub(c.seen) < KEEP_SECS
 }
 
-/// The saved file of the store called `store` (`default` or its identifier).
-pub fn file(home: &Path, bundle_id: &str, store: &str) -> PathBuf {
-    home.join("Library/WebKit").join(bundle_id).join("AstrolabeSessionCookies").join(format!("{store}.json"))
+/// The folder that holds every store's saved file, and nothing else.
+pub fn folder(home: &Path, bundle_id: &str) -> PathBuf {
+    home.join("Library/WebKit").join(bundle_id).join("AstrolabeSessionCookies")
 }
 
-/// Reads a saved record. A missing file is an empty one.
+/// The saved file of the store called `store` (`default` or its identifier).
+pub fn file(folder: &Path, store: &str) -> PathBuf {
+    folder.join(format!("{store}.json"))
+}
+
+/// Reads a saved record. A missing file is an empty one; a damaged one is an
+/// `InvalidData` error.
 pub fn load(path: &Path) -> io::Result<Record> {
     match std::fs::read(path) {
         // The parse error is dropped: its text can quote a cookie's value.
@@ -115,9 +137,9 @@ pub fn load(path: &Path) -> io::Result<Record> {
     }
 }
 
-/// Deletes a saved record; a missing file is fine.
-pub fn forget(path: &Path) -> io::Result<()> {
-    match std::fs::remove_file(path) {
+/// Deletes every store's saved file; a missing folder is fine.
+pub fn forget_all(folder: &Path) -> io::Result<()> {
+    match std::fs::remove_dir_all(folder) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
@@ -141,34 +163,53 @@ mod tests {
     }
 
     #[test]
-    fn an_unchanged_cookie_keeps_its_first_seen_time_and_a_new_value_restarts_it() {
-        let first = Record::default().next(vec![cookie("a", "1"), cookie("b", "1")], 100);
-        let second = first.next(vec![cookie("b", "2"), cookie("a", "1")], 200);
-        let seen: Vec<_> = second.cookies.iter().map(|c| (c.name.as_str(), c.seen)).collect();
-        assert_eq!(seen, [("a", 100), ("b", 200)]);
+    fn a_cookie_keeps_its_first_seen_time_and_its_newest_value() {
+        let first = Record::default().next(vec![cookie("a", "1"), cookie("b", "1")], &[], 100);
+        let second = first.next(vec![cookie("c", "1"), cookie("b", "2"), cookie("a", "1")], &[], 200);
+        let seen: Vec<_> = second.cookies.iter().map(|c| (c.name.as_str(), c.value.as_str(), c.seen)).collect();
+        assert_eq!(seen, [("a", "1", 100), ("b", "2", 100), ("c", "1", 200)]);
         // The same cookies in another order are the same record: nothing to write.
-        assert!(second.next(vec![cookie("a", "1"), cookie("b", "2")], 300) == second);
+        assert!(second.next(vec![cookie("a", "1"), cookie("c", "1"), cookie("b", "2")], &[], 300) == second);
     }
 
     #[test]
     fn a_cookie_the_site_removed_is_not_kept() {
-        let record = Record::default().next(vec![cookie("sid", "1")], 100);
-        assert!(record.next(Vec::new(), 200).cookies.is_empty());
+        let record = Record::default().next(vec![cookie("sid", "1")], &[], 100);
+        assert!(record.next(Vec::new(), &[], 200).cookies.is_empty());
     }
 
     #[test]
-    fn an_old_cookie_is_neither_kept_nor_restored() {
-        let record = Record::default().next(vec![cookie("sid", "1")], 100);
+    fn a_cookie_webkit_did_not_take_back_stays_saved_until_the_site_sets_it() {
+        let record = Record::default().next(vec![cookie("a", "1"), cookie("b", "1")], &[], 100);
+        let held = [cookie("a", "1")];
+        let next = record.next(vec![cookie("b", "1")], &held, 200);
+        assert!(next == record);
+        let next = record.next(vec![cookie("a", "2")], &held, 200);
+        assert_eq!(next.cookies.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(), ["2"]);
+    }
+
+    #[test]
+    fn two_cookies_in_one_slot_are_not_saved() {
+        let live = vec![cookie("sid", "in-a"), cookie("sid", "in-b"), cookie("other", "1")];
+        let record = Record::default().next(live, &[cookie("sid", "old")], 100);
+        assert_eq!(record.cookies.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["other"]);
+    }
+
+    #[test]
+    fn an_old_cookie_is_not_restored_even_with_a_new_value() {
+        let record = Record::default().next(vec![cookie("sid", "1")], &[], 100);
         assert_eq!(record.to_restore(100 + KEEP_SECS - 1, &[]).len(), 1);
         assert!(record.to_restore(100 + KEEP_SECS, &[]).is_empty());
-        assert!(record.next(vec![cookie("sid", "1")], 100 + KEEP_SECS).cookies.is_empty());
+        // An app that runs past the limit does not start the count again.
+        let later = record.next(vec![cookie("sid", "2")], &[], 100 + KEEP_SECS).next(vec![cookie("sid", "2")], &[], 101 + KEEP_SECS);
+        assert!(later.to_restore(102 + KEEP_SECS, &[]).is_empty());
         // A clock set back does not throw sign-ins away.
         assert_eq!(record.to_restore(1, &[]).len(), 1);
     }
 
     #[test]
     fn a_cookie_the_store_already_has_is_left_alone() {
-        let record = Record::default().next(vec![cookie("a", "old"), cookie("b", "1")], 100);
+        let record = Record::default().next(vec![cookie("a", "old"), cookie("b", "1")], &[], 100);
         let back = record.to_restore(200, &[cookie("a", "new")]);
         assert_eq!(back.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["b"]);
         // Another path is another cookie.
@@ -178,22 +219,27 @@ mod tests {
 
     #[test]
     fn a_flood_of_new_cookies_keeps_the_longest_held() {
-        let record = Record::default().next(vec![cookie("sid", "1")], 100);
-        let mut live: Vec<_> = (0..MAX_COOKIES + 10).map(|i| cookie(&format!("n{i}"), "x")).collect();
-        live.push(cookie("sid", "1"));
-        let next = record.next(live, 200);
+        let record = Record::default().next(vec![cookie("sid", "1")], &[], 100);
+        // Many sites. The sign-in's value changes too, as some sites do on every visit.
+        let mut live: Vec<_> = (0..MAX_COOKIES + 10).map(|i| SavedCookie { domain: format!("n{i}.test"), ..cookie("n", "x") }).collect();
+        live.push(cookie("sid", "2"));
+        let next = record.next(live, &[], 200);
         assert_eq!(next.cookies.len(), MAX_COOKIES);
-        assert_eq!(next.cookies[0].name, "sid");
+        assert_eq!((next.cookies[0].name.as_str(), next.cookies[0].value.as_str()), ("sid", "2"));
+        // One site.
+        let live = (0..MAX_COOKIES).map(|i| cookie(&format!("n{i}"), "x")).collect();
+        assert_eq!(Record::default().next(live, &[], 200).cookies.len(), MAX_PER_DOMAIN);
     }
 
     #[test]
     fn a_record_round_trips_through_its_private_file() {
         let home = std::env::temp_dir().join(format!("astrolabe-cookies-{}", std::process::id()));
-        let path = file(&home, "com.example.app", "default");
+        let folder = folder(&home, "com.example.app");
+        let path = file(&folder, "default");
         assert!(path.ends_with("Library/WebKit/com.example.app/AstrolabeSessionCookies/default.json"));
         assert!(load(&path).unwrap().cookies.is_empty());
 
-        let record = Record::default().next(vec![cookie("sid", "s3cret-value")], 100);
+        let record = Record::default().next(vec![cookie("sid", "s3cret-value")], &[], 100);
         crate::browser::persist::write_private_json(&path, &record).unwrap();
         assert!(load(&path).unwrap() == record);
         #[cfg(unix)]
@@ -204,12 +250,14 @@ mod tests {
 
         // A damaged file is an error that quotes nothing from it.
         std::fs::write(&path, br#"{"cookies":["s3cret-value"]}"#).unwrap();
-        let error = load(&path).err().unwrap().to_string();
+        let error = load(&path).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let error = error.to_string();
         assert!(!error.contains("s3cret"), "{error}");
 
-        forget(&path).unwrap();
-        forget(&path).unwrap();
-        assert!(!path.exists());
+        forget_all(&folder).unwrap();
+        forget_all(&folder).unwrap();
+        assert!(!folder.exists());
         let _ = std::fs::remove_dir_all(&home);
     }
 }
