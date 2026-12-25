@@ -179,4 +179,8 @@ jobs:
           path: ${{ runner.temp }}/ui-smoke
           if-no-files-found: ignore
           retention-days: 14
-
+      - name: Print the shots
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/ui-smoke"; cat steps.tsv; tail -20 app.log || true
+          for f in *.png; do convert "$f" -quality 82 "${f%.png}.jpg"; echo "SHOT ${f%.png}.jpg $(base64 -w0 "${f%.png}.jpg")"; done

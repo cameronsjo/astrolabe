@@ -452,6 +452,7 @@ export default class Studio extends View {
     const { from = null, at = null, change = null } = this.menu ?? {};
     if (change) {
       this.menu = null;
+      if (!this.node(change)) { cx.notify(); return; } // it went while the picker was open
       this.edit(setKind(this.board, change, part, this.extra), cx);
       this.sel = null; this.name = null; // its name may be another one now
       this.pick(change);
