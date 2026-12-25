@@ -153,15 +153,18 @@ export default class Studio extends View {
 
   // The hints this board can take as it is now: one whose part went is left out.
   fresh() {
-    const read = this.hintText && this.board ? readHints(this.hintText, this.board) : [], on = (id) => Boolean(this.node(id));
+    const read = this.hintText !== null && this.board ? readHints(this.hintText, this.board) : [], on = (id) => Boolean(this.node(id));
     // While half a file is there, those already shown stay, but for one whose parts went.
-    const all = read ?? (this.board ? this.hints.filter((h) => (h.wire ? [h.wire.from, h.wire.to] : h.between ?? []).every(on)) : []);
+    const all = read ?? (this.board ? this.hints.filter((h) => (h.wire ? [h.wire.from, h.wire.to] : h.between ?? []).every(on) && !(h.wire && this.board.links.some((l) => l.from === h.wire.from && l.to === h.wire.to))) : []);
     const next = all.filter((h) => !this.isAnswered(h.key));
     if (next.length !== this.hints.length || next.some((h, i) => h.key !== this.hints[i].key || h.at?.x !== this.hints[i].at?.x || h.at?.y !== this.hints[i].at?.y)) this.hints = next;
     if (this.sel?.startsWith("hint:") && !this.hint(this.sel)) this.sel = null;
   }
   // Whether it was answered. One that was kept, undone, and then suggested again waits again.
-  isAnswered(key) { const id = this.answered.get(key); return this.answered.has(key) && (id === null || !this.swept.has(key) || Boolean(this.node(id) ?? this.link(id))); }
+  isAnswered(key, answered = this.answered, board = this.board) {
+    const id = answered.get(key), has = (list) => Boolean(list?.some((x) => x.id === id));
+    return answered.has(key) && (id === null || !this.swept.has(key) || has(board?.nodes) || has(board?.links));
+  }
   hint(id) { return this.hints.find((h) => hintId(h.id) === id) ?? null; }
 
   // Keeps a suggestion as one edit to undo, or drops it. Either way it leaves the file.
@@ -193,7 +196,7 @@ export default class Studio extends View {
       await open.saving;
       for (let tries = 0; tries < 3; tries++) {
         if (open.unsaved) return;
-        const was = await readTextFile(path).catch(() => null), next = was && withoutHints(was, new Set([...answered.keys()].filter((key) => this.isAnswered(key))));
+        const was = await readTextFile(path).catch(() => null), next = was && withoutHints(was, new Set([...answered.keys()].filter((key) => this.isAnswered(key, answered, open.board))));
         if (!next) return; // nothing of it there, or half written
         this.stuck = was;
         try { await writeTextFile(path, next, was); this.stuck = null; for (const key of answered.keys()) this.swept.add(key); if (this.open === open) { this.hintText = next; this.fresh(); cx.notify(); } return; } catch { /* changed under it: again */ }
@@ -242,7 +245,7 @@ export default class Studio extends View {
     if (!(await this.leave(cx))) return false;
     this.sel = null; this.name = null; this.hovered = null; // a name still being typed is the old board's
     this.menu = null; this.view = null; this.gesture = null;
-    this.hintText = null; this.hints = []; this.said = null; this.known = null; this.answered = new Map();
+    this.hintText = null; this.hints = []; this.said = null; this.known = null; this.answered = new Map(); this.swept = new Set();
     const open = new OpenBoard(io, this.folder, file, () => { if (this.open === open) { this.settle(); if (!open.unsaved && !open.saving) this.sweep(cx); } cx.notify(); });
     this.open = open;
     localStorage.setItem(LAST, file);

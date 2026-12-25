@@ -622,7 +622,7 @@ test("pane: a suggestion far away, or half a file, leaves the view alone", async
   expect(p.view.now()).toEqual(was);
   p.d.files[path] = JSON.stringify(HINTS); await p.view.readHints(p.cx);
   p.view.view = { x: -3000, y: -3000, s: 1 };
-  p.d.files[path] = JSON.stringify(HINTS).slice(0, 30); await p.view.readHints(p.cx);
+  for (const half of [JSON.stringify(HINTS).slice(0, 30), ""]) { p.d.files[path] = half; await p.view.readHints(p.cx); expect(p.view.hints).toHaveLength(2); }
   p.d.files[path] = JSON.stringify(HINTS); await p.view.readHints(p.cx);
   expect(p.view.view.x).toBe(-3000);
 });
