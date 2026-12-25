@@ -25,6 +25,18 @@ export function appHome(): string;
  *  (exec and writeTextFile included), so guard process side effects. */
 export function checking(): boolean;
 
+// FORK(exec-stop): an exec a mod can end early.
+/** `exec` on this machine that ends when you call `cancel()` on its promise, or when the pane that
+ *  started it goes: the program and everything it started (on Windows, the program alone). A
+ *  cancelled call resolves with null. For slow work someone may want to stop; plain `exec` keeps
+ *  running after its pane closes. */
+export function execStoppable(command: string, args?: string[], options?: { cwd?: string; timeout?: number; stdin?: string }): StoppableExec;
+
+/** One running `execStoppable`. */
+export interface StoppableExec extends Promise<ExecResult | null> {
+  cancel(): void;
+}
+
 // FORK(mermaid): a Mermaid diagram drawn natively.
 /** Draws Mermaid diagram text (up to 16 KiB, 200 lines, 8 `&` per line, 300 shapes, 80 links, 4 KiB of labels and 64 block columns) as an SVG document, one at a time, off the UI thread.
  *  Rejects with a one-line reason when the text isn't a diagram it can draw, or styles or links it with markup a drawing can't carry (only `#id` and http(s) links pass).
