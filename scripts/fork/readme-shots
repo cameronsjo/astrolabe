@@ -143,6 +143,13 @@ cat >"$root/home/astrolabe/projects.json" <<JSON
 JSON
 account=$(getent passwd "$(id -un)" | cut -d: -f6)
 relay_home=$account/.local/state/astrolabe
+# A real relay or real transcripts here mean this isn't a throwaway account: write nothing.
+for real in "$relay_home/state.json" "$relay_home/session.sock" "$account/.claude"; do
+  if [[ -e $real || -L $real ]]; then
+    echo "readme-shots: $real exists, so this account isn't throwaway; stopping" >&2
+    exit 2
+  fi
+done
 mkdir -p "$relay_home" "$user/.local/state/astrolabe"
 python3 "$fixtures/state.py" "$relay_home/state.json" "$repo/astrolabe/tests/fixtures/state-sessions.json"
 # The relay's fixture covers every shape; the README needs three tidy sessions and one approval.
@@ -160,10 +167,8 @@ cp "$relay_home/state.json" "$user/.local/state/astrolabe/state.json"
 python3 "$fixtures/relay.py" "$relay_home/session.sock" cc-2b3c4d5e eg_1f00aa11bb22cc33dd >"$out/relay.log" 2>&1 &
 relay=$!
 for _ in $(seq 20); do [[ -S $relay_home/session.sock ]] && break; sleep 0.25; done
-if [[ ! -e $account/.claude ]]; then
-  python3 "$fixtures/spend.py" "$account/.claude/projects"
-  sed -i -e 's|/work/alpha|/work/web|' -e 's|/work/beta|/work/api|' "$account"/.claude/projects/*/*.jsonl # this file's project names
-fi
+python3 "$fixtures/spend.py" "$account/.claude/projects"
+sed -i -e 's|/work/alpha|/work/web|' -e 's|/work/beta|/work/api|' "$account"/.claude/projects/*/*.jsonl # this file's project names
 
 # What the stand-in agents print.
 b=$'\033[1m' d=$'\033[2m' g=$'\033[32m' r=$'\033[31m' v=$'\033[35m' o=$'\033[0m'

@@ -8,35 +8,35 @@ Astrolabe is a Mac app for running many coding agents at once. It shows what eac
   <img alt="Home: the agents that need you, every agent by project with its step line, and a dial of the day" src="docs/fork/images/home.webp">
 </picture>
 
-It is a personal fork of [Herdr](https://github.com/herdrdev/herdr-app), the desktop app for terminals and coding agents. It works with Claude Code, Codex and Pi, and ships as `Astrolabe.app`, signed and notarized, on [Releases](https://github.com/cameronsjo/astrolabe/releases). A weekly job merges upstream's changes in; nothing here goes back upstream.
+It is a personal fork of [Herdr](https://github.com/herdrdev/herdr-app), the desktop app for terminals and coding agents. It works with Claude Code, Codex and Pi, and ships as `Astrolabe.app`, signed and notarized, on [Releases](https://github.com/cameronsjo/astrolabe/releases). Some features came from an earlier fork of the Herdr terminal app, [cameronsjo/herdr](https://github.com/cameronsjo/herdr). A weekly job merges upstream's changes in; nothing here goes back upstream.
 
-The screenshots are the real app with made-up projects, in the Astrolabe theme. [What the fork changes](#what-the-fork-changes) has the full list, and [upstream's own README](#herdr) is at the end, left as it is.
+The screenshots are the real app with made-up projects. They show the Astrolabe layout and theme, which you [switch on after installing](#install-on-a-mac). [What the fork changes](#what-the-fork-changes) lists everything else, and [upstream's own README](#herdr) is at the end, left as it is.
 
-## What it does
+## What the Astrolabe layout does
 
 ### See what an agent was asked, beside its terminal
 
 ![A Claude Code terminal with the Timeline pane beside it](docs/fork/images/timeline.webp)
 
-**Timeline** lists what the session was asked, live, with the PRs and issues it made. **Recap** asks Claude for a short summary of the session. In the Astrolabe theme, an agent's planned steps show as a line in its row and its pane header.
+**Timeline** lists what the session was asked, live, with the PRs and issues it made. **Recap** sends a short digest of the session to a tool-less Claude for a summary. In the Astrolabe theme, an agent's planned steps show as a line in its row and its pane header.
 
 ### Answer the ones that need you
 
 ![The Needs you panel over the window, listing what waits on you](docs/fork/images/needs-you.webp)
 
-**Needs you** is one inbox for approvals, questions, plans to review and stuck agents. `cmd-shift-j` jumps to the oldest one.
+**Needs you** is one inbox for approvals, questions, plans to review and stuck agents. `cmd-shift-j` opens it when an approval or a plan is waiting, and otherwise jumps to the agent that has waited longest.
 
 ### Approve a plan, or send it back with notes
 
 ![A plan open in the Doc pane, with Keep planning and Approve](docs/fork/images/plan.webp)
 
-**Doc** opens markdown beside its agent. Select words to pin a note to them, then approve the plan or send your notes back. For long documents it can show the full text, a brief, the points or just the outline. It also marks what changed since you last read a file.
+**Doc** opens markdown beside its agent, with the session's journal as the first tab. Select words to pin a note to them, then approve the plan or send your notes back. For long documents it can show the full text, a brief, the points or just the outline. It also marks what changed since you last read a file.
 
 ### Chat, or drop to the terminal
 
 ![A chat with an agent: its edits, its steps and a network approval](docs/fork/images/chat.webp)
 
-**Chat** shows a session as a conversation, with edits, test runs and approvals in line. You can flip the pane between Chat and Terminal.
+**Chat** shows a session as a conversation, with edits, test runs and approvals in line. It works for sessions started through the [Astrolabe relay](astrolabe/), the background service that comes with the app. You can flip the pane between Chat and Terminal.
 
 ### Review the work
 
