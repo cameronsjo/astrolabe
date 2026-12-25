@@ -34,13 +34,16 @@ export default class Queue extends View {
     this.on = typeof p.on === "string" && p.on ? p.on : null;
     this.project = projectOf(this.folder);
     this.rooted = false;
-    this.config = null; this.error = null; this.tasks = null; this.dropped = 0;
+    this.config = null; this.error = null; this.missing = false; this.tasks = null; this.dropped = 0;
     this.only = null; this.status = null;
     this.handed = new Map(); // task id -> when it went; its buttons stay away until the tracker has caught up
     const tell = { limit: 60000, stopped: "Nothing was sent." };
     this.reads = load({ id: "queue-read", doing: "Reading the tracker", limit: 60000, failed: NO_ANSWER, run: (go) => this.read(go) });
-    this.starts = actions({ ...tell, id: "queue-start", label: "Update the tracker", doing: "Updating the tracker", run: (go, id, argv) => this.tell(go, id, argv, "Started, but the tracker wasn't updated.") });
-    this.sends = actions({ ...tell, id: "queue-factory", label: "Factory", doing: "Sending to Factory", run: (go, id, argv) => this.tell(go, id, argv, "Factory didn't take it.") });
+    this.starts = actions({ ...tell, id: "queue-start", label: "Update the tracker", doing: "Updating the tracker", run: (go, id, argv) => this.tell(go, id, argv, "Started, but the tracker wasn't updated.", "Started, but couldn't tell if the tracker was updated.") });
+    this.sends = actions({ ...tell, id: "queue-factory", label: "Factory", doing: "Sending to Factory", run: async (go, id, argv) => {
+      await this.tell(go, id, argv, "Factory didn't take it.", "Couldn't tell if Factory took it. Look there before you send it again.");
+      this.status = { text: `Sent ${id} to Factory.`, level: "info" };
+    } });
     if (checking()) return;
     this.refresh(cx);
     cx.timer.every(60000, (cx) => this.refresh(cx));
@@ -51,6 +54,8 @@ export default class Queue extends View {
   refresh(cx) {
     // No folder, no project: nothing to ask the tracker for, so queue.json isn't read either.
     if (!this.folder) { this.error = "This pane has no project folder."; return; }
+    // With no rows to keep, it is a first read again: it fills the pane.
+    if (this.tasks === null) this.reads.at = null;
     this.reads.tick(cx);
   }
 
@@ -63,7 +68,8 @@ export default class Queue extends View {
     try { text = await readTextFile(this.path()); } catch { text = null; }
     const parsed = parseConfig(text);
     this.config = parsed.config ?? null;
-    if (parsed.error) return setup(parsed.error === "missing" ? null : parsed.error);
+    this.missing = parsed.error === "missing";
+    if (parsed.error) return setup(this.missing ? null : parsed.error);
     if (!this.rooted) await this.root(go);
     if (!this.project) return setup("This pane has no project folder.");
     const argv = fill(this.config.list, { project: this.project });
@@ -75,6 +81,8 @@ export default class Queue extends View {
     this.tasks = out.tasks; this.dropped = out.dropped;
     // A task handed off before this read began is now wherever the tracker says it is.
     for (const [id, since] of this.handed) if (since <= at) this.handed.delete(id);
+    // One that moved on has nothing left to tell the tracker or Factory.
+    for (const task of out.tasks) if (task.state !== "ready") this.forget(task.id);
   }
 
   // Once: the repo the pane's folder is in, so a terminal in src/ or a linked checkout still
@@ -86,18 +94,27 @@ export default class Queue extends View {
     if (res?.code === 0) ({ folder: this.folder, project: this.project } = projectFrom(this.folder, res.stdout));
   }
 
+  // Whether this task is on its way somewhere: one task, one worker.
+  away(id) { return this.handed.has(id) || this.starts.of(id).busy() || this.sends.of(id).busy(); }
+
+  // Drops what went wrong the last time, so its Try again can't act on a task that has gone elsewhere.
+  forget(id) {
+    for (const last of [this.starts.of(id), this.sends.of(id)]) if (!last.busy()) last.drop();
+  }
+
   // One click: a new tab in this space, in the project folder, with the task as its first
   // message. Then the tracker's start command marks it started, and the list reads again.
   hand(task, harness, cx) {
     const space = focused()?.space ?? null;
     const args = handOff(task, harness, space, this.folder);
-    if (this.handed.has(task.id)) return;
+    if (this.away(task.id)) return;
     if (!args) {
       this.status = { text: `Couldn't hand off ${task.id}: ${space ? "this pane has no project folder" : "no space is shown"}.`, level: "error" };
       cx.notify();
       return;
     }
     run("tab.new", args);
+    this.forget(task.id);
     this.handed.set(task.id, Date.now());
     this.status = { text: `Started ${HARNESS_LABEL[harness]} (${HARNESS_MODE[harness]}) on ${task.id} in a new tab.`, level: "info" };
     const start = this.config?.start ? fill(this.config.start, { id: task.id, project: this.project ?? "", harness }) : null;
@@ -110,14 +127,18 @@ export default class Queue extends View {
   // Factory (CAM-2364) has no pane yet: a configured command takes the task instead.
   factory(task, cx) {
     const argv = this.config?.factory ? fill(this.config.factory, { id: task.id, project: this.project ?? "" }) : null;
-    if (argv && !this.handed.has(task.id)) this.sends.of(task.id).start(cx, task.id, argv);
+    if (!argv || this.away(task.id)) return;
+    this.forget(task.id);
+    this.sends.of(task.id).start(cx, task.id, argv);
   }
 
   // Tells the tracker, or Factory, by the command queue.json names. It may have done its work by the
   // time it could be ended, so it has no Stop. Try again runs only this, never a second agent.
-  async tell(go, id, argv, says) {
+  //   says: it answered no. unsure: it never answered, so it may have done it.
+  async tell(go, id, argv, says, unsure) {
     go.commit();
-    const res = await go.exec(argv[0], argv.slice(1), { timeout: 30000 }).catch((e) => ({ code: -1, stdout: "", stderr: String(e?.message ?? e) }));
+    let res;
+    try { res = await go.exec(argv[0], argv.slice(1), { timeout: 30000 }); } catch (e) { throw failure(unsure, String(e?.message ?? e)); }
     if (res.code !== 0) throw failure(says, (res.stderr || res.stdout).trim() || `exit ${res.code}`);
     this.handed.set(id, Date.now());
     this.refresh(go.cx);
@@ -167,13 +188,13 @@ export default class Queue extends View {
     const id = `queue-row-${task.id}`, start = this.starts.of(task.id), send = this.sends.of(task.id);
     // Handed off: what is happening to it, or what went wrong, stands where its buttons were.
     if (start.spinning()) return [start.button(t, { small: true })];
-    if (start.state === "failed") return [div().w_full().child(start.line(t))];
     if (send.spinning()) return [send.button(t, { small: true })];
-    if (this.handed.has(task.id)) return [div().text_color(t.dim).text_size(TEXT.meta).child("Handed off")];
-    const busy = send.busy(), failed = send.state === "failed" ? [div().w_full().child(send.line(t))] : [];
-    if (task.needsSpec) return [this.button(t, `${id}-spec`, "Write the spec first", !busy, (cx) => this.hand(task, "spec", cx), `Claude, ${HARNESS_MODE.spec}`), ...failed];
-    const out = order.map((h) => this.button(t, `${id}-${h}`, HARNESS_LABEL[h], !busy, (cx) => this.hand(task, h, cx), `${HARNESS_LABEL[h]}, ${HARNESS_MODE[h]}`));
-    if (this.config?.factory && !failed.length) out.push(this.button(t, `${id}-factory`, "Factory", !busy, (cx) => this.factory(task, cx)));
+    const failed = [start, send].filter((last) => last.state === "failed").map((last) => div().w_full().child(last.line(t)));
+    if (this.away(task.id)) return failed.length ? failed : [div().text_color(t.dim).text_size(TEXT.meta).child("Handed off")];
+    // The tracker was read since and still says Ready, so it can be handed off again.
+    if (task.needsSpec) return [this.button(t, `${id}-spec`, "Write the spec first", true, (cx) => this.hand(task, "spec", cx), `Claude, ${HARNESS_MODE.spec}`), ...failed];
+    const out = order.map((h) => this.button(t, `${id}-${h}`, HARNESS_LABEL[h], true, (cx) => this.hand(task, h, cx), `${HARNESS_LABEL[h]}, ${HARNESS_MODE[h]}`));
+    if (this.config?.factory && send.state !== "failed") out.push(this.button(t, `${id}-factory`, "Factory", true, (cx) => this.factory(task, cx)));
     return [...out, ...failed];
   }
 
@@ -199,13 +220,11 @@ export default class Queue extends View {
     if (this.error) {
       return quiet(div, t, { id: "queue-error", error: true, title: "The queue isn't set up", hint: this.error });
     }
-    const first = this.reads.busy() || this.reads.error || this.reads.state === "stopped" ? this.reads.pane(t) : null;
-    if (first) return first;
-    if (!this.config) {
+    if (this.missing) {
       return quiet(div, t, { id: "queue-setup", title: "No tracker on this Mac yet.",
         hint: `Name the command that lists tasks in ${this.path()}: {"tracker": "Linear", "list": ["queue-linear", "list", "{project}"], "start": ["queue-linear", "start", "{id}"]}.` });
     }
-    return this.reads.line(t) ?? div();
+    return this.reads.pane(t) ?? div();
   }
 
   render(_cx) {

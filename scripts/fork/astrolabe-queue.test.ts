@@ -41,7 +41,7 @@ async function pane(theme: any) {
   const cx: any = { notify() {}, spawn: (f: any) => f(cx), timer: { every() {} } };
   const env: Record<string, unknown> = {
     View: class {}, div: el, svg: el, canvas: el, v_flex: el, h_flex: el, agents: () => AGENTS, appHome: () => "/h", checking: () => true, ...run(ran), focused: () => ({ space: "s1" }),
-    props: () => ({ folder: "/r/app" }), readTextFile: async () => answers.setup ?? "", run: (c: string, a: any) => { ran.push([c, a]); }, settings: () => ({ zoom: 1, font_family: "Mono" }), shared: () => null, theme: () => theme,
+    props: () => ({ folder: "/r/app" }), readTextFile: async () => answers.setup ?? null, run: (c: string, a: any) => { ran.push([c, a]); }, settings: () => ({ zoom: 1, font_family: "Mono" }), shared: () => null, theme: () => theme,
   };
   const Queue = new Function(...Object.keys(env), `${source}; return Queue;`)(...Object.values(env));
   const view = new Queue();
@@ -90,7 +90,7 @@ test("queue look: any other theme, and a pane with no tracker yet, draw as befor
   p.draw();
   expect([p.words.includes("Work queue"), p.words.includes("Two ready to start")]).toEqual([true, false]);
   const bare = await pane({ ...THEME, ...LOOK });
-  bare.view.tasks = null; bare.view.config = null; bare.draw();
+  bare.view.tasks = null; bare.view.config = null; bare.view.missing = true; bare.draw();
   expect(bare.words).toContain("No tracker on this Mac yet.");
 });
 
@@ -130,5 +130,53 @@ test("queue: a tracker that doesn't answer keeps the old rows, and a setup that 
   p.view.refresh(p.cx); await rest(); p.draw();
   expect(p.words).toContain("The queue isn't set up");
   expect(p.words).not.toContain("Try again");
+  for (const k of Object.keys(answers)) delete answers[k];
+});
+
+test("queue: one task, one worker, however the reads fall", async () => {
+  const p = await pane({ ...THEME, ...LOOK });
+  p.view.width = 1180;
+  const count = (name: string) => p.ran.filter(([c]) => c === name).length;
+  answers.setup = JSON.stringify({ tracker: "Tracker", list: ["list-it"], start: ["start-it", "{id}"], factory: ["make-it", "{id}"] });
+  answers["list-it"] = { stdout: JSON.stringify(TASKS.map(({ needsSpec: _, ...t }) => t)) };
+  answers["start-it"] = { code: 1, stderr: "no key" };
+  p.view.refresh(p.cx); await rest(); p.draw();
+  const claude = p.clicks.get("queue-row-A-1-claude");
+  claude({}, p.cx); await rest();
+  // The next read still says Ready: the buttons come back beside the failure.
+  p.view.refresh(p.cx); await rest(); p.draw();
+  expect(p.ids).toEqual(expect.arrayContaining(["queue-row-A-1-claude", "queue-start-A-1-again"]));
+  // Try again, and before its answer: no buttons, and a press that was on its way does nothing.
+  answers["start-it"] = {};
+  p.clicks.get("queue-start-A-1-again")({}, p.cx); p.draw();
+  expect(p.ids).not.toContain("queue-row-A-1-claude");
+  claude({}, p.cx); await rest();
+  expect([count("tab.new"), count("start-it")]).toEqual([1, 2]);
+  // Factory says when it took one. One it refused, then handed to an agent, is not offered to it again.
+  p.view.refresh(p.cx); await rest(); p.draw();
+  p.clicks.get("queue-row-A-1-factory")({}, p.cx); await rest(); p.draw();
+  expect(p.words).toContain("Sent A-1 to Factory.");
+  answers["make-it"] = { code: 1 };
+  p.view.refresh(p.cx); await rest(); p.draw();
+  p.clicks.get("queue-row-A-1-factory")({}, p.cx); await rest(); p.draw();
+  expect(p.words).toContain("Factory didn't take it.");
+  p.clicks.get("queue-row-A-1-claude")({}, p.cx); await rest();
+  p.view.refresh(p.cx); await rest(); p.draw();
+  expect(p.words).not.toContain("Factory didn't take it.");
+  for (const k of Object.keys(answers)) delete answers[k];
+});
+
+test("queue: after a setup that couldn't work, the first good setup reads like a first read", async () => {
+  const p = await pane({ ...THEME, ...LOOK });
+  p.view.tasks = null;
+  p.view.refresh(p.cx); await rest(); p.draw();
+  expect(p.words).toContain("No tracker on this Mac yet.");
+  answers.setup = JSON.stringify({ tracker: "Tracker", list: ["list-it"] });
+  answers["list-it"] = { code: 2 };
+  p.view.refresh(p.cx); await rest(); p.draw();
+  expect(p.words).toEqual(expect.arrayContaining(["The tracker didn't answer.", "Try again"]));
+  p.view.reads.retry(p.cx); p.view.reads.now.at -= 1000; p.draw();
+  expect(p.words).toContain("Reading the tracker");
+  await rest();
   for (const k of Object.keys(answers)) delete answers[k];
 });

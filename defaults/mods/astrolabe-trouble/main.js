@@ -141,13 +141,14 @@ export default class AstrolabeTrouble extends View {
     const t = theme();
     const text = bannerText(shared(KEY)?.offline ?? []);
     if (!text) return div().size_full();
-    const { asks } = this, failed = asks.state === "failed";
+    // A failure is about the outage it was asked in, not a later one.
+    const { asks } = this, at = shared(KEY)?.at, failed = asks.state === "failed" && this.askedAt === at;
     return h_flex().size_full().px(16).pt(8).bg(t.background).child(
       h_flex().w_full().h(44).px(16).gap(12).items_center().rounded(RADIUS.card).border_1().border_dashed().border_color(t.blocked)
         .bg(t.hover).text_size(TEXT.body).text_color(t.blocked)
         .child(div().flex_none().font_semibold().child(text.title))
-        .child(div().flex_1().min_w(0).truncate().child(failed ? asks.error.says : text.body))
-        .child(asks.button({ ...t, raised: t.background }, { press: (cx) => asks.start(cx) }))
+        .child(div().id("trouble-says").flex_1().min_w(0).truncate().when(Boolean(failed && asks.error.details), (el) => el.tooltip(asks.error.details)).child(failed ? asks.error.says : text.body))
+        .child(asks.button({ ...t, raised: t.background }, { press: (cx) => { this.askedAt = at; asks.start(cx); } }))
         .child(plain(t, "trouble-details", "Machines", () => run("app.settings", { section: "machines" }), true)));
   }
 
