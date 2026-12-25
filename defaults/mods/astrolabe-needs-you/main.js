@@ -15,7 +15,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { approvalCard } from "herdr-native";
 import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, reviewAnswer, reviewItems, run, setBadge, setShared, shared, terminals, theme, watchFolder } from "herdr";
 import { TEXT, RADIUS, lift, sink } from "./tokens.js";
-import { actions, failure } from "./actions.js";
+import { actions, commands, failure } from "./actions.js";
 // FORK(review-items): the review items sessions raised (reviews.js).
 import { MAX_ROWS, paneReviews, reviewDirs, scanAll, sortRows } from "./reviews.js";
 
@@ -371,6 +371,7 @@ export default class NeedsYou extends View {
 
     if (checking()) return;
 
+    if (this.role !== "background") commands(cx); // Tab and ⌘. reach it from the start
     if (this.role === "background") {
       cx.spawn(async (cx) => {
         for (;;) {

@@ -17,7 +17,7 @@ import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, checking, hc, layout, machines, nextCommand, notify, panes, props, run, setShared, shared, terminals, theme } from "herdr";
 import { bannerText, commandOf, offline, resumeArgv, track } from "./trouble.js";
-import { action, failure, plain } from "./actions.js";
+import { action, commands, failure, plain } from "./actions.js";
 import { TEXT, RADIUS } from "./tokens.js";
 
 const KEY = "astrolabe.trouble";
@@ -41,6 +41,7 @@ export default class AstrolabeTrouble extends View {
     const p = props() ?? {};
     this.role = p.background === true ? "background" : "banner";
     if (this.role === "banner") this.asks = action({ id: "trouble-retry", label: "Try again", doing: "Connecting", limit: 60000, stopped: "Still offline.", run: (go) => this.ask(go) });
+    if (this.role === "banner" && !checking()) commands(cx); // Tab and ⌘. reach it from the start
     if (this.role !== "background" || checking()) return;
     this.memory = {};
     this.crashed = {};

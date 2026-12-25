@@ -963,6 +963,10 @@ test("astrolabe-diff: a note's Try again waits for the message going out, so not
   p.view.acts.notes.of(1).retry(p.cx);
   await p.settle();
   expect(p.calls.hc.length).toBe(1);
+  // It went out with the rest, so its old failure isn't drawn. Tab would stop on a Try again nobody sees.
+  expect([note.sent, p.view.acts.notes.of(1).state]).toEqual([true, "failed"]);
+  p.view.acts.notes.of(1).line = () => { throw new Error("built"); };
+  expect(() => p.view.noteCard(note, {}, null, null)).not.toThrow();
 });
 
 test("astrolabe-diff: a stopped Send leaves the agent as known as it was", async () => {

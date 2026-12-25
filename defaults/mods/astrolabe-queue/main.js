@@ -16,7 +16,7 @@ import {
 } from "./queue.js";
 import { look, spaceHue } from "./parts.js";
 import { queueLook } from "./queuelook.js";
-import { actions, failure, load } from "./actions.js";
+import { actions, commands, failure, load } from "./actions.js";
 import { TEXT, RADIUS, lift, sink, dimMore, STATE, brighten, quiet } from "./tokens.js";
 
 // Column widths. A narrow pane shrinks the State and "Hand to" columns (the buttons wrap) before the title,
@@ -29,6 +29,7 @@ const HARNESSES = ["claude", "pi", "codex"];
 
 export default class Queue extends View {
   init(_props, cx) {
+    commands(cx); // Tab and ⌘. reach it from the start
     const p = props() ?? {};
     this.folder = typeof p.folder === "string" && ABSOLUTE.test(p.folder) ? p.folder : null;
     this.on = typeof p.on === "string" && p.on ? p.on : null;

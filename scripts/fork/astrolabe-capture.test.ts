@@ -83,7 +83,7 @@ async function box(over: Record<string, unknown> = {}) {
   const source = inlineTokens(await readFile(here("main.js"), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1");
   const Capture = new Function("View", "div", "v_flex", "h_flex", ...Object.keys(env), `${source}; return Capture;`)(class {}, () => el, () => el, () => el, ...Object.values(env));
   const v = new Capture();
-  v.init({}, {});
+  v.init({}, { spawn() {} });
   v.opened = 0;
   const sleeps: number[] = [];
   let duringSleep: Function | null = null;

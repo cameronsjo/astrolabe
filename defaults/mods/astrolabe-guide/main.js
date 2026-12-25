@@ -5,7 +5,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme } from "herdr";
-import { action, load, failure, plain } from "./actions.js";
+import { action, commands, load, failure, plain } from "./actions.js";
 import { TEXT, RADIUS, quiet } from "./tokens.js";
 
 const RECAP = { id: "guide-recap", label: "Recap", doing: "Recapping", done: "Recapped", limit: 600_000, stopped: "Nothing was saved.", run: async () => {} };
@@ -51,7 +51,8 @@ const SECTIONS = [
 ];
 
 export default class Guide extends View {
-  init() {
+  init(_props, cx) {
+    commands(cx); // Tab and ⌘. reach it from the start
     const live = (id, label, run) => action({ ...RECAP, id: `guide-try-${id}`, label, limit: 20_000, run });
     this.tries = [
       live("works", "It works", (go) => go.cx.sleep(2_000)),
