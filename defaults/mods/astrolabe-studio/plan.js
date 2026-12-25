@@ -84,6 +84,9 @@ function gap([px, py], [ax, ay], [bx, by]) {
   return Math.hypot(px - ax - s * dx, py - ay - s * dy);
 }
 
+// Whether a point is on a way.
+export const onWay = (steps, x, y, scale = 1) => { const way = points(steps); return way.some((p, i) => i > 0 && gap([x, y], way[i - 1], p) <= WIRE_HIT / Math.min(1, scale)); };
+
 // What is at a point: { type: "port" | "part" | "grip" | "box" | "wire", id } or null, the nearest to the
 // eye first. A box answers on its heading and its edge, so a press inside it still pans.
 //   showPort: the ids whose wire handle shows. scale: the view's, so a wire is as easy to hit from afar.

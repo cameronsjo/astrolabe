@@ -6,7 +6,7 @@ import { inlineForkImports } from "./inline-fork-imports.ts";
 
 const dir = new URL("../../defaults/mods/astrolabe-studio/", import.meta.url);
 const load = (file: string) => import(new URL(file, dir).href);
-const B = await load("board.js"), P = await load("plan.js"), F = await load("files.js"), G = await load("plugin.js");
+const B = await load("board.js"), P = await load("plan.js"), F = await load("files.js"), G = await load("plugin.js"), S = await load("suggest.js");
 const part = (id: string) => B.partOf(id);
 const seeded = () => { let n = 7; return () => (n = (n * 16807) % 2147483647) / 2147483647; };
 
@@ -213,6 +213,8 @@ test("plugin: its extra parts come in one color; a picture that isn't plain shap
 
 const THEME = { background: "#111111", foreground: "#eeeeee", dim: "#888888", muted: "#999999", border: "#333333", input: "#444444", hover: "#222222", raised: "#2a2a2a", chrome: "#0a0a0a", accent: "#4488ff", blocked: "#ff8888", ansi6: "#66cccc" };
 
+// The agents the pane sees, and what it sent them.
+const crew: { agents: any[]; sent: string[][]; out: any; wait?: Promise<void> } = { agents: [], sent: [], out: { code: 0, stdout: "", stderr: "" } };
 async function pane(files: Record<string, string> = { "/h/astrolabe/studio/boards/b.json": B.boardText(sample()) }) {
   const source = (await inlineForkImports(await readFile(new URL("main.js", dir), "utf8"), dir)).replace(/^import \{[^}]*\} from "[^"]+";/gm, "").replace("export default class", "class");
   const d = disk(files), words: string[] = [], on = new Map<string, any>(), stored: Record<string, string> = {};
@@ -234,7 +236,7 @@ async function pane(files: Record<string, string> = { "/h/astrolabe/studio/board
   const path: any = new Proxy({}, { get: () => () => path });
   const env: Record<string, unknown> = {
     View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Input: { new: el }, InputState: input, PathBuilder: path, appHome: () => "/h", home: () => "/u", checking: () => false,
-    exec: async () => ({ code: 0, stdout: Object.keys(d.files).join("\0"), stderr: "" }), focused: () => ({ space: "s1" }), props: () => ({}), readTextFile: d.read, writeTextFile: d.write, settings: () => ({ zoom: 1 }), shared: () => null,
+    exec: async () => ({ code: 0, stdout: Object.keys(d.files).join("\0"), stderr: "" }), focused: () => ({ space: "s1", tab: "t1" }), props: () => ({}), agents: () => crew.agents, hc: async (args: string[]) => { crew.sent.push(args); await crew.wait; return crew.out; }, readTextFile: (p: string) => d.read(p), writeTextFile: (p: string, text: string, was: string | null) => d.write(p, text, was), settings: () => ({ zoom: 1 }), shared: () => null,
     theme: () => THEME, watchFolder: () => new Promise(() => {}), window: () => ({ platform: "macos" }), localStorage: { getItem: (k: string) => stored[k] ?? null, setItem: (k: string, v: string) => { stored[k] = v; } },
   };
   (globalThis as any).window = { paint_path: el };
@@ -483,4 +485,160 @@ test("pane: a part moved elsewhere while it is held is let go", async () => {
   p.view.down({ local_position: { x: 75 * v.s + v.x, y: 218 * v.s + v.y }, click_count: 1 }, p.cx);
   p.d.files["/h/astrolabe/studio/boards/b.json"] = B.boardText(B.move(sample(), "idea", 0, 3)); await p.view.open.load();
   expect(p.view.gesture).toBeNull();
+});
+
+// ---- beside an agent ----
+
+const HINTS = { suggestions: [
+  { id: "s1", title: "Add your sign-off?", why: "Nothing stops it.", part: { kind: "gate", label: "Your sign-off" }, between: ["spec", "merge"] },
+  { id: "s2", wire: { from: "idea", to: "merge", verb: "blocks" } },
+  { id: "bad id!", part: { kind: "gate" } }, { id: "s4", wire: { from: "idea", to: "gone" } }, { id: "s5", wire: { from: "idea", to: "spec" } }, null, { id: "s1", part: { kind: "end" } },
+] };
+
+test("suggest: only what the board can take, each at a free cell", () => {
+  const b = sample(), hints = S.readHints(JSON.stringify(HINTS), b);
+  expect(hints.map((h: any) => [h.id, h.title])).toEqual([["s1", "Add your sign-off?"], ["s2", "Add this wire?"]]);
+  expect(hints[0].at).toEqual({ x: 2, y: 1 });
+  expect(S.readHints("{", b)).toBeNull();
+  expect([S.readHints("[]", b), S.readHints("null", b), S.readHints('{"suggestions":{}}', b)]).toEqual([[], [], []]);
+});
+
+test("suggest: kept between two parts it takes their wire over; a kept wire keeps its verb", () => {
+  const b = sample(), [gate, wire] = S.readHints(JSON.stringify(HINTS), b), kept = S.takeHint(b, gate, seeded());
+  expect(kept.board.links.find((l: any) => l.id === "l2")).toMatchObject({ from: "spec", to: kept.id, verb: "blocks", label: "for now" });
+  expect(kept.board.links.at(-1)).toMatchObject({ from: kept.id, to: "merge", verb: "hands-to" });
+  const wired = S.takeHint(b, wire, seeded());
+  expect(wired.board.links.at(-1)).toMatchObject({ from: "idea", to: "merge", verb: "blocks" });
+  expect(JSON.parse(S.withoutHints(JSON.stringify(HINTS), new Set([gate.key]))).suggestions.some((s: any) => s?.title)).toBe(false);
+});
+
+const claude = (more = {}) => ({ address: "t9", tab: "t1", focused: false, title: "Retry backoff", program: { key: "claude", name: "Claude Code", agent: true }, app: "claude", status: "idle", since: 1, ...more });
+
+test("suggest: a message goes only to an agent that waits for one, and names the file without quoting the board", () => {
+  const why = (more: any) => S.sendRefusal(S.agentAt([claude(more)], more.address ?? "t9"));
+  expect([why({}), why({ status: "done" })]).toEqual([null, null]);
+  for (const more of [{ status: "working" }, { status: "blocked" }, { reason: "permission" }, { status: "unknown" }, { address: "mini/t9" }]) expect(why(more), JSON.stringify(more)).toBeTruthy();
+  expect(S.sendRefusal(null)).toContain("no agent");
+  expect(S.sendText("/h/boards/b.json", "b")).toContain("/h/boards/b.suggest.json");
+  expect(S.besideAgent([claude({ address: "a" }), claude({ address: "b", focused: true }), claude({ address: "c", tab: "t2" })], "gone", "t1").terminal).toBe("b");
+});
+
+test("pane: Send saves the board, then asks the agent beside it", async () => {
+  crew.agents = [claude()]; crew.sent = [];
+  const p = await pane();
+  expect(p.draw()).toContain("Send to Claude");
+  p.press("studio-send"); await new Promise((done) => setTimeout(done, 0));
+  expect(crew.sent.map((a) => a.slice(0, 2))).toEqual([["send", "t9"]]);
+  expect(p.draw()).toContain("Sent to Retry backoff. It answers in its own pane.");
+  crew.agents = [claude({ status: "working" })]; p.press("studio-send");
+  expect(crew.sent).toHaveLength(1);
+  p.d.fail = "No space"; crew.agents = [claude()]; p.view.edit(B.setBoard(p.view.board, { title: "x" }), p.cx); p.press("studio-send"); await new Promise((done) => setTimeout(done, 0));
+  expect(crew.sent).toHaveLength(1);
+  crew.agents = [];
+  expect(p.draw()).not.toContain("Send to Claude");
+});
+
+test("pane: a suggestion waits on the board; Keep it is one step to undo, No thanks takes it away", async () => {
+  const at = "/h/astrolabe/studio/boards/", p = await pane({ [`${at}b.json`]: B.boardText(sample()), [`${at}b.suggest.json`]: JSON.stringify(HINTS) });
+  expect(p.draw()).toEqual(expect.arrayContaining(["Add your sign-off?", "Nothing stops it.", "Suggested", "1 more"]));
+  p.press("studio-keep"); await new Promise((done) => setTimeout(done, 0));
+  expect((await p.file()).nodes.some((n: any) => n.kind === "gate")).toBe(true);
+  expect(JSON.parse(p.d.files[`${at}b.suggest.json`]!).suggestions.some((s: any) => s?.title)).toBe(false);
+  p.press("studio-undo");
+  expect((await p.file()).nodes.some((n: any) => n.kind === "gate")).toBe(false);
+  p.press("studio-drop"); // the second click of a double-click
+  expect(p.view.hints.some((h: any) => h.id === "s2")).toBe(true);
+  for (const id of ["s1", "s2"]) { p.view.answeredAt = 0; const h = p.view.hints.find((v: any) => v.id === id); if (h) p.view.answer(h, false, p.cx); }
+  await new Promise((done) => setTimeout(done, 0));
+  expect(p.view.hints).toEqual([]);
+  expect(p.draw()).not.toContain("Keep it");
+});
+
+test("suggest: one that can't stand on this board is left out, and no two share a cell", () => {
+  const b = sample(), gate = (id: string, more = {}) => ({ id, part: { kind: "gate" }, between: ["spec", "merge"], ...more }), read = (list: any[], board = b) => S.readHints(JSON.stringify({ suggestions: list }), board);
+  const two = read([gate("a"), gate("b")]);
+  expect(two[0].at).not.toEqual(two[1].at);
+  expect(read([gate("a")], B.remove(b, "merge"))).toEqual([]);
+  expect(read([{ id: "a", part: { kind: "k".repeat(41) } }])).toEqual([]);
+  const odd = B.setNode(b, "spec", { w: 1.5 });
+  expect(read([gate("a")], odd)[0].at).toEqual({ x: 2, y: 1 });
+  expect(read([gate("a")], B.setNode(b, "spec", { x: 10000 }))).toEqual([]);
+  const full = { ...b, links: [...b.links, ...Array.from({ length: 596 }, (_v, i) => ({ id: `x${i}`, from: "loop", to: "idea" }))] };
+  expect(S.takeHint(full, two[0])).toBeNull();
+});
+
+test("pane: an answer holds while the agent still writes its file, and other words under the same id come back", async () => {
+  const at = "/h/astrolabe/studio/boards/", path = `${at}b.suggest.json`, p = await pane({ [`${at}b.json`]: B.boardText(sample()), [path]: JSON.stringify(HINTS) });
+  const text = p.d.files[path]!, tick = () => new Promise((done) => setTimeout(done, 0));
+  p.d.files[path] = text.slice(0, 40);
+  p.press("studio-keep"); await tick();
+  p.d.files[path] = text; await p.view.readHints(p.cx);
+  expect(p.view.hints.map((h: any) => h.id)).toEqual(["s2"]);
+  p.d.files[path] = text.replace("Nothing stops it.", "Look again."); await p.view.readHints(p.cx);
+  expect(p.view.hints.map((h: any) => h.id)).toEqual(expect.arrayContaining(["s2"]));
+});
+
+test("pane: a send that fails after the board was switched is still told", async () => {
+  crew.agents = [claude()]; crew.sent = []; crew.out = { code: 1, stdout: "", stderr: "no such terminal" };
+  const at = "/h/astrolabe/studio/boards/", p = await pane({ [`${at}b.json`]: B.boardText(sample()), [`${at}c.json`]: B.boardText(B.newBoard("c", "Other")) });
+  let go = () => {}; crew.wait = new Promise((done) => { go = done; });
+  p.press("studio-send"); await p.view.show("c", p.cx); go(); crew.wait = undefined; await new Promise((done) => setTimeout(done, 0));
+  expect(p.view.trouble).toBe("Build loop was not sent: no such terminal.");
+  crew.out = { code: 0, stdout: "", stderr: "" };
+  const q = await pane(); q.view.beside = () => S.agentAt([claude()], "t9"); crew.agents = [claude({ reason: "permission" })]; crew.sent = [];
+  q.press("studio-send"); await new Promise((done) => setTimeout(done, 0));
+  expect(crew.sent).toEqual([]);
+  crew.agents = [];
+});
+
+test("pane: new suggestions leave a view of the whole board alone, and a wire one can be pressed", async () => {
+  const at = "/h/astrolabe/studio/boards/", p = await pane({ [`${at}b.json`]: B.boardText(sample()), [`${at}b.suggest.json`]: JSON.stringify(HINTS) });
+  expect(p.view.view).toBeNull();
+  p.drag([400, 146]);
+  expect(p.view.sel).toBe("hint:s2");
+});
+
+test("pane: an answer reaches the suggestions file in the end, after half a file or a failed save", async () => {
+  const at = "/h/astrolabe/studio/boards/", path = `${at}b.suggest.json`, files = () => ({ [`${at}b.json`]: B.boardText(sample()), [path]: JSON.stringify(HINTS) });
+  const tick = () => new Promise((done) => setTimeout(done, 5)), left = (p: any) => JSON.parse(p.d.files[path]!).suggestions.filter((s: any) => s?.title).length;
+  const p = await pane(files()), text = p.d.files[path]!;
+  p.d.files[path] = text.slice(0, 40); p.press("studio-keep"); await tick();
+  p.d.files[path] = text; await p.view.readHints(p.cx); await tick();
+  expect(left(p)).toBe(0);
+  const q = await pane(files());
+  q.d.fail = "No space"; q.press("studio-keep"); await tick();
+  expect(left(q)).toBe(1);
+  q.d.fail = null; await q.view.open.save(); await tick();
+  expect(left(q)).toBe(0);
+  const r = await pane(files());
+  r.d.fail = "No space"; r.press("studio-keep"); await tick();
+  r.press("studio-note-saved"); await tick();
+  expect([r.view.board.nodes.length, r.view.hints.map((h: any) => h.id)]).toEqual([4, ["s1", "s2"]]);
+});
+
+test("pane: a suggestion far away, or half a file, leaves the view alone", async () => {
+  const at = "/h/astrolabe/studio/boards/", path = `${at}b.suggest.json`, p = await pane({ [`${at}b.json`]: B.boardText(sample()) }), was = p.view.now();
+  p.d.files[path] = JSON.stringify({ suggestions: [{ id: "far", part: { kind: "gate", x: 9000, y: 9000 } }] }); await p.view.readHints(p.cx);
+  expect(p.view.now()).toEqual(was);
+  p.d.files[path] = JSON.stringify(HINTS); await p.view.readHints(p.cx);
+  p.view.view = { x: -3000, y: -3000, s: 1 };
+  for (const half of [JSON.stringify(HINTS).slice(0, 30), ""]) { p.d.files[path] = half; await p.view.readHints(p.cx); expect(p.view.hints).toHaveLength(2); }
+  p.d.files[path] = JSON.stringify(HINTS); await p.view.readHints(p.cx);
+  expect(p.view.view.x).toBe(-3000);
+});
+
+test("pane: a suggestions file that can't be written is tried once, not forever; one kept, undone and suggested again waits again", async () => {
+  const at = "/h/astrolabe/studio/boards/", path = `${at}b.suggest.json`, p = await pane({ [`${at}b.json`]: B.boardText(sample()), [path]: JSON.stringify(HINTS) });
+  const tick = () => new Promise((done) => setTimeout(done, 5)), write = p.d.write;
+  let tries = 0;
+  p.d.write = async (file: string, text: string, was: string | null) => { if (file === path) { tries++; throw new Error("locked"); } return write(file, text, was); };
+  p.press("studio-drop"); await tick();
+  expect(p.view.trouble).toContain("can't be changed");
+  const once = tries; for (let i = 0; i < 5; i++) { await p.view.readHints(p.cx); await tick(); }
+  expect(tries).toBe(once);
+  const two = JSON.stringify({ suggestions: HINTS.suggestions.slice(0, 2) }), q = await pane({ [`${at}b.json`]: B.boardText(sample()), [path]: two });
+  q.press("studio-keep"); await tick(); q.press("studio-undo"); await tick();
+  expect(q.view.hints.map((h: any) => h.id)).toEqual(["s2"]);
+  q.d.files[path] = two; await q.view.readHints(q.cx); await tick();
+  expect(q.view.hints.map((h: any) => h.id)).toEqual(["s1", "s2"]);
 });

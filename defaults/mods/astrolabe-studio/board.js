@@ -75,7 +75,7 @@ export function readBoard(text) {
   let raw;
   try { raw = JSON.parse(text); } catch { return { error: "it isn't valid JSON" }; }
   if (!isObject(raw) || !isObject(raw.board)) return { error: "it isn't a Studio board" };
-  if (raw.schema !== 1) return { error: `it is written for another version of Studio (${tidy(JSON.stringify(raw.schema) ?? "none", 12)})` };
+  if (raw.schema !== 1) return { error: `it is written for another version of Studio (${tidy(typeof raw.schema === "object" ? "" : String(raw.schema), 12) || "none"})` };
   if (!isId(raw.board.id)) return { error: "its board has no usable id" };
   const board = { ...raw };
   for (const list of LISTS) {

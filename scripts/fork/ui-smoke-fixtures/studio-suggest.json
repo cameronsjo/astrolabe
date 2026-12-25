@@ -1,0 +1,5 @@
+{
+  "suggestions": [
+    { "id": "s1", "title": "Add your sign-off?", "why": "Nothing on this board stops work before it merges.", "part": { "kind": "gate", "label": "Your sign-off" }, "between": ["review", "merge"] }
+  ]
+}

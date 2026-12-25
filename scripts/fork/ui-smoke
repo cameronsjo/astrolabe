@@ -133,6 +133,7 @@ printf '{"frame.welcomed":"ui-smoke"}\n' >"$root/home/shared.json"
 printf '{"tracker":"Tracker","list":["tracker"]}\n' >"$root/home/astrolabe/queue.json"
 mkdir -p "$root/home/astrolabe/studio/boards"
 cp "$fixtures/studio-board.json" "$root/home/astrolabe/studio/boards/build-loop.json"
+cp "$fixtures/studio-suggest.json" "$root/home/astrolabe/studio/boards/build-loop.suggest.json"
 cat >"$root/home/astrolabe/projects.json" <<JSON
 {
   "defaults": {"harness": "claude", "model": "opus", "mode": "manual"},
