@@ -87,7 +87,7 @@ function wireWords(t, drawn, { view, sel }, boxes) {
     const picked = sel === w.link.id, own = tidy(w.link.label, 40), words = picked ? [VERBS.find((v) => v[0] === verbOf(w.link))[1], own].filter(Boolean).join(", ") : own;
     if (!words) return [];
     const half = Math.min(90, words.length * 3.5 + 6);
-    let y = w.y;
+    let y = picked && Math.abs(w.y - w.mid[1]) < 24 ? w.mid[1] - 24 : w.y; // clear of the middle's knob
     for (let i = 0; i < 6; i++) { const on = said.find((o) => Math.abs(o.x - w.x) < o.half + half && Math.abs(o.y - y) < 19); if (!on) break; y = on.y + 19; }
     said.push({ x: w.x, y, half });
     return [at(div(), (w.x - 90) * view.s + view.x, (y - 10) * view.s + view.y).w(180 * view.s).h(20 * view.s).flex().items_center().justify_center()

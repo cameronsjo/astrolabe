@@ -363,7 +363,7 @@ export default class Studio extends View {
   link(id) { return this.board?.links.find((l) => l.id === id) ?? null; }
 
   nameField(kind, id, was, max) {
-    const input = InputState.new({ value: was });
+    const input = InputState.new({ value: was, ...(kind === "wire" ? { placeholder: "Words on the wire" } : {}) });
     this.name = { kind, id, input, was, max };
     input.on("submit", (_e, cx) => { this.commitName(); this.menu = null; this.keys.focus(); cx.notify(); });
     input.on("blur", (_e, cx) => { this.commitName(); cx.notify(); });
