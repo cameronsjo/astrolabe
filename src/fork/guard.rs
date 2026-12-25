@@ -73,7 +73,7 @@ mod tests {
         ];
         let root = env!("CARGO_MANIFEST_DIR");
         let mut seen = 0;
-        for file in ["src/browser/webkit.rs", "src/browser/webkit_cookies.rs", "src/browser/webkit_extensions.rs", "src/browser/view.rs", "src/browser/offscreen.rs"] {
+        for file in ["src/browser/webkit.rs", "src/browser/webkit_cookies.rs", "src/browser/webkit_ext_idle.rs", "src/browser/webkit_extensions.rs", "src/browser/view.rs", "src/browser/offscreen.rs"] {
             // Windows checkouts have CRLF line endings.
             let text = std::fs::read_to_string(format!("{root}/{file}")).unwrap().replace("\r\n", "\n");
             for (at, _) in text.match_indices("#[unsafe(method") {
@@ -92,7 +92,7 @@ mod tests {
                 );
             }
         }
-        assert!(seen >= 68, "found only {seen} native callbacks; did the files move?");
+        assert!(seen >= 69, "found only {seen} native callbacks; did the files move?");
     }
 
     /// Every block a fork file hands to native code starts with a guard, unless
