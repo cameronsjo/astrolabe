@@ -31,7 +31,7 @@
 name: fork-sync-paths
 
 on:
-  pull_request_target:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] master's copy, runs no code from the PR
     # The ruleset requires this check on master alone, and the environment
     # deploys to master alone, so a PR based on another branch (a stacked PR)
     # would only be refused the environment and fail with no reason given.
