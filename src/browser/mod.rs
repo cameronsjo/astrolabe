@@ -83,6 +83,8 @@ mod webkit_cookies;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
 mod webkit_extensions;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
+mod webkit_profiles; // FORK(browser-profiles)
+#[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
 use webkit as engine;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
 mod reply;

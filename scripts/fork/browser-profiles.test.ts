@@ -84,3 +84,49 @@ test("an Undo toast runs its action from the button, and a click beside it only 
   expect(button.slice(0, 500)).toContain(".on_click((_e, cx) => { cx.stop_propagation(); go(); })");
   expect(src.indexOf("if (p.kind) return this.quiet")).toBeLessThan(src.indexOf("const verb = "));
 });
+
+test("Settings names a profile's data, and refuses a name that is taken or too long", async () => {
+  for (const f of ["badge.js", "tokens.js"]) {
+    expect(await text(`defaults/frame/settings/${f}`), f).toBe(await text(`defaults/mods/browser-profiles/${f}`));
+  }
+  const src = await text("defaults/frame/settings/fork-profiles.js");
+  const { about, nameProblem, NAME_MAX } = new Function(strip(src) + "; return { about, nameProblem, NAME_MAX };")();
+  expect(await text("src/browser/profiles.rs")).toContain(`pub const NAME_MAX: usize = ${NAME_MAX};`);
+  expect([{ sites: 0 }, { sites: 1 }, { sites: 9 }, { sites: 9, busy: true }, undefined].map((d) => about(d, false)))
+    .toEqual(["Nothing saved yet", "Saved data for 1 site", "Saved data for 9 sites", "Signing out…", " "]);
+  const list = [{ id: "A", name: "Work" }, { id: "B", name: "House" }];
+  expect(["Job", "WORK ", ""].map((n) => nameProblem(n, "A", list))).toEqual([undefined, undefined, undefined]);
+  for (const bad of ["house", "Personal", "agent", "x".repeat(NAME_MAX + 1)]) expect(nameProblem(bad, "A", list), bad).toBeTruthy();
+});
+
+test("Settings signs out or deletes only from the row's second button", async () => {
+  const src = await text("defaults/frame/settings/fork-profiles.js");
+  const ran: any[] = [];
+  const buttons: Record<string, any> = {};
+  const el: any = new Proxy(() => el, { get: (_t, k) => (k === "when" ? (c: any, f: any) => (c ? f(el) : el) : () => el) });
+  const page = new Function("div", "v_flex", "h_flex", "InputState", "Input", "run", "shared", "badge", "profilesOf", strip(src) + "; return profilesPage;")(
+    el, el, el, { new: () => ({ on() {} }) }, { new: () => el }, (...a: any[]) => ran.push(a), () => undefined, () => el, () => ({ on: true, list: [] }));
+  const cx = { notify() {} };
+  const self = { ...page, handle: { focus() {} }, button: (_t: any, id: string, _l: string, click: any) => { buttons[id] = click; return el; } };
+  self.initProfiles();
+  const draw = (p: any, data = {}) => { for (const k of Object.keys(buttons)) delete buttons[k]; self.profileRow({}, p, data, [p]); return Object.keys(buttons).map((k) => k.split("-")[2]); };
+  const work = { id: "A", name: "Work" };
+
+  expect(draw({ id: "person", name: "Personal" })).toEqual(["out"]);
+  expect(draw(work, { busy: true })).toEqual(["rename", "out", "delete"]);
+  expect(buttons["st-prof-out-A"]).toBeNull(); // locked while it signs out
+  draw(work);
+  buttons["st-prof-delete-A"]({}, cx);
+  expect([ran.length, draw(work)]).toEqual([0, ["sure", "keep"]]);
+  buttons["st-prof-keep-A"]({}, cx);
+  expect([ran.length, draw(work)]).toEqual([0, ["rename", "out", "delete"]]);
+  buttons["st-prof-delete-A"]({}, cx);
+  draw(work);
+  buttons["st-prof-sure-A"]({}, cx);
+  expect(ran.pop()).toEqual(["browser.delete_profile", { profile: "A" }]);
+  draw(work);
+  buttons["st-prof-out-A"]({}, cx);
+  draw(work);
+  buttons["st-prof-sure-A"]({}, cx);
+  expect(ran).toEqual([["browser.sign_out_profile", { profile: "A" }]]);
+});

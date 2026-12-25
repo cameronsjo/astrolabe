@@ -1278,6 +1278,7 @@ Added 2026-12-25, WebKit engine on macOS 14+. Each profile in `settings.json`'s 
 - **A switch is a new page.** WebKit fixes a page's store when it is made. The old page stays open, unlisted, for 8 seconds so Undo brings it back with what was typed.
 - **Agents are unchanged.** They attach only to the test profile. The control socket can't open or pick a named profile, with `browser.open` or as a block; the listing's `profile` still says `person`, with the id beside it as `profile_id`.
 - **The menu** is the `browser-profiles` mod, opened from the browser bar. Upstream-owned lines: one wrapper in `src/settings.rs` (`edit_browser`), since its settings writer is private. A toast may name its action (`verb`), which `astrolabe-toast` draws as a button; upstream's `toast` keeps "Click to undo".
+- **Settings rows** (rename, sign out everywhere, delete) are in `defaults/frame/settings/fork-profiles.js` and `src/browser/webkit_profiles.rs`. One new upstream-owned line: `defaults/frame/settings/main.js` asks for the site counts when the Browser section opens.
 
 ## The Diff pane draws its lines (`FORK(astrolabe-diff)`)
 

@@ -78,6 +78,8 @@ enum Job {
     Save(PathBuf, Record, Arc<AtomicBool>),
     /// Delete this folder (`browser.keep_sign_ins` is off).
     Forget(PathBuf),
+    /// FORK(browser-profiles): delete one store's file.
+    ForgetOne(PathBuf),
 }
 
 thread_local! {
@@ -327,6 +329,33 @@ fn forget_all(folder: PathBuf) {
     });
 }
 
+/// FORK(browser-profiles): deletes `store`'s saved file, after any save already on
+/// its way. Cookies its pages set from here on are saved as before. A restore
+/// under way ends, so it can't put back what is being removed.
+pub fn forget(store: &WKWebsiteDataStore) {
+    let Some((folder, key)) = folder().zip(store_key(store)) else { return };
+    release(&key).into_iter().flatten().for_each(|load| load());
+    COOKIES.with_borrow_mut(|c| {
+        if let Some(s) = c.stores.get_mut(&key) {
+            s.held.clear();
+            s.record = Record::default();
+        }
+        if !c.down {
+            let _ = c.writer.get_or_insert_with(Writer::start).tx.send(Job::ForgetOne(session_cookies::file(&folder, &key)));
+        }
+    });
+}
+
+/// FORK(browser-profiles): stops watching a deleted profile's store.
+pub fn unwatch(store: &WKWebsiteDataStore) {
+    let Some(key) = store_key(store) else { return };
+    let gone = COOKIES.with_borrow_mut(|c| c.stores.remove(&key));
+    if let Some(Store { cookies, observer: Some(observer), .. }) = gone {
+        // SAFETY: a main-thread call that undoes `restored`'s addObserver.
+        unsafe { cookies.removeObserver(ProtocolObject::from_ref(&*observer)) };
+    }
+}
+
 impl Writer {
     /// One thread, so saves reach the disk in order. It ends with its sender.
     fn start() -> Self {
@@ -341,6 +370,10 @@ impl Writer {
                             tracing::warn!("browser: could not save sign-ins: {e}");
                         }
                     }
+                    Job::ForgetOne(file) => match std::fs::remove_file(&file) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => tracing::warn!("browser: could not delete saved sign-ins: {e}"),
+                        _ => {}
+                    },
                     Job::Forget(folder) => {
                         if let Err(e) = session_cookies::forget_all(&folder) {
                             tracing::warn!("browser: could not delete saved sign-ins: {e}");

@@ -264,6 +264,37 @@ Undo browser.switch_profile within 8 seconds: the page this browser (default: th
 |---|---|
 | `browser` | no |
 
+## `browser.rename_profile`
+
+Rename a browser profile (a name or id from settings.json's browser.profiles) to a name of at most 24 characters. Its sign-ins stay. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `profile` | yes |
+| `name` | yes |
+
+## `browser.sign_out_profile`
+
+Sign one browser profile (a name or id, or "person" for Personal) out of every site: removes all its website data for good, then loads its open pages again. Asks nothing. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `profile` | yes |
+
+## `browser.delete_profile`
+
+Delete a browser profile (a name or id) for good: closes its pages, takes it off settings.json's browser.profiles and removes its website data. Asks nothing. Personal can't be deleted. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `profile` | yes |
+
+## `browser.count_profile_data`
+
+Count the sites with saved data in each browser profile, for Settings > Browser (the shared value browser.profile_data). Refused on the control socket.
+
+No arguments.
+
 ## `browser.open_link`
 
 Open a web link (http or https) where the person's link rules say (Settings > Browser): a browser pane or the default web browser. What $BROWSER runs in Herdr's terminals; the calling terminal's space gets the pane. To open a browser pane whatever the rules say, use browser.open.

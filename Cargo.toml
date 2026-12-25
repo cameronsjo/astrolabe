@@ -132,7 +132,7 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
     "WKWebExtensionController", "WKWebExtensionControllerConfiguration", "WKWebExtensionControllerDelegate",
     "WKWebExtensionMatchPattern", "WKWebExtensionMessagePort", "WKWebExtensionPermission", "WKWebExtensionTab",
     "WKWebExtensionTabConfiguration", "WKWebExtensionWindow", "WKWebExtensionWindowConfiguration",
-    "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures",
+    "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataRecord", "WKWebsiteDataStore", "WKWindowFeatures",
 ], optional = true }
 # The agent proxy's loopback websocket (src/browser/proxy.rs); already locked for gpui-shell.
 tungstenite = { version = "0.29", default-features = false, features = ["handshake"], optional = true }

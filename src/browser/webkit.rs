@@ -486,6 +486,39 @@ fn named_store(id: &str, mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> 
     store
 }
 
+/// FORK(browser-profiles): the store of one of the person's profiles. None: Personal.
+pub(super) fn person_store(profile: Option<&str>, mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+    match profile {
+        Some(id) => named_store(id, mtm),
+        // SAFETY: a main-thread WebKit accessor.
+        None => unsafe { WKWebsiteDataStore::defaultDataStore(mtm) },
+    }
+}
+
+pub use super::webkit_profiles::{count as count_sites, delete as delete_profile, sign_out};
+
+/// FORK(browser-profiles): lets go of a deleted profile's store.
+pub(super) fn drop_named_store(id: &str) {
+    let store = STATE.with_borrow_mut(|s| s.named_stores.remove(id));
+    drop(store); // after the borrow
+}
+
+/// FORK(browser-profiles): loads the open pages of `store` again, each from
+/// its address: a reload could send a form a second time.
+pub(super) fn load_again(store: &WKWebsiteDataStore) {
+    let webs: Vec<_> = STATE.with_borrow(|s| s.pages.values().map(|p| p.web.clone()).collect());
+    for web in webs {
+        // SAFETY: main-thread calls on live views.
+        unsafe {
+            if std::ptr::eq(&*web.configuration().websiteDataStore(), store)
+                && let Some(url) = web.URL()
+            {
+                web.loadRequest(&NSURLRequest::requestWithURL(&url));
+            }
+        }
+    }
+}
+
 /// Compiles the built-in third-party tracker blocker once and attaches it to
 /// every open page (and any page opened afterward).
 fn ensure_tracker_rules(mtm: MainThreadMarker) {

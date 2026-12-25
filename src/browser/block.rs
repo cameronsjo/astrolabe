@@ -77,6 +77,12 @@ pub fn block_ref(content: &Content) -> Option<BrowserRef<'_>> {
     Some(BrowserRef { browser, url, profile, chrome })
 }
 
+/// FORK(browser-profiles): whether `node` shows a page of the named profile `id`.
+pub fn is_in_profile(node: &Node, id: &str) -> bool {
+    let Kind::Block { content } = &node.kind else { return false };
+    block_ref(content).and_then(|b| super::profiles::block_store(b.profile)).is_some_and(|store| store == id)
+}
+
 /// The browser a block's content shows, if it is a browser block: a
 /// [`BROWSER_MOD`] mod block whose props name a browser.
 pub fn block(content: &Content) -> Option<BrowserBlock> {

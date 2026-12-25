@@ -612,6 +612,13 @@ pub fn named_profiles() -> bool {
     false
 }
 
+/// FORK(browser-profiles): never called: `named_profiles` is off here.
+pub fn count_sites(_profile: Option<String>) {}
+
+pub fn sign_out(_profile: Option<String>) {}
+
+pub fn delete_profile(_id: String) {}
+
 /// Opens browser `id` filling `parent`, now or once CEF's context is ready.
 /// A page of a named profile (made on the WebKit engine) stays closed: on the
 /// person's own profile it would show another account.

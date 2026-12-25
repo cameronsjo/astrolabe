@@ -36,4 +36,18 @@ a pane to its right. "New profile…" runs `browser.new_profile`, which adds the
 name to `settings.json` and leaves every other entry as it was.
 A profile shows as its letter (`badge.js`, one file and a copy).
 
+## Settings
+
+Settings > Browser lists the profiles (`defaults/frame/settings/fork-profiles.js`).
+Rename changes the name in `settings.json` only. `src/browser/webkit_profiles.rs`
+does the rest on WebKit's own calls: it counts the sites with data, and it
+signs out by removing every kind of website data, the saved session cookies
+too, then loads the profile's open pages again from their addresses.
+Delete closes the pages, takes the profile off the list, removes the data
+twice (before and after the pages are gone), then removes the store. WebKit
+refuses that last step while it still holds the store, so it is tried again a
+few times; a store left after that is empty. Quitting in the middle can leave
+data of a profile that is no longer listed. Counts and progress go to mods as
+the shared value `browser.profile_data`.
+
 Going back to a build from before profiles (2026-12-25): it knows only the agent profile, so a pane saved in a named profile opens in Personal. Close those panes first if that matters.

@@ -1296,6 +1296,42 @@ impl AppWindow {
         Ok(json!({ "browser": opened["browser"], "pane": opened["pane"] }))
     }
 
+    /// FORK(browser-profiles): what Settings does to one profile, or to Personal.
+    fn change_browser_profile(&mut self, name: &str, a: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let wanted = Self::arg(a, "profile").filter(|p| !p.is_empty()).ok_or_else(|| format!("{name} needs profile"))?;
+        let id = self.fork.browsers.named_profile(wanted)?;
+        if name == "browser.sign_out_profile" {
+            return self.fork.browsers.sign_out_profile(id);
+        }
+        let id = id.ok_or("Personal can't be renamed or deleted")?;
+        if name == "browser.rename_profile" {
+            crate::browser::profiles::rename(&id, Self::arg(a, "name").unwrap_or_default())?;
+        } else {
+            self.delete_browser_profile(&id, window, cx)?;
+        }
+        self.fork.browsers.share_profiles();
+        Ok(Value::Null)
+    }
+
+    /// FORK(browser-profiles): closes the profile's pages, takes it off the
+    /// list and deletes its data. Nothing changes when a page can't close.
+    fn delete_browser_profile(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let shows = |n: &&Node| block::is_in_profile(n, id);
+        if self.chrome.walk().iter().any(shows) {
+            return Err("the window's layout shows a page of this profile: take it out of the layout first".to_owned());
+        }
+        let panes: Vec<String> = self.model.tabs().flat_map(|t| t.root.walk()).filter(shows).map(|n| n.id.clone()).collect();
+        for pane in &panes {
+            self.require_document(self.model.space_of(pane).and_then(|s| s.machine.clone()).as_deref())?;
+        }
+        crate::browser::profiles::remove(id)?;
+        for pane in panes {
+            self.dispatch("pane.close", &json!({ "pane": pane }), true, &mut None, window, cx);
+        }
+        self.fork.browsers.delete_profile_data(id);
+        Ok(())
+    }
+
     /// FORK(browser-profiles): puts back the page `browser` replaced.
     fn undo_browser_profile(&mut self, browser: &str) -> Result<Value, String> {
         let pane = self.browser_pane(browser).ok_or("that browser pane is closed")?;
@@ -1407,6 +1443,17 @@ impl AppWindow {
                     self.open_profile_beside(&b, Self::arg(a, "profile").unwrap_or_default())
                 } else {
                     self.switch_browser_profile(&b, Self::arg(a, "profile").unwrap_or_default(), window, cx)
+                };
+                self.answer(r);
+                return false;
+            }
+            "browser.rename_profile" | "browser.sign_out_profile" | "browser.delete_profile" | "browser.count_profile_data" => {
+                let r = if !person {
+                    Err(PROFILES_SOCKET.to_owned())
+                } else if name == "browser.count_profile_data" {
+                    self.fork.browsers.count_profile_data()
+                } else {
+                    self.change_browser_profile(name, a, window, cx)
                 };
                 self.answer(r);
                 return false;
@@ -2043,7 +2090,7 @@ mod window_tests {
         }
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"), "nothing was copied");
         // FORK(browser-profiles): the menu's commands are the person's, and with no page to move no profile is added.
-        for (name, args) in [("browser.new_profile", json!({ "name": "Work" })), ("browser.switch_profile", json!({ "profile": "person", "beside": true })), ("browser.switch_profile", json!({ "profile": "person", "beside": "true" })), ("browser.undo_profile", json!({}))] {
+        for (name, args) in [("browser.new_profile", json!({ "name": "Work" })), ("browser.switch_profile", json!({ "profile": "person", "beside": true })), ("browser.switch_profile", json!({ "profile": "person", "beside": "true" })), ("browser.undo_profile", json!({})), ("browser.rename_profile", json!({ "profile": "person", "name": "Me" })), ("browser.sign_out_profile", json!({ "profile": "Nobody" })), ("browser.delete_profile", json!({ "profile": "person" }))] {
             let r = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as(name, args.clone(), false, window, cx)));
             assert_eq!(r["error"].as_str(), Some(super::PROFILES_SOCKET), "{name}: {r}");
             let r = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as(name, args, true, window, cx)));
