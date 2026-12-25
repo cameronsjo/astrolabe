@@ -1560,6 +1560,13 @@ mod tests {
         let (field, _) = with_open(|m| m.reason.clone()).flatten().expect("a reason field");
         assert_eq!(cx.update(|_, cx| field.read(cx).value().to_string()), "use");
         close();
+        // An Approve that fails after it keeps the reason; an emptied field drops it.
+        card::approve_sent("apr_1");
+        card::approve_answered("apr_1", Err("no relay".into()));
+        assert_eq!(card::unsent_reason("apr_1").as_deref(), Some("use"));
+        cx.update(|window, cx| card::deny_with(&found(&doc.to_string(), "apr_1"), Some(""), window, cx));
+        cx.run_until_parked();
+        assert_eq!(card::unsent_reason("apr_1"), None);
         card::TEST_STATE.with_borrow_mut(|s| *s = None);
     }
 

@@ -437,7 +437,8 @@ struct Status {
     outcome: Option<Result<String, String>>,
     /// The answer `outcome` is about.
     answer: Option<Answer>,
-    /// The reason typed for a Deny that was not confirmed, for the next Review.
+    /// The reason of a Deny not confirmed yet. The card shows it and its Deny sends it again;
+    /// Review puts it back in the field.
     reason: Option<String>,
 }
 
@@ -578,13 +579,18 @@ fn status_of(id: &str) -> Status {
 }
 
 fn set_sending(id: &str, answer: Answer) {
-    let status = Status { sending: Some(Sending::now(answer)), outcome: None, answer: Some(answer), reason: None };
-    STATUS.with_borrow_mut(|s| s.insert(id.to_owned(), status));
+    let sending = Some(Sending::now(answer));
+    STATUS.with_borrow_mut(|s| {
+        let reason = s.remove(id).and_then(|s| s.reason);
+        s.insert(id.to_owned(), Status { sending, outcome: None, answer: Some(answer), reason });
+    });
 }
 
 fn set_outcome(id: &str, answer: Answer, outcome: Result<String, String>) {
-    let status = Status { sending: None, outcome: Some(outcome), answer: Some(answer), reason: None };
-    STATUS.with_borrow_mut(|s| s.insert(id.to_owned(), status));
+    STATUS.with_borrow_mut(|s| {
+        let reason = s.remove(id).and_then(|s| s.reason).filter(|_| outcome.is_err());
+        s.insert(id.to_owned(), Status { sending: None, outcome: Some(outcome), answer: Some(answer), reason });
+    });
 }
 
 #[cfg(unix)]
@@ -705,9 +711,10 @@ pub fn takes_reason(card: &Card) -> bool {
     card.deny_reason && card.harness == HARNESS_CLAUDE
 }
 
-/// Sends a Deny for `card` (from the summary card or the modal).
-pub(super) fn deny(card: &Card, window: &mut Window, cx: &mut App) {
-    deny_with(card, None, window, cx);
+/// The summary card's Deny. After one that wasn't confirmed it sends the same reason, which
+/// the card shows.
+fn deny(card: &Card, window: &mut Window, cx: &mut App) {
+    deny_with(card, unsent_reason(&card.id).as_deref(), window, cx);
 }
 
 /// Sends a Deny for `card` with the operator's `reason` for the agent, when
@@ -722,15 +729,10 @@ pub(super) fn deny_with(card: &Card, reason: Option<&str>, window: &mut Window, 
         Err(e) => return set_outcome(&card.id, Answer::Deny, Err(e)),
     };
     set_sending(&card.id, Answer::Deny);
+    let typed = reason.filter(|r| !r.trim().is_empty()).map(str::to_owned);
+    STATUS.with_borrow_mut(|s| s.entry(card.id.clone()).or_default().reason = typed);
     let id = card.id.clone();
-    let typed = reason.map(str::to_owned);
-    send(line, card.id.clone(), window, cx, move |result| {
-        let failed = result.is_err();
-        set_outcome(&id, Answer::Deny, result);
-        if failed {
-            STATUS.with_borrow_mut(|s| s.entry(id).or_default().reason = typed);
-        }
-    });
+    send(line, card.id.clone(), window, cx, move |result| set_outcome(&id, Answer::Deny, result));
     window.refresh();
 }
 
@@ -1232,6 +1234,8 @@ fn summary(card: Card) -> AnyElement {
         .when_some(preview(&card), |el, p| el.child(preview_row(p)))
         .child(row.child(who_line(&card, false).flex_1().min_w(px(0.)).truncate()))
         .children(status_line(status.outcome, status.answer))
+        // What the card's Deny sends along, never sent unseen.
+        .when_some(status.reason.filter(|_| open), |el, reason| el.child(small(format!("Your reason: {}", visible(&reason, false))).w_full().truncate()))
         .into_any_element()
 }
 
