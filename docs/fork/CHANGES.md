@@ -1276,6 +1276,17 @@ Changed 2026-12-12. `fork-mac-build` and `scripts/fork/daily-update`'s local fal
 
 Changed 2026-12-12. A release reaches the in-app updater's feed (`app-latest`, `scripts/fork/app-latest`) and `daily-update` only when `ci.yml`, `fork-browser.yml` and `fork-mac-build.yml` all succeeded on that master commit. All three cancelled a running master run when the next merge landed, so on a busy day no commit got all three and the feed stalled. Now, on master, `ci.yml`, `fork-browser.yml`, `fork-astrolabe.yml` (the relay, which `daily-update` installs) and `fork-mac-build.yml`'s compile, relay and sign jobs use one concurrency group per commit (`github.sha`). `cancel-in-progress: false` alone isn't enough: GitHub keeps one queued run per group and cancels the older queued one. Pull requests still cancel superseded runs. Signing can now run for two commits at once, in the order their builds finish. Publish keeps its per-branch group, so publishes run one at a time; three publishes queued inside one publish's few minutes would still drop the middle one, and the feed takes the next commit instead. `app-latest` refuses a version that isn't newer (the version carries fork-mac-build's run number), so a late publish can't roll the feed back. Seam: the `group` line in upstream's `ci.yml`, marked `FORK(release)`.
 
+## CI caches (`FORK(ci-cache)`)
+
+Added 2026-12-25. GitHub keeps 10 GB of caches per repo and deletes the ones used longest ago. One set of the build caches CI restores is about 8.5 GB: `ci.yml` 2.7 (Linux), 1.3 (macOS) and 1.4 (Windows), `fork-browser.yml` 1.6, `fork-ui-smoke.yml` 1.3, the relay 0.2. Two other writers pushed them out, so about one Linux job in four and half of the smoke runs compiled from nothing:
+
+- `release.yml` saved 4.1 GB (four platforms, keyed by commit) on each master push that touched a dependency. That cache is for tag builds, which only upstream makes. The save step now runs in upstream's repo alone; the build still runs here.
+- `mlugg/setup-zig` saved a copy of Zig's cache, 25 to 35 MB, at the end of every job, PR runs included: about 8,000 a month. It is now off in the four workflows that run often (`fork-panel-bench.yml`, a few runs a month, keeps it). libghostty's build output is in `target/`, which is cached, so Zig's own cache only helped a build that had lost `target/`. `fork-mac-build.yml` already ran without it.
+
+`fork-ui-smoke.yml` also no longer falls back to `ci.yml`'s Linux cache: the two build with different profile flags, so nothing in it was reused.
+
+- Seams: `ci.yml` and `release.yml`, one `use-cache: false` line each; `release.yml`, the save step's `if`. Before adding a cache, count what it takes from the 10 GB.
+
 ## Terminal links open in a browser pane by rule (`FORK(browser-links)`)
 
 Added 2026-12-22. A web link from a local terminal opens in a browser pane when its host is on a list; the rest go to the default web browser, as before. The person edits the lists in Settings > Browser (`browser.links` in `settings.json`, fields in `defaults/AGENTS.md`).

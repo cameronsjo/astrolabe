@@ -86,6 +86,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
+          use-cache: false # FORK(ci-cache): its per-run copy fills the 10 GB cache limit (CHANGES.md § CI caches)
       - name: Restore build cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -133,8 +134,10 @@ jobs:
       - name: Note the sources the cache was built from
         if: github.ref == 'refs/heads/master'
         run: scripts/ci-sources record
+      # FORK(ci-cache): upstream only. It is for tag builds, which the fork has none of,
+      # and its 4 GB a run pushed out the caches the fork's PRs restore (CHANGES.md § CI caches).
       - name: Save build cache
-        if: github.ref == 'refs/heads/master'
+        if: github.ref == 'refs/heads/master' && github.repository == 'herdrdev/herdr-app'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *cache-paths

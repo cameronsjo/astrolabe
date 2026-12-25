@@ -77,6 +77,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
+          use-cache: false # FORK(ci-cache): its per-run copy fills the 10 GB cache limit (CHANGES.md § CI caches)
       # Only master pushes save (as in ci.yml), so a PR restores master's build.
       - name: Restore build cache
         id: cache
@@ -88,10 +89,9 @@ jobs:
             ~/.cargo/git/db
             target
           key: ui-smoke-v1-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', 'crates/**') }}
-          # Then ci.yml's Linux cache: its downloads and native builds still apply.
-          restore-keys: |
-            ui-smoke-v1-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-
-            ci-v2-linux-x86_64-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-
+          # Not ci.yml's Linux cache: it is built with other profile flags, so cargo
+          # rebuilt all 675 crates on top of a 2.7 GB download.
+          restore-keys: ui-smoke-v1-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-
       - name: Linux build and display packages
         timeout-minutes: 10
         run: |
