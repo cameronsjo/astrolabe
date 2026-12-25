@@ -143,7 +143,7 @@ A download-only Mac also has that agent's GitHub token in the Keychain; delete i
 Install the build the feed points at, once, into `~/Applications`; after that the app updates itself. This needs `jq`, and `gh` signed in (`gh auth login`). The commands stop at the first check that fails, and leave an app already there alone. The checks prove that this repo's `master` workflow built and signed the app; which build it is comes from the feed:
 
 ```sh
-repo=cameronsjo/herdr-app &&
+repo=cameronsjo/astrolabe &&
 d=$(mktemp -d) &&
 url=$(curl -fsSL "https://github.com/$repo/releases/download/app-latest/latest.json" | jq -er '.targets["macos-aarch64"].url') &&
 curl -fsSL -o "$d/app.tar.gz" "$url" &&
@@ -192,10 +192,10 @@ failed during a publish, that release has no core files; take an older
 running); each step runs only when the one before it succeeded:
 
 ```sh
-tag=$(gh release list --repo=cameronsjo/herdr-app --exclude-drafts --limit 30 --json tagName \
+tag=$(gh release list --repo=cameronsjo/astrolabe --exclude-drafts --limit 30 --json tagName \
   --jq '[.[] | select(.tagName | startswith("browser-"))][0].tagName') &&
 d=$(mktemp -d) &&
-gh release download "$tag" --repo=cameronsjo/herdr-app -p 'herdr-core-macos-aarch64.tar.gz*' -D "$d" &&
+gh release download "$tag" --repo=cameronsjo/astrolabe -p 'herdr-core-macos-aarch64.tar.gz*' -D "$d" &&
 (cd "$d" && shasum -a 256 -c herdr-core-macos-aarch64.tar.gz.sha256) &&
 tar -xzf "$d/herdr-core-macos-aarch64.tar.gz" -C "$d" &&
 codesign --verify --strict -R '=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "2W9652Q7QR" and identifier "dev.herdr.core"' "$d/herdr-core" &&

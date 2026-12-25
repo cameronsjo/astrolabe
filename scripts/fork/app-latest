@@ -35,6 +35,9 @@
 set -uo pipefail
 
 : "${REPO:?app-latest: REPO (owner/name) is not set}"
+# The repo's name before 2026-12-25. A build from then names it in its manifest and
+# its attestation, for good. Nothing else may be built under it.
+repo_was=${REPO_WAS:-cameronsjo/herdr-app}
 scan=${HERDR_APP_LATEST_SCAN:-10}
 [[ $scan =~ ^[1-9][0-9]?$ ]] || { echo "app-latest: HERDR_APP_LATEST_SCAN must be 1 to 99" >&2; exit 1; }
 required=(.github/workflows/ci.yml .github/workflows/fork-browser.yml .github/workflows/fork-mac-build.yml .github/workflows/fork-astrolabe.yml)
@@ -89,7 +92,7 @@ relay_before() {
 # Returns 2 for a manifest or tarball that failed a check (an error).
 version='' stop=0
 check() {
-  local sha=$1 tag="browser-$1" prs runs wf line ok failed seen ended run_no draft new url want got
+  local sha=$1 tag="browser-$1" built_as prs runs wf line ok failed seen ended run_no draft new url want got
   local dir="$work/$sha"
   prs=$(gh api "repos/$REPO/commits/$sha/pulls" --jq ".[] | select(.merged_at != null and .base.ref == \"master\" and .merge_commit_sha == \"$sha\") | .number") ||
     { echo "  the GitHub API did not answer (pulls)"; return 2; }
@@ -132,7 +135,11 @@ check() {
   local build_no=$((10#${BASH_REMATCH[1]}))
   [[ $run_no =~ ^[0-9]+$ ]] && (( build_no == run_no )) ||
     { echo "::error::$tag's version $version does not carry the run number of the fork-mac-build run that built it ($run_no)"; return 2; }
-  [[ $url == "https://github.com/$REPO/releases/download/$tag/herdr-browser-webkit.tar.gz" ]] || { echo "::error::$tag's manifest points at '$url', not its own tarball"; return 2; }
+  case $url in
+    "https://github.com/$REPO/releases/download/$tag/herdr-browser-webkit.tar.gz") built_as=$REPO ;;
+    "https://github.com/$repo_was/releases/download/$tag/herdr-browser-webkit.tar.gz") built_as=$repo_was ;;
+    *) echo "::error::$tag's manifest points at '$url', not its own tarball"; return 2 ;;
+  esac
   [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "::error::$tag's manifest has no sha256"; return 2; }
   if [[ -n $have ]]; then
     if [[ $have == "$version" ]]; then
@@ -147,8 +154,8 @@ check() {
   got=$(sha256sum "$dir/herdr-browser-webkit.tar.gz" | cut -d' ' -f1)
   [[ $got == "$want" ]] || { echo "::error::$tag's tarball is $got, not the manifest's $want"; return 2; }
   # Every pin: this repo's fork-mac-build.yml on master, at this exact commit.
-  gh attestation verify "$dir/herdr-browser-webkit.tar.gz" --repo "$REPO" \
-      --cert-identity "https://github.com/$REPO/.github/workflows/fork-mac-build.yml@refs/heads/master" \
+  gh attestation verify "$dir/herdr-browser-webkit.tar.gz" --repo "$built_as" \
+      --cert-identity "https://github.com/$built_as/.github/workflows/fork-mac-build.yml@refs/heads/master" \
       --cert-oidc-issuer https://token.actions.githubusercontent.com \
       --source-ref refs/heads/master --source-digest "$sha" --signer-digest "$sha" \
       --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners >/dev/null ||

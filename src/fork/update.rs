@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 
 /// The fork's feed. Public repo: no token needed.
 pub const MANIFEST_URL: &str =
-    "https://github.com/cameronsjo/herdr-app/releases/download/app-latest/latest.json";
+    "https://github.com/cameronsjo/astrolabe/releases/download/app-latest/latest.json";
 /// The bundle id and Developer ID team of the fork's signed daily build.
 pub const DAILY_ID: &str = "com.artificermade.astrolabe";
 pub const TEAM: &str = "5H883FMW6H";
@@ -215,7 +215,7 @@ mod tests {
     #[test]
     fn notes_sit_beside_the_fork_tarball() {
         let sha = "0123456789abcdef0123456789abcdef01234567";
-        let base = "https://github.com/cameronsjo/herdr-app/releases/download";
+        let base = "https://github.com/cameronsjo/astrolabe/releases/download";
         assert_eq!(
             fork_notes_url(&format!("{base}/browser-{sha}/herdr-browser-webkit.tar.gz")),
             Some(format!("{base}/browser-{sha}/changelog.md"))

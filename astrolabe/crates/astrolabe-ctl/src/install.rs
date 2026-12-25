@@ -1113,10 +1113,21 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The app's executable: `Astrolabe` in a build that has one, else `Herdr`, upstream's name.
+pub(crate) fn app_exe(app: &Path) -> PathBuf {
+    let dir = app.join("Contents/MacOS");
+    let renamed = dir.join("Astrolabe");
+    if renamed.is_file() {
+        renamed
+    } else {
+        dir.join("Herdr")
+    }
+}
+
 /// Astrolabe.app's version from its own `Herdr --version`, or `unknown`. Its Info.plist holds
 /// the same number in every build.
 fn app_version(app: &Path) -> String {
-    version_output(&app.join("Contents/MacOS/Herdr"))
+    version_output(&app_exe(app))
         .ok()
         .and_then(|o| {
             o.trim()

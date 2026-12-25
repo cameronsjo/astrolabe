@@ -22,7 +22,7 @@ use crate::install::{
 
 /// The app updater's feed (`src/fork/update.rs` `MANIFEST_URL`; a test compares them).
 pub const FEED_URL: &str =
-    "https://github.com/cameronsjo/herdr-app/releases/download/app-latest/latest.json";
+    "https://github.com/cameronsjo/astrolabe/releases/download/app-latest/latest.json";
 /// Where forgectl's notarization is tracked.
 // debt: forgectl reads `not notarized` until its releases are notarized; drop this link when cameronsjo/forgectl#1658 ships
 pub const FORGECTL_NOTARIZE_ISSUE: &str = "cameronsjo/forgectl#1658";
@@ -888,7 +888,7 @@ fn run_found(
 
 fn probe_app(ctx: &Ctx<'_>) -> AppProbe {
     let app = &ctx.installer.paths.app;
-    let exe = app.join("Contents/MacOS/Herdr");
+    let exe = install::app_exe(app);
     let installed = app
         .is_dir()
         .then(|| ctx.runner.run(&exe, &["--version"], VERSION_TIMEOUT));

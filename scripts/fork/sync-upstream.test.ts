@@ -1,6 +1,6 @@
 // FORK(browser): tests for scripts/fork/sync-upstream's remote detection and
 // self-healing (cameronsjo/herdr-app#127), against local bare repos standing in
-// for github.com/herdrdev/herdr-app and github.com/cameronsjo/herdr-app through
+// for github.com/herdrdev/herdr-app and github.com/cameronsjo/astrolabe through
 // insteadOf rewrites in a throwaway global git config. Nothing here touches the
 // network. Runs under /bin/bash on macOS (3.2), the oldest bash that runs it.
 import { test, expect, beforeEach, afterEach } from "bun:test";
@@ -13,11 +13,13 @@ const SCRIPT = join(import.meta.dir, "sync-upstream");
 const BASH = existsSync("/bin/bash") ? "/bin/bash" : "bash";
 const skip = process.platform === "win32";
 const UP_URL = "https://github.com/herdrdev/herdr-app.git";
-const FORK_URL = "git@github.com:cameronsjo/herdr-app.git";
+const FORK_URL = "git@github.com:cameronsjo/astrolabe.git";
+// The fork's name until 2026-12-25: a clone from then still has it.
+const FORK_URL_WAS = "git@github.com:cameronsjo/herdr-app.git";
 // Mixed-case spellings, rewritten to mixed-case paths so `git remote get-url`
 // still returns a mixed-case URL (GitHub slugs are case-insensitive).
 const UP_URL_MIXED = "https://github.com/HerdrDev/herdr-app.git";
-const FORK_URL_MIXED = "git@github.com:CameronSjo/herdr-app.git";
+const FORK_URL_MIXED = "git@github.com:CameronSjo/Astrolabe.git";
 
 let dir = "", up = "", fork = "", root = "", wts = "", env: Record<string, string> = {};
 
@@ -53,7 +55,7 @@ beforeEach(() => {
   if (skip) return;
   dir = realpathSync(mkdtempSync(join(tmpdir(), "sync-upstream-test-")));
   up = join(dir, "herdrdev/herdr-app.git");
-  fork = join(dir, "cameronsjo/herdr-app.git");
+  fork = join(dir, "cameronsjo/astrolabe.git");
   root = join(dir, "herdr-app");
   wts = join(dir, "herdr-app-worktrees");
   const gitconfig = join(dir, "gitconfig");
@@ -65,8 +67,9 @@ beforeEach(() => {
     "[gc]", "\tauto = 0",
     `[url "${up}"]`, `\tinsteadOf = ${UP_URL}`,
     `[url "${fork}"]`, `\tinsteadOf = ${FORK_URL}`,
+    `[url "${join(dir, "was/cameronsjo/herdr-app.git")}"]`, `\tinsteadOf = ${FORK_URL_WAS}`,
     `[url "${join(dir, "mixed/HerdrDev/herdr-app.git")}"]`, `\tinsteadOf = ${UP_URL_MIXED}`,
-    `[url "${join(dir, "mixed/CameronSjo/herdr-app.git")}"]`, `\tinsteadOf = ${FORK_URL_MIXED}`,
+    `[url "${join(dir, "mixed/CameronSjo/Astrolabe.git")}"]`, `\tinsteadOf = ${FORK_URL_MIXED}`,
   ].join("\n") + "\n");
   env = { ...process.env, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1" } as Record<string, string>;
   // Upstream: one commit. The fork: upstream's commit, the script, a fork commit.
@@ -85,9 +88,9 @@ beforeEach(() => {
   git(seed, "push", "-q", fork, "master");
   // Under their own parent: on a case-insensitive filesystem, mixed/CameronSjo
   // beside cameronsjo would be the same directory.
-  for (const [slug, target] of [["HerdrDev", up], ["CameronSjo", fork]]) {
-    mkdirSync(join(dir, "mixed", slug), { recursive: true });
-    symlinkSync(target, join(dir, "mixed", slug, "herdr-app.git"));
+  for (const at of [["mixed/HerdrDev", "herdr-app.git", up], ["mixed/CameronSjo", "Astrolabe.git", fork], ["was/cameronsjo", "herdr-app.git", fork]]) {
+    mkdirSync(join(dir, at[0]!), { recursive: true });
+    symlinkSync(at[2]!, join(dir, at[0]!, at[1]!));
   }
   // The local layout: one remote, origin = the fork.
   git(dir, "clone", "-q", FORK_URL, root);
@@ -122,14 +125,22 @@ test.skipIf(skip)("no remote for the fork: exit 2, names the remotes", () => {
   git(root, "remote", "set-url", "origin", "https://example.com/other.git");
   const r = run();
   expect(r.rc).toBe(2);
-  expect(r.out).toContain("no remote points at cameronsjo/herdr-app");
+  expect(r.out).toContain("no remote points at cameronsjo/astrolabe");
+});
+
+test.skipIf(skip)("a clone made under the fork's old name still syncs", () => {
+  git(root, "remote", "set-url", "origin", FORK_URL_WAS);
+  const r = run();
+  expect(r.out).toContain("upstream is remote upstream, the fork is remote origin");
+  expect(r.out).toContain("already current");
+  expect(r.rc).toBe(0);
 });
 
 test.skipIf(skip)("mixed-case remote URLs are found and accepted, and upstream's pushes disabled", () => {
   git(root, "remote", "set-url", "origin", FORK_URL_MIXED);
   git(root, "remote", "add", "upstream", UP_URL_MIXED);
   // The checks see the URL as configured, through a mixed-case path.
-  expect(git(root, "remote", "get-url", "origin")).toContain("CameronSjo/herdr-app");
+  expect(git(root, "remote", "get-url", "origin")).toContain("CameronSjo/Astrolabe");
   const r = run();
   expect(r.out).toContain("upstream is remote upstream, the fork is remote origin");
   expect(r.out).not.toContain("error");

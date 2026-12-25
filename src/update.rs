@@ -601,7 +601,7 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 
 fn exe_in(app: &Path) -> PathBuf {
     if cfg!(target_os = "macos") {
-        app.join("Contents/MacOS/Herdr")
+        app.join("Contents/MacOS").join(crate::fork::cli_name::exe_name(app)) // FORK(astrolabe-name): Herdr or Astrolabe
     } else {
         app.join(format!("herdr-app{}", std::env::consts::EXE_SUFFIX))
     }

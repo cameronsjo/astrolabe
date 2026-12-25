@@ -13,7 +13,7 @@ bash scripts/fork/with-toolchain cargo build --release --locked && scripts/fork/
 In CI, `.github/workflows/fork-panel-bench.yml` runs it on Linux and macOS when the bench changes, or by hand:
 
 ```bash
-gh workflow run fork-panel-bench.yml -R cameronsjo/herdr-app --ref <branch>
+gh workflow run fork-panel-bench.yml -R cameronsjo/astrolabe --ref <branch>
 ```
 
 The tables are in the run's summary, with the errors the app logged for each panel: a panel that can't draw its rows looks fast. `results.json`, every frame's time and a shot of each panel are in its artifacts.

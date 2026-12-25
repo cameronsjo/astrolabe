@@ -226,6 +226,8 @@ fn main() {
     };
     #[cfg(target_os = "macos")]
     core_bin::install_cli_link();
+    #[cfg(target_os = "macos")]
+    fork::cli_name::install(); // FORK(astrolabe-name): the `astrolabe` command
     if let Ok(core) = &core {
         update::after_update(core.clone());
     }

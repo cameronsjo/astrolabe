@@ -3,8 +3,11 @@ use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 
 /// The Astrolabe GUI bundle path below the account's passwd home directory. The
-/// executable keeps upstream's name, `Herdr`: the app's in-app updater looks for it.
+/// executable keeps upstream's name, `Herdr`: installed apps' in-app updater looks for it.
 const ASTROLABE_GUI_EXE_SUFFIX: &str = "Applications/Astrolabe.app/Contents/MacOS/Herdr";
+/// The same bundle once a build names its executable after the app. Accepted ahead of
+/// that build, so the installed relay does not refuse the first app that has it.
+const RENAMED_GUI_EXE_SUFFIX: &str = "Applications/Astrolabe.app/Contents/MacOS/Astrolabe";
 /// Legacy Herdr Browser GUI bundle path kept during the Astrolabe rename transition.
 const LEGACY_GUI_EXE_SUFFIX: &str = "Applications/Herdr Browser.app/Contents/MacOS/Herdr";
 
@@ -163,6 +166,7 @@ impl ApproverPolicy {
         let allowed_exes = match passwd_home_dir() {
             Some(home) => vec![
                 home.join(ASTROLABE_GUI_EXE_SUFFIX),
+                home.join(RENAMED_GUI_EXE_SUFFIX),
                 home.join(LEGACY_GUI_EXE_SUFFIX),
             ],
             None => {
@@ -501,6 +505,7 @@ mod tests {
     fn gui_policy() -> ApproverPolicy {
         ApproverPolicy::exact_for_tests(vec![
             PathBuf::from("/Users/op/Applications/Astrolabe.app/Contents/MacOS/Herdr"),
+            PathBuf::from("/Users/op/Applications/Astrolabe.app/Contents/MacOS/Astrolabe"),
             PathBuf::from("/Users/op/Applications/Herdr Browser.app/Contents/MacOS/Herdr"),
         ])
     }
@@ -521,6 +526,27 @@ mod tests {
                 true,
             ),
             ("/Applications/Astrolabe.app/Contents/MacOS/Herdr", false),
+            (
+                "/Users/op/Applications/Astrolabe.app/Contents/MacOS/Astrolabe",
+                true,
+            ),
+            (
+                "/Applications/Astrolabe.app/Contents/MacOS/Astrolabe",
+                false,
+            ),
+            (
+                "/Users/op/Applications/Astrolabe.app/Contents/MacOS/astrolabe",
+                false,
+            ),
+            (
+                "/Users/op/Applications/Astrolabe.app/Contents/Helpers/Astrolabe",
+                false,
+            ),
+            (
+                "/Users/op/Applications/Herdr Browser.app/Contents/MacOS/Astrolabe",
+                false,
+            ),
+            ("/Users/op/.local/bin/astrolabe", false),
             (
                 "/Users/op/Applications/Astrolabe.app/Contents/MacOS/Herdr2",
                 false,
@@ -603,6 +629,7 @@ mod tests {
             policy.allowed_exes(),
             &[
                 home.join(ASTROLABE_GUI_EXE_SUFFIX),
+                home.join(RENAMED_GUI_EXE_SUFFIX),
                 home.join(LEGACY_GUI_EXE_SUFFIX)
             ]
         );

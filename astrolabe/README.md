@@ -1,6 +1,6 @@
 # Astrolabe
 
-Bespoke single-pane-of-glass cockpit for **Pi** and **Claude Code** running inside [`cameronsjo/herdr-app`](https://github.com/cameronsjo/herdr-app). This folder is the relay side: its own Cargo workspace inside the app repo, built and tested by `.github/workflows/fork-astrolabe.yml`.
+Bespoke single-pane-of-glass cockpit for **Pi** and **Claude Code** running inside [`cameronsjo/astrolabe`](https://github.com/cameronsjo/astrolabe). This folder is the relay side: its own Cargo workspace inside the app repo, built and tested by `.github/workflows/fork-astrolabe.yml`.
 
 ## Layout
 - `crates/astrolabe-protocol` — Shared wire contracts (`RelayEvent`, `ClientCommand`, `OperatorRequest`, `EgressRequest`, `StateSnapshot`, `ChannelConfig`).

@@ -29,7 +29,10 @@
 # Needs gh (signed in), jq, python3 and the Mac's own codesign and spctl.
 set -uo pipefail
 
-repo=cameronsjo/herdr-app
+repo=cameronsjo/astrolabe
+# The repo's name before 2026-12-25. A build from then names it in its manifest and
+# its attestation, for good; GitHub redirects the address.
+repo_was=cameronsjo/herdr-app
 team=5H883FMW6H
 bundle_id=com.artificermade.astrolabe
 root=$(cd "$(dirname "$0")/../.." && pwd) || exit 1
@@ -90,7 +93,7 @@ gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[] | select((.draft
 
 gh release download app-latest -R "$repo" -p latest.json -D "$work/feed" >/dev/null 2>&1 || no_answer "the updater's feed"
 feed=$(jq -er .version "$work/feed/latest.json") && [[ $feed =~ $version_re ]] || die "the updater's feed names no version"
-feed_tag=$(jq -er '.targets["macos-aarch64"].url' "$work/feed/latest.json" | sed -n "s|^https://github.com/$repo/releases/download/\(browser-[0-9a-f]\{40\}\)/$tarball\$|\1|p")
+feed_tag=$(jq -er '.targets["macos-aarch64"].url' "$work/feed/latest.json" | sed -n -e "s|^https://github.com/$repo/releases/download/\(browser-[0-9a-f]\{40\}\)/$tarball\$|\1|p" -e "s|^https://github.com/$repo_was/releases/download/\(browser-[0-9a-f]\{40\}\)/$tarball\$|\1|p")
 [ -n "$feed_tag" ] || die "the updater's feed names no build of this repo"
 
 # The CI marks are a guide: they leave out the relay's own check when a commit
@@ -225,7 +228,11 @@ case $want in
   *) [ "$((10#${version##*-}))" -eq "$((10#$want))" ] || die "$tag: its manifest says $version, not build $want" ;;
 esac
 url=$(jq -r '.targets["macos-aarch64"].url // ""' "$manifest")
-[ "$url" = "https://github.com/$repo/releases/download/$tag/$tarball" ] || die "$tag: its manifest points at another file"
+case $url in
+  "https://github.com/$repo/releases/download/$tag/$tarball") built_as=$repo ;;
+  "https://github.com/$repo_was/releases/download/$tag/$tarball") built_as=$repo_was ;;
+  *) die "$tag: its manifest points at another file" ;;
+esac
 sum=$(jq -r '.targets["macos-aarch64"].sha256 // ""' "$manifest")
 [[ $sum =~ ^[0-9a-f]{64}$ ]] || die "$tag: its manifest has no sha256"
 
@@ -240,8 +247,8 @@ echo "downloading $version ($(jq -r --arg t "$tag" 'select(.tag == $t) | .mb' "$
 gh release download "$tag" -R "$repo" -p "$tarball" -D "$work/build" >/dev/null || die "$tag: the download failed; nothing was installed. Try the same command again"
 got=$(shasum -a 256 "$work/build/$tarball") || die "$tag: could not checksum the download"
 [ "${got%% *}" = "$sum" ] || die "$tag: the download does not match its manifest's sha256"
-gh attestation verify "$work/build/$tarball" --repo "$repo" \
-  --cert-identity "https://github.com/$repo/.github/workflows/fork-mac-build.yml@refs/heads/master" \
+gh attestation verify "$work/build/$tarball" --repo "$built_as" \
+  --cert-identity "https://github.com/$built_as/.github/workflows/fork-mac-build.yml@refs/heads/master" \
   --cert-oidc-issuer https://token.actions.githubusercontent.com \
   --source-ref refs/heads/master --source-digest "$sha" --signer-digest "$sha" \
   --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners >/dev/null ||
