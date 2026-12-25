@@ -289,7 +289,7 @@ Close a browser and its pane. In a pane with several pages, only that page.
 
 ## `browser.page_new`
 
-Open a page in a browser pane that already has one (default: the focused browser's pane), right of `browser` or of the page on screen, with that page's profile. No url: a blank page. focus false opens it without showing it. An agent-profile pane holds one page. Says its browser id.
+Open another page in a browser pane. Default: the focused browser's pane, right of `browser` or of the page on screen, with that page's profile. No url: a blank page. focus false opens it without showing it. An agent-profile pane holds one page. Says its browser id.
 
 | Argument | Required |
 |---|---|
@@ -300,7 +300,7 @@ Open a page in a browser pane that already has one (default: the focused browser
 
 ## `browser.page_show`
 
-Show one of a browser pane's pages.
+Show a page of a browser pane.
 
 | Argument | Required |
 |---|---|
@@ -308,7 +308,7 @@ Show one of a browser pane's pages.
 
 ## `browser.page_close`
 
-Close one of a browser pane's pages. No browser (not from the control socket): the page on screen in the focused pane, or the tab when it is the pane's only page.
+Close a page of a browser pane. No browser (not from the control socket): the page on screen in the focused pane, or the tab when it is the pane's only page.
 
 | Argument | Required |
 |---|---|
@@ -316,7 +316,7 @@ Close one of a browser pane's pages. No browser (not from the control socket): t
 
 ## `browser.page_reopen`
 
-Bring back the page last closed in a browser pane (default: the focused one), or the one whose id was closed.
+Reopen a closed page. The page last closed in a browser pane (default: the focused one), or the one whose id was closed.
 
 | Argument | Required |
 |---|---|
@@ -325,7 +325,7 @@ Bring back the page last closed in a browser pane (default: the focused one), or
 
 ## `browser.page_move`
 
-Move a page to another place among its pane's pages (0 is the first).
+Move a page in its pane's strip. Index 0 is the first.
 
 | Argument | Required |
 |---|---|
@@ -334,7 +334,7 @@ Move a page to another place among its pane's pages (0 is the first).
 
 ## `browser.page_to_tab`
 
-Move one of a browser pane's pages to a tab of its own. The page keeps running.
+Move a page to its own tab. The page keeps running.
 
 | Argument | Required |
 |---|---|
