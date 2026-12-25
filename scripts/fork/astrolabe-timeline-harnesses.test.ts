@@ -105,7 +105,7 @@ test("blocker copy mentions all five harnesses and keeps Claude status-line hint
 });
 
 test("recapPlan pipes the digest to the shipped command for every source, and leaves a custom one its transcript", async () => {
-  const { RECAP_DEFAULT, MAX_DIGEST_BYTES, recapFolder, recapPlan, sanitizeDigest, digestFile } = await timelineModule();
+  const { RECAP_DEFAULT, MAX_DIGEST_BYTES, recapFolder, readAnswer, recapPlan, sanitizeDigest, digestFile } = await timelineModule();
   const uuid = "0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718";
   const claude = `/u/.claude/projects/-w/${uuid}.jsonl`;
 
@@ -119,6 +119,12 @@ test("recapPlan pipes the digest to the shipped command for every source, and le
 
   const relayPlan = recapPlan({ source: "relay:pi-1", session: "relay_pi-1", argv: RECAP_DEFAULT, digest: "hi\u0007\u00ad\u061c\u202e\u206f\u{e0041}\u{e007f}\u2028\u2029\ufeff\nnext" });
   expect(relayPlan).toEqual({ argv: RECAP_DEFAULT, stdin: "hi\nnext" });
+
+  // Claude Code would attach a file the digest names as `@path`, tools or not.
+  const quoted = recapPlan({ source: claude, session: uuid, argv: RECAP_DEFAULT, digest: "Reply: see @~/.config/x and @a/../b" }).stdin;
+  expect(quoted).toBe("Reply: see ＠~/.config/x and ＠a/../b");
+  expect(readAnswer(quoted)).toBe("Reply: see @~/.config/x and @a/../b");
+  expect(new TextEncoder().encode(sanitizeDigest("@".repeat(MAX_DIGEST_BYTES))).length).toBeLessThanOrEqual(MAX_DIGEST_BYTES);
 
   const huge = "é".repeat(MAX_DIGEST_BYTES);
   const clamped = sanitizeDigest(huge);

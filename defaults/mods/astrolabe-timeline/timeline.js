@@ -292,11 +292,17 @@ export function parseConfig(text) {
 export const fillArgv = (argv, { transcript, session }) =>
   argv.map((a) => a.replace(/\{(transcript|session)\}/g, (_, k) => (k === "transcript" ? transcript : session)));
 
-// Strips control/format/bidi characters (preserving newlines) and clamps strictly to `maxBytes` UTF-8 bytes.
+// Claude Code attaches a file named as `@path` in what it is given, tools or not, and `@x/../path`
+// gets round a mark put after the `@`. The digest may quote anything, so its `@` goes in as the wide
+// one, `＠`; `readAnswer` turns it back.
+export const readAnswer = (text) => String(text ?? "").replaceAll("＠", "@");
+
+// Strips control/format/bidi characters (preserving newlines), widens `@`, and clamps strictly to `maxBytes` UTF-8 bytes.
 export function sanitizeDigest(text, maxBytes = MAX_DIGEST_BYTES) {
   const cleaned = String(text ?? "")
     .replace(/\r\n?/g, "\n")
-    .replace(/[\p{Cf}\u2028\u2029]|(?!\n)\p{Cc}/gu, "");
+    .replace(/[\p{Cf}\u2028\u2029]|(?!\n)\p{Cc}/gu, "")
+    .replaceAll("@", "＠");
   let used = 0;
   let end = 0;
   for (const ch of cleaned) {

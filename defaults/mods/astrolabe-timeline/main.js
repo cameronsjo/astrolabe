@@ -18,7 +18,7 @@ import { sessionTimeline } from "herdr-native";
 import { agents, appHome, execStoppable, props, readTextFile, run, terminals, theme, writeTextFile } from "herdr";
 import {
   agentName, blocker, configPath, digestFile, parseConfig, parseRecap,
-  readRecord, recapFiles, recapFolder, recapPlan, sessionOf, sourceOf, terminalOf, utcOffsetMinutes, wantsDigest, withoutImages,
+  readAnswer, readRecord, recapFiles, recapFolder, recapPlan, sessionOf, sourceOf, terminalOf, utcOffsetMinutes, wantsDigest, withoutImages,
 } from "./timeline.js";
 import { TEXT, RADIUS, dim, dimMore } from "./tokens.js";
 
@@ -84,10 +84,11 @@ export default class Timeline extends View {
         run.saving = true;
         cx.notify();
         if (res.code !== 0) { fail(`The recap command failed: ${short(res.stderr || res.stdout) || `exit ${res.code}`}`); return; }
-        const card = parseRecap(res.stdout);
+        const answer = readAnswer(res.stdout);
+        const card = parseRecap(answer);
         if (!card) { fail("The recap command printed nothing to show."); return; }
         const files = recapFiles(appHome(), session);
-        await save(files.full, withoutImages(res.stdout));
+        await save(files.full, withoutImages(answer));
         const record = { at, ...card };
         await save(files.record, `${JSON.stringify(record, null, 2)}\n`);
         if (this.session === session) { this.record = record; this.loads++; }

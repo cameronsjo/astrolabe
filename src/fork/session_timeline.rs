@@ -303,6 +303,10 @@ pub struct Reader {
     relay_reply_buf: String,
     /// Last user prompt text + timestamp to avoid double-counting Codex `event_msg` + `response_item`.
     last_codex_prompt: Option<(String, Option<i64>)>,
+    /// The last agent message Codex wrote: which ask it answers, and its text.
+    last_codex_reply: Option<(usize, String)>,
+    /// Whose text a relay's last `turn.delta` carried.
+    last_relay_message: Option<String>,
     timeline: Timeline,
 }
 
@@ -344,6 +348,8 @@ impl Reader {
             seen_files: HashSet::new(),
             relay_reply_buf: String::new(),
             last_codex_prompt: None,
+            last_codex_reply: None,
+            last_relay_message: None,
             timeline,
         }
     }
@@ -1007,7 +1013,7 @@ impl Reader {
                     let ask = self.last_ask_index();
                     self.update_duration(ask, at);
                     if let Some(msg) = payload["message"].as_str() {
-                        self.add_message(ask, msg);
+                        self.add_codex_message(ask, msg);
                     }
                 }
                 Some("context_compacted" | "compacted") => {
@@ -1030,7 +1036,7 @@ impl Reader {
                         "assistant" => {
                             let ask = self.last_ask_index();
                             self.update_duration(ask, at);
-                            self.add_message(ask, &text);
+                            self.add_codex_message(ask, &text);
                         }
                         _ => {}
                     }
@@ -1066,6 +1072,17 @@ impl Reader {
             },
             _ => {}
         }
+    }
+
+    /// Codex writes each agent message twice, as an event and as a response item: the second is skipped.
+    fn add_codex_message(&mut self, ask_idx: Option<usize>, text: &str) {
+        let Some(idx) = ask_idx else { return };
+        let trimmed = text.trim();
+        if self.last_codex_reply.as_ref().is_some_and(|(i, t)| *i == idx && t == trimmed) {
+            return;
+        }
+        self.last_codex_reply = Some((idx, trimmed.to_owned()));
+        self.add_message(ask_idx, text);
     }
 
     fn is_dup_codex_prompt(&self, text: &str, at: Option<i64>) -> bool {
@@ -1137,7 +1154,12 @@ impl Reader {
                     self.update_duration(ask, at);
                     // Kept as streamed: a chunk's own spaces and newlines are part of the reply.
                     let streamed: String = delta.chars().filter(|c| *c == '\n' || !hidden(*c)).collect();
-                    self.add_reply(ask, "", &streamed);
+                    let message = ev["messageId"].as_str();
+                    let next = message.is_some() && self.last_relay_message.as_deref() != message;
+                    if next {
+                        self.last_relay_message = message.map(str::to_owned);
+                    }
+                    self.add_reply(ask, if next { "\n\n" } else { "" }, &streamed);
                     if appended {
                         let buf = self.relay_reply_buf.clone();
                         self.set_reply_summary(ask, &buf);
@@ -2784,9 +2806,11 @@ mod tests {
                 json!({"type": "response_item", "timestamp": "2026-12-21T10:00:20Z", "payload": {"type": "function_call", "call_id": "fc1", "name": "shell", "arguments": "{\"command\":\"git commit -m test\"}"}}),
                 json!({"type": "response_item", "timestamp": "2026-12-21T10:00:25Z", "payload": {"type": "function_call_output", "call_id": "fc1", "output": "[main deadbeef] ship tests"}}),
                 json!({"type": "event_msg", "timestamp": "2026-12-21T10:00:30Z", "payload": {"type": "agent_message", "message": "All green."}}),
+                json!({"type": "response_item", "timestamp": "2026-12-21T10:00:30Z", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "All green."}]}}),
             ],
         );
         assert_eq!(asks(&codex).len(), 1, "dedups event_msg + response_item");
+        assert_eq!(codex.last_replies, [(0, "All green.".to_owned())], "one message, written twice");
         assert_eq!(asks(&codex)[0].commits[0].sha, "deadbeef");
         assert_eq!(context_label(codex.facts.branch.as_deref(), codex.facts.cwd.as_deref()).as_deref(), Some("codex"));
 
@@ -2797,7 +2821,9 @@ mod tests {
                 json!({"seq": 1, "tsMs": 1000, "sessionId": "other", "event": {"type": "user.message", "text": "wrong session"}}),
                 json!({"seq": 2, "tsMs": 2000, "sessionId": "cc-1", "event": {"type": "session.state", "cwd": "/w/relay", "model": "claude-opus-4-6"}}),
                 json!({"seq": 3, "tsMs": 3000, "sessionId": "cc-1", "event": {"type": "user.message", "text": "Run check"}}),
-                json!({"seq": 4, "tsMs": 4000, "sessionId": "cc-1", "event": {"type": "turn.delta", "kind": "text", "delta": "Running now."}}),
+                json!({"seq": 4, "tsMs": 4000, "sessionId": "cc-1", "event": {"type": "turn.delta", "messageId": "claude-stream-1", "kind": "text", "delta": "Running"}}),
+                json!({"seq": 4, "tsMs": 4000, "sessionId": "cc-1", "event": {"type": "turn.delta", "messageId": "claude-stream-1", "kind": "text", "delta": " now."}}),
+                json!({"seq": 4, "tsMs": 4000, "sessionId": "cc-1", "event": {"type": "turn.delta", "messageId": "claude-stream-2", "kind": "text", "delta": "All pass."}}),
                 json!({"seq": 5, "tsMs": 5000, "sessionId": "cc-1", "event": {"type": "turn.summary", "summary": "Checks passed", "filesChanged": ["src/a.rs"]}}),
                 json!({"seq": 6, "tsMs": 6000, "sessionId": "cc-1", "event": {"type": "turn.end", "durationMs": 3000, "isError": false}}),
             ],
@@ -2805,6 +2831,7 @@ mod tests {
         assert_eq!(asks(&relay).len(), 1);
         assert_eq!(asks(&relay)[0].text, "Run check");
         assert_eq!(asks(&relay)[0].reply_summary.as_deref(), Some("Checks passed"));
+        assert_eq!(relay.last_replies, [(0, "Running now.\n\nAll pass.".to_owned())]);
         assert_eq!(asks(&relay)[0].files_touched, ["a.rs"]);
         assert_eq!(asks(&relay)[0].duration_ms, Some(3000));
     }
