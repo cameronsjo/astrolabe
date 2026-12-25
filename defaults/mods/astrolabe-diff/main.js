@@ -7,6 +7,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
 import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
 import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, ownerFolders, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blanks, untab, SETTLED } from "./review.js";
+import { action, actions, failure, plain, pulse, waiting } from "./actions.js";
 import { TEXT, RADIUS, lift, brighten, sink, dimMore, quiet } from "./tokens.js";
 import { checkWords, diffLook, noteBox } from "./difflook.js";
 import { look, spaceHue } from "./parts.js";
@@ -91,18 +92,19 @@ export default class Diff extends View {
   }
 
   // `cwd`: another folder of this repo (an agent's, for its git root); its config is an agent's too.
-  git(args, cwd = this.root, timeout) { return exec("git", [...READ, ...args], { cwd, on: this.on, ...(timeout ? { timeout } : {}) }); }
+  // `execBy`: the way to run it, an action's own when it is part of one.
+  git(args, cwd = this.root, timeout, execBy = exec) { return execBy("git", [...READ, ...args], { cwd, on: this.on, ...(timeout ? { timeout } : {}) }); }
   async ok(args) {
     const r = await this.git(args);
     if (r.code !== 0) throw new Error((r.stderr || r.stdout || `git ${args[0]} failed`).trim());
     return r.stdout;
   }
-  gh(args) { return exec("gh", args, { cwd: this.root, on: this.on, timeout: 60000 }); }
+  gh(args, execBy = exec) { return execBy("gh", args, { cwd: this.root, on: this.on, timeout: 60000 }); }
 
   // The PR, null when GitHub says there is none, undefined when it couldn't be asked.
-  async fetchPr(number, branch, repo = this.repo) {
+  async fetchPr(number, branch, repo = this.repo, execBy) {
     if (!repo || (number == null && !branch)) return null;
-    const r = await this.gh(["pr", "view", String(number ?? branch), "-R", repo, "--json", PR_FIELDS]).catch(() => undefined);
+    const r = await this.gh(["pr", "view", String(number ?? branch), "-R", repo, "--json", PR_FIELDS], execBy).catch(() => undefined);
     if (!r) return undefined;
     if (r.code !== 0) return /no pull requests? found/i.test(r.stderr ?? "") ? null : undefined;
     try {
@@ -118,78 +120,128 @@ export default class Diff extends View {
   // `prRange`/`branchRange`/`loadFiles` when nothing changed.
   load(cx, keepStatus = false, { poll = false } = {}) {
     if (this.loading) return;
+    this.wait(cx);
     this.loading = true;
     cx.spawn(async (cx) => {
-      let notify = true;
-      try {
-        const { cwd, on } = location();
-        if (!cwd) { this.clear("No folder: open this pane beside a terminal"); return; }
-        // Reads no object, so no fetch can start here; render tests answer this exact call.
-        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
-        if (top.code !== 0) { this.clear("Not a git repository"); return; }
-        const next = { root: top.stdout.trim(), on };
-        const prevRoot = this.root, prevRepo = this.repo;
-        // Another repo (a pane that follows focus): its last look is read afresh.
-        if (this.root !== next.root) { this.roots = null; this.lookKey = null; this.lastLook = null; this.lastLookKnown = undefined; this.lastPrAt = 0; this.lastPrKey = null; this.loadedState = null; }
-        this.root = next.root; this.on = on;
-        // Config that could open a transport NO_FETCH doesn't name, or that fetches on demand, is
-        // refused before any object is read. Exit 1 means no such key; any other failure refuses.
-        const risky = await this.git(["config", "-z", "--show-scope", "--get-regexp", RISKY_CONFIG]);
-        const refusal = risky.code === 0 ? configRefusal(risky.stdout) : risky.code === 1 ? null : "Couldn't read this repo's git config";
-        if (refusal) { this.clear(refusal); return; }
-        next.branch = (await this.git(["branch", "--show-current"])).stdout.trim() || null;
-        const head = (await this.git(["rev-parse", "--verify", "HEAD"])).stdout.trim();
-        next.localHead = SHA.test(head) ? head : null;
-        const origin = remoteRepo((await this.git(["remote", "get-url", "origin"])).stdout);
-        // A caller's repo (a PR row) must be the one this folder's config names as origin: catches a
-        // same-named checkout of another owner's repo. Not proof of a clone: config can name anything.
-        const asked = typeof props()?.repo === "string" && props().repo ? props().repo : null;
-        if (asked && asked.toLowerCase() !== (origin ?? "").toLowerCase()) { this.clear(`This folder's origin is ${visible(origin ?? "not a github.com repo").slice(0, 120)}, not ${visible(asked).slice(0, 120)}. Open the PR from its GitHub page, or from a checkout of that repo`); return; }
-        const repo = asked ?? origin;
-        next.repo = repo && REPO.test(repo) ? repo : null;
-        this.repo = next.repo;
-        const wanted = Number.isInteger(props()?.pr) ? props().pr : null;
-        const prKey = JSON.stringify([next.root, next.branch, next.localHead, next.repo, wanted]);
-        const now = Date.now();
-        let pr;
-        if (poll && this.lastPrKey === prKey && this.lastPrAt && now - this.lastPrAt < PR_POLL_MS) {
-          pr = this.pr;
-        } else {
-          pr = await this.fetchPr(wanted, next.branch);
-          this.lastPrKey = prKey;
-          this.lastPrAt = now;
-        }
-        if (pr === undefined) {
-          // GitHub didn't answer: keep the PR already on screen, if it is this one; say so.
-          pr = this.pr && (wanted ? this.pr.number === wanted : this.pr.head === next.branch) ? this.pr : null;
-          this.status = GITHUB_DOWN;
-        } else if (this.status === GITHUB_DOWN) this.status = null;
-        // A branch name reused after an old PR merged: that PR isn't this work.
-        if (pr && !wanted && pr.state !== "OPEN" && pr.headOid !== next.localHead) pr = null;
-        // gh reads a branch named like a number ("212") as PR 212: found by branch, it must be this branch's.
-        if (pr && !wanted && pr.head !== next.branch) pr = null;
-        next.pr = pr;
-        const stateSig = JSON.stringify([next.root, next.on, next.branch, next.localHead, next.repo, pr]);
-        if (poll && !this.message && prevRoot === next.root && prevRepo === next.repo && this.loadedState === stateSig) {
-          notify = false;
-          return;
-        }
-        Object.assign(next, pr ? await this.prRange(pr) : await this.branchRange(next.localHead));
-        const headNow = pr ? pr.headOid : next.localHead;
-        if (this.headNow !== headNow) { this.lastLookKnown = undefined; this.armed = null; }
-        Object.assign(this, next, { headNow, loadedState: stateSig });
-        this.loadLook();
-        if (this.commitIndex >= this.commits.length) this.commitIndex = Math.max(0, this.commits.length - 1);
-        // Newer than any mode change or pick started meanwhile: it reloads the mode now shown.
-        await this.loadFiles(++this.gen);
-        if (!keepStatus && this.status !== GITHUB_DOWN) this.status = null;
-      } catch (e) {
-        this.status = `Can't read this change: ${visible(String(e?.message ?? e)).slice(0, 300)}`;
-      } finally {
-        this.loading = false;
-        if (notify) cx.notify();
-      }
+      const { error, quiet } = await this.read(keepStatus, poll);
+      if (error) this.reads.report(error);
+      else if (this.reads.state === "failed") { this.reads.drop(); cx.notify(); }
+      if (!quiet) cx.notify();
     });
+  }
+
+  // When the reading on screen began; the pane shows it only while it has nothing else to show.
+  wait(cx) {
+    const at = (this.readingAt = Date.now());
+    pulse(cx, () => this.readingAt === at && this.reading());
+  }
+  reading() { return this.pending > 0 || this.reads.busy() || (this.loading && !this.message && !this.loadedState && this.reads.state !== "failed"); }
+
+  // One load. Returns { error } when it failed, { quiet: true } when nothing changed.
+  async read(keepStatus, poll) {
+    try {
+      const { cwd, on } = location();
+      if (!cwd) { this.clear("No folder: open this pane beside a terminal"); return {}; }
+      // Reads no object, so no fetch can start here; render tests answer this exact call.
+      const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
+      if (top.code !== 0) { this.clear("Not a git repository"); return {}; }
+      const next = { root: top.stdout.trim(), on };
+      const prevRoot = this.root, prevRepo = this.repo;
+      // Another repo (a pane that follows focus): its last look is read afresh.
+      if (this.root !== next.root) { this.roots = null; this.lookKey = null; this.lastLook = null; this.lastLookKnown = undefined; this.lastPrAt = 0; this.lastPrKey = null; this.loadedState = null; }
+      this.root = next.root; this.on = on;
+      // Config that could open a transport NO_FETCH doesn't name, or that fetches on demand, is
+      // refused before any object is read. Exit 1 means no such key; any other failure refuses.
+      const risky = await this.git(["config", "-z", "--show-scope", "--get-regexp", RISKY_CONFIG]);
+      const refusal = risky.code === 0 ? configRefusal(risky.stdout) : risky.code === 1 ? null : "Couldn't read this repo's git config";
+      if (refusal) { this.clear(refusal); return {}; }
+      next.branch = (await this.git(["branch", "--show-current"])).stdout.trim() || null;
+      const head = (await this.git(["rev-parse", "--verify", "HEAD"])).stdout.trim();
+      next.localHead = SHA.test(head) ? head : null;
+      const origin = remoteRepo((await this.git(["remote", "get-url", "origin"])).stdout);
+      // A caller's repo (a PR row) must be the one this folder's config names as origin: catches a
+      // same-named checkout of another owner's repo. Not proof of a clone: config can name anything.
+      const asked = typeof props()?.repo === "string" && props().repo ? props().repo : null;
+      if (asked && asked.toLowerCase() !== (origin ?? "").toLowerCase()) { this.clear(`This folder's origin is ${visible(origin ?? "not a github.com repo").slice(0, 120)}, not ${visible(asked).slice(0, 120)}. Open the PR from its GitHub page, or from a checkout of that repo`); return {}; }
+      const repo = asked ?? origin;
+      next.repo = repo && REPO.test(repo) ? repo : null;
+      this.repo = next.repo;
+      const wanted = Number.isInteger(props()?.pr) ? props().pr : null;
+      const prKey = JSON.stringify([next.root, next.branch, next.localHead, next.repo, wanted]);
+      const now = Date.now();
+      let pr;
+      if (poll && this.lastPrKey === prKey && this.lastPrAt && now - this.lastPrAt < PR_POLL_MS) {
+        pr = this.pr;
+      } else {
+        pr = await this.fetchPr(wanted, next.branch);
+        this.lastPrKey = prKey;
+        this.lastPrAt = now;
+      }
+      if (pr === undefined) {
+        // GitHub didn't answer: keep the PR already on screen, if it is this one; say so.
+        pr = this.pr && (wanted ? this.pr.number === wanted : this.pr.head === next.branch) ? this.pr : null;
+        this.status = GITHUB_DOWN;
+      } else if (this.status === GITHUB_DOWN) this.status = null;
+      // A branch name reused after an old PR merged: that PR isn't this work.
+      if (pr && !wanted && pr.state !== "OPEN" && pr.headOid !== next.localHead) pr = null;
+      // gh reads a branch named like a number ("212") as PR 212: found by branch, it must be this branch's.
+      if (pr && !wanted && pr.head !== next.branch) pr = null;
+      next.pr = pr;
+      const stateSig = JSON.stringify([next.root, next.on, next.branch, next.localHead, next.repo, pr]);
+      if (poll && !this.message && prevRoot === next.root && prevRepo === next.repo && this.loadedState === stateSig) {
+        return { quiet: true };
+      }
+      Object.assign(next, pr ? await this.prRange(pr) : await this.branchRange(next.localHead));
+      const headNow = pr ? pr.headOid : next.localHead;
+      if (this.headNow !== headNow) { this.lastLookKnown = undefined; this.armed = null; }
+      Object.assign(this, next, { headNow, loadedState: stateSig });
+      this.loadLook();
+      if (this.commitIndex >= this.commits.length) this.commitIndex = Math.max(0, this.commits.length - 1);
+      // Newer than any mode change or pick started meanwhile: it reloads the mode now shown.
+      await this.loadFiles(++this.gen);
+      if (!keepStatus && this.status !== GITHUB_DOWN) this.status = null;
+      return {};
+    } catch (e) {
+      this.loadedState = null; // so the next timed read reads it all again
+      return { error: this.unread(e) };
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  unread(e) { return e?.says ? e : failure("Couldn't read this change.", visible(String(e?.message ?? e))); }
+
+  // What the pane runs for the person (actions.js). Merge, and the message with every note, are kept
+  // per piece of work, so what failed for one PR is never tried again on another.
+  get acts() {
+    if (this.actsMade) return this.actsMade;
+    const sent = { doing: "Sending", limit: 60000, stopped: "Nothing was sent.", failed: "Not sent.", run: (go, ...message) => this.deliver(go, ...message) };
+    return (this.actsMade = {
+      notes: actions({ ...sent, id: "send", label: "Send" }),
+      fixes: actions({ ...sent, id: "ask-fix", label: "Ask agent to fix", alone: true, again: (cx) => this.askFix(cx) }),
+      // Try again asks for the two presses again, on the PR as it is drawn now.
+      merges: actions({ id: "merge", label: "Merge", doing: "Merging", limit: 240000, stopped: "Nothing was merged.", failed: "Not merged.", alone: true,
+        run: (go, shown) => this.mergeNow(go, shown), again: (cx) => { this.merges.drop(); this.merge(cx); cx.notify(); } }),
+      reads: action({ id: "diff-read", label: "Try again", doing: "Reading", limit: 300000, stopped: "Nothing changed.", again: (cx) => this.readAgain(cx),
+        run: async (go) => {
+          go.commit(); // many short reads, each with its own limit: nothing to stop
+          const { error } = await this.read(false, false);
+          if (error) throw error;
+        } }),
+    });
+  }
+  get fixes() { return this.acts.fixes.of(this.targetKey()); }
+  get merges() { return this.acts.merges.of(this.targetKey()); }
+  get reads() { return this.acts.reads; }
+  get busy() { return Boolean(this.sending?.busy() || this.merging?.busy()); }
+
+  // Try again: asks GitHub too, however lately it was asked.
+  readAgain(cx) {
+    if (this.loading) return;
+    this.lastPrAt = 0;
+    this.wait(cx);
+    this.loading = true;
+    this.reads.start(cx);
   }
 
   // Nothing on screen but the reason: the folder isn't one this pane can read.
@@ -211,7 +263,7 @@ export default class Diff extends View {
     if (this.ghDiff?.key === key) return this.ghDiff.files;
     if (!REPO.test(this.repo ?? "") || !SHA.test(pr.baseOid) || !SHA.test(pr.headOid)) throw new Error("no PR to compare");
     const r = await this.gh(["api", "-H", "Accept: application/vnd.github.diff", `repos/${this.repo}/compare/${pr.baseOid}...${pr.headOid}`]);
-    if (r.code !== 0) throw new Error(`GitHub's diff couldn't be read: ${(r.stderr || r.stdout || "gh api failed").trim()}`);
+    if (r.code !== 0) throw failure("GitHub's diff couldn't be read.", (r.stderr || r.stdout || "gh api failed").trim());
     const files = parseUnified(r.stdout);
     this.ghDiff = { key, files };
     return files;
@@ -363,7 +415,8 @@ export default class Diff extends View {
   pick(path, cx) {
     if (this.open === path) return;
     const diffGen = ++this.diffGen;
-    this.open = path; this.editing = null; this.setLines([]);
+    this.closeNote();
+    this.open = path; this.setLines([]);
     cx.spawn(async (cx) => { await this.loadDiff(path, diffGen); cx.notify(); });
     cx.notify();
   }
@@ -393,9 +446,10 @@ export default class Diff extends View {
   reloadFiles(cx) {
     const gen = ++this.gen;
     this.pending++;
-    this.editing = null; this.open = null; this.shown = null; this.files = []; this.range = null; this.cut = []; this.setLines([]);
+    this.wait(cx);
+    this.closeNote(); this.open = null; this.shown = null; this.files = []; this.range = null; this.cut = []; this.setLines([]);
     cx.spawn(async (cx) => {
-      try { await this.loadFiles(gen); } catch (e) { if (gen === this.gen) this.status = visible(String(e?.message ?? e)).slice(0, 300); }
+      try { await this.loadFiles(gen); if (gen === this.gen && this.reads.state === "failed") this.reads.drop(); } catch (e) { if (gen === this.gen) this.reads.report(this.unread(e)); }
       finally { this.pending--; cx.notify(); }
     });
     cx.notify();
@@ -413,10 +467,23 @@ export default class Diff extends View {
     // A removed line's number is on the old side: GitHub's old side is the merge base it found.
     const r = this.range, old = row.side === "old";
     const at = !old ? short(r?.to) : r?.github ? (this.mergeBase ? short(this.mergeBase) : "the PR's merge base") : short(r?.from);
+    this.closeNote();
     this.editing = { path: this.open, line: row.number, side: row.side, range: this.rangeKey(), target: this.targetKey(), at };
-    this.input.set_value("");
+    const draft = this.drafts?.get(this.spot());
+    this.editing.draft = Boolean(draft);
+    this.input.set_value(draft ?? "");
     this.input.focus();
     cx.notify();
+  }
+
+  // Closing the box keeps what was typed for its line, until it is saved or emptied.
+  spot() { const { path, line, side, range, target } = this.editing; return JSON.stringify([target, range, path, side, line]); }
+  closeNote() {
+    if (!this.editing) return;
+    const text = this.input.value();
+    this.drafts ??= new Map();
+    if (text.trim()) this.drafts.set(this.spot(), text); else this.drafts.delete(this.spot());
+    this.editing = null; this.input.set_value("");
   }
 
   saveNote(cx) {
@@ -424,6 +491,7 @@ export default class Diff extends View {
     // A note is sent whole or not at all: one longer than a message carries is refused here.
     if (text.length > NOTE_MAX) { this.status = `A note holds at most ${NOTE_MAX} characters`; cx.notify(); return; }
     if (this.editing && text) this.notes.push({ id: this.nextNote++, ...this.editing, text, sent: false });
+    if (this.editing) this.drafts?.delete(this.spot());
     this.editing = null; this.input.set_value(""); this.handle.focus();
     cx.notify();
   }
@@ -452,33 +520,42 @@ export default class Diff extends View {
   // then the owner and its status are read again, and the send goes out in the same turn as that check.
   // Only Send reads these roots, never a poll or a render. No owner check comes before the reads:
   // one made on unread roots could pick a nested repo's busy agent and refuse the real owner.
-  send(text, sent, cx, left = 0) {
-    if (this.busy) return;
+  // `by`: the button that was pressed. One message at a time: two at once could run together.
+  send(text, sent, cx, left = 0, by = this.acts.notes.of(sent[0]?.id)) {
+    if (this.sending?.busy()) return;
+    this.status = null;
+    this.sending = by;
+    by.start(cx, text, sent, left);
+  }
+
+  async deliver(go, text, sent, left) {
     const target = this.targetKey(), root = this.root, on = this.on;
-    if (sent.some((n) => n.target !== target)) { this.status = "These notes are for other work: look again"; cx.notify(); return; }
-    this.busy = true;
+    if (sent.some((n) => n.target !== target)) throw failure("These notes are for other work. Look again.");
     const folders = ownerFolders(agents(), panes(), this.ownerBranch(), root, on ?? null);
-    cx.spawn(async (cx) => {
-      try {
-        const roots = new Map(await Promise.all(folders.map(async (cwd) => {
-          const r = await this.git(["rev-parse", "--show-toplevel"], cwd, 5000).catch(() => null);
-          return [cwd, r?.code === 0 ? r.stdout.trim() : null];
-        })));
-        if (this.root !== root || this.on !== on || this.targetKey() !== target) throw new Error("the pane moved to other work: look again");
-        this.roots = roots;
-        // Strict: a folder whose root wasn't read just now (an agent that moved) doesn't count.
-        const agent = this.owner((cwd) => roots.get(cwd) ?? null);
-        const block = sendBlock(agent);
-        if (block) { this.status = block; return; }
-        // Same turn as the check above: nothing can run between it and the send leaving.
-        const r = await hc(["send", agent.address, text]);
-        if (r.code !== 0) throw new Error((r.stderr || r.stdout || "hc send failed").trim());
-        for (const n of sent) n.sent = true;
-        this.status = left ? `Sent ${sent.length} ${sent.length === 1 ? "note" : "notes"} to ${agentName(agent)}; ${left} more didn't fit, click again` : `Sent to ${agentName(agent)}`;
-      } catch (e) { this.status = `Couldn't send: ${visible(String(e?.message ?? e)).slice(0, 200)}`; }
-      finally { this.busy = false; cx.notify(); }
-    });
-    cx.notify();
+    const roots = new Map(await Promise.all(folders.map(async (cwd) => {
+      const r = await this.git(["rev-parse", "--show-toplevel"], cwd, 5000, go.exec).catch(() => null);
+      return [cwd, r?.code === 0 ? r.stdout.trim() : null];
+    })));
+    if (this.root !== root || this.on !== on || this.targetKey() !== target) throw failure("Not sent. The pane moved to other work, so look again.");
+    this.roots = roots;
+    // Strict: a folder whose root wasn't read just now (an agent that moved) doesn't count.
+    const agent = this.owner((cwd) => roots.get(cwd) ?? null);
+    const block = sendBlock(agent);
+    if (block) throw failure(`Not sent. ${block}.`);
+    go.commit(); // a message on its way can't be called back
+    // Same turn as the check above: nothing can run between it and the send leaving.
+    let r;
+    try { r = await hc(["send", agent.address, text]); } catch (e) { throw failure(`Couldn't tell if ${agentName(agent)} got it. Look at its terminal before you send again.`, visible(String(e?.message ?? e))); }
+    if (r.code !== 0) throw failure(`${agentName(agent)} didn't take the message.`, (r.stderr || r.stdout).trim());
+    for (const n of sent) n.sent = true;
+    this.status = left ? `Sent ${sent.length} ${sent.length === 1 ? "note" : "notes"} to ${agentName(agent)}; ${left} more didn't fit, click again` : `Sent to ${agentName(agent)}`;
+  }
+
+  // Every unsent note that fits, as one message. Read again on Try again: notes come and go.
+  askFix(cx) {
+    const unsent = this.unsent(), batch = fixBatch(unsent, this.pr);
+    if (batch.length) this.send(fixMessage(batch, this.pr), batch, cx, unsent.length - batch.length, this.fixes);
+    else { this.fixes.drop(); cx.notify(); }
   }
 
   openOnGithub() {
@@ -488,7 +565,7 @@ export default class Diff extends View {
 
   // Why Merge is off, or null: the PR's own state, plus this pane's (the whole PR drawn, nothing cut).
   mergeOff() {
-    if (this.busy) return "Busy";
+    if (this.merging?.busy()) return "Merging";
     if (this.loading || this.pending > 0) return "Loading";
     const block = mergeBlock(this.pr);
     if (block) return block;
@@ -507,26 +584,31 @@ export default class Diff extends View {
     const shown = this.shown;
     const same = (a) => a && a.repo === shown.repo && a.number === shown.number && a.headOid === shown.headOid && a.base === shown.base && a.baseOid === shown.baseOid;
     if (!this.armed || Date.now() > this.armed.until || !same(this.armed.pr)) { this.armed = { until: Date.now() + 5000, pr: { ...shown } }; cx.notify(); return; }
-    this.armed = null; this.busy = true; this.status = `Merging PR ${shown.number} in ${visible(shown.repo)}…`;
-    cx.spawn(async (cx) => {
-      try {
-        const now = await this.fetchPr(shown.number, null, shown.repo);
-        if (!now) throw new Error("couldn't read the PR again");
-        const block = mergeBlock(now) ?? (now.headOid !== shown.headOid ? "New commits arrived since this pane drew the PR. Look again"
-          : now.base !== shown.base ? `The PR now targets ${visible(now.base)}. Look again`
-          : now.baseOid !== shown.baseOid ? `${visible(now.base)} moved since this pane drew the PR. Look again` : null);
-        if (block) throw new Error(block);
-        const r = await exec("gh", ["pr", "merge", String(shown.number), "-R", shown.repo, "--merge", "--match-head-commit", shown.headOid], { cwd: this.root, on: this.on, timeout: 60000 });
-        if (r.code !== 0) throw new Error((r.stderr || r.stdout || "gh pr merge failed").trim());
-        // A merge queue takes the request without merging yet: say which happened.
-        const after = await this.fetchPr(shown.number, null, shown.repo);
-        this.status = after?.state === "MERGED" ? `Merged PR ${shown.number}`
-          : after ? `Merge requested for PR ${shown.number}; GitHub hasn't merged it yet`
-          : `Merge sent for PR ${shown.number}; couldn't read whether it merged`;
-      } catch (e) { this.status = `Not merged: ${visible(String(e?.message ?? e)).slice(0, 300)}`; }
-      finally { this.busy = false; this.load(cx, true); cx.notify(); }
-    });
-    cx.notify();
+    this.armed = null; this.status = null;
+    this.merging = this.merges;
+    this.merging.start(cx, shown);
+  }
+
+  async mergeNow(go, shown) {
+    const moved = (why) => failure(`Not merged. ${why}.`);
+    try {
+      const now = await this.fetchPr(shown.number, null, shown.repo, go.exec);
+      if (!now) throw moved("Couldn't read the PR again");
+      const block = mergeBlock(now) ?? (now.headOid !== shown.headOid ? "New commits arrived since this pane drew the PR. Look again"
+        : now.base !== shown.base ? `The PR now targets ${visible(now.base)}. Look again`
+        : now.baseOid !== shown.baseOid ? `${visible(now.base)} moved since this pane drew the PR. Look again` : null);
+      if (block) throw moved(block);
+      go.commit(); // from here GitHub may have it: no Stop
+      let r;
+      try { r = await go.exec("gh", ["pr", "merge", String(shown.number), "-R", shown.repo, "--merge", "--match-head-commit", shown.headOid], { cwd: this.root, on: this.on, timeout: 60000 }); }
+      catch (e) { throw failure(`Couldn't tell if PR ${shown.number} merged. Look on GitHub before you try again.`, visible(String(e?.message ?? e))); }
+      if (r.code !== 0) throw failure("GitHub didn't merge it.", (r.stderr || r.stdout).trim());
+      // A merge queue takes the request without merging yet: say which happened.
+      const after = await this.fetchPr(shown.number, null, shown.repo, go.exec);
+      this.status = after?.state === "MERGED" ? `Merged PR ${shown.number}`
+        : after ? `Merge requested for PR ${shown.number}; GitHub hasn't merged it yet`
+        : `Merge sent for PR ${shown.number}; couldn't read whether it merged`;
+    } finally { this.load(go.cx, true); }
   }
 
   // What the open file shows under its diff in this range: its notes, and the open editor.
@@ -559,29 +641,32 @@ export default class Diff extends View {
   }
 
   noteCard(n, t, owner, block) {
+    // The look's card is as light as a button: its buttons take the pane's color to stand out on it.
+    const on = look(t) ? { ...t, raised: t.background } : t;
     const where = n.side === "old" ? `removed line ${n.line}` : `line ${n.line}`;
+    const act = this.acts.notes.of(n.id), says = act.line(on);
+    // A failed one has Try again in its line. Why it can't go now is said once, in the bottom row.
+    const send = act.state === "failed" ? null : act.button(on, { small: true, label: owner ? `Send to ${agentName(owner)}` : "Send to the agent",
+      off: !act.busy() && (Boolean(block) || Boolean(this.sending?.busy())), press: (cx) => this.send(noteMessage(n, this.pr), [n], cx) });
+    const remove = act.busy() ? null : plain(t, `drop-${n.id}`, "Remove", (_e, cx) => { this.notes = this.notes.filter((m) => m !== n); cx.notify(); }, true);
+    const line = says && div().w_full().child(says);
     if (look(t)) {
       return noteBox(t, `note-${n.id}`, where, div().w_full().whitespace_normal().child(n.text), [
-        this.button(t, `drop-${n.id}`, "Remove", { onClick: (cx) => { this.notes = this.notes.filter((m) => m !== n); cx.notify(); } }),
-        n.sent ? div().text_color(t.dim).child(`Sent to ${agentName(owner)}`)
-          : this.button(t, `send-${n.id}`, owner ? `Send to ${agentName(owner)}` : "Send to the agent", { block, onClick: (cx) => this.send(noteMessage(n, this.pr), [n], cx) }),
-      ]);
+        remove,
+        n.sent ? div().text_color(t.dim).child(`Sent to ${agentName(owner)}`) : send,
+        n.sent ? null : line,
+      ].filter(Boolean));
     }
     return div().id(`note-${n.id}`).flex_none().py(4).px(16).child(
       v_flex().w_full().px(12).py(8).gap(8).rounded(RADIUS.card).border_1().border_color(t.input).bg(t.background).font_family(settings().ui_font_family).text_size(TEXT.body)
         .child(h_flex().gap(8).min_w(0).child(div().flex_none().font_semibold().child(`Your note on ${where}`)).child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(n.text)))
-        .child(h_flex().gap(16)
-          .child(n.sent ? div().text_color(t.dim).child(`Sent to ${agentName(owner)}`)
-            : div().id(`send-${n.id}`).text_color(block ? t.dim : t.accent).when(!block, (e) => e.cursor_pointer().hover(brighten(t)).active(dimMore))
-              .when(Boolean(block), (e) => e.tooltip(block)).when(!block, (e) => e.on_click((_e, cx) => this.send(noteMessage(n, this.pr), [n], cx)))
-              .child(owner ? `Send to ${agentName(owner)}` : "Send to the agent"))
-          .child(div().id(`drop-${n.id}`).text_color(t.dim).cursor_pointer().hover(brighten(t)).active(dimMore)
-            .on_click((_e, cx) => { this.notes = this.notes.filter((m) => m !== n); cx.notify(); }).child("Remove"))));
+        .child(h_flex().gap(8).children([n.sent ? div().text_color(t.dim).child(`Sent to ${agentName(owner)}`) : send, remove].filter(Boolean)))
+        .when(!n.sent && line !== null, (e) => e.child(line)));
   }
 
   editor(t) {
-    const where = this.editing.side === "old" ? `removed line ${this.editing.line}` : `line ${this.editing.line}`;
-    const escape = (e, cx) => { if (e.key === "escape") { this.editing = null; this.handle.focus(); cx.stop_propagation(); cx.notify(); } };
+    const where = `${this.editing.side === "old" ? "removed line" : "line"} ${this.editing.line}${this.editing.draft ? ", as you left it" : ""}`;
+    const escape = (e, cx) => { if (e.key === "escape") { this.closeNote(); this.handle.focus(); cx.stop_propagation(); cx.notify(); } };
     const field = div().id("note-input").h(28).px(8).flex().items_center().rounded(RADIUS.control).border_1().border_color(this.typing ? look(t) ? t.ring : t.accent : t.input)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(TEXT.body).text_color(t.foreground));
     if (look(t)) return noteBox(t, "note-editor", where, field, []).on_key_down(escape);
@@ -592,24 +677,14 @@ export default class Diff extends View {
         .child(field));
   }
 
-  button(t, id, label, { primary = false, block = null, onClick }) {
-    const on = !block;
-    return div().id(id).h(36).px(16).flex().items_center().rounded(RADIUS.control).border_1().text_size(TEXT.body).font_medium()
-      .border_color(primary && on ? t.solid : t.border)
-      .when(primary && on, (e) => e.bg(t.solid).text_color(t.solid_foreground))
-      .when(!primary && on, (e) => e.text_color(t.foreground).hover(lift(t)).active(sink))
-      .when(!on, (e) => e.text_color(t.dim).tooltip(block))
-      .when(on, (e) => e.cursor_pointer().on_click((_e, cx) => onClick(cx)))
-      .child(label);
-  }
-
   render(cx) {
     const t = theme(), size = settings().font_size ?? 12;
     const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const { notes, editing } = this.fileNotes(), { owner, block } = this.sendGate();
     const unsent = this.unsent(), batch = fixBatch(unsent, this.pr);
     const mergeOff = this.mergeOff();
-    const fixOff = this.busy ? "Busy" : !unsent.length ? "Add a note on a line first: click the line" : block;
+    const { fixes, merges, reads } = this, sending = Boolean(this.sending?.busy());
+    const fixOff = !unsent.length ? "Click a line to write the agent a note" : block;
     const spot = (n) => `${n.side}:${n.line}`, noted = new Set([...notes, ...(editing ? [editing] : [])].map(spot));
     const modeLabel = (m) => m.key === "whole" && !this.pr ? "Whole branch" : m.label;
     const commit = this.mode === "commits" ? this.commits?.[this.commitIndex] : null;
@@ -621,17 +696,27 @@ export default class Diff extends View {
             .on_item_click((key, cx) => this.clickRow(key, cx)).size_full())))
       .child(Scrollbar.vertical("diff-rows").viewport_from_layout().absolute().inset_0())
       .when(!this.rows.length, (e) => e.child(div().absolute().inset_0().flex().font_family(settings().ui_font_family)
-        .child(quiet(div, t, this.loading || this.pending > 0 ? { id: "diff-loading", title: "Loading…" }
-          : this.message ? { id: "diff-message", title: this.message }
+        .child(this.reading() ? waiting(t, "diff-loading", "Reading the change", this.readingAt ?? Date.now())
+          : !this.files.length && reads.state === "failed" ? div().size_full().flex().items_center().justify_center().p(24).child(div().w(280).child(reads.line(t)))
+          : quiet(div, t, this.message ? { id: "diff-message", title: this.message }
           : this.files.length ? { id: "diff-pick", title: "Pick a file", hint: "Its changes show here." }
           : { id: "diff-none", title: "No changes" }))));
     const noteList = notes.length > 0 || editing ? v_flex().id("diff-notes").flex_none().max_h(NOTES_MAX_H).overflow_y_scroll().py(8).border_t(1).border_color(t.border)
       .when(Boolean(editing), (e) => e.child(this.editor(t))).children(notes.map((n) => this.noteCard(n, t, owner, block))) : null;
+    // What went wrong last, else the news, then why a button is off: said here, not left to a tooltip.
+    const failed = merges.line(t) ?? fixes.line(t) ?? (this.files.length ? reads.line(t) : null);
+    const news = this.status ?? (this.cut.length ? `Not all shown: ${this.cut.join("; ")}` : this.rows.length ? this.message ?? (look(t) ? checkWords(this.pr) : "") : "");
+    const why = [this.pr && this.files.length && mergeOff && mergeOff !== "Loading" && mergeOff !== "Merging" && !this.cut.length ? `Can't merge: ${mergeOff}` : null, this.rows.length && !sending ? fixOff : null].filter(Boolean).join(" · ");
+    const words = h_flex().flex_1().min_w(STATUS_MIN).gap(8).items_center().text_size(TEXT.meta)
+      .child(div().min_w(0).truncate().text_color(t.muted).child(news))
+      .when(this.status === GITHUB_DOWN, (e) => e.child(reads.button(t, { small: true, press: (cx) => this.readAgain(cx) })));
     const bar = h_flex().flex_none().flex_wrap().gap(12).px(16).py(12).items_center().border_t(1).border_color(t.border)
-      .child(div().flex_1().min_w(STATUS_MIN).truncate().text_size(TEXT.meta).text_color(t.muted).child(this.status ?? (this.cut.length ? `Not all shown: ${this.cut.join("; ")}` : this.rows.length ? this.message ?? (look(t) ? checkWords(this.pr) : "") : "")))
-      .child(this.button(t, "ask-fix", "Ask agent to fix", { block: fixOff, onClick: (cx) => this.send(fixMessage(batch, this.pr), batch, cx, unsent.length - batch.length) }))
-      .child(this.button(t, "open-github", "Open on GitHub", { block: githubUrl(this.pr?.url) ? null : "No PR for this branch", onClick: () => this.openOnGithub() }))
-      .child(this.button(t, "merge", this.armed && Date.now() < this.armed.until ? `Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)}?` : "Merge", { primary: true, block: mergeOff, onClick: (cx) => this.merge(cx) }));
+      .when(Boolean(why) && !failed, (e) => e.child(div().id("diff-why").w_full().text_size(TEXT.meta).text_color(t.dim).whitespace_normal().child(why)))
+      .child(failed ? div().flex_1().min_w(STATUS_MIN).child(failed) : words)
+      .when(fixes.state !== "failed", (e) => e.child(fixes.button(t, { off: !fixes.busy() && (Boolean(fixOff) || sending), press: (cx) => this.askFix(cx) })))
+      .when(Boolean(githubUrl(this.pr?.url)), (e) => e.child(plain(t, "open-github", "Open on GitHub", () => this.openOnGithub())))
+      .when(Boolean(this.pr) && merges.state !== "failed", (e) => e.child(merges.button(t, { primary: true, label: this.armed && Date.now() < this.armed.until ? `Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)}?` : "Merge",
+        off: Boolean(mergeOff) && !merges.busy(), press: (cx) => this.merge(cx) })));
     const own = look(t);
     if (own) {
       return v_flex().id("astrolabe-diff").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).track_focus(this.handle)

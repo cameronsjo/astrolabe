@@ -647,7 +647,8 @@ export default class Doc extends View {
     const show = (cx) => { this.preview(this.previewed, cx); cx.notify(); };
     if (this.choosing.has(key)) this.choosing.set(key, claude); // the last press wins when the answer lands
     if (!claude || (picked.has(key) && !again)) {
-      if (!this.picksFor.of(key).busy()) this.picksFor.of(key).drop();
+      const asked = this.picksFor.of(key);
+      if (asked.state === "failed" || asked.state === "stopped") { asked.drop(); cx.notify(); }
       this.claude = claude;
       if (this.picks() !== this.using) show(cx);
       return;
@@ -1007,10 +1008,16 @@ export default class Doc extends View {
     const now = agentOf(agents(), this.agent);
     const again = sendRefusal(now) ?? (sameAgent(agent, now) ? null : `${agent.name} changed since you clicked.`);
     if (again) throw failure(again);
+    const doc = this.docKey(), name = this.file?.split("/").pop();
+    // Another doc is on screen by now: its bottom row says it too, with no Try again of this one's.
+    const lost = (says, details) => {
+      if (this.docKey() !== doc) this.status = { level: "error", text: clean(`${name}: ${says}`) };
+      return failure(says, clean(details));
+    };
     go.commit(); // a message on its way can't be called back
     let r;
-    try { r = await hc(["send", agent.terminal, message]); } catch (e) { throw failure(`Couldn't tell if ${agent.name} got the message. Look at its terminal before you send again.`, clean(String(e))); }
-    if (r.code !== 0) throw failure(`${agent.name} didn't take the message.`, clean((r.stderr || r.stdout).trim()));
+    try { r = await hc(["send", agent.terminal, message]); } catch (e) { throw lost(`Couldn't tell if ${agent.name} got the message. Look at its terminal before you send again.`, String(e)); }
+    if (r.code !== 0) throw lost(`${agent.name} didn't take the message.`, (r.stderr || r.stdout).trim());
     this.status = { level: "info", text: `Sent to ${agent.name}.` };
     after?.();
   }
@@ -1028,7 +1035,7 @@ export default class Doc extends View {
   approveButton(t, refusal) {
     return this.approves.button(t, { off: !this.approves.busy() && (Boolean(refusal) || Boolean(this.sending?.busy())), press: (cx) => this.approve(cx) });
   }
-  sendLine(t) { return this.sends.line(t) ?? this.approves.line(t); }
+  sendLine(t) { return this.sends.line(t) ?? (isPlan(this.file ?? "", this.text ?? "") ? this.approves.line(t) : null); }
 
   send(cx) {
     // The joiners an untrusted file or EPUB is drawn with aren't in the file: a quote leaves them out.

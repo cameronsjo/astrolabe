@@ -1322,6 +1322,7 @@ Added 2026-12-25. One shared file, `defaults/mods/astrolabe-guide/actions.js`, r
 - Mod `astrolabe-guide` (palette: Interaction guide) draws every state from that file. `scripts/fork/ui-smoke` shoots it in dark and light.
 - A command on another machine can't be ended from here, so there is no Stop while one runs.
 - The Doc pane (`defaults/mods/astrolabe-doc/`) uses it for Claude's picks (one per doc), Extract text here, Send and Approve plan. A message on its way can't be called back, so Send has no Stop; one that didn't arrive leaves the words in the box and offers Try again. When the agent can't take a message, the box says why. A doc or a book's chapter that didn't open has Try again.
+- The Diff pane (`defaults/mods/astrolabe-diff/`) uses it for Merge, Ask agent to fix, each note's Send, and Try again after a failed read. Merge can be stopped until GitHub is asked to merge; Try again asks for the two presses again. A read that failed is now read whole again by the next timed one (before, it stayed empty until the PR changed). Closing a note keeps what was typed for its line. Why a button is off is written in the bottom row. `report()` in `actions.js` shows a failure of work the pane did by itself, with the same Try again.
 
 ## The Studio pane (`FORK(astrolabe-studio)`)
 

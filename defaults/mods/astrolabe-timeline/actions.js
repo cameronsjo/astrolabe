@@ -41,7 +41,7 @@ export function failure(says, details = "") {
 
 // A command's output without what a person can't see: colour codes, control characters, and marks that
 // turn the reading direction. It is drawn and can be copied into a terminal.
-const inked = (text) => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+const inked = (text) => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "");
 
 // 42_000 → "0:42".
 export function elapsed(ms) {
@@ -248,12 +248,19 @@ class Action {
     // Whatever else it had started ends too, or it could overlap with Try again.
     now.over = "failed";
     for (const work of now.commands) work.cancel();
+    this.report(e);
+    cx.notify();
+  }
+
+  // Shows a failure as this action's own, with its Try again. For work the pane also does by itself,
+  // such as a timed read, whose Try again is this action.
+  report(e) {
+    if (this.busy() && !this.now.over) return;
     const says = e?.says ?? this.spec.failed ?? `${this.spec.label} didn't work.`;
     const details = e === ENDED ? "" : e?.says ? e.details : String(e?.message ?? e);
     this.state = "failed";
     // Cut by whole characters, or half an emoji could make the pane throw.
     this.error = { says, details: Array.from(inked(details)).slice(0, DETAILS_MAX).join("") };
-    cx.notify();
   }
 
   // "Recapping", with the time once it has run a while.
