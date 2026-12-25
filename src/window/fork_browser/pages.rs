@@ -21,6 +21,15 @@ pub(super) fn is_page_command(name: &str) -> bool {
     name.starts_with("browser.page_")
 }
 
+/// FORK(browser-profiles): the control socket opens no page in one of the
+/// person's named profiles, beside another or brought back either.
+fn may_open_in(person: bool, profile: Option<&str>) -> Result<(), String> {
+    if !person && crate::browser::profiles::block_store(profile).is_some() {
+        return Err(PROFILES_SOCKET.to_owned());
+    }
+    Ok(())
+}
+
 impl AppWindow {
     fn pages_of(&self, pane: &str) -> Option<Pages> {
         self.model.tab_of(pane)?.root.find(pane)?.content().and_then(Pages::read)
@@ -75,8 +84,8 @@ impl AppWindow {
             }
         };
         let r = match name {
-            "browser.page_new" => self.new_page(&pane, pages, a),
-            "browser.page_reopen" => self.reopen_page(&pane, pages),
+            "browser.page_new" => self.new_page(&pane, pages, a, person),
+            "browser.page_reopen" => self.reopen_page(&pane, pages, person),
             "browser.page_show" => {
                 let b = Self::arg(a, "browser").unwrap_or_default();
                 pages.show(b);
@@ -133,7 +142,7 @@ impl AppWindow {
 
     /// Opens a page in a pane, right of the one named (else the one on screen).
     /// It takes that page's profile, so a link stays signed in as its page is.
-    fn new_page(&mut self, pane: &str, mut pages: Pages, a: &Value) -> Result<Value, String> {
+    fn new_page(&mut self, pane: &str, mut pages: Pages, a: &Value, person: bool) -> Result<Value, String> {
         let focus = match a.get("focus") {
             None | Some(Value::Null) => true,
             Some(Value::Bool(b)) => *b,
@@ -141,6 +150,7 @@ impl AppWindow {
         };
         let from = Self::arg(a, "browser").and_then(|b| pages.position(b)).unwrap_or_else(|| pages.shown_at());
         let profile = pages.list()[from].profile.clone();
+        may_open_in(person, profile.as_deref())?;
         self.may_hold_pages(&pages)?;
         let (browser, url) = self.fork.browsers.prepare_open_for(Self::arg(a, "url").unwrap_or("about:blank"), false, &self.model, &self.chrome)?;
         pages.insert(PageRef { browser: browser.clone(), url: url.clone(), profile }, from + 1, focus);
@@ -173,10 +183,11 @@ impl AppWindow {
 
     /// Brings back the page last closed in a pane, under a new id: an id is
     /// never given out twice, so one someone still holds can't name another page.
-    fn reopen_page(&mut self, pane: &str, mut pages: Pages) -> Result<Value, String> {
+    fn reopen_page(&mut self, pane: &str, mut pages: Pages, person: bool) -> Result<Value, String> {
         let last = self.fork.closed_pages.iter().rposition(|c| c.pane == pane).ok_or("no closed page to bring back in this pane")?;
         self.may_hold_pages(&pages)?;
         let c = &self.fork.closed_pages[last];
+        may_open_in(person, c.page.profile.as_deref())?;
         let (browser, url) = self.fork.browsers.prepare_open_for(&c.page.url, false, &self.model, &self.chrome)?;
         let c = self.fork.closed_pages.remove(last);
         pages.insert(PageRef { browser: browser.clone(), url, profile: c.page.profile }, c.at, true);
@@ -306,6 +317,19 @@ mod tests {
             for (name, args) in [("browser.page_show", json!({ "browser": "nope" })), ("browser.page_new", json!({ "pane": "nope" })), ("browser.page_move", json!({ "browser": "b1", "index": -1 }))] {
                 assert!(run(this, name, args).get("error").is_some(), "{name}");
             }
+            // FORK(browser-profiles): the socket opens no page in a named profile.
+            if let Some(n) = this.model.tab_mut("tb1").and_then(|t| t.root.find_mut("p2"))
+                && let Kind::Block { content } = &mut n.kind
+            {
+                *content = block::content("b9", "https://nine.test/", Some("0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01"));
+                if let crate::layout::Content::Mod { props, .. } = content {
+                    props["after"] = json!([{ "browser": "b10", "url": "https://ten.test/", "profile": "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01" }]);
+                }
+            }
+            let refused = |r: serde_json::Value| r["error"].as_str().is_some_and(|e| e.contains("browser profiles are refused"));
+            assert!(refused(run(this, "browser.page_new", json!({ "pane": "p2", "url": "https://x.test/" }))));
+            run(this, "browser.page_close", json!({ "browser": "b10" }));
+            assert!(refused(run(this, "browser.page_reopen", json!({ "pane": "p2" }))));
             // A named last page takes its pane.
             run(this, "browser.page_close", json!({ "browser": "b1" }));
             assert!(this.model.tab_of("p1").is_none() && this.model.tab_of("p2").is_some());

@@ -207,7 +207,8 @@ fn side(props: &Value, key: &str, shown: &str) -> Vec<PageRef> {
     let other = if key == "after" { side_ids(props, "before") } else { Vec::new() };
     let mut out: Vec<PageRef> = Vec::new();
     for v in props.get(key).and_then(Value::as_array).into_iter().flatten() {
-        let Ok(p) = PageRef::deserialize(v) else { continue };
+        // An object only: serde would read a list too, which `profiles::names_a_profile` doesn't.
+        let Some(p) = v.as_object().and_then(|_| PageRef::deserialize(v).ok()) else { continue };
         if !p.browser.is_empty() && !is_agent(p.profile.as_deref()) && p.browser != shown && !other.contains(&p.browser.as_str()) && out.iter().all(|q| q.browser != p.browser) {
             out.push(p);
         }

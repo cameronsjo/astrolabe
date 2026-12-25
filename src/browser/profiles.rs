@@ -167,6 +167,9 @@ mod tests {
         let mut behind = split(Value::Null);
         behind["props"]["after"] = json!([{ "browser": "b10", "url": "https://a.test/", "profile": WORK }]);
         assert!(names_a_profile(&behind));
+        // Spelled as a list it isn't seen, so it is no page either.
+        behind["props"]["after"] = json!([["b10", "https://a.test/", WORK]]);
+        assert_eq!(Pages::read(&crate::layout::Content::Mod { name: block::BROWSER_MOD.into(), props: behind["props"].clone() }).unwrap().list().len(), 1);
         for fine in [split(json!("agent")), split(json!("person")), split(Value::Null), json!({ "mod": "my-mod", "props": { "profile": "Work" } }), json!({})] {
             assert!(!names_a_profile(&fine), "{fine}");
         }
