@@ -3611,9 +3611,9 @@ impl AppWindow {
             return self.run_command(n, args, person, reply, window, cx);
         }
         let Some(command) = crate::commands::find(name) else {
+            if !person && fork_stop::is_key(name.split_once('.').map_or("", |(_, c)| c)) { return json!({ "error": format!("{name}: only the person can press it") }); } // FORK(astrolabe-actions)
             // `<mod>.<command>` goes to that mod's nextCommand().
             if let Some((m, c)) = name.split_once('.')
-                && (person || !fork_stop::is_key(c)) // FORK(astrolabe-actions): only the person presses Tab or Stop
                 && mods::send_command(m, c)
             {
                 return json!({ "ok": true });

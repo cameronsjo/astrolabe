@@ -85,7 +85,9 @@ impl AppWindow {
 
 /// Whether a mod command reads as one of [`send_key`]'s, which a script must not send: the ring decides what Return presses.
 pub(super) fn is_key(command: &str) -> bool {
-    command.split_once(':').is_some_and(|(key, _)| ["stop", "tab", "back"].contains(&key))
+    command.split_once(':').is_some_and(|(key, when)| {
+        ["stop", "tab", "back"].contains(&key) && !when.is_empty() && when.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 /// With when it was pressed, so a mod that reads it late doesn't act on something newer.

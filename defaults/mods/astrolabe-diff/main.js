@@ -648,7 +648,7 @@ export default class Diff extends View {
     // The look's card is as light as a button: its buttons take the pane's color to stand out on it.
     const on = look(t) ? { ...t, raised: t.background } : t;
     const where = n.side === "old" ? `removed line ${n.line}` : `line ${n.line}`;
-    const act = this.acts.notes.of(n.id), says = act.line(on, { why: this.sending?.busy() ? "Another message is going out." : null });
+    const act = this.acts.notes.of(n.id), says = n.sent ? null : act.line(on, { why: this.sending?.busy() ? "Another message is going out." : null });
     // A failed one has Try again in its line. Why it can't go now is said once, in the bottom row.
     const send = n.sent || act.state === "failed" ? null : act.button(on, { small: true, label: owner ? `Send to ${agentName(owner)}` : "Send to the agent",
       off: !act.busy() && (Boolean(block) || Boolean(this.sending?.busy())), press: (cx) => this.send(noteMessage(n, this.pr), [n], cx) });
