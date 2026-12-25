@@ -551,12 +551,14 @@ pub(super) fn refill_pages(store: &WKWebsiteDataStore) {
         }
         let Some((url, pdf)) = STATE.with_borrow_mut(|s| {
             s.pages.get_mut(&id).map(|p| {
-                p.blank = Blank::Returning;
+                p.blank = if matches!(p.page.url.as_str(), "" | "about:blank") { Blank::No } else { Blank::Returning };
                 (p.page.url.clone(), p.allowed_local_pdf.clone())
             })
         }) else {
             continue;
         };
+        // Not reported again until a page is there: a failed load must not leave a spinner.
+        changed(&id, |p| p.loading = false);
         if let Some(pdf) = pdf {
             if let Err(e) = load_local_pdf_url(&web, &pdf) {
                 tracing::warn!("browser: {} failed to load local PDF: {e}", super::log_safe(&id));
@@ -840,16 +842,11 @@ pub fn close(id: &str) {
 }
 
 /// FORK(browser-profiles): refuses to move a page whose profile is signing out.
-/// One that is moved while it comes back from that goes there instead.
 fn may_move(id: &str) -> Result<(), String> {
-    STATE.with_borrow_mut(|s| match s.pages.get_mut(id) {
-        Some(p) if p.blank == Blank::Held => Err("this browser profile is signing out: try again in a moment".to_owned()),
-        Some(p) => {
-            p.blank = Blank::No;
-            Ok(())
-        }
-        None => Ok(()),
-    })
+    if STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.blank == Blank::Held)) {
+        return Err("this browser profile is signing out: try again in a moment".to_owned());
+    }
+    Ok(())
 }
 
 pub fn navigate(id: &str, url: &str) -> Result<(), String> {
@@ -860,6 +857,9 @@ pub fn navigate(id: &str, url: &str) -> Result<(), String> {
     if agent::allowed_url(url) {
         STATE.with_borrow_mut(|s| {
             if let Some(p) = s.pages.get_mut(id) {
+                if url.trim() == "about:blank" {
+                    p.blank = Blank::No; // FORK(browser-profiles): asked for, so it is the address
+                }
                 p.allowed_local_pdf = None;
             }
         });
