@@ -274,7 +274,7 @@ test("astrolabe-projects: a remove is undone from its toast, and a failed write 
   const first = text;
   let fails: string[] = [];
   const toasts: any[] = [];
-  const Home = new Function("remove", "restore", "readTextFile", "writeTextFile", "notify", "clip", "UNDO_MS", "STAYS_MS", `return class { removed = new Map(); path = "p"; ${methods} };`)(
+  const Home = new Function("remove", "restore", "readTextFile", "writeTextFile", "notify", "clip", "UNDO_MS", "STAYS_MS", `return class { removed = new Map(); order = []; path = "p"; ${methods} };`)(
     P.remove, P.restore, async () => text,
     async (_p: string, next: string, was: string) => { expect(was).toBe(text); const e = fails.shift(); if (e) throw new Error(e); text = next; },
     (n: any) => toasts.push(n), (s: string) => s, 8000, 86_400_000);
@@ -293,11 +293,16 @@ test("astrolabe-projects: a remove is undone from its toast, and a failed write 
   await v.removeNamed("lab");
   expect(JSON.parse(text)).toEqual(JSON.parse(first));
   expect(toasts.pop()).toMatchObject({ title: "lab wasn't removed", body: "Can't write projects.json: disk full. Click to try again.", level: "error", timeout: 86_400_000, verb: "Try again", action: { name: "astrolabe-projects.remove:lab" } });
-  // Two undone in the order they went come back in the order they were.
+  // Two removes, undone either way round, come back in the order they were.
   const three = file({ projects: ["A", "B", "C"].map((name) => ({ name, folder: `~/${name}` })) });
   const names = (s: string) => JSON.parse(s).projects.map((p: any) => p.name).join("");
-  const a = P.remove(three, "A"), b = P.remove(a.text, "B");
-  expect(names(P.restore(P.restore(b.text, a).text, b).text)).toBe("ABC");
+  for (const [first, second] of ["AB", "BA", "BC", "CB", "AC", "CA"]) {
+    const x = P.remove(three, first), y = P.remove(x.text, second, x.order);
+    expect(names(P.restore(P.restore(y.text, x).text, y).text)).toBe("ABC");
+    expect(names(P.restore(P.restore(y.text, y).text, x).text)).toBe("ABC");
+  }
+  // A list put in another order since is taken as it is now.
+  expect(P.remove(three, "A", ["C", "B", "A"]).order).toEqual(["A", "B", "C"]);
   const c = P.remove(three, "C");
   expect(names(P.restore(P.append(c.text, "/x/D", "/h").text, c).text)).toBe("ABDC");
   // Nothing to try again when the name isn't there.

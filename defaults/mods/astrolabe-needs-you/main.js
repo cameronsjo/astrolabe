@@ -364,7 +364,7 @@ export default class NeedsYou extends View {
     this.reviewsByDir = new Map(); // the last good read of each folder
     this.reviewsSeen = new Map(); // when each delivered item was first seen
     this.clearing = new Map(); // key -> { step: "undo" | "writing" | "gone" }, for items being cleared
-    this.scanning = false;
+    this.scan = null; // the read going on
     this.opens = actions({ id: "ny-form", label: "Open form", doing: "Opening", limit: 15000, stopped: "Nothing was opened.",
       // No Stop: astrolabe-ctl may start the relay, and ending it would end the relay too.
       run: (go, sessionId) => { go.commit(); return this.openSessionPane(sessionId, (command, args) => go.exec(command, args, { timeout: 30000 })); } });
@@ -389,7 +389,7 @@ export default class NeedsYou extends View {
         this.ticks = ((this.ticks ?? 0) + 1) % REREAD_TICKS;
         if (this.ticks === 0) void this.reload();
         this.reviewTicks = ((this.reviewTicks ?? 0) + 1) % REVIEW_TICKS;
-        if (this.reviewTicks === 0) void this.scanReviews();
+        if (this.reviewTicks === 0 && !this.scan) void this.scanReviews();
         this.publish();
       });
     }
@@ -418,13 +418,22 @@ export default class NeedsYou extends View {
     });
   }
 
-  // FORK(review-items): reads every review folder once (one scan at a time) and publishes the rows
-  // when they changed. A folder that can't be read keeps its last rows.
-  async scanReviews() {
-    // A refresh during a scan asks for one more scan after it, so an answer shows at once.
-    if (this.scanning) { this.rescan = true; return; }
-    this.scanning = true;
-    this.rescan = false;
+  // FORK(review-items): reads every review folder and publishes the rows when they changed. One read
+  // at a time: a call during one asks for one more after it, and waits for that one, so what a
+  // caller sees next was read after it asked. A folder that can't be read keeps its last rows.
+  scanReviews() {
+    this.rescan = true;
+    this.scan ??= (async () => {
+      try {
+        while (this.rescan) { this.rescan = false; await this.readReviews(); }
+      } finally {
+        this.scan = null;
+      }
+    })();
+    return this.scan;
+  }
+
+  async readReviews() {
     try {
       const dirs = reviewDirs(typeof terminals === "function" ? terminals() : []);
       // No folder named and none listed: nothing to read or clear.
@@ -433,10 +442,7 @@ export default class NeedsYou extends View {
       this.publishReviews();
     } catch {
       // A failed scan keeps the rows last published; the next tick tries again.
-    } finally {
-      this.scanning = false;
     }
-    if (this.rescan) await this.scanReviews();
   }
 
   // Every item found, waiting ones first.

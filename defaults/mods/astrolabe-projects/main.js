@@ -234,6 +234,7 @@ export default class Projects extends View {
     this.problem = null; // {text, since, toasted}
     this.sent = null;
     this.removed = new Map(); // name -> the entry a remove took out, for Undo
+    this.order = []; // the names as they stood, removed ones included
     this.started = Date.now();
     this.noTabTicks = 0;
     this.held = undefined; // the focus the home view was held at (undefined: not looked yet; null: let go)
@@ -814,9 +815,10 @@ export default class Projects extends View {
   // Removes at once: Undo, on the toast for 8 s, puts the entry back where it was. The entry is
   // kept here, not in shared state, so what goes back is what was taken out.
   async removeNamed(name) {
-    const res = await this.rewrite((text) => remove(text, name));
+    const res = await this.rewrite((text) => remove(text, name, this.order));
     if (res.error) return this.unsaved(`${name} wasn't removed`, res, `remove:${name}`);
     this.removed.set(name, res);
+    this.order = res.order;
     notify({ title: `Removed ${name}`, body: "Click to put it back in the list.", level: "success", timeout: UNDO_MS, verb: "Undo", action: { name: `astrolabe-projects.restore:${name}` } });
   }
 

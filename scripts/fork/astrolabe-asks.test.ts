@@ -843,10 +843,11 @@ test("review items: Clear waits 8 s with Undo, then closes the item once", async
   const shown: Record<string, any> = {};
   let listed = [{ id: "a", state: "open", kind: "plan", urgency: "blocking", title: "A" }, { id: "b", state: "answered", kind: "plan", title: "B" }];
   let refuse: string | null = null;
+  let held: Promise<void> | null = null;
   const { NeedsYou, commandAction } = await load("astrolabe-needs-you", ["NeedsYou", "commandAction"], {
     ...RV, agents: () => [], layout: () => null, shared: () => undefined, setBadge: () => null, notify: (n: any) => toasts.push(n),
     setShared: (k: string, v: unknown) => { shown[k] = v; }, terminals: () => [{ address: "t1", state: "live", labels: { review_dir: "/r" } }],
-    reviewItems: async () => ({ rows: listed, more: false }),
+    reviewItems: async () => { const rows = listed; await held; return { rows, more: false }; },
     reviewAnswer: async (...a: unknown[]) => { if (refuse) throw new Error(refuse); c.keep(`review:${a[1]}@/r`); wrote.push(a); }, // Undo is too late here
   });
   expect([commandAction("clear:review:a@/r"), commandAction("keep:review:a@/r")]).toEqual(["clear", "keep"]);
@@ -903,12 +904,23 @@ test("review items: Clear waits 8 s with Undo, then closes the item once", async
   timers[4]();
   await settle();
   expect([wrote.length, rows()]).toEqual([1, [["review:d@/r", null]]]);
+  // The same while another read is going on: the wait's end reads again after it.
+  c.clear("review:d@/r", cx);
+  let open: () => void = () => {};
+  held = new Promise<void>((done) => { open = done; });
+  void c.scanReviews();
+  held = null;
+  timers[5]();
+  listed = [{ ...listed[0], raisedMs: 12 } as any];
+  open();
+  await settle();
+  expect([wrote.length, toasts.length, rows()]).toEqual([1, 1, [["review:d@/r", null]]]);
   // Refused because it was answered a moment ago: no failure to dismiss.
   c.clear("review:d@/r", cx);
   refuse = "the item is already answered";
   const read = c.scanReviews;
   c.scanReviews = async function () { await read.call(this); listed = [{ ...listed[0], state: "answered" }]; };
-  timers[5]();
+  timers[6]();
   await settle();
   expect([toasts.length, rows()]).toEqual([1, [["review:d@/r", null]]]);
 });
