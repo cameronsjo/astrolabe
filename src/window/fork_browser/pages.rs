@@ -297,6 +297,21 @@ impl AppWindow {
         self.sync(window, cx);
     }
 
+    /// FORK(browser-profiles): the pane's pages without those in the named
+    /// profile `id`; None when that is all of them.
+    pub(super) fn pages_outside(&self, pane: &str, id: &str) -> Option<Pages> {
+        self.pages_of(pane).and_then(|mut p| p.leave_profile(id).then_some(p))
+    }
+
+    /// FORK(browser-profiles): the profile `id` is going: panes keep only the
+    /// `pages_outside` it, and none of its closed pages comes back.
+    pub(super) fn leave_profile(&mut self, id: &str, stay: &[(String, Pages)]) {
+        for (pane, pages) in stay {
+            self.save_pages(pane, pages);
+        }
+        self.fork.closed_pages.retain(|c| crate::browser::profiles::block_store(c.page.profile.as_deref()).as_deref() != Some(id));
+    }
+
     /// Brings back the page last closed in a pane, under a new id: an id is
     /// never given out twice, so one someone still holds can't name another page.
     /// `closed`, its old id, picks another than the last (the toast's).

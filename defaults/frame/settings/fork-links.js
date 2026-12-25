@@ -5,6 +5,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { layout, window } from "herdr";
 
 import { MONO } from "./ui.js";
+import { profilesPage } from "./fork-profiles.js"; // FORK(browser-profiles)
 import { DEFAULTS, entry, linkSettings, route } from "./fork-link-rules.js";
 
 const LISTS = {
@@ -33,7 +34,10 @@ export function setLink(person, key, value) {
 }
 
 export const linksPage = {
+  ...profilesPage,
+
   initLinks() {
+    this.initProfiles();
     this.linkInputs = {};
     this.linkErrors = {};
     for (const [key, { add }] of Object.entries(LISTS)) {
@@ -127,7 +131,9 @@ export const linksPage = {
       this.row(t, "Where they open", null,
         this.segmented(t, "st-links-where", [["space", "Space's browser"], ["right", "Right of terminal"], ["tab", "New tab"]], links.where, set("where")), "links-where"),
     ];
+    const profiles = this.profilesGroup(t);
     return v_flex().w_full().gap(14)
+      .when(Boolean(profiles), (el) => el.child(profiles))
       .child(this.group(t, "Links from terminals", rows,
         linksOff()))
       .child(h_flex().w_full().gap(12).items_start().flex_wrap()

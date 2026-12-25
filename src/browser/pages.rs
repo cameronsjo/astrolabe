@@ -129,6 +129,13 @@ impl Pages {
         Some((page, at))
     }
 
+    /// FORK(browser-profiles): takes out every page in the named profile `id`.
+    /// False when no other page is left (then the pane is what closes).
+    pub fn leave_profile(&mut self, id: &str) -> bool {
+        let gone: Vec<String> = self.list.iter().filter(|p| super::profiles::block_store(p.profile.as_deref()).as_deref() == Some(id)).map(|p| p.browser.clone()).collect();
+        gone.iter().all(|b| self.close(b).is_some())
+    }
+
     /// Takes a page out of `content` for a block of its own, and saves what is
     /// left. None when it is the block's only page. A handle goes with its page,
     /// so two blocks never share one.

@@ -76,3 +76,65 @@ test("each pick, Shift+Enter and Add runs its own command on the menu's page", a
   press("escape");
   expect(menu.adding).toBe(false);
 });
+
+test("Settings names a profile's data, and refuses a name that is taken or too long", async () => {
+  for (const f of ["badge.js", "tokens.js"]) {
+    expect(await text(`defaults/frame/settings/${f}`), f).toBe(await text(`defaults/mods/browser-profiles/${f}`));
+  }
+  const src = await text("defaults/frame/settings/fork-profiles.js");
+  const { about, nameProblem, NAME_MAX } = new Function(strip(src) + "; return { about, nameProblem, NAME_MAX };")();
+  expect(await text("src/browser/profiles.rs")).toContain(`pub const NAME_MAX: usize = ${NAME_MAX};`);
+  expect([{ sites: 0 }, { sites: 1 }, { sites: 9 }, { sites: 9, busy: true }, undefined].map((d) => about(d, false)))
+    .toEqual(["Nothing saved yet", "Saved data for 1 site", "Saved data for 9 sites", "Signing out…", " "]);
+  const list = [{ id: "A", name: "Work" }, { id: "B", name: "House" }];
+  expect(["Job", "WORK ", ""].map((n) => nameProblem(n, "A", list))).toEqual([undefined, undefined, undefined]);
+  for (const bad of ["house", "Personal", "agent", "x".repeat(NAME_MAX + 1)]) expect(nameProblem(bad, "A", list), bad).toBeTruthy();
+});
+
+test("Settings signs out or deletes only from the row's second button", async () => {
+  const src = await text("defaults/frame/settings/fork-profiles.js");
+  const ran: any[] = [];
+  const buttons: Record<string, any> = {};
+  const el: any = new Proxy(() => el, { get: (_t, k) => (k === "when" ? (c: any, f: any) => (c ? f(el) : el) : () => el) });
+  const page = new Function("div", "v_flex", "h_flex", "InputState", "Input", "run", "shared", "badge", "profilesOf", strip(src) + "; return profilesPage;")(
+    el, el, el, { new: () => ({ on() {} }) }, { new: () => el }, (...a: any[]) => ran.push(a), () => undefined, () => el, () => ({ on: true, list: [] }));
+  const cx = { notify() {} };
+  const self = { ...page, handle: { focus() {} }, button: (_t: any, id: string, _l: string, click: any) => { buttons[id] = click; return el; } };
+  self.initProfiles();
+  const draw = (p: any, data = {}) => { for (const k of Object.keys(buttons)) delete buttons[k]; self.profileRow({}, p, data, [p]); return Object.keys(buttons).map((k) => k.split("-")[2]); };
+  const work = { id: "A", name: "Work" };
+
+  expect(draw({ id: "person", name: "Personal" })).toEqual(["out"]);
+  expect(draw(work, { busy: true })).toEqual(["rename", "out", "delete"]);
+  expect(buttons["st-prof-out-A"]).toBeNull(); // locked while it signs out
+  draw(work);
+  buttons["st-prof-delete-A"]({}, cx);
+  expect([ran.length, draw(work)]).toEqual([0, ["sure", "keep"]]);
+  buttons["st-prof-keep-A"]({}, cx);
+  expect([ran.length, draw(work)]).toEqual([0, ["rename", "out", "delete"]]);
+  buttons["st-prof-delete-A"]({}, cx);
+  draw(work);
+  buttons["st-prof-sure-A"]({}, cx); // the second half of a double click
+  expect(ran).toEqual([]);
+  self.profileAsk.at = 0;
+  buttons["st-prof-sure-A"]({}, cx);
+  expect(ran.pop()).toEqual(["browser.delete_profile", { profile: "A" }]);
+  draw(work);
+  buttons["st-prof-out-A"]({}, cx);
+  self.profileAsk.at = 0;
+  draw(work);
+  buttons["st-prof-sure-A"]({}, cx);
+  expect(ran.splice(0)).toEqual([["browser.sign_out_profile", { profile: "A" }]]);
+
+  // Rename saves a new name once, and coming back to the section asks nothing any more.
+  self.profileAsk = { id: "A", what: "rename" };
+  for (const [typed, want] of [["Personal", 0], ["  ", 0], [" Job ", 1]] as const) {
+    self.profileName.value = () => typed;
+    self.saveProfileName(cx);
+    expect(ran.length, typed).toBe(want);
+  }
+  expect(ran.pop()).toEqual(["browser.rename_profile", { profile: "A", name: "Job" }]);
+  self.profileAsk = { id: "A", what: "delete", at: 0 };
+  self.enterProfiles();
+  expect([self.profileAsk, ran.pop()]).toEqual([null, ["browser.count_profile_data"]]);
+});

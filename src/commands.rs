@@ -66,6 +66,13 @@ pub const COMMANDS: &[Command] = &[
         "Open a browser's page (default: the focused browser) at the same address in another of the person's browser profiles, each with its own logins: a name or id from settings.json's browser.profiles, or \"person\" for Personal. The old page stays open for 8 seconds, so browser.undo_profile brings it back as it was. beside true keeps this page and opens the other in a pane to its right instead. WebKit engine on macOS 14 or later; refused on agent-profile pages. Says the new browser id. Refused on the control socket."),
     cmd("browser.undo_profile", &[opt("browser")],
         "Undo a profile switch. Within 8 seconds of browser.switch_profile, the page this browser (default: the focused one) replaced comes back with what was typed in it. Refused on the control socket."),
+    cmd("browser.rename_profile", &[req("profile"), req("name")],
+        "Rename a browser profile (a name or id from settings.json's browser.profiles) to a name of at most 24 characters. Its sign-ins stay. Refused on the control socket."),
+    cmd("browser.sign_out_profile", &[req("profile")],
+        "Sign one browser profile (a name or id, or \"person\" for Personal) out of every site: removes all its website data for good, then loads its open pages again. Asks nothing. Refused on the control socket."),
+    cmd("browser.delete_profile", &[req("profile")],
+        "Delete a browser profile (a name or id) for good: closes its pages, takes it off settings.json's browser.profiles and removes its website data. Asks nothing. Personal can't be deleted. Refused on the control socket."),
+    cmd("browser.count_profile_data", &[], "Count the sites with saved data in each browser profile, for Settings > Browser (the shared value browser.profile_data). Refused on the control socket."),
     cmd("browser.open_link", &[req("url")], "Open a web link (http or https) where the person's link rules say (Settings > Browser): a browser pane or the default web browser. What $BROWSER runs in Herdr's terminals; the calling terminal's space gets the pane. To open a browser pane whatever the rules say, use browser.open."), // FORK(browser-links)
     cmd("browser.navigate", &[req("browser"), req("url"), opt("quiet")], "Show another page in a browser (an id from `herdr-app ls`). quiet: accepted so a batch run can pass it to every browser command; navigating shows no toast."),
     cmd("browser.back", &[req("browser")], "Go back a page in a browser."),
@@ -119,7 +126,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("pane.resize", &[req("direction"), opt("pane"), opt("px")], "Move the border of a pane (default: the focused one) \"left\", \"right\", \"up\" or \"down\" by px (default 40), like dragging the divider."),
     cmd("pane.swap", &[opt("direction"), opt("pane"), opt("target")], "Swap a pane (default: the focused one) with its neighbor in a direction, or with another pane of its tab (target). Give exactly one of direction or target."),
     // FORK(astrolabe-actions): run by src/window/fork_stop.rs.
-    cmd("pane.stop", &[], "Stop what the focused pane is doing: a run with a Stop button, or a Chat's agent, which also denies what it asked for. Never touches a terminal. Only the person can: refused on the control socket."),
+    cmd("pane.stop", &[], "Stop what the focused pane is doing: a run with a Stop button, or a Chat's agent, which also denies what it asked for. Never touches a terminal. Refused on the control socket."),
     cmd("terminal.peek", &[req("terminal")], "Peek at a running terminal over the tab, with keep-as-tab and close controls."),
     cmd("terminal.show", &[opt("terminal"), opt("pane")], "Show a terminal in a pane for now, in place of its own (no terminal: back)."),
     cmd("terminal.select_all", &[opt("terminal")], "Select a terminal's whole screen and scrollback (default: the focused one), ready to copy. On the alternate screen, select only that screen."),

@@ -647,11 +647,48 @@ impl Browsers {
         self.share_profiles();
     }
 
+    /// FORK(browser-profiles): counts each profile's sites, for Settings.
+    pub fn count_profile_data(&self, cx: &mut App) -> Result<Value, String> {
+        if engine::named_profiles() {
+            engine::start(cx).map_err(|e| e.to_string())?; // its timers
+            engine::count_sites(None);
+            super::prefs::get().profiles.into_iter().for_each(|p| engine::count_sites(Some(p.id)));
+        }
+        Ok(Value::Null)
+    }
+
+    /// FORK(browser-profiles): signs a profile out of every site.
+    pub fn sign_out_profile(&self, profile: Option<String>, cx: &mut App) -> Result<Value, String> {
+        if !engine::named_profiles() {
+            return Err(super::profiles::NEEDS_WEBKIT.to_owned());
+        }
+        engine::start(cx).map_err(|e| e.to_string())?;
+        engine::sign_out(profile);
+        Ok(Value::Null)
+    }
+
+    /// FORK(browser-profiles): the store of a profile that left the list goes
+    /// too, and so does any page held for Undo on either side of it.
+    pub fn delete_profile_data(&mut self, id: &str, cx: &mut App) {
+        let in_it = |registry: &registry::Registry, b: &str| registry.get(b).is_some_and(|e| e.named.as_deref() == Some(id));
+        let ended: Vec<u64> = self.switched.iter().filter(|s| in_it(&self.registry, &s.old.browser) || in_it(&self.registry, &s.new)).map(|s| s.number).collect();
+        for number in ended {
+            self.end_undo(number);
+        }
+        if !engine::named_profiles() {
+            return;
+        }
+        match engine::start(cx) {
+            Ok(()) => engine::delete_profile(id.to_owned()),
+            Err(e) => tracing::warn!("browser: a deleted profile's data is still on disk: {e:#}"),
+        }
+    }
+
     /// FORK(browser-profiles): the profile called `name`, made if it is new.
     /// None: Personal.
     pub fn new_profile(&self, name: &str) -> Result<Option<String>, String> {
         if !engine::named_profiles() {
-            return Err("named browser profiles need the WebKit engine and macOS 14 or later".to_owned());
+            return Err(super::profiles::NEEDS_WEBKIT.to_owned());
         }
         super::profiles::find_or_add(name).map(|p| p.map(|p| p.id))
     }

@@ -135,6 +135,10 @@ pub fn swap_block(content: &mut crate::layout::Content, browser: &str, page: &Pa
 /// `on`: this engine and macOS keep named profiles.
 pub const SHARED_KEY: &str = "browser.profiles";
 
+/// The shared value with each profile's site count (`webkit_profiles.rs`).
+pub const DATA_KEY: &str = "browser.profile_data";
+pub const NEEDS_WEBKIT: &str = "named browser profiles need the WebKit engine and macOS 14 or later";
+
 /// Shares the list with mods; nothing happens when it is as last shared.
 pub fn share(on: bool, profiles: &[Profile]) {
     let list: Vec<Value> = profiles.iter().map(|p| serde_json::json!({ "id": p.id, "name": p.name })).collect();
@@ -191,12 +195,67 @@ pub fn find_or_add(name: &str) -> Result<Option<Profile>, String> {
     Ok(Some(profile))
 }
 
+/// Changes `id`'s entries in `settings.json`'s text; `change` says whether an entry stays.
+fn with_changed(text: &str, id: &str, mut change: impl FnMut(&mut Value) -> bool) -> Result<String, String> {
+    let mut raw: Value = serde_json::from_str(text).map_err(|_| "settings.json has errors: fix it first")?;
+    let list = raw.pointer_mut("/browser/profiles").and_then(Value::as_array_mut).ok_or("that profile is no longer in settings.json")?;
+    list.retain_mut(|p| p.get("id").and_then(Value::as_str).and_then(store_id).as_deref() != Some(id) || change(p));
+    Ok(serde_json::to_string_pretty(&raw).map_err(|e| e.to_string())? + "\n")
+}
+
+/// Gives the profile `id` another name. Its id, and so its sign-ins, stay.
+pub fn rename(id: &str, name: &str) -> Result<(), String> {
+    if name.trim().chars().count() > NAME_MAX {
+        return Err(format!("a profile's name is at most {NAME_MAX} characters"));
+    }
+    let name = clean_name(name).ok_or("a profile needs a name of its own")?;
+    super::prefs::forget();
+    if named(&super::prefs::get().profiles, &name, id) {
+        return Err(taken(&name));
+    }
+    save(|text| with_name(text, id, &name))
+}
+
+/// Whether a profile other than `but` is called `name`.
+fn named(list: &[Profile], name: &str, but: &str) -> bool {
+    list.iter().any(|p| p.id != but && p.name.to_lowercase() == name.to_lowercase())
+}
+
+fn taken(name: &str) -> String {
+    format!("there is a profile called {name} already")
+}
+
+/// `text` with `id` called `name`, unless another profile there got the name
+/// since the check: one of the two would not be listed.
+fn with_name(text: &str, id: &str, name: &str) -> Result<String, String> {
+    let raw: Value = serde_json::from_str(text).unwrap_or_default(); // `with_changed` says what is wrong with it
+    if raw.pointer("/browser/profiles").is_some_and(|l| named(&read(l), name, id)) {
+        return Err(taken(name));
+    }
+    with_changed(text, id, |p| {
+        p["name"] = name.into();
+        true
+    })
+}
+
+/// Takes the profile `id` off the list.
+pub fn remove(id: &str) -> Result<(), String> {
+    save(|text| with_changed(text, id, |_| false))
+}
+
+fn save(change: impl Fn(&str) -> Result<String, String>) -> Result<(), String> {
+    crate::settings::edit_browser(change).map_err(|e| format!("not saved to settings.json: {e}"))?;
+    super::prefs::forget();
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::browser::block;
     use serde_json::json;
 
+    const HOUSE: &str = "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A02";
     const WORK: &str = "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01";
     const HOME: &str = "0F6B1C52-2222-4A6E-9A53-6D6A3C1E0A02";
 
@@ -262,6 +321,19 @@ mod tests {
         assert_eq!(name_of(&list, None), "Personal");
         assert_eq!(name_of(&list, Some(WORK)), "Work");
         assert_eq!(name_of(&list, Some(HOME)), "a removed profile");
+    }
+
+    #[test]
+    fn a_rename_and_a_delete_change_only_that_profile() {
+        let text = json!({ "theme": "x", "browser": { "links": 1, "profiles": [{ "id": WORK.to_lowercase(), "name": "Work", "note": "mine" }, { "id": HOUSE, "name": "House" }, 7] } }).to_string();
+        let parse = |t: Result<String, String>| -> Value { serde_json::from_str(&t.unwrap()).unwrap() };
+        let renamed = parse(with_name(&text, WORK, "Job"));
+        assert_eq!(renamed["browser"]["profiles"], json!([{ "id": WORK.to_lowercase(), "name": "Job", "note": "mine" }, { "id": HOUSE, "name": "House" }, 7]));
+        assert!(with_name(&text, WORK, "house").is_err_and(|e| e.contains("already")) && with_name(&text, WORK, "WORK").is_ok());
+        let gone = parse(with_changed(&text, WORK, |_| false));
+        assert_eq!(gone, json!({ "theme": "x", "browser": { "links": 1, "profiles": [{ "id": HOUSE, "name": "House" }, 7] } }));
+        assert!(with_changed("{}", WORK, |_| false).is_err() && with_changed("{", WORK, |_| false).is_err());
+        assert!(rename(WORK, "personal").is_err() && rename(WORK, " ").is_err() && rename(WORK, "Client Alpha Production West").is_err());
     }
 
     #[test]

@@ -100,6 +100,17 @@ pub const DEVTOOLS_NOTE: Option<&str> = Some(
     "This page can be inspected now. In Safari, turn on Settings > Advanced > \"Show features for web developers\", then open Develop > this Mac > Herdr's page.",
 );
 
+/// FORK(browser-profiles): a page whose profile signs out is blank meanwhile.
+/// Its pane keeps the address (`Page.url`) through both stages.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Blank {
+    No,
+    /// The data is going: `decide_action` lets nothing but a blank page load.
+    Held,
+    /// The address is loading again; a load that fails still leaves it blank.
+    Returning,
+}
+
 /// One open page.
 struct Wk {
     generation: u64,
@@ -108,6 +119,8 @@ struct Wk {
     agent_profile: bool,
     /// FORK(browser-profiles): waiting for Undo, out of sight (`set_held`).
     held: bool,
+    /// FORK(browser-profiles): `empty_pages`.
+    blank: Blank,
     page: Page,
     /// Committed navigations so far: CDP's `loaderId`.
     loader: u64,
@@ -154,6 +167,7 @@ impl Wk {
             delegate,
             agent_profile,
             held: false,
+            blank: Blank::No,
             page,
             loader: 0,
             came_up: false,
@@ -545,6 +559,77 @@ fn named_store(id: &str, mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> 
     store
 }
 
+/// FORK(browser-profiles): the store of one of the person's profiles. None: Personal.
+pub(super) fn person_store(profile: Option<&str>, mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+    match profile {
+        Some(id) => named_store(id, mtm),
+        // SAFETY: a main-thread WebKit accessor.
+        None => unsafe { WKWebsiteDataStore::defaultDataStore(mtm) },
+    }
+}
+
+pub use super::webkit_profiles::{count as count_sites, delete as delete_profile, sign_out};
+
+/// FORK(browser-profiles): lets go of a deleted profile's store.
+pub(super) fn drop_named_store(id: &str) {
+    let store = STATE.with_borrow_mut(|s| s.named_stores.remove(id));
+    drop(store); // after the borrow
+}
+
+/// FORK(browser-profiles): blanks the open pages of `store` and closes their
+/// popups. Nothing loads in them until `refill_pages`, so no page can sign
+/// itself back in while the data goes. The blank page is not reported.
+pub(super) fn empty_pages(store: &WKWebsiteDataStore) {
+    let webs: Vec<_> = STATE.with_borrow(|s| s.pages.iter().map(|(id, p)| (id.clone(), p.web.clone())).collect());
+    for (id, web) in webs {
+        // SAFETY: a main-thread read of a live view.
+        if !std::ptr::eq(&*unsafe { web.configuration().websiteDataStore() }, store) {
+            continue;
+        }
+        let popups: Vec<u64> = STATE.with_borrow_mut(|s| {
+            if let Some(p) = s.pages.get_mut(&id) {
+                p.blank = Blank::Held;
+            }
+            s.popups.iter().filter(|p| p.parent_id == id).map(|p| p.id).collect()
+        });
+        popups.into_iter().for_each(|popup| remove_popup(popup, true));
+        if let Some(blank) = request("about:blank") {
+            // SAFETY: a main-thread call on a live view.
+            unsafe { web.loadRequest(&blank) };
+        }
+    }
+}
+
+/// FORK(browser-profiles): loads each blanked page of `store` again from its
+/// address. Pages that are back already stay as they are.
+pub(super) fn refill_pages(store: &WKWebsiteDataStore) {
+    let webs: Vec<_> = STATE.with_borrow(|s| s.pages.iter().filter(|(_, p)| p.blank == Blank::Held).map(|(id, p)| (id.clone(), p.web.clone())).collect());
+    for (id, web) in webs {
+        // SAFETY: a main-thread read of a live view.
+        if !std::ptr::eq(&*unsafe { web.configuration().websiteDataStore() }, store) {
+            continue;
+        }
+        let Some((url, pdf)) = STATE.with_borrow_mut(|s| {
+            s.pages.get_mut(&id).map(|p| {
+                p.blank = if matches!(p.page.url.as_str(), "" | "about:blank") { Blank::No } else { Blank::Returning };
+                (p.page.url.clone(), p.allowed_local_pdf.clone())
+            })
+        }) else {
+            continue;
+        };
+        // Not reported again until a page is there: a failed load must not leave a spinner.
+        changed(&id, |p| p.loading = false);
+        if let Some(pdf) = pdf {
+            if let Err(e) = load_local_pdf_url(&web, &pdf) {
+                tracing::warn!("browser: {} failed to load local PDF: {e}", super::log_safe(&id));
+            }
+        } else if let Some(r) = request(&url) {
+            // SAFETY: a main-thread call on a live view.
+            unsafe { web.loadRequest(&r) };
+        }
+    }
+}
+
 /// Compiles the built-in third-party tracker blocker once and attaches it to
 /// every open page (and any page opened afterward).
 fn ensure_tracker_rules(mtm: MainThreadMarker) {
@@ -696,7 +781,11 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
     STATE.with_borrow_mut(|s| {
         s.pages.insert(
             id.to_owned(),
-            Wk::new(generation, web.clone(), delegate, agent_profile, page.clone(), allowed_local_pdf.clone()),
+            Wk {
+                // FORK(browser-profiles): opened while its profile signs out, it waits too.
+                blank: if !agent_profile && super::webkit_profiles::signing_out(named) { Blank::Held } else { Blank::No },
+                ..Wk::new(generation, web.clone(), delegate, agent_profile, page.clone(), allowed_local_pdf.clone())
+            },
         )
     });
     send(Event::Page { browser: id.to_owned(), page });
@@ -909,13 +998,25 @@ pub fn close(id: &str) {
     tracing::info!("browser: closed {} (WebKit)", super::log_safe(id));
 }
 
+/// FORK(browser-profiles): refuses to move a page whose profile is signing out.
+fn may_move(id: &str) -> Result<(), String> {
+    if STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.blank == Blank::Held)) {
+        return Err("this browser profile is signing out: try again in a moment".to_owned());
+    }
+    Ok(())
+}
+
 pub fn navigate(id: &str, url: &str) -> Result<(), String> {
+    may_move(id)?;
     let (web, agent_profile, generation) = STATE
         .with_borrow(|s| s.pages.get(id).map(|p| (p.web.clone(), p.agent_profile, p.generation)))
         .ok_or_else(|| format!("browser {id} is still opening"))?;
     if agent::allowed_url(url) {
         STATE.with_borrow_mut(|s| {
             if let Some(p) = s.pages.get_mut(id) {
+                if url.trim() == "about:blank" {
+                    p.blank = Blank::No; // FORK(browser-profiles): asked for, so it is the address
+                }
                 p.allowed_local_pdf = None;
                 p.opener = None; // FORK(browser-tabs): it is the person's now, not its link's
                 p.asked = Some(url.to_owned()); // FORK(browser-tabs)
@@ -941,6 +1042,7 @@ pub fn navigate(id: &str, url: &str) -> Result<(), String> {
 
 /// -1 back, 1 forward.
 pub fn history(id: &str, step: i32) -> Result<(), String> {
+    may_move(id)?;
     let web = need(id)?;
     // SAFETY: main-thread calls on a live view.
     unsafe {
@@ -955,6 +1057,11 @@ pub fn history(id: &str, step: i32) -> Result<(), String> {
 }
 
 pub fn reload(id: &str) -> Result<(), String> {
+    // FORK(browser-profiles): after a sign-out whose load failed, the address and not the blank page.
+    if let Some(url) = STATE.with_borrow(|s| s.pages.get(id).filter(|p| p.blank == Blank::Returning).map(|p| p.page.url.clone())) {
+        return navigate(id, &url);
+    }
+    may_move(id)?;
     // SAFETY: a main-thread call on a live view.
     drop(unsafe { need(id)?.reload() });
     Ok(())
@@ -1195,7 +1302,7 @@ fn changed(id: &str, change: impl FnOnce(&mut Page)) {
 /// Coalesces bursts of KVO property updates per browser per main-run-loop tick.
 fn schedule_refresh(id: &str, generation: u64) {
     let schedule = STATE.with_borrow_mut(|s| {
-        if s.pages.get(id).is_none_or(|p| p.generation != generation) {
+        if s.pages.get(id).is_none_or(|p| p.generation != generation || p.blank != Blank::No) {
             return false;
         }
         s.kvo.mark_dirty(id, generation)
@@ -1223,6 +1330,9 @@ fn flush_pending_refreshes() {
 /// The view's title, url, loading and history state, read again (KVO said one changed).
 fn refresh(id: &str, generation: u64) {
     let Some(web) = current(id, generation) else { return };
+    if STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.blank != Blank::No)) {
+        return; // FORK(browser-profiles): the blank page is not the pane's address
+    }
     // SAFETY: main-thread reads of a live view.
     let (title, url, loading, back, forward, zoom) = unsafe {
         (
@@ -2458,6 +2568,11 @@ define_class!(
                 };
                 let Ivars { id: raw_id, generation, agent_profile } = self.ivars();
                 let id = super::log_safe(raw_id);
+                // FORK(browser-profiles): `empty_pages`.
+                if url != "about:blank" && STATE.with_borrow(|s| s.pages.get(raw_id).is_some_and(|p| p.blank == Blank::Held)) {
+                    handler.call((WKNavigationActionPolicy::Cancel,));
+                    return;
+                }
                 if !translate::may_load(&url, target) {
                     let allow_pdf = target == Some(true)
                         && !download
@@ -2591,7 +2706,10 @@ define_class!(
                     p.came_up |= !url.is_empty() && url != BLANK;
                     p.js_dialogs_shown = 0;
                     p.js_dialogs_suppressed = false;
-                    if agent::allowed_url(&url) {
+                    if p.blank == Blank::Returning && !matches!(url.as_str(), "" | "about:blank") {
+                        p.blank = Blank::No; // FORK(browser-profiles)
+                    }
+                    if agent::allowed_url(&url) && p.blank == Blank::No {
                         p.allowed_local_pdf = None;
                     }
                     Some(p.loader)
@@ -3118,7 +3236,7 @@ impl Delegate {
         features: &WKWindowFeatures,
     ) -> Option<Retained<WKWebView>> {
         let Ivars { id, generation, agent_profile } = self.ivars();
-        if current(id, *generation).is_none() || STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.held)) {
+        if current(id, *generation).is_none() || STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.held || p.blank == Blank::Held)) {
             return None;
         }
         // SAFETY: main-thread reads of the action WebKit passed in and of a live view.
@@ -3271,8 +3389,10 @@ impl Delegate {
         let text = error.localizedDescription().to_string();
         let domain = error.domain().to_string();
         let code = error.code();
+        // FORK(browser-profiles): `decide_action` stopped it for a sign-out; the page loads again after.
+        let held = STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.blank == Blank::Held));
         // NSURLErrorCancelled: a newer navigation replaced this load, which is normal.
-        if code == -999 && domain == "NSURLErrorDomain" {
+        if held || (code == -999 && domain == "NSURLErrorDomain") {
             tracing::debug!("browser: {} load cancelled by a newer one", super::log_safe(id));
             // FORK(browser-tabs): or the page with the link stopped it, and no other
             // load follows: it never came up.
@@ -3280,7 +3400,7 @@ impl Delegate {
             after(Duration::ZERO, move || {
                 // SAFETY: a main-thread read of a live view.
                 if current(&id, generation).is_some_and(|web| unsafe { !web.isLoading() })
-                    && let Some(url) = STATE.with_borrow(|s| s.pages.get(&id).filter(|p| p.page.unseen).map(|p| p.page.url.clone()))
+                    && let Some(url) = STATE.with_borrow(|s| s.pages.get(&id).filter(|p| p.page.unseen && p.blank == Blank::No).map(|p| p.page.url.clone()))
                 {
                     send(Event::Failed { browser: id, url, why: "The page was stopped before it loaded." });
                 }
