@@ -159,7 +159,7 @@ export default class Capture extends View {
     if (!this.draft) return line("Type or dictate.");
     const ago = Date.now() - this.draft.at;
     return h_flex().id("capture-draft").h(28).gap(8).items_center()
-      .child(line(`Your draft from ${ago < 60_000 ? "a moment" : span(ago)} ago.${this.maybe?.thought === thoughtOf(this.input.value()) ? ` It may already be in ${clip(this.maybe.where, 80)}.` : ""}`))
+      .child(line(`Your draft from ${ago < 60_000 ? "a moment" : span(ago)} ago.${!this.files.busy() && this.maybe?.thought === thoughtOf(this.input.value()) ? ` It may already be in ${clip(this.maybe.where, 80)}.` : ""}`))
       .child(plain(t, "capture-fresh", "Start over", (_e, cx) => this.fresh(cx), true));
   }
 

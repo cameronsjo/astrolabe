@@ -236,6 +236,7 @@ class Action {
     this.now = null;
     this.state = "ready";
     this.error = null;
+    this.open = false;
   }
 
   settle(cx, now) {

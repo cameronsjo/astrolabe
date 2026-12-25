@@ -222,7 +222,7 @@ test("files: a folder or a file that can't be read says so in plain words, with 
     p.draw();
     expect(p.words).not.toContain("Couldn't read this folder.");
     const { since } = p.view.reading;
-    since.set(p.view.context, Date.now() - 6000); p.draw();
+    since.set("folder", Date.now() - 6000); p.draw();
     has("Still reading the folder");
     await p.settle(); p.draw();
     expect([p.view.error, p.ids.includes("file-new.js"), p.words.includes("Try again")]).toEqual([null, true, false]);
@@ -237,6 +237,18 @@ test("files: a folder or a file that can't be read says so in plain words, with 
     p.view.code = null; p.view.fileError = "Binary file · no text preview"; p.draw();
     expect(p.ids).not.toContain("files-open-again");
   }
+});
+
+test("files: a refresh says nothing over an empty folder, and another folder starts its own clock", async () => {
+  const p = await pane({ ...THEME, ...LOOK }, answers);
+  p.view.entries = new Map([["", []]]); p.view.loading = true; p.draw();
+  expect(p.words).toContain("Nothing in this folder.");
+  p.view.show("slow.js", p.cx); p.draw();
+  expect(p.view.reading.since.has("open:slow.js")).toBe(true);
+  p.view.reading.since.set("open:slow.js", 0);
+  p.view.context = { ...p.view.context }; p.draw();
+  expect(p.view.reading.since.get("open:slow.js")).toBeGreaterThan(0);
+  await p.settle();
 });
 
 test("files look: an open folder says that it is empty, or that it reads", async () => {
