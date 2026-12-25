@@ -61,9 +61,10 @@ fn list_every_origin() -> bool {
 }
 
 /// The records that aren't an extension's: WebKit names those "webkit-extension <host>".
+/// The space matters: `webkit-extension.com` is a website.
 fn websites(records: &NSArray<WKWebsiteDataRecord>) -> Vec<Retained<WKWebsiteDataRecord>> {
     // SAFETY: a plain getter on a live record.
-    records.iter().filter(|r| !unsafe { r.displayName() }.to_string().starts_with("webkit-extension")).collect()
+    records.iter().filter(|r| !unsafe { r.displayName() }.to_string().starts_with("webkit-extension ")).collect()
 }
 
 /// Counts the sites with data in `profile` (None: Personal).
