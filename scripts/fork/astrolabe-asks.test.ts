@@ -847,7 +847,7 @@ test("review items: Clear waits 8 s with Undo, then closes the item once", async
     ...RV, agents: () => [], layout: () => null, shared: () => undefined, setBadge: () => null, notify: (n: any) => toasts.push(n),
     setShared: (k: string, v: unknown) => { shown[k] = v; }, terminals: () => [{ address: "t1", state: "live", labels: { review_dir: "/r" } }],
     reviewItems: async () => ({ rows: listed, more: false }),
-    reviewAnswer: async (...a: unknown[]) => { if (refuse) throw new Error(refuse); wrote.push(a); },
+    reviewAnswer: async (...a: unknown[]) => { if (refuse) throw new Error(refuse); c.keep(`review:${a[1]}@/r`); wrote.push(a); }, // Undo is too late here
   });
   expect([commandAction("clear:review:a@/r"), commandAction("keep:review:a@/r")]).toEqual(["clear", "keep"]);
   const c = Object.assign(new NeedsYou(), { role: "background", raw: "{}", snapshot: null, reviews: [], reviewsByDir: new Map(), reviewsSeen: new Map(), clearing: new Map() });
@@ -876,14 +876,13 @@ test("review items: Clear waits 8 s with Undo, then closes the item once", async
   timers[1]();
   await settle();
   expect(rows()[0][1]).toBeNull();
-  expect(toasts).toMatchObject([{ title: "A wasn't cleared", body: "the folder is gone", verb: "Try again", action: { name: "astrolabe-needs-you.clear:review:a@/r" } }]);
+  expect(toasts).toMatchObject([{ title: "A wasn't cleared", body: "the folder is gone. Click to try again.", verb: "Try again", action: { name: "astrolabe-needs-you.clear:review:a@/r" } }]);
   // Left alone, it is closed once and gone, though the next read still lists it.
   refuse = null;
   c.clear("review:a@/r", cx);
   c.clear("review:a@/r", cx);
   expect(timers.length).toBe(3);
   timers[2]();
-  c.keep("review:a@/r"); // too late
   await settle();
   expect(wrote).toEqual([["/r", "a", "closed", { reason: "dismissed" }, { waiting: true }]]);
   expect(rows().map((r) => r[0])).toEqual(["review:b@/r"]);
@@ -896,6 +895,22 @@ test("review items: Clear waits 8 s with Undo, then closes the item once", async
   timers[3]();
   await settle();
   expect([wrote.length, toasts.length, rows()]).toEqual([1, 1, [["review:c@/r", null]]]);
+  // Raised anew under the same id: that one was never seen, so it stays.
+  listed = [{ id: "d", state: "open", kind: "risk", title: "D", raisedMs: 5 } as any];
+  await c.scanReviews();
+  c.clear("review:d@/r", cx);
+  listed = [{ ...listed[0], raisedMs: 9 } as any];
+  timers[4]();
+  await settle();
+  expect([wrote.length, rows()]).toEqual([1, [["review:d@/r", null]]]);
+  // Refused because it was answered a moment ago: no failure to dismiss.
+  c.clear("review:d@/r", cx);
+  refuse = "the item is already answered";
+  const read = c.scanReviews;
+  c.scanReviews = async function () { await read.call(this); listed = [{ ...listed[0], state: "answered" }]; };
+  timers[5]();
+  await settle();
+  expect([toasts.length, rows()]).toEqual([1, [["review:d@/r", null]]]);
 });
 
 // FORK(ask-answer): a desk question answered in its row, through the app's askAnswer.

@@ -27,7 +27,7 @@ import { Background, PathBuilder, View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, focused, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf, skySteps } from "./firstopen.js";
-import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, clipCheck, clipCommand, clipMessage, clipPath, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, remove, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
+import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, clipCheck, clipCommand, clipMessage, clipPath, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, remove, restore, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
 import { TEXT, RADIUS, fade, riseSoon, lift, brighten, sink, dimMore, dim } from "./tokens.js";
 import { LEDGER_KEY, pace, sessionToday, spentToday } from "./cost.js";
 import { cards, needsWords, span, stats } from "./home.js";
@@ -834,7 +834,7 @@ export default class Projects extends View {
   async rewrite(change) {
     for (let attempt = 0; ; attempt++) {
       let text;
-      try { text = await readTextFile(this.path); } catch (e) { return { error: `Can't read projects.json: ${clip(String(e?.message ?? e), 160)}`, again: true }; }
+      try { text = await readTextFile(this.path); } catch (e) { return { error: `Can't read projects.json: ${clip(String(e?.message ?? e), 160)}.`, again: true }; }
       const res = change(text);
       if (res.error) return res;
       try {
@@ -843,14 +843,14 @@ export default class Projects extends View {
       } catch (e) {
         const changed = /changed/i.test(String(e?.message ?? e));
         if (attempt === 0 && changed) continue;
-        return { error: changed ? "projects.json keeps changing." : `Can't write projects.json: ${clip(String(e?.message ?? e), 160)}`, again: true };
+        return { error: changed ? "projects.json keeps changing." : `Can't write projects.json: ${clip(String(e?.message ?? e), 160)}.`, again: true };
       }
     }
   }
 
-  // A failure stays until it is dismissed or tried again.
+  // `again`: false when the same try would fail the same way. A failure stays until it is dismissed or tried again.
   unsaved(title, { error, again }, command) {
-    notify({ title, body: error, level: "error", ...(again ? { timeout: STAYS_MS, verb: "Try again", action: { name: `astrolabe-projects.${command}` } } : {}) });
+    notify({ title, body: again ? `${error} Click to try again.` : error, level: "error", ...(again ? { timeout: STAYS_MS, verb: "Try again", action: { name: `astrolabe-projects.${command}` } } : {}) });
   }
 
   render(_props, cx) {

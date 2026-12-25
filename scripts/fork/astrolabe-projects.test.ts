@@ -292,7 +292,14 @@ test("astrolabe-projects: a remove is undone from its toast, and a failed write 
   fails = ["disk full"];
   await v.removeNamed("lab");
   expect(JSON.parse(text)).toEqual(JSON.parse(first));
-  expect(toasts.pop()).toMatchObject({ title: "lab wasn't removed", body: "Can't write projects.json: disk full", level: "error", timeout: 86_400_000, verb: "Try again", action: { name: "astrolabe-projects.remove:lab" } });
+  expect(toasts.pop()).toMatchObject({ title: "lab wasn't removed", body: "Can't write projects.json: disk full. Click to try again.", level: "error", timeout: 86_400_000, verb: "Try again", action: { name: "astrolabe-projects.remove:lab" } });
+  // Two undone in the order they went come back in the order they were.
+  const three = file({ projects: ["A", "B", "C"].map((name) => ({ name, folder: `~/${name}` })) });
+  const names = (s: string) => JSON.parse(s).projects.map((p: any) => p.name).join("");
+  const a = P.remove(three, "A"), b = P.remove(a.text, "B");
+  expect(names(P.restore(P.restore(b.text, a).text, b).text)).toBe("ABC");
+  const c = P.remove(three, "C");
+  expect(names(P.restore(P.append(c.text, "/x/D", "/h").text, c).text)).toBe("ABDC");
   // Nothing to try again when the name isn't there.
   await v.removeNamed("zz");
   expect(toasts.pop()).toEqual({ title: "zz wasn't removed", body: "zz is not in projects.json.", level: "error" });

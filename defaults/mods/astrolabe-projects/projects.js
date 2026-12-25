@@ -285,7 +285,7 @@ export function append(text, folder, homeDir) {
 }
 
 // "Remove from list" (herdr-app#235): the file's new text with the entry named `name`
-// removed, that entry and its place (for `restore`), or {error}. Preserves every other entry and key the person wrote.
+// removed, that entry and the name it stood before (for `restore`), or {error}. Preserves every other entry and key the person wrote.
 export function remove(text, name) {
   if (text == null) return { error: "projects.json does not exist." };
   const parsed = parse(text);
@@ -297,21 +297,23 @@ export function remove(text, name) {
   const out = canonical(raw);
   const check = parse(out);
   if (check.bad) return { error: `Can't remove ${name}: ${check.bad.reason}.` };
-  return { text: out, name, entry, at: idx };
+  return { text: out, name, entry, at: idx, before: raw.projects[idx]?.name ?? null };
 }
 
-// Undo of a remove: the file's new text with `entry` back at place `at` (last, if the list is
-// shorter now), or {error}. What else changed in the file since stays.
-export function restore(text, { name, entry, at }) {
+// Undo of a remove: the file's new text with `entry` back before the project it stood before (at
+// place `at` when that one is gone too, last when it was last), or {error}. What else changed in
+// the file since stays. `again`: it can work once the person has mended the file.
+export function restore(text, { name, entry, at, before }) {
   if (text == null) return { error: "projects.json does not exist." };
   const parsed = parse(text);
-  if (parsed.bad) return { error: `Fix projects.json before putting ${name} back: ${parsed.bad.reason}.` };
+  if (parsed.bad) return { error: `Fix projects.json before putting ${name} back: ${parsed.bad.reason}.`, again: true };
   const raw = parsed.raw;
   if (raw.projects.some((p) => isObject(p) && String(p.name).toLowerCase() === name.toLowerCase())) return { error: `${name} is already in the list.` };
-  raw.projects.splice(at, 0, entry);
+  const next = raw.projects.findIndex((p) => isObject(p) && p.name === before);
+  raw.projects.splice(before === null ? raw.projects.length : next < 0 ? at : next, 0, entry);
   const out = canonical(raw);
   const check = parse(out);
-  if (check.bad) return { error: `Can't put ${name} back: ${check.bad.reason}.` };
+  if (check.bad) return { error: `Can't put ${name} back: ${check.bad.reason}.`, again: true };
   return { text: out, name };
 }
 

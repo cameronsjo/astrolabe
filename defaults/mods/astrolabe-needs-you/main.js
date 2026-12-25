@@ -380,7 +380,7 @@ export default class NeedsYou extends View {
           if (action === "open") (asksShown(layout()) ? run("astrolabe-asks.show", {}) : this.openPane(cx));
           else if (action === "refresh") { await this.reload(); await this.scanReviews(); }
           else if (action === "oldest-ask") this.jumpToOldest(cx);
-          else if (action === "form") await this.openForm(commandSession(command));
+          else if (action === "form") void this.openForm(commandSession(command));
           else if (action === "clear") this.clear(command.slice("clear:".length), cx);
           else if (action === "keep") this.keep(command.slice("keep:".length));
         }
@@ -459,12 +459,15 @@ export default class NeedsYou extends View {
   // astrolabe-needs-you.clear:<key>, from the Asks panel. The wait is here, not in the panel, so
   // closing the panel doesn't lose it. An app that quits during the wait clears nothing.
   clear(key, cx) {
-    if (this.clearing.has(key) || !this.found().some((r) => r.key === key && CLOSEABLE.has(r.state))) return;
-    const c = { step: "undo" };
+    const r = this.closeable(key);
+    if (this.clearing.has(key) || !r) return;
+    const c = { step: "undo", raisedMs: r.raisedMs };
     this.clearing.set(key, c);
     this.publishReviews();
     cx.timer.after(UNDO_MS, () => { if (this.clearing.get(key) === c) void this.close(key, c); });
   }
+
+  closeable(key) { return this.found().find((r) => r.key === key && CLOSEABLE.has(r.state)); }
 
   // Undo: nothing was written yet.
   keep(key) {
@@ -473,10 +476,12 @@ export default class NeedsYou extends View {
     this.publishReviews();
   }
 
-  // Writes closed.json, unless the item was answered or went away during the wait.
+  // Writes closed.json, unless the item was answered, went away or was raised anew during the wait.
   async close(key, c) {
-    const r = this.found().find((x) => x.key === key && CLOSEABLE.has(x.state));
-    if (r) {
+    await this.scanReviews();
+    if (this.clearing.get(key) !== c) return; // Undo, during that read
+    const r = this.closeable(key);
+    if (r && r.raisedMs === c.raisedMs) {
       c.step = "writing";
       this.publishReviews();
       try {
@@ -484,9 +489,12 @@ export default class NeedsYou extends View {
         c.step = "gone";
         c.at = Date.now();
       } catch (e) {
+        await this.scanReviews();
+        // Refused because it was just answered or closed elsewhere: nothing is left to clear.
+        if (!this.closeable(key)) return void (this.clearing.delete(key), this.publishReviews());
         const what = Array.from(cleanLine(r.title)).slice(0, 60).join("") || r.id;
-        const why = Array.from(cleanLine(e?.message ?? e)).slice(0, 160).join("") || "The app refused it.";
-        notify({ title: `${what} wasn't cleared`, body: why, level: "error", timeout: STAYS_MS, verb: "Try again", action: { name: `astrolabe-needs-you.clear:${key}` } });
+        const why = Array.from(cleanLine(e?.message ?? e)).slice(0, 160).join("") || "The app refused it";
+        notify({ title: `${what} wasn't cleared`, body: `${why}. Click to try again.`, level: "error", timeout: STAYS_MS, verb: "Try again", action: { name: `astrolabe-needs-you.clear:${key}` } });
       }
     }
     if (c.step !== "gone") this.clearing.delete(key);
