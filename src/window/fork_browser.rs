@@ -309,6 +309,22 @@ pub(super) fn capture_press(_: &mut AppWindow, _: &MouseDownEvent, window: &mut 
     });
 }
 
+/// FORK(browser-profiles): what the control socket hears when it asks for one
+/// of the person's named profiles: an agent opens pages in Personal or the
+/// test profile, and which account a page uses is the person's choice.
+const PROFILES_SOCKET: &str = "browser profiles are refused on the control socket: the person picks one from the browser bar; agents use profile \"agent\"";
+
+/// Why the control socket may not run a command with these `args`: they bring
+/// a browser block in one of the person's named profiles (`pane.split`, `tab.new`, `layout.set`).
+pub(super) fn named_block_refusal(person: bool, args: &Value) -> Option<&'static str> {
+    (!person && crate::browser::profiles::names_a_profile(args)).then_some(PROFILES_SOCKET)
+}
+
+/// Whether `browser.open` with this `profile` is refused: a named one, from the socket.
+fn named_open_refused(person: bool, profile: Option<&str>) -> bool {
+    !person && !matches!(profile, None | Some("person" | "agent"))
+}
+
 /// What the control socket hears for `browser.markdown` on a person-profile page.
 const MARKDOWN_REFUSED_SOCKET: &str =
     "browser.markdown is refused on the control socket for a person-profile page: the person converts it from the browser bar, its key or the palette; agents convert test-profile (agent) pages";
@@ -660,7 +676,9 @@ impl AppWindow {
             self.open_overlay(mods::new_overlay_id(), spec, window, cx);
         }
         if let Some(url) = u.open_tab {
-            let r = self.run_as("browser.open", json!({ "url": url, "place": "tab" }), true, window, cx);
+            // FORK(browser-profiles): in the profile of the page the person is on.
+            let profile = self.focused_browser().and_then(|b| self.fork.browsers.named_of(&b));
+            let r = self.run_as("browser.open", json!({ "url": url, "place": "tab", "profile": profile.as_deref().unwrap_or("person") }), true, window, cx);
             if let Some(e) = r.get("error") {
                 tracing::warn!("browser: WebExtension openNewTab failed: {e}");
             }
@@ -899,6 +917,14 @@ impl AppWindow {
                     .cursor_pointer()
                     .hover(|s| s.bg(c("hover")))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        // FORK(browser-profiles): a tab the extension opens takes this page's profile.
+                        let pane = this.browser_pane(&b_ext);
+                        this.fork.layout_page = pane.is_none().then(|| b_ext.clone());
+                        if let Some(pane) = pane.filter(|p| this.model.focused_pane().as_ref() != Some(p) || this.focused_pane.as_ref() != Some(p)) {
+                            this.model.focus_pane(&pane);
+                            this.focused_pane = None;
+                            this.sync(window, cx);
+                        }
                         if let Err(e) = this.fork.browsers.command("browser.extension_action", &b_ext, &json!({})) {
                             let spec = json!({ "kind": "toast", "notification": { "title": "Extensions", "body": e, "level": "error" } });
                             this.open_overlay(mods::new_overlay_id(), spec, window, cx);
@@ -1167,9 +1193,10 @@ impl AppWindow {
         let profile = match profile {
             None | Some("person") => None,
             Some("agent") => Some("agent".to_owned()),
-            Some(other) => return Err(format!("browser.open profile is \"agent\" or \"person\", not {other:?}")),
+            // FORK(browser-profiles): the person's own, by id or name (`named_open_refused` keeps the socket out).
+            Some(other) => self.fork.browsers.named_profile(other)?,
         };
-        let (browser, url) = self.fork.browsers.prepare_open_for(url, profile.is_some(), &self.model, &self.chrome)?;
+        let (browser, url) = self.fork.browsers.prepare_open_for(url, profile.as_deref() == Some("agent"), &self.model, &self.chrome)?;
         let chrome = validate_open_chrome(chrome, profile.as_deref(), &url)?;
         let target = pane.or_else(|| self.default_placement_pane()); // FORK(caller)
         let block = |id: &str| Node::block(id, block::content_with_chrome(&browser, &url, profile.as_deref(), chrome.as_deref()));
@@ -1208,6 +1235,57 @@ impl AppWindow {
         }
     }
 
+    /// FORK(browser-profiles): the block showing `browser`, in a tab.
+    fn browser_content(&mut self, browser: &str) -> Option<&mut Content> {
+        let pane = self.browser_pane(browser)?;
+        let tab = self.model.tab_of(&pane)?.id.clone();
+        match &mut self.model.tab_mut(&tab)?.root.find_mut(&pane)?.kind {
+            Kind::Block { content } => Some(content),
+            _ => None,
+        }
+    }
+
+    /// FORK(browser-profiles): shows `browser`'s address in another profile.
+    /// Its page can't move to another store, so a new page takes its place and
+    /// the old one stays open for Undo (`profiles::UNDO`), with what was typed.
+    fn switch_browser_profile(&mut self, browser: &str, wanted: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        if wanted.is_empty() {
+            return Err("browser.switch_profile needs profile: a name or an id from settings.json, browser.profiles, or \"person\"".to_owned());
+        }
+        let profile = self.fork.browsers.named_profile(wanted)?;
+        let pane = self.browser_pane(browser).ok_or_else(|| format!("no browser pane {browser:?}: see `herdr-app ls`"))?;
+        self.require_document(self.model.space_of(&pane).and_then(|s| s.machine.clone()).as_deref())?;
+        let Some(new) = self.fork.browsers.prepare_switch(browser, profile, &self.model, &self.chrome)? else {
+            return Ok(json!({ "browser": browser, "switched": false }));
+        };
+        let old = self.browser_content(browser).and_then(|c| crate::browser::profiles::swap_block(c, browser, &new)).ok_or("the browser's pane went away")?;
+        let number = self.fork.browsers.switched(old, &new.browser);
+        let name = crate::browser::profiles::name_of(&crate::browser::prefs::get().profiles, new.profile.as_deref()).to_owned();
+        let undo = json!({ "name": "browser.undo_profile", "args": { "browser": new.browser } });
+        let ms = crate::browser::profiles::UNDO.as_millis() as u64;
+        let spec = json!({ "kind": "toast", "notification": { "title": format!("Now in {name}"), "body": "Click to undo", "level": "info", "timeout": ms, "action": undo } });
+        self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(crate::browser::profiles::UNDO).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.fork.browsers.end_undo(number) {
+                    this.fork_after_sync(window, cx);
+                }
+            });
+        })
+        .detach();
+        Ok(json!({ "browser": new.browser, "switched": true }))
+    }
+
+    /// FORK(browser-profiles): puts back the page `browser` replaced.
+    fn undo_browser_profile(&mut self, browser: &str) -> Result<Value, String> {
+        let pane = self.browser_pane(browser).ok_or("that browser pane is closed")?;
+        self.require_document(self.model.space_of(&pane).and_then(|s| s.machine.clone()).as_deref())?;
+        let old = self.fork.browsers.undo_switch(browser).ok_or("too late to undo: switch back from the profile menu")?;
+        self.browser_content(browser).and_then(|c| crate::browser::profiles::swap_block(c, browser, &old)).ok_or("the browser's pane went away")?;
+        Ok(json!({ "browser": old.browser }))
+    }
+
     /// Hands a program's link to the layout's `browser-links` handler as a click in the
     /// calling terminal (else the focused pane); with none, or when it passes, the link
     /// opens in the default web browser. `program` in the link tells the handler apart
@@ -1239,6 +1317,9 @@ impl AppWindow {
                     Some(_) => Err("browser.open focus is true or false".to_owned()),
                 };
                 let r = focus.and_then(|focus| {
+                    if named_open_refused(person, Self::arg(a, "profile")) {
+                        return Err(PROFILES_SOCKET.to_owned());
+                    }
                     self.open_browser(
                         Self::arg(a, "url").unwrap_or_default(),
                         Self::arg(a, "place").unwrap_or("right"),
@@ -1294,6 +1375,20 @@ impl AppWindow {
             "browser.open_link" => {
                 let r = self.open_program_link(Self::arg(a, "url").unwrap_or_default(), window, cx);
                 self.answer(r);
+            }
+            // FORK(browser-profiles): the same address as another account. The common
+            // tail opens the new page (`fork_after_sync`) and saves the tab.
+            "browser.switch_profile" | "browser.undo_profile" => {
+                let b = Self::owned(a, "browser").or_else(|| self.focused_browser()).unwrap_or_default();
+                let r = if !person {
+                    Err(PROFILES_SOCKET.to_owned())
+                } else if name == "browser.undo_profile" {
+                    self.undo_browser_profile(&b)
+                } else {
+                    self.switch_browser_profile(&b, Self::arg(a, "profile").unwrap_or_default(), window, cx)
+                };
+                self.answer(r);
+                return false;
             }
             "browser.agent_browser_setup" => self.answer(crate::browser::agent_browser_setup()),
             // The focused page's whole url onto the clipboard, from Herdr's own
@@ -1623,7 +1718,7 @@ mod tests {
     // Not `super::*`: it brings `gpui::test`, which shadows `#[test]`.
     use super::{
         CHROMELESS_HEADER, FindBarKey, FindBarState, browser_status, classify_find_bar_key, find_bar_command_args,
-        header_over, is_web_link, needs_model_pane, should_hide_chrome, should_open_find_bar, should_show_agent_bar,
+        header_over, is_web_link, named_open_refused, needs_model_pane, should_hide_chrome, should_open_find_bar, should_show_agent_bar,
         should_show_person_bar, structural, validate_open_chrome,
     };
     use crate::browser::block;
@@ -1641,6 +1736,17 @@ mod tests {
         // An open page: `info` is already host only; status cuts it again.
         let open = serde_json::json!({ "url": "https://example.test/cb?step=2", "title": "T" });
         assert_eq!(browser_status(Some(open), "b1", "p1", saved)["url"], "https://example.test");
+    }
+
+    #[test]
+    fn only_the_person_opens_a_named_profile() {
+        for ok in [None, Some("person"), Some("agent")] {
+            assert!(!named_open_refused(false, ok), "{ok:?}");
+        }
+        for named in ["Work", "Agent", "Personal", "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01"] {
+            assert!(named_open_refused(false, Some(named)), "{named:?}");
+            assert!(!named_open_refused(true, Some(named)), "{named:?}");
+        }
     }
 
     #[test]

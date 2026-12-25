@@ -61,6 +61,7 @@ const NAMES = {
   "browser.find": ["Find in page", "Browser", "search"],
   "browser.open_external": ["Open in my browser", "Browser", "external safari chrome default"],
   "browser.print": ["Print page", "Browser"],
+  "browser.undo_profile": ["Undo profile switch", "Browser", "account"],
   "browser.extension_action": ["Open the browser extension", "Browser"],
   "browser.agent_browser_setup": ["Set up agent browsing", "Browser", "agent-browser provider"],
   "terminal.search": ["Search terminal", "Terminal", "find"],

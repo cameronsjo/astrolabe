@@ -226,7 +226,7 @@ End a terminal and its sub-agents. Spare branches whose first sub-agent has a pa
 
 ## `browser.open`
 
-Open a web page (http, https or about:blank) in a browser pane (macOS builds with the browser feature): "right" (default) or "down" of a pane (default: the caller's pane when run via `herdr-app do` from a Herdr terminal, else the focused one), or as a new "tab" in its space. When opening a "tab" in the caller's space while another space is shown, `focus` defaults to false; otherwise true. Beside a pane, `focus` false leaves the keyboard where it is. profile "agent": a separate test profile, the only kind an agent can drive once the person allows it. chrome "full" (default); "none" (chromeless) is refused until a shipped surface needs it, and always with the person profile. Says its browser id and pane.
+Open a web page (http, https or about:blank) in a browser pane (macOS builds with the browser feature): "right" (default) or "down" of a pane (default: the caller's pane when run via `herdr-app do` from a Herdr terminal, else the focused one), or as a new "tab" in its space. When opening a "tab" in the caller's space while another space is shown, `focus` defaults to false; otherwise true. Beside a pane, `focus` false leaves the keyboard where it is. profile "agent": a separate test profile, the only kind an agent can drive once the person allows it; from a mod or a key, also a name or id from settings.json's browser.profiles. chrome "full" (default); "none" (chromeless) is refused until a shipped surface needs it, and always with the person profile. Says its browser id and pane.
 
 | Argument | Required |
 |---|---|
@@ -236,6 +236,23 @@ Open a web page (http, https or about:blank) in a browser pane (macOS builds wit
 | `profile` | no |
 | `chrome` | no |
 | `focus` | no |
+
+## `browser.switch_profile`
+
+Open a browser's page (default: the focused browser) at the same address in another of the person's browser profiles, each with its own logins: a name or id from settings.json's browser.profiles, or "person" for Personal. The old page stays open for 8 seconds, so browser.undo_profile brings it back as it was. WebKit engine on macOS 14 or later; refused on agent-profile pages and on the control socket. Says the new browser id.
+
+| Argument | Required |
+|---|---|
+| `profile` | yes |
+| `browser` | no |
+
+## `browser.undo_profile`
+
+Undo browser.switch_profile within 8 seconds: the page this browser (default: the focused one) replaced comes back with what was typed in it. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `browser` | no |
 
 ## `browser.open_link`
 
