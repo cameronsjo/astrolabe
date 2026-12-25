@@ -15,12 +15,7 @@ impl AppWindow {
         if crate::fork::astrolabe_modal::open_in(window.window_handle().window_id()) {
             return;
         }
-        let Some(slot) = self.stop_slot(window, cx) else { return };
-        let Some(copy) = self.copies.get(&slot) else { return };
-        // A Chat behind Home is still the focused pane. (A mod off screen gets no commands at all.)
-        if !slot.starts_with("overlay:") && !self.mod_block_shown(&slot) {
-            return;
-        }
+        let Some(copy) = self.stop_target(window, cx).and_then(|slot| self.copies.get(&slot)) else { return };
         if copy.inst.name == "astrolabe-session" {
             if let Some(session) = copy.inst.props.get("session").and_then(Value::as_str).map(|s| s.trim().to_owned()) {
                 crate::fork::astrolabe_session::press_stop(window.window_handle().window_id(), &session, window, cx);
@@ -30,6 +25,11 @@ impl AppWindow {
         // When it was pressed, so a mod that reads it late doesn't stop a newer run.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
         mods::send_command_to(copy.id, &format!("stop:{now}"));
+    }
+
+    /// `stop_slot`, when it is drawn: a Chat behind Home is still the focused pane.
+    fn stop_target(&self, window: &Window, cx: &App) -> Option<String> {
+        self.stop_slot(window, cx).filter(|slot| self.visible().1.iter().any(|(drawn, _)| drawn == slot))
     }
 
     /// The open dialog or popup, else the mod whose input or window has the keyboard, else, while the
@@ -47,7 +47,7 @@ impl AppWindow {
         if self.on_layout_page() {
             return None;
         }
-        self.focused_block.clone().or_else(|| self.focused_pane.clone()).or_else(|| self.model.focused_pane())
+        self.focused_pane.clone().or_else(|| self.model.focused_pane())
     }
 }
 
@@ -83,7 +83,10 @@ export default class Probe extends View {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("actions.js"), include_str!("../../defaults/mods/astrolabe-guide/actions.js")).unwrap();
         std::fs::write(folder.join("tokens.js"), include_str!("../../defaults/mods/astrolabe-guide/tokens.js")).unwrap();
-        let layout = json!({ "id": "context", "type": "block", "content": { "tab": "active" } });
+        let layout = json!({ "id": "work", "type": "stack", "active": "context", "children": [
+            { "id": "context", "type": "block", "content": { "tab": "active" } },
+            { "id": "home", "type": "block", "content": { "mod": "probe", "props": { "n": "home" } } }
+        ] });
         let (view, cx) = crate::window::tests::open_window(cx, "probe", probe, layout);
         let settle = |cx: &mut gpui::VisualTestContext| {
             for _ in 0..5 {
@@ -131,6 +134,15 @@ export default class Probe extends View {
         assert_eq!(settle(cx), [going.clone(), going.clone(), json!(null)]);
 
         assert_eq!(stop(cx), [going.clone(), stopped.clone(), json!(null)]);
+
+        // Home covers the tab, whose focused pane stays the focused one. (A Chat there has no other guard.)
+        let target = |cx: &mut gpui::VisualTestContext, child: &str| {
+            view.update_in(cx, |this, window, cx| this.run("layout.select", json!({ "stack": "work", "child": child }), window, cx));
+            settle(cx);
+            view.update_in(cx, |this, window, cx| (this.stop_slot(window, cx).is_some(), this.stop_target(window, cx).is_some()))
+        };
+        assert_eq!(target(cx, "home"), (true, false));
+        assert_eq!(target(cx, "context"), (true, true));
 
         // A pane with nothing to tell, as a terminal is.
         view.update_in(cx, |this, window, cx| this.run("pane.focus", json!({ "pane": "pt" }), window, cx));
