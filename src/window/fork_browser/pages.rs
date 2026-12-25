@@ -534,10 +534,12 @@ mod tests {
                 this.run_as("browser.page_close", json!({ "browser": b }), false, window, cx);
             }
             assert_eq!(strip(this), is("b1 b8 b7", "b7"));
-            // An opener in no pane (a layout block's page): a tab of its own.
+            // An opener in no pane (a layout block's page): a tab of its own. One that is
+            // gone, which only an engine can tell: none, as whose sign-ins it has is unknown.
             let tabs = this.model.tabs().count();
             this.adopt_page("b10", "nope", "https://ten.test/".into(), window, cx);
-            assert_eq!((this.model.tabs().count(), this.browser_pane("b10").is_some()), (tabs + 1, true));
+            let opened = !crate::browser::AVAILABLE;
+            assert_eq!((this.model.tabs().count(), this.browser_pane("b10").is_some()), (tabs + usize::from(opened), opened));
             // One that was only a download goes, and its opener shows again.
             this.drop_download_page("b7", "b1", window, cx);
             assert_eq!((strip(this), this.fork.closed_pages.iter().any(|c| c.page.browser == "b7")), (is("b1 b8", "b1"), false));
