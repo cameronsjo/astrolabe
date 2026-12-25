@@ -161,9 +161,9 @@ export default class Studio extends View {
     if (this.sel?.startsWith("hint:") && !this.hint(this.sel)) this.sel = null;
   }
   // Whether it was answered. One that was kept, undone, and then suggested again waits again.
-  isAnswered(key, answered = this.answered, board = this.board) {
+  isAnswered(key, answered = this.answered, board = this.board, swept = this.swept) {
     const id = answered.get(key), has = (list) => Boolean(list?.some((x) => x.id === id));
-    return answered.has(key) && (id === null || !this.swept.has(key) || has(board?.nodes) || has(board?.links));
+    return answered.has(key) && (id === null || !swept.has(key) || has(board?.nodes) || has(board?.links));
   }
   hint(id) { return this.hints.find((h) => hintId(h.id) === id) ?? null; }
 
@@ -190,16 +190,16 @@ export default class Studio extends View {
   // Takes what was answered out of the suggestions file, once the board that holds it is saved. Tried again
   // after each save and each change to the file, so a failed save or half a file only puts it off.
   sweep(cx) {
-    const open = this.open, answered = this.answered, path = open && this.hintPath();
+    const open = this.open, answered = this.answered, swept = this.swept, path = open && this.hintPath();
     if (!answered.size) return;
     const job = async (cx) => {
       await open.saving;
       for (let tries = 0; tries < 3; tries++) {
         if (open.unsaved) return;
-        const was = await readTextFile(path).catch(() => null), next = was && withoutHints(was, new Set([...answered.keys()].filter((key) => this.isAnswered(key, answered, open.board))));
+        const was = await readTextFile(path).catch(() => null), next = was && withoutHints(was, new Set([...answered.keys()].filter((key) => this.isAnswered(key, answered, open.board, swept))));
         if (!next) return; // nothing of it there, or half written
         this.stuck = was;
-        try { await writeTextFile(path, next, was); this.stuck = null; for (const key of answered.keys()) this.swept.add(key); if (this.open === open) { this.hintText = next; this.fresh(); cx.notify(); } return; } catch { /* changed under it: again */ }
+        try { await writeTextFile(path, next, was); this.stuck = null; for (const key of answered.keys()) swept.add(key); if (this.open === open) { this.hintText = next; this.fresh(); cx.notify(); } return; } catch { /* changed under it: again */ }
       }
       this.trouble = "The suggestion's file can't be changed, so it may come back.";
       cx.notify();
