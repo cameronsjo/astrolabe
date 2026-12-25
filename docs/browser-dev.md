@@ -764,6 +764,12 @@ Smaller ones:
   (`browser.print` / `Cmd+P`) are enabled on person-profile pages and fail
   closed with zero UI on agent-profile pages. `browser.find` uses `WKWebView`'s
   native find-in-page API on WebKit (not implemented on CEF).
+- **Session cookies come back after a restart (WebKit).** WebKit writes only
+  cookies with an expiry date to disk; the app saves the others itself and
+  restores them at launch (`src/browser/webkit_cookies.rs`). A sign-in made in
+  the last second before a quit can still be lost. "Sign me out when I close the
+  browser" cookies come back too, as in other browsers that restore tabs;
+  `"browser": { "keep_sign_ins": false }` in `settings.json` turns it off.
 - **WebKit WebExtensions and password manager autofill + passkeys (macOS 15.4+,
   person profile only).** On `browser-webkit`, Herdr hosts a persistent
   `WKWebExtensionController` (`src/browser/webkit_extensions.rs`) strictly for

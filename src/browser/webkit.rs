@@ -382,6 +382,7 @@ fn shutdown() {
     }
     super::view::remove_all();
     super::webkit_extensions::shutdown();
+    super::webkit_cookies::shutdown();
 }
 
 /// Runs the proxy's queued work soon, on the main thread (any thread).
@@ -392,7 +393,7 @@ pub fn wake() {
 }
 
 /// Runs `f` on the main thread after `wait`.
-fn after(wait: Duration, f: impl FnOnce() + 'static) {
+pub(super) fn after(wait: Duration, f: impl FnOnce() + 'static) {
     let Some((fg, bg)) = STATE.with_borrow(|s| s.fg.clone().zip(s.bg.clone())) else { return };
     fg.spawn(async move {
         bg.timer(wait).await;
@@ -612,8 +613,15 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
             tracing::warn!("browser: {} failed to load local PDF: {e}", super::log_safe(id));
         }
     } else if let Some(r) = request(&url) {
-        // SAFETY: a main-thread call on a live view.
-        unsafe { web.loadRequest(&r) };
+        // The store's saved sign-ins come back first (webkit_cookies.rs).
+        let id = id.to_owned();
+        super::webkit_cookies::when_ready(mtm, &store, move || {
+            // Closed, reopened or sent somewhere else while it waited: nothing to load.
+            // SAFETY: main-thread calls on a live view.
+            if let Some(web) = current(&id, generation).filter(|web| unsafe { web.URL().is_none() }) {
+                unsafe { web.loadRequest(&r) };
+            }
+        });
     }
 }
 

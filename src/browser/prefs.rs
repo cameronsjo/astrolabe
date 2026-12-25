@@ -45,6 +45,9 @@ pub struct BrowserPrefs {
     /// On WebKit (macOS 14+), persist the isolated agent profile's cookies and storage
     /// across restarts using a named `WKWebsiteDataStore`.
     pub persistent_agent_profile: bool,
+    /// On WebKit, bring back the cookies a site set without an expiry date after the
+    /// app restarts, so its sign-in lasts (`session_cookies.rs`).
+    pub keep_sign_ins: bool,
     /// On WebKit, attach a native `WKContentRuleList` that blocks third-party trackers.
     pub block_trackers: bool,
     /// On WebKit (macOS 15.4+), unpacked WebExtensions loaded on the person profile only.
@@ -60,6 +63,7 @@ impl Default for BrowserPrefs {
             agent_access: AgentAccessMode::Auto,
             agent_strip: false,
             persistent_agent_profile: true,
+            keep_sign_ins: true,
             block_trackers: true,
             extensions: Vec::new(),
             clips_folder: None,
@@ -136,6 +140,8 @@ mod tests {
         assert_eq!(p.agent_access, AgentAccessMode::Auto);
         assert!(!p.agent_strip);
         assert!(p.persistent_agent_profile);
+        assert!(p.keep_sign_ins);
+        assert!(!parse(r#"{ "browser": { "keep_sign_ins": false } }"#).keep_sign_ins);
         assert!(p.block_trackers);
         assert!(p.extensions.is_empty());
         assert_eq!(p.clips_folder, None);
