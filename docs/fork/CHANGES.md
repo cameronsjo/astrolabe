@@ -584,6 +584,7 @@ Upstream uses an edited `keys.json` as it is, so keys shipped after the edit nev
 Added 2026-11-18 (Linear CAM-945). `README.md` opens with a fork section: what the fork is, how to run it, and a plain-English list of what it changes, ending in a `---` rule. Everything after the rule is upstream's README, untouched, so upstream's edits there merge cleanly.
 
 - Seam: the block from the `FORK(readme)` HTML comment down to the `---` rule above upstream's `# Herdr` heading. A sync that conflicts at the top of the file keeps the fork block and upstream's new text below it.
+- 2026-12-25: rewritten around screenshots in `docs/fork/images/`, taken by `scripts/fork/readme-shots` (`docs/fork/ui-smoke.md` § README screenshots). `fake-agent` gains `--screen=<file>` for it.
 - A feature PR that changes what the fork does updates its line in that list.
 
 ## Font picker

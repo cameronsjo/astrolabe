@@ -55,6 +55,20 @@ Step names are 1-40 characters of `[a-z0-9-]` and at most 99 steps. The post
 job drops other names and posts at most 99 shots. Keep fixture data
 generic: this repo is public.
 
+## README screenshots
+
+`scripts/fork/readme-shots` takes the README's pictures with the same sandbox
+and stand-ins: made-up projects, the Astrolabe theme, twice the pixel size. It
+runs in CI only, because the chat pane reads the relay's files in the account's
+own home. To take them again:
+
+1. On a draft PR, add a temporary commit that makes `scripts/fork/ui-smoke` run
+   `exec "$(dirname "$0")/readme-shots" "$@"` right after `set -euo pipefail`.
+   The PR comment then shows the README shots.
+2. Look at every shot. Then save each one the README uses as
+   `docs/fork/images/<name>.webp`, quality 88 (about 100 to 200 KB each).
+3. Revert the temporary commit, so the PR gets its normal smoke run before it merges.
+
 ## Not covered
 
 - The browser pane: it builds on macOS only.

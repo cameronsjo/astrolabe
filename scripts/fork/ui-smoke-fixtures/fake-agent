@@ -9,6 +9,7 @@
 # `--repo=<name>` sets the terminal's `repo` label, as a Claude Code hook does.
 # `--review=<dir>` sets its `review_dir` label to <dir> the same way (<dir>.terminal).
 # `--labels=<k=v,k=v>` sets those labels, as a status line does for spend and limits.
+# `--screen=<file>` prints that file in place of the stand-in's own lines (scripts/fork/readme-shots).
 # It prints a few lines and waits. With `-p` it answers the Doc pane's "Claude's picks" instead: each
 # paragraph's last sentence first, and that sentence's opening words to make bold.
 import os, re, subprocess, sys, time
@@ -24,7 +25,8 @@ transcript = next((a.split("=", 1)[1] for a in args if a.startswith("--transcrip
 repo = next((a.split("=", 1)[1] for a in args if a.startswith("--repo=")), None)
 review = next((a.split("=", 1)[1] for a in args if a.startswith("--review=")), None)
 labels = next((a.split("=", 1)[1].split(",") for a in args if a.startswith("--labels=")), None)
-args = [a for a in args if not a.startswith(("--transcript=", "--review=", "--repo=", "--labels="))]
+screen = next((a.split("=", 1)[1] for a in args if a.startswith("--screen=")), None)
+args = [a for a in args if not a.startswith(("--transcript=", "--review=", "--repo=", "--labels=", "--screen="))]
 state = args.pop(0)[1:] if args and args[0].startswith("@") else ""
 task = " ".join(args) or "a fixture task"
 def report(word, rest=""):
@@ -57,8 +59,12 @@ if review:
     if subprocess.run(["hc", "label", terminal, f"review_dir={review}"], capture_output=True).returncode == 0:
         with open(review + ".terminal", "w") as f:
             f.write(terminal)
-print(f"ui-smoke stand-in: working on {task}")
-print("  - read 3 files")
-print("  - ran the tests")
+if screen:
+    with open(screen) as f:
+        sys.stdout.write(f.read())
+else:
+    print(f"ui-smoke stand-in: working on {task}")
+    print("  - read 3 files")
+    print("  - ran the tests")
 sys.stdout.flush()
 time.sleep(3600)
