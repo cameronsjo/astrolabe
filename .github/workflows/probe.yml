@@ -12,17 +12,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "1"
   CARGO_INCREMENTAL: "0"
 jobs:
-  opt:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: perf, star: 0, shell: 0, hot: "" }
-          - { name: js, star: 0, shell: 0, hot: "quickjs-jit-sys quickjs-jit-runtime quickjs-jit-core quickjs-jit" }
-          - { name: jit, star: 0, shell: 0, hot: "quickjs-jit-sys quickjs-jit-runtime quickjs-jit-core quickjs-jit cranelift-codegen cranelift-frontend cranelift-entity cranelift-bforest cranelift-bitset cranelift-module cranelift-object cranelift-control regalloc2 smallvec rustc-hash" }
-          - { name: star1, star: 1, shell: 0, hot: "" }
-          - { name: star2, star: 2, shell: 2, hot: "" }
-    name: ${{ matrix.name }}
+  ab:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     defaults: { run: { shell: bash } }
@@ -44,32 +34,23 @@ jobs:
           restore-keys: ci-v2-linux-x86_64-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-
       - run: scripts/ci-apt pkg-config clang libclang-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev mesa-vulkan-drivers libfontconfig-dev libfreetype-dev
       - run: scripts/ci-sources restore
-      - name: Build
-        env: { HOT: "${{ matrix.hot }}" }
+      - name: A and B
         run: |
           set +e +o pipefail
-          cfg=(--config 'profile.dev.package."*".opt-level=${{ matrix.star }}' --config 'profile.dev.package.herdr-shell.opt-level=${{ matrix.shell }}')
-          for h in $HOT; do cfg+=(--config "profile.dev.package.$h.opt-level=2"); done
-          cargo test --locked -p herdr-app -p herdr-shell "${cfg[@]}" --no-run 2>&1 | tee build.txt | grep -cE 'Compiling'
-          grep -E "error|Finished|unittests" build.txt
-          cp $(sed -nE 's/.*src\/main.rs \((.*)\)/\1/p' build.txt | tail -1) app-tests
-          cp $(sed -nE 's/.*src\/lib.rs \((.*)\)/\1/p' build.txt | tail -1) shell-tests
-          touch src/main.rs; cargo test --locked -p herdr-app -p herdr-shell "${cfg[@]}" --no-run 2>&1 | grep Finished
-          du -sh target
-      - name: Tests
-        run: |
-          set +e +o pipefail
-          for i in 1 2; do ./app-tests --test-threads 4 2>&1 | grep -E 'test result|FAILED'; done
-          (cd crates/herdr-shell && ../../shell-tests --test-threads 4 2>&1 | grep -E 'test result|FAILED')
+          cfg=(--config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package.herdr-shell.opt-level=0')
+          b() { cargo test --locked -p herdr-app -p herdr-shell "${cfg[@]}" "$@" --no-run 2>&1 | tee build.txt | grep -E "^error|Finished"; cp $(sed -nE 's/.*src\/main.rs \((.*)\)/\1/p' build.txt | tail -1) "app-$n"; cp $(sed -nE 's/.*src\/lib.rs \((.*)\)/\1/p' build.txt | tail -1) "shell-$n"; }
+          n=a b
+          git apply .probe.patch && git diff --stat
+          n=b b
+          n=c b --config 'profile.dev.package.herdr-shell.opt-level=1'
+          t() { echo "== $1"; "./app-$1" --test-threads 4 2>&1 | grep -E 'test result|FAILED|panicked' ; (cd crates/herdr-shell; "../../shell-$1" --test-threads 4 2>&1 | grep -E 'test result|FAILED'); }
+          t a; t b; t c; t a; t b; t c
       - name: Perf
-        if: matrix.name == 'perf'
         run: |
           set +e +o pipefail
           sudo apt-get install -y -q linux-tools-$(uname -r) linux-tools-common >/dev/null 2>&1
           sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-          perf record -F 199 -o p.data ./app-tests --test-threads 4 >/dev/null 2>&1
-          perf report -i p.data --no-children --sort dso --stdio 2>/dev/null | head -30
-          perf report -i p.data --no-children --sort symbol --stdio 2>/dev/null > sym.txt; head -110 sym.txt | cut -c1-200
-          echo "--- by first path segment"
-          grep -E '^ +[0-9.]+%' sym.txt | sed -E 's/^ +([0-9.]+)% +\[(.)\] +//; ' >/dev/null
-          awk '/^ +[0-9.]+%/ {p=$1; sub("%","",p); s=$3; for(i=4;i<=NF;i++) s=s" "$i; if (match(s,/^<*&*(mut )?(dyn )?[A-Za-z0-9_]+(::)/)) {c=substr(s,RSTART,RLENGTH); gsub(/[<&:]/,"",c)} else c="C:"substr(s,1,25); t[c]+=p} END {for (c in t) if (t[c]>0.3) printf "%.2f %s\n", t[c], c}' sym.txt | sort -rn | head -60
+          for v in a b; do
+            perf record -F 29 --call-graph dwarf,16384 -o p.$v ./app-$v --test-threads 4 >/dev/null 2>&1; ls -la p.$v
+            echo "== $v"; timeout 900 perf report -i p.$v --no-inline --children -g none --sort symbol --stdio 2>/dev/null | grep -E '^ +[0-9.]+%' | grep -E 'herdr|quickjs|JS_|std::fs|gpui' | head -70 | cut -c1-190
+          done
