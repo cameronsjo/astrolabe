@@ -9,7 +9,7 @@
 # (`hc`) on PATH. On macOS pointer ops (move|click|drag) run via `herdr-app pointer`
 # without Weston/Xwayland; keyboard ops (key|type) still require Linux Xwayland/XTest.
 # CI runs it in .github/workflows/fork-ui-smoke.yml and posts the shots on the PR.
-# Writes <out-dir>/NN-step.png, <out-dir>/steps.tsv (step, result, errors) and app.log.
+# Writes <out-dir>/NNN-step.png, <out-dir>/steps.tsv (step, result, errors) and app.log.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -65,7 +65,7 @@ finish() {
 "$sandbox" down >/dev/null 2>&1 || true
 # Only this script's own outputs go: out-dir may be any folder the caller names.
 mkdir -p "$out"
-rm -f "$out"/[0-9][0-9]-*.png "$out"/{steps.tsv,app.log,weston.log,ls.json,status.json}
+rm -f "$out"/[0-9]*-*.png "$out"/{steps.tsv,app.log,weston.log,ls.json,status.json}
 trap finish EXIT
 mkdir -p "$root/bin" "$root/home/astrolabe" "$user/.local/state/astrolabe"
 for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
@@ -171,9 +171,9 @@ shot() {
 step() {
   local name=$1; shift
   n=$((n + 1))
-  ((n <= 99)) || { echo "ui-smoke: at most 99 steps (shot names are NN-name.png)" >&2; exit 1; }
+  ((n <= 150)) || { echo "ui-smoke: at most 150 steps (the PR comment lists them all)" >&2; exit 1; }
   local file result=ok
-  file=$(printf '%s/%02d-%s.png' "$out" "$n" "$name")
+  file=$(printf '%s/%03d-%s.png' "$out" "$n" "$name")
   if [[ ${1:-} == - ]]; then
     shift
     pointer_or_sandbox "$@" >"$out/.do.out" 2>&1 || result="$1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"

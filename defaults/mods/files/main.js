@@ -7,6 +7,8 @@ import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, setting
 import { filesLook } from "./fileslook.js";
 // FORK(files-wait): what it says while it reads, and when it can't.
 import { folderNote, openNote, settled } from "./reading.js";
+// FORK(astrolabe-actions): Tab and ⌘. reach the pane
+import { commands } from "./actions.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -92,6 +94,7 @@ async function directory(path, on) {
 
 export default class Files extends View {
   init(_props, cx) {
+    commands(cx); // FORK(astrolabe-actions)
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);

@@ -850,6 +850,7 @@ impl AppWindow {
             }));
         }
         w.fork_spawn_events(window, cx); // FORK(browser)
+        w.fork_tab_keys(window, cx); // FORK(astrolabe-actions)
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while let Ok(req) = requests.recv().await {
                 let req = match req {
@@ -3612,6 +3613,7 @@ impl AppWindow {
             return self.run_command(n, args, person, reply, window, cx);
         }
         let Some(command) = crate::commands::find(name) else {
+            if !person && fork_stop::is_key(name.split_once('.').map_or("", |(_, c)| c)) { return json!({ "error": format!("{name}: only the person can press it") }); } // FORK(astrolabe-actions)
             // `<mod>.<command>` goes to that mod's nextCommand().
             if let Some((m, c)) = name.split_once('.')
                 && mods::send_command(m, c)
