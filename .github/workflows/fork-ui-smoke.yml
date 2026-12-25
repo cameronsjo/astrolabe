@@ -11,8 +11,7 @@ name: fork-ui-smoke
 
 on:
   push:
-    branches: [master]
-  pull_request:
+    branches: [claude/studio-pane-shots]
 
 permissions:
   contents: read
@@ -171,109 +170,3 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Pushes the PNGs to the `ui-shots` branch (pr-<n>/ holds the newest run only)
-  # and keeps one comment on the PR that shows them. Runs no code from the PR.
-  post:
-    needs: shots
-    # Fork and Dependabot PRs get a read-only token: their shots stay in the artifact.
-    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && needs.shots.result != 'skipped' && needs.shots.result != 'cancelled'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
-      # No artifact when the run failed before its first shot: the shots job's red is the news.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        id: download
-        continue-on-error: true
-        with:
-          name: ui-smoke
-          path: ${{ runner.temp }}/in
-      - name: Push the shots and comment
-        if: steps.download.outcome == 'success'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RESULT: ${{ needs.shots.result }}
-        run: |
-          set -euo pipefail
-          in=$RUNNER_TEMP/in
-          work=$RUNNER_TEMP/shots
-          # Only NN-name.png files that really are PNGs, at most 99, each under 5 MB.
-          mkdir -p "$work/pr-$PR"
-          shopt -s nullglob
-          files=()
-          for f in "$in"/*.png; do
-            name=$(basename "$f")
-            [[ -f $f && ! -L $f ]] || { echo "skipped $name: not a plain file"; continue; }
-            [[ $name =~ ^[0-9]{2}-[a-z0-9-]{1,40}\.png$ ]] || { echo "skipped $name: bad name"; continue; }
-            [[ $(head -c 8 "$f" | od -An -tx1 | tr -d ' \n') == 89504e470d0a1a0a ]] || { echo "skipped $name: not a PNG"; continue; }
-            (( $(stat -c %s "$f") < 5000000 )) || { echo "skipped $name: too big"; continue; }
-            files+=("$name")
-            (( ${#files[@]} < 99 )) || break
-          done
-          (( ${#files[@]} )) || { echo "no shots to post"; exit 0; }
-
-          cd "$work"
-          git init -q
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # The token goes in a header for this repo's commands only, never in the remote URL.
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
-          echo "::add-mask::$auth"
-          git config http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
-          git remote add origin "https://github.com/${REPO}.git"
-          if git fetch -q --depth 1 origin ui-shots; then
-            git checkout -q -B ui-shots FETCH_HEAD
-          else
-            git checkout -q --orphan ui-shots
-            printf '# ui-shots\n\nScreenshots from fork-ui-smoke.yml, one folder per PR (its newest run).\n' >README.md
-            git add README.md
-          fi
-          rm -rf "pr-$PR"
-          mkdir -p "pr-$PR"
-          for name in "${files[@]}"; do cp "$in/$name" "pr-$PR/$name"; done
-          git add -A "pr-$PR"
-          # A re-run of the same head can draw the same bytes: nothing new to commit.
-          git diff --cached --quiet || git commit -q -m "ui-smoke shots for #$PR at ${HEAD_SHA:0:12}"
-          # Another PR's run may push first: start again from its tip and retry.
-          pushed=false
-          for i in 1 2 3; do
-            if git push -q origin ui-shots; then pushed=true; break; fi
-            (( i < 3 )) || break
-            sleep $((i * 5))
-            git fetch -q --depth 1 origin ui-shots || continue
-            git reset -q --hard FETCH_HEAD
-            rm -rf "pr-$PR"
-            mkdir -p "pr-$PR"
-            for name in "${files[@]}"; do cp "$in/$name" "pr-$PR/$name"; done
-            git add -A "pr-$PR"
-            git diff --cached --quiet || git commit -q -m "ui-smoke shots for #$PR at ${HEAD_SHA:0:12}"
-          done
-          $pushed || { echo "::error::could not push the shots to ui-shots"; exit 1; }
-          commit=$(git rev-parse HEAD)
-
-          status="PASS"; [[ $RESULT == success ]] || status="FAIL"
-          body="<!-- fork-ui-smoke -->"$'\n'"### UI smoke: $status"$'\n\n'
-          body+="Head \`${HEAD_SHA:0:12}\`. The app ran on a headless Linux display with fixture state; each shot follows one scripted step ([run]($RUN_URL), steps and errors in its summary)."$'\n\n'
-          for name in "${files[@]}"; do
-            body+="<details open><summary><code>${name%.png}</code></summary>"$'\n\n'
-            body+="![${name%.png}](https://raw.githubusercontent.com/${REPO}/${commit}/pr-${PR}/${name})"$'\n\n'"</details>"$'\n'
-          done
-          id=''
-          for page in $(seq 1 30); do
-            batch=$(gh api "repos/$REPO/issues/$PR/comments?per_page=100&page=$page")
-            found=$(jq -r '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- fork-ui-smoke -->")))][0].id // empty' <<<"$batch")
-            [[ -n $found ]] && { id=$found; break; }
-            (( $(jq length <<<"$batch") == 100 )) || break
-          done
-          if [[ -n $id ]]; then
-            gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" >/dev/null
-          else
-            gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$body" >/dev/null
-          fi
-          echo "posted ${#files[@]} shots"
