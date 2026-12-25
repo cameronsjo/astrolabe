@@ -298,11 +298,14 @@ export function remove(text, name, order = []) {
   const known = names.filter((n) => order.includes(n));
   // The list was sorted or rewritten since: only what it says now counts.
   const same = order.filter((n) => known.includes(n)).join("\n") === known.join("\n");
+  const all = same ? [...order] : [...names];
+  // One added or renamed since stands after the name before it.
+  names.forEach((n, i) => { if (!all.includes(n)) all.splice(i ? all.indexOf(names[i - 1]) + 1 : 0, 0, n); });
   const [entry] = raw.projects.splice(idx, 1);
   const out = canonical(raw);
   const check = parse(out);
   if (check.bad) return { error: `Can't remove ${name}: ${check.bad.reason}.` };
-  return { text: out, name, entry, order: same ? [...order, ...names.filter((n) => !order.includes(n))] : names };
+  return { text: out, name, entry, order: all };
 }
 
 const namesIn = (raw) => raw.projects.map((p) => (isObject(p) && typeof p.name === "string" ? p.name : null)).filter(Boolean);

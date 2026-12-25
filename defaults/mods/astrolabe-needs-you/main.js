@@ -378,7 +378,7 @@ export default class NeedsYou extends View {
           const action = commandAction(command);
           // FORK(astrolabe-inbox): on a layout with the Asks row, its panel is the one list (CAM-2797).
           if (action === "open") (asksShown(layout()) ? run("astrolabe-asks.show", {}) : this.openPane(cx));
-          else if (action === "refresh") { await this.reload(); await this.scanReviews(); }
+          else if (action === "refresh") { void this.scanReviews(); await this.reload(); }
           else if (action === "oldest-ask") this.jumpToOldest(cx);
           else if (action === "form") void this.openForm(commandSession(command));
           else if (action === "clear") this.clear(command.slice("clear:".length), cx);

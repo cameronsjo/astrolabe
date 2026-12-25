@@ -301,6 +301,11 @@ test("astrolabe-projects: a remove is undone from its toast, and a failed write 
     expect(names(P.restore(P.restore(y.text, x).text, y).text)).toBe("ABC");
     expect(names(P.restore(P.restore(y.text, y).text, x).text)).toBe("ABC");
   }
+  // One added or renamed by hand between two removes goes back where it was.
+  for (const hand of ["AXD", "DAB"]) {
+    const x = P.remove(file({ projects: [...hand].map((name) => ({ name, folder: `~/${name}` })) }), hand[hand === "AXD" ? 1 : 0], ["A", "B", "C", ...(hand === "AXD" ? ["D"] : [])]);
+    expect(names(P.restore(x.text, x).text)).toBe(hand);
+  }
   // A list put in another order since is taken as it is now.
   expect(P.remove(three, "A", ["C", "B", "A"]).order).toEqual(["A", "B", "C"]);
   const c = P.remove(three, "C");
