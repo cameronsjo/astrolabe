@@ -67,6 +67,11 @@ describe("cheat sheet", () => {
     expect(sheet).toContain("tab.move - Move a tab\n");
   });
 
+  // FORK(cheatsheet)
+  test("an action the control socket refuses is only named", () => {
+    expect(cheatSheet([{ name: "a.b", about: "Do a thing. Refused on the control socket.", args: [{ name: "x", required: true }] }])).toContain("\na.b - Only the person can\n");
+  });
+
   test("marks only the actions that end terminals", () => {
     expect(commands.filter(endsTerminals).map(c => c.name)).toEqual(["tab.close", "terminal.kill"]);
     const lines = cheatSheet(commands).split("\n");

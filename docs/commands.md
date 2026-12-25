@@ -248,7 +248,7 @@ Add a browser profile to settings.json's browser.profiles (a name of at most 24 
 
 ## `browser.switch_profile`
 
-Open a browser's page (default: the focused browser) at the same address in another of the person's browser profiles, each with its own logins: a name or id from settings.json's browser.profiles, or "person" for Personal. The old page stays open for 8 seconds, so browser.undo_profile brings it back as it was. beside true keeps this page and opens the other in a pane to its right instead. WebKit engine on macOS 14 or later; refused on agent-profile pages and on the control socket. Says the new browser id.
+Open a browser's page (default: the focused browser) at the same address in another of the person's browser profiles, each with its own logins: a name or id from settings.json's browser.profiles, or "person" for Personal. The old page stays open for 8 seconds, so browser.undo_profile brings it back as it was. beside true keeps this page and opens the other in a pane to its right instead. WebKit engine on macOS 14 or later; refused on agent-profile pages. Says the new browser id. Refused on the control socket.
 
 | Argument | Required |
 |---|---|
