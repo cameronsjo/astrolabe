@@ -81,6 +81,7 @@ export default class Timeline extends View {
         });
         const res = await run.command;
         if (run.stopped) return;
+        this.runs.delete(session); // the command is over: nothing left to stop while the answer is saved
         if (res.code !== 0) { fail(`The recap command failed: ${short(res.stderr || res.stdout) || `exit ${res.code}`}`); return; }
         const card = parseRecap(res.stdout);
         if (!card) { fail("The recap command printed nothing to show."); return; }

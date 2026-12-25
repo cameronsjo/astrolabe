@@ -4933,7 +4933,7 @@ test("no shipped mod execs astrolabe-ctl to approve or deny, or talks to operato
   for (const f of files) {
     const source = await readFile(new URL(String(f), root), "utf8");
     if (source.includes("operator.sock")) bad.push(`${f}: names operator.sock`);
-    if (/exec\(\s*["'`]astrolabe-ctl["'`][\s\S]{0,200}?["'`](approve|deny)["'`]/.test(source)) bad.push(`${f}: execs astrolabe-ctl approve/deny`);
+    if (/exec\w*\(\s*["'`]astrolabe-ctl["'`][\s\S]{0,200}?["'`](approve|deny)["'`]/.test(source)) bad.push(`${f}: execs astrolabe-ctl approve/deny`);
     if (/astrolabe-ctl/.test(source) && /\b(approve|deny)\b/.test(source)) bad.push(`${f}: names astrolabe-ctl and the word approve/deny`);
   }
   expect(bad).toEqual([]);
@@ -6289,7 +6289,7 @@ test("sheet-side machines menu: Connect is spaces.js's remove-then-add, with wor
   expect(view.repairs.vps).toBeUndefined();
   // The menu file reaches hc for machine rm and add only, and runs no shell.
   const src = await readFile(new URL("../defaults/mods/sheet-side/machines-fork.js", import.meta.url), "utf8");
-  expect(src).not.toMatch(/\bexec\(|\brun\(|hc send|"send"/);
+  expect(src).not.toMatch(/\bexec\w*\(|\brun\(|hc send|"send"/);
   expect([...src.matchAll(/\["machine", "([a-z]+)"/g)].map((x) => x[1]).sort()).toEqual(["add", "rm"]);
 });
 

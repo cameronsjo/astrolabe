@@ -190,7 +190,7 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   for (const [, , c] of main.replace('shared("space.colors")', "").matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(c).toBe("browser.open");
   expect([...main.matchAll(/\brun\(/g)].length).toBe(1);
   // Programs: git and gh, by literal name; hc once, and only `send`.
-  for (const [, p] of main.matchAll(/\bexec\(\s*([^,]+),/g)) expect(["\"git\"", "\"gh\""]).toContain(p.trim());
+  for (const [, p] of main.matchAll(/\bexec\w*\(\s*([^,]+),/g)) expect(["\"git\"", "\"gh\""]).toContain(p.trim());
   expect([...main.matchAll(/\bhc\(([^)]*)\)/g)].map((m) => m[1])).toEqual(["[\"send\", agent.address, text]"]);
   // gh merges as a merge commit, bound to the head shown; never admin, auto, squash, rebase or a branch delete.
   expect(main).toContain("\"--merge\", \"--match-head-commit\", shown.headOid");

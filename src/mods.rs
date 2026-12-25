@@ -1482,6 +1482,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             Ok(exec_future(command, strings(a.get(1)), opt_str(a.get(2), "cwd"), opt_str(a.get(2), "on"), opt_str(a.get(2), "stdin"), exec_limit(a.get(2))?))
         })
         .cancellable_async_function("execStoppable", HostValue::Null, |a| { // FORK(exec-stop): src/fork/exec_stop.rs
+            if opt_str(a.get(2), "on").is_some() { return Err(HostError::new("execStoppable runs on this machine only; use exec with `on`")); }
             let (command, args, cwd, stdin, limit) = (a.string(0)?.to_owned(), strings(a.get(1)), opt_str(a.get(2), "cwd"), opt_str(a.get(2), "stdin"), exec_limit(a.get(2))?);
             if checking() { tracing::warn!("check: mod exec'd `{command}`; the child runs for real"); }
             Ok(crate::fork::exec_stop::future(move || run_with_stdin(&command, &args, cwd, stdin, limit)))

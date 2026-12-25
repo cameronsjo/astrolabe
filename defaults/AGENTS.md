@@ -1791,7 +1791,7 @@ All of it is in `herdr.d.ts`. In short:
   `timeout` is milliseconds, defaults to 30,000 and is capped at 600,000 (10 minutes),
   locally and remotely. `stdin` is text for the program's standard input; pass
   secrets there rather than in `args`, which other processes can read. It rejects on timeout, if the program cannot start or the machine cannot be reached.
-  `execStoppable(cmd, args, { cwd, timeout, stdin })` is `exec` on this machine for slow work someone may stop: its promise has `cancel()`, and closing the pane that started it cancels too. Either one ends the program and everything it started (on Windows, the program alone), and a cancelled call resolves with null. <!-- FORK(exec-stop) -->
+  `execStoppable(cmd, args, { cwd, timeout, stdin })` is `exec` on this machine for slow work someone may stop: its promise has `cancel()`, and closing the pane that started it cancels too. Either one ends the program and its process group (on Windows, the program alone), and a cancelled call resolves with null. It refuses `on`. <!-- FORK(exec-stop) -->
   `hc(args)` (`hc read <t>` gives a terminal's text),
   `home()`, `appHome()`, `playSound("done" | "blocked" | file)`.
   `knownAgents({ on })`: the agents people can start (programs.json's

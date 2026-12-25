@@ -27,8 +27,8 @@ export function checking(): boolean;
 
 // FORK(exec-stop): an exec a mod can end early.
 /** `exec` on this machine that ends when you call `cancel()` on its promise, or when the pane that
- *  started it goes: the program and everything it started (on Windows, the program alone). A
- *  cancelled call resolves with null. For slow work someone may want to stop; plain `exec` keeps
+ *  started it goes: the program and its process group (on Windows, the program alone). A cancelled
+ *  call resolves with null. It refuses `on`. For slow work someone may want to stop; plain `exec` keeps
  *  running after its pane closes. */
 export function execStoppable(command: string, args?: string[], options?: { cwd?: string; timeout?: number; stdin?: string }): StoppableExec;
 
