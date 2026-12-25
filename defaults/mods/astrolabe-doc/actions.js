@@ -27,7 +27,7 @@ import { TEXT, RADIUS, PRESS, STATE, lift, liftText, sink, dim, dimMore } from "
 // always shows it is alive.
 //   spin: the spinner and Stop appear. time: the elapsed time appears. done: how long the tick stays.
 //   ending: how long to wait for work that won't end before calling it stopped.
-export const CLOCK = Object.freeze({ spin: 300, time: 5_000, done: 2_000, ending: 3_000 });
+export const CLOCK = Object.freeze({ spin: 300, time: 5_000, done: 2_000, ending: 3_000, stopped: 8_000 });
 
 const SPINNER = "mods/workspace-chrome/spinner.svg";
 const EXEC_MAX = 600_000; // the longest the app lets a command run (EXEC_MAX in src/mods.rs)
@@ -39,9 +39,10 @@ export function failure(says, details = "") {
   return Object.assign(new Error(says), { says, details: String(details) });
 }
 
-// A command's output without what a person can't see: colour codes, control characters, and marks that
-// turn the reading direction. It is drawn and can be copied into a terminal.
-const inked = (text) => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+// Text without what a person can't see: colour codes, control characters, and marks that hide or turn
+// text around. What a command printed is drawn and can be copied into a terminal.
+const inked = (text) => String(text).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+  .replace(/(?![\n\t])[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u{e0100}-\u{e01ef}]/gu, "");
 
 // 42_000 → "0:42".
 export function elapsed(ms) {
@@ -87,7 +88,7 @@ export function action(spec) {
 //   `value` keeps the last answer, so a failed refresh never empties the pane.
 export function load(spec) {
   if (typeof spec.failed !== "string" || !spec.failed) throw new Error(`load ${spec.id ?? "?"} needs failed (docs/fork/interactions.md)`);
-  return action({ label: "Try again", stopped: "Nothing was loaded.", ...spec });
+  return action({ label: "Try again", stopped: "Nothing was loaded.", stays: true, ...spec });
 }
 
 // The same action for many things (one per session, per task), each with its own lock.
@@ -232,6 +233,8 @@ class Action {
     if (this.now !== now || this.state !== "stopping") return;
     const { limit, stopped } = this.spec;
     this.state = now.over === "late" ? "failed" : "stopped";
+    // What a stop left behind is news for a while. A pane that never loaded keeps saying it.
+    if (now.over !== "late" && !this.spec.stays) cx.timer?.after?.(CLOCK.stopped, (cx) => { if (this.now === now && this.state === "stopped") { this.state = "ready"; cx.notify(); } });
     if (now.over === "late") this.error = { says: now.away ? `No answer in ${span(limit)}. It may still be running on the other machine.` : `Stopped after ${span(limit)}. ${stopped}`, details: "" };
     cx.notify();
   }
@@ -248,12 +251,19 @@ class Action {
     // Whatever else it had started ends too, or it could overlap with Try again.
     now.over = "failed";
     for (const work of now.commands) work.cancel();
+    this.report(e);
+    cx.notify();
+  }
+
+  // Shows a failure as this action's own, with its Try again. For work the pane also does by itself,
+  // such as a timed read, whose Try again is this action.
+  report(e) {
+    if (this.busy() && !this.now.over) return;
     const says = e?.says ?? this.spec.failed ?? `${this.spec.label} didn't work.`;
     const details = e === ENDED ? "" : e?.says ? e.details : String(e?.message ?? e);
     this.state = "failed";
     // Cut by whole characters, or half an emoji could make the pane throw.
-    this.error = { says, details: Array.from(inked(details)).slice(0, DETAILS_MAX).join("") };
-    cx.notify();
+    this.error = { says: inked(says), details: Array.from(inked(details)).slice(0, DETAILS_MAX).join("") };
   }
 
   // "Recapping", with the time once it has run a while.
@@ -272,8 +282,9 @@ class Action {
   }
 
   retry(cx) {
-    if (this.spec.again) this.spec.again(cx);
-    else this.start(cx, ...this.now.args);
+    const args = this.now?.args ?? [];
+    if (this.spec.again) this.spec.again(cx, ...args);
+    else this.start(cx, ...args);
   }
 
   // The button, with Stop beside it while it runs. It keeps its height, so nothing jumps.
