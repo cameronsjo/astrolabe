@@ -17,7 +17,7 @@ const RAW = "gh: could not connect to api.github.com\nexit code 1";
 const held = new Map();
 function posed(make, spec, id, state, ago = 0, more = {}) {
   if (!held.has(id)) held.set(id, make({ ...spec, id: `guide-${id}` }));
-  return Object.assign(held.get(id), { state, now: { at: Date.now() - ago, args: [], commands: new Set(), remote: 0 } }, more);
+  return Object.assign(held.get(id), { state, at: null, now: { at: Date.now() - ago, args: [], commands: new Set(), remote: 0 } }, more);
 }
 
 const SECTIONS = [

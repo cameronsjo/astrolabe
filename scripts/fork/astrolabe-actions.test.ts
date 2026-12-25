@@ -17,6 +17,7 @@ function el(): any {
       else if (name === "id") node.id = a[0];
       else if (name === "on_click") node.click = a[0];
       else if (name === "children") for (const x of a[0]) node.kids.push(x?.node ?? x);
+      else if (name === "child" && a[0] == null) throw new TypeError("child(value) expects an element"); // as the app does
       else if (name === "child") node.kids.push(a[0]?.node ?? a[0]);
       return self;
     };
@@ -256,6 +257,8 @@ test("guide: every state is drawn, from the parts themselves", async () => {
   const Guide = new Function("View", "div", "svg", "v_flex", "theme", "exec", "execStoppable", "settings", `${src}\nreturn Guide;`)(class {}, el, el, el, () => T, null, null, () => ({ font_family: "Mono" }));
   const g = new Guide();
   g.init({}, w.cx);
+  // Try again in a cell runs, and the cell is back in its state on the next draw.
+  for (const id of ["guide-failed-again", "guide-load-failed-again", "guide-stale-again"]) await w.press(g.render(w.cx), id);
   const seen = words(g.render(w.cx));
   for (const name of ["Ready", "Pressed", "Working", "Working for a while", "Stopping", "Stopped", "Done", "Failed", "Not available", "Loading", "Slow", "Empty", "Nothing matches", "Out of date", "0:42", "✓ Recapped", "Still reading the tracker"]) expect(seen).toContain(name);
 });
