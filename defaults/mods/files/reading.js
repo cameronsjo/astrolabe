@@ -7,7 +7,7 @@ import { CLOCK, action, failure, plain, pulse, waiting } from "./actions.js";
 import { TEXT } from "./tokens.js";
 
 function state(view) {
-  return view.reading ??= {
+  const s = view.reading ??= {
     // main.js runs the read, so this action only says how it went and starts it again.
     folder: action({ id: "files-read", label: "Try again", doing: "Reading the folder", limit: 600_000, stopped: "Nothing was read.", run: () => {},
       again: (cx) => { view.reading.again = true; view.refresh(cx); cx.notify(); } }),
@@ -16,6 +16,8 @@ function state(view) {
     again: false, // Try again was pressed, so say that it reads
     since: new Map(), // what is being waited for -> since when
   };
+  if (s.context !== view.context) { s.context = view.context; s.since.clear(); s.again = false; }
+  return s;
 }
 
 // Since when `what` has been waited for. Draws again as its spinner and time come due.
@@ -65,7 +67,6 @@ export function insideNote(view, cx, path) {
 // Forgets waits that are over, so the next one starts its clock afresh.
 export function settled(view) {
   const s = state(view), { since } = s, { file } = view, opening = file && !view.code && view.markdown == null;
-  if (s.context !== view.context) { s.context = view.context; since.clear(); s.again = false; }
   if (!view.loading) { since.delete("folder"); s.again = false; }
   for (const what of since.keys()) {
     if (what === "folder") continue;

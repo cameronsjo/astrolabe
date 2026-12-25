@@ -249,6 +249,11 @@ test("files: a refresh says nothing over an empty folder, and another folder sta
   p.view.context = { ...p.view.context }; p.draw();
   expect(p.view.reading.since.get("open:slow.js")).toBeGreaterThan(0);
   await p.settle();
+  // A failure slower than the pane's own pace still shows, though the next read starts at once.
+  const v = p.view;
+  v.show(null); v.entries = new Map(); v.error = "Error: timed out"; v.loading = false; v.reading.again = true; v.context.pollAt = 0;
+  v.refreshIfDue = () => { v.loading = true; }; p.draw();
+  expect(p.words).toContain("Couldn't read this folder.");
 });
 
 test("files look: an open folder says that it is empty, or that it reads", async () => {

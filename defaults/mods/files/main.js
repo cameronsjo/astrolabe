@@ -277,10 +277,10 @@ export default class Files extends View {
   }
 
   render(cx) {
+    settled(this); // FORK(files-wait): before a refresh can start the next read
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const t = theme();
-    settled(this); // FORK(files-wait)
     const own = filesLook(this, cx); if (own) return own; // FORK(files-look)
     const font = this.code ? settings() : null;
     const bare = props()?.bare === true;
