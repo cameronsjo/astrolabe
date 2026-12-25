@@ -156,6 +156,14 @@ fn new_id() -> String {
 fn with_added(text: &str, profile: &Profile) -> Result<String, String> {
     const BROKEN: &str = "settings.json has errors: fix it first";
     let mut raw: Value = if text.trim().is_empty() { serde_json::json!({}) } else { serde_json::from_str(text).map_err(|_| BROKEN)? };
+    // With a bad value there every browser setting reads as its default, so a
+    // profile added now wouldn't be listed.
+    if raw.get("browser").is_some_and(|b| super::prefs::section(b).is_none()) {
+        return Err("a setting under \"browser\" in settings.json has a value Astrolabe can't read: fix it first".to_owned());
+    }
+    if raw.pointer("/browser/profiles").is_some_and(|l| find(&read(l), &profile.name).is_ok()) {
+        return Err("a profile with that name was just added: pick it from the menu".to_owned());
+    }
     let browser = raw.as_object_mut().ok_or(BROKEN)?.entry("browser").or_insert_with(|| serde_json::json!({}));
     let list = browser.as_object_mut().ok_or(BROKEN)?.entry("profiles").or_insert_with(|| serde_json::json!([]));
     list.as_array_mut().ok_or(BROKEN)?.push(serde_json::json!({ "id": profile.id, "name": profile.name }));
@@ -165,12 +173,17 @@ fn with_added(text: &str, profile: &Profile) -> Result<String, String> {
 /// The profile called `name`, added to `settings.json` when there is none yet.
 /// `Ok(None)`: Personal.
 pub fn find_or_add(name: &str) -> Result<Option<Profile>, String> {
+    // A cut name could be another profile's, signed in to another account.
+    if name.trim().chars().count() > NAME_MAX {
+        return Err(format!("a profile's name is at most {NAME_MAX} characters"));
+    }
+    super::prefs::forget(); // the file as it is now
     let profiles = super::prefs::get().profiles;
     if let Ok(found) = find(&profiles, name.trim()) {
         return Ok(found.cloned());
     }
     let name = clean_name(name).ok_or("a profile needs a name, and \"agent\" is taken")?;
-    // The name as kept may be one that is listed.
+    // Without its invisible characters it may be one that is listed.
     if let Ok(found) = find(&profiles, &name) {
         return Ok(found.cloned());
     }
@@ -272,7 +285,11 @@ mod tests {
         assert_eq!(after["browser"]["profiles"][1], 7);
         assert_eq!(read(&after["browser"]["profiles"]).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Work", "Travel"]);
         assert!(with_added("", &profile).is_ok());
-        for broken in ["{", "[]", r#"{ "browser": 1 }"#, r#"{ "browser": { "profiles": {} } }"#] {
+        let twice = with_added(&with_added(&text, &profile).unwrap(), &Profile { id: new_id(), name: "travel".into() });
+        assert!(twice.is_err(), "a name another writer added first");
+        assert!(find_or_add("Client Alpha Production West").unwrap_err().contains("24"), "never cut to another profile's name");
+        assert_eq!(find_or_add(" personal "), Ok(None));
+        for broken in ["{", "[]", r#"{ "browser": 1 }"#, r#"{ "browser": { "profiles": {} } }"#, r#"{ "browser": { "agent_access": "always" } }"#] {
             assert!(with_added(broken, &profile).is_err(), "{broken}");
         }
     }

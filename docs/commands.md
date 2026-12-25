@@ -239,7 +239,7 @@ Open a web page (http, https or about:blank) in a browser pane (macOS builds wit
 
 ## `browser.new_profile`
 
-Add a browser profile to settings.json's browser.profiles (a name up to 24 characters; one already listed is used as it is) and open a browser's page (default: the focused browser) in it, as browser.switch_profile does. A new profile is signed out everywhere. Refused on the control socket.
+Add a browser profile to settings.json's browser.profiles (a name of at most 24 characters; one already listed is used as it is) and open a browser's page (default: the focused browser) in it, as browser.switch_profile does. A new profile is signed out everywhere. Refused on the control socket.
 
 | Argument | Required |
 |---|---|

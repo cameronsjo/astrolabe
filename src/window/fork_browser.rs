@@ -1274,9 +1274,9 @@ impl AppWindow {
     /// FORK(browser-profiles): adds a profile and shows `browser`'s address in it.
     /// Nothing is added when the page can't move.
     fn new_browser_profile(&mut self, browser: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
-        if self.browser_pane(browser).is_none() || self.fork.browsers.agent_profile(browser) {
-            return Err(format!("no browser pane {browser:?} that can change profile: see `herdr-app ls`"));
-        }
+        let pane = self.browser_pane(browser).filter(|_| !self.fork.browsers.agent_profile(browser) && self.fork.browsers.info(browser, false).is_some());
+        let pane = pane.ok_or_else(|| format!("no browser pane {browser:?} that can change profile: see `herdr-app ls`"))?;
+        self.require_document(self.model.space_of(&pane).and_then(|s| s.machine.clone()).as_deref())?;
         let profile = self.fork.browsers.new_profile(name)?;
         self.switch_browser_profile(browser, profile.as_deref().unwrap_or("person"), window, cx)
     }
@@ -1292,11 +1292,8 @@ impl AppWindow {
         self.fork.browsers.named_profile(wanted)?;
         self.require_document(self.model.space_of(&pane).and_then(|s| s.machine.clone()).as_deref())?;
         // The whole url reaches neither the caller nor an error's words (CAM-2531).
-        let mut opened = self.open_browser(&url, "right", Some(pane), Some(wanted), None, None).map_err(|_| "this page's address can't open in another pane")?;
-        if let Some(o) = opened.as_object_mut() {
-            o.remove("url");
-        }
-        Ok(opened)
+        let opened = self.open_browser(&url, "right", Some(pane), Some(wanted), None, None).map_err(|_| "this page's address can't open in another pane")?;
+        Ok(json!({ "browser": opened["browser"], "pane": opened["pane"] }))
     }
 
     /// FORK(browser-profiles): puts back the page `browser` replaced.
@@ -1404,6 +1401,8 @@ impl AppWindow {
                     self.undo_browser_profile(&b)
                 } else if name == "browser.new_profile" {
                     self.new_browser_profile(&b, Self::arg(a, "name").unwrap_or_default(), window, cx)
+                } else if a.get("beside").is_some_and(|b| !b.is_boolean() && !b.is_null()) {
+                    Err("browser.switch_profile beside is true or false".to_owned())
                 } else if a.get("beside").and_then(Value::as_bool) == Some(true) {
                     self.open_profile_beside(&b, Self::arg(a, "profile").unwrap_or_default())
                 } else {
@@ -2044,7 +2043,7 @@ mod window_tests {
         }
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"), "nothing was copied");
         // FORK(browser-profiles): the menu's commands are the person's, and with no page to move no profile is added.
-        for (name, args) in [("browser.new_profile", json!({ "name": "Work" })), ("browser.switch_profile", json!({ "profile": "person", "beside": true })), ("browser.undo_profile", json!({}))] {
+        for (name, args) in [("browser.new_profile", json!({ "name": "Work" })), ("browser.switch_profile", json!({ "profile": "person", "beside": true })), ("browser.switch_profile", json!({ "profile": "person", "beside": "true" })), ("browser.undo_profile", json!({}))] {
             let r = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as(name, args.clone(), false, window, cx)));
             assert_eq!(r["error"].as_str(), Some(super::PROFILES_SOCKET), "{name}: {r}");
             let r = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as(name, args, true, window, cx)));

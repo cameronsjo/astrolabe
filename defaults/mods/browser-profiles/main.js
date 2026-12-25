@@ -2,7 +2,7 @@
 // A row shows the page's address as that profile, in place (the app offers Undo); "New tab" keeps
 // this page and opens the other account beside it. "New profile…" takes a name and the page moves
 // into it. The app owns the list (shared "browser.profiles") and refuses what it can't do in a toast.
-// ↑/↓ move, Enter picks, Esc closes (or puts the name field away).
+// ↑/↓ move, Enter picks, Shift+Enter is the row's New tab, Esc closes (or puts the name field away).
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
@@ -49,8 +49,19 @@ export default class ProfileMenu extends View {
   }
 
   pick(row) {
-    if (row.on) return closeOverlay(props()?.overlay);
+    if (row.on && this.page()) return closeOverlay(props()?.overlay);
     this.send("browser.switch_profile", { profile: row.id });
+  }
+
+  /** Opens `row`'s account beside this page. */
+  beside(row) {
+    this.send("browser.switch_profile", { profile: row.id, beside: true });
+  }
+
+  /** The listed profile the typed name is, if any: Add goes there and makes nothing. */
+  known() {
+    const typed = this.name.value().trim().toLowerCase();
+    return this.rows().find((r) => r.name.toLowerCase() === typed);
   }
 
   add() {
@@ -84,7 +95,7 @@ export default class ProfileMenu extends View {
     if (e.key === "down") this.at = (this.at + 1) % steps;
     else if (e.key === "up") this.at = (this.at + steps - 1) % steps;
     else if (e.key === "enter") {
-      if (this.at < all.length) return this.pick(all[this.at]);
+      if (this.at < all.length) return e.modifiers?.shift ? this.beside(all[this.at]) : this.pick(all[this.at]);
       return this.at === all.length ? this.startAdding(cx) : this.manage();
     } else return;
     cx.notify();
@@ -102,7 +113,7 @@ export default class ProfileMenu extends View {
       .child(div().id(`bp-new-${i}`).flex_none().h(26).px(8).flex().items_center().rounded(RADIUS.control)
         .text_size(TEXT.meta).text_color(t.dim).tooltip(`Keep this page and open it as ${row.name} beside it`)
         .hover(liftText(t)).active(sink)
-        .on_click((_e, cx) => { cx.stop_propagation(); this.send("browser.switch_profile", { profile: row.id, beside: true }); })
+        .on_click((_e, cx) => { cx.stop_propagation(); this.beside(row); })
         .child("New tab"));
   }
 
@@ -117,6 +128,7 @@ export default class ProfileMenu extends View {
 
   field(t) {
     const ready = Boolean(this.name.value().trim());
+    const known = this.known();
     return v_flex().flex_none()
       .child(h_flex().gap(8).px(8).py(4).items_center()
         .child(div().id("bp-name").flex_1().min_w(0).h(28).px(8).flex().items_center().rounded(RADIUS.control)
@@ -126,7 +138,7 @@ export default class ProfileMenu extends View {
           .border_1().border_color(t.border).font_medium().text_color(ready ? t.foreground : t.dim)
           .when(ready, (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(() => this.add()))
           .child("Add")))
-      .child(div().px(12).pb(4).text_color(t.dim).child("Starts signed out everywhere."));
+      .child(div().px(12).pb(4).text_color(t.dim).child(known ? `Opens ${known.name}, which you already have.` : "Starts signed out everywhere."));
   }
 
   render(cx) {

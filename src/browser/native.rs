@@ -583,6 +583,12 @@ impl Browsers {
         super::profiles::share(engine::named_profiles(), &super::prefs::get().profiles);
     }
 
+    /// FORK(browser-profiles): `share_profiles`, for a `settings.json` that just changed.
+    pub fn profiles_changed(&self) {
+        super::prefs::forget();
+        self.share_profiles();
+    }
+
     /// FORK(browser-profiles): the profile called `name`, made if it is new.
     /// None: Personal.
     pub fn new_profile(&self, name: &str) -> Result<Option<String>, String> {

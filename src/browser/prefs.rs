@@ -79,7 +79,12 @@ pub fn parse(text: &str) -> BrowserPrefs {
     let Some(section) = val.get("browser") else {
         return BrowserPrefs::default();
     };
-    serde_json::from_value(section.clone()).unwrap_or_default()
+    self::section(section).unwrap_or_default()
+}
+
+/// The `"browser"` section, when every value in it can be read.
+pub fn section(value: &serde_json::Value) -> Option<BrowserPrefs> {
+    serde_json::from_value(value.clone()).ok()
 }
 
 const STAT_TTL: Duration = Duration::from_millis(250);
