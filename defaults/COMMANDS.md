@@ -2,7 +2,7 @@
 # Herdr app actions
 
 Inspect: `herdr-app ls`, `herdr-app status`. Run: `herdr-app do <action> --flag value` or one JSON object, e.g. `herdr-app do pane.split '{"direction":"right"}'`.
-Unset targets mean the current selection. Args marked * are required. `herdr-app commands` prints this table as JSON with full descriptions; mods add actions it lacks.
+Unset targets mean the current selection. Args marked * are required. `herdr-app commands` prints this table as JSON with full descriptions; mods add actions it lacks. Bare names: only the person can.
 **ENDS TERMINALS** kills the programs running there: run only when the person asked. `confirmed` skips their confirmation prompt: pass it only after they said yes.
 Settings, layouts, keys and mods: read AGENTS.md beside this file.
 
@@ -28,9 +28,9 @@ terminal.right_click to* terminal - Where right-clicks in a terminal…
 terminal.pin terminal* pinned* - Pin an agent to the top of the agent lists…
 terminal.kill terminal* - End a terminal and its sub-agents **ENDS TERMINALS**
 browser.open url* place pane profile chrome focus - Open a web page (http, https or about:blank) in…
-browser.new_profile - Only the person can
-browser.switch_profile - Only the person can
-browser.undo_profile - Only the person can
+browser.new_profile
+browser.switch_profile
+browser.undo_profile
 browser.open_link url* - Open a web link (http or https) where the…
 browser.navigate browser* url* quiet - Show another page in a browser…
 browser.back browser* - Go back a page in a browser

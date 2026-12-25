@@ -69,7 +69,7 @@ describe("cheat sheet", () => {
 
   // FORK(cheatsheet)
   test("an action the control socket refuses is only named", () => {
-    expect(cheatSheet([{ name: "a.b", about: "Do a thing. Refused on the control socket.", args: [{ name: "x", required: true }] }])).toContain("\na.b - Only the person can\n");
+    expect(cheatSheet([{ name: "a.b", about: "Do a thing. Refused on the control socket.", args: [{ name: "x", required: true }] }])).toContain("\na.b\n");
   });
 
   test("marks only the actions that end terminals", () => {
