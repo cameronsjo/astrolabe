@@ -66,7 +66,7 @@ export default class Settings extends View {
       this.rootScroll?.release();
       this.rootScroll = ScrollHandle.new();
       if (section === "machines") this.enterHerd(cx);
-      if (section === "browser") run("browser.count_profile_data"); // FORK(browser-profiles)
+      if (section === "browser") this.enterProfiles(); // FORK(browser-profiles)
     }
     this.focus(cx);
     cx.notify();

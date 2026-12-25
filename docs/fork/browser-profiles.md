@@ -41,9 +41,11 @@ A profile shows as its letter (`badge.js`, one file and a copy).
 Settings > Browser lists the profiles (`defaults/frame/settings/fork-profiles.js`).
 Rename changes the name in `settings.json` only. `src/browser/webkit_profiles.rs`
 does the rest on WebKit's own calls: it counts the sites with data, and it
-signs out by removing every kind of website data, the saved session cookies
-too, then loads the profile's open pages again from their addresses.
-Delete closes the pages, takes the profile off the list, removes the data
+signs out by blanking the profile's open pages and closing their popups,
+removing every kind of website data twice, the saved session cookies and the
+passwords typed into the browser's own prompt too, then loading the pages again
+from their addresses. Going back in such a page passes the blank one.
+Delete closes the pages (a tab or space with nothing else in it goes along), takes the profile off the list, removes the data
 twice (before and after the pages are gone), then removes the store. WebKit
 refuses that last step while it still holds the store, so it is tried again a
 few times; a store left after that is empty. Quitting in the middle can leave

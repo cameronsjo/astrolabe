@@ -330,8 +330,9 @@ fn forget_all(folder: PathBuf) {
 }
 
 /// FORK(browser-profiles): deletes `store`'s saved file, after any save already on
-/// its way. Cookies its pages set from here on are saved as before. A restore
-/// under way ends, so it can't put back what is being removed.
+/// its way. Cookies its pages set from here on are saved as before, but after a
+/// restore this cut short (it could put back what is being removed) not until
+/// the next run.
 pub fn forget(store: &WKWebsiteDataStore) {
     let Some((folder, key)) = folder().zip(store_key(store)) else { return };
     release(&key).into_iter().flatten().for_each(|load| load());

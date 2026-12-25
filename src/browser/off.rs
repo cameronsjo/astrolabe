@@ -75,15 +75,15 @@ impl Browsers {
 
     pub fn profiles_changed(&self) {}
 
-    pub fn count_profile_data(&self) -> Result<Value, String> {
+    pub fn count_profile_data(&self, _cx: &mut App) -> Result<Value, String> {
         Ok(Value::Null)
     }
 
-    pub fn sign_out_profile(&self, _profile: Option<String>) -> Result<Value, String> {
+    pub fn sign_out_profile(&self, _profile: Option<String>, _cx: &mut App) -> Result<Value, String> {
         Err(UNAVAILABLE.into())
     }
 
-    pub fn delete_profile_data(&mut self, _id: &str) {}
+    pub fn delete_profile_data(&mut self, _id: &str, _cx: &mut App) {}
 
     pub fn new_profile(&self, _name: &str) -> Result<Option<String>, String> {
         Err(UNAVAILABLE.into())

@@ -1301,7 +1301,7 @@ impl AppWindow {
         let wanted = Self::arg(a, "profile").filter(|p| !p.is_empty()).ok_or_else(|| format!("{name} needs profile"))?;
         let id = self.fork.browsers.named_profile(wanted)?;
         if name == "browser.sign_out_profile" {
-            return self.fork.browsers.sign_out_profile(id);
+            return self.fork.browsers.sign_out_profile(id, cx);
         }
         let id = id.ok_or("Personal can't be renamed or deleted")?;
         if name == "browser.rename_profile" {
@@ -1314,7 +1314,8 @@ impl AppWindow {
     }
 
     /// FORK(browser-profiles): closes the profile's pages, takes it off the
-    /// list and deletes its data. Nothing changes when a page can't close.
+    /// list and deletes its data. Nothing changes when a page can't close, and
+    /// no data goes while one is open: it could sign itself back in.
     fn delete_browser_profile(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         let shows = |n: &&Node| block::is_in_profile(n, id);
         if self.chrome.walk().iter().any(shows) {
@@ -1323,12 +1324,23 @@ impl AppWindow {
         let panes: Vec<String> = self.model.tabs().flat_map(|t| t.root.walk()).filter(shows).map(|n| n.id.clone()).collect();
         for pane in &panes {
             self.require_document(self.model.space_of(pane).and_then(|s| s.machine.clone()).as_deref())?;
+            if self.model.tab_of(pane).and_then(|t| t.root.find(pane)).is_some_and(|n| !n.closable()) {
+                return Err("a page of this profile is in a pane that can't close".to_owned());
+            }
+        }
+        for pane in panes {
+            // A tab's last pane takes the tab along, and a space's last tab the space:
+            // the person said yes to that in Settings, so it isn't asked again.
+            match self.model.tab_of(&pane).filter(|t| t.root.panes().len() == 1).map(|t| t.id.clone()) {
+                Some(tab) => self.dispatch("tab.close", &json!({ "id": tab, "confirmed": true }), true, &mut None, window, cx),
+                None => self.dispatch("pane.close", &json!({ "pane": pane }), true, &mut None, window, cx),
+            }
+        }
+        if self.model.tabs().flat_map(|t| t.root.walk()).any(|n| block::is_in_profile(n, id)) {
+            return Err("a page of this profile didn't close, so the profile is still there".to_owned());
         }
         crate::browser::profiles::remove(id)?;
-        for pane in panes {
-            self.dispatch("pane.close", &json!({ "pane": pane }), true, &mut None, window, cx);
-        }
-        self.fork.browsers.delete_profile_data(id);
+        self.fork.browsers.delete_profile_data(id, cx);
         Ok(())
     }
 
@@ -1451,7 +1463,7 @@ impl AppWindow {
                 let r = if !person {
                     Err(PROFILES_SOCKET.to_owned())
                 } else if name == "browser.count_profile_data" {
-                    self.fork.browsers.count_profile_data()
+                    self.fork.browsers.count_profile_data(cx)
                 } else {
                     self.change_browser_profile(name, a, window, cx)
                 };
@@ -2096,6 +2108,33 @@ mod window_tests {
             let r = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as(name, args, true, window, cx)));
             assert!(r["error"].as_str().is_some_and(|e| e != super::PROFILES_SOCKET), "{name}: {r}");
         }
+        assert!(crate::browser::prefs::get().profiles.is_empty());
+
+        // Deleting a profile closes its pages without asking, also one alone in its space, and leaves the others.
+        const WORK: &str = "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01";
+        let page = |pane: &str, browser: &str, profile: Option<&str>| crate::layout::Node::block(pane, crate::browser::block::content_with_chrome(browser, "https://example.test", profile, None));
+        let list = json!({ "browser": { "profiles": [{ "id": WORK, "name": "Work" }] } }).to_string();
+        std::fs::write(crate::settings::path(), &list).unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.documents.entry(String::new()).or_default().available = true;
+                this.model.add_space("s1", "", "/", crate::model::Tab::with_pane("tb1", "", page("p1", "b1", Some(WORK))));
+                this.model.add_space("s2", "", "/", crate::model::Tab::with_pane("tb2", "", page("p2", "b2", None)));
+                this.model.split_with("p2", crate::layout::Axis::Row, page("p3", "b3", Some(WORK)));
+                let mut fixed = page("p4", "b4", Some(WORK));
+                fixed.closable = Some(false);
+                this.model.split_with("p2", crate::layout::Axis::Row, fixed);
+                let left = |this: &super::AppWindow| this.model.tabs().flat_map(|t| t.root.walk()).filter_map(|n| crate::browser::block::BrowserNode::browser(n).map(str::to_owned)).collect::<std::collections::BTreeSet<_>>();
+                let before = left(this);
+                assert!(this.delete_browser_profile(WORK, window, cx).unwrap_err().contains("can't close"));
+                assert_eq!((left(this), std::fs::read_to_string(crate::settings::path()).unwrap()), (before, list.clone()), "nothing changed");
+                this.model.tab_mut("tb2").unwrap().root.find_mut("p4").unwrap().closable = None;
+                this.delete_browser_profile(WORK, window, cx).unwrap();
+                assert_eq!(left(this).into_iter().collect::<Vec<_>>(), ["b2"]);
+                assert!(this.model.space("s1").is_none(), "its space went with it, unasked");
+            })
+        });
+        crate::browser::prefs::forget();
         assert!(crate::browser::prefs::get().profiles.is_empty());
     }
 

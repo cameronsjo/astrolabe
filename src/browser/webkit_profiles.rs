@@ -13,7 +13,7 @@ use std::time::Duration;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::{AnyThread as _, MainThreadMarker, msg_send, sel};
-use objc2_foundation::{NSArray, NSDate, NSError, NSString, NSUUID};
+use objc2_foundation::{NSArray, NSDate, NSError, NSSet, NSString, NSUUID};
 use objc2_web_kit::{WKWebsiteDataRecord, WKWebsiteDataStore};
 use serde_json::{Value, json};
 
@@ -24,6 +24,7 @@ use crate::fork::guard;
 const BUSY_LIMIT: Duration = Duration::from_secs(30);
 /// WebKit refuses to remove a store while a page that used it is going away.
 const REMOVE_TRIES: u32 = 5;
+const REMOVE_FIRST: Duration = Duration::from_millis(200);
 const REMOVE_EVERY: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
@@ -52,25 +53,49 @@ pub fn count(profile: Option<String>) {
         guard::quiet("website data counted", || {
             // SAFETY: WebKit hands a valid array for the length of this call.
             let sites = unsafe { records.as_ref() }.len();
-            update(profile.as_deref(), |d| d.sites = Some(sites));
+            let gone = profile.as_ref().is_some_and(|id| !super::prefs::get().profiles.iter().any(|p| p.id == *id));
+            if !gone {
+                update(profile.as_deref(), |d| d.sites = Some(sites));
+            }
         });
     });
     // SAFETY: main-thread calls on a live store; WebKit copies the block.
     unsafe { store.fetchDataRecordsOfTypes_completionHandler(&WKWebsiteDataStore::allWebsiteDataTypes(mtm), &done) };
 }
 
-/// Signs `profile` out of every site: removes all its website data, then loads
-/// its open pages again, signed out.
+/// Every kind of data a store keeps. `allWebsiteDataTypes` leaves out the names
+/// and passwords typed into the browser's own sign-in prompt, which WebKit
+/// keeps until the app quits. This is its name for them; one that doesn't know
+/// the name ignores it.
+fn everything(mtm: MainThreadMarker) -> Retained<NSSet<NSString>> {
+    // SAFETY: a main-thread WebKit constant.
+    let all = unsafe { WKWebsiteDataStore::allWebsiteDataTypes(mtm) };
+    all.setByAddingObject(&NSString::from_str("_WKWebsiteDataTypeCredentials"))
+}
+
+/// Signs `profile` out of every site. Its open pages go blank first, so none
+/// can sign itself back in; the data goes twice, since an answer already on
+/// its way can bring a cookie; then the pages load again, signed out.
 pub fn sign_out(profile: Option<String>) {
     let Some(mtm) = MainThreadMarker::new() else { return };
+    tracing::info!("browser: signing profile {} out of every site", profile.as_deref().unwrap_or("person"));
     update(profile.as_deref(), |d| d.busy = true);
+    webkit::empty_pages(&webkit::person_store(profile.as_deref(), mtm));
     let late = profile.clone();
-    webkit::after(BUSY_LIMIT, move || update(late.as_deref(), |d| d.busy = false));
+    webkit::after(BUSY_LIMIT, move || signed_out(late, mtm));
     clear(profile.clone(), mtm, move || {
-        webkit::load_again(&webkit::person_store(profile.as_deref(), mtm));
-        update(profile.as_deref(), |d| d.busy = false);
-        count(profile);
+        clear(profile.clone(), mtm, move || signed_out(profile, mtm));
     });
+}
+
+/// The end of a sign-out, once: when WebKit is done, or at `BUSY_LIMIT`.
+fn signed_out(profile: Option<String>, mtm: MainThreadMarker) {
+    if !DATA.with_borrow(|d| d.get(profile.as_deref().unwrap_or("person")).is_some_and(|d| d.busy)) {
+        return;
+    }
+    update(profile.as_deref(), |d| d.busy = false);
+    webkit::refill_pages(&webkit::person_store(profile.as_deref(), mtm));
+    count(profile);
 }
 
 /// Removes everything `profile`'s store holds, its saved session cookies too.
@@ -90,8 +115,7 @@ fn clear(profile: Option<String>, mtm: MainThreadMarker, then: impl FnOnce() + '
     });
     // SAFETY: main-thread calls on a live store; WebKit copies the block.
     unsafe {
-        let all = WKWebsiteDataStore::allWebsiteDataTypes(mtm);
-        store.removeDataOfTypes_modifiedSince_completionHandler(&all, &NSDate::distantPast(), &done);
+        store.removeDataOfTypes_modifiedSince_completionHandler(&everything(mtm), &NSDate::distantPast(), &done);
     }
 }
 
@@ -100,13 +124,15 @@ fn clear(profile: Option<String>, mtm: MainThreadMarker, then: impl FnOnce() + '
 /// gone: whatever happens to the store after that, nothing is left in it.
 pub fn delete(id: String) {
     let Some(mtm) = MainThreadMarker::new() else { return };
+    tracing::info!("browser: deleting profile {id} and its data");
     clear(Some(id.clone()), mtm, move || {
         let again = id.clone();
         clear(Some(again), mtm, move || {
             webkit_cookies::unwatch(&webkit::person_store(Some(&id), mtm));
             webkit::drop_named_store(&id);
             DATA.with_borrow_mut(|d| d.remove(&id));
-            remove(id, REMOVE_TRIES);
+            // This block still holds the store: let it go first.
+            webkit::after(REMOVE_FIRST, move || remove(id, REMOVE_TRIES));
         });
     });
 }
@@ -121,13 +147,13 @@ fn remove(id: String, tries: u32) {
         guard::quiet("profile store removed", || {
             // SAFETY: null, or a valid error for the length of this call.
             let Some(error) = (unsafe { error.as_ref() }) else {
-                return tracing::info!("browser: removed a deleted profile's store");
+                return tracing::info!("browser: removed the store of deleted profile {id}");
             };
             if tries > 1 {
                 let id = id.clone();
                 return webkit::after(REMOVE_EVERY, move || remove(id, tries - 1));
             }
-            tracing::warn!("browser: a deleted profile's empty store is still on disk: {}", error.localizedDescription());
+            tracing::warn!("browser: the emptied store of deleted profile {id} is still on disk: {}", error.localizedDescription());
         });
     });
     // SAFETY: a main-thread class call with a valid identifier; WebKit copies the block.

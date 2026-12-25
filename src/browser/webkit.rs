@@ -108,6 +108,8 @@ struct Wk {
     agent_profile: bool,
     /// FORK(browser-profiles): waiting for Undo, out of sight (`set_held`).
     held: bool,
+    /// FORK(browser-profiles): blank while its profile signs out (`empty_pages`).
+    emptied: bool,
     page: Page,
     /// Committed navigations so far: CDP's `loaderId`.
     loader: u64,
@@ -503,18 +505,54 @@ pub(super) fn drop_named_store(id: &str) {
     drop(store); // after the borrow
 }
 
-/// FORK(browser-profiles): loads the open pages of `store` again, each from
-/// its address: a reload could send a form a second time.
-pub(super) fn load_again(store: &WKWebsiteDataStore) {
-    let webs: Vec<_> = STATE.with_borrow(|s| s.pages.values().map(|p| p.web.clone()).collect());
-    for web in webs {
-        // SAFETY: main-thread calls on live views.
-        unsafe {
-            if std::ptr::eq(&*web.configuration().websiteDataStore(), store)
-                && let Some(url) = web.URL()
-            {
-                web.loadRequest(&NSURLRequest::requestWithURL(&url));
+/// FORK(browser-profiles): blanks the open pages of `store` and closes their
+/// popups, so nothing running there can sign itself back in while the data
+/// goes. The blank page is not reported: the pane keeps its address.
+pub(super) fn empty_pages(store: &WKWebsiteDataStore) {
+    let webs: Vec<_> = STATE.with_borrow(|s| s.pages.iter().map(|(id, p)| (id.clone(), p.web.clone())).collect());
+    for (id, web) in webs {
+        // SAFETY: a main-thread read of a live view.
+        if !std::ptr::eq(&*unsafe { web.configuration().websiteDataStore() }, store) {
+            continue;
+        }
+        let popups: Vec<u64> = STATE.with_borrow_mut(|s| {
+            if let Some(p) = s.pages.get_mut(&id) {
+                p.emptied = true;
             }
+            s.popups.iter().filter(|p| p.parent_id == id).map(|p| p.id).collect()
+        });
+        popups.into_iter().for_each(|popup| remove_popup(popup, true));
+        if let Some(blank) = request("about:blank") {
+            // SAFETY: a main-thread call on a live view.
+            unsafe { web.loadRequest(&blank) };
+        }
+    }
+}
+
+/// FORK(browser-profiles): loads each blanked page of `store` again from its
+/// address. Pages that are back already stay as they are.
+pub(super) fn refill_pages(store: &WKWebsiteDataStore) {
+    let webs: Vec<_> = STATE.with_borrow(|s| s.pages.iter().filter(|(_, p)| p.emptied).map(|(id, p)| (id.clone(), p.web.clone())).collect());
+    for (id, web) in webs {
+        // SAFETY: a main-thread read of a live view.
+        if !std::ptr::eq(&*unsafe { web.configuration().websiteDataStore() }, store) {
+            continue;
+        }
+        let Some((url, pdf)) = STATE.with_borrow_mut(|s| {
+            s.pages.get_mut(&id).map(|p| {
+                p.emptied = false;
+                (p.page.url.clone(), p.allowed_local_pdf.clone())
+            })
+        }) else {
+            continue;
+        };
+        if let Some(pdf) = pdf {
+            if let Err(e) = load_local_pdf_url(&web, &pdf) {
+                tracing::warn!("browser: {} failed to load local PDF: {e}", super::log_safe(&id));
+            }
+        } else if let Some(r) = request(&url) {
+            // SAFETY: a main-thread call on a live view.
+            unsafe { web.loadRequest(&r) };
         }
     }
 }
@@ -673,6 +711,7 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
                 delegate,
                 agent_profile,
                 held: false,
+                emptied: false,
                 page: page.clone(),
                 loader: 0,
                 user_agent: String::new(),
@@ -795,6 +834,7 @@ pub fn navigate(id: &str, url: &str) -> Result<(), String> {
     if agent::allowed_url(url) {
         STATE.with_borrow_mut(|s| {
             if let Some(p) = s.pages.get_mut(id) {
+                p.emptied = false; // FORK(browser-profiles): it goes somewhere new, not back
                 p.allowed_local_pdf = None;
             }
         });
@@ -1071,7 +1111,7 @@ fn changed(id: &str, change: impl FnOnce(&mut Page)) {
 /// Coalesces bursts of KVO property updates per browser per main-run-loop tick.
 fn schedule_refresh(id: &str, generation: u64) {
     let schedule = STATE.with_borrow_mut(|s| {
-        if s.pages.get(id).is_none_or(|p| p.generation != generation) {
+        if s.pages.get(id).is_none_or(|p| p.generation != generation || p.emptied) {
             return false;
         }
         s.kvo.mark_dirty(id, generation)
@@ -1099,6 +1139,9 @@ fn flush_pending_refreshes() {
 /// The view's title, url, loading and history state, read again (KVO said one changed).
 fn refresh(id: &str, generation: u64) {
     let Some(web) = current(id, generation) else { return };
+    if STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.emptied)) {
+        return; // FORK(browser-profiles): the blank page is not the pane's address
+    }
     // SAFETY: main-thread reads of a live view.
     let (title, url, loading, back, forward, zoom) = unsafe {
         (
@@ -2420,7 +2463,7 @@ define_class!(
                     p.loader += 1;
                     p.js_dialogs_shown = 0;
                     p.js_dialogs_suppressed = false;
-                    if agent::allowed_url(&url) {
+                    if agent::allowed_url(&url) && !p.emptied {
                         p.allowed_local_pdf = None;
                     }
                     Some(p.loader)

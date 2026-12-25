@@ -8,6 +8,7 @@ import { run, shared } from "herdr";
 import { badge, profilesOf } from "./badge.js";
 
 const NAME_MAX = 24; // profiles.rs NAME_MAX
+const DOUBLE_CLICK_MS = 500;
 
 const PERSONAL = { id: "person", name: "Personal" };
 
@@ -36,8 +37,14 @@ export const profilesPage = {
     this.profileName.on("change", (_e, cx) => cx.notify());
   },
 
+  // The Browser section opened.
+  enterProfiles() {
+    this.profileAsk = null;
+    run("browser.count_profile_data");
+  },
+
   askProfile(id, what, cx) {
-    this.profileAsk = what ? { id, what } : null;
+    this.profileAsk = what ? { id, what, at: Date.now() } : null;
     if (!what) this.handle.focus();
     cx.notify();
   },
@@ -89,6 +96,8 @@ export const profilesPage = {
     const sure = (question, label, command) => h_flex().flex_none().max_w_full().gap(8).items_center().flex_wrap()
       .child(div().text_size(12).text_color(t.muted).child(question))
       .child(button("sure", label, (_e, cx) => {
+        // It appears where the first button was: a double click is no answer.
+        if (Date.now() - this.profileAsk.at < DOUBLE_CLICK_MS) return;
         run(command, { profile: p.id });
         this.askProfile(null, null, cx);
       }, "confirm"))

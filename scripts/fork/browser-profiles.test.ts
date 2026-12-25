@@ -122,11 +122,27 @@ test("Settings signs out or deletes only from the row's second button", async ()
   expect([ran.length, draw(work)]).toEqual([0, ["rename", "out", "delete"]]);
   buttons["st-prof-delete-A"]({}, cx);
   draw(work);
+  buttons["st-prof-sure-A"]({}, cx); // the second half of a double click
+  expect(ran).toEqual([]);
+  self.profileAsk.at = 0;
   buttons["st-prof-sure-A"]({}, cx);
   expect(ran.pop()).toEqual(["browser.delete_profile", { profile: "A" }]);
   draw(work);
   buttons["st-prof-out-A"]({}, cx);
+  self.profileAsk.at = 0;
   draw(work);
   buttons["st-prof-sure-A"]({}, cx);
-  expect(ran).toEqual([["browser.sign_out_profile", { profile: "A" }]]);
+  expect(ran.splice(0)).toEqual([["browser.sign_out_profile", { profile: "A" }]]);
+
+  // Rename saves a new name once, and coming back to the section asks nothing any more.
+  self.profileAsk = { id: "A", what: "rename" };
+  for (const [typed, want] of [["Personal", 0], ["  ", 0], [" Job ", 1]] as const) {
+    self.profileName.value = () => typed;
+    self.saveProfileName(cx);
+    expect(ran.length, typed).toBe(want);
+  }
+  expect(ran.pop()).toEqual(["browser.rename_profile", { profile: "A", name: "Job" }]);
+  self.profileAsk = { id: "A", what: "delete", at: 0 };
+  self.enterProfiles();
+  expect([self.profileAsk, ran.pop()]).toEqual([null, ["browser.count_profile_data"]]);
 });
