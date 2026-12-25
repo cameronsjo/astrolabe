@@ -1,0 +1,67 @@
+# How controls behave
+
+Every action a person can start in Astrolabe, they can follow, stop and repeat. These rules apply to
+every pane the fork owns. The palette's **Interaction guide** draws each state from the shared parts.
+
+## Use the parts
+
+`defaults/mods/astrolabe-guide/actions.js` does the work. Copy it, unchanged, into the mod that needs
+it (with `tokens.js`), and change it only there first: a test holds the copies equal.
+
+```js
+import { action } from "./actions.js";
+
+// init
+this.recap = action({
+  id: "timeline-recap",
+  label: "Recap",
+  doing: "Recapping",
+  done: "Recapped",                 // leave out when the pane shows the result
+  limit: 600_000,                   // at most 10 minutes, the app's own limit
+  stopped: "Nothing was saved.",
+  run: async (go, session) => {
+    const out = await go.must("claude", ["-p", "…"], {}, "Claude didn't answer.");
+    go.commit();                    // it saves from here, so Stop goes away
+    await writeTextFile(file, out.stdout);
+  },
+});
+
+// render
+this.recap.view(t, { args: [session] })
+```
+
+- `action` is one button. `actions` is the same button for many things, each with its own lock.
+- `load` is what fills a pane. `pane(t)` draws the first load; `stale(t)` is the line over old rows.
+- A missing word stops the pane from loading.
+- Native views (chat, approval cards) can't use the file. They follow the same rules by hand.
+
+## The clock
+
+| When | What shows |
+|---|---|
+| 0 s | The button holds down and locks. |
+| 0.3 s | A spinner and the "-ing" word. On a button, Stop too, if it could run past 5 s. |
+| 5 s | The time it has run. Stop, on a pane that is loading. |
+| The limit | It stops itself, says so, and offers Try again. |
+
+## Words
+
+- **Failed:** one plain sentence. The raw output goes behind Details, never in the sentence.
+- **Stopped:** say what a stop leaves behind.
+- **Not available:** write the reason beside the button. Never just "Busy".
+- **Done:** a tick for two seconds. No toast when the result is on screen.
+- An action locks only itself.
+
+## Loading
+
+- A quick load shows nothing extra.
+- Empty says why, and gives one next step (`quiet` in `tokens.js`).
+- When a filter hides everything, say so and offer to show all.
+- A refresh shows nothing until it has run 5 s. A failed one keeps the old rows and says how old they are.
+
+## Stop
+
+- Stop ends the command itself, not only the wait for it.
+- After `go.commit()` there is no Stop and no limit but the app's own 10 minutes for one command.
+  Closing the pane lets that command finish and runs nothing after it, so make a save one step.
+- A command on another machine can't be ended from here, so it shows no Stop.

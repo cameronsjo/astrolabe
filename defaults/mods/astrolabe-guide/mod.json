@@ -1,0 +1,5 @@
+{
+  "place": "none",
+  "title": "Interaction guide",
+  "palette": [{ "title": "Interaction guide", "command": "tab.new", "args": { "mod": "astrolabe-guide" }, "words": "style states busy stop undo buttons" }]
+}

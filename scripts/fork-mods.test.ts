@@ -7422,10 +7422,11 @@ test("astrolabe motion: spinners only as the sidebar's working mark, no frames; 
   for (const mod of mods) {
     for (const file of (await readdir(new URL(`${mod}/`, root))).filter((f) => f.endsWith(".js"))) {
       if (file === "parts.js" && mod !== "astrolabe-agents") continue; // a copy (astrolabe-parts.test.ts)
+      if (file === "actions.js" && mod !== "astrolabe-guide") continue; // a copy (astrolabe-actions.test.ts)
       const src = await readFile(new URL(`${mod}/${file}`, root), "utf8");
       expect(src, `${mod}/${file}`).not.toMatch(/\.frames\(/);
       // The home view's rows are sidebar rows, so a working one spins the same (CAM-2799).
-      for (const m of src.matchAll(/\.spin\(([^)]*)\)/g)) expect(["astrolabe-agents/parts.js: 900", "astrolabe-projects/main.js: 900", "astrolabe-studio/boardlook.js: 900"]).toContain(`${mod}/${file}: ${m[1]}`);
+      for (const m of src.matchAll(/\.spin\(([^)]*)\)/g)) expect(["astrolabe-agents/parts.js: 900", "astrolabe-projects/main.js: 900", "astrolabe-studio/boardlook.js: 900", "astrolabe-guide/actions.js: 900"]).toContain(`${mod}/${file}: ${m[1]}`);
       for (const m of src.matchAll(/\.(loop|transition|spring)\("(\w+)"/g)) {
         expect(["opacity", "width", "height", "left", "top"], `${mod}/${file}: ${m[0]}`).toContain(m[2]);
       }
