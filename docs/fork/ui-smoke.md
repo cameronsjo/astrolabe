@@ -66,8 +66,7 @@ own home. To take them again:
    `exec "$(dirname "$0")/readme-shots" "$@"` right after `set -euo pipefail`.
    The PR comment then shows the README shots.
 2. Look at every shot. Then save each one the README uses as
-   `docs/fork/images/<name>.webp`
-   (`cwebp -q 88 -sharp_yuv NN-<name>.png -o docs/fork/images/<name>.webp`).
+   `docs/fork/images/<name>.webp`, quality 88 (about 100 to 200 KB each).
 3. Revert the temporary commit, so the PR gets its normal smoke run before it merges.
 
 ## Not covered

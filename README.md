@@ -50,12 +50,17 @@ The screenshots are the real app with made-up projects, in the Astrolabe theme. 
 
 **Usage** (called Cost in other themes) shows today's spend, each agent's context, and whether your pace fits the limit window. It warns past 80% and 95%, and keeps a history by project, PR, session, day and model.
 
+### Draw how the work moves
+
+![A Studio board in Live, with one agent working and one waiting for an answer](docs/fork/images/studio.webp)
+
+**Studio** is a board of parts and wires you draw. **Live** shows which agent is on which part, and which one waits for you.
+
 ### And the rest
 
 - **Sidebar.** One tree of projects, tabs and agents, or the same agents grouped by state. Pin one to keep it on top, or pick several rows to move them together.
 - **Queue.** The project's tracker tasks, from a command you configure, with a button to start an agent on one.
 - **Files.** The project's files, with the ones this branch changed marked.
-- **Studio.** Draw how work moves through your agents as a board of parts and wires. **Live** shows which agent is on which part.
 - **Browser.** A real web page in a pane, which stays signed in after a restart. An agent can use a separate test browser once you allow it.
 - **Capture.** `cmd-shift-k` jots down a thought, or hands it to a new agent.
 - **Stop.** `cmd-.` stops what the focused pane is doing. In a terminal it does nothing.

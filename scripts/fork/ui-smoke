@@ -11,8 +11,6 @@
 # CI runs it in .github/workflows/fork-ui-smoke.yml and posts the shots on the PR.
 # Writes <out-dir>/NN-step.png, <out-dir>/steps.tsv (step, result, errors) and app.log.
 set -euo pipefail
-# TEMPORARY, reverted before merge: take the README shots in this run instead.
-exec "$(dirname "$0")/readme-shots" "$@"
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
