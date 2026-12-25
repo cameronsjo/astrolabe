@@ -24,8 +24,9 @@ is_macos=false
 out=${1:-$repo/target/ui-smoke}
 fixtures=$here/ui-smoke-fixtures
 parts=3
-part=${UI_SMOKE_PART:-}
-export HERDR_APP_SANDBOX=ui-smoke-${part:-all}
+only=${UI_SMOKE_PART:-}
+[[ -z $only || $only =~ ^[1-$parts]$ ]] || { echo "ui-smoke: UI_SMOKE_PART is 1 to $parts, not '$only'" >&2; exit 2; }
+export HERDR_APP_SANDBOX=ui-smoke-${only:-all}
 root=/var/tmp/herdr-app-$HERDR_APP_SANDBOX
 user=$root/user
 export HERDR_APP_SANDBOX_USER_HOME=$user
@@ -60,7 +61,7 @@ pointer_or_sandbox() {
 }
 
 # ---- all parts --------------------------------------------------------------------
-if [[ -z $part ]]; then
+if [[ -z $only ]]; then
   # Only this script's own outputs go: out-dir may be any folder the caller names.
   mkdir -p "$out"
   out=$(cd "$out" && pwd)
@@ -126,8 +127,12 @@ if [[ -z $part ]]; then
     done < <(tail -n +2 "$out/part-$p/steps.tsv")
     rm "$out/part-$p/steps.tsv"
   done
+  # Every step written in this file ran, so a step outside all parts can't go missing unseen. One is
+  # written twice (macOS and Linux); a loop's step counts once here and more than once in n.
+  written=$(grep -cE '^ *step [a-z"]' "$0")
+  ((n >= written - 1)) || { failed=$((failed + 1)); printf 'steps\tonly %s of %s ran\t\n' "$n" "$written" >>"$out/steps.tsv"; echo "ui-smoke: only $n of $written steps ran" >&2; }
   ((n <= 150)) || { echo "ui-smoke: at most 150 steps (the PR comment lists them all)" >&2; exit 1; }
-  echo "ui-smoke: $n steps in $parts parts, $failed parts with problems; shots in $out"
+  echo "ui-smoke: $n steps in $parts parts, $failed problems; shots in $out"
   ((failed == 0)) || exit 1
   exit 0
 fi
@@ -277,7 +282,7 @@ PY
 alpha=$user/Projects/alpha beta=$user/Projects/beta
 pane_mod() { printf '{"direction":"right","mod":"%s","props":{"bare":true,"folder":"%s"%s}}' "$1" "$beta" "${2:-}"; }
 # ---- the opening, in every part: a busy window with four agents in two projects ----
-[[ $part == 1 ]] || shots=off
+[[ $only == 1 ]] || shots=off
 step launch
 step first-open-light layout.switch '{"name":"astrolabe"}'                    # 2, light theme
 appearance dark
@@ -292,7 +297,7 @@ step busy-day                                                                  #
 shots=on
 
 # Every part but the first starts here with the opening's window: beta's one tab, by name.
-[[ $part == 1 ]] || setup tab.rename '{"name":"api docs"}'
+[[ $only == 1 ]] || setup tab.rename '{"name":"api docs"}'
 
 # Names a folder of review items in beta, and waits until the app lists them.
 review=$beta/.review
@@ -306,7 +311,7 @@ review_items() {
   grep -q 'review:retry-plan@' "$root/home/shared.json" 2>/dev/null || { failed=$((failed + 1)); printf 'setup review-rows\tfailed\t\n' >>"$out/steps.tsv"; echo "review items: no rows published in 15 s" >&2; }
 }
 
-if [[ $part == 1 ]]; then # ---- part 1: the sidebar and the Doc pane ----
+if [[ $only == 1 ]]; then # ---- part 1: the sidebar and the Doc pane ----
 step sidebar-by-state - click 230 65
 step sidebar-state-folded - click 100 107                                      # the Needs you heading folds its group
 pointer_or_sandbox click 100 107 >/dev/null 2>&1 || true
@@ -420,7 +425,7 @@ sleep 1
 step doc-tab-dot - click 600 207
 setup tab.close
 fi
-if [[ $part == 2 ]]; then # ---- part 2: the working panes, asks and reviews ----
+if [[ $only == 2 ]]; then # ---- part 2: the working panes, asks and reviews ----
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
 # A click on the added line opens a note on it; what is typed ends up in its card under the diff.
 pointer_or_sandbox click 1140 271 >/dev/null 2>&1 || true
@@ -497,7 +502,7 @@ step plan-revised - click 1196 131
 step plan-changes - click 1200 131
 setup tab.close
 fi
-if [[ $part == 3 ]]; then # ---- part 3: the palette, windows, sessions and the Astrolabe theme ----
+if [[ $only == 3 ]]; then # ---- part 3: the palette, windows, sessions and the Astrolabe theme ----
 # What part 2 leaves behind and the last shots here need: review items, and a Diff pane that was looked at.
 review_items
 setup pane.split "$(pane_mod astrolabe-diff)"
@@ -740,6 +745,6 @@ fi
 [[ -f $out/ls.json ]] || app ls >"$out/ls.json" 2>&1 || true
 app status >"$out/status.json" 2>&1 || true
 
-echo "ui-smoke: part $part, $n steps, $failed with problems"
+echo "ui-smoke: part $only, $n steps, $failed with problems"
 touch "$out/finished"
 ((failed == 0))
