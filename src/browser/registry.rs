@@ -10,7 +10,7 @@
 #![cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
 
 use super::block::{self, BrowserBlock};
-use super::pages::Pages;
+use super::pages::{Pages, is_agent};
 use crate::layout::Node;
 use crate::model::Model;
 use serde_json::{Value, json};
@@ -35,11 +35,6 @@ pub struct Block {
     /// The page its block has on screen; false for the other pages of a block
     /// with several (`super::pages`).
     pub shown: bool,
-}
-
-/// `profile: "agent"`; anything else (absent, `"person"`) is the person's profile.
-pub fn is_agent(profile: Option<&str>) -> bool {
-    profile == Some("agent")
 }
 
 /// What the page in an open browser says about itself.

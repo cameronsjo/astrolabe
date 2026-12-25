@@ -7,10 +7,15 @@
 //!
 //! Pure data: which pages open, close or sleep is `registry`'s.
 
-use super::{block, registry};
+use super::block;
 use crate::layout::Content;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// `profile: "agent"`; anything else (absent, `"person"`) is the person's profile.
+pub fn is_agent(profile: Option<&str>) -> bool {
+    profile == Some("agent")
+}
 
 /// One page of a browser block.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -36,7 +41,7 @@ impl Pages {
         let b = block::of_mod(name, props)?;
         // An agent test browser holds one page, whatever a layout file says:
         // agent access is for a page the person sees.
-        if registry::is_agent(b.profile.as_deref()) {
+        if is_agent(b.profile.as_deref()) {
             return Some(Pages { list: vec![PageRef { browser: b.browser, url: b.url, profile: b.profile }], shown: 0 });
         }
         let mut list = side(props, "before", &b.browser);
@@ -196,7 +201,7 @@ fn side(props: &Value, key: &str, shown: &str) -> Vec<PageRef> {
     let mut out: Vec<PageRef> = Vec::new();
     for v in props.get(key).and_then(Value::as_array).into_iter().flatten() {
         let Ok(p) = PageRef::deserialize(v) else { continue };
-        if !p.browser.is_empty() && !registry::is_agent(p.profile.as_deref()) && p.browser != shown && !other.contains(&p.browser.as_str()) && out.iter().all(|q| q.browser != p.browser) {
+        if !p.browser.is_empty() && !is_agent(p.profile.as_deref()) && p.browser != shown && !other.contains(&p.browser.as_str()) && out.iter().all(|q| q.browser != p.browser) {
             out.push(p);
         }
     }

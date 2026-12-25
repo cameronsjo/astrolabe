@@ -666,7 +666,7 @@ impl AppWindow {
             }
             return;
         }
-        if u.close && let Some(pane) = &pane {
+        if u.close && pane.is_some() {
             // Takes the pane too when it is the pane's only page.
             let r = self.run_as("browser.page_close", json!({ "browser": u.browser }), false, window, cx);
             if let Some(e) = r.get("error") {
