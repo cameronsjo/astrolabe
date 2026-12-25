@@ -920,6 +920,7 @@ The main ones:
   chrome `"full"`; `"none"` (chromeless) is refused until a shipped surface needs it, and always with the person profile, and a saved block asking for it opens with full chrome;
   says `{browser, pane}`), `browser.open_link {url}` (a web link where the person's rules say, a browser pane or their web browser: `browser.links` below), `browser.navigate {browser, url, quiet?}`, `browser.back {browser}`,
   `browser.forward {browser}`, `browser.reload {browser}`, `browser.close {browser}`,
+  `browser.switch_profile {profile, browser?}` (the page's address in another of the person's `browser.profiles`, or `"person"` for Personal: a new browser id, the old page kept 8 seconds for `browser.undo_profile {browser?}`; WebKit on macOS 14+; both, and `browser.open` with a named profile, are refused on the control socket: which account a page uses is the person's choice),
   `browser.open_external {browser?}` (the page in the default web browser; http and https only),
   `browser.copy_url` (the focused browser's whole page address to the clipboard; only from its key, `cmd-shift-c` while a page has the keyboard, or the palette; the control socket and another mod's plain `run()` are refused, a guard against accidents, not against a mod that replaces a shared builtin: `docs/browser-prototype.md`, the copy's R3),
   `browser.agent_browser_setup` (adds Herdr's provider to `~/.agent-browser/config.json`; a terminal
@@ -928,7 +929,7 @@ The main ones:
   browser?}` (percent, Chromium's steps; kept per host on CEF, per pane on WebKit), `browser.viewport {preset?: "phone"|"tablet"|"fit",
   width?, height?, mobile?, browser?}` (responsive size; zoom and viewport default to the focused
   browser; an agent's own Emulation override replaces it, last one wins), `browser.find {pane?, browser?, query?, backwards?, case_sensitive?, clear?}` (native find-in-page on WebKit; opens the inline `Cmd+F` find bar on person-profile panes when called with no `query` or `clear`, or searches/clears selection directly), `browser.extension_action {pane?, browser?, extension?}` (invoke a loaded WebExtension's toolbar action and open its native popover on a person-profile WebKit pane; refused on agent-profile panes), `browser.print {pane?, browser?}` (open the native macOS print dialog on a person-profile WebKit pane, bound to `Cmd+P`; refused on agent-profile panes and unsupported on CEF), `browser.markdown {pane?, browser?, scope?: "main"|"page"|"selection", to?: "copy"|"file"|"doc"|"agent", project?, grant?, shown?, quiet?}` (the page as markdown with title, address and date front matter on WebKit, with a toast: `copy`, the default, to the clipboard; `file` to a new file in `browser.clips_folder`; `doc` that file opened in the Doc pane; `agent` that file handed to a new agent in a projects.json project, with the menu row's `project`, `grant` and `shown`, refused on the control socket; `main`, the default scope, drops nav, footers and ads; `Cmd+Shift+M` copies, and the bar's markdown button opens a menu with all four; the control socket converts only agent-profile pages, a guard against accidents: a mod's `run()` counts as the person's). `quiet: true` on `browser.markdown`, `browser.devtools` or `browser.navigate` skips that action's success toast, for a batch run; errors, permission and agent-access prompts still show, and the control socket can't silence `browser.devtools` on a person-profile page. `herdr-app ls` and `browsers()` list them
-  (with `zoom` and `viewport`);
+  (with `zoom`, `viewport` and `profile_id`, a named profile's id);
   a pane's `browser` names its page. Click a page to type in it; global keys still work.
   Pages are http, https or about:blank. `profile: "agent"` opens a separate
   agent profile (persistent on macOS 14+ WebKit when `browser.persistent_agent_profile`
@@ -940,7 +941,9 @@ The main ones:
   blocks third-party trackers via WebKit content rules), and `extensions` (list of
   `{path, native_origin?}` unpacked WebExtension directories loaded on person-profile
   WebKit panes alongside `~/.config/herdr/extensions/*/`), and `clips_folder` (where
-  `browser.markdown` saves pages: absolute or `~/…`, default `~/Documents/Clips`), and `links` (Settings > Browser: where web links from local
+  `browser.markdown` saves pages: absolute or `~/…`, default `~/Documents/Clips`), `profiles` (the person's named
+  profiles, each with its own logins: `{id, name}`, `id` a uuid that names its WebKit store and never changes, `name` up to
+  24 characters; Personal is the default store and isn't listed), and `links` (Settings > Browser: where web links from local
   terminals open: `enabled` (`true` default: links clicked), `programs` (`true` default: links a program opens through
   `$BROWSER`, which new terminals get; `herdr-app open-url <url>` is what it runs), `inside` and `outside` (lists of `host`,
   `*.host` or `host/path`; `outside` wins; a list replaces the default one), `other` (`"web"` default or `"astrolabe"`: hosts

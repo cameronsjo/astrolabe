@@ -171,6 +171,9 @@ struct State {
     /// The agent profile's store: dedicated persistent store (macOS 14+) or
     /// non-persistent store depending on `browser.persistent_agent_profile`.
     agent_store: Option<Retained<WKWebsiteDataStore>>,
+    /// The person's named profiles' stores, by id. Kept until quit: letting
+    /// one go would drop its session cookies while the app still runs.
+    named_stores: HashMap<String, Retained<WKWebsiteDataStore>>,
     /// Compiled third-party tracker blocker (`privacy::TRACKER_RULES_JSON`).
     tracker_rules: Option<Retained<WKContentRuleList>>,
     /// Whether compilation of `tracker_rules` has already been started.
@@ -437,6 +440,33 @@ fn agent_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
     store
 }
 
+/// FORK(browser-profiles): whether this macOS keeps several stores (14+).
+pub fn named_profiles() -> bool {
+    // SAFETY: a class-level selector check.
+    unsafe { msg_send![objc2::class!(WKWebsiteDataStore), respondsToSelector: sel!(dataStoreForIdentifier:)] }
+}
+
+/// FORK(browser-profiles): a named profile's store, made once per run. When
+/// WebKit can't keep one, the page gets a store that forgets, never the
+/// person's default one: a page must not open signed in to another account.
+fn named_store(id: &str, mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+    if let Some(s) = STATE.with_borrow(|s| s.named_stores.get(id).cloned()) {
+        return s;
+    }
+    let uuid = super::profiles::store_id(id).filter(|_| named_profiles()).and_then(|id| NSUUID::initWithUUIDString(NSUUID::alloc(), &ns(&id)));
+    let store = match uuid {
+        // SAFETY: main-thread WebKit constructor with a valid non-nil UUID.
+        Some(uuid) => unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm) },
+        None => {
+            tracing::warn!("browser: named profiles need macOS 14 or later; this one forgets its logins");
+            // SAFETY: a main-thread WebKit constructor.
+            unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) }
+        }
+    };
+    STATE.with_borrow_mut(|s| s.named_stores.insert(id.to_owned(), store.clone()));
+    store
+}
+
 /// Compiles the built-in third-party tracker blocker once and attaches it to
 /// every open page (and any page opened afterward).
 fn ensure_tracker_rules(mtm: MainThreadMarker) {
@@ -485,7 +515,7 @@ fn ensure_tracker_rules(mtm: MainThreadMarker) {
 }
 
 /// Opens browser `id` in `parent` at `url` (a reopen replaces its page).
-pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool) {
+pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool, named: Option<&str>) {
     let Ok(mtm) = mtm() else { return };
     if STATE.with_borrow(|s| s.down) {
         return;
@@ -508,6 +538,8 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
     let delegate = Delegate::new(mtm, id, generation, agent_profile);
     let store = if agent_profile {
         agent_store(mtm)
+    } else if let Some(profile) = named {
+        named_store(profile, mtm)
     } else {
         // SAFETY: a main-thread WebKit constructor.
         unsafe { WKWebsiteDataStore::defaultDataStore(mtm) }
@@ -606,7 +638,7 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
     if !agent_profile {
         super::webkit_extensions::did_open_tab(mtm, id, &web);
     }
-    tracing::info!("browser: creating {id} at {}{} (WebKit)", agent::loggable(&url), if agent_profile { " (agent profile)" } else { "" }, id = super::log_safe(id));
+    tracing::info!("browser: creating {id} at {}{} (WebKit)", agent::loggable(&url), if agent_profile { " (agent profile)" } else if named.is_some() { " (named profile)" } else { "" }, id = super::log_safe(id));
     if let Some(pdf_path) = allowed_local_pdf {
         if let Err(e) = load_local_pdf_url(&web, &pdf_path) {
             tracing::warn!("browser: {} failed to load local PDF: {e}", super::log_safe(id));
@@ -3132,7 +3164,7 @@ mod background_visibility_tests {
 
         let container = view::create_container_for_test(id, rect).expect("container created");
         wrapper.addSubview(&container);
-        open(id, container.clone(), BLANK.to_owned(), true);
+        open(id, container.clone(), BLANK.to_owned(), true, None);
         let web = web(id).expect("WKWebView created");
         view::set_keep_drawing(id, true);
 

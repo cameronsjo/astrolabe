@@ -1,0 +1,181 @@
+//! FORK(browser-profiles): the person's named browser profiles. Each keeps its
+//! own cookies and logins, so one site can be signed in to several accounts.
+//!
+//! A profile is `{ "id": <uuid>, "name": "Work" }` in `settings.json`'s
+//! `browser.profiles`. The id names its WebKit store
+//! (`WKWebsiteDataStore.dataStoreForIdentifier:`) and is what a browser
+//! block's `profile` holds, so a rename moves nothing. "Personal" is not
+//! listed: it is the person's default store, a block with no `profile`.
+//!
+//! A named profile is the person's in every other way: agents never drive it
+//! (`Entry::agent_profile` stays false), and the control socket can't pick one.
+
+#![cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
+
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
+
+/// What the default store is called wherever profiles have names.
+pub const PERSONAL: &str = "Personal";
+/// The longest profile name, in characters.
+pub const NAME_MAX: usize = 24;
+/// How long a switched page stays open for Undo.
+pub const UNDO: std::time::Duration = std::time::Duration::from_secs(8);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Profile {
+    /// The store's uuid, as `store_id` spells it.
+    pub id: String,
+    pub name: String,
+}
+
+/// `text` as a named profile's store id: a uuid, uppercase. None for anything
+/// else, for the all-zero uuid (WebKit throws on it) and for the agent
+/// profile's own store, so no block opens a person's page on that one.
+pub fn store_id(text: &str) -> Option<String> {
+    let groups: Vec<&str> = text.split('-').collect();
+    let shaped = groups.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12]) && groups.iter().all(|g| g.bytes().all(|b| b.is_ascii_hexdigit()));
+    let id = text.to_ascii_uppercase();
+    let zero = id.bytes().all(|b| matches!(b, b'0' | b'-'));
+    (shaped && !zero && id != super::privacy::AGENT_STORE_UUID).then_some(id)
+}
+
+/// A name as shown: trimmed, without control or invisible format characters,
+/// cut to `NAME_MAX`. None when nothing is left, and for the built-in names.
+fn clean_name(name: &str) -> Option<String> {
+    let kept: String = name.chars().filter(|c| !c.is_control() && !matches!(*c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')).collect();
+    let name: String = kept.trim().chars().take(NAME_MAX).collect();
+    let taken = [PERSONAL, "agent", "person"].iter().any(|b| b.eq_ignore_ascii_case(&name));
+    (!name.is_empty() && !taken).then_some(name)
+}
+
+/// `browser.profiles`: each good entry, in order. A bad or repeated one is
+/// left out and never costs the person their other browser settings.
+pub fn read(value: &Value) -> Vec<Profile> {
+    let mut out: Vec<Profile> = Vec::new();
+    for entry in value.as_array().into_iter().flatten() {
+        let field = |k: &str| entry.get(k).and_then(Value::as_str);
+        let (Some(id), Some(name)) = (field("id").and_then(store_id), field("name").and_then(clean_name)) else { continue };
+        if !out.iter().any(|p| p.id == id || p.name.to_lowercase() == name.to_lowercase()) {
+            out.push(Profile { id, name });
+        }
+    }
+    out
+}
+
+/// `read`, for `prefs::BrowserPrefs`.
+pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Profile>, D::Error> {
+    Value::deserialize(d).map(|v| read(&v))
+}
+
+/// The profile a command names, by id or by name: `Ok(None)` is Personal.
+pub fn find<'a>(profiles: &'a [Profile], wanted: &str) -> Result<Option<&'a Profile>, String> {
+    if wanted == "person" || wanted.eq_ignore_ascii_case(PERSONAL) {
+        return Ok(None);
+    }
+    let id = store_id(wanted);
+    profiles
+        .iter()
+        .find(|p| Some(&p.id) == id.as_ref() || p.name.to_lowercase() == wanted.to_lowercase())
+        .map(Some)
+        .ok_or_else(|| "no browser profile with that name: the profiles are in settings.json, browser.profiles".to_owned())
+}
+
+/// A profile's name for its id; None is Personal. An id no longer listed has
+/// no name, but its page still never opens on another profile's store.
+pub fn name_of<'a>(profiles: &'a [Profile], id: Option<&str>) -> &'a str {
+    match id {
+        None => PERSONAL,
+        Some(id) => profiles.iter().find(|p| p.id == id).map_or("a removed profile", |p| p.name.as_str()),
+    }
+}
+
+/// Sets what a browser block shows: its browser, url and profile, leaving
+/// every other field. Returns the old three, for Undo. None: no browser block.
+pub fn swap_block(content: &mut crate::layout::Content, page: &Shown) -> Option<Shown> {
+    let old = Shown::of(super::block::block_ref(content)?);
+    let crate::layout::Content::Mod { props, .. } = content else { return None };
+    let props = props.as_object_mut()?;
+    props.insert("browser".into(), page.browser.clone().into());
+    props.insert("url".into(), page.url.clone().into());
+    match &page.profile {
+        Some(id) => props.insert("profile".into(), id.clone().into()),
+        None => props.remove("profile"),
+    };
+    Some(old)
+}
+
+/// The page a browser block shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub browser: String,
+    pub url: String,
+    pub profile: Option<String>,
+}
+
+impl Shown {
+    fn of(b: super::block::BrowserRef) -> Self {
+        Shown { browser: b.browser.to_owned(), url: b.url.to_owned(), profile: b.profile.map(str::to_owned) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser::block;
+    use serde_json::json;
+
+    const WORK: &str = "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01";
+    const HOME: &str = "0F6B1C52-2222-4A6E-9A53-6D6A3C1E0A02";
+
+    #[test]
+    fn a_store_id_is_a_uuid_and_never_the_agents() {
+        assert_eq!(store_id(&WORK.to_lowercase()).as_deref(), Some(WORK));
+        for bad in ["", "person", "agent", "Work", "0F6B1C52", "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A0Z", "00000000-0000-0000-0000-000000000000", crate::browser::privacy::AGENT_STORE_UUID, &crate::browser::privacy::AGENT_STORE_UUID.to_lowercase()] {
+            assert_eq!(store_id(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn bad_entries_are_left_out_and_the_rest_stay() {
+        let list = read(&json!([
+            { "id": WORK.to_lowercase(), "name": "  Work\n" },
+            { "id": WORK, "name": "Same store" },
+            { "id": HOME, "name": "WORK" },
+            { "id": HOME, "name": "personal" },
+            { "id": "nope", "name": "Nope" },
+            7,
+            { "id": HOME, "name": "A name that goes on for far too long" },
+        ]));
+        assert_eq!(list.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect::<Vec<_>>(), [(WORK, "Work"), (HOME, "A name that goes on for ")]);
+        assert!(read(&json!("Work")).is_empty() && read(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn a_command_names_a_profile_by_id_or_name() {
+        let list = read(&json!([{ "id": WORK, "name": "Work" }]));
+        assert_eq!(find(&list, "work").unwrap().unwrap().id, WORK);
+        assert_eq!(find(&list, &WORK.to_lowercase()).unwrap().unwrap().name, "Work");
+        assert_eq!(find(&list, "Personal").unwrap(), None);
+        assert_eq!(find(&list, "person").unwrap(), None);
+        // The agent profile and an unlisted store are never found.
+        assert!(find(&list, "agent").is_err() && find(&list, HOME).is_err());
+        assert_eq!(name_of(&list, None), "Personal");
+        assert_eq!(name_of(&list, Some(WORK)), "Work");
+        assert_eq!(name_of(&list, Some(HOME)), "a removed profile");
+    }
+
+    #[test]
+    fn a_switch_changes_only_the_page_and_undo_puts_it_back() {
+        let mut content = block::content("b1", "https://shop.test/orders?x=1", None);
+        let crate::layout::Content::Mod { props, .. } = &mut content else { unreachable!() };
+        props["before"] = json!([{ "browser": "b9", "url": "https://a.test/" }]);
+        let before = content.clone();
+        let old = swap_block(&mut content, &Shown { browser: "b2".into(), url: "https://shop.test/orders?x=1".into(), profile: Some(WORK.into()) }).unwrap();
+        let now = block::block(&content).unwrap();
+        assert_eq!((now.browser.as_str(), now.profile.as_deref()), ("b2", Some(WORK)));
+        let undone = swap_block(&mut content, &old).unwrap();
+        assert_eq!(undone.browser, "b2");
+        assert_eq!(content, before);
+    }
+}

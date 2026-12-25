@@ -27,6 +27,8 @@ pub struct Block {
     pub pane: Option<String>,
     /// Opened with `profile: "agent"` (a separate Chromium profile).
     pub agent_profile: bool,
+    /// The person's named profile it opens in (`profiles::store_id`); None: Personal.
+    pub named: Option<String>,
     /// Asked for `chrome: "none"` and `block::is_chromeless_honored` let it
     /// through (chromeless only while on a trusted loopback Astrolabe URL).
     /// False for every block today (CAM-2564).
@@ -69,6 +71,10 @@ pub struct Entry {
     /// Off until the person turns it on; never saved.
     pub agent_access: bool,
     pub agent_profile: bool,
+    /// Its named profile, fixed when it opened; None: Personal, or the agent profile.
+    pub named: Option<String>,
+    /// No block shows it, but it stays open for Undo (`hold`).
+    pub held: bool,
     /// Requested `chrome: "none"` when opened and honored
     /// (`block::is_chromeless_honored`); effective only while `page.url`
     /// is a trusted loopback Astrolabe URL (`effective_chromeless`).
@@ -98,7 +104,7 @@ impl Entry {
     pub fn json_with_visible(&self, focused: bool, visible: bool) -> Value {
         let (url, title) = (super::public_url(&self.page.url), super::public_title_after(&self.page.title, &self.page.url, &self.prev_url));
         json!({
-            "browser": self.browser, "url": url, "title": title, "profile": if self.agent_profile { "agent" } else { "person" },
+            "browser": self.browser, "url": url, "title": title, "profile": if self.agent_profile { "agent" } else { "person" }, "profile_id": self.named,
             "chrome": if self.effective_chromeless() { "none" } else { "full" },
             "last_agent": self.last_agent,
             "loading": self.page.loading, "can_go_back": self.page.can_go_back, "can_go_forward": self.page.can_go_forward,
@@ -151,6 +157,7 @@ impl Registry {
             seen.push(&b.browser);
             match self.entries.iter_mut().find(|e| e.browser == b.browser) {
                 Some(e) => {
+                    e.held = false;
                     e.node = b.node.clone();
                     e.space = b.space.clone();
                     e.pane = b.pane.clone();
@@ -165,6 +172,8 @@ impl Registry {
                         pane: b.pane.clone(),
                         agent_access: false,
                         agent_profile: b.agent_profile,
+                        named: b.named.clone(),
+                        held: false,
                         chromeless: b.chromeless,
                         last_agent: None,
                         focused_at: 0,
@@ -175,7 +184,7 @@ impl Registry {
             }
         }
         self.entries.retain(|e| {
-            let keep = seen.contains(&e.browser.as_str());
+            let keep = e.held || seen.contains(&e.browser.as_str());
             if !keep {
                 changes.close.push(e.browser.clone());
             }
@@ -194,6 +203,23 @@ impl Registry {
         format!("b{}", self.highest)
     }
 
+    /// Keeps a page open once its block is gone, until `release` or a block
+    /// shows it again: what Undo of a profile switch brings back.
+    pub fn hold(&mut self, browser: &str) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.browser == browser) {
+            e.held = true;
+            e.node = String::new();
+            (e.space, e.pane) = (None, None);
+        }
+    }
+
+    /// Ends `hold`: with no block showing it, the next `reconcile` closes the page.
+    pub fn release(&mut self, browser: &str) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.browser == browser) {
+            e.held = false;
+        }
+    }
+
     pub fn get(&self, browser: &str) -> Option<&Entry> {
         self.entries.iter().find(|e| e.browser == browser)
     }
@@ -204,7 +230,7 @@ impl Registry {
 
     /// The browser a node shows, if that node owns it.
     pub fn owned_by(&self, node: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.node == node)
+        self.entries.iter().find(|e| !e.held && e.node == node)
     }
 
     /// The page reported a change. True when its url changed (the layout's
@@ -256,6 +282,7 @@ pub fn blocks(model: &Model, chrome: &Node) -> Vec<Block> {
                         browser,
                         url,
                         agent_profile: is_agent(profile.as_deref()),
+                        named: profile.as_deref().and_then(super::profiles::store_id),
                         chromeless: block::is_chromeless_honored(chrome.as_deref(), profile.as_deref()),
                         node: n.id.clone(),
                         space: Some(space.id.clone()),
@@ -271,6 +298,7 @@ pub fn blocks(model: &Model, chrome: &Node) -> Vec<Block> {
                 browser,
                 url,
                 agent_profile: is_agent(profile.as_deref()),
+                named: profile.as_deref().and_then(super::profiles::store_id),
                 chromeless: block::is_chromeless_honored(chrome.as_deref(), profile.as_deref()),
                 node: n.id.clone(),
                 space: None,
@@ -360,7 +388,7 @@ mod tests {
     }
 
     fn block(browser: &str, url: &str, node: &str, space: Option<&str>) -> Block {
-        Block { browser: browser.into(), url: url.into(), node: node.into(), space: space.map(Into::into), pane: space.map(|_| node.into()), agent_profile: false, chromeless: false }
+        Block { browser: browser.into(), url: url.into(), node: node.into(), space: space.map(Into::into), pane: space.map(|_| node.into()), agent_profile: false, named: None, chromeless: false }
     }
 
     #[test]
@@ -565,6 +593,45 @@ mod tests {
         assert!(r.get(forged).is_none());
         // A huge restored id can't push the next one past what fits.
         assert_eq!(r.issue(["b18446744073709551615"]), "b3");
+    }
+
+    /// A named profile is the person's, not an agent's, and an open browser
+    /// keeps the profile it opened in.
+    #[test]
+    fn a_block_opens_in_its_named_profile() {
+        const WORK: &str = "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01";
+        let mut m = Model::default();
+        m.add_space("sp1", "one", "/", Tab::with_pane("tb1", "", Node::block("p1", block::content("b1", "https://a/", Some(WORK)))));
+        m.split_with("p1", Axis::Row, Node::block("p2", block::content("b2", "https://a/", Some("agent"))));
+        m.split_with("p2", Axis::Row, Node::block("p3", block::content("b3", "https://a/", Some("Agent"))));
+        let found = blocks(&m, &Node::container("root", Axis::Row, vec![]));
+        assert_eq!(found.iter().map(|b| (b.agent_profile, b.named.as_deref())).collect::<Vec<_>>(), [(false, Some(WORK)), (true, None), (false, None)]);
+        let mut r = Registry::default();
+        r.reconcile(&found);
+        let e = r.get("b1").unwrap();
+        assert_eq!((e.json(false)["profile"].as_str(), e.json(false)["profile_id"].as_str()), (Some("person"), Some(WORK)));
+        r.reconcile(&[Block { named: None, ..found[0].clone() }]);
+        assert_eq!(r.get("b1").unwrap().named.as_deref(), Some(WORK));
+    }
+
+    #[test]
+    fn a_held_page_outlives_its_block_until_its_released_or_shown() {
+        let old = block("b1", "https://a/", "p1", Some("sp1"));
+        let new = block("b2", "https://a/", "p1", Some("sp1"));
+        let mut r = Registry::default();
+        r.reconcile(&[old.clone()]);
+        r.hold("b1");
+        assert!(r.reconcile(&[new.clone()]).close.is_empty());
+        assert_eq!(r.owned_by("p1").unwrap().browser, "b2", "the held page doesn't own the pane");
+        // Undo: the old page is back as it was, and the new one closes.
+        let undo = r.reconcile(&[old.clone()]);
+        assert_eq!((undo.open.len(), undo.close), (0, vec!["b2".to_owned()]));
+        assert_eq!(r.owned_by("p1").unwrap().browser, "b1");
+        // Not undone: it closes once released.
+        r.hold("b1");
+        r.reconcile(&[new.clone()]);
+        r.release("b1");
+        assert_eq!(r.reconcile(&[new]).close, ["b1"]);
     }
 
     #[test]

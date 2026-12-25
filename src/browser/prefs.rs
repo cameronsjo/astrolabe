@@ -52,6 +52,9 @@ pub struct BrowserPrefs {
     /// Where `browser.markdown` saves pages (`to: "file"` or `"doc"`); `~/` is the
     /// account's home. None: `~/Documents/Clips`.
     pub clips_folder: Option<String>,
+    /// The person's named browser profiles (`profiles.rs`). WebKit only.
+    #[serde(deserialize_with = "super::profiles::deserialize")]
+    pub profiles: Vec<super::profiles::Profile>,
 }
 
 impl Default for BrowserPrefs {
@@ -63,6 +66,7 @@ impl Default for BrowserPrefs {
             block_trackers: true,
             extensions: Vec::new(),
             clips_folder: None,
+            profiles: Vec::new(),
         }
     }
 }

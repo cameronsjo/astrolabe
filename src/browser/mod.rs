@@ -37,10 +37,11 @@ pub mod address;
 pub mod element;
 /// Fork browser preferences from `settings.json`'s `"browser"` section.
 pub mod prefs;
+/// FORK(browser-profiles): the person's named profiles.
+pub mod profiles;
 /// Links programs in a terminal open (`$BROWSER`).
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod open_url;
-#[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]
 pub mod privacy;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod agent;

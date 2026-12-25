@@ -1260,6 +1260,15 @@ Added 2026-12-22. A web link from a local terminal opens in a browser pane when 
 - **Settings page:** `defaults/frame/settings/fork-links.js`. `fork-link-rules.js` beside it is a copy of the mod's `rules.js` (`scripts/fork/browser-links.test.ts` compares them).
 - **Seams:** `defaults/frame/settings/main.js` (import, section, init, page), `src/window.rs` `refresh_link_handlers`, `src/main.rs` (the `open-url` verb), `src/commands.rs` (`browser.open_link`; `app.settings` names the section), `src/model.rs` `split_with_unfocused`, one line in `src/mods/render_tests.rs`.
 
+## Several accounts of one site: named browser profiles (`FORK(browser-profiles)`)
+
+Added 2026-12-25, WebKit engine on macOS 14+. Each profile in `settings.json`'s `browser.profiles` has its own WebKit store; Personal is the default store every page used before, so no sign-in moves.
+
+- **Fork code:** `src/browser/profiles.rs` (the list, ids and the block swap), `Entry.named` and `Entry.held` in `registry.rs`, `named_store` in `webkit.rs`, `switched` in `native.rs`, the two commands in `src/window/fork_browser.rs`. The only upstream-owned files touched are `src/commands.rs` and the docs and typings that list commands.
+- **Ids, not names, in the layout.** A block's `profile` holds the store's uuid. An unlisted id opens on its own store, and a store that can't be made becomes one that forgets, so a page never opens signed in to another account.
+- **A switch is a new page.** WebKit fixes a page's store when it is made. The old page stays open, unlisted, for 8 seconds so Undo brings it back with what was typed.
+- **Agents are unchanged.** They drive only the test profile. The control socket can't open or pick a named profile; the listing's `profile` still says `person`, with the id beside it as `profile_id`.
+
 ## The Diff pane draws its lines (`FORK(astrolabe-diff)`)
 
 Fixed 2026-12-22. The pane listed the files but never drew a line of any diff. Two causes:

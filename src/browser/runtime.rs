@@ -604,8 +604,19 @@ fn finish_navigations() {
     }
 }
 
+/// FORK(browser-profiles): CEF has the two built-in profiles only.
+pub fn named_profiles() -> bool {
+    false
+}
+
 /// Opens browser `id` filling `parent`, now or once CEF's context is ready.
-pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool) {
+/// A page of a named profile (made on the WebKit engine) stays closed: on the
+/// person's own profile it would show another account.
+pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool, named: Option<&str>) {
+    if named.is_some() {
+        tracing::warn!("browser: {id} not opened: named profiles need the WebKit engine", id = super::log_safe(id));
+        return;
+    }
     let generation = STATE.with_borrow_mut(|s| {
         s.agent_profile.insert(id.to_owned(), agent_profile);
         s.next_generation += 1;

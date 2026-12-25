@@ -63,6 +63,24 @@ impl Browsers {
         false
     }
 
+    pub fn named_profile(&self, _wanted: &str) -> Result<Option<String>, String> {
+        Err(UNAVAILABLE.into())
+    }
+
+    pub fn prepare_switch(&mut self, _browser: &str, _profile: Option<String>, _model: &Model, _chrome: &Node) -> Result<Option<super::profiles::Shown>, String> {
+        Err(UNAVAILABLE.into())
+    }
+
+    pub fn switched(&mut self, _old: super::profiles::Shown, _new: &str) {}
+
+    pub fn undo_switch(&mut self, _browser: &str) -> Option<super::profiles::Shown> {
+        None
+    }
+
+    pub fn end_undo(&mut self, _old: &str) -> bool {
+        false
+    }
+
     pub fn info(&self, _browser: &str, _focused: bool) -> Option<Value> {
         None
     }
