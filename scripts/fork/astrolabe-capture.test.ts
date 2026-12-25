@@ -64,7 +64,7 @@ async function box(over: Record<string, unknown> = {}) {
   let value = "";
   let cursor = 0;
   const handlers: Record<string, Function> = {};
-  const textarea = { set_soft_wrap() {}, on: (e: string, f: Function) => { handlers[e] = f; return true; }, focus() {}, release() {}, value: () => value, set_value: (v: string) => { value = v; }, selected_range: () => ({ start: cursor, end: cursor }) };
+  const textarea = { set_soft_wrap() {}, on: (e: string, f: Function) => { handlers[e] = f; return true; }, focus() {}, release() {}, value: () => value, set_value: (v: string) => { value = v; }, set_selected_range: (r: any) => { cursor = r.start; }, selected_range: () => ({ start: cursor, end: cursor }) };
   const env: Record<string, unknown> = {
     ...C,
     TextareaState: { new: () => textarea }, Textarea: { new: () => el },
@@ -226,7 +226,7 @@ test("capture: a note name already taken gets a number; an app-home refusal is n
   d.type("x");
   await d.enter();
   expect(d.calls.filter(([k]) => k === "exec")).toEqual([]);
-  expect(d.v.problem).toContain("not a regular file");
+  expect(d.v.files.error).toEqual({ says: "Can't write /h/app/astrolabe/inbox.md.", details: "not a regular file" });
 });
 
 test("capture: Cancel and Esc close without filing and still give the pane back", async () => {
@@ -238,6 +238,50 @@ test("capture: Cancel and Esc close without filing and still give the pane back"
   const e = await box();
   await e.v.close();
   expect(e.calls).toEqual([["pane.focus", { pane: "p1" }]]);
+});
+
+test("capture: what was typed is there the next time, until it is filed or started over", async () => {
+  const kept: Record<string, any> = {};
+  const env = { setShared: (k: string, v: unknown) => { kept[k] = v; }, shared: (k: string) => kept[k] ?? null };
+  const draft = () => kept["astrolabe.capture.draft"];
+  const a = await box(env);
+  a.v.dest = "task";
+  a.type("Half a thought");
+  a.v.leave();
+  expect(draft()).toMatchObject({ text: "Half a thought", dest: "task", sending: false });
+  // Esc, or a click beside the box, closes it without leave().
+  const b = await box(env);
+  expect([b.value, b.v.dest, b.v.draft.text]).toEqual(["Half a thought", "task", "Half a thought"]);
+  b.type("Half a thought, finished");
+  await b.v.close();
+  expect(draft().text).toBe("Half a thought, finished");
+  const c = await box(env);
+  await c.enter();
+  expect(c.writes.length).toBe(1);
+  expect(draft()).toBeNull();
+  const d = await box({ ...env, shared: () => ({ text: "old", dest: "gone", at: 0 }) });
+  expect(d.v.dest).toBe("inbox");
+  d.v.fresh(d.cx);
+  expect([d.value, d.v.draft]).toEqual(["", null]);
+});
+
+test("capture: a failure keeps the text, and Try again files what the box says then", async () => {
+  let broken = true;
+  const wrote: string[] = [];
+  const b = await box({ writeTextFile: async (_p: string, text: string) => { if (broken) throw new Error("disk is full"); wrote.push(text); } });
+  b.type("First");
+  await b.enter();
+  expect([b.value, b.v.files.error.details, b.v.filed]).toEqual(["First", "disk is full", false]);
+  broken = false;
+  b.type("First, fixed");
+  b.v.files.retry(b.cx);
+  await new Promise((r) => setTimeout(r, 0));
+  expect(wrote[0]).toContain("First, fixed");
+  // A script that never answered may have written.
+  const c = await box({ readTextFile: async (p: string) => (p.endsWith("capture.json") ? JSON.stringify({ inbox: "/v/In.md" }) : null), exec: async () => { throw new Error("/bin/sh took longer than 10s"); } });
+  c.type("x");
+  await c.enter();
+  expect(c.v.files.error.says).toBe("Couldn't tell if it was filed. Look in /v/In.md before you try again.");
 });
 
 test("capture: one key opens it, and the palette lists it", async () => {

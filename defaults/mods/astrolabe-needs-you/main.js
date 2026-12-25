@@ -14,9 +14,12 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { approvalCard } from "herdr-native";
 import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, reviewItems, run, setBadge, setShared, shared, terminals, theme, watchFolder } from "herdr";
-import { TEXT, RADIUS, lift, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink } from "./tokens.js";
+import { actions, failure } from "./actions.js";
 // FORK(review-items): the review items sessions raised (reviews.js).
 import { MAX_ROWS, paneReviews, reviewDirs, scanAll, sortRows } from "./reviews.js";
+
+const NO_PAGE = "The relay's form page could not be opened: astrolabe-ctl did not answer.";
 
 const KIND_LABELS = {
   tool: "Tool",
@@ -350,6 +353,8 @@ export default class NeedsYou extends View {
     this.reviewsByDir = new Map(); // the last good read of each folder
     this.reviewsSeen = new Map(); // when each delivered item was first seen
     this.scanning = false;
+    this.opens = actions({ id: "ny-form", label: "Open form", doing: "Opening", limit: 15000, stopped: "Nothing was opened.",
+      run: (go, sessionId) => this.openSessionPane(sessionId, go.exec) });
 
     if (checking()) return;
 
@@ -566,23 +571,17 @@ export default class NeedsYou extends View {
     if (!sessionId || !forms.some((f) => f?.sessionId === sessionId)) {
       return notify({ title: "Needs you", body: "That form is no longer waiting.", level: "info" });
     }
-    if (!(await this.openSessionPane(sessionId))) {
-      notify({ title: "Needs you", body: "The relay's form page could not be opened: astrolabe-ctl did not answer.", level: "warning" });
-    }
+    const ask = (...command) => exec(...command); // raw-exec: a command from another pane, so a toast answers it
+    try { await this.openSessionPane(sessionId, ask); } catch (e) { notify({ title: "Needs you", body: e?.says ?? NO_PAGE, level: "warning" }); }
   }
 
-  // Opens the relay's page for a session in a browser pane; false when it could not.
-  async openSessionPane(sessionId) {
-    if (!sessionId) return false;
-    try {
-      const res = await exec("astrolabe-ctl", buildCtlArgs("pane-url", sessionId));
-      const url = loopbackUrl((res.stdout || "").trim());
-      if (res.code !== 0 || !url) return false;
-      run("browser.open", { url, profile: "agent" });
-      return true;
-    } catch {
-      return false;
-    }
+  // Opens the relay's page for a session in a browser pane, or throws why it can't.
+  async openSessionPane(sessionId, ask) {
+    const res = await ask("astrolabe-ctl", buildCtlArgs("pane-url", sessionId)).catch((e) => { throw failure(NO_PAGE, String(e?.message ?? e)); });
+    if (res.code !== 0) throw failure(NO_PAGE, res.stderr);
+    const url = loopbackUrl((res.stdout || "").trim());
+    if (!url) throw failure(NO_PAGE, "astrolabe-ctl gave no page on this computer.");
+    run("browser.open", { url, profile: "agent" });
   }
 
   renderCard(item, t) {
@@ -655,27 +654,7 @@ export default class NeedsYou extends View {
       )
       .when(item.source === "form", (el) =>
         el.child(
-          h_flex()
-            .w_full()
-            .min_w(0)
-            .items_center()
-            .child(
-              h_flex()
-                .id(`ny-form-${item.id}`)
-                .flex_none()
-                .h(24)
-                .px(8)
-                .rounded(RADIUS.control)
-                .items_center()
-                .bg(t.accent)
-                .text_size(TEXT.meta)
-                .font_medium()
-                .text_color(t.accent_foreground ?? t.background)
-                .cursor_pointer()
-                .hover(dim).active(dimMore)
-                .on_click(() => void this.openSessionPane(item.sessionId))
-                .child("Open form"),
-            ),
+          this.opens.of(item.id).view(t, { small: true, primary: true, args: [item.sessionId], why: item.sessionId ? null : "It names no session." }),
         ),
       )
       .when(Boolean(focusCmd), (el) =>

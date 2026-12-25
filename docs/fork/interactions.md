@@ -64,6 +64,12 @@ this.recap.view(t, { args: [session] })
 - A pane that reads on a timer calls `tick(cx)`, not `start(cx)`, so a failure doesn't blink.
 - A refresh shows nothing until it has run 5 s. A failed one keeps the old rows and says how old they are.
 
+## Writing
+
+- What a person typed stays in the box until it has arrived. A failure keeps it, with Try again.
+- Closing a box halfway keeps a draft. The next open says how old it is and offers "Start over".
+- If a send never answered, say it may have arrived and where to look, before Try again.
+
 ## Stop
 
 - Stop ends the command itself, not only the wait for it.
