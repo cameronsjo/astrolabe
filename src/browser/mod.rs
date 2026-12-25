@@ -57,6 +57,8 @@ pub mod markdown;
 pub mod pdf;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod persist;
+#[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]
+pub mod session_cookies;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod registry;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]
@@ -78,6 +80,8 @@ mod runtime;
 use runtime as engine;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
 mod webkit;
+#[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
+mod webkit_cookies;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
 mod webkit_extensions;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]

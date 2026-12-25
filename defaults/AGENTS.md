@@ -939,7 +939,8 @@ The main ones:
   panes start with agent access on; `"click"`: one-click header toggle; `"confirm"`:
   macOS dialog), `agent_strip` (`false` default: hides the global bottom strip),
   `persistent_agent_profile` (`true` default), `block_trackers` (`true` default:
-  blocks third-party trackers via WebKit content rules), and `extensions` (list of
+  blocks third-party trackers via WebKit content rules), `keep_sign_ins` (`true`
+  default: on WebKit, cookies without an expiry date come back after a restart), and `extensions` (list of
   `{path, native_origin?}` unpacked WebExtension directories loaded on person-profile
   WebKit panes alongside `~/.config/herdr/extensions/*/`), and `clips_folder` (where
   `browser.markdown` saves pages: absolute or `~/…`, default `~/Documents/Clips`), `profiles` (the person's named

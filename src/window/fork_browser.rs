@@ -1295,7 +1295,9 @@ impl AppWindow {
         if self.fork.browsers.agent_profile(browser) {
             return Err("an agent's test browser keeps its own profile".to_owned());
         }
-        let url = self.fork.browsers.page_url(browser).filter(|u| !u.is_empty()).unwrap_or_else(|| "about:blank".to_owned());
+        // None: a page behind the one on screen that hasn't opened since the app started.
+        let url = self.fork.browsers.page_url(browser).ok_or_else(|| format!("no open browser {browser:?}: see `herdr-app ls`"))?;
+        let url = if url.is_empty() { "about:blank".to_owned() } else { url };
         self.fork.browsers.named_profile(wanted)?;
         self.require_document(self.model.space_of(&pane).and_then(|s| s.machine.clone()).as_deref())?;
         // The whole url reaches neither the caller nor an error's words (CAM-2531).
@@ -1408,6 +1410,9 @@ impl AppWindow {
                 let b = Self::owned(a, "browser").or_else(|| self.focused_browser()).unwrap_or_default();
                 let r = if !person {
                     Err(PROFILES_SOCKET.to_owned())
+                } else if a.get("browser").is_some_and(|b| !b.is_string() && !b.is_null()) {
+                    // Never the page the person is on in place of one a mod meant to name.
+                    Err(format!("{name}: browser is an id from `herdr-app ls`"))
                 } else if name == "browser.undo_profile" {
                     self.undo_browser_profile(&b)
                 } else if name == "browser.new_profile" {
@@ -2055,7 +2060,7 @@ mod window_tests {
         }
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"), "nothing was copied");
         // FORK(browser-profiles): the menu's commands are the person's, and with no page to move no profile is added.
-        for (name, args) in [("browser.new_profile", json!({ "name": "Work" })), ("browser.switch_profile", json!({ "profile": "person", "beside": true })), ("browser.switch_profile", json!({ "profile": "person", "beside": "true" })), ("browser.undo_profile", json!({}))] {
+        for (name, args) in [("browser.new_profile", json!({ "name": "Work" })), ("browser.switch_profile", json!({ "profile": "person", "beside": true })), ("browser.switch_profile", json!({ "profile": "person", "beside": "true" })), ("browser.undo_profile", json!({})), ("browser.undo_profile", json!({ "browser": { "browser": "b1" } }))] {
             let r = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as(name, args.clone(), false, window, cx)));
             assert_eq!(r["error"].as_str(), Some(super::PROFILES_SOCKET), "{name}: {r}");
             let r = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as(name, args, true, window, cx)));

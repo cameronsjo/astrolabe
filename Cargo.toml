@@ -64,7 +64,7 @@ browser-webkit = [
     "objc2-app-kit/NSBitmapImageRep", "objc2-app-kit/NSGraphicsContext", "objc2-app-kit/NSImage", "objc2-app-kit/NSImageRep",
     # FORK(browser): file upload picker (NSOpenPanel), JS prompt/auth inputs (NSTextField, NSSecureTextField), alert suppression checkbox (NSCell), WebExtension popovers/menus (NSPopover, NSMenuItem), external deep links (NSWorkspace), and native printing (NSPrintInfo, NSPrintOperation).
     "objc2-app-kit/NSCell", "objc2-app-kit/NSMenuItem", "objc2-app-kit/NSOpenPanel", "objc2-app-kit/NSPanel", "objc2-app-kit/NSPopover", "objc2-app-kit/NSPrintInfo", "objc2-app-kit/NSPrintOperation", "objc2-app-kit/NSSavePanel", "objc2-app-kit/NSSecureTextField", "objc2-app-kit/NSTextField", "objc2-app-kit/NSWorkspace",
-    "objc2-foundation/NSArray", "objc2-foundation/NSData", "objc2-foundation/NSDictionary", "objc2-foundation/NSError",
+    "objc2-foundation/NSArray", "objc2-foundation/NSBundle", "objc2-foundation/NSData", "objc2-foundation/NSDictionary", "objc2-foundation/NSError", "objc2-foundation/NSHTTPCookie",
     "objc2-foundation/NSJSONSerialization", "objc2-foundation/NSKeyValueObserving", "objc2-foundation/NSNotification", "objc2-foundation/NSProcessInfo", "objc2-foundation/NSSet", "objc2-foundation/NSURL", "objc2-foundation/NSURLAuthenticationChallenge", "objc2-foundation/NSURLCredential", "objc2-foundation/NSURLProtectionSpace", "objc2-foundation/NSURLRequest", "objc2-foundation/NSURLResponse", "objc2-foundation/NSURLSession",
     "objc2-foundation/NSUUID", "objc2-foundation/NSValue",
 ]
@@ -126,7 +126,7 @@ raw-window-handle = { version = "0.6", optional = true }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = [
     "std", "block2", "objc2-app-kit", "objc2-core-foundation",
     "WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKDownload", "WKDownloadDelegate", "WKFindConfiguration", "WKFindResult",
-    "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKOpenPanelParameters",
+    "WKFrameInfo", "WKHTTPCookieStore", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKOpenPanelParameters",
     "WKPreferences", "WKScriptMessage", "WKScriptMessageHandler", "WKSecurityOrigin", "WKSnapshotConfiguration", "WKUIDelegate",
     "WKUserContentController", "WKUserScript", "WKWebExtension", "WKWebExtensionAction", "WKWebExtensionContext",
     "WKWebExtensionController", "WKWebExtensionControllerConfiguration", "WKWebExtensionControllerDelegate",
