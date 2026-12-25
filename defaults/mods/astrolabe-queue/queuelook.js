@@ -52,11 +52,12 @@ function row(t, task, view, last) {
 // The pane under a theme with the look's colors.
 //   tasks, only, all: the tasks, the state shown alone or null, the agents. width: at zoom 1.
 //   where: the line under the headline. notes: [{ id, text, error }] above the rows. foot: a line under them, or null.
+//   stale: what the last read says when it failed or is slow (actions.js), or null.
 //   offers(task): a ready task's buttons. The rest: what a click does, and the words behind a link.
 export function queueLook(t, held) {
   // The ids' column fits the longest one shown, within reason (13 px mono is about 8 px a letter).
   const view = { ...held, idWidth: Math.min(160, Math.max(72, ...held.tasks.map((task) => task.id.length * 8 + 4))) };
-  const { tasks, only, where, notes, foot, width } = view, wide = width >= TRACK;
+  const { tasks, only, where, notes, stale, foot, width } = view, wide = width >= TRACK;
   const pad = wide ? 32 : 16, shown = ordered(tasks, only);
   const size = wide ? HEADLINE.size : TEXT.display, line = wide ? HEADLINE.line : 40;
   const section = (state) => {
@@ -70,6 +71,7 @@ export function queueLook(t, held) {
         .child(div().truncate().text_color(t.dim).child(where)))
       .child(filter(t, view)))
     .children(notes.map((n) => div().id(n.id).flex_none().px(pad).pt(8).text_color(n.error ? t.blocked : t.dim).child(n.text)))
+    .children(stale ? [div().id("queue-stale").flex_none().px(pad).pt(8).child(stale)] : [])
     .child(v_flex().id("queue-rows").flex_1().min_h(0).overflow_y_scrollbar().px(pad).pb(24)
       .children(shown.length ? STATES.flatMap(section) : [div().py(24).text_color(t.dim).child(only ? `Nothing ${STATE_LABEL[only].toLowerCase()}.` : "No tasks for this project.")])
       .children(foot ? [div().flex_none().py(12).text_size(TEXT.meta).text_color(t.dim).child(foot)] : []));

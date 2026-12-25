@@ -16,6 +16,13 @@ const TASKS = [
 ];
 const AGENTS = [{ tab_name: "A-3 stuck", status: "blocked", app: "claude-code", address: "t3" }, { tab_name: "A-5 done", status: "done", app: "codex", address: "t5" }];
 
+// `answers`: what each program says, by its name; a function is called.
+const answers: Record<string, any> = {};
+const run = (ran: any[]) => {
+  const exec = async (cmd: string, args: string[]) => { ran.push([cmd, ...args]); if (answers[cmd]?.throws) throw new Error(answers[cmd].throws); return { code: 0, stdout: "", stderr: "", ...answers[cmd] }; };
+  return { exec, execStoppable: (cmd: string, args: string[]) => Object.assign(exec(cmd, args), { cancel() {} }) };
+};
+
 async function pane(theme: any) {
   const source = (await inlineForkImports(await readFile(new URL("main.js", dir), "utf8"), dir)).replace(/^import .*;.*$/gm, "").replace(/^import \{[^}]*\} from "[^"]+";/gm, "").replace("export default class", "class");
   const words: string[] = [], ids: string[] = [], clicks = new Map<string, any>(), ran: any[] = [];
@@ -33,8 +40,8 @@ async function pane(theme: any) {
   };
   const cx: any = { notify() {}, spawn: (f: any) => f(cx), timer: { every() {} } };
   const env: Record<string, unknown> = {
-    View: class {}, div: el, svg: el, canvas: el, v_flex: el, h_flex: el, agents: () => AGENTS, appHome: () => "/h", checking: () => true, exec: async () => ({ code: 0, stdout: "", stderr: "" }), focused: () => ({ space: "s1" }),
-    props: () => ({ folder: "/r/app" }), readTextFile: async () => "", run: (c: string, a: any) => ran.push([c, a]), settings: () => ({ zoom: 1, font_family: "Mono" }), shared: () => null, theme: () => theme,
+    View: class {}, div: el, svg: el, canvas: el, v_flex: el, h_flex: el, agents: () => AGENTS, appHome: () => "/h", checking: () => true, ...run(ran), focused: () => ({ space: "s1" }),
+    props: () => ({ folder: "/r/app" }), readTextFile: async () => answers.setup ?? null, run: (c: string, a: any) => { ran.push([c, a]); }, settings: () => ({ zoom: 1, font_family: "Mono" }), shared: () => null, theme: () => theme,
   };
   const Queue = new Function(...Object.keys(env), `${source}; return Queue;`)(...Object.values(env));
   const view = new Queue();
@@ -72,9 +79,10 @@ test("queue look: each state's tasks, and the way on from each", async () => {
 
 test("queue look: status, a failed read and skipped tasks still show", async () => {
   const p = await pane({ ...THEME, ...LOOK });
-  p.view.status = { text: "Started.", level: "info" }; p.view.error = "The tracker command failed: no key"; p.view.dropped = 2;
+  p.view.status = { text: "Started.", level: "info" }; p.view.dropped = 2;
+  p.view.reads.at = Date.now(); p.view.reads.report(Object.assign(new Error(""), { says: "The tracker didn't answer.", details: "no key" }));
   p.view.config.factory = ["f"]; p.draw();
-  for (const w of ["Started.", "The tracker command failed: no key", "2 tasks skipped: no id or a state this pane doesn't show.", "Factory"]) expect(p.words).toContain(w);
+  for (const w of ["Started.", "From a moment ago. Couldn't refresh.", "Try again", "Details", "2 tasks skipped: no id or a state this pane doesn't show.", "Factory"]) expect(p.words).toContain(w);
 });
 
 test("queue look: any other theme, and a pane with no tracker yet, draw as before", async () => {
@@ -82,6 +90,109 @@ test("queue look: any other theme, and a pane with no tracker yet, draw as befor
   p.draw();
   expect([p.words.includes("Work queue"), p.words.includes("Two ready to start")]).toEqual([true, false]);
   const bare = await pane({ ...THEME, ...LOOK });
-  bare.view.tasks = null; bare.view.config = null; bare.draw();
+  bare.view.tasks = null; bare.view.config = null; bare.view.missing = true; bare.draw();
   expect(bare.words).toContain("No tracker on this Mac yet.");
+});
+
+const rest = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+
+test("queue: a task handed off keeps its buttons away until the tracker has caught up, and Try again never starts a second agent", async () => {
+  const p = await pane({ ...THEME, ...LOOK });
+  p.view.width = 1180;
+  answers.setup = JSON.stringify({ tracker: "Tracker", list: ["list-it", "{project}"], start: ["start-it", "{id}"] });
+  answers["list-it"] = { stdout: JSON.stringify(TASKS.map(({ needsSpec: _, ...t }) => t)) };
+  answers["start-it"] = { code: 1, stderr: "no key" };
+  p.view.refresh(p.cx); await rest();
+  expect(p.view.reads.at).not.toBeNull();
+  p.draw();
+  p.clicks.get("queue-row-A-1-claude")({}, p.cx);
+  await rest(); p.draw();
+  expect(p.words).toEqual(expect.arrayContaining(["Started, but the tracker wasn't updated.", "Try again"]));
+  expect(p.ids).not.toContain("queue-row-A-1-claude");
+  answers["start-it"] = {};
+  p.clicks.get("queue-start-A-1-again")({}, p.cx);
+  await rest(); p.draw();
+  const count = (name: string) => p.ran.filter(([c]) => c === name).length;
+  expect([count("tab.new"), count("start-it"), count("list-it")]).toEqual([1, 2, 2]);
+  for (const k of Object.keys(answers)) delete answers[k];
+});
+
+test("queue: a tracker that doesn't answer keeps the old rows, and a setup that can't work has no Try again", async () => {
+  const p = await pane({ ...THEME, ...LOOK });
+  answers.setup = JSON.stringify({ tracker: "Tracker", list: ["list-it"] });
+  answers["list-it"] = { stdout: JSON.stringify([TASKS[2]]) };
+  p.view.refresh(p.cx); await rest();
+  answers["list-it"] = { code: 2, stderr: "\u001b[31mboom" };
+  p.view.refresh(p.cx); await rest(); p.draw();
+  expect([p.view.tasks.length, p.view.reads.error]).toEqual([1, { says: "The tracker didn't answer.", details: "boom" }]);
+  expect(p.words).toContain("From a moment ago. Couldn't refresh.");
+  answers.setup = "{";
+  p.view.refresh(p.cx); await rest(); p.draw();
+  expect(p.words).toContain("The queue isn't set up");
+  expect(p.words).not.toContain("Try again");
+  for (const k of Object.keys(answers)) delete answers[k];
+});
+
+test("queue: one task, one worker, however the reads fall", async () => {
+  const p = await pane({ ...THEME, ...LOOK });
+  p.view.width = 1180;
+  const count = (name: string) => p.ran.filter(([c]) => c === name).length;
+  answers.setup = JSON.stringify({ tracker: "Tracker", list: ["list-it"], start: ["start-it", "{id}"], factory: ["make-it", "{id}"] });
+  answers["list-it"] = { stdout: JSON.stringify(TASKS.map(({ needsSpec: _, ...t }) => t)) };
+  answers["start-it"] = { code: 1, stderr: "no key" };
+  p.view.refresh(p.cx); await rest(); p.draw();
+  const claude = p.clicks.get("queue-row-A-1-claude");
+  claude({}, p.cx); await rest();
+  // The next read still says Ready: the buttons come back beside the failure.
+  p.view.refresh(p.cx); await rest(); p.draw();
+  expect(p.ids).toEqual(expect.arrayContaining(["queue-row-A-1-claude", "queue-start-A-1-again"]));
+  // Try again, and before its answer: no buttons, and a press that was on its way does nothing.
+  answers["start-it"] = {};
+  p.clicks.get("queue-start-A-1-again")({}, p.cx); p.draw();
+  expect(p.ids).not.toContain("queue-row-A-1-claude");
+  claude({}, p.cx); await rest();
+  expect([count("tab.new"), count("start-it")]).toEqual([1, 2]);
+  // Factory says when it took one. One it refused, then handed to an agent, is not offered to it again.
+  p.view.refresh(p.cx); await rest(); p.draw();
+  p.clicks.get("queue-row-A-1-factory")({}, p.cx); await rest(); p.draw();
+  expect(p.words).toContain("Sent A-1 to Factory.");
+  answers["make-it"] = { code: 1 };
+  p.view.refresh(p.cx); await rest(); p.draw();
+  p.clicks.get("queue-row-A-1-factory")({}, p.cx); await rest(); p.draw();
+  expect(p.words).toContain("Factory didn't take it.");
+  p.clicks.get("queue-row-A-1-claude")({}, p.cx); await rest();
+  p.view.refresh(p.cx); await rest(); p.draw();
+  expect(p.words).not.toContain("Factory didn't take it.");
+  // No answer: Factory may have it, so no agent is offered until the tracker is read again.
+  answers["make-it"] = { throws: "make-it took longer than 30s" };
+  const late = p.clicks.get("queue-row-A-1-factory");
+  late({}, p.cx); await rest(); p.draw();
+  expect(p.words).toContain("Couldn't tell if Factory took it. Look there before you send it again.");
+  expect(p.ids).not.toContain("queue-row-A-1-claude");
+  const again = p.clicks.get("queue-factory-A-1-again");
+  p.view.refresh(p.cx); await rest(); p.draw();
+  expect(p.ids).toContain("queue-row-A-1-claude");
+  p.clicks.get("queue-row-A-1-claude")({}, p.cx); again({}, p.cx); await rest(); p.draw();
+  expect(count("make-it")).toBe(3);
+  expect(p.view.sends.of("A-1").state).toBe("ready");
+  answers["make-it"] = { throws: "cannot run make-it: not found" };
+  p.view.refresh(p.cx); await rest(); p.draw();
+  p.clicks.get("queue-row-A-1-factory")({}, p.cx); await rest(); p.draw();
+  expect(p.words).toContain("Factory didn't take it.");
+  for (const k of Object.keys(answers)) delete answers[k];
+});
+
+test("queue: after a setup that couldn't work, the first good setup reads like a first read", async () => {
+  const p = await pane({ ...THEME, ...LOOK });
+  p.view.tasks = null;
+  p.view.refresh(p.cx); await rest(); p.draw();
+  expect(p.words).toContain("No tracker on this Mac yet.");
+  answers.setup = JSON.stringify({ tracker: "Tracker", list: ["list-it"] });
+  answers["list-it"] = { code: 2 };
+  p.view.refresh(p.cx); await rest(); p.draw();
+  expect(p.words).toEqual(expect.arrayContaining(["The tracker didn't answer.", "Try again"]));
+  p.view.reads.retry(p.cx); p.view.reads.now.at -= 1000; p.draw();
+  expect(p.words).toContain("Reading the tracker");
+  await rest();
+  for (const k of Object.keys(answers)) delete answers[k];
 });

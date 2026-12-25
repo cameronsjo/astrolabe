@@ -86,6 +86,8 @@ use webkit as engine;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
 mod reply;
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
+mod offscreen;
+#[cfg(all(target_os = "macos", feature = "browser-pane"))]
 mod view;
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
 pub use native::{Browsers, Event, page};
