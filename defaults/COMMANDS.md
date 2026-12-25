@@ -31,6 +31,10 @@ browser.open url* place pane profile chrome focus - Open a web page (http, https
 browser.new_profile
 browser.switch_profile
 browser.undo_profile
+browser.rename_profile
+browser.sign_out_profile
+browser.delete_profile
+browser.count_profile_data
 browser.open_link url* - Open a web link (http or https) where the…
 browser.navigate browser* url* quiet - Show another page in a browser…
 browser.back browser* - Go back a page in a browser
