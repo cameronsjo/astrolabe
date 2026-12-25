@@ -30,12 +30,9 @@ use serde::{Deserialize, Serialize};
 /// seen. A new value does not restart the count. 400 days is the longest life browsers give any cookie.
 pub const KEEP_SECS: u64 = 400 * 24 * 60 * 60;
 
-/// The most cookies saved per store. Past it, the longest-held are kept: a page
-/// that sets many new ones can't push out a sign-in saved before it.
+/// The most cookies saved per store. Past it, the sites with the most cookies
+/// lose their newest, so one site can't push out another's sign-in.
 pub const MAX_COOKIES: usize = 3000;
-
-/// The most cookies saved per domain, so one site can't fill a store's file.
-pub const MAX_PER_DOMAIN: usize = 180;
 
 /// One session cookie. No `Debug`: its value must never reach a log.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +58,12 @@ impl SavedCookie {
     /// What makes two cookies the same one: a new value replaces the old.
     pub fn slot(&self) -> (&str, &str, &str) {
         (&self.domain, &self.path, &self.name)
+    }
+
+    /// The last two labels of the domain, so a site's subdomains share one
+    /// count. Rough (all of `co.uk` is one), which matters only past `MAX_COOKIES`.
+    fn site(&self) -> &str {
+        self.domain.rmatch_indices('.').nth(1).map_or(self.domain.as_str(), |(dot, _)| &self.domain[dot + 1..])
     }
 }
 
@@ -93,13 +96,22 @@ impl Record {
             .collect();
         // A fixed order, so an unchanged store gives an equal record.
         cookies.sort_by(|a, b| (a.seen, a.slot()).cmp(&(b.seen, b.slot())));
-        let mut per_domain: HashMap<String, usize> = HashMap::new();
-        cookies.retain(|c| {
-            let n = per_domain.entry(c.domain.clone()).or_default();
-            *n += 1;
-            *n <= MAX_PER_DOMAIN
-        });
-        cookies.truncate(MAX_COOKIES);
+        if cookies.len() > MAX_COOKIES {
+            let mut per_site: HashMap<String, usize> = HashMap::new();
+            for c in &cookies {
+                *per_site.entry(c.site().to_owned()).or_default() += 1;
+            }
+            // The most each site may keep for all of them to fit.
+            let fits = |most: &usize| per_site.values().map(|n| n.min(most)).sum::<usize>() <= MAX_COOKIES;
+            let most = (1..=MAX_COOKIES).rev().find(fits).unwrap_or(1);
+            let mut kept: HashMap<String, usize> = HashMap::new();
+            cookies.retain(|c| {
+                let n = kept.entry(c.site().to_owned()).or_default();
+                *n += 1;
+                *n <= most
+            });
+            cookies.truncate(MAX_COOKIES);
+        }
         Record { cookies }
     }
 
@@ -109,6 +121,12 @@ impl Record {
         let filled: std::collections::HashSet<_> = filled.iter().map(SavedCookie::slot).collect();
         self.cookies.iter().filter(|c| fresh(c, now) && !filled.contains(&c.slot())).cloned().collect()
     }
+}
+
+/// Drops the held cookies whose slot a site has filled since, for good: after a
+/// sign-out the old one must not come back. `live` is every cookie of the store.
+pub fn drop_replaced(held: &mut Vec<SavedCookie>, live: &[SavedCookie]) {
+    held.retain(|h| !live.iter().any(|c| c.slot() == h.slot()));
 }
 
 /// A time ahead of the clock (it was set back) counts as just seen.
@@ -181,11 +199,17 @@ mod tests {
     #[test]
     fn a_cookie_webkit_did_not_take_back_stays_saved_until_the_site_sets_it() {
         let record = Record::default().next(vec![cookie("a", "1"), cookie("b", "1")], &[], 100);
-        let held = [cookie("a", "1")];
-        let next = record.next(vec![cookie("b", "1")], &held, 200);
+        let mut held = vec![cookie("a", "1")];
+        let mut save = |record: &Record, live: Vec<SavedCookie>| {
+            drop_replaced(&mut held, &live);
+            record.next(live, &held, 200)
+        };
+        let next = save(&record, vec![cookie("b", "1")]);
         assert!(next == record);
-        let next = record.next(vec![cookie("a", "2")], &held, 200);
+        let next = save(&next, vec![cookie("a", "2")]);
         assert_eq!(next.cookies.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(), ["2"]);
+        // Signed out: the held one does not come back.
+        assert!(save(&next, Vec::new()).cookies.is_empty());
     }
 
     #[test]
@@ -218,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn a_flood_of_new_cookies_keeps_the_longest_held() {
+    fn a_flood_of_cookies_pushes_out_no_other_site() {
         let record = Record::default().next(vec![cookie("sid", "1")], &[], 100);
         // Many sites. The sign-in's value changes too, as some sites do on every visit.
         let mut live: Vec<_> = (0..MAX_COOKIES + 10).map(|i| SavedCookie { domain: format!("n{i}.test"), ..cookie("n", "x") }).collect();
@@ -226,9 +250,14 @@ mod tests {
         let next = record.next(live, &[], 200);
         assert_eq!(next.cookies.len(), MAX_COOKIES);
         assert_eq!((next.cookies[0].name.as_str(), next.cookies[0].value.as_str()), ("sid", "2"));
-        // One site.
-        let live = (0..MAX_COOKIES).map(|i| cookie(&format!("n{i}"), "x")).collect();
-        assert_eq!(Record::default().next(live, &[], 200).cookies.len(), MAX_PER_DOMAIN);
+        // One site under many subdomains, before the sign-in happens.
+        let mut live: Vec<_> = (0..MAX_COOKIES + 10).map(|i| SavedCookie { domain: format!("n{i}.flood.test"), ..cookie("n", "x") }).collect();
+        let full = Record::default().next(live.clone(), &[], 100);
+        assert_eq!(full.cookies.len(), MAX_COOKIES);
+        live.push(cookie("sid", "1"));
+        let next = full.next(live, &[], 200);
+        assert_eq!(next.cookies.len(), MAX_COOKIES);
+        assert!(next.cookies.iter().any(|c| c.name == "sid"));
     }
 
     #[test]

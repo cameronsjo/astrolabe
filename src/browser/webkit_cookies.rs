@@ -7,9 +7,9 @@
 //! 2. An observer on the store's cookies then asks for a save. Saves are at
 //!    most one per `SAVE_EVERY`, and a thread writes the file.
 //!
-//! Nothing is saved before the restore is over. A restore that is too late, or
-//! a file that can't be read, means no saving in this run: the file stays as it
-//! was for the next one.
+//! Nothing is saved before the restore is over. After a restore that is too
+//! late nothing is saved in this run, and while a file can't be read nothing is
+//! saved to it: the file stays as it was.
 //!
 //! Everything but the writer runs on the main thread. WebKit can call back from
 //! inside a call into it, so no `COOKIES` borrow is held across one.
@@ -56,6 +56,8 @@ struct Store {
     /// Saved cookies WebKit did not take back.
     held: Vec<SavedCookie>,
     save_asked: bool,
+    /// A save failed: the next one is written even if nothing changed.
+    failed: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -69,12 +71,11 @@ struct Cookies {
 struct Writer {
     tx: mpsc::Sender<Job>,
     done: mpsc::Receiver<()>,
-    /// A save failed: the next one is written even if nothing changed.
-    failed: Arc<AtomicBool>,
 }
 
 enum Job {
-    Save(PathBuf, Record),
+    /// The flag is set when it fails.
+    Save(PathBuf, Record, Arc<AtomicBool>),
     /// Delete this folder (`browser.keep_sign_ins` is off).
     Forget(PathBuf),
 }
@@ -131,7 +132,7 @@ pub fn when_ready(mtm: MainThreadMarker, store: &WKWebsiteDataStore, load: impl 
     COOKIES.with_borrow_mut(|c| {
         c.stores.insert(
             key.clone(),
-            Store { path, cookies: cookies.clone(), waiting: Some(vec![load]), observer: None, record: record.clone(), held: Vec::new(), save_asked: false },
+            Store { path, cookies: cookies.clone(), waiting: Some(vec![load]), observer: None, record: record.clone(), held: Vec::new(), save_asked: false, failed: Arc::default() },
         )
     });
     let late = key.clone();
@@ -278,8 +279,10 @@ fn ask_save(key: &str) {
         let done = RcBlock::new(move |live: NonNull<NSArray<NSHTTPCookie>>| {
             guard::quiet("cookies read for saving", || {
                 // SAFETY: WebKit hands a valid array for the length of this call.
-                let live = unsafe { live.as_ref() }.iter().filter(|c| c.isSessionOnly() && !partitioned(c)).map(|c| read(&c)).collect();
-                save(&key, live);
+                let live = unsafe { live.as_ref() };
+                let all: Vec<SavedCookie> = live.iter().map(|c| read(&c)).collect();
+                let session = live.iter().filter(|c| c.isSessionOnly() && !partitioned(c)).map(|c| read(&c)).collect();
+                save(&key, &all, session);
             });
         });
         // SAFETY: a main-thread call on a live store; WebKit copies the block.
@@ -287,36 +290,37 @@ fn ask_save(key: &str) {
     });
 }
 
-/// Hands the store's new record to the writer when it changed.
-fn save(key: &str, live: Vec<SavedCookie>) {
+/// Hands the store's new record to the writer when it changed. `all` is every
+/// cookie of the store, `session` the ones to save.
+fn save(key: &str, all: &[SavedCookie], session: Vec<SavedCookie>) {
+    // Turned off while the app runs.
+    if !super::prefs::get().keep_sign_ins {
+        return folder().into_iter().for_each(forget_all);
+    }
     COOKIES.with_borrow_mut(|c| {
         if c.down {
             return;
         }
         let Some(s) = c.stores.get_mut(key) else { return };
-        let writer = c.writer.get_or_insert_with(Writer::start);
-        // Turned off while the app runs. Turned on again, all of it is saved anew.
-        if !super::prefs::get().keep_sign_ins {
-            s.held.clear();
-            if std::mem::take(&mut s.record) != Record::default()
-                && let Some(folder) = s.path.parent()
-            {
-                let _ = writer.tx.send(Job::Forget(folder.to_owned()));
-            }
-            return;
-        }
-        let next = s.record.next(live, &s.held, now());
-        if next == s.record && !writer.failed.swap(false, Ordering::Relaxed) {
+        session_cookies::drop_replaced(&mut s.held, all);
+        let next = s.record.next(session, &s.held, now());
+        if next == s.record && !s.failed.swap(false, Ordering::Relaxed) {
             return;
         }
         s.record = next.clone();
-        let _ = writer.tx.send(Job::Save(s.path.clone(), next));
+        let writer = c.writer.get_or_insert_with(Writer::start);
+        let _ = writer.tx.send(Job::Save(s.path.clone(), next, s.failed.clone()));
     });
 }
 
-/// Deletes every saved file, after any save already on its way.
+/// Deletes every saved file, after any save already on its way. Turned on again,
+/// each store is saved anew.
 fn forget_all(folder: PathBuf) {
     COOKIES.with_borrow_mut(|c| {
+        for s in c.stores.values_mut() {
+            s.held.clear();
+            s.record = Record::default();
+        }
         if !c.down && folder.exists() {
             let _ = c.writer.get_or_insert_with(Writer::start).tx.send(Job::Forget(folder));
         }
@@ -328,22 +332,25 @@ impl Writer {
     fn start() -> Self {
         let (tx, rx) = mpsc::channel::<Job>();
         let (ended, done) = mpsc::channel();
-        let failed = Arc::new(AtomicBool::new(false));
-        let failure = failed.clone();
         std::thread::spawn(move || {
             for job in rx {
-                let result = match job {
-                    Job::Save(path, record) => super::persist::write_private_json(&path, &record).map_err(|e| ("save", e)),
-                    Job::Forget(folder) => session_cookies::forget_all(&folder).map_err(|e| ("delete saved", e)),
-                };
-                if let Err((what, e)) = result {
-                    failure.store(true, Ordering::Relaxed);
-                    tracing::warn!("browser: could not {what} sign-ins: {e}");
+                match job {
+                    Job::Save(path, record, failed) => {
+                        if let Err(e) = super::persist::write_private_json(&path, &record) {
+                            failed.store(true, Ordering::Relaxed);
+                            tracing::warn!("browser: could not save sign-ins: {e}");
+                        }
+                    }
+                    Job::Forget(folder) => {
+                        if let Err(e) = session_cookies::forget_all(&folder) {
+                            tracing::warn!("browser: could not delete saved sign-ins: {e}");
+                        }
+                    }
                 }
             }
             let _ = ended.send(());
         });
-        Writer { tx, done, failed }
+        Writer { tx, done }
     }
 }
 
@@ -359,7 +366,7 @@ pub fn shutdown() {
             unsafe { s.cookies.removeObserver(ProtocolObject::from_ref(&**observer)) };
         }
     }
-    if let Some(Writer { tx, done, .. }) = writer {
+    if let Some(Writer { tx, done }) = writer {
         drop(tx);
         if done.recv_timeout(QUIT_LIMIT).is_err() {
             tracing::warn!("browser: quitting before the last sign-in save finished");

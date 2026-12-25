@@ -613,16 +613,23 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
             tracing::warn!("browser: {} failed to load local PDF: {e}", super::log_safe(id));
         }
     } else if let Some(r) = request(&url) {
-        // The store's saved sign-ins come back first (webkit_cookies.rs).
-        let id = id.to_owned();
-        super::webkit_cookies::when_ready(mtm, &store, move || {
-            // Closed, reopened or sent somewhere else while it waited: nothing to load.
-            // SAFETY: main-thread calls on a live view.
-            if let Some(web) = current(&id, generation).filter(|web| unsafe { web.URL().is_none() }) {
-                unsafe { web.loadRequest(&r) };
-            }
-        });
+        load(id, generation, &web, r);
     }
+}
+
+/// Loads `r` in the page once its store's saved sign-ins are back
+/// (webkit_cookies.rs). Loads that wait run in the order they were asked for.
+fn load(id: &str, generation: u64, web: &WKWebView, r: Retained<NSURLRequest>) {
+    let id = id.to_owned();
+    // SAFETY: a main-thread read of a live view.
+    let store = unsafe { web.configuration().websiteDataStore() };
+    super::webkit_cookies::when_ready(web.mtm(), &store, move || {
+        // None: closed or reopened while it waited.
+        if let Some(web) = current(&id, generation) {
+            // SAFETY: a main-thread call on a live view.
+            unsafe { web.loadRequest(&r) };
+        }
+    });
 }
 
 /// An agent drives its page while the person works elsewhere, so the page
@@ -698,8 +705,8 @@ pub fn close(id: &str) {
 }
 
 pub fn navigate(id: &str, url: &str) -> Result<(), String> {
-    let (web, agent_profile) = STATE
-        .with_borrow(|s| s.pages.get(id).map(|p| (p.web.clone(), p.agent_profile)))
+    let (web, agent_profile, generation) = STATE
+        .with_borrow(|s| s.pages.get(id).map(|p| (p.web.clone(), p.agent_profile, p.generation)))
         .ok_or_else(|| format!("browser {id} is still opening"))?;
     if agent::allowed_url(url) {
         STATE.with_borrow_mut(|s| {
@@ -708,8 +715,7 @@ pub fn navigate(id: &str, url: &str) -> Result<(), String> {
             }
         });
         let r = request(url).ok_or("not a url WebKit can load")?;
-        // SAFETY: a main-thread call on a live view.
-        unsafe { web.loadRequest(&r) };
+        load(id, generation, &web, r);
         return Ok(());
     }
     // FORK(browser): person-profile panes may navigate to one verified single-file local PDF.
@@ -1141,8 +1147,7 @@ fn run(id: &str, generation: u64, web: &WKWebView, pid: i64, step: Step, params:
                     p.waiting.push(pid);
                 }
             });
-            // SAFETY: a main-thread call on a live view.
-            unsafe { web.loadRequest(&r) };
+            load(id, generation, &web, r);
             let owned = id.to_owned();
             after(NAVIGATE_WAIT, move || answer_navigations(&owned, generation, Some(pid), None));
         }
