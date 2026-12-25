@@ -1321,6 +1321,7 @@ Added 2026-12-25. One shared file, `defaults/mods/astrolabe-guide/actions.js`, r
 - `scripts/fork/astrolabe-actions-used.test.ts` fails an `astrolabe-*` mod that runs a command outside it. The commands from before are counted per file, and the counts only go down.
 - Mod `astrolabe-guide` (palette: Interaction guide) draws every state from that file. `scripts/fork/ui-smoke` shoots it in dark and light.
 - A command on another machine can't be ended from here, so there is no Stop while one runs.
+- The Doc pane (`defaults/mods/astrolabe-doc/`) uses it for Claude's picks (one per doc), Extract text here, Send and Approve plan. A message on its way can't be called back, so Send has no Stop; one that didn't arrive leaves the words in the box and offers Try again. When the agent can't take a message, the box says why. A doc or a book's chapter that didn't open has Try again.
 
 ## The Studio pane (`FORK(astrolabe-studio)`)
 
