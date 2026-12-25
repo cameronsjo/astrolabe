@@ -39,6 +39,10 @@ export function failure(says, details = "") {
   return Object.assign(new Error(says), { says, details: String(details) });
 }
 
+// A command's output without what a person can't see: colour codes, control characters, and marks that
+// turn the reading direction. It is drawn and can be copied into a terminal.
+const inked = (text) => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+
 // 42_000 → "0:42".
 export function elapsed(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -51,13 +55,25 @@ export function span(ms) {
   return `${n} ${unit}${n === 1 ? "" : "s"}`;
 }
 
+// Redraws while something runs: when its spinner is due, then every second once its time shows.
+export function pulse(cx, going) {
+  const tick = (cx) => {
+    if (!going()) return;
+    cx.notify();
+    cx.timer.after(1000, tick);
+  };
+  cx.timer?.after?.(CLOCK.spin, (cx) => { if (going()) cx.notify(); });
+  cx.timer?.after?.(CLOCK.time, tick);
+}
+
 const WORDS = ["id", "label", "doing", "stopped"];
 
 // One button's work. A missing word throws here, in the pane's init, so a pane can't ship without it.
 //   id: its element id. label: the verb. doing: the "-ing" word, no dots. done: the past word, shown
 //   for a moment; leave it out when the pane itself shows the result. limit: ms before it is stopped.
 //   stopped: what a stop leaves behind ("Nothing was saved."). failed: the sentence for an error that
-//   brings none of its own.
+//   brings none of its own. again(cx): what Try again does, when it must start afresh (a message read
+//   from its box) and not run again with the same `args`.
 export function action(spec) {
   const missing = WORDS.filter((w) => typeof spec[w] !== "string" || !spec[w]);
   if (!(spec.limit > 0 && spec.limit <= EXEC_MAX)) missing.push("limit (at most 10 minutes)");
@@ -75,12 +91,13 @@ export function load(spec) {
 }
 
 // The same action for many things (one per session, per task), each with its own lock.
+//   alone: only one is on screen at a time, so they share the id.
 export function actions(spec) {
   action(spec);
   const by = new Map();
   return {
     of(key) {
-      if (!by.has(key)) by.set(key, action({ ...spec, id: `${spec.id}-${key}` }));
+      if (!by.has(key)) by.set(key, action({ ...spec, id: spec.alone ? spec.id : `${spec.id}-${key}` }));
       return by.get(key);
     },
   };
@@ -111,15 +128,8 @@ class Action {
     this.state = "working";
     this.error = null;
     this.open = false;
-    const redraw = (cx) => { if (this.now === now) cx.notify(); };
-    cx.timer?.after(CLOCK.spin, redraw);
-    cx.timer?.after(this.spec.limit, (cx) => this.end(cx, now, "late"));
-    const tick = (cx) => {
-      if (this.now !== now || !this.busy()) return;
-      cx.notify();
-      cx.timer.after(1000, tick);
-    };
-    cx.timer?.after(CLOCK.time, tick);
+    cx.timer?.after?.(this.spec.limit, (cx) => this.end(cx, now, "late"));
+    pulse(cx, () => this.now === now && this.busy());
     cx.notify();
     cx.spawn(async (cx) => {
       try {
@@ -202,8 +212,20 @@ class Action {
     now.away = now.remote > 0;
     this.state = "stopping";
     for (const work of now.commands) work.cancel();
-    cx.timer?.after(CLOCK.ending, (cx) => this.settle(cx, now));
+    cx.timer?.after?.(CLOCK.ending, (cx) => this.settle(cx, now));
     cx.notify();
+  }
+
+  // Forgets a run nobody waits for any more: the pane moved on to something else. A save goes on.
+  drop() {
+    if (this.state === "saving") return;
+    if (this.busy()) {
+      this.now.over = "dropped";
+      for (const work of this.now.commands) work.cancel();
+    }
+    this.now = null;
+    this.state = "ready";
+    this.error = null;
   }
 
   settle(cx, now) {
@@ -218,7 +240,7 @@ class Action {
     this.value = value;
     this.at = Date.now();
     this.state = this.spec.done ? "done" : "ready";
-    if (this.spec.done) cx.timer?.after(CLOCK.done, (cx) => { if (this.now === now && this.state === "done") { this.state = "ready"; cx.notify(); } });
+    if (this.spec.done) cx.timer?.after?.(CLOCK.done, (cx) => { if (this.now === now && this.state === "done") { this.state = "ready"; cx.notify(); } });
     cx.notify();
   }
 
@@ -230,7 +252,7 @@ class Action {
     const details = e === ENDED ? "" : e?.says ? e.details : String(e?.message ?? e);
     this.state = "failed";
     // Cut by whole characters, or half an emoji could make the pane throw.
-    this.error = { says, details: Array.from(details).slice(0, DETAILS_MAX).join("") };
+    this.error = { says, details: Array.from(inked(details)).slice(0, DETAILS_MAX).join("") };
     cx.notify();
   }
 
@@ -249,23 +271,31 @@ class Action {
     return ms >= CLOCK.time ? elapsed(ms) : null;
   }
 
+  retry(cx) {
+    if (this.spec.again) this.spec.again(cx);
+    else this.start(cx, ...this.now.args);
+  }
+
   // The button, with Stop beside it while it runs. It keeps its height, so nothing jumps.
   //   primary: the pane's one filled button. args: what start() hands to run(). label: a label other
-  //   than the action's own. why: the reason it can't be pressed, written beside it.
-  button(t, { primary = false, args = [], label = this.spec.label, why = null } = {}) {
+  //   than the action's own. why: the reason it can't be pressed, written beside it. off: it can't be
+  //   pressed, and the pane says why itself. small: for a row of small controls. press(cx): what a
+  //   press does, when the pane has something to check before start().
+  button(t, { primary = false, args = [], label = this.spec.label, why = null, off = false, small = false, press = (cx) => this.start(cx, ...args) } = {}) {
     const { id } = this.spec;
+    const size = (el) => (small ? el.h(24).px(8) : el);
     const row = div().flex().flex_none().items_center().gap(8);
     if (this.spinning()) {
-      return row.child(working(t, `${id}-busy`, this.word(), this.time()))
-        .when(this.canStop(), (el) => el.child(this.stopButton(t)));
+      return row.child(size(working(t, `${id}-busy`, this.word(), this.time())).px(0))
+        .when(this.canStop(), (el) => el.child(size(this.stopButton(t))));
     }
-    if (this.state === "done") return row.child(pill(id).text_color(t.done).child(`✓ ${this.spec.done}`));
-    const face = pill(id).font_medium().text_color(primary ? t.accent_foreground ?? t.background : t.foreground).bg(primary ? t.accent : t.raised).child(label);
-    if (why) return row.child(face.opacity(STATE.disabled)).child(note(t, why));
+    if (this.state === "done") return row.child(size(pill(id)).text_color(t.done).child(`✓ ${this.spec.done}`));
+    const face = size(pill(id)).font_medium().text_color(primary ? t.solid_foreground : t.foreground).bg(primary ? t.solid : t.raised).child(label);
+    if (why || off) return row.child(face.opacity(STATE.disabled)).when(Boolean(why), (el) => el.child(note(t, why)));
     // Pressed: held down until the spinner, so a second press can't start two.
     if (this.busy()) return row.child(primary ? face.opacity(STATE.press) : face.bg(PRESS));
     const live = primary ? face.hover(dim).active(dimMore) : face.hover(lift(t)).active(sink);
-    return row.child(live.cursor_pointer().on_click((_e, cx) => this.start(cx, ...args)));
+    return row.child(live.cursor_pointer().on_click((_e, cx) => press(cx)));
   }
 
   stopButton(t) {
@@ -290,7 +320,7 @@ class Action {
     const { id } = this.spec;
     const again = why
       ? [pill(`${id}-again`).bg(t.raised).text_color(t.foreground).opacity(STATE.disabled).child("Try again"), note(t, why)]
-      : [plain(t, `${id}-again`, "Try again", (_e, cx) => this.start(cx, ...this.now.args))];
+      : [plain(t, `${id}-again`, "Try again", (_e, cx) => this.retry(cx))];
     if (!this.error?.details) return again;
     return [...again,
       plain(t, `${id}-details`, this.open ? "Hide details" : "Details", (_e, cx) => { this.open = !this.open; cx.notify(); }, true),
@@ -306,7 +336,7 @@ class Action {
   copy(cx) {
     cx.write_to_clipboard(this.error.details);
     this.copied = true;
-    cx.timer?.after(CLOCK.done, (cx) => { this.copied = false; cx.notify(); });
+    cx.timer?.after?.(CLOCK.done, (cx) => { this.copied = false; cx.notify(); });
     cx.notify();
   }
 
@@ -322,13 +352,12 @@ class Action {
   // For load(): what fills the pane while there is no answer yet, or null once there is one.
   pane(t) {
     if (this.at !== null) return null;
-    const fill = div().id(`${this.spec.id}-pane`).flex().flex_col().flex_1().min_h(0).items_center().justify_center().gap(8).p(24);
-    const time = this.time();
-    if (this.spinning()) {
-      const doing = this.state === "stopping" ? "Stopping" : time ? `Still ${this.spec.doing[0].toLowerCase()}${this.spec.doing.slice(1)}` : this.spec.doing;
-      return fill.child(working(t, `${this.spec.id}-busy`, doing, time)).when(Boolean(time) && this.canStop(), (el) => el.child(this.stopButton(t)));
+    if (this.busy()) {
+      return waiting(t, this.spec.id, this.state === "stopping" ? null : this.spec.doing, this.now.at)
+        .when(Boolean(this.time()) && this.canStop(), (el) => el.child(this.stopButton(t)));
     }
-    if (this.state === "stopped") return fill.child(this.line(t)).child(plain(t, `${this.spec.id}-again`, "Try again", (_e, cx) => this.start(cx, ...this.now.args)));
+    const fill = middle(this.spec.id);
+    if (this.state === "stopped") return fill.child(this.line(t)).child(plain(t, `${this.spec.id}-again`, "Try again", (_e, cx) => this.retry(cx)));
     return this.state === "failed" ? fill.child(this.line(t)) : fill;
   }
 
@@ -352,6 +381,16 @@ class Action {
   }
 }
 
+// The middle of a pane that waits for something: nothing at first, then what it does, then for how long.
+//   doing: "Reading the file", or null while it stops. at: when it began.
+export function waiting(t, id, doing, at) {
+  const ms = Date.now() - at;
+  if (doing && ms < CLOCK.spin) return middle(id);
+  const time = doing && ms >= CLOCK.time ? elapsed(ms) : null;
+  return middle(id).child(working(t, `${id}-busy`, !doing ? "Stopping" : time ? `Still ${doing[0].toLowerCase()}${doing.slice(1)}` : doing, time));
+}
+
+const middle = (id) => div().id(`${id}-pane`).flex().flex_col().flex_1().min_h(0).items_center().justify_center().gap(8).p(24);
 const pill = (id) => div().id(id).flex_none().h(28).px(12).gap(8).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta);
 const note = (t, words) => div().min_w(0).text_size(TEXT.meta).text_color(t.dim).child(words);
 const working = (t, id, word, time) => pill(id).px(0).text_color(t.muted ?? t.dim)

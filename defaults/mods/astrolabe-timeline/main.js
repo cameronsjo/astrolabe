@@ -72,9 +72,11 @@ export default class Timeline extends View {
     if (!card) throw failure("The recap command printed nothing to show.", out.stderr.trim());
     go.commit();
     const files = recapFiles(appHome(), session);
-    await save(files.full, withoutImages(answer));
     const record = { at, ...card };
-    await save(files.record, `${JSON.stringify(record, null, 2)}\n`);
+    try {
+      await save(files.full, withoutImages(answer));
+      await save(files.record, `${JSON.stringify(record, null, 2)}\n`);
+    } catch (e) { throw failure("The recap ran, but couldn't be saved.", String(e?.message ?? e)); }
     if (this.session === session) { this.record = record; this.loads++; }
   }
 

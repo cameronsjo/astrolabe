@@ -25,6 +25,7 @@ import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js"
 import { Marks, OtherTabs } from "./marks.js";
 import { HEADLINE, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
 import { Review } from "./review.js";
+import { action, actions, failure, plain, pulse, waiting } from "./actions.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
 const LIMIT = 400000;
@@ -66,9 +67,9 @@ export default class Doc extends View {
     this.untrusted = p.untrusted === true;
     this.mode = "Read";
     this.text = null; this.error = null; this.reads = 0;
-    this.selection = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.sending = false;
+    this.selection = null; this.status = null; this.readStatus = null; this.coveredStatus = null;
     this.epubCache = createChapterCache(); this.epubMeta = null; this.epubChapter = null; this.epubIndex = 0; this.epubLoading = false; this.epubReq = 0;
-    this.pdfMode = false; this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfExtracting = false; this.pdfNote = null;
+    this.pdfMode = false; this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfNote = null;
     this.root = null; this.vault = null; this.linksIn = []; this.recent = null;
     this.editor = null; this.saved = null; this.dirty = false; this.previewGen = 0; this.watching = false;
     // The docs open in this pane, one tab each; `active` is the shown one (-1: none).
@@ -95,6 +96,14 @@ export default class Doc extends View {
     // starts at Full; the level holds for every doc this pane shows.
     this.level = 1; this.opened = new Set(); this.folded = null; this.levelOpen = false;
     this.claude = false; this.choosing = new Map(); // a fold keeps Claude's picks; the docs Claude is reading, and whether to show its picks when it is done
+    this.reading = null; // when the shown doc began to load
+    // What the pane runs for the person (actions.js). Claude's picks are one per doc.
+    this.picksFor = actions({ id: "doc-picks", label: "Claude's picks", doing: "Claude is reading", limit: PICKS_TIMEOUT, stopped: "Nothing was picked.", failed: "Claude didn't pick.", run: (go, key) => this.askPicks(go, key) });
+    this.pdfText = action({ id: "doc-pdf-extract", label: "Extract text here", doing: "Extracting", limit: 60000, stopped: "Nothing was extracted.", run: (go, options) => this.readPdfText(go, options) });
+    const sent = { alone: true, doing: "Sending", done: "Sent", limit: 60000, stopped: "Nothing was sent.", failed: "Not sent.", run: (go, ...message) => this.deliverNow(go, ...message) };
+    // One per doc, so what failed for one doc is never tried again on another.
+    this.sendsFor = actions({ ...sent, id: "doc-send", label: "Send", again: (cx) => this.send(cx) });
+    this.approvesFor = actions({ ...sent, id: "doc-approve", label: "Approve plan", again: (cx) => this.approve(cx) });
     this.using = null; // the picks in the text drawn now
     this.pinched = 0; // how far the fingers have moved since the last level a pinch changed
     this.handle = cx.focus_handle?.() ?? null; // Read's own: a level's click leaves the keys on the text
@@ -159,11 +168,11 @@ export default class Doc extends View {
     this.opened = new Set(); this.folded = null;
     this.file = file; this.text = null; this.error = null; this.selection = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.mode = "Read";
     this.epubMeta = null; this.epubChapter = null; this.epubIndex = 0; this.epubLoading = false; this.epubReq = (this.epubReq ?? 0) + 1;
-    this.pdfMode = isPdf(file); this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfExtracting = false; this.pdfNote = null;
+    this.pdfMode = isPdf(file); this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfNote = null; this.pdfText.drop();
     this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];
     this.watch?.cancel?.(); this.watch = null; this.watching = false;
     this.marks = checking() || isEpub(file) || isPdf(file) || this.review?.holds(file) ? null : this.newMarks(file);
-    this.load(cx);
+    this.reload(cx);
     if (checking()) return;
     if (this.review?.holds(file)) { this.root = null; this.vault = null; cx.notify(); return; } // a session's copy: in no vault, nothing links to it, and its text holds still
     this.locate(cx);
@@ -271,6 +280,11 @@ export default class Doc extends View {
       return;
     }
     this.epubLoading = true;
+    const failed = (cx, text) => {
+      this.epubLoading = false;
+      if (this.text === null) this.error = text; else this.status = { level: "error", text, again: (cx) => this.loadEpubChapter(index, cx, anchor) };
+      cx.notify();
+    };
     cx.notify();
     cx.spawn(async (cx) => {
       let r;
@@ -278,30 +292,18 @@ export default class Doc extends View {
         r = await exec("python3", ["-I", "-c", EPUB_PY, file, "chapter", String(index)], { on: this.on, timeout: 15000 });
       } catch (e) {
         if (file !== this.file || req !== this.epubReq) return;
-        this.epubLoading = false;
-        const msg = `Cannot extract chapter: ${clean(String(e))}`;
-        if (this.text === null) this.error = msg; else this.status = { level: "error", text: msg };
-        cx.notify(); return;
+        failed(cx, `Cannot extract chapter: ${clean(String(e))}`); return;
       }
       if (file !== this.file || req !== this.epubReq) return;
       if (r.code !== 0) {
-        this.epubLoading = false;
-        const msg = clean((r.stderr || r.stdout || "").trim()) || `Cannot extract chapter (exit ${r.code})`;
-        if (this.text === null) this.error = msg; else this.status = { level: "error", text: msg };
-        cx.notify(); return;
+        failed(cx, clean((r.stderr || r.stdout || "").trim()) || `Cannot extract chapter (exit ${r.code})`); return;
       }
       let parsed;
       try { parsed = JSON.parse(r.stdout); } catch {
-        this.epubLoading = false;
-        const msg = "EPUB extractor returned invalid chapter data.";
-        if (this.text === null) this.error = msg; else this.status = { level: "error", text: msg };
-        cx.notify(); return;
+        failed(cx, "EPUB extractor returned invalid chapter data."); return;
       }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        this.epubLoading = false;
-        const msg = "EPUB extractor returned invalid chapter data.";
-        if (this.text === null) this.error = msg; else this.status = { level: "error", text: msg };
-        cx.notify(); return;
+        failed(cx, "EPUB extractor returned invalid chapter data."); return;
       }
       const chapter = {
         index: Number.isInteger(parsed.index) && parsed.index >= 0 ? parsed.index : index,
@@ -414,7 +416,7 @@ export default class Doc extends View {
       if (read !== this.reads || file !== this.file) return;
       if (res.ok && res.confirmed) {
         this.reads += 1;
-        this.pdfExtracting = false;
+        this.pdfText.drop();
         this.pdfOpened = true;
         this.pdfDispatched = true;
         this.pdfNote = null;
@@ -435,71 +437,79 @@ export default class Doc extends View {
   }
 
   extractPdfText(cx, { preserveNote = false } = {}) {
-    const file = this.file, read = this.reads;
-    if (this.pdfExtracting) return;
-    const target = this.pdfRealPath ?? file;
+    if (this.pdfText.busy()) return;
     const priorNote = preserveNote ? this.pdfNote : null;
-    const unconfirmedDispatch = this.pdfDispatched && !this.pdfOpened;
-    this.pdfExtracting = true;
     if (!preserveNote) this.pdfNote = null;
-    cx.notify();
-    cx.spawn(async (cx) => {
-      const joinNote = (msg) => {
-        if (this.pdfDispatched && !this.pdfOpened) return `Sent to the Browser pane (unconfirmed). ${msg}`;
-        return priorNote ? `${priorNote} ${msg}` : msg;
-      };
-      let r;
-      try {
-        r = await exec("pdftotext", ["-layout", "-nopgbrk", "--", target, "-"], { on: this.on, timeout: 15000 });
-      } catch (e) {
-        if (read !== this.reads || file !== this.file) return;
-        this.pdfExtracting = false;
-        this.pdfNote = joinNote(this.on
-          ? `Cannot run pdftotext on ${this.on}: ${clean(String(e))}`
-          : `pdftotext is not available (${clean(String(e))}). Install poppler to extract text here.`);
-        cx.notify(); return;
-      }
+    this.pdfText.start(cx, { priorNote });
+  }
+
+  // What stopped it reads as a note over the button, which is the way to try again.
+  async readPdfText(go, { priorNote }) {
+    const file = this.file, read = this.reads;
+    const target = this.pdfRealPath ?? file;
+    const unconfirmedDispatch = this.pdfDispatched && !this.pdfOpened;
+    const joinNote = (msg) => {
+      if (this.pdfDispatched && !this.pdfOpened) return `Sent to the Browser pane (unconfirmed). ${msg}`;
+      return priorNote ? `${priorNote} ${msg}` : msg;
+    };
+    let r;
+    try {
+      r = await go.exec("pdftotext", ["-layout", "-nopgbrk", "--", target, "-"], { on: this.on });
+    } catch (e) {
+      go.check();
       if (read !== this.reads || file !== this.file) return;
-      this.pdfExtracting = false;
-      if (r.code !== 0) {
-        const why = clean((r.stderr || r.stdout || "").trim());
-        this.pdfNote = joinNote(/not found|enoent/i.test(why)
-          ? "pdftotext is not installed on this machine. Install poppler to extract text here."
-          : `Could not extract PDF text: ${why || `exit ${r.code}`}`);
-        cx.notify(); return;
-      }
-      if (r.stdout.includes("\0")) {
-        this.pdfNote = joinNote("Extracted output contained binary data and was rejected.");
-        cx.notify(); return;
-      }
-      const sanitized = clean(r.stdout.replace(/\r\n?/g, "\n"));
-      const trimmed = sanitized.trim();
-      if (!trimmed) {
-        this.pdfNote = joinNote("No extractable text found in this PDF (it may contain scanned images).");
-        cx.notify(); return;
-      }
-      const next = sanitized.length > LIMIT ? sanitized.slice(0, LIMIT) + "\n\n… (file truncated)" : sanitized;
-      this.truncated = sanitized.length > LIMIT;
-      this.adopt(next, cx);
-      if (this.pdfDispatched && !this.pdfOpened) {
-        this.pdfNote = null;
-        this.status = {
-          level: "info",
-          text: "Open request sent to the Browser pane (unconfirmed); showing extracted PDF text (read-only).",
-        };
-      } else if (priorNote && !unconfirmedDispatch) {
-        this.status = {
-          level: "error",
-          text: `${priorNote} Showing extracted PDF text (read-only).`,
-        };
-      } else {
-        this.status = {
-          level: "info",
-          text: "Showing extracted PDF text (read-only).",
-        };
-      }
-      cx.notify();
-    });
+      this.pdfNote = joinNote(this.on
+        ? `Cannot run pdftotext on ${this.on}: ${clean(String(e))}`
+        : `pdftotext is not available (${clean(String(e))}). Install poppler to extract text here.`);
+      return;
+    }
+    if (read !== this.reads || file !== this.file) return;
+    if (r.code !== 0) {
+      const why = clean((r.stderr || r.stdout || "").trim());
+      this.pdfNote = joinNote(/not found|enoent/i.test(why)
+        ? "pdftotext is not installed on this machine. Install poppler to extract text here."
+        : `Could not extract PDF text: ${why || `exit ${r.code}`}`);
+      return;
+    }
+    if (r.stdout.includes("\0")) {
+      this.pdfNote = joinNote("Extracted output contained binary data and was rejected.");
+      return;
+    }
+    const sanitized = clean(r.stdout.replace(/\r\n?/g, "\n"));
+    const trimmed = sanitized.trim();
+    if (!trimmed) {
+      this.pdfNote = joinNote("No extractable text found in this PDF (it may contain scanned images).");
+      return;
+    }
+    const next = sanitized.length > LIMIT ? sanitized.slice(0, LIMIT) + "\n\n… (file truncated)" : sanitized;
+    this.truncated = sanitized.length > LIMIT;
+    this.adopt(next, go.cx);
+    if (this.pdfDispatched && !this.pdfOpened) {
+      this.pdfNote = null;
+      this.status = {
+        level: "info",
+        text: "Open request sent to the Browser pane (unconfirmed); showing extracted PDF text (read-only).",
+      };
+    } else if (priorNote && !unconfirmedDispatch) {
+      this.status = {
+        level: "error",
+        text: `${priorNote} Showing extracted PDF text (read-only).`,
+      };
+    } else {
+      this.status = {
+        level: "info",
+        text: "Showing extracted PDF text (read-only).",
+      };
+    }
+  }
+
+  // Reads the shown file from the start: on opening it, and on Try again.
+  reload(cx) {
+    this.error = null; this.reading = Date.now();
+    const at = this.reading;
+    pulse(cx, () => this.reading === at && this.text === null && this.error === null && !this.pdfMode);
+    this.load(cx);
+    cx.notify();
   }
 
   load(cx) {
@@ -637,32 +647,36 @@ export default class Doc extends View {
     const show = (cx) => { this.preview(this.previewed, cx); cx.notify(); };
     if (this.choosing.has(key)) this.choosing.set(key, claude); // the last press wins when the answer lands
     if (!claude || (picked.has(key) && !again)) {
+      if (!this.picksFor.of(key).busy()) this.picksFor.of(key).drop();
       this.claude = claude;
       if (this.picks() !== this.using) show(cx);
       return;
     }
-    if (this.choosing.has(key)) return;
-    const input = picksInput(doc);
-    if (!input) { this.status = { level: "info", text: "This doc is too long for Claude's picks, or has nothing to choose from." }; cx.notify(); return; }
-    this.choosing.set(key, true); this.status = null; cx.notify();
-    cx.spawn(async (cx) => {
-      let failed = null;
-      try {
-        const r = await exec(PICKS_ARGV[0], PICKS_ARGV.slice(1), { cwd: home(), stdin: input, timeout: PICKS_TIMEOUT });
-        const picks = r.code === 0 ? parsePicks(r.stdout, doc) : null;
-        if (picks?.size) {
-          picked.delete(key); picked.set(key, picks);
-          if (picked.size > PICKED_DOCS) picked.delete(picked.keys().next().value);
-        } else failed = picks ? "its answer named no sentences" : clean(r.stderr || r.stdout || `exit ${r.code}`).slice(0, 160);
-      } catch (e) { failed = clean(String(e?.message ?? e)).slice(0, 160); }
-      const wanted = this.choosing.get(key);
+    if (this.picksFor.of(key).busy()) return;
+    if (!picksInput(doc)) { this.status = { level: "info", text: "This doc is too long for Claude's picks, or has nothing to choose from." }; cx.notify(); return; }
+    this.status = null;
+    this.picksFor.of(key).start(cx, key);
+  }
+
+  // Asks Claude about the doc as it is now, and shows its picks unless First ones was pressed since.
+  async askPicks(go, key) {
+    const doc = this.whole, input = this.docKey() === key ? picksInput(doc) : null;
+    if (!input) throw failure("This doc is too long for Claude's picks, or has nothing to choose from.");
+    this.choosing.set(key, true);
+    let wanted;
+    try {
+      const r = await go.must(PICKS_ARGV[0], PICKS_ARGV.slice(1), { cwd: home(), stdin: input }, "Claude didn't pick.");
+      const picks = parsePicks(r.stdout, doc);
+      if (!picks?.size) throw failure("Claude's answer named no sentences.", clean(r.stdout));
+      picked.delete(key); picked.set(key, picks);
+      if (picked.size > PICKED_DOCS) picked.delete(picked.keys().next().value);
+    } finally {
+      wanted = this.choosing.get(key);
       this.choosing.delete(key);
-      if (this.docKey() === key) {
-        if (failed) this.status = { level: "error", text: `Claude didn't pick: ${failed}` };
-        else if (wanted) { this.claude = true; if (this.previewed != null) show(cx); }
-      }
-      cx.notify();
-    });
+    }
+    if (this.docKey() !== key || !wanted) return;
+    this.claude = true;
+    if (this.previewed != null) this.preview(this.previewed, go.cx);
   }
 
   // Zooms Read to `level`, keeping the paragraph at the top of the view in place.
@@ -976,28 +990,45 @@ export default class Doc extends View {
 
   // Sends one message to the doc's agent, only while it waits for a message (doc.js sendRefusal).
   // The agent must still be the one clicked for: same program, no state change since the click.
-  deliver(message, cx, after) {
+  // `by` is the button that was pressed: one of the two sends at a time.
+  deliver(message, cx, after, by = this.sends) {
     const agent = agentOf(agents(), this.agent);
     if (agent && !this.agentApp) this.agentApp = agent.app;
     const refusal = sendRefusal(agent) ?? (this.agentApp && agent.app !== this.agentApp ? `${agent.name} is not the agent this doc came from.` : null);
     if (refusal) { this.status = { level: "info", text: refusal }; cx.notify(); return; }
-    if (this.sending) return;
-    this.sending = true; cx.notify();
-    cx.spawn(async (cx) => {
-      let ok = false, why = "";
-      const now = agentOf(agents(), this.agent);
-      const again = sendRefusal(now) ?? (sameAgent(agent, now) ? null : `${agent.name} changed since you clicked. Try again.`);
-      if (again) why = again;
-      else {
-        try { const r = await hc(["send", agent.terminal, message]); ok = r.code === 0; why = (r.stderr || r.stdout).trim(); }
-        catch (e) { why = String(e); }
-      }
-      this.sending = false;
-      this.status = ok ? { level: "info", text: `Sent to ${agent.name}.` } : { level: "error", text: `Not sent: ${why || "the agent did not take it"}` };
-      if (ok) after?.();
-      cx.notify();
-    });
+    if (this.sending?.busy()) return;
+    this.status = null;
+    this.sends.drop(); this.approves.drop(); // what the last try said, on either button
+    this.sending = by;
+    by.start(cx, agent, message, after);
   }
+
+  async deliverNow(go, agent, message, after) {
+    const now = agentOf(agents(), this.agent);
+    const again = sendRefusal(now) ?? (sameAgent(agent, now) ? null : `${agent.name} changed since you clicked.`);
+    if (again) throw failure(again);
+    go.commit(); // a message on its way can't be called back
+    let r;
+    try { r = await hc(["send", agent.terminal, message]); } catch (e) { throw failure(`Couldn't tell if ${agent.name} got the message. Look at its terminal before you send again.`, clean(String(e))); }
+    if (r.code !== 0) throw failure(`${agent.name} didn't take the message.`, clean((r.stderr || r.stdout).trim()));
+    this.status = { level: "info", text: `Sent to ${agent.name}.` };
+    after?.();
+  }
+
+  get sends() { return this.sendsFor.of(this.docKey()); }
+  get approves() { return this.approvesFor.of(this.docKey()); }
+
+  get pdfExtracting() { return this.pdfText.busy(); }
+
+  // The two ways to answer the doc's agent, and what they said when it didn't work. The box keeps its
+  // words until they have arrived. A button that can't be pressed has its reason in the label or box.
+  sendButton(t, agent, refusal, { primary = true, label } = {}) {
+    return this.sends.button(t, { primary, label, off: !this.sends.busy() && (!agent || Boolean(refusal) || Boolean(this.sending?.busy())), press: (cx) => this.send(cx) });
+  }
+  approveButton(t, refusal) {
+    return this.approves.button(t, { off: !this.approves.busy() && (Boolean(refusal) || Boolean(this.sending?.busy())), press: (cx) => this.approve(cx) });
+  }
+  sendLine(t) { return this.sends.line(t) ?? this.approves.line(t); }
 
   send(cx) {
     // The joiners an untrusted file or EPUB is drawn with aren't in the file: a quote leaves them out.
@@ -1006,10 +1037,10 @@ export default class Doc extends View {
     const targetPath = isBook && this.epubMeta && this.epubChapter
       ? epubCommentPrefix(this.path(), this.epubChapter.index, this.epubChapter.title)
       : this.path();
-    const message = commentMessage(targetPath, quote, this.comment.value());
+    const typed = this.comment.value(), message = commentMessage(targetPath, quote, typed);
     if (!message) return;
     const words = this.selection?.text;
-    this.deliver(message, cx, () => { this.comment.set_value(""); if (this.selection?.text === words) this.selection = null; });
+    this.deliver(message, cx, () => { if (this.comment.value() === typed) this.comment.set_value(""); if (this.selection?.text === words) this.selection = null; });
   }
 
   // The journal of the agent's Claude Code session, named by its terminal's `transcript_path`
@@ -1091,7 +1122,7 @@ export default class Doc extends View {
       if (this.active >= 0) { this.picking = false; this.show(this.tabs[this.active], cx, "here"); return; }
       this.file = null; this.text = null; this.error = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.selection = null; this.mode = "Read";
       this.epubMeta = null; this.epubChapter = null; this.epubIndex = 0; this.epubLoading = false; this.epubReq = (this.epubReq ?? 0) + 1;
-      this.pdfMode = false; this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfExtracting = false; this.pdfNote = null;
+      this.pdfMode = false; this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfText.drop(); this.pdfNote = null;
       this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];
       this.watch?.cancel?.(); this.watch = null; this.reads++;
       this.picking = true; this.pick(cx);
@@ -1250,7 +1281,7 @@ export default class Doc extends View {
   }
 
   approve(cx) {
-    this.deliver(approveMessage(this.path()), cx);
+    this.deliver(approveMessage(this.path()), cx, null, this.approves);
   }
 
   path() { return shown(this.file, this.root); }
@@ -1498,18 +1529,19 @@ export default class Doc extends View {
   // Under folded text: what is shown of the doc, so a short page is never taken for the whole one.
   foldLine(t) {
     const { shown, total, level } = this.folded;
-    const picks = this.using, key = this.docKey();
+    const picks = this.using, asking = this.picksFor.of(this.docKey()), says = asking.line(t);
     const source = (id, name, on, tip, act) => {
       const chip = div().id(id).flex_none().px(8).py(2).rounded(RADIUS.control).tooltip(tip).on_click((_e, cx) => act(cx));
       return (on ? chip.bg(t.selected).text_color(t.foreground) : chip.cursor_pointer().text_color(t.muted).hover(liftText(t)).active(sink)).child(name);
     };
-    return h_flex().id("doc-fold").flex_none().when(Boolean(this.track(t)), (el) => el.pl(TRACK)).flex_wrap().gap(4).items_center().text_size(TEXT.meta).text_color(t.dim)
+    const row = h_flex().id("doc-fold").flex_none().when(Boolean(this.track(t)), (el) => el.pl(TRACK)).flex_wrap().gap(4).items_center().text_size(TEXT.meta).text_color(t.dim)
       .child(div().min_w(0).truncate().child(`${LEVELS[level - 1]}: ${SAYS[level - 1]} · ${shown} of ${total} words · ${readingTime(shown)}`))
       .child(div().flex_1())
-      .when(Boolean(picks) && !this.choosing.has(key) && this.uncovered, (el) => el.child(source("doc-picks-again", "Pick again", false, "The doc changed since Claude read it", (cx) => this.choose(true, cx, true))))
+      .when(Boolean(picks) && !asking.busy() && this.uncovered, (el) => el.child(source("doc-picks-again", "Pick again", false, "The doc changed since Claude read it", (cx) => this.choose(true, cx, true))))
       .child(source("doc-picks-first", "First ones", !picks, "Keep how each paragraph starts", (cx) => this.choose(false, cx)))
-      .child(this.choosing.has(key) ? div().id("doc-picks-wait").flex_none().px(8).py(2).child("Claude is reading…")
+      .child(asking.busy() ? asking.button(t, { small: true })
         : source("doc-picks-claude", "Claude's picks", Boolean(picks), "Sends this doc to Claude, which picks the sentences", (cx) => this.choose(true, cx)));
+    return says === null ? row : v_flex().flex_none().gap(8).child(row).child(div().when(Boolean(this.track(t)), (el) => el.pl(TRACK)).child(says));
   }
 
   // A tab's right-click menu.
@@ -1723,7 +1755,8 @@ export default class Doc extends View {
       .when(Boolean(this.pdfNote), (el) => el.child(div().id("doc-pdf-note").text_size(TEXT.meta).text_color(t.blocked).child(this.pdfNote)))
       .child(h_flex().gap(10).pt(4)
         .when(!this.on && Boolean(this.pdfUrl), (el) => el.child(this.button(t, "doc-pdf-open", "Reopen in Browser", true, true, (cx) => this.reopenPdfInBrowser(cx))))
-        .child(this.button(t, "doc-pdf-extract", this.pdfExtracting ? "Extracting…" : "Extract text here", Boolean(this.on), !this.pdfExtracting, (cx) => this.extractPdfText(cx))));
+        .child(this.pdfText.button(t, { primary: Boolean(this.on), press: (cx) => this.extractPdfText(cx) })))
+      .when(this.pdfText.line(t) !== null, (el) => el.child(this.pdfText.line(t)));
   }
 
   nav(t) {
@@ -1821,9 +1854,9 @@ export default class Doc extends View {
     const agent = agentOf(agents(), this.agent);
     const refusal = sendRefusal(agent);
     const plan = isPlan(this.file, this.text);
-    const label = agent ? `Comment to ${agent.name}` : "No agent tied to this doc";
+    const label = !agent ? "No agent tied to this doc" : refusal ?? `Comment to ${agent.name}`;
     // With the look the box names the agent itself; elsewhere it keeps its own words.
-    const hint = look(t) && agent ? label : COMMENT_HINT;
+    const hint = agent && (look(t) || this.layout === "narrow" && refusal) ? label : COMMENT_HINT;
     if (this.hint !== hint) { this.hint = hint; this.comment.set_placeholder(hint); }
     if (this.layout === "narrow") return this.narrowFoot(t, agent, refusal, plan, label);
     if (look(t)) return this.oneRowFoot(t, agent, refusal, plan, label);
@@ -1832,40 +1865,33 @@ export default class Doc extends View {
         .child(this.footLabel(t, label))
         .child(h_flex().h(36).px(10).items_center().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.surface)
           .child(Input.new(this.comment).flex_1().text_size(TEXT.body).text_color(t.foreground))))
-      .when(plan && Boolean(agent), (el) => el.child(this.button(t, "doc-approve", "Approve plan", false, !refusal && !this.sending, (cx) => this.approve(cx))))
-      .child(this.button(t, "doc-send", this.sending ? "Sending…" : "Send", true, Boolean(agent) && !refusal && !this.sending, (cx) => this.send(cx)));
+      .when(plan && Boolean(agent), (el) => el.child(this.approveButton(t, refusal)))
+      .child(this.sendButton(t, agent, refusal));
     return this.layout === "wide" ? h_flex().flex_none().justify_center().child(this.within(foot.flex_1(), 64)) : foot;
   }
 
   // FORK(page-track): on a theme with the look, the box and its buttons are one filled row with
   // no border, and the label shows only when it quotes a highlight: the box names the agent itself.
   oneRowFoot(t, agent, refusal, plan, label) {
-    const ok = Boolean(agent) && !refusal && !this.sending;
     const foot = v_flex().id("doc-foot").flex_none().gap(8).mx(12).mt(8).mb(12)
       .when(Boolean(this.selection) || !agent, (el) => el.child(div().px(16).child(this.footLabel(t, label))))
       .child(h_flex().h(48).pl(16).pr(8).gap(8).items_center().rounded(RADIUS.card).bg(t.chrome).tooltip(label)
         .child(Input.new(this.comment).flex_1().text_size(TEXT.body).text_color(t.foreground))
-        .when(plan && Boolean(agent), (el) => el.child(this.button(t, "doc-approve", "Approve plan", false, !refusal && !this.sending, (cx) => this.approve(cx))))
-        .child(this.button(t, "doc-send", this.sending ? "Sending…" : "Send", false, ok, (cx) => this.send(cx))));
+        .when(plan && Boolean(agent), (el) => el.child(this.approveButton(t, refusal)))
+        .child(this.sendButton(t, agent, refusal, { primary: false })));
     return this.layout === "wide" ? h_flex().flex_none().justify_center().child(this.within(foot.flex_1())) : foot;
   }
 
   // Narrow: one row (the box and a ↑ send), the label only when it quotes a highlight, and
   // Approve plan on a line of its own, since the row can't hold it.
   narrowFoot(t, agent, refusal, plan, label) {
-    const ok = Boolean(agent) && !refusal && !this.sending;
-    const send = h_flex().id("doc-send").size(32).flex_none().items_center().justify_center().rounded(RADIUS.control).font_semibold()
-      .bg(t.solid).text_color(t.solid_foreground).tooltip(this.sending ? "Sending…" : label)
-      .when(!ok, (el) => el.opacity(STATE.disabled))
-      .when(ok, (el) => el.cursor_pointer().hover(dim).active(dimMore).on_click((_e, cx) => this.send(cx)))
-      .child("↑");
     return v_flex().id("doc-foot").flex_none().gap(8).pt(12).px(12).pb(12).border_t(1).border_color(t.border)
       .when(Boolean(this.selection), (el) => el.child(this.footLabel(t, label)))
       .child(h_flex().gap(8).items_center()
         .child(h_flex().flex_1().min_w(0).h(36).px(10).items_center().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.surface)
           .tooltip(label).child(Input.new(this.comment).flex_1().text_size(TEXT.body).text_color(t.foreground)))
-        .child(send))
-      .when(plan && Boolean(agent), (el) => el.child(this.button(t, "doc-approve", "Approve plan", false, !refusal && !this.sending, (cx) => this.approve(cx)).justify_center()));
+        .child(this.sendButton(t, agent, refusal, { label: "↑" })))
+      .when(plan && Boolean(agent), (el) => el.child(this.approveButton(t, refusal).justify_center()));
   }
 
   picker(t) {
@@ -1887,11 +1913,11 @@ export default class Doc extends View {
     const root = v_flex().id("astrolabe-doc").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
       .on_size_change(({ width }, cx) => this.resized(width, cx))
       .child(this.header(t));
-    const failed = () => quiet(div, t, { id: "doc-error", error: true, title: "This doc didn't open", hint: this.error });
+    const failed = () => quiet(div, t, { id: "doc-error", error: true, title: "This doc didn't open", hint: this.error, action: this.file ? { label: "Try again", onClick: (cx) => this.reload(cx) } : undefined });
     if (!this.file) return root.child(this.error ? failed() : this.picker(t));
     if (this.picking) return root.child(this.picker(t));
     if (this.pdfMode && this.text === null) return root.child(this.error ? failed() : this.pdfPanel(t));
-    if (this.text === null) return root.child(this.error ? failed() : quiet(div, t, { id: "doc-loading", title: "Loading…" }));
+    if (this.text === null) return root.child(this.error ? failed() : waiting(t, "doc-loading", "Reading the file", this.reading ?? Date.now()));
     const mode = this.shownMode();
     const editing = mode !== "Read" && this.editor;
     const changes = (this.review?.holds(this.file) ? this.review : this.marks)?.changes(t);
@@ -1903,18 +1929,22 @@ export default class Doc extends View {
           // A row centers its children: without its own full height the drawing side is 0 px tall.
           .child(this.reader(t).h_full())
         : changes ? this.capped(changes) : this.reader(t);
+    const says = this.review?.holds(this.file) ? null : this.sendLine(t)
+      // Claude's picks speak under the folded text; with that off screen, here.
+      ?? (this.folded && mode !== "Edit" && !changes ? null : this.picksFor.of(this.docKey()).line(t));
     const strip = (this.review?.holds(this.file) ? this.review : this.marks)?.strip(t);
     return root
       .when(Boolean(strip), (el) => el.child(strip))
-      .when(Boolean(this.status), (el) => el.child(div().id("doc-status").flex_none().px(16).py(6).text_size(TEXT.meta)
-        .text_color(this.status.level === "error" ? t.blocked : t.dim).child(this.status.text)))
+      .when(Boolean(this.status), (el) => el.child(h_flex().id("doc-status").flex_none().px(16).py(6).gap(8).items_center().text_size(TEXT.meta)
+        .text_color(this.status.level === "error" ? t.blocked : t.dim).child(div().min_w(0).child(this.status.text))
+        .when(Boolean(this.status.again), (el) => el.child(plain(t, "doc-status-again", "Try again", (_e, cx) => { const { again } = this.status; this.status = null; again(cx); })))))
       .when(Boolean(this.epubMeta && this.epubChapter), (el) => el.child(this.epubBar(t)))
       .when(this.pdfMode && this.text !== null, (el) => el.child(this.pdfBanner(t)))
       .child(h_flex().flex_1().min_h(0).relative()
         .when(this.layout === "wide" && this.railOpen, (el) => el.child(this.nav(t)))
         .child(v_flex().flex_1().min_w(0).h_full()
           .when(this.layout === "medium" && this.railOver, (el) => el.on_mouse_down("left", (_e, cx) => { this.railOver = false; cx.notify(); }))
-          .child(body).child(this.foot(t)))
+          .child(body).when(says !== null, (el) => el.child(div().id("doc-send-says").flex_none().px(16).py(8).border_t(1).border_color(t.border).child(says))).child(this.foot(t)))
         // Medium: the rail opens over the text, so the text keeps its width. Opening a linked note,
         // a press on the text or the rail button closes it.
         .when(this.layout === "medium" && this.railOver, (el) => el.child(this.nav(t).absolute().top(0).left(0).bottom(0).shadow_md()

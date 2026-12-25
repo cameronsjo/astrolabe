@@ -156,15 +156,18 @@ test("astrolabe-doc: the text runs along a line only on a theme with the look", 
 });
 
 test("astrolabe-doc: the comment box names its agent with the look, and lets the name go", async () => {
-  const working = [{ address: "t2", pane_name: "Retry", app: "claude", status: "working" }];
+  const working = [{ address: "t2", pane_name: "Retry", app: "claude", status: "idle" }];
   const { view, hints } = await pane(["/r/a.md"], 0, "wide", working);
   view.agent = "t2";
   const plain = { foreground: "#fff", chrome: "#000" };
   const skin = { ...plain, working: "#b8cad4", needs: "#1", needs_fill: "#2", needs_ink: "#3", hue1: "#4", hue2: "#5", hue3: "#6" };
   view.foot(plain); view.foot(skin); view.foot(skin); view.foot(plain); view.foot(skin);
+  // An agent that can't take a message now: the box says why Send is off.
+  working[0].status = "working";
+  view.foot(skin);
   working.length = 0;
   view.foot(skin);
-  expect(hints).toEqual(["Comment to Retry", "Comment to the agent", "Comment to Retry", "Comment to the agent"]);
+  expect(hints).toEqual(["Comment to Retry", "Comment to the agent", "Comment to Retry", "Retry is working. Send when it stops.", "Comment to the agent"]);
 });
 
 test("astrolabe-doc: a tab whose doc changed has a dot, but not the one on screen", async () => {

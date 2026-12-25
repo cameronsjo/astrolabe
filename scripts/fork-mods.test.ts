@@ -2610,7 +2610,7 @@ test("astrolabe-timeline: the list is Herdr's native view; no transcript text pa
   expect(reads.length).toBe(3);
   for (const arg of reads) expect(arg, arg).toMatch(/^(configPath\(appHome\(\)\)|recapFiles\(appHome\(\), session\)\.record|file)$/);
   // One program runs: the recap command, with the time limit.
-  expect([...main.matchAll(/\bexec\w*\(|\bgo\.\w+\(plan/g)].length).toBe(1);
+  expect([...main.matchAll(/\bexec\w*\(|\bgo\.(must|exec)\(/g)].length).toBe(1);
   expect(main).toContain("limit: RECAP_TIMEOUT");
 });
 

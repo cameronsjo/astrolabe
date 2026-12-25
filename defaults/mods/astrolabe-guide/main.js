@@ -23,6 +23,7 @@ function posed(make, spec, id, state, ago = 0, more = {}) {
 const SECTIONS = [
   { title: "Buttons that do work", hint: "For anything that runs a command, calls Claude or talks to GitHub.", cells: [
     ["Ready", "Says the verb.", (t) => posed(action, RECAP, "ready", "ready").view(t)],
+    ["Main button", "The one thing a pane is for. Gold still only means it needs you.", (t) => posed(action, { ...RECAP, label: "Send" }, "main", "ready").view(t, { primary: true })],
     ["Pressed", "The first 0.3 s. It's locked, so a double click can't start two.", (t) => posed(action, RECAP, "pressed", "working").view(t)],
     ["Working", "Same height, so nothing jumps. Only this action is locked.", (t) => posed(action, RECAP, "working", "working", 1_000).view(t)],
     ["Working for a while", "After 5 s, the time shows it's alive.", (t) => posed(action, RECAP, "slow", "working", 42_000).view(t)],

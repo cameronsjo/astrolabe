@@ -90,6 +90,7 @@ async function loadDocClass(overrides: {
     writeTextFile: overrides.writeTextFile ?? (async () => null),
     watchFolder: () => new Promise(() => {}),
     exec: overrides.exec ?? (async () => ({ code: 0, stdout: "", stderr: "" })),
+    execStoppable: (cmd: string, args: string[], opts?: any) => Object.assign((overrides.exec ?? (async () => ({ code: 0, stdout: "", stderr: "" })))(cmd, args, opts), { cancel() {} }),
     hc: overrides.hc ?? (async () => ({ code: 0, stdout: "", stderr: "" })),
     agents: overrides.agents ?? (() => []),
     terminals: overrides.terminals ?? (() => []),
@@ -278,7 +279,8 @@ test("Claude's picks are asked for once, only on a press, and a failed ask keeps
   view.zoom(3, cx); await settle();
   expect([asks.length, view.view.includes("One is first.")]).toEqual([0, true]);
   view.choose(true, cx); view.choose(true, cx); await settle();
-  expect([asks.length, view.claude, view.choosing.size, view.status]).toEqual([1, false, 0, { level: "error", text: "Claude didn't pick: Not logged in" }]);
+  const picks = view.picksFor.of(view.docKey());
+  expect([asks.length, view.claude, view.choosing.size, picks.state, picks.error]).toEqual([1, false, 0, "failed", { says: "Claude didn't pick.", details: "Not logged in" }]);
   reply = { code: 0, stdout: "1*: 2 1 | the point", stderr: "" };
   // The press's own cx is dead once its event is over, as in the app: only the task's may be used after.
   const event = pressCx(cx); view.choose(true, event.cx); event.over(); await settle();
@@ -298,6 +300,47 @@ test("Claude's picks are asked for once, only on a press, and a failed ask keeps
   view.choose(true, cx, true); view.choose(false, cx); await settle();
   expect([asks.length, view.claude, view.using, view.view.includes("Zero is first.")]).toEqual([4, false, null, true]);
 });
+
+test("a message that didn't go keeps its words, says why, and Try again sends what the box says now", async () => {
+  const { view, cx, settle, sent } = await docOn("Some text.");
+  view.comment.set_value("one");
+  const agent = view.sends.spec.run;
+  // The agent moved on between the press and the send.
+  view.sends.spec.run = async () => { throw Object.assign(new Error("x"), { says: "Pi changed since you clicked.", details: "" }); };
+  view.send(cx); await settle();
+  expect([view.sends.state, view.sends.error.says, view.comment.value(), sent.length]).toEqual(["failed", "Pi changed since you clicked.", "one", 0]);
+  view.sends.spec.run = agent;
+  view.comment.set_value("two");
+  view.sends.retry(cx); await settle();
+  expect([view.sends.state, view.comment.value(), sent.length, sent[0].at(-1).endsWith("two")]).toEqual(["done", "", 1, true]);
+  // Another doc is shown: what the button said about this one goes.
+  view.open("/r/b.md", cx); await settle();
+  expect(view.sends.state).toBe("ready");
+});
+
+test("a send that fails after another doc is shown stays with its own doc, and Try again can't act on the new one", async () => {
+  const { view, cx, sent } = await docOn("Some text.");
+  const a = view.file;
+  let fail!: () => void;
+  const held = new Promise<void>((_ok, no) => { fail = () => no(Object.assign(new Error("x"), { says: "Not sent.", details: "" })); });
+  view.approves.spec.run = async (go: any) => { go.commit(); await held; };
+  view.approve(cx);
+  await Promise.resolve();
+  view.open("/r/b.md", cx);
+  // One message at a time, whichever doc it is about.
+  view.comment.set_value("for b");
+  view.send(cx);
+  expect([view.sends.state, view.approves.state, view.sending.busy()]).toEqual(["ready", "ready", true]);
+  fail();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  expect([view.sends.state, view.approves.state, view.sending.state, sent.length]).toEqual(["ready", "ready", "failed", 0]);
+  view.open(a, cx);
+  expect(view.approves.state).toBe("failed");
+  // Starting the other button takes down what this one said.
+  view.send(cx);
+  expect(view.approves.state).toBe("ready");
+});
+
 const withoutJoiners = (s: string) => s.replaceAll("\u2060", "");
 
 test("a highlight stays on its words when the text changes elsewhere, and never points at others", async () => {
@@ -1009,7 +1052,8 @@ describe("Doc pane runtime: EPUB reader & PDF handoff", () => {
     await local.settle();
     const pdfExec = execCalls.find((c) => c.cmd === "pdftotext");
     expect(pdfExec?.args).toEqual(["-layout", "-nopgbrk", "--", "/real/my spec.pdf", "-"]);
-    expect(pdfExec?.opts).toEqual({ on: null, timeout: 15000 });
+    // On this computer it can be stopped; on another machine it can't, and `on` says which.
+    expect(pdfExec?.opts.on).toBeUndefined();
     expect(local.view.view).toContain("Hello PDF text");
     expect(local.view.view).toContain("!\u2060[img]");
 
@@ -1028,7 +1072,7 @@ describe("Doc pane runtime: EPUB reader & PDF handoff", () => {
     remote.view.init({}, remote.cx);
     await remote.settle();
     expect(remRuns).toEqual([]);
-    expect(remExecs[0]).toMatchObject({ cmd: "pdftotext", args: ["-layout", "-nopgbrk", "--", "/remote/paper.pdf", "-"], opts: { on: "devbox", timeout: 15000 } });
+    expect(remExecs[0]).toMatchObject({ cmd: "pdftotext", args: ["-layout", "-nopgbrk", "--", "/remote/paper.pdf", "-"], opts: { on: "devbox" } });
     expect(remote.view.pdfNote.toLowerCase()).toContain("pdftotext");
   });
 
