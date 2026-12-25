@@ -258,7 +258,7 @@ Open a browser's page (default: the focused browser) at the same address in anot
 
 ## `browser.undo_profile`
 
-Undo browser.switch_profile within 8 seconds: the page this browser (default: the focused one) replaced comes back with what was typed in it. Refused on the control socket.
+Undo a profile switch. Within 8 seconds of browser.switch_profile, the page this browser (default: the focused one) replaced comes back with what was typed in it. Refused on the control socket.
 
 | Argument | Required |
 |---|---|
@@ -316,7 +316,7 @@ Close a browser and its pane. In a pane with several pages, only that page.
 
 ## `browser.page_new`
 
-Open a page in a browser pane that already has one (default: the focused browser's pane), right of `browser` or of the page on screen, with that page's profile. No url: a blank page. focus false opens it without showing it. An agent-profile pane holds one page. Says its browser id.
+Open another page. It goes in a browser pane; default: the focused browser's pane, right of `browser` or of the page on screen, with that page's profile. No url: a blank page. focus false opens it without showing it. An agent-profile pane holds one page. Says its browser id.
 
 | Argument | Required |
 |---|---|
@@ -327,7 +327,7 @@ Open a page in a browser pane that already has one (default: the focused browser
 
 ## `browser.page_show`
 
-Show one of a browser pane's pages.
+Show a page of a browser pane.
 
 | Argument | Required |
 |---|---|
@@ -335,7 +335,7 @@ Show one of a browser pane's pages.
 
 ## `browser.page_close`
 
-Close one of a browser pane's pages. No browser (not from the control socket): the page on screen in the focused pane, or the tab when it is the pane's only page.
+Close a page of a browser pane. No browser (not from the control socket): the page on screen in the focused pane, or the tab when it is the pane's only page.
 
 | Argument | Required |
 |---|---|
@@ -343,20 +343,30 @@ Close one of a browser pane's pages. No browser (not from the control socket): t
 
 ## `browser.page_reopen`
 
-Bring back the page last closed in a browser pane (default: the focused one).
+Reopen a closed page. The page last closed in a browser pane (default: the focused one), or the one whose id was closed.
 
 | Argument | Required |
 |---|---|
 | `pane` | no |
+| `closed` | no |
 
 ## `browser.page_move`
 
-Move a page to another place among its pane's pages (0 is the first).
+Move a page in its pane's strip. Index 0 is the first.
 
 | Argument | Required |
 |---|---|
 | `browser` | yes |
 | `index` | yes |
+
+## `browser.page_to_tab`
+
+Move a page to its own tab. The page keeps running.
+
+| Argument | Required |
+|---|---|
+| `browser` | yes |
+| `focus` | no |
 
 ## `browser.page_next`
 
@@ -409,7 +419,7 @@ Zoom a browser's page (default: the focused browser): step "in" or "out" along C
 
 ## `browser.viewport`
 
-Lay a browser's page out at another screen size (default: the focused browser): preset "phone" (390x844), "tablet" (820x1180), both mobile with touch, or "fit" (the pane's own size again); or width and height in pixels, with mobile true or false. A size bigger than the pane is shrunk to fit it. The WebKit engine sets the size only: no mobile, touch or pixel ratio.
+Set a browser page's screen size. Default: the focused browser. Lays it out at preset "phone" (390x844), "tablet" (820x1180), both mobile with touch, or "fit" (the pane's own size again); or width and height in pixels, with mobile true or false. A size bigger than the pane is shrunk to fit it. The WebKit engine sets the size only: no mobile, touch or pixel ratio.
 
 | Argument | Required |
 |---|---|
@@ -421,7 +431,7 @@ Lay a browser's page out at another screen size (default: the focused browser): 
 
 ## `browser.find`
 
-Find text in a browser's page on the WebKit engine (unsupported on CEF; default: the focused browser, or the browser in `pane`). Set `backwards` to search upward, `case_sensitive` to match case, or `clear` (or an empty `query`) to clear the selection.
+Find text in a browser's page. WebKit engine only (not CEF; default: the focused browser, or the browser in `pane`). Set `backwards` to search upward, `case_sensitive` to match case, or `clear` (or an empty `query`) to clear the selection.
 
 | Argument | Required |
 |---|---|
@@ -434,7 +444,7 @@ Find text in a browser's page on the WebKit engine (unsupported on CEF; default:
 
 ## `browser.extension_action`
 
-Invoke a WebExtension's toolbar action (and open its native popover, if it has one) on a person-profile WebKit browser pane (default: the focused browser, or the browser in `pane`). Optional `extension` selects a loaded extension by id or display name (default: the first loaded extension). Refused on agent-profile panes.
+Press a browser extension's button. Invokes its toolbar action (and opens its native popover, if it has one) on a person-profile WebKit browser pane (default: the focused browser, or the browser in `pane`). Optional `extension` selects a loaded extension by id or display name (default: the first loaded extension). Refused on agent-profile panes.
 
 | Argument | Required |
 |---|---|
@@ -444,7 +454,7 @@ Invoke a WebExtension's toolbar action (and open its native popover, if it has o
 
 ## `browser.print`
 
-Open the macOS print dialog for a person-profile WebKit browser pane (unsupported on CEF; default: the focused browser, or the browser in `pane`). Refused on agent-profile panes.
+Print a browser's page. Opens the macOS print dialog for a person-profile WebKit browser pane (unsupported on CEF; default: the focused browser, or the browser in `pane`). Refused on agent-profile panes.
 
 | Argument | Required |
 |---|---|
@@ -469,7 +479,7 @@ A browser's page as markdown, with front matter (title, address, date), on the W
 
 ## `browser.agent_access`
 
-Turn agent access off for a browser (on: false): its agent's connection ends and the page reopens. Turning it on is only for the person: "Allow agent…" in an agent-profile browser's header opens a macOS dialog, and only its Allow turns it on; this command refuses on: true.
+Turn agent access off. With on: false, a browser's agent's connection ends and the page reopens. Turning it on is only for the person: "Allow agent…" in an agent-profile browser's header opens a macOS dialog, and only its Allow turns it on; this command refuses on: true.
 
 | Argument | Required |
 |---|---|
