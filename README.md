@@ -1,9 +1,64 @@
 <!-- FORK(readme): this section is the fork's; everything from "# Herdr" down is upstream's README, unchanged. -->
-# Astrolabe: a Herdr fork
+# Astrolabe
 
-This is a personal fork of [Herdr](https://github.com/herdrdev/herdr-app), the desktop app for terminals and coding agents. It ships on macOS as **Astrolabe** (`Astrolabe.app`, bundle ID `com.artificermade.astrolabe`, Developer ID signed and notarized on [Releases](https://github.com/cameronsjo/astrolabe/releases)), adding embedded WebKit browser panes and the Astrolabe layout for running many Claude Code (and Pi) sessions at once, plus features carried over from the archived fork of the Herdr terminal app ([cameronsjo/herdr](https://github.com/cameronsjo/herdr)). Nothing here goes back upstream.
+Astrolabe is a Mac app for running many coding agents at once. It shows what each one is doing, brings the ones that need you to the front, and puts the plan, the diff and the chat beside the terminal they belong to.
 
-The fork tracks upstream closely: a weekly job merges upstream's changes in. Everything below the line further down is upstream's own README, left as it is.
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/fork/images/home-light.webp">
+  <img alt="Home: the agents that need you, every agent by project with its step line, and a dial of the day" src="docs/fork/images/home.webp">
+</picture>
+
+It is a personal fork of [Herdr](https://github.com/herdrdev/herdr-app), the desktop app for terminals and coding agents. It works with Claude Code, Codex and Pi, and ships as `Astrolabe.app`, signed and notarized, on [Releases](https://github.com/cameronsjo/astrolabe/releases). A weekly job merges upstream's changes in; nothing here goes back upstream.
+
+The screenshots are the real app with made-up projects, in the Astrolabe theme. [What the fork changes](#what-the-fork-changes) has the full list, and [upstream's own README](#herdr) is at the end, left as it is.
+
+## What it does
+
+### See what an agent was asked, beside its terminal
+
+![A Claude Code terminal with the Timeline pane beside it](docs/fork/images/timeline.webp)
+
+**Timeline** lists what the session was asked, live, with the PRs and issues it made. **Recap** asks Claude for a short summary of the session. In the Astrolabe theme, an agent's planned steps show as a line in its row and its pane header.
+
+### Answer the ones that need you
+
+![The Needs you panel over the window, listing what waits on you](docs/fork/images/needs-you.webp)
+
+**Needs you** is one inbox for approvals, questions, plans to review and stuck agents. `cmd-shift-j` jumps to the oldest one.
+
+### Approve a plan, or send it back with notes
+
+![A plan open in the Doc pane, with Keep planning and Approve](docs/fork/images/plan.webp)
+
+**Doc** opens markdown beside its agent. Select words to pin a note to them, then approve the plan or send your notes back. For long documents it can show the full text, a brief, the points or just the outline. It also marks what changed since you last read a file.
+
+### Chat, or drop to the terminal
+
+![A chat with an agent: its edits, its steps and a network approval](docs/fork/images/chat.webp)
+
+**Chat** shows a session as a conversation, with edits, test runs and approvals in line. You can flip the pane between Chat and Terminal.
+
+### Review the work
+
+![The Diff pane with the branch's commits as stops on a line](docs/fork/images/diff.webp)
+
+**Diff** shows a PR or branch by file, with its commits as stops on a line and a ring where you last looked. Click a line to send the agent a note, or merge from the pane.
+
+### Watch the limits
+
+![The usage dial with each agent's context and spend](docs/fork/images/usage.webp)
+
+**Usage** (called Cost in other themes) shows today's spend, each agent's context, and whether your pace fits the limit window. It warns past 80% and 95%, and keeps a history by project, PR, session, day and model.
+
+### And the rest
+
+- **Sidebar.** One tree of projects, tabs and agents, or the same agents grouped by state. Pin one to keep it on top, or pick several rows to move them together.
+- **Queue.** The project's tracker tasks, from a command you configure, with a button to start an agent on one.
+- **Files.** The project's files, with the ones this branch changed marked.
+- **Studio.** Draw how work moves through your agents as a board of parts and wires. **Live** shows which agent is on which part.
+- **Browser.** A real web page in a pane, which stays signed in after a restart. An agent can use a separate test browser once you allow it.
+- **Capture.** `cmd-shift-k` jots down a thought, or hands it to a new agent.
+- **Stop.** `cmd-.` stops what the focused pane is doing. In a terminal it does nothing.
 
 ## Install on a Mac
 
@@ -13,35 +68,22 @@ The install commands in upstream's README install upstream's app, not this one.
 2. Get the fork's build, one of two ways:
    - **Download it.** Each merge to `master` publishes a signed, notarized build as a `browser-<sha>` prerelease. On a Mac with no checkout, install it once into `~/Applications`; it then updates itself ([details](docs/browser-dev.md#another-mac-no-checkout)).
    - **Build it.** Run `just bootstrap` once: it installs what the build needs (the `vendor/ghostty` submodule, CI's Rust and Zig, `just`) through rustup, mise and Homebrew, and prints the command for anything it can't install. Then run `just browser-build --webkit --release`, then `bash scripts/browser-daily on` to make it your everyday app ([details](docs/browser-dev.md#as-your-everyday-herdr)).
-3. Switch to the Astrolabe layout with `layout.switch` (`ctrl-shift-l` cycles layouts).
+3. Switch to the Astrolabe layout: `cmd-shift-l` cycles layouts.
+4. For the look in the screenshots, pick the `astrolabe-dark` and `astrolabe-light` themes in Settings. A new install starts in the Artificer theme.
 
 The Astrolabe relay (the background service behind the Chat pane and approvals) lives in [`astrolabe/`](astrolabe/), with its own build steps in its README. The released app carries it and installs it itself.
-
-## Runbooks
-
-Step-by-step pages for the jobs that come up most, each short enough to follow alone: [docs/fork/runbooks/](docs/fork/runbooks/).
 
 ## Updates
 
 The app updates itself. It downloads a newer build in the background and shows a **Restart** prompt. The new build goes in when you click it, when you quit the app, or at the next start after a crash, and your terminals keep running ([details](docs/browser-dev.md#keeping-it-current-the-apps-updater), including how to remove the old `daily-update` agent).
 
-## The Astrolabe layout
+## Runbooks
 
-- **Sidebar.** One tree of projects, tabs and agents. Its header switches between **Projects** and **State**, which groups agents by Needs you, Done, Working and Idle. Pin an agent to keep it on top.
-- **Needs you.** One inbox for approvals, questions and stuck agents. `cmd-shift-j` jumps to the oldest ask.
-- **Home.** Where the app opens: a card per project, with **New agent** to start one.
-- **Capture.** `cmd-shift-k` jots down a thought, or hands it to a new agent.
-- **Per-tab panes**, opened from chips on the tab row:
-  - **Doc.** A markdown file beside its agent, in tabs, with the session's journal first, comments that go to the agent, and copy as markdown or formatted text.
-  - **Timeline.** What the session was asked, live, with the PRs and issues it made. **Recap** sends a short digest of the session to a tool-less Claude for a summary.
-  - **Diff.** A PR or branch by file, with line notes sent to the agent and Merge.
-  - **Queue.** The project's tracker tasks, from a command you configure.
-  - **Cost.** Spend today and rate-limit pace, with warnings past 80% and 95%.
-- **Chat.** A native pane for relay sessions. Flip a pane between Chat and Terminal.
+Step-by-step pages for the jobs that come up most, each short enough to follow alone: [docs/fork/runbooks/](docs/fork/runbooks/).
 
 ## Status-line labels
 
-Several panes read terminal labels that your Claude Code status line sets with `hc label`. Without them, those panes show a dash or a hint.
+Some panes need numbers only your agent knows. They read them from terminal labels that your Claude Code status line sets with `hc label`. Without them, those panes show a dash or a hint.
 
 | Label | Claude Code status-line field | Used by |
 |---|---|---|
@@ -73,6 +115,8 @@ fi
 jq -r '.model.display_name' <<<"$json"
 ```
 
+The step lines also need a task list, which Claude Code gives newer models only when `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` is set where it starts.
+
 Only plain numbers in range count, so a missing or odd value shows a dash, never a wrong figure. The full rules are in [`defaults/AGENTS.md`](defaults/AGENTS.md).
 
 ## What the fork changes
@@ -81,6 +125,7 @@ Only plain numbers in range count, so a missing or odd value shows a dash, never
 
 - **Browser pane.** Open a real web page beside your terminals, using the Mac's own WebKit engine (a Chromium build is also there, off by default). It saves as an ordinary mod block, so a stock Herdr shows it as a mod that didn't load instead of failing to load the layout.
 - **Agents can drive it, with your say-so.** A coding agent in a Herdr terminal can read and click a page in a separate test profile through [agent-browser](https://github.com/vercel-labs/agent-browser), but only after you click **Allow agent…** and confirm. **Stop agent** cuts it off. The agent always reaches the window that holds its terminal now, even after the terminal moves.
+- **It keeps you signed in.** Sites that forget you when a browser quits still know you after the app restarts or updates. `browser.keep_sign_ins: false` in `settings.json` turns it off.
 - Details: [design and security model](docs/browser-prototype.md), [building and running it](docs/browser-dev.md), [moving to upstream's browser when it ships](docs/browser-transition.md).
 
 ### Knowing which agents need you
@@ -117,6 +162,7 @@ Only plain numbers in range count, so a missing or odd value shows a dash, never
 ### Look and settings
 
 - **Artificer theme**, dark and light, is the default for layouts that don't name their own theme.
+- **Astrolabe theme**, dark and light, is the second pair, with its own home, chat, diff, queue and usage screens.
 - **Font picker lists every font.** Upstream's shows only the first 200 font families unless you search.
 
 ### Under the hood
