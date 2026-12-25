@@ -5,7 +5,7 @@
 //! known goes out as the shared value `browser.profile_data`
 //! (`{ "<id or person>": { sites, busy } }`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ptr::NonNull;
 use std::time::Duration;
@@ -113,25 +113,68 @@ fn signed_out(profile: Option<String>, mtm: MainThreadMarker) {
     count(profile);
 }
 
+/// What a site stores for itself. In Personal's store an extension's pages keep
+/// theirs here too (`webkit-extension://`), such as what 1Password knows.
+const SITE_STORAGE: [&str; 7] = [
+    "WKWebsiteDataTypeLocalStorage",
+    "WKWebsiteDataTypeSessionStorage",
+    "WKWebsiteDataTypeIndexedDBDatabases",
+    "WKWebsiteDataTypeWebSQLDatabases",
+    "WKWebsiteDataTypeServiceWorkerRegistrations",
+    "WKWebsiteDataTypeFetchCache",
+    "WKWebsiteDataTypeFileSystem",
+];
+
 /// Removes everything `profile`'s store holds, its saved session cookies too.
+/// Personal keeps what extensions stored.
 fn clear(profile: Option<String>, mtm: MainThreadMarker, then: impl FnOnce() + 'static) {
     let store = webkit::person_store(profile.as_deref(), mtm);
     webkit_cookies::forget(&store);
-    let then = std::cell::Cell::new(Some(then));
     let kept = store.clone();
-    let done = RcBlock::new(move || {
-        guard::quiet("website data removed", || {
-            // A page may have had one saved while WebKit was at it.
-            webkit_cookies::forget(&kept);
-            if let Some(then) = then.take() {
-                then();
-            }
+    let finish = move || {
+        // A page may have had one saved while WebKit was at it.
+        webkit_cookies::forget(&kept);
+        then();
+    };
+    if profile.is_some() {
+        return remove_all(&store, &everything(mtm), finish);
+    }
+    let (sites, rest): (Vec<_>, Vec<_>) = everything(mtm).iter().partition(|t| SITE_STORAGE.contains(&t.to_string().as_str()));
+    let (sites, rest) = (NSSet::from_retained_slice(&sites), NSSet::from_retained_slice(&rest));
+    let from = store.clone();
+    remove_all(&store, &rest, move || remove_sites(from, sites, finish));
+}
+
+/// WebKit's "it is removed" answer, as a block that runs `then` once.
+fn removed(then: impl FnOnce() + 'static) -> RcBlock<dyn Fn()> {
+    let then = Cell::new(Some(then));
+    RcBlock::new(move || {
+        if let Some(then) = then.take() {
+            guard::quiet("website data removed", then);
+        }
+    })
+}
+
+/// Removes `types` for every origin, extensions' included.
+fn remove_all(store: &WKWebsiteDataStore, types: &NSSet<NSString>, then: impl FnOnce() + 'static) {
+    // SAFETY: main-thread calls on a live store; WebKit copies the block.
+    unsafe { store.removeDataOfTypes_modifiedSince_completionHandler(types, &NSDate::distantPast(), &removed(then)) };
+}
+
+/// Removes `types` for websites only: WebKit's records name http, https and
+/// file origins, never an extension's.
+fn remove_sites(store: Retained<WKWebsiteDataStore>, types: Retained<NSSet<NSString>>, then: impl FnOnce() + 'static) {
+    let (from, which, then) = (store.clone(), types.clone(), Cell::new(Some(then)));
+    let found = RcBlock::new(move |records: NonNull<NSArray<WKWebsiteDataRecord>>| {
+        guard::quiet("website data listed", || {
+            let Some(then) = then.take() else { return };
+            // SAFETY: WebKit hands a valid array for the length of this call; a main-thread
+            // call on a live store; WebKit copies the block.
+            unsafe { from.removeDataOfTypes_forDataRecords_completionHandler(&which, records.as_ref(), &removed(then)) };
         });
     });
-    // SAFETY: main-thread calls on a live store; WebKit copies the block.
-    unsafe {
-        store.removeDataOfTypes_modifiedSince_completionHandler(&everything(mtm), &NSDate::distantPast(), &done);
-    }
+    // SAFETY: as in `count`.
+    unsafe { store.fetchDataRecordsOfTypes_completionHandler(&types, &found) };
 }
 
 /// Deletes the named profile `id`'s store. Its pages close in this same turn
