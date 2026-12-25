@@ -31,7 +31,7 @@ use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
@@ -195,8 +195,10 @@ struct State {
     /// The app is quitting: nothing opens any more.
     down: bool,
     pages: HashMap<String, Wk>,
-    /// FORK(browser-tabs): the id `new_child` takes, issued ahead by the registry.
-    child_id: Option<String>,
+    /// FORK(browser-tabs): the ids `new_child` takes, issued ahead by the registry.
+    child_ids: Vec<String>,
+    /// When the person was last told a page opened too many.
+    told_too_many: Option<Instant>,
     next_generation: u64,
     /// Active person-profile downloads.
     downloads: Vec<ActiveDownload>,
@@ -287,7 +289,11 @@ pub(super) fn focus_from_extension(id: &str) {
 /// FORK(browser-tabs): called by `webkit_extensions` before a WebExtension loads an address in
 /// a page: a failure shown there is over, however fast and untitled the new page is.
 pub(super) fn loading_from_extension(id: &str) {
-    let page = STATE.with_borrow(|s| s.pages.get(id).filter(|p| !p.agent_profile).map(|p| Page { loading: true, ..p.page.clone() }));
+    let page = STATE.with_borrow_mut(|s| {
+        let p = s.pages.get_mut(id).filter(|p| !p.agent_profile)?;
+        p.opener = None; // it is the extension's now, not its link's
+        Some(Page { loading: true, ..p.page.clone() })
+    });
     if let Some(page) = page {
         send(Event::Page { browser: id.to_owned(), page });
     }
@@ -713,15 +719,24 @@ fn load(id: &str, generation: u64, web: &WKWebView, r: Retained<NSURLRequest>) {
     });
 }
 
-/// The id the next page a link opens takes. WebKit wants the new view before the
+/// Ids kept ready: this many links can open pages at once.
+const CHILD_IDS: usize = 3;
+/// Pages opened by links and still live, in every pane. A page can open one that
+/// opens one, with no click.
+const CHILDREN_MAX: usize = 50;
+
+/// Whether to issue one more id for the pages links open. WebKit wants the new view before the
 /// window can be asked for one.
-/// Also when a block has come with that id since (`taken`), from a layout read later.
+/// One a block has come with since (`taken`), from a layout read later, is let go.
 pub fn needs_child_id(taken: &[&str]) -> bool {
-    STATE.with_borrow(|s| s.child_id.as_deref().is_none_or(|id| taken.contains(&id)))
+    STATE.with_borrow_mut(|s| {
+        s.child_ids.retain(|id| !taken.contains(&id.as_str()));
+        s.child_ids.len() < CHILD_IDS
+    })
 }
 
 pub fn set_child_id(id: String) {
-    STATE.with_borrow_mut(|s| s.child_id = Some(id));
+    STATE.with_borrow_mut(|s| s.child_ids.push(id));
 }
 
 /// Puts a page made by `new_child` in its pane; false when `id` isn't one.
@@ -751,14 +766,33 @@ pub fn drop_child(id: &str) {
 /// A person's page for a link that opens in a new tab, made as WebKit asks: with
 /// its configuration, so `window.opener`, the session and the referrer hold. It
 /// has its delegate from the start, so its first load passes the same gates as
-/// any other. None when there is no id to give it (the caller opens a window).
+/// any other. None when there is no id to give it, or links have opened too many.
 fn new_child(opener: &str, config: &WKWebViewConfiguration, url: &str) -> Option<Retained<WKWebView>> {
     let mtm = mtm().ok()?;
+    if STATE.with_borrow(|s| s.pages.values().filter(|p| p.opener.is_some()).count()) >= CHILDREN_MAX {
+        tracing::warn!("browser: {} opened a page past the {CHILDREN_MAX} open from links", super::log_safe(opener));
+        let now = Instant::now();
+        if STATE.with_borrow_mut(|s| {
+            let tell = s.told_too_many.is_none_or(|at| now.duration_since(at) > Duration::from_secs(30));
+            if tell {
+                s.told_too_many = Some(now);
+            }
+            tell
+        }) {
+            send(Event::Notice {
+                browser: opener.to_owned(),
+                title: "Too many pages open".into(),
+                body: format!("Links have opened {CHILDREN_MAX} pages. Close some to open more."),
+                error: true,
+            });
+        }
+        return None;
+    }
     let (id, generation) = STATE.with_borrow_mut(|s| {
         if s.down {
             return None;
         }
-        let id = s.child_id.take().filter(|id| !s.pages.contains_key(id))?;
+        let id = s.child_ids.pop().filter(|id| !s.pages.contains_key(id))?;
         s.next_generation += 1;
         Some((id, s.next_generation))
     })?;
@@ -775,7 +809,7 @@ fn new_child(opener: &str, config: &WKWebViewConfiguration, url: &str) -> Option
         }
         web
     };
-    let page = Page { url: url.to_owned(), loading: true, ..Page::default() };
+    let page = Page { url: url.to_owned(), loading: true, unseen: true, ..Page::default() };
     STATE.with_borrow_mut(|s| s.pages.insert(id.clone(), Wk { child: true, opener: Some(opener.to_owned()), ..Wk::new(generation, web.clone(), delegate, false, page, None) }));
     send(Event::Child { browser: id, opener: opener.to_owned(), url: url.to_owned() });
     Some(web)
@@ -1185,7 +1219,8 @@ fn refresh(id: &str, generation: u64) {
         proxy::set_url(id, u);
     }
     changed(id, |p| {
-        p.title = title;
+        // A page yet to come up has no title of its own.
+        p.title = if p.unseen { String::new() } else { title };
         if let Some(u) = url {
             p.url = u;
         }
@@ -2338,7 +2373,7 @@ fn attach_download(delegate: &Delegate, download: &WKDownload) {
     // the download: closing an empty tab must not cancel it.
     let heir = STATE.with_borrow(|s| {
         let opener = s.pages.get(id).filter(|p| !p.came_up)?.opener.as_ref()?;
-        let p = s.pages.get(opener).filter(|p| !p.agent_profile)?;
+        let p = s.pages.get(opener).filter(|p| !p.agent_profile && !p.held)?;
         Some((opener.clone(), p.generation, p.delegate.clone()))
     });
     let (id, generation, delegate) = match heir {
@@ -2511,6 +2546,12 @@ define_class!(
                     Some(p.loader)
                 });
                 let Some(loader) = loader else { return };
+                changed(id, |p| {
+                    if !url.is_empty() && url != BLANK {
+                        p.unseen = false;
+                        p.url.clone_from(&url);
+                    }
+                });
                 proxy::set_url(id, &url);
                 if !*agent_profile {
                     super::webkit_extensions::did_change_tab_properties(
@@ -3104,10 +3145,10 @@ impl Delegate {
         // FORK(browser-tabs): a link to a new tab is a page of this pane. One that
         // asks for a size (a sign-in window), or opens empty for a script to fill,
         // stays a window.
-        if webkit_helpers::opens_as_page(&url, feat_w, feat_h)
-            && let Some(web) = new_child(id, config, &url)
-        {
-            return Some(web);
+        if webkit_helpers::opens_as_page(&url, feat_w, feat_h) {
+            // None: not opened. A window instead would come to the front, from a page
+            // that may be behind others.
+            return new_child(id, config, &url);
         }
         let (w, h) = webkit_helpers::clamp_popup_size(feat_w, feat_h);
         let origin = web.window().map_or(NSPoint::new(120.0, 120.0), |parent| {
@@ -3182,6 +3223,17 @@ impl Delegate {
         // NSURLErrorCancelled: a newer navigation replaced this load, which is normal.
         if code == -999 && domain == "NSURLErrorDomain" {
             tracing::debug!("browser: {} load cancelled by a newer one", super::log_safe(id));
+            // FORK(browser-tabs): or the page with the link stopped it, and no other
+            // load follows: it never came up.
+            let (id, generation) = (id.clone(), *generation);
+            after(Duration::ZERO, move || {
+                // SAFETY: a main-thread read of a live view.
+                if current(&id, generation).is_some_and(|web| unsafe { !web.isLoading() })
+                    && let Some(url) = STATE.with_borrow(|s| s.pages.get(&id).filter(|p| p.page.unseen).map(|p| p.page.url.clone()))
+                {
+                    send(Event::Failed { browser: id, url, why: "The page was stopped before it loaded." });
+                }
+            });
         } else {
             // The domain and code, never the description: it can quote the failing url.
             tracing::warn!("{}", super::agent::webkit_load_error_line(id, &domain, code));
@@ -3236,7 +3288,6 @@ mod background_visibility_tests {
     use objc2_app_kit::NSApplication;
     use objc2_foundation::{NSDate, NSRunLoop};
     use std::rc::Rc;
-    use std::time::Instant;
 
     fn pump_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
         let deadline = Instant::now() + timeout;

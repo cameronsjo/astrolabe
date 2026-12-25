@@ -51,11 +51,14 @@ pub struct Page {
     pub zoom: f64,
     /// The viewport `browser.viewport` set on this page; None: it fills its pane.
     pub viewport: Option<super::emulate::Viewport>,
+    /// FORK(browser-tabs): a link opened it and nothing has come from its address
+    /// yet: what is there now, the page with the link can have written.
+    pub unseen: bool,
 }
 
 impl Default for Page {
     fn default() -> Self {
-        Page { url: String::new(), title: String::new(), loading: false, can_go_back: false, can_go_forward: false, zoom: 100.0, viewport: None }
+        Page { url: String::new(), title: String::new(), loading: false, can_go_back: false, can_go_forward: false, zoom: 100.0, viewport: None, unseen: false }
     }
 }
 
@@ -132,14 +135,14 @@ impl Entry {
         })
     }
 
-    /// FORK(browser-tabs): there is no page to show: it never came up, or it is
-    /// an empty new one. The window hides the view and the mod draws words
+    /// FORK(browser-tabs): there is no page to show: it never came up, a link's has
+    /// yet to (`Page::unseen`), or it is an empty new one. The window hides the view and the mod draws words
     /// there. Never where an agent may drive: it can write into a blank page,
     /// and the person sees all it does. Nor for a page that was somewhere
     /// before: its blank page may hold what a site wrote.
     pub fn bare(&self) -> bool {
         let empty = !self.page.loading && self.page.title.is_empty() && self.prev_url.is_empty() && matches!(self.page.url.as_str(), "" | "about:blank");
-        !self.agent_profile && !self.agent_access && (self.failed.is_some() || empty)
+        !self.agent_profile && !self.agent_access && (self.failed.is_some() || self.page.unseen || empty)
     }
 
     pub fn json(&self, focused: bool) -> Value {
@@ -685,6 +688,23 @@ mod tests {
         // Nor is a page that went blank: a site may have written into it.
         r.page("b1", Page { url: "about:blank".into(), ..Page::default() });
         assert!(!r.get("b1").unwrap().bare());
+    }
+
+    #[test]
+    fn a_links_page_stays_hidden_until_its_address_answers() {
+        let mut r = Registry::default();
+        r.reconcile(&[block("b2", "https://bank.test/", "p1", Some("sp1"))]);
+        let at = |loading, unseen| Page { url: "https://bank.test/".into(), loading, unseen, ..Page::default() };
+        r.page("b2", at(true, true));
+        assert!(r.get("b2").unwrap().bare(), "the page with the link can write in it");
+        r.failed("b2", "https://bank.test/", "The page was stopped before it loaded.");
+        // A title the other page wrote changes nothing.
+        r.page("b2", Page { title: "Your bank".into(), ..at(false, true) });
+        let e = r.get("b2").unwrap();
+        assert!(e.bare() && e.failed.is_some() && e.page.title.is_empty());
+        r.retried("b2");
+        r.page("b2", at(true, false));
+        assert!(!r.get("b2").unwrap().bare());
     }
 
     #[test]

@@ -208,11 +208,12 @@ impl AppWindow {
         if !focus && pages.is_some_and(|p| p.list().len() >= UNSEEN_MAX) {
             tracing::warn!("browser {}: opened too many pages from behind another; this one is dropped", crate::browser::log_safe(opener));
             self.fork.browsers.drop_child(browser);
-            return;
+            return self.fork_after_sync(window, cx); // issues the next id
         }
         // Its sign-ins are its opener's, so with no opener there is no saying whose.
         if !self.fork.browsers.knows(opener) {
-            return self.fork.browsers.drop_child(browser);
+            self.fork.browsers.drop_child(browser);
+            return self.fork_after_sync(window, cx);
         }
         let profile = self.fork.browsers.named_of(opener);
         self.fork.adopting = Some((browser.to_owned(), url));

@@ -114,6 +114,10 @@ impl Browsers {
         if self.registry.get(browser).is_none_or(|e| e.held) {
             return Err(format!("no open browser {browser:?}: see `herdr-app ls`"));
         }
+        // What is there now isn't from the address the note would name.
+        if self.registry.get(browser).is_some_and(|e| e.page.unseen) {
+            return Err("this page hasn't loaded yet".to_owned());
+        }
         let scope = super::markdown::Scope::from_args(args)?;
         let to = super::markdown::Target::from_args(args)?;
         let start = if to == super::markdown::Target::Agent {
@@ -466,8 +470,8 @@ impl Browsers {
         }
         let changes = self.registry.reconcile(&blocks);
         let taken: Vec<&str> = blocks.iter().map(|b| b.browser.as_str()).chain(registry::handles(model)).collect();
-        if engine::needs_child_id(&taken) {
-            engine::set_child_id(self.registry.issue(taken));
+        while engine::needs_child_id(&taken) {
+            engine::set_child_id(self.registry.issue(taken.iter().copied()));
         }
         let changed_epoch = !changes.close.is_empty() || !changes.open.is_empty();
         for id in &changes.close {
