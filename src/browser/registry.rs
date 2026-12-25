@@ -87,6 +87,23 @@ pub struct Entry {
     pub prev_url: String,
     /// `Block::shown`.
     pub shown: bool,
+    /// Why the page never came up, in words for the person (`why_failed`);
+    /// `page.url` is then the address that failed. A new load clears it.
+    pub failed: Option<&'static str>,
+}
+
+/// Why a page didn't load, from WebKit's error domain and code.
+#[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
+pub fn why_failed(domain: &str, code: isize) -> &'static str {
+    match (domain, code) {
+        ("NSURLErrorDomain", -1001) => "The site took too long to answer.",
+        ("NSURLErrorDomain", -1003 | -1006) => "No site has this address.",
+        ("NSURLErrorDomain", -1004) => "Nothing answers at this address.",
+        ("NSURLErrorDomain", -1005) => "The connection dropped.",
+        ("NSURLErrorDomain", -1009) => "This computer is offline.",
+        ("NSURLErrorDomain", -1206..=-1200) => "The site's certificate isn't trusted.",
+        _ => "The site didn't answer the way a page does.",
+    }
 }
 
 impl Entry {
@@ -110,9 +127,19 @@ impl Entry {
             "last_agent": self.last_agent,
             "loading": self.page.loading, "can_go_back": self.page.can_go_back, "can_go_forward": self.page.can_go_forward,
             "space": self.space, "pane": self.pane, "agent_access": self.agent_access, "focused": focused,
-            "visible": visible, "shown": self.shown,
+            "visible": visible, "shown": self.shown, "failed": self.failed, "bare": self.bare(),
             "zoom": super::emulate::shown(self.page.zoom), "viewport": self.page.viewport.as_ref().map(super::emulate::Viewport::json),
         })
+    }
+
+    /// FORK(browser-tabs): there is no page to show: it never came up, or it is
+    /// an empty new one. The window hides the view and the mod draws words
+    /// there. Never where an agent may drive: it can write into a blank page,
+    /// and the person sees all it does. Nor for a page that was somewhere
+    /// before: its blank page may hold what a site wrote.
+    pub fn bare(&self) -> bool {
+        let empty = !self.page.loading && self.page.title.is_empty() && self.prev_url.is_empty() && matches!(self.page.url.as_str(), "" | "about:blank");
+        !self.agent_profile && !self.agent_access && (self.failed.is_some() || empty)
     }
 
     pub fn json(&self, focused: bool) -> Value {
@@ -189,6 +216,7 @@ impl Registry {
                         focused_at: 0,
                         prev_url: String::new(),
                         shown: b.shown,
+                        failed: None,
                     });
                     changes.open.push((b.browser.clone(), url));
                 }
@@ -249,6 +277,16 @@ impl Registry {
     /// saved url follows it).
     pub fn page(&mut self, browser: &str, page: Page) -> bool {
         let Some(e) = self.entries.iter_mut().find(|e| e.browser == browser) else { return false };
+        if e.failed.is_some() {
+            // The view goes back to where it was, blank: the address that failed
+            // stays, with no title (one could only be written by another page). An
+            // untitled url is the engine's last one, where a redirect started.
+            if !page.loading && (matches!(page.url.as_str(), "" | "about:blank") || page.url == e.page.url || page.title.is_empty()) {
+                e.page = Page { url: std::mem::take(&mut e.page.url), title: String::new(), ..page };
+                return false;
+            }
+            e.failed = None;
+        }
         let moved = e.page.url != page.url && !page.url.is_empty();
         if moved {
             e.prev_url = std::mem::take(&mut e.page.url);
@@ -256,6 +294,22 @@ impl Registry {
         let url = if page.url.is_empty() { std::mem::take(&mut e.page.url) } else { page.url.clone() };
         e.page = Page { url, ..page };
         moved
+    }
+
+    /// A page that never came up: it stands at the address that failed.
+    pub fn failed(&mut self, browser: &str, url: &str, why: &'static str) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.browser == browser) {
+            e.page = Page { url: url.to_owned(), title: String::new(), loading: false, ..std::mem::take(&mut e.page) };
+            e.failed = Some(why);
+        }
+    }
+
+    /// The person sent a page that never came up somewhere: a load like any other.
+    pub fn retried(&mut self, browser: &str) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.browser == browser && e.failed.is_some()) {
+            e.failed = None;
+            e.page.loading = true;
+        }
     }
 
     /// Turns agent access on or off; false when no such browser.
@@ -585,6 +639,54 @@ mod tests {
     }
 
     /// FORK(browser-tabs)
+    #[test]
+    fn a_page_that_never_came_up_keeps_its_address_until_the_next_load() {
+        let mut r = Registry::default();
+        r.reconcile(&[block("b1", "about:blank", "p1", Some("sp1"))]);
+        let at = |url: &str, loading| Page { url: url.into(), loading, ..Page::default() };
+        r.page("b1", at("https://down.test/x", true));
+        r.failed("b1", "https://down.test/x", why_failed("NSURLErrorDomain", -1004));
+        // The engine then reports the view back on its blank page.
+        assert!(!r.page("b1", at("about:blank", false)));
+        // Or at the address that sent it on to the one that failed.
+        assert!(!r.page("b1", at("https://start.test/", false)));
+        // Another page can write a title into it: never beside this address.
+        r.page("b1", Page { title: "Your bank".into(), ..at("about:blank", false) });
+        assert_eq!(r.get("b1").unwrap().page.title, "");
+        let e = r.get("b1").unwrap();
+        assert_eq!((e.page.url.as_str(), e.json(false)["failed"].as_str()), ("https://down.test/x", Some("Nothing answers at this address.")));
+        // Trying again is a load like any other.
+        r.page("b1", at("https://down.test/x", true));
+        assert_eq!(r.get("b1").unwrap().failed, None);
+        // A retry that is over before the engine reports it loading still shows.
+        r.failed("b1", "https://down.test/x", why_failed("NSURLErrorDomain", -1004));
+        r.retried("b1");
+        r.page("b1", at("https://down.test/x", false));
+        assert!(!r.get("b1").unwrap().bare());
+    }
+
+    #[test]
+    fn an_empty_new_page_has_nothing_to_show_until_it_loads() {
+        let mut r = Registry::default();
+        r.reconcile(&[block("b1", "about:blank", "p1", Some("sp1"))]);
+        r.page("b1", Page::default());
+        assert!(r.get("b1").unwrap().bare());
+        r.page("b1", Page { url: "https://a.test/".into(), loading: true, ..Page::default() });
+        assert!(!r.get("b1").unwrap().bare());
+        // An agent's test page may be about:blank with content of its own.
+        let mut agent = r.get("b1").unwrap().clone();
+        agent.page = Page::default();
+        agent.agent_profile = true;
+        assert!(!agent.bare());
+        let mut access = r.get("b1").unwrap().clone();
+        access.page = Page::default();
+        access.agent_access = true;
+        assert!(!access.bare());
+        // Nor is a page that went blank: a site may have written into it.
+        r.page("b1", Page { url: "about:blank".into(), ..Page::default() });
+        assert!(!r.get("b1").unwrap().bare());
+    }
+
     #[test]
     fn a_blocks_other_pages_sleep_until_shown_and_then_stay_open() {
         let hidden = |b: &str| Block { shown: false, ..block(b, &format!("https://{b}/"), "p1", Some("sp1")) };

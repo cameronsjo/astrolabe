@@ -85,7 +85,7 @@ impl AppWindow {
         };
         let r = match name {
             "browser.page_new" => self.new_page(&pane, pages, a, person),
-            "browser.page_reopen" => self.reopen_page(&pane, pages, person),
+            "browser.page_reopen" => self.reopen_page(&pane, pages, a, person, window, cx),
             "browser.page_show" => {
                 let b = Self::arg(a, "browser").unwrap_or_default();
                 pages.show(b);
@@ -132,8 +132,12 @@ impl AppWindow {
                 }
                 let b = named.unwrap_or_else(|| pages.shown().browser.clone());
                 self.close_page(&pane, pages, &b);
+                if person {
+                    self.offer_undo(&pane, window, cx);
+                }
                 Ok(json!({ "browser": b, "pane": pane }))
             }
+            "browser.page_to_tab" => self.page_to_tab(&pane, a),
             other => Err(format!("unknown command {other:?}")),
         };
         self.answer(r);
@@ -198,16 +202,72 @@ impl AppWindow {
 
     /// Brings back the page last closed in a pane, under a new id: an id is
     /// never given out twice, so one someone still holds can't name another page.
-    fn reopen_page(&mut self, pane: &str, mut pages: Pages, person: bool) -> Result<Value, String> {
-        let last = self.fork.closed_pages.iter().rposition(|c| c.pane == pane).ok_or("no closed page to bring back in this pane")?;
+    /// `closed`, its old id, picks another than the last (the toast's).
+    fn reopen_page(&mut self, pane: &str, mut pages: Pages, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let old = match a.get("closed") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(b)) => Some(b.as_str()),
+            Some(_) => return Err("browser.page_reopen closed is a closed page's id".into()),
+        };
+        let last = self.fork.closed_pages.iter().rposition(|c| c.pane == pane && old.is_none_or(|b| c.page.browser == b)).ok_or("no closed page to bring back in this pane")?;
         self.may_hold_pages(&pages)?;
         let c = &self.fork.closed_pages[last];
         may_open_in(person, c.page.profile.as_deref())?;
         let (browser, url) = self.fork.browsers.prepare_open_for(&c.page.url, false, &self.model, &self.chrome)?;
         let c = self.fork.closed_pages.remove(last);
+        if self.fork.closed_toast.as_ref().is_some_and(|(_, b)| *b == c.page.browser) && let Some((toast, _)) = self.fork.closed_toast.take() {
+            self.close_overlay(&toast, window, cx);
+        }
+        // An empty new page is where the person picked the closed one from: it takes its place.
+        let blank = pages.shown().clone();
         pages.insert(PageRef { browser: browser.clone(), url, profile: c.page.profile }, c.at, true);
+        if person && blank.url == "about:blank" && self.fork.browsers.is_bare(&blank.browser) {
+            pages.close(&blank.browser);
+        }
         self.save_pages(pane, &pages);
         Ok(json!({ "browser": browser, "pane": pane }))
+    }
+
+    /// Moves a page into an Astrolabe tab of its own, beside its pane's. The page
+    /// keeps running.
+    fn page_to_tab(&mut self, pane: &str, a: &Value) -> Result<Value, String> {
+        let browser = Self::arg(a, "browser").unwrap_or_default();
+        let focus = match a.get("focus") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(b)) => Some(*b),
+            Some(_) => return Err("browser.page_to_tab focus is true or false".into()),
+        };
+        let space = self.model.space_of(pane).map(|s| (s.id.clone(), s.machine.clone())).ok_or("this pane is in no space")?;
+        let from = self.model.tab_of(pane).map(|t| t.id.clone()).unwrap_or_default();
+        let taken = match self.model.tab_mut(&from).and_then(|t| t.root.find_mut(pane)).map(|n| &mut n.kind) {
+            Some(Kind::Block { content }) => Pages::take(content, browser),
+            _ => None,
+        };
+        let page = taken.ok_or("this pane has no other page: move its tab instead")?;
+        let (tab, new) = (self.model.fresh_id_on("tb", space.1.as_deref()), self.model.fresh_id_on("p", space.1.as_deref()));
+        let content = block::content_with_chrome(&page.browser, &page.url, page.profile.as_deref(), None);
+        // As `browser.open`: a script never pulls the person out of another space unasked.
+        let focus = focus.unwrap_or_else(|| self.caller_pane.is_none() || self.model.active.as_deref() == Some(space.0.as_str()));
+        self.add_new_tab(&space.0, Tab::with_pane(&tab, "", Node::block(&new, content)), focus);
+        Ok(json!({ "browser": page.browser, "pane": new, "tab": tab }))
+    }
+
+    /// Says which page just closed, with a way back for 8 s. One at a time. Where notices go to the system,
+    /// none is posted; the pane's new page still offers it.
+    fn offer_undo(&mut self, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((old, _)) = self.fork.closed_toast.take() {
+            self.close_overlay(&old, window, cx);
+        }
+        let Some(c) = self.fork.closed_pages.last() else { return };
+        let closed = c.page.browser.clone();
+        if self.person.notifications == settings::NotificationDelivery::System {
+            return;
+        }
+        let spec = json!({ "kind": "toast", "notification": { "title": format!("Closed {}", c.title), "body": "Click to bring it back", "verb": "Undo",
+            "level": "info", "timeout": 8000, "action": { "name": "browser.page_reopen", "args": { "pane": pane, "closed": closed } } } });
+        let id = mods::new_overlay_id();
+        self.fork.closed_toast = Some((id.clone(), closed));
+        self.open_overlay(id, spec, window, cx);
     }
 
     /// A page's name: its title, else its host.
@@ -233,6 +293,7 @@ impl AppWindow {
                 let url = info.as_ref().and_then(|i| i["url"].as_str()).map_or_else(|| crate::browser::public_url(&p.url), str::to_owned);
                 json!({ "browser": p.browser, "title": self.page_title(&p.browser, &pages), "url": url,
                     "loading": info.as_ref().is_some_and(|i| i["loading"] == true),
+                    "failed": info.as_ref().map(|i| i["failed"].clone()),
                     "asleep": info.is_none() && p.browser != shown, "shown": p.browser == shown })
             })
             .collect()
@@ -295,7 +356,7 @@ mod tests {
             let node = |this: &AppWindow| this.model.tab_of("p1").unwrap().root.find("p1").unwrap().clone();
             let seen = this.fork_pane_json(&node(this), "tb1", true, false).unwrap();
             assert_eq!(seen["pages"].as_array().map(Vec::len), Some(3));
-            assert_eq!(seen["pages"][1], json!({ "browser": "b2", "title": "https://two.test", "url": "https://two.test", "loading": false, "asleep": true, "shown": false }));
+            assert_eq!(seen["pages"][1], json!({ "browser": "b2", "title": "https://two.test", "url": "https://two.test", "loading": false, "failed": null, "asleep": true, "shown": false }));
             assert!(!seen.to_string().contains("code"), "no page's whole address reaches a mod: {seen}");
 
             run(this, "browser.page_show", json!({ "browser": "b3" }));
@@ -345,6 +406,18 @@ mod tests {
             assert!(refused(run(this, "browser.page_new", json!({ "pane": "p2", "url": "https://x.test/" }))));
             run(this, "browser.page_close", json!({ "browser": "b10" }));
             assert!(refused(run(this, "browser.page_reopen", json!({ "pane": "p2" }))));
+            // A page moved to its own tab leaves the pane, whole.
+            run(this, "browser.page_show", json!({ "browser": "b1" }));
+            assert!(run(this, "browser.page_to_tab", json!({ "browser": "b1" })).get("error").is_some(), "the only page has nowhere to come from");
+            if let Kind::Block { content } = &mut this.model.tab_mut("tb1").unwrap().root.find_mut("p1").unwrap().kind {
+                let mut pages = Pages::read(content).unwrap();
+                pages.insert(super::PageRef { browser: "b4".into(), url: "https://four.test/x?code=4".into(), profile: None }, 1, true);
+                pages.write(content);
+            }
+            let moved = run(this, "browser.page_to_tab", json!({ "browser": "b4" }));
+            let new = moved["pane"].as_str().unwrap().to_owned();
+            assert_eq!((strip(this), this.pages_of(&new).unwrap().shown().url.as_str()), (is("b1", "b1"), "https://four.test/x?code=4"));
+            assert_ne!(this.model.tab_of(&new).unwrap().id, "tb1");
             // A named last page takes its pane.
             run(this, "browser.page_close", json!({ "browser": "b1" }));
             assert!(this.model.tab_of("p1").is_none() && this.model.tab_of("p2").is_some());

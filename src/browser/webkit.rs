@@ -124,6 +124,8 @@ struct Wk {
     page: Page,
     /// Committed navigations so far: CDP's `loaderId`.
     loader: u64,
+    /// FORK(browser-tabs): some page has shown here, whatever is here now.
+    came_up: bool,
     user_agent: String,
     /// An agent's mouse button is down (a move is then a drag).
     buttons_down: bool,
@@ -728,6 +730,7 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
                 blank: if !agent_profile && super::webkit_profiles::signing_out(named) { Blank::Held } else { Blank::No },
                 page: page.clone(),
                 loader: 0,
+                came_up: false,
                 user_agent: String::new(),
                 buttons_down: false,
                 waiting: Vec::new(),
@@ -2497,6 +2500,7 @@ define_class!(
                 let loader = STATE.with_borrow_mut(|s| {
                     let p = s.pages.get_mut(id).filter(|p| p.generation == *generation)?;
                     p.loader += 1;
+                    p.came_up |= !url.is_empty() && url != BLANK;
                     p.js_dialogs_shown = 0;
                     p.js_dialogs_suppressed = false;
                     if p.blank == Blank::Returning && !matches!(url.as_str(), "" | "about:blank") {
@@ -3161,7 +3165,7 @@ impl Delegate {
     }
 
     fn failed(&self, error: &NSError) {
-        let Ivars { id, generation, .. } = self.ivars();
+        let Ivars { id, generation, agent_profile } = self.ivars();
         if current(id, *generation).is_none() {
             return;
         }
@@ -3180,12 +3184,22 @@ impl Delegate {
                 format!("{domain} error {code}")
             };
             proxy::set_load_error(id, &reason);
-            send(Event::Notice {
-                browser: id.to_owned(),
-                title: "Page failed to load".into(),
-                body: reason,
-                error: true,
-            });
+            // FORK(browser-tabs): when no page ever came up here, the person's page
+            // itself says why (`Entry::failed`); else a toast, over the page still
+            // there. A page left blank by another one keeps the toast: it may hold what
+            // that one wrote.
+            let blank = is_person_page(id, *generation, *agent_profile) && STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| !p.came_up));
+            let failing = error.userInfo().objectForKey(&*ns("NSErrorFailingURLStringKey")).and_then(|u| u.downcast::<NSString>().ok()).map(|u| u.to_string());
+            // 102: the load became a download or went to another app.
+            match failing.filter(|u| blank && agent::allowed_url(u) && !(domain == "WebKitErrorDomain" && code == 102)) {
+                Some(url) => send(Event::Failed { browser: id.to_owned(), url, why: super::registry::why_failed(&domain, code) }),
+                None => send(Event::Notice {
+                    browser: id.to_owned(),
+                    title: "Page failed to load".into(),
+                    body: reason,
+                    error: true,
+                }),
+            }
         }
         emit(id, &json!({ "method": "Page.frameStoppedLoading", "params": { "frameId": translate::FRAME } }));
         answer_navigations(id, *generation, None, Some(&text));
