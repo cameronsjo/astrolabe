@@ -2610,8 +2610,8 @@ test("astrolabe-timeline: the list is Herdr's native view; no transcript text pa
   expect(reads.length).toBe(3);
   for (const arg of reads) expect(arg, arg).toMatch(/^(configPath\(appHome\(\)\)|recapFiles\(appHome\(\), session\)\.record|file)$/);
   // One program runs: the recap command, with the time limit.
-  expect([...main.matchAll(/\bexec\w*\(/g)].length).toBe(1);
-  expect(main).toContain("timeout: RECAP_TIMEOUT");
+  expect([...main.matchAll(/\bexec\w*\(|\bgo\.\w+\(plan/g)].length).toBe(1);
+  expect(main).toContain("limit: RECAP_TIMEOUT");
 });
 
 test("astrolabe-timeline: the recap runs a tool-less command, or timeline.json's when it names one", async () => {
@@ -2652,43 +2652,42 @@ test("astrolabe-timeline: a stopped recap's late answer is dropped, and another 
   const settle = () => new Promise((r) => setTimeout(r, 0));
   const transcript = (s: string) => `/u/.claude/projects/-w/${s}.jsonl`;
   const [a, b] = ["0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718", "1b1c2d3e-4f50-4a61-8b72-c3d4e5f60718"];
-  view.recap(cx, { transcript: transcript(a), session: a, folder: null });
-  view.recap(cx, { transcript: transcript(a), session: a, folder: null });
-  view.recap(cx, { transcript: transcript(b), session: b, folder: null });
+  const recap = (session: string) => view.recaps.of(session).start(cx, { transcript: transcript(session), session, folder: null });
+  expect([recap(a), recap(a), recap(b)]).toEqual([true, false, true]);
   await settle();
   expect(ends.length).toBe(2);
   view.session = a;
-  view.stop(a);
+  view.recaps.of(a).stop(cx);
   expect(cancelled).toBe(1);
-  expect([...view.runs.keys()]).toEqual([b]);
-  // Recap again at once: the stopped run ending must not end the new one.
-  view.recap(cx, { transcript: transcript(a), session: a, folder: null });
-  await settle();
+  expect([view.recaps.of(a).state, view.recaps.of(b).state]).toEqual(["stopping", "working"]);
   ends[0](null);
+  await settle();
+  expect(view.recaps.of(a).state).toBe("stopped");
+  recap(a);
+  await settle();
   ends[1]({ code: 0, stdout: "All done.", stderr: "" });
   await Promise.all(tasks.slice(0, 2));
   expect(saved).toEqual([`/h/astrolabe/recaps/${b}.md`, `/h/astrolabe/recaps/${b}.json`]);
-  expect(view.error).toBeNull();
-  expect([...view.runs.keys()]).toEqual([a]);
-  await view.close();
-  expect(cancelled).toBe(2);
+  expect([view.recaps.of(a).state, view.recaps.of(b).state]).toEqual(["working", "done"]);
+  // The session shown is a's, so b's recap doesn't land on it.
+  expect(view.record).toBeNull();
   // Stopped before its command started: none starts.
-  view.recap(cx, { transcript: transcript(b), session: b, folder: null });
-  view.stop(b);
+  recap(b);
+  view.recaps.of(b).stop(cx);
   await settle();
   expect(ends.length).toBe(3);
 });
 
-test("astrolabe-timeline: while a recap is saving, a second one waits and Stop leaves the save alone", async () => {
+test("astrolabe-timeline: while a recap is saving, a second one waits and Stop leaves the save alone; a failure reads as one sentence", async () => {
   const rules = await timelineModule();
   const writes: { file: string; done: () => void }[] = [];
-  let started = 0, cancelled = 0;
+  let started = 0, cancelled = 0, answer = { code: 0, stdout: "All done.", stderr: "" };
   const env = {
     ...rules,
     appHome: () => "/h",
     readTextFile: async (file: string) => (file.endsWith(".digest.txt") ? "User: fix it" : null),
     writeTextFile: (file: string) => new Promise<void>((done) => writes.push({ file, done })),
-    execStoppable: () => { started++; return Object.assign(Promise.resolve({ code: 0, stdout: "All done.", stderr: "" }), { cancel: () => { cancelled++; } }); },
+    execStoppable: () => { started++; return Object.assign(Promise.resolve(answer), { cancel: () => { cancelled++; } }); },
   };
   const { Timeline } = await load("astrolabe-timeline", ["Timeline"], env);
   const view = new Timeline();
@@ -2697,20 +2696,24 @@ test("astrolabe-timeline: while a recap is saving, a second one waits and Stop l
   const cx = { notify() {}, spawn: (f: (cx: unknown) => Promise<unknown>) => tasks.push(f(cx)) };
   const settle = () => new Promise((r) => setTimeout(r, 0));
   const session = "0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718";
-  const ask = { transcript: `/u/.claude/projects/-w/${session}.jsonl`, session, folder: null };
-  view.recap(cx, ask);
+  const recap = view.recaps.of(session), ask = { transcript: `/u/.claude/projects/-w/${session}.jsonl`, session, folder: null };
+  view.session = session;
+  recap.start(cx, ask);
   await settle();
   expect(writes.map((w) => w.file)).toEqual([`/h/astrolabe/recaps/${session}.md`]);
-  view.recap(cx, ask);
-  view.stop(session);
-  await view.close();
-  expect([started, cancelled]).toEqual([1, 0]);
+  expect(recap.start(cx, ask)).toBe(false);
+  recap.stop(cx);
+  expect([started, cancelled, recap.state]).toEqual([1, 0, "saving"]);
   writes[0].done();
   await settle();
   expect(writes.map((w) => w.file)).toEqual([`/h/astrolabe/recaps/${session}.md`, `/h/astrolabe/recaps/${session}.json`]);
   writes[1].done();
   await Promise.all(tasks);
-  expect(view.runs.size).toBe(0);
+  expect([recap.state, view.record.lead]).toEqual(["done", "All done."]);
+  answer = { code: 1, stdout: "", stderr: "rate limited" };
+  recap.start(cx, ask);
+  await settle();
+  expect([recap.state, recap.error]).toEqual(["failed", { says: "The recap command failed.", details: "rate limited" }]);
 });
 
 test("astrolabe-timeline: a saved recap keeps no images, so opening it fetches nothing", async () => {
