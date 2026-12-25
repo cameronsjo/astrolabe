@@ -373,7 +373,7 @@ pub fn agent_gone(id: &str) {
     let agent_profile = STATE.with_borrow(|s| s.agent_profile.get(id).copied().unwrap_or(false));
     tracing::info!("browser: {id}'s agent session ended; reopening it at {} so nothing the agent set stays", agent::loggable(&url), id = super::log_safe(id));
     close(id);
-    open(id, parent, url, agent_profile);
+    open(id, parent, url, agent_profile, None);
 }
 
 fn phase() -> Phase {
@@ -604,8 +604,28 @@ fn finish_navigations() {
     }
 }
 
+/// FORK(browser-profiles): never called with a page open: CEF opens no named one.
+pub fn set_held(_id: &str, _held: bool) {}
+
+/// FORK(browser-profiles): CEF has the two built-in profiles only.
+pub fn named_profiles() -> bool {
+    false
+}
+
 /// Opens browser `id` filling `parent`, now or once CEF's context is ready.
-pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool) {
+/// A page of a named profile (made on the WebKit engine) stays closed: on the
+/// person's own profile it would show another account.
+pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool, named: Option<&str>) {
+    if named.is_some() {
+        tracing::warn!("browser: {id} not opened: named profiles need the WebKit engine", id = super::log_safe(id));
+        send(Event::Notice {
+            browser: id.to_owned(),
+            title: "Page not opened".to_owned(),
+            body: "It belongs to a named browser profile, which needs the WebKit engine.".to_owned(),
+            error: true,
+        });
+        return;
+    }
     let generation = STATE.with_borrow_mut(|s| {
         s.agent_profile.insert(id.to_owned(), agent_profile);
         s.next_generation += 1;

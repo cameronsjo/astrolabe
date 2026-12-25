@@ -39,10 +39,11 @@ pub mod address;
 pub mod element;
 /// Fork browser preferences from `settings.json`'s `"browser"` section.
 pub mod prefs;
+/// FORK(browser-profiles): the person's named profiles.
+pub mod profiles;
 /// Links programs in a terminal open (`$BROWSER`).
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod open_url;
-#[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]
 pub mod privacy;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod agent;
@@ -56,6 +57,8 @@ pub mod markdown;
 pub mod pdf;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod persist;
+#[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]
+pub mod session_cookies;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod registry;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]
@@ -77,6 +80,8 @@ mod runtime;
 use runtime as engine;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
 mod webkit;
+#[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
+mod webkit_cookies;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
 mod webkit_extensions;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]

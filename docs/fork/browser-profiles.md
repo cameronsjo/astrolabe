@@ -1,0 +1,27 @@
+# Browser profiles
+
+How named browser profiles work (`src/browser/profiles.rs`). The person's default store and the agent profile are in `docs/browser-dev.md` § Profiles.
+
+The person can keep several
+accounts of one site: each entry of `settings.json`'s `browser.profiles`
+(`{ "id": <uuid>, "name": "Work" }`) has its own WebKit store
+(`dataStoreForIdentifier:`, macOS 14+). Personal is the person's default store
+and isn't listed. A browser block's `profile` holds the id, so a rename
+moves nothing, and a block whose profile left the list still opens on its
+own store, never on another account's. A page keeps the store it was made
+with, so `browser.switch_profile` puts a new page in the block and holds the
+old one for 8 seconds (`Registry::hold`) for `browser.undo_profile`. Named
+profiles are the person's: `profile` in the listing says `person`, an agent
+can't attach to or read one, and the control socket can't open or pick one,
+as `browser.open`, as a block, or as a page beside or after one (`browser.page_new`, `browser.page_reopen`). Commands such as `browser.reload` work on
+them from the socket as on Personal's pages. A `profile` that can't be read
+opens a store that forgets. While the old page is held it plays nothing and
+opens no dialog, download or popup; a download or camera use it had started
+ends when it closes.
+Terminal links reuse and open Personal pages only. On CEF, and
+before macOS 14, choosing one is refused. One extension controller serves
+every profile and is tied to the default store, so an extension's own
+requests and cookies are Personal's; whether a password manager fills in a
+named profile's pages has not been tried.
+
+Going back to a build from before profiles (2026-12-25): it knows only the agent profile, so a pane saved in a named profile opens in Personal. Close those panes first if that matters.

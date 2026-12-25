@@ -160,6 +160,13 @@ impl Pages {
         true
     }
 
+    /// FORK(browser-profiles): puts `page` in `browser`'s place and gives that
+    /// one back; None when the block doesn't hold it.
+    pub fn replace(&mut self, browser: &str, page: PageRef) -> Option<PageRef> {
+        let at = self.position(browser)?;
+        Some(std::mem::replace(&mut self.list[at], page))
+    }
+
     /// Cuts every page's url to what the core's copy may hold (`block::mirror_urls`).
     pub fn map_urls(&mut self, cut: impl Fn(&str) -> String) {
         for p in &mut self.list {
@@ -215,7 +222,8 @@ fn side(props: &Value, key: &str, shown: &str) -> Vec<PageRef> {
     let other = if key == "after" { side_ids(props, "before") } else { Vec::new() };
     let mut out: Vec<PageRef> = Vec::new();
     for v in props.get(key).and_then(Value::as_array).into_iter().flatten() {
-        let Ok(p) = PageRef::deserialize(v) else { continue };
+        // An object only: serde would read a list too, which `profiles::names_a_profile` doesn't.
+        let Some(p) = v.as_object().and_then(|_| PageRef::deserialize(v).ok()) else { continue };
         if !p.browser.is_empty() && !is_agent(p.profile.as_deref()) && p.browser != shown && !other.contains(&p.browser.as_str()) && out.iter().all(|q| q.browser != p.browser) {
             out.push(p);
         }

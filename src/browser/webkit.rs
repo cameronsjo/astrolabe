@@ -106,6 +106,8 @@ struct Wk {
     web: Retained<WKWebView>,
     delegate: Retained<Delegate>,
     agent_profile: bool,
+    /// FORK(browser-profiles): waiting for Undo, out of sight (`set_held`).
+    held: bool,
     page: Page,
     /// Committed navigations so far: CDP's `loaderId`.
     loader: u64,
@@ -173,6 +175,9 @@ struct State {
     /// The agent profile's store: dedicated persistent store (macOS 14+) or
     /// non-persistent store depending on `browser.persistent_agent_profile`.
     agent_store: Option<Retained<WKWebsiteDataStore>>,
+    /// The person's named profiles' stores, by id. Kept until quit: letting
+    /// one go would drop its session cookies while the app still runs.
+    named_stores: HashMap<String, Retained<WKWebsiteDataStore>>,
     /// Compiled third-party tracker blocker (`privacy::TRACKER_RULES_JSON`).
     tracker_rules: Option<Retained<WKContentRuleList>>,
     /// Whether compilation of `tracker_rules` has already been started.
@@ -384,6 +389,7 @@ fn shutdown() {
     }
     super::view::remove_all();
     super::webkit_extensions::shutdown();
+    super::webkit_cookies::shutdown();
 }
 
 /// Runs the proxy's queued work soon, on the main thread (any thread).
@@ -394,7 +400,7 @@ pub fn wake() {
 }
 
 /// Runs `f` on the main thread after `wait`.
-fn after(wait: Duration, f: impl FnOnce() + 'static) {
+pub(super) fn after(wait: Duration, f: impl FnOnce() + 'static) {
     let Some((fg, bg)) = STATE.with_borrow(|s| s.fg.clone().zip(s.bg.clone())) else { return };
     fg.spawn(async move {
         bg.timer(wait).await;
@@ -436,6 +442,49 @@ fn agent_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
         unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) }
     };
     STATE.with_borrow_mut(|s| s.agent_store = Some(store.clone()));
+    store
+}
+
+/// FORK(browser-profiles): a held page is out of sight, waiting for Undo. Its
+/// media pauses, and it opens no dialog, prompt, download or popup
+/// (`is_person_page`): they would look like the page that took its place.
+pub fn set_held(id: &str, held: bool) {
+    let web = STATE.with_borrow_mut(|s| {
+        s.pages.get_mut(id).filter(|p| p.held != held).map(|p| {
+            p.held = held;
+            p.web.clone()
+        })
+    });
+    if let Some(web) = web {
+        // SAFETY: a main-thread call on a live view, always in pairs.
+        unsafe { web.setAllMediaPlaybackSuspended_completionHandler(held, None) };
+    }
+}
+
+/// FORK(browser-profiles): whether this macOS keeps several stores (14+).
+pub fn named_profiles() -> bool {
+    // SAFETY: a class-level selector check.
+    unsafe { msg_send![objc2::class!(WKWebsiteDataStore), respondsToSelector: sel!(dataStoreForIdentifier:)] }
+}
+
+/// FORK(browser-profiles): a named profile's store, made once per run. When
+/// WebKit can't keep one, the page gets a store that forgets, never the
+/// person's default one: a page must not open signed in to another account.
+fn named_store(id: &str, mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+    if let Some(s) = STATE.with_borrow(|s| s.named_stores.get(id).cloned()) {
+        return s;
+    }
+    let uuid = super::profiles::store_id(id).filter(|_| named_profiles()).and_then(|id| NSUUID::initWithUUIDString(NSUUID::alloc(), &ns(&id)));
+    let store = match uuid {
+        // SAFETY: main-thread WebKit constructor with a valid non-nil UUID.
+        Some(uuid) => unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm) },
+        None => {
+            tracing::warn!("browser: a named profile has no store here (macOS 14 or later, and an id, are needed); it forgets its logins");
+            // SAFETY: a main-thread WebKit constructor.
+            unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) }
+        }
+    };
+    STATE.with_borrow_mut(|s| s.named_stores.insert(id.to_owned(), store.clone()));
     store
 }
 
@@ -487,7 +536,7 @@ fn ensure_tracker_rules(mtm: MainThreadMarker) {
 }
 
 /// Opens browser `id` in `parent` at `url` (a reopen replaces its page).
-pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool) {
+pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool, named: Option<&str>) {
     let Ok(mtm) = mtm() else { return };
     if STATE.with_borrow(|s| s.down) {
         return;
@@ -510,6 +559,8 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
     let delegate = Delegate::new(mtm, id, generation, agent_profile);
     let store = if agent_profile {
         agent_store(mtm)
+    } else if let Some(profile) = named {
+        named_store(profile, mtm)
     } else {
         // SAFETY: a main-thread WebKit constructor.
         unsafe { WKWebsiteDataStore::defaultDataStore(mtm) }
@@ -590,6 +641,7 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
                 web: web.clone(),
                 delegate,
                 agent_profile,
+                held: false,
                 page: page.clone(),
                 loader: 0,
                 came_up: false,
@@ -609,15 +661,29 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
     if !agent_profile {
         super::webkit_extensions::did_open_tab(mtm, id, &web);
     }
-    tracing::info!("browser: creating {id} at {}{} (WebKit)", agent::loggable(&url), if agent_profile { " (agent profile)" } else { "" }, id = super::log_safe(id));
+    tracing::info!("browser: creating {id} at {}{} (WebKit)", agent::loggable(&url), if agent_profile { " (agent profile)" } else if named.is_some() { " (named profile)" } else { "" }, id = super::log_safe(id));
     if let Some(pdf_path) = allowed_local_pdf {
         if let Err(e) = load_local_pdf_url(&web, &pdf_path) {
             tracing::warn!("browser: {} failed to load local PDF: {e}", super::log_safe(id));
         }
     } else if let Some(r) = request(&url) {
-        // SAFETY: a main-thread call on a live view.
-        unsafe { web.loadRequest(&r) };
+        load(id, generation, &web, r);
     }
+}
+
+/// Loads `r` in the page once its store's saved sign-ins are back
+/// (webkit_cookies.rs). Loads that wait run in the order they were asked for.
+fn load(id: &str, generation: u64, web: &WKWebView, r: Retained<NSURLRequest>) {
+    let id = id.to_owned();
+    // SAFETY: a main-thread read of a live view.
+    let store = unsafe { web.configuration().websiteDataStore() };
+    super::webkit_cookies::when_ready(web.mtm(), &store, move || {
+        // None: closed or reopened while it waited.
+        if let Some(web) = current(&id, generation) {
+            // SAFETY: a main-thread call on a live view.
+            unsafe { web.loadRequest(&r) };
+        }
+    });
 }
 
 /// An agent drives its page while the person works elsewhere, so the page
@@ -693,8 +759,8 @@ pub fn close(id: &str) {
 }
 
 pub fn navigate(id: &str, url: &str) -> Result<(), String> {
-    let (web, agent_profile) = STATE
-        .with_borrow(|s| s.pages.get(id).map(|p| (p.web.clone(), p.agent_profile)))
+    let (web, agent_profile, generation) = STATE
+        .with_borrow(|s| s.pages.get(id).map(|p| (p.web.clone(), p.agent_profile, p.generation)))
         .ok_or_else(|| format!("browser {id} is still opening"))?;
     if agent::allowed_url(url) {
         STATE.with_borrow_mut(|s| {
@@ -703,8 +769,7 @@ pub fn navigate(id: &str, url: &str) -> Result<(), String> {
             }
         });
         let r = request(url).ok_or("not a url WebKit can load")?;
-        // SAFETY: a main-thread call on a live view.
-        unsafe { web.loadRequest(&r) };
+        load(id, generation, &web, r);
         return Ok(());
     }
     // FORK(browser): person-profile panes may navigate to one verified single-file local PDF.
@@ -1136,8 +1201,7 @@ fn run(id: &str, generation: u64, web: &WKWebView, pid: i64, step: Step, params:
                     p.waiting.push(pid);
                 }
             });
-            // SAFETY: a main-thread call on a live view.
-            unsafe { web.loadRequest(&r) };
+            load(id, generation, &web, r);
             let owned = id.to_owned();
             after(NAVIGATE_WAIT, move || answer_navigations(&owned, generation, Some(pid), None));
         }
@@ -2063,13 +2127,13 @@ fn is_person_page(id: &str, generation: u64, agent_profile: bool) -> bool {
     STATE.with_borrow(|s| {
         s.pages
             .get(id)
-            .is_some_and(|p| p.generation == generation && webkit_helpers::allow_person_capability(p.agent_profile))
+            .is_some_and(|p| p.generation == generation && !p.held && webkit_helpers::allow_person_capability(p.agent_profile))
     })
 }
 
 /// Human-readable reason why a person-only capability was skipped.
 const fn person_skip_reason(agent_profile: bool) -> &'static str {
-    if agent_profile { "agent profile" } else { "page closed" }
+    if agent_profile { "agent profile" } else { "page closed or out of sight" }
 }
 
 /// Checks whether a person-profile page may show a JS dialog on the current
@@ -2082,7 +2146,7 @@ fn begin_js_dialog(id: &str, generation: u64, agent_profile: bool) -> Option<boo
     }
     STATE.with_borrow_mut(|s| {
         let p = s.pages.get_mut(id).filter(|p| p.generation == generation)?;
-        if !webkit_helpers::allow_person_capability(p.agent_profile) || p.js_dialogs_suppressed {
+        if !webkit_helpers::allow_person_capability(p.agent_profile) || p.held || p.js_dialogs_suppressed {
             return None;
         }
         p.js_dialogs_shown = p.js_dialogs_shown.saturating_add(1);
@@ -2848,7 +2912,7 @@ impl Delegate {
         features: &WKWindowFeatures,
     ) -> Option<Retained<WKWebView>> {
         let Ivars { id, generation, agent_profile } = self.ivars();
-        if current(id, *generation).is_none() {
+        if current(id, *generation).is_none() || STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.held)) {
             return None;
         }
         // SAFETY: main-thread reads of the action WebKit passed in and of a live view.
@@ -3146,7 +3210,7 @@ mod background_visibility_tests {
 
         let container = view::create_container_for_test(id, rect).expect("container created");
         wrapper.addSubview(&container);
-        open(id, container.clone(), BLANK.to_owned(), true);
+        open(id, container.clone(), BLANK.to_owned(), true, None);
         let web = web(id).expect("WKWebView created");
         view::set_keep_drawing(id, true);
 

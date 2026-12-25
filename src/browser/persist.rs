@@ -73,15 +73,15 @@ pub struct ProviderEpoch {
 }
 
 /// Validates and normalizes one persisted browser record:
-/// - `profile` must be `"agent"` or `"person"`
+/// - `profile` must be `"agent"`, `"person"` or a named profile's store id
 /// - `url` must satisfy `agent::allowed_url`, OR for `"person"` profile only,
 ///   `pdf::local_pdf_path` (agent profile MUST NEVER persist or restore `file:`)
 /// - `zoom` must be finite and within `25.0..=500.0` (else reset to `100.0`)
 pub fn sanitize_entry(entry: &SavedBrowser) -> Option<SavedBrowser> {
     let profile = match entry.profile.as_str() {
-        "agent" => "agent",
-        "person" => "person",
-        _ => return None,
+        "agent" => "agent".to_owned(),
+        "person" => "person".to_owned(),
+        named => super::profiles::store_id(named)?,
     };
     let is_agent = profile == "agent";
     let url_ok = if super::agent::allowed_url(&entry.url) {
@@ -102,7 +102,7 @@ pub fn sanitize_entry(entry: &SavedBrowser) -> Option<SavedBrowser> {
     Some(SavedBrowser {
         url: entry.url.clone(),
         zoom,
-        profile: profile.to_owned(),
+        profile,
         title: entry.title.chars().filter(|c| !c.is_control()).take(TITLE_MAX).collect(),
     })
 }
@@ -147,10 +147,16 @@ pub fn sanitize_session_state(state: &SessionState) -> SessionState {
     SessionState { browsers }
 }
 
+/// What [`SavedBrowser::profile`] holds for a page: `"agent"`, a named
+/// profile's store id, or `"person"`.
+pub fn profile_key(agent_profile: bool, named: Option<&str>) -> &str {
+    if agent_profile { "agent" } else { named.unwrap_or("person") }
+}
+
 /// Resolves the initial `(url, optional_restore_zoom)` for a browser opening
-/// with `props_url`, preferring valid persisted state matching `agent_profile`.
-pub fn resolve_restore(state: &SessionState, browser: &str, props_url: &str, agent_profile: bool) -> (String, Option<f64>) {
-    let want_profile = if agent_profile { "agent" } else { "person" };
+/// with `props_url`, preferring valid persisted state saved in `want_profile`
+/// (`profile_key`).
+pub fn resolve_restore(state: &SessionState, browser: &str, props_url: &str, want_profile: &str) -> (String, Option<f64>) {
     if let Some(entry) = state.browsers.get(browser)
         && entry.profile == want_profile
         && let Some(clean) = sanitize_entry(entry)
@@ -389,20 +395,31 @@ mod tests {
 
         // Restore prefers valid persisted state over stale props.url.
         assert_eq!(
-            resolve_restore(&loaded, "b1", "https://stale.example/", false),
+            resolve_restore(&loaded, "b1", "https://stale.example/", "person"),
             ("https://example.com/docs".to_owned(), Some(125.0))
         );
         assert_eq!(
-            resolve_restore(&loaded, "b2", "https://stale.example/", true),
+            resolve_restore(&loaded, "b2", "https://stale.example/", "agent"),
             ("http://127.0.0.1:8080/app".to_owned(), None)
         );
         // Profile mismatch falls back to props.url.
         assert_eq!(
-            resolve_restore(&loaded, "b2", "https://props.example/", false),
+            resolve_restore(&loaded, "b2", "https://props.example/", "person"),
             ("https://props.example/".to_owned(), None)
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_named_profiles_page_comes_back_only_in_that_profile() {
+        const WORK: &str = "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01";
+        assert_eq!((profile_key(true, None), profile_key(false, None), profile_key(false, Some(WORK))), ("agent", "person", WORK));
+        let mut state = SessionState::default();
+        state.browsers.insert("b1".to_owned(), SavedBrowser { url: "https://a.example/deep".to_owned(), zoom: 100.0, profile: WORK.to_owned(), title: String::new() });
+        let state = sanitize_session_state(&state);
+        assert_eq!(resolve_restore(&state, "b1", "https://a.example/", WORK).0, "https://a.example/deep");
+        assert_eq!(resolve_restore(&state, "b1", "https://a.example/", "person").0, "https://a.example/");
     }
 
     #[test]

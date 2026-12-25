@@ -152,6 +152,7 @@ export function playSound(sound: string): null;
  * Browsers (FORK(browser); macOS builds with the browser feature): browser.open {url, place?, pane?, profile?, chrome?},
  *   browser.navigate {browser, url, quiet?}, browser.back|forward|reload|close {browser}, browser.devtools {browser, open?, quiet?},
  *   browser.open_external {browser?} (the page in the default web browser; http and https only),
+ *   browser.switch_profile {profile, browser?}, browser.undo_profile {browser?} (the page's address in another of the person's browser.profiles, by name or id, or "person"; the old page stays 8 seconds for undo; never from the socket),
  *   browser.copy_url {} (the focused browser's whole address to the clipboard; its key or the palette only; the socket and another mod's plain run() are refused, a guard against accidents, not against a mod that replaces a shared builtin: docs/browser-prototype.md, the copy's R3),
  *   browser.markdown {pane?, browser?, scope?: "main" | "page" | "selection", to?: "copy" | "file" | "doc" | "agent", project?, grant?, shown?, quiet?} (the page as markdown onto the clipboard, into a new file in the clips folder, that file in the Doc pane, or that file handed to a new agent in a projects.json project (project, grant, shown as the markdown menu's row gives them; never from the socket); WebKit only; the socket converts only agent-profile pages; quiet true: no success toast, errors still show),
  *   browser.agent_browser_setup {} (adds Herdr's provider to ~/.agent-browser/config.json for terminals older than this Herdr),
@@ -367,6 +368,8 @@ export interface BrowserInfo {
   title: string;
   /** "agent": a separate test profile, the only kind agents can drive. */
   profile: "agent" | "person";
+  /** The person's named profile it opened in, by its id in settings.json's browser.profiles; null: Personal, or the agent profile. */
+  profile_id: string | null;
   /** "full": standard browser chrome. "none" (chromeless) is refused until a shipped surface needs it. */
   chrome: "full" | "none";
   /** The terminal that last attached an agent, as it claimed (HC_TERMINAL_ID). */
