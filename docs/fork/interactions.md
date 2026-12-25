@@ -61,6 +61,7 @@ this.recap.view(t, { args: [session] })
 - A quick load shows nothing extra.
 - Empty says why, and gives one next step (`quiet` in `tokens.js`).
 - When a filter hides everything, say so and offer to show all.
+- A pane that reads on a timer calls `tick(cx)`, not `start(cx)`, so a failure doesn't blink.
 - A refresh shows nothing until it has run 5 s. A failed one keeps the old rows and says how old they are.
 
 ## Stop

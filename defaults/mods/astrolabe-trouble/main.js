@@ -9,19 +9,23 @@
 //                                        it with; once per crash
 //     astrolabe-trouble.dismiss:<pane>   forgets a crash
 //     astrolabe-trouble.retry:<machine>  asks the cores again about an offline machine
-// - the banner block (`part: "banner"`) draws the offline banner. It reads no commands.
+// - the banner block (`part: "banner"`) draws the offline banner, and its Try again asks the cores
+//   once more. It reads no commands.
 // Nothing here approves or denies, and nothing is typed into a terminal: a restart is a new tab.
 
 import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, checking, hc, layout, machines, nextCommand, notify, panes, props, run, setShared, shared, terminals, theme } from "herdr";
 import { bannerText, commandOf, offline, resumeArgv, track } from "./trouble.js";
-import { TEXT, RADIUS, lift, sink } from "./tokens.js";
+import { action, failure, plain } from "./actions.js";
+import { TEXT, RADIUS } from "./tokens.js";
 
 const KEY = "astrolabe.trouble";
 const BANNER = "trouble-banner";
 // How often the background copy looks. A crash shows within this; agents() is in memory, so a look is cheap.
 const LOOK_MS = 2000;
+// How long a machine that answered may take to show here again before the banner says it didn't.
+const SETTLE_MS = 6000;
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -36,6 +40,7 @@ export default class AstrolabeTrouble extends View {
   init(_props, cx) {
     const p = props() ?? {};
     this.role = p.background === true ? "background" : "banner";
+    if (this.role === "banner") this.asks = action({ id: "trouble-retry", label: "Try again", doing: "Connecting", limit: 60000, stopped: "Still offline.", run: (go) => this.ask(go) });
     if (this.role !== "background" || checking()) return;
     this.memory = {};
     this.crashed = {};
@@ -119,21 +124,31 @@ export default class AstrolabeTrouble extends View {
     if (r.changed || offChanged) setShared(KEY, { crashed: this.crashed, offline: this.offline, at: now });
   }
 
+  // `hc machine ls` asks each core again; the layout follows when one answers, and the banner goes.
+  async ask(go) {
+    go.commit(); // one short question: nothing to stop
+    let out;
+    try { out = await hc(["machine", "ls", "--json"]); } catch (e) { throw failure("Couldn't ask.", String(e?.message ?? e)); }
+    if (out.code !== 0) throw failure("Couldn't ask.", (out.stderr || out.stdout).trim());
+    const until = Date.now() + SETTLE_MS;
+    while (offline(machines()).length) {
+      if (Date.now() >= until) throw failure("Still no answer.");
+      await new Promise((next) => go.cx.timer.after(500, next));
+    }
+  }
+
   renderBanner() {
     const t = theme();
     const text = bannerText(shared(KEY)?.offline ?? []);
     if (!text) return div().size_full();
-    const names = shared(KEY).offline;
-    const button = (id, label, onClick) => div().id(id).h(28).px(12).flex().items_center().rounded(RADIUS.control)
-      .border_1().border_color(t.border).text_color(t.foreground).font_medium().cursor_pointer()
-      .hover(lift(t)).active(sink).on_click(onClick).child(label);
+    const { asks } = this, failed = asks.state === "failed";
     return h_flex().size_full().px(16).pt(8).bg(t.background).child(
       h_flex().w_full().h(44).px(16).gap(12).items_center().rounded(RADIUS.card).border_1().border_dashed().border_color(t.blocked)
         .bg(t.hover).text_size(TEXT.body).text_color(t.blocked)
         .child(div().flex_none().font_semibold().child(text.title))
-        .child(div().flex_1().min_w(0).truncate().child(text.body))
-        .child(button("trouble-retry", "Retry", () => names.forEach((m) => run(`astrolabe-trouble.retry:${m}`, {}))))
-        .child(button("trouble-details", "Details", () => run("app.settings", { section: "machines" }))));
+        .child(div().flex_1().min_w(0).truncate().child(failed ? asks.error.says : text.body))
+        .child(asks.button({ ...t, raised: t.background }, { press: (cx) => asks.start(cx) }))
+        .child(plain(t, "trouble-details", "Machines", () => run("app.settings", { section: "machines" }), true)));
   }
 
   render() {

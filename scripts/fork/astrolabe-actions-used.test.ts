@@ -14,7 +14,6 @@ const LEFT: Record<string, number> = {
   "astrolabe-doc/main.js": 10,
   "astrolabe-needs-you/main.js": 1,
   "astrolabe-projects/main.js": 6,
-  "astrolabe-queue/main.js": 4,
   "astrolabe-studio/main.js": 2,
 };
 

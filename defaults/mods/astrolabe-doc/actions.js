@@ -122,13 +122,22 @@ class Action {
 
   // Starts it, unless it is already going. `args` go to run(), now and on Try again.
   start(cx, ...args) {
+    return this.begin(cx, args, false);
+  }
+
+  // Runs it on the pane's own clock. What the last run said stays until this one ends, so a failure
+  // doesn't blink out and back each time.
+  tick(cx, ...args) {
+    return this.begin(cx, args, true);
+  }
+
+  begin(cx, args, quiet) {
     if (this.busy()) return false;
-    const again = this.state === "failed" || this.state === "stopped";
+    const again = !quiet && (this.state === "failed" || this.state === "stopped");
     const now = { at: Date.now(), args, again, commands: new Set(), remote: 0, saving: false, over: null };
     this.now = now;
     this.state = "working";
-    this.error = null;
-    this.open = false;
+    if (!quiet) { this.error = null; this.open = false; }
     cx.timer?.after?.(this.spec.limit, (cx) => this.end(cx, now, "late"));
     pulse(cx, () => this.now === now && this.busy());
     cx.notify();
@@ -241,6 +250,7 @@ class Action {
 
   finish(cx, now, value) {
     this.value = value;
+    this.error = null;
     this.at = Date.now();
     this.state = this.spec.done ? "done" : "ready";
     if (this.spec.done) cx.timer?.after?.(CLOCK.done, (cx) => { if (this.now === now && this.state === "done") { this.state = "ready"; cx.notify(); } });
@@ -282,6 +292,8 @@ class Action {
   }
 
   retry(cx) {
+    // The pane's own run is already on its way: show that one.
+    if (this.busy()) { this.error = null; this.now.again = true; cx.notify(); return; }
     const args = this.now?.args ?? [];
     if (this.spec.again) this.spec.again(cx, ...args);
     else this.start(cx, ...args);
@@ -318,7 +330,7 @@ class Action {
   line(t, { why = null } = {}) {
     const { id, stopped } = this.spec;
     if (this.state === "stopped") return div().id(`${id}-stopped`).child(note(t, `Stopped. ${stopped}`));
-    if (this.state !== "failed") return null;
+    if (!this.error) return null;
     return div().id(`${id}-failed`).flex().flex_col().gap(8).min_w(0)
       .child(div().flex().items_center().gap(8).min_w(0).text_size(TEXT.meta).text_color(t.foreground)
         .child(div().size(6).flex_none().rounded(RADIUS.pill).bg(t.blocked)).child(div().flex_1().min_w(0).child(this.error.says)))
@@ -363,13 +375,13 @@ class Action {
   // For load(): what fills the pane while there is no answer yet, or null once there is one.
   pane(t) {
     if (this.at !== null) return null;
-    if (this.busy()) {
+    if (this.busy() && !this.error) {
       return waiting(t, this.spec.id, this.state === "stopping" ? null : this.spec.doing, this.now.at)
         .when(Boolean(this.time()) && this.canStop(), (el) => el.child(this.stopButton(t)));
     }
     const fill = middle(this.spec.id);
     if (this.state === "stopped") return fill.child(this.line(t)).child(plain(t, `${this.spec.id}-again`, "Try again", (_e, cx) => this.retry(cx)));
-    return this.state === "failed" ? fill.child(this.line(t)) : fill;
+    return this.error ? fill.child(this.line(t)) : fill;
   }
 
   // For load(): a line over the rows, or null. It shows when the last refresh failed or was stopped,
@@ -378,14 +390,14 @@ class Action {
     if (this.at === null) return null;
     const { id, failed } = this.spec;
     const row = div().id(`${id}-stale`).flex().items_center().gap(8);
-    if (this.spinning()) {
+    if (this.spinning() && !this.error) {
       if (!this.now.again && !this.time() && this.state !== "stopping") return null; // a routine refresh says nothing
       return row.child(working(t, `${id}-busy`, this.state === "stopping" ? "Stopping" : "Refreshing", this.time())).when(this.canStop(), (el) => el.child(this.stopButton(t)));
     }
-    if (this.state !== "failed" && this.state !== "stopped" && !(this.busy() && this.now.again)) return null;
+    if (!this.error && this.state !== "stopped" && !(this.busy() && this.now.again)) return null;
     const ago = Date.now() - this.at;
     const from = `From ${ago < 60_000 ? "a moment" : ago < 3_600_000 ? `${Math.floor(ago / 60_000)} min` : `${Math.floor(ago / 3_600_000)} h`} ago.`;
-    if (this.busy()) return row.child(note(t, from));
+    if (this.busy() && !this.error) return row.child(note(t, from));
     const why = this.state === "stopped" ? "Stopped refreshing." : this.error.says === failed ? "Couldn't refresh." : this.error.says;
     return div().flex().flex_col().gap(8).child(row.child(note(t, `${from} ${why}`)).children(this.ways(t)))
       .when(this.raw(t) !== null, (el) => el.child(this.raw(t)));

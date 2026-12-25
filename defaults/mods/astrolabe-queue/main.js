@@ -9,13 +9,14 @@
 // so each reads its own tracker, and the tracker's key stays with that command.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, appHome, checking, exec, focused, props, readTextFile, run, settings, shared, theme } from "herdr";
+import { agents, appHome, checking, focused, props, readTextFile, run, settings, shared, theme } from "herdr";
 import {
   HARNESS_LABEL, HARNESS_MODE, STATES, STATE_LABEL, agentFor, agentWords, counts, fill, handOff, ordered, parseConfig, parseTasks,
   prWords, projectFrom, projectOf, stateWords, tidy,
 } from "./queue.js";
 import { look, spaceHue } from "./parts.js";
 import { queueLook } from "./queuelook.js";
+import { actions, failure, load } from "./actions.js";
 import { TEXT, RADIUS, lift, sink, dimMore, STATE, brighten, quiet } from "./tokens.js";
 
 // Column widths. A narrow pane shrinks the State and "Hand to" columns (the buttons wrap) before the title,
@@ -23,6 +24,7 @@ import { TEXT, RADIUS, lift, sink, dimMore, STATE, brighten, quiet } from "./tok
 // The floors sum to about 490 px with padding and gaps: a half-width pane.
 const COL = { title: 140, state: 180, stateMin: 80, hand: 280, handMin: 120 };
 const ABSOLUTE = /^\//;
+const NO_ANSWER = "The tracker didn't answer.";
 const HARNESSES = ["claude", "pi", "codex"];
 
 export default class Queue extends View {
@@ -33,7 +35,12 @@ export default class Queue extends View {
     this.project = projectOf(this.folder);
     this.rooted = false;
     this.config = null; this.error = null; this.tasks = null; this.dropped = 0;
-    this.only = null; this.busy = new Set(); this.status = null; this.reading = false; this.asked = false;
+    this.only = null; this.status = null;
+    this.handed = new Map(); // task id -> when it went; its buttons stay away until the tracker has caught up
+    const tell = { limit: 60000, stopped: "Nothing was sent." };
+    this.reads = load({ id: "queue-read", doing: "Reading the tracker", limit: 60000, failed: NO_ANSWER, run: (go) => this.read(go) });
+    this.starts = actions({ ...tell, id: "queue-start", label: "Update the tracker", doing: "Updating the tracker", run: (go, id, argv) => this.tell(go, id, argv, "Started, but the tracker wasn't updated.") });
+    this.sends = actions({ ...tell, id: "queue-factory", label: "Factory", doing: "Sending to Factory", run: (go, id, argv) => this.tell(go, id, argv, "Factory didn't take it.") });
     if (checking()) return;
     this.refresh(cx);
     cx.timer.every(60000, (cx) => this.refresh(cx));
@@ -41,45 +48,41 @@ export default class Queue extends View {
 
   path() { return `${appHome()}/astrolabe/queue.json`; }
 
-  // Reads queue.json each time, so an edit shows on the next refresh.
   refresh(cx) {
     // No folder, no project: nothing to ask the tracker for, so queue.json isn't read either.
-    if (!this.folder) { this.error = "This pane has no project folder."; this.asked = false; return; }
-    if (this.reading) return;
-    this.reading = true;
-    // True once the tracker itself is asked: only its failures are worth "Try again". Stored with
-    // the result in `finally`, so a refresh in flight never relabels the error on screen.
-    let asked = false;
-    cx.spawn(async (cx) => {
-      try {
-        const parsed = parseConfig(await readTextFile(this.path()).catch(() => null));
-        this.config = parsed.config ?? null;
-        if (parsed.error) { this.error = parsed.error === "missing" ? null : parsed.error; this.tasks = null; return; }
-        if (!this.rooted && this.folder) await this.root();
-        if (!this.project) { this.error = "This pane has no project folder."; this.tasks = null; return; }
-        const argv = fill(this.config.list, { project: this.project });
-        if (!argv) { this.error = `The project name "${tidy(this.project, 40)}" can't go in the tracker command.`; return; }
-        asked = true;
-        const res = await exec(argv[0], argv.slice(1), { timeout: 30000 });
-        if (res.code !== 0) { this.error = `The tracker command failed: ${tidy(res.stderr || res.stdout, 160) || `exit ${res.code}`}`; return; }
-        const out = parseTasks(res.stdout);
-        if (out.error) { this.error = out.error; return; }
-        this.error = null; this.tasks = out.tasks; this.dropped = out.dropped;
-      } catch (e) {
-        this.error = `${asked ? "The tracker command didn't start" : "The queue setup didn't read"}: ${tidy(e?.message ?? e, 160)}`;
-      } finally {
-        this.reading = false;
-        this.asked = asked;
-        cx.notify();
-      }
-    });
+    if (!this.folder) { this.error = "This pane has no project folder."; return; }
+    this.reads.tick(cx);
+  }
+
+  // Reads queue.json each time, so an edit shows on the next refresh. A setup that can't work is
+  // `error`: only what the tracker itself does wrong is worth Try again.
+  async read(go) {
+    const at = Date.now();
+    const setup = (error) => { this.error = error; this.tasks = null; };
+    let text;
+    try { text = await readTextFile(this.path()); } catch { text = null; }
+    const parsed = parseConfig(text);
+    this.config = parsed.config ?? null;
+    if (parsed.error) return setup(parsed.error === "missing" ? null : parsed.error);
+    if (!this.rooted) await this.root(go);
+    if (!this.project) return setup("This pane has no project folder.");
+    const argv = fill(this.config.list, { project: this.project });
+    if (!argv) return setup(`The project name "${tidy(this.project, 40)}" can't go in the tracker command.`);
+    this.error = null;
+    const res = await go.must(argv[0], argv.slice(1), {}, NO_ANSWER);
+    const out = parseTasks(res.stdout);
+    if (out.error) throw failure(out.error, res.stdout);
+    this.tasks = out.tasks; this.dropped = out.dropped;
+    // A task handed off before this read began is now wherever the tracker says it is.
+    for (const [id, since] of this.handed) if (since <= at) this.handed.delete(id);
   }
 
   // Once: the repo the pane's folder is in, so a terminal in src/ or a linked checkout still
   // names its project and hands off at the checkout's root.
-  async root() {
+  async root(go) {
+    const res = await go.exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { cwd: this.folder, on: this.on, timeout: 10000 }).catch(() => null);
+    go.check();
     this.rooted = true;
-    const res = await exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { cwd: this.folder, on: this.on, timeout: 10000 }).catch(() => null);
     if (res?.code === 0) ({ folder: this.folder, project: this.project } = projectFrom(this.folder, res.stdout));
   }
 
@@ -88,47 +91,36 @@ export default class Queue extends View {
   hand(task, harness, cx) {
     const space = focused()?.space ?? null;
     const args = handOff(task, harness, space, this.folder);
-    if (this.busy.has(task.id)) return;
+    if (this.handed.has(task.id)) return;
     if (!args) {
       this.status = { text: `Couldn't hand off ${task.id}: ${space ? "this pane has no project folder" : "no space is shown"}.`, level: "error" };
       cx.notify();
       return;
     }
-    this.busy.add(task.id);
     run("tab.new", args);
+    this.handed.set(task.id, Date.now());
     this.status = { text: `Started ${HARNESS_LABEL[harness]} (${HARNESS_MODE[harness]}) on ${task.id} in a new tab.`, level: "info" };
-    cx.notify();
     const start = this.config?.start ? fill(this.config.start, { id: task.id, project: this.project ?? "", harness }) : null;
     if (this.config?.start && !start) this.status = { text: `${task.id} started, but the tracker's start command can't take these values; the tracker wasn't updated.`, level: "error" };
-    cx.spawn(async (cx) => {
-      try {
-        if (start) {
-          const res = await exec(start[0], start.slice(1), { timeout: 30000 }).catch((e) => ({ code: -1, stderr: String(e?.message ?? e), stdout: "" }));
-          if (res.code !== 0) this.status = { text: `${task.id} started, but the tracker wasn't updated: ${tidy(res.stderr || res.stdout, 120) || `exit ${res.code}`}`, level: "error" };
-        }
-      } finally {
-        this.busy.delete(task.id);
-        this.refresh(cx);
-        cx.notify();
-      }
-    });
+    if (start) this.starts.of(task.id).start(cx, task.id, start);
+    else this.refresh(cx);
+    cx.notify();
   }
 
   // Factory (CAM-2364) has no pane yet: a configured command takes the task instead.
   factory(task, cx) {
     const argv = this.config?.factory ? fill(this.config.factory, { id: task.id, project: this.project ?? "" }) : null;
-    if (!argv || this.busy.has(task.id)) return;
-    this.busy.add(task.id);
-    cx.notify();
-    cx.spawn(async (cx) => {
-      const res = await exec(argv[0], argv.slice(1), { timeout: 30000 }).catch((e) => ({ code: -1, stderr: String(e?.message ?? e), stdout: "" }));
-      this.busy.delete(task.id);
-      this.status = res.code === 0
-        ? { text: `Sent ${task.id} to Factory.`, level: "info" }
-        : { text: `Factory didn't take ${task.id}: ${tidy(res.stderr || res.stdout, 120) || `exit ${res.code}`}`, level: "error" };
-      this.refresh(cx);
-      cx.notify();
-    });
+    if (argv && !this.handed.has(task.id)) this.sends.of(task.id).start(cx, task.id, argv);
+  }
+
+  // Tells the tracker, or Factory, by the command queue.json names. It may have done its work by the
+  // time it could be ended, so it has no Stop. Try again runs only this, never a second agent.
+  async tell(go, id, argv, says) {
+    go.commit();
+    const res = await go.exec(argv[0], argv.slice(1), { timeout: 30000 }).catch((e) => ({ code: -1, stdout: "", stderr: String(e?.message ?? e) }));
+    if (res.code !== 0) throw failure(says, (res.stderr || res.stdout).trim() || `exit ${res.code}`);
+    this.handed.set(id, Date.now());
+    this.refresh(go.cx);
   }
 
   // ---- drawing ----
@@ -172,11 +164,17 @@ export default class Queue extends View {
 
   // The buttons that hand a ready task off.
   offers(t, task, order = HARNESSES) {
-    const id = `queue-row-${task.id}`, busy = this.busy.has(task.id);
-    if (task.needsSpec) return [this.button(t, `${id}-spec`, "Write the spec first", !busy, (cx) => this.hand(task, "spec", cx), `Claude, ${HARNESS_MODE.spec}`)];
+    const id = `queue-row-${task.id}`, start = this.starts.of(task.id), send = this.sends.of(task.id);
+    // Handed off: what is happening to it, or what went wrong, stands where its buttons were.
+    if (start.spinning()) return [start.button(t, { small: true })];
+    if (start.state === "failed") return [div().w_full().child(start.line(t))];
+    if (send.spinning()) return [send.button(t, { small: true })];
+    if (this.handed.has(task.id)) return [div().text_color(t.dim).text_size(TEXT.meta).child("Handed off")];
+    const busy = send.busy(), failed = send.state === "failed" ? [div().w_full().child(send.line(t))] : [];
+    if (task.needsSpec) return [this.button(t, `${id}-spec`, "Write the spec first", !busy, (cx) => this.hand(task, "spec", cx), `Claude, ${HARNESS_MODE.spec}`), ...failed];
     const out = order.map((h) => this.button(t, `${id}-${h}`, HARNESS_LABEL[h], !busy, (cx) => this.hand(task, h, cx), `${HARNESS_LABEL[h]}, ${HARNESS_MODE[h]}`));
-    if (this.config?.factory) out.push(this.button(t, `${id}-factory`, "Factory", !busy, (cx) => this.factory(task, cx)));
-    return out;
+    if (this.config?.factory && !failed.length) out.push(this.button(t, `${id}-factory`, "Factory", !busy, (cx) => this.factory(task, cx)));
+    return [...out, ...failed];
   }
 
   openPr(task) { run("browser.open", { url: task.pr.url, place: "right" }); }
@@ -199,15 +197,15 @@ export default class Queue extends View {
 
   empty(t) {
     if (this.error) {
-      return quiet(div, t, this.asked
-        ? { id: "queue-error", error: true, title: "The tracker didn't answer", hint: this.error, action: { label: "Try again", onClick: (cx) => this.refresh(cx) } }
-        : { id: "queue-error", error: true, title: "The queue isn't set up", hint: this.error });
+      return quiet(div, t, { id: "queue-error", error: true, title: "The queue isn't set up", hint: this.error });
     }
+    const first = this.reads.busy() || this.reads.error || this.reads.state === "stopped" ? this.reads.pane(t) : null;
+    if (first) return first;
     if (!this.config) {
       return quiet(div, t, { id: "queue-setup", title: "No tracker on this Mac yet.",
         hint: `Name the command that lists tasks in ${this.path()}: {"tracker": "Linear", "list": ["queue-linear", "list", "{project}"], "start": ["queue-linear", "start", "{id}"]}.` });
     }
-    return quiet(div, t, { id: "queue-loading", title: "Reading the tracker…" });
+    return this.reads.line(t) ?? div();
   }
 
   render(_cx) {
@@ -220,18 +218,18 @@ export default class Queue extends View {
           tasks: this.tasks, only: this.only, onFilter: (state, cx) => { this.only = state; cx.notify(); }, all: agents(), foot: skipped,
           width: (this.width ?? 720) / (settings().zoom || 1), mono: settings().font_family ?? "monospace", hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0],
           where: `${this.project ?? "This project"}${this.config?.tracker ? `, from ${this.config.tracker}` : ""}`,
-          notes: [this.status && { id: "queue-status", text: this.status.text, error: this.status.level === "error" }, this.error && { id: "queue-stale", text: this.error, error: true }].filter(Boolean),
+          notes: [this.status && { id: "queue-status", text: this.status.text, error: this.status.level === "error" }].filter(Boolean), stale: this.reads.stale(t),
           offers: (task) => this.offers(t, task, ["claude", "codex", "pi"]), prLabel: prWords, agentTip: agentWords, onPr: (task) => this.openPr(task), onAgent: (agent) => this.openAgent(agent),
         }));
     }
     const root = v_flex().id("astrolabe-queue").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).child(this.header(t));
     if (this.tasks === null) return root.child(this.empty(t));
-    const all = agents();
+    const all = agents(), stale = this.reads.stale(t);
     const rows = ordered(this.tasks, this.only);
     return root
       .when(Boolean(this.status), (el) => el.child(div().id("queue-status").flex_none().px(16).py(8).text_size(TEXT.meta)
         .text_color(this.status.level === "error" ? t.blocked : t.dim).child(this.status.text)))
-      .when(Boolean(this.error), (el) => el.child(div().id("queue-stale").flex_none().px(16).py(8).text_size(TEXT.meta).text_color(t.blocked).child(this.error)))
+      .when(stale !== null, (el) => el.child(div().id("queue-stale").flex_none().px(16).py(8).child(stale)))
       .child(h_flex().id("queue-cols").gap(12).px(16).py(12).border_b(1).border_color(t.border).text_size(TEXT.meta).text_color(t.dim)
         .child(div().w(90).flex_none().child("Task")).child(div().flex_1().min_w(COL.title).child("Title"))
         .child(div().w(COL.state).min_w(COL.stateMin).flex_shrink(1).child("State")).child(div().w(COL.hand).min_w(COL.handMin).flex_shrink(1).child("Hand to")))
