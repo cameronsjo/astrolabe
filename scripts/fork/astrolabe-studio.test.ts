@@ -231,7 +231,7 @@ async function pane(files: Record<string, string> = { "/h/astrolabe/studio/board
     return self;
   };
   const jobs: Promise<unknown>[] = [];
-  const cx: any = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (f: any) => { jobs.push(Promise.resolve(f(cx))); }, timer: { after: async () => {}, every() {} } };
+  const cx: any = { clip: undefined as string | undefined, read_from_clipboard: () => cx.clip, write_to_clipboard: (text: string) => { cx.clip = text; }, notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (f: any) => { jobs.push(Promise.resolve(f(cx))); }, timer: { after: async () => {}, every() {} } };
   const input = { new: ({ value = "" }: any) => { const s: any = { text: value, on() {}, focus() {}, value: () => s.text, set_value: (v: string) => { s.text = v; } }; return s; } };
   const path: any = new Proxy({}, { get: () => () => path });
   const env: Record<string, unknown> = {
@@ -249,9 +249,9 @@ async function pane(files: Record<string, string> = { "/h/astrolabe/studio/board
   const draw = () => { words.length = 0; on.clear(); view.render(cx); return words; };
   // Screen px of a board point, and a press dragged from one to another.
   const px = (x: number, y: number) => { const v = view.now(); return { x: x * v.s + v.x, y: y * v.s + v.y }; };
-  const drag = (a: [number, number], b: [number, number] | null = null, click_count = 1) => {
+  const drag = (a: [number, number], b: [number, number] | null = null, click_count = 1, shift = false) => {
     const from = px(...a), to = b && px(...b);
-    view.down({ local_position: from, click_count }, cx);
+    view.down({ local_position: from, click_count, modifiers: { shift } }, cx);
     if (to) { view.drag({ local_position: { x: from.x + 6, y: from.y }, pressed_button: "left" }, cx); view.drag({ local_position: to, pressed_button: "left" }, cx); }
     view.up(cx);
   };
@@ -727,4 +727,165 @@ test("pane: a suggestion doesn't move the view while Live, which doesn't show it
   p.press("studio-mode-live"); p.view.view = { x: -3000, y: -3000, s: 1 };
   p.d.files[`${at}b.suggest.json`] = JSON.stringify(HINTS); await p.view.readHints(p.cx);
   expect(p.view.view.x).toBe(-3000);
+});
+
+// ---- what Cadence Studio's page does too: quarter cells, how wires are drawn, several parts at once, copy and paste ----
+
+const spot = (n: any) => [n.x, n.y, n.dx ?? 0, n.dy ?? 0];
+const nodeOf = (b: any, id: string) => b.nodes.find((n: any) => n.id === id);
+
+test("board: a part moves by quarter cells, whole ones keep its shift, and a box stays on whole cells", () => {
+  const b = sample(), off = B.moveAll(b, ["merge"], 1, -1);
+  expect(spot(nodeOf(off, "merge"))).toEqual([3, 1, 1, -1]);
+  expect(spot(nodeOf(B.move(off, "merge", 1, 0), "merge"))).toEqual([4, 1, 1, -1]);
+  expect(spot(nodeOf(B.moveAll(off, ["merge"], 2, 0), "merge"))).toEqual([4, 1, -1, -1]); // the nearer cell has it
+  expect(nodeOf(B.moveAll(off, ["merge"], -1, 1), "merge")).toMatchObject({ dx: 0, dy: 0 });
+  expect(B.boardText(b)).not.toContain('"dx"');
+  expect(B.moveAll(b, ["loop"], 1, 1)).toBe(b);
+  expect(spot(nodeOf(B.moveAll(b, ["loop", "merge"], 5, 0), "merge"))).toEqual([4, 1, 0, 0]);
+  expect(B.nudge({ x: 0, y: 0, dx: 9, dy: "2" })).toEqual({ x: 0, y: 0 });
+  // Two that move together may take each other's place, not a third one's.
+  expect(spot(nodeOf(B.moveAll(b, ["idea", "spec"], 4, 0), "spec"))).toEqual([2, 1, 0, 0]);
+  expect(B.moveAll(b, ["idea", "spec"], 8, 0)).toBe(b);
+});
+
+test("board: lining parts up puts none on another, and equal gaps keep both ends", () => {
+  const node = (id: string, x: number, y: number) => ({ id, kind: "step", label: id, state: "idle", x, y });
+  const b = { ...B.newBoard("b", "B"), nodes: [node("a", 0, 0), node("b", 0, 3), node("c", 7, 1)] };
+  const row = B.arrange(b, ["a", "b", "c"], "row");
+  expect(row.nodes.map(spot)).toEqual([[0, 0, 0, 0], [1, 0, 0, 0], [7, 0, 0, 0]]);
+  expect(B.arrange(row, ["a", "b", "c"], "across").nodes.map((n: any) => n.x * 4 + (n.dx ?? 0))).toEqual([0, 14, 28]);
+  expect(B.arrange(b, ["a", "b"], "across")).toBe(b);
+  expect(B.arrange(b, ["a"], "row")).toBe(b);
+});
+
+test("board: another kind keeps a typed name and the wires; a name nobody typed goes along", () => {
+  const b = B.addPart(sample(), part("step"), { x: 5, y: 5 }, null, seeded());
+  expect(nodeOf(B.setKind(b.board, b.id, part("end")), b.id)).toMatchObject({ kind: "end", label: part("end").label });
+  const kept = B.setKind(sample(), "idea", part("end"));
+  expect(nodeOf(kept, "idea")).toMatchObject({ kind: "end", label: "idea" });
+  expect(kept.links).toEqual(sample().links);
+});
+
+test("board: copied parts come back as new ones with their wires; text from elsewhere is checked", () => {
+  const b = sample(), raw = B.copyParts(b, ["loop"]), clip = JSON.parse(raw);
+  expect([clip.format, clip.nodes.map((n: any) => n.id), clip.links.length]).toEqual(["cadence-studio-parts", ["loop", "idea", "spec"], 2]);
+  const made = B.pasteParts(b, raw, null, seeded());
+  expect(made.ids).toHaveLength(3);
+  expect(new Set(made.board.nodes.map((n: any) => n.id)).size).toBe(7);
+  expect(made.board.links).toHaveLength(5);
+  expect(spot(nodeOf(made.board, made.ids[0]))).toEqual([0, 2, 0, 0]);
+  expect(B.boardProblem?.(made.board) ?? null).toBeNull();
+  expect(B.pasteParts(b, B.copyParts(b, ["idea"]), { x: 3, y: 1 }, seeded()).board.nodes.at(-1)).not.toMatchObject({ x: 3, y: 1 });
+  for (const junk of ["", "hello", "{}", '{"format":"cadence-studio-parts"}', '{"format":"cadence-studio-parts","nodes":[{"id":"a","data":{"kind":"../x","label":"a","x":0,"y":0}}]}']) expect(B.pasteParts(b, junk).error).toBeString();
+  const odd = B.pasteParts(b, JSON.stringify({ format: "cadence-studio-parts", nodes: [{ id: "a", data: { kind: "step", label: "A", state: "nope", x: 9, y: 9, run: "rm" } }], links: [{ data: { from: "a", to: "merge" } }] }), null, seeded());
+  expect(odd.board.nodes.at(-1)).not.toHaveProperty("run");
+  expect([odd.board.nodes.at(-1).state, odd.board.links.length]).toEqual(["idle", 3]);
+});
+
+test("plan: wires on one side of a part each end on their own point, and none cross on the way in", () => {
+  const node = (id: string, x: number, y: number) => ({ id, kind: "step", label: id, state: "idle", x, y });
+  const b = { ...B.newBoard("b", "B"), nodes: [node("a", 0, 0), node("b", 0, 1), node("c", 0, 2), node("to", 2, 1)], links: ["c", "a", "b"].map((from, i) => ({ id: `w${i}`, from, to: "to" })) };
+  const end = (from: string) => P.wires(b).find((w: any) => w.link.from === from).steps.at(-1).slice(-2);
+  expect([end("a")[1] < end("b")[1], end("b")[1] < end("c")[1]]).toEqual([true, true]);
+  for (const id of ["a", "b", "c"]) expect(Math.hypot(end(id)[0] - 375, end(id)[1] - 218)).toBeCloseTo(36, 3); // on the part's edge
+});
+
+test("plan: a bent, straight or square wire goes where it is told, and its middle can be pulled", () => {
+  const set = (change: any) => P.wires(B.setLink(sample(), "l2", change)).find((w: any) => w.link.id === "l2");
+  expect(set({ bend: 4 }).mid[1] - set({}).mid[1]).toBe(4 * P.STEP.y);
+  expect(set({ route: "straight", bend: 2 }).steps.map((s: any) => s[0])).toEqual(["M", "L", "L"]);
+  expect(set({ route: "elbow", bend: 1 }).axis).toBe("x");
+  expect(set({ route: "zigzag", bend: 99, ends: 7, line: "wavy" }).look).toEqual({ route: "curved", bend: 0, ends: "end", line: null });
+  const w = set({ bend: 4 });
+  expect([P.bendBy(w, 0, 3 * P.STEP.y, 8), P.bendBy(w, 0, 900, 8)]).toEqual([7, 8]);
+  const b = B.setLink(sample(), "l2", { bend: 4 });
+  expect(P.hit(b, ...w.mid, { picked: "l2" })).toMatchObject({ type: "bend", id: "l2" });
+  expect(P.hit(b, ...w.steps.at(-1).slice(-2), { picked: "l2" })).toMatchObject({ type: "end", end: "to" });
+});
+
+test("pane: a part lands on a quarter cell, and a rough drop on the whole one", async () => {
+  const p = await pane();
+  p.drag([525, 218], [525 + 76, 218 + 5]);
+  expect(nodeOf(await p.file(), "merge")).toMatchObject({ x: 4, y: 1, dx: -2 });
+  p.key("shift-down"); p.key("shift-right");
+  expect(nodeOf(await p.file(), "merge")).toMatchObject({ x: 4, y: 1, dx: -1, dy: 1 });
+});
+
+test("pane: Shift picks more, and what is picked moves, lines up, changes and goes as one step", async () => {
+  const p = await pane();
+  p.drag([225, 218]); p.drag([525, 218], null, 1, true);
+  expect(p.view.picks().sort()).toEqual(["merge", "spec"]);
+  expect(p.draw()).toContain("2 parts picked");
+  p.drag([525, 218], [525, 218 + 2 * 156]);
+  expect((await p.file()).nodes.filter((n: any) => n.y === 3).map((n: any) => n.id)).toEqual(["merge", "spec"]);
+  p.press("studio-line-column"); p.press("studio-state-done");
+  expect((await p.file()).nodes.filter((n: any) => n.state === "done").map((n: any) => n.x)).toEqual([1, 1]);
+  p.key("delete");
+  expect((await p.file()).nodes.map((n: any) => n.id)).toEqual(["idea", "loop"]);
+  p.key("cmd-z");
+  expect((await p.file()).nodes).toHaveLength(4);
+  p.key("escape"); p.drag([440, 130], [620, 700], 1, true);
+  p.key("cmd-a"); expect(p.view.picks()).toHaveLength(4);
+  p.drag([75, 218]); expect(p.view.picks()).toEqual(["idea"]);
+});
+
+test("pane: a frame pulled with Shift picks what it touches; the board itself stays put", async () => {
+  const p = await pane(), was = p.view.now();
+  p.drag([170, 330], [600, 140], 1, true);
+  expect(p.view.picks().sort()).toEqual(["merge", "spec"]);
+  expect(p.view.now()).toEqual(was);
+});
+
+test("pane: copy, cut, paste and duplicate; a clipboard with something else says so", async () => {
+  const p = await pane();
+  p.drag([225, 218]); p.key("cmd-c"); p.key("cmd-v");
+  expect((await p.file()).nodes).toHaveLength(5);
+  expect(p.view.sel).not.toBe("spec");
+  p.key("cmd-d"); expect((await p.file()).nodes).toHaveLength(6);
+  p.key("cmd-x"); expect((await p.file()).nodes).toHaveLength(5);
+  p.view.over({ local_position: { x: 525 * p.view.now().s + p.view.now().x, y: 530 * p.view.now().s + p.view.now().y } }, p.cx);
+  p.key("cmd-v");
+  expect((await p.file()).nodes.some((n: any) => n.x === 3 && n.y === 3)).toBe(true);
+  p.cx.clip = "a line of text"; p.key("cmd-v");
+  expect(p.view.note().text).toContain("no Studio parts");
+});
+
+test("pane: Change gives a part another picture and keeps its place, name and wires", async () => {
+  const p = await pane();
+  p.drag([75, 218]); p.press("studio-change");
+  expect(p.view.menu.change).toBe("idea");
+  p.press("studio-kind-end");
+  expect(nodeOf(await p.file(), "idea")).toMatchObject({ kind: "end", label: "idea", x: 0, y: 1 });
+  expect((await p.file()).links).toHaveLength(3);
+  expect(p.view.sel).toBe("idea");
+});
+
+test("pane: a wire's card sets its line, arrows, shape and words, and the usual way isn't written down", async () => {
+  const p = await pane(), l2 = async () => (await p.file()).links.find((l: any) => l.id === "l2");
+  p.drag([400, 218]);
+  p.press("studio-line-dashed"); p.press("studio-ends-both"); p.press("studio-route-elbow");
+  expect(await l2()).toMatchObject({ line: "dashed", ends: "both", route: "elbow" });
+  p.press("studio-line-dotted"); p.press("studio-ends-end"); p.press("studio-route-curved"); // blocks is dotted by itself
+  expect(Object.keys(await l2()).sort()).toEqual(["from", "id", "label", "to", "verb"]);
+  p.view.name.input.set_value(""); p.view.commitName();
+  expect(await l2()).not.toHaveProperty("label");
+  p.view.name.input.set_value("later"); p.view.commitName();
+  expect((await l2()).label).toBe("later");
+});
+
+test("pane: a picked wire bends by its middle and moves by its ends", async () => {
+  const p = await pane(), way = () => P.wires(p.view.board).find((w: any) => w.link.id === "l2"), l2 = async () => (await p.file()).links.find((l: any) => l.id === "l2");
+  p.drag([340, 218]);
+  expect(p.view.sel).toBe("l2");
+  const [x, y] = way().mid;
+  p.drag([x, y], [x, y + 3 * P.STEP.y]);
+  expect((await l2()).bend).toBe(3);
+  p.press("studio-unbend"); expect(await l2()).not.toHaveProperty("bend");
+  p.drag(way().steps[0].slice(-2), [75, 218]);
+  expect(await l2()).toMatchObject({ from: "idea", to: "merge" });
+  p.drag(way().steps.at(-1).slice(-2), [525, 560]); // onto nothing: it stays
+  expect(await l2()).toMatchObject({ from: "idea", to: "merge" });
+  p.view.pick("l1"); p.drag(P.wires(p.view.board).find((w: any) => w.link.id === "l1").steps.at(-1).slice(-2), [525, 218]); // there is one like it
+  expect((await p.file()).links.find((l: any) => l.id === "l1").to).toBe("spec");
 });
