@@ -247,17 +247,18 @@
       ]
     },
     {
-      "name": "wink-nlp 2.4.0 (crates/herdr-shell/src/fork_words/wink.js)",
-      "source": "https://www.npmjs.com/package/wink-nlp/v/2.4.0",
+      "name": "misaki-rs / spaCy hash-embedding runtime (crates/herdr-shell/src/fork_words/)",
+      "source": "https://github.com/MicheleYin/misaki-rs/tree/d3424a90921b72fd16a3d04703ec4ae64e87e82c",
       "files": [
-        "licenses/wink-nlp.txt"
+        "licenses/misaki-rs.txt"
       ]
     },
     {
-      "name": "wink-eng-lite-web-model 1.8.1 (crates/herdr-shell/src/fork_words/wink.js)",
-      "source": "https://www.npmjs.com/package/wink-eng-lite-web-model/v/1.8.1",
+      "name": "Universal Dependencies English-EWT training corpus (crates/herdr-shell/src/fork_words/prose_pos_10t_i8.bin)",
+      "source": "https://github.com/UniversalDependencies/UD_English-EWT/tree/r2.15",
       "files": [
-        "licenses/wink-eng-lite-web-model.txt"
+        "licenses/ud-english-ewt.txt",
+        "licenses/CC-BY-SA-4.0.txt"
       ]
     }
   ]

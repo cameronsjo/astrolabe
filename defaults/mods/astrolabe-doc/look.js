@@ -86,7 +86,7 @@ export function lookOf(value) {
   const v = value && typeof value === "object" ? value : {};
   const kinds = KINDS.map(([kind]) => kind);
   const style = Object.fromEntries(OPTIONS.map(([field, , choices]) => [field, choices.includes(v[field]) ? v[field] : STANDARD[field]]));
-  return { size: SIZES.includes(v.size) ? v.size : BODY, ...style, chat: v.chat !== false, words: v.words === true, kinds: Array.isArray(v.kinds) ? kinds.filter((kind) => v.kinds.includes(kind)) : kinds, stock: v.stock === true, code: v.code !== false };
+  return { size: SIZES.includes(v.size) ? v.size : BODY, ...style, chat: v.chat !== false, words: v.words === true, kinds: Array.isArray(v.kinds) ? kinds.filter((kind) => v.kinds.includes(kind)) : kinds, contractions: v.contractions === true, weakVerbs: v.weakVerbs === true, stock: v.stock === true, code: v.code !== false };
 }
 
 // The look one size up (`by` 1) or down (-1), or null at the end of the sizes.
@@ -121,6 +121,21 @@ export function toggleKind(look, kind) {
 export function wordColors(t) {
   const dark = isDark(t);
   return KINDS.map(([kind, name, onDark, onLight]) => [kind, name, dark ? onDark : onLight]);
+}
+
+// Active TextView word_color pairs for the current look, including optional verb toggles.
+export function activeWordColors(t, look) {
+  if (!look.words) return [];
+  const out = [];
+  for (const [kind, , color] of wordColors(t)) {
+    if (!look.kinds.includes(kind)) continue;
+    out.push([kind, color]);
+    if (kind === "verb") {
+      if (look.weakVerbs) out.push(["weak_verb", `${color}73`]);
+      if (look.contractions) out.push(["contracted_verb", color]);
+    }
+  }
+  return out;
 }
 
 // Code in the theme's own colors, for TextView's code_color. A dark theme's bright half of the

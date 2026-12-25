@@ -2553,7 +2553,7 @@ const BASE: &str = r#"  /** A row. */
      * code, links and `<mark>`ed text keep their own color. English only. A
      * paragraph is drawn plain until its words are known, a moment later.
      */
-    word_color(kind: "noun" | "verb" | "adjective" | "adverb" | "conjunction", color: Color): this;
+    word_color(kind: "noun" | "verb" | "weak_verb" | "contracted_verb" | "adjective" | "adverb" | "conjunction", color: Color): this;
     /**
      * FORK(phrase-marks): draws a wavy line in `color` under each of `phrases`,
      * one a line, in the running text: whole words, in any case. Headings, a

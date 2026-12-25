@@ -1,48 +1,43 @@
-//! FORK(word-colors): which words of a paragraph are nouns, verbs,
-//! adjectives, adverbs and conjunctions, for `TextView`'s `word_color`.
+//! FORK(word-colors): which words of a paragraph are nouns, verbs, weak `be`
+//! verbs, pronoun contractions, adjectives, adverbs, and conjunctions, for
+//! `TextView`'s `word_color`.
 //!
-//! The tagger is wink-nlp with its small English model (`wink.js`, MIT; see
-//! `SOURCE.md`), the one yaae uses. It is JavaScript, so it runs in a QuickJS
-//! runtime of its own, on one worker thread: starting it takes about a third
-//! of a second and a long paragraph several milliseconds, too slow for a
-//! frame. It gets the paragraph's text and gives back numbers; the runtime has
-//! no host functions, no modules to import and no file or network access.
+//! The tagger is a native pure-Rust 10-tag orthographic `Tok2Vec` `W8A8` model
+//! (`prose_pos_10t_i8.bin`, 502,348 bytes; see `SOURCE.md`), with no JavaScript
+//! runtime or heap-heavy model initialization.
 //!
-//! [`look_up`] answers at once from what is already tagged and queues
-//! what isn't. The paragraph asked for last goes first: gpui-base draws a whole
+//! [`look_up`] answers at once from what is already tagged and queues what
+//! isn't. The paragraph asked for last goes first: gpui-base draws a whole
 //! document once to measure it and only what is on screen from then on, so
-//! each redraw moves the paragraphs in sight ahead of the rest. The runtime goes away after
-//! [`IDLE`] without work, and comes back when there is some.
+//! each redraw moves the paragraphs in sight ahead of the rest.
+
+mod model;
+mod orth;
+mod symbols;
 
 use std::{
     cell::RefCell,
     collections::HashMap,
     ops::Range,
     sync::{
-        Arc, OnceLock,
+        Arc, LazyLock, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
 };
+#[cfg(not(test))]
+use std::time::Duration;
 
 use gpui::SharedString;
 
-const WINK: &str = include_str!("wink.js");
+const MODEL_BYTES: &[u8] = include_bytes!("prose_pos_10t_i8.bin");
+static MODEL: LazyLock<model::CompactModel10> =
+    LazyLock::new(|| model::CompactModel10::from_bytes(MODEL_BYTES));
 
 /// The longest paragraph tagged, in bytes; a longer one stays plain.
 const MAX_TEXT: usize = 16 * 1024;
-/// How long one paragraph may take before the tagger gives up on it. 16 KB of
-/// prose takes about 50 ms, and `entry.js` leaves out what would take seconds.
-const MAX_TAGGING: Duration = Duration::from_secs(4);
-/// Starting the tagger, on a slow machine with a debug build.
-const MAX_STARTING: Duration = Duration::from_secs(30);
-/// The runtime's memory cap. It uses about 40 MB.
-const MAX_MEMORY: usize = 256 * 1024 * 1024;
-/// How long the runtime stays without work.
+/// How long the worker keeps its scratch buffers warm without work.
 #[cfg(not(test))]
 const IDLE: Duration = Duration::from_secs(300);
-/// How many times the tagger may fail to start before it is left alone.
-const MAX_FAILURES: u32 = 3;
 /// How many bytes a generation of the cache holds; there are two. All that one
 /// frame draws has to fit, or it would be tagged again on every frame: a big
 /// table is one block with thousands of paragraphs, and every edit measures the
@@ -51,20 +46,24 @@ const GENERATION: usize = 32 * 1024 * 1024;
 /// What an entry takes beside its text and words, roughly.
 const ENTRY: usize = 160;
 
-/// A kind of word, in the order `scripts/fork/wink/entry.js` numbers them.
+/// A kind of word accepted by `TextView.word_color`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Noun,
     Verb,
+    WeakVerb,
+    ContractedVerb,
     Adjective,
     Adverb,
     Conjunction,
 }
 
 impl Kind {
-    pub(crate) const ALL: [Kind; 5] = [
+    pub(crate) const ALL: [Kind; 7] = [
         Kind::Noun,
         Kind::Verb,
+        Kind::WeakVerb,
+        Kind::ContractedVerb,
         Kind::Adjective,
         Kind::Adverb,
         Kind::Conjunction,
@@ -74,6 +73,8 @@ impl Kind {
         match self {
             Kind::Noun => "noun",
             Kind::Verb => "verb",
+            Kind::WeakVerb => "weak_verb",
+            Kind::ContractedVerb => "contracted_verb",
             Kind::Adjective => "adjective",
             Kind::Adverb => "adverb",
             Kind::Conjunction => "conjunction",
@@ -82,6 +83,19 @@ impl Kind {
 
     pub(crate) fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    fn from_tag10(tag: usize) -> Option<Self> {
+        match tag {
+            model::TAG_NOUN => Some(Kind::Noun),
+            model::TAG_VERB_ACTION | model::TAG_VERB_AUX => Some(Kind::Verb),
+            model::TAG_VERB_BE => Some(Kind::WeakVerb),
+            model::TAG_VERB_CONTRACTED => Some(Kind::ContractedVerb),
+            model::TAG_ADJ => Some(Kind::Adjective),
+            model::TAG_ADV => Some(Kind::Adverb),
+            model::TAG_CONJ => Some(Kind::Conjunction),
+            _ => None,
+        }
     }
 }
 
@@ -251,7 +265,7 @@ impl Job {
 /// Hands `text` to the worker, which starts on first use.
 #[cfg(not(test))]
 fn queue(text: String) -> Waiting {
-    use std::sync::{LazyLock, mpsc};
+    use std::sync::mpsc;
 
     static WORKER: LazyLock<Option<mpsc::Sender<Job>>> = LazyLock::new(|| {
         let (jobs, inbox) = mpsc::channel::<Job>();
@@ -327,121 +341,63 @@ pub(crate) fn release() {
     }
 }
 
-/// The JavaScript runtime with wink loaded, started when first needed.
-#[derive(Default)]
+/// Native pure-Rust tagger reusing its scratch buffers across paragraphs.
 struct Tagger {
-    engine: Option<Engine>,
-    failures: u32,
+    scratch: model::Scratch10,
+    ids: Vec<usize>,
+}
+
+impl Default for Tagger {
+    fn default() -> Self {
+        Self {
+            scratch: model::Scratch10::new(64),
+            ids: Vec::with_capacity(64),
+        }
+    }
 }
 
 impl Tagger {
     fn tag(&mut self, text: &str) -> Tagged {
-        if self.engine.is_none() {
-            if self.failures >= MAX_FAILURES {
-                return Arc::from([]);
+        let (clean, bmap) = orth::readable(text);
+        let ranges = orth::split_sentences_ranges(&clean);
+        if ranges.is_empty() {
+            return Arc::from([]);
+        }
+        let mut out = Vec::new();
+        for seg_range in ranges {
+            let seg = &clean[seg_range.clone()];
+            let words = orth::split_orth_words(seg);
+            if words.is_empty() {
+                continue;
             }
-            match Engine::start() {
-                Ok(engine) => self.engine = Some(engine),
-                Err(error) => {
-                    self.failures += 1;
-                    tracing::warn!(%error, "word colors: the tagger did not start");
-                    return Arc::from([]);
+            let pairs: Vec<(&str, &str)> = words
+                .iter()
+                .map(|w| (w.text.as_str(), w.norm.as_str()))
+                .collect();
+            MODEL.tag_into(&pairs, &mut self.scratch, &mut self.ids);
+            for (word, &tag10) in words.iter().zip(self.ids.iter()) {
+                if orth::is_code_like_word(&word.text) {
+                    continue;
+                }
+                let Some(kind) = Kind::from_tag10(tag10) else {
+                    continue;
+                };
+                let start = bmap[seg_range.start + word.start_b];
+                let end = bmap[seg_range.start + word.end_b];
+                if start < end && text.is_char_boundary(start) && text.is_char_boundary(end) {
+                    out.push((start..end, kind));
                 }
             }
         }
-        let tagged = self.engine.as_ref().map(|engine| engine.tag(text));
-        match tagged {
-            Some(Ok(units)) => spans(text, &units).into(),
-            Some(Err(error)) => {
-                // What it left behind is unknown: the next text gets a fresh one.
-                self.engine = None;
-                tracing::warn!(%error, bytes = text.len(), "word colors: a paragraph was not tagged");
-                Arc::from([])
-            }
-            None => Arc::from([]),
-        }
+        out.into()
     }
 
-    /// Lets the runtime go until there is work again.
+    /// Shrinks scratch buffers back down when idle.
     #[cfg(not(test))]
     fn rest(&mut self) {
-        self.engine = None;
+        self.scratch = model::Scratch10::new(64);
+        self.ids = Vec::with_capacity(64);
     }
-}
-
-struct Engine {
-    tag: rquickjs::Persistent<rquickjs::Function<'static>>,
-    context: rquickjs::Context,
-    deadline: std::rc::Rc<std::cell::Cell<Instant>>,
-    // Last: the runtime outlives what lives in it.
-    _runtime: rquickjs::Runtime,
-}
-
-impl Engine {
-    fn start() -> Result<Self, String> {
-        let runtime = rquickjs::Runtime::new().map_err(|error| error.to_string())?;
-        runtime.set_memory_limit(MAX_MEMORY);
-        runtime.set_max_stack_size(1024 * 1024);
-        let deadline = std::rc::Rc::new(std::cell::Cell::new(Instant::now() + MAX_STARTING));
-        let stop = deadline.clone();
-        runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > stop.get())));
-        let context = rquickjs::Context::full(&runtime).map_err(|error| error.to_string())?;
-        let tag = context.with(|ctx| {
-            let load = || {
-                let (module, loaded) =
-                    rquickjs::Module::declare(ctx.clone(), "wink", WINK)?.eval()?;
-                loaded.finish::<()>()?;
-                let tag: rquickjs::Function = module.get("tag")?;
-                Ok(rquickjs::Persistent::save(&ctx, tag))
-            };
-            caught(&ctx, load())
-        })?;
-        Ok(Self {
-            tag,
-            context,
-            deadline,
-            _runtime: runtime,
-        })
-    }
-
-    /// `[start, end, kind, ...]` in UTF-16 units.
-    fn tag(&self, text: &str) -> Result<Vec<u32>, String> {
-        self.deadline.set(Instant::now() + MAX_TAGGING);
-        self.context.with(|ctx| {
-            let run = || self.tag.clone().restore(&ctx)?.call((text,));
-            caught(&ctx, run())
-        })
-    }
-}
-
-/// The exception behind an error, as text.
-fn caught<T>(ctx: &rquickjs::Ctx<'_>, result: rquickjs::Result<T>) -> Result<T, String> {
-    use rquickjs::CatchResultExt as _;
-    result.catch(ctx).map_err(|error| error.to_string())
-}
-
-/// `units`, UTF-16 triples from the tagger, as byte ranges of `text`. Triples
-/// that are out of order, off the text or of no known kind are dropped.
-fn spans(text: &str, units: &[u32]) -> Vec<(Range<usize>, Kind)> {
-    let mut chars = text.char_indices().peekable();
-    let mut at = 0;
-    let mut byte_at = |unit: usize| {
-        while at < unit {
-            at += chars.next()?.1.len_utf16();
-        }
-        let byte = chars.peek().map_or(text.len(), |(byte, _)| *byte);
-        (at == unit).then_some(byte)
-    };
-    units
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .filter_map(|&[start, end, kind]| {
-            let start = byte_at(start as usize)?;
-            let end = byte_at(end as usize)?;
-            (start < end).then_some((start..end, *Kind::ALL.get(kind as usize)?))
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -481,14 +437,14 @@ mod tests {
         use Kind::*;
         let expect = [
             ("quick", Adjective),
-            ("fox", Noun),
+            ("dog", Noun),
             ("quietly", Adverb),
             ("jumps", Verb),
             ("and", Conjunction),
-            ("is", Verb),
+            ("is", WeakVerb),
             ("happy", Adjective),
         ];
-        let words = words("The quick fox quietly jumps, and it is happy.");
+        let words = words("The quick dog quietly jumps, and it is happy.");
         for (word, kind) in expect {
             assert!(
                 words.contains(&(word.to_owned(), kind)),
@@ -501,6 +457,32 @@ mod tests {
                 "{plain}: {words:?}"
             );
         }
+    }
+
+    #[test]
+    fn contractions_colloquial_gerunds_and_title_case_stay_whole() {
+        use Kind::*;
+        let bel = words("Don't Stop Believin'");
+        assert!(bel.contains(&("Don't".to_owned(), Verb)), "{bel:?}");
+        assert!(bel.contains(&("Stop".to_owned(), Verb)), "{bel:?}");
+        assert!(bel.contains(&("Believin'".to_owned(), Verb)), "{bel:?}");
+
+        let ain = words("You Ain't Got Nuthin");
+        assert!(ain.contains(&("Ain't".to_owned(), WeakVerb)), "{ain:?}");
+        assert!(ain.contains(&("Got".to_owned(), Verb)), "{ain:?}");
+
+        let mix = words("I'm sure she's ready and let's visit the dog's house.");
+        assert!(mix.contains(&("I'm".to_owned(), ContractedVerb)), "{mix:?}");
+        assert!(mix.contains(&("she's".to_owned(), ContractedVerb)), "{mix:?}");
+        assert!(mix.contains(&("let's".to_owned(), Verb)), "{mix:?}");
+        assert!(mix.contains(&("dog's".to_owned(), Noun)), "{mix:?}");
+
+        let title = words("Beautiful Disaster");
+        assert!(title.contains(&("Beautiful".to_owned(), Adjective)), "{title:?}");
+        assert!(title.contains(&("Disaster".to_owned(), Noun)), "{title:?}");
+
+        let its = words("The tree lost its leaves.");
+        assert!(!its.iter().any(|(w, _)| w == "its"), "{its:?}");
     }
 
     #[test]
@@ -571,21 +553,6 @@ mod tests {
     }
 
     #[test]
-    fn odd_triples_are_dropped() {
-        // "é" is 2 bytes and 1 unit; "😀" is 4 bytes and 2 units.
-        let text = "é😀 ab";
-        assert_eq!(
-            spans(text, &[0, 1, 0, 4, 6, 4]),
-            [(0..2, Kind::Noun), (7..9, Kind::Conjunction)]
-        );
-        assert_eq!(spans(text, &[0, 2, 0]), [], "ends inside the emoji");
-        assert_eq!(spans(text, &[4, 99, 0]), [], "past the end");
-        assert_eq!(spans(text, &[4, 6, 9]), [], "no such kind");
-        assert_eq!(spans(text, &[4, 4, 0]), [], "empty");
-        assert_eq!(spans(text, &[4, 6]), [], "not a triple");
-    }
-
-    #[test]
     fn a_full_cache_keeps_what_is_still_drawn() {
         let mut cache = Cache::default();
         let text = |n: usize| SharedString::from(format!("p{n}"));
@@ -626,10 +593,10 @@ mod tests {
     #[test]
     fn the_bundle_is_the_one_its_source_file_names() {
         use sha2::{Digest as _, Sha256};
-        let sha = format!("{:x}", Sha256::digest(WINK.as_bytes()));
+        let sha = format!("{:x}", Sha256::digest(MODEL_BYTES));
         assert!(
             include_str!("SOURCE.md").contains(&sha),
-            "wink.js hashes to {sha}"
+            "prose_pos_10t_i8.bin hashes to {sha}"
         );
     }
 }
