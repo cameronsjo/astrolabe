@@ -42,6 +42,7 @@ export class OpenBoard {
     this.clash = null; // the file's text, when it changed under an unsaved edit
     this.saving = null;
     this.dirty = false;
+    this.reads = 0; // how many were started: only the latest one counts
     this.saves = 0; // how many were asked for, so a read knows one happened meanwhile
   }
 
@@ -52,11 +53,11 @@ export class OpenBoard {
   // until its save finds the clash.
   async load() {
     if (this.dirty || this.saving || this.clash !== null) return;
-    const saves = this.saves;
+    const saves = this.saves, turn = ++this.reads;
     let text = null, failed = null;
     try { text = await this.io.read(this.path); } catch (e) { failed = `it can't be read: ${tidy(String(e?.message ?? e), 160)}`; }
     // An edit made while it read goes first. Once that is saved, what was read is older than the file.
-    if (this.dirty || this.saving) return;
+    if (this.dirty || this.saving || turn !== this.reads) return;
     if (this.saves !== saves) return this.load();
     if (text !== null && text === this.disk) {
       if (this.problem) { this.problem = null; this.changed(); }
@@ -64,7 +65,7 @@ export class OpenBoard {
     }
     if (text === null) {
       // A board already open stays as it is: the next edit writes it again.
-      if (this.board && !failed) { this.disk = null; return; }
+      if (this.board && !failed) { this.disk = null; if (this.problem) { this.problem = null; this.changed(); } return; }
       if (!this.board) this.problem = failed ?? "its file is gone";
     } else this.take(text);
     this.changed();
@@ -131,7 +132,7 @@ export class OpenBoard {
         this.dirty = true;
         if (text === null) { this.failed = tidy(String(e?.message ?? e), 160); return; }
         const now = await this.io.read(this.path).catch(() => this.disk);
-        if (now === text) { this.disk = text; this.dirty = false; continue; }
+        if (now === text) { this.disk = text; continue; } // it is there after all; the next pass ends it, or writes a newer edit
         if (now === null) { if (this.disk === null) { this.failed = tidy(String(e?.message ?? e), 160); return; } this.disk = null; continue; }
         if (now !== this.disk) this.clash = now;
         else this.failed = tidy(String(e?.message ?? e), 160);
@@ -143,9 +144,11 @@ export class OpenBoard {
   // Ends a clash: this pane's board goes over the file's, or the file's comes in (and undo gets this
   // one back).
   keepMine() { this.disk = this.clash; this.clash = null; return this.save(); }
+  // After a failed save it is the copy last on disk.
   useTheirs() {
-    const text = this.clash;
+    const text = this.clash ?? this.disk;
     this.clash = null;
+    this.failed = null;
     this.dirty = false;
     this.take(text);
     this.changed();

@@ -431,3 +431,56 @@ test("pane: a verb nobody knows draws as a plain wire", async () => {
   p.view.pick("l1"); p.draw();
   p.view.pick("l2"); expect(p.draw().length).toBeGreaterThan(3);
 });
+
+test("board: half an emoji never reaches the screen, and an odd schema says so", () => {
+  expect(B.tidy("Ship \ud83d")).toBe("Ship");
+  expect(B.tidy(`a${" ".repeat(318)}😀x`, 40).isWellFormed()).toBe(true);
+  expect(B.readBoard('{"schema":{"toString":1},"board":{"id":"x"}}').error).toContain("another version");
+});
+
+test("files: an edit made while a failed write is looked into is kept, and a failed one can be let go", async () => {
+  const d = disk({ "/s/b.json": B.boardText(sample()) }), o = await open(d), write = d.write, read = d.read;
+  d.write = async (p: string, text: string) => { d.files[p] = text; throw new Error("odd"); };
+  d.read = async (p: string) => { d.read = read; d.write = write; const text = await read(p); o.edit(B.setBoard(o.board, { title: "Two" })); return text; };
+  o.edit(B.setBoard(o.board, { title: "One" })); await o.saving;
+  expect([JSON.parse(d.files["/s/b.json"]!).board.title, o.unsaved]).toEqual(["Two", false]);
+  d.fail = "No space"; o.edit(B.setBoard(o.board, { title: "Three" })); await o.saving;
+  await o.useTheirs();
+  expect([o.board.board.title, o.unsaved, o.failed]).toEqual(["Two", false, null]);
+});
+
+test("files: of two reads at once, the later one counts", async () => {
+  const d = disk({ "/s/b.json": B.boardText(sample()) }), o = await open(d), read = d.read, text = (title: string) => B.boardText(B.setBoard(sample(), { title }));
+  let first = (_t: string) => {};
+  d.read = () => new Promise((done) => { first = done; });
+  const slow = o.load(); d.read = read;
+  d.files["/s/b.json"] = text("T3"); await o.load();
+  first(text("T2")); await slow;
+  expect(o.board.board.title).toBe("T3");
+});
+
+test("pane: undoing a name typed with a stray space puts the old one back in the field", async () => {
+  const p = await pane();
+  p.drag([75, 218]); p.view.name.input.set_value("Take "); p.view.commitName(); p.press("studio-undo");
+  expect(p.view.name.input.value()).toBe("idea");
+  p.view.name.input.set_value("Take"); p.view.commitName();
+  expect((await p.file()).nodes.find((n: any) => n.id === "idea").label).toBe("Take");
+});
+
+test("pane: a name typed for one board never lands on another; making a board that fails says why", async () => {
+  const at = "/h/astrolabe/studio/boards/", p = await pane({ [`${at}b.json`]: B.boardText(sample()), [`${at}c.json`]: B.boardText(B.newBoard("c", "Other")) });
+  p.view.openBoards(p.cx); p.view.name.input.set_value("Renamed");
+  const going = p.view.show("c", p.cx); p.view.name.input.set_value("Renamed more"); await going;
+  p.view.commitName(); await p.view.open.saving;
+  expect([p.view.name, JSON.parse(p.d.files[`${at}c.json`]!).board.title]).toEqual([null, "Other"]);
+  const q = await pane({}); q.d.fail = "No space";
+  q.press("studio-first-action"); await new Promise((done) => setTimeout(done, 5));
+  expect(q.view.trouble).toContain("No space");
+});
+
+test("pane: a part moved elsewhere while it is held is let go", async () => {
+  const p = await pane(), v = p.view.now();
+  p.view.down({ local_position: { x: 75 * v.s + v.x, y: 218 * v.s + v.y }, click_count: 1 }, p.cx);
+  p.d.files["/h/astrolabe/studio/boards/b.json"] = B.boardText(B.move(sample(), "idea", 0, 3)); await p.view.open.load();
+  expect(p.view.gesture).toBeNull();
+});

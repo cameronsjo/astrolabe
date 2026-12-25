@@ -32,11 +32,11 @@ export const isId = (v) => typeof v === "string" && ID.test(v);
 
 // ---- text ----
 
-// Text from a file as one safe line: no control or invisible characters, `max` characters at most.
+// Text from a file as one safe line: no control or invisible characters or half an emoji (the app can't draw one), `max` characters at most.
 export function tidy(v, max = 200) {
   if (typeof v !== "string") return "";
   // A label can be a whole document: only as much as could show is looked at.
-  const line = Array.from(v.slice(0, max * 8).replace(/[\p{Cc}\p{Cf}\u2028\u2029\u115F\u1160\u3164\uFFA0\u2800]/gu, " ").replace(/\s+/g, " ").trim());
+  const line = Array.from(v.slice(0, max * 8).replace(/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029\u115F\u1160\u3164\uFFA0\u2800]/gu, " ").replace(/\s+/g, " ").trim());
   return line.length > max ? `${line.slice(0, max - 1).join("")}…` : line.join("");
 }
 
@@ -75,7 +75,7 @@ export function readBoard(text) {
   let raw;
   try { raw = JSON.parse(text); } catch { return { error: "it isn't valid JSON" }; }
   if (!isObject(raw) || !isObject(raw.board)) return { error: "it isn't a Studio board" };
-  if (raw.schema !== 1) return { error: `it is written for another version of Studio (${tidy(String(raw.schema), 12)})` };
+  if (raw.schema !== 1) return { error: `it is written for another version of Studio (${tidy(JSON.stringify(raw.schema) ?? "none", 12)})` };
   if (!isId(raw.board.id)) return { error: "its board has no usable id" };
   const board = { ...raw };
   for (const list of LISTS) {

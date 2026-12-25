@@ -15,6 +15,7 @@ import { BOX_HEAD, CELL, PART, bounds, placeOf } from "./plan.js";
 const ART = "mods/astrolabe-studio/icons";
 const WIRE = { "hands-to": { width: 4 }, calls: { width: 3, dash: [9, 8] }, blocks: { width: 4, dash: [4, 7] }, "waits-for": { width: 3, dash: [14, 6, 3, 6] } };
 const LONG = 6000; // a dashed wire longer than this on the screen draws solid: dashes cost by the length
+const MANY = 300; // and past this many wires on the screen, only short ones are dashed
 const DOTS = 300; // the side of dots.svg, a 25 px grid
 // Below these widths the tray drops its words, and the card sits over it instead of at the side.
 const WORDS = 560, SIDE = 560;
@@ -63,13 +64,13 @@ function tip(steps, view) {
   return PathBuilder.fill().add_polygon([p(-4, 0), p(10, 9), p(10, -9)], true).build();
 }
 
-function wire(t, w, { view, sel }, boxes) {
+function wire(t, w, { view, sel }, boxes, crowded) {
   const { link } = w, picked = sel === link.id, verb = typeof link.verb === "string" && Object.hasOwn(WIRE, link.verb) ? link.verb : "hands-to";
   const own = tidy(link.label, 40);
   // A solid wire hands to; the others say theirs once picked. A wire's own words always show.
   const words = picked ? [VERBS.find((v) => v[0] === verb)[1], own].filter(Boolean).join(", ") : own;
   const color = picked ? t.foreground : t.input ?? t.border, [l, top, r, b] = bounds(w.steps);
-  const pen = (r - l + b - top) * view.s > LONG ? { width: WIRE[verb].width } : WIRE[verb];
+  const pen = (r - l + b - top) * view.s > (crowded ? LONG / 10 : LONG) ? { width: WIRE[verb].width } : WIRE[verb];
   return [
     paint(stroke(w.steps, view, pen), color),
     ...(picked ? [paint(tip(w.steps, view), color)] : []),
@@ -138,6 +139,7 @@ export function boardLook(t, held) {
   const boxes = placed.filter(({ p }) => p.box).sort((a, b) => b.p.w * b.p.h - a.p.w * a.p.h), parts = placed.filter(({ p }) => !p.box);
   // A wire with nothing on the screen isn't drawn; its words reach a little past it.
   const crosses = (w) => { const [l, top, r, b] = bounds(w.steps); return (r + 90) * view.s + view.x > 0 && (l - 90) * view.s + view.x < width && (b + 20) * view.s + view.y > 0 && (top - 20) * view.s + view.y < height; };
+  const seen = drawn.filter(crosses);
   const pulls = placed.filter(({ n }) => handles.has(n.id)).flatMap(({ p }) => {
     const x = (v) => v * view.s + view.x, y = (v) => v * view.s + view.y;
     return p.box ? [knob(t, x(p.x + p.w), y(p.y + p.h / 2), 1), at(div(), x(p.x + p.w) - 16, y(p.y + p.h) - 16).size(14).border_b(3).border_r(3).border_color(t.foreground).rounded(RADIUS.mark)] : [knob(t, x(p.x + PART.ring), y(p.y), Math.max(0.6, Math.min(1, view.s)))];
@@ -145,10 +147,10 @@ export function boardLook(t, held) {
   return [
     ...dots(t, view, width, height),
     ...boxes.filter(shows).map(({ n, p }) => box(t, n, p, held)),
-    ...drawn.filter(crosses).flatMap((w) => wire(t, w, held, boxes)),
+    ...seen.flatMap((w) => wire(t, w, held, boxes, seen.length > MANY)),
     ...parts.filter(shows).map(({ n, p }) => part(t, n, p, held, boxes)),
     ...pulls,
-    ...(pull ? [paint(PathBuilder.stroke(3).dash_array([9, 8]).move_to(...pull.from).line_to(...pull.to).build(), t.foreground)] : []),
+    ...(pull ? [paint((Math.hypot(pull.to[0] - pull.from[0], pull.to[1] - pull.from[1]) > LONG ? PathBuilder.stroke(3) : PathBuilder.stroke(3).dash_array([9, 8])).move_to(...pull.from).line_to(...pull.to).build(), t.foreground)] : []),
   ];
 }
 

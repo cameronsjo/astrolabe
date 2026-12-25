@@ -108,14 +108,14 @@ export default class Studio extends View {
     this.commitName();
     await this.open?.saving;
     if (!this.open?.unsaved) return true;
-    this.menu = null; this.name = null; this.sel = null;
+    this.menu = null;
     cx.notify();
     return false;
   }
 
   async show(file, cx) {
     if (!(await this.leave(cx))) return false;
-    this.pick(null);
+    this.sel = null; this.name = null; this.hovered = null; // a name still being typed is the old board's
     this.menu = null; this.view = null; this.gesture = null;
     const open = new OpenBoard(io, this.folder, file, () => { if (this.open === open) this.settle(); cx.notify(); });
     this.open = open;
@@ -178,6 +178,7 @@ export default class Studio extends View {
     if (!n || !this.board) return;
     const typed = tidy(n.input.value(), n.max);
     if (!typed) { n.input.set_value(n.was); return; }
+    if (n.input.value() !== typed) n.input.set_value(typed);
     if (typed === n.was) return;
     n.was = typed;
     if (n.kind === "board") this.open.edit(setBoard(this.board, { title: typed }));
@@ -198,11 +199,13 @@ export default class Studio extends View {
   // and a name field nobody is typing in shows the name as it is now.
   settle() {
     const gone = (id) => id && !this.node(id) && !this.link(id), n = this.name;
-    if (gone(this.gesture?.id)) this.gesture = null;
+    const held = this.gesture?.node, now = held && this.node(held.id);
+    // Moved elsewhere while held here: where it would land is anyone's guess, so let go.
+    if (gone(this.gesture?.id) || (now && ["x", "y", "w", "h"].some((k) => now[k] !== held[k]))) this.gesture = null;
     if (gone(this.sel)) { this.sel = null; if (n?.kind === "part") this.name = null; }
     if (!n || !this.board || n.input.value() !== n.was) return;
-    const now = n.kind === "board" ? tidy(this.board.board.title, n.max) : tidy(this.node(n.id)?.label, n.max);
-    if (now && now !== n.was) { n.was = now; n.input.set_value(now); }
+    const name = n.kind === "board" ? tidy(this.board.board.title, n.max) : tidy(this.node(n.id)?.label, n.max);
+    if (name && name !== n.was) { n.was = name; n.input.set_value(name); }
   }
 
   undo(cx, redo = false) {
@@ -283,7 +286,7 @@ export default class Studio extends View {
     const at = this.point(e), view = this.now(), found = hit(this.board, at.bx, at.by, { showPort: this.handles(), scale: view.s });
     this.view = view;
     if (!found && e.click_count === 2) { this.gesture = null; this.pick(null); this.offer("flow", { at: cellAt(at.bx, at.by) }, cx); return; }
-    this.gesture = { type: found?.type ?? "pan", id: found?.id ?? null, at, view, moved: false, to: at,
+    this.gesture = { type: found?.type ?? "pan", id: found?.id ?? null, node: this.node(found?.id), at, view, moved: false, to: at,
       ids: found && ["part", "box"].includes(found.type) ? new Set([found.id, ...within(this.board, found.id)]) : null };
     cx.notify();
   }
@@ -358,7 +361,7 @@ export default class Studio extends View {
     else if (e.keystroke === "backspace" || e.keystroke === "delete") this.removePicked(cx);
     else if (e.keystroke === "enter" && picked && this.name) this.name.input.focus();
     else if (step && picked) { this.edit(move(this.board, picked.id, ...step), cx); show(picked.id); }
-    else if (step) { const view = this.now(); this.view = { ...view, x: view.x - step[0] * 60, y: view.y - step[1] * 60 }; }
+    else if (step) { const view = this.now(); this.view = { ...view, x: view.x - step[0] * 60, y: view.y - step[1] * 60 }; this.regrip(); }
     else if (e.keystroke === "tab" || e.keystroke === "shift-tab") {
       const order = this.board.nodes.filter((n) => placeOf(n)).sort((a, b) => a.y - b.y || a.x - b.x);
       if (!order.length) return;
@@ -402,7 +405,7 @@ export default class Studio extends View {
   note() {
     const open = this.open;
     if (open?.clash != null) return { text: "This board changed on disk while you edited it.", error: true, actions: [{ id: "mine", label: "Keep mine", onClick: () => open.keepMine() }, { id: "theirs", label: "Use the new one", onClick: () => open.useTheirs() }] };
-    if (open?.failed) return { text: `Not saved: ${open.failed}`, error: true, actions: [{ id: "again", label: "Try again", onClick: () => open.save() }] };
+    if (open?.failed) return { text: `Not saved: ${open.failed}`, error: true, actions: [{ id: "again", label: "Try again", onClick: () => open.save() }, ...(open.disk ? [{ id: "saved", label: "Use the saved one", onClick: () => open.useTheirs() }] : [])] };
     if (open?.board && open.problem) return { text: `Showing the last good copy: ${open.problem}.`, error: true, actions: [] };
     if (this.trouble) return { text: this.trouble, error: true, actions: [{ id: "ok", label: "OK", onClick: (cx) => { this.trouble = null; cx.notify(); } }] };
     const lost = this.board ? unplaced(this.board) : 0;
@@ -422,6 +425,7 @@ export default class Studio extends View {
   empty(t) {
     if (this.reading) return quiet(div, t, { id: "studio-reading", title: "Reading your boards…" });
     const make = { label: "New board", onClick: (cx) => this.create(cx) };
+    if (this.trouble) return quiet(div, t, { id: "studio-trouble", error: true, title: this.trouble, action: make });
     if (this.open?.problem) return quiet(div, t, { id: "studio-problem", error: true, title: "This board can't open", hint: `${this.open.file}.json: ${this.open.problem}.`, action: make });
     return quiet(div, t, { id: "studio-first", title: "Draw how the work goes", hint: "A board is parts and the wires between them. Each one is a file that Claude can read too.", action: make });
   }
