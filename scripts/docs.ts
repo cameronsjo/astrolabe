@@ -38,6 +38,8 @@ export function endsTerminals(c: Command): boolean {
 
 export function cheatSheet(commands: Command[]): string {
   const line = (c: Command) => {
+    // `herdr-app do` can't run it: named, so nobody hunts for it, and no more.
+    if (c.about.endsWith("Refused on the control socket.")) return `${c.name} - Only the person can`;
     const args = c.args.map(a => (a.required ? `${a.name}*` : a.name)).join(" ");
     const mark = endsTerminals(c) ? " **ENDS TERMINALS**" : "";
     return `${c.name}${args ? " " + args : ""} - ${firstSentence(c.about)}${mark}`;
