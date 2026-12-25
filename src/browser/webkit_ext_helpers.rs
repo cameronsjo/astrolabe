@@ -22,8 +22,12 @@ pub const EXTENSION_CONTROLLER_UUID: &str = "4F3C9A82-7E51-4B2D-9C6E-1A8F4D2B7E0
 /// Maximum payload size (16 MiB) for a single native messaging frame.
 pub const MAX_NATIVE_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
-/// Allowlisted native messaging application identifier for 1Password Desktop.
-pub const ONEPASSWORD_APP_ID: &str = "com.1password.browser-support";
+/// Allowlisted native messaging application identifier for 1Password Desktop:
+/// the name 1Password's Chrome extension connects to.
+pub const ONEPASSWORD_APP_ID: &str = "com.1password.1password";
+
+/// The name this allowlist had first, kept for the same helper.
+pub const ONEPASSWORD_HELPER_APP_ID: &str = "com.1password.browser-support";
 
 /// Expected macOS binary path for the 1Password native messaging helper.
 pub const ONEPASSWORD_HOST_BIN: &str =
@@ -54,7 +58,7 @@ pub struct NativeHostSpec {
 /// extensions can never spawn arbitrary binaries.
 pub fn resolve_native_host(app_id: &str) -> Option<NativeHostSpec> {
     match app_id {
-        ONEPASSWORD_APP_ID => Some(NativeHostSpec {
+        ONEPASSWORD_APP_ID | ONEPASSWORD_HELPER_APP_ID => Some(NativeHostSpec {
             binary_path: ONEPASSWORD_HOST_BIN,
             default_origin: ONEPASSWORD_DEFAULT_ORIGIN,
         }),
@@ -281,9 +285,11 @@ mod tests {
 
     #[test]
     fn native_host_allowlist_permits_only_known_ids() {
-        let spec = resolve_native_host("com.1password.browser-support").expect("1Password allowlisted");
-        assert_eq!(spec.binary_path, ONEPASSWORD_HOST_BIN);
-        assert_eq!(spec.default_origin, ONEPASSWORD_DEFAULT_ORIGIN);
+        for name in ["com.1password.1password", "com.1password.browser-support"] {
+            let spec = resolve_native_host(name).expect("1Password allowlisted");
+            assert_eq!(spec.binary_path, ONEPASSWORD_HOST_BIN);
+            assert_eq!(spec.default_origin, ONEPASSWORD_DEFAULT_ORIGIN);
+        }
 
         let apple = resolve_native_host("com.apple.passwordmanager").expect("iCloud Passwords allowlisted");
         assert_eq!(apple.binary_path, APPLE_PASSWORD_MANAGER_HOST_BIN);
@@ -293,6 +299,7 @@ mod tests {
         assert!(resolve_native_host("/bin/sh").is_none());
         assert!(resolve_native_host("com.example.unknown").is_none());
         assert!(resolve_native_host("com.1password.browser-support ").is_none());
+        assert!(resolve_native_host("com.1password.1password7").is_none());
         assert!(resolve_native_host("com.apple.passwordmanager ").is_none());
     }
 
