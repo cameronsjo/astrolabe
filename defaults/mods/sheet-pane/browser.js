@@ -335,7 +335,12 @@ export default class BrowserBar {
       cx.timer.after(0, () => this.input.set_value("")); // it has the keyboard already
     } else {
       this.opening = true;
-      cx.timer.after(30, () => { if (this.opening) this.input.focus(); });
+      cx.timer.after(30, (cx) => {
+        if (!this.opening) return;
+        if (this.focused) return this.input.focus();
+        this.opening = false;
+        cx.notify();
+      });
     }
   }
 

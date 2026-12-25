@@ -3534,6 +3534,7 @@ impl AppWindow {
         {
             self.run("overlay.close", json!({ "id": id }), window, cx);
         } else {
+            let name = self.page_key(name, &args); // FORK(browser-tabs): the page, not every page's tab
             self.run(name, args, window, cx);
         }
     }

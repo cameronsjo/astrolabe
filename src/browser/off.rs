@@ -71,6 +71,11 @@ impl Browsers {
         Err(UNAVAILABLE.into())
     }
 
+    /// FORK(browser-tabs): no engine opens a page from a link here, so none is unknown.
+    pub fn knows(&self, _browser: &str) -> bool {
+        true
+    }
+
     pub fn named_of(&self, _browser: &str) -> Option<String> {
         None
     }
@@ -94,6 +99,8 @@ impl Browsers {
     pub fn page_url(&self, _browser: &str) -> Option<String> {
         None
     }
+
+    pub fn drop_child(&mut self, _browser: &str) {}
 
     pub fn is_bare(&self, _browser: &str) -> bool {
         true // no engine, so never a page to show
