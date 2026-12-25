@@ -160,7 +160,10 @@ cp "$relay_home/state.json" "$user/.local/state/astrolabe/state.json"
 python3 "$fixtures/relay.py" "$relay_home/session.sock" cc-2b3c4d5e eg_1f00aa11bb22cc33dd >"$out/relay.log" 2>&1 &
 relay=$!
 for _ in $(seq 20); do [[ -S $relay_home/session.sock ]] && break; sleep 0.25; done
-[[ -e $account/.claude ]] || python3 "$fixtures/spend.py" "$account/.claude/projects"
+if [[ ! -e $account/.claude ]]; then
+  python3 "$fixtures/spend.py" "$account/.claude/projects"
+  sed -i -e 's|/work/alpha|/work/web|' -e 's|/work/beta|/work/api|' "$account"/.claude/projects/*/*.jsonl # this file's project names
+fi
 
 # What the stand-in agents print.
 b=$'\033[1m' d=$'\033[2m' g=$'\033[32m' r=$'\033[31m' v=$'\033[35m' o=$'\033[0m'
@@ -260,8 +263,8 @@ run layout.switch '{"name":"astrolabe"}'
 run app.theme '{"name":"astrolabe-dark"}'
 reset=$(($(date +%s) + 8280)) # 54 % of a five-hour window has gone
 space guide "$guide" "search index" codex @idle --labels=context_pct=22,cost_usd=0.90
-space api "$api" "retry backoff" claude @working "--transcript=$retry" --labels=context_pct=41,cost_usd=2.35
-agent "rate limits" "$api" pi @blocked:kind=permission
+space api "$api" "retry backoff" claude @working "--transcript=$retry" "--review=$api/.review" --labels=context_pct=41,cost_usd=2.35
+agent "rate limits" "$api" pi @blocked:kind=permission --labels=context_pct=29,cost_usd=1.45,studio=build-loop/review
 space web "$web" "login fix" claude @working "--transcript=$login" "--screen=$root/screens/login" "--labels=context_pct=62,cost_usd=4.10,limit_pct=38,limit_reset=$reset"
 agent "release notes" "$web" codex @done --labels=context_pct=35,cost_usd=1.20
 agent "theme picker" "$web" claude @working "--transcript=$theme" --labels=context_pct=18,cost_usd=0.75
@@ -304,6 +307,8 @@ run tab.close
 printf '# api\n\nThe API client. A failed call waits, then tries again.\n' >"$api/README.md"
 git -C "$api" commit -q -am "Say how calls retry"
 run tab.new "$diff_tab"
+sleep "$settle"
+"$sandbox" click 632 869 >/dev/null || note diff "the click on retry.js failed" # screen px: twice the window's
 shoot diff
 run tab.close
 
