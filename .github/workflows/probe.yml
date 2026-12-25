@@ -49,13 +49,9 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then echo "PKGS=-p herdr-app -p herdr-shell" >>"$GITHUB_ENV"; PKGS="-p herdr-app -p herdr-shell"; else echo "PKGS=-p herdr-app" >>"$GITHUB_ENV"; PKGS="-p herdr-app"; fi
           time cargo test --locked $PKGS --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package.herdr-shell.opt-level=0' --no-run
           if [ "$RUNNER_OS" = Linux ]; then time bash scripts/test-base --no-opt --no-run; fi
-      - name: Sizes
-        run: |
-          du -sh target target/* target/debug/* 2>/dev/null || true
-          ls -laS target/debug/deps | head -40
-          ls target/gpui-base-test/debug/deps -laS 2>/dev/null | head -8 || true
       - name: Thread counts
         run: |
+          set +e +o pipefail
           bin=$(ls -t target/debug/deps/herdr_app-* | grep -vE '\.(d|pdb|rlib|rmeta|o)$' | head -1); echo "$bin"
           for t in 4 8 16; do
             echo "== threads $t"; s=$(date +%s)
@@ -67,44 +63,8 @@ jobs:
       - name: Linux others
         if: runner.os == 'Linux'
         run: |
+          set +e +o pipefail
           for g in target/debug/deps/herdr_shell-* target/gpui-base-test/debug/deps/gpui_base-*; do
             [[ -x $g && ! -d $g && $g != *.d ]] || continue
             for t in 4 8; do s=$(date +%s); "$g" --test-threads $t 2>&1 | grep 'test result' || true; echo "$g $t: $(( $(date +%s) - s ))"; done
           done
-      - name: Compressed sizes
-        if: runner.os == 'Linux'
-        run: |
-          z() { echo "$1: $(tar -cf - "${@:2}" 2>/dev/null | zstd -T0 -3 | wc -c)"; }
-          z whole target; z base target/gpui-base-test; z main target/debug
-          z main-no-app --exclude='herdr_app-*' --exclude='libherdr_app*' --exclude='api_lock-*' --exclude='colrv1-*' --exclude='commands-*' --exclude='fork_native_view-*' --exclude='kitchen_sink-*' --exclude='notices-*' --exclude='shot_pixels-*' --exclude='skill-*' --exclude='herdr-app' target/debug
-          z registry ~/.cargo/registry/index ~/.cargo/registry/cache ~/.cargo/git/db
-          df -h /
-  cold:
-    strategy: { fail-fast: false, matrix: { debug: ["1", line-tables-only] } }
-    runs-on: ubuntu-22.04
-    timeout-minutes: 50
-    env:
-      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.debug }}
-      CARGO_PROFILE_TEST_DEBUG: ${{ matrix.debug }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { submodules: true, persist-credentials: false }
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with: { toolchain: "${{ env.RUST_TOOLCHAIN }}" }
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with: { version: "${{ env.ZIG_VERSION }}", use-cache: false }
-      - run: scripts/ci-apt pkg-config clang libclang-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev mesa-vulkan-drivers libfontconfig-dev libfreetype-dev
-      - run: scripts/ci-sources restore
-      - name: Build cold
-        run: |
-          time cargo test --locked -p herdr-app -p herdr-shell --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package.herdr-shell.opt-level=0' --no-run
-          touch src/main.rs crates/herdr-shell/src/lib.rs
-          time cargo test --locked -p herdr-app -p herdr-shell --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package.herdr-shell.opt-level=0' --no-run
-          time bash scripts/test-base --no-opt --no-run
-      - name: Sizes
-        run: |
-          du -sh target target/* target/debug/* || true
-          ls -laS target/debug/deps | head -30
-          z() { echo "$1: $(tar -cf - "${@:2}" 2>/dev/null | zstd -T0 -3 | wc -c)"; }
-          z whole target; z base target/gpui-base-test; z main target/debug
-          z main-no-app --exclude='herdr_app-*' --exclude='api_lock-*' --exclude='colrv1-*' --exclude='commands-*' --exclude='fork_native_view-*' --exclude='kitchen_sink-*' --exclude='notices-*' --exclude='shot_pixels-*' --exclude='skill-*' --exclude='herdr-app' target/debug
