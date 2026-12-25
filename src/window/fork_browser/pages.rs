@@ -312,9 +312,6 @@ impl AppWindow {
         self.fork.closed_pages.retain(|c| crate::browser::profiles::block_store(c.page.profile.as_deref()).as_deref() != Some(id));
     }
 
-    /// Brings back the page last closed in a pane, under a new id: an id is
-    /// never given out twice, so one someone still holds can't name another page.
-    /// `closed`, its old id, picks another than the last (the toast's).
     /// FORK(browser-profiles): `url` as a page right of `browser`'s, in one of the
     /// person's profiles (None: Personal), and shows it. The whole url reaches
     /// neither the caller nor an error's words (CAM-2531).
@@ -328,6 +325,9 @@ impl AppWindow {
         Ok(json!({ "browser": new, "pane": pane }))
     }
 
+    /// Brings back the page last closed in a pane, under a new id: an id is
+    /// never given out twice, so one someone still holds can't name another page.
+    /// `closed`, its old id, picks another than the last (the toast's).
     fn reopen_page(&mut self, pane: &str, mut pages: Pages, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let old = match a.get("closed") {
             None | Some(Value::Null) => None,
@@ -483,7 +483,7 @@ mod tests {
             let node = |this: &AppWindow| this.model.tab_of("p1").unwrap().root.find("p1").unwrap().clone();
             let seen = this.fork_pane_json(&node(this), "tb1", true, false).unwrap();
             assert_eq!(seen["pages"].as_array().map(Vec::len), Some(3));
-            assert_eq!(seen["pages"][1], json!({ "browser": "b2", "title": "https://two.test", "url": "https://two.test", "loading": false, "failed": null, "asleep": true, "shown": false }));
+            assert_eq!(seen["pages"][1], json!({ "browser": "b2", "title": "https://two.test", "url": "https://two.test", "profile_id": null, "loading": false, "failed": null, "asleep": true, "shown": false }));
             assert!(!seen.to_string().contains("code"), "no page's whole address reaches a mod: {seen}");
 
             run(this, "browser.page_show", json!({ "browser": "b3" }));
@@ -529,6 +529,9 @@ mod tests {
                     props["after"] = json!([{ "browser": "b10", "url": "https://ten.test/", "profile": "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01" }]);
                 }
             }
+            let p2 = this.model.tab_of("p2").unwrap().root.find("p2").unwrap().clone();
+            let profiled = this.fork_pane_json(&p2, "tb1", true, false).unwrap();
+            assert_eq!(profiled["pages"][1]["profile_id"], "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01", "a page's tab can say whose it is");
             let refused = |r: serde_json::Value| r["error"].as_str().is_some_and(|e| e.contains("browser profiles are refused"));
             assert!(refused(run(this, "browser.page_new", json!({ "pane": "p2", "url": "https://x.test/" }))));
             run(this, "browser.page_close", json!({ "browser": "b10" }));
