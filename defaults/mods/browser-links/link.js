@@ -30,7 +30,8 @@ export async function handleLink(click) {
     const inUse = (pane) => link.program && all.some((p) => p.focused && p.pane === pane);
     const browser = open.find((b) => tabOf(b.pane) === source.tab && !inUse(b.pane)) ?? (link.program ? undefined : open[0]);
     if (browser) {
-      run("browser.navigate", { browser: browser.browser, url: link.url });
+      // A page of its own beside the one there; an empty one is used.
+      run(browser.url === "about:blank" ? "browser.navigate" : "browser.page_new", { browser: browser.browser, url: link.url });
       if (focus) run("pane.focus", { pane: browser.pane });
       return "handled";
     }

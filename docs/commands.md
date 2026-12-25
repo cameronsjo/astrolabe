@@ -454,7 +454,7 @@ Press a browser extension's button. Invokes its toolbar action (and opens its na
 
 ## `browser.print`
 
-Print a browser's page. Opens the macOS print dialog for a person-profile WebKit browser pane (unsupported on CEF; default: the focused browser, or the browser in `pane`). Refused on agent-profile panes.
+Open a page's print dialog. The macOS one, for a person-profile WebKit browser pane (unsupported on CEF; default: the focused browser, or the browser in `pane`). Refused on agent-profile panes.
 
 | Argument | Required |
 |---|---|

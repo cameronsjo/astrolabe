@@ -87,7 +87,8 @@ export default class BrowserPage extends View {
       .when(Boolean(title), (d) => d.child(div().text_color(t.foreground).child(title)))
       .child(div().text_color(t.dim).child(note));
     // Herdr hides the page's own view then; leaving out nativeView alone would not.
-    const page = info?.bare
+    // A link's page that is still loading has none yet either: the card says so.
+    const page = info?.bare && info.loading && !info.failed ? card : info?.bare
       ? div().size_full().flex().flex_col().bg(t.surface).child(this.empty(t, pane, info))
       : div()
         .size_full()
