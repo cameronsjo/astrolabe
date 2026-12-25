@@ -135,7 +135,10 @@ impl AppWindow {
             crowded().remove(&cx.entity_id());
             return;
         };
-        let toasts: Vec<String> = self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast).map(|o| o.id.clone()).collect();
+        // FORK(astrolabe-actions): one that offers Undo or Try again (a `verb`, and no agent's `kind`)
+        // neither counts nor closes: its button is the only way back.
+        let offers = |id: &str| self.copies.get(&format!("overlay:{id}")).is_some_and(|c| c.inst.props["verb"].is_string() && c.inst.props["kind"].is_null());
+        let toasts: Vec<String> = self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast && !offers(&o.id)).map(|o| o.id.clone()).collect();
         for id in toasts.iter().take(toasts.len().saturating_sub(max)) {
             let needs = self.copies.get(&format!("overlay:{id}")).is_some_and(|c| c.inst.props["kind"] == "needs");
             if let Some(home) = id.strip_prefix("agent-toast:").filter(|_| needs) {

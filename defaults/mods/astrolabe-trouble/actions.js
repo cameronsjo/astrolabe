@@ -20,7 +20,7 @@
 // a command there can't be ended from here, so while one runs there is no Stop.
 
 import { div, svg } from "gpui-kit";
-import { exec, execStoppable, settings } from "herdr";
+import { copyId, exec, execStoppable, nextCommand, settings } from "herdr";
 import { TEXT, RADIUS, PRESS, STATE, lift, liftText, sink, dim, dimMore } from "./tokens.js";
 
 // The clock (ms), the same for every action. A quick one never flashes a spinner, and a slow one
@@ -52,7 +52,7 @@ export function elapsed(ms) {
 
 // 600_000 → "10 minutes".
 export function span(ms) {
-  const [n, unit] = ms >= 60_000 ? [Math.round(ms / 60_000), "minute"] : [Math.round(ms / 1000), "second"];
+  const [n, unit] = ms >= 86_400_000 ? [Math.round(ms / 86_400_000), "day"] : ms >= 3_600_000 ? [Math.round(ms / 3_600_000), "hour"] : ms >= 60_000 ? [Math.round(ms / 60_000), "minute"] : [Math.round(ms / 1000), "second"];
   return `${n} ${unit}${n === 1 ? "" : "s"}`;
 }
 
@@ -63,8 +63,7 @@ export function pulse(cx, going) {
     cx.notify();
     cx.timer.after(1000, tick);
   };
-  cx.timer?.after?.(CLOCK.spin, (cx) => { if (going()) cx.notify(); });
-  cx.timer?.after?.(CLOCK.time, tick);
+  cx.timer?.after?.(CLOCK.spin, tick);
 }
 
 const WORDS = ["id", "label", "doing", "stopped"];
@@ -104,6 +103,43 @@ export function actions(spec) {
   };
 }
 
+// What each copy of the mod has: the runs whose Stop it drew, and whether it reads its commands. Two
+// panes of one mod share this file's state, so it is per copy.
+const COPIES = new Map();
+function here() {
+  // What is no longer on screen goes, or its runs would keep a closed pane.
+  for (const { runs } of COPIES.values()) for (const run of runs) if (!shown(run)) runs.delete(run);
+  const id = copyId();
+  if (!COPIES.has(id)) COPIES.set(id, { runs: new Set(), reading: false });
+  return COPIES.get(id);
+}
+
+// Whether a run's Stop is on screen. A run redraws its pane every second (pulse), so one not drawn
+// since belongs to something the pane no longer shows.
+const shown = (run) => run.canStop() && Date.now() - (run.now.drawn ?? 0) < 1_500;
+
+// Reads what the app sends this copy. `pane.stop` (⌘.) arrives as "stop:<when it was pressed>" and
+// presses each Stop on screen. `other(text)` gets everything else. A copy has one reader, and the
+// first run starts it, so a pane with commands of its own calls this in init() before any run.
+export function commands(cx, other = null) {
+  const copy = here();
+  if (copy.reading && other) throw new Error("commands() must come before the pane's first run (docs/fork/interactions.md)");
+  if (copy.reading) return;
+  copy.reading = true;
+  cx.spawn(async (cx) => {
+    for (;;) {
+      const text = String(await nextCommand());
+      const pressed = Number(/^stop:(\d+)$/.exec(text)?.[1] ?? NaN);
+      // One failed command must not end the reader. A press can wait here until something runs: it was
+      // never meant for that run.
+      try {
+        if (Number.isNaN(pressed)) await other?.(text);
+        else for (const run of [...copy.runs]) if (shown(run) && run.now.at <= pressed) run.stop(cx);
+      } catch (e) { console.log(`${text}: ${e?.message ?? e}`); }
+    }
+  });
+}
+
 class Action {
   constructor(spec) {
     this.spec = spec;
@@ -137,7 +173,11 @@ class Action {
     const now = { at: Date.now(), args, again, commands: new Set(), remote: 0, saving: false, over: null };
     this.now = now;
     this.state = "working";
-    if (!quiet) { this.error = null; this.open = false; }
+    if (!quiet) {
+      this.error = null;
+      this.open = false;
+    }
+    commands(cx);
     cx.timer?.after?.(this.spec.limit, (cx) => this.end(cx, now, "late"));
     pulse(cx, () => this.now === now && this.busy());
     cx.notify();
@@ -236,6 +276,7 @@ class Action {
     this.now = null;
     this.state = "ready";
     this.error = null;
+    this.open = false;
   }
 
   settle(cx, now) {
@@ -324,6 +365,8 @@ class Action {
   }
 
   stopButton(t) {
+    here().runs.add(this);
+    this.now.drawn = Date.now();
     return plain(t, `${this.spec.id}-stop`, "Stop", (_e, cx) => this.stop(cx));
   }
 

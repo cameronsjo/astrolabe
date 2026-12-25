@@ -24,6 +24,11 @@ impl StepState {
             Self::Working
         }
     }
+
+    /// A tool its turn ended without an answer from wears no mark: it is not done, nor did it fail.
+    pub(super) fn of_tool(node: &ToolCallNode) -> Self {
+        if node.cut_off { Self::Quiet } else { Self::of(node.complete, node.is_error) }
+    }
 }
 
 /// The icon of a tool this view has no verb for.

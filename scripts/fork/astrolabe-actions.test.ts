@@ -44,9 +44,21 @@ function world() {
     return work;
   };
   const clock = { now: () => now };
-  const names = "action, load, actions, failure, elapsed, span, CLOCK";
-  const lib = new Function("div", "svg", "exec", "execStoppable", "settings", "Date", `${inlineTokens(`import { ${names} } from "./actions.js";\n`)}return { ${names} };`)(
-    el, el, command(false), command(true), () => ({ font_family: "Mono" }), clock);
+  const names = "action, load, actions, commands, failure, elapsed, span, CLOCK";
+  // Two copies of the mod, as two of its panes are: each has its own commands.
+  let copy = 0;
+  const queues = [0, 1].map(() => {
+    const waiting: string[] = [];
+    let next: any = null;
+    return {
+      take: () => (waiting.length ? Promise.resolve(waiting.shift()) : new Promise((ok) => { expect(next).toBeNull(); next = ok; })), // one reader
+      send: (text: string) => { const ok = next; next = null; if (ok) ok(text); else waiting.push(text); },
+    };
+  });
+  const send = async (text: string) => { queues[copy].send(text); await settle(); };
+  const inCopy = (n: number) => { copy = n; };
+  const lib = new Function("div", "svg", "exec", "execStoppable", "settings", "Date", "nextCommand", "copyId", `${inlineTokens(`import { ${names} } from "./actions.js";\n`)}return { ${names} };`)(
+    el, el, command(false), command(true), () => ({ font_family: "Mono" }), clock, () => queues[copy].take(), () => copy);
   const pass = async (ms: number) => {
     const until = now + ms;
     for (;;) {
@@ -60,7 +72,7 @@ function world() {
     now = until;
   };
   const press = async (e: any, id: string) => { flat(e.node).find((n) => n?.id === id && n.click).click({}, cx); await settle(); };
-  return { ...lib, cx, calls, copied, pass, press, settle };
+  return { ...lib, cx, calls, copied, pass, press, settle, send, inCopy, now: () => now };
 }
 const SPEC = { id: "r", label: "Recap", doing: "Recapping", done: "Recapped", limit: 600_000, stopped: "Nothing was saved." };
 
@@ -70,7 +82,7 @@ test("actions: every copy is the same bytes, and the file reaches only the two w
     const copy = await readFile(new URL(`${m}/actions.js`, mods), "utf8").catch(() => null);
     if (copy !== null) expect(copy, `${m}/actions.js`).toBe(canonical);
   }
-  expect(canonical.match(/^import [^\n]*$/gm)!.slice(0, 2)).toEqual(['import { div, svg } from "gpui-kit";', 'import { exec, execStoppable, settings } from "herdr";']);
+  expect(canonical.match(/^import [^\n]*$/gm)!.slice(0, 2)).toEqual(['import { div, svg } from "gpui-kit";', 'import { copyId, exec, execStoppable, nextCommand, settings } from "herdr";']);
 });
 
 test("actions: a pane that leaves out a required word doesn't load", () => {
@@ -119,6 +131,82 @@ test("actions: Stop ends the command, runs nothing after it, and says what is le
   await w.settle();
   expect(words(a.view(T))).toEqual(["Recap", "Stopped. Nothing was saved."]);
   expect([after, w.calls.length]).toEqual([false, 1]);
+});
+
+test("commands: ⌘. presses each Stop on screen, and nothing else", async () => {
+  const w = world();
+  const run = async (go: any) => (await go.exec("claude", [])).stdout;
+  const [a, b] = ["a", "b"].map((id) => w.action({ ...SPEC, id, run }));
+  const read = w.load({ id: "read", doing: "Reading", limit: 60_000, failed: "No answer.", run });
+  // Pressed with nothing running and nothing listening: it waits for the first run, and isn't for it.
+  await w.send(`stop:${w.now() - 1}`);
+  for (const x of [a, b]) x.start(w.cx);
+  read.tick(w.cx);
+  await w.pass(1_000);
+  for (const x of [a, b]) x.view(T);
+  await w.settle();
+  expect([a.state, b.state]).toEqual(["working", "working"]);
+  // The pane now shows something else, so b is no longer drawn. The slow read now has its Stop.
+  await w.pass(4_500);
+  a.view(T);
+  read.pane(T);
+  await w.send(`stop:${w.now()}`);
+  expect([a.state, b.state, read.state]).toEqual(["stopped", "working", "stopped"]);
+  // The next read is routine, and draws no Stop of its own.
+  read.at = w.now();
+  read.tick(w.cx);
+  await w.pass(400);
+  expect(read.stale(T)).toBeNull();
+  b.view(T);
+  await w.send(`stop:${w.now()}`);
+  expect([b.state, read.state]).toEqual(["stopped", "working"]);
+});
+
+test("commands: a run still going redraws every second, so its Stop counts as on screen", async () => {
+  const w = world();
+  let drawn = 0;
+  const a = w.action({ ...SPEC, run: async (go: any) => { await go.exec("claude", []); } });
+  w.cx.notify = () => { drawn += 1; a.view(T); };
+  a.start(w.cx);
+  await w.pass(3_900);
+  expect(drawn).toBeGreaterThan(3);
+  await w.send(`stop:${w.now()}`);
+  expect(a.state).toBe("stopped");
+});
+
+test("commands: two panes of one mod: ⌘. in one leaves the other's work alone", async () => {
+  const w = world();
+  const run = async (go: any) => { await go.exec("claude", []); };
+  const a = w.action({ ...SPEC, run }), b = w.action({ ...SPEC, run });
+  a.start(w.cx);
+  await w.settle();
+  w.inCopy(1);
+  b.start(w.cx);
+  await w.pass(1_000);
+  b.view(T);
+  w.inCopy(0);
+  a.view(T);
+  w.inCopy(1);
+  await w.send(`stop:${w.now()}`);
+  expect([a.state, b.state]).toEqual(["working", "stopped"]);
+  w.inCopy(0);
+  await w.send(`stop:${w.now()}`);
+  expect(a.state).toBe("stopped");
+});
+
+test("commands: a pane's own commands and Stop share one reader, and one failure doesn't end it", async () => {
+  const w = world();
+  const heard: string[] = [];
+  const a = w.action({ ...SPEC, run: async (go: any) => { await go.exec("claude", []); } });
+  w.commands(w.cx, (text: string) => { heard.push(text); if (text === "bad") throw new Error("no"); });
+  a.start(w.cx); // `take` in world() fails a second reader
+  expect(() => w.commands(w.cx, () => {})).toThrow("before the pane's first run");
+  for (const text of ["bigger-text", "bad", "stop:x"]) await w.send(text);
+  await w.pass(1_000);
+  a.view(T);
+  expect([heard, a.state]).toEqual([["bigger-text", "bad", "stop:x"], "working"]);
+  await w.send(`stop:${w.now()}`);
+  expect([heard.length, a.state]).toEqual([3, "stopped"]);
 });
 
 test("actions: work that won't end still reads as stopped, and its late answer changes nothing", async () => {
@@ -281,11 +369,11 @@ test("actions: a failure ends what else was running, and Try again waits for its
 test("guide: every state is drawn, from the parts themselves", async () => {
   const w = world();
   const src = inlineTokens(await readFile(new URL("astrolabe-guide/main.js", mods), "utf8")).replace(/^import .*;$/gm, "").replace("export default class", "class");
-  const Guide = new Function("View", "div", "svg", "v_flex", "theme", "exec", "execStoppable", "settings", `${src}\nreturn Guide;`)(class {}, el, el, el, () => T, null, null, () => ({ font_family: "Mono" }));
+  const Guide = new Function("View", "div", "svg", "v_flex", "h_flex", "theme", "exec", "execStoppable", "settings", `${src}\nreturn Guide;`)(class {}, el, el, el, el, () => T, null, null, () => ({ font_family: "Mono" }));
   const g = new Guide();
   g.init({}, w.cx);
   // Try again in a cell runs, and the cell is back in its state on the next draw.
   for (const id of ["guide-failed-again", "guide-load-failed-again", "guide-stale-again"]) await w.press(g.render(w.cx), id);
   const seen = words(g.render(w.cx));
-  for (const name of ["Ready", "Pressed", "Working", "Working for a while", "Stopping", "Stopped", "Done", "Failed", "Not available", "Loading", "Slow", "Empty", "Nothing matches", "Out of date", "0:42", "✓ Recapped", "Still reading the tracker"]) expect(seen).toContain(name);
+  for (const name of ["Ready", "Pressed", "Working", "Working for a while", "Stopping", "Stopped", "Done", "Failed", "Not available", "Loading", "Slow", "Empty", "Nothing matches", "Out of date", "0:42", "✓ Recapped", "Still reading the tracker", "Can't be put back", "Keep it"]) expect(seen).toContain(name);
 });

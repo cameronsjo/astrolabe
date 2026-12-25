@@ -16,6 +16,7 @@ mod fork_mods; // FORK(background-mods): fork mods with no block of their own
 mod fork_notify; // FORK(app-notify): system notifications posted from the CLI
 mod fork_pane_title; // FORK(mod-pane-title): manifest title fallback & per-copy setPaneTitle
 pub(crate) mod fork_session; // FORK(astrolabe-session): flipping a pane between terminal and native session view
+mod fork_stop; // FORK(astrolabe-actions): ⌘. stops the focused pane's work
 mod fork_spaces; // FORK(spaces): moving a tab to another space, merging spaces
 mod fork_toasts; // FORK(toasts): where the toast stack hangs
 mod fork_update_line; // FORK(update-line): "Updated to" in the layout's sidebar
@@ -3920,6 +3921,7 @@ impl AppWindow {
                 self.model.remove_pane(&pane);
                 self.close_terminals(addr.into_iter().collect(), cx);
             }
+            "pane.stop" => self.fork_stop(person, window, cx), // FORK(astrolabe-actions)
             "pane.zoom" => {
                 if let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) {
                     self.model.toggle_zoom(&pane);

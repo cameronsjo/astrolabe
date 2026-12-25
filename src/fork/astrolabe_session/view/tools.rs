@@ -25,7 +25,7 @@ impl SessionView {
         let open = self.store.is_row_open(row_key, default_open, has_active_nested);
         let key_owned = row_key.to_owned();
 
-        let state = StepState::of(node.complete, node.is_error);
+        let state = StepState::of_tool(node);
         let (icon, title) = tool_title(&node.name, &node.target_summary().unwrap_or_default());
 
         let mut card = div().w_full().flex().flex_col().child(

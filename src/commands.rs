@@ -63,7 +63,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("browser.switch_profile", &[req("profile"), opt("browser")],
         "Open a browser's page (default: the focused browser) at the same address in another of the person's browser profiles, each with its own logins: a name or id from settings.json's browser.profiles, or \"person\" for Personal. The old page stays open for 8 seconds, so browser.undo_profile brings it back as it was. WebKit engine on macOS 14 or later; refused on agent-profile pages and on the control socket. Says the new browser id."),
     cmd("browser.undo_profile", &[opt("browser")],
-        "Undo browser.switch_profile within 8 seconds: the page this browser (default: the focused one) replaced comes back with what was typed in it. Refused on the control socket."),
+        "Undo a profile switch. Within 8 seconds of browser.switch_profile, the page this browser (default: the focused one) replaced comes back with what was typed in it. Refused on the control socket."),
     cmd("browser.open_link", &[req("url")], "Open a web link (http or https) where the person's link rules say (Settings > Browser): a browser pane or the default web browser. What $BROWSER runs in Herdr's terminals; the calling terminal's space gets the pane. To open a browser pane whatever the rules say, use browser.open."), // FORK(browser-links)
     cmd("browser.navigate", &[req("browser"), req("url"), opt("quiet")], "Show another page in a browser (an id from `herdr-app ls`). quiet: accepted so a batch run can pass it to every browser command; navigating shows no toast."),
     cmd("browser.back", &[req("browser")], "Go back a page in a browser."),
@@ -72,7 +72,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("browser.close", &[req("browser")], "Close a browser and its pane. In a pane with several pages, only that page."),
     // FORK(browser-tabs): the pages of one browser pane.
     cmd("browser.page_new", &[opt("url"), opt("pane"), opt("browser"), opt("focus")],
-        "Open another page in a browser pane. Default: the focused browser's pane, right of `browser` or of the page on screen, with that page's profile. No url: a blank page. focus false opens it without showing it. An agent-profile pane holds one page. Says its browser id."),
+        "Open another page. It goes in a browser pane; default: the focused browser's pane, right of `browser` or of the page on screen, with that page's profile. No url: a blank page. focus false opens it without showing it. An agent-profile pane holds one page. Says its browser id."),
     cmd("browser.page_show", &[req("browser")], "Show a page of a browser pane."),
     cmd("browser.page_close", &[opt("browser")], "Close a page of a browser pane. No browser (not from the control socket): the page on screen in the focused pane, or the tab when it is the pane's only page."),
     cmd("browser.page_reopen", &[opt("pane"), opt("closed")], "Reopen a closed page. The page last closed in a browser pane (default: the focused one), or the one whose id was closed."),
@@ -86,21 +86,21 @@ pub const COMMANDS: &[Command] = &[
     cmd("browser.zoom", &[opt("step"), opt("browser"), opt("level")],
         "Zoom a browser's page (default: the focused browser): step \"in\" or \"out\" along Chromium's steps (25% to 500%), \"reset\" to 100%, or level, a percent from 25 to 500. The CEF engine keeps one zoom per host name (all its ports) in each profile, saved across restarts, so other pages on that host follow; the WebKit engine keeps it per pane. A number alone (browser.zoom:125) is a level. Says the zoom now, in percent."),
     cmd("browser.viewport", &[opt("preset"), opt("browser"), opt("width"), opt("height"), opt("mobile")],
-        "Lay a browser's page out at another screen size (default: the focused browser): preset \"phone\" (390x844), \"tablet\" (820x1180), both mobile with touch, or \"fit\" (the pane's own size again); or width and height in pixels, with mobile true or false. A size bigger than the pane is shrunk to fit it. The WebKit engine sets the size only: no mobile, touch or pixel ratio."),
+        "Set a browser page's screen size. Default: the focused browser. Lays it out at preset \"phone\" (390x844), \"tablet\" (820x1180), both mobile with touch, or \"fit\" (the pane's own size again); or width and height in pixels, with mobile true or false. A size bigger than the pane is shrunk to fit it. The WebKit engine sets the size only: no mobile, touch or pixel ratio."),
     // FORK(browser): native find-in-page on WebKit.
     cmd("browser.find", &[opt("pane"), opt("browser"), opt("query"), opt("backwards"), opt("case_sensitive"), opt("clear")],
-        "Find text in a browser's page on the WebKit engine (unsupported on CEF; default: the focused browser, or the browser in `pane`). Set `backwards` to search upward, `case_sensitive` to match case, or `clear` (or an empty `query`) to clear the selection."),
+        "Find text in a browser's page. WebKit engine only (not CEF; default: the focused browser, or the browser in `pane`). Set `backwards` to search upward, `case_sensitive` to match case, or `clear` (or an empty `query`) to clear the selection."),
     // FORK(browser): WebExtension toolbar action + native popover on WebKit (person profile only).
     cmd("browser.extension_action", &[opt("pane"), opt("browser"), opt("extension")],
-        "Invoke a WebExtension's toolbar action (and open its native popover, if it has one) on a person-profile WebKit browser pane (default: the focused browser, or the browser in `pane`). Optional `extension` selects a loaded extension by id or display name (default: the first loaded extension). Refused on agent-profile panes."),
+        "Press a browser extension's button. Invokes its toolbar action (and opens its native popover, if it has one) on a person-profile WebKit browser pane (default: the focused browser, or the browser in `pane`). Optional `extension` selects a loaded extension by id or display name (default: the first loaded extension). Refused on agent-profile panes."),
     // FORK(browser): native print dialog on WebKit (person profile only).
     cmd("browser.print", &[opt("pane"), opt("browser")],
-        "Open the macOS print dialog for a person-profile WebKit browser pane (unsupported on CEF; default: the focused browser, or the browser in `pane`). Refused on agent-profile panes."),
+        "Print a browser's page. Opens the macOS print dialog for a person-profile WebKit browser pane (unsupported on CEF; default: the focused browser, or the browser in `pane`). Refused on agent-profile panes."),
     // FORK(browser): the page as markdown on the clipboard (CAM-2836).
     cmd("browser.markdown", &[opt("pane"), opt("browser"), opt("scope"), opt("to"), opt("path"), opt("project"), opt("grant"), opt("shown"), opt("quiet")],
         "A browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope \"main\" (default: the article, without the page's nav, footers and ads), \"page\" (everything visible) or \"selection\". to \"copy\" (default: the clipboard), \"file\" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips, or at `path`), \"doc\" (that file, opened in the Doc pane beside the page) or \"agent\" (that file, handed to a new agent in a projects.json project: `project`, `grant` and `shown` as the markdown menu's project row gives them; astrolabe-projects starts it; never on the control socket). `path` (only with to \"file\" or \"doc\"): an absolute or ~/… path ending in .md or .markdown; never overwrites an existing file. Over the control socket, waits for completion and returns `path` (for file/doc), `words`, and `truncated`. A toast says how many words; quiet true skips it for a batch run (an error still shows). The control socket converts only agent-profile (test) pages."),
     cmd("browser.agent_access", &[req("browser"), req("on")],
-        "Turn agent access off for a browser (on: false): its agent's connection ends and the page reopens. Turning it on is only for the person: \"Allow agent…\" in an agent-profile browser's header opens a macOS dialog, and only its Allow turns it on; this command refuses on: true."),
+        "Turn agent access off. With on: false, a browser's agent's connection ends and the page reopens. Turning it on is only for the person: \"Allow agent…\" in an agent-profile browser's header opens a macOS dialog, and only its Allow turns it on; this command refuses on: true."),
     // What you see.
     cmd("space.select", &[opt("index"), opt("id")], "Show a space (by position or id)."),
     cmd("space.next", &[], "Show the next space."),
@@ -116,6 +116,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("pane.go", &[req("direction")], "Focus the pane or focusable mod to the \"left\", \"right\", \"up\" or \"down\"."),
     cmd("pane.resize", &[req("direction"), opt("pane"), opt("px")], "Move the border of a pane (default: the focused one) \"left\", \"right\", \"up\" or \"down\" by px (default 40), like dragging the divider."),
     cmd("pane.swap", &[opt("direction"), opt("pane"), opt("target")], "Swap a pane (default: the focused one) with its neighbor in a direction, or with another pane of its tab (target). Give exactly one of direction or target."),
+    // FORK(astrolabe-actions): run by src/window/fork_stop.rs.
+    cmd("pane.stop", &[], "Stop what the focused pane is doing: a run with a Stop button, or a Chat's agent, which also denies what it asked for. Never touches a terminal. Only the person can: refused on the control socket."),
     cmd("terminal.peek", &[req("terminal")], "Peek at a running terminal over the tab, with keep-as-tab and close controls."),
     cmd("terminal.show", &[opt("terminal"), opt("pane")], "Show a terminal in a pane for now, in place of its own (no terminal: back)."),
     cmd("terminal.select_all", &[opt("terminal")], "Select a terminal's whole screen and scrollback (default: the focused one), ready to copy. On the alternate screen, select only that screen."),

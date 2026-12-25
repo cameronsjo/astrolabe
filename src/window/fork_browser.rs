@@ -435,6 +435,11 @@ impl AppWindow {
         }
     }
 
+    /// Whether the person clicked into a page that is a layout block, not a pane.
+    pub(super) fn on_layout_page(&self) -> bool {
+        self.fork.layout_page.is_some()
+    }
+
     /// Focus moved on purpose: a layout block's page, or a control the
     /// person pressed, stops holding the keyboard.
     pub(super) fn fork_focus_moved(&mut self) {

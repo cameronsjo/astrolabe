@@ -2692,7 +2692,7 @@ test("astrolabe-timeline: a stopped recap's late answer is dropped, and another 
   recap(a);
   await settle();
   ends[1]({ code: 0, stdout: "All done.", stderr: "" });
-  await Promise.all(tasks.slice(0, 2));
+  await Promise.all(tasks.slice(0, 3));
   expect(saved).toEqual([`/h/astrolabe/recaps/${b}.md`, `/h/astrolabe/recaps/${b}.json`]);
   expect([view.recaps.of(a).state, view.recaps.of(b).state]).toEqual(["working", "done"]);
   // The session shown is a's, so b's recap doesn't land on it.
@@ -5996,7 +5996,7 @@ test("needs-you: a form opens the relay's page only for a session the state file
   const execs: unknown[][] = [];
   const runs: unknown[][] = [];
   const toasts: unknown[] = [];
-  let out = "http://127.0.0.1:48110/session/ses_2\n";
+  let out = JSON.stringify({ ok: true, data: { url: "http://127.0.0.1:48110/session/ses_2" } });
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
     exec: async (...a: unknown[]) => (execs.push(a), { code: 0, stdout: out }),
     run: (...a: unknown[]) => runs.push(a),
@@ -6021,10 +6021,28 @@ test("needs-you: a form opens the relay's page only for a session the state file
   c.snapshot = c.good;
   runs.length = 1;
   // Only the relay's own loopback page opens; anything else says it could not.
-  out = "http://127.0.0.1:1@example.com/x";
+  out = JSON.stringify({ ok: true, data: { url: "http://127.0.0.1:1@example.com/x" } });
   await c.openForm("ses_2");
   expect(runs.length).toBe(1);
   expect(toasts.at(-1)).toMatchObject({ level: "warning" });
+});
+
+test("needs-you: a form that can't open says so on its card, not in silence", async () => {
+  let answer = { code: 3, stdout: "", stderr: "relay is not running" };
+  const runs: unknown[] = [];
+  const env = { props: () => ({}), home: () => "/h", checking: () => true, run: (...a: unknown[]) => runs.push(a), exec: async () => answer };
+  const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], env);
+  const c = new NeedsYou();
+  c.init(null, {});
+  const cx = { notify() {}, spawn(f: (cx: unknown) => unknown) { f(cx); } };
+  const open = c.opens.of("frm_1");
+  open.start(cx, "ses_2");
+  await new Promise((r) => setTimeout(r, 0));
+  expect(open.error).toEqual({ says: "The relay's form page could not be opened: astrolabe-ctl did not answer.", details: "relay is not running" });
+  answer = { code: 0, stdout: '{"ok":true,"data":{"url":"http://127.0.0.1:48110/session/ses_2"}}', stderr: "" };
+  open.retry(cx);
+  await new Promise((r) => setTimeout(r, 0));
+  expect([open.state, runs.length]).toEqual(["ready", 1]);
 });
 
 test("needs-you: an unchanged state.json skips the parse, the redraw and the badge", async () => {
@@ -6612,7 +6630,7 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   expect(Object.fromEntries(imports(files["review.js"])).herdr.sort()).toEqual(["appHome", "readTextFile", "reviewAnswer", "reviewFile", "reviewItems", "terminals", "writeTextFile"]);
   expect(imports(files["versions.js"])).toEqual([["./plan.js", ["lineChanges"]]]);
   const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
-  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "mermaidSvg", "nextCommand", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "writeTextFile"]);
+  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "mermaidSvg", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "writeTextFile"]);
   const runs = Object.entries(files).flatMap(([f, s]) => [...s.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => `${f}:${m[1]}`));
   expect(runs.sort()).toEqual(["link.js:pane.split", "main.js:browser.open", "main.js:pane.split"]);
   expect(files["main.js"].match(/\bhc\(/g)?.length).toBe(1);
