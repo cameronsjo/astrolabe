@@ -247,6 +247,10 @@ No upstream renames or deletions of fork-touched files. 18 conflict hunks in 10 
 | `Cargo.lock` | | | upstream's, then `cargo metadata` |
 | `THIRD-PARTY-NOTICES` | | | upstream's, then `bun scripts/notices.ts` (cargo-about 0.9.3 needs `--features cli` to install the binary) |
 
+## Policy-filtered ACP `mcpServers` and 4-block Study prompt compiler (`FORK(astrolabe)`, CAM-3628)
+
+`astrolabe-relay` loads an optional private `<state dir>/acp-study.json` (max 64 KiB, regular file, non-symlink ancestors, owned by the relay uid, non-group/other-writable) at start and on each ACP spawn/respawn. Validated `mcp_servers` are filtered strictly by session `space` (requiring non-empty `allowed_spaces` for `tier: "privileged"`) and sent on both `session/new` and `session/load` (pipelined after `initialize`; agents without `mcpCapabilities.http`/`.sse` reject unsupported entries agent-side). An optional deterministic four-block `<study-context>` preamble (`voice_core`, `room_charter`, `memory_index`, `model_shim`) is prepended once to the first prompt of a fresh session without modifying `TrackedSession.topic` or repeating on turn 2 or `session/load`. Invalid or unsafe policy files fail closed to empty defaults. `permission_mode` remains refused for ACP and `allow_once`-only approval rules are unchanged.
+
 ## Threat model (`FORK(threat-model)`, #407)
 
 Added 2026-12-19 as a draft. `THREAT_MODEL.md` at the repo root names the fork's assets, trust boundaries (syncs, `master`, CI jobs, the Mac updater, the relay's path trust, mods, untrusted content reaching agents), the attacker classes in and out of scope, and the known gaps, so security reviews grade against one model. A fork-only file: no seam. The attacker classes and the relay's path-trust boundary wait on Cameron's sign-off.

@@ -128,6 +128,9 @@ pub struct RpcSessionState {
     /// JSON-RPC request ids for Codex non-turn requests (`turn/steer`, `turn/interrupt`)
     /// whose error responses must not end an active turn or mark the session `Idle`.
     pub non_turn_request_ids: HashSet<u64>,
+    /// Optional four-block `<study-context>` preamble prepended once on the first
+    /// `session/prompt` of a fresh ACP session (`session/new`). Always `None` on `session/load`.
+    pub pending_study_preamble: Option<String>,
     pub next_id: u64,
 }
 
@@ -140,6 +143,7 @@ impl Default for RpcSessionState {
             completed_turn_ids: VecDeque::new(),
             pending_prompts: VecDeque::new(),
             non_turn_request_ids: HashSet::new(),
+            pending_study_preamble: None,
             next_id: 10,
         }
     }
@@ -190,7 +194,11 @@ pub fn encode_rpc_command(
                 return None;
             };
             let id = rpc.alloc_id();
-            Some(acp::session_prompt_request(id, &acp_sid, text))
+            let prompt_text = match rpc.pending_study_preamble.take() {
+                Some(preamble) => format!("{preamble}\n\n{text}"),
+                None => text.clone(),
+            };
+            Some(acp::session_prompt_request(id, &acp_sid, &prompt_text))
         }
         (HarnessKind::Acp, ClientCommand::TurnAbort { .. }) => {
             let acp_sid = rpc.remote_session_id.clone()?;
@@ -462,6 +470,8 @@ pub struct SpawnPlan {
     pub permission_mode: Option<String>,
     /// Optional ACP preset name (for `HarnessKind::Acp`).
     pub preset: Option<String>,
+    /// Session space name used to filter Study ACP `mcpServers` and room charters.
+    pub space: Option<String>,
 }
 
 /// The environment changes for a cold spawn of `harness`: for Claude, `CLAUDE_CONFIG_DIR`
@@ -769,7 +779,11 @@ impl LineProcessor {
                 if let Some(acp_sid) = rpc.remote_session_id.clone() {
                     while let Some((text, _)) = rpc.pending_prompts.pop_front() {
                         let id = rpc.alloc_id();
-                        out.push(acp::session_prompt_request(id, &acp_sid, &text));
+                        let prompt_text = match rpc.pending_study_preamble.take() {
+                            Some(preamble) => format!("{preamble}\n\n{text}"),
+                            None => text,
+                        };
+                        out.push(acp::session_prompt_request(id, &acp_sid, &prompt_text));
                     }
                 }
                 out
@@ -976,6 +990,12 @@ pub struct SessionRuntime {
     /// Every session this runtime has started a child for, in this relay's life.
     spawned: HashSet<String>,
     bins: HarnessBins,
+    /// Relay state directory, used to reload `<state dir>/acp-study.json` at ACP spawn.
+    state_dir: Option<PathBuf>,
+    /// Test seam: overrides the ACP binary and argv in cold spawns without mutating `PATH`.
+    /// Absent from release builds.
+    #[cfg(any(test, feature = "test-seams"))]
+    acp_test_cmd: Option<(PathBuf, Vec<String>)>,
     notice_tx: mpsc::UnboundedSender<RuntimeNotice>,
     next_generation: u64,
     pool: WarmPool,
@@ -987,10 +1007,25 @@ impl SessionRuntime {
             live: HashMap::new(),
             spawned: HashSet::new(),
             bins,
+            state_dir: None,
+            #[cfg(any(test, feature = "test-seams"))]
+            acp_test_cmd: None,
             notice_tx,
             next_generation: 1,
             pool: WarmPool::new(false),
         }
+    }
+
+    /// Configures the private relay state directory so ACP spawns reload `acp-study.json`.
+    pub fn set_state_dir(&mut self, dir: PathBuf) {
+        self.state_dir = Some(dir);
+    }
+
+    /// Test seam: replaces the ACP executable lookup with `(bin, args)` for cold spawns.
+    /// Absent from release builds.
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn set_acp_test_cmd(&mut self, bin: PathBuf, args: Vec<String>) {
+        self.acp_test_cmd = Some((bin, args));
     }
 
     /// Turns on the single warm `pi --mode rpc` process the relay keeps for handoffs.
@@ -1193,22 +1228,35 @@ impl SessionRuntime {
                 (child, stdin, stdout, SpawnPath::Warm)
             }
             _ => {
-                let bin = match harness {
-                    HarnessKind::Pi => self.bins.pi.clone(),
-                    HarnessKind::ClaudeCode => self.bins.claude.clone(),
-                    HarnessKind::Codex => PathBuf::from("codex"),
-                    HarnessKind::Acp => {
-                        let (p, _) = acp::resolve_preset_on_path(plan.preset.as_deref())
-                            .map_err(std::io::Error::other)?;
-                        p
-                    }
+                #[cfg(any(test, feature = "test-seams"))]
+                let acp_override = if harness == HarnessKind::Acp {
+                    self.acp_test_cmd.clone()
+                } else {
+                    None
                 };
-                let args = cold_spawn_args(harness, &plan).map_err(|e| {
-                    crate::relay_log!(
-                        "[astrolabe-relay] spawn refused. SessionId: {session_id}, Reason: {e}"
-                    );
-                    std::io::Error::other(e)
-                })?;
+                #[cfg(not(any(test, feature = "test-seams")))]
+                let acp_override: Option<(PathBuf, Vec<String>)> = None;
+                let (bin, args) = if let Some((override_bin, override_args)) = acp_override {
+                    (override_bin, override_args)
+                } else {
+                    let bin = match harness {
+                        HarnessKind::Pi => self.bins.pi.clone(),
+                        HarnessKind::ClaudeCode => self.bins.claude.clone(),
+                        HarnessKind::Codex => PathBuf::from("codex"),
+                        HarnessKind::Acp => {
+                            let (p, _) = acp::resolve_preset_on_path(plan.preset.as_deref())
+                                .map_err(std::io::Error::other)?;
+                            p
+                        }
+                    };
+                    let args = cold_spawn_args(harness, &plan).map_err(|e| {
+                        crate::relay_log!(
+                            "[astrolabe-relay] spawn refused. SessionId: {session_id}, Reason: {e}"
+                        );
+                        std::io::Error::other(e)
+                    })?;
+                    (bin, args)
+                };
                 let mut cmd = Command::new(&bin);
                 for (key, mut value) in harness_env(harness, &self.bins) {
                     // The config dir was checked at relay start; it is checked again at each
@@ -1362,9 +1410,50 @@ impl SessionRuntime {
         };
         emit_event(&log_clone, &fallback_seq, &ev_tx, &sid, init_ev);
 
+        let (acp_mcp_servers, acp_preamble) = if harness == HarnessKind::Acp {
+            if let Some(state_dir) = &self.state_dir {
+                // SAFETY: geteuid has no preconditions and cannot fail.
+                let euid = unsafe { libc::geteuid() };
+                let policy_path = state_dir.join(crate::study_acp::POLICY_FILE_NAME);
+                let (policy, err) = crate::study_acp::load_study_policy(&policy_path, euid);
+                if let Some(reason) = err {
+                    crate::relay_log!(
+                        "[astrolabe-relay] acp-study policy refused; using empty defaults. SessionId: {session_id}, Reason: {}",
+                        crate::relay::log_text(&reason)
+                    );
+                }
+                let servers = policy.mcp_servers_for_session(plan.space.as_deref());
+                let preamble = if rpc_resume_id.is_none() {
+                    match policy.compile_preamble(
+                        plan.space.as_deref(),
+                        plan.model.as_deref(),
+                        plan.preset.as_deref(),
+                        euid,
+                    ) {
+                        Ok(p) => p,
+                        Err(reason) => {
+                            crate::relay_log!(
+                                "[astrolabe-relay] acp-study preamble refused; continuing without preamble. SessionId: {session_id}, Reason: {}",
+                                crate::relay::log_text(&reason)
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                (servers, preamble)
+            } else {
+                (Vec::new(), None)
+            }
+        } else {
+            (Vec::new(), None)
+        };
+
         let fallback_seq_clone = Arc::clone(&fallback_seq);
         let rpc_state = Arc::new(Mutex::new(RpcSessionState {
             pending_resume_id: rpc_resume_id.clone(),
+            pending_study_preamble: acp_preamble,
             ..RpcSessionState::default()
         }));
         let rpc_for_reader = Arc::clone(&rpc_state);
@@ -1481,8 +1570,13 @@ impl SessionRuntime {
         if harness == HarnessKind::Acp {
             let _ = stdin_tx.send(QueuedLine::fire_and_forget(acp::initialize_request(1)));
             let sess_req = match rpc_resume_id.as_deref() {
-                Some(acp_sid) => acp::session_load_request(2, acp_sid, &cwd),
-                None => acp::session_new_request(2, &cwd),
+                Some(acp_sid) => acp::session_load_request_with_mcp(
+                    2,
+                    acp_sid,
+                    &cwd,
+                    &acp_mcp_servers,
+                ),
+                None => acp::session_new_request_with_mcp(2, &cwd, &acp_mcp_servers),
             };
             let _ = stdin_tx.send(QueuedLine::fire_and_forget(sess_req));
         }
@@ -2876,5 +2970,353 @@ mod from_state_dir_tests {
             .to_string(),
         );
         assert!(cx_rpc.lock().unwrap().active_turn_id.is_none());
+    }
+
+    #[test]
+    fn study_preamble_injects_once_on_fresh_turn1_and_skips_turn2_and_resume() {
+        // Fresh session with queued turn 1 + immediate turn 2.
+        let (notice_tx, _notice_rx) = mpsc::unbounded_channel();
+        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<QueuedLine>();
+        let events_tx = EventBus::new(16);
+        let preamble = "<study-context>\n## Voice Core\nBe warm and concise.\n</study-context>";
+        let rpc = Arc::new(Mutex::new(RpcSessionState {
+            pending_study_preamble: Some(preamble.into()),
+            ..RpcSessionState::default()
+        }));
+        {
+            let mut g = rpc.lock().unwrap();
+            assert!(
+                encode_rpc_command(
+                    HarnessKind::Acp,
+                    &ClientCommand::PromptSend {
+                        session_id: "acp-s1".into(),
+                        text: "first user prompt".into(),
+                        behavior: None,
+                    },
+                    &mut g,
+                )
+                .is_none()
+            );
+        }
+        let mut proc = LineProcessor {
+            harness: HarnessKind::Acp,
+            sid: "acp-s1".into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx,
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx,
+            rpc: Arc::clone(&rpc),
+            stdin_tx,
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
+        };
+        proc.handle_line(
+            &json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "acp-live-1" } })
+                .to_string(),
+        );
+        let turn1: Value = serde_json::from_str(&stdin_rx.try_recv().unwrap().line).unwrap();
+        let t1_text = turn1["params"]["prompt"][0]["text"].as_str().unwrap();
+        assert_eq!(t1_text, format!("{preamble}\n\nfirst user prompt"));
+
+        let turn2_raw = {
+            let mut g = rpc.lock().unwrap();
+            assert!(g.pending_study_preamble.is_none());
+            encode_rpc_command(
+                HarnessKind::Acp,
+                &ClientCommand::PromptSend {
+                    session_id: "acp-s1".into(),
+                    text: "second user prompt".into(),
+                    behavior: None,
+                },
+                &mut g,
+            )
+            .unwrap()
+        };
+        let turn2: Value = serde_json::from_str(&turn2_raw).unwrap();
+        let t2_text = turn2["params"]["prompt"][0]["text"].as_str().unwrap();
+        assert_eq!(t2_text, "second user prompt");
+
+        // Resumed session has no preamble attached, so turn 1 stays raw.
+        let mut resume_rpc = RpcSessionState {
+            remote_session_id: Some("acp-res-9".into()),
+            pending_resume_id: None,
+            pending_study_preamble: None,
+            ..RpcSessionState::default()
+        };
+        let resumed_raw = encode_rpc_command(
+            HarnessKind::Acp,
+            &ClientCommand::PromptSend {
+                session_id: "acp-s2".into(),
+                text: "resumed prompt".into(),
+                behavior: None,
+            },
+            &mut resume_rpc,
+        )
+        .unwrap();
+        let resumed: Value = serde_json::from_str(&resumed_raw).unwrap();
+        assert_eq!(
+            resumed["params"]["prompt"][0]["text"].as_str().unwrap(),
+            "resumed prompt"
+        );
+    }
+
+    #[tokio::test]
+    async fn study_acp_end_to_end_injects_mcp_and_single_shot_preamble_without_polluting_topic() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+
+        let dir = crate::start_policy::test_base().join(format!(
+            "study-e2e-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let voice_path = dir.join("voice.md");
+        std::fs::write(&voice_path, "Be warm and direct.").unwrap();
+        std::fs::set_permissions(&voice_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let policy_json = json!({
+            "mcp_servers": [
+                {
+                    "name": "desk",
+                    "command": "study-desk",
+                    "args": ["--stdio"],
+                    "env": { "STUDY_ROLE": "desk" }
+                },
+                {
+                    "name": "ops",
+                    "transport": "http",
+                    "url": "http://127.0.0.1:8123/mcp",
+                    "headers": { "X-Study-Role": "ops" },
+                    "tier": "privileged",
+                    "allowed_spaces": ["ops-room"]
+                }
+            ],
+            "prompt": {
+                "voice_core_file": voice_path,
+                "default_charter": "Default charter.",
+                "rooms": { "ops-room": "Ops charter." },
+                "memory_index": "- queue: active",
+                "model_shims": {
+                    "model-": "Keep it short.",
+                    "model-pro": "Be crisp on ops."
+                }
+            }
+        });
+        let policy_path = dir.join(crate::study_acp::POLICY_FILE_NAME);
+        std::fs::write(&policy_path, policy_json.to_string()).unwrap();
+        std::fs::set_permissions(&policy_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let capture_path = dir.join("capture.jsonl");
+        let script = r#"
+import json, sys
+cap_path = sys.argv[1]
+tag = sys.argv[2]
+def record(obj):
+    with open(cap_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"tag": tag, "msg": obj}) + "\n")
+for line in sys.stdin:
+    msg = json.loads(line)
+    record(msg)
+    mid = msg.get("id")
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1,"agentCapabilities":{}}}), flush=True)
+    elif m == "session/new":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"remote-" + tag}}), flush=True)
+    elif m == "session/load":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":msg["params"]["sessionId"]}}), flush=True)
+    elif m == "session/prompt":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}}), flush=True)
+"#;
+
+        let wait_for = |tag: &'static str, method: &'static str, count: usize| {
+            let path = capture_path.clone();
+            async move {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    let raw = std::fs::read_to_string(&path).unwrap_or_default();
+                    let matches: Vec<Value> = raw
+                        .lines()
+                        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                        .filter(|v| {
+                            v.get("tag").and_then(Value::as_str) == Some(tag)
+                                && v.pointer("/msg/method").and_then(Value::as_str) == Some(method)
+                        })
+                        .map(|v| v["msg"].clone())
+                        .collect();
+                    if matches.len() >= count {
+                        return matches;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out waiting for {count} {method} frame(s) for {tag}; got {matches:?}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        };
+
+        let handles = crate::relay::start(crate::relay::RelayConfig {
+            state_dir: dir.clone(),
+            port: 0,
+            approver_policy: crate::peer_auth::ApproverPolicy::herdr_gui(),
+            approval_ttl_override: None,
+            harness_bins: HarnessBins::default(),
+            default_cwd: dir.clone(),
+            allowed_roots: vec![dir.clone()],
+            spawn_approval_ticker: false,
+            warm_pi_pool: false,
+            bind_session_sock: false,
+        })
+        .unwrap();
+
+        let register_and_set_cmd = |sid: &str,
+                                    space: &str,
+                                    model: Option<&str>,
+                                    resume_id: Option<&str>,
+                                    tag: &str| {
+            let mut st = handles.state.lock().unwrap();
+            let mut tracked = crate::sessions::TrackedSession::new(sid, HarnessKind::Acp, dir.clone());
+            tracked.space = Some(space.into());
+            tracked.model = model.map(String::from);
+            tracked.preset = Some("agy".into());
+            tracked.harness_session_id = resume_id.map(String::from);
+            st.sessions.register(tracked);
+            st.runtime.lock().unwrap().set_acp_test_cmd(
+                PathBuf::from("python3"),
+                vec![
+                    "-u".into(),
+                    "-c".into(),
+                    script.into(),
+                    capture_path.to_string_lossy().into_owned(),
+                    tag.into(),
+                ],
+            );
+        };
+
+        // 1. Fresh ops-room session: both desk and ops injected; preamble once on turn 1; clean topic; raw turn 2.
+        register_and_set_cmd("acp-ops1", "ops-room", Some("model-pro"), None, "ops1");
+        crate::relay::handle_client_command(
+            &handles.state,
+            ClientCommand::PromptSend {
+                session_id: "acp-ops1".into(),
+                text: "inspect queue".into(),
+                behavior: None,
+            },
+        )
+        .await;
+        let ops_new = wait_for("ops1", "session/new", 1).await;
+        let ops_arr = ops_new[0]["params"]["mcpServers"].as_array().unwrap();
+        let ops_servers: Vec<&str> = ops_arr
+            .iter()
+            .filter_map(|v| v.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(ops_servers, vec!["desk", "ops"]);
+        assert_eq!(
+            ops_arr[0]["env"],
+            json!([{ "name": "STUDY_ROLE", "value": "desk" }])
+        );
+        assert_eq!(
+            ops_arr[1]["headers"],
+            json!([{ "name": "X-Study-Role", "value": "ops" }])
+        );
+
+        let ops_p1 = wait_for("ops1", "session/prompt", 1).await;
+        let expected_preamble = "<study-context>\n## Voice Core\nBe warm and direct.\n\n## Room Charter\nOps charter.\n\n## Memory Index\n- queue: active\n\n## Model Calibration\nBe crisp on ops.\n</study-context>";
+        assert_eq!(
+            ops_p1[0]["params"]["prompt"][0]["text"].as_str().unwrap(),
+            format!("{expected_preamble}\n\ninspect queue")
+        );
+        assert_eq!(
+            handles
+                .state
+                .lock()
+                .unwrap()
+                .sessions
+                .get("acp-ops1")
+                .and_then(|s| s.topic.clone()),
+            Some("inspect queue".into())
+        );
+
+        crate::relay::handle_client_command(
+            &handles.state,
+            ClientCommand::PromptSend {
+                session_id: "acp-ops1".into(),
+                text: "follow up".into(),
+                behavior: None,
+            },
+        )
+        .await;
+        let ops_p2 = wait_for("ops1", "session/prompt", 2).await;
+        assert_eq!(
+            ops_p2[1]["params"]["prompt"][0]["text"].as_str().unwrap(),
+            "follow up"
+        );
+
+        // 2. Fresh docs-room session: privileged ops connector withheld.
+        register_and_set_cmd("acp-doc1", "docs-room", None, None, "doc1");
+        crate::relay::handle_client_command(
+            &handles.state,
+            ClientCommand::PromptSend {
+                session_id: "acp-doc1".into(),
+                text: "draft notes".into(),
+                behavior: None,
+            },
+        )
+        .await;
+        let doc_new = wait_for("doc1", "session/new", 1).await;
+        let doc_servers: Vec<&str> = doc_new[0]["params"]["mcpServers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(doc_servers, vec!["desk"]);
+
+        // 3. Cold-resumed ops-room session: session/load carries mcpServers, turn 1 skips preamble.
+        register_and_set_cmd("acp-res1", "ops-room", None, Some("acp-remote-42"), "res1");
+        crate::relay::handle_client_command(
+            &handles.state,
+            ClientCommand::PromptSend {
+                session_id: "acp-res1".into(),
+                text: "resumed turn".into(),
+                behavior: None,
+            },
+        )
+        .await;
+        let res_load = wait_for("res1", "session/load", 1).await;
+        assert_eq!(res_load[0]["params"]["sessionId"], "acp-remote-42");
+        let res_servers: Vec<&str> = res_load[0]["params"]["mcpServers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(res_servers, vec!["desk", "ops"]);
+
+        let res_p1 = wait_for("res1", "session/prompt", 1).await;
+        assert_eq!(
+            res_p1[0]["params"]["prompt"][0]["text"].as_str().unwrap(),
+            "resumed turn"
+        );
+
+        let _ = handles.state.lock().unwrap().runtime.lock().unwrap().kill_all();
+        for task in handles.tasks {
+            task.abort();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

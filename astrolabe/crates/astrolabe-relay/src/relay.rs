@@ -346,6 +346,21 @@ pub fn binary_config(
         "[astrolabe-relay] Claude children CLAUDE_CONFIG_DIR: {:?}",
         harness_bins.claude_config_dir
     );
+    let (study_policy, study_problem) = crate::study_acp::load_study_policy(
+        &state_dir.join(crate::study_acp::POLICY_FILE_NAME),
+        euid,
+    );
+    if let Some(problem) = study_problem {
+        crate::relay_log!(
+            "[astrolabe-relay] acp-study policy refused; ACP sessions start with empty defaults. Reason: {}",
+            log_text(&problem)
+        );
+    } else if !study_policy.mcp_servers.is_empty() {
+        crate::relay_log!(
+            "[astrolabe-relay] acp-study policy loaded: {} MCP server(s)",
+            study_policy.mcp_servers.len()
+        );
+    }
     RelayConfig {
         state_dir: state_dir.to_path_buf(),
         port,
@@ -382,6 +397,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
     let fallback_seq = Arc::new(AtomicU64::new(initial_seq));
     let (notice_tx, notice_rx) = mpsc::unbounded_channel();
     let mut session_runtime = SessionRuntime::new(config.harness_bins, notice_tx);
+    session_runtime.set_state_dir(config.state_dir.clone());
     if config.warm_pi_pool {
         session_runtime.enable_warm_pool();
     }
@@ -1709,7 +1725,7 @@ async fn spawn_plan_for(
     runtime: &Arc<Mutex<SessionRuntime>>,
     session_id: &str,
 ) -> SpawnPlan {
-    let (session_file, harness_session_id, model, permission_mode, preset, session_cwd) = {
+    let (session_file, harness_session_id, model, permission_mode, preset, space, session_cwd) = {
         let st = lock(state);
         match st.sessions.get(session_id) {
             Some(s) => (
@@ -1720,9 +1736,10 @@ async fn spawn_plan_for(
                 s.model.clone(),
                 s.permission_mode.clone(),
                 s.preset.clone(),
+                s.space.clone(),
                 s.cwd.clone(),
             ),
-            None => (None, None, None, None, None, st.default_cwd.clone()),
+            None => (None, None, None, None, None, None, st.default_cwd.clone()),
         }
     };
     let mut plan = SpawnPlan {
@@ -1731,6 +1748,7 @@ async fn spawn_plan_for(
         model,
         permission_mode,
         preset,
+        space,
         ..SpawnPlan::default()
     };
     if SessionRuntime::infer_harness(session_id) != HarnessKind::Pi {
