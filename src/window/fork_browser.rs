@@ -913,7 +913,7 @@ impl AppWindow {
                         // FORK(browser-profiles): a tab the extension opens takes this page's profile.
                         let pane = this.browser_pane(&b_ext);
                         this.fork.layout_page = pane.is_none().then(|| b_ext.clone());
-                        if let Some(pane) = pane.filter(|p| this.model.focused_pane().as_ref() != Some(p)) {
+                        if let Some(pane) = pane.filter(|p| this.model.focused_pane().as_ref() != Some(p) || this.focused_pane.as_ref() != Some(p)) {
                             this.model.focus_pane(&pane);
                             this.focused_pane = None;
                             this.sync(window, cx);
