@@ -1,0 +1,279 @@
+# FORK(ui-smoke): runs the real app on a headless display with fixture state
+# (scripts/fork/ui-smoke), saves a screenshot after each scripted step, and
+# posts the shots on the PR, so a change's look is checked without a person
+# opening the app. Linux only: the browser pane builds on macOS alone and is
+# not covered. Fork-only file: upstream syncs never conflict on it.
+#
+# Two jobs, so the PR's code never runs with a write token: `shots` builds and
+# runs the PR (read-only token), `post` only takes its PNGs, checks them, puts
+# them on the `ui-shots` branch and comments their links.
+name: fork-ui-smoke
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.95.0
+  ZIG_VERSION: 0.16.0
+  CARGO_PROFILE_DEV_DEBUG: "1"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  shots:
+    # 24.04 for Weston 13 (`--backend=headless --xwayland`, as scripts/sandbox runs it).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The PR's head, not the merge with master: the comment names this commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: true
+          persist-credentials: false
+      # Install Rust, up to three tries (CAM-2827): a stalled download hits the
+      # step timeout instead of the job's, and a quick network error gets a
+      # pause before the next try. The action itself retries only checksum errors.
+      - id: rust
+        name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        continue-on-error: true
+        timeout-minutes: 5
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Wait before retrying the Rust install
+        if: steps.rust.outcome != 'success'
+        run: sleep 20
+      - id: rust-retry
+        name: Retry the Rust install
+        if: steps.rust.outcome != 'success'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        continue-on-error: true
+        timeout-minutes: 5
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Wait before the last Rust install try
+        if: steps.rust.outcome != 'success' && steps.rust-retry.outcome != 'success'
+        run: sleep 60
+      - name: Retry the Rust install a last time
+        if: steps.rust.outcome != 'success' && steps.rust-retry.outcome != 'success'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        timeout-minutes: 5
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      # Only master pushes save (as in ci.yml), so a PR restores master's build.
+      - name: Restore build cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &cache-paths |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ui-smoke-v1-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', 'crates/**') }}
+          # Then ci.yml's Linux cache: its downloads and native builds still apply.
+          restore-keys: |
+            ui-smoke-v1-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-
+            ci-v2-linux-x86_64-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-
+      - name: Linux build and display packages
+        timeout-minutes: 10
+        run: |
+          scripts/ci-apt \
+            pkg-config clang libclang-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev mesa-vulkan-drivers libfontconfig-dev libfreetype-dev \
+            weston xwayland imagemagick
+      - name: Keep unchanged sources fresh
+        run: scripts/ci-sources restore
+      # Plain `cargo build`, as scripts/sandbox runs it: any other profile flags here
+      # and the sandbox rebuilds every dependency.
+      - name: Build
+        run: cargo build --locked
+      - name: Note the sources the cache was built from
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-sources record
+      - name: Save build cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *cache-paths
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      # Upstream's herdr-core release, checked against the sha256 its manifest gives
+      # (the same check fork-mac-build.yml makes for the macOS cores).
+      - name: Install herdr-core
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          base=https://releases.herdr.dev/core
+          dir=$RUNNER_TEMP/core
+          mkdir -p "$dir/bin"
+          curl -fsSL --retry 3 --max-time 60 -o "$dir/latest.json" "$base/latest.json"
+          target=linux-x86_64
+          url=$(jq -r --arg t "$target" '.targets[$t].url // empty' "$dir/latest.json")
+          want=$(jq -r --arg t "$target" '.targets[$t].sha256 // empty | ascii_downcase' "$dir/latest.json")
+          if [[ -z $url || ! $want =~ ^[0-9a-f]{64}$ || $url != "$base/"* ]]; then
+            echo "::error::core/latest.json has no checked $target entry; targets: $(jq -c '.targets | keys' "$dir/latest.json")"
+            exit 1
+          fi
+          curl -fsSL --retry 3 --max-time 300 -o "$dir/core.tar.gz" "$url"
+          echo "$want  $dir/core.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/core.tar.gz" -C "$dir/bin"
+          core=$(find "$dir/bin" -type f -name herdr-core -perm -u+x | head -1)
+          [[ -n $core ]] || { echo "::error::no herdr-core in the tarball:"; find "$dir/bin"; exit 1; }
+          ln -sf "$core" "$dir/bin/hc"
+          echo "$dir/bin" >>"$GITHUB_PATH"
+          "$core" --version
+      # scripts/sandbox runs its pointer and key helper through uv.
+      - name: Install uv
+        run: pipx install uv==0.9.18
+      - name: Run the smoke flows
+        id: smoke
+        env:
+          UI_SMOKE_SETTLE: "3"
+        run: scripts/fork/ui-smoke "$RUNNER_TEMP/ui-smoke"
+      - name: Summary
+        if: always()
+        run: |
+          f=$RUNNER_TEMP/ui-smoke/steps.tsv
+          [[ -f $f ]] || exit 0
+          {
+            echo "### UI smoke"
+            echo
+            echo "| Step | Result | Errors |"
+            echo "|---|---|---|"
+            tail -n +2 "$f" | while IFS=$'\t' read -r step result errs; do
+              printf '| `%s` | %s | %s |\n' "$step" "${result//|/\\|}" "${errs//|/\\|}"
+            done
+          } >>"$GITHUB_STEP_SUMMARY"
+      - name: Upload the shots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-smoke
+          path: ${{ runner.temp }}/ui-smoke
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Pushes the PNGs to the `ui-shots` branch (pr-<n>/ holds the newest run only)
+  # and keeps one comment on the PR that shows them. Runs no code from the PR.
+  post:
+    needs: shots
+    # Fork and Dependabot PRs get a read-only token: their shots stay in the artifact.
+    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && needs.shots.result != 'skipped' && needs.shots.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # No artifact when the run failed before its first shot: the shots job's red is the news.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: download
+        continue-on-error: true
+        with:
+          name: ui-smoke
+          path: ${{ runner.temp }}/in
+      - name: Push the shots and comment
+        if: steps.download.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULT: ${{ needs.shots.result }}
+        run: |
+          set -euo pipefail
+          in=$RUNNER_TEMP/in
+          work=$RUNNER_TEMP/shots
+          # Only NNN-name.png files (NN from readme-shots) that really are PNGs, at most 150, each under 5 MB.
+          mkdir -p "$work/pr-$PR"
+          shopt -s nullglob
+          files=()
+          for f in "$in"/*.png; do
+            name=$(basename "$f")
+            [[ -f $f && ! -L $f ]] || { echo "skipped $name: not a plain file"; continue; }
+            [[ $name =~ ^[0-9]{2,3}-[a-z0-9-]{1,40}\.png$ ]] || { echo "skipped $name: bad name"; continue; }
+            [[ $(head -c 8 "$f" | od -An -tx1 | tr -d ' \n') == 89504e470d0a1a0a ]] || { echo "skipped $name: not a PNG"; continue; }
+            (( $(stat -c %s "$f") < 5000000 )) || { echo "skipped $name: too big"; continue; }
+            files+=("$name")
+            (( ${#files[@]} < 150 )) || break
+          done
+          (( ${#files[@]} )) || { echo "no shots to post"; exit 0; }
+
+          cd "$work"
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # The token goes in a header for this repo's commands only, never in the remote URL.
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git config http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
+          git remote add origin "https://github.com/${REPO}.git"
+          if git fetch -q --depth 1 origin ui-shots; then
+            git checkout -q -B ui-shots FETCH_HEAD
+          else
+            git checkout -q --orphan ui-shots
+            printf '# ui-shots\n\nScreenshots from fork-ui-smoke.yml, one folder per PR (its newest run).\n' >README.md
+            git add README.md
+          fi
+          rm -rf "pr-$PR"
+          mkdir -p "pr-$PR"
+          for name in "${files[@]}"; do cp "$in/$name" "pr-$PR/$name"; done
+          git add -A "pr-$PR"
+          # A re-run of the same head can draw the same bytes: nothing new to commit.
+          git diff --cached --quiet || git commit -q -m "ui-smoke shots for #$PR at ${HEAD_SHA:0:12}"
+          # Another PR's run may push first: start again from its tip and retry.
+          pushed=false
+          for i in 1 2 3; do
+            if git push -q origin ui-shots; then pushed=true; break; fi
+            (( i < 3 )) || break
+            sleep $((i * 5))
+            git fetch -q --depth 1 origin ui-shots || continue
+            git reset -q --hard FETCH_HEAD
+            rm -rf "pr-$PR"
+            mkdir -p "pr-$PR"
+            for name in "${files[@]}"; do cp "$in/$name" "pr-$PR/$name"; done
+            git add -A "pr-$PR"
+            git diff --cached --quiet || git commit -q -m "ui-smoke shots for #$PR at ${HEAD_SHA:0:12}"
+          done
+          $pushed || { echo "::error::could not push the shots to ui-shots"; exit 1; }
+          commit=$(git rev-parse HEAD)
+
+          status="PASS"; [[ $RESULT == success ]] || status="FAIL"
+          body="<!-- fork-ui-smoke -->"$'\n'"### UI smoke: $status"$'\n\n'
+          body+="Head \`${HEAD_SHA:0:12}\`. The app ran on a headless Linux display with fixture state; each shot follows one scripted step ([run]($RUN_URL), steps and errors in its summary)."$'\n\n'
+          for name in "${files[@]}"; do
+            body+="<details open><summary><code>${name%.png}</code></summary>"$'\n\n'
+            body+="![${name%.png}](https://raw.githubusercontent.com/${REPO}/${commit}/pr-${PR}/${name})"$'\n\n'"</details>"$'\n'
+          done
+          id=''
+          for page in $(seq 1 30); do
+            batch=$(gh api "repos/$REPO/issues/$PR/comments?per_page=100&page=$page")
+            found=$(jq -r '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- fork-ui-smoke -->")))][0].id // empty' <<<"$batch")
+            [[ -n $found ]] && { id=$found; break; }
+            (( $(jq length <<<"$batch") == 100 )) || break
+          done
+          if [[ -n $id ]]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" >/dev/null
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$body" >/dev/null
+          fi
+          echo "posted ${#files[@]} shots"

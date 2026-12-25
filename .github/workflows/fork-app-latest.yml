@@ -1,0 +1,53 @@
+# FORK(app-update): moves the app updater's feed (release `app-latest`,
+# latest.json) to the newest fork build that passed CI. Runs after ci,
+# fork-browser, fork-mac-build or fork-astrolabe finishes a push to master; whichever
+# finishes last for a commit moves it. scripts/fork/app-latest looks at
+# master's newest commits, so a run GitHub drops from the queue is caught up
+# by the next one (it has the checks). Fork-only file: upstream syncs never conflict on it.
+name: fork-app-latest
+run-name: ${{ format('app-latest {0}', github.event.workflow_run.head_sha || github.sha) }}
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] runs master's script, never the commit under check
+    workflows: [ci, fork-browser, fork-mac-build, fork-astrolabe]
+    types: [completed]
+    branches: [master]
+  # Checks master again (e.g. after a re-run of a failed workflow).
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  latest:
+    # A workflow_run event also fires for PR runs; only a push to master counts.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
+    # One at a time, never cancelled, so two finishing workflows cannot race.
+    concurrency:
+      group: fork-app-latest
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+      attestations: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Master's copy (a workflow_run always runs master's workflow, and a
+      # dispatch must be on master), never a commit under check.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            scripts/fork/app-latest
+      - name: Move app-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: scripts/fork/app-latest

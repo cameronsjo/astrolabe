@@ -79,12 +79,13 @@ jobs:
           z main-no-app --exclude='herdr_app-*' --exclude='libherdr_app*' --exclude='api_lock-*' --exclude='colrv1-*' --exclude='commands-*' --exclude='fork_native_view-*' --exclude='kitchen_sink-*' --exclude='notices-*' --exclude='shot_pixels-*' --exclude='skill-*' --exclude='herdr-app' target/debug
           z registry ~/.cargo/registry/index ~/.cargo/registry/cache ~/.cargo/git/db
           df -h /
-  linetables:
+  cold:
+    strategy: { fail-fast: false, matrix: { debug: ["1", line-tables-only] } }
     runs-on: ubuntu-22.04
     timeout-minutes: 50
     env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.debug }}
+      CARGO_PROFILE_TEST_DEBUG: ${{ matrix.debug }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { submodules: true, persist-credentials: false }
@@ -96,7 +97,7 @@ jobs:
       - run: scripts/ci-sources restore
       - name: Build cold
         run: |
-          time cargo test --locked -p herdr-app -p herdr-shell --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package.herdr-shell.opt-level=0' --no-run --timings
+          time cargo test --locked -p herdr-app -p herdr-shell --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package.herdr-shell.opt-level=0' --no-run
           touch src/main.rs crates/herdr-shell/src/lib.rs
           time cargo test --locked -p herdr-app -p herdr-shell --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package.herdr-shell.opt-level=0' --no-run
           time bash scripts/test-base --no-opt --no-run

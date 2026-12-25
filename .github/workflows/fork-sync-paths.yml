@@ -1,0 +1,365 @@
+# FORK(sync-guard): a required check (ruleset 27338965) that fails a PR that
+# would merge without a person and touches a protected path: this workflow,
+# agent configuration at any depth (CLAUDE.md, CLAUDE.local.md, .claude/,
+# .mcp.json), the documents the sync routine and auto-merge follow, the
+# scripts handed a signing or tracker key, the signing entitlements, the
+# update-feed script (app-latest), a non-workflow file in .github/, or
+# a workflow line that deals with secrets, tokens, permissions or privileged
+# triggers. Other workflow edits, fork scripts and fork tests merge on the
+# session's own review (Cameron's choice, 2026-12-12). Auto-merge then waits
+# on it; Cameron reads such a PR and merges with the admin bypass. Fork-only file.
+#
+# Would merge without a person: auto-merge is on (any branch, any title; the
+# check runs again when auto-merge is turned on or off), or by name: the head
+# branch is sync/* (scripts/fork/sync-upstream) or claude/* (cloud sessions,
+# the weekly routine included), the title says it syncs upstream, or the head
+# is in another repository. A PR changing 3000 or more files fails outright
+# (the files API lists at most 3000, so the check could not see them all).
+#
+# pull_request_target, so the job that runs is master's copy of this file, and
+# it checks out nothing and runs no code from the PR. Reported by GitHub
+# Actions alone, it catches accidents, not a hostile change: a workflow in a
+# same-repo PR can report a job of the same name. So once the fork's own GitHub
+# App is set up (docs/fork/sync-paths-app.md), each run first marks that App's
+# `sync-paths` check run in progress and then completes it with the result, and
+# the ruleset requires the App's check alone. From then on only the App's check
+# decides: a failed Actions job blocks nothing, and a run that cannot get the
+# App's token posts nothing, so an earlier App result on that commit stands
+# (docs/fork/CHANGES.md § Known limits). The App's key lives in the
+# `sync-paths-app` environment, which only master may deploy to, so no PR
+# workflow can read it (docs/fork/weekly-sync.md § Trust).
+name: fork-sync-paths
+
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] master's copy, runs no code from the PR
+    # The ruleset requires this check on master alone, and the environment
+    # deploys to master alone, so a PR based on another branch (a stacked PR)
+    # would only be refused the environment and fail with no reason given.
+    # Every PR to master still runs it; retargeting a PR to master is an
+    # `edited` event, so it runs then.
+    branches: [master]
+    types: [opened, synchronize, reopened, edited, ready_for_review, auto_merge_enabled, auto_merge_disabled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  sync-paths:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: sync-paths-app
+    steps:
+      # First, as the fork's App, which a PR's workflow can't post as: an
+      # in_progress `sync-paths` check at the head, so no earlier App result on
+      # this commit stands while this run decides. A failed post fails the job;
+      # if no token was minted, nothing is posted and an earlier App result
+      # still stands (docs/fork/CHANGES.md § Known limits (3)).
+      # Skipped until SYNC_PATHS_APP_ID_V2 is set (a new name: a re-run of a run
+      # from before the live-state rules checks the old name, which stays unset,
+      # so it never posts). The key is read by this step alone; it leaves a token
+      # for this repo's check runs alone, and the check run's id, for the last
+      # step, which completes that same check run. Nothing from the PR runs in
+      # between: the job checks out nothing.
+      - name: Mark sync-paths in progress as the App
+        if: ${{ vars.SYNC_PATHS_APP_ID_V2 != '' }}
+        timeout-minutes: 1
+        env:
+          APP_ID: ${{ vars.SYNC_PATHS_APP_ID_V2 }}
+          APP_KEY: ${{ secrets.SYNC_PATHS_APP_KEY }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          [[ -n $APP_KEY ]] || { echo "::error::SYNC_PATHS_APP_KEY is not in the sync-paths-app environment"; exit 1; }
+          key=$RUNNER_TEMP/app.pem
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$APP_KEY" > "$key")
+          b64() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+          now=$(date +%s)
+          header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64)
+          payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$APP_ID" | b64)
+          sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$key" -binary | b64)
+          rm -f "$key"
+          jwt="$header.$payload.$sig"
+          echo "::add-mask::$jwt"
+          api() { curl -fsS --retry 2 --retry-all-errors --retry-max-time 40 --max-time 10 -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
+          inst=$(api -H "Authorization: Bearer $jwt" "https://api.github.com/repos/$REPO/installation" | jq -r .id)
+          # A token for this repo only, allowed to write check runs and nothing else.
+          token=$(api -X POST -H "Authorization: Bearer $jwt" "https://api.github.com/app/installations/$inst/access_tokens" \
+            -d "$(jq -nc --arg r "${REPO#*/}" '{repositories: [$r], permissions: {checks: "write"}}')" | jq -r .token)
+          [[ -n $token && $token != null ]] || { echo "::error::The App got no installation token"; exit 1; }
+          echo "::add-mask::$token"
+          (umask 077; printf '%s' "$token" > "$RUNNER_TEMP/app-token")
+          id=$(jq -n --arg sha "$HEAD_SHA" --arg url "$RUN_URL" \
+            '{name: "sync-paths", head_sha: $sha, status: "in_progress", details_url: $url,
+              output: {title: "sync-paths: running", summary: "This run is deciding; an earlier result on this commit no longer counts."}}' |
+            api -X POST -H "Authorization: Bearer $token" "https://api.github.com/repos/$REPO/check-runs" -d @- | jq -r .id)
+          [[ $id =~ ^[0-9]+$ ]] || { echo "::error::Posting the in_progress sync-paths check returned no id"; exit 1; }
+          printf '%s' "$id" > "$RUNNER_TEMP/app-check-id"
+          echo "marked sync-paths in progress as app $APP_ID (check run $id)"
+
+      - name: PRs that merge without a person leave the protected paths alone
+        id: rules
+        continue-on-error: true
+        # Leaves the App step time to post before the job's 5-minute timeout.
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          # The head this run's event names. Everything judged below is the PR's live
+          # state instead: a re-run replays its old event (auto-merge off, an old title).
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # The App's check run shows the same text (the report step below). A
+          # pipe, not `exec > >(tee)`, so the step ends only once tee has written it all.
+          {
+          # Untrusted text (title, branch): kept in variables, never spliced into the script.
+          live=$(gh api "repos/$REPO/pulls/$PR")
+          LIVE_SHA=$(jq -r '.head.sha' <<<"$live")
+          if [[ $LIVE_SHA != "$EVENT_HEAD_SHA" ]]; then
+            echo "::error::This run's event is for head $EVENT_HEAD_SHA, but the PR's head is now $LIVE_SHA (a re-run of an old run, or a push since). Its result would describe another commit; the run for the new head decides." >&2
+            exit 1
+          fi
+          AUTO_MERGE=$(jq -r '.auto_merge != null' <<<"$live")
+          CHANGED_FILES=$(jq -r '.changed_files' <<<"$live")
+          HEAD_REF=$(jq -r '.head.ref' <<<"$live")
+          # A deleted fork has no repository: count it as foreign.
+          HEAD_REPO=$(jq -r '.head.repo.full_name // "(deleted repository)"' <<<"$live")
+          TITLE=$(jq -r '.title' <<<"$live")
+          if [[ ! $CHANGED_FILES =~ ^[0-9]+$ ]] || (( CHANGED_FILES >= 3000 )); then
+            echo "::error::This PR changes ${CHANGED_FILES} files; the files API lists at most 3000, so this check cannot see them all. Split it, or Cameron merges it with the admin bypass." >&2
+            exit 1
+          fi
+          why=''
+          if [[ $AUTO_MERGE == true ]]; then why="auto-merge is on"; fi
+          if [[ -z $why ]]; then
+            case $HEAD_REF in sync/* | claude/*) why="head branch $HEAD_REF" ;; esac
+          fi
+          shopt -s nocasematch
+          if [[ -z $why && $TITLE == *"sync upstream"* ]]; then why="title says it syncs upstream"; fi
+          shopt -u nocasematch
+          if [[ -z $why && $HEAD_REPO != "$REPO" ]]; then why="head is in $HEAD_REPO"; fi
+          if [[ -z $why ]]; then echo "a person merges this PR: nothing to check"; exit 0; fi
+          # One object per changed file: its name, its old name if renamed, and its patch.
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" | jq -c '.[]')
+          # A workflow line that hands out a secret, a token or write access, or
+          # changes what can start a privileged run. Only added or removed lines
+          # count, in any case (expression contexts ignore case).
+          sensitive='secrets([^a-z0-9_-]|$)|environment:|permissions|:[[:space:]]*["'"'"']?write|id-token|pull_request_target|workflow_run|issue_comment|(^|[^a-z0-9_./-])issues([^a-z0-9_/-]|$)|discussion|github\.token|github_token'
+          hit=()
+          while IFS= read -r entry; do
+            [[ -n $entry ]] || continue
+            # A renamed or copied workflow always counts: lines it carries over show as context.
+            patch=$(jq -r 'if .status == "renamed" or .status == "copied" then "" else .patch // "" end' <<<"$entry")
+            # Both names of a renamed file count: moving a protected file out is a change to it.
+            # A read loop, not mapfile: the tests run this under macOS's bash 3.2.
+            names=$(jq -r '.filename, (.previous_filename // empty)' <<<"$entry")
+            while IFS= read -r f; do
+              case $f in
+                # The guard itself, agent configuration at any depth (a nested
+                # CLAUDE.md or .claude/skills loads into sessions too), the
+                # documents the sync routine and auto-merge follow, the runbooks
+                # CLAUDE.md tells agents to follow, the page with the install commands
+                # they link to, and the
+                # scripts that are handed a signing or tracker key, the entitlements
+                # the app is signed with, the check of the relay helpers signed
+                # into the app, the script that moves the update feed, and the two
+                # that decide which build is installed on the Mac.
+                .github/workflows/fork-sync-paths.yml | .mcp.json | \
+                docs/fork/weekly-sync.md | docs/fork/auto-merge.md | docs/fork/runbooks/* | docs/browser-dev.md | \
+                CLAUDE.md | */CLAUDE.md | CLAUDE.local.md | */CLAUDE.local.md | .claude/* | */.claude/* | \
+                scripts/fork/mac-sign* | scripts/fork/mac-notarize* | scripts/fork/queue-linear* | \
+                scripts/fork/macos-entitlements* | scripts/fork/verify-helpers* | scripts/fork/app-latest* | \
+                scripts/fork/app-install* | scripts/browser-daily) hit+=("$f") ;;
+                # Other workflows: only a change to a secrets, token, permissions
+                # or trigger line. No patch (too large, or a bare rename) counts.
+                .github/workflows/*.yml | .github/workflows/*.yaml)
+                  if [[ -z $patch ]]; then
+                    hit+=("$f (no diff to read)")
+                  elif grep -qiE "^[-+].*($sensitive)" <<<"$patch"; then
+                    hit+=("$f (changes a secrets, token, permissions or trigger line)")
+                  fi ;;
+                # Anything else in .github/ (composite actions, CODEOWNERS, dependabot).
+                .github/*) hit+=("$f") ;;
+              esac
+            done <<<"$names"
+          done <<<"$files"
+          if [[ ${#hit[@]} -eq 0 ]]; then echo "merges without a person ($why), but no protected path touched"; exit 0; fi
+          {
+            echo "::error::This PR would merge without a person ($why) and changes protected paths. Turn auto-merge off; Cameron reviews it and merges with the admin bypass:"
+            for f in "${hit[@]}"; do
+              printf '  %s\n' "${f//$'\n'/\\n}"
+            done
+          } >&2
+          exit 1
+          } 2>&1 | tee -a "$RUNNER_TEMP/sync-paths.txt"
+
+      # Completes the App's check run from the first step with the rules'
+      # outcome. A cancelled run completes it too, as a failure. It completes
+      # this run's own check run (PATCH by id), so a superseded run's late
+      # failure lands on its own, older check run, not on the newer run's.
+      # When the first step failed before posting, it posts a new completed
+      # failure if it has a token, and otherwise fails without posting.
+      - name: Post the result as the sync-paths App
+        if: ${{ always() && vars.SYNC_PATHS_APP_ID_V2 != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          OUTCOME: ${{ steps.rules.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          token=$(cat "$RUNNER_TEMP/app-token" 2>/dev/null || true)
+          rm -f "$RUNNER_TEMP/app-token"
+          [[ -n $token ]] || { echo "::error::No App token (the in-progress step failed), so no App check is posted"; exit 1; }
+          echo "::add-mask::$token"
+          id=$(cat "$RUNNER_TEMP/app-check-id" 2>/dev/null || true)
+          conclusion=failure
+          [[ $OUTCOME == success ]] && conclusion=success
+          text=$(tail -c 60000 "$RUNNER_TEMP/sync-paths.txt" 2>/dev/null || true)
+          [[ $OUTCOME == skipped ]] && text+=$'\n'"The rules did not run: the step that marks the check in progress did not finish."
+          # A check run belongs to a commit, not a PR: a passing PR at this head
+          # would pass every other PR at it too. With another open PR there, fail.
+          if [[ $conclusion == success ]]; then
+            others=$(gh api --paginate "repos/$REPO/commits/$HEAD_SHA/pulls" |
+              jq -rs --arg sha "$HEAD_SHA" --argjson pr "$PR" '[add[] | select(.state == "open" and .head.sha == $sha and .number != $pr) | "#\(.number)"] | join(", ")')
+            if [[ -n $others ]]; then
+              conclusion=failure
+              text+=$'\n'"Other open PRs share head $HEAD_SHA ($others). The App's check belongs to the commit, so it fails for all of them; Cameron merges with the admin bypass."
+            fi
+          fi
+          api() { curl -fsS --retry 2 --retry-all-errors --max-time 30 -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
+          # The text holds a branch name, which can hold backticks: the fence is
+          # longer than any backtick run in it, so nothing in it can close it.
+          body=$(jq -n --arg c "$conclusion" --arg url "$RUN_URL" --arg text "$text" '
+            ("`" * ([([$text | scan("`+") | length] | max // 0) + 1, 3] | max)) as $fence |
+            {name: "sync-paths", status: "completed", conclusion: $c, details_url: $url,
+             output: {title: ("sync-paths: " + $c), summary: "Protected paths on PRs that merge without a person (.github/workflows/fork-sync-paths.yml).",
+                      text: ($fence + "\n" + $text + "\n" + $fence)}}')
+          if [[ $id =~ ^[0-9]+$ ]]; then
+            api -X PATCH -H "Authorization: Bearer $token" "https://api.github.com/repos/$REPO/check-runs/$id" -d @- <<<"$body" >/dev/null
+          else
+            jq --arg sha "$HEAD_SHA" '. + {head_sha: $sha}' <<<"$body" |
+              api -X POST -H "Authorization: Bearer $token" "https://api.github.com/repos/$REPO/check-runs" -d @- >/dev/null
+          fi
+          echo "posted sync-paths: $conclusion"
+
+      - name: Fail when the rules failed
+        if: ${{ always() && steps.rules.outcome != 'success' }}
+        run: exit 1
+
+  # FORK(auto-merge): Cameron's choice (2026-12-10). Cloud Claude sessions can't
+  # turn on auto-merge themselves, so this job does it for them, acting as the
+  # fork's auto-merge App (docs/fork/auto-merge.md). It runs only after
+  # `sync-paths` passes, so a PR touching protected paths gets nothing here.
+  #
+  # - Turning on: when a claude/* PR that is not a draft is opened, reopened or
+  #   marked ready, the job marks its head (commit status `auto-merge`, posted
+  #   by the App) and turns on auto-merge (merge commit) for that exact head.
+  #   A later event turns it on again only for a head the App already marked,
+  #   which finishes a run cancelled between the mark and the enable.
+  # - Turning off: on every event, a claude/* PR with auto-merge on whose head
+  #   has no `auto-merge` status (a push since it was marked ready) goes back to
+  #   draft, which turns auto-merge off until the new head is reviewed. This is
+  #   judged from state, not from the event, because the workflow's
+  #   cancel-in-progress can drop the push's own run.
+  #
+  # An App, not the job token or a personal token: a merge enabled under the
+  # job token starts no workflows on master (CI, the Mac build), and a personal
+  # token would carry the admin bypass of ruleset 27338965. The App's key lives
+  # in the master-only `auto-merge` environment. Until the repo variable
+  # AUTO_MERGE_APP_CLIENT_ID is set, the job does nothing.
+  auto-merge:
+    needs: sync-paths
+    if: ${{ startsWith(github.event.pull_request.head.ref, 'claude/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: auto-merge
+    steps:
+      - name: Get a token as the auto-merge App
+        id: app
+        if: ${{ vars.AUTO_MERGE_APP_CLIENT_ID != '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.AUTO_MERGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AUTO_MERGE_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-statuses: write
+
+      - name: Auto-merge a ready Claude PR, and draft it again after a push
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          if [[ -z ${GH_TOKEN:-} ]]; then
+            echo "::notice::The auto-merge App is not set up (AUTO_MERGE_APP_CLIENT_ID), so nothing is done (docs/fork/auto-merge.md)"
+            exit 0
+          fi
+          # Judged on the PR's live state; the event only says what happened.
+          live=$(gh api "repos/$REPO/pulls/$PR")
+          sha=$(jq -r '.head.sha' <<<"$live")
+          if [[ $(jq -r '.state' <<<"$live") != open ]]; then echo "the PR is not open"; exit 0; fi
+          case $(jq -r '.head.ref' <<<"$live") in
+            claude/*) ;;
+            *) echo "not a claude/* branch: a person decides"; exit 0 ;;
+          esac
+          if [[ $(jq -r '.head.repo.full_name // ""' <<<"$live") != "$REPO" ]]; then echo "the head is in another repository"; exit 0; fi
+          draft=$(jq -r '.draft' <<<"$live")
+          auto=$(jq -r '.auto_merge != null' <<<"$live")
+          node=$(jq -r '.node_id' <<<"$live")
+          # The newest `auto-merge` status the App itself posted on this head (newest first).
+          reviewed=$(gh api "repos/$REPO/commits/$sha/statuses?per_page=100" --jq "[.[] | select(.context == \"auto-merge\" and .creator.login == \"$APP_SLUG[bot]\")][0].state // \"\"")
+          gql() {
+            local out
+            out=$(gh api graphql "$@" 2>&1) || { echo "::error::GitHub refused: $out"; return 1; }
+          }
+          if [[ $auto == true ]]; then
+            if [[ $reviewed == success ]]; then echo "auto-merge is on for the head marked ready ($sha)"; exit 0; fi
+            gql -f query='mutation($id: ID!) { convertPullRequestToDraft(input: {pullRequestId: $id}) { pullRequest { isDraft } } }' -f id="$node"
+            echo "head $sha was pushed after the PR was marked ready: back to draft (auto-merge off) until it is reviewed and marked ready again"
+            exit 0
+          fi
+          if [[ $draft != false ]]; then echo "a draft: auto-merge waits for ready for review"; exit 0; fi
+          case $ACTION in
+            opened | reopened | ready_for_review) ;;
+            # Other events only finish what a marked head started (a run cancelled
+            # after the mark): a pushed head, or one whose auto-merge a person
+            # turned off after a push, is never marked here.
+            *)
+              if [[ $ACTION == auto_merge_disabled || $reviewed != success ]]; then
+                echo "auto-merge turns on when the PR is marked ready (a $ACTION event does not)"; exit 0
+              fi ;;
+          esac
+          if [[ $sha != "$EVENT_HEAD_SHA" ]]; then echo "the PR's head moved since it was marked ready; mark it ready again"; exit 0; fi
+          gh api "repos/$REPO/statuses/$sha" -f state=success -f context=auto-merge -f description="Marked ready at this head: auto-merge on" >/dev/null
+          # expectedHeadOid: a push after the read above makes this fail instead of covering the new head.
+          if ! out=$(gh api graphql -f query='mutation($id: ID!, $sha: GitObjectID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: MERGE, expectedHeadOid: $sha}) { pullRequest { number } } }' -f id="$node" -f sha="$sha" 2>&1); then
+            # GitHub refuses auto-merge on a PR that can already merge; merge it now, at this head.
+            # "unstable" is mergeable too: only a check the ruleset doesn't require is red or
+            # cancelled (this job's own runs, cancelled when the branch moved, count). The
+            # ruleset still holds the merge to its required checks.
+            if [[ $out == *"clean status"* || $out == *"unstable status"* ]]; then
+              gql -f query='mutation($id: ID!, $sha: GitObjectID!) { mergePullRequest(input: {pullRequestId: $id, mergeMethod: MERGE, expectedHeadOid: $sha}) { pullRequest { number } } }' -f id="$node" -f sha="$sha"
+              echo "the required checks had already passed (a check the ruleset does not require may be red): merged at $sha (merge commit)"
+              exit 0
+            fi
+            echo "::error::Turning on auto-merge failed: $out"
+            exit 1
+          fi
+          echo "auto-merge on (merge commit) for $sha: GitHub merges once the required checks pass"

@@ -1,0 +1,147 @@
+# FORK(background-mods): the fork's own mod tests. Upstream's ci.yml runs no mod
+# tests (only scripts/docs.test.ts), so these would otherwise run only in a local
+# `just test`. Fork-only file: upstream syncs never conflict on it.
+# FORK(decisions): also runs the Decisions pane tests in scripts/fork/.
+# FORK(test-harness): also runs upstream's tests that load mods and frame
+# windows the fork changes (scripts/fork/inline-fork-imports.ts); upstream's
+# ci.yml does not run them yet.
+name: fork-mods
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.filter.outputs.run }}
+    steps:
+      - name: Decide whether fork-mods must run
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Fail closed: any API error, empty file list, or >= 299 files runs fork-mods.
+          if ! raw=$(gh api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate --jq '.[] | {filename, previous_filename}'); then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s\n' "$raw" | python3 -c '
+          import json
+          import sys
+
+          text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+          decoder = json.JSONDecoder()
+          entries = []
+          idx = 0
+          n = len(text)
+          try:
+              while idx < n:
+                  while idx < n and text[idx].isspace():
+                      idx += 1
+                  if idx >= n:
+                      break
+                  obj, idx = decoder.raw_decode(text, idx)
+                  entries.append(obj)
+          except Exception:
+              print("run=true")
+              raise SystemExit(0)
+
+          if not entries or len(entries) >= 299:
+              print("run=true")
+              raise SystemExit(0)
+
+          paths = []
+          for entry in entries:
+              if not isinstance(entry, dict):
+                  print("run=true")
+                  raise SystemExit(0)
+              filename = entry.get("filename")
+              prev = entry.get("previous_filename")
+              if not isinstance(filename, str) or not filename:
+                  print("run=true")
+                  raise SystemExit(0)
+              paths.append(filename)
+              if prev is not None:
+                  if not isinstance(prev, str):
+                      print("run=true")
+                      raise SystemExit(0)
+                  if prev:
+                      paths.append(prev)
+
+          def triggers_mods(path: str) -> bool:
+              return (
+                  path.startswith(("defaults/", "scripts/"))
+                  # The relay state fixture, which the mod tests read.
+                  or path == "astrolabe/tests/fixtures/state-sessions.json"
+                  or path in (
+                      ".github/workflows/fork-mods.yml",
+                      ".github/workflows/fork-sync-paths.yml",
+                      ".github/workflows/fork-mac-build.yml",
+                      ".github/workflows/fork-browser.yml",
+                  )
+              )
+
+          print("run=true" if any(triggers_mods(p) for p in paths) else "run=false")
+          ' >> "$GITHUB_OUTPUT"
+
+  fork-mods:
+    needs: [changes]
+    # The job always runs, and its steps skip when nothing here changed: the
+    # ruleset requires each matrix leg by name, and a job skipped at job level
+    # reports one "fork-mods" check instead, which left such PRs blocked.
+    if: ${{ !cancelled() }}
+    # Windows too: open-folder's Windows paths are otherwise only checked on Linux.
+    # macOS too: scripts/fork/browser-daily*.test.ts and bootstrap.test.ts run
+    # their scripts under /bin/bash 3.2 there; bash 5 hides what 3.2 gets wrong.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      RUN: ${{ github.event_name == 'push' || needs.changes.outputs.run != 'false' }}
+    steps:
+      - if: env.RUN != 'true'
+        run: echo "No mod, script or fork workflow file changed; nothing to test."
+      # The tests strip `import` lines matched up to "\n"; a CRLF checkout leaves them in.
+      - if: env.RUN == 'true' && runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - if: env.RUN == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Pinned by commit, not `curl bun.sh/install | bash`: a master job can write
+      # caches the Mac build restores (docs/fork/weekly-sync.md § Trust).
+      - if: env.RUN == 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+          # A master job writes no cache the Mac build could restore.
+          no-cache: true
+      # --timeout 20000: upstream's files.test.ts spawns a real shell per case; on
+      # windows-latest one case takes 3-5 s against bun's 5 s default.
+      # FORK(browser): scripts/fork/browser-markdown.test.ts needs happy-dom.
+      - name: Install the fork scripts' test dependencies
+        if: env.RUN == 'true'
+        run: bun install --frozen-lockfile --cwd scripts/fork
+      - name: Test the fork's mods
+        if: env.RUN == 'true'
+        run: bun test --timeout 20000 scripts/fork-mods.test.ts scripts/fork/ scripts/agents.test.ts scripts/mod-storage.test.ts scripts/changes.test.ts scripts/files.test.ts scripts/palette.test.ts scripts/settings.test.ts scripts/default-layout-storage.test.ts
