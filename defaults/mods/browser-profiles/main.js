@@ -24,11 +24,7 @@ export default class ProfileMenu extends View {
     this.adding = false;
     this.name = InputState.new({ placeholder: "Name, such as Travel" });
     this.name.on("submit", () => this.add());
-    this.name.on("change", (_e, cx) => {
-      const v = this.name.value();
-      if (Array.from(v).length > NAME_MAX) this.name.set_value(Array.from(v).slice(0, NAME_MAX).join(""));
-      cx.notify();
-    });
+    this.name.on("change", (_e, cx) => cx.notify());
     this.handle = cx.focus_handle();
     this.handle.focus();
   }
@@ -61,12 +57,17 @@ export default class ProfileMenu extends View {
   /** The listed profile the typed name is, if any: Add goes there and makes nothing. */
   known() {
     const typed = this.name.value().trim().toLowerCase();
-    return this.rows().find((r) => r.name.toLowerCase() === typed);
+    return this.rows().find((r) => r.name.toLowerCase() === typed || (r.personal && typed === r.id));
+  }
+
+  /** Too long is refused, never cut: a cut name could be another profile's. */
+  tooLong() {
+    return Array.from(this.name.value().trim()).length > NAME_MAX;
   }
 
   add() {
     const name = this.name.value().trim();
-    if (name) this.send("browser.new_profile", { name });
+    if (name && !this.tooLong()) this.send("browser.new_profile", { name });
   }
 
   manage() {
@@ -127,7 +128,8 @@ export default class ProfileMenu extends View {
   }
 
   field(t) {
-    const ready = Boolean(this.name.value().trim());
+    const long = this.tooLong();
+    const ready = Boolean(this.name.value().trim()) && !long;
     const known = this.known();
     return v_flex().flex_none()
       .child(h_flex().gap(8).px(8).py(4).items_center()
@@ -138,7 +140,7 @@ export default class ProfileMenu extends View {
           .border_1().border_color(t.border).font_medium().text_color(ready ? t.foreground : t.dim)
           .when(ready, (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(() => this.add()))
           .child("Add")))
-      .child(div().px(12).pb(4).text_color(t.dim).child(known ? `Opens ${known.name}, which you already have.` : "Starts signed out everywhere."));
+      .child(div().px(12).pb(4).text_color(t.dim).child(long ? `At most ${NAME_MAX} characters.` : known ? `Opens ${known.name}, which you already have.` : "Starts signed out everywhere."));
   }
 
   render(cx) {

@@ -64,6 +64,11 @@ test("each pick, Shift+Enter and Add runs its own command on the menu's page", a
   menu.add(); // no name yet
   field.v = " house ";
   expect(menu.known()?.name).toBe("House");
+  field.v = "person";
+  expect(menu.known()?.name).toBe("Personal");
+  field.v = "Client Alpha Production West"; // cut, it would be another profile's name
+  menu.add();
+  expect(ran).toEqual([]);
   field.v = " Travel ";
   expect(menu.known()).toBeUndefined();
   menu.add();
