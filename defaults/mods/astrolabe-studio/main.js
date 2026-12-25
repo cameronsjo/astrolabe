@@ -239,7 +239,7 @@ export default class Studio extends View {
 
   // What went wrong with one board, said over that board, or over the one open since with its name.
   tell(open, text) {
-    if (this.open === open) this.said = { text, error: true };
+    if (this.open?.file === open.file) this.said = { text, error: true };
     else this.trouble = `${tidy(open.board?.board.title, 60) || open.file}: ${text}`;
   }
 
@@ -259,7 +259,7 @@ export default class Studio extends View {
     this.commitName();
     const open = this.open, name = `${tidy(this.node(id)?.label, 28) || id}`, space = focused()?.space ?? null, before = new Set(agents().map((a) => a.address));
     if (spaces().find((s) => s.id === space)?.machine) { this.said = { text: "This space is on another computer, and an agent there can't read this board.", error: false }; cx.notify(); return; }
-    this.starting = { open, id, name }; this.said = null;
+    this.starting = { file: open.file, id, name }; this.said = null;
     cx.notify();
     cx.spawn(async (cx) => {
       let why = null;
@@ -651,7 +651,7 @@ export default class Studio extends View {
     const id = this.node(this.sel) ? this.sel : [...crew].find(([, list]) => list[0].state === "waiting")?.[0], node = this.node(id);
     if (!node) return null;
     const here = crew.get(id) ?? [], open = this.open;
-    return liveCard(t, { node, here, ways: ways(this.board, id), others: others(this.near(), here, focused()?.space), starting: this.starting?.open === open && this.starting.id === id, width, extra: this.extra, hueOf: this.hueOf(t),
+    return liveCard(t, { node, here, ways: ways(this.board, id), others: others(this.near(), here, focused()?.space), starting: this.starting?.file === open.file && this.starting.id === id, width, extra: this.extra, hueOf: this.hueOf(t),
       act: { open: (who) => run("pane.focus", { terminal: who.terminal }), leave: (who, cx) => this.bring(who, null, cx), start: (cx) => this.start(id, cx), bring: (who, cx) => this.bring(who, id, cx),
         go: (who, way, cx) => this.bring(who, way.id, cx, (cx) => { if (this.open === open && this.node(id) && this.node(way.id)) { this.edit(moved(this.board, id, way), cx); if (this.live && (this.sel === id || !this.sel)) this.sel = way.id; } }) } });
   }
