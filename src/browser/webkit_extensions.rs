@@ -23,7 +23,7 @@ use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolOb
 use objc2::{AnyThread as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send};
 use objc2_app_kit::{NSApplication, NSView};
 use objc2_foundation::{
-    NSArray, NSData, NSDate, NSDictionary, NSError, NSJSONReadingOptions, NSJSONSerialization, NSJSONWritingOptions,
+    NSArray, NSBundle, NSData, NSDate, NSDictionary, NSError, NSJSONReadingOptions, NSJSONSerialization, NSJSONWritingOptions,
     NSLocalizedDescriptionKey, NSNotFound, NSPoint, NSRect, NSRectEdge, NSSet, NSSize, NSString, NSUInteger, NSURL,
     NSURLRequest, NSUUID,
 };
@@ -32,13 +32,14 @@ use objc2_web_kit::{
     WKWebExtensionController, WKWebExtensionControllerConfiguration, WKWebExtensionControllerDelegate,
     WKWebExtensionMatchPattern, WKWebExtensionMessagePort, WKWebExtensionPermission, WKWebExtensionTab,
     WKWebExtensionTabChangedProperties, WKWebExtensionTabConfiguration, WKWebExtensionWindow,
-    WKWebExtensionWindowState, WKWebExtensionWindowType, WKWebView,
+    WKWebExtensionWindowState, WKWebExtensionWindowType, WKUserScript, WKUserScriptInjectionTime, WKWebView,
 };
 use serde_json::{Value, json};
 
 use super::prefs::{self, ExtensionEntry};
 use super::reply; // FORK(callback-guard)
 use crate::fork::guard;
+use super::webkit_ext_compat;
 use super::webkit_ext_helpers::{self, EXTENSION_CONTROLLER_UUID, NativeHostSpec};
 
 /// One loaded WebExtension context and its metadata.
@@ -137,6 +138,14 @@ fn default_extensions_dir() -> Option<PathBuf> {
         .map(|home| home.join(".config").join("herdr").join("extensions"))
 }
 
+/// Where copies made for WebKit go (`webkit_ext_compat`). None: the app has no
+/// bundle id (a bare binary), so there is no folder of its own.
+fn copies_dir() -> Option<PathBuf> {
+    let bundle_id = NSBundle::mainBundle().bundleIdentifier()?.to_string();
+    let home = crate::fork::astrolabe::account_home().ok()?;
+    Some(home.join("Library/Caches").join(bundle_id).join("AstrolabeExtensions"))
+}
+
 /// Expands a leading `~/` against the account home directory when present.
 fn expand_entry_path(raw: &str) -> PathBuf {
     if let Some(rest) = raw.strip_prefix("~/")
@@ -220,6 +229,16 @@ pub fn controller_for_person(mtm: MainThreadMarker) -> Option<Retained<WKWebExte
             .unwrap_or_else(|| WKWebExtensionControllerConfiguration::defaultConfiguration(mtm));
         let default_store = objc2_web_kit::WKWebsiteDataStore::defaultDataStore(mtm);
         config.setDefaultWebsiteDataStore(Some(&default_store));
+        // Extension pages get the Chrome APIs WebKit lacks (webkit_ext_compat.rs).
+        let pages = config.webViewConfiguration();
+        let compat = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+            WKUserScript::alloc(mtm),
+            &ns(webkit_ext_compat::SCRIPT),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            false,
+        );
+        pages.userContentController().addUserScript(&compat);
+        config.setWebViewConfiguration(Some(&pages));
         let ctrl = WKWebExtensionController::initWithConfiguration(WKWebExtensionController::alloc(mtm), &config);
         ctrl.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         ctrl
@@ -256,11 +275,19 @@ fn load_extension(mtm: MainThreadMarker, controller: &WKWebExtensionController, 
         );
         return;
     }
-    let Some(path_str) = path.to_str() else {
+    // From the extension's own folder, so its saved data stays with it when a copy is loaded.
+    let unique_id = webkit_ext_helpers::deterministic_extension_id(&path);
+    let folder = match copies_dir() {
+        Some(copies) => webkit_ext_compat::loadable(&path, &copies.join(&unique_id)).unwrap_or_else(|e| {
+            tracing::warn!("browser: could not prepare WebExtension {}, loading it as it is: {e}", super::log_safe(&entry.path));
+            path.clone()
+        }),
+        None => path.clone(),
+    };
+    let Some(path_str) = folder.to_str() else {
         tracing::warn!("browser: skipping WebExtension with non-UTF-8 path");
         return;
     };
-    let unique_id = webkit_ext_helpers::deterministic_extension_id(&path);
     let native_origin = entry.native_origin.clone();
     let label_for_log = path
         .file_name()
