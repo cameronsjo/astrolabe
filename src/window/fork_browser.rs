@@ -276,8 +276,10 @@ fn is_web_link(url: &str) -> bool {
 }
 
 /// Whether a command changes the tab document (`dispatch`'s structural list).
+/// Not the `browser.page_*` ones: they check the document of the pane they are
+/// about, where this list falls back to the shown space's.
 pub(super) fn structural(name: &str) -> bool {
-    matches!(name, "browser.open" | "browser.close") || pages::is_page_command(name)
+    matches!(name, "browser.open" | "browser.close")
 }
 
 /// `needs_model_pane` for browser commands.
@@ -561,7 +563,9 @@ impl AppWindow {
             // FORK(browser-tabs): a page behind another one has no bar to type in.
             && self.fork.browsers.info(b, false).is_none_or(|i| i["shown"] == false)
         {
-            self.fork.find_state.dismiss();
+            let (left, _) = self.fork.find_state.dismiss();
+            // Its marks go with the bar; a page that is gone refuses, which is fine.
+            let _ = self.fork.browsers.command("browser.find", &left.unwrap_or_default(), &json!({ "clear": true }));
         }
         let find_focused = self.fork.find_state.active_browser.is_some()
             && self
@@ -1273,9 +1277,8 @@ impl AppWindow {
             "browser.close" => {
                 let b = Self::arg(a, "browser").unwrap_or_default();
                 if let Some(pane) = self.browser_pane(b) {
-                    if self.close_page_of_several(&pane, b) {
-                        self.answer(Ok(json!({ "browser": b, "pane": pane })));
-                        return false;
+                    if self.holds_several(&pane) {
+                        return self.page_dispatch("browser.page_close", &json!({ "browser": b }), person, reply, window, cx);
                     }
                     self.dispatch("pane.close", &json!({ "pane": pane }), person, reply, window, cx);
                     return true;

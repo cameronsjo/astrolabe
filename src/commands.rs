@@ -69,7 +69,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("browser.page_new", &[opt("url"), opt("pane"), opt("browser"), opt("focus")],
         "Open a page in a browser pane that already has one (default: the focused browser's pane), right of `browser` or of the page on screen, with that page's profile. No url: a blank page. focus false opens it without showing it. An agent-profile pane holds one page. Says its browser id."),
     cmd("browser.page_show", &[req("browser")], "Show one of a browser pane's pages."),
-    cmd("browser.page_close", &[opt("browser")], "Close one of a browser pane's pages. No browser (keys and the palette only): the page on screen in the focused pane, or the tab when it is the pane's only page."),
+    cmd("browser.page_close", &[opt("browser")], "Close one of a browser pane's pages. No browser (not from the control socket): the page on screen in the focused pane, or the tab when it is the pane's only page."),
     cmd("browser.page_reopen", &[opt("pane")], "Bring back the page last closed in a browser pane (default: the focused one)."),
     cmd("browser.page_move", &[req("browser"), req("index")], "Move a page to another place among its pane's pages (0 is the first)."),
     cmd("browser.page_next", &[opt("by"), opt("pane")], "Show a browser pane's next page (by -1: the previous). A pane with one page: the next tab."),

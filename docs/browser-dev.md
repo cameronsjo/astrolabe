@@ -433,10 +433,6 @@ connected to it can show there too; tell the core from the rest with
 - Herdr never gives out a browser id (`b1`, `b2`, ...) twice while the app
   runs. A layout block can still open a page under any id, a closed
   browser's included.
-- A pane can hold several pages (`browser.page_new`, `browser.page_show`,
-  `browser.page_close`, `browser.page_next`, `browser.page_move`,
-  `browser.page_reopen`). After a restart only the page on screen opens; the
-  others open when they are shown. An agent-profile pane holds one page.
 - A popup or a `target="_blank"` link opens in the same pane.
 - No remote-debugging port is opened. `browser.devtools` opens CEF's own
   DevTools window.

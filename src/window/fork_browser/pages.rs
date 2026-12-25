@@ -56,12 +56,12 @@ impl AppWindow {
     /// when another command took over and already did what follows a dispatch.
     pub(super) fn page_dispatch(&mut self, name: &str, a: &Value, person: bool, reply: &mut Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // Never the focused page in place of one a script meant to name.
-        let unnamed = if a.get("browser").is_some_and(|b| !b.is_string()) {
-            Some(format!("{name}: browser is an id from `herdr-app ls`"))
-        } else if name == "browser.page_close" && !person && a.get("browser").is_none() {
-            Some("browser.page_close needs browser on the control socket".to_owned())
-        } else {
-            None
+        let unnamed = match a.get("browser") {
+            Some(Value::String(_)) => None,
+            None | Some(Value::Null) if name != "browser.page_close" => None,
+            None if person => None,
+            None => Some("browser.page_close needs browser on the control socket".to_owned()),
+            Some(_) => Some(format!("{name}: browser is an id from `herdr-app ls`")),
         };
         if let Some(e) = unnamed {
             self.answer(Err(e));
@@ -159,7 +159,7 @@ impl AppWindow {
     }
 
     /// Closes one of a pane's several pages, keeping it for `browser.page_reopen`.
-    pub(super) fn close_page(&mut self, pane: &str, mut pages: Pages, browser: &str) {
+    fn close_page(&mut self, pane: &str, mut pages: Pages, browser: &str) {
         let title = self.page_title(browser, &pages);
         let Some((page, at)) = pages.close(browser) else { return };
         self.save_pages(pane, &pages);
@@ -222,12 +222,9 @@ impl AppWindow {
         self.model.tabs().flat_map(|t| t.root.walk()).find(|n| n.content().is_some_and(|c| crate::browser::pages::holds(c, browser))).map(|n| n.id.clone())
     }
 
-    /// A pane's page closed itself, or `browser.close` named it: with others
-    /// beside it, only it goes. False when it is the pane's only page.
-    pub(super) fn close_page_of_several(&mut self, pane: &str, browser: &str) -> bool {
-        let Some(pages) = self.pages_of(pane).filter(|p| p.list().len() > 1) else { return false };
-        self.close_page(pane, pages, browser);
-        true
+    /// Whether a browser pane holds more than one page.
+    pub(super) fn holds_several(&self, pane: &str) -> bool {
+        self.pages_of(pane).is_some_and(|p| p.list().len() > 1)
     }
 }
 
