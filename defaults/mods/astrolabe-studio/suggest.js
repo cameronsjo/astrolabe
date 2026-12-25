@@ -56,11 +56,14 @@ export function takeHint(board, hint, random = Math.random) {
   return { board: next, id: made.id };
 }
 
-// The suggestion file's text without the one that said `key` (readHints), as it stood.
-export function withoutHint(text, key) {
+// The suggestion file's text without those that said one of `keys` (readHints). Null when it holds none of
+// them, or isn't whole.
+export function withoutHints(text, keys) {
   let raw;
   try { raw = JSON.parse(text); } catch { return null; }
-  return Array.isArray(raw?.suggestions) ? `${JSON.stringify({ ...raw, suggestions: raw.suggestions.filter((s) => JSON.stringify(s) !== key) }, null, 2)}\n` : null;
+  if (!Array.isArray(raw?.suggestions)) return null;
+  const left = raw.suggestions.filter((s) => !keys.has(JSON.stringify(s)));
+  return left.length < raw.suggestions.length ? `${JSON.stringify({ ...raw, suggestions: left }, null, 2)}\n` : null;
 }
 
 // ---- the agent beside the board ----
@@ -69,7 +72,7 @@ export function withoutHint(text, key) {
 export function agentAt(agents, terminal) {
   const a = terminal ? agents.find((x) => x.address === terminal) : null;
   if (!a) return null;
-  const tab = a.tab_name && !/^\d+$/.test(a.tab_name) ? a.tab_name : null, brand = tidy(a.program?.name, 24) || "the agent";
+  const tab = a.tab_name && !/^\d+$/.test(a.tab_name) ? a.tab_name : null, brand = a.program?.key === "claude" ? "Claude" : tidy(a.program?.name, 24) || "the agent";
   return { terminal: a.address, name: tidy(a.pane_name || tab || a.title, 48) || brand, brand, status: a.status, reason: a.reason ?? null, app: a.app ?? null, since: a.since ?? null };
 }
 

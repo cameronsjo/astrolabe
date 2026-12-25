@@ -14,10 +14,10 @@ import { agents, appHome, checking, exec, focused, hc, home, props, readTextFile
 import { TEXT, RADIUS, quiet } from "./tokens.js";
 import { look, spaceHue } from "./parts.js";
 import { LIMITS, addLink, addPart, boardId, boardText, freeCell, isBox, isId, move, newBoard, remove, resize, setBoard, setLink, setNode, tidy, unplaced, within } from "./board.js";
-import { CELL, PART, cellAt, dropAt, fit, hit, onWay, placeOf, reveal, wires, zoomAt } from "./plan.js";
+import { CELL, PART, ZOOM, cellAt, dropAt, fit, hit, onWay, placeOf, reveal, wires, zoomAt } from "./plan.js";
 import { OpenBoard, listBoards } from "./files.js";
 import { boardList, boardLook, head, hintCard, hintColor, hintId, hintPlaces, noteBar, partCard, partsFor, picker, tray, wireCard } from "./boardlook.js";
-import { besideAgent, agentAt, readHints, sameAgent, sendRefusal, sendText, takeHint, withoutHint } from "./suggest.js";
+import { besideAgent, agentAt, readHints, sameAgent, sendRefusal, sendText, takeHint, withoutHints } from "./suggest.js";
 import { iconsPath, pluginParts } from "./plugin.js";
 
 const FOLDER = "astrolabe/studio"; // under the app's home: boards/, and icons/ from the plugin
@@ -53,7 +53,7 @@ export default class Studio extends View {
     this.trouble = null; // what went wrong outside a board
     this.agent = typeof p.agent === "string" ? p.agent : null; // the terminal of the agent it opened beside
     this.sending = false; this.said = null; // what came of the last Send
-    this.answered = new Set(); // what was kept or dropped, by its words, while the file still has it
+    this.answered = new Map(); // what was kept (its part's or wire's id) or dropped (null), by its words
     this.hintText = null; this.hints = []; // the suggestions file, and those the board can take
     this.keys = cx.focus_handle();
     this.find = InputState.new({ placeholder: "Find a part" });
@@ -128,17 +128,19 @@ export default class Studio extends View {
     const open = this.open;
     if (!open?.board) return;
     const text = await readTextFile(this.hintPath()).catch(() => null);
-    if (this.open !== open || text === this.hintText) return;
+    if (this.open !== open) return;
+    if (text === this.hintText) { this.sweep(cx); return; }
     this.hintText = text;
     this.said = null;
     this.fresh();
     // Something new to answer comes into view, unless the board is in use. (A view of the whole board has it.)
     const known = this.known ?? new Set(), first = this.hints.find((h) => h.at && !known.has(h.key)), { width, height } = this.stage();
-    this.known = new Set(this.hints.map((h) => h.key));
+    const whole = text === null || readHints(text, open.board) !== null; // or half a file, mended by its next change
+    if (whole) { this.known = new Set(this.hints.map((h) => h.key)); this.sweep(cx); }
     if (first && this.view && !this.gesture && !this.menu && !this.sel) this.view = reveal(this.view, first.at, width, height);
     cx.notify();
-    if (text === null || readHints(text, open.board)) return;
-    // Half a file is mended by its next change; one that stays broken is worth saying.
+    if (whole) return;
+    // One that stays broken is worth saying.
     cx.spawn(async (cx) => {
       await cx.timer.after(4000);
       if (this.open !== open || this.hintText !== text) return;
@@ -156,6 +158,7 @@ export default class Studio extends View {
 
   // Keeps a suggestion as one edit to undo, or drops it. Either way it leaves the file.
   answer(hint, keep, cx) {
+    let kept = null;
     // The next one's card takes this one's place: a double-click answers only the first.
     if (Date.now() - (this.answeredAt ?? 0) < 400) return;
     this.answeredAt = Date.now();
@@ -165,25 +168,37 @@ export default class Studio extends View {
       if (!made) { this.trouble = "This board is full, so the suggestion can't go on it."; cx.notify(); return; }
       this.edit(made.board, cx);
       this.sel = null;
+      kept = made.id;
     }
-    this.answered.add(hint.key);
+    this.answered.set(hint.key, kept);
     this.fresh();
+    this.sweep(cx);
     cx.notify();
-    const path = this.hintPath(), open = this.open;
+  }
+
+  // Takes what was answered out of the suggestions file, once the board that holds it is saved. Tried again
+  // after each save and each change to the file, so a failed save or half a file only puts it off.
+  sweep(cx) {
+    const open = this.open, answered = this.answered, path = open && this.hintPath();
+    if (!answered.size) return;
     const job = async (cx) => {
-      // Kept, but the board isn't saved: the suggestion stays in its file until it is on disk.
       await open.saving;
-      if (keep && open.unsaved) return;
-      // The agent may be writing it too: then take this one out of what it wrote.
       for (let tries = 0; tries < 3; tries++) {
-        const was = await readTextFile(path).catch(() => null), next = was && withoutHint(was, hint.key);
-        if (!next) return; // gone, or half written: `answered` keeps it off the board
+        if (open.unsaved) return;
+        const was = await readTextFile(path).catch(() => null), next = was && withoutHints(was, new Set(answered.keys()));
+        if (!next) return; // nothing of it there, or half written
         try { await writeTextFile(path, next, was); if (this.open === open) { this.hintText = next; this.fresh(); cx.notify(); } return; } catch { /* changed under it: again */ }
       }
       this.trouble = "The suggestion's file can't be changed, so it may come back.";
       cx.notify();
     };
     cx.spawn((cx) => (this.answering = Promise.resolve(this.answering).then(() => job(cx))));
+  }
+
+  // After the board went back to the file's: a suggestion kept only on the board that went waits again.
+  unkeep() {
+    for (const [key, id] of this.answered) if (id && !this.node(id) && !this.link(id)) this.answered.delete(key);
+    this.fresh();
   }
 
   beside() { return besideAgent(agents(), this.agent, focused()?.tab); }
@@ -218,8 +233,8 @@ export default class Studio extends View {
     if (!(await this.leave(cx))) return false;
     this.sel = null; this.name = null; this.hovered = null; // a name still being typed is the old board's
     this.menu = null; this.view = null; this.gesture = null;
-    this.hintText = null; this.hints = []; this.said = null; this.known = null; this.answered = new Set();
-    const open = new OpenBoard(io, this.folder, file, () => { if (this.open === open) this.settle(); cx.notify(); });
+    this.hintText = null; this.hints = []; this.said = null; this.known = null; this.answered = new Map();
+    const open = new OpenBoard(io, this.folder, file, () => { if (this.open === open) { this.settle(); if (!open.unsaved && !open.saving) this.sweep(cx); } cx.notify(); });
     this.open = open;
     localStorage.setItem(LAST, file);
     await open.load();
@@ -367,7 +382,9 @@ export default class Studio extends View {
     if (!board) return { x: 0, y: 0, s: 1 };
     if (was?.board !== board || was.hints !== this.hints || was.width !== width || was.height !== height) {
       const all = { ...board, nodes: [...board.nodes, ...this.hints.filter((h) => h.at).map((h) => ({ id: hintId(h.id), ...h.at }))] };
-      this.whole = { board, hints: this.hints, width, height, view: fit(all, width, height) };
+      const wide = this.hints.length ? fit(all, width, height) : null;
+      // One suggested far away doesn't shrink the board out of sight.
+      this.whole = { board, hints: this.hints, width, height, view: wide && wide.s > ZOOM.min ? wide : fit(board, width, height) };
     }
     return this.whole.view;
   }
@@ -515,8 +532,8 @@ export default class Studio extends View {
   // The one thing to say over the board, the most pressing first.
   note() {
     const open = this.open;
-    if (open?.clash != null) return { text: "This board changed on disk while you edited it.", error: true, actions: [{ id: "mine", label: "Keep mine", onClick: () => open.keepMine() }, { id: "theirs", label: "Use the new one", onClick: () => open.useTheirs() }] };
-    if (open?.failed) return { text: `Not saved: ${open.failed}`, error: true, actions: [{ id: "again", label: "Try again", onClick: () => open.save() }, ...(open.disk ? [{ id: "saved", label: "Use the saved one", onClick: () => open.useTheirs() }] : [])] };
+    if (open?.clash != null) return { text: "This board changed on disk while you edited it.", error: true, actions: [{ id: "mine", label: "Keep mine", onClick: () => open.keepMine() }, { id: "theirs", label: "Use the new one", onClick: () => { const done = open.useTheirs(); this.unkeep(); return done; } }] };
+    if (open?.failed) return { text: `Not saved: ${open.failed}`, error: true, actions: [{ id: "again", label: "Try again", onClick: () => open.save() }, ...(open.disk ? [{ id: "saved", label: "Use the saved one", onClick: () => { const done = open.useTheirs(); this.unkeep(); return done; } }] : [])] };
     if (open?.board && open.problem) return { text: `Showing the last good copy: ${open.problem}.`, error: true, actions: [] };
     if (this.trouble) return { text: this.trouble, error: true, actions: [{ id: "ok", label: "OK", onClick: (cx) => { this.trouble = null; cx.notify(); } }] };
     if (this.said) return { ...this.said, actions: [{ id: "ok", label: "OK", onClick: (cx) => { this.said = null; cx.notify(); } }] };

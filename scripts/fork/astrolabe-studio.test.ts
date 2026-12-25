@@ -509,10 +509,10 @@ test("suggest: kept between two parts it takes their wire over; a kept wire keep
   expect(kept.board.links.at(-1)).toMatchObject({ from: kept.id, to: "merge", verb: "hands-to" });
   const wired = S.takeHint(b, wire, seeded());
   expect(wired.board.links.at(-1)).toMatchObject({ from: "idea", to: "merge", verb: "blocks" });
-  expect(JSON.parse(S.withoutHint(JSON.stringify(HINTS), gate.key)).suggestions.some((s: any) => s?.title)).toBe(false);
+  expect(JSON.parse(S.withoutHints(JSON.stringify(HINTS), new Set([gate.key]))).suggestions.some((s: any) => s?.title)).toBe(false);
 });
 
-const claude = (more = {}) => ({ address: "t9", tab: "t1", focused: false, title: "Retry backoff", program: { name: "Claude", agent: true }, app: "claude", status: "idle", since: 1, ...more });
+const claude = (more = {}) => ({ address: "t9", tab: "t1", focused: false, title: "Retry backoff", program: { key: "claude", name: "Claude Code", agent: true }, app: "claude", status: "idle", since: 1, ...more });
 
 test("suggest: a message goes only to an agent that waits for one, and names the file without quoting the board", () => {
   const why = (more: any) => S.sendRefusal(S.agentAt([claude(more)], more.address ?? "t9"));
@@ -596,4 +596,33 @@ test("pane: new suggestions leave a view of the whole board alone, and a wire on
   expect(p.view.view).toBeNull();
   p.drag([400, 146]);
   expect(p.view.sel).toBe("hint:s2");
+});
+
+test("pane: an answer reaches the suggestions file in the end, after half a file or a failed save", async () => {
+  const at = "/h/astrolabe/studio/boards/", path = `${at}b.suggest.json`, files = () => ({ [`${at}b.json`]: B.boardText(sample()), [path]: JSON.stringify(HINTS) });
+  const tick = () => new Promise((done) => setTimeout(done, 5)), left = (p: any) => JSON.parse(p.d.files[path]!).suggestions.filter((s: any) => s?.title).length;
+  const p = await pane(files()), text = p.d.files[path]!;
+  p.d.files[path] = text.slice(0, 40); p.press("studio-keep"); await tick();
+  p.d.files[path] = text; await p.view.readHints(p.cx); await tick();
+  expect(left(p)).toBe(0);
+  const q = await pane(files());
+  q.d.fail = "No space"; q.press("studio-keep"); await tick();
+  expect(left(q)).toBe(1);
+  q.d.fail = null; await q.view.open.save(); await tick();
+  expect(left(q)).toBe(0);
+  const r = await pane(files());
+  r.d.fail = "No space"; r.press("studio-keep"); await tick();
+  r.press("studio-note-saved"); await tick();
+  expect([r.view.board.nodes.length, r.view.hints.map((h: any) => h.id)]).toEqual([4, ["s1", "s2"]]);
+});
+
+test("pane: a suggestion far away, or half a file, leaves the view alone", async () => {
+  const at = "/h/astrolabe/studio/boards/", path = `${at}b.suggest.json`, p = await pane({ [`${at}b.json`]: B.boardText(sample()) }), was = p.view.now();
+  p.d.files[path] = JSON.stringify({ suggestions: [{ id: "far", part: { kind: "gate", x: 9000, y: 9000 } }] }); await p.view.readHints(p.cx);
+  expect(p.view.now()).toEqual(was);
+  p.d.files[path] = JSON.stringify(HINTS); await p.view.readHints(p.cx);
+  p.view.view = { x: -3000, y: -3000, s: 1 };
+  p.d.files[path] = JSON.stringify(HINTS).slice(0, 30); await p.view.readHints(p.cx);
+  p.d.files[path] = JSON.stringify(HINTS); await p.view.readHints(p.cx);
+  expect(p.view.view.x).toBe(-3000);
 });
