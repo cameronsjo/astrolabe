@@ -737,17 +737,6 @@ Added 2026-12-22 (Linear CAM-3349). `scripts/fork/panel-bench` opens each Astrol
 
 Added 2026-12-10 (cameronsjo/herdr-app#261). `fork-ui-smoke.yml` runs the app in the headless sandbox with fixture state, shoots each scripted step, and comments the shots on the PR (`docs/fork/ui-smoke.md`). Fork-only files: `.github/workflows/fork-ui-smoke.yml`, `scripts/fork/ui-smoke`, `scripts/fork/ui-smoke-fixtures/`. No seams.
 
-## PRs that can't change the app skip its tests (`FORK(ci-scope)`)
-
-Added 2026-12-25. About one PR run in eight touches only fork docs, fork scripts, the relay's workspace or fork workflows. The app it builds is master's, yet it ran the whole Rust matrix (Linux, macOS and Windows) and the UI smoke run. `.github/workflows/fork-ci-scope.yml` lists the PR's files and answers two questions, and `ci.yml` and `fork-ui-smoke.yml` call it first:
-
-- `app=false`: nothing the app is built from or tested with changed. `ci.yml` skips `platform-tests`; the dependency check still runs, and the required `test` check still reports. It passes without the platform tests only when the scope job itself passed and answered `false`.
-- `ui=false`: besides, nothing the smoke run uses changed (its script, its fixtures, the docs it opens). No shots are taken and no comment is posted.
-
-Everything else runs: a push to master, an API error, no answer, an unknown path, 299 files or more. Some files under the safe folders are read by the app's tests, so they count as the app: `scripts/fork/app-latest`, `.github/workflows/fork-mac-build.yml` and `astrolabe/tests/fixtures/`. `scripts/fork/fork-ci-scope.test.ts` searches the Rust sources for every included file and fails when a new one sits where the filter would skip it.
-
-- Seams: `ci.yml`, the `scope` job, two lines on `platform-tests` and the `test` job's step.
-
 ## Pane close refuses a tab id
 
 Added 2026-11-30 (cameronsjo/herdr-app#69). Upstream's `pane.close` finds the pane's tab with `tab_of`, which also matches a tab's own id and a split's id, since both are nodes in the tab's tree. So `herdr-app do pane.close --pane <tab id>` answered `ok` and closed nothing. In a one-pane tab it closed the whole tab. The fork refuses any id that isn't a pane, as `pane.rename` already does. A tab id gets a hint to use `tab.close`.
@@ -1231,6 +1220,17 @@ Added 2026-12-18 (Cameron: multi-select sidebar rows to move them to a new space
 - Rename edits the name in the row: the menu runs `astrolabe-agents.rename:<tab>`, or double-click a row that reads its tab's name. ↵ or a click away saves (`tab.rename`, and `pane.rename` when the row reads its pane's own name), Esc doesn't, and an empty name goes back to the tab's number. The field takes the keyboard back for its first 0.5 s, while the menu closes. A tab no row draws gets the app's own prompt, and a row that goes away mid-edit saves nothing.
 - Picking, 2026-12-22 (Cameron: fix up the multi-select; same mock): a row's icon turns into its tab's check box under the pointer, and on every row once one is picked; a click on it picks with no ⌘ held, and nothing moves sideways. The box replaces the icon, not the project mark, and sits on the tab's first drawn row; a tab's name row in the Projects view has no icon, so its box sits in the margin before it. Picked rows take a gold edge as well as the fill, so they don't read as the shown row. While rows are picked, a strip under the list says how many, with Actions… (the menu) and Clear (Esc does it too). A pick whose row a fold or the other view hides counts as hidden, and the menu leaves it out. This supersedes the check in the project mark's place above. When an action or Esc closes the menu or the Move dialog with picks left, or ↵ or Esc ends a rename, the sidebar takes the keyboard, so the next Esc clears them; a click elsewhere, or closing the pane menu that Pane actions… opens, gives the keyboard to the pane, as closing any popup does. Esc does nothing while a move runs. In the State view a heading under the pointer, or any heading once a row is picked, offers Pick all (Unpick all once every one is), for its rows in sight on one machine.
 - Tests: the `tab-batch` and ⌘/⇧-click tests in `scripts/fork-mods.test.ts`, which also allows the new shared key and overlay in astrolabe-agents; `scripts/fork/astrolabe-tokens.test.ts` lists the new mod. ui-smoke steps `sidebar-picked`, `picked-by-state`, `picks-menu`, `move-tabs`, `tab-menu`, `tab-menu-spaces`, `rename-row` and `renamed-row`.
+
+## PRs that can't change the app skip its tests (`FORK(ci-scope)`)
+
+Added 2026-12-25. About one PR run in eight touches only fork docs, fork scripts, the relay's workspace or fork workflows. The app it builds is master's, yet it ran the whole Rust matrix (Linux, macOS and Windows) and the UI smoke run. `.github/workflows/fork-ci-scope.yml` lists the PR's files and answers two questions, and `ci.yml` and `fork-ui-smoke.yml` call it first:
+
+- `app=false`: nothing the app is built from or tested with changed. `ci.yml` skips `platform-tests`; the dependency check still runs, and the required `test` check still reports. It passes without the platform tests only when the scope job itself passed and answered `false`.
+- `ui=false`: besides, nothing the smoke run uses changed (its script, its fixtures, the docs it opens). No shots are taken and no comment is posted.
+
+Everything else runs: a push to master, an API error, no answer, an unknown path, 299 files or more. Some files under the safe folders are read by the app's tests, so they count as the app: `scripts/fork/app-latest`, `.github/workflows/fork-mac-build.yml` and `astrolabe/tests/fixtures/`. `scripts/fork/fork-ci-scope.test.ts` searches the Rust sources for every included file and fails when a new one sits where the filter would skip it.
+
+- Seams: `ci.yml`, the `scope` job, two lines on `platform-tests` and the `test` job's step.
 
 ## Command cheat sheet (`FORK(cheatsheet)`)
 
