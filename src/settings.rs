@@ -875,6 +875,11 @@ pub fn remember_core(core: &str) -> std::io::Result<()> {
     })
 }
 
+/// FORK(browser-profiles): changes `settings.json` as text, trying again if another writer got there first.
+pub fn edit_browser(edit: impl Fn(&str) -> Result<String, String>) -> std::io::Result<()> {
+    edit_person_file(&path(), |previous| edit(previous.unwrap_or("{}")).map(Some).map_err(std::io::Error::other))
+}
+
 fn validated_person_map(text: &str) -> std::io::Result<serde_json::Map<String, serde_json::Value>> {
     parse_person(text).map_err(std::io::Error::other)?;
     Ok(serde_json::from_str(text)?)

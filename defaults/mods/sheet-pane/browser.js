@@ -1,5 +1,5 @@
 // A browser pane's header (sheet-pane's, drawn through fork.js, for a pane with PaneInfo.browser):
-// back, forward, reload, the address, zoom, the viewport, open in the default
+// back, forward, reload, the profile (FORK(browser-profiles)), the address, zoom, the viewport, open in the default
 // browser, copy as markdown, DevTools. Only commands any mod may run. The address is what
 // browsers() gives: scheme and host only, so the field shows and copies the
 // host, never a page's path or query (CAM-2398). While nobody edits it, the
@@ -22,8 +22,9 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, InputState, Input } from "gpui-base";
-import { browsers, layout, nextCommand, run, openOverlay } from "herdr";
+import { browsers, layout, nextCommand, run, openOverlay, shared } from "herdr";
 import { nativeView } from "herdr-native";
+import { badge, profilesOf } from "./badge.js";
 
 /** Whether `text` is a hostname by the strict rule (the host's `strict_host`
  *  too, which has no IPv6 case): localhost, an IPv4 address, a bracketed IPv6 literal, or labels of
@@ -258,6 +259,30 @@ export default class BrowserBar {
       .child(svg("mods/pane/markdown.svg").size(14));
   }
 
+  // FORK(browser-profiles): which account the page is in, and the menu that changes it. Just a
+  // person icon while Personal is the only profile; a narrow bar shows the letter without the name.
+  profileButton(t, pane, b) {
+    const { on, list } = profilesOf(shared("browser.profiles"));
+    if (!b || b.profile !== "person" || !on) return null;
+    const open = (_e, cx) => {
+      cx.stop_propagation();
+      openOverlay({ mod: "browser-profiles", kind: "popup", width: 276, props: { browser: this.browser } });
+    };
+    const id = b.profile_id;
+    if (!id && !list.length) {
+      return div().id(`pb-prof-${pane}`).p(3).rounded(4).flex_none().text_color(t.dim).tooltip("Profiles")
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(open)
+        .child(svg("mods/pane/profile.svg").size(14));
+    }
+    const name = id ? list.find((p) => p.id === id)?.name ?? "Removed profile" : "Personal";
+    return h_flex().id(`pb-prof-${pane}`).flex_none().h(24).ml(4).pl(4).pr(6).gap(6).items_center().max_w(150)
+      .rounded(6).bg(t.raised).border_1().border_color(t.border).text_size(12).font_medium().text_color(t.foreground)
+      .tooltip(`Profile: ${name}`).hover((s) => s.bg(t.hover)).on_click(open)
+      .child(badge(t, name, !id))
+      .when(!this.narrow, (el) => el.child(div().min_w(0).truncate().child(name)))
+      .child(svg("mods/browser-profiles/chevron.svg").size(10).flex_none().text_color(t.dim));
+  }
+
   // What a held query shows: "Not searched" ("Held" in a narrow bar) and a Search
   // button, the only way the held text goes to the search engine (no key does).
   // The button keeps the press from the header, as the field does, so the field
@@ -335,6 +360,7 @@ export default class BrowserBar {
     const zoom = b?.zoom ?? 100;
     const viewport = b?.viewport ?? null;
     // The field shows while it is edited or holds a query, or when there is no address to paint.
+    const profile = this.profileButton(t, pane, b);
     const field = this.editing || this.opening || Boolean(this.held) || !b || !this.url;
     return h_flex()
       .id(`pb-${pane}`)
@@ -350,6 +376,7 @@ export default class BrowserBar {
       .child(this.button(t, `pb-back-${pane}`, "back", "browser.back", b?.can_go_back))
       .child(this.button(t, `pb-fwd-${pane}`, "forward", "browser.forward", b?.can_go_forward))
       .child(this.button(t, `pb-reload-${pane}`, "reload", "browser.reload", Boolean(b)))
+      .when(Boolean(profile), (el) => el.child(profile))
       .when(field, (el) => el.child(div()
         .id(`pb-url-${pane}`)
         .flex_1()

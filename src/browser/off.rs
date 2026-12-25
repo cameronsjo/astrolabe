@@ -71,6 +71,12 @@ impl Browsers {
         Err(UNAVAILABLE.into())
     }
 
+    pub fn share_profiles(&self) {}
+
+    pub fn new_profile(&self, _name: &str) -> Result<Option<String>, String> {
+        Err(UNAVAILABLE.into())
+    }
+
     pub fn named_of(&self, _browser: &str) -> Option<String> {
         None
     }

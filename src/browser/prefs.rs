@@ -130,6 +130,11 @@ pub fn get() -> BrowserPrefs {
     prefs
 }
 
+/// Settings Herdr itself just wrote: the next `get` reads the file again.
+pub fn forget() {
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

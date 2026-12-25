@@ -524,6 +524,7 @@ impl AppWindow {
             self.save_browser_url(&browser, &url);
         }
         self.fork.browsers.flush_session_if_due(false);
+        self.fork.browsers.share_profiles();
         let shown = self.option_projection.as_ref().map_or(&self.chrome, |p| &p.tree);
         crate::fork::astrolabe_session::reconcile_window(window.window_handle().window_id(), &self.model, shown);
         self.sync_browser_keys(window, cx);
@@ -1256,7 +1257,7 @@ impl AppWindow {
         let name = crate::browser::profiles::name_of(&crate::browser::prefs::get().profiles, new.profile.as_deref()).to_owned();
         let undo = json!({ "name": "browser.undo_profile", "args": { "browser": new.browser } });
         let ms = crate::browser::profiles::UNDO.as_millis() as u64;
-        let spec = json!({ "kind": "toast", "notification": { "title": format!("Now in {name}"), "body": "Click to undo", "level": "info", "timeout": ms, "action": undo } });
+        let spec = json!({ "kind": "toast", "notification": { "title": format!("Now in {name}"), "body": "Click to undo", "level": "info", "timeout": ms, "action": undo, "verb": "Undo" } });
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(crate::browser::profiles::UNDO).await;
@@ -1268,6 +1269,34 @@ impl AppWindow {
         })
         .detach();
         Ok(json!({ "browser": new.browser, "switched": true }))
+    }
+
+    /// FORK(browser-profiles): adds a profile and shows `browser`'s address in it.
+    /// Nothing is added when the page can't move.
+    fn new_browser_profile(&mut self, browser: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        if self.browser_pane(browser).is_none() || self.fork.browsers.agent_profile(browser) {
+            return Err(format!("no browser pane {browser:?} that can change profile: see `herdr-app ls`"));
+        }
+        let profile = self.fork.browsers.new_profile(name)?;
+        self.switch_browser_profile(browser, profile.as_deref().unwrap_or("person"), window, cx)
+    }
+
+    /// FORK(browser-profiles): `browser`'s address in another profile, in a
+    /// pane to its right. Its own page stays.
+    fn open_profile_beside(&mut self, browser: &str, wanted: &str) -> Result<Value, String> {
+        let pane = self.browser_pane(browser).ok_or_else(|| format!("no browser pane {browser:?}: see `herdr-app ls`"))?;
+        if self.fork.browsers.agent_profile(browser) {
+            return Err("an agent's test browser keeps its own profile".to_owned());
+        }
+        let url = self.fork.browsers.page_url(browser).filter(|u| !u.is_empty()).unwrap_or_else(|| "about:blank".to_owned());
+        self.fork.browsers.named_profile(wanted)?;
+        self.require_document(self.model.space_of(&pane).and_then(|s| s.machine.clone()).as_deref())?;
+        // The whole url reaches neither the caller nor an error's words (CAM-2531).
+        let mut opened = self.open_browser(&url, "right", Some(pane), Some(wanted), None, None).map_err(|_| "this page's address can't open in another pane")?;
+        if let Some(o) = opened.as_object_mut() {
+            o.remove("url");
+        }
+        Ok(opened)
     }
 
     /// FORK(browser-profiles): puts back the page `browser` replaced.
@@ -1367,12 +1396,16 @@ impl AppWindow {
             }
             // FORK(browser-profiles): the same address as another account. The common
             // tail opens the new page (`fork_after_sync`) and saves the tab.
-            "browser.switch_profile" | "browser.undo_profile" => {
+            "browser.switch_profile" | "browser.undo_profile" | "browser.new_profile" => {
                 let b = Self::owned(a, "browser").or_else(|| self.focused_browser()).unwrap_or_default();
                 let r = if !person {
                     Err(PROFILES_SOCKET.to_owned())
                 } else if name == "browser.undo_profile" {
                     self.undo_browser_profile(&b)
+                } else if name == "browser.new_profile" {
+                    self.new_browser_profile(&b, Self::arg(a, "name").unwrap_or_default(), window, cx)
+                } else if a.get("beside").and_then(Value::as_bool) == Some(true) {
+                    self.open_profile_beside(&b, Self::arg(a, "profile").unwrap_or_default())
                 } else {
                     self.switch_browser_profile(&b, Self::arg(a, "profile").unwrap_or_default(), window, cx)
                 };
@@ -2010,6 +2043,14 @@ mod window_tests {
             assert!(r["error"].as_str().is_some_and(|e| !e.contains("control socket")), "{r}");
         }
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"), "nothing was copied");
+        // FORK(browser-profiles): the menu's commands are the person's, and with no page to move no profile is added.
+        for (name, args) in [("browser.new_profile", json!({ "name": "Work" })), ("browser.switch_profile", json!({ "profile": "person", "beside": true })), ("browser.undo_profile", json!({}))] {
+            let r = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as(name, args.clone(), false, window, cx)));
+            assert_eq!(r["error"].as_str(), Some(super::PROFILES_SOCKET), "{name}: {r}");
+            let r = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as(name, args, true, window, cx)));
+            assert!(r["error"].as_str().is_some_and(|e| e != super::PROFILES_SOCKET), "{name}: {r}");
+        }
+        assert!(crate::browser::prefs::get().profiles.is_empty());
     }
 
     /// CAM-2531: the control socket can't copy a page's address (an agent
@@ -2238,9 +2279,10 @@ mod window_tests {
     }
 
     /// `Browsers::page_url` hands out a page's whole url, so its callers are
-    /// pinned: the `browser.copy_url` arm and `fork_header_address`.
+    /// pinned: the `browser.copy_url` arm, `fork_header_address` and
+    /// `open_profile_beside`.
     #[test]
-    fn page_url_has_two_callers() {
+    fn page_url_has_three_callers() {
         fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
                 let p = e.path();
@@ -2266,7 +2308,7 @@ mod window_tests {
             .collect();
         callers.sort();
         assert!(files.len() > 50, "read the real tree: {} files", files.len());
-        assert_eq!(callers, vec![("window/fork_browser.rs".to_owned(), 2)], "a new caller of the whole-url getter");
+        assert_eq!(callers, vec![("window/fork_browser.rs".to_owned(), 3)], "a new caller of the whole-url getter");
     }
 
     /// The body of `fn <name>(` in `source`: up to the next item at the same
