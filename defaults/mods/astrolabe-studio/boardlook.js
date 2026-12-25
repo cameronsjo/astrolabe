@@ -10,7 +10,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { TEXT, RADIUS, STATE, dim, dimMore, lift, liftText, sink } from "./tokens.js";
 import { look, star } from "./parts.js";
 import { FAMILIES, PARTS, STATES, VERBS, partOf, stateLabel, tidy, twoLines } from "./board.js";
-import { BOX_HEAD, CELL, PART, bounds, placeOf } from "./plan.js";
+import { BOX_HEAD, CELL, PART, bounds, placeOf, route } from "./plan.js";
 
 const ART = "mods/astrolabe-studio/icons";
 const WIRE = { "hands-to": { width: 4 }, calls: { width: 3, dash: [9, 8] }, blocks: { width: 4, dash: [4, 7] }, "waits-for": { width: 3, dash: [14, 6, 3, 6] } };
@@ -70,7 +70,7 @@ function wire(t, w, { view, sel }, boxes, crowded) {
   // A solid wire hands to; the others say theirs once picked. A wire's own words always show.
   const words = picked ? [VERBS.find((v) => v[0] === verb)[1], own].filter(Boolean).join(", ") : own;
   const color = picked ? t.foreground : t.input ?? t.border, [l, top, r, b] = bounds(w.steps);
-  const pen = (r - l + b - top) * view.s > (crowded ? LONG / 10 : LONG) ? { width: WIRE[verb].width } : WIRE[verb];
+  const pen = (r - l + b - top) * view.s > (crowded ? LONG / 10 : LONG / 3) ? { width: WIRE[verb].width } : WIRE[verb];
   return [
     paint(stroke(w.steps, view, pen), color),
     ...(picked ? [paint(tip(w.steps, view), color)] : []),
@@ -115,6 +115,34 @@ function part(t, n, p, { board, view, sel, hovered, extra, hue }, boxes) {
       .when(custom, (el) => el.child(div().max_w_full().truncate().font_normal().text_color(t.dim).child(stateLabel(board, n.state)))));
 }
 
+// What an agent suggests, dashed in a color that isn't this board's: a part with its wires, or a wire.
+//   hints: suggest.js readHints. A hint's id on the board is `hint:<id>`, which no part can have.
+export const hintColor = (t, hue) => { const hues = look(t)?.hues; return hues ? (hues[1] === hue ? hues[2] : hues[1]) : t.accent; };
+export const hintId = (id) => `hint:${id}`;
+export function hintPlaces(board, hints) {
+  const node = (id) => board.nodes.find((n) => n.id === id);
+  return hints.flatMap((hint) => {
+    if (hint.wire) { const [a, b] = [placeOf(node(hint.wire.from) ?? {}), placeOf(node(hint.wire.to) ?? {})]; return a && b ? [{ hint, ways: [route(a, b, true)] }] : []; }
+    const p = placeOf(hint.at), [a, b] = (hint.between ?? []).map((id) => placeOf(node(id) ?? {}));
+    return [{ hint, p, ways: [a && route(a, p), b && route(p, b)].filter(Boolean) }];
+  });
+}
+function ghosts(t, held, boxes) {
+  const { view, sel, extra, hue } = held, s = view.s, color = hintColor(t, hue);
+  return hintPlaces(held.board, held.hints ?? []).flatMap(({ hint, p, ways }) => {
+    const picked = sel === hintId(hint.id), kind = p && partOf(hint.part.kind, extra);
+    const drawn = ways.filter((w) => { const [l, top, r, b] = bounds(w.steps); return (r - l + b - top) * s < LONG && r * s + view.x > 0 && l * s + view.x < held.width && b * s + view.y > 0 && top * s + view.y < held.height; })
+      .map((w) => paint(stroke(w.steps, view, { width: picked ? 4 : 3, dash: [3, 9] }), color));
+    if (!p) return drawn;
+    const mid = (size) => (CELL.w / 2 - size / 2) * s;
+    return [...drawn, at(div(), (p.x - CELL.w / 2) * s + view.x, (p.y - PART.ring) * s + view.y).id(`studio-hint-${hint.id}`).w(CELL.w * s).h((PART.ring + 88) * s)
+      .child(at(div(), mid(PART.ring * 2), 0).size(PART.ring * 2 * s).rounded(RADIUS.pill).bg(ground(t, boxes, p.x, p.y)).border(picked ? 2 : 1).border_dashed().border_color(color))
+      .child(at(svg(kind.icon), mid(58), 10 * s).size(58 * s).text_color(color))
+      .child(at(v_flex(), 0, 82 * s).w_full().items_center().text_size(TEXT.body * s).line_height(`${17 * s}px`).font_medium().text_color(t.foreground)
+        .children(twoLines(hint.part.label).map((line) => div().whitespace_nowrap().child(line))).child(div().font_normal().text_color(color).child("Suggested")))];
+  });
+}
+
 function box(t, n, p, { view, sel, hovered, extra, hue }) {
   const s = view.s, kind = partOf(n.kind, extra), on = standing(t, n.state, hue);
   return at(div(), p.x * s + view.x, p.y * s + view.y).id(`studio-box-${n.id}`).w(p.w * s).h(p.h * s).rounded(RADIUS.card * 2 * s).bg(`${t.raised.slice(0, 7)}${Math.round(BOX_FILL * 255).toString(16)}`)
@@ -149,6 +177,7 @@ export function boardLook(t, held) {
     ...boxes.filter(shows).map(({ n, p }) => box(t, n, p, held)),
     ...seen.flatMap((w) => wire(t, w, held, boxes, seen.length > MANY)),
     ...parts.filter(shows).map(({ n, p }) => part(t, n, p, held, boxes)),
+    ...ghosts(t, held, boxes),
     ...pulls,
     ...(pull ? [paint((Math.hypot(pull.to[0] - pull.from[0], pull.to[1] - pull.from[1]) > LONG ? PathBuilder.stroke(3) : PathBuilder.stroke(3).dash_array([9, 8])).move_to(...pull.from).line_to(...pull.to).build(), t.foreground)] : []),
   ];
@@ -210,6 +239,16 @@ export function partCard(t, { board, node, isBox, width, extra, input, act }) {
       .child(button(t, "studio-delete", "Delete", act.remove, { quiet: true })));
 }
 
+// What the agent suggests, to keep or not. `more`: how many wait after it.
+export function hintCard(t, { hint, more, color, width, extra, act }) {
+  return cardFrame(t, width).id("studio-card").border_color(color)
+    .child(h_flex().gap(8).items_center().text_size(TEXT.body).font_semibold()
+      .when(Boolean(hint.part), (el) => el.child(svg(partOf(hint.part.kind, extra).icon).size(28).flex_none().text_color(color))).child(div().min_w(0).child(hint.title)))
+    .when(Boolean(hint.why), (el) => el.child(div().text_size(TEXT.meta).line_height("18px").text_color(t.dim).child(hint.why)))
+    .child(h_flex().gap(4).items_center().child(button(t, "studio-keep", "Keep it", act.keep, { solid: true })).child(button(t, "studio-drop", "No thanks", act.drop))
+      .when(more > 0, (el) => el.child(div().px(8).text_size(TEXT.meta).text_color(t.dim).child(`${more} more`))));
+}
+
 // The picked wire: what it does.
 export function wireCard(t, { link, width, act }) {
   return cardFrame(t, width).id("studio-card")
@@ -219,14 +258,16 @@ export function wireCard(t, { link, width, act }) {
 }
 
 // The head: which board, and what acts on all of it.
-export function head(t, { title, open, undo, fit, onBoards, onUndo, onFit }) {
+//   send: null without an agent, else { label, busy, onClick }.
+export function head(t, { title, open, undo, fit, send, onBoards, onUndo, onFit }) {
   const quiet = (id, label, onClick, on = true) => div().id(id).flex_none().h(28).px(8).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta).font_semibold().text_color(t.dim)
     .when(on, (el) => el.cursor_pointer().hover(liftText(t)).active(sink).on_click((_e, cx) => onClick(cx))).when(!on, (el) => el.opacity(STATE.disabled)).child(label);
   return h_flex().id("studio-head").flex_none().h(44).px(8).gap(4).items_center().border_b(1).border_color(t.border)
     .child(h_flex().id("studio-title").min_w(0).h(28).px(8).gap(4).items_center().rounded(RADIUS.control).cursor_pointer().tooltip("Boards").when(open, (el) => el.bg(t.raised)).hover(lift(t)).active(sink).on_click((_e, cx) => onBoards(cx))
       .child(div().min_w(0).truncate().text_size(TEXT.body).font_semibold().child(title)).child(svg("mods/workspace-chrome/chevron-down.svg").size(12).flex_none().text_color(t.dim)))
     .child(div().flex_1())
-    .when(fit !== null, (el) => el.child(quiet("studio-undo", "Undo", onUndo, undo)).child(quiet("studio-fit", "Fit", onFit, fit)));
+    .when(fit !== null, (el) => el.child(quiet("studio-undo", "Undo", onUndo, undo)).child(quiet("studio-fit", "Fit", onFit, fit)))
+    .when(Boolean(send), (el) => el.child(send.busy ? button(t, "studio-send", send.label, () => {}, { solid: true }).opacity(STATE.disabled) : button(t, "studio-send", send.label, send.onClick, { solid: true })));
 }
 
 // The board list, under the head: this one's name, the others, a new one.
