@@ -10,6 +10,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { TEXT, RADIUS, STATE, dim, dimMore, lift, liftText, sink } from "./tokens.js";
 import { look, star } from "./parts.js";
 import { FAMILIES, PARTS, STATES, VERBS, partOf, stateLabel, tidy, twoLines } from "./board.js";
+import { lit } from "./live.js";
 import { BOX_HEAD, CELL, PART, bounds, placeOf, route } from "./plan.js";
 
 const ART = "mods/astrolabe-studio/icons";
@@ -64,12 +65,12 @@ function tip(steps, view) {
   return PathBuilder.fill().add_polygon([p(-4, 0), p(10, 9), p(10, -9)], true).build();
 }
 
-function wire(t, w, { view, sel }, boxes, crowded) {
+function wire(t, w, { view, sel, live, nodes, hue }, boxes, crowded) {
   const { link } = w, picked = sel === link.id, verb = typeof link.verb === "string" && Object.hasOwn(WIRE, link.verb) ? link.verb : "hands-to";
   const own = tidy(link.label, 40);
   // A solid wire hands to; the others say theirs once picked. A wire's own words always show.
   const words = picked ? [VERBS.find((v) => v[0] === verb)[1], own].filter(Boolean).join(", ") : own;
-  const color = picked ? t.foreground : t.input ?? t.border, [l, top, r, b] = bounds(w.steps);
+  const color = picked ? t.foreground : live ? (lit(w.link, nodes, live) ? hue : t.border) : t.input ?? t.border, [l, top, r, b] = bounds(w.steps);
   const pen = (r - l + b - top) * view.s > (crowded ? LONG / 3 : LONG) ? { width: WIRE[verb].width } : WIRE[verb];
   return [
     paint(stroke(w.steps, view, pen), color),
@@ -98,10 +99,18 @@ export function standing(t, state, hue) {
   return { state: "idle", color: t.muted ?? t.dim };
 }
 
-function part(t, n, p, { board, view, sel, hovered, extra, hue }, boxes) {
-  const s = view.s, kind = partOf(n.kind, extra), on = standing(t, n.state, hue), under = ground(t, boxes, p.x, p.y), mark = badge(t, on, s, under);
+// How a part stands while the board is live: by who is on it, else done or not yet.
+//   here: live.js crewOf's list for the part. hueOf(space) → a project's color.
+export function standingLive(t, node, here, hue, hueOf) {
+  const [first] = here ?? [];
+  if (first) return { state: first.state, color: first.state === "waiting" ? needs(t) : hueOf(first.space) };
+  return node.state === "done" ? { state: "done", color: hue } : { state: "idle", color: t.input ?? t.border };
+}
+
+function part(t, n, p, { board, view, sel, hovered, extra, hue, live, hueOf }, boxes) {
+  const here = live?.get(n.id) ?? [], s = view.s, kind = partOf(n.kind, extra), on = live ? standingLive(t, n, here, hue, hueOf) : standing(t, n.state, hue), under = ground(t, boxes, p.x, p.y), mark = badge(t, on, s, under);
   const ring = sel === n.id ? t.foreground : hovered === n.id ? t.input ?? t.border : null;
-  const custom = !STATES.some((v) => v[0] === n.state);
+  const custom = !live && !STATES.some((v) => v[0] === n.state);
   const mid = (size) => (CELL.w / 2 - size / 2) * s;
   return at(div(), (p.x - CELL.w / 2) * s + view.x, (p.y - PART.ring) * s + view.y).id(`studio-part-${n.id}`).w(CELL.w * s).h((PART.ring + 88) * s)
     // Covers the wires behind it, up to the ring.
@@ -112,6 +121,7 @@ function part(t, n, p, { board, view, sel, hovered, extra, hue }, boxes) {
     .children(mark ? [mark] : [])
     .child(at(v_flex(), 0, 82 * s).w_full().items_center().text_size(TEXT.body * s).line_height(`${17 * s}px`).font_medium().text_color(t.foreground)
       .children(twoLines(n.label).map((line) => div().whitespace_nowrap().child(line)))
+      .when(here.length > 0, (el) => el.child(div().max_w_full().truncate().font_normal().text_color(hueOf(here[0]?.space)).child(here.length > 1 ? `${here[0].name} +${here.length - 1}` : here[0].name)))
       .when(custom, (el) => el.child(div().max_w_full().truncate().font_normal().text_color(t.dim).child(stateLabel(board, n.state)))));
 }
 
@@ -143,14 +153,14 @@ function ghosts(t, held, boxes) {
   });
 }
 
-function box(t, n, p, { view, sel, hovered, extra, hue }) {
-  const s = view.s, kind = partOf(n.kind, extra), on = standing(t, n.state, hue);
+function box(t, n, p, { view, sel, hovered, extra, hue, live, hueOf }) {
+  const here = live?.get(n.id) ?? [], s = view.s, kind = partOf(n.kind, extra), on = live ? { ...standingLive(t, n, here, hue, hueOf), ...(here.length ? {} : { state: "idle", color: t.muted ?? t.dim }) } : standing(t, n.state, hue);
   return at(div(), p.x * s + view.x, p.y * s + view.y).id(`studio-box-${n.id}`).w(p.w * s).h(p.h * s).rounded(RADIUS.card * 2 * s).bg(`${t.raised.slice(0, 7)}${Math.round(BOX_FILL * 255).toString(16)}`)
     .border(sel === n.id ? 2 : 1).border_color(sel === n.id ? t.foreground : hovered === n.id ? t.input ?? t.border : t.border)
     .child(h_flex().h(BOX_HEAD * s).px(16 * s).gap(8 * s).items_center().text_size(TEXT.body * s).font_semibold()
       .child(svg(kind.icon).size(26 * s).flex_none().text_color(on.color))
       .child(div().min_w(0).truncate().child(tidy(n.label, 120)))
-      .when(on.state !== "idle", (el) => el.child(on.state === "waiting" ? star(on.color, 14 * s) : div().flex_none().font_normal().text_color(on.color).child(STATES.find((v) => v[0] === on.state)[1]))));
+      .when(on.state !== "idle", (el) => el.child(on.state === "waiting" ? star(on.color, 14 * s) : div().flex_none().font_normal().text_color(on.color).child(here[0]?.name ?? STATES.find((v) => v[0] === on.state)[1]))));
 }
 
 // A handle to pull: a wire from a part's right side, a box's corner.
@@ -160,7 +170,9 @@ const knob = (t, x, y, s) => at(div(), x - 7 * s, y - 7 * s).size(14 * s).rounde
 //   board, view: what and from where (plan.js). drawn: plan.js wires. shift: nodes a drag holds.
 //   sel, hovered: ids, or null. handles: the ids whose handles show. pull: { from: [x, y], to: [x, y] }
 //   in screen px, a wire on its way. extra: the plugin's parts. hue: the project's color.
+//   live: null while drawing, else live.js crewOf: the marks then say where the agents are.
 export function boardLook(t, held) {
+  held = { ...held, nodes: new Map(held.board.nodes.map((n) => [n.id, n])) };
   const { board, view, drawn, shift, width, height, handles, pull } = held;
   const placed = board.nodes.flatMap((n) => { const p = placeOf(n, shift); return p ? [{ n, p }] : []; });
   const shows = ({ p }) => { const pad = p.box ? 0 : 90, x = p.x * view.s + view.x, y = p.y * view.s + view.y; return x + (p.box ? p.w * view.s : pad) > 0 && y + (p.box ? p.h * view.s : 2 * pad) > 0 && x - pad < width && y - pad < height; };
@@ -239,6 +251,26 @@ export function partCard(t, { board, node, isBox, width, extra, input, act }) {
       .child(button(t, "studio-delete", "Delete", act.remove, { quiet: true })));
 }
 
+// A part while the board is live: who is on it and what they need, or who could come.
+//   here: crewOf's list. ways: where the work can go from here. others: agents to bring.
+export function liveCard(t, { node, here, ways, others, starting, width, extra, hueOf, act }) {
+  const [first] = here, waits = first?.state === "waiting", kind = partOf(node.kind, extra), gold = look(t);
+  const says = first ? (waits ? first.why : first.state === "running" ? "Working." : "Stopped, ready for a message.") : "Nobody here yet.";
+  const row = (kids) => div().flex().flex_row().flex_wrap().gap(4).children(kids);
+  const answer = button(t, "studio-open", waits ? "Answer it" : "Open its terminal", () => act.open(first), { solid: waits });
+  return cardFrame(t, width).id("studio-card").when(waits, (el) => el.border_color(needs(t)))
+    .child(h_flex().gap(8).items_center().text_size(TEXT.body).font_semibold().child(svg(kind.icon).size(28).flex_none().text_color(waits ? needs(t) : first ? hueOf(first.space) : t.foreground)).child(div().min_w(0).truncate().child(tidy(node.label, 120) || kind.label)))
+    .child(v_flex().gap(2).text_size(TEXT.meta)
+      .when(Boolean(first), (el) => el.child(div().truncate().font_medium().text_color(hueOf(first?.space)).child(first?.name ?? "")))
+      .child(div().line_height("18px").text_color(t.dim).child(says))
+      .when(here.length > 1, (el) => el.child(div().truncate().text_color(t.dim).child(`Also here: ${here.slice(1, 4).map((c) => c.name).join(", ")}`))))
+    .when(Boolean(first), (el) => el.child(row([waits && gold ? answer.bg(gold.fill).text_color(gold.ink) : answer,
+      ...(first.state === "here" ? ways.map((w) => button(t, `studio-way-${w.id}`, `${w.back ? "Back" : "On"} to ${tidy(w.label, 24)}`, (cx) => act.go(first, w, cx))) : []),
+      button(t, "studio-leave", "Take off", (cx) => act.leave(first, cx), { quiet: true })])))
+    .when(!first, (el) => el.child(row([starting ? button(t, "studio-start", "Starting…", () => {}).opacity(STATE.disabled) : button(t, "studio-start", "Start Claude here", act.start)])))
+    .when(!first && others.length > 0, (el) => el.child(v_flex().gap(4).child(div().text_size(TEXT.meta).text_color(t.dim).child("Or bring one over")).child(row(others.map((o) => button(t, `studio-bring-${o.terminal.replace(/[^A-Za-z0-9_-]/g, "-")}`, tidy(o.name, 28), (cx) => act.bring(o, cx)))))));
+}
+
 // What the agent suggests, to keep or not. `more`: how many wait after it.
 export function hintCard(t, { hint, more, color, width, extra, act }) {
   return cardFrame(t, width).id("studio-card").border_color(color)
@@ -259,14 +291,19 @@ export function wireCard(t, { link, width, act }) {
 
 // The head: which board, and what acts on all of it.
 //   send: null without an agent, else { label, busy, onClick }.
-export function head(t, { title, open, undo, fit, send, onBoards, onUndo, onFit }) {
+export function head(t, { title, open, undo, fit, send, live, narrow, onBoards, onUndo, onFit, onLive }) {
   const quiet = (id, label, onClick, on = true) => div().id(id).flex_none().h(28).px(8).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta).font_semibold().text_color(t.dim)
     .when(on, (el) => el.cursor_pointer().hover(liftText(t)).active(sink).on_click((_e, cx) => onClick(cx))).when(!on, (el) => el.opacity(STATE.disabled)).child(label);
   return h_flex().id("studio-head").flex_none().h(44).px(8).gap(4).items_center().border_b(1).border_color(t.border)
     .child(h_flex().id("studio-title").min_w(0).h(28).px(8).gap(4).items_center().rounded(RADIUS.control).cursor_pointer().tooltip("Boards").when(open, (el) => el.bg(t.raised)).hover(lift(t)).active(sink).on_click((_e, cx) => onBoards(cx))
       .child(div().min_w(0).truncate().text_size(TEXT.body).font_semibold().child(title)).child(svg("mods/workspace-chrome/chevron-down.svg").size(12).flex_none().text_color(t.dim)))
+    .when(fit !== null, (el) => el.child(h_flex().id("studio-mode").flex_none().h(28).p(2).gap(2).rounded(RADIUS.control).bg(t.chrome)
+      .children([["draw", "Draw", false], ["live", "Live", true]].map(([id, label, on]) => div().id(`studio-mode-${id}`).h(24).px(8).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta).font_semibold().cursor_pointer()
+        .when(on === live, (seg) => seg.bg(t.raised).text_color(t.foreground)).when(on !== live, (seg) => seg.text_color(t.dim).hover(liftText(t)).active(sink))
+        .on_click((_e, cx) => onLive(on, cx)).child(label)))))
     .child(div().flex_1())
-    .when(fit !== null, (el) => el.child(quiet("studio-undo", "Undo", onUndo, undo)).child(quiet("studio-fit", "Fit", onFit, fit)))
+    .when(fit !== null && !(narrow && !undo), (el) => el.child(quiet("studio-undo", "Undo", onUndo, undo)))
+    .when(fit !== null && !(narrow && !fit), (el) => el.child(quiet("studio-fit", "Fit", onFit, fit)))
     .when(Boolean(send), (el) => el.child(send.busy ? button(t, "studio-send", send.label, () => {}, { solid: true }).opacity(STATE.disabled) : button(t, "studio-send", send.label, send.onClick, { solid: true })));
 }
 

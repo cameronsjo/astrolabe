@@ -104,7 +104,8 @@ export function sendText(path, file) {
     "Then tell me in a few plain sentences how the work goes, so I can check it matches what I drew.",
     `If something is missing, don't edit the board. Write your suggestions to ${beside} and I'll keep or drop each one on the board:`,
     '{"suggestions": [{"id": "s1", "title": "Add your sign-off?", "why": "Nothing stops the work before it merges.", "part": {"kind": "gate", "label": "Your sign-off"}, "between": ["<node id>", "<node id>"]}]}',
-    "Each id is letters, digits, - or _.",
+    `If you work on one of its parts, show me which: hc label "$HC_TERMINAL_ID" studio=${file}/<node id>`,
+    "Each suggestion's id is letters, digits, - or _.",
     `A suggestion can be a wire instead of a part: "wire": {"from", "to", "verb"}. Part kinds: ${PARTS.map((p) => p.id).join(", ")}.`,
   ].join("\n");
 }
