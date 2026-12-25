@@ -43,8 +43,12 @@ export default class BrowserPage extends View {
     // The props name the browser only: the page's url isn't in them (it
     // follows every navigation). A page not open yet shows its pane's saved
     // address, which panes() gives as scheme and host.
-    const { browser, float } = props() ?? {};
-    const saved = panes().find((p) => p.browser === browser)?.url;
+    // A pane may hold several pages (cameronsjo/astrolabe: browser.page_new): the
+    // props' id is the pane's lasting handle, and panes() says which page shows.
+    const { browser: handle, float } = props() ?? {};
+    const pane = panes().find((p) => p.handle === handle);
+    const browser = pane?.browser ?? handle;
+    const saved = pane?.url;
     const { title, note } = placeholder(browsers().find((b) => b.browser === browser), saved, Boolean(float));
     // A float never holds the page (its report would move it). It is sized
     // to its content, where size_full() collapses to nothing

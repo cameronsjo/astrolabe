@@ -8,6 +8,9 @@ use super::*;
 use crate::browser::block::{self, BrowserNode};
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 
+/// FORK(browser-tabs): the pages a browser pane holds.
+mod pages;
+
 /// The height of an agent browser's header (`AppWindow::agent_bar`).
 const AGENT_HEADER: f32 = 26.0;
 
@@ -66,6 +69,8 @@ pub(super) struct ForkBrowser {
     /// Whether a debounced `session-state.json` flush timer is already queued.
     #[cfg(all(target_os = "macos", feature = "browser-pane"))]
     session_flush_scheduled: bool,
+    /// FORK(browser-tabs): pages closed this run, last closed last.
+    closed_pages: Vec<pages::ClosedPage>,
 }
 
 impl ForkBrowser {
@@ -88,6 +93,7 @@ impl ForkBrowser {
             find_input: None,
             #[cfg(all(target_os = "macos", feature = "browser-pane"))]
             session_flush_scheduled: false,
+            closed_pages: Vec::new(),
         }
     }
 }
@@ -270,6 +276,8 @@ fn is_web_link(url: &str) -> bool {
 }
 
 /// Whether a command changes the tab document (`dispatch`'s structural list).
+/// Not the `browser.page_*` ones: they check the document of the pane they are
+/// about, where this list falls back to the shown space's.
 pub(super) fn structural(name: &str) -> bool {
     matches!(name, "browser.open" | "browser.close")
 }
@@ -569,9 +577,12 @@ impl AppWindow {
         // The inline person-profile find bar keeps keyboard focus while focused
         // so typing reaches the find field instead of the WKWebView below it.
         if let Some(b) = self.fork.find_state.active_browser.as_deref()
-            && self.fork.browsers.info(b, false).is_none()
+            // FORK(browser-tabs): a page behind another one has no bar to type in.
+            && self.fork.browsers.info(b, false).is_none_or(|i| i["shown"] == false)
         {
-            self.fork.find_state.dismiss();
+            let (left, _) = self.fork.find_state.dismiss();
+            // Its marks go with the bar; a page that is gone refuses, which is fine.
+            let _ = self.fork.browsers.command("browser.find", &left.unwrap_or_default(), &json!({ "clear": true }));
         }
         let find_focused = self.fork.find_state.active_browser.is_some()
             && self
@@ -610,11 +621,6 @@ impl AppWindow {
     /// into, else the focused pane's page (`pane_page`), as for the keyboard.
     fn focused_browser(&self) -> Option<String> {
         self.fork.layout_page.clone().or_else(|| self.pane_page())
-    }
-
-    /// The pane showing a browser.
-    fn browser_pane(&self, browser: &str) -> Option<String> {
-        self.model.tabs().flat_map(|t| t.root.walk()).find(|n| n.browser() == Some(browser)).map(|n| n.id.clone())
     }
 
     /// A page changed, took the keyboard or asked to close.
@@ -679,8 +685,9 @@ impl AppWindow {
             }
             return;
         }
-        if u.close && let Some(pane) = &pane {
-            let r = self.run_as("pane.close", json!({ "pane": pane }), false, window, cx);
+        if u.close && pane.is_some() {
+            // Takes the pane too when it is the pane's only page.
+            let r = self.run_as("browser.page_close", json!({ "browser": u.browser }), false, window, cx);
             if let Some(e) = r.get("error") {
                 tracing::warn!("browser {}: the page asked to close: {e}", crate::browser::log_safe(&u.browser));
             }
@@ -1173,7 +1180,7 @@ impl AppWindow {
         if let Some(n) = self.model.tab_of(&pane).map(|t| t.id.clone()).and_then(|t| self.model.tab_mut(&t)).and_then(|t| t.root.find_mut(&pane))
             && let Kind::Block { content } = &mut n.kind
         {
-            block::set_url(content, url);
+            crate::browser::pages::set_url(content, browser, url);
         }
     }
 
@@ -1252,7 +1259,7 @@ impl AppWindow {
         let Some(new) = self.fork.browsers.prepare_switch(browser, profile, &self.model, &self.chrome)? else {
             return Ok(json!({ "browser": browser, "switched": false }));
         };
-        let old = self.browser_content(browser).and_then(|c| crate::browser::profiles::swap_block(c, &new)).ok_or("the browser's pane went away")?;
+        let old = self.browser_content(browser).and_then(|c| crate::browser::profiles::swap_block(c, browser, &new)).ok_or("the browser's pane went away")?;
         let number = self.fork.browsers.switched(old, &new.browser);
         let name = crate::browser::profiles::name_of(&crate::browser::prefs::get().profiles, new.profile.as_deref()).to_owned();
         let undo = json!({ "name": "browser.undo_profile", "args": { "browser": new.browser } });
@@ -1321,13 +1328,22 @@ impl AppWindow {
         if self.chrome.walk().iter().any(shows) {
             return Err("the window's layout shows a page of this profile: take it out of the layout first".to_owned());
         }
-        let panes: Vec<String> = self.model.tabs().flat_map(|t| t.root.walk()).filter(shows).map(|n| n.id.clone()).collect();
+        let holding: Vec<String> = self.model.tabs().flat_map(|t| t.root.walk()).filter(shows).map(|n| n.id.clone()).collect();
+        // A pane with pages of other profiles too loses only this one's.
+        let (mut stay, mut panes) = (Vec::new(), Vec::new());
+        for pane in holding {
+            self.require_document(self.model.space_of(&pane).and_then(|s| s.machine.clone()).as_deref())?;
+            match self.pages_outside(&pane, id) {
+                Some(pages) => stay.push((pane, pages)),
+                None => panes.push(pane),
+            }
+        }
         for pane in &panes {
-            self.require_document(self.model.space_of(pane).and_then(|s| s.machine.clone()).as_deref())?;
             if self.model.tab_of(pane).and_then(|t| t.root.find(pane)).is_some_and(|n| !n.closable()) {
                 return Err("a page of this profile is in a pane that can't close".to_owned());
             }
         }
+        self.leave_profile(id, &stay);
         for pane in panes {
             // A tab's last pane takes the tab along, and a space's last tab the space:
             // the person said yes to that in Settings, so it isn't asked again.
@@ -1349,7 +1365,7 @@ impl AppWindow {
         let pane = self.browser_pane(browser).ok_or("that browser pane is closed")?;
         self.require_document(self.model.space_of(&pane).and_then(|s| s.machine.clone()).as_deref())?;
         let old = self.fork.browsers.undo_switch(browser).ok_or("too late to undo: switch back from the profile menu")?;
-        self.browser_content(browser).and_then(|c| crate::browser::profiles::swap_block(c, &old)).ok_or("the browser's pane went away")?;
+        self.browser_content(browser).and_then(|c| crate::browser::profiles::swap_block(c, browser, &old)).ok_or("the browser's pane went away")?;
         Ok(json!({ "browser": old.browser }))
     }
 
@@ -1425,6 +1441,9 @@ impl AppWindow {
             "browser.close" => {
                 let b = Self::arg(a, "browser").unwrap_or_default();
                 if let Some(pane) = self.browser_pane(b) {
+                    if self.holds_several(&pane) {
+                        return self.page_dispatch("browser.page_close", &json!({ "browser": b }), person, reply, window, cx);
+                    }
                     self.dispatch("pane.close", &json!({ "pane": pane }), person, reply, window, cx);
                     return true;
                 }
@@ -1434,6 +1453,7 @@ impl AppWindow {
                 };
                 self.answer(r);
             }
+            n if pages::is_page_command(n) => return self.page_dispatch(n, a, person, reply, window, cx),
             // FORK(browser-links): a program's link takes the way a click on it takes.
             "browser.open_link" => {
                 let r = self.open_program_link(Self::arg(a, "url").unwrap_or_default(), window, cx);
@@ -1677,9 +1697,10 @@ impl AppWindow {
         let url = &crate::browser::public_url(url);
         let info = self.fork.browsers.info(browser, focused);
         let field = |k: &str| info.as_ref().and_then(|i| i.get(k)).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned);
-        let title = field("title").or_else(|| field("url")).unwrap_or_else(|| url.clone());
+        let title = field("title").or_else(|| if info.is_none() { self.fork.browsers.saved_title(browser) } else { None }).or_else(|| field("url")).unwrap_or_else(|| url.clone());
         Some(json!({ "pane": p.id, "terminal": null, "browser": browser, "url": field("url").unwrap_or_else(|| url.clone()),
             "chrome": if chromeless { "none" } else { "full" },
+            "handle": p.content().and_then(crate::browser::pages::handle), "pages": self.pages_json(p), "closed_pages": self.closed_pages_json(&p.id),
             "tab": tab, "title": title, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }))
     }
 
@@ -2119,7 +2140,13 @@ mod window_tests {
             view.update(cx, |this, cx| {
                 this.documents.entry(String::new()).or_default().available = true;
                 this.model.add_space("s1", "", "/", crate::model::Tab::with_pane("tb1", "", page("p1", "b1", Some(WORK))));
-                this.model.add_space("s2", "", "/", crate::model::Tab::with_pane("tb2", "", page("p2", "b2", None)));
+                // Pages of this profile behind another one's go too, the pane stays.
+                let mut mixed = page("p2", "b2", None);
+                if let crate::layout::Kind::Block { content: crate::layout::Content::Mod { props, .. } } = &mut mixed.kind {
+                    props["before"] = json!([{ "browser": "b5", "url": "https://example.test", "profile": WORK }]);
+                    props["after"] = json!([{ "browser": "b6", "url": "https://example.test" }, { "browser": "b7", "url": "https://example.test", "profile": WORK }]);
+                }
+                this.model.add_space("s2", "", "/", crate::model::Tab::with_pane("tb2", "", mixed));
                 this.model.split_with("p2", crate::layout::Axis::Row, page("p3", "b3", Some(WORK)));
                 let mut fixed = page("p4", "b4", Some(WORK));
                 fixed.closable = Some(false);
@@ -2131,6 +2158,7 @@ mod window_tests {
                 this.model.tab_mut("tb2").unwrap().root.find_mut("p4").unwrap().closable = None;
                 this.delete_browser_profile(WORK, window, cx).unwrap();
                 assert_eq!(left(this).into_iter().collect::<Vec<_>>(), ["b2"]);
+                assert_eq!(["b5", "b6", "b7"].map(|b| this.browser_pane(b).is_some()), [false, true, false]);
                 assert!(this.model.space("s1").is_none(), "its space went with it, unasked");
             })
         });

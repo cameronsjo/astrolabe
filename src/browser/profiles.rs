@@ -12,6 +12,7 @@
 
 #![cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
 
+use super::pages::{PageRef, Pages};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -61,8 +62,11 @@ pub fn names_a_profile(args: &Value) -> bool {
         Value::Array(items) => items.iter().any(names_a_profile),
         Value::Object(map) => {
             let block = map.get("mod").and_then(Value::as_str) == Some(super::block::BROWSER_MOD);
-            let profile = map.get("props").and_then(|p| p.get("profile")).and_then(Value::as_str);
-            block && block_store(profile).is_some() || map.values().any(names_a_profile)
+            let named = |page: &Value| block_store(page.get("profile").and_then(Value::as_str)).is_some();
+            // FORK(browser-tabs): the pages behind the one on screen too.
+            let props = map.get("props").filter(|_| block);
+            let behind = |p: &Value| ["before", "after"].iter().any(|k| p.get(k).and_then(Value::as_array).is_some_and(|l| l.iter().any(named)));
+            props.is_some_and(|p| named(p) || behind(p)) || map.values().any(names_a_profile)
         }
         _ => false,
     }
@@ -118,18 +122,12 @@ pub fn name_of<'a>(profiles: &'a [Profile], id: Option<&str>) -> &'a str {
     }
 }
 
-/// Sets what a browser block shows: its browser, url and profile, leaving
-/// every other field. Returns the old three, for Undo. None: no browser block.
-pub fn swap_block(content: &mut crate::layout::Content, page: &Shown) -> Option<Shown> {
-    let old = Shown::of(super::block::block_ref(content)?);
-    let crate::layout::Content::Mod { props, .. } = content else { return None };
-    let props = props.as_object_mut()?;
-    props.insert("browser".into(), page.browser.clone().into());
-    props.insert("url".into(), page.url.clone().into());
-    match &page.profile {
-        Some(id) => props.insert("profile".into(), id.clone().into()),
-        None => props.remove("profile"),
-    };
+/// Puts `page` where `browser` is among a browser block's pages, leaving every
+/// other field. Returns the page it replaced, for Undo. None: the block doesn't hold it.
+pub fn swap_block(content: &mut crate::layout::Content, browser: &str, page: &PageRef) -> Option<PageRef> {
+    let mut pages = Pages::read(content)?;
+    let old = pages.replace(browser, page.clone())?;
+    pages.write(content);
     Some(old)
 }
 
@@ -232,20 +230,6 @@ fn save(id: &str, change: impl Fn(&mut Value) -> bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The page a browser block shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Shown {
-    pub browser: String,
-    pub url: String,
-    pub profile: Option<String>,
-}
-
-impl Shown {
-    fn of(b: super::block::BrowserRef) -> Self {
-        Shown { browser: b.browser.to_owned(), url: b.url.to_owned(), profile: b.profile.map(str::to_owned) }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,6 +264,12 @@ mod tests {
         let split = |profile: Value| json!({ "direction": "right", "mod": "browser-prototype", "props": { "browser": "b9", "url": "https://a.test/", "profile": profile } });
         assert!(names_a_profile(&split(json!(WORK))) && names_a_profile(&split(json!("Work"))));
         assert!(names_a_profile(&json!({ "layout": { "root": { "children": [{ "content": split(json!(WORK)) }] } } })));
+        let mut behind = split(Value::Null);
+        behind["props"]["after"] = json!([{ "browser": "b10", "url": "https://a.test/", "profile": WORK }]);
+        assert!(names_a_profile(&behind));
+        // Spelled as a list it isn't seen, so it is no page either.
+        behind["props"]["after"] = json!([["b10", "https://a.test/", WORK]]);
+        assert_eq!(Pages::read(&crate::layout::Content::Mod { name: block::BROWSER_MOD.into(), props: behind["props"].clone() }).unwrap().list().len(), 1);
         for fine in [split(json!("agent")), split(json!("person")), split(Value::Null), json!({ "mod": "my-mod", "props": { "profile": "Work" } }), json!({})] {
             assert!(!names_a_profile(&fine), "{fine}");
         }
@@ -355,11 +345,17 @@ mod tests {
         let crate::layout::Content::Mod { props, .. } = &mut content else { unreachable!() };
         props["before"] = json!([{ "browser": "b9", "url": "https://a.test/" }]);
         let before = content.clone();
-        let old = swap_block(&mut content, &Shown { browser: "b2".into(), url: "https://shop.test/orders?x=1".into(), profile: Some(WORK.into()) }).unwrap();
+        let old = swap_block(&mut content, "b1", &PageRef { browser: "b2".into(), url: "https://shop.test/orders?x=1".into(), profile: Some(WORK.into()) }).unwrap();
         let now = block::block(&content).unwrap();
         assert_eq!((now.browser.as_str(), now.profile.as_deref()), ("b2", Some(WORK)));
-        let undone = swap_block(&mut content, &old).unwrap();
+        let undone = swap_block(&mut content, "b2", &old).unwrap();
         assert_eq!(undone.browser, "b2");
         assert_eq!(content, before);
+        // A page behind the one on screen switches where it is.
+        let other = PageRef { browser: "b3".into(), url: "https://a.test/".into(), profile: Some(WORK.into()) };
+        assert_eq!(swap_block(&mut content, "b9", &other).unwrap().browser, "b9");
+        assert_eq!(block::block(&content).unwrap().browser, "b1");
+        assert_eq!(Pages::read(&content).unwrap().list()[0], other);
+        assert!(swap_block(&mut content, "b9", &other).is_none());
     }
 }

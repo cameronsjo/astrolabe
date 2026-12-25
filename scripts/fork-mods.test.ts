@@ -2797,6 +2797,9 @@ test("astrolabe-tabs: closing takes one pane of that kind, never a tab's last pa
   // A person's browser closes; an agent-profile one (the relay session page) is left alone, so Web opens instead.
   const web = [tp("p1", "t1", { terminal: "1" }), tp("p4", "t1", { browser: "b1" })];
   expect(toggleAction("web", web, [person("b1")], null, "t1")).toEqual({ command: "browser.close", args: { browser: "b1" } });
+  // One with several pages closes whole.
+  const several = [web[0], { ...web[1], pages: [{ browser: "b1" }, { browser: "b2" }] }];
+  expect(toggleAction("web", several, [person("b1"), person("b2")], null, "t1")).toEqual({ command: "pane.close", args: { pane: "p4" } });
   expect(toggleAction("web", web, [{ browser: "b1", profile: "agent", chrome: "full" }], null, "t1")?.command).toBe("browser.open");
   expect(toggleAction("web", web, [{ browser: "b1", profile: "person", chrome: "none" }], null, "t1")?.command).toBe("browser.open");
 });

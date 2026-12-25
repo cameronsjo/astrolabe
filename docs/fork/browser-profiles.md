@@ -13,7 +13,7 @@ with, so `browser.switch_profile` puts a new page in the block and holds the
 old one for 8 seconds (`Registry::hold`) for `browser.undo_profile`. Named
 profiles are the person's: `profile` in the listing says `person`, an agent
 can't attach to or read one, and the control socket can't open or pick one,
-as `browser.open` or as a block. Commands such as `browser.reload` work on
+as `browser.open`, as a block, or as a page beside or after one (`browser.page_new`, `browser.page_reopen`). Commands such as `browser.reload` work on
 them from the socket as on Personal's pages. A `profile` that can't be read
 opens a store that forgets. While the old page is held it plays nothing and
 opens no dialog, download or popup; a download or camera use it had started
