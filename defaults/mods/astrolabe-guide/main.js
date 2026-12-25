@@ -12,9 +12,12 @@ const RECAP = { id: "guide-recap", label: "Recap", doing: "Recapping", done: "Re
 const READ = { id: "guide-read", doing: "Reading the tracker", limit: 60_000, failed: "The tracker didn't answer.", run: async () => {} };
 const RAW = "gh: could not connect to api.github.com\nexit code 1";
 
-// A part held in one state. `ago`: how long its run has been going.
+// A part held in one state. `ago`: how long its run has been going. The part is kept between draws,
+// so its Details opens.
+const held = new Map();
 function posed(make, spec, id, state, ago = 0, more = {}) {
-  return Object.assign(make({ ...spec, id: `guide-${id}` }), { state, now: { at: Date.now() - ago, args: [], commands: new Set(), remote: 0 } }, more);
+  if (!held.has(id)) held.set(id, make({ ...spec, id: `guide-${id}` }));
+  return Object.assign(held.get(id), { state, now: { at: Date.now() - ago, args: [], commands: new Set(), remote: 0 } }, more);
 }
 
 const SECTIONS = [

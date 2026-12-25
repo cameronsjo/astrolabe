@@ -11,8 +11,9 @@
 // `run(go, ...args)` runs its commands through `go`:
 //   go.exec(cmd, args, opts)        exec, ended by Stop, by the limit and by the pane closing.
 //   go.must(cmd, args, opts, says)  the same, and a failed command fails the action with `says`.
-//   go.commit()                     from here on it saves: Stop goes away, and closing the pane no
-//                                   longer ends its commands.
+//   go.commit()                     from here on it saves: Stop and the limit go away, and closing the
+//                                   pane lets the command in hand finish. Nothing after that command
+//                                   runs then, so make a save one step.
 //   go.check()                      call it after other slow work: a stopped run goes no further.
 //   go.cx                           the run's context, for `sleep` and `notify`.
 // Throw `failure(says, details)` for an error with a plain sentence. `on` (another machine) works, but
@@ -29,6 +30,7 @@ import { TEXT, RADIUS, PRESS, STATE, lift, liftText, sink, dim, dimMore } from "
 export const CLOCK = Object.freeze({ spin: 300, time: 5_000, done: 2_000, ending: 3_000 });
 
 const SPINNER = "mods/workspace-chrome/spinner.svg";
+const EXEC_MAX = 600_000; // the longest the app lets a command run (EXEC_MAX in src/mods.rs)
 const DETAILS_MAX = 4_000; // characters of raw output kept for Details
 const ENDED = Symbol("ended"); // thrown inside a run that was stopped, so nothing after it happens
 
@@ -58,7 +60,7 @@ const WORDS = ["id", "label", "doing", "stopped"];
 //   brings none of its own.
 export function action(spec) {
   const missing = WORDS.filter((w) => typeof spec[w] !== "string" || !spec[w]);
-  if (!(spec.limit > 0)) missing.push("limit");
+  if (!(spec.limit > 0 && spec.limit <= EXEC_MAX)) missing.push("limit (at most 10 minutes)");
   if (typeof spec.run !== "function") missing.push("run");
   if (missing.length) throw new Error(`action ${spec.id ?? "?"} needs ${missing.join(", ")} (docs/fork/interactions.md)`);
   return new Action(spec);
@@ -103,7 +105,8 @@ class Action {
   // Starts it, unless it is already going. `args` go to run(), now and on Try again.
   start(cx, ...args) {
     if (this.busy()) return false;
-    const now = { at: Date.now(), args, commands: new Set(), remote: 0, saving: false, over: null };
+    const again = this.state === "failed" || this.state === "stopped";
+    const now = { at: Date.now(), args, again, commands: new Set(), remote: 0, saving: false, over: null };
     this.now = now;
     this.state = "working";
     this.error = null;
@@ -124,8 +127,10 @@ class Action {
         if (now.over) this.settle(cx, now);
         else if (this.now === now) this.finish(cx, now, value);
       } catch (e) {
+        // A command cut off at the app's own limit fails at the same moment as this one's.
+        if (!now.over && Date.now() - now.at >= this.spec.limit) this.end(cx, now, "late");
         if (now.over) this.settle(cx, now);
-        else if (this.now === now) this.fail(cx, e);
+        else if (this.now === now) this.fail(cx, now, e);
       }
     });
     return true;
@@ -137,7 +142,7 @@ class Action {
       check();
       const left = Math.max(1000, this.spec.limit - (Date.now() - now.at));
       // A little past the limit, so it is the limit that ends the command and says so.
-      const timeout = opts.timeout ?? (now.saving ? undefined : left + 5_000);
+      const timeout = opts.timeout ?? Math.min(EXEC_MAX, now.saving ? EXEC_MAX : left + 5_000);
       // A save finishes even if the pane closes, and nothing here can end a command on another machine.
       if (on || now.saving) {
         now.remote += 1;
@@ -147,6 +152,7 @@ class Action {
           out = await exec(command, args, { ...opts, on, timeout });
         } finally {
           now.remote -= 1;
+          cx.notify();
         }
         check();
         return out;
@@ -216,7 +222,10 @@ class Action {
     cx.notify();
   }
 
-  fail(cx, e) {
+  fail(cx, now, e) {
+    // Whatever else it had started ends too, or it could overlap with Try again.
+    now.over = "failed";
+    for (const work of now.commands) work.cancel();
     const says = e?.says ?? this.spec.failed ?? `${this.spec.label} didn't work.`;
     const details = e === ENDED ? "" : e?.says ? e.details : String(e?.message ?? e);
     this.state = "failed";
@@ -264,21 +273,34 @@ class Action {
   }
 
   // What it says when it was stopped or failed, with Try again; null when there is nothing to say.
-  line(t) {
+  // `why`: as for button(), the reason it can't run again now.
+  line(t, { why = null } = {}) {
     const { id, stopped } = this.spec;
     if (this.state === "stopped") return div().id(`${id}-stopped`).child(note(t, `Stopped. ${stopped}`));
     if (this.state !== "failed") return null;
-    const { says, details } = this.error;
     return div().id(`${id}-failed`).flex().flex_col().gap(8).min_w(0)
       .child(div().flex().items_center().gap(8).min_w(0).text_size(TEXT.meta).text_color(t.foreground)
-        .child(div().size(6).flex_none().rounded(RADIUS.pill).bg(t.blocked)).child(div().flex_1().min_w(0).child(says)))
-      .child(div().flex().items_center().gap(4)
-        .child(plain(t, `${id}-again`, "Try again", (_e, cx) => this.start(cx, ...this.now.args)))
-        .when(Boolean(details), (el) => el
-          .child(plain(t, `${id}-details`, this.open ? "Hide details" : "Details", (_e, cx) => { this.open = !this.open; cx.notify(); }, true))
-          .when(this.open, (el) => el.child(plain(t, `${id}-copy`, this.copied ? "Copied" : "Copy", (_e, cx) => this.copy(cx), true)))))
-      .when(this.open && Boolean(details), (el) => el.child(div().id(`${id}-raw`).max_h(160).w_full().overflow_y_scrollbar().p(8).rounded(RADIUS.control)
-        .bg(t.raised).font_family(settings().font_family).text_size(TEXT.mono).text_color(t.dim).child(details)));
+        .child(div().size(6).flex_none().rounded(RADIUS.pill).bg(t.blocked)).child(div().flex_1().min_w(0).child(this.error.says)))
+      .child(div().flex().items_center().gap(4).children(this.ways(t, why)))
+      .when(this.raw(t) !== null, (el) => el.child(this.raw(t)));
+  }
+
+  // The ways on from a failure or a stop: Try again, then Details and Copy when there is raw output.
+  ways(t, why = null) {
+    const { id } = this.spec;
+    const again = why
+      ? [pill(`${id}-again`).bg(t.raised).text_color(t.foreground).opacity(STATE.disabled).child("Try again"), note(t, why)]
+      : [plain(t, `${id}-again`, "Try again", (_e, cx) => this.start(cx, ...this.now.args))];
+    if (!this.error?.details) return again;
+    return [...again,
+      plain(t, `${id}-details`, this.open ? "Hide details" : "Details", (_e, cx) => { this.open = !this.open; cx.notify(); }, true),
+      ...(this.open ? [plain(t, `${id}-copy`, this.copied ? "Copied" : "Copy", (_e, cx) => this.copy(cx), true)] : [])];
+  }
+
+  raw(t) {
+    if (!this.open || !this.error?.details) return null;
+    return div().id(`${this.spec.id}-raw`).max_h(160).w_full().overflow_y_scrollbar().p(8).rounded(RADIUS.control)
+      .bg(t.raised).font_family(settings().font_family).text_size(TEXT.mono).text_color(t.dim).child(this.error.details);
   }
 
   copy(cx) {
@@ -291,7 +313,7 @@ class Action {
   // The button with its line under it, for a place with room for both. After a failure the line's
   // Try again is the button, so there is never a pair that does the same thing.
   view(t, options) {
-    const line = this.line(t);
+    const line = this.line(t, options);
     return div().flex().flex_col().gap(8).items_start().min_w(0)
       .when(this.state !== "failed", (el) => el.child(this.button(t, options)))
       .when(line !== null, (el) => el.child(line));
@@ -310,13 +332,23 @@ class Action {
     return this.state === "failed" ? fill.child(this.line(t)) : fill;
   }
 
-  // For load(): a line over the rows when the last refresh failed or was stopped, or null. The rows stay.
+  // For load(): a line over the rows, or null. It shows when the last refresh failed or was stopped,
+  // while Try again runs, and when a refresh is slow. The rows stay.
   stale(t) {
-    if (this.at === null || (this.state !== "failed" && this.state !== "stopped")) return null;
+    if (this.at === null) return null;
+    const { id, failed } = this.spec;
+    const row = div().id(`${id}-stale`).flex().items_center().gap(8);
+    if (this.spinning()) {
+      if (!this.now.again && !this.time() && this.state !== "stopping") return null; // a routine refresh says nothing
+      return row.child(working(t, `${id}-busy`, this.state === "stopping" ? "Stopping" : "Refreshing", this.time())).when(this.canStop(), (el) => el.child(this.stopButton(t)));
+    }
+    if (this.state !== "failed" && this.state !== "stopped" && !(this.busy() && this.now.again)) return null;
     const ago = Date.now() - this.at;
-    return div().id(`${this.spec.id}-stale`).flex().items_center().gap(8)
-      .child(note(t, `From ${ago < 60_000 ? "a moment" : ago < 3_600_000 ? `${Math.floor(ago / 60_000)} min` : `${Math.floor(ago / 3_600_000)} h`} ago. Couldn't refresh.`))
-      .child(plain(t, `${this.spec.id}-again`, "Try again", (_e, cx) => this.start(cx, ...this.now.args)));
+    const from = `From ${ago < 60_000 ? "a moment" : ago < 3_600_000 ? `${Math.floor(ago / 60_000)} min` : `${Math.floor(ago / 3_600_000)} h`} ago.`;
+    if (this.busy()) return row.child(note(t, from));
+    const why = this.state === "stopped" ? "Stopped refreshing." : this.error.says === failed ? "Couldn't refresh." : this.error.says;
+    return div().flex().flex_col().gap(8).child(row.child(note(t, `${from} ${why}`)).children(this.ways(t)))
+      .when(this.raw(t) !== null, (el) => el.child(this.raw(t)));
   }
 }
 

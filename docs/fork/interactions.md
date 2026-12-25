@@ -17,7 +17,7 @@ this.recap = action({
   label: "Recap",
   doing: "Recapping",
   done: "Recapped",                 // leave out when the pane shows the result
-  limit: 600_000,
+  limit: 600_000,                   // at most 10 minutes, the app's own limit
   stopped: "Nothing was saved.",
   run: async (go, session) => {
     const out = await go.must("claude", ["-p", "…"], {}, "Claude didn't answer.");
@@ -40,8 +40,8 @@ this.recap.view(t, { args: [session] })
 | When | What shows |
 |---|---|
 | 0 s | The button holds down and locks. |
-| 0.3 s | A spinner and the "-ing" word. Stop, if it could run past 5 s. |
-| 5 s | The time it has run. |
+| 0.3 s | A spinner and the "-ing" word. On a button, Stop too, if it could run past 5 s. |
+| 5 s | The time it has run. Stop, on a pane that is loading. |
 | The limit | It stops itself, says so, and offers Try again. |
 
 ## Words
@@ -57,10 +57,11 @@ this.recap.view(t, { args: [session] })
 - A quick load shows nothing extra.
 - Empty says why, and gives one next step (`quiet` in `tokens.js`).
 - When a filter hides everything, say so and offer to show all.
-- A failed refresh keeps the old rows and says how old they are.
+- A refresh shows nothing until it has run 5 s. A failed one keeps the old rows and says how old they are.
 
 ## Stop
 
 - Stop ends the command itself, not only the wait for it.
-- After `go.commit()` there is no Stop, so a save is never cut in half.
+- After `go.commit()` there is no Stop and no limit but the app's own 10 minutes for one command.
+  Closing the pane lets that command finish and runs nothing after it, so make a save one step.
 - A command on another machine can't be ended from here, so it shows no Stop.

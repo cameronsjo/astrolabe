@@ -77,6 +77,7 @@ test("actions: a pane that leaves out a required word doesn't load", () => {
   for (const word of ["id", "label", "doing", "stopped", "limit", "run"]) {
     expect(() => w.action({ ...SPEC, run() {}, [word]: undefined }), word).toThrow(word);
   }
+  expect(() => w.action({ ...SPEC, run() {}, limit: 600_001 })).toThrow("limit");
   expect(() => w.load({ id: "l", doing: "Reading", limit: 1000, run() {} })).toThrow("failed");
   expect(() => w.actions({ ...SPEC })).toThrow("run");
 });
@@ -173,6 +174,7 @@ test("actions: once it saves, or runs on another machine, there is no Stop and c
   await w.pass(1_000);
   expect([w.calls[0].stoppable, w.calls[1].stoppable]).toEqual([true, false]);
   expect(words(a.view(T))).toEqual(["Recapping"]);
+  expect(w.calls[1].opts.timeout).toBe(600_000); // not exec's own 30 s
   await w.pass(600_000); // the limit doesn't cut a save in half
   expect(a.state).toBe("saving");
   const b = w.action({ ...SPEC, run: (go: any) => go.exec("git", ["push"], { on: "studio" }) });
@@ -213,7 +215,39 @@ test("load: the first answer fills the pane, and a failed refresh keeps the old 
   w.calls[2].reject(new Error("offline"));
   await w.settle();
   expect([l.pane(T), l.value]).toEqual([null, "rows"]);
-  expect(words(l.stale(T))).toEqual(["From 2 min ago. Couldn't refresh.", "Try again"]);
+  expect(words(l.stale(T))).toEqual(["From 2 min ago. Couldn't refresh.", "Try again", "Details"]);
+  // Try again shows that it runs, and can be stopped.
+  await w.press(l.stale(T), "q-again");
+  expect(words(l.stale(T))).toEqual(["From 2 min ago."]);
+  await w.pass(300);
+  expect(words(l.stale(T))).toEqual(["Refreshing", "Stop"]);
+  await w.press(l.stale(T), "q-stop");
+  expect(words(l.stale(T))).toEqual(["From 2 min ago. Stopped refreshing.", "Try again"]);
+});
+
+test("load: a routine refresh says nothing until it is slow", async () => {
+  const w = world();
+  const l = w.load({ id: "q", doing: "Reading", limit: 60_000, failed: "No answer.", run: (go: any) => go.exec("x") });
+  l.start(w.cx);
+  w.calls[0].answer({ code: 0, stdout: "", stderr: "" });
+  await w.settle();
+  l.start(w.cx);
+  await w.pass(1_000);
+  expect(l.stale(T)).toBeNull();
+  await w.pass(4_000);
+  expect(words(l.stale(T))).toEqual(["Refreshing", "0:05", "Stop"]);
+});
+
+test("actions: a failure ends what else was running, and Try again waits for its reason", async () => {
+  const w = world();
+  const a = w.action({ ...SPEC, run: (go: any) => Promise.all([go.must("a", [], {}, "A failed."), go.exec("b")]) });
+  a.start(w.cx);
+  w.calls[0].answer({ code: 1, stdout: "", stderr: "" });
+  await w.settle();
+  expect([a.state, w.calls[1].cancelled]).toEqual(["failed", true]);
+  const off = a.view(T, { why: "Checks are still running" });
+  expect(words(off)).toEqual(["A failed.", "Try again", "Checks are still running", "Details"]);
+  expect(ids(off)).toEqual(["r-details"]);
 });
 
 test("guide: every state is drawn, from the parts themselves", async () => {
