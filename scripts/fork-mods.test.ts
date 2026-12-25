@@ -2253,10 +2253,13 @@ async function barHarness() {
     focused = 0;
     focus() { this.focused++; }
   }
-  const page = { browser: "b1", url: "https://example.test", zoom: 100, viewport: null, loading: false };
-  const BrowserBar = new Function("run", "InputState", "Input", "h_flex", "div", "svg", "browsers", "nativeView",
+  const page: any = { browser: "b1", url: "https://example.test", zoom: 100, viewport: null, loading: false };
+  const opened: any[] = [];
+  const profiles: any = { on: false, list: [] };
+  const BrowserBar = new Function("run", "InputState", "Input", "h_flex", "div", "svg", "browsers", "nativeView", "openOverlay", "shared", "badge", "profilesOf",
     `${source}; return BrowserBar;`)(
-    (name: string, args: any) => runs.push([name, args]), FakeInput, { new: el }, el, el, el, () => [page], el);
+    (name: string, args: any) => runs.push([name, args]), FakeInput, { new: el }, el, el, el, () => [page], el,
+    (o: any) => opened.push(o), () => profiles, (_t: any, name: string) => `(${name[0]})`, (s: any) => s);
   const cx = { notify() {}, stop_propagation() {}, timer: { after(_ms: number, f: () => void) { f(); } } };
   const theme = new Proxy({}, { get: () => "#000000" });
   const bar = new BrowserBar();
@@ -2264,8 +2267,39 @@ async function barHarness() {
   const fire = (name: string) => bar.input.on_[name]({}, cx);
   const navigates = () => runs.filter(([name]) => name === "browser.navigate");
   const text = (n: any): string[] => n.children.flatMap((c: any) => (typeof c === "string" ? [c] : c?.children ? text(c) : []));
-  return { bar, runs, byId, cx, page, draw, fire, navigates, text };
+  return { bar, runs, byId, cx, page, draw, fire, navigates, text, opened, profiles };
 }
+
+// FORK(browser-profiles): the button names the page's profile, and an agent's page has none.
+test("browser bar: the profile button names the page's profile and opens the menu on it", async () => {
+  const { bar, byId, cx, page, draw, text, opened, profiles } = await barHarness();
+  page.profile = "person";
+  page.profile_id = null;
+  draw();
+  expect(byId["pb-prof-p1"]).toBeUndefined(); // an engine without named profiles
+  profiles.on = true;
+  draw();
+  expect(text(byId["pb-prof-p1"])).toEqual([]); // only Personal: the icon alone
+  byId["pb-prof-p1"].handlers.on_click({}, cx);
+  expect(opened).toEqual([{ mod: "browser-profiles", kind: "popup", width: 276, props: { browser: "b1" } }]);
+  profiles.list = [{ id: "A", name: "Work" }];
+  bar.narrow = false;
+  draw();
+  expect(text(byId["pb-prof-p1"])).toEqual(["(P)", "Personal"]);
+  page.profile_id = "A";
+  draw();
+  expect(text(byId["pb-prof-p1"])).toEqual(["(W)", "Work"]);
+  bar.narrow = true;
+  draw();
+  expect(text(byId["pb-prof-p1"])).toEqual(["(W)"]);
+  page.profile_id = "gone";
+  bar.narrow = false;
+  draw();
+  expect(text(byId["pb-prof-p1"])).toEqual(["(R)", "Removed profile"]);
+  page.profile = "agent";
+  draw();
+  expect(byId["pb-prof-p1"]).toBeUndefined();
+});
 
 test("browser bar: Enter holds a token, only Search sends it, Esc and typing clear the hold", async () => {
   const h = await barHarness();
@@ -2391,9 +2425,9 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
   // FORK(astrolabe-cost): context.js (the context chip) and cost.js, its pure copy of the cost rules.
-  for (const f of ["main.js", "fork.js", "browser.js", "trouble.js", "context.js", "cost.js", "parts.js", "tokens.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "fork.js", "browser.js", "trouble.js", "context.js", "cost.js", "parts.js", "tokens.js", "badge.js"]) files[f] = code(await read(f));
 
-  const SOURCES = ["./parts.js", "./tokens.js", "gpui-kit", "gpui-base", "herdr", "herdr-native", "./fork.js", "./browser.js", "./trouble.js", "./context.js", "./cost.js"];
+  const SOURCES = ["./parts.js", "./tokens.js", "./badge.js", "gpui-kit", "gpui-base", "herdr", "herdr-native", "./fork.js", "./browser.js", "./trouble.js", "./context.js", "./cost.js"];
   const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout", "nextCommand"];
   const COMMANDS = [
     "pane.focus", "pane.split", "pane.zoom", "pane.close",
@@ -2419,7 +2453,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     // FORK(astrolabe-cost): only context.js reads terminals() and opens the Cost pane.
     // FORK(astrolabe-trouble): only trouble.js reads agents() for a stall and shared state for a crash.
     // FORK(astrolabe-head): fork.js reads terminals() and spaces() for an agent pane's session name.
-    const herdrOk = (n: string) => HERDR.includes(n) || ((f === "context.js" || f === "fork.js") && n === "terminals") || (f === "fork.js" && (n === "spaces" || n === "shared" || n === "settings")) || (f === "tokens.js" && n === "shared") || (f === "trouble.js" && (n === "agents" || n === "shared"));
+    const herdrOk = (n: string) => HERDR.includes(n) || ((f === "context.js" || f === "fork.js") && n === "terminals") || (f === "fork.js" && (n === "spaces" || n === "shared" || n === "settings")) || ((f === "tokens.js" || f === "browser.js") && n === "shared") || (f === "trouble.js" && (n === "agents" || n === "shared"));
     for (const n of herdr) expect(`${f}: herdr.${n}`).toBe(`${f}: herdr.${herdrOk(n) ? n : "<not allowed>"}`);
     // CAM-2531: herdr-native gives only nativeView, and only the address slot: the bar never places
     // a page (or an approval card), it only says where the window paints the address.
@@ -2431,7 +2465,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     // double-quoted literal or button()'s parameter, never a template.
     // "astrolabe.trouble" is a shared-state key trouble.js reads, not a command.
     // FORK(astrolabe-head, astrolabe-session): fork.js's Take over turns a browser's agent access off, and flipButton runs session.flip when astrolabe.session is set.
-    const commandOk = (c: string) => COMMANDS.includes(c) || (f === "fork.js" && (c === "space.colors" || c === "browser.agent_access" || c === "session.flip" || c === "astrolabe.session" || c === "astrolabe.steps")) || (f === "context.js" && c === "astrolabe-cost.open") || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c)));
+    const commandOk = (c: string) => COMMANDS.includes(c) || (f === "fork.js" && (c === "space.colors" || c === "browser.agent_access" || c === "session.flip" || c === "astrolabe.session" || c === "astrolabe.steps")) || (f === "context.js" && c === "astrolabe-cost.open") || (f === "browser.js" && c === "browser.profiles") || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c)));
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${commandOk(c) ? c : "<not allowed>"}`);
     for (const [, arg] of src.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(`${f}: ${arg.startsWith('"') || arg === "command" || (f === "trouble.js" && TEMPLATES.includes(arg)) ? "ok" : arg}`).toBe(`${f}: ok`);
     // FORK(astrolabe-parts): fork.js reads one shared value, the project colors; tokens.js, Reduce motion.
@@ -2439,8 +2473,8 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     if (f !== "trouble.js") expect(src).not.toContain("astrolabe-trouble.");
     // The only overlay is the move dialog.
     const overlays = [...src.matchAll(/\bopenOverlay\(([^)]*)/g)].map((m) => m[1]);
-    // CAM-2836: and the bar's markdown menu.
-    for (const o of overlays) expect(o).toMatch(/^\{\s*mod:\s*"(move-pane|browser-markdown)"/);
+    // CAM-2836: and the bar's markdown menu. FORK(browser-profiles): and its profile menu.
+    for (const o of overlays) expect(o).toMatch(/^\{\s*mod:\s*"(move-pane|browser-markdown|browser-profiles)"/);
   }
   // The one key trouble.js sends is Escape, to the pane's own terminal: never Enter, never a letter.
   expect([...files["trouble.js"].matchAll(/run\("terminal\.send_key",\s*(\{[^}]*\})/g)].map((m) => m[1])).toEqual(["{ keys: \"escape\", terminal: p.terminal }"]);

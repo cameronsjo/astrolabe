@@ -237,14 +237,24 @@ Open a web page (http, https or about:blank) in a browser pane (macOS builds wit
 | `chrome` | no |
 | `focus` | no |
 
+## `browser.new_profile`
+
+Add a browser profile to settings.json's browser.profiles (a name of at most 24 characters; one already listed is used as it is) and open a browser's page (default: the focused browser) in it, as browser.switch_profile does. A new profile is signed out everywhere. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `name` | yes |
+| `browser` | no |
+
 ## `browser.switch_profile`
 
-Open a browser's page (default: the focused browser) at the same address in another of the person's browser profiles, each with its own logins: a name or id from settings.json's browser.profiles, or "person" for Personal. The old page stays open for 8 seconds, so browser.undo_profile brings it back as it was. WebKit engine on macOS 14 or later; refused on agent-profile pages and on the control socket. Says the new browser id.
+Open a browser's page (default: the focused browser) at the same address in another of the person's browser profiles, each with its own logins: a name or id from settings.json's browser.profiles, or "person" for Personal. The old page stays open for 8 seconds, so browser.undo_profile brings it back as it was. beside true keeps this page and opens the other in a pane to its right instead. WebKit engine on macOS 14 or later; refused on agent-profile pages. Says the new browser id. Refused on the control socket.
 
 | Argument | Required |
 |---|---|
 | `profile` | yes |
 | `browser` | no |
+| `beside` | no |
 
 ## `browser.undo_profile`
 

@@ -131,6 +131,66 @@ pub fn swap_block(content: &mut crate::layout::Content, browser: &str, page: &Pa
     Some(old)
 }
 
+/// The shared value mods draw the profile menu from: `{ on, list: [{ id, name }] }`.
+/// `on`: this engine and macOS keep named profiles.
+pub const SHARED_KEY: &str = "browser.profiles";
+
+/// Shares the list with mods; nothing happens when it is as last shared.
+pub fn share(on: bool, profiles: &[Profile]) {
+    let list: Vec<Value> = profiles.iter().map(|p| serde_json::json!({ "id": p.id, "name": p.name })).collect();
+    crate::mods::set_shared(SHARED_KEY.to_owned(), serde_json::json!({ "on": on, "list": list }));
+}
+
+/// A new store id: a version 4 uuid. std seeds each `RandomState` from the OS.
+fn new_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+    let (a, b) = (random(), random());
+    format!("{:08X}-{:04X}-4{:03X}-{:04X}-{:012X}", a >> 32, (a >> 16) & 0xffff, a & 0xfff, (b >> 48) & 0x3fff | 0x8000, b & 0xffff_ffff_ffff)
+}
+
+/// `settings.json`'s text with one more profile. Everything else in it stays,
+/// entries this build can't read included.
+fn with_added(text: &str, profile: &Profile) -> Result<String, String> {
+    const BROKEN: &str = "settings.json has errors: fix it first";
+    let mut raw: Value = if text.trim().is_empty() { serde_json::json!({}) } else { serde_json::from_str(text).map_err(|_| BROKEN)? };
+    // With a bad value there every browser setting reads as its default, so a
+    // profile added now wouldn't be listed.
+    if raw.get("browser").is_some_and(|b| super::prefs::section(b).is_none()) {
+        return Err("a setting under \"browser\" in settings.json has a value Astrolabe can't read: fix it first".to_owned());
+    }
+    if raw.pointer("/browser/profiles").is_some_and(|l| find(&read(l), &profile.name).is_ok()) {
+        return Err("a profile with that name was just added: pick it from the menu".to_owned());
+    }
+    let browser = raw.as_object_mut().ok_or(BROKEN)?.entry("browser").or_insert_with(|| serde_json::json!({}));
+    let list = browser.as_object_mut().ok_or(BROKEN)?.entry("profiles").or_insert_with(|| serde_json::json!([]));
+    list.as_array_mut().ok_or(BROKEN)?.push(serde_json::json!({ "id": profile.id, "name": profile.name }));
+    Ok(serde_json::to_string_pretty(&raw).map_err(|e| e.to_string())? + "\n")
+}
+
+/// The profile called `name`, added to `settings.json` when there is none yet.
+/// `Ok(None)`: Personal.
+pub fn find_or_add(name: &str) -> Result<Option<Profile>, String> {
+    // A cut name could be another profile's, signed in to another account.
+    if name.trim().chars().count() > NAME_MAX {
+        return Err(format!("a profile's name is at most {NAME_MAX} characters"));
+    }
+    super::prefs::forget(); // the file as it is now
+    let profiles = super::prefs::get().profiles;
+    if let Ok(found) = find(&profiles, name.trim()) {
+        return Ok(found.cloned());
+    }
+    let name = clean_name(name).ok_or("a profile needs a name, and \"agent\" is taken")?;
+    // Without its invisible characters it may be one that is listed.
+    if let Ok(found) = find(&profiles, &name) {
+        return Ok(found.cloned());
+    }
+    let profile = Profile { id: new_id(), name };
+    crate::settings::edit_browser(|text| with_added(text, &profile)).map_err(|e| format!("not saved to settings.json: {e}"))?;
+    super::prefs::forget();
+    Ok(Some(profile))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +262,26 @@ mod tests {
         assert_eq!(name_of(&list, None), "Personal");
         assert_eq!(name_of(&list, Some(WORK)), "Work");
         assert_eq!(name_of(&list, Some(HOME)), "a removed profile");
+    }
+
+    #[test]
+    fn a_new_profile_joins_the_list_and_the_rest_of_the_file_stays() {
+        let profile = Profile { id: new_id(), name: "Travel".into() };
+        assert_eq!(store_id(&profile.id).as_deref(), Some(profile.id.as_str()));
+        assert_ne!(new_id(), new_id());
+        let text = json!({ "theme": "x", "browser": { "links": { "other": "web" }, "profiles": [{ "id": WORK, "name": "Work" }, 7] } }).to_string();
+        let after: Value = serde_json::from_str(&with_added(&text, &profile).unwrap()).unwrap();
+        assert_eq!((after["theme"].as_str(), after["browser"]["links"]["other"].as_str()), (Some("x"), Some("web")));
+        assert_eq!(after["browser"]["profiles"][1], 7);
+        assert_eq!(read(&after["browser"]["profiles"]).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Work", "Travel"]);
+        assert!(with_added("", &profile).is_ok());
+        let twice = with_added(&with_added(&text, &profile).unwrap(), &Profile { id: new_id(), name: "travel".into() });
+        assert!(twice.is_err(), "a name another writer added first");
+        assert!(find_or_add("Client Alpha Production West").unwrap_err().contains("24"), "never cut to another profile's name");
+        assert_eq!(find_or_add(" personal "), Ok(None));
+        for broken in ["{", "[]", r#"{ "browser": 1 }"#, r#"{ "browser": { "profiles": {} } }"#, r#"{ "browser": { "agent_access": "always" } }"#] {
+            assert!(with_added(broken, &profile).is_err(), "{broken}");
+        }
     }
 
     #[test]

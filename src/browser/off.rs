@@ -71,6 +71,14 @@ impl Browsers {
         Err(UNAVAILABLE.into())
     }
 
+    pub fn share_profiles(&self) {}
+
+    pub fn profiles_changed(&self) {}
+
+    pub fn new_profile(&self, _name: &str) -> Result<Option<String>, String> {
+        Err(UNAVAILABLE.into())
+    }
+
     /// FORK(browser-tabs): no engine opens a page from a link here, so none is unknown.
     pub fn knows(&self, _browser: &str) -> bool {
         true

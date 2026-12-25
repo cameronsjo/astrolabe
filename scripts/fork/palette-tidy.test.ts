@@ -7,9 +7,11 @@ import { inlineForkImports } from "./inline-fork-imports";
 const root = new URL("../../", import.meta.url);
 const read = (p: string) => readFile(new URL(p, root), "utf8");
 
-// The real command table, as `commands()` returns it (defaults/COMMANDS.md is generated from it).
-const table = [...(await read("defaults/COMMANDS.md")).matchAll(/^([a-z]+\.[a-z_]+)((?: \w+\*?)*) - (.*)$/gm)]
-  .map(([, name, args, about]) => ({ name, about, args: args.trim().split(" ").filter(Boolean).map((a) => ({ name: a.replace("*", ""), required: a.endsWith("*") })) }));
+// The real command table, as `commands()` returns it (docs/commands.md is generated from it).
+const table = (await read("docs/commands.md")).split(/^## /m).slice(1).map((part) => {
+  const [head, about] = part.split("\n\n");
+  return { name: head.replaceAll("`", ""), about, args: [...part.matchAll(/^\| `(\w+)` \| (yes|no) \|$/gm)].map(([, name, required]) => ({ name, required: required === "yes" })) };
+});
 const mods = new Map<string, any>();
 for (const m of await readdir(new URL("defaults/mods/", root))) {
   const raw = await read(`defaults/mods/${m}/mod.json`).catch(() => null);

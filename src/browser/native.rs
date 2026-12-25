@@ -636,6 +636,26 @@ impl Browsers {
         Ok(found)
     }
 
+    /// FORK(browser-profiles): tells the profile menu what there is to pick.
+    pub fn share_profiles(&self) {
+        super::profiles::share(engine::named_profiles(), &super::prefs::get().profiles);
+    }
+
+    /// FORK(browser-profiles): `share_profiles`, for a `settings.json` that just changed.
+    pub fn profiles_changed(&self) {
+        super::prefs::forget();
+        self.share_profiles();
+    }
+
+    /// FORK(browser-profiles): the profile called `name`, made if it is new.
+    /// None: Personal.
+    pub fn new_profile(&self, name: &str) -> Result<Option<String>, String> {
+        if !engine::named_profiles() {
+            return Err("named browser profiles need the WebKit engine and macOS 14 or later".to_owned());
+        }
+        super::profiles::find_or_add(name).map(|p| p.map(|p| p.id))
+    }
+
     /// FORK(browser-tabs): `browser` has a page here still.
     pub fn knows(&self, browser: &str) -> bool {
         self.registry.get(browser).is_some()
@@ -713,10 +733,10 @@ impl Browsers {
         self.registry.get(browser).filter(|e| !e.held).map(|e| e.json_with_visible(focused, view::is_visible(&e.browser)))
     }
 
-    /// A page's whole url, from Herdr's own record, for the two Rust-only
-    /// uses that need it (CAM-2531): `browser.copy_url` and the address the
-    /// window paints. Never handed to a mod, the socket or a log;
-    /// `page_url_has_two_callers` pins the callers.
+    /// A page's whole url, from Herdr's own record, for the three Rust-only
+    /// uses that need it (CAM-2531): `browser.copy_url`, the address the
+    /// window paints, and the same page opened in another profile. Never handed to a mod, the socket or a log;
+    /// `page_url_has_three_callers` pins the callers.
     pub fn page_url(&self, browser: &str) -> Option<String> {
         self.registry.get(browser).map(|e| e.page.url.clone())
     }

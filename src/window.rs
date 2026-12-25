@@ -1259,6 +1259,7 @@ impl AppWindow {
     fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (settings_changed, programs_changed) = self.read_config(cx);
         if settings_changed {
+            self.fork.browsers.profiles_changed(); // FORK(browser-profiles): the menu lists what the file says
             let changed = self.refresh_option_projection();
             self.apply_look(window, cx);
             if changed {

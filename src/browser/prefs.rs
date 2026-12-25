@@ -84,10 +84,15 @@ pub fn parse(text: &str) -> BrowserPrefs {
         return BrowserPrefs::default();
     };
     // A mistake in another field must not turn saving sign-ins back on.
-    serde_json::from_value(section.clone()).unwrap_or_else(|_| BrowserPrefs {
+    self::section(section).unwrap_or_else(|| BrowserPrefs {
         keep_sign_ins: section.get("keep_sign_ins").and_then(serde_json::Value::as_bool).unwrap_or(true),
         ..BrowserPrefs::default()
     })
+}
+
+/// The `"browser"` section, when every value in it can be read.
+pub fn section(value: &serde_json::Value) -> Option<BrowserPrefs> {
+    serde_json::from_value(value.clone()).ok()
 }
 
 const STAT_TTL: Duration = Duration::from_millis(250);
@@ -136,6 +141,11 @@ pub fn get() -> BrowserPrefs {
         prefs: prefs.clone(),
     });
     prefs
+}
+
+/// Settings Herdr itself just wrote: the next `get` reads the file again.
+pub fn forget() {
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 #[cfg(test)]
