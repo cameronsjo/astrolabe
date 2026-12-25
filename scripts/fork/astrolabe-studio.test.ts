@@ -6,7 +6,7 @@ import { inlineForkImports } from "./inline-fork-imports.ts";
 
 const dir = new URL("../../defaults/mods/astrolabe-studio/", import.meta.url);
 const load = (file: string) => import(new URL(file, dir).href);
-const B = await load("board.js"), P = await load("plan.js"), F = await load("files.js"), G = await load("plugin.js"), S = await load("suggest.js");
+const B = await load("board.js"), P = await load("plan.js"), F = await load("files.js"), G = await load("plugin.js"), S = await load("suggest.js"), L = await load("live.js");
 const part = (id: string) => B.partOf(id);
 const seeded = () => { let n = 7; return () => (n = (n * 16807) % 2147483647) / 2147483647; };
 
@@ -214,7 +214,7 @@ test("plugin: its extra parts come in one color; a picture that isn't plain shap
 const THEME = { background: "#111111", foreground: "#eeeeee", dim: "#888888", muted: "#999999", border: "#333333", input: "#444444", hover: "#222222", raised: "#2a2a2a", chrome: "#0a0a0a", accent: "#4488ff", blocked: "#ff8888", ansi6: "#66cccc" };
 
 // The agents the pane sees, and what it sent them.
-const crew: { agents: any[]; sent: string[][]; out: any; wait?: Promise<void> } = { agents: [], sent: [], out: { code: 0, stdout: "", stderr: "" } };
+const crew: { agents: any[]; sent: string[][]; out: any; wait?: Promise<void>; ran: any[]; onRun?: () => void } = { ran: [], agents: [], sent: [], out: { code: 0, stdout: "", stderr: "" } };
 async function pane(files: Record<string, string> = { "/h/astrolabe/studio/boards/b.json": B.boardText(sample()) }) {
   const source = (await inlineForkImports(await readFile(new URL("main.js", dir), "utf8"), dir)).replace(/^import \{[^}]*\} from "[^"]+";/gm, "").replace("export default class", "class");
   const d = disk(files), words: string[] = [], on = new Map<string, any>(), stored: Record<string, string> = {};
@@ -231,12 +231,12 @@ async function pane(files: Record<string, string> = { "/h/astrolabe/studio/board
     return self;
   };
   const jobs: Promise<unknown>[] = [];
-  const cx: any = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (f: any) => { jobs.push(Promise.resolve(f(cx))); }, timer: { after() {}, every() {} } };
+  const cx: any = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (f: any) => { jobs.push(Promise.resolve(f(cx))); }, timer: { after: async () => {}, every() {} } };
   const input = { new: ({ value = "" }: any) => { const s: any = { text: value, on() {}, focus() {}, value: () => s.text, set_value: (v: string) => { s.text = v; } }; return s; } };
   const path: any = new Proxy({}, { get: () => () => path });
   const env: Record<string, unknown> = {
     View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Input: { new: el }, InputState: input, PathBuilder: path, appHome: () => "/h", home: () => "/u", checking: () => false,
-    exec: async () => ({ code: 0, stdout: Object.keys(d.files).join("\0"), stderr: "" }), focused: () => ({ space: "s1", tab: "t1" }), props: () => ({}), agents: () => crew.agents, hc: async (args: string[]) => { crew.sent.push(args); await crew.wait; return crew.out; }, readTextFile: d.read, writeTextFile: d.write, settings: () => ({ zoom: 1 }), shared: () => null,
+    exec: async () => ({ code: 0, stdout: Object.keys(d.files).join("\0"), stderr: "" }), focused: () => ({ space: "s1", tab: "t1" }), props: () => ({}), agents: () => crew.agents, terminals: () => crew.agents.map((a) => ({ address: a.address, labels: a.labels })), spaces: () => [{ id: "s1", machine: null }], run: (...args: any[]) => { crew.ran.push(args); crew.onRun?.(); }, hc: async (args: string[]) => { crew.sent.push(args); await crew.wait; return crew.out; }, readTextFile: d.read, writeTextFile: d.write, settings: () => ({ zoom: 1 }), shared: () => null,
     theme: () => THEME, watchFolder: () => new Promise(() => {}), window: () => ({ platform: "macos" }), localStorage: { getItem: (k: string) => stored[k] ?? null, setItem: (k: string, v: string) => { stored[k] = v; } },
   };
   (globalThis as any).window = { paint_path: el };
@@ -625,4 +625,60 @@ test("pane: a suggestion far away, or half a file, leaves the view alone", async
   p.d.files[path] = JSON.stringify(HINTS).slice(0, 30); await p.view.readHints(p.cx);
   p.d.files[path] = JSON.stringify(HINTS); await p.view.readHints(p.cx);
   expect(p.view.view.x).toBe(-3000);
+});
+
+// ---- live ----
+
+test("live: an agent is where its terminal's label says, and the one that waits comes first", () => {
+  const b = sample(), on = (address: string, studio: string, more = {}) => claude({ address, labels: { studio }, ...more });
+  const list = [on("a", "b/spec"), on("b", "b/spec", { status: "blocked", reason: "permission", title: "Toast" }), on("c", "other/spec"), on("d", "b/gone"), on("e", "b/spec/x"), claude({ address: "f" })];
+  const crew = L.crewOf(list, list.map((a) => ({ address: a.address, labels: a.labels })), "b", b);
+  expect([...crew].map(([id, here]: any) => [id, here.map((c: any) => [c.terminal, c.state])])).toEqual([["spec", [["b", "waiting"], ["a", "here"]]]]);
+  expect(crew.get("spec")[0]).toMatchObject({ name: "Toast", why: "It's asking for permission." });
+  expect(L.others(list, crew.get("spec"), "s1").map((o: any) => o.terminal)).toEqual(["c", "d", "e", "f"]);
+});
+
+test("live: the work goes on along a wire, or back, and lights the wires it went along", () => {
+  const b = B.setLink(sample(), "l2", { verb: "hands-to" }), [on, back] = L.ways(b, "spec");
+  expect([on, back]).toEqual([{ id: "merge", label: "merge", back: false }, { id: "idea", label: "idea", back: true }]);
+  const next = L.moved(b, "spec", on), nodes = new Map(next.nodes.map((n: any) => [n.id, n]));
+  expect(next.nodes.find((n: any) => n.id === "spec").state).toBe("done");
+  expect(next.links.filter((l: any) => L.lit(l, nodes, new Map([["merge", [1]]]))).map((l: any) => l.id)).toEqual(["l2"]);
+  expect(L.moved(next, "merge", { id: "spec", back: true }).nodes.find((n: any) => n.id === "spec").state).toBe("idle");
+  expect(L.startText("/h/b.json", "b", "spec")).toContain("studio=b/<node id>");
+});
+
+test("pane: live shows who is where, what waits, and moves them; nothing can be dragged or deleted", async () => {
+  const tick = () => new Promise((done) => setTimeout(done, 0));
+  crew.agents = [claude({ status: "blocked", reason: "question", space: "s1", labels: { studio: "b/spec" } }), claude({ address: "t8", title: "Other", labels: {} })]; crew.sent = []; crew.ran = [];
+  const p = await pane();
+  p.press("studio-mode-live");
+  expect(p.draw()).toEqual(expect.arrayContaining(["Retry backoff", "It has a question for you.", "Answer it"]));
+  p.press("studio-open"); expect(crew.ran).toEqual([["pane.focus", { terminal: "t9" }]]);
+  p.drag([75, 218], [75, 530]); p.drag([75, 218]);
+  expect([p.view.open.past.length, p.view.sel]).toEqual([0, "idea"]);
+  p.key("delete"); p.key("cmd-z"); expect(p.view.board.nodes).toHaveLength(4);
+  expect(p.draw()).toEqual(expect.arrayContaining(["Nobody here yet.", "Start Claude here"]));
+  p.press("studio-bring-t8"); await tick();
+  expect(crew.sent).toEqual([["label", "t8", "studio=b/idea"]]);
+  crew.agents = [claude({ labels: { studio: "b/idea" } })]; crew.sent = [];
+  p.press("studio-way-spec"); await tick();
+  expect(crew.sent).toEqual([["label", "t9", "studio=b/spec"]]);
+  expect([p.view.sel, (await p.file()).nodes.find((n: any) => n.id === "idea").state]).toEqual(["spec", "done"]);
+  crew.agents = [];
+});
+
+test("pane: an agent started on a part is found by its new tab and put there; one that never shows is told", async () => {
+  const tick = () => new Promise((done) => setTimeout(done, 5));
+  crew.agents = []; crew.sent = []; crew.ran = [];
+  const p = await pane();
+  p.press("studio-mode-live"); p.drag([225, 218]);
+  crew.onRun = () => { crew.agents = [claude({ address: "new", space: "s1", tab_name: "spec", labels: {} })]; };
+  p.press("studio-start"); await tick();
+  expect(crew.ran[0][0]).toBe("tab.new");
+  expect(crew.ran[0][1]).toMatchObject({ argv: ["claude"], name: "spec", focus: false });
+  expect(crew.sent).toEqual([["label", "new", "studio=b/spec"]]);
+  crew.onRun = undefined; crew.agents = [];
+  p.press("studio-start"); await tick();
+  expect([p.view.starting, p.view.said.error]).toEqual([null, true]);
 });

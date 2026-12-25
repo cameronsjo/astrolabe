@@ -626,6 +626,11 @@ step astrolabe-dark-queue tab.new "{\"mod\":\"astrolabe-queue\",\"props\":{\"bar
 setup tab.close
 step astrolabe-dark-studio tab.new '{"mod":"astrolabe-studio","props":{"bare":true}}'  # FORK(astrolabe-studio): a board of parts and wires
 setup tab.close
+# Two agents on the board's parts, by the label Live reads: one waits, one works.
+setup tab.new "{\"name\":\"retry backoff\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"claude\",\"@blocked:kind=permission\",\"--labels=studio=build-loop/review\",\"retry backoff\"]}"
+setup tab.new "{\"name\":\"outline jump\",\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"codex\",\"@working\",\"--labels=studio=build-loop/spec\",\"outline jump\"]}"
+step astrolabe-dark-studio-live tab.new '{"mod":"astrolabe-studio","props":{"bare":true,"live":true}}'  # FORK(astrolabe-studio): which agent is on which part
+setup tab.close
 setup app.theme '{"name":"artificer-dark"}'
 setup app.theme '{"name":"artificer-light"}'
 

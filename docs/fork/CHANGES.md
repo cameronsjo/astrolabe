@@ -1321,4 +1321,5 @@ Added 2026-12-25 (part of Linear CAM-2996). The tab row's Studio chip (`astrolab
 - Presses are found by arithmetic (`plan.js` `hit`), not by an element per wire, so a wire can be picked and the board has one set of handlers.
 - The parts that ship are plain. The rest come from the plugin's own `icons.json`, only as basic shapes, and are kept as files under `<app home>/astrolabe/studio/icons`, because a mod can draw pictures from the app's folder alone.
 - `suggest.js`: the message Send types into the agent's terminal names the board's file and never quotes it, and goes only to an agent that waits for a message. What an agent suggests is a file beside the board, so nothing it proposes is on the board until the person keeps it.
+- `live.js`: an agent's place on a board is its terminal's `studio` label, not a field of the board: it ends with the terminal, every pane sees it, and an agent can move itself. Live only shows; the one thing it writes on the board is a part marked done when the person sends its agent on.
 - Seams: `sheet-pane/fork.js` names the pane "Studio"; `astrolabe.json` has the option.
