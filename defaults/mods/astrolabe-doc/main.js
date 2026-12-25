@@ -18,7 +18,7 @@ import {
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { LEVELS, SAYS, fold, foldTarget, readingTime, samePlace, withoutFolds } from "./fold.js";
 import { toHtml } from "./html.js";
-import { BODY, CHAT_KEY, LOOK_KEY, OPTIONS, STEP_KEY, STYLES, answered, chatText, columnWidth, lookOf, codeColors, sizeCommand, stepSize, styleOf, textBox, textParts, tint, toggleKind, wordColors } from "./look.js";
+import { BODY, CHAT_KEY, LOOK_KEY, OPTIONS, STEP_KEY, STYLES, activeWordColors, answered, chatText, columnWidth, lookOf, codeColors, sizeCommand, stepSize, styleOf, textBox, textParts, tint, toggleKind, wordColors } from "./look.js";
 import { STOCK_PHRASES } from "./phrases.js";
 import { PICKS_ARGV, parsePicks, picksCover, picksInput } from "./picks.js";
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
@@ -1437,6 +1437,11 @@ export default class Doc extends View {
         this.checkItem(t, "doc-look-words", "Color words", look.words, () => set({ ...look, words: !look.words })),
         ...wordColors(t).map(([kind, name, color]) => this.checkItem(t, `doc-look-${kind}`, name, look.kinds.includes(kind),
           () => set(toggleKind(look, kind)), { swatch: color, dim: !look.words })),
+        this.menuRule(t, "doc-look-rule-verbs"),
+        this.checkItem(t, "doc-look-contractions", "Color I'm, it's, they're", look.contractions,
+          () => set({ ...look, contractions: !look.contractions }), { dim: !look.words || !look.kinds.includes("verb") }),
+        this.checkItem(t, "doc-look-weak-verbs", "Dim weak 'be' verbs", look.weakVerbs,
+          () => set({ ...look, weakVerbs: !look.weakVerbs }), { dim: !look.words || !look.kinds.includes("verb") }),
       ];
     }
     return [
@@ -1764,7 +1769,7 @@ export default class Doc extends View {
     }
     const { family, line } = textBox(look, settings().font_family);
     if (look.code) for (const [name, color] of codeColors(t)) view = view.code_color(name, color);
-    if (look.words) for (const [kind, , color] of wordColors(t)) if (look.kinds.includes(kind)) view = view.word_color(kind, color);
+    for (const [kind, color] of activeWordColors(t, look)) view = view.word_color(kind, color);
     if (look.stock) view = view.mark_phrases(STOCK_PHRASES, t.ansi1);
     if (this.untrusted) view = view.raw_html(false);
     if (isEpub(this.file) || isPdf(this.file)) view = view.raw_html(false);

@@ -302,9 +302,17 @@ fn ink(colors: Rc<[(Kind, Hsla)]>, missing: Rc<Cell<Vec<Waiting>>>) -> Rc<ForkIn
             let styles: Vec<_> = words
                 .iter()
                 .filter_map(|(range, kind)| {
-                    let (_, color) = colors.iter().find(|(known, _)| known == kind)?;
+                    let color = colors
+                        .iter()
+                        .find(|(known, _)| known == kind)
+                        .or_else(|| {
+                            (*kind == Kind::WeakVerb)
+                                .then(|| colors.iter().find(|(known, _)| *known == Kind::Verb))
+                                .flatten()
+                        })
+                        .map(|(_, color)| *color)?;
                     let style = HighlightStyle {
-                        color: Some(*color),
+                        color: Some(color),
                         ..Default::default()
                     };
                     Some((range.clone(), style))
@@ -496,9 +504,9 @@ export default class Doc extends View {
     #[test]
     fn a_phrase_is_underlined_and_its_words_keep_their_colors() {
         let red = hex(0xaa3333);
-        let marks: Marks = vec![(fork_phrases::phrases("fox jumps"), red)];
+        let marks: Marks = vec![(fork_phrases::phrases("dog jumps"), red)];
         let colors: WordColors = vec![(Kind::Noun, hex(0xff8d76))];
-        let text = SharedString::from("The fox jumps.");
+        let text = SharedString::from("The dog jumps.");
         let line = HighlightStyle {
             underline: Some(UnderlineStyle {
                 thickness: px(1.),
@@ -615,7 +623,7 @@ export default class Doc extends View {
             Rc::from([(Kind::Verb, hex(0x00c8f9)), (Kind::Noun, hex(0xff8d76))]),
             missing.clone(),
         );
-        let text = SharedString::from("The quick fox quietly jumps.");
+        let text = SharedString::from("The quick dog quietly jumps.");
         let styles = ink(&text).unwrap();
         let color = |word: &str| {
             styles
@@ -623,11 +631,40 @@ export default class Doc extends View {
                 .find(|(range, _)| &text[range.clone()] == word)
                 .and_then(|(_, style)| style.color)
         };
-        assert_eq!(color("fox"), Some(hex(0xff8d76)));
+        assert_eq!(color("dog"), Some(hex(0xff8d76)));
         assert_eq!(color("jumps"), Some(hex(0x00c8f9)));
         assert_eq!(color("quietly"), None, "adverbs weren't asked for");
         assert!(ink(&"12 + 30".into()).is_none(), "nothing to color");
         assert!(missing.take().is_empty(), "tests tag in place");
+    }
+
+    #[test]
+    fn weak_and_contracted_verbs_follow_their_options() {
+        let verb = hex(0x00c8f9);
+        let dim = hex(0x557788);
+        let text = SharedString::from("I'm sure it is running.");
+        let color_of = |colors: WordColors| {
+            let text = text.clone();
+            let styles = ink(colors.into(), Rc::default())(&text).unwrap();
+            move |word: &str| {
+                styles
+                    .iter()
+                    .find(|(range, _)| &text[range.clone()] == word)
+                    .and_then(|(_, style)| style.color)
+            }
+        };
+
+        let default_verbs = color_of(vec![(Kind::Verb, verb)]);
+        assert_eq!(default_verbs("is"), Some(verb), "weak verb falls back to verb");
+        assert_eq!(default_verbs("I'm"), None, "contractions stay plain by default");
+
+        let custom = color_of(vec![
+            (Kind::Verb, verb),
+            (Kind::WeakVerb, dim),
+            (Kind::ContractedVerb, verb),
+        ]);
+        assert_eq!(custom("is"), Some(dim), "explicit weak_verb color overrides fallback");
+        assert_eq!(custom("I'm"), Some(verb), "explicit contracted_verb colors whole word");
     }
 
     #[test]
