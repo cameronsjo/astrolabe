@@ -27,13 +27,13 @@ Fork-only enhancements to the Astrolabe Timeline pane (`src/fork/session_timelin
    - Added `expanded: HashSet<usize>` and `filter: Filter` (`All`, `Human`, `Output`, `Errors`); filter pills appear when `entries.len() > 3`.
    - Collapsed `Ask` rows show up to 2 lines plus muted outcome subtitle (`N files · N commits · 4m` / `reply_summary` preview) and clickable `https://` chips.
    - Expanded `Ask` rows show `full_text`, `reply_summary`, touched file basenames (`MONO`), commit SHAs + subjects, clickable `https://` chips, and a `Copy` button using `ClipboardItem::new_string`.
-   - For non-Claude, `relay:`, and `auto:` sources, writes `<app_dir>/astrolabe/recaps/<session_key>.digest.txt` atomically (`0o700` dir failing closed on `set_permissions` error, `0o600` file, `O_NOFOLLOW`, `create_new`, unique per-write temp name with `AtomicU64` sequence counter, `sync_all` before rename, and temp cleanup on error on Unix) so the mod never reads raw transcripts.
+   - For non-Claude, `relay:`, and `auto:` sources, writes `<app_dir>/astrolabe/recaps/<session_key>.digest.txt` atomically (`0o700` dir failing closed on `set_permissions` error, `0o600` file, `O_NOFOLLOW`, `create_new`, unique per-write temp name with `AtomicU64` sequence counter, `sync_all` before rename, and temp cleanup on error on Unix) so the mod never reads raw transcripts. (Since 2026-12-24: for every source, once the reader has caught up, and without `sync_all`.)
    - Resolves `resolve_source` asynchronously on `background_executor` inside `TimelineView` (keyed by `(WindowId, String)`), so `Materializer::materialize` never blocks the UI thread with directory scans or `sessions.json` reads.
 
 4. **Mod wiring & multi-harness recap (`defaults/mods/astrolabe-timeline/timeline.js`, `main.js`)**
    - `sourceOf` resolves in order: `props.session`, `transcript_path` label, `astrolabe.session` label, `agy-id` label, `auto:<harness>:<cwd>`.
    - Empty-state blocker copy names all 5 harnesses and retains the Claude Code status-line hint.
-   - Preserves `--fork-session` for Claude Code transcripts; pipes the bounded sanitized digest (`digestFile`) via `exec` `stdin` option to tool-less `claude -p --no-session-persistence --tools "" --strict-mcp-config --disallowedTools "mcp__*" -- <prompt>` for non-Claude and `auto:` sources.
+   - Preserves `--fork-session` for Claude Code transcripts; pipes the bounded sanitized digest (`digestFile`) via `exec` `stdin` option to tool-less `claude -p --no-session-persistence --tools "" --strict-mcp-config --disallowedTools "mcp__*" -- <prompt>` for non-Claude and `auto:` sources. (Since 2026-12-24 Claude transcripts use the digest too.)
    - Keeps `scripts/fork-mods.test.ts` green without modifying it (3 `readTextFile` calls, 1 `exec` call with `timeout: RECAP_TIMEOUT`, no `watchFolder` or `fs/promises`).
 
 ## Review Hardening (Round 1)
@@ -45,7 +45,7 @@ Fork-only enhancements to the Astrolabe Timeline pane (`src/fork/session_timelin
 
 ## Review Hardening (Round 2)
 
-- Extracted `should_write_digest(label, source)` in `src/fork/session_timeline_view.rs` so `relay:<id>` sessions always emit a digest file even when `sessions.json` resolves them to a Claude Code transcript (`auto_discovered: false`), matching JS `isClaudeTranscript(source)`. Added unit tests covering `relay:` backed by Claude, plain Claude, `auto:claude:`, and Pi.
+- Extracted `should_write_digest(label, source)` in `src/fork/session_timeline_view.rs` so `relay:<id>` sessions always emit a digest file even when `sessions.json` resolves them to a Claude Code transcript (`auto_discovered: false`), matching JS `isClaudeTranscript(source)`. Added unit tests covering `relay:` backed by Claude, plain Claude, `auto:claude:`, and Pi. (Since 2026-12-24 every source writes a digest, and this function is gone.)
 - Made `ensure_private_dir` fail closed (`return false`) when `std::fs::set_permissions` fails instead of ignoring the error.
 - Truncated incoming `turn.delta` strings to the remaining `REPLY_SUMMARY_CHARS * 2` char capacity on a UTF-8 boundary before appending to `relay_reply_buf` in `Reader::line_relay`, skipping the buffer clone when nothing was appended, with a regression unit test.
 - Added `'outer:` labels and `break 'outer;` to `find_auto_claude` and `find_auto_pi` so `scanned_files > MAX_SCAN_ENTRIES` exits both loops (matching `find_auto_codex`).

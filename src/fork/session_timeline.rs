@@ -41,6 +41,10 @@ pub const ASK_CHARS: usize = 240;
 pub const FULL_ASK_CHARS: usize = 4000;
 /// Most of an assistant reply summary kept per turn.
 pub const REPLY_SUMMARY_CHARS: usize = 240;
+/// How many of the latest turns keep their reply for the recap digest, and how much of each. The
+/// end is kept: it usually says where a session stands and what waits on the person.
+pub const LAST_REPLIES: usize = 5;
+pub const LAST_REPLY_CHARS: usize = 4000;
 /// Most characters of a commit subject kept.
 const SUBJECT_CHARS: usize = 120;
 /// Most deduped file basenames kept per ask.
@@ -60,7 +64,7 @@ const REGISTRY_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const PEEK_BYTES: u64 = 64 * 1024;
 /// Most directory entries inspected during bounded `auto:` discovery.
 const MAX_SCAN_ENTRIES: usize = 512;
-/// Maximum UTF-8 byte length of a sanitized non-Claude recap digest.
+/// Maximum UTF-8 byte length of a sanitized recap digest.
 pub const DIGEST_BYTES: usize = 48 * 1024;
 /// Maximum length of a safe relay session id or sanitized session key.
 const MAX_KEY_CHARS: usize = 72;
@@ -262,6 +266,9 @@ impl Ask {
 pub struct Timeline {
     pub facts: Facts,
     pub entries: Vec<Entry>,
+    /// The latest [`LAST_REPLIES`] replies, oldest first: each ask's index in `entries` and the
+    /// last [`LAST_REPLY_CHARS`] of all the text written under it. Only the recap digest reads them.
+    pub last_replies: Vec<(usize, String)>,
 }
 
 /// A tool call waiting for its result.
@@ -296,6 +303,10 @@ pub struct Reader {
     relay_reply_buf: String,
     /// Last user prompt text + timestamp to avoid double-counting Codex `event_msg` + `response_item`.
     last_codex_prompt: Option<(String, Option<i64>)>,
+    /// The last agent message Codex wrote: which ask it answers, and its text.
+    last_codex_reply: Option<(usize, String)>,
+    /// A relay's next text starts a new paragraph: a text block opened or a tool ran since the last.
+    relay_new_part: bool,
     timeline: Timeline,
 }
 
@@ -322,6 +333,7 @@ impl Reader {
         let timeline = Timeline {
             facts: Facts { harness, ..Facts::default() },
             entries: Vec::new(),
+            last_replies: Vec::new(),
         };
         Self {
             source,
@@ -336,6 +348,8 @@ impl Reader {
             seen_files: HashSet::new(),
             relay_reply_buf: String::new(),
             last_codex_prompt: None,
+            last_codex_reply: None,
+            relay_new_part: false,
             timeline,
         }
     }
@@ -502,6 +516,37 @@ impl Reader {
             ask.reply_summary = Some(summary);
             self.dirty = true;
         }
+    }
+
+    /// One whole message of the agent's: the turn's summary line, and more of its reply. The reply
+    /// adds up, so a short note after a long report doesn't take the report's place.
+    fn add_message(&mut self, ask_idx: Option<usize>, text: &str) {
+        self.set_reply_summary(ask_idx, text);
+        self.add_reply(ask_idx, "\n\n", &clean_multiline(text, usize::MAX));
+    }
+
+    fn add_reply(&mut self, ask_idx: Option<usize>, before: &str, text: &str) {
+        let Some(idx) = ask_idx else { return };
+        if text.is_empty() {
+            return;
+        }
+        let kept = &mut self.timeline.last_replies;
+        if kept.last().is_none_or(|(i, _)| *i != idx) {
+            kept.push((idx, String::new()));
+            if kept.len() > LAST_REPLIES {
+                kept.remove(0);
+            }
+        }
+        let Some((_, reply)) = kept.last_mut() else { return };
+        if !reply.is_empty() {
+            reply.push_str(before);
+        }
+        reply.push_str(text);
+        if let Some((cut, _)) = reply.char_indices().rev().nth(LAST_REPLY_CHARS) {
+            let start = cut + reply[cut..].chars().next().map_or(0, char::len_utf8);
+            reply.replace_range(..start, "");
+        }
+        self.dirty = true;
     }
 
     fn record_tool_call(&mut self, ask_idx: Option<usize>) {
@@ -735,7 +780,7 @@ impl Reader {
             match part["type"].as_str() {
                 Some("text") => {
                     if let Some(t) = part["text"].as_str() {
-                        self.set_reply_summary(ask, t);
+                        self.add_message(ask, t);
                     }
                 }
                 Some("tool_use") => {
@@ -805,7 +850,7 @@ impl Reader {
                                 match part["type"].as_str() {
                                     Some("text") => {
                                         if let Some(t) = part["text"].as_str() {
-                                            self.set_reply_summary(ask, t);
+                                            self.add_message(ask, t);
                                         }
                                     }
                                     Some("toolCall" | "tool_use") => {
@@ -818,7 +863,7 @@ impl Reader {
                                 }
                             }
                         } else if let Some(s) = content.as_str() {
-                            self.set_reply_summary(ask, s);
+                            self.add_message(ask, s);
                         }
                     }
                     "toolResult" | "tool_result" => {
@@ -906,7 +951,7 @@ impl Reader {
             self.update_duration(ask, at);
             let text = text_of(content_val);
             if !text.trim().is_empty() {
-                self.set_reply_summary(ask, &text);
+                self.add_message(ask, &text);
             }
             if let Some(parts) = content_val.as_array() {
                 for part in parts {
@@ -968,7 +1013,7 @@ impl Reader {
                     let ask = self.last_ask_index();
                     self.update_duration(ask, at);
                     if let Some(msg) = payload["message"].as_str() {
-                        self.set_reply_summary(ask, msg);
+                        self.add_codex_message(ask, msg);
                     }
                 }
                 Some("context_compacted" | "compacted") => {
@@ -991,7 +1036,7 @@ impl Reader {
                         "assistant" => {
                             let ask = self.last_ask_index();
                             self.update_duration(ask, at);
-                            self.set_reply_summary(ask, &text);
+                            self.add_codex_message(ask, &text);
                         }
                         _ => {}
                     }
@@ -1027,6 +1072,17 @@ impl Reader {
             },
             _ => {}
         }
+    }
+
+    /// Codex writes each agent message twice, as an event and as a response item: the second is skipped.
+    fn add_codex_message(&mut self, ask_idx: Option<usize>, text: &str) {
+        let Some(idx) = ask_idx else { return };
+        let trimmed = text.trim();
+        if self.last_codex_reply.as_ref().is_some_and(|(i, t)| *i == idx && t == trimmed) {
+            return;
+        }
+        self.last_codex_reply = Some((idx, trimmed.to_owned()));
+        self.add_message(ask_idx, text);
     }
 
     fn is_dup_codex_prompt(&self, text: &str, at: Option<i64>) -> bool {
@@ -1096,6 +1152,13 @@ impl Reader {
                     }
                     let ask = self.last_ask_index();
                     self.update_duration(ask, at);
+                    // Kept as streamed: a chunk's own spaces and newlines are part of the reply.
+                    let streamed: String = delta.chars().filter(|c| *c == '\n' || !hidden(*c)).collect();
+                    // `messageId` can't say where a message ends: Claude Code's is new on every chunk.
+                    if !streamed.is_empty() {
+                        let before = if std::mem::take(&mut self.relay_new_part) { "\n\n" } else { "" };
+                        self.add_reply(ask, before, &streamed);
+                    }
                     if appended {
                         let buf = self.relay_reply_buf.clone();
                         self.set_reply_summary(ask, &buf);
@@ -1113,7 +1176,9 @@ impl Reader {
                     }
                 }
             }
+            Some("block.start") if !parent_tool && ev["kind"] == "text" => self.relay_new_part = true,
             Some("tool.call") if !parent_tool => {
+                self.relay_new_part = true;
                 let ask = self.last_ask_index();
                 let name = ev.get("name").or_else(|| ev.get("toolName")).or_else(|| ev.get("tool_name")).and_then(Value::as_str).unwrap_or_default();
                 let id = ev.get("toolUseId").or_else(|| ev.get("tool_use_id")).or_else(|| ev.get("id")).and_then(Value::as_str);
@@ -1795,7 +1860,8 @@ pub fn format_duration(ms: i64) -> Option<String> {
     }
 }
 
-/// Builds a bounded, sanitized plain-text digest of `timeline` for non-Claude recap stdin.
+/// Builds a bounded, sanitized plain-text digest of `timeline` for the recap's stdin: every turn
+/// in short, and the latest ones with their replies ([`Timeline::last_replies`]).
 /// Always valid UTF-8 and at most `max_bytes` bytes.
 pub fn build_digest(timeline: &Timeline, max_bytes: usize) -> String {
     if max_bytes == 0 {
@@ -1825,8 +1891,9 @@ pub fn build_digest(timeline: &Timeline, max_bytes: usize) -> String {
     if !facts.prs.is_empty() {
         header_parts.push(format!("PRs: {}", facts.prs.join(", ")));
     }
-    let header = format!("Session Digest\n{}\n\n", header_parts.join(" | "));
-    let blocks: Vec<String> = timeline.entries.iter().map(format_digest_entry).collect();
+    let header = wide_at(&format!("Session Digest\n{}\n\n", header_parts.join(" | ")));
+    let reply = |i: usize| timeline.last_replies.iter().find(|(at, _)| *at == i).map(|(_, r)| r.as_str());
+    let blocks: Vec<String> = timeline.entries.iter().enumerate().map(|(i, e)| wide_at(&format_digest_entry(e, reply(i)))).collect();
     let full = format!("{header}{}", blocks.join("\n"));
     if full.len() <= max_bytes {
         return full;
@@ -1868,14 +1935,23 @@ pub fn build_digest(timeline: &Timeline, max_bytes: usize) -> String {
     truncate_utf8(&head, max_bytes).to_owned()
 }
 
-fn format_digest_entry(entry: &Entry) -> String {
+/// `@` as the wide `＠`: Claude Code attaches a file its input names as `@path`. The mod does the same
+/// to what it reads; done here too so the longer character counts toward the budget and the mod's
+/// clamp doesn't cut the newest reply.
+fn wide_at(text: &str) -> String {
+    text.replace('@', "＠")
+}
+
+fn format_digest_entry(entry: &Entry, reply: Option<&str>) -> String {
     match entry {
         Entry::Compacted { .. } => "[compacted]\n".to_owned(),
         Entry::Ask(ask) => {
             let role = if ask.from_peer { "Peer" } else { "User" };
             let prompt = if ask.full_text.is_empty() { &ask.text } else { &ask.full_text };
             let mut out = format!("{role}: {}\n", clean_multiline(prompt, 1200));
-            if let Some(reply) = ask.reply_summary.as_deref() {
+            if let Some(reply) = reply {
+                out.push_str(&format!("Reply: {reply}\n"));
+            } else if let Some(reply) = ask.reply_summary.as_deref() {
                 out.push_str(&format!("Reply: {}\n", clean(reply, REPLY_SUMMARY_CHARS)));
             }
             if !ask.files_touched.is_empty() {
@@ -2738,9 +2814,11 @@ mod tests {
                 json!({"type": "response_item", "timestamp": "2026-12-21T10:00:20Z", "payload": {"type": "function_call", "call_id": "fc1", "name": "shell", "arguments": "{\"command\":\"git commit -m test\"}"}}),
                 json!({"type": "response_item", "timestamp": "2026-12-21T10:00:25Z", "payload": {"type": "function_call_output", "call_id": "fc1", "output": "[main deadbeef] ship tests"}}),
                 json!({"type": "event_msg", "timestamp": "2026-12-21T10:00:30Z", "payload": {"type": "agent_message", "message": "All green."}}),
+                json!({"type": "response_item", "timestamp": "2026-12-21T10:00:30Z", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "All green."}]}}),
             ],
         );
         assert_eq!(asks(&codex).len(), 1, "dedups event_msg + response_item");
+        assert_eq!(codex.last_replies, [(0, "All green.".to_owned())], "one message, written twice");
         assert_eq!(asks(&codex)[0].commits[0].sha, "deadbeef");
         assert_eq!(context_label(codex.facts.branch.as_deref(), codex.facts.cwd.as_deref()).as_deref(), Some("codex"));
 
@@ -2751,7 +2829,11 @@ mod tests {
                 json!({"seq": 1, "tsMs": 1000, "sessionId": "other", "event": {"type": "user.message", "text": "wrong session"}}),
                 json!({"seq": 2, "tsMs": 2000, "sessionId": "cc-1", "event": {"type": "session.state", "cwd": "/w/relay", "model": "claude-opus-4-6"}}),
                 json!({"seq": 3, "tsMs": 3000, "sessionId": "cc-1", "event": {"type": "user.message", "text": "Run check"}}),
-                json!({"seq": 4, "tsMs": 4000, "sessionId": "cc-1", "event": {"type": "turn.delta", "kind": "text", "delta": "Running now."}}),
+                json!({"seq": 4, "tsMs": 4000, "sessionId": "cc-1", "event": {"type": "block.start", "messageId": "u-1", "blockIndex": 0, "kind": "text"}}),
+                json!({"seq": 4, "tsMs": 4000, "sessionId": "cc-1", "event": {"type": "turn.delta", "messageId": "u-2", "kind": "text", "delta": "Runn"}}),
+                json!({"seq": 4, "tsMs": 4000, "sessionId": "cc-1", "event": {"type": "turn.delta", "messageId": "u-3", "kind": "text", "delta": "ing now."}}),
+                json!({"seq": 4, "tsMs": 4000, "sessionId": "cc-1", "event": {"type": "tool.call", "toolUseId": "t1", "name": "Bash", "input": {"command": "ls"}}}),
+                json!({"seq": 4, "tsMs": 4000, "sessionId": "cc-1", "event": {"type": "turn.delta", "messageId": "u-4", "kind": "text", "delta": "All pass."}}),
                 json!({"seq": 5, "tsMs": 5000, "sessionId": "cc-1", "event": {"type": "turn.summary", "summary": "Checks passed", "filesChanged": ["src/a.rs"]}}),
                 json!({"seq": 6, "tsMs": 6000, "sessionId": "cc-1", "event": {"type": "turn.end", "durationMs": 3000, "isError": false}}),
             ],
@@ -2759,8 +2841,23 @@ mod tests {
         assert_eq!(asks(&relay).len(), 1);
         assert_eq!(asks(&relay)[0].text, "Run check");
         assert_eq!(asks(&relay)[0].reply_summary.as_deref(), Some("Checks passed"));
+        assert_eq!(relay.last_replies, [(0, "Running now.\n\nAll pass.".to_owned())]);
         assert_eq!(asks(&relay)[0].files_touched, ["a.rs"]);
         assert_eq!(asks(&relay)[0].duration_ms, Some(3000));
+    }
+
+    #[test]
+    fn a_full_digest_counts_its_wide_ats_and_keeps_the_newest_reply() {
+        let mut rows = Vec::new();
+        for i in 0..200 {
+            rows.push(json!({"type": "user", "message": {"content": format!("ask {i} {}", "a@b ".repeat(100))}}));
+            rows.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": format!("{} waiting {i}", "@x/y ".repeat(50))}]}}));
+        }
+        let t = read_kind(SourceKind::ClaudeCode, None, &rows);
+        let digest = build_digest(&t, DIGEST_BYTES);
+        assert!(digest.len() <= DIGEST_BYTES && digest.len() > DIGEST_BYTES / 2, "{}", digest.len());
+        assert!(!digest.contains('@'));
+        assert!(digest.trim_end().ends_with("waiting 199"), "{}", &digest[digest.len() - 80..]);
     }
 
     #[test]
@@ -2814,6 +2911,40 @@ mod tests {
         assert!(d.len() <= 4096);
         assert!(d.contains("Harness: Pi"));
         assert!(d.contains("earlier turns omitted"));
+    }
+
+    #[test]
+    fn a_streamed_reply_keeps_its_spaces_and_breaks() {
+        let ev = |seq: u64, event: Value| json!({"seq": seq, "tsMs": seq * 1000, "sessionId": "r-1", "event": event});
+        let mut rows = vec![ev(1, json!({"type": "user.message", "text": "go"}))];
+        for (i, delta) in ["Waiting", " on", " ", "you.", "\n\n", "- merge\u{202e} it"].into_iter().enumerate() {
+            rows.push(ev(i as u64 + 2, json!({"type": "turn.delta", "kind": "text", "delta": delta})));
+        }
+        let t = read_kind(SourceKind::Relay, Some("r-1"), &rows);
+        assert_eq!(t.last_replies.last().map(|(_, r)| r.as_str()), Some("Waiting on you.\n\n- merge it"), "{:?}", t.entries);
+    }
+
+    #[test]
+    fn the_digest_keeps_the_latest_replies_and_a_line_of_the_older_ones() {
+        let mut rows = Vec::new();
+        for i in 0..LAST_REPLIES + 2 {
+            rows.push(user(&format!("ask {i}"), "2026-12-11T13:00:00Z"));
+            rows.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Looking."}]}}));
+            rows.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": format!("Did {i}.\n\nNext {i}: approve it.")}]}}));
+        }
+        let t = read(&rows);
+        assert_eq!(t.last_replies.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [2, 3, 4, 5, 6]);
+        let d = build_digest(&t, DIGEST_BYTES);
+        assert!(d.contains("Reply: Did 1.\n") && !d.contains("Next 1:"), "{d}");
+        assert!(d.contains("Reply: Looking.\n\nDid 2.\n\nNext 2: approve it.\n") && d.contains("Next 6: approve it."), "{d}");
+
+        // A long report keeps its end, and a short note after it doesn't take its place.
+        rows.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": format!("Start. {}\nWaiting on you: merge it.", "é".repeat(LAST_REPLY_CHARS))}]}}));
+        rows.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Noted."}]}}));
+        let t = read(&rows);
+        let last = &t.last_replies.last().unwrap().1;
+        assert_eq!(last.chars().count(), LAST_REPLY_CHARS);
+        assert!(last.ends_with("Waiting on you: merge it.\n\nNoted.") && !last.contains("Start."), "{last}");
     }
 
     #[test]

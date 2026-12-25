@@ -33,7 +33,7 @@ The app updates itself. It downloads a newer build in the background and shows a
 - **Capture.** `cmd-shift-k` jots down a thought, or hands it to a new agent.
 - **Per-tab panes**, opened from chips on the tab row:
   - **Doc.** A markdown file beside its agent, in tabs, with the session's journal first, comments that go to the agent, and copy as markdown or formatted text.
-  - **Timeline.** What the session was asked, live, with the PRs and issues it made. **Recap** asks a tool-less copy of the session for a summary.
+  - **Timeline.** What the session was asked, live, with the PRs and issues it made. **Recap** sends a short digest of the session to a tool-less Claude for a summary.
   - **Diff.** A PR or branch by file, with line notes sent to the agent and Merge.
   - **Queue.** The project's tracker tasks, from a command you configure.
   - **Cost.** Spend today and rate-limit pace, with warnings past 80% and 95%.

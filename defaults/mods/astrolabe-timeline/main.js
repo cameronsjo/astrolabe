@@ -4,12 +4,11 @@
 // the list (`sessionTimeline` from `herdr-native`) and reads the source in Rust, so no raw
 // transcript text passes through this mod.
 //
-// Recap (on demand, uses the model): for Claude Code transcripts, runs the recap command on a
-// throwaway `--fork-session` copy. For non-Claude (or `auto:`) sources, pipes Rust's bounded
-// sanitized digest (`<app home>/astrolabe/recaps/<session>.digest.txt`, <= 48 KB) via `exec`
-// `stdin` to tool-less `claude -p`. Saves the answer under `<app home>/astrolabe/recaps/` and
-// pins the lead line and bullets above the list; Herdr marks how many asks came after it. Stop,
-// or closing the pane, ends the command and everything it started.
+// Recap (on demand, uses the model): pipes Rust's bounded, sanitized digest of the session
+// (`<app home>/astrolabe/recaps/<session>.digest.txt`, <= 48 KB) to tool-less `claude -p`, or runs
+// the command in `timeline.json`. Saves the answer under `<app home>/astrolabe/recaps/` and pins
+// the lead line and bullets above the list; Herdr marks how many asks came after it. Stop, or
+// closing the pane, ends the command and its process group.
 //
 // Open it with `pane.split {direction, pane, mod: "astrolabe-timeline", props: {agent?, session?, on?, folder?}}`;
 // the tab row's Timeline toggle does.
@@ -18,19 +17,19 @@ import { v_flex, h_flex } from "gpui-base";
 import { sessionTimeline } from "herdr-native";
 import { agents, appHome, execStoppable, props, readTextFile, run, terminals, theme, writeTextFile } from "herdr";
 import {
-  RECAP_DEFAULT, agentName, blocker, configPath, digestFile, isClaudeTranscript, parseConfig, parseRecap,
-  readRecord, recapFiles, recapFolder, recapPlan, sessionOf, sourceOf, terminalOf, utcOffsetMinutes, withoutImages,
+  agentName, blocker, configPath, digestFile, parseConfig, parseRecap,
+  readAnswer, readRecord, recapFiles, recapFolder, recapPlan, sessionOf, sourceOf, terminalOf, utcOffsetMinutes, wantsDigest, withoutImages,
 } from "./timeline.js";
 import { TEXT, RADIUS, dim, dimMore } from "./tokens.js";
 
-// The recap command may take minutes: the model reads the whole session.
+// A command of your own may take minutes: the model may read the whole session.
 const RECAP_TIMEOUT = 600000;
 
 export default class Timeline extends View {
   init() {
     this.session = null; // whose record is loaded
     this.record = null; // { at, lead, items }
-    this.runs = new Map(); // session → { command, stopped }: the recap running for it
+    this.runs = new Map(); // session → { command, stopped, saving }: the recap running for it
     this.error = null;
     this.loads = 0; // bumps with each load and each saved recap, so an older read can't land late
   }
@@ -53,7 +52,7 @@ export default class Timeline extends View {
 
   recap(cx, { transcript, session, folder }) {
     if (this.runs.has(session)) return;
-    const run = { command: null, stopped: false };
+    const run = { command: null, stopped: false, saving: false };
     this.runs.set(session, run);
     this.error = null;
     cx.notify();
@@ -64,10 +63,10 @@ export default class Timeline extends View {
         const config = parseConfig(await readTextFile(configPath(appHome())));
         if (config.error) { fail(config.error); return; }
         let digest = null;
-        if (!isClaudeTranscript(transcript)) {
+        if (wantsDigest(transcript, config.argv)) {
           digest = await loadOwnedFile(digestFile(appHome(), session));
-          if (!digest && config.argv === RECAP_DEFAULT) {
-            fail("No session digest ready yet; wait for the timeline to finish reading.");
+          if (!digest) {
+            fail("Still reading this session. Try Recap again in a moment.");
             return;
           }
         }
@@ -81,12 +80,15 @@ export default class Timeline extends View {
         });
         const res = await run.command;
         if (run.stopped) return;
-        this.runs.delete(session); // the command is over: nothing left to stop while the answer is saved
+        // Nothing left to stop. The session stays taken, or a second recap could mix its files with these.
+        run.saving = true;
+        cx.notify();
         if (res.code !== 0) { fail(`The recap command failed: ${short(res.stderr || res.stdout) || `exit ${res.code}`}`); return; }
-        const card = parseRecap(res.stdout);
+        const answer = readAnswer(res.stdout);
+        const card = parseRecap(answer);
         if (!card) { fail("The recap command printed nothing to show."); return; }
         const files = recapFiles(appHome(), session);
-        await save(files.full, withoutImages(res.stdout));
+        await save(files.full, withoutImages(answer));
         const record = { at, ...card };
         await save(files.record, `${JSON.stringify(record, null, 2)}\n`);
         if (this.session === session) { this.record = record; this.loads++; }
@@ -102,7 +104,7 @@ export default class Timeline extends View {
   // Ends the session's recap. The button is free at once; a late answer is dropped.
   stop(session) {
     const run = this.runs.get(session);
-    if (!run) return;
+    if (!run || run.saving) return;
     run.stopped = true;
     this.runs.delete(session);
     run.command?.cancel();
@@ -131,7 +133,7 @@ export default class Timeline extends View {
     const stop = blocker({ agent: subject, on: typeof p.on === "string" && p.on ? p.on : null, path });
     const session = stop ? null : sessionOf(path);
     this.load(session, cx);
-    const running = this.runs.has(session);
+    const running = this.runs.get(session);
     const button = (id, label, act) => h_flex().id(id).flex_none().h(24).px(8).items_center().rounded(RADIUS.control)
       .border_1().border_color(t.border).text_size(TEXT.meta).font_medium().text_color(t.foreground)
       .cursor_pointer().hover(dim).active(dimMore).on_click(act).child(label);
@@ -139,8 +141,8 @@ export default class Timeline extends View {
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_medium().child(agentName(agent, address ?? propSession)))
       .when(!stop, (el) => el.child(h_flex().flex_none().gap(8).items_center().text_size(TEXT.meta).text_color(t.done)
         .child(div().size(6).rounded(RADIUS.pill).bg(t.done)).child("Live")))
-      .when(running, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.muted).child("Recapping…"))
-        .child(button("timeline-recap-stop", "Stop", (_e, cx) => { this.stop(session); cx.notify(); })))
+      .when(Boolean(running), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.muted).child("Recapping…")))
+      .when(Boolean(running) && !running.saving, (el) => el.child(button("timeline-recap-stop", "Stop", (_e, cx) => { this.stop(session); cx.notify(); })))
       .when(Boolean(session) && !running, (el) => el.child(button("timeline-recap", this.record ? "Recap again" : "Recap",
         (_e, cx) => this.recap(cx, { transcript: path, session, folder }))));
     const root = v_flex().id("astrolabe-timeline").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).child(head);
