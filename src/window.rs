@@ -850,6 +850,7 @@ impl AppWindow {
             }));
         }
         w.fork_spawn_events(window, cx); // FORK(browser)
+        w.fork_tab_keys(window, cx); // FORK(astrolabe-actions)
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while let Ok(req) = requests.recv().await {
                 let req = match req {

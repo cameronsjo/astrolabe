@@ -101,7 +101,7 @@ async function pane(theme: any, answers: (args: string[]) => string = () => "", 
       return { code: 0, stdout: answers(rest), stderr: "" };
     },
     readTextFile: async () => "one\ntwo\n", theme: () => THEMES.now ?? theme, settings: () => ({ zoom: 1 }), window: () => ({ active: true, platform: "macos" }), props: () => ({ bare: true, folder: "/r" }),
-    run: (c: string, a: any) => ran.push([c, a]), shared: () => null, setShared: () => null, now: Date.now,
+    run: (c: string, a: any) => ran.push([c, a]), shared: () => null, setShared: () => null, now: Date.now, copyId: () => 1,
   };
   const Files = new Function(...Object.keys(env), `${source}; return Files;`)(...Object.values(env));
   const view = new Files();
