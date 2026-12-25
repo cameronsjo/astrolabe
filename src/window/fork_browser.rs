@@ -910,6 +910,14 @@ impl AppWindow {
                     .cursor_pointer()
                     .hover(|s| s.bg(c("hover")))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        // FORK(browser-profiles): a tab the extension opens takes this page's profile.
+                        let pane = this.browser_pane(&b_ext);
+                        this.fork.layout_page = pane.is_none().then(|| b_ext.clone());
+                        if let Some(pane) = pane.filter(|p| this.model.focused_pane().as_ref() != Some(p)) {
+                            this.model.focus_pane(&pane);
+                            this.focused_pane = None;
+                            this.sync(window, cx);
+                        }
                         if let Err(e) = this.fork.browsers.command("browser.extension_action", &b_ext, &json!({})) {
                             let spec = json!({ "kind": "toast", "notification": { "title": "Extensions", "body": e, "level": "error" } });
                             this.open_overlay(mods::new_overlay_id(), spec, window, cx);

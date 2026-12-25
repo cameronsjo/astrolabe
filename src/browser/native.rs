@@ -101,7 +101,7 @@ impl Browsers {
         if browser.is_empty() {
             return Err("browser.markdown needs browser (an id from `herdr-app ls`), or a focused browser pane".to_owned());
         }
-        if self.registry.get(browser).is_none() {
+        if self.registry.get(browser).is_none_or(|e| e.held) {
             return Err(format!("no open browser {browser:?}: see `herdr-app ls`"));
         }
         let scope = super::markdown::Scope::from_args(args)?;
@@ -424,6 +424,10 @@ impl Browsers {
         // A switched page has nothing to undo into once the page that replaced it is gone.
         let shown = |id: &str| blocks.iter().any(|b| b.browser == id);
         for s in self.switched.extract_if(.., |s| shown(&s.old.browser) || !shown(&s.new)) {
+            // A layout from another screen can show the old page again.
+            if shown(&s.old.browser) {
+                engine::set_held(&s.old.browser, false);
+            }
             self.registry.release(&s.old.browser);
         }
         let changes = self.registry.reconcile(&blocks);
@@ -642,7 +646,7 @@ impl Browsers {
     }
 
     pub fn info(&self, browser: &str, focused: bool) -> Option<Value> {
-        self.registry.get(browser).map(|e| e.json_with_visible(focused, view::is_visible(&e.browser)))
+        self.registry.get(browser).filter(|e| !e.held).map(|e| e.json_with_visible(focused, view::is_visible(&e.browser)))
     }
 
     /// A page's whole url, from Herdr's own record, for the two Rust-only
