@@ -16,7 +16,6 @@ const LEFT: Record<string, number> = {
   "astrolabe-projects/main.js": 6,
   "astrolabe-queue/main.js": 4,
   "astrolabe-studio/main.js": 2,
-  "astrolabe-timeline/main.js": 1,
 };
 
 // The lines (from 1) that run a command directly and give no reason. `go.exec(` is actions.js's own.
