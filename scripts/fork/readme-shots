@@ -1,0 +1,322 @@
+#!/usr/bin/env bash
+# FORK(readme): takes the README's screenshots: the real app on a headless display at twice
+# the pixel size, with made-up projects and stand-in agents. Nothing in a shot is real work.
+#
+#   scripts/fork/readme-shots [out-dir]     default out-dir: target/readme-shots
+#
+# It runs in CI only: the chat pane and the approval card read the relay's files in the
+# account's own home, so a run on a person's machine would show their sessions.
+# docs/fork/ui-smoke.md § README screenshots says how to run it and where the shots go.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+[[ ${GITHUB_ACTIONS:-} == true ]] || { echo "readme-shots runs in CI only: see docs/fork/ui-smoke.md § README screenshots" >&2; exit 2; }
+out=${1:-$repo/target/readme-shots}
+fixtures=$here/ui-smoke-fixtures
+export HERDR_APP_SANDBOX=readme-shots
+root=/var/tmp/herdr-app-$HERDR_APP_SANDBOX
+user=$root/user
+export HERDR_APP_SANDBOX_USER_HOME=$user
+export GPUI_X11_SCALE_FACTOR=2
+sandbox=$repo/scripts/sandbox
+bin=$repo/target/debug/herdr-app
+settle=${UI_SMOKE_SETTLE:-3}
+
+app() {
+  env -u ASTROLABE_HOME -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
+    HERDR_APP_HOME=$root/home HC_SESSION=herdr-app-$HERDR_APP_SANDBOX XDG_STATE_HOME=$root/state "$bin" "$@"
+}
+
+# On any exit: keep the log, then stop the sandbox (it deletes $root).
+relay=''
+finish() {
+  cp "$root/app.log" "$out/app.log" 2>/dev/null || true
+  "$sandbox" down >/dev/null 2>&1 || true
+  [[ -z $relay ]] || kill "$relay" 2>/dev/null || true
+}
+
+"$sandbox" down >/dev/null 2>&1 || true
+mkdir -p "$out"
+trap finish EXIT
+mkdir -p "$root/bin" "$root/shim" "$root/screens" "$root/home/astrolabe/studio/boards" "$root/home/astrolabe/recaps"
+
+# scripts/sandbox starts a 1400x900 display, too small for the window at twice the size.
+cat >"$root/shim/weston" <<SH
+#!/usr/bin/env bash
+args=()
+for a in "\$@"; do
+  case \$a in --width=*) a=--width=2800 ;; --height=*) a=--height=1800 ;; esac
+  args+=("\$a")
+done
+exec $(command -v weston) "\${args[@]}"
+SH
+chmod +x "$root/shim/weston"
+export PATH=$root/shim:$PATH
+
+# ---- made-up projects -------------------------------------------------------------
+web=$user/Projects/web api=$user/Projects/api guide=$user/Projects/guide
+mkdir -p "$web" "$api" "$guide"
+(
+  cd "$api"
+  git init -q -b main . && git config user.name sample && git config user.email sample@example.invalid && git config commit.gpgsign false
+  printf '# api\n\nThe API client.\n' >README.md
+  printf 'export const retries = 3;\nexport const timeoutMs = 5000;\n' >config.js
+  cat >retry.js <<'JS'
+import { retries } from "./config.js";
+
+export async function withRetry(call) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await call();
+    } catch (error) {
+      if (attempt >= retries) throw error;
+    }
+  }
+}
+JS
+  git add . && git commit -q -m "First cut"
+  git switch -q -c retry-backoff
+  cat >retry.js <<'JS'
+import { retries, baseMs, maxMs } from "./config.js";
+import { sleep } from "./sleep.js";
+
+const jitter = (ms) => Math.random() * ms;
+
+export async function withRetry(call) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await call();
+    } catch (error) {
+      if (attempt >= retries) throw error;
+      const wait = Math.min(baseMs * 2 ** attempt, maxMs);
+      await sleep(wait + jitter(250));
+    }
+  }
+}
+JS
+  printf 'export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));\n' >sleep.js
+  git add . && git commit -q -m "Wait between tries"
+  printf 'export const retries = 3;\nexport const timeoutMs = 5000;\nexport const baseMs = 1000;\nexport const maxMs = 8000;\n' >config.js
+  git commit -q -am "Put the waits in config"
+  cat >plan.md <<'MD'
+# Retry the token refresh
+
+## Goal
+
+A slow sign-in server should not sign people out. Today one failed refresh does.
+
+## Steps
+
+1. Add a retry count.
+2. Back off between tries.
+3. Show the sign-in screen only after the last try fails.
+
+## What it touches
+
+| File | Change |
+|---|---|
+| `retry.js` | Wait between tries, with a little randomness |
+| `config.js` | The count and the longest wait |
+
+## Open questions
+
+- Should a 401 retry, or go straight to sign-in?
+MD
+)
+
+# ---- stand-ins for the agents, the tracker, forgectl and the relay ------------------
+cp "$fixtures/forgectl" "$fixtures/tracker" "$root/bin/"
+for agent in claude codex pi; do cp "$fixtures/fake-agent" "$root/bin/$agent"; done
+printf '{"frame.welcomed":"readme-shots"}\n' >"$root/home/shared.json"
+printf '{"tracker":"Tracker","list":["tracker"]}\n' >"$root/home/astrolabe/queue.json"
+cp "$fixtures/studio-board.json" "$root/home/astrolabe/studio/boards/build-loop.json"
+cat >"$root/home/astrolabe/projects.json" <<JSON
+{
+  "defaults": {"harness": "claude", "model": "opus", "mode": "manual"},
+  "projects": [
+    {"name": "web", "folder": "$web"},
+    {"name": "api", "folder": "$api"},
+    {"name": "guide", "folder": "$guide"}
+  ]
+}
+JSON
+account=$(getent passwd "$(id -un)" | cut -d: -f6)
+relay_home=$account/.local/state/astrolabe
+mkdir -p "$relay_home" "$user/.local/state/astrolabe"
+python3 "$fixtures/state.py" "$relay_home/state.json" "$repo/astrolabe/tests/fixtures/state-sessions.json"
+# The relay's fixture covers every shape; the README needs three tidy sessions and one approval.
+python3 - "$relay_home/state.json" <<'PY'
+import json, sys
+state = json.load(open(sys.argv[1]))
+topics = {"cc-2b3c4d5e": "Space out the retries", "cx-4e5f6a7b": "Review the API diff", "pi-7d8e9f0a": "Summarize the changelog"}
+state["sessions"] = {k: {**v, "topic": topics[k]} for k, v in state["sessions"].items() if k in topics}
+state["forms"] = []
+state["needsYou"][0].update(sessionId="cc-2b3c4d5e", sessionAttributed=True, claimedSessionId="cc-2b3c4d5e",
+                            harness="claude-code", title="Blocked: registry.npmjs.org:443", detail="bun install")
+json.dump(state, open(sys.argv[1], "w"), indent=1)
+PY
+cp "$relay_home/state.json" "$user/.local/state/astrolabe/state.json"
+python3 "$fixtures/relay.py" "$relay_home/session.sock" cc-2b3c4d5e eg_1f00aa11bb22cc33dd >"$out/relay.log" 2>&1 &
+relay=$!
+for _ in $(seq 20); do [[ -S $relay_home/session.sock ]] && break; sleep 0.25; done
+[[ -e $account/.claude ]] || python3 "$fixtures/spend.py" "$account/.claude/projects"
+
+# What the stand-in agents print.
+b=$'\033[1m' d=$'\033[2m' g=$'\033[32m' r=$'\033[31m' v=$'\033[35m' o=$'\033[0m'
+cat >"$root/screens/login" <<TXT
+
+${v}>${o} ${b}Retry the refresh once, then show the sign-in screen${o}
+
+  The test fails because the refresh gives up on the
+  first slow answer. I'll retry it once.
+
+${g}*${o} ${b}Read${o} src/session.ts, src/session.test.ts
+${g}*${o} ${b}Edit${o} src/session.ts
+    ${r}- const token = await refresh();${o}
+    ${g}+ const token = await withRetry(refresh);${o}
+${g}*${o} ${b}Run${o} bun test session
+    ${g}14 pass${o}  0 fail  ${d}1.2 s${o}
+
+  The slow-refresh test passes now. Next I'll add a wait
+  between the two tries.
+
+${v}>${o} ${b}Add the backoff and file the 401 question${o}
+
+${g}*${o} ${b}Run${o} gh issue create -t 'Should a 401 retry?'
+    ${d}Filed #43${o}
+${g}*${o} ${b}Edit${o} src/retry.ts
+    ${g}+ await sleep(wait + jitter(250));${o}
+
+${d}  Adding the backoff...${o}
+TXT
+
+# A session's task list, one JSON file per task as Claude Code keeps it, for the step lines.
+session() { printf '%s/.claude/projects/-work-%s/%s.jsonl' "$user" "$1" "$2"; }
+tasks_for() {
+  python3 - "$@" <<'PY'
+import json, os, sys
+path, *tasks = sys.argv[1:]
+config = os.path.dirname(os.path.dirname(os.path.dirname(path)))
+folder = os.path.join(config, "tasks", os.path.basename(path)[: -len(".jsonl")])
+os.makedirs(folder, exist_ok=True)
+os.makedirs(os.path.dirname(path), exist_ok=True)
+for i, task in enumerate(tasks, 1):
+    subject, status = task.rsplit("=", 1)
+    with open(os.path.join(folder, f"{i}.json"), "w") as f:
+        json.dump({"id": str(i), "subject": subject, "description": "", "status": status, "blocks": [], "blockedBy": []}, f)
+PY
+}
+login=$(session web 0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718)
+theme=$(session web 1c2d3e4f-5061-4b72-9c83-d4e5f6071829)
+retry=$(session api 2d3e4f50-6172-4c83-8d94-e5f60718293a)
+tasks_for "$login" "Find the failing test=completed" "Retry the refresh=completed" "Add the backoff=in_progress" "Run the tests=pending" "Open the PR=pending"
+tasks_for "$theme" "Read the tokens=completed" "Build the picker=in_progress" "Check both themes=pending"
+tasks_for "$retry" "Wait between tries=completed" "Move waits to config=completed" "Test a dropped call=completed" "Open the PR=in_progress"
+python3 "$fixtures/transcript.py" "$login"
+printf '{"at":%s000,"lead":"Retry is in; one review finding fixed and one question filed.","items":[{"label":"Yours","text":"the 401 question, filed"},{"label":"Found","text":"a missing backoff"}]}\n' \
+  "$(date -u -d 2026-12-11T13:45:00Z +%s)" >"$root/home/astrolabe/recaps/$(basename "$login" .jsonl).json"
+
+# Which half of the theme pair shows. The app reloads the file when it changes.
+appearance() {
+  printf '{"appearance":"%s"}\n' "$1" >"$root/home/settings.json.tmp"
+  mv "$root/home/settings.json.tmp" "$root/home/settings.json"
+  sleep "$settle"
+}
+appearance dark
+"$sandbox" up
+
+# ---- shots --------------------------------------------------------------------------
+n=0 failed=0
+printf 'step\tresult\terrors\n' >"$out/steps.tsv"
+note() { failed=$((failed + 1)); printf '%s\t%s\t\n' "$1" "$2" >>"$out/steps.tsv"; echo "$1: $2" >&2; }
+run() { local said; said=$(app "do" "$@" 2>&1) || note "$1" "failed: $(tr '\n' ' ' <<<"$said" | cut -c1-300)"; }
+shoot() {
+  n=$((n + 1))
+  local file errs
+  file=$(printf '%s/%02d-%s.png' "$out" "$n" "$1")
+  sleep "$settle"
+  app shot "$file" >/dev/null || note "$1" "shot failed"
+  errs=$(app status | python3 -c 'import json,sys; print("; ".join(json.load(sys.stdin).get("errors") or []))') || errs="status did not answer"
+  [[ -z $errs ]] || failed=$((failed + 1))
+  printf '%02d-%s\tdone\t%s\n' "$n" "$1" "$errs" >>"$out/steps.tsv"
+}
+overlays_off() { for _ in 1 2 3; do app "do" overlay.close >/dev/null 2>&1 || break; done; }
+show() { # show <tab name>: its space, then the tab
+  local at
+  at=$(app ls | python3 -c 'import json,sys; print(next(("%s %s" % (s["id"], t["id"]) for s in json.load(sys.stdin)["spaces"] for t in s["tabs"] if t["name"] == sys.argv[1]), " "))' "$1")
+  run space.select "{\"id\":\"${at% *}\"}"
+  run tab.select "{\"id\":\"${at#* }\"}"
+}
+# space <name> <folder> <tab name> <argv...> opens a space; agent <name> <folder> <argv...> adds a
+# tab to the current space without showing it.
+space() {
+  run space.new "$(python3 -c 'import json,sys; n,f,t,*a=sys.argv[1:]; print(json.dumps({"name":n,"folder":f,"argv":[*a,t]}))' "$@")"
+  run tab.rename "{\"name\":\"$3\"}"
+}
+agent() { run tab.new "$(python3 -c 'import json,sys; n,f,*a=sys.argv[1:]; print(json.dumps({"name":n,"folder":f,"focus":False,"argv":[*a,n]}))' "$@")"; }
+
+run layout.switch '{"name":"astrolabe"}'
+run app.theme '{"name":"astrolabe-dark"}'
+reset=$(($(date +%s) + 8280)) # 54 % of a five-hour window has gone
+space guide "$guide" "search index" codex @idle --labels=context_pct=22,cost_usd=0.90
+space api "$api" "retry backoff" claude @working "--transcript=$retry" --labels=context_pct=41,cost_usd=2.35
+agent "rate limits" "$api" pi @blocked:kind=permission
+space web "$web" "login fix" claude @working "--transcript=$login" "--screen=$root/screens/login" "--labels=context_pct=62,cost_usd=4.10,limit_pct=38,limit_reset=$reset"
+agent "release notes" "$web" codex @done --labels=context_pct=35,cost_usd=1.20
+agent "theme picker" "$web" claude @working "--transcript=$theme" --labels=context_pct=18,cost_usd=0.75
+for _ in $(seq 20); do [[ -s $login.terminal ]] && break; sleep 0.5; done
+[[ -s $login.terminal ]] || note timeline "the stand-in never labeled its terminal"
+sleep 15 # the Needs you toasts go, and the background reads of labels and tasks catch up
+
+run astrolabe-projects.home
+shoot home
+run app.theme '{"name":"astrolabe-light"}'
+appearance light
+shoot home-light
+appearance dark
+run app.theme '{"name":"astrolabe-dark"}'
+run astrolabe-projects.main
+
+show "login fix"
+run pane.split "{\"direction\":\"right\",\"mod\":\"astrolabe-timeline\",\"props\":{\"agent\":\"$(cat "$login.terminal" 2>/dev/null)\"}}"
+shoot timeline
+run astrolabe-asks.open
+shoot needs-you
+overlays_off
+run tab.new '{"name":"chat","mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'
+shoot chat
+run tab.close
+
+# The plan, raised by a session as something to approve.
+show "retry backoff"
+python3 "$fixtures/review.py" "$api/.review" "$api/plan.md"
+run tab.new "{\"name\":\"plan\",\"mod\":\"astrolabe-doc\",\"props\":{\"file\":\"$api/plan.md\",\"untrusted\":true,\"review_dir\":\"$api/.review\",\"review_id\":\"retry-plan\"}}"
+sleep 4 # the pane reads the item, then its state
+shoot plan
+run tab.close
+
+# Seen once, then one more commit: the line rings where you last looked.
+diff_tab="{\"name\":\"diff\",\"mod\":\"astrolabe-diff\",\"props\":{\"bare\":true,\"folder\":\"$api\"}}"
+run tab.new "$diff_tab"
+sleep "$settle"
+run tab.close
+printf '# api\n\nThe API client. A failed call waits, then tries again.\n' >"$api/README.md"
+git -C "$api" commit -q -am "Say how calls retry"
+run tab.new "$diff_tab"
+shoot diff
+run tab.close
+
+run tab.new "{\"name\":\"queue\",\"mod\":\"astrolabe-queue\",\"props\":{\"bare\":true,\"folder\":\"$api\"}}"
+shoot queue
+run tab.close
+run tab.new '{"name":"usage","mod":"astrolabe-cost","props":{"view":"pane"}}'
+shoot usage
+run tab.close
+agent "outline jump" "$api" codex @working --labels=studio=build-loop/spec
+run tab.new '{"name":"studio","mod":"astrolabe-studio","props":{"bare":true,"live":true}}'
+shoot studio
+run tab.close
+
+echo "readme-shots: $n shots, $failed problems; in $out"
+((failed == 0))
