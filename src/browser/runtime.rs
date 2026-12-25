@@ -196,6 +196,10 @@ pub fn needs_child_id(_taken: &[&str]) -> bool {
 
 pub fn set_child_id(_id: String) {}
 
+pub fn unseen(_id: &str) -> bool {
+    false
+}
+
 pub fn drop_child(_id: &str) {}
 
 /// CEF's DevTools opens in a window of its own: nothing to tell the person.

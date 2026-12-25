@@ -523,6 +523,10 @@ impl Browsers {
             match view::container(&id, window, cx) {
                 Ok(parent) => {
                     engine::open(&id, parent, restore_url.clone(), agent_profile, named.as_deref());
+                    // Before the first frame, not when its event comes.
+                    if engine::unseen(&id) {
+                        self.registry.page(&id, Page { url: restore_url, loading: true, unseen: true, ..Page::default() });
+                    }
                     if let Some(z) = restore_zoom
                         && engine::set_zoom(&id, z).is_ok()
                     {
@@ -599,6 +603,7 @@ impl Browsers {
                 engine::set_viewport(browser, viewport)?;
                 Ok(json!({ "browser": browser, "viewport": shown }))
             }
+            "browser.find" | "browser.print" if self.registry.get(browser).is_some_and(|e| e.page.unseen) => Err("this page hasn't loaded yet".to_owned()),
             "browser.find" => {
                 let req = super::webkit_helpers::parse_find_args(args)?;
                 engine::find(browser, &req.query, req.backwards, req.case_sensitive, req.clear)?;

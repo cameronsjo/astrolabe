@@ -118,6 +118,12 @@ struct Wk {
     child: bool,
     /// FORK(browser-tabs): the page whose link opened it.
     opener: Option<String>,
+    /// FORK(browser-tabs): the address the person last asked for, until a page comes.
+    asked: Option<String>,
+    /// FORK(browser-tabs): where the page on screen came from.
+    committed: String,
+    /// FORK(browser-tabs): a load is under way that hasn't answered.
+    provisional: bool,
     user_agent: String,
     /// An agent's mouse button is down (a move is then a drag).
     buttons_down: bool,
@@ -153,6 +159,9 @@ impl Wk {
             came_up: false,
             child: false,
             opener: None,
+            asked: None,
+            committed: String::new(),
+            provisional: false,
             user_agent: String::new(),
             buttons_down: false,
             waiting: Vec::new(),
@@ -756,6 +765,11 @@ fn place_child(mtm: MainThreadMarker, id: &str, parent: &Retained<NSView>) -> bo
     true
 }
 
+/// Whether nothing has come from a link's address yet (`Page::unseen`).
+pub fn unseen(id: &str) -> bool {
+    STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.page.unseen))
+}
+
 /// Drops a page the window found no place for.
 pub fn drop_child(id: &str) {
     if STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.child)) {
@@ -795,6 +809,10 @@ fn new_child(opener: &str, config: &WKWebViewConfiguration, url: &str) -> Option
         let id = s.child_ids.pop().filter(|id| !s.pages.contains_key(id))?;
         s.next_generation += 1;
         Some((id, s.next_generation))
+    })
+    .or_else(|| {
+        tracing::warn!("browser: {} opened too many pages at once; this one is dropped", super::log_safe(opener));
+        None
     })?;
     let delegate = Delegate::new(mtm, &id, generation, false);
     // SAFETY: main-thread constructors and calls, as in `open`; the delegate
@@ -900,6 +918,8 @@ pub fn navigate(id: &str, url: &str) -> Result<(), String> {
             if let Some(p) = s.pages.get_mut(id) {
                 p.allowed_local_pdf = None;
                 p.opener = None; // FORK(browser-tabs): it is the person's now, not its link's
+                p.asked = Some(url.to_owned()); // FORK(browser-tabs)
+                p.provisional = false;
             }
         });
         let r = request(url).ok_or("not a url WebKit can load")?;
@@ -1214,6 +1234,24 @@ fn refresh(id: &str, generation: u64) {
             web.pageZoom() * 100.0,
         )
     };
+    // The view gives the address it is loading. Over a page still there, that could name
+    // a site that never answers, with the page's words under that name: until a page
+    // comes, only the site the person asked for shows early.
+    let url = STATE.with_borrow_mut(|s| {
+        let p = s.pages.get_mut(id)?;
+        if !loading {
+            p.provisional = false;
+            p.asked = None;
+            p.committed = url.clone().unwrap_or_default();
+        }
+        let site = |u: &str| super::agent::site(u);
+        // A page that changes its own address while it still loads.
+        if let Some(u) = url.as_ref().filter(|u| !p.provisional && site(u) == site(&p.committed)) {
+            p.committed.clone_from(u);
+        }
+        let early = p.provisional && p.came_up && !p.agent_profile && !p.committed.is_empty();
+        if early && url.as_deref().zip(p.asked.as_deref()).is_none_or(|(to, asked)| site(to) != site(asked)) { Some(p.committed.clone()) } else { url }
+    });
     let moved = STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| url.as_ref().is_some_and(|u| *u != p.page.url)));
     if moved && let Some(u) = &url {
         proxy::set_url(id, u);
@@ -2523,6 +2561,16 @@ define_class!(
             guard::quiet("did_start", || {
                 let Ivars { id, generation, .. } = self.ivars();
                 if current(id, *generation).is_some() {
+                    STATE.with_borrow_mut(|s| {
+                        if let Some(p) = s.pages.get_mut(id) {
+                            // A load in place of one that never answered isn't the person's:
+                            // theirs starts from `navigate`, which clears this.
+                            if std::mem::replace(&mut p.provisional, true) {
+                                p.asked = None;
+                            }
+                        }
+                    });
+                    schedule_refresh(id, *generation); // the address may have shown early
                     emit(id, &translate::started());
                 }
             });
@@ -2537,6 +2585,9 @@ define_class!(
                 let loader = STATE.with_borrow_mut(|s| {
                     let p = s.pages.get_mut(id).filter(|p| p.generation == *generation)?;
                     p.loader += 1;
+                    p.provisional = false;
+                    p.asked = None;
+                    p.committed.clone_from(&url);
                     p.came_up |= !url.is_empty() && url != BLANK;
                     p.js_dialogs_shown = 0;
                     p.js_dialogs_suppressed = false;
@@ -3251,7 +3302,14 @@ impl Delegate {
             let blank = !*agent_profile && STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.generation == *generation && !p.came_up));
             let failing = error.userInfo().objectForKey(&*ns("NSErrorFailingURLStringKey")).and_then(|u| u.downcast::<NSString>().ok()).map(|u| u.to_string());
             // 102: the load became a download or went to another app.
-            match failing.filter(|u| blank && agent::allowed_url(u) && !(domain == "WebKitErrorDomain" && code == 102)) {
+            let left = domain == "WebKitErrorDomain" && code == 102;
+            let unseen = STATE.with_borrow(|s| s.pages.get(id).filter(|p| p.page.unseen).map(|p| p.page.url.clone()));
+            match failing.filter(|u| blank && agent::allowed_url(u) && !left) {
+                None if unseen.is_some() => send(Event::Failed {
+                    browser: id.to_owned(),
+                    url: unseen.unwrap_or_default(),
+                    why: if left { "This link has no page: it is a download or opens another app." } else { super::registry::why_failed(&domain, code) },
+                }),
                 Some(url) => send(Event::Failed { browser: id.to_owned(), url, why: super::registry::why_failed(&domain, code) }),
                 None => send(Event::Notice {
                     browser: id.to_owned(),
