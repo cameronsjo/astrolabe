@@ -3,7 +3,7 @@
 // approvals/egress/forms against herdr-app agents() (FORK(attention)) and Factory gates.
 // Three kinds of copy (copyRole): the background copy (src/window/fork_mods.rs, on every layout)
 // owns the macOS Dock setBadge count, shared "astrolabe.state" and a toast for each new relay approval,
-// and takes astrolabe-needs-you.open, .refresh, .oldest-ask and .form; a layout block (a person's own
+// and takes astrolabe-needs-you.open, .refresh, .oldest-ask, .form, .clear and .keep; a layout block (a person's own
 // layout may name one) and a pane (astrolabe-needs-you.open) only draw the queue, so no two copies badge.
 // The astrolabe layout has no block since CAM-2541: its Asks row and panel (astrolabe-asks) draw the
 // relay's approvals and forms from shared "astrolabe.state". A relay approval is drawn by the app's native
@@ -13,7 +13,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { approvalCard } from "herdr-native";
-import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, reviewItems, run, setBadge, setShared, shared, terminals, theme, watchFolder } from "herdr";
+import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, reviewAnswer, reviewItems, run, setBadge, setShared, shared, terminals, theme, watchFolder } from "herdr";
 import { TEXT, RADIUS, lift, sink } from "./tokens.js";
 import { actions, failure } from "./actions.js";
 // FORK(review-items): the review items sessions raised (reviews.js).
@@ -92,7 +92,7 @@ function openNeedsPane(all, tab) {
 // "oldest-ask" (Linear CAM-2380) ignores any payload: it only ever picks by age.
 function commandAction(command) {
   const name = String(command ?? "").split(":")[0];
-  return name === "open" || name === "refresh" || name === "oldest-ask" || name === "form" ? name : null;
+  return name === "open" || name === "refresh" || name === "oldest-ask" || name === "form" || name === "clear" || name === "keep" ? name : null;
 }
 
 // The session a "form:<session>" command names, or null. Only a relay session id's characters.
@@ -126,6 +126,12 @@ const REREAD_TICKS = 5;
 const BADGE_TICK_MS = 2000;
 // FORK(review-items): review folders are read every this many badge ticks (4 s).
 const REVIEW_TICKS = 2;
+// Clearing an item tells its session, which can't be taken back: Undo has this long first.
+const UNDO_MS = 8000;
+const GONE_MS = 15000; // how long a cleared item is hidden if the scans still list it
+const STAYS_MS = 86_400_000; // a failure stays until it is dismissed
+// An item with an answer file already there can't be closed (as canClear, astrolabe-asks/rows.js).
+const CLOSEABLE = new Set(["open", "superseded", "expired", "orphaned"]);
 // A missing state folder (no relay yet) rejects the watch: try again, backing off to the second.
 const WATCH_RETRY_MS = [5000, 60000];
 
@@ -357,6 +363,7 @@ export default class NeedsYou extends View {
     this.reviews = []; // the rows last published as shared "astrolabe.reviews"
     this.reviewsByDir = new Map(); // the last good read of each folder
     this.reviewsSeen = new Map(); // when each delivered item was first seen
+    this.clearing = new Map(); // key -> { step: "undo" | "writing" | "gone" }, for items being cleared
     this.scanning = false;
     this.opens = actions({ id: "ny-form", label: "Open form", doing: "Opening", limit: 15000, stopped: "Nothing was opened.",
       // No Stop: astrolabe-ctl may start the relay, and ending it would end the relay too.
@@ -374,6 +381,8 @@ export default class NeedsYou extends View {
           else if (action === "refresh") { await this.reload(); await this.scanReviews(); }
           else if (action === "oldest-ask") this.jumpToOldest(cx);
           else if (action === "form") await this.openForm(commandSession(command));
+          else if (action === "clear") this.clear(command.slice("clear:".length), cx);
+          else if (action === "keep") this.keep(command.slice("keep:".length));
         }
       });
       cx.timer.every(BADGE_TICK_MS, () => {
@@ -421,18 +430,68 @@ export default class NeedsYou extends View {
       // No folder named and none listed: nothing to read or clear.
       if (dirs.length === 0 && !this.reviews?.length) return;
       this.reviewsByDir = await scanAll(dirs, reviewItems, this.reviewsByDir, Date.now(), this.reviewsSeen);
-      const rows = sortRows([...this.reviewsByDir.values()].flat()).slice(0, MAX_ROWS);
-      if (JSON.stringify(rows) !== JSON.stringify(this.reviews)) {
-        this.reviews = rows;
-        setShared("astrolabe.reviews", { rows });
-        this.publish();
-      }
+      this.publishReviews();
     } catch {
       // A failed scan keeps the rows last published; the next tick tries again.
     } finally {
       this.scanning = false;
     }
     if (this.rescan) await this.scanReviews();
+  }
+
+  // Every item found, waiting ones first.
+  found() { return sortRows([...this.reviewsByDir.values()].flat()); }
+
+  // Publishes the rows when they changed. One being cleared says so (`clearing`: "undo" while it can
+  // be taken back, then "writing"), and one that was cleared is gone before the next scan says it.
+  publishReviews() {
+    const found = this.found();
+    const keys = new Set(found.map((r) => r.key));
+    for (const [key, c] of this.clearing) if (c.step === "gone" && (!keys.has(key) || Date.now() - c.at > GONE_MS)) this.clearing.delete(key);
+    const step = (r) => this.clearing.get(r.key)?.step;
+    const rows = found.filter((r) => step(r) !== "gone").slice(0, MAX_ROWS).map((r) => (step(r) ? { ...r, clearing: step(r) } : r));
+    if (JSON.stringify(rows) === JSON.stringify(this.reviews)) return;
+    this.reviews = rows;
+    setShared("astrolabe.reviews", { rows });
+    this.publish();
+  }
+
+  // astrolabe-needs-you.clear:<key>, from the Asks panel. The wait is here, not in the panel, so
+  // closing the panel doesn't lose it. An app that quits during the wait clears nothing.
+  clear(key, cx) {
+    if (this.clearing.has(key) || !this.found().some((r) => r.key === key && CLOSEABLE.has(r.state))) return;
+    const c = { step: "undo" };
+    this.clearing.set(key, c);
+    this.publishReviews();
+    cx.timer.after(UNDO_MS, () => { if (this.clearing.get(key) === c) void this.close(key, c); });
+  }
+
+  // Undo: nothing was written yet.
+  keep(key) {
+    if (this.clearing.get(key)?.step !== "undo") return;
+    this.clearing.delete(key);
+    this.publishReviews();
+  }
+
+  // Writes closed.json, unless the item was answered or went away during the wait.
+  async close(key, c) {
+    const r = this.found().find((x) => x.key === key && CLOSEABLE.has(x.state));
+    if (r) {
+      c.step = "writing";
+      this.publishReviews();
+      try {
+        await reviewAnswer(r.dir, r.id, "closed", { reason: "dismissed" }, { waiting: r.waiting });
+        c.step = "gone";
+        c.at = Date.now();
+      } catch (e) {
+        const what = Array.from(cleanLine(r.title)).slice(0, 60).join("") || r.id;
+        const why = Array.from(cleanLine(e?.message ?? e)).slice(0, 160).join("") || "The app refused it.";
+        notify({ title: `${what} wasn't cleared`, body: why, level: "error", timeout: STAYS_MS, verb: "Try again", action: { name: `astrolabe-needs-you.clear:${key}` } });
+      }
+    }
+    if (c.step !== "gone") this.clearing.delete(key);
+    this.publishReviews();
+    await this.scanReviews();
   }
 
   // Reads state.json; true when its text changed (and the snapshot with it).

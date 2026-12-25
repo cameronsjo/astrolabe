@@ -273,9 +273,8 @@ export default class Asks extends View {
     // Only the blocking rows count; `yours`, reviews that block nothing and the folded rows are listed.
     const { blocking, yours, later } = arrange(asksFrom(data?.raw));
     const names = new Map(agents().map((a) => [a.address, agentName(a)]));
-    const { sent, cleared } = this.answered();
-    const reviews = reviewRows(shared(REVIEWS), names, Date.now(), sent, cleared);
-    return { data, relay, waiting, blocking, yours, later, reviews, n: inboxCount(relay, waiting, blocking, reviews), uncounted: yours.length + openReviews(reviews).filter((r) => !r.blocking).length };
+    const reviews = reviewRows(shared(REVIEWS), names, Date.now(), this.answered());
+    return { data, relay, waiting, blocking, yours, later, reviews, n: inboxCount(relay, waiting, blocking, reviews), uncounted: yours.length + openReviews(reviews).filter((r) => !r.blocking && !r.clearing).length };
   }
 
   // The sidebar's Needs you row (CAM-2797): a dot, "Needs you" and the one count; "· N changes
@@ -600,7 +599,7 @@ export default class Asks extends View {
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).text_color(t.muted).child(line))
       .when(!docked, (el) => el.child(close));
 
-    if (total === 0 && later.length === 0 && lines.length === 0 && changed.length === 0 && known && relay.read) {
+    if (total === 0 && later.length === 0 && lines.length === 0 && reviews.length === 0 && known && relay.read) {
       return placed(frame.gap(16)
         .child(header("nothing waiting"))
         .child(v_flex().flex_1().items_center().justify_center().gap(24)
@@ -866,34 +865,36 @@ export default class Asks extends View {
   // who and how long, then its verb and, for a plan or a risk call, Approve.
   reviewCard(t, r) {
     const age = r.at ? ageLabel(Date.now() - r.at) : "";
-    return v_flex().id(`asks-${r.key}`).flex_none().gap(8).p(12).rounded(RADIUS.card).bg(fill(t)).border_1().border_color(t.accent + "40")
+    return v_flex().id(`asks-${r.key}`).flex_none().gap(8).p(12).rounded(RADIUS.card).bg(fill(t)).border_1().border_color(r.clearing ? t.border : t.accent + "40")
       .child(h_flex().gap(8).items_center()
-        .child(div().flex_none().text_size(TEXT.meta).text_color(t.accent).child(r.label))
-        .child(div().flex_1().min_w(0).truncate().font_medium().child(r.title))
-        .when(Boolean(age), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.muted).child(`blocking · ${age}`))))
+        .child(div().flex_none().text_size(TEXT.meta).text_color(r.clearing ? t.muted : t.accent).child(r.label))
+        .child(div().flex_1().min_w(0).truncate().font_medium().text_color(r.clearing ? t.muted : t.foreground).child(r.title))
+        .when(Boolean(age) && !r.clearing, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.muted).child(`blocking · ${age}`))))
       .child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(r.detail))
-      .child(h_flex().gap(8).items_center()
+      .when(Boolean(r.clearing), (el) => el.child(this.reviewCleared(t, r)))
+      .when(!r.clearing, (el) => el.child(h_flex().gap(8).items_center()
         .child(this.reviewVerbEl(t, r))
         .when(canApprove(r), (el) => el.child(this.reviewApprove(t, r)))
         .child(div().flex_1())
-        .when(canClear(r), (el) => el.child(this.reviewClear(t, r))));
+        .when(canClear(r), (el) => el.child(this.reviewClear(t, r)))));
   }
 
   // FORK(review-items): a review item as a row: waiting ones take their verb; changed ones are dimmed
   // with a chip saying what happened, and Clear wherever the item still allows it.
   reviewEl(t, r, docked) {
-    const done = r.state !== "open";
+    const done = r.state !== "open" || Boolean(r.clearing);
     const words = v_flex().flex_1().min_w(0).gap(2)
       .when(docked, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label)))
       .child(div().min_w(0).font_medium().truncate().text_color(done ? t.muted : t.foreground).child(r.title))
       .child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(r.detail));
-    const chip = REVIEW_CHIPS[r.state];
+    const chip = r.clearing ? null : REVIEW_CHIPS[r.state];
     return h_flex().id(`asks-${r.key}`).flex_none().gap(12).items_center().py(12).px(12).rounded(RADIUS.card).bg(fill(t))
       .when(!docked, (el) => el.child(div().w(84).flex_none().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label)))
       .child(words)
       .when(Boolean(chip), (el) => el.child(div().flex_none().px(8).rounded(RADIUS.pill).border_1().border_color(t.border).text_size(TEXT.meta).text_color(t.muted).child(chip)))
-      .when(r.state === "open" || r.state === "superseded", (el) => el.child(this.reviewVerbEl(t, r)))
-      .when(canClear(r), (el) => el.child(this.reviewClear(t, r)));
+      .when(Boolean(r.clearing), (el) => el.child(this.reviewCleared(t, r)))
+      .when(!r.clearing && (r.state === "open" || r.state === "superseded"), (el) => el.child(this.reviewVerbEl(t, r)))
+      .when(!r.clearing && canClear(r), (el) => el.child(this.reviewClear(t, r)));
   }
 
   // Opens the item: a handoff resumes (an answer); anything else opens its file in the Doc pane
@@ -901,7 +902,7 @@ export default class Asks extends View {
   reviewVerbEl(t, r) {
     const id = `asks-open-${r.key}`;
     const label = r.state === "superseded" ? "Review" : reviewVerb(r);
-    if (r.review.kind === "handoff" && r.state === "open") return this.busyButton(t, id, label, r, (_e, cx) => this.answerReview(r, "response", { choice: "resume" }, cx));
+    if (r.review.kind === "handoff" && r.state === "open") return this.busyButton(t, id, label, r, (_e, cx) => this.answerReview(r, { choice: "resume" }, cx));
     if (!r.review.file) return this.quiet(t, id, label, "The item names no file to open.");
     return this.button(t, id, label, () => this.openReview(r));
   }
@@ -912,11 +913,18 @@ export default class Asks extends View {
     return h_flex().id(id).flex_none().h(28).px(12).rounded(RADIUS.control).items_center().bg(t.accent)
       .text_color(t.accent_foreground ?? t.background).text_size(TEXT.meta).font_medium().cursor_pointer()
       .tooltip("Approves the plan as it is in its file now. Notes go from the Doc pane.")
-      .hover(lift(t)).active(sink).on_click((_e, cx) => this.answerReview(r, "response", { choice: "approve" }, cx)).child("Approve");
+      .hover(lift(t)).active(sink).on_click((_e, cx) => this.answerReview(r, { choice: "approve" }, cx)).child("Approve");
   }
 
+  // The background needs-you copy waits 8 s, then tells the session: until then Undo takes it back.
   reviewClear(t, r) {
-    return this.busyButton(t, `asks-clear-${r.key}`, "Clear", r, (_e, cx) => this.answerReview(r, "closed", { reason: "dismissed" }, cx), true);
+    return this.busyButton(t, `asks-clear-${r.key}`, "Clear", r, () => run(`astrolabe-needs-you.clear:${r.key}`, {}), true);
+  }
+
+  reviewCleared(t, r) {
+    return h_flex().flex_none().h(28).gap(12).items_center()
+      .child(div().flex_none().text_size(TEXT.meta).text_color(t.muted).child("Cleared"))
+      .when(r.clearing === "undo", (el) => el.child(this.button(t, `asks-undo-${r.key}`, "Undo", () => run(`astrolabe-needs-you.keep:${r.key}`, {}))));
   }
 
   // A button that writes an answer: quiet while one is being written for the row.
@@ -941,13 +949,12 @@ export default class Asks extends View {
     const now = Date.now();
     this.sent ??= new Map();
     for (const [key, a] of this.sent) if (now - a.at > SENT_HOLD_MS) this.sent.delete(key);
-    const keys = (closed) => new Set([...this.sent].filter(([, a]) => a.closed === closed).map(([k]) => k));
-    return { sent: keys(false), cleared: keys(true) };
+    return new Set(this.sent.keys());
   }
 
-  // Writes response.json or closed.json (create-only, docs/fork/review-items.md). An answer is bound
+  // Writes response.json (create-only, docs/fork/review-items.md). An answer is bound
   // to the file's hash read now: if the file changed after it was raised, the app refuses it.
-  answerReview(r, file, fields, cx) {
+  answerReview(r, fields, cx) {
     const v = r.review;
     this.answering ??= new Set();
     this.sent ??= new Map();
@@ -956,13 +963,12 @@ export default class Asks extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const options = { waiting: v.waiting };
-        if (file === "response") options.sha = (await reviewFile(v.dir, v.id)).sha;
-        await reviewAnswer(v.dir, v.id, file, fields, options);
-        this.sent.set(r.key, { at: Date.now(), closed: file === "closed" });
+        const { sha } = await reviewFile(v.dir, v.id);
+        await reviewAnswer(v.dir, v.id, "response", fields, { waiting: v.waiting, sha });
+        this.sent.set(r.key, { at: Date.now() });
       } catch (e) {
         const why = clean(String(e?.message ?? e), 160) || "the app refused it";
-        notify({ title: "Needs you", body: `${file === "response" ? "The answer was not sent" : "It was not cleared"}: ${why}`, level: "warning" });
+        notify({ title: "Needs you", body: `The answer was not sent: ${why}`, level: "warning" });
       } finally {
         this.answering.delete(r.key);
         run("astrolabe-needs-you.refresh", {});

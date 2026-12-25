@@ -119,6 +119,11 @@ function commandOf(text) {
     const name = s.slice("remove:".length);
     return /^[A-Za-z0-9._ -]{1,64}$/.test(name) ? { action: "remove", name } : null;
   }
+  // Undo on that remove's toast.
+  if (s.startsWith("restore:")) {
+    const name = s.slice("restore:".length);
+    return /^[A-Za-z0-9._ -]{1,64}$/.test(name) ? { action: "restore", name } : null;
+  }
   if (s.startsWith("handoff:")) {
     const h = handoffCommand(s.slice("handoff:".length));
     return h && { action: "handoff", ...h };
@@ -130,6 +135,10 @@ function commandOf(text) {
   const c = startCommand(s.slice("start:".length));
   return c && { action: "start", ...c };
 }
+
+// How long Undo stays on a toast (docs/fork/interactions.md), and a failure that waits to be dismissed.
+const UNDO_MS = 8000;
+const STAYS_MS = 86_400_000;
 
 // The stack child the tabs call for: `first-open` (the home view) while it is held, `main`
 // once any space has a tab, `first-open` after `noTabTicks` looks in a row with none, else
@@ -224,6 +233,7 @@ export default class Projects extends View {
     this.parsed = null;
     this.problem = null; // {text, since, toasted}
     this.sent = null;
+    this.removed = new Map(); // name -> the entry a remove took out, for Undo
     this.started = Date.now();
     this.noTabTicks = 0;
     this.held = undefined; // the focus the home view was held at (undefined: not looked yet; null: let go)
@@ -486,7 +496,7 @@ export default class Projects extends View {
     for (const m of orderMoves(order, wanted)) run("space.move", m);
   }
 
-  // astrolabe-projects.<command>: home, main, open:<name>, remove:<name>, start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
+  // astrolabe-projects.<command>: home, main, open:<name>, remove:<name>, restore:<name>, start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
   // capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model> and clip:<name>:<grant>:<shown>:<check>.
   async command(text) {
     const c = commandOf(text);
@@ -496,6 +506,7 @@ export default class Projects extends View {
     else if (c?.action === "clip") await this.clip(c);
     else if (c?.action === "open") { this.held = null; this.openNamed(c.name); }
     else if (c?.action === "remove") await this.removeNamed(c.name);
+    else if (c?.action === "restore") await this.restoreNamed(c.name);
     else if (c?.action === "home") { this.held = HOLD_NEXT; this.asked = null; }
     else if (c?.action === "main") { this.held = null; this.asked = null; }
     else if (String(text ?? "").startsWith("clip:")) {
@@ -800,24 +811,46 @@ export default class Projects extends View {
     this.open({ openable: true, machine: null, folder: last.folder, name: last.name });
   }
 
+  // Removes at once: Undo, on the toast for 8 s, puts the entry back where it was. The entry is
+  // kept here, not in shared state, so what goes back is what was taken out.
   async removeNamed(name) {
-    // writeTextFile replaces an existing file only when given the text it read
-    // (compare-and-swap); one retry when the file changed in between.
-    for (let attempt = 0; attempt < 2; attempt++) {
-      let text = null;
-      try { text = await readTextFile(this.path); } catch {}
-      const res = remove(text, name);
-      if (res.error) return notify({ title: "Projects", body: res.error, level: "error" });
+    const res = await this.rewrite((text) => remove(text, name));
+    if (res.error) return this.unsaved(`${name} wasn't removed`, res, `remove:${name}`);
+    this.removed.set(name, res);
+    notify({ title: `Removed ${name}`, body: "Click to put it back in the list.", level: "success", timeout: UNDO_MS, verb: "Undo", action: { name: `astrolabe-projects.restore:${name}` } });
+  }
+
+  async restoreNamed(name) {
+    const was = this.removed.get(name);
+    if (!was) return;
+    const res = await this.rewrite((text) => restore(text, was));
+    if (res.error) return this.unsaved(`${name} wasn't put back`, res, `restore:${name}`);
+    this.removed.delete(name);
+  }
+
+  // Writes what `change(text)` makes of projects.json. writeTextFile replaces an existing file only
+  // when given the text it read (compare-and-swap); one retry when the file changed in between.
+  // The folder watcher reloads the list. → what `change` gave, or {error}; `again`: a retry can work.
+  async rewrite(change) {
+    for (let attempt = 0; ; attempt++) {
+      let text;
+      try { text = await readTextFile(this.path); } catch (e) { return { error: `Can't read projects.json: ${clip(String(e?.message ?? e), 160)}`, again: true }; }
+      const res = change(text);
+      if (res.error) return res;
       try {
         await writeTextFile(this.path, res.text, text);
+        return res;
       } catch (e) {
-        if (attempt === 0 && /changed/i.test(String(e?.message ?? e))) continue;
-        return notify({ title: "Projects", body: attempt ? `projects.json changed while removing ${name}. Try again.` : `Can't write projects.json: ${clip(String(e?.message ?? e), 160)}`, level: "error" });
+        const changed = /changed/i.test(String(e?.message ?? e));
+        if (attempt === 0 && changed) continue;
+        return { error: changed ? "projects.json keeps changing." : `Can't write projects.json: ${clip(String(e?.message ?? e), 160)}`, again: true };
       }
-      // The folder watcher reloads the list.
-      notify({ title: "Projects", body: `Removed ${name} from projects.json.` });
-      return;
     }
+  }
+
+  // A failure stays until it is dismissed or tried again.
+  unsaved(title, { error, again }, command) {
+    notify({ title, body: error, level: "error", ...(again ? { timeout: STAYS_MS, verb: "Try again", action: { name: `astrolabe-projects.${command}` } } : {}) });
   }
 
   render(_props, cx) {

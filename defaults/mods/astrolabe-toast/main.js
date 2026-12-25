@@ -7,13 +7,14 @@
 // card: one line, 36 px tall, 300 wide, solid, with a soft shadow. The
 // agent's name is bold, then what happened, then the program's notice or the
 // project, dimmed. Only "needs you" has a button (`verb`); a
-// finished card is dimmer and has none (the whole card goes there). The window
+// finished card is dimmer and has none (the whole card goes there). Any other toast with an
+// `action` may name it in `verb` ("Undo", "Try again"): it gets that button and a ✕. The window
 // opens it frameless (src/window/fork_agent_toasts.rs), so the card is all drawn here.
 
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, theme } from "herdr";
-import { TEXT, RADIUS, MOTION, RISE_PX, calm, lift, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, MOTION, RISE_PX, calm, lift, liftText, sink, dim, dimMore } from "./tokens.js";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 // An agent's toast colors by what happened: needing you is the accent (as the
@@ -98,7 +99,16 @@ export default class Toast extends View {
               .text_size(TEXT.meta).text_color(t.foreground).cursor_pointer().hover(lift(t)).active(sink)
               .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(command); this.copied = true; cx.notify(); })
               .child(this.copied ? "Copied" : "Copy")))),
-      );
+      )
+      .when(Boolean(p.verb && p.action?.name), (el) => el
+        .child(div().id("toast-act").flex_none().px(8).py(4).rounded(RADIUS.control).bg(t.raised)
+          .text_size(TEXT.meta).font_medium().text_color(t.foreground).cursor_pointer().hover(lift(t)).active(sink)
+          .on_click((_e, cx) => { cx.stop_propagation(); go(); })
+          .child(p.verb))
+        .child(div().id("toast-close").flex_none().size(24).flex().items_center().justify_center().rounded(RADIUS.control)
+          .text_size(TEXT.meta).text_color(t.muted).cursor_pointer().tooltip("Dismiss").hover(liftText(t)).active(sink)
+          .on_click((_e, cx) => { cx.stop_propagation(); closeOverlay(p.overlay); })
+          .child("✕")));
   }
 
   // An agent's toast: the quiet one-line card, centered in its frameless slot.

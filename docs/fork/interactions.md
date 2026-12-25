@@ -70,6 +70,21 @@ this.recap.view(t, { args: [session] })
 - Closing a box halfway keeps a draft. The next open says how old it is and offers "Start over".
 - If a send never answered, say it may have arrived and where to look, before Try again.
 
+## Taking things away
+
+- If it can be put back, do it at once and offer Undo for 8 seconds. Don't ask first.
+- If it tells someone else (clearing a review item tells its session), wait those 8 seconds before
+  sending. Keep the wait in a background copy, so closing the pane doesn't lose it. Never delay an approval.
+- If it can't be put back, ask in place, name the thing, and put the verb on both buttons
+  ("End it", "Keep it"). Never "Confirm".
+
+## Notices
+
+- A finished one leaves in 3.6 seconds. Skip it when the result is on screen.
+- A failed one stays, with Try again: `notify({ title, body, level: "error", timeout: 86_400_000,
+  verb: "Try again", action: { name } })`. `verb` puts a button for `action` on the notice, and a ✕.
+  A click anywhere on the notice runs `action` too, so the body says what a click does when that isn't plain.
+
 ## Stop
 
 - Stop ends the command itself, not only the wait for it.

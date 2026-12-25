@@ -285,7 +285,7 @@ export function append(text, folder, homeDir) {
 }
 
 // "Remove from list" (herdr-app#235): the file's new text with the entry named `name`
-// removed, or {error}. Preserves every other entry and key the person wrote.
+// removed, that entry and its place (for `restore`), or {error}. Preserves every other entry and key the person wrote.
 export function remove(text, name) {
   if (text == null) return { error: "projects.json does not exist." };
   const parsed = parse(text);
@@ -293,10 +293,25 @@ export function remove(text, name) {
   const raw = parsed.raw;
   const idx = raw.projects.findIndex((p) => isObject(p) && p.name === name);
   if (idx < 0) return { error: `${name} is not in projects.json.` };
-  raw.projects.splice(idx, 1);
+  const [entry] = raw.projects.splice(idx, 1);
   const out = canonical(raw);
   const check = parse(out);
   if (check.bad) return { error: `Can't remove ${name}: ${check.bad.reason}.` };
+  return { text: out, name, entry, at: idx };
+}
+
+// Undo of a remove: the file's new text with `entry` back at place `at` (last, if the list is
+// shorter now), or {error}. What else changed in the file since stays.
+export function restore(text, { name, entry, at }) {
+  if (text == null) return { error: "projects.json does not exist." };
+  const parsed = parse(text);
+  if (parsed.bad) return { error: `Fix projects.json before putting ${name} back: ${parsed.bad.reason}.` };
+  const raw = parsed.raw;
+  if (raw.projects.some((p) => isObject(p) && String(p.name).toLowerCase() === name.toLowerCase())) return { error: `${name} is already in the list.` };
+  raw.projects.splice(at, 0, entry);
+  const out = canonical(raw);
+  const check = parse(out);
+  if (check.bad) return { error: `Can't put ${name} back: ${check.bad.reason}.` };
   return { text: out, name };
 }
 
