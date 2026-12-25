@@ -131,6 +131,8 @@ fi
 # The first-run welcome is upstream's screen and would cover every shot.
 printf '{"frame.welcomed":"ui-smoke"}\n' >"$root/home/shared.json"
 printf '{"tracker":"Tracker","list":["tracker"]}\n' >"$root/home/astrolabe/queue.json"
+mkdir -p "$root/home/astrolabe/studio/boards"
+cp "$fixtures/studio-board.json" "$root/home/astrolabe/studio/boards/build-loop.json"
 cat >"$root/home/astrolabe/projects.json" <<JSON
 {
   "defaults": {"harness": "claude", "model": "opus", "mode": "manual"},
@@ -620,6 +622,8 @@ sleep 2
 step astrolabe-dark-files - click 330 260                                         # FORK(files-look): config.js, its changed lines marked
 setup tab.close
 step astrolabe-dark-queue tab.new "{\"mod\":\"astrolabe-queue\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"  # FORK(astrolabe-queue): each task on its track
+setup tab.close
+step astrolabe-dark-studio tab.new '{"mod":"astrolabe-studio","props":{"bare":true}}'  # FORK(astrolabe-studio): a board of parts and wires
 setup tab.close
 setup app.theme '{"name":"artificer-dark"}'
 setup app.theme '{"name":"artificer-light"}'

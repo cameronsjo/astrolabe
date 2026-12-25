@@ -1310,3 +1310,14 @@ Added 2026-12-24 (Linear CAM-3516). Upstream bundles only the Regular face of Ge
 
 - Seam: the marked lines in `BUNDLED_FONTS` (`src/settings.rs`). `src/fork/ui_fonts.rs` tests that each weight and slant gets its own face.
 - On a sync that updates `Geist.ttf`, take the other six from the same release. If upstream ships them itself, drop the fork's.
+
+## The Studio pane (`FORK(astrolabe-studio)`)
+
+Added 2026-12-25 (part of Linear CAM-2996). The tab row's Studio chip (`astrolabe-tabs/toggles.js`, layout option `chip_studio`) opens mod `defaults/mods/astrolabe-studio/`: a board of parts and wires. No Rust and no new host call.
+
+- `board.js` holds the board file's rules and the edits, `plan.js` where things draw and what a press hits, `files.js` the open board and its file, `plugin.js` the parts an installed Cadence Studio plugin adds. All four are pure. `boardlook.js` draws; `main.js` holds the state.
+- A board is a file in Cadence Studio's export format, so one copied out of its page opens here and one drawn here pastes back. Fields the pane doesn't draw (questions, a part's `ref`) are kept. Nothing keeps the two in step by itself.
+- Every edit saves at once and names the text it replaces. A file changed by someone else in between is never written over: the pane asks which one to keep.
+- Presses are found by arithmetic (`plan.js` `hit`), not by an element per wire, so a wire can be picked and the board has one set of handlers.
+- The parts that ship are plain. The rest come from the plugin's own `icons.json`, only as basic shapes, and are kept as files under `<app home>/astrolabe/studio/icons`, because a mod can draw pictures from the app's folder alone.
+- Seams: `sheet-pane/fork.js` names the pane "Studio"; `astrolabe.json` has the option.
