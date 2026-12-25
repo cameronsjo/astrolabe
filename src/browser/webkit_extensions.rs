@@ -238,6 +238,7 @@ pub fn controller_for_person(mtm: MainThreadMarker) -> Option<Retained<WKWebExte
             false,
         );
         pages.userContentController().addUserScript(&compat);
+        super::webkit_ext_idle::install(mtm, &pages.userContentController());
         config.setWebViewConfiguration(Some(&pages));
         let ctrl = WKWebExtensionController::initWithConfiguration(WKWebExtensionController::alloc(mtm), &config);
         ctrl.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));

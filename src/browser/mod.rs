@@ -68,6 +68,8 @@ pub mod webkit_helpers;
 pub mod webkit_ext_helpers;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]
 pub mod webkit_ext_compat;
+#[cfg(all(target_os = "macos", feature = "browser-webkit"))]
+mod webkit_ext_idle;
 
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
 mod confirm;

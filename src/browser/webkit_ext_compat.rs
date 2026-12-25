@@ -11,7 +11,7 @@
 //! An extension that asks for none of these APIs loads from its own folder.
 
 use std::fs;
-use std::io::{self, Error};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -22,15 +22,12 @@ pub const SCRIPT: &str = include_str!("webkit_ext_compat.js");
 
 /// The page that runs the service worker's script.
 const PAGE: &str = "astrolabe-background.html";
-/// Holds the fingerprint of the folder a copy was made from.
+/// Holds the fingerprints of the folder a copy was made from and of the copy.
 const STAMP: &str = ".astrolabe-copied-from";
 /// Raise it when a copy made by an older build must be made again.
 const VERSION: u32 = 1;
 /// Permissions for APIs that WebKit lacks and the script fills in.
 const MISSING: [&str; 5] = ["downloads", "idle", "management", "notifications", "privacy"];
-/// Deeper than any extension; a folder linking to its own parent ends here.
-const MAX_DEPTH: usize = 24;
-
 /// The folder WebKit should load the extension in `source` from: `source`, or
 /// an up-to-date copy at `copy` when its background needs the page.
 pub fn loadable(source: &Path, copy: &Path) -> io::Result<PathBuf> {
@@ -39,22 +36,20 @@ pub fn loadable(source: &Path, copy: &Path) -> io::Result<PathBuf> {
     let Some((manifest, page)) = serde_json::from_slice(&manifest).ok().and_then(with_page) else {
         return Ok(source.to_owned());
     };
-    let stamp = fingerprint(source)?;
-    if fs::read_to_string(copy.join(STAMP)).is_ok_and(|s| s == stamp) {
+    let from = fingerprint(source, true)?;
+    // The copy is in a cache folder: a cleaner may have taken files out of it.
+    if let Ok(stamp) = fs::read_to_string(copy.join(STAMP))
+        && stamp == format!("{from}{}", fingerprint(copy, false)?)
+    {
         return Ok(copy.to_owned());
     }
     // Built beside it, so a copy that was cut short is never loaded.
     let fresh = copy.with_extension("new");
     remove(&fresh)?;
-    copy_folder(source, &fresh, 0)?;
-    // A copied file can be read-only, or a hard-to-replace link: write anew.
-    for (name, text) in [("manifest.json", manifest.to_string()), (PAGE, page), (STAMP, stamp)] {
-        let path = fresh.join(name);
-        match fs::remove_file(&path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => fs::write(path, text)?,
-        }
-    }
+    copy_folder(source, &fresh)?;
+    write_new(&fresh.join("manifest.json"), &manifest.to_string())?;
+    write_new(&fresh.join(PAGE), &page)?;
+    write_new(&fresh.join(STAMP), &format!("{from}{}", fingerprint(&fresh, false)?))?;
     remove(copy)?;
     fs::rename(&fresh, copy)?;
     Ok(copy.to_owned())
@@ -73,6 +68,11 @@ fn with_page(mut manifest: Value) -> Option<(Value, String)> {
         return None;
     }
     let worker = background.get("service_worker")?.as_str()?.trim_start_matches("./").trim_start_matches('/');
+    // A website allowed to load this page could run the background a second time.
+    let mut public = manifest["web_accessible_resources"].as_array().into_iter().flatten().filter_map(|r| r["resources"].as_array()).flatten();
+    if public.any(|p| p.as_str().is_some_and(may_match_page)) {
+        return None;
+    }
     if worker.is_empty() || !worker.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) {
         return None;
     }
@@ -81,23 +81,34 @@ fn with_page(mut manifest: Value) -> Option<(Value, String)> {
     Some((manifest, page))
 }
 
-/// Changes when any file in the folder does: names, sizes and times, not contents.
-fn fingerprint(folder: &Path) -> io::Result<String> {
-    let mut hash = Sha256::new();
-    hash.update(format!("{VERSION}\0{}\0", folder.display()));
-    walk(folder, 0, &mut |path, meta| {
-        let time = meta.modified()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        hash.update(format!("{}\0{}\0{time}\0", path.display(), meta.len()));
-        Ok(())
-    })?;
-    Ok(format!("{:x}", hash.finalize()))
+/// Whether a `web_accessible_resources` pattern could match [`PAGE`]. Says yes
+/// too often for one with several `*`, never too seldom.
+fn may_match_page(pattern: &str) -> bool {
+    let pattern = pattern.trim_start_matches('/');
+    match (pattern.split_once('*'), pattern.rsplit_once('*')) {
+        (Some((start, _)), Some((_, end))) => PAGE.starts_with(start) && PAGE.ends_with(end),
+        _ => pattern == PAGE,
+    }
 }
 
-fn walk(folder: &Path, depth: usize, file: &mut dyn FnMut(&Path, &fs::Metadata) -> io::Result<()>) -> io::Result<()> {
-    for path in entries(folder, depth)? {
-        let meta = fs::metadata(&path)?;
+/// Changes when a file in the folder does: its name or size, and with `times`
+/// its time. Contents are not read.
+fn fingerprint(folder: &Path, times: bool) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    hash.update(format!("{VERSION}\0"));
+    walk(folder, &mut |path, meta| {
+        let time = if times { meta.modified()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()) } else { 0 };
+        hash.update(format!("{}\0{}\0{time}\0", path.strip_prefix(folder).unwrap_or(path).display(), meta.len()));
+        Ok(())
+    })?;
+    Ok(format!("{:x}\n", hash.finalize()))
+}
+
+fn walk(folder: &Path, file: &mut dyn FnMut(&Path, &fs::Metadata) -> io::Result<()>) -> io::Result<()> {
+    for path in entries(folder)? {
+        let meta = fs::symlink_metadata(&path)?;
         if meta.is_dir() {
-            walk(&path, depth + 1, file)?;
+            walk(&path, file)?;
         } else {
             file(&path, &meta)?;
         }
@@ -105,12 +116,20 @@ fn walk(folder: &Path, depth: usize, file: &mut dyn FnMut(&Path, &fs::Metadata) 
     Ok(())
 }
 
-fn copy_folder(from: &Path, to: &Path, depth: usize) -> io::Result<()> {
+/// Replaces the file: a copied one can be read-only.
+fn write_new(path: &Path, text: &str) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => fs::write(path, text),
+    }
+}
+
+fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
-    for path in entries(from, depth)? {
+    for path in entries(from)? {
         let target = to.join(path.file_name().unwrap_or_default());
-        if fs::metadata(&path)?.is_dir() {
-            copy_folder(&path, &target, depth + 1)?;
+        if path.is_dir() {
+            copy_folder(&path, &target)?;
         } else {
             // On APFS this shares the file's blocks instead of copying them.
             fs::copy(&path, &target)?;
@@ -119,13 +138,17 @@ fn copy_folder(from: &Path, to: &Path, depth: usize) -> io::Result<()> {
     Ok(())
 }
 
-/// The folder's entries in a fixed order, without a git checkout's history.
-fn entries(folder: &Path, depth: usize) -> io::Result<Vec<PathBuf>> {
-    if depth > MAX_DEPTH {
-        return Err(Error::other("the extension's folders are nested too deep"));
+/// The folder's entries in a fixed order. Left out: links, since WebKit refuses
+/// an extension a file outside its folder and a copy would hand it over; a git
+/// checkout's history; and a copy's own [`STAMP`].
+fn entries(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_symlink() && entry.file_name() != ".git" && entry.file_name() != STAMP {
+            paths.push(entry.path());
+        }
     }
-    let mut paths = fs::read_dir(folder)?.map(|e| e.map(|e| e.path())).collect::<io::Result<Vec<_>>>()?;
-    paths.retain(|p| p.file_name().is_some_and(|n| n != ".git"));
     paths.sort();
     Ok(paths)
 }
@@ -200,6 +223,7 @@ mod tests {
             change("background", json!({ "service_worker": "sw.js", "type": "module", "scripts": ["a.js"] })),
             change("background", json!({ "service_worker": "a\"><script>.js", "type": "module" })),
             change("background", json!({ "type": "module" })),
+            change("web_accessible_resources", json!([{ "resources": ["a.png", "*.html"], "matches": ["<all_urls>"] }])),
         ] {
             assert!(with_page(manifest.clone()).is_none(), "{manifest}");
         }
@@ -211,19 +235,54 @@ mod tests {
         let script = || fs::read_to_string(f.copy().join("background/background.js")).unwrap();
         assert_eq!(loadable(&f.ext(), &f.copy()).unwrap(), f.copy());
         assert_eq!(script(), "one");
+        let copied: Value = serde_json::from_slice(&fs::read(f.copy().join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(copied, with_page(worker()).unwrap().0);
+        assert_eq!(fs::read_to_string(f.copy().join(PAGE)).unwrap(), with_page(worker()).unwrap().1);
         assert_eq!(serde_json::from_slice::<Value>(&fs::read(f.ext().join("manifest.json")).unwrap()).unwrap(), worker());
         assert!(!f.ext().join(PAGE).exists());
 
-        // Unchanged: the same copy is used again.
-        fs::write(f.copy().join("marker"), "").unwrap();
+        // Unchanged: the same copy is used again. An edit of the same size stays.
+        fs::write(f.copy().join("background/background.js"), "0ne").unwrap();
         loadable(&f.ext(), &f.copy()).unwrap();
-        assert!(f.copy().join("marker").exists());
+        assert_eq!(script(), "0ne");
 
         // Updated, with a file gone: a new copy, with nothing left of the old one.
+        fs::write(f.ext().join("old.js"), "").unwrap();
+        loadable(&f.ext(), &f.copy()).unwrap();
+        assert!(f.copy().join("old.js").exists());
+        fs::remove_file(f.ext().join("old.js")).unwrap();
         fs::write(f.ext().join("background/background.js"), "two!").unwrap();
         loadable(&f.ext(), &f.copy()).unwrap();
         assert_eq!(script(), "two!");
-        assert!(!f.copy().join("marker").exists());
+        assert!(!f.copy().join("old.js").exists());
+
+        // Damaged, or cut short last time: made again.
+        fs::remove_file(f.copy().join("background/background.js")).unwrap();
+        fs::create_dir_all(f.0.join("copies/1234.new/left")).unwrap();
+        loadable(&f.ext(), &f.copy()).unwrap();
+        assert_eq!(script(), "two!");
+        assert!(!f.copy().join("left").exists());
+    }
+
+    #[test]
+    fn patterns_that_may_match_the_page() {
+        for yes in ["*", "/*", "*.html", "astrolabe-*", "/astrolabe-background.html", "*back*.html"] {
+            assert!(may_match_page(yes), "{yes}");
+        }
+        for no in ["images/*.png", "inline/menu/menu.html", "*.js.map", ""] {
+            assert!(!may_match_page(no), "{no}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_extension_is_not_copied() {
+        let f = Folders::new("link", &worker());
+        fs::write(f.0.join("private"), "secret").unwrap();
+        std::os::unix::fs::symlink(f.0.join("private"), f.ext().join("data.txt")).unwrap();
+        std::os::unix::fs::symlink(&f.0, f.ext().join("up")).unwrap();
+        loadable(&f.ext(), &f.copy()).unwrap();
+        assert!(!f.copy().join("data.txt").exists() && !f.copy().join("up").exists());
     }
 
     #[test]
