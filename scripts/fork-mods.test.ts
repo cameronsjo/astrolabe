@@ -2672,7 +2672,7 @@ test("astrolabe-timeline: a stopped recap's late answer is dropped, and another 
   };
   const { Timeline } = await load("astrolabe-timeline", ["Timeline"], env);
   const view = new Timeline();
-  view.init();
+  view.init({}, { spawn() {} });
   const tasks: Promise<unknown>[] = [];
   const cx = { notify() {}, spawn: (f: (cx: unknown) => Promise<unknown>) => tasks.push(f(cx)) };
   const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -2692,7 +2692,7 @@ test("astrolabe-timeline: a stopped recap's late answer is dropped, and another 
   recap(a);
   await settle();
   ends[1]({ code: 0, stdout: "All done.", stderr: "" });
-  await Promise.all(tasks.slice(0, 3));
+  await Promise.all(tasks.slice(0, 2)); // the third is a, going again
   expect(saved).toEqual([`/h/astrolabe/recaps/${b}.md`, `/h/astrolabe/recaps/${b}.json`]);
   expect([view.recaps.of(a).state, view.recaps.of(b).state]).toEqual(["working", "done"]);
   // The session shown is a's, so b's recap doesn't land on it.
@@ -2717,7 +2717,7 @@ test("astrolabe-timeline: while a recap is saving, a second one waits and Stop l
   };
   const { Timeline } = await load("astrolabe-timeline", ["Timeline"], env);
   const view = new Timeline();
-  view.init();
+  view.init({}, { spawn() {} });
   const tasks: Promise<unknown>[] = [];
   const cx = { notify() {}, spawn: (f: (cx: unknown) => Promise<unknown>) => tasks.push(f(cx)) };
   const settle = () => new Promise((r) => setTimeout(r, 0));
