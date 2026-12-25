@@ -23,6 +23,7 @@ import { iconsPath, pluginParts } from "./plugin.js";
 
 const FOLDER = "astrolabe/studio"; // under the app's home: boards/, and icons/ from the plugin
 const LAST = "board"; // this pane's own storage: the board it showed last
+const NONE = [];
 const SLOP = 4; // a press that moves less than this is a click
 const WINDOWS = () => window()?.platform === "windows";
 
@@ -57,6 +58,8 @@ export default class Studio extends View {
     this.folder0 = typeof p.folder === "string" ? p.folder : null; // where a started agent works
     this.sending = false; this.said = null; // what came of the last Send
     this.answered = new Map(); // what was kept (its part's or wire's id) or dropped (null), by its words
+    this.swept = new Set(); // those taken out of the file
+    this.stuck = null; // the file's text that couldn't be changed, so a write that fails isn't tried forever
     this.hintText = null; this.hints = []; // the suggestions file, and those the board can take
     this.keys = cx.focus_handle();
     this.find = InputState.new({ placeholder: "Find a part" });
@@ -132,7 +135,7 @@ export default class Studio extends View {
     if (!open?.board) return;
     const text = await readTextFile(this.hintPath()).catch(() => null);
     if (this.open !== open) return;
-    if (text === this.hintText) { this.sweep(cx); return; }
+    if (text === this.hintText) { if (text !== this.stuck) this.sweep(cx); return; }
     this.hintText = text;
     this.said = null;
     this.fresh();
@@ -140,7 +143,7 @@ export default class Studio extends View {
     const known = this.known ?? new Set(), first = this.hints.find((h) => h.at && !known.has(h.key)), { width, height } = this.stage();
     const whole = text === null || readHints(text, open.board) !== null; // or half a file, mended by its next change
     if (whole) { this.known = new Set(this.hints.map((h) => h.key)); this.sweep(cx); }
-    if (first && this.view && !this.gesture && !this.menu && !this.sel) this.view = reveal(this.view, first.at, width, height);
+    if (first && this.view && !this.live && !this.gesture && !this.menu && !this.sel) this.view = reveal(this.view, first.at, width, height);
     cx.notify();
     if (whole) return;
     // One that stays broken is worth saying.
@@ -154,9 +157,15 @@ export default class Studio extends View {
 
   // The hints this board can take as it is now: one whose part went is left out.
   fresh() {
-    this.hints = ((this.hintText && this.board && readHints(this.hintText, this.board)) || []).filter((h) => !this.answered.has(h.key));
+    const read = this.hintText && this.board ? readHints(this.hintText, this.board) : [], on = (id) => Boolean(this.node(id));
+    // While half a file is there, those already shown stay, but for one whose parts went.
+    const all = read ?? (this.board ? this.hints.filter((h) => (h.wire ? [h.wire.from, h.wire.to] : h.between ?? []).every(on)) : []);
+    const next = all.filter((h) => !this.isAnswered(h.key));
+    if (next.length !== this.hints.length || next.some((h, i) => h.key !== this.hints[i].key || h.at?.x !== this.hints[i].at?.x || h.at?.y !== this.hints[i].at?.y)) this.hints = next;
     if (this.sel?.startsWith("hint:") && !this.hint(this.sel)) this.sel = null;
   }
+  // Whether it was answered. One that was kept, undone, and then suggested again waits again.
+  isAnswered(key) { const id = this.answered.get(key); return this.answered.has(key) && (id === null || !this.swept.has(key) || Boolean(this.node(id) ?? this.link(id))); }
   hint(id) { return this.hints.find((h) => hintId(h.id) === id) ?? null; }
 
   // Keeps a suggestion as one edit to undo, or drops it. Either way it leaves the file.
@@ -188,9 +197,10 @@ export default class Studio extends View {
       await open.saving;
       for (let tries = 0; tries < 3; tries++) {
         if (open.unsaved) return;
-        const was = await readTextFile(path).catch(() => null), next = was && withoutHints(was, new Set(answered.keys()));
+        const was = await readTextFile(path).catch(() => null), next = was && withoutHints(was, new Set([...answered.keys()].filter((key) => this.isAnswered(key))));
         if (!next) return; // nothing of it there, or half written
-        try { await writeTextFile(path, next, was); if (this.open === open) { this.hintText = next; this.fresh(); cx.notify(); } return; } catch { /* changed under it: again */ }
+        this.stuck = was;
+        try { await writeTextFile(path, next, was); this.stuck = null; for (const key of answered.keys()) this.swept.add(key); if (this.open === open) { this.hintText = next; this.fresh(); cx.notify(); } return; } catch { /* changed under it: again */ }
       }
       this.trouble = "The suggestion's file can't be changed, so it may come back.";
       cx.notify();
@@ -208,6 +218,9 @@ export default class Studio extends View {
 
   crew() { return this.board ? crewOf(agents(), terminals(), this.open.file, this.board) : new Map(); }
 
+  // The agents on this computer: one elsewhere can't read the board.
+  near() { const far = new Set(spaces().filter((s) => s.machine).map((s) => s.id)); return agents().filter((a) => !far.has(a.space)); }
+
   setLive(on, cx) {
     if (this.live === on) return;
     this.commitName();
@@ -221,36 +234,48 @@ export default class Studio extends View {
     if (out.code !== 0) throw new Error(tidy(out.stderr || out.stdout, 160) || "the terminal took no label");
   }
 
+  // What went wrong with one board, said over that board, or over the one open since with its name.
+  tell(open, text) {
+    if (this.open === open) this.said = { text, error: true };
+    else this.trouble = `${tidy(open.board?.board.title, 60) || open.file}: ${text}`;
+  }
+
   bring(who, id, cx, then = () => {}) {
     const open = this.open;
     cx.spawn(async (cx) => {
-      try { await this.put(who.terminal, id, open); if (this.open === open) then(cx); } catch (e) { this.said = { text: `${who.name} wasn't moved: ${tidy(String(e?.message ?? e), 160)}`, error: true }; }
+      try { await this.put(who.terminal, id, open); if (this.open === open) then(cx); } catch (e) { this.tell(open, `${who.name} wasn't moved: ${tidy(String(e?.message ?? e), 160)}`); }
       cx.notify();
     });
   }
 
   // A new tab with Claude in it, whose first message says which part it is on. The app doesn't say which terminal
-  // it made, so it is the agent in a tab of this name that wasn't there before.
+  // it made, so it is the agent in a tab of this name that wasn't there before. Its message also asks it to put
+  // itself on the part, for when this pane closes first or the agent is slow to come up.
   start(id, cx) {
-    if (this.starting) return;
+    if (this.starting) { this.said = { text: `Claude is still starting on ${this.starting.name}. Try again in a moment.`, error: false }; cx.notify(); return; }
     this.commitName();
     const open = this.open, name = `${tidy(this.node(id)?.label, 28) || id}`, space = focused()?.space ?? null, before = new Set(agents().map((a) => a.address));
     if (spaces().find((s) => s.id === space)?.machine) { this.said = { text: "This space is on another computer, and an agent there can't read this board.", error: false }; cx.notify(); return; }
-    this.starting = id; this.said = null;
+    this.starting = { open, id, name }; this.said = null;
     cx.notify();
     cx.spawn(async (cx) => {
       let why = null;
       try {
         await open.saving;
-        if (open.unsaved) throw new Error("the board isn't saved yet");
+        if (open.unsaved || open.problem || open.disk === null) throw new Error("the board isn't saved yet");
         run("tab.new", { ...(space ? { space } : {}), ...(this.folder0 ? { folder: this.folder0 } : {}), name, argv: ["claude"], task: startText(open.path, open.file, id), focus: false });
-        let made = null;
-        for (let i = 0; i < 40 && !made; i++) { await cx.timer.after(500); made = agents().find((a) => !before.has(a.address) && a.tab_name === name && (!space || a.space === space)); }
-        if (!made) throw new Error("no agent showed up in its tab. Look at the tab, then bring it here by hand");
-        await this.put(made.address, id, open);
+        let made = null, on = null;
+        for (let i = 0; i < 40 && !made; i++) {
+          await cx.timer.after(500);
+          // One with a place already is another pane's, or put itself here.
+          on = new Map(terminals().map((x) => [x.address, x.labels?.[LABEL]]));
+          made = agents().find((a) => !before.has(a.address) && a.tab_name === name && (!space || a.space === space) && [undefined, "", place(open.file, id)].includes(on.get(a.address)));
+        }
+        if (!made) { this.tell(open, `Claude isn't up yet on ${name}. Look at its new tab: it may be asking you something. It shows here once it runs.`); }
+        else if (!on.get(made.address)) await this.put(made.address, id, open);
       } catch (e) { why = tidy(String(e?.message ?? e), 200); }
       this.starting = null;
-      if (why) this.said = { text: `Not started: ${why}.`, error: true };
+      if (why) this.tell(open, `Not started: ${why}.`);
       cx.notify();
     });
   }
@@ -432,13 +457,13 @@ export default class Studio extends View {
   stage() { return this.size ?? { width: 800, height: 560 }; }
   now() {
     if (this.view) return this.view;
-    const { width, height } = this.stage(), board = this.board, was = this.whole;
+    const { width, height } = this.stage(), board = this.board, was = this.whole, hints = this.live ? NONE : this.hints; // Live doesn't draw them
     if (!board) return { x: 0, y: 0, s: 1 };
-    if (was?.board !== board || was.hints !== this.hints || was.width !== width || was.height !== height) {
-      const all = { ...board, nodes: [...board.nodes, ...this.hints.filter((h) => h.at).map((h) => ({ id: hintId(h.id), ...h.at }))] };
-      const wide = this.hints.length ? fit(all, width, height) : null;
+    if (was?.board !== board || was.hints !== hints || was.width !== width || was.height !== height) {
+      const all = { ...board, nodes: [...board.nodes, ...hints.filter((h) => h.at).map((h) => ({ id: hintId(h.id), ...h.at }))] };
+      const wide = hints.length ? fit(all, width, height) : null;
       // One suggested far away doesn't shrink the board out of sight.
-      this.whole = { board, hints: this.hints, width, height, view: wide && wide.s > ZOOM.min ? wide : fit(board, width, height) };
+      this.whole = { board, hints, width, height, view: wide && wide.s > ZOOM.min ? wide : fit(board, width, height) };
     }
     return this.whole.view;
   }
@@ -605,8 +630,8 @@ export default class Studio extends View {
     return lost ? { text: `${lost} ${lost === 1 ? "part has" : "parts have"} no place on the board and can't be shown.`, error: false, actions: [] } : null;
   }
 
-  card(t, width, hue) {
-    if (this.live) return this.liveCard(t, width, hue);
+  card(t, width, hue, crew) {
+    if (this.live) return this.liveCard(t, width, crew);
     const node = this.node(this.sel), link = node ? null : this.link(this.sel);
     const act = { remove: (cx) => this.removePicked(cx), state: (state, cx) => { this.commitName(); this.edit(setNode(this.board, node.id, { state }), cx); }, verb: (verb, cx) => this.edit(setLink(this.board, link.id, { verb }), cx),
       flip: (cx) => { if (!this.board.links.some((l) => l.from === link.to && l.to === link.from)) this.edit(setLink(this.board, link.id, { from: link.to, to: link.from }), cx); },
@@ -619,13 +644,13 @@ export default class Studio extends View {
   }
 
   // The picked part's card while live, else the one that waits for you.
-  liveCard(t, width) {
-    const crew = this.crew(), id = this.node(this.sel) ? this.sel : [...crew].find(([, list]) => list[0].state === "waiting")?.[0], node = this.node(id);
+  liveCard(t, width, crew) {
+    const id = this.node(this.sel) ? this.sel : [...crew].find(([, list]) => list[0].state === "waiting")?.[0], node = this.node(id);
     if (!node) return null;
     const here = crew.get(id) ?? [], open = this.open;
-    return liveCard(t, { node, here, ways: ways(this.board, id), others: others(agents(), here, focused()?.space), starting: this.starting === id, width, extra: this.extra, hueOf: this.hueOf(t),
+    return liveCard(t, { node, here, ways: ways(this.board, id), others: others(this.near(), here, focused()?.space), starting: this.starting?.open === open && this.starting.id === id, width, extra: this.extra, hueOf: this.hueOf(t),
       act: { open: (who) => run("pane.focus", { terminal: who.terminal }), leave: (who, cx) => this.bring(who, null, cx), start: (cx) => this.start(id, cx), bring: (who, cx) => this.bring(who, id, cx),
-        go: (who, way, cx) => this.bring(who, way.id, cx, (cx) => { if (this.open === open && this.node(id) && this.node(way.id)) { this.edit(moved(this.board, id, way), cx); this.sel = way.id; } }) } });
+        go: (who, way, cx) => this.bring(who, way.id, cx, (cx) => { if (this.open === open && this.node(id) && this.node(way.id)) { this.edit(moved(this.board, id, way), cx); if (this.live && (this.sel === id || !this.sel)) this.sel = way.id; } }) } });
   }
 
   hueOf(t) { const colors = shared("space.colors"); return (space) => spaceHue(t, space, colors) ?? look(t)?.hues[0] ?? t.accent; }
@@ -641,7 +666,7 @@ export default class Studio extends View {
   render(_cx) {
     const t = theme(), z = this.zoomed(), board = this.board, { width, height } = this.stage();
     const place = focused()?.space, hue = spaceHue(t, place, shared("space.colors")) ?? look(t)?.hues[0] ?? t.accent;
-    const g = this.gesture, view = this.now(), agent = board && this.beside();
+    const g = this.gesture, view = this.now(), agent = board && this.beside(), crew = board && this.live ? this.crew() : null;
     const root = v_flex().id("astrolabe-studio").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body);
     const title = board ? tidy(board.board.title, LIMITS.title) || this.open.file : this.open?.file ?? "Studio";
     root.child(head(t, { title, open: this.menu === "boards", undo: !this.live && (this.open?.past.length ?? 0) > 0, fit: board ? this.view !== null : null,
@@ -661,10 +686,10 @@ export default class Studio extends View {
       .on_key_down((e, cx) => this.key(e, cx)).on_mouse_down("left", (e, cx) => this.down(e, cx)).on_mouse_move((e, cx) => this.over(e, cx))
       .on_window_mouse_move((e, cx) => this.drag(e, cx)).on_window_mouse_up("left", (_e, cx) => this.up(cx))
       .on_scroll_wheel((e, cx) => this.scroll(e, cx)).on_pinch((e, cx) => this.pinch(e, cx))
-      .children(boardLook(t, { board: shown, view, drawn: wires(shown, shift), shift, width, height, sel: this.sel, hovered: this.hovered, extra: this.extra, hue, hints: this.live ? [] : this.hints, live: this.live ? this.crew() : null, hueOf: this.hueOf(t),
+      .children(boardLook(t, { board: shown, view, drawn: wires(shown, shift), shift, width, height, sel: this.sel, hovered: this.hovered, extra: this.extra, hue, hints: this.live ? [] : this.hints, live: crew, hueOf: this.hueOf(t),
         handles: g?.moved ? new Set() : this.handles(),
         pull: port && { from: [(port.box ? port.x + port.w : port.x + PART.ring) * view.s + view.x, (port.box ? port.y + port.h / 2 : port.y) * view.s + view.y], to: [g.to.x, g.to.y] } }));
-    const picking = this.menu && this.menu !== "boards", note = this.note(), card = this.menu || g?.moved ? null : this.card(t, width, hue);
+    const picking = this.menu && this.menu !== "boards", note = this.note(), card = this.menu || g?.moved ? null : this.card(t, width, hue, crew);
     return root.child(stage.child(surface)
       .when(board.nodes.length === 0 && !this.menu && !this.live, (el) => el.child(div().absolute().top(0).left(0).size_full().flex().flex_col().items_center().justify_center().pb(48).text_color(t.dim).child("Pick a part below, or double-click where it should go.")))
       .children(card ? [card] : [])

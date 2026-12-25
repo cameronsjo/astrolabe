@@ -236,7 +236,7 @@ async function pane(files: Record<string, string> = { "/h/astrolabe/studio/board
   const path: any = new Proxy({}, { get: () => () => path });
   const env: Record<string, unknown> = {
     View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Input: { new: el }, InputState: input, PathBuilder: path, appHome: () => "/h", home: () => "/u", checking: () => false,
-    exec: async () => ({ code: 0, stdout: Object.keys(d.files).join("\0"), stderr: "" }), focused: () => ({ space: "s1", tab: "t1" }), props: () => ({}), agents: () => crew.agents, terminals: () => crew.agents.map((a) => ({ address: a.address, labels: a.labels })), spaces: () => [{ id: "s1", machine: null }], run: (...args: any[]) => { crew.ran.push(args); crew.onRun?.(); }, hc: async (args: string[]) => { crew.sent.push(args); await crew.wait; return crew.out; }, readTextFile: d.read, writeTextFile: d.write, settings: () => ({ zoom: 1 }), shared: () => null,
+    exec: async () => ({ code: 0, stdout: Object.keys(d.files).join("\0"), stderr: "" }), focused: () => ({ space: "s1", tab: "t1" }), props: () => ({}), agents: () => crew.agents, terminals: () => crew.agents.map((a) => ({ address: a.address, labels: a.labels })), spaces: () => [{ id: "s1", machine: null }, { id: "far", machine: "m1" }], run: (...args: any[]) => { crew.ran.push(args); crew.onRun?.(); }, hc: async (args: string[]) => { crew.sent.push(args); await crew.wait; return crew.out; }, readTextFile: (p: string) => d.read(p), writeTextFile: (p: string, text: string, was: string | null) => d.write(p, text, was), settings: () => ({ zoom: 1 }), shared: () => null,
     theme: () => THEME, watchFolder: () => new Promise(() => {}), window: () => ({ platform: "macos" }), localStorage: { getItem: (k: string) => stored[k] ?? null, setItem: (k: string, v: string) => { stored[k] = v; } },
   };
   (globalThis as any).window = { paint_path: el };
@@ -641,6 +641,7 @@ test("live: an agent is where its terminal's label says, and the one that waits 
 test("live: the work goes on along a wire, or back, and lights the wires it went along", () => {
   const b = B.setLink(sample(), "l2", { verb: "hands-to" }), [on, back] = L.ways(b, "spec");
   expect([on, back]).toEqual([{ id: "merge", label: "merge", back: false }, { id: "idea", label: "idea", back: true }]);
+  expect(L.ways({ ...b, links: [...b.links, { ...b.links.find((l: any) => l.id === "l2"), id: "twice" }] }, "spec")).toHaveLength(2);
   const next = L.moved(b, "spec", on), nodes = new Map(next.nodes.map((n: any) => [n.id, n]));
   expect(next.nodes.find((n: any) => n.id === "spec").state).toBe("done");
   expect(next.links.filter((l: any) => L.lit(l, nodes, new Map([["merge", [1]]]))).map((l: any) => l.id)).toEqual(["l2"]);
@@ -681,4 +682,49 @@ test("pane: an agent started on a part is found by its new tab and put there; on
   crew.onRun = undefined; crew.agents = [];
   p.press("studio-start"); await tick();
   expect([p.view.starting, p.view.said.error]).toEqual([null, true]);
+  crew.agents = [];
+});
+
+test("pane: a suggestions file that can't be written is tried once, not forever; one kept, undone and suggested again waits again", async () => {
+  const at = "/h/astrolabe/studio/boards/", path = `${at}b.suggest.json`, p = await pane({ [`${at}b.json`]: B.boardText(sample()), [path]: JSON.stringify(HINTS) });
+  const tick = () => new Promise((done) => setTimeout(done, 5)), write = p.d.write;
+  let tries = 0;
+  p.d.write = async (file: string, text: string, was: string | null) => { if (file === path) { tries++; throw new Error("locked"); } return write(file, text, was); };
+  p.press("studio-drop"); await tick();
+  expect(p.view.trouble).toContain("can't be changed");
+  const once = tries; for (let i = 0; i < 5; i++) { await p.view.readHints(p.cx); await tick(); }
+  expect(tries).toBe(once);
+  const two = JSON.stringify({ suggestions: HINTS.suggestions.slice(0, 2) }), q = await pane({ [`${at}b.json`]: B.boardText(sample()), [path]: two });
+  q.press("studio-keep"); await tick(); q.press("studio-undo"); await tick();
+  expect(q.view.hints.map((h: any) => h.id)).toEqual(["s2"]);
+  q.d.files[path] = two; await q.view.readHints(q.cx); await tick();
+  expect(q.view.hints.map((h: any) => h.id)).toEqual(["s1", "s2"]);
+});
+
+test("pane: Live offers only agents on this computer, and a late start says so on the board it was for", async () => {
+  const tick = () => new Promise((done) => setTimeout(done, 5));
+  crew.agents = [claude({ address: "far1", title: "Faraway", space: "far", labels: {} })]; crew.sent = []; crew.ran = [];
+  const p = await pane();
+  p.press("studio-mode-live"); p.drag([225, 218]);
+  expect(p.draw()).not.toContain("Faraway");
+  // One in a tab of the same name that has its own place is another pane's.
+  crew.onRun = () => { crew.agents = [claude({ address: "theirs", space: "s1", tab_name: "spec", labels: { studio: "b/merge" } })]; };
+  p.press("studio-start"); p.view.start("idea", p.cx);
+  expect([crew.ran.length <= 1, p.view.said.text]).toEqual([true, "Claude is still starting on spec. Try again in a moment."]);
+  await tick();
+  expect(crew.sent).toEqual([]);
+  expect(p.view.said.text).toContain("Claude isn't up yet on spec");
+  crew.onRun = undefined; crew.agents = []; crew.ran = [];
+  p.view.open.disk = null; p.press("studio-start"); await tick();
+  expect([crew.ran, p.view.said.text]).toEqual([[], "Not started: the board isn't saved yet."]);
+  const was = p.view.open; p.view.open = { ...was, file: "other", board: was.board }; p.view.tell(was, "late");
+  expect(p.view.trouble).toContain(": late");
+  crew.agents = [];
+});
+
+test("pane: a suggestion doesn't move the view while Live, which doesn't show it", async () => {
+  const at = "/h/astrolabe/studio/boards/", p = await pane({ [`${at}b.json`]: B.boardText(sample()) });
+  p.press("studio-mode-live"); p.view.view = { x: -3000, y: -3000, s: 1 };
+  p.d.files[`${at}b.suggest.json`] = JSON.stringify(HINTS); await p.view.readHints(p.cx);
+  expect(p.view.view.x).toBe(-3000);
 });
