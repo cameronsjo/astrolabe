@@ -27,7 +27,7 @@ import { TEXT, RADIUS, PRESS, STATE, lift, liftText, sink, dim, dimMore } from "
 // always shows it is alive.
 //   spin: the spinner and Stop appear. time: the elapsed time appears. done: how long the tick stays.
 //   ending: how long to wait for work that won't end before calling it stopped.
-export const CLOCK = Object.freeze({ spin: 300, time: 5_000, done: 2_000, ending: 3_000 });
+export const CLOCK = Object.freeze({ spin: 300, time: 5_000, done: 2_000, ending: 3_000, stopped: 8_000 });
 
 const SPINNER = "mods/workspace-chrome/spinner.svg";
 const EXEC_MAX = 600_000; // the longest the app lets a command run (EXEC_MAX in src/mods.rs)
@@ -88,7 +88,7 @@ export function action(spec) {
 //   `value` keeps the last answer, so a failed refresh never empties the pane.
 export function load(spec) {
   if (typeof spec.failed !== "string" || !spec.failed) throw new Error(`load ${spec.id ?? "?"} needs failed (docs/fork/interactions.md)`);
-  return action({ label: "Try again", stopped: "Nothing was loaded.", ...spec });
+  return action({ label: "Try again", stopped: "Nothing was loaded.", stays: true, ...spec });
 }
 
 // The same action for many things (one per session, per task), each with its own lock.
@@ -233,6 +233,8 @@ class Action {
     if (this.now !== now || this.state !== "stopping") return;
     const { limit, stopped } = this.spec;
     this.state = now.over === "late" ? "failed" : "stopped";
+    // What a stop left behind is news for a while. A pane that never loaded keeps saying it.
+    if (now.over !== "late" && !this.spec.stays) cx.timer?.after?.(CLOCK.stopped, (cx) => { if (this.now === now && this.state === "stopped") { this.state = "ready"; cx.notify(); } });
     if (now.over === "late") this.error = { says: now.away ? `No answer in ${span(limit)}. It may still be running on the other machine.` : `Stopped after ${span(limit)}. ${stopped}`, details: "" };
     cx.notify();
   }

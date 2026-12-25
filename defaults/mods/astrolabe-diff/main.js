@@ -222,7 +222,7 @@ export default class Diff extends View {
       fixes: actions({ ...sent, id: "ask-fix", label: "Ask agent to fix", alone: true, again: (cx) => this.askFix(cx) }),
       // Try again asks for the two presses again, on the PR as it is drawn now.
       merges: actions({ id: "merge", label: "Merge", doing: "Merging", limit: 240000, stopped: "Nothing was merged.", failed: "Not merged.", alone: true,
-        run: (go, shown) => this.mergeNow(go, shown), again: (cx) => { this.merges.drop(); this.merge(cx); cx.notify(); } }),
+        run: (go, shown) => this.mergeNow(go, shown), again: (cx) => { if (this.mergeOff()) return cx.notify(); this.merges.drop(); this.merge(cx); cx.notify(); } }),
       reads: action({ id: "diff-read", label: "Try again", doing: "Reading", limit: 300000, stopped: "Nothing changed.", again: (cx) => this.readAgain(cx),
         run: async (go) => {
           go.commit(); // many short reads, each with its own limit: nothing to stop
@@ -523,7 +523,7 @@ export default class Diff extends View {
   // one made on unread roots could pick a nested repo's busy agent and refuse the real owner.
   // `by`: the button that was pressed. One message at a time: two at once could run together.
   send(text, sent, cx, left = 0, by = this.acts.notes.of(sent[0]?.id)) {
-    if (this.sending?.busy()) return;
+    if (this.sending?.busy() || sent.some((n) => n.sent)) return;
     this.status = null;
     this.sending = by;
     by.start(cx, text, sent, left);
@@ -550,6 +550,7 @@ export default class Diff extends View {
     try { r = await hc(["send", agent.address, text]); } catch (e) { throw failure(`Couldn't tell if ${agentName(agent)} got it. Look at its terminal before you send again.`, visible(String(e?.message ?? e))); }
     if (r.code !== 0) throw failure(`${agentName(agent)} didn't take the message.`, (r.stderr || r.stdout).trim());
     for (const n of sent) n.sent = true;
+    if (this.fixes.state === "failed" && !this.unsent().length) this.fixes.drop(); // nothing is left to try again
     this.status = left ? `Sent ${sent.length} ${sent.length === 1 ? "note" : "notes"} to ${agentName(agent)}; ${left} more didn't fit, click again` : `Sent to ${agentName(agent)}`;
   }
 
@@ -707,13 +708,13 @@ export default class Diff extends View {
       .when(Boolean(editing), (e) => e.child(this.editor(t))).children(notes.map((n) => this.noteCard(n, t, owner, block))) : null;
     // What went wrong last, else the news, then why a button is off: said here, not left to a tooltip.
     const wrong = [merges, fixes, reads].find((a) => a.state === "failed" && (a !== reads || this.files.length));
-    const failed = wrong ? wrong.line(t, { why: wrong === merges ? mergeOff : wrong === fixes ? fixOff ?? (sending ? "Another message is going out" : null) : null }) : null;
+    const failed = wrong ? wrong.line(t, { why: wrong === merges ? mergeOff : wrong === fixes ? (unsent.length ? block : null) ?? (sending ? "Another message is going out" : null) : null }) : null;
     const stopped = [merges, fixes].find((a) => a.state === "stopped");
     const news = this.status ?? (stopped ? `Stopped. ${stopped.spec.stopped}` : this.cut.length ? `Not all shown: ${this.cut.join("; ")}` : this.rows.length ? this.message ?? (look(t) ? checkWords(this.pr) : "") : "");
     const why = [this.pr && this.files.length && mergeOff && mergeOff !== "Loading" && mergeOff !== "Merging" && (this.status || stopped || !this.cut.length) ? `Can't merge: ${mergeOff}` : null, this.rows.length && !sending ? fixOff : null].filter(Boolean).join(" · ");
     const words = h_flex().flex_1().min_w(STATUS_MIN).gap(8).items_center().text_size(TEXT.meta)
       .child(div().min_w(0).truncate().text_color(t.muted).child(news))
-      .when(this.status === GITHUB_DOWN || reads.spinning(), (e) => e.child(reads.button(t, { small: true, press: (cx) => this.readAgain(cx) })));
+      .when(this.status === GITHUB_DOWN || (reads.busy() && this.files.length > 0), (e) => e.child(reads.button(t, { small: true, press: (cx) => this.readAgain(cx) })));
     const bar = h_flex().flex_none().flex_wrap().gap(12).px(16).py(12).items_center().border_t(1).border_color(t.border)
       .when(Boolean(why) && !failed, (e) => e.child(div().id("diff-why").w_full().text_size(TEXT.meta).text_color(t.dim).whitespace_normal().child(why)))
       .child(failed ? div().flex_1().min_w(STATUS_MIN).child(failed) : words)
