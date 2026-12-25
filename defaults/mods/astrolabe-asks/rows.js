@@ -662,7 +662,7 @@ export function ageLabel(ms) {
 // row something is stopped on (`rows`: `arrange`'s blocking ones), plus one for a relay file that won't parse (something may be waiting in it). The
 // needs-you copy's pendingCount is the same sum, so every surface shows this number.
 export function inboxCount(relay, waiting, rows, reviews = []) {
-  return relayCount(relay) + (Array.isArray(waiting) ? waiting.length : 0) + (Array.isArray(rows) ? rows.length : 0) + openReviews(reviews).filter((r) => r.blocking).length;
+  return relayCount(relay) + (Array.isArray(waiting) ? waiting.length : 0) + (Array.isArray(rows) ? rows.length : 0) + openReviews(reviews).filter((r) => r.blocking && !r.clearing).length;
 }
 
 // The panel heading's words after "Needs you": "1 blocking · 3 for you". `n`: everything listed above the folded line.
@@ -682,10 +682,10 @@ const REVIEW_ID = /^[a-z0-9-]{1,64}$/; // review.rs is_id
 // review.rs `absolute`: starts with `/`, no second separator right after it, no `..` split on `/` or `\`.
 const absolute = (p) => typeof p === "string" && p.startsWith("/") && !/^\/[\\/]/.test(p) && p.length <= 4096 && !p.split(/[\\/]/).includes("..");
 export const REVIEW_ROWS_MAX = 64;
-// `sent` and `cleared`: keys this panel answered or cleared whose new state the background copy
-// hasn't read yet. A sent one shows as answered and a cleared one is gone, so a second click
-// can't try again.
-export function reviewRows(shared, names = new Map(), now = Date.now(), sent = new Set(), cleared = new Set()) {
+// `sent`: keys this panel answered whose new state the background copy hasn't read yet: they show
+// as answered, so a second click can't try again. `clearing`: "undo" while a clear can still be
+// taken back, then "writing"; such a row waits on nobody.
+export function reviewRows(shared, names = new Map(), now = Date.now(), sent = new Set()) {
   const out = [];
   const seen = new Set();
   for (const r of Array.isArray(shared?.rows) ? shared.rows : []) {
@@ -694,7 +694,7 @@ export function reviewRows(shared, names = new Map(), now = Date.now(), sent = n
     if (!absolute(o.dir) || !REVIEW_ID.test(String(o.id ?? "")) || !Object.hasOwn(REVIEW_KINDS, o.kind) || !REVIEW_STATES.has(o.state)) continue;
     // An id has no "@", so the first one ends it: no two folders and ids give one key.
     const key = `review:${o.id}@${o.dir}`;
-    if (seen.has(key) || cleared.has(key)) continue;
+    if (seen.has(key)) continue;
     seen.add(key);
     const terminal = ADDRESS.test(String(o.terminal ?? "")) ? o.terminal : null;
     const at = Number.isFinite(o.raisedMs) && o.raisedMs > 0 && o.raisedMs <= now ? o.raisedMs : null;
@@ -702,10 +702,12 @@ export function reviewRows(shared, names = new Map(), now = Date.now(), sent = n
     const state = o.state === "open" && sent.has(key) ? "answered" : o.state;
     const who = (terminal && clean(names.get(terminal), 40)) || "a session";
     const why = REVIEW_WHY[state] ?? "";
-    const detail = [who, why || (blocking && state === "open" ? "the session waits for this" : ""), at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
+    const clearing = o.clearing === "undo" || o.clearing === "writing" ? o.clearing : null;
+    const detail = [who, why || (blocking && state === "open" && !clearing ? "the session waits for this" : ""), at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
     out.push({
       key, kind: "review", label: REVIEW_KINDS[o.kind],
       title: clean(o.title, 120) || o.id, detail, at, state, blocking: blocking && state === "open",
+      clearing,
       review: { dir: o.dir, id: o.id, terminal, waiting: o.waiting === true, kind: o.kind, file: absolute(o.file) ? o.file : null },
     });
   }

@@ -67,6 +67,14 @@ pub fn evict_session(window_id: WindowId, session_id: &str) {
     });
 }
 
+/// Presses Stop in the shown Chat of `session_id` (`pane.stop`).
+pub fn press_stop(window_id: WindowId, session_id: &str, window: &mut gpui::Window, cx: &mut gpui::App) {
+    let view = VIEWS.with_borrow(|map| map.get(&(window_id, session_id.to_owned())).cloned());
+    if let Some(view) = view {
+        view.update(cx, |view, cx| view.press_stop(window, cx));
+    }
+}
+
 /// Evicts all retained `SessionView` entries belonging to `window_id`.
 pub fn evict_window(window_id: WindowId) {
     VIEWS.with_borrow_mut(|map| {

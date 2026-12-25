@@ -91,7 +91,7 @@ export function openReviews(value) {
   const seen = new Set();
   for (const o of Array.isArray(value?.rows) ? value.rows : []) {
     if (out.length >= 64) break;
-    if (!o || o.state !== "open" || !reviewPath(o.dir) || !REVIEW_ID.test(String(o.id ?? "")) || !Object.hasOwn(REVIEW_KINDS, o.kind)) continue;
+    if (!o || o.state !== "open" || o.clearing || !reviewPath(o.dir) || !REVIEW_ID.test(String(o.id ?? "")) || !Object.hasOwn(REVIEW_KINDS, o.kind)) continue;
     const key = `review:${o.id}@${o.dir}`;
     if (seen.has(key)) continue;
     seen.add(key);

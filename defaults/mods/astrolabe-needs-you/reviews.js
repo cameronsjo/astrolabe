@@ -2,7 +2,7 @@
 // A session names its folder with its terminal's `review_dir` label. The background copy reads
 // every such folder with reviewItems (off the UI thread) and publishes the rows as shared
 // "astrolabe.reviews"; the Asks panel (astrolabe-asks) draws them and answers them.
-// Nothing here writes an answer.
+// Nothing here writes an answer. A clear waits in the background copy (main.js `clearing`).
 
 export const REVIEW_LABEL = "review_dir";
 
@@ -120,7 +120,7 @@ export function paneReviews(value) {
   const seen = new Set();
   for (const o of Array.isArray(value?.rows) ? value.rows : []) {
     if (out.length >= MAX_ROWS) break;
-    if (!o || o.state !== "open" || !absolute(o.dir) || !PANE_ID.test(String(o.id ?? "")) || !Object.hasOwn(REVIEW_LABELS, o.kind)) continue;
+    if (!o || o.state !== "open" || o.clearing || !absolute(o.dir) || !PANE_ID.test(String(o.id ?? "")) || !Object.hasOwn(REVIEW_LABELS, o.kind)) continue;
     const key = `review:${o.id}@${o.dir}`;
     if (seen.has(key)) continue;
     seen.add(key);

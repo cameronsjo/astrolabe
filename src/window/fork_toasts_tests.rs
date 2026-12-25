@@ -187,13 +187,15 @@ export default class Fixture extends View {
         this.live.insert("t1a".into(), json!({ "address": "t1a", "parent": "t1", "report": { "app": "claude" } }));
         this.model.set_word("t1", Some("working".into()), None, false);
         this.model.set_word("t1a", Some("blocked".into()), None, false);
+        // FORK(astrolabe-actions): a notice with its own button stays up and takes no place.
+        this.open_overlay("undo".into(), json!({ "kind": "toast", "notification": { "title": "Removed lab", "verb": "Undo" } }), window, cx);
         this.open_agent_toast("t1", crate::model::Alert::Blocked, json!({ "title": "claude needs you", "level": "error" }), window, cx);
         this.open_agent_toast("t2", crate::model::Alert::Done, json!({ "title": "codex finished" }), window, cx);
     });
     cx.run_until_parked();
     view.update_in(cx, |this, _, cx| {
         let ids: Vec<_> = this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).map(|o| o.id.clone()).collect();
-        assert_eq!(ids, vec![super::fork_agent_toasts::agent_toast_id("t2")], "the newest stays, the oldest made room");
+        assert_eq!(ids, vec!["undo".to_owned(), super::fork_agent_toasts::agent_toast_id("t2")], "the newest stays, the oldest agent card made room, the one with a button stays");
         assert_eq!(this.crowded_count(cx), 1, "t1 still needs you through its sub-agent");
         this.model.set_word("t1a", Some("idle".into()), None, false);
         assert_eq!(this.crowded_count(cx), 0, "nothing under t1 needs you now");

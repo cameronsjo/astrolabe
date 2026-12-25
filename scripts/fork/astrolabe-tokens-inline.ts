@@ -15,7 +15,10 @@ const PARTS = readFileSync(new URL("../../defaults/mods/astrolabe-agents/parts.j
 const PARTS_EXPORTED = [...PARTS.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
 // actions.js (busy, Stop, errors and Try again) goes in the same way; its `exec` and `execStoppable`
 // are the test's own.
-const ACTIONS = readFileSync(new URL("../../defaults/mods/astrolabe-guide/actions.js", import.meta.url), "utf8");
+const ACTIONS = readFileSync(new URL("../../defaults/mods/astrolabe-guide/actions.js", import.meta.url), "utf8")
+  // A test that hands in no commands has no reader, so waiting for everything the pane spawned ends.
+  .replace("    for (;;) {\n      const text", `    while (typeof nextCommand === "function") {\n      const text`)
+  .replace("= copyId();", `= typeof copyId === "function" ? copyId() : 0;`);
 const ACTIONS_EXPORTED = [...ACTIONS.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
 const ACTIONS_IMPORT = /^import \{ ([\w, ]+) \} from "\.\/actions\.js";[^\n]*\n/m;
 const PARTS_IMPORT = /^import \{ ([\w, ]+) \} from "\.\/parts\.js";[^\n]*\n/m;

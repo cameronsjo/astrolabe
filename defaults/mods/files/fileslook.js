@@ -8,6 +8,7 @@ import { v_flex, h_flex, Editor, TextView } from "gpui-base";
 import { exec, focused, props, readTextFile, run, settings, shared, spaces, theme } from "herdr";
 import { TEXT, RADIUS, brighten, dimMore, lift, sink } from "./tokens.js";
 import { look, spaceHue } from "./parts.js";
+import { folderNote, insideNote, openNote } from "./reading.js";
 import { READ, branchFiles, changedLines, foldersOf, safeConfig } from "./branch.js";
 
 // The most of a file main.js shows.
@@ -58,7 +59,7 @@ function markLines(view, hue, cx) {
   });
 }
 
-function rows(view, t, hue, prefix, depth, out) {
+function rows(view, t, hue, prefix, depth, out, cx) {
   for (const entry of depth > 40 ? [] : view.entries.get(prefix) ?? []) {
     const path = prefix ? `${prefix}/${entry.name}` : entry.name, full = under(view.root, path), open = entry.dir && view.folders.has(path);
     // A folder can be a change itself: a submodule, or a link to a folder.
@@ -71,7 +72,10 @@ function rows(view, t, hue, prefix, depth, out) {
       .child(div().w(STEP).flex_none().when(entry.dir, (el) => el.child(svg(`mods/files/chevron-${open ? "down" : "right"}.svg`).size(12).text_color(t.muted))))
       .child(div().flex_1().min_w(0).truncate().text_color(kind || holds || on ? t.foreground : t.dim).child(entry.name))
       .children([mark(t, hue, kind, holds)].filter(Boolean)));
-    if (open) rows(view, t, hue, path, depth + 1, out);
+    if (!open) continue;
+    const inside = insideNote(view, cx, path);
+    if (inside) out.push(div().h(28).flex_none().pl(8 + STEP * (depth + 2)).flex().items_center().text_size(TEXT.meta).text_color(t.dim).child(inside));
+    rows(view, t, hue, path, depth + 1, out, cx);
   }
   return out;
 }
@@ -89,7 +93,7 @@ const dot = (hue) => div().size(8).flex_none().rounded(RADIUS.pill).bg(hue);
 const open = (direction, mod, props) => (focused()?.pane === null ? run("tab.new", { mod, props }) : run("pane.split", { direction, mod, props }));
 const seeChange = (view) => open("down", "astrolabe-diff", { bare: true, folder: view.root, on: view.on, file: under(view.root, view.file).slice(under(view.branch.repo, "").length) });
 
-function openFile(view, t, alone) {
+function openFile(view, t, alone, cx) {
   const cut = view.file.lastIndexOf("/") + 1, set = settings();
   const link = (id, words, go) => div().id(id).flex_none().underline().cursor_pointer().hover(brighten(t)).active(dimMore).on_click(go).child(words);
   const place = { file: under(view.root, view.file), on: view.on };
@@ -102,7 +106,7 @@ function openFile(view, t, alone) {
       .when(Boolean(view.branch?.committed.has(place.file)), (el) => el.child(link("files-see-change", "See the change", () => seeChange(view)))))
     .child(view.markdown != null ? div().flex_1().min_h(0).p(12).child(TextView.markdown("files-markdown", view.markdown).scrollable(true).selectable(true).size_full())
       : view.code ? div().flex_1().min_h(0).pl(4).pt(8).child(Editor.new(view.code).font_family(set.font_family).text_size(set.font_size).size_full())
-      : div().p(16).text_color(t.dim).child(view.fileError || "Loading file…"));
+      : openNote(view, t, cx));
 }
 
 // The pane, or null when the theme doesn't name the look's colors.
@@ -116,8 +120,8 @@ export function filesLook(view, cx) {
   const note = (words) => div().p(8).text_color(t.dim).child(words);
   const tree = () => v_flex().id("files-tree").min_h(0).h_full().overflow_y_scrollbar().p(8)
     .when(Boolean(view.file), (el) => el.w(TREE_W).flex_none().border_r(1).border_color(t.border)).when(!view.file, (el) => el.flex_1())
-    .children(rows(view, t, hue, "", 0, []))
-    .when(Boolean(view.error) || !view.entries.get("")?.length, (el) => el.child(note(view.error || (view.loading ? "Loading files…" : view.root ? "No files" : "No folder"))))
+    .children([folderNote(view, t, cx)].filter(Boolean)) // over the rows, so a long list can't hide it
+    .children(rows(view, t, hue, "", 0, [], cx))
     .when(view.limited, (el) => el.child(note("File list limited to 500 entries per folder and 5,000 total")));
   return v_flex().id("files").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
     .on_size_change(({ width }, cx) => { if (width !== view.width) { view.width = width; cx.notify(); } })
@@ -125,7 +129,7 @@ export function filesLook(view, cx) {
     .child(h_flex().h(36).flex_none().px(16).gap(8).items_center().border_b(1).border_color(t.border)
       .when(!bare, (el) => el.child(div().flex_none().font_semibold().child("Files"))) // bare, the pane's own header says it
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(view.root?.split(/[\\/]/).pop() ?? "")))
-    .child(h_flex().flex_1().min_h(0).items_start().when(!alone, (el) => el.child(tree())).when(Boolean(view.file), (el) => el.child(openFile(view, t, alone))))
+    .child(h_flex().flex_1().min_h(0).items_start().when(!alone, (el) => el.child(tree())).when(Boolean(view.file), (el) => el.child(openFile(view, t, alone, cx))))
     .when(Boolean(view.branch?.here), (el) => el.child(h_flex().h(36).flex_none().px(16).gap(8).items_center().border_t(1).border_color(t.border)
       .child(dot(hue)).child(div().text_color(t.dim).child("Changed on this branch"))));
 }

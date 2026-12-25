@@ -9,13 +9,14 @@ const mods = new URL("../../defaults/mods/", import.meta.url);
 // The direct commands from before actions.js, per file. Numbers only go down.
 const LEFT: Record<string, number> = {
   "astrolabe-asks/main.js": 6,
-  "astrolabe-capture/main.js": 2,
   "astrolabe-diff/main.js": 1,
   "astrolabe-doc/main.js": 10,
-  "astrolabe-needs-you/main.js": 1,
   "astrolabe-projects/main.js": 6,
   "astrolabe-studio/main.js": 2,
 };
+
+// These read commands in their background copy, which starts no action.
+const OWN_READER = ["astrolabe-needs-you/main.js", "astrolabe-trouble/main.js"];
 
 // The lines (from 1) that run a command directly and give no reason. `go.exec(` is actions.js's own.
 function direct(source: string): number[] {
@@ -48,4 +49,43 @@ test("actions: every Astrolabe pane runs its commands through actions.js", async
   }
   for (const name of Object.keys(LEFT)) if (!seen.has(name)) bad.push(`${name} is gone. Take it out of LEFT.`);
   expect(bad).toEqual([]);
+});
+
+// A copy has one queue of commands. A second reader beside actions.js's would take every other one,
+// so ⌘. would work only sometimes.
+test("actions: a pane that uses actions.js reads its commands through commands()", async () => {
+  const bad: string[] = [];
+  for (const m of await readdir(mods)) {
+    if (!(await Bun.file(new URL(`${m}/actions.js`, mods)).exists())) continue;
+    for (const f of (await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "actions.js")) {
+      if (OWN_READER.includes(`${m}/${f}`)) continue;
+      if (/^(?!\s*\/\/).*\bnextCommand\s*\(/m.test(await readFile(new URL(`${m}/${f}`, mods), "utf8"))) bad.push(`${m}/${f} calls nextCommand(). Use commands(cx, handler) from actions.js.`);
+    }
+  }
+  expect(bad).toEqual([]);
+});
+
+// The tests cut methods out of a mod's main.js and hand them what they call, so a name left out of
+// an import passes them and fails in the app. Here: whatever a file calls that a file beside it
+// exports, it imports or declares.
+test("mods: a file imports what it calls from the files beside it", async () => {
+  const missing: string[] = [];
+  let checked = 0;
+  for (const mod of (await readdir(mods)).filter((m) => m.startsWith("astrolabe-") || m === "files").sort()) {
+    const files = (await readdir(new URL(`${mod}/`, mods))).filter((f) => f.endsWith(".js"));
+    const text = new Map(await Promise.all(files.map(async (f) => [f, await readFile(new URL(`${mod}/${f}`, mods), "utf8")] as const)));
+    const exported = new Set([...text.values()].flatMap((s) => [...s.matchAll(/^export (?:async )?(?:function|const|class)\*? (\w+)/gm)].map((m) => m[1])));
+    for (const [f, src] of text) {
+      const code = src.replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/ .*$/gm, "");
+      for (const name of exported) {
+        if (!new RegExp(`(?<![\\w$.#"'\`])${name}\\(`).test(code.replace(new RegExp(`^\\s+(?:async )?${name}\\([^)]*\\) \\{`, "gm"), ""))) continue;
+        checked++;
+        if (f === "epub.js" && name === "print") continue; // the Python script it holds
+        const known = new RegExp(`(?:import\\s*\\{[^}]*\\b${name}\\b[^}]*\\}|(?:function\\*?|const|let|class) ${name}\\b|(?:const|let) [\\[{][^=]*\\b${name}\\b[^=]*[\\]}] =|[(,{] ?${name}\\b(?: = [^,)]*)?(?:, [^()]*)?\\) (?:=>|\\{))`).test(code);
+        if (!known) missing.push(`${mod}/${f}: ${name}`);
+      }
+    }
+  }
+  expect(checked).toBeGreaterThan(300);
+  expect(missing).toEqual([]);
 });

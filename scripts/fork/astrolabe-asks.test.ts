@@ -300,7 +300,7 @@ test("astrolabe-asks: an approval is drawn only as the native card, named by id,
   // into the session's own folder (docs/fork/review-items.md). Never a relay approval.
   expect(rows.includes("\"approve\"")).toBe(false);
   expect(src.match(/"approve"/g)?.length).toBe(1);
-  expect(src).toContain('this.answerReview(r, "response", { choice: "approve" }, cx)');
+  expect(src).toContain('this.answerReview(r, { choice: "approve" }, cx)');
   // A form's Open is the needs-you copy's command, which checks the session against its own read.
   expect(src).toContain("run(`astrolabe-needs-you.form:${f.session}`)");
 });
@@ -804,9 +804,9 @@ test("review items: keys can't collide, a shared folder names no agent, a stuck 
   // Approve is a plan's fast path only: a risk call is read first.
   expect(R.canApprove(rows[3])).toBe(false);
   expect([rows[4].review.file, rows[5].review.file]).toEqual([null, null]);
-  // What this panel just answered shows as Sent; what it cleared is gone, before the next read.
-  const after = R.reviewRows({ rows: [{ dir: "/a", id: "b-c", state: "open", kind: "plan" }, { dir: "/a", id: "r", state: "open", kind: "risk" }] }, new Map(), Date.now(), new Set(["review:b-c@/a"]), new Set(["review:r@/a"]));
-  expect(after.map((r) => [r.key, r.state])).toEqual([["review:b-c@/a", "answered"]]);
+  // What this panel just answered shows as Sent, before the next read.
+  const after = R.reviewRows({ rows: [{ dir: "/a", id: "b-c", state: "open", kind: "plan" }, { dir: "/a", id: "r", state: "open", kind: "risk" }] }, new Map(), Date.now(), new Set(["review:b-c@/a"]));
+  expect(after.map((r) => [r.key, r.state])).toEqual([["review:b-c@/a", "answered"], ["review:r@/a", "open"]]);
   // A hidden character the reader refuses is cleaned out of a forged title too.
   expect(R.reviewRows({ rows: [{ dir: "/a", id: "t", state: "open", kind: "plan", title: "A\u180b\u2800B" }] })[0].title).toBe("A B");
   // Two live terminals name one folder: neither gets the Doc pane's notes.
@@ -833,6 +833,96 @@ test("review items: what can time out is listed first and never folds, and files
   expect(src).not.toContain("done && canClear(r)");
   // Open beside keeps it untrusted.
   expect(doc).toContain("on: this.on, untrusted: this.untrusted } });");
+});
+
+// FORK(astrolabe-actions): Clear tells the session, so the background copy waits 8 s with Undo first.
+test("review items: Clear waits 8 s with Undo, then closes the item once", async () => {
+  const wrote: unknown[] = [];
+  const toasts: any[] = [];
+  const timers: Array<() => void> = [];
+  const shown: Record<string, any> = {};
+  let listed = [{ id: "a", state: "open", kind: "plan", urgency: "blocking", title: "A" }, { id: "b", state: "answered", kind: "plan", title: "B" }];
+  let refuse: string | null = null;
+  let held: Promise<void> | null = null;
+  const { NeedsYou, commandAction } = await load("astrolabe-needs-you", ["NeedsYou", "commandAction"], {
+    ...RV, agents: () => [], layout: () => null, shared: () => undefined, setBadge: () => null, notify: (n: any) => toasts.push(n),
+    setShared: (k: string, v: unknown) => { shown[k] = v; }, terminals: () => [{ address: "t1", state: "live", labels: { review_dir: "/r" } }],
+    reviewItems: async () => { const rows = listed; await held; return { rows, more: false }; },
+    reviewAnswer: async (...a: unknown[]) => { if (refuse) throw new Error(refuse); c.keep(`review:${a[1]}@/r`); wrote.push(a); }, // Undo is too late here
+  });
+  expect([commandAction("clear:review:a@/r"), commandAction("keep:review:a@/r")]).toEqual(["clear", "keep"]);
+  const c = Object.assign(new NeedsYou(), { role: "background", raw: "{}", snapshot: null, reviews: [], reviewsByDir: new Map(), reviewsSeen: new Map(), clearing: new Map() });
+  const cx = { timer: { after: (ms: number, f: () => void) => { expect(ms).toBe(8000); timers.push(f); } } };
+  const settle = () => new Promise((done) => setTimeout(done, 5));
+  const rows = () => R.reviewRows(shown["astrolabe.reviews"]).map((r) => [r.key, r.clearing]);
+  const waiting = () => R.inboxCount(R.relayAsks(null), [], [], R.reviewRows(shown["astrolabe.reviews"]));
+  await c.scanReviews();
+  expect(waiting()).toBe(1);
+  // An unknown item, or one already answered, is not cleared.
+  c.clear("review:zz@/r", cx);
+  c.clear("review:b@/r", cx);
+  expect(timers).toEqual([]);
+  // Undo writes nothing, and the old wait does nothing later.
+  c.clear("review:a@/r", cx);
+  expect(rows()[0]).toEqual(["review:a@/r", "undo"]);
+  expect([waiting(), RV.paneReviews(shown["astrolabe.reviews"]).length]).toEqual([0, 0]);
+  c.keep("review:a@/r");
+  expect([rows()[0][1], waiting()]).toEqual([null, 1]);
+  c.clear("review:a@/r", cx);
+  timers[0]();
+  await settle();
+  expect([wrote, rows()[0][1]]).toEqual([[], "undo"]);
+  // A refusal puts the item back and says so until it is dismissed, with Try again.
+  refuse = "the folder is gone";
+  timers[1]();
+  await settle();
+  expect(rows()[0][1]).toBeNull();
+  expect(toasts).toMatchObject([{ title: "A wasn't cleared", body: "the folder is gone. Click to try again.", verb: "Try again", action: { name: "astrolabe-needs-you.clear:review:a@/r" } }]);
+  // Left alone, it is closed once and gone, though the next read still lists it.
+  refuse = null;
+  c.clear("review:a@/r", cx);
+  c.clear("review:a@/r", cx);
+  expect(timers.length).toBe(3);
+  timers[2]();
+  await settle();
+  expect(wrote).toEqual([["/r", "a", "closed", { reason: "dismissed" }, { waiting: true }]]);
+  expect(rows().map((r) => r[0])).toEqual(["review:b@/r"]);
+  // Answered somewhere else during the wait: nothing is written over it.
+  listed = [{ id: "c", state: "open", kind: "risk", title: "C" }];
+  await c.scanReviews();
+  c.clear("review:c@/r", cx);
+  listed = [{ ...listed[0], state: "answered" }];
+  await c.scanReviews();
+  timers[3]();
+  await settle();
+  expect([wrote.length, toasts.length, rows()]).toEqual([1, 1, [["review:c@/r", null]]]);
+  // Raised anew under the same id: that one was never seen, so it stays.
+  listed = [{ id: "d", state: "open", kind: "risk", title: "D", raisedMs: 5 } as any];
+  await c.scanReviews();
+  c.clear("review:d@/r", cx);
+  listed = [{ ...listed[0], raisedMs: 9 } as any];
+  timers[4]();
+  await settle();
+  expect([wrote.length, rows()]).toEqual([1, [["review:d@/r", null]]]);
+  // The same while another read is going on: the wait's end reads again after it.
+  c.clear("review:d@/r", cx);
+  let open: () => void = () => {};
+  held = new Promise<void>((done) => { open = done; });
+  void c.scanReviews();
+  held = null;
+  timers[5]();
+  listed = [{ ...listed[0], raisedMs: 12 } as any];
+  open();
+  await settle();
+  expect([wrote.length, toasts.length, rows()]).toEqual([1, 1, [["review:d@/r", null]]]);
+  // Refused because it was answered a moment ago: no failure to dismiss.
+  c.clear("review:d@/r", cx);
+  refuse = "the item is already answered";
+  const read = c.scanReviews;
+  c.scanReviews = async function () { await read.call(this); listed = [{ ...listed[0], state: "answered" }]; };
+  timers[6]();
+  await settle();
+  expect([toasts.length, rows()]).toEqual([1, [["review:d@/r", null]]]);
 });
 
 // FORK(ask-answer): a desk question answered in its row, through the app's askAnswer.

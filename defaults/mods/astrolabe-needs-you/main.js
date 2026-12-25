@@ -3,7 +3,7 @@
 // approvals/egress/forms against herdr-app agents() (FORK(attention)) and Factory gates.
 // Three kinds of copy (copyRole): the background copy (src/window/fork_mods.rs, on every layout)
 // owns the macOS Dock setBadge count, shared "astrolabe.state" and a toast for each new relay approval,
-// and takes astrolabe-needs-you.open, .refresh, .oldest-ask and .form; a layout block (a person's own
+// and takes astrolabe-needs-you.open, .refresh, .oldest-ask, .form, .clear and .keep; a layout block (a person's own
 // layout may name one) and a pane (astrolabe-needs-you.open) only draw the queue, so no two copies badge.
 // The astrolabe layout has no block since CAM-2541: its Asks row and panel (astrolabe-asks) draw the
 // relay's approvals and forms from shared "astrolabe.state". A relay approval is drawn by the app's native
@@ -13,10 +13,13 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { approvalCard } from "herdr-native";
-import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, reviewItems, run, setBadge, setShared, shared, terminals, theme, watchFolder } from "herdr";
-import { TEXT, RADIUS, lift, sink, dim, dimMore } from "./tokens.js";
+import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, reviewAnswer, reviewItems, run, setBadge, setShared, shared, terminals, theme, watchFolder } from "herdr";
+import { TEXT, RADIUS, lift, sink } from "./tokens.js";
+import { actions, failure } from "./actions.js";
 // FORK(review-items): the review items sessions raised (reviews.js).
 import { MAX_ROWS, paneReviews, reviewDirs, scanAll, sortRows } from "./reviews.js";
+
+const NO_PAGE = "The relay's form page could not be opened: astrolabe-ctl did not answer.";
 
 const KIND_LABELS = {
   tool: "Tool",
@@ -89,7 +92,7 @@ function openNeedsPane(all, tab) {
 // "oldest-ask" (Linear CAM-2380) ignores any payload: it only ever picks by age.
 function commandAction(command) {
   const name = String(command ?? "").split(":")[0];
-  return name === "open" || name === "refresh" || name === "oldest-ask" || name === "form" ? name : null;
+  return name === "open" || name === "refresh" || name === "oldest-ask" || name === "form" || name === "clear" || name === "keep" ? name : null;
 }
 
 // The session a "form:<session>" command names, or null. Only a relay session id's characters.
@@ -123,6 +126,12 @@ const REREAD_TICKS = 5;
 const BADGE_TICK_MS = 2000;
 // FORK(review-items): review folders are read every this many badge ticks (4 s).
 const REVIEW_TICKS = 2;
+// Clearing an item tells its session, which can't be taken back: Undo has this long first.
+const UNDO_MS = 8000;
+const GONE_MS = 15000; // how long a cleared item is hidden if the scans still list it
+const STAYS_MS = 86_400_000; // a failure stays until it is dismissed
+// An item with an answer file already there can't be closed (as canClear, astrolabe-asks/rows.js).
+const CLOSEABLE = new Set(["open", "superseded", "expired", "orphaned"]);
 // A missing state folder (no relay yet) rejects the watch: try again, backing off to the second.
 const WATCH_RETRY_MS = [5000, 60000];
 
@@ -308,6 +317,11 @@ function loopbackUrl(text) {
   return u.protocol === "http:" && u.hostname === "127.0.0.1" && u.port && !u.username && !u.password ? u.href : null;
 }
 
+// The page in what `astrolabe-ctl pane-url` prints: {"ok":true,"data":{"url":"…"}}.
+function pageUrl(stdout) {
+  try { return loopbackUrl(JSON.parse(stdout).data.url); } catch { return null; }
+}
+
 function buildCtlArgs(action, id) {
   if (action === "pane-url") return ["pane-url", "session", id];
   return ["status"];
@@ -349,7 +363,11 @@ export default class NeedsYou extends View {
     this.reviews = []; // the rows last published as shared "astrolabe.reviews"
     this.reviewsByDir = new Map(); // the last good read of each folder
     this.reviewsSeen = new Map(); // when each delivered item was first seen
-    this.scanning = false;
+    this.clearing = new Map(); // key -> { step: "undo" | "writing" | "gone" }, for items being cleared
+    this.scan = null; // the read going on
+    this.opens = actions({ id: "ny-form", label: "Open form", doing: "Opening", limit: 15000, stopped: "Nothing was opened.",
+      // No Stop: astrolabe-ctl may start the relay, and ending it would end the relay too.
+      run: (go, sessionId) => { go.commit(); return this.openSessionPane(sessionId, (command, args) => go.exec(command, args, { timeout: 30000 })); } });
 
     if (checking()) return;
 
@@ -360,16 +378,18 @@ export default class NeedsYou extends View {
           const action = commandAction(command);
           // FORK(astrolabe-inbox): on a layout with the Asks row, its panel is the one list (CAM-2797).
           if (action === "open") (asksShown(layout()) ? run("astrolabe-asks.show", {}) : this.openPane(cx));
-          else if (action === "refresh") { await this.reload(); await this.scanReviews(); }
+          else if (action === "refresh") { void this.scanReviews(); await this.reload(); }
           else if (action === "oldest-ask") this.jumpToOldest(cx);
-          else if (action === "form") await this.openForm(commandSession(command));
+          else if (action === "form") void this.openForm(commandSession(command));
+          else if (action === "clear") this.clear(command.slice("clear:".length), cx);
+          else if (action === "keep") this.keep(command.slice("keep:".length));
         }
       });
       cx.timer.every(BADGE_TICK_MS, () => {
         this.ticks = ((this.ticks ?? 0) + 1) % REREAD_TICKS;
         if (this.ticks === 0) void this.reload();
         this.reviewTicks = ((this.reviewTicks ?? 0) + 1) % REVIEW_TICKS;
-        if (this.reviewTicks === 0) void this.scanReviews();
+        if (this.reviewTicks === 0 && !this.scan) void this.scanReviews();
         this.publish();
       });
     }
@@ -398,30 +418,94 @@ export default class NeedsYou extends View {
     });
   }
 
-  // FORK(review-items): reads every review folder once (one scan at a time) and publishes the rows
-  // when they changed. A folder that can't be read keeps its last rows.
-  async scanReviews() {
-    // A refresh during a scan asks for one more scan after it, so an answer shows at once.
-    if (this.scanning) { this.rescan = true; return; }
-    this.scanning = true;
-    this.rescan = false;
+  // FORK(review-items): reads every review folder and publishes the rows when they changed. One read
+  // at a time: a call during one asks for one more after it, and waits for that one, so what a
+  // caller sees next was read after it asked. A folder that can't be read keeps its last rows.
+  scanReviews() {
+    this.rescan = true;
+    this.scan ??= (async () => {
+      try {
+        while (this.rescan) { this.rescan = false; await this.readReviews(); }
+      } finally {
+        this.scan = null;
+      }
+    })();
+    return this.scan;
+  }
+
+  async readReviews() {
     try {
       const dirs = reviewDirs(typeof terminals === "function" ? terminals() : []);
       // No folder named and none listed: nothing to read or clear.
       if (dirs.length === 0 && !this.reviews?.length) return;
       this.reviewsByDir = await scanAll(dirs, reviewItems, this.reviewsByDir, Date.now(), this.reviewsSeen);
-      const rows = sortRows([...this.reviewsByDir.values()].flat()).slice(0, MAX_ROWS);
-      if (JSON.stringify(rows) !== JSON.stringify(this.reviews)) {
-        this.reviews = rows;
-        setShared("astrolabe.reviews", { rows });
-        this.publish();
-      }
+      this.publishReviews();
     } catch {
       // A failed scan keeps the rows last published; the next tick tries again.
-    } finally {
-      this.scanning = false;
     }
-    if (this.rescan) await this.scanReviews();
+  }
+
+  // Every item found, waiting ones first.
+  found() { return sortRows([...this.reviewsByDir.values()].flat()); }
+
+  // Publishes the rows when they changed. One being cleared says so (`clearing`: "undo" while it can
+  // be taken back, then "writing"), and one that was cleared is gone before the next scan says it.
+  publishReviews() {
+    const found = this.found();
+    const keys = new Set(found.map((r) => r.key));
+    for (const [key, c] of this.clearing) if (c.step === "gone" && (!keys.has(key) || Date.now() - c.at > GONE_MS)) this.clearing.delete(key);
+    const step = (r) => this.clearing.get(r.key)?.step;
+    const rows = found.filter((r) => step(r) !== "gone").slice(0, MAX_ROWS).map((r) => (step(r) ? { ...r, clearing: step(r) } : r));
+    if (JSON.stringify(rows) === JSON.stringify(this.reviews)) return;
+    this.reviews = rows;
+    setShared("astrolabe.reviews", { rows });
+    this.publish();
+  }
+
+  // astrolabe-needs-you.clear:<key>, from the Asks panel. The wait is here, not in the panel, so
+  // closing the panel doesn't lose it. An app that quits during the wait clears nothing.
+  clear(key, cx) {
+    const r = this.closeable(key);
+    if (this.clearing.has(key) || !r) return;
+    const c = { step: "undo", raisedMs: r.raisedMs };
+    this.clearing.set(key, c);
+    this.publishReviews();
+    cx.timer.after(UNDO_MS, () => { if (this.clearing.get(key) === c) void this.close(key, c); });
+  }
+
+  closeable(key) { return this.found().find((r) => r.key === key && CLOSEABLE.has(r.state)); }
+
+  // Undo: nothing was written yet.
+  keep(key) {
+    if (this.clearing.get(key)?.step !== "undo") return;
+    this.clearing.delete(key);
+    this.publishReviews();
+  }
+
+  // Writes closed.json, unless the item was answered, went away or was raised anew during the wait.
+  async close(key, c) {
+    await this.scanReviews();
+    if (this.clearing.get(key) !== c) return; // Undo, during that read
+    const r = this.closeable(key);
+    if (r && r.raisedMs === c.raisedMs) {
+      c.step = "writing";
+      this.publishReviews();
+      try {
+        await reviewAnswer(r.dir, r.id, "closed", { reason: "dismissed" }, { waiting: r.waiting });
+        c.step = "gone";
+        c.at = Date.now();
+      } catch (e) {
+        await this.scanReviews();
+        // Refused because it was just answered or closed elsewhere: nothing is left to clear.
+        if (!this.closeable(key)) return void (this.clearing.delete(key), this.publishReviews());
+        const what = Array.from(cleanLine(r.title)).slice(0, 60).join("") || r.id;
+        const why = Array.from(cleanLine(e?.message ?? e)).slice(0, 160).join("") || "The app refused it";
+        notify({ title: `${what} wasn't cleared`, body: `${why}. Click to try again.`, level: "error", timeout: STAYS_MS, verb: "Try again", action: { name: `astrolabe-needs-you.clear:${key}` } });
+      }
+    }
+    if (c.step !== "gone") this.clearing.delete(key);
+    this.publishReviews();
+    await this.scanReviews();
   }
 
   // Reads state.json; true when its text changed (and the snapshot with it).
@@ -566,23 +650,17 @@ export default class NeedsYou extends View {
     if (!sessionId || !forms.some((f) => f?.sessionId === sessionId)) {
       return notify({ title: "Needs you", body: "That form is no longer waiting.", level: "info" });
     }
-    if (!(await this.openSessionPane(sessionId))) {
-      notify({ title: "Needs you", body: "The relay's form page could not be opened: astrolabe-ctl did not answer.", level: "warning" });
-    }
+    const ask = (...command) => exec(...command); // raw-exec: a command from another pane, so a toast answers it
+    try { await this.openSessionPane(sessionId, ask); } catch (e) { notify({ title: "Needs you", body: e?.says ?? NO_PAGE, level: "warning" }); }
   }
 
-  // Opens the relay's page for a session in a browser pane; false when it could not.
-  async openSessionPane(sessionId) {
-    if (!sessionId) return false;
-    try {
-      const res = await exec("astrolabe-ctl", buildCtlArgs("pane-url", sessionId));
-      const url = loopbackUrl((res.stdout || "").trim());
-      if (res.code !== 0 || !url) return false;
-      run("browser.open", { url, profile: "agent" });
-      return true;
-    } catch {
-      return false;
-    }
+  // Opens the relay's page for a session in a browser pane, or throws why it can't.
+  async openSessionPane(sessionId, ask) {
+    const res = await ask("astrolabe-ctl", buildCtlArgs("pane-url", sessionId)).catch((e) => { throw failure(NO_PAGE, String(e?.message ?? e)); });
+    if (res.code !== 0) throw failure(NO_PAGE, res.stderr);
+    const url = pageUrl(res.stdout);
+    if (!url) throw failure(NO_PAGE, "astrolabe-ctl gave no page on this computer.");
+    run("browser.open", { url, profile: "agent" });
   }
 
   renderCard(item, t) {
@@ -655,27 +733,7 @@ export default class NeedsYou extends View {
       )
       .when(item.source === "form", (el) =>
         el.child(
-          h_flex()
-            .w_full()
-            .min_w(0)
-            .items_center()
-            .child(
-              h_flex()
-                .id(`ny-form-${item.id}`)
-                .flex_none()
-                .h(24)
-                .px(8)
-                .rounded(RADIUS.control)
-                .items_center()
-                .bg(t.accent)
-                .text_size(TEXT.meta)
-                .font_medium()
-                .text_color(t.accent_foreground ?? t.background)
-                .cursor_pointer()
-                .hover(dim).active(dimMore)
-                .on_click(() => void this.openSessionPane(item.sessionId))
-                .child("Open form"),
-            ),
+          this.opens.of(item.id).view(t, { small: true, primary: true, args: [item.sessionId], why: item.sessionId ? null : "It names no session." }),
         ),
       )
       .when(Boolean(focusCmd), (el) =>

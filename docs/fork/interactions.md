@@ -38,6 +38,10 @@ this.recap.view(t, { args: [session] })
   those in review.
   A command nobody waits for, or one that answers at once, ends its line with `// raw-exec: why`.
 - Native views (chat, approval cards) can't use the file. They follow the same rules by hand.
+  In chat, Stop says "Stopping" at once and comes back as "Stop now" after 5 s. Messages
+  not sent yet go back in the message box, before anything already written there.
+  An approval's button says "Denying" or "Approving" while its answer is on the way. A failure says
+  which answer wasn't confirmed, with the relay's own words under it.
 
 ## The clock
 
@@ -64,9 +68,35 @@ this.recap.view(t, { args: [session] })
 - A pane that reads on a timer calls `tick(cx)`, not `start(cx)`, so a failure doesn't blink.
 - A refresh shows nothing until it has run 5 s. A failed one keeps the old rows and says how old they are.
 
+## Writing
+
+- What a person typed stays in the box until it has arrived. A failure keeps it, with Try again.
+- Closing a box halfway keeps a draft. The next open says how old it is and offers "Start over".
+- If a send never answered, say it may have arrived and where to look, before Try again.
+
+## Taking things away
+
+- If it can be put back, do it at once and offer Undo for 8 seconds. Don't ask first.
+- If it tells someone else (clearing a review item tells its session), wait those 8 seconds before
+  sending. Keep the wait in a background copy, so closing the pane doesn't lose it. Never delay an approval.
+- If it can't be put back, ask in place, name the thing, and put the verb on both buttons
+  ("End it", "Keep it"). Never "Confirm".
+
+## Notices
+
+- A finished one leaves in 3.6 seconds. Skip it when the result is on screen.
+- A failed one stays, with Try again: `notify({ title, body, level: "error", timeout: 86_400_000,
+  verb: "Try again", action: { name } })`. `verb` puts a button for `action` on the notice, and a ✕.
+  A click anywhere on the notice runs `action` too, so the body says what a click does when that isn't plain.
+
 ## Stop
 
 - Stop ends the command itself, not only the wait for it.
 - After `go.commit()` there is no Stop and no limit but the app's own 10 minutes for one command.
   Closing the pane lets that command finish and runs nothing after it, so make a save one step.
 - A command on another machine can't be ended from here, so it shows no Stop.
+- ⌘. (`ctrl-shift-.` off a Mac) is Stop for the focused pane, or for the dialog over it. It presses every
+  Stop button on screen there, in Chat too. In a terminal, and while an approval's review is open, it
+  does nothing.
+  `actions.js` listens for it. A pane with commands of its own reads them with `commands(cx, handler)`,
+  never `nextCommand()`: a copy has one queue, and two readers would each miss half of it.

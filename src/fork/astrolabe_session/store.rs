@@ -118,6 +118,8 @@ pub struct ToolCallNode {
     pub progress: String,
     pub is_error: bool,
     pub complete: bool,
+    /// The turn was over before this tool answered.
+    pub cut_off: bool,
     pub duration_ms: Option<u64>,
     pub diff: Option<Arc<DiffSummary>>,
     pub approval_id: Option<String>,
@@ -147,6 +149,7 @@ impl ToolCallNode {
             progress: String::new(),
             is_error: false,
             complete: false,
+            cut_off: false,
             duration_ms: None,
             diff,
             approval_id: None,
@@ -383,10 +386,21 @@ pub struct ThreadStore {
     /// does a terminal handoff Ack open anything.
     terminal_handoff_outstanding: bool,
 
+    /// A Stop on its way: from the press until the agent is no longer busy.
+    stopping: Option<Stopping>,
+
     // Extracted tab states:
     pub plan: PlanState,
     pub files: FilesState,
     pub capabilities: CapabilitiesState,
+}
+
+/// A Stop the operator asked for and the agent has not finished yet.
+#[derive(Debug, Clone, Copy)]
+pub struct Stopping {
+    pub since: std::time::Instant,
+    /// Stop, which ends the agent's process; not Esc, which ends only its turn.
+    pub ends_agent: bool,
 }
 
 /// The program a terminal handoff runs: the relay's `handoff` Ack `data` (`argv`, `cwd`).
@@ -414,6 +428,28 @@ pub fn terminal_handoff_of(op: &str, data: Option<&Value>) -> Option<TerminalHan
     }
     let cwd = data.get("cwd").and_then(Value::as_str).unwrap_or_default().to_owned();
     Some(TerminalHandoff { argv, cwd })
+}
+
+/// Closes a block its turn left open. False when there was nothing to close.
+fn close_open(kind: &mut BlockKind) -> bool {
+    match kind {
+        BlockKind::AssistantText { complete, .. } | BlockKind::Thinking { complete, .. } => !std::mem::replace(complete, true),
+        BlockKind::ToolCall(node) => {
+            // A finished tool's subagent may still be at work in the background.
+            if node.complete {
+                return false;
+            }
+            node.complete = true;
+            node.cut_off = true;
+            for b in &mut node.child_blocks {
+                if close_open(&mut b.kind) {
+                    b.version += 1;
+                }
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 impl ThreadStore {
@@ -446,6 +482,7 @@ impl ThreadStore {
             handoff_status: None,
             pending_terminal_handoff: None,
             terminal_handoff_outstanding: false,
+            stopping: None,
             plan: PlanState::default(),
             files: FilesState::default(),
             capabilities: CapabilitiesState::default(),
@@ -543,6 +580,71 @@ impl ThreadStore {
         self.prompt_suggestions.clear();
     }
 
+    /// The Stop the operator is waiting on, if any.
+    pub fn stopping(&self) -> Option<Stopping> {
+        self.stopping
+    }
+
+    /// A Stop (`ends_agent`) or an Esc went to the relay. A second one keeps the first one's time.
+    pub fn stop_sent(&mut self, ends_agent: bool) {
+        if !self.is_busy() {
+            return;
+        }
+        let since = self.stopping.map_or_else(std::time::Instant::now, |s| s.since);
+        let ends_agent = ends_agent || self.stopping.is_some_and(|s| s.ends_agent);
+        self.stopping = Some(Stopping { since, ends_agent });
+    }
+
+    /// The connection dropped before the relay answered a Stop. Nobody knows if it arrived, so the
+    /// chat goes back to what the relay last said; an agent that did end replays as idle.
+    pub fn stop_lost(&mut self) {
+        self.stopping = None;
+    }
+
+    /// The agent is no longer busy: closes what its turn left open and, after a Stop, says so.
+    fn turn_over(&mut self) {
+        for idx in (0..self.blocks.len()).rev() {
+            let b = &mut self.blocks[idx];
+            if matches!(b.kind, BlockKind::TurnEnd { .. }) {
+                break;
+            }
+            if close_open(&mut b.kind) {
+                b.version += 1;
+                self.mark_dirty(idx);
+            }
+        }
+        if self.stopping.take().is_some() {
+            self.push_block(BlockKind::SystemNotice {
+                subtype: String::new(),
+                message: "Stopped. Send a message to go on.".into(),
+                detail: None,
+            });
+        }
+    }
+
+    /// The text of the messages that never left this app (`unsent`), oldest first, taken out of
+    /// the chat and the tray. A message the relay has may have been read, so it is not given
+    /// back; it leaves the tray only when the Stop was `sent`, as the agent still gets it otherwise.
+    pub fn take_back_unsent(&mut self, unsent: &HashSet<String>, sent: bool) -> Vec<String> {
+        let mut back: Vec<String> = self
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::User { text, client_id: Some(id), optimistic: true, .. } if unsent.contains(id) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        back.extend(self.queued_messages.iter().filter(|q| unsent.contains(&q.client_id)).map(|q| q.text.clone()));
+        self.queued_messages.retain(|q| !sent && !unsent.contains(&q.client_id));
+        self.discard_optimistic_users();
+        back
+    }
+
+    /// Ids of the messages the relay has not echoed: some may still be waiting in the client.
+    pub fn unechoed(&self) -> Vec<String> {
+        self.optimistic_user_index.keys().cloned().chain(self.queued_messages.iter().map(|q| q.client_id.clone())).collect()
+    }
+
     /// The connection ended for good (a version mismatch): retrying won't help.
     fn connection_closed(&self) -> bool {
         matches!(self.connection, ConnectionState::Error(_))
@@ -567,14 +669,14 @@ impl ThreadStore {
 
     /// Notes a Stop or Interrupt the client could not send (relay offline or
     /// the request queue full).
-    pub fn record_control_not_sent(&mut self, what: &str, discarded_waiting: bool) {
+    pub fn record_control_not_sent(&mut self, what: &str, gave_back: bool) {
         let mut message = if self.connection_closed() {
             format!("{what} not sent: this chat can't reach the relay (see the error under the box).")
         } else {
             format!("{what} not sent: the relay is offline or busy. Try again in a moment.")
         };
-        if discarded_waiting {
-            message.push_str(" Any messages still waiting to send were discarded.");
+        if gave_back {
+            message.push_str(" Messages that had not been sent are back in the box.");
         }
         self.push_block(BlockKind::SystemNotice { subtype: "error".into(), message, detail: None });
         self.reproject_incremental();
@@ -669,6 +771,8 @@ impl ThreadStore {
                 }
                 SessionSocketFrame::Reseed { earliest_seq, latest_seq, events, .. } => {
                     self.reset_arena_for_reseed();
+                    // The replay runs through old turns; none of their ends is this Stop's.
+                    let stopping = self.stopping.take();
                     // A reseed after a relay restart replays seqs at or below the old
                     // `last_seq`; start over so they are not dropped as already seen.
                     self.last_seq = 0;
@@ -677,6 +781,10 @@ impl ThreadStore {
                         self.ingest_logged_event(ev);
                     }
                     self.last_seq = self.last_seq.max(latest_seq);
+                    self.stopping = stopping;
+                    if stopping.is_some() && !self.is_busy() {
+                        self.turn_over();
+                    }
                 }
                 SessionSocketFrame::Live { seq, .. } => {
                     self.connection = ConnectionState::Live;
@@ -693,6 +801,11 @@ impl ThreadStore {
                         self.handoff_status = Some("terminal: opening".into());
                         self.pending_terminal_handoff = Some(handoff);
                     }
+                    // The relay has ended the agent, which may leave no other event behind.
+                    if op == "stop" && (self.is_busy() || self.stopping.is_some()) {
+                        self.plan.state = "idle".into();
+                        self.turn_over();
+                    }
                 }
                 // The client reads the hello itself (CAM-2821); none reaches the store.
                 SessionSocketFrame::Hello { .. } => {}
@@ -700,7 +813,14 @@ impl ThreadStore {
                     if op == "handoff" {
                         self.terminal_handoff_outstanding = false;
                     }
-                    let what = if op == "send" { format!("Not sent: {error}") } else { format!("{op}: {error}") };
+                    if matches!(op.as_str(), "stop" | "interrupt") {
+                        self.stopping = None;
+                    }
+                    let what = match op.as_str() {
+                        "send" => format!("Not sent: {error}"),
+                        "stop" | "interrupt" => format!("Couldn't stop: {error}"),
+                        _ => format!("{op}: {error}"),
+                    };
                     let hint = hint.as_deref().map(str::trim).filter(|h| !h.is_empty());
                     self.last_error = Some(crate::fork::astrolabe::with_hint(what, hint));
                 }
@@ -756,7 +876,11 @@ impl ThreadStore {
         match logged.event {
             RelayEvent::SessionState { state, harness, cwd, model, effort, permission_mode, label, .. } => {
                 if !state.is_empty() {
+                    let was_busy = self.is_busy();
                     self.plan.state = state;
+                    if !self.is_busy() && (was_busy || self.stopping.is_some()) {
+                        self.turn_over();
+                    }
                 }
                 if harness.is_some() {
                     self.plan.harness = harness;
@@ -1019,6 +1143,7 @@ impl ThreadStore {
                             node.output = output;
                             node.is_error = is_error;
                             node.complete = true;
+                            node.cut_off = false;
                             if duration_ms.is_some() {
                                 node.duration_ms = duration_ms;
                             }
@@ -1156,18 +1281,12 @@ impl ThreadStore {
                 if cost_usd.is_some() {
                     self.plan.cost_usd = cost_usd;
                 }
-                self.plan.state = if is_error { "error".into() } else { "idle".into() };
-                // Mark any trailing open assistant/thinking block complete.
-                if let Some(last) = self.blocks.last_mut() {
-                    match &mut last.kind {
-                        BlockKind::AssistantText { complete, .. } | BlockKind::Thinking { complete, .. } if !*complete => {
-                            *complete = true;
-                            last.version += 1;
-                            let idx = self.blocks.len() - 1;
-                            self.mark_dirty(idx);
-                        }
-                        _ => {}
-                    }
+                // A turn the operator stopped did not fail, whatever the agent calls it.
+                let stopped = self.stopping.is_some();
+                self.plan.state = if is_error && !stopped { "error".into() } else { "idle".into() };
+                self.turn_over();
+                if stopped {
+                    return;
                 }
                 // One end row per turn, even if the relay repeats the event.
                 if !matches!(self.blocks.last().map(|b| &b.kind), Some(BlockKind::TurnEnd { .. })) {
@@ -1382,6 +1501,7 @@ impl ThreadStore {
                         node.output = output;
                         node.is_error = is_error;
                         node.complete = true;
+                        node.cut_off = false;
                         if duration_ms.is_some() {
                             node.duration_ms = duration_ms;
                         }
@@ -2182,6 +2302,133 @@ mod tests {
         });
         assert_eq!(store.last_seq, 2);
         assert!(!store.blocks.is_empty(), "reseed events at or below the old last_seq must be ingested");
+    }
+
+    fn state_ev(seq: u64, state: &str) -> SessionSocketFrame {
+        SessionSocketFrame::Event {
+            event: serde_json::from_value(serde_json::json!({
+                "seq": seq, "tsMs": seq, "sessionId": "s1",
+                "event": { "type": "session.state", "sessionId": "s1", "status": state },
+            }))
+            .unwrap(),
+        }
+    }
+
+    fn turn_end(seq: u64, is_error: bool) -> SessionSocketFrame {
+        ev(seq, RelayEvent::TurnEnd { session_id: "s1".into(), duration_ms: None, cost_usd: None, is_error, parent_tool_use_id: None })
+    }
+
+    fn running_tool() -> ThreadStore {
+        let mut store = ThreadStore::new("s1");
+        store.apply_frame(state_ev(1, "working"));
+        store.apply_frame(ev(2, tool_call("t1", "Bash", serde_json::json!({ "command": "sleep 90" }))));
+        assert!(store.is_busy());
+        store
+    }
+
+    fn stop_ack() -> SessionSocketFrame {
+        SessionSocketFrame::Ack { op: "stop".into(), data: None }
+    }
+
+    fn stopped_notes(store: &ThreadStore) -> usize {
+        store.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::SystemNotice { message, .. } if message.starts_with("Stopped."))).count()
+    }
+
+    fn cut_off(store: &ThreadStore) -> bool {
+        store.blocks.iter().any(|b| matches!(&b.kind, BlockKind::ToolCall(n) if n.complete && n.cut_off))
+    }
+
+    /// An older relay sends nothing but its Ack once the agent is ended.
+    #[test]
+    fn a_stop_ends_on_the_relays_ack_alone() {
+        let mut store = running_tool();
+        store.stop_sent(true);
+        assert!(store.stopping().is_some() && store.is_busy());
+        store.apply_frame(stop_ack());
+        assert!(!store.is_busy() && store.stopping().is_none());
+        assert!(cut_off(&store), "the tool still looks like it runs");
+        assert_eq!(stopped_notes(&store), 1);
+        store.apply_frame(stop_ack());
+        assert_eq!(stopped_notes(&store), 1, "said twice");
+    }
+
+    #[test]
+    fn a_stop_the_agent_reports_itself_is_said_once_and_is_no_failure() {
+        let mut store = running_tool();
+        store.stop_sent(false);
+        store.apply_frame(turn_end(3, true));
+        store.apply_frame(state_ev(4, "idle"));
+        store.apply_frame(stop_ack());
+        assert_eq!(store.plan.state, "idle");
+        assert_eq!(stopped_notes(&store), 1);
+        assert!(!store.blocks.iter().any(|b| matches!(b.kind, BlockKind::TurnEnd { .. })));
+        // The next turn ends as usual.
+        store.apply_frame(state_ev(5, "working"));
+        assert!(store.stopping().is_none());
+        store.apply_frame(turn_end(6, false));
+        assert!(matches!(store.blocks.last().unwrap().kind, BlockKind::TurnEnd { is_error: false, .. }));
+    }
+
+    #[test]
+    fn a_replayed_stop_leaves_no_tool_running_and_a_late_answer_still_counts() {
+        let mut store = running_tool();
+        store.apply_frame(state_ev(3, "idle"));
+        assert!(cut_off(&store));
+        assert_eq!(stopped_notes(&store), 0, "nobody pressed Stop here");
+        store.apply_frame(ev(4, RelayEvent::ToolResult {
+            session_id: "s1".into(), tool_use_id: "t1".into(), output: "ok".into(), is_error: false, duration_ms: None, parent_tool_use_id: None,
+        }));
+        assert!(!cut_off(&store));
+    }
+
+    #[test]
+    fn a_reseed_never_ends_a_stop_on_an_old_turn() {
+        let old = [("idle", 1), ("working", 2)];
+        let replay = |last: Option<&str>| {
+            let mut events: Vec<LoggedEvent> = Vec::new();
+            for (state, seq) in old.iter().map(|(s, n)| (*s, *n)).chain(last.map(|s| (s, 3))) {
+                let SessionSocketFrame::Event { event } = state_ev(seq, state) else { unreachable!() };
+                events.push(event);
+            }
+            SessionSocketFrame::Reseed { session_id: "s1".into(), reason: "lagged".into(), earliest_seq: 1, latest_seq: 3, events }
+        };
+        let mut store = running_tool();
+        store.stop_sent(true);
+        store.apply_frame(replay(None));
+        assert!(store.is_busy() && store.stopping().is_some(), "the Stop was lost in the replay");
+        assert_eq!(stopped_notes(&store), 0);
+        store.apply_frame(replay(Some("idle")));
+        assert!(!store.is_busy() && store.stopping().is_none());
+        assert_eq!(stopped_notes(&store), 1);
+    }
+
+    #[test]
+    fn a_refused_stop_says_so_and_can_be_pressed_again() {
+        let mut store = running_tool();
+        store.stop_sent(true);
+        store.apply_frame(SessionSocketFrame::Error { op: "stop".into(), error: "no such session".into(), code: None, hint: None });
+        assert!(store.stopping().is_none() && store.is_busy());
+        assert_eq!(store.last_error.as_deref(), Some("Couldn't stop: no such session"));
+    }
+
+    #[test]
+    fn a_stop_gives_back_only_what_never_left() {
+        let fill = || {
+            let mut store = running_tool();
+            store.record_local_send("c0".into(), "first".into(), None);
+            store.record_local_send("c1".into(), "waiting here".into(), Some("steer".into()));
+            store.record_local_send("c2".into(), "with the agent".into(), Some("steer".into()));
+            store.record_local_send("c3".into(), "for later".into(), Some("followUp".into()));
+            store
+        };
+        let unsent = HashSet::from(["c0".to_owned(), "c1".to_owned()]);
+        let mut store = fill();
+        assert_eq!(store.take_back_unsent(&unsent, true), ["first", "waiting here"]);
+        assert!(store.queued_messages.is_empty());
+        // The Stop never left: the relay still hands these two to the agent.
+        let mut store = fill();
+        assert_eq!(store.take_back_unsent(&unsent, false), ["first", "waiting here"]);
+        assert_eq!(store.queued_messages.iter().map(|q| q.client_id.as_str()).collect::<Vec<_>>(), ["c2", "c3"]);
     }
 
     #[test]

@@ -3,19 +3,18 @@
 // came from) plus the design's toast move (Linear CAM-2392): it fades in over
 // 180 ms (MOTION.base) and an info or success toast is gone after 3.6 s. Errors and warnings,
 // and a toast whose poster set its own timeout, keep the app's timing.
-// A toast that names its action (`verb`, such as Undo) shows it as a button in the body's place;
-// then only the button runs it, and a click beside it just closes the toast.
 // An agent's toast (`kind` "needs" or "finished", Linear CAM-2800) is the quiet
 // card: one line, 36 px tall, 300 wide, solid, with a soft shadow. The
 // agent's name is bold, then what happened, then the program's notice or the
 // project, dimmed. Only "needs you" has a button (`verb`); a
-// finished card is dimmer and has none (the whole card goes there). The window
+// finished card is dimmer and has none (the whole card goes there). Any other toast with an
+// `action` may name it in `verb` ("Undo", "Try again"): it gets that button and a ✕. The window
 // opens it frameless (src/window/fork_agent_toasts.rs), so the card is all drawn here.
 
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, theme } from "herdr";
-import { TEXT, RADIUS, MOTION, RISE_PX, calm, lift, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, MOTION, RISE_PX, calm, lift, liftText, sink, dim, dimMore } from "./tokens.js";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 // An agent's toast colors by what happened: needing you is the accent (as the
@@ -69,7 +68,6 @@ export default class Toast extends View {
       closeOverlay(p.overlay);
     };
     if (p.kind) return this.quiet(t, p, go, p.kind === "needs");
-    const verb = Boolean(p.verb && p.action?.name);
     const text = (value) => p.fitHeight
       ? div().child(value)
       : div().truncate().child(typeof value === "string" ? value.split("\n", 1)[0] : value);
@@ -86,7 +84,7 @@ export default class Toast extends View {
       .cursor_pointer()
       .hover(lift(t)).active(sink)
       .relative()
-      .on_click(verb ? () => closeOverlay(p.overlay) : go)
+      .on_click(go)
       .child(p.icon ? image(p.icon).w(18).h(18).flex_none() : div().size(8).rounded(RADIUS.pill).flex_none().bg(t[dotColor(p)]))
       .child(
         v_flex()
@@ -94,7 +92,7 @@ export default class Toast extends View {
           .overflow_hidden()
           .child(h_flex().gap(8).items_center().min_w(0)
             .child(text(login ? `${login[1]} needs a login: run` : p.title ?? "").min_w(0).font_semibold().text_size(TEXT.body).text_color(t.foreground)))
-          .when(!login && !verb && Boolean(p.body), (el) => el.child(text(p.body).text_size(TEXT.meta).text_color(t.muted)))
+          .when(!login && Boolean(p.body), (el) => el.child(text(p.body).text_size(TEXT.meta).text_color(t.muted)))
           .when(Boolean(login), (el) => el.child(h_flex().gap(8).items_center()
             .child(div().flex_1().min_w(0).truncate().tooltip(command).text_size(TEXT.meta).text_color(t.muted).child(command))
             .child(div().id("toast-login-copy").flex_none().px(8).py(4).rounded(RADIUS.control).bg(t.raised)
@@ -102,11 +100,15 @@ export default class Toast extends View {
               .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(command); this.copied = true; cx.notify(); })
               .child(this.copied ? "Copied" : "Copy")))),
       )
-      .when(verb, (el) => el.child(div().id("toast-verb").flex_none().px(12).py(4).rounded(RADIUS.control)
-        .border_1().border_color(t.border).text_size(TEXT.meta).font_medium().text_color(t.foreground)
-        .cursor_pointer().hover(lift(t)).active(sink)
-        .on_click((_e, cx) => { cx.stop_propagation(); go(); })
-        .child(p.verb)));
+      .when(Boolean(p.verb && p.action?.name), (el) => el
+        .child(div().id("toast-act").flex_none().px(8).py(4).rounded(RADIUS.control).bg(t.raised)
+          .text_size(TEXT.meta).font_medium().text_color(t.foreground).cursor_pointer().hover(lift(t)).active(sink)
+          .on_click((_e, cx) => { cx.stop_propagation(); go(); })
+          .child(p.verb))
+        .child(div().id("toast-close").flex_none().size(24).flex().items_center().justify_center().rounded(RADIUS.control)
+          .text_size(TEXT.meta).text_color(t.muted).cursor_pointer().tooltip("Dismiss").hover(liftText(t)).active(sink)
+          .on_click((_e, cx) => { cx.stop_propagation(); closeOverlay(p.overlay); })
+          .child("✕")));
   }
 
   // An agent's toast: the quiet one-line card, centered in its frameless slot.
