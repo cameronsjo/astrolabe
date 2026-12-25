@@ -4,6 +4,9 @@
 use super::*;
 use crate::browser::pages::{PageRef, Pages};
 
+/// The pages a pane may hold before a page behind the one on screen can add no more.
+const UNSEEN_MAX: usize = 50;
+
 /// How many closed pages the window remembers for `browser.page_reopen`.
 const CLOSED_MAX: usize = 20;
 
@@ -76,6 +79,34 @@ impl AppWindow {
             self.answer(Err(e));
             return true;
         }
+        // A key pressed on a page that can't have others beside it (a layout block's,
+        // an agent test browser's) does what it does everywhere else.
+        if person && ["browser", "pane", "url"].iter().all(|k| a.get(*k).is_none()) && let Some(b) = self.focused_browser() {
+            let alone = match self.browser_pane(&b).and_then(|p| self.pages_of(&p)) {
+                None => true,
+                Some(pages) => name == "browser.page_new" && self.may_hold_pages(&pages).is_err(),
+            };
+            let tab = match name {
+                "browser.page_new" => "tab.new",
+                "browser.page_close" => "tab.close",
+                "browser.page_next" if a.get("by").is_some_and(|v| v.as_i64() == Some(-1) || v.as_str() == Some("-1")) => "tab.prev",
+                "browser.page_next" => "tab.next",
+                _ => "",
+            };
+            if alone && tab == "tab.new" {
+                // Its launch is made on the way to `dispatch`, so it runs whole.
+                let r = self.run_as(tab, json!({}), person, window, cx);
+                self.answer(match r.get("error").and_then(Value::as_str) {
+                    Some(e) => Err(e.to_owned()),
+                    None => Ok(r),
+                });
+                return true;
+            }
+            if alone && !tab.is_empty() {
+                self.dispatch(tab, &json!({}), person, reply, window, cx);
+                return true;
+            }
+        }
         let (pane, mut pages) = match self.page_target(a) {
             Ok(t) => t,
             Err(e) => {
@@ -131,8 +162,7 @@ impl AppWindow {
                     return true;
                 }
                 let b = named.unwrap_or_else(|| pages.shown().browser.clone());
-                self.close_page(&pane, pages, &b);
-                if person {
+                if self.close_page(&pane, pages, &b) && person {
                     self.offer_undo(&pane, window, cx);
                 }
                 Ok(json!({ "browser": b, "pane": pane }))
@@ -156,10 +186,71 @@ impl AppWindow {
         let profile = pages.list()[from].profile.clone();
         may_open_in(person, profile.as_deref())?;
         self.may_hold_pages(&pages)?;
-        let (browser, url) = self.fork.browsers.prepare_open_for(Self::arg(a, "url").unwrap_or("about:blank"), false, &self.model, &self.chrome)?;
+        let (browser, url) = match self.fork.adopting.take() {
+            Some(page) => page,
+            None => self.fork.browsers.prepare_open_for(Self::arg(a, "url").unwrap_or("about:blank"), false, &self.model, &self.chrome)?,
+        };
         pages.insert(PageRef { browser: browser.clone(), url: url.clone(), profile }, from + 1, focus);
         self.save_pages(pane, &pages);
         Ok(json!({ "browser": browser, "pane": pane, "url": crate::browser::public_url(&url) }))
+    }
+
+    /// Gives a page that a link opened its place: right of its opener, or a tab of
+    /// its own where the opener's pane can hold only one page. It shows only when its
+    /// opener was on screen in its pane, so a page behind others can't come forward.
+    /// One that stays behind is asleep like any other there: nothing runs, or asks
+    /// for anything, from a page no one has seen. It loads when shown.
+    pub(super) fn adopt_page(&mut self, browser: &str, opener: &str, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.browser_pane(opener);
+        let pages = pane.as_ref().and_then(|p| self.pages_of(p));
+        let focus = pages.as_ref().is_none_or(|p| p.shown().browser == opener);
+        // A script behind the page on screen can open pages with no one looking.
+        if !focus && pages.is_some_and(|p| p.list().len() >= UNSEEN_MAX) {
+            tracing::warn!("browser {}: opened too many pages from behind another; this one is dropped", crate::browser::log_safe(opener));
+            self.fork.browsers.drop_child(browser);
+            return self.fork_after_sync(window, cx); // issues the next id
+        }
+        // Its sign-ins are its opener's, so with no opener there is no saying whose.
+        if !self.fork.browsers.knows(opener) {
+            self.fork.browsers.drop_child(browser);
+            return self.fork_after_sync(window, cx);
+        }
+        let profile = self.fork.browsers.named_of(opener);
+        self.fork.adopting = Some((browser.to_owned(), url));
+        let mut r = self.run_as("browser.page_new", json!({ "browser": opener, "focus": focus }), true, window, cx);
+        if self.fork.adopting.is_some() {
+            r = self.run_as("browser.open", json!({ "url": "about:blank", "place": "tab", "pane": pane, "focus": focus, "profile": profile.as_deref().unwrap_or("person") }), true, window, cx);
+        }
+        if let Some(e) = r.get("error") {
+            tracing::warn!("browser {}: no place for the page a link opened: {e}", crate::browser::log_safe(opener));
+        }
+        self.fork.adopting = None;
+        // Does nothing to a page that is on screen: that one has its place.
+        self.fork.browsers.drop_child(browser);
+    }
+
+    /// A page a browser extension asks for: beside the page in use, else a tab of
+    /// its own.
+    pub(super) fn open_extension_page(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) -> Value {
+        let beside = self.focused_browser().filter(|b| self.browser_pane(b).and_then(|p| self.pages_of(&p)).is_some_and(|p| self.may_hold_pages(&p).is_ok()));
+        match beside {
+            Some(b) => self.run_as("browser.page_new", json!({ "browser": b, "url": url }), true, window, cx),
+            None => {
+                // FORK(browser-profiles): in the profile of the page the person is on.
+                let profile = self.focused_browser().and_then(|b| self.fork.browsers.named_of(&b));
+                self.run_as("browser.open", json!({ "url": url, "place": "tab", "profile": profile.as_deref().unwrap_or("person") }), true, window, cx)
+            }
+        }
+    }
+
+    /// `tab.close` from its key or the Close Tab menu item, with a browser pane of several pages focused,
+    /// closes the page: the keyboard may be in the address row, and the key must
+    /// not take every page of the pane there.
+    pub(in crate::window) fn page_key<'a>(&self, name: &'a str, args: &Value) -> &'a str {
+        let page = crate::keys::current(name) == "tab.close"
+            && Self::arg(args, "id").is_none()
+            && self.focused_browser().and_then(|b| self.browser_pane(&b)).is_some_and(|p| self.holds_several(&p));
+        if page { "browser.page_close" } else { name }
     }
 
     /// An agent test browser keeps one page: agent access is given to a page
@@ -173,16 +264,37 @@ impl AppWindow {
     }
 
     /// Closes one of a pane's several pages, keeping it for `browser.page_reopen`.
-    fn close_page(&mut self, pane: &str, mut pages: Pages, browser: &str) {
+    /// True when it can come back: an empty page has nothing to bring back.
+    fn close_page(&mut self, pane: &str, mut pages: Pages, browser: &str) -> bool {
         let title = self.page_title(browser, &pages);
-        let Some((page, at)) = pages.close(browser) else { return };
+        let Some((page, at)) = pages.close(browser) else { return false };
         self.save_pages(pane, &pages);
+        if matches!(page.url.as_str(), "" | "about:blank") {
+            return false;
+        }
         let model = &self.model;
         self.fork.closed_pages.retain(|c| model.tab_of(&c.pane).is_some());
         self.fork.closed_pages.push(ClosedPage { pane: pane.to_owned(), at, title, page });
         if self.fork.closed_pages.len() > CLOSED_MAX {
             self.fork.closed_pages.remove(0);
         }
+        true
+    }
+
+    /// Takes away a page that a link opened and that was only a download, and shows
+    /// its opener again. Not one to bring back: that would download it again.
+    pub(super) fn drop_download_page(&mut self, browser: &str, opener: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((pane, mut pages)) = self.browser_pane(browser).and_then(|p| Some((p.clone(), self.pages_of(&p)?))) else { return };
+        let shown = pages.shown().browser == browser;
+        if pages.close(browser).is_none() {
+            self.run_as("pane.close", json!({ "pane": pane }), false, window, cx);
+            return;
+        }
+        if shown {
+            pages.show(opener);
+        }
+        self.save_pages(&pane, &pages);
+        self.sync(window, cx);
     }
 
     /// FORK(browser-profiles): the pane's pages without those in the named
@@ -273,11 +385,12 @@ impl AppWindow {
     /// A page's name: its title, else its host.
     fn page_title(&self, browser: &str, pages: &Pages) -> String {
         let info = self.fork.browsers.info(browser, false);
-        let of = |k: &str| info.as_ref().and_then(|i| i.get(k)).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned);
-        of("title")
+        let of = |k: &str| info.as_ref().and_then(|i| i.get(k)).and_then(Value::as_str).map(crate::browser::title_name).filter(|v| !v.is_empty());
+        let title = of("title")
             .or_else(|| if info.is_none() { self.fork.browsers.saved_title(browser) } else { None })
             .or_else(|| of("url"))
-            .unwrap_or_else(|| pages.position(browser).map(|i| crate::browser::public_url(&pages.list()[i].url)).unwrap_or_default())
+            .unwrap_or_else(|| pages.position(browser).map(|i| crate::browser::public_url(&pages.list()[i].url)).unwrap_or_default());
+        crate::browser::title_name(&title)
     }
 
     /// A browser pane's pages for mods, in strip order. Addresses are scheme
@@ -411,13 +524,60 @@ mod tests {
             assert!(run(this, "browser.page_to_tab", json!({ "browser": "b1" })).get("error").is_some(), "the only page has nowhere to come from");
             if let Kind::Block { content } = &mut this.model.tab_mut("tb1").unwrap().root.find_mut("p1").unwrap().kind {
                 let mut pages = Pages::read(content).unwrap();
-                pages.insert(super::PageRef { browser: "b4".into(), url: "https://four.test/x?code=4".into(), profile: None }, 1, true);
+                pages.insert(super::PageRef { browser: "b4".into(), url: "https://four.test/x?code=4".into(), profile: Some("0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01".into()) }, 1, true);
                 pages.write(content);
             }
             let moved = run(this, "browser.page_to_tab", json!({ "browser": "b4" }));
             let new = moved["pane"].as_str().unwrap().to_owned();
             assert_eq!((strip(this), this.pages_of(&new).unwrap().shown().url.as_str()), (is("b1", "b1"), "https://four.test/x?code=4"));
             assert_ne!(this.model.tab_of(&new).unwrap().id, "tb1");
+            assert_eq!(this.pages_of(&new).unwrap().shown().profile.as_deref(), Some("0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01"), "in the profile it was in");
+            // A page a link opened takes its place beside its opener, as it is.
+            this.adopt_page("b7", "b1", "https://seven.test/?t=7".into(), window, cx);
+            assert_eq!(strip(this), is("b1 b7", "b7"));
+            assert_eq!(this.pages_of("p1").unwrap().shown().url, "https://seven.test/?t=7");
+            // Behind the page on screen, it stays behind.
+            this.adopt_page("b8", "b1", "https://eight.test/".into(), window, cx);
+            assert_eq!((strip(this), this.fork.adopting.is_none()), (is("b1 b8 b7", "b7"), true));
+            // A page behind can't fill the strip.
+            for n in 0..super::UNSEEN_MAX + 5 {
+                this.adopt_page(&format!("b{}", 1000 + n), "b1", "https://many.test/".into(), window, cx);
+            }
+            let ids: Vec<String> = this.pages_of("p1").unwrap().list().iter().map(|p| p.browser.clone()).filter(|b| b.len() == 5).collect();
+            assert_eq!(ids.len(), super::UNSEEN_MAX - 3);
+            for b in ids {
+                this.run_as("browser.page_close", json!({ "browser": b }), false, window, cx);
+            }
+            assert_eq!(strip(this), is("b1 b8 b7", "b7"));
+            // An opener in no pane (a layout block's page): a tab of its own.
+            let tabs = this.model.tabs().count();
+            this.adopt_page("b10", "nope", "https://ten.test/".into(), window, cx);
+            assert_eq!((this.model.tabs().count(), this.browser_pane("b10").is_some()), (tabs + 1, true));
+            // One that was only a download goes, and its opener shows again.
+            this.drop_download_page("b7", "b1", window, cx);
+            assert_eq!((strip(this), this.fork.closed_pages.iter().any(|c| c.page.browser == "b7")), (is("b1 b8", "b1"), false));
+            // An empty page leaves nothing to bring back.
+            this.adopt_page("b11", "b1", "about:blank".into(), window, cx);
+            this.run_as("browser.page_close", json!({ "browser": "b11" }), false, window, cx);
+            assert!(!this.fork.closed_pages.iter().any(|c| c.page.browser == "b11"));
+            // An extension's page: beside the page in use only where that pane can hold it.
+            this.model.focus_pane("p1");
+            let beside = this.open_extension_page("https://ext.test/", window, cx);
+            if crate::browser::AVAILABLE {
+                assert_eq!(beside["pane"], "p1");
+                this.run_as("browser.page_close", json!({ "browser": beside["browser"] }), false, window, cx);
+            } else {
+                assert!(beside.get("error").is_some());
+            }
+            // The tab's key closes one page of a pane that has several.
+            this.model.focus_pane("p1");
+            assert_eq!(this.page_key("tab.close", &json!({})), "browser.page_close");
+            assert_eq!(this.page_key("tab.close", &json!({ "id": "tb1" })), "tab.close");
+            for b in ["b8"] {
+                this.run_as("browser.page_close", json!({ "browser": b }), false, window, cx);
+            }
+            assert_eq!(this.page_key("tab.close", &json!({})), "tab.close");
+            let mut run = |this: &mut AppWindow, name: &str, args: serde_json::Value| this.run_as(name, args, false, window, cx);
             // A named last page takes its pane.
             run(this, "browser.page_close", json!({ "browser": "b1" }));
             assert!(this.model.tab_of("p1").is_none() && this.model.tab_of("p2").is_some());

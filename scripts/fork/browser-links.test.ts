@@ -113,17 +113,19 @@ test("a listed link opens right of its terminal; the rest go to the web browser"
 test("the space's browser is reused: the one in the same tab first, never a test-profile or named-profile page", async () => {
   const panes = [{ pane: "p1", tab: "t1", focused: true }, { pane: "p2", tab: "t2" }, { pane: "p3", tab: "t1" }];
   const browsers = [page("b1", "p2"), page("b2", "p3")];
-  expect((await click(dev, {}, { browsers, panes })).calls).toEqual([["browser.navigate", { browser: "b2", url: dev }], ["pane.focus", { pane: "p3" }]]);
+  expect((await click(dev, {}, { browsers, panes })).calls).toEqual([["browser.page_new", { browser: "b2", url: dev }], ["pane.focus", { pane: "p3" }]]);
   for (const other of [page("b1", "p2", { shown: false }), page("b1", "p2", { profile: "agent" }), page("b1", "p2", { profile_id: "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01" }), page("b1", "p2", { space: "s2" }), page("b1", "p2", { pane: null })]) {
     expect((await click(dev, {}, { browsers: [other], panes })).calls.map(([name]) => name)).toEqual(["browser.open"]);
   }
+  // An empty page is used.
+  expect((await click(dev, {}, { browsers: [page("b1", "p3", { url: "about:blank" })], panes })).calls[0]).toEqual(["browser.navigate", { browser: "b1", url: dev }]);
   expect((await click(dev, {}, { browsers, panes, settings: { where: "right" } })).calls[0][1].place).toBe("right");
 });
 
 test("a program's link never takes the keyboard or the page from where the person is", async () => {
   const link = { kind: "url", raw: dev, url: dev, program: true };
   const away = [{ pane: "p1", tab: "t1", focused: false }, { pane: "p9", tab: "t9", focused: true }];
-  expect((await click(link, {}, { browsers: [page("b1", "p1")], panes: away })).calls).toEqual([["browser.navigate", { browser: "b1", url: dev }]]);
+  expect((await click(link, {}, { browsers: [page("b1", "p1")], panes: away })).calls).toEqual([["browser.page_new", { browser: "b1", url: dev }]]);
   expect((await click(link, {}, { panes: away, settings: { where: "tab" } })).calls).toEqual([["browser.open", { url: dev, place: "tab", pane: "p1", focus: false }]]);
   expect((await click(link, {}, { settings: { where: "tab" } })).calls[0][1].focus).toBe(true);
   // Typing in another pane of the same tab, and reading a page in another tab.
@@ -135,7 +137,7 @@ test("a program's link never takes the keyboard or the page from where the perso
   const reading = [{ pane: "p1", tab: "t1" }, { pane: "p9", tab: "t9", focused: true }];
   const browsers = [page("b1", "p9")];
   expect((await click(link, {}, { panes: reading, browsers })).calls.map(([name]) => name)).toEqual(["browser.open"]);
-  expect((await click(dev, {}, { panes: reading, browsers })).calls[0]).toEqual(["browser.navigate", { browser: "b1", url: dev }]);
+  expect((await click(dev, {}, { panes: reading, browsers })).calls[0]).toEqual(["browser.page_new", { browser: "b1", url: dev }]);
 });
 
 const any: any = new Proxy(() => any, { get: (_t, key) => (key === Symbol.toPrimitive ? () => "" : any), apply: () => any });

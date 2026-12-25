@@ -1,0 +1,160 @@
+{
+  "board": {
+    "archived": false,
+    "ask": "",
+    "id": "studio-looks",
+    "title": "Every kind of wire"
+  },
+  "links": [
+    {
+      "from": "mail",
+      "id": "w0",
+      "to": "sort",
+      "verb": "hands-to"
+    },
+    {
+      "from": "chat",
+      "id": "w1",
+      "line": "dashed",
+      "to": "sort",
+      "verb": "hands-to"
+    },
+    {
+      "from": "forms",
+      "id": "w2",
+      "line": "dotted",
+      "to": "sort",
+      "verb": "hands-to"
+    },
+    {
+      "from": "sort",
+      "id": "w3",
+      "label": "new ones",
+      "route": "elbow",
+      "to": "store",
+      "verb": "hands-to"
+    },
+    {
+      "bend": 3,
+      "ends": "both",
+      "from": "sort",
+      "id": "w4",
+      "label": "odd ones",
+      "to": "check",
+      "verb": "hands-to"
+    },
+    {
+      "from": "store",
+      "id": "w5",
+      "route": "straight",
+      "to": "site",
+      "verb": "hands-to"
+    },
+    {
+      "bend": -1,
+      "from": "check",
+      "id": "w6",
+      "line": "dashed",
+      "route": "elbow",
+      "to": "site",
+      "verb": "hands-to"
+    },
+    {
+      "ends": "none",
+      "from": "page",
+      "id": "w7",
+      "to": "feed",
+      "verb": "hands-to"
+    },
+    {
+      "from": "check",
+      "id": "w8",
+      "label": "ask again",
+      "to": "forms",
+      "verb": "waits-for"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "mail",
+      "kind": "step",
+      "label": "Mail",
+      "state": "idle",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "chat",
+      "kind": "step",
+      "label": "Chat",
+      "state": "idle",
+      "x": 0,
+      "y": 1
+    },
+    {
+      "id": "forms",
+      "kind": "step",
+      "label": "Forms",
+      "state": "idle",
+      "x": 0,
+      "y": 2
+    },
+    {
+      "id": "sort",
+      "kind": "agent",
+      "label": "Sort them",
+      "state": "running",
+      "x": 2,
+      "y": 1
+    },
+    {
+      "dx": 2,
+      "dy": -1,
+      "id": "store",
+      "kind": "step",
+      "label": "Store",
+      "state": "idle",
+      "x": 4,
+      "y": 0
+    },
+    {
+      "dx": -2,
+      "dy": 1,
+      "id": "check",
+      "kind": "reviewer",
+      "label": "Check",
+      "state": "waiting",
+      "x": 4,
+      "y": 2
+    },
+    {
+      "h": 3,
+      "id": "site",
+      "kind": "loop",
+      "label": "Site",
+      "state": "idle",
+      "w": 2,
+      "x": 6,
+      "y": 0
+    },
+    {
+      "id": "page",
+      "kind": "step",
+      "label": "Page",
+      "state": "idle",
+      "x": 6,
+      "y": 1
+    },
+    {
+      "id": "feed",
+      "kind": "step",
+      "label": "Feed",
+      "state": "idle",
+      "x": 7,
+      "y": 2
+    }
+  ],
+  "questions": [],
+  "schema": 1,
+  "statuses": []
+}

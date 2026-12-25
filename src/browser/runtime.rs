@@ -189,6 +189,19 @@ pub fn has_local_pdf(_id: &str) -> bool {
     false
 }
 
+/// FORK(browser-tabs): on CEF a new-tab link opens in the same page, so no page waits for a pane.
+pub fn needs_child_id(_taken: &[&str]) -> bool {
+    false
+}
+
+pub fn set_child_id(_id: String) {}
+
+pub fn unseen(_id: &str) -> bool {
+    false
+}
+
+pub fn drop_child(_id: &str) {}
+
 /// CEF's DevTools opens in a window of its own: nothing to tell the person.
 pub const DEVTOOLS_NOTE: Option<&str> = None;
 /// CEF applies all of a viewport: size, mobile and pixel ratio.

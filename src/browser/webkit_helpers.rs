@@ -296,6 +296,12 @@ pub const MAX_POPUP_HEIGHT: f64 = 1000.0;
 /// application confirmation alert.
 pub const MAX_EXTERNAL_LINK_DISPLAY_CHARS: usize = 240;
 
+/// FORK(browser-tabs): whether a new window a person's page asks for is a page of
+/// its pane: an address, and no size of its own.
+pub fn opens_as_page(url: &str, width: Option<f64>, height: Option<f64>) -> bool {
+    !url.is_empty() && url != "about:blank" && width.is_none() && height.is_none()
+}
+
 /// Clamps optional popup window dimensions from `WKWindowFeatures` to
 /// `[360..1400] x [320..1000]`, falling back to `520x680` when absent,
 /// non-finite, or non-positive.
@@ -730,6 +736,15 @@ mod tests {
         assert_eq!(clamp_popup_size(Some(100.0), Some(100.0)), (MIN_POPUP_WIDTH, MIN_POPUP_HEIGHT));
         assert_eq!(clamp_popup_size(Some(5000.0), Some(4000.0)), (MAX_POPUP_WIDTH, MAX_POPUP_HEIGHT));
         assert_eq!(clamp_popup_size(Some(600.0), Some(720.0)), (600.0, 720.0));
+    }
+
+    #[test]
+    fn a_link_opens_as_a_page_unless_it_asks_for_a_window() {
+        assert!(opens_as_page("https://a.test/", None, None));
+        assert!(!opens_as_page("https://a.test/", Some(500.0), Some(600.0)));
+        assert!(!opens_as_page("https://a.test/", None, Some(600.0)));
+        assert!(!opens_as_page("", None, None));
+        assert!(!opens_as_page("about:blank", None, None));
     }
 
     #[test]

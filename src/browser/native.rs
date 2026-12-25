@@ -22,6 +22,12 @@ pub enum Event {
     CloseAsked(String),
     /// FORK(browser-tabs): a load failed with nothing on the page before it.
     Failed { browser: String, url: String, why: &'static str },
+    /// FORK(browser-tabs): a link in `opener` opened a new page, already loading
+    /// as `browser`, that needs a place.
+    Child { browser: String, opener: String, url: String },
+    /// FORK(browser-tabs): a page a link opened turned out to be a download, which
+    /// goes on in `opener`.
+    ChildDownloaded { browser: String, opener: String },
     /// A mouse press on Herdr (outside every page) while a page had the keyboard.
     ClickedHerdr,
     /// A user-visible notification (e.g., download complete or failed).
@@ -107,6 +113,10 @@ impl Browsers {
         }
         if self.registry.get(browser).is_none_or(|e| e.held) {
             return Err(format!("no open browser {browser:?}: see `herdr-app ls`"));
+        }
+        // What is there now isn't from the address the note would name.
+        if self.registry.get(browser).is_some_and(|e| e.page.unseen) {
+            return Err("this page hasn't loaded yet".to_owned());
         }
         let scope = super::markdown::Scope::from_args(args)?;
         let to = super::markdown::Target::from_args(args)?;
@@ -350,6 +360,8 @@ impl Browsers {
                 self.flush_session_if_due(false);
                 Update { url: Some(url), browser, ..Update::default() }
             }
+            Event::Child { browser, opener, url } => Update { browser, child: Some((opener, url)), ..Update::default() },
+            Event::ChildDownloaded { browser, opener } => Update { browser, downloaded_for: Some(opener), ..Update::default() },
             Event::ClickedHerdr => Update { clicked_herdr: true, ..Update::default() },
             Event::Notice { browser, title, body, error } => Update { browser, notice: Some((title, body, error)), ..Update::default() },
             Event::OpenTab { url } => Update { open_tab: Some(url), ..Update::default() },
@@ -436,6 +448,13 @@ impl Browsers {
         Ok((self.registry.issue(blocks.iter().map(|b| b.browser.as_str()).chain(handles)), url))
     }
 
+    /// FORK(browser-tabs): closes a page a link opened that isn't open in a pane.
+    pub fn drop_child(&mut self, browser: &str) {
+        if self.registry.get(browser).is_none() {
+            engine::drop_child(browser);
+        }
+    }
+
     /// Opens browsers for new blocks (and blocks restored from a saved
     /// layout), closes those whose block is gone.
     pub fn reconcile(&mut self, model: &Model, chrome: &Node, window: &mut Window, cx: &mut App) {
@@ -450,6 +469,10 @@ impl Browsers {
             self.registry.release(&s.old.browser);
         }
         let changes = self.registry.reconcile(&blocks);
+        let taken: Vec<&str> = blocks.iter().map(|b| b.browser.as_str()).chain(registry::handles(model)).collect();
+        while engine::needs_child_id(&taken) {
+            engine::set_child_id(self.registry.issue(taken.iter().copied()));
+        }
         let changed_epoch = !changes.close.is_empty() || !changes.open.is_empty();
         for id in &changes.close {
             // Access on with no agent yet is logged off too.
@@ -500,6 +523,10 @@ impl Browsers {
             match view::container(&id, window, cx) {
                 Ok(parent) => {
                     engine::open(&id, parent, restore_url.clone(), agent_profile, named.as_deref());
+                    // Before the first frame, not when its event comes.
+                    if engine::unseen(&id) {
+                        self.registry.page(&id, Page { url: restore_url, loading: true, unseen: true, ..Page::default() });
+                    }
                     if let Some(z) = restore_zoom
                         && engine::set_zoom(&id, z).is_ok()
                     {
@@ -576,6 +603,7 @@ impl Browsers {
                 engine::set_viewport(browser, viewport)?;
                 Ok(json!({ "browser": browser, "viewport": shown }))
             }
+            "browser.find" | "browser.print" if self.registry.get(browser).is_some_and(|e| e.page.unseen) => Err("this page hasn't loaded yet".to_owned()),
             "browser.find" => {
                 let req = super::webkit_helpers::parse_find_args(args)?;
                 engine::find(browser, &req.query, req.backwards, req.case_sensitive, req.clear)?;
@@ -663,6 +691,11 @@ impl Browsers {
             return Err(super::profiles::NEEDS_WEBKIT.to_owned());
         }
         super::profiles::find_or_add(name).map(|p| p.map(|p| p.id))
+    }
+
+    /// FORK(browser-tabs): `browser` has a page here still.
+    pub fn knows(&self, browser: &str) -> bool {
+        self.registry.get(browser).is_some()
     }
 
     /// FORK(browser-profiles): the named profile `browser`'s page is in; None: Personal.
@@ -965,6 +998,7 @@ impl Browsers {
         let owner = self.registry.owned_by(node, browser);
         let (title, note) = match (&self.error, owner) {
             (Some(e), _) => (None, format!("The browser can't start: {e}")),
+            (None, Some(registry::Entry { failed: Some(why), page, .. })) => (Some((*why).to_owned()), super::public_url(&page.url)),
             (None, Some(e)) => page_text(&e.page.url, &e.page.title, &e.prev_url, e.page.loading),
             (None, None) if self.registry.get(browser).is_some() => (None, format!("Browser {browser} shows in another block.")),
             // An agent-profile block whose id isn't shaped like Herdr's (`registry::blocks`).

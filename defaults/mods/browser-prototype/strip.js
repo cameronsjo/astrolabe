@@ -65,9 +65,10 @@ export default class Strip {
     return [div().size(6).flex_none().mr(6).rounded(RADIUS.pill).bg(page.failed ? t.blocked : t.dim)];
   }
 
-  item(t, id, text, act) {
+  item(t, id, text, act, key) {
     return div().id(id).h(26).px(10).flex().items_center().rounded(RADIUS.control).cursor_pointer()
-      .text_color(t.foreground).hover(lift(t)).active(sink).on_click((_e, cx) => { act(); cx.notify(); }).child(div().min_w(0).truncate().child(text));
+      .text_color(t.foreground).hover(lift(t)).active(sink).on_click((_e, cx) => { act(); cx.notify(); }).child(div().min_w(0).truncate().child(text))
+      .when(!!key, (el) => el.child(div().flex_1()).child(div().flex_none().pl(12).text_color(t.dim).child(key)));
   }
 
   box(t, id, width) {
@@ -86,7 +87,8 @@ export default class Strip {
       .children(this.dot(t, page))
       .child(div().min_w(0).truncate().when(page.asleep, (el) => el.italic().opacity(0.62)).child(label(page)));
     const menu = this.box(t, `page-menu-${browser}`, 220).children(menuRows(page, pages).map(([id, text, commands]) =>
-      this.item(t, `page-menu-${browser}-${id}`, text, () => { this.menu = null; for (const [command, args] of commands) run(command, args); })));
+      this.item(t, `page-menu-${browser}-${id}`, text, () => { this.menu = null; for (const [command, args] of commands) run(command, args); },
+        id === "close" && on ? "⌘W" : null))); // the key closes the page on screen
     // The name and the close mark are siblings, so a click on the mark never also shows the page.
     return h_flex().id(`page-${browser}`).h(26).min_w(84).max_w(200).flex_shrink(1).pr(4).gap(2).items_center().rounded(RADIUS.control)
       .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover(lift(t)).active(sink))
