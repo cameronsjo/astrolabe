@@ -266,7 +266,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("mermaidSvg", |a| Ok(crate::fork::mermaid::svg_future(a.string(0)?.to_owned(), crate::fork::mermaid::Colors::from_host(a.get(1))))); // FORK(mermaid)
     module = module.async_function("monoFonts", |_| Ok(async { Ok(HostValue::Array(vec![])) })); // FORK(font-picker)
     module = module.cancellable_async_function("execStoppable", HostValue::Null, |_| Ok(std::future::pending::<herdr_shell::HostResult>())); // FORK(exec-stop)
-    module = module.function("copyId", |_| Ok(HostValue::Number(1.))); // FORK(astrolabe-actions)
+    module = module.function("copyId", |_| Ok(HostValue::Number(1.))); // FORK(copy-id)
     module = module.async_function("reviewItems", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
     module = module.async_function("reviewFile", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
     module = module.async_function("reviewAnswer", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)

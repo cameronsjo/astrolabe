@@ -1749,7 +1749,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             move |_| Ok(float.as_ref().map_or(HostValue::Null, |id| read(&reads, "floats", |s| s.floats.get(id).unwrap_or(&Value::Null))))
         })
         .function("props", move |_| Ok(to_host(&props)))
-        .function("copyId", move |_| Ok(HostValue::Number(copy as f64))) // FORK(astrolabe-actions): copies of a mod share its module-level state
+        .function("copyId", move |_| Ok(HostValue::Number(copy as f64))) // FORK(copy-id): copies of a mod share its module-level state
         .function("shared", {
             let reads = reads.clone();
             move |a| {

@@ -6,8 +6,16 @@
 use super::*;
 
 impl AppWindow {
-    pub(super) fn fork_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(slot) = self.stop_slot() else { return };
+    pub(super) fn fork_stop(&mut self, person: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // It acts on what the person is looking at, and a Chat's Stop denies what its agent asked for.
+        if !person {
+            return self.fail("pane.stop: only the person can press it");
+        }
+        // The review modal is no overlay. It covers every Stop button.
+        if crate::fork::astrolabe_modal::open_in(window.window_handle().window_id()) {
+            return;
+        }
+        let Some(slot) = self.stop_slot(window, cx) else { return };
         let Some(copy) = self.copies.get(&slot) else { return };
         if copy.inst.name == "astrolabe-session" {
             if let Some(session) = copy.inst.props.get("session").and_then(Value::as_str).map(|s| s.trim().to_owned()) {
@@ -20,10 +28,17 @@ impl AppWindow {
         mods::send_command_to(copy.id, &format!("stop:{now}"));
     }
 
-    /// The open dialog or popup, else the mod with the keyboard, else the focused pane.
-    fn stop_slot(&self) -> Option<String> {
+    /// The open dialog or popup, else the mod whose input or window has the keyboard, else the focused pane.
+    fn stop_slot(&self, window: &Window, cx: &App) -> Option<String> {
         if let Some(top) = self.overlays.iter().rev().find(|o| o.kind.modal_keys()) {
             return Some(top.slot.clone());
+        }
+        // As in `block_with_keyboard`: the stack describes the last drawn frame.
+        if window.focused(cx).is_some_and(|f| f.is_rendered(window))
+            && let Some(block) = window.context_stack().iter().rev().find_map(|c| c.get("block"))
+            && self.copies.contains_key(block.as_ref())
+        {
+            return Some(block.to_string());
         }
         self.focused_block.clone().or_else(|| self.focused_pane.clone()).or_else(|| self.model.focused_pane())
     }
@@ -45,16 +60,16 @@ mod tests {
         }
         // Every copy starts a run on the real actions.js as it opens, and says how it stands.
         let probe = r#"import { View, div } from "gpui-kit";
-import { props, setShared } from "herdr";
+import { props, setShared, theme } from "herdr";
 import { action } from "./actions.js";
 export default class Probe extends View {
   init(_, cx) {
-    const job = action({ id: "job", label: "Go", doing: "Going", limit: 600000, stopped: "Nothing changed.",
+    const job = this.job = action({ id: "job", label: "Go", doing: "Going", limit: 600000, stopped: "Nothing changed.",
       run: async (go) => { for (;;) { await go.cx.sleep(20); go.check(); } } });
     job.start(cx);
-    cx.spawn(async (cx) => { for (;;) { setShared(`probe.${props().n}`, job.state); await cx.sleep(20); } });
+    cx.spawn(async (cx) => { for (;;) { setShared(`probe.${props().n}`, job.state); cx.notify(); await cx.sleep(20); } });
   }
-  render() { return div(); }
+  render() { return div().when(this.job.canStop(), (el) => el.child(this.job.view(theme()))); }
 }
 "#;
         let folder = crate::mods::app_dir().join("mods/probe");
@@ -65,8 +80,14 @@ export default class Probe extends View {
         let (view, cx) = crate::window::tests::open_window(cx, "probe", probe, layout);
         let settle = |cx: &mut gpui::VisualTestContext| {
             for _ in 0..5 {
-                cx.executor().advance_clock(std::time::Duration::from_millis(25));
+                // actions.js reads the real clock, so it has to pass too.
+                std::thread::sleep(std::time::Duration::from_millis(110));
+                cx.executor().advance_clock(std::time::Duration::from_millis(100));
                 cx.run_until_parked();
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
             }
             ["a", "b", "c"].map(|n| crate::mods::shared(&format!("probe.{n}")).unwrap_or_default())
         };
@@ -86,6 +107,22 @@ export default class Probe extends View {
         });
         let (going, stopped) = (json!("working"), json!("stopped"));
         assert_eq!(settle(cx), [going.clone(), going.clone(), json!(null)]);
+        // Not for a script: it would act on whatever the person is looking at.
+        view.update_in(cx, |this, window, cx| {
+            assert!(this.run_as("pane.stop", json!({}), false, window, cx)["error"].is_string());
+        });
+        assert_eq!(settle(cx), [going.clone(), going.clone(), json!(null)]);
+
+        // The review modal covers the panes, so nothing under it stops.
+        use crate::fork::astrolabe_modal;
+        view.update_in(cx, |this, window, cx| {
+            // In one step: a drawn modal shuts when the relay doesn't list its ask.
+            astrolabe_modal::open_sample(window, cx);
+            this.run("pane.stop", json!({}), window, cx);
+        });
+        astrolabe_modal::close();
+        assert_eq!(settle(cx), [going.clone(), going.clone(), json!(null)]);
+
         assert_eq!(stop(cx), [going.clone(), stopped.clone(), json!(null)]);
 
         // A pane with nothing to tell, as a terminal is.

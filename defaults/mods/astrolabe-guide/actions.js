@@ -104,29 +104,37 @@ export function actions(spec) {
   };
 }
 
-// What each copy of the mod has going: its runs a person started, and whether it reads its commands.
-// Two panes of one mod share this file's state, so it is kept per copy.
+// What each copy of the mod has: the runs whose Stop it drew, whether it reads its commands, and who
+// gets the ones that aren't Stop. Two panes of one mod share this file's state, so it is per copy.
 const COPIES = new Map();
 function here() {
   const id = copyId();
-  if (!COPIES.has(id)) COPIES.set(id, { runs: new Set(), reading: false });
+  if (!COPIES.has(id)) COPIES.set(id, { runs: new Set(), reading: false, other: null });
   return COPIES.get(id);
 }
 
+// Whether a run's Stop is on screen. A run past CLOCK.time redraws its pane every second, so one not
+// drawn since belongs to something the pane no longer shows.
+const shown = (run) => run.canStop() && (Date.now() - run.now.at < CLOCK.time || Date.now() - run.drawn < 2_500);
+
 // Reads what the app sends this copy. `pane.stop` (⌘.) arrives as "stop:<when it was pressed>" and
-// ends whatever has a Stop button. `other(text, cx)` gets everything else. A copy has one reader, so
-// a pane with commands of its own calls this in init(); else the first run starts it.
-export function commands(cx, other = () => {}) {
+// presses each Stop on screen. `other(text)` gets everything else. A copy has one reader: the first
+// run starts it, or a pane with commands of its own does by calling this in init().
+export function commands(cx, other = null) {
   const copy = here();
+  copy.other = other ?? copy.other;
   if (copy.reading) return;
   copy.reading = true;
   cx.spawn(async (cx) => {
     for (;;) {
       const text = String(await nextCommand());
-      const pressed = /^stop:(\d+)$/.exec(text)?.[1];
-      // A press can wait here until something runs: it was never meant for that run.
-      if (pressed) for (const run of [...copy.runs]) { if (run.now?.at <= Number(pressed)) run.stop(cx); }
-      else await other(text, cx);
+      const pressed = Number(/^stop:(\d+)$/.exec(text)?.[1] ?? NaN);
+      // One failed command must not end the reader. A press can wait here until something runs: it was
+      // never meant for that run.
+      try {
+        if (Number.isNaN(pressed)) await copy.other?.(text);
+        else for (const run of [...copy.runs]) if (shown(run) && run.now.at <= pressed) run.stop(cx);
+      } catch (e) { console.log(`${text}: ${e?.message ?? e}`); }
     }
   });
 }
@@ -139,6 +147,7 @@ class Action {
     this.error = null; // { says, details }
     this.value = undefined; // what the last good run returned
     this.at = null; // when it did
+    this.drawn = 0; // when its Stop was last drawn
     this.open = false; // Details
     this.copied = false;
   }
@@ -167,11 +176,8 @@ class Action {
     if (!quiet) {
       this.error = null;
       this.open = false;
-      // Over in any copy: a closed pane must not be kept by its runs.
-      for (const { runs } of COPIES.values()) for (const run of runs) if (!run.busy()) runs.delete(run);
-      here().runs.add(this);
-      commands(cx);
     }
+    commands(cx);
     cx.timer?.after?.(this.spec.limit, (cx) => this.end(cx, now, "late"));
     pulse(cx, () => this.now === now && this.busy());
     cx.notify();
@@ -359,6 +365,10 @@ class Action {
   }
 
   stopButton(t) {
+    this.drawn = Date.now();
+    // Not on screen in any copy: a closed pane must not be kept by its runs.
+    for (const { runs } of COPIES.values()) for (const run of runs) if (!shown(run)) runs.delete(run);
+    here().runs.add(this);
     return plain(t, `${this.spec.id}-stop`, "Stop", (_e, cx) => this.stop(cx));
   }
 

@@ -3920,7 +3920,7 @@ impl AppWindow {
                 self.model.remove_pane(&pane);
                 self.close_terminals(addr.into_iter().collect(), cx);
             }
-            "pane.stop" => self.fork_stop(window, cx), // FORK(astrolabe-actions)
+            "pane.stop" => self.fork_stop(person, window, cx), // FORK(astrolabe-actions)
             "pane.zoom" => {
                 if let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) {
                     self.model.toggle_zoom(&pane);

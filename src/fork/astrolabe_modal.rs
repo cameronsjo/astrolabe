@@ -870,6 +870,13 @@ fn approve_click(index: usize, click: &ClickEvent, window: &mut Window, cx: &mut
     });
 }
 
+/// Opens the modal on a sample ask, for tests elsewhere in the window.
+#[cfg(test)]
+pub fn open_sample(window: &mut Window, cx: &mut App) {
+    use super::astrolabe_card::tests::{found, item, state};
+    open(found(&state(serde_json::json!([item("rm -rf build")])), "apr_1"), window, cx);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

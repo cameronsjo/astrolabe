@@ -95,7 +95,8 @@ this.recap.view(t, { args: [session] })
 - After `go.commit()` there is no Stop and no limit but the app's own 10 minutes for one command.
   Closing the pane lets that command finish and runs nothing after it, so make a save one step.
 - A command on another machine can't be ended from here, so it shows no Stop.
-- ⌘. (`ctrl-shift-.` off a Mac) is Stop for the focused pane, or for the dialog over it. It ends every
-  run that shows a Stop button there, and in Chat it presses Stop. In a terminal it does nothing.
+- ⌘. (`ctrl-shift-.` off a Mac) is Stop for the focused pane, or for the dialog over it. It presses every
+  Stop button on screen there, in Chat too. In a terminal, and while an approval's review is open, it
+  does nothing.
   `actions.js` listens for it. A pane with commands of its own reads them with `commands(cx, handler)`,
   never `nextCommand()`: a copy has one queue, and two readers would each miss half of it.

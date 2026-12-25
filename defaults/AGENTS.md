@@ -835,7 +835,7 @@ The main ones:
 - Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new
   terminal, or a mod pane), `pane.close {pane?}`,
   `pane.zoom {pane?}`, `pane.stop` (stops what the focused pane is doing: a run with a
-  Stop button, or a Chat's turn; never a terminal), <!-- FORK(astrolabe-actions) -->
+  Stop button, or a Chat's agent, which also denies what it asked for; never a terminal; refused on the control socket), <!-- FORK(astrolabe-actions) -->
   `pane.focus {pane | terminal}`, `pane.go {direction}`,
   `pane.swap {pane?, direction | target}`, `pane.rename {pane?, name}` ("": unnamed
   again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?}` (moves

@@ -510,7 +510,7 @@ Swap a pane (default: the focused one) with its neighbor in a direction, or with
 
 ## `pane.stop`
 
-Stop what the focused pane is doing: a run with a Stop button, or a Chat's turn. Never touches a terminal.
+Stop what the focused pane is doing: a run with a Stop button, or a Chat's agent, which also denies what it asked for. Never touches a terminal. Only the person can: refused on the control socket.
 
 No arguments.
 
