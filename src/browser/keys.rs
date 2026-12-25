@@ -261,6 +261,10 @@ mod tests {
         assert_eq!(find(&b, &press("ms", "=", Some("+"))), Some("browser.zoom:in"));
         assert_eq!(find(&b, &press("m", "-", Some("_"))), Some("browser.zoom:out"));
         assert_eq!(find(&b, &press("m", "0", Some(")"))), Some("browser.zoom:reset"));
+        // FORK(browser-tabs): the tab keys are the page tabs' while a page has the keyboard.
+        for (mods, key, action) in [("m", "t", "page_new"), ("m", "w", "page_close"), ("ms", "t", "page_reopen"), ("c", "tab", "page_next"), ("cs", "tab", "page_next:-1")] {
+            assert_eq!(find(&b, &press(mods, key, None)), Some(format!("browser.{action}").as_str()));
+        }
         for n in 1..=9 {
             let key = n.to_string();
             assert_eq!(find(&b, &press("m", &key, None)), Some(format!("tab.select:{n}").as_str()));

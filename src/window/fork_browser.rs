@@ -71,6 +71,9 @@ pub(super) struct ForkBrowser {
     session_flush_scheduled: bool,
     /// FORK(browser-tabs): pages closed this run, last closed last.
     closed_pages: Vec<pages::ClosedPage>,
+    /// FORK(browser-tabs): the page a link opened, while `adopt_page` places it: the
+    /// next page opened is this one, not a new one.
+    adopting: Option<(String, String)>,
     /// FORK(browser-tabs): the toast offering one back, and that page's old id.
     closed_toast: Option<(String, String)>,
 }
@@ -97,6 +100,7 @@ impl ForkBrowser {
             session_flush_scheduled: false,
             closed_pages: Vec::new(),
             closed_toast: None,
+            adopting: None,
         }
     }
 }
@@ -651,6 +655,12 @@ impl AppWindow {
             self.fork.layout_page = None;
             return self.sync_browser_keys(window, cx);
         }
+        if let Some((opener, url)) = u.child {
+            return self.adopt_page(&u.browser, &opener, url, window, cx);
+        }
+        if let Some(opener) = u.downloaded_for {
+            return self.drop_download_page(&u.browser, &opener, window, cx);
+        }
         let pane = self.browser_pane(&u.browser);
         if let Some(url) = &u.url {
             self.save_browser_url(&u.browser, url);
@@ -684,9 +694,7 @@ impl AppWindow {
             self.open_overlay(mods::new_overlay_id(), spec, window, cx);
         }
         if let Some(url) = u.open_tab {
-            // FORK(browser-profiles): in the profile of the page the person is on.
-            let profile = self.focused_browser().and_then(|b| self.fork.browsers.named_of(&b));
-            let r = self.run_as("browser.open", json!({ "url": url, "place": "tab", "profile": profile.as_deref().unwrap_or("person") }), true, window, cx);
+            let r = self.open_extension_page(&url, window, cx);
             if let Some(e) = r.get("error") {
                 tracing::warn!("browser: WebExtension openNewTab failed: {e}");
             }
@@ -1204,7 +1212,10 @@ impl AppWindow {
             // FORK(browser-profiles): the person's own, by id or name (`named_open_refused` keeps the socket out).
             Some(other) => self.fork.browsers.named_profile(other)?,
         };
-        let (browser, url) = self.fork.browsers.prepare_open_for(url, profile.as_deref() == Some("agent"), &self.model, &self.chrome)?;
+        let (browser, url) = match self.fork.adopting.take() {
+            Some(page) => page,
+            None => self.fork.browsers.prepare_open_for(url, profile.as_deref() == Some("agent"), &self.model, &self.chrome)?,
+        };
         let chrome = validate_open_chrome(chrome, profile.as_deref(), &url)?;
         let target = pane.or_else(|| self.default_placement_pane()); // FORK(caller)
         let block = |id: &str| Node::block(id, block::content_with_chrome(&browser, &url, profile.as_deref(), chrome.as_deref()));
@@ -1287,7 +1298,7 @@ impl AppWindow {
 
     /// FORK(browser-profiles): puts back the page `browser` replaced.
     fn undo_browser_profile(&mut self, browser: &str) -> Result<Value, String> {
-        let pane = self.browser_pane(browser).ok_or("that browser pane is closed")?;
+        let pane = self.browser_pane(browser).ok_or("too late to undo: that page is closed")?;
         self.require_document(self.model.space_of(&pane).and_then(|s| s.machine.clone()).as_deref())?;
         let old = self.fork.browsers.undo_switch(browser).ok_or("too late to undo: switch back from the profile menu")?;
         self.browser_content(browser).and_then(|c| crate::browser::profiles::swap_block(c, browser, &old)).ok_or("the browser's pane went away")?;
@@ -1690,7 +1701,8 @@ impl AppWindow {
             // The window's own placeholder. Also when the mod didn't load (the mods' VM
             // failed, a broken edit) or was edited: the page then fills the body, so it
             // never depends on the mod runtime or code Herdr didn't ship.
-            let fill = owns.then(|| crate::browser::page(browser, true, look.surface)).flatten();
+            // A page that didn't load says why there instead.
+            let fill = (owns && !self.fork.browsers.is_bare(browser)).then(|| crate::browser::page(browser, true, look.surface)).flatten();
             div().size_full().relative().child(self.fork.browsers.element(&n.id, browser, url, look)).children(fill).into_any_element()
         };
         div()

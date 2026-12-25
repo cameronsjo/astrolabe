@@ -973,6 +973,7 @@ define_class!(
                     return;
                 }
                 if let Some(web) = self.ivars().web.load() {
+                    super::webkit::loading_from_extension(&self.ivars().browser_id); // FORK(browser-tabs)
                     let req = NSURLRequest::requestWithURL(url);
                     // SAFETY: main-thread navigation on a live WKWebView.
                     unsafe { web.loadRequest(&req) };

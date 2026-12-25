@@ -130,6 +130,11 @@ pub struct Update {
     pub notice: Option<(String, String, bool)>,
     /// A WebExtension requested opening a new person-profile tab at this URL.
     pub open_tab: Option<String>,
+    /// FORK(browser-tabs): the page only started a download, which its opener (this id) has now.
+    pub downloaded_for: Option<String>,
+    /// FORK(browser-tabs): `browser` is a new page that a link in this one (its
+    /// opener, and the new page's url) opened.
+    pub child: Option<(String, String)>,
     /// Text for the clipboard: a page converted by `browser.markdown`.
     pub copy: Option<String>,
     /// A markdown file `browser.markdown` saved, to open in the Doc pane beside the page.
@@ -973,6 +978,13 @@ pub fn log_escaped(text: &str) -> String {
     out
 }
 
+/// FORK(browser-tabs): a page's title where it is a name in the app's own words (a
+/// tab, a toast): 200 characters at most, with nothing that hides or reorders text.
+/// The joiner inside an emoji stays.
+pub fn title_name(title: &str) -> String {
+    title.chars().filter(|&c| c == '\u{200d}' || !(c.is_control() || hidden(c))).take(200).collect()
+}
+
 /// Line and paragraph separators, bidi controls, and format characters
 /// that draw nothing (soft hyphen, zero-width spaces and joiners, word
 /// joiner and invisible operators, the byte order mark, the tag block).
@@ -1061,6 +1073,13 @@ pub const AVAILABLE: bool = cfg!(all(target_os = "macos", feature = "browser-pan
 #[cfg(test)]
 mod tests {
     use super::{Hand, Responder, Source, access_line, announced, quiet_arg, quiet_for, copy_url, hand, keyboard_page, mod_may_run, log_escaped, log_safe, may_focus, mirror_url, public_title, public_title_after, public_url, url_title_cut};
+
+    #[test]
+    fn a_title_used_as_a_name_is_short_and_plain() {
+        assert_eq!(super::title_name("a\u{202e}b\nc\u{200b}d"), "abcd");
+        assert_eq!(super::title_name("👩\u{200d}💻"), "👩\u{200d}💻");
+        assert_eq!(super::title_name(&"é".repeat(5000)).chars().count(), 200);
+    }
 
     #[test]
     fn quiet_is_a_boolean_and_off_by_default() {

@@ -113,6 +113,11 @@ struct Wk {
     loader: u64,
     /// FORK(browser-tabs): some page has shown here, whatever is here now.
     came_up: bool,
+    /// FORK(browser-tabs): WebKit made it for another page's link and it is in
+    /// no pane yet: `open` puts it in one instead of loading its address again.
+    child: bool,
+    /// FORK(browser-tabs): the page whose link opened it.
+    opener: Option<String>,
     user_agent: String,
     /// An agent's mouse button is down (a move is then a drag).
     buttons_down: bool,
@@ -133,6 +138,32 @@ struct Wk {
     /// FORK(browser): single verified local PDF file allowed on a person-profile pane.
     /// Cleared on any `http(s)` / `about:blank` navigation; never set on agent profile.
     allowed_local_pdf: Option<PathBuf>,
+}
+
+impl Wk {
+    fn new(generation: u64, web: Retained<WKWebView>, delegate: Retained<Delegate>, agent_profile: bool, page: Page, allowed_local_pdf: Option<PathBuf>) -> Self {
+        Wk {
+            generation,
+            web,
+            delegate,
+            agent_profile,
+            held: false,
+            page,
+            loader: 0,
+            came_up: false,
+            child: false,
+            opener: None,
+            user_agent: String::new(),
+            buttons_down: false,
+            waiting: Vec::new(),
+            size: None,
+            growing: false,
+            js_dialogs_shown: 0,
+            js_dialogs_suppressed: false,
+            last_fit_room: None,
+            allowed_local_pdf,
+        }
+    }
 }
 
 /// An in-flight person-profile download. `WKDownload.delegate` is weak, so we
@@ -164,6 +195,8 @@ struct State {
     /// The app is quitting: nothing opens any more.
     down: bool,
     pages: HashMap<String, Wk>,
+    /// FORK(browser-tabs): the id `new_child` takes, issued ahead by the registry.
+    child_id: Option<String>,
     next_generation: u64,
     /// Active person-profile downloads.
     downloads: Vec<ActiveDownload>,
@@ -248,6 +281,15 @@ pub(super) fn focus_from_extension(id: &str) {
     if is_person {
         send(Event::Focused(id.to_owned()));
         super::webkit_extensions::did_activate_tab(id);
+    }
+}
+
+/// FORK(browser-tabs): called by `webkit_extensions` before a WebExtension loads an address in
+/// a page: a failure shown there is over, however fast and untitled the new page is.
+pub(super) fn loading_from_extension(id: &str) {
+    let page = STATE.with_borrow(|s| s.pages.get(id).filter(|p| !p.agent_profile).map(|p| Page { loading: true, ..p.page.clone() }));
+    if let Some(page) = page {
+        send(Event::Page { browser: id.to_owned(), page });
     }
 }
 
@@ -541,6 +583,9 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
     if STATE.with_borrow(|s| s.down) {
         return;
     }
+    if !agent_profile && place_child(mtm, id, &parent) {
+        return;
+    }
     close(id);
     // The one URL gate: a saved or restored block can name anything.
     // FORK(browser): person-profile panes may open one verified single-file local PDF.
@@ -636,25 +681,7 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
     STATE.with_borrow_mut(|s| {
         s.pages.insert(
             id.to_owned(),
-            Wk {
-                generation,
-                web: web.clone(),
-                delegate,
-                agent_profile,
-                held: false,
-                page: page.clone(),
-                loader: 0,
-                came_up: false,
-                user_agent: String::new(),
-                buttons_down: false,
-                waiting: Vec::new(),
-                size: None,
-                growing: false,
-                js_dialogs_shown: 0,
-                js_dialogs_suppressed: false,
-                last_fit_room: None,
-                allowed_local_pdf: allowed_local_pdf.clone(),
-            },
+            Wk::new(generation, web.clone(), delegate, agent_profile, page.clone(), allowed_local_pdf.clone()),
         )
     });
     send(Event::Page { browser: id.to_owned(), page });
@@ -684,6 +711,74 @@ fn load(id: &str, generation: u64, web: &WKWebView, r: Retained<NSURLRequest>) {
             unsafe { web.loadRequest(&r) };
         }
     });
+}
+
+/// The id the next page a link opens takes. WebKit wants the new view before the
+/// window can be asked for one.
+/// Also when a block has come with that id since (`taken`), from a layout read later.
+pub fn needs_child_id(taken: &[&str]) -> bool {
+    STATE.with_borrow(|s| s.child_id.as_deref().is_none_or(|id| taken.contains(&id)))
+}
+
+pub fn set_child_id(id: String) {
+    STATE.with_borrow_mut(|s| s.child_id = Some(id));
+}
+
+/// Puts a page made by `new_child` in its pane; false when `id` isn't one.
+fn place_child(mtm: MainThreadMarker, id: &str, parent: &Retained<NSView>) -> bool {
+    let child = STATE.with_borrow_mut(|s| {
+        let p = s.pages.get_mut(id).filter(|p| p.child)?;
+        p.child = false;
+        Some((p.web.clone(), p.page.clone()))
+    });
+    let Some((web, page)) = child else { return false };
+    super::view::reset_parked(id);
+    web.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), parent.bounds().size));
+    parent.addSubview(&web);
+    send(Event::Page { browser: id.to_owned(), page });
+    super::webkit_extensions::did_open_tab(mtm, id, &web);
+    tracing::info!("browser: {} opened from a link", super::log_safe(id));
+    true
+}
+
+/// Drops a page the window found no place for.
+pub fn drop_child(id: &str) {
+    if STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.child)) {
+        close(id);
+    }
+}
+
+/// A person's page for a link that opens in a new tab, made as WebKit asks: with
+/// its configuration, so `window.opener`, the session and the referrer hold. It
+/// has its delegate from the start, so its first load passes the same gates as
+/// any other. None when there is no id to give it (the caller opens a window).
+fn new_child(opener: &str, config: &WKWebViewConfiguration, url: &str) -> Option<Retained<WKWebView>> {
+    let mtm = mtm().ok()?;
+    let (id, generation) = STATE.with_borrow_mut(|s| {
+        if s.down {
+            return None;
+        }
+        let id = s.child_id.take().filter(|id| !s.pages.contains_key(id))?;
+        s.next_generation += 1;
+        Some((id, s.next_generation))
+    })?;
+    let delegate = Delegate::new(mtm, &id, generation, false);
+    // SAFETY: main-thread constructors and calls, as in `open`; the delegate
+    // lives in STATE beside the view until `close` detaches it.
+    let web = unsafe {
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(800.0, 600.0));
+        let web = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, config);
+        web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        web.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        for key in OBSERVED {
+            web.addObserver_forKeyPath_options_context(&delegate, &ns(key), NSKeyValueObservingOptions::New, std::ptr::null_mut());
+        }
+        web
+    };
+    let page = Page { url: url.to_owned(), loading: true, ..Page::default() };
+    STATE.with_borrow_mut(|s| s.pages.insert(id.clone(), Wk { child: true, opener: Some(opener.to_owned()), ..Wk::new(generation, web.clone(), delegate, false, page, None) }));
+    send(Event::Child { browser: id, opener: opener.to_owned(), url: url.to_owned() });
+    Some(web)
 }
 
 /// An agent drives its page while the person works elsewhere, so the page
@@ -740,10 +835,10 @@ pub fn close(id: &str) {
         detach_and_close_popup(popup, true);
     }
     let Some(wk) = wk else { return };
-    if !wk.agent_profile {
+    if !wk.agent_profile && !wk.child {
         super::webkit_extensions::did_close_tab(id);
     }
-    let (web, delegate) = (wk.web, wk.delegate);
+    let (web, delegate, agent_profile) = (wk.web, wk.delegate, wk.agent_profile);
     // SAFETY: main-thread calls on a live view; the observers were added in `open`.
     unsafe {
         for key in OBSERVED {
@@ -751,7 +846,11 @@ pub fn close(id: &str) {
         }
         web.setNavigationDelegate(None);
         web.setUIDelegate(None);
-        web.configuration().userContentController().removeAllScriptMessageHandlers();
+        // A page opened from a link shares its opener's controller; only an agent
+        // test browser, which opens none, has handlers on it.
+        if agent_profile {
+            web.configuration().userContentController().removeAllScriptMessageHandlers();
+        }
         web.stopLoading();
     }
     web.removeFromSuperview();
@@ -766,6 +865,7 @@ pub fn navigate(id: &str, url: &str) -> Result<(), String> {
         STATE.with_borrow_mut(|s| {
             if let Some(p) = s.pages.get_mut(id) {
                 p.allowed_local_pdf = None;
+                p.opener = None; // FORK(browser-tabs): it is the person's now, not its link's
             }
         });
         let r = request(url).ok_or("not a url WebKit can load")?;
@@ -2234,14 +2334,28 @@ fn attach_download(delegate: &Delegate, download: &WKDownload) {
         unsafe { download.cancel(None) };
         return;
     }
+    // FORK(browser-tabs): a new tab that is only a download goes, and its opener has
+    // the download: closing an empty tab must not cancel it.
+    let heir = STATE.with_borrow(|s| {
+        let opener = s.pages.get(id).filter(|p| !p.came_up)?.opener.as_ref()?;
+        let p = s.pages.get(opener).filter(|p| !p.agent_profile)?;
+        Some((opener.clone(), p.generation, p.delegate.clone()))
+    });
+    let (id, generation, delegate) = match heir {
+        Some((opener, generation, delegate)) => {
+            send(Event::ChildDownloaded { browser: id.clone(), opener: opener.clone() });
+            (opener, generation, delegate)
+        }
+        None => (id.clone(), *generation, delegate.retain()),
+    };
     // SAFETY: main-thread setter; both download and delegate are retained in STATE.downloads.
-    unsafe { download.setDelegate(Some(ProtocolObject::from_ref(delegate))) };
+    unsafe { download.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
     STATE.with_borrow_mut(|s| {
         s.downloads.push(ActiveDownload {
-            page_id: id.clone(),
-            _generation: *generation,
+            page_id: id,
+            _generation: generation,
             download: download.retain(),
-            _delegate: delegate.retain(),
+            _delegate: delegate,
             filename: None,
             dest: None,
         });
@@ -2987,6 +3101,14 @@ impl Delegate {
                 features.height().map(|n| n.doubleValue()),
             )
         };
+        // FORK(browser-tabs): a link to a new tab is a page of this pane. One that
+        // asks for a size (a sign-in window), or opens empty for a script to fill,
+        // stays a window.
+        if webkit_helpers::opens_as_page(&url, feat_w, feat_h)
+            && let Some(web) = new_child(id, config, &url)
+        {
+            return Some(web);
+        }
         let (w, h) = webkit_helpers::clamp_popup_size(feat_w, feat_h);
         let origin = web.window().map_or(NSPoint::new(120.0, 120.0), |parent| {
             let pf = parent.frame();
@@ -3073,7 +3195,8 @@ impl Delegate {
             // itself says why (`Entry::failed`); else a toast, over the page still
             // there. A page left blank by another one keeps the toast: it may hold what
             // that one wrote.
-            let blank = is_person_page(id, *generation, *agent_profile) && STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| !p.came_up));
+            // Also for one that waits for a profile's Undo: it says so when it is back.
+            let blank = !*agent_profile && STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.generation == *generation && !p.came_up));
             let failing = error.userInfo().objectForKey(&*ns("NSErrorFailingURLStringKey")).and_then(|u| u.downcast::<NSString>().ok()).map(|u| u.to_string());
             // 102: the load became a download or went to another app.
             match failing.filter(|u| blank && agent::allowed_url(u) && !(domain == "WebKitErrorDomain" && code == 102)) {

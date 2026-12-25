@@ -25,7 +25,7 @@ Output of `scripts/fork/seams` at each sync, so growth is visible.
 Upstream files the fork changes that can't carry a `FORK(` comment. A sync resolver re-applies these from the fork's diff.
 
 - `defaults/keys.json` and `defaults/keys.macos.json` (JSON): the `mod:astrolabe-doc` key section (zoom keys → `astrolabe-doc.bigger-text`, `.smaller-text`, `.reset-text-size`).
-- `defaults/keys.macos.json` (JSON): the `browser` key section (`cmd-=`, `cmd-+`, `cmd--`, `cmd-0`, `cmd-shift-c`, `cmd-f`, `cmd-p`, `cmd-shift-m`).
+- `defaults/keys.macos.json` (JSON): the `browser` key section (`cmd-=`, `cmd-+`, `cmd--`, `cmd-0`, `cmd-shift-c`, `cmd-f`, `cmd-p`, `cmd-shift-m`, `cmd-t`, `cmd-w`, `cmd-shift-t`, `ctrl-tab`, `ctrl-shift-tab`).
 - `Cargo.lock`, `THIRD-PARTY-NOTICES`: regenerated (`cargo metadata`, `bun scripts/notices.ts`).
 - `Cargo.lock` and `THIRD-PARTY-NOTICES` (2026-12-10): `p521` 0.14.1, `ecdsa` 0.17.1, `elliptic-curve` 0.14.3, for RUSTSEC-2026-0662 (P-521 ECDSA nonce reuse on long prehashes; `cargo-deny` fails on 0.14.0). Pulled in by upstream's `llrt_crypto`, which backs the mod runtime's `crypto` module, so mod code can reach P-521 signing. After a sync takes upstream's lock, re-run `cargo update -p p521 --precise 0.14.1` and `just notices` until upstream's lock has it; drop this line then.
 - `docs/commands.md`: generated from `src/commands.rs` (`bun scripts/docs.ts`).
@@ -499,7 +499,7 @@ The reply waits until macOS says whether notifications are allowed (at most 3 s)
 
 ## Several pages in one browser pane (`FORK(browser-tabs)`)
 
-A browser pane holds one or more pages and has one on screen. No upstream-owned Rust changes: the list is `src/browser/pages.rs`, the commands are `src/window/fork_browser/pages.rs`.
+A browser pane holds one or more pages and has one on screen. One upstream-owned Rust line, in `run_key` (`page_key`): the list is `src/browser/pages.rs`, the commands are `src/window/fork_browser/pages.rs`.
 
 - **Saved form.** The block's props keep `browser`, `url` and `profile` for the page on screen, as before. `before` and `after` hold the other pages, left and right of it, and are absent with one page. An app without page tabs shows the page on screen and keeps the lists.
 - **`handle`.** The props a mod gets are its identity (`Instance::key`), so they name the block's first page for good: `props.handle` once that page isn't on screen. Showing or closing a page then never reloads the mod's copy. The mod finds its pane in `panes()` by `handle`. No new page may take an id that a block still uses as its handle (`registry::handles`).
@@ -509,6 +509,8 @@ A browser pane holds one or more pages and has one on screen. No upstream-owned 
 - **No page to show.** A page that never came up keeps the address it failed at and a plain reason (`Entry::failed`; WebKit only), and a person's empty new page has none. `bare` in `browsers()` marks both: the native view hides and the mod draws words there (never where an agent may drive the page), with Try again after a failure (`browser.reload`, which loads that address again). A load that fails over a page still there keeps its toast.
 - **Undo.** When the person closes a page, a toast that reopens that very page (`browser.page_reopen`'s `closed`) stays for 8 seconds (`offer_undo`), one at a time. A notification's new optional `verb` is the word `astrolabe-toast` draws on it; other toast mods ignore it and show the body. None is posted where notices go to the system. Reopening over an empty new page replaces that page.
 - **`browser.page_to_tab`** moves a page into an Astrolabe tab of its own without reloading it. A handle goes with its page (`Pages::take`), so two panes never share one.
+- **Links to a new tab** (WebKit). In a person's page they open as a page right of theirs, made with WebKit's own configuration so `window.opener` holds (`new_child`; `adopt_page` places it). From a page behind others it waits asleep and loads when shown. One that is only a download goes at once, and its opener keeps the download. One that asks for a size (a sign-in window) or opens empty stays a window. WebKit wants the view at once, so the registry issues its id ahead. Terminal links open beside the page too (`browser-links/link.js`).
+- **Keys** (macOS, while a page has the keyboard): `cmd-t`, `cmd-w`, `cmd-shift-t`, `ctrl-tab` and `ctrl-shift-tab` act on page tabs. With one page, or in a block that can't hold more, close and next do what they do elsewhere. `cmd-w`, or the Close Tab menu item it is on, with a pane of several pages focused closes one page from the address row too (`page_key`), so it never takes them all.
 - An agent test browser holds one page: agent access is given to a page the person sees.
 
 ## Copy a page as markdown (`FORK(browser)`, CAM-2836)

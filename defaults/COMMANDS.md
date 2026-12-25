@@ -51,7 +51,7 @@ browser.zoom step browser level - Zoom a browser's page…
 browser.viewport preset browser width height mobile - Set a browser page's screen size
 browser.find pane browser query backwards case_sensitive clear - Find text in a browser's page
 browser.extension_action pane browser extension - Press a browser extension's button
-browser.print pane browser - Print a browser's page
+browser.print pane browser - Open a page's print dialog
 browser.markdown pane browser scope to path project grant shown quiet - A browser's page as markdown, with front matter…
 browser.agent_access browser* on* - Turn agent access off
 space.select index id - Show a space (by position or id)
