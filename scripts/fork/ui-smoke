@@ -134,6 +134,7 @@ printf '{"tracker":"Tracker","list":["tracker"]}\n' >"$root/home/astrolabe/queue
 mkdir -p "$root/home/astrolabe/studio/boards"
 cp "$fixtures/studio-board.json" "$root/home/astrolabe/studio/boards/build-loop.json"
 cp "$fixtures/studio-suggest.json" "$root/home/astrolabe/studio/boards/build-loop.suggest.json"
+cp "$fixtures/studio-looks.json" "$root/home/astrolabe/studio/boards/studio-looks.json"
 cat >"$root/home/astrolabe/projects.json" <<JSON
 {
   "defaults": {"harness": "claude", "model": "opus", "mode": "manual"},
@@ -625,6 +626,8 @@ setup tab.close
 step astrolabe-dark-queue tab.new "{\"mod\":\"astrolabe-queue\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"  # FORK(astrolabe-queue): each task on its track
 setup tab.close
 step astrolabe-dark-studio tab.new '{"mod":"astrolabe-studio","props":{"bare":true}}'  # FORK(astrolabe-studio): a board of parts and wires
+setup tab.close
+step astrolabe-dark-studio-wires tab.new '{"mod":"astrolabe-studio","props":{"bare":true,"board":"studio-looks"}}'  # FORK(astrolabe-studio): every way a wire is drawn
 setup tab.close
 # Two agents on the board's parts, by the label Live reads: one waits, one works.
 setup tab.new "{\"name\":\"retry backoff\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"claude\",\"@blocked:kind=permission\",\"--labels=studio=build-loop/review\",\"retry backoff\"]}"

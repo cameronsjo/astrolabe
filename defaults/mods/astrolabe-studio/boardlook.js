@@ -9,12 +9,15 @@ import { PathBuilder, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { TEXT, RADIUS, STATE, dim, dimMore, lift, liftText, sink } from "./tokens.js";
 import { look, star } from "./parts.js";
-import { FAMILIES, PARTS, STATES, VERBS, partOf, stateLabel, tidy, twoLines } from "./board.js";
+import { ENDS, FAMILIES, LINES, PARTS, ROUTES, STATES, VERBS, partOf, stateLabel, tidy, twoLines, wireLook } from "./board.js";
 import { lit } from "./live.js";
-import { BOX_HEAD, CELL, PART, bounds, placeOf, route } from "./plan.js";
+import { BOX_HEAD, CELL, PART, bounds, knobsOf, placeOf, route } from "./plan.js";
 
 const ART = "mods/astrolabe-studio/icons";
 const WIRE = { "hands-to": { width: 4 }, calls: { width: 3, dash: [9, 8] }, blocks: { width: 4, dash: [4, 7] }, "waits-for": { width: 3, dash: [14, 6, 3, 6] } };
+const DASH = { solid: null, dashed: [9, 8], dotted: [4, 7] }; // a line picked by hand wins over what the wire does
+export const lineOf = (link) => wireLook(link).line ?? ({ "hands-to": "solid", calls: "dashed", blocks: "dotted" })[verbOf(link)] ?? null;
+const verbOf = (link) => (typeof link.verb === "string" && Object.hasOwn(WIRE, link.verb) ? link.verb : "hands-to");
 const LONG = 2000; // a dashed wire longer than this on the screen draws solid: dashes cost by the length
 const MANY = 300; // and past this many wires on the screen, only short ones are dashed
 const DOTS = 300; // the side of dots.svg, a 25 px grid
@@ -56,28 +59,40 @@ function stroke(steps, view, { width, dash = null }) {
   return path.build();
 }
 
-// A small arrow head at the end of a way: which way a picked wire goes.
-function tip(steps, view) {
-  const last = steps[steps.length - 1], prev = steps[steps.length - 2];
-  const [ex, ey] = last.slice(-2), [px, py] = last[0] === "C" ? last.slice(3, 5) : prev.slice(-2);
+// An arrow head at the end of a way, or at its start.
+function tip(steps, view, atStart = false) {
+  const last = steps[steps.length - 1], first = steps[0].slice(-2);
+  const [ex, ey] = atStart ? first : last.slice(-2), [px, py] = atStart ? steps[1].slice(1, 3) : last[0] === "C" ? last.slice(3, 5) : steps[steps.length - 2].slice(-2);
   const length = Math.hypot(ex - px, ey - py) || 1, ux = (ex - px) / length, uy = (ey - py) / length;
   const p = (along, side) => [(ex - ux * along - uy * side) * view.s + view.x, (ey - uy * along + ux * side) * view.s + view.y];
-  return PathBuilder.fill().add_polygon([p(-4, 0), p(10, 9), p(10, -9)], true).build();
+  return PathBuilder.fill().add_polygon([p(-2, 0), p(11, 7), p(11, -7)], true).build();
 }
 
-function wire(t, w, { view, sel, live, nodes, hue }, boxes, crowded) {
-  const { link } = w, picked = sel === link.id, verb = typeof link.verb === "string" && Object.hasOwn(WIRE, link.verb) ? link.verb : "hands-to";
-  const own = tidy(link.label, 40);
-  // A solid wire hands to; the others say theirs once picked. A wire's own words always show.
-  const words = picked ? [VERBS.find((v) => v[0] === verb)[1], own].filter(Boolean).join(", ") : own;
-  const color = picked ? t.foreground : live ? (lit(w.link, nodes, live) ? hue : t.border) : t.input ?? t.border, [l, top, r, b] = bounds(w.steps);
-  const pen = (r - l + b - top) * view.s > (crowded ? LONG / 3 : LONG) ? { width: WIRE[verb].width } : WIRE[verb];
+const wireColor = (t, { link }, { sel, live, nodes, hue }) => (sel === link.id ? t.foreground : live ? (lit(link, nodes, live) ? hue : t.border) : t.input ?? t.border);
+
+function wire(t, w, held, crowded) {
+  const { view } = held, { link, look: how } = w, { width, dash } = WIRE[verbOf(link)], color = wireColor(t, w, held), [l, top, r, b] = bounds(w.steps);
+  const long = (r - l + b - top) * view.s > (crowded ? LONG / 3 : LONG);
   return [
-    paint(stroke(w.steps, view, pen), color),
-    ...(picked ? [paint(tip(w.steps, view), color)] : []),
-    ...(words ? [at(div(), (w.x - 90) * view.s + view.x, (w.y - 10) * view.s + view.y).w(180 * view.s).h(20 * view.s).flex().items_center().justify_center()
-      .child(div().max_w_full().truncate().px(4).bg(ground(t, boxes, w.x, w.y)).text_size(TEXT.body * view.s).text_color(picked ? t.foreground : t.dim).child(words))] : []),
+    paint(stroke(w.steps, view, { width, dash: long ? null : how.line ? DASH[how.line] : dash }), color),
+    ...(how.ends === "none" ? [] : [paint(tip(w.steps, view), color)]), ...(how.ends === "both" ? [paint(tip(w.steps, view, true), color)] : []),
   ];
+}
+
+// What the wires say, over all of them. A solid wire hands to; the others say theirs once picked. A wire's own
+// words always show, and those that would sit on others go under them.
+function wireWords(t, drawn, { view, sel }, boxes) {
+  const said = [];
+  return drawn.flatMap((w) => {
+    const picked = sel === w.link.id, own = tidy(w.link.label, 40), words = picked ? [VERBS.find((v) => v[0] === verbOf(w.link))[1], own].filter(Boolean).join(", ") : own;
+    if (!words) return [];
+    const half = Math.min(90, words.length * 3.5 + 6);
+    let y = w.y;
+    for (let i = 0; i < 6; i++) { const on = said.find((o) => Math.abs(o.x - w.x) < o.half + half && Math.abs(o.y - y) < 19); if (!on) break; y = on.y + 19; }
+    said.push({ x: w.x, y, half });
+    return [at(div(), (w.x - 90) * view.s + view.x, (y - 10) * view.s + view.y).w(180 * view.s).h(20 * view.s).flex().items_center().justify_center()
+      .child(div().max_w_full().truncate().px(4).rounded(RADIUS.mark).bg(ground(t, boxes, w.x, y)).text_size(TEXT.body * view.s).text_color(picked ? t.foreground : t.dim).child(words))];
+  });
 }
 
 // A part's mark at its shoulder: how it stands.
@@ -107,9 +122,9 @@ export function standingLive(t, node, here, hue, hueOf) {
   return node.state === "done" ? { state: "done", color: hue } : { state: "idle", color: t.input ?? t.border };
 }
 
-function part(t, n, p, { board, view, sel, hovered, extra, hue, live, hueOf }, boxes) {
+function part(t, n, p, { board, view, picks, hovered, extra, hue, live, hueOf }, boxes) {
   const here = live?.get(n.id) ?? [], s = view.s, kind = partOf(n.kind, extra), on = live ? standingLive(t, n, here, hue, hueOf) : standing(t, n.state, hue), under = ground(t, boxes, p.x, p.y), mark = badge(t, on, s, under);
-  const ring = sel === n.id ? t.foreground : hovered === n.id ? t.input ?? t.border : null;
+  const ring = picks.has(n.id) ? t.foreground : hovered === n.id ? t.input ?? t.border : null;
   const custom = !live && !STATES.some((v) => v[0] === n.state);
   const mid = (size) => (CELL.w / 2 - size / 2) * s;
   return at(div(), (p.x - CELL.w / 2) * s + view.x, (p.y - PART.ring) * s + view.y).id(`studio-part-${n.id}`).w(CELL.w * s).h((PART.ring + 88) * s)
@@ -132,7 +147,7 @@ export const hintId = (id) => `hint:${id}`;
 export function hintPlaces(board, hints) {
   const node = (id) => board.nodes.find((n) => n.id === id);
   return hints.flatMap((hint) => {
-    if (hint.wire) { const [a, b] = [placeOf(node(hint.wire.from) ?? {}), placeOf(node(hint.wire.to) ?? {})]; return a && b ? [{ hint, ways: [route(a, b, true)] }] : []; }
+    if (hint.wire) { const [a, b] = [placeOf(node(hint.wire.from) ?? {}), placeOf(node(hint.wire.to) ?? {})]; return a && b ? [{ hint, ways: [route(a, b, { between: true })] }] : []; }
     const p = placeOf(hint.at), [a, b] = (hint.between ?? []).map((id) => placeOf(node(id) ?? {}));
     return [{ hint, p, ways: [a && route(a, p), b && route(p, b)].filter(Boolean) }];
   });
@@ -153,10 +168,10 @@ function ghosts(t, held, boxes) {
   });
 }
 
-function box(t, n, p, { view, sel, hovered, extra, hue, live, hueOf }) {
+function box(t, n, p, { view, picks, hovered, extra, hue, live, hueOf }) {
   const here = live?.get(n.id) ?? [], s = view.s, kind = partOf(n.kind, extra), on = live ? { ...standingLive(t, n, here, hue, hueOf), ...(here.length ? {} : { state: "idle", color: t.muted ?? t.dim }) } : standing(t, n.state, hue);
   return at(div(), p.x * s + view.x, p.y * s + view.y).id(`studio-box-${n.id}`).w(p.w * s).h(p.h * s).rounded(RADIUS.card * 2 * s).bg(`${t.raised.slice(0, 7)}${Math.round(BOX_FILL * 255).toString(16)}`)
-    .border(sel === n.id ? 2 : 1).border_color(sel === n.id ? t.foreground : hovered === n.id ? t.input ?? t.border : t.border)
+    .border(picks.has(n.id) ? 2 : 1).border_color(picks.has(n.id) ? t.foreground : hovered === n.id ? t.input ?? t.border : t.border)
     .child(h_flex().h(BOX_HEAD * s).px(16 * s).gap(8 * s).items_center().text_size(TEXT.body * s).font_semibold()
       .child(svg(kind.icon).size(26 * s).flex_none().text_color(on.color))
       .child(div().min_w(0).truncate().child(tidy(n.label, 120)))
@@ -168,12 +183,13 @@ const knob = (t, x, y, s) => at(div(), x - 7 * s, y - 7 * s).size(14 * s).rounde
 
 // Everything on the board.
 //   board, view: what and from where (plan.js). drawn: plan.js wires. shift: nodes a drag holds.
-//   sel, hovered: ids, or null. handles: the ids whose handles show. pull: { from: [x, y], to: [x, y] }
-//   in screen px, a wire on its way. extra: the plugin's parts. hue: the project's color.
+//   sel, hovered: ids, or null. picks: the ids of the picked parts. handles: the ids whose handles show.
+//   pull: { from: [x, y], to: [x, y] } in screen px, a wire on its way. frame: [[x, y], [x, y]], a box pulled
+//   around parts. lines: { x?, y? }, where a held part lines up with another, in board px. extra: the plugin's parts. hue: the project's color.
 //   live: null while drawing, else live.js crewOf: the marks then say where the agents are.
 export function boardLook(t, held) {
   held = { ...held, nodes: new Map(held.board.nodes.map((n) => [n.id, n])) };
-  const { board, view, drawn, shift, width, height, handles, pull } = held;
+  const { board, view, drawn, shift, width, height, handles, pull, frame = null, lines = {}, sel } = held;
   const placed = board.nodes.flatMap((n) => { const p = placeOf(n, shift); return p ? [{ n, p }] : []; });
   const shows = ({ p }) => { const pad = p.box ? 0 : 90, x = p.x * view.s + view.x, y = p.y * view.s + view.y; return x + (p.box ? p.w * view.s : pad) > 0 && y + (p.box ? p.h * view.s : 2 * pad) > 0 && x - pad < width && y - pad < height; };
   const boxes = placed.filter(({ p }) => p.box).sort((a, b) => b.p.w * b.p.h - a.p.w * a.p.h), parts = placed.filter(({ p }) => !p.box);
@@ -184,13 +200,20 @@ export function boardLook(t, held) {
     const x = (v) => v * view.s + view.x, y = (v) => v * view.s + view.y;
     return p.box ? [knob(t, x(p.x + p.w), y(p.y + p.h / 2), 1), at(div(), x(p.x + p.w) - 16, y(p.y + p.h) - 16).size(14).border_b(3).border_r(3).border_color(t.foreground).rounded(RADIUS.mark)] : [knob(t, x(p.x + PART.ring), y(p.y), Math.max(0.6, Math.min(1, view.s)))];
   });
+  // A picked wire's ends and middle can be pulled.
+  const own = !held.live && handles.has(sel) && drawn.find((w) => w.link.id === sel);
+  const grips = own ? Object.entries(knobsOf(own)).map(([end, [x, y]]) => knob(t, x * view.s + view.x, y * view.s + view.y, end === "mid" ? 0.8 : 0.7)) : [];
+  const line = () => at(div(), 0, 0).bg(held.hue).opacity(0.7);
   return [
     ...dots(t, view, width, height),
     ...boxes.filter(shows).map(({ n, p }) => box(t, n, p, held)),
-    ...seen.flatMap((w) => wire(t, w, held, boxes, seen.length > MANY)),
+    ...seen.flatMap((w) => wire(t, w, held, seen.length > MANY)),
+    ...wireWords(t, seen, held, boxes),
+    ...(lines.x === undefined ? [] : [line().left(lines.x * view.s + view.x).w(1).h_full()]), ...(lines.y === undefined ? [] : [line().top(lines.y * view.s + view.y).h(1).w_full()]),
     ...parts.filter(shows).map(({ n, p }) => part(t, n, p, held, boxes)),
     ...ghosts(t, held, boxes),
-    ...pulls,
+    ...pulls, ...grips,
+    ...(frame ? [at(div(), Math.min(frame[0][0], frame[1][0]), Math.min(frame[0][1], frame[1][1])).w(Math.abs(frame[1][0] - frame[0][0])).h(Math.abs(frame[1][1] - frame[0][1])).rounded(RADIUS.control).border(1).border_color(t.foreground).bg(`${t.foreground.slice(0, 7)}14`)] : []),
     ...(pull ? [paint((Math.hypot(pull.to[0] - pull.from[0], pull.to[1] - pull.from[1]) > LONG ? PathBuilder.stroke(3) : PathBuilder.stroke(3).dash_array([9, 8])).move_to(...pull.from).line_to(...pull.to).build(), t.foreground)] : []),
   ];
 }
@@ -236,19 +259,29 @@ export function picker(t, { width, height, input, parts, onPart }) {
 
 const cardFrame = (t, width) => (width >= SIDE ? panel(t, v_flex()).right(12).top(12).w(252) : panel(t, v_flex()).left(12).right(12).bottom(TRAY)).p(12).gap(12);
 
+const chips = (kids) => div().flex().flex_row().flex_wrap().gap(4).children(kids);
+const group = (t, words, kids) => v_flex().gap(4).child(div().text_size(TEXT.meta).text_color(t.dim).child(words)).child(chips(kids));
+const statesOf = (board) => [...STATES, ...board.statuses.slice(0, 12).filter((s) => !STATES.some((v) => v[0] === s.id)).map((s) => [s.id, tidy(s.label, 40) || s.id])];
+
 // The picked part: its name, how it stands, and what to do with it.
 export function partCard(t, { board, node, isBox, width, extra, input, act }) {
   const kind = partOf(node.kind, extra), note = tidy(node.note, 280);
-  const states = [...STATES, ...board.statuses.slice(0, 12).filter((s) => !STATES.some((v) => v[0] === s.id)).map((s) => [s.id, tidy(s.label, 40) || s.id])];
   return cardFrame(t, width).id("studio-card")
-    .child(h_flex().gap(8).items_center().text_size(TEXT.body).font_semibold().child(svg(kind.icon).size(28).flex_none().text_color(t.foreground)).child(div().min_w(0).truncate().child(kind.label)))
+    .child(h_flex().gap(8).items_center().text_size(TEXT.body).font_semibold().child(svg(kind.icon).size(28).flex_none().text_color(t.foreground)).child(div().flex_1().min_w(0).truncate().child(kind.label)).child(button(t, "studio-change", "Change", act.change, { quiet: true })))
     .child(input)
     .when(Boolean(note), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(note)))
-    .child(div().flex().flex_row().flex_wrap().gap(4).children(states.map(([id, label]) => chip(t, `studio-state-${id}`, label, node.state === id, (cx) => act.state(id, cx)))))
-    .child(div().flex().flex_row().flex_wrap().gap(4)
-      .child(button(t, "studio-next", "Add next", act.next))
-      .child(button(t, "studio-box", isBox ? "Shrink to one part" : "Make it a box", act.box))
-      .child(button(t, "studio-delete", "Delete", act.remove, { quiet: true })));
+    .child(chips(statesOf(board).map(([id, label]) => chip(t, `studio-state-${id}`, label, node.state === id, (cx) => act.state(id, cx)))))
+    .child(chips([button(t, "studio-next", "Add next", act.next), button(t, "studio-box", isBox ? "Shrink to one part" : "Make it a box", act.box),
+      button(t, "studio-copy", "Duplicate", act.copy), button(t, "studio-delete", "Delete", act.remove, { quiet: true })]));
+}
+
+// Several picked parts: what can be done to all of them at once.
+export function manyCard(t, { board, nodes, width, act }) {
+  return cardFrame(t, width).id("studio-card")
+    .child(div().text_size(TEXT.body).font_semibold().child(`${nodes.length} parts picked`))
+    .child(group(t, "Line them up", [["row", "In a row"], ["column", "In a column"], ...(nodes.length > 2 ? [["across", "Space across"], ["down", "Space down"]] : [])].map(([how, label]) => button(t, `studio-line-${how}`, label, (cx) => act.arrange(how, cx)))))
+    .child(group(t, "Status for all of them", statesOf(board).map(([id, label]) => chip(t, `studio-state-${id}`, label, nodes.every((n) => n.state === id), (cx) => act.state(id, cx)))))
+    .child(chips([button(t, "studio-copy", "Duplicate", act.copy), button(t, "studio-delete", "Delete", act.remove, { quiet: true })]));
 }
 
 // A part while the board is live: who is on it and what they need, or who could come.
@@ -281,12 +314,16 @@ export function hintCard(t, { hint, more, color, width, extra, act }) {
       .when(more > 0, (el) => el.child(div().px(8).text_size(TEXT.meta).text_color(t.dim).child(`${more} more`))));
 }
 
-// The picked wire: what it does.
-export function wireCard(t, { link, width, act }) {
+// The picked wire: what it does, its words and how it is drawn.
+export function wireCard(t, { link, width, input, act }) {
+  const how = wireLook(link), line = lineOf(link);
   return cardFrame(t, width).id("studio-card")
-    .child(div().text_size(TEXT.body).font_semibold().child("What this wire does"))
-    .child(div().flex().flex_row().flex_wrap().gap(4).children(VERBS.map(([id, label]) => chip(t, `studio-verb-${id}`, label, (link.verb ?? "hands-to") === id, (cx) => act.verb(id, cx)))))
-    .child(h_flex().gap(4).child(button(t, "studio-flip", "Turn around", act.flip)).child(button(t, "studio-delete", "Delete", act.remove, { quiet: true })));
+    .child(group(t, "What this wire does", VERBS.map(([id, label]) => chip(t, `studio-verb-${id}`, label, (link.verb ?? "hands-to") === id, (cx) => act.verb(id, cx)))))
+    .child(input)
+    .child(group(t, "Line", LINES.map(([id, label]) => chip(t, `studio-line-${id}`, label, line === id, (cx) => act.line(id, cx)))))
+    .child(group(t, "Arrows", ENDS.map(([id, label]) => chip(t, `studio-ends-${id}`, label, how.ends === id, (cx) => act.ends(id, cx)))))
+    .child(group(t, "Shape", ROUTES.map(([id, label]) => chip(t, `studio-route-${id}`, label, how.route === id, (cx) => act.route(id, cx)))))
+    .child(chips([button(t, "studio-flip", "Turn around", act.flip), ...(how.bend ? [button(t, "studio-unbend", "Unbend", act.unbend)] : []), button(t, "studio-delete", "Delete", act.remove, { quiet: true })]));
 }
 
 // The head: which board, and what acts on all of it.
