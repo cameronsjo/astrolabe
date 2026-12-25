@@ -768,7 +768,7 @@ test("board: another kind keeps a typed name and the wires; a name nobody typed 
 });
 
 test("board: copied parts come back as new ones with their wires; text from elsewhere is checked", () => {
-  const b = sample(), raw = B.copyParts(b, ["loop"]), clip = JSON.parse(raw);
+  const b = sample(), raw = B.copyParts(b, ["loop"]).text, clip = JSON.parse(raw);
   expect([clip.format, clip.nodes.map((n: any) => n.id), clip.links.length]).toEqual(["cadence-studio-parts", ["loop", "idea", "spec"], 2]);
   const made = B.pasteParts(b, raw, null, seeded());
   expect(made.ids).toHaveLength(3);
@@ -776,7 +776,7 @@ test("board: copied parts come back as new ones with their wires; text from else
   expect(made.board.links).toHaveLength(5);
   expect(spot(nodeOf(made.board, made.ids[0]))).toEqual([0, 2, 0, 0]);
   expect(B.boardProblem?.(made.board) ?? null).toBeNull();
-  expect(B.pasteParts(b, B.copyParts(b, ["idea"]), { x: 3, y: 1 }, seeded()).board.nodes.at(-1)).not.toMatchObject({ x: 3, y: 1 });
+  expect(B.pasteParts(b, B.copyParts(b, ["idea"]).text, { x: 3, y: 1 }, seeded()).board.nodes.at(-1)).not.toMatchObject({ x: 3, y: 1 });
   for (const junk of ["", "hello", "{}", '{"format":"cadence-studio-parts"}', '{"format":"cadence-studio-parts","nodes":[{"id":"a","data":{"kind":"../x","label":"a","x":0,"y":0}}]}']) expect(B.pasteParts(b, junk).error).toBeString();
   const odd = B.pasteParts(b, JSON.stringify({ format: "cadence-studio-parts", nodes: [{ id: "a", data: { kind: "step", label: "A", state: "nope", x: 9, y: 9, run: "rm" } }], links: [{ data: { from: "a", to: "merge" } }] }), null, seeded());
   expect(odd.board.nodes.at(-1)).not.toHaveProperty("run");
@@ -889,3 +889,27 @@ test("pane: a picked wire bends by its middle and moves by its ends", async () =
   p.view.pick("l1"); p.drag(P.wires(p.view.board).find((w: any) => w.link.id === "l1").steps.at(-1).slice(-2), [525, 218]); // there is one like it
   expect((await p.file()).links.find((l: any) => l.id === "l1").to).toBe("spec");
 });
+
+test("pane: cutting a box takes what is in it, so pasting it back makes no second copy", async () => {
+  const p = await pane();
+  p.view.pick("loop"); p.key("cmd-x");
+  expect((await p.file()).nodes.map((n: any) => n.id)).toEqual(["merge"]);
+  p.key("cmd-v");
+  expect((await p.file()).nodes.map((n: any) => n.label).sort()).toEqual(["idea", "loop", "merge", "spec"]);
+  p.key("cmd-z"); p.key("cmd-z");
+  expect((await p.file()).nodes).toHaveLength(4);
+});
+
+test("pane: Shift and an arrow move a box by a whole cell, and what is picked with it", async () => {
+  const p = await pane();
+  p.view.pickAll(["loop", "merge"]); p.key("shift-down");
+  expect((await p.file()).nodes.map((n: any) => n.y)).toEqual([2, 1, 2, 2]);
+});
+
+test("board: a copy that paste would not take back whole is refused", () => {
+  const b = sample(), odd = B.setNode(b, "idea", { note: "x".repeat(2001) });
+  expect(B.copyParts(odd, ["idea"])).toMatchObject({ error: expect.stringContaining("can't be copied") });
+  const { state: _s, ...bare } = nodeOf(b, "idea");
+  expect(B.pasteParts(b, B.copyParts({ ...b, nodes: [bare] }, ["idea"]).text).ids).toHaveLength(1);
+});
+
