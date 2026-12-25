@@ -104,10 +104,24 @@ pub fn of_mod(name: &str, props: &Value) -> Option<BrowserBlock> {
 /// (`public_url`). The tab document keeps it. Every place
 /// that builds a mod copy's instance (blocks, stack headers, floats) calls
 /// this, so `visible` and `owned_mods` agree.
-/// Every other block's props are unchanged.
+/// Every other block's props are unchanged. A block with several pages
+/// (`super::pages`) gives its mod one lasting id (`pages::handle`), and the mod
+/// reads which page shows from `panes()`; a page's `profile` stays out of the
+/// props too, but for `"agent"`, whose block holds one page.
 pub fn mod_props(name: &str, props: &Value) -> Value {
     match (of_mod(name, props), props) {
-        (Some(_), Value::Object(o)) => Value::Object(o.iter().filter(|(k, _)| k.as_str() != "url").map(|(k, v)| (k.clone(), v.clone())).collect()),
+        (Some(_), Value::Object(o)) => {
+            let mut seen: serde_json::Map<String, Value> =
+                o.iter().filter(|(k, _)| !matches!(k.as_str(), "url" | "before" | "after" | "handle")).map(|(k, v)| (k.clone(), v.clone())).collect();
+            // FORK(browser-tabs): showing or closing a page of the block keeps the copy.
+            if let Some(handle) = super::pages::handle_of(props) {
+                seen.insert("browser".into(), handle.into());
+            }
+            if o.get("profile").and_then(Value::as_str) != Some("agent") {
+                seen.remove("profile");
+            }
+            Value::Object(seen)
+        }
         _ => props.clone(),
     }
 }
@@ -246,6 +260,12 @@ fn mirror_url_of(content: &mut Content) {
     let url = super::mirror_url(b.url);
     if url != b.url {
         set_url(content, &url);
+    }
+    if matches!(content, Content::Mod { props, .. } if super::pages::has_more(props))
+        && let Some(mut pages) = super::pages::Pages::read(content)
+    {
+        pages.map_urls(super::mirror_url);
+        pages.write(content);
     }
 }
 

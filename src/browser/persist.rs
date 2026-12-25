@@ -50,6 +50,10 @@ pub struct SavedBrowser {
     pub zoom: f64,
     #[serde(default = "default_profile")]
     pub profile: String,
+    /// FORK(browser-tabs): the page's title, already cut of url pieces: what its
+    /// tab says after a restart, until the page opens again.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
 }
 
 /// Persisted browser session map (`browser_id -> SavedBrowser`).
@@ -99,7 +103,38 @@ pub fn sanitize_entry(entry: &SavedBrowser) -> Option<SavedBrowser> {
         url: entry.url.clone(),
         zoom,
         profile: profile.to_owned(),
+        title: entry.title.chars().filter(|c| !c.is_control()).take(TITLE_MAX).collect(),
     })
+}
+
+/// The longest title kept, in characters.
+const TITLE_MAX: usize = 200;
+
+/// How many title changes are saved while a page stays on one address: a page
+/// that blinks its title would otherwise write the file twice a second.
+const TITLE_SAVES: u8 = 5;
+
+/// Puts `entry` in the state. True when the file should be written: the page
+/// moved, its zoom or profile changed, or its title did and isn't blinking.
+/// `saves` counts each page's saved titles since its address last changed.
+pub fn record(state: &mut SessionState, saves: &mut std::collections::HashMap<String, u8>, browser: &str, entry: SavedBrowser) -> bool {
+    let old = state.browsers.get(browser);
+    let same_but_title = old.is_some_and(|o| (&o.url, o.zoom, &o.profile) == (&entry.url, entry.zoom, &entry.profile));
+    if same_but_title {
+        // A reload has no title for a moment: the known one stays.
+        if entry.title.is_empty() || old.is_some_and(|o| o.title == entry.title) {
+            return false;
+        }
+        let n = saves.entry(browser.to_owned()).or_default();
+        if *n >= TITLE_SAVES {
+            return false;
+        }
+        *n += 1;
+    } else {
+        saves.remove(browser);
+    }
+    state.browsers.insert(browser.to_owned(), entry);
+    true
 }
 
 /// Filters a [`SessionState`] down to valid entries only.
@@ -298,6 +333,26 @@ mod tests {
         dir
     }
 
+    /// FORK(browser-tabs)
+    #[test]
+    fn a_title_is_saved_but_a_blinking_one_stops_writing() {
+        let entry = |url: &str, title: &str| SavedBrowser { url: url.to_owned(), zoom: 100.0, profile: "person".to_owned(), title: title.to_owned() };
+        let (mut state, mut saves) = (SessionState::default(), Default::default());
+        assert!(record(&mut state, &mut saves, "b1", entry("https://a.test/", "")));
+        assert!(record(&mut state, &mut saves, "b1", entry("https://a.test/", "Inbox")));
+        assert!(!record(&mut state, &mut saves, "b1", entry("https://a.test/", "Inbox")));
+        assert!(!record(&mut state, &mut saves, "b1", entry("https://a.test/", "")), "a reload keeps the title");
+        assert_eq!(state.browsers["b1"].title, "Inbox");
+        let writes = (0..50).filter(|i| record(&mut state, &mut saves, "b1", entry("https://a.test/", if i % 2 == 0 { "(1) Inbox" } else { "Inbox" }))).count();
+        assert_eq!(writes, usize::from(TITLE_SAVES) - 1);
+        assert!(record(&mut state, &mut saves, "b1", entry("https://a.test/next", "")), "a move is always saved");
+        assert!(record(&mut state, &mut saves, "b1", entry("https://a.test/next", "Next")));
+        let long = sanitize_entry(&entry("https://a.test/", &format!("a\u{1b}{}", "é".repeat(500)))).unwrap().title;
+        assert_eq!((long.chars().count(), long.contains('\u{1b}')), (TITLE_MAX, false));
+        let old: SavedBrowser = serde_json::from_str(r#"{ "url": "https://a.test/" }"#).unwrap();
+        assert_eq!(old.title, "", "a file from before titles still reads");
+    }
+
     #[test]
     fn session_state_round_trips_and_is_mode_0600() {
         let dir = test_dir("roundtrip");
@@ -308,6 +363,7 @@ mod tests {
                 url: "https://example.com/docs".to_owned(),
                 zoom: 125.0,
                 profile: "person".to_owned(),
+                title: String::new(),
             },
         );
         state.browsers.insert(
@@ -316,6 +372,7 @@ mod tests {
                 url: "http://127.0.0.1:8080/app".to_owned(),
                 zoom: 100.0,
                 profile: "agent".to_owned(),
+                title: String::new(),
             },
         );
         save_session_state(&dir, &state).unwrap();
@@ -360,24 +417,24 @@ mod tests {
         for bad in ["javascript:alert(1)", "data:text/html,hi", "chrome://settings", "file:///etc/passwd"] {
             state.browsers.insert(
                 format!("bad-{bad}"),
-                SavedBrowser { url: bad.to_owned(), zoom: 100.0, profile: "person".to_owned() },
+                SavedBrowser { url: bad.to_owned(), zoom: 100.0, profile: "person".to_owned(), title: String::new() },
             );
         }
         // `file:` PDF MUST be rejected on agent profile.
         state.browsers.insert(
             "b-agent-pdf".to_owned(),
-            SavedBrowser { url: pdf_url.clone(), zoom: 100.0, profile: "agent".to_owned() },
+            SavedBrowser { url: pdf_url.clone(), zoom: 100.0, profile: "agent".to_owned(), title: String::new() },
         );
         // Verified `file:` PDF MAY be kept on person profile (Unix/macOS local PDF gate).
         #[cfg(unix)]
         state.browsers.insert(
             "b-person-pdf".to_owned(),
-            SavedBrowser { url: pdf_url.clone(), zoom: 110.0, profile: "person".to_owned() },
+            SavedBrowser { url: pdf_url.clone(), zoom: 110.0, profile: "person".to_owned(), title: String::new() },
         );
         // Invalid profile rejected.
         state.browsers.insert(
             "b-weird".to_owned(),
-            SavedBrowser { url: "https://example.com".to_owned(), zoom: 100.0, profile: "admin".to_owned() },
+            SavedBrowser { url: "https://example.com".to_owned(), zoom: 100.0, profile: "admin".to_owned(), title: String::new() },
         );
 
         save_session_state(&dir, &state).unwrap();
@@ -459,7 +516,7 @@ mod tests {
         assert!(saver.should_flush(t0 + Duration::from_millis(500)));
         state.browsers.insert(
             "b1".to_owned(),
-            SavedBrowser { url: "https://example.com".to_owned(), zoom: 100.0, profile: "person".to_owned() },
+            SavedBrowser { url: "https://example.com".to_owned(), zoom: 100.0, profile: "person".to_owned(), title: String::new() },
         );
         saver.flush(&dir, &state, t0 + Duration::from_millis(500)).unwrap();
         assert!(!saver.is_dirty());

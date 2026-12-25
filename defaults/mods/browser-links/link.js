@@ -24,7 +24,7 @@ export async function handleLink(click) {
   // A program's link takes the keyboard only from its own terminal, never from where the person is.
   const focus = !link.program || all.some((p) => p.focused && p.pane === source.pane);
   if (links.where === "space") {
-    const open = browsers().filter((b) => b.space === source.space && b.pane && b.profile === "person");
+    const open = browsers().filter((b) => b.space === source.space && b.pane && b.profile === "person" && b.shown !== false);
     // Nor does it replace a page the person is on, or one in another tab, which they may be reading.
     const inUse = (pane) => link.program && all.some((p) => p.focused && p.pane === pane);
     const browser = open.find((b) => tabOf(b.pane) === source.tab && !inUse(b.pane)) ?? (link.program ? undefined : open[0]);

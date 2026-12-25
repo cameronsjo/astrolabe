@@ -57,6 +57,8 @@ pub struct Browsers {
     /// FORK(browser): debounced persisted browser session state (`url`, `zoom`, `profile`).
     session_state: super::persist::SessionState,
     session_saver: super::persist::SessionSaver,
+    /// FORK(browser-tabs): titles saved per page since its address last changed (`persist::record`).
+    title_saves: std::collections::HashMap<String, u8>,
     /// FORK(browser): restored URLs waiting for `fork_after_sync` to mirror into the tab document.
     restored_urls: Vec<(String, String)>,
     /// FORK(browser): restored zoom levels waiting for engine view readiness.
@@ -216,6 +218,7 @@ impl Browsers {
             browser_dir,
             session_state,
             session_saver: super::persist::SessionSaver::default(),
+            title_saves: Default::default(),
             restored_urls: Vec::new(),
             pending_zoom: Default::default(),
             previous_epoch,
@@ -225,14 +228,16 @@ impl Browsers {
     fn record_session_entry(&mut self, browser: &str, url: &str, zoom: f64) {
         let Some(entry) = self.registry.get(browser) else { return };
         let profile = if entry.agent_profile { "agent" } else { "person" };
+        // A page still loading reports the old page's title: none until it's done.
+        let title = if entry.page.loading { String::new() } else { super::public_title_after(&entry.page.title, url, &entry.prev_url) };
         let candidate = super::persist::SavedBrowser {
             url: url.to_owned(),
             zoom,
             profile: profile.to_owned(),
+            title,
         };
         let Some(clean) = super::persist::sanitize_entry(&candidate) else { return };
-        if self.session_state.browsers.get(browser) != Some(&clean) {
-            self.session_state.browsers.insert(browser.to_owned(), clean);
+        if super::persist::record(&mut self.session_state, &mut self.title_saves, browser, clean) {
             self.session_saver.mark_dirty();
         }
     }
@@ -396,7 +401,8 @@ impl Browsers {
     pub fn prepare_open_for(&mut self, url: &str, agent_profile: bool, model: &Model, chrome: &Node) -> Result<(String, String), String> {
         let url = normalize_open_url(url, agent_profile)?;
         let blocks = registry::blocks(model, chrome);
-        Ok((self.registry.issue(blocks.iter().map(|b| b.browser.as_str())), url))
+        let handles = registry::handles(model);
+        Ok((self.registry.issue(blocks.iter().map(|b| b.browser.as_str()).chain(handles)), url))
     }
 
     /// Opens browsers for new blocks (and blocks restored from a saved
@@ -419,6 +425,9 @@ impl Browsers {
             {
                 let _ = tx.send(json!({ "error": "browser closed before markdown finished" }));
             }
+        }
+        for id in changes.close.iter().chain(&changes.forget) {
+            self.title_saves.remove(id);
             if self.session_state.browsers.remove(id).is_some() {
                 self.session_saver.mark_dirty();
             }
@@ -426,8 +435,8 @@ impl Browsers {
         if changes.open.is_empty() {
             if changed_epoch {
                 self.record_epoch();
-                self.flush_session_if_due(false);
             }
+            self.flush_session_if_due(false);
             return;
         }
         if let Err(e) = engine::start(cx) {
@@ -550,11 +559,17 @@ impl Browsers {
         self.registry.get(browser).map(|e| e.page.url.clone())
     }
 
+    /// FORK(browser-tabs): the saved title of a page that hasn't opened this
+    /// run, cut as an open page's is (`public_title_after`).
+    pub fn saved_title(&self, browser: &str) -> Option<String> {
+        self.session_state.browsers.get(browser).map(|b| b.title.clone()).filter(|t| !t.is_empty())
+    }
+
     pub fn list(&self, focused_pane: Option<&str>) -> Vec<Value> {
         self.registry
             .list()
             .iter()
-            .map(|e| e.json_with_visible(e.pane.is_some() && e.pane.as_deref() == focused_pane, view::is_visible(&e.browser)))
+            .map(|e| e.json_with_visible(e.shown && e.pane.is_some() && e.pane.as_deref() == focused_pane, view::is_visible(&e.browser)))
             .collect()
     }
 
@@ -739,7 +754,7 @@ impl Browsers {
     /// (an error, another block owns the page, an id that can't open).
     pub fn drawn_by_mod(&self, node: &str, browser: &str) -> bool {
         self.error.is_none()
-            && match self.registry.owned_by(node).filter(|e| e.browser == browser) {
+            && match self.registry.owned_by(node, browser) {
                 Some(_) => true,
                 None => self.registry.get(browser).is_none() && registry::herdr_id(browser),
             }
@@ -747,7 +762,7 @@ impl Browsers {
 
     /// Whether this block owns the open page, so its frame places the page.
     pub fn owns(&self, node: &str, browser: &str) -> bool {
-        self.registry.owned_by(node).is_some_and(|e| e.browser == browser)
+        self.registry.owned_by(node, browser).is_some()
     }
 
     /// What a browser block shows when the mod doesn't draw it
@@ -755,7 +770,7 @@ impl Browsers {
     /// `surface`. The page itself never shows here, and its address shows as
     /// scheme and host: `herdr-app shot` gives this to any control client.
     pub fn element(&self, node: &str, browser: &str, url: &str, look: Look) -> AnyElement {
-        let owner = self.registry.owned_by(node).filter(|e| e.browser == browser);
+        let owner = self.registry.owned_by(node, browser);
         let (title, note) = match (&self.error, owner) {
             (Some(e), _) => (None, format!("The browser can't start: {e}")),
             (None, Some(e)) => page_text(&e.page.url, &e.page.title, &e.prev_url, e.page.loading),

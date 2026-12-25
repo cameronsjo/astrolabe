@@ -71,6 +71,10 @@ impl Browsers {
         None
     }
 
+    pub fn saved_title(&self, _browser: &str) -> Option<String> {
+        None
+    }
+
     pub fn list(&self, _focused_pane: Option<&str>) -> Vec<Value> {
         Vec::new()
     }

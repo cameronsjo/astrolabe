@@ -281,11 +281,64 @@ Reload a browser's page.
 
 ## `browser.close`
 
-Close a browser and its pane.
+Close a browser and its pane. In a pane with several pages, only that page.
 
 | Argument | Required |
 |---|---|
 | `browser` | yes |
+
+## `browser.page_new`
+
+Open a page in a browser pane that already has one (default: the focused browser's pane), right of `browser` or of the page on screen, with that page's profile. No url: a blank page. focus false opens it without showing it. An agent-profile pane holds one page. Says its browser id.
+
+| Argument | Required |
+|---|---|
+| `url` | no |
+| `pane` | no |
+| `browser` | no |
+| `focus` | no |
+
+## `browser.page_show`
+
+Show one of a browser pane's pages.
+
+| Argument | Required |
+|---|---|
+| `browser` | yes |
+
+## `browser.page_close`
+
+Close one of a browser pane's pages. No browser (not from the control socket): the page on screen in the focused pane, or the tab when it is the pane's only page.
+
+| Argument | Required |
+|---|---|
+| `browser` | no |
+
+## `browser.page_reopen`
+
+Bring back the page last closed in a browser pane (default: the focused one).
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `browser.page_move`
+
+Move a page to another place among its pane's pages (0 is the first).
+
+| Argument | Required |
+|---|---|
+| `browser` | yes |
+| `index` | yes |
+
+## `browser.page_next`
+
+Show a browser pane's next page (by -1: the previous). A pane with one page: the next tab.
+
+| Argument | Required |
+|---|---|
+| `by` | no |
+| `pane` | no |
 
 ## `browser.agent_browser_setup`
 
