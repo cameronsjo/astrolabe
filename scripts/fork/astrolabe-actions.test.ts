@@ -226,6 +226,33 @@ test("load: the first answer fills the pane, and a failed refresh keeps the old 
   expect(words(l.stale(T))).toEqual(["From 2 min ago. Stopped refreshing.", "Try again"]);
 });
 
+test("load: a failure stays through the pane's own next read, and Try again meanwhile shows that one", async () => {
+  const w = world();
+  const l = w.load({ id: "q", doing: "Reading", limit: 60_000, failed: "No answer.", run: (go: any) => go.must("x", [], {}, "No answer.") });
+  l.tick(w.cx);
+  w.calls[0].answer({ code: 1, stdout: "", stderr: "boom" });
+  await w.settle();
+  await w.press(l.pane(T), "q-details");
+  l.tick(w.cx);
+  await w.pass(1_000);
+  expect(words(l.pane(T))).toEqual(["No answer.", "Try again", "Hide details", "Copy", "boom"]);
+  await w.press(l.pane(T), "q-again");
+  expect(words(l.pane(T))).toEqual(["Reading"]);
+  w.calls[1].answer({ code: 0, stdout: "", stderr: "" });
+  await w.settle();
+  expect([w.calls.length, l.state, l.error, l.pane(T)]).toEqual([2, "ready", null, null]);
+});
+
+test("actions: what a stop left behind goes after a while, and a pane that never loaded keeps saying it", async () => {
+  const w = world();
+  const a = w.action({ ...SPEC, run: (go: any) => go.exec("x") }), l = w.load({ id: "q", doing: "Reading", limit: 60_000, failed: "No answer.", run: (go: any) => go.exec("x") });
+  a.start(w.cx); l.start(w.cx); a.stop(w.cx); l.stop(w.cx);
+  await w.pass(4_000);
+  expect([a.state, l.state]).toEqual(["stopped", "stopped"]);
+  await w.pass(9_000);
+  expect([a.state, l.state]).toEqual(["ready", "stopped"]);
+});
+
 test("load: a routine refresh says nothing until it is slow", async () => {
   const w = world();
   const l = w.load({ id: "q", doing: "Reading", limit: 60_000, failed: "No answer.", run: (go: any) => go.exec("x") });

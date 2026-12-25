@@ -27,7 +27,7 @@ import { TEXT, RADIUS, PRESS, STATE, lift, liftText, sink, dim, dimMore } from "
 // always shows it is alive.
 //   spin: the spinner and Stop appear. time: the elapsed time appears. done: how long the tick stays.
 //   ending: how long to wait for work that won't end before calling it stopped.
-export const CLOCK = Object.freeze({ spin: 300, time: 5_000, done: 2_000, ending: 3_000 });
+export const CLOCK = Object.freeze({ spin: 300, time: 5_000, done: 2_000, ending: 3_000, stopped: 8_000 });
 
 const SPINNER = "mods/workspace-chrome/spinner.svg";
 const EXEC_MAX = 600_000; // the longest the app lets a command run (EXEC_MAX in src/mods.rs)
@@ -39,9 +39,10 @@ export function failure(says, details = "") {
   return Object.assign(new Error(says), { says, details: String(details) });
 }
 
-// A command's output without what a person can't see: colour codes, control characters, and marks that
-// turn the reading direction. It is drawn and can be copied into a terminal.
-const inked = (text) => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+// Text without what a person can't see: colour codes, control characters, and marks that hide or turn
+// text around. What a command printed is drawn and can be copied into a terminal.
+const inked = (text) => String(text).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+  .replace(/(?![\n\t])[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u{e0100}-\u{e01ef}]/gu, "");
 
 // 42_000 → "0:42".
 export function elapsed(ms) {
@@ -87,7 +88,7 @@ export function action(spec) {
 //   `value` keeps the last answer, so a failed refresh never empties the pane.
 export function load(spec) {
   if (typeof spec.failed !== "string" || !spec.failed) throw new Error(`load ${spec.id ?? "?"} needs failed (docs/fork/interactions.md)`);
-  return action({ label: "Try again", stopped: "Nothing was loaded.", ...spec });
+  return action({ label: "Try again", stopped: "Nothing was loaded.", stays: true, ...spec });
 }
 
 // The same action for many things (one per session, per task), each with its own lock.
@@ -121,13 +122,22 @@ class Action {
 
   // Starts it, unless it is already going. `args` go to run(), now and on Try again.
   start(cx, ...args) {
+    return this.begin(cx, args, false);
+  }
+
+  // Runs it on the pane's own clock. What the last run said stays until this one ends, so a failure
+  // doesn't blink out and back each time.
+  tick(cx, ...args) {
+    return this.begin(cx, args, true);
+  }
+
+  begin(cx, args, quiet) {
     if (this.busy()) return false;
-    const again = this.state === "failed" || this.state === "stopped";
+    const again = !quiet && (this.state === "failed" || this.state === "stopped");
     const now = { at: Date.now(), args, again, commands: new Set(), remote: 0, saving: false, over: null };
     this.now = now;
     this.state = "working";
-    this.error = null;
-    this.open = false;
+    if (!quiet) { this.error = null; this.open = false; }
     cx.timer?.after?.(this.spec.limit, (cx) => this.end(cx, now, "late"));
     pulse(cx, () => this.now === now && this.busy());
     cx.notify();
@@ -232,12 +242,15 @@ class Action {
     if (this.now !== now || this.state !== "stopping") return;
     const { limit, stopped } = this.spec;
     this.state = now.over === "late" ? "failed" : "stopped";
+    // What a stop left behind is news for a while. A pane that never loaded keeps saying it.
+    if (now.over !== "late" && !this.spec.stays) cx.timer?.after?.(CLOCK.stopped, (cx) => { if (this.now === now && this.state === "stopped") { this.state = "ready"; cx.notify(); } });
     if (now.over === "late") this.error = { says: now.away ? `No answer in ${span(limit)}. It may still be running on the other machine.` : `Stopped after ${span(limit)}. ${stopped}`, details: "" };
     cx.notify();
   }
 
   finish(cx, now, value) {
     this.value = value;
+    this.error = null;
     this.at = Date.now();
     this.state = this.spec.done ? "done" : "ready";
     if (this.spec.done) cx.timer?.after?.(CLOCK.done, (cx) => { if (this.now === now && this.state === "done") { this.state = "ready"; cx.notify(); } });
@@ -248,12 +261,19 @@ class Action {
     // Whatever else it had started ends too, or it could overlap with Try again.
     now.over = "failed";
     for (const work of now.commands) work.cancel();
+    this.report(e);
+    cx.notify();
+  }
+
+  // Shows a failure as this action's own, with its Try again. For work the pane also does by itself,
+  // such as a timed read, whose Try again is this action.
+  report(e) {
+    if (this.busy() && !this.now.over) return;
     const says = e?.says ?? this.spec.failed ?? `${this.spec.label} didn't work.`;
     const details = e === ENDED ? "" : e?.says ? e.details : String(e?.message ?? e);
     this.state = "failed";
     // Cut by whole characters, or half an emoji could make the pane throw.
-    this.error = { says, details: Array.from(inked(details)).slice(0, DETAILS_MAX).join("") };
-    cx.notify();
+    this.error = { says: inked(says), details: Array.from(inked(details)).slice(0, DETAILS_MAX).join("") };
   }
 
   // "Recapping", with the time once it has run a while.
@@ -272,8 +292,13 @@ class Action {
   }
 
   retry(cx) {
-    if (this.spec.again) this.spec.again(cx);
-    else this.start(cx, ...this.now.args);
+    // The pane's own run is already on its way: show that one.
+    if (this.busy()) { this.error = null; this.now.again = true; cx.notify(); return; }
+    // The press was on its way when the pane dropped this run: nothing is left to try.
+    if (!this.error && this.state !== "stopped") return;
+    const args = this.now?.args ?? [];
+    if (this.spec.again) this.spec.again(cx, ...args);
+    else this.start(cx, ...args);
   }
 
   // The button, with Stop beside it while it runs. It keeps its height, so nothing jumps.
@@ -307,7 +332,7 @@ class Action {
   line(t, { why = null } = {}) {
     const { id, stopped } = this.spec;
     if (this.state === "stopped") return div().id(`${id}-stopped`).child(note(t, `Stopped. ${stopped}`));
-    if (this.state !== "failed") return null;
+    if (!this.error) return null;
     return div().id(`${id}-failed`).flex().flex_col().gap(8).min_w(0)
       .child(div().flex().items_center().gap(8).min_w(0).text_size(TEXT.meta).text_color(t.foreground)
         .child(div().size(6).flex_none().rounded(RADIUS.pill).bg(t.blocked)).child(div().flex_1().min_w(0).child(this.error.says)))
@@ -352,13 +377,13 @@ class Action {
   // For load(): what fills the pane while there is no answer yet, or null once there is one.
   pane(t) {
     if (this.at !== null) return null;
-    if (this.busy()) {
+    if (this.busy() && !this.error) {
       return waiting(t, this.spec.id, this.state === "stopping" ? null : this.spec.doing, this.now.at)
         .when(Boolean(this.time()) && this.canStop(), (el) => el.child(this.stopButton(t)));
     }
     const fill = middle(this.spec.id);
     if (this.state === "stopped") return fill.child(this.line(t)).child(plain(t, `${this.spec.id}-again`, "Try again", (_e, cx) => this.retry(cx)));
-    return this.state === "failed" ? fill.child(this.line(t)) : fill;
+    return this.error ? fill.child(this.line(t)) : fill;
   }
 
   // For load(): a line over the rows, or null. It shows when the last refresh failed or was stopped,
@@ -367,14 +392,14 @@ class Action {
     if (this.at === null) return null;
     const { id, failed } = this.spec;
     const row = div().id(`${id}-stale`).flex().items_center().gap(8);
-    if (this.spinning()) {
+    if (this.spinning() && !this.error) {
       if (!this.now.again && !this.time() && this.state !== "stopping") return null; // a routine refresh says nothing
       return row.child(working(t, `${id}-busy`, this.state === "stopping" ? "Stopping" : "Refreshing", this.time())).when(this.canStop(), (el) => el.child(this.stopButton(t)));
     }
-    if (this.state !== "failed" && this.state !== "stopped" && !(this.busy() && this.now.again)) return null;
+    if (!this.error && this.state !== "stopped" && !(this.busy() && this.now.again)) return null;
     const ago = Date.now() - this.at;
     const from = `From ${ago < 60_000 ? "a moment" : ago < 3_600_000 ? `${Math.floor(ago / 60_000)} min` : `${Math.floor(ago / 3_600_000)} h`} ago.`;
-    if (this.busy()) return row.child(note(t, from));
+    if (this.busy() && !this.error) return row.child(note(t, from));
     const why = this.state === "stopped" ? "Stopped refreshing." : this.error.says === failed ? "Couldn't refresh." : this.error.says;
     return div().flex().flex_col().gap(8).child(row.child(note(t, `${from} ${why}`)).children(this.ways(t)))
       .when(this.raw(t) !== null, (el) => el.child(this.raw(t)));

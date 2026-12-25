@@ -247,6 +247,10 @@ No upstream renames or deletions of fork-touched files. 18 conflict hunks in 10 
 | `Cargo.lock` | | | upstream's, then `cargo metadata` |
 | `THIRD-PARTY-NOTICES` | | | upstream's, then `bun scripts/notices.ts` (cargo-about 0.9.3 needs `--features cli` to install the binary) |
 
+## Workflow rules check (`FORK(zizmor)`)
+
+Added 2026-12-22. `.github/workflows/fork-zizmor.yml` (fork-only) runs `zizmor`, a linter for GitHub Actions, on `fork-*.yml` and fails a PR on five rules: unpinned actions, token permissions, script injection, `secrets: inherit` and risky triggers. It calls the shared workflow in `cameronsjo/cadence-hooks`, pinned to a commit. Upstream's workflows are left out, so a sync never fails on them. `fork-app-latest.yml` and `fork-sync-paths.yml` use a risky trigger on purpose, and each says why on that line.
+
 ## Threat model (`FORK(threat-model)`, #407)
 
 Added 2026-12-19 as a draft. `THREAT_MODEL.md` at the repo root names the fork's assets, trust boundaries (syncs, `master`, CI jobs, the Mac updater, the relay's path trust, mods, untrusted content reaching agents), the attacker classes in and out of scope, and the known gaps, so security reviews grade against one model. A fork-only file: no seam. The attacker classes and the relay's path-trust boundary wait on Cameron's sign-off.
@@ -1329,8 +1333,10 @@ Added 2026-12-25. One shared file, `defaults/mods/astrolabe-guide/actions.js`, r
 - A mod that uses it keeps a byte-for-byte copy, as with `tokens.js` and `parts.js`, because mods can't import across folders. `scripts/fork/astrolabe-actions.test.ts` holds the copies equal.
 - `scripts/fork/astrolabe-actions-used.test.ts` fails an `astrolabe-*` mod that runs a command outside it. The commands from before are counted per file, and the counts only go down.
 - Mod `astrolabe-guide` (palette: Interaction guide) draws every state from that file. `scripts/fork/ui-smoke` shoots it in dark and light.
+- The Work queue (`defaults/mods/astrolabe-queue/`) uses it for reading the tracker, telling the tracker a task started, and Factory. A timed read that fails keeps the old rows and says how old they are. A task handed off has no buttons until the tracker is read again, and Try again on it tells the tracker only: it never starts a second agent. The offline banner's Try again (`astrolabe-trouble`) says when a machine still doesn't answer; it used to say nothing. `tick()` in `actions.js` is for a pane's own timed run: the last failure stays on screen until it ends.
 - A command on another machine can't be ended from here, so there is no Stop while one runs.
 - The Doc pane (`defaults/mods/astrolabe-doc/`) uses it for Claude's picks (one per doc), Extract text here, Send and Approve plan. A message on its way can't be called back, so Send has no Stop; one that didn't arrive leaves the words in the box and offers Try again. When the agent can't take a message, the box says why. A doc or a book's chapter that didn't open has Try again.
+- The Diff pane (`defaults/mods/astrolabe-diff/`) uses it for Merge, Ask agent to fix, each note's Send, and Try again after a failed read. Merge can be stopped until GitHub is asked to merge; Try again asks for the two presses again. A read that failed is now read whole again by the next timed one (before, it stayed empty until the PR changed). Closing a note keeps what was typed for its line. Why a button is off is written in the bottom row. `report()` in `actions.js` shows a failure of work the pane did by itself, with the same Try again.
 
 ## The Studio pane (`FORK(astrolabe-studio)`)
 

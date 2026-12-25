@@ -7263,21 +7263,23 @@ test("astrolabe-queue: the pane reaches the app only through its allowed imports
   const queue = code(await read("queue.js"));
   expect(queue).not.toMatch(/\bimport\b/);
   const sources = [...main.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]).sort();
-  expect(sources).toEqual(["./parts.js", "./queue.js", "./queuelook.js", "./tokens.js", "gpui-base", "gpui-kit", "herdr"]);
+  expect(sources).toEqual(["./actions.js", "./parts.js", "./queue.js", "./queuelook.js", "./tokens.js", "gpui-base", "gpui-kit", "herdr"]);
   // The look's drawing reaches the app only through the callbacks it is given.
   const look = code(await read("queuelook.js"));
   expect([...look.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]).sort()).toEqual(["./parts.js", "./queue.js", "./tokens.js", "gpui-base", "gpui-kit"]);
   expect(look).not.toMatch(/\bimport\(|\b(run|exec|shared|fetch)\(/);
   const herdr = main.match(/import\s*\{([^}]*)\}\s*from\s*"herdr"/)![1].split(",").map((s) => s.trim()).filter(Boolean).sort();
-  expect(herdr).toEqual(["agents", "appHome", "checking", "exec", "focused", "props", "readTextFile", "run", "settings", "shared", "theme"]);
+  expect(herdr).toEqual(["agents", "appHome", "checking", "focused", "props", "readTextFile", "run", "settings", "shared", "theme"]);
   const commands = [...new Set([...main.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1]))].sort();
   expect(commands).toEqual(["browser.open", "pane.focus", "tab.new"]);
   // No key, token or fetch here: the tracker is read by the person's own command. The design
   // tokens' import (sizes, radii and states, CAM-2798) is the one allowed use of the word.
   expect(main.replace(/^import \{ [\w, ]+ \} from "\.\/tokens\.js";$/m, "")).not.toMatch(/\bfetch\(|api_key|token|hc\(/i);
   // Every exec is git's rev-parse or an argv that went through fill() on the line that names it.
-  const execs = [...main.matchAll(/\bexec\(([^,]+),/g)].map((m) => m[1].trim());
-  expect(execs.length).toBe(4);
+  // What tell() runs is handed to it by the two starts, so those are looked at too.
+  const execs = [...main.matchAll(/\bgo\.(?:exec|must)\(([^,]+),|\.start\(cx, task\.id, (\w+)\)/g)].map((m) => m[1]?.trim() ?? `${m[2]}[0]`);
+  expect(execs.sort()).toEqual(['"git"', "argv[0]", "argv[0]", "argv[0]", "start[0]"]);
+  expect([...main.matchAll(/this\.tell\(go, id, argv,/g)].length).toBe(2);
   for (const first of execs) {
     if (first === '"git"') continue;
     const name = first.match(/^([a-z]+)\[0\]$/)?.[1];
@@ -7404,11 +7406,11 @@ test("astrolabe-trouble: the mod types nothing into a terminal, starts only a ch
   expect(herdr.sort()).toEqual(["agents", "checking", "hc", "layout", "machines", "nextCommand", "notify", "panes", "props", "run", "setShared", "shared", "terminals", "theme"].sort());
   expect(main).not.toContain("herdr-native");
   expect(main).not.toMatch(/terminal\.send_key|terminal\.paste|"send"/);
-  // hc runs only `machine ls` (retry).
-  expect([...main.matchAll(/\bhc\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['["machine", "ls", "--json"]']);
+  // hc runs only `machine ls` (the retry command, and the banner's Try again).
+  expect([...main.matchAll(/\bhc\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['["machine", "ls", "--json"]', '["machine", "ls", "--json"]']);
   // run() names only these commands; the one start is tab.new with resumeArgv's checked argv.
   const ran = [...main.matchAll(/\brun\(\s*([^,)]+)/g)].map((m) => m[1].trim());
-  expect(ran.sort()).toEqual(['"app.settings"', '"tab.new"', '`astrolabe-trouble.retry:${m}`', 'off.length ? "layout.show" : "layout.hide"'].sort());
+  expect(ran.sort()).toEqual(['"app.settings"', '"tab.new"', 'off.length ? "layout.show" : "layout.hide"'].sort());
   expect(main).toContain('run("tab.new", { space: c.space, folder: c.cwd, name, argv: r.argv });');
   // A restart forgets its crash before it starts, so a second press starts nothing.
   expect(main.indexOf("this.forget(pane);")).toBeLessThan(main.indexOf('run("tab.new"'));
