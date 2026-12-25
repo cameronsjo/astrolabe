@@ -1316,6 +1316,7 @@ Added 2026-12-24 (Linear CAM-3516). Upstream bundles only the Regular face of Ge
 Added 2026-12-25. One shared file, `defaults/mods/astrolabe-guide/actions.js`, runs and draws anything in an Astrolabe pane that takes time. The rules are in `docs/fork/interactions.md`. No Rust and no new host call: Stop is `execStoppable` (`FORK(exec-stop)`).
 
 - A mod that uses it keeps a byte-for-byte copy, as with `tokens.js` and `parts.js`, because mods can't import across folders. `scripts/fork/astrolabe-actions.test.ts` holds the copies equal.
+- `scripts/fork/astrolabe-actions-used.test.ts` fails an `astrolabe-*` mod that runs a command outside it. The commands from before are counted per file, and the counts only go down.
 - Mod `astrolabe-guide` (palette: Interaction guide) draws every state from that file. `scripts/fork/ui-smoke` shoots it in dark and light.
 - A command on another machine can't be ended from here, so there is no Stop while one runs.
 

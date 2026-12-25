@@ -33,6 +33,8 @@ this.recap.view(t, { args: [session] })
 - `action` is one button. `actions` is the same button for many things, each with its own lock.
 - `load` is what fills a pane. `pane(t)` draws the first load; `stale(t)` is the line over old rows.
 - A missing word stops the pane from loading.
+- A test (`scripts/fork/astrolabe-actions-used.test.ts`) fails a pane that runs a command any other way.
+  A command nobody waits for, or one that answers at once, ends its line with `// raw-exec: why`.
 - Native views (chat, approval cards) can't use the file. They follow the same rules by hand.
 
 ## The clock
