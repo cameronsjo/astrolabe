@@ -1,0 +1,332 @@
+// FORK(astrolabe-studio): the Studio pane (CAM-2996): the board file's rules, where things draw, a board
+// kept in step with its file, the plugin's parts, and the pane under a hand.
+import { test, expect } from "bun:test";
+import { readFile, readdir } from "node:fs/promises";
+import { inlineForkImports } from "./inline-fork-imports.ts";
+
+const dir = new URL("../../defaults/mods/astrolabe-studio/", import.meta.url);
+const load = (file: string) => import(new URL(file, dir).href);
+const B = await load("board.js"), P = await load("plan.js"), F = await load("files.js"), G = await load("plugin.js");
+const part = (id: string) => B.partOf(id);
+const seeded = () => { let n = 7; return () => (n = (n * 16807) % 2147483647) / 2147483647; };
+
+// idea → spec → merge on one row, and a loop box round the first two.
+function sample() {
+  const node = (id: string, x: number, y: number, more = {}) => ({ id, kind: "step", label: id, state: "idle", x, y, ...more });
+  return { ...B.newBoard("b", "Build loop"),
+    nodes: [node("loop", 0, 0, { kind: "loop", w: 2, h: 2 }), node("idea", 0, 1), node("spec", 1, 1), node("merge", 3, 1)],
+    links: [{ id: "l1", from: "idea", to: "spec", verb: "hands-to" }, { id: "l2", from: "spec", to: "merge", verb: "blocks", label: "for now" }, { id: "l3", from: "spec", to: "idea" }] };
+}
+
+test("board: every part that ships has its picture, and none names a private part", async () => {
+  const icons = new Set(await readdir(new URL("icons/", dir)));
+  for (const p of [...B.PARTS, part("no-such-kind")]) expect(icons.has(p.icon.split("/").pop()), p.icon).toBe(true);
+  for (const [family] of B.FAMILIES) for (const f of [`tile-${family}.svg`, `family-${family}.svg`]) expect(icons.has(f), f).toBe(true);
+  expect(B.PARTS.some((p: any) => p.family === "estate")).toBe(false);
+});
+
+test("board: the file is sorted, escaped JSON that says what each box holds, and reads back the same", () => {
+  const text = B.boardText({ ...sample(), board: { archived: false, id: "b", title: "Café 🚀" } });
+  expect(text).toContain('"title": "Caf\\u00e9 \\ud83d\\ude80"');
+  expect(text.endsWith("}")).toBe(true);
+  const raw = JSON.parse(text);
+  expect(Object.keys(raw)).toEqual(["board", "links", "nodes", "questions", "schema", "statuses"]);
+  expect(raw.nodes.map((n: any) => [n.id, n.inside, n.contains])).toEqual([["idea", "loop", undefined], ["loop", undefined, ["idea", "spec"]], ["merge", undefined, undefined], ["spec", "loop", undefined]]);
+  expect(B.boardText(B.readBoard(text).board)).toBe(text);
+});
+
+test("board: fields the pane doesn't draw survive an edit", () => {
+  const raw = { ...sample(), later: { a: 1 }, questions: [{ id: "q", text: "Why?", askedBy: "claude" }] };
+  (raw.nodes[1] as any).ref = "a/b.md";
+  const { board } = B.readBoard(JSON.stringify(raw));
+  const out = JSON.parse(B.boardText(B.setNode(board, "idea", { label: "New" })));
+  expect(out.later).toEqual({ a: 1 });
+  expect(out.questions).toHaveLength(1);
+  expect(out.nodes.find((n: any) => n.id === "idea")).toMatchObject({ label: "New", ref: "a/b.md" });
+});
+
+test("board: a file that isn't a board says why, and never opens half read", () => {
+  const bad = (change: any) => B.readBoard(JSON.stringify({ ...sample(), ...change })).error;
+  expect(B.readBoard("{").error).toContain("JSON");
+  expect(B.readBoard("[]").error).toContain("isn't a Studio board");
+  expect(bad({ schema: 2 })).toContain("another version");
+  expect(bad({ board: { id: "../x" } })).toContain("no usable id");
+  expect(bad({ nodes: {} })).toContain("aren't a list");
+  expect(bad({ nodes: [null] })).toContain("no usable id");
+  expect(bad({ links: [{ id: "a" }, { id: "a" }] })).toContain("share the id");
+  expect(bad({ nodes: Array.from({ length: 301 }, (_v, i) => ({ id: `n${i}` })) })).toContain("more than");
+  // A part with no place, or a wire to nowhere, is kept and not drawn.
+  const { board } = B.readBoard(JSON.stringify({ ...sample(), nodes: [{ id: "a", kind: 5, x: "1", y: 0 }], links: [{ id: "l", from: "a", to: "gone" }] }));
+  expect([B.unplaced(board), P.wires(board), P.hit(board, 75, 62)]).toEqual([1, [], null]);
+  expect(part(board.nodes[0].kind).id).toBe("unknown");
+});
+
+test("board: ids, names and labels", () => {
+  expect(B.boardId("  Café: the Loop! ", new Set(["cafe-the-loop"]))).toBe("cafe-the-loop-2");
+  expect(B.boardId("🚀", new Set())).toBe("board");
+  expect(B.twoLines("Ground it in the estate")).toEqual(["Ground it in the", "estate"]);
+  expect(B.twoLines("one two three four five six seven eight nine ten").length).toBe(2);
+  expect(B.tidy("a\u202e\n b")).toBe("a b");
+});
+
+test("board: parts and wires are added once, beside what is there", () => {
+  const b = sample(), made = B.addPart(b, part("gate"), { x: 1, y: 1 }, "spec", seeded());
+  const added = made.board.nodes.find((n: any) => n.id === made.id);
+  expect([added.kind, added.label, added.x, added.y]).toEqual(["gate", "Sign-off gate", 2, 1]);
+  expect(made.board.links.at(-1)).toMatchObject({ from: "spec", to: made.id, verb: "hands-to" });
+  expect(b.nodes).toHaveLength(4);
+  expect(B.addLink(b, "idea", "spec")).toBeNull();
+  expect(B.addLink(b, "idea", "idea")).toBeNull();
+  expect(B.addPart({ ...b, nodes: Array.from({ length: 300 }, (_v, i) => ({ id: `n${i}`, x: i, y: 0 })) }, part("step"), { x: 0, y: 5 })).toBeNull();
+});
+
+test("board: a box moves with what it holds, a part never lands on another", () => {
+  const b = sample(), at = (board: any, id: string) => { const n = board.nodes.find((v: any) => v.id === id); return [n.x, n.y]; };
+  const moved = B.move(b, "loop", 0, 3);
+  expect(["loop", "idea", "spec", "merge"].map((id) => at(moved, id))).toEqual([[0, 3], [0, 4], [1, 4], [3, 1]]);
+  expect(B.move(b, "idea", 1, 0)).toBe(b);
+  expect(B.move(b, "loop", 2, 0)).toBe(b); // spec would land on merge
+  expect(B.move(b, "idea", -20000, 0)).toBe(b);
+  expect(B.resize(b, "loop", 40, 0.2).nodes[0]).toMatchObject({ w: 12, h: 1 });
+  expect(B.resize(b, "loop", 2, 2)).toBe(b);
+});
+
+test("board: removing a part takes its wires; removing a box leaves what it held", () => {
+  const b = B.remove(sample(), "spec");
+  expect([b.nodes.map((n: any) => n.id), b.links]).toEqual([["loop", "idea", "merge"], []]);
+  expect(B.remove(sample(), "loop").nodes).toHaveLength(3);
+  expect(B.remove(sample(), "l1").links.map((l: any) => l.id)).toEqual(["l2", "l3"]);
+});
+
+test("plan: wires run straight ahead, over the top going back, and over a part in the way", () => {
+  const b = sample(), way = (id: string, board = b) => P.wires(board).find((w: any) => w.link.id === id);
+  expect(way("l1").steps).toEqual([["M", 111, 218], ["L", 189, 218]]);
+  const top = Math.min(...way("l3").steps.map((s: any) => s.at(-1)));
+  expect(top).toBe(218 - 36 - 36);
+  const over = B.addLink(b, "idea", "merge", seeded()).board;
+  expect(P.wires(over).at(-1).steps.length).toBe(6);
+});
+
+test("plan: a press finds the port, the part, the wire and the box's heading, in that order", () => {
+  const b = sample(), at = (x: number, y: number, more = {}) => { const h = P.hit(b, x, y, more); return h && `${h.type} ${h.id}`; };
+  expect(at(75, 218)).toBe("part idea");
+  expect(at(114, 218)).toBe("part idea");
+  expect(at(114, 218, { showPort: new Set(["idea"]) })).toBe("port idea");
+  expect(at(150, 222)).toBe("wire l1");
+  expect(at(60, 50)).toBe("box loop");
+  expect(at(150, 100)).toBeNull(); // inside the box: the board pans
+  expect(at(296, 312, { showPort: new Set(["loop"]) })).toBe("grip loop");
+  expect([P.dropAt(b, 500, 200), P.dropAt(b, 340, 500)]).toEqual(["merge", null]);
+});
+
+test("plan: the whole board fits clear of the tray, zoom holds the pointer, and a hidden part comes into view", () => {
+  const b = sample(), v = P.fit(b, 700, 500);
+  for (const n of b.nodes) { const p = P.placeOf(n), y = (p.y + (p.box ? p.h : 86)) * v.s + v.y; expect(p.x * v.s + v.x).toBeGreaterThan(0); expect(y).toBeLessThan(500 - 72); }
+  const z = P.zoomAt(v, 1.3, 200, 100);
+  expect((200 - z.x) / z.s).toBeCloseTo((200 - v.x) / v.s, 6);
+  expect(P.zoomAt(v, 100, 0, 0).s).toBe(2);
+  expect(P.reveal(v, b.nodes[1], 700, 500)).toBe(v);
+  const far = P.reveal({ x: 0, y: 0, s: 1 }, { id: "x", x: 20, y: 9 }, 700, 500);
+  expect(20 * 150 + 75 + far.x).toBeLessThan(700);
+  expect(P.fit(B.newBoard("e", "E"), 700, 500).s).toBe(1);
+});
+
+// ---- files ----
+
+function disk(files: Record<string, string | null> = {}) {
+  const d = { files, writes: 0, fail: null as string | null, before: null as null | (() => void),
+    read: async (p: string) => d.files[p] ?? null,
+    list: async () => Object.keys(d.files).map((p) => p.split("/").pop()!),
+    write: async (p: string, text: string, was: string | null) => {
+      d.before?.(); d.before = null;
+      if (d.fail) throw new Error(d.fail);
+      if ((d.files[p] ?? null) !== was) throw new Error("The file changed outside Herdr.");
+      d.writes++; d.files[p] = text;
+    } };
+  return d;
+}
+const open = async (d: any) => { const o = new F.OpenBoard(d, "/s", "b", () => {}); await o.load(); return o; };
+
+test("files: the list names boards by title and leaves other files alone", async () => {
+  const d = disk({ "/s/b.json": B.boardText(sample()), "/s/a.json": "{", "/s/b.suggest.json": "{}", "/s/notes.txt": "" });
+  expect(await F.listBoards(d, "/s")).toEqual([{ file: "a", title: "a", archived: false }, { file: "b", title: "Build loop", archived: false }]);
+});
+
+test("files: every edit saves, and undo and redo save too", async () => {
+  const d = disk({ "/s/b.json": B.boardText(sample()) }), o = await open(d), title = () => JSON.parse(d.files["/s/b.json"]!).board.title;
+  expect(o.edit(o.board)).toBe(false);
+  o.edit(B.setBoard(o.board, { title: "One" })); o.edit(B.setBoard(o.board, { title: "Two" }));
+  await o.saving;
+  expect([title(), o.dirty]).toEqual(["Two", false]);
+  o.undo(); await o.saving; expect(title()).toBe("One");
+  o.undo(); o.redo(); await o.saving; expect(title()).toBe("One");
+  o.edit(B.setBoard(o.board, { title: "Three" })); expect(o.redo()).toBe(false);
+});
+
+test("files: a change from elsewhere comes in as a step to undo; half a file doesn't", async () => {
+  const d = disk({ "/s/b.json": B.boardText(sample()) }), o = await open(d);
+  d.files["/s/b.json"] = B.boardText(B.setBoard(sample(), { title: "Theirs" }));
+  await o.load();
+  expect(o.board.board.title).toBe("Theirs");
+  d.files["/s/b.json"] = '{"schema"'; await o.load();
+  expect([o.board.board.title, Boolean(o.problem)]).toEqual(["Theirs", true]);
+  d.files["/s/b.json"] = o.disk; o.undo(); await o.saving;
+  expect(JSON.parse(d.files["/s/b.json"]!).board.title).toBe("Build loop");
+});
+
+test("files: an edit that would run over someone else's waits for a choice, and either one loses nothing", async () => {
+  for (const keep of [true, false]) {
+    const d = disk({ "/s/b.json": B.boardText(sample()) }), o = await open(d);
+    d.before = () => { d.files["/s/b.json"] = B.boardText(B.setBoard(sample(), { title: "Theirs" })); };
+    o.edit(B.setBoard(o.board, { title: "Mine" })); await o.saving;
+    expect([o.board.board.title, o.clash !== null, JSON.parse(d.files["/s/b.json"]!).board.title]).toEqual(["Mine", true, "Theirs"]);
+    if (keep) await o.keepMine(); else o.useTheirs();
+    expect([o.clash, o.board.board.title]).toEqual([null, keep ? "Mine" : "Theirs"]);
+    if (!keep) { o.undo(); await o.saving; }
+    expect(JSON.parse(d.files["/s/b.json"]!).board.title).toBe("Mine");
+  }
+});
+
+test("files: a failed save keeps the edit and can be tried again; a deleted file is written again", async () => {
+  const d = disk({ "/s/b.json": B.boardText(sample()) }), o = await open(d);
+  d.fail = "No space left on device"; o.edit(B.setBoard(o.board, { title: "Mine" })); await o.saving;
+  expect([o.failed, o.board.board.title]).toEqual(["No space left on device", "Mine"]);
+  d.fail = null; await o.save(); expect(JSON.parse(d.files["/s/b.json"]!).board.title).toBe("Mine");
+  delete d.files["/s/b.json"]; o.edit(B.setBoard(o.board, { title: "Again" })); await o.saving;
+  expect(JSON.parse(d.files["/s/b.json"]!).board.title).toBe("Again");
+});
+
+// ---- the plugin ----
+
+test("plugin: its extra parts come in one color; a picture that isn't plain shapes stays out", () => {
+  const svg = "<rect x='6' fill='var(--studio-estate-tile)' stroke='var(--studio-estate-fg)'/><g class='glyph' fill='none'><path d='M1 2'/></g><desc>a shed</desc>";
+  const icons = { shed: { family: "estate", label: "Shed", svg }, skill: { family: "construct", label: "Skill", svg }, bad: { family: "estate", label: "Bad", svg: "<image href='x'/>" }, "../up": { family: "estate", label: "Up", svg }, odd: { family: "none", label: "Odd", svg }, ask: { family: "needs-you", label: "Ask", svg } };
+  const parts = G.pluginParts(JSON.stringify(icons), "f");
+  expect(parts.map((p: any) => [p.id, p.family, p.icon])).toEqual([["shed", "estate", "f/part-shed.svg"], ["ask", "needs", "f/part-ask.svg"]]);
+  expect(parts[0].svg).toContain("<rect x='6' fill='none' stroke='#000'/><g fill='none'>");
+  expect(G.pluginParts("nope", "f")).toEqual([]);
+  expect(G.iconsPath(JSON.stringify({ plugins: { "cadence-studio@market": [{ installPath: "/p/1" }] } }))).toBe("/p/1/skills/studio/assets/icons.json");
+  for (const text of ["", "{}", '{"plugins":{"cadence-studio@m":[{"installPath":"rel"}]}}']) expect(G.iconsPath(text)).toBeNull();
+});
+
+// ---- the pane ----
+
+const THEME = { background: "#111111", foreground: "#eeeeee", dim: "#888888", muted: "#999999", border: "#333333", input: "#444444", hover: "#222222", raised: "#2a2a2a", chrome: "#0a0a0a", accent: "#4488ff", blocked: "#ff8888", ansi6: "#66cccc" };
+
+async function pane(files: Record<string, string> = { "/h/astrolabe/studio/boards/b.json": B.boardText(sample()) }) {
+  const source = (await inlineForkImports(await readFile(new URL("main.js", dir), "utf8"), dir)).replace(/^import \{[^}]*\} from "[^"]+";/gm, "").replace("export default class", "class");
+  const d = disk(files), words: string[] = [], on = new Map<string, any>(), stored: Record<string, string> = {};
+  const el = (): any => {
+    let id = "";
+    const self: any = new Proxy(() => {}, { get: (_t, k) => {
+      if (k === "then" || typeof k !== "string") return undefined;
+      if (k === "when") return (c: unknown, f: (e: any) => any) => { if (c) f(self); return self; };
+      if (k === "id") return (x: string) => { id = x; return self; };
+      if (k === "child") return (x: unknown) => { if (typeof x === "string") words.push(x); return self; };
+      if (k.startsWith("on_")) return (...a: any[]) => { on.set(`${id} ${k}`, a.at(-1)); return self; };
+      return () => self;
+    } });
+    return self;
+  };
+  const jobs: Promise<unknown>[] = [];
+  const cx: any = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (f: any) => { jobs.push(Promise.resolve(f(cx))); }, timer: { after() {}, every() {} } };
+  const input = { new: ({ value = "" }: any) => { const s: any = { text: value, on() {}, focus() {}, value: () => s.text, set_value: (v: string) => { s.text = v; } }; return s; } };
+  const path: any = new Proxy({}, { get: () => () => path });
+  const env: Record<string, unknown> = {
+    View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Input: { new: el }, InputState: input, PathBuilder: path, appHome: () => "/h", home: () => "/u", checking: () => false,
+    exec: async () => ({ code: 0, stdout: Object.keys(d.files).join("\0"), stderr: "" }), focused: () => ({ space: "s1" }), props: () => ({}), readTextFile: d.read, writeTextFile: d.write, settings: () => ({ zoom: 1 }), shared: () => null,
+    theme: () => THEME, watchFolder: () => new Promise(() => {}), window: () => ({ platform: "macos" }), localStorage: { getItem: (k: string) => stored[k] ?? null, setItem: (k: string, v: string) => { stored[k] = v; } },
+  };
+  (globalThis as any).window = { paint_path: el };
+  const Studio = new Function(...Object.keys(env), `${source}; return Studio;`)(...Object.values(env));
+  const view = new Studio();
+  view.init({}, cx);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  await new Promise((done) => setTimeout(done, 0));
+  view.size = { width: 900, height: 700 };
+  const draw = () => { words.length = 0; on.clear(); view.render(cx); return words; };
+  // Screen px of a board point, and a press dragged from one to another.
+  const px = (x: number, y: number) => { const v = view.now(); return { x: x * v.s + v.x, y: y * v.s + v.y }; };
+  const drag = (a: [number, number], b: [number, number] | null = null, click_count = 1) => {
+    const from = px(...a), to = b && px(...b);
+    view.down({ local_position: from, click_count }, cx);
+    if (to) { view.drag({ local_position: { x: from.x + 6, y: from.y }, pressed_button: "left" }, cx); view.drag({ local_position: to, pressed_button: "left" }, cx); }
+    view.up(cx);
+  };
+  const press = (id: string) => { draw(); on.get(`${id} on_click`)({}, cx); };
+  const key = (keystroke: string) => view.key({ keystroke }, cx);
+  const file = async () => { await view.open.saving; return JSON.parse(d.files["/h/astrolabe/studio/boards/b.json"]!); };
+  return { view, cx, d, draw, drag, press, key, file, on, stored };
+}
+
+test("pane: opens the board, draws it, and a drag moves a part by whole cells", async () => {
+  const p = await pane();
+  expect(p.draw()).toEqual(expect.arrayContaining(["Build loop", "idea", "spec", "merge", "for now"]));
+  p.drag([75, 218], [75 + 20, 218 + 170]);
+  expect((await p.file()).nodes.find((n: any) => n.id === "idea")).toMatchObject({ x: 0, y: 2 });
+  p.press("studio-undo");
+  expect((await p.file()).nodes.find((n: any) => n.id === "idea")).toMatchObject({ x: 0, y: 1 });
+  p.drag([75, 218], [225, 218]); // onto spec: stays
+  expect(p.view.open.past).toHaveLength(0);
+});
+
+test("pane: the knob wires one part to another, or to a new one picked for an empty cell", async () => {
+  const p = await pane();
+  p.drag([75, 218]);
+  expect(p.view.sel).toBe("idea");
+  p.drag([114, 218], [525, 218]);
+  expect((await p.file()).links.some((l: any) => l.from === "idea" && l.to === "merge")).toBe(true);
+  p.drag([525, 218]); p.drag([564, 218], [525, 530]);
+  expect(p.view.menu).toMatchObject({ from: "merge", at: { x: 3, y: 3 } });
+  p.press("studio-kind-end");
+  const end = (await p.file()).nodes.find((n: any) => n.kind === "end");
+  expect([end.x, end.y, p.view.sel]).toEqual([3, 3, end.id]);
+  expect((await p.file()).links.some((l: any) => l.from === "merge" && l.to === end.id)).toBe(true);
+});
+
+test("pane: the card names a part, sets how it stands and deletes it; a wire's sets its verb", async () => {
+  const p = await pane();
+  p.drag([75, 218]);
+  p.view.name.input.set_value("  Take an idea "); p.press("studio-state-waiting");
+  expect((await p.file()).nodes.find((n: any) => n.id === "idea")).toMatchObject({ label: "Take an idea", state: "waiting" });
+  p.view.name.input.set_value(""); p.view.commitName();
+  expect(p.view.name.input.value()).toBe("Take an idea");
+  p.key("delete");
+  expect((await p.file()).nodes.map((n: any) => n.id)).toEqual(["loop", "merge", "spec"]);
+  p.key("cmd-z");
+  p.drag([400, 218]);
+  expect(p.view.sel).toBe("l2");
+  p.press("studio-verb-calls"); p.press("studio-flip");
+  expect((await p.file()).links.find((l: any) => l.id === "l2")).toMatchObject({ verb: "calls", from: "merge", to: "spec" });
+});
+
+test("pane: the keys walk the parts, move one and let go", async () => {
+  const p = await pane();
+  p.key("tab"); expect(p.view.sel).toBe("loop");
+  p.key("tab"); expect(p.view.sel).toBe("idea");
+  p.key("down"); p.key("down");
+  expect((await p.file()).nodes.find((n: any) => n.id === "idea").y).toBe(3);
+  p.key("escape"); expect(p.view.sel).toBeNull();
+  p.key("shift-tab"); expect(p.view.sel).toBe("idea");
+});
+
+test("pane: a double-click on an empty spot asks for a part there; a press let go outside does nothing", async () => {
+  const p = await pane();
+  p.drag([525, 530], null, 2);
+  expect(p.view.menu).toMatchObject({ at: { x: 3, y: 3 } });
+  p.key("escape");
+  p.view.down({ local_position: { x: 0, y: 0 }, click_count: 1 }, p.cx);
+  p.view.drag({ local_position: { x: 50, y: 0 }, pressed_button: undefined }, p.cx);
+  expect(p.view.gesture).toBeNull();
+});
+
+test("pane: with no boards it offers one, and the new board is a file with its name ready to type", async () => {
+  const p = await pane({});
+  expect(p.draw()).toEqual(expect.arrayContaining(["Draw how the work goes", "New board"]));
+  p.press("studio-first-action");
+  await new Promise((done) => setTimeout(done, 0));
+  expect(JSON.parse(p.d.files["/h/astrolabe/studio/boards/new-board.json"]!).board.title).toBe("New board");
+  expect([p.view.menu, p.view.name.id, p.stored.board]).toEqual(["boards", "board", "new-board"]);
+  p.view.name.input.set_value("Build loop"); p.view.commitName(); await p.view.open.saving;
+  expect(JSON.parse(p.d.files["/h/astrolabe/studio/boards/new-board.json"]!).board).toMatchObject({ id: "new-board", title: "Build loop" });
+});

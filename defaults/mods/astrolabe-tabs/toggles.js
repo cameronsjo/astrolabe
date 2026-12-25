@@ -10,6 +10,7 @@ export const TOGGLES = [
   { key: "files", label: "Files", icon: "mods/files/file.svg", kind: "mod", mod: "files", width: 66 },
   { key: "queue", label: "Queue", icon: "mods/astrolabe-queue/queue.svg", kind: "mod", mod: "astrolabe-queue", width: 70 },
   { key: "timeline", label: "Timeline", icon: "mods/astrolabe-timeline/timeline.svg", kind: "mod", mod: "astrolabe-timeline", agent: true, width: 84 }, // what the agent was asked, live
+  { key: "studio", label: "Studio", icon: "mods/astrolabe-studio/studio.svg", kind: "mod", mod: "astrolabe-studio", agent: true, width: 74 }, // boards of parts and wires (CAM-2996)
 ];
 export const ICON_WIDTH = 30;
 

@@ -255,6 +255,12 @@
       "description": "Show the Timeline chip at the right of the tab row.",
       "default": true
     },
+    "chip_studio": {
+      "kind": "switch",
+      "label": "Studio chip",
+      "description": "Show the Studio chip at the right of the tab row.",
+      "default": true
+    },
     "chip_cost": {
       "kind": "switch",
       "label": "Cost chip",

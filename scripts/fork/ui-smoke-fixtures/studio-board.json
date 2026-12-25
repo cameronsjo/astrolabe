@@ -1,0 +1,110 @@
+{
+  "board": {
+    "archived": false,
+    "ask": "How an idea becomes merged work.",
+    "id": "build-loop",
+    "title": "Build loop"
+  },
+  "links": [
+    {
+      "from": "idea",
+      "id": "w0",
+      "to": "ground",
+      "verb": "hands-to"
+    },
+    {
+      "from": "ground",
+      "id": "w1",
+      "to": "spec",
+      "verb": "hands-to"
+    },
+    {
+      "from": "spec",
+      "id": "w2",
+      "to": "agent",
+      "verb": "hands-to"
+    },
+    {
+      "from": "agent",
+      "id": "w3",
+      "to": "review",
+      "verb": "hands-to"
+    },
+    {
+      "from": "review",
+      "id": "w4",
+      "to": "merge",
+      "verb": "hands-to"
+    },
+    {
+      "from": "review",
+      "id": "w5",
+      "label": "failed review",
+      "to": "spec",
+      "verb": "hands-to"
+    }
+  ],
+  "nodes": [
+    {
+      "h": 2,
+      "id": "loop",
+      "kind": "loop",
+      "label": "Build loop",
+      "state": "idle",
+      "w": 5,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "idea",
+      "kind": "step",
+      "label": "Take an idea",
+      "state": "done",
+      "x": 0,
+      "y": 1
+    },
+    {
+      "id": "ground",
+      "kind": "step",
+      "label": "Ground it in the repo",
+      "state": "done",
+      "x": 1,
+      "y": 1
+    },
+    {
+      "id": "spec",
+      "kind": "step",
+      "label": "Write the spec",
+      "state": "done",
+      "x": 2,
+      "y": 1
+    },
+    {
+      "id": "agent",
+      "kind": "agent",
+      "label": "Hand it to an agent",
+      "state": "running",
+      "x": 3,
+      "y": 1
+    },
+    {
+      "id": "review",
+      "kind": "reviewer",
+      "label": "Review it",
+      "state": "waiting",
+      "x": 4,
+      "y": 1
+    },
+    {
+      "id": "merge",
+      "kind": "step",
+      "label": "Merge",
+      "state": "idle",
+      "x": 6,
+      "y": 1
+    }
+  ],
+  "questions": [],
+  "schema": 1,
+  "statuses": []
+}

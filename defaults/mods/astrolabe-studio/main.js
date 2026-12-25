@@ -1,0 +1,438 @@
+// FORK(astrolabe-studio): the Studio pane (Linear CAM-2996): a board of parts and wires, drawn by hand.
+// Boards are files in Cadence Studio's own format (board.js) under `<app home>/astrolabe/studio/boards`, so an agent
+// can read and write them too, and what it writes shows here at once.
+//
+// Open it with `pane.split {direction, pane, mod: "astrolabe-studio", props: {board?, agent?, folder?}}`;
+// the tab row's Studio toggle does.
+//
+// Hands: drag a part to move it, its right-hand knob to wire it (onto nothing: pick a new part there),
+// the board to pan; scroll pans, a pinch or Cmd and scroll zooms; double-click an empty spot for a part.
+// Keys: arrows move the picked part, Tab goes to the next, Enter names it, Delete, Cmd-Z, Shift-Cmd-Z.
+import { View, div } from "gpui-kit";
+import { Input, InputState, v_flex } from "gpui-base";
+import { appHome, checking, exec, focused, home, props, readTextFile, settings, shared, theme, watchFolder, window, writeTextFile } from "herdr";
+import { TEXT, RADIUS, quiet } from "./tokens.js";
+import { look, spaceHue } from "./parts.js";
+import { LIMITS, addLink, addPart, boardId, boardText, freeCell, isBox, isId, move, newBoard, remove, resize, setBoard, setLink, setNode, tidy, unplaced, within } from "./board.js";
+import { CELL, PART, cellAt, dropAt, fit, hit, placeOf, reveal, wires, zoomAt } from "./plan.js";
+import { OpenBoard, listBoards } from "./files.js";
+import { boardList, boardLook, head, noteBar, partCard, partsFor, picker, tray, wireCard } from "./boardlook.js";
+import { iconsPath, pluginParts } from "./plugin.js";
+
+const FOLDER = "astrolabe/studio"; // under the app's home: boards/, and icons/ from the plugin
+const LAST = "board"; // this pane's own storage: the board it showed last
+const SLOP = 4; // a press that moves less than this is a click
+const WINDOWS = () => window()?.platform === "windows";
+
+// The files right in a folder, links left out; none when there is no folder yet.
+async function namesIn(folder) {
+  if (WINDOWS()) {
+    const out = await exec("cmd", ["/d", "/c", "dir", "/b", "/a-d-l", folder.replace(/\//g, "\\")]).catch(() => null);
+    return out?.code === 0 ? out.stdout.split(/\r?\n/) : [];
+  }
+  const out = await exec("find", [folder, "-mindepth", "1", "-maxdepth", "1", "-type", "f", "-name", "*.json", "-print0"]);
+  return out.stdout.split("\0").map((p) => p.slice(p.lastIndexOf("/") + 1));
+}
+
+const io = { read: (path) => readTextFile(path), write: writeTextFile, list: namesIn };
+
+export default class Studio extends View {
+  init(_props, cx) {
+    const p = props() ?? {};
+    this.folder = `${appHome()}/${FOLDER}/boards`;
+    this.open = null; // files.js OpenBoard
+    this.boards = null; // the list, once read
+    this.reading = true;
+    this.view = null; // null: the whole board, however big the pane
+    this.size = null;
+    this.sel = null; this.hovered = null; this.gesture = null;
+    this.menu = null; // "boards", or { family, from?, at? } while a part is picked for a place
+    this.name = null; // { id, input, was }: the picked part's name, or the board's
+    this.extra = []; // the plugin's parts
+    this.trouble = null; // what went wrong outside a board
+    this.keys = cx.focus_handle();
+    this.find = InputState.new({ placeholder: "Find a part" });
+    this.find.on("change", (_e, cx) => cx.notify());
+    this.find.on("submit", (_e, cx) => { const [first] = this.choices(); if (first) this.add(first, cx); });
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      await this.relist(cx);
+      const last = isId(p.board) ? p.board : localStorage.getItem(LAST);
+      const first = this.boards.find((b) => b.file === last) ?? this.boards.find((b) => !b.archived);
+      if (first) await this.show(first.file, cx);
+      this.reading = false;
+      cx.notify();
+      await this.follow(cx);
+    });
+    cx.spawn((cx) => this.loadPlugin(cx));
+  }
+
+  async relist(cx) {
+    try { this.boards = await listBoards(io, this.folder); this.trouble = null; } catch (e) { this.boards ??= []; this.trouble = `The boards folder can't be read: ${tidy(String(e?.message ?? e), 160)}`; }
+    cx.notify();
+  }
+
+  // Keeps the open board in step with its file.
+  async follow(cx) {
+    for (;;) {
+      try {
+        this.watch = watchFolder(this.folder);
+        await this.open?.load();
+        await this.watch;
+        if (this.menu === "boards") await this.relist(cx);
+      } catch {
+        // No folder until the first board is saved, or no watch to be had: look again in a while.
+        await new Promise((done) => cx.timer.after(5000, done));
+      }
+    }
+  }
+
+  // Parts from an installed Cadence Studio plugin. Without one, the parts that ship are all there are.
+  async loadPlugin(cx) {
+    try {
+      const path = iconsPath((await readTextFile(`${home()}/.claude/plugins/installed_plugins.json`)) ?? "");
+      const parts = path ? pluginParts((await readTextFile(path)) ?? "", `${FOLDER}/icons`) : [];
+      for (const p of parts) {
+        const file = `${appHome()}/${p.icon}`, was = await readTextFile(file);
+        // Two panes opening at once can both write it; the first one's file is the same.
+        if (was !== p.svg) await writeTextFile(file, p.svg, was).catch(() => {});
+      }
+      this.extra = parts.map(({ svg: _svg, ...p }) => p);
+      cx.notify();
+    } catch { /* a plugin that can't be read adds nothing */ }
+  }
+
+  async show(file, cx) {
+    this.commitName();
+    this.pick(null);
+    this.menu = null; this.view = null; this.gesture = null;
+    const open = new OpenBoard(io, this.folder, file, () => cx.notify());
+    this.open = open;
+    localStorage.setItem(LAST, file);
+    await open.load();
+    cx.notify();
+  }
+
+  create(cx) {
+    this.commitName();
+    const taken = new Set((this.boards ?? []).map((b) => b.file)), n = (this.boards ?? []).filter((b) => /^New board(?: \d+)?$/.test(b.title)).length;
+    const title = n ? `New board ${n + 1}` : "New board", file = boardId(title, taken);
+    cx.spawn(async (cx) => {
+      try {
+        await writeTextFile(`${this.folder}/${file}.json`, boardText(newBoard(file, title)), null);
+      } catch (e) {
+        this.trouble = `The board wasn't made: ${tidy(String(e?.message ?? e), 160)}`;
+        cx.notify();
+        return;
+      }
+      await this.show(file, cx);
+      await this.relist(cx);
+      this.openBoards(cx); // its name is the first thing to give it
+    });
+  }
+
+  async close() {
+    this.watch?.cancel?.();
+    this.commitName();
+    await this.open?.saving;
+  }
+
+  // ---- what is picked, and its name ----
+
+  get board() { return this.open?.board ?? null; }
+  node(id) { return this.board?.nodes.find((n) => n.id === id) ?? null; }
+  link(id) { return this.board?.links.find((l) => l.id === id) ?? null; }
+
+  nameField(id, was, max) {
+    const input = InputState.new({ value: was });
+    this.name = { id, input, was, max };
+    input.on("submit", (_e, cx) => { this.commitName(); this.menu = null; this.keys.focus(); cx.notify(); });
+    input.on("blur", (_e, cx) => { this.commitName(); cx.notify(); });
+  }
+
+  pick(id) {
+    if (this.sel === id && this.name?.id === id) return;
+    this.commitName();
+    this.sel = id;
+    this.name = null;
+    const node = this.node(id);
+    if (node) this.nameField(id, tidy(node.label, LIMITS.label), LIMITS.label);
+  }
+
+  // Keeps a typed name. An empty one puts the old one back.
+  commitName() {
+    const n = this.name;
+    if (!n || !this.board) return;
+    const typed = tidy(n.input.value(), n.max);
+    if (!typed) { n.input.set_value(n.was); return; }
+    if (typed === n.was) return;
+    n.was = typed;
+    if (n.id === "board") this.open.edit(setBoard(this.board, { title: typed }));
+    else if (this.node(n.id)) this.open.edit(setNode(this.board, n.id, { label: typed }));
+  }
+
+  // ---- edits ----
+
+  edit(board, cx) {
+    // The view stays put under an edit, even one that was following the whole board.
+    this.view = this.now();
+    const done = this.open.edit(board);
+    cx.notify();
+    return done;
+  }
+
+  // After an undo, or a change from elsewhere: nothing stays picked that is gone, and a name field
+  // shows the name as it is now.
+  settle() {
+    if (this.sel && !this.node(this.sel) && !this.link(this.sel)) { this.sel = null; this.name = null; }
+    const node = this.name && this.node(this.name.id), label = node && tidy(node.label, LIMITS.label);
+    if (label && label !== this.name.was) { this.name.was = label; this.name.input.set_value(label); }
+  }
+
+  undo(cx, redo = false) {
+    this.commitName();
+    this.view = this.now();
+    if (redo ? this.open?.redo() : this.open?.undo()) { this.settle(); cx.notify(); }
+  }
+
+  choices() { return partsFor(this.menu?.family, this.find.value(), this.extra); }
+
+  // Opens the part picker. `place`: { at?: cell, from?: the part to wire it from }.
+  offer(family, place, cx) {
+    this.commitName();
+    this.menu = { family, ...place };
+    this.find.set_value("");
+    this.find.focus();
+    cx.notify();
+  }
+
+  add(part, cx) {
+    const { from = null, at = null } = this.menu ?? {};
+    const next = from && this.node(from);
+    // Beside the part it follows, else where it was asked for, else in the middle of what shows.
+    const view = this.now(), size = this.stage();
+    const middle = cellAt((size.width / 2 - view.x) / view.s, (size.height / 2 - 36 - view.y) / view.s);
+    const spot = at ?? (next ? { x: next.x + (next.w ?? 1), y: next.y } : freeCell(this.board, middle.x, middle.y));
+    const made = addPart(this.board, part, spot, from);
+    this.menu = null;
+    if (!made) { this.trouble = `A board holds ${LIMITS.nodes} parts at most.`; cx.notify(); return; }
+    this.edit(made.board, cx);
+    this.pick(made.id);
+    this.view = reveal(this.view, this.node(made.id), size.width, size.height);
+    this.keys.focus();
+    cx.notify();
+  }
+
+  removePicked(cx) {
+    if (!this.sel) return;
+    const id = this.sel;
+    this.name = null; this.sel = null; this.hovered = null;
+    this.edit(remove(this.board, id), cx);
+    this.keys.focus();
+  }
+
+  // ---- the hand ----
+
+  zoomed() { return settings().zoom || 1; }
+  stage() { return this.size ?? { width: 800, height: 560 }; }
+  now() { const { width, height } = this.stage(); return this.view ?? (this.board ? fit(this.board, width, height) : { x: 0, y: 0, s: 1 }); }
+
+  // A mouse event as a point on the stage, and on the board.
+  point(e) {
+    const z = this.zoomed(), view = this.now(), x = (e.local_position?.x ?? 0) / z, y = (e.local_position?.y ?? 0) / z;
+    return { x, y, bx: (x - view.x) / view.s, by: (y - view.y) / view.s };
+  }
+
+  handles() { return new Set([this.sel, this.hovered].filter((id) => id && this.node(id))); }
+
+  down(e, cx) {
+    this.keys.focus();
+    this.commitName();
+    if (!this.board) return;
+    this.menu = null;
+    const at = this.point(e), view = this.now(), found = hit(this.board, at.bx, at.by, { showPort: this.handles(), scale: view.s });
+    this.view = view;
+    if (!found && e.click_count === 2) { this.gesture = null; this.pick(null); this.offer("flow", { at: cellAt(at.bx, at.by) }, cx); return; }
+    this.gesture = { type: found?.type ?? "pan", id: found?.id ?? null, at, view, moved: false, dx: 0, dy: 0, to: at,
+      ids: found && ["part", "box"].includes(found.type) ? new Set([found.id, ...within(this.board, found.id)]) : null };
+    cx.notify();
+  }
+
+  drag(e, cx) {
+    const g = this.gesture;
+    if (!g) return;
+    // Let go outside the window: nothing happened.
+    if (e.pressed_button !== "left") { this.gesture = null; cx.notify(); return; }
+    const to = this.point(e);
+    if (!g.moved && Math.hypot(to.x - g.at.x, to.y - g.at.y) < SLOP) return;
+    g.moved = true; g.to = to;
+    g.dx = (to.x - g.at.x) / g.view.s; g.dy = (to.y - g.at.y) / g.view.s;
+    if (g.type === "pan" || g.type === "wire") this.view = { ...g.view, x: g.view.x + to.x - g.at.x, y: g.view.y + to.y - g.at.y };
+    cx.notify();
+  }
+
+  up(cx) {
+    const g = this.gesture;
+    if (!g) return;
+    this.gesture = null;
+    if (!g.moved) { this.pick(g.id); cx.notify(); return; }
+    if (g.type === "part" || g.type === "box") {
+      this.edit(move(this.board, g.id, Math.round(g.dx / CELL.w), Math.round(g.dy / CELL.h)), cx);
+      this.pick(g.id);
+    } else if (g.type === "grip") {
+      const n = this.node(g.id);
+      if (n) this.edit(resize(this.board, g.id, (n.w ?? 1) + g.dx / CELL.w, (n.h ?? 1) + g.dy / CELL.h), cx);
+    } else if (g.type === "port") {
+      const to = dropAt(this.board, g.to.bx, g.to.by);
+      // Onto nothing: a new part there, with this wire to it.
+      if (!to) { this.pick(g.id); this.offer("flow", { from: g.id, at: cellAt(g.to.bx, g.to.by) }, cx); return; }
+      const made = addLink(this.board, g.id, to);
+      if (made) { this.edit(made.board, cx); this.pick(made.id); }
+    }
+    cx.notify();
+  }
+
+  over(e, cx) {
+    if (this.gesture || !this.board) return;
+    const at = this.point(e), found = hit(this.board, at.bx, at.by, { showPort: this.handles(), scale: this.now().s, drawn: [] });
+    const id = found?.id ?? null;
+    if (id !== this.hovered) { this.hovered = id; cx.notify(); }
+  }
+
+  scroll(e, cx) {
+    if (!this.board) return;
+    const z = this.zoomed(), at = this.point(e), view = this.now();
+    this.view = e.modifiers?.platform || e.modifiers?.control
+      ? zoomAt(view, Math.exp((e.delta.y / z) * 0.004), at.x, at.y)
+      : { ...view, x: view.x + e.delta.x / z, y: view.y + e.delta.y / z };
+    cx.notify();
+  }
+
+  pinch(e, cx) {
+    if (!this.board) return;
+    const at = this.point(e);
+    this.view = zoomAt(this.now(), Math.max(0.2, 1 + e.delta), at.x, at.y);
+    cx.notify();
+  }
+
+  key(e, cx) {
+    if (!this.board) return;
+    const step = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[e.keystroke], picked = this.node(this.sel), { width, height } = this.stage();
+    const show = (id) => { this.view = reveal(this.now(), this.node(id), width, height); };
+    if (e.keystroke === "cmd-z" || e.keystroke === "ctrl-z") this.undo(cx);
+    else if (e.keystroke === "cmd-shift-z" || e.keystroke === "ctrl-shift-z") this.undo(cx, true);
+    else if (e.keystroke === "escape") { if (this.gesture) this.gesture = null; else if (this.menu) this.menu = null; else this.pick(null); }
+    else if (e.keystroke === "backspace" || e.keystroke === "delete") this.removePicked(cx);
+    else if (e.keystroke === "enter" && picked && this.name) this.name.input.focus();
+    else if (step && picked) { this.edit(move(this.board, picked.id, ...step), cx); show(picked.id); }
+    else if (step) { const view = this.now(); this.view = { ...view, x: view.x - step[0] * 60, y: view.y - step[1] * 60 }; }
+    else if (e.keystroke === "tab" || e.keystroke === "shift-tab") {
+      const order = this.board.nodes.filter((n) => placeOf(n)).sort((a, b) => a.y - b.y || a.x - b.x);
+      if (!order.length) return;
+      const back = e.keystroke === "shift-tab", i = order.findIndex((n) => n.id === this.sel);
+      const to = order.at(i < 0 ? (back ? -1 : 0) : (i + (back ? -1 : 1)) % order.length);
+      this.pick(to.id);
+      show(to.id);
+    } else return;
+    cx.stop_propagation();
+    cx.notify();
+  }
+
+  // ---- drawing ----
+
+  openBoards(cx) {
+    this.commitName();
+    this.pick(null);
+    this.menu = "boards";
+    if (this.board) { this.nameField("board", tidy(this.board.board.title, LIMITS.title) || this.open.file, LIMITS.title); this.name.input.focus(); }
+    cx.notify();
+  }
+
+  toggleBoards(cx) {
+    if (this.menu === "boards") { this.commitName(); this.name = null; this.menu = null; cx.notify(); return; }
+    this.openBoards(cx);
+    cx.spawn((cx) => this.relist(cx));
+  }
+
+  field(t, input, id) {
+    return div().id(id).on_key_down((e, cx) => {
+      if (e.keystroke !== "escape") return;
+      cx.stop_propagation();
+      if (this.name?.input === input) input.set_value(this.name.was);
+      this.menu = null;
+      this.keys.focus();
+      cx.notify();
+    }).child(Input.new(input).w_full().h(32).px(8).rounded(RADIUS.control).border(1).border_color(t.input ?? t.border).focus((s) => s.border_color(t.ring ?? t.accent)).bg(t.background).text_size(TEXT.body).text_color(t.foreground));
+  }
+
+  // The one thing to say over the board, the most pressing first.
+  note() {
+    const open = this.open;
+    if (open?.clash != null) return { text: "This board changed on disk while you edited it.", error: true, actions: [{ id: "mine", label: "Keep mine", onClick: () => open.keepMine() }, { id: "theirs", label: "Use the new one", onClick: () => { open.useTheirs(); this.settle(); } }] };
+    if (open?.failed) return { text: `Not saved: ${open.failed}`, error: true, actions: [{ id: "again", label: "Try again", onClick: () => open.save() }] };
+    if (open?.board && open.problem) return { text: `Showing the last good copy: ${open.problem}.`, error: true, actions: [] };
+    if (this.trouble) return { text: this.trouble, error: true, actions: [{ id: "ok", label: "OK", onClick: (cx) => { this.trouble = null; cx.notify(); } }] };
+    const lost = this.board ? unplaced(this.board) : 0;
+    return lost ? { text: `${lost} ${lost === 1 ? "part has" : "parts have"} no place on the board and can't be shown.`, error: false, actions: [] } : null;
+  }
+
+  card(t, width) {
+    const node = this.node(this.sel), link = node ? null : this.link(this.sel);
+    const act = { remove: (cx) => this.removePicked(cx), state: (state, cx) => { this.commitName(); this.edit(setNode(this.board, node.id, { state }), cx); }, verb: (verb, cx) => this.edit(setLink(this.board, link.id, { verb }), cx),
+      flip: (cx) => { if (!this.board.links.some((l) => l.from === link.to && l.to === link.from)) this.edit(setLink(this.board, link.id, { from: link.to, to: link.from }), cx); },
+      next: (cx) => this.offer("flow", { from: node.id }, cx),
+      box: (cx) => { this.commitName(); this.edit(isBox(node) ? resize(this.board, node.id, 1, 1) : resize(this.board, node.id, 3, 2), cx); } };
+    if (node && this.name?.id === node.id) return partCard(t, { board: this.board, node, isBox: isBox(node), width, extra: this.extra, input: this.field(t, this.name.input, "studio-name"), act });
+    return link ? wireCard(t, { link, width, act }) : null;
+  }
+
+  empty(t) {
+    if (this.reading) return quiet(div, t, { id: "studio-reading", title: "Reading your boards…" });
+    const make = { label: "New board", onClick: (cx) => this.create(cx) };
+    if (this.open?.problem) return quiet(div, t, { id: "studio-problem", error: true, title: "This board can't open", hint: `${this.open.file}.json: ${this.open.problem}.`, action: make });
+    return quiet(div, t, { id: "studio-first", title: "Draw how the work goes", hint: "A board is parts and the wires between them. Each one is a file that Claude can read too.", action: make });
+  }
+
+  render(_cx) {
+    const t = theme(), z = this.zoomed(), board = this.board, { width, height } = this.stage();
+    const place = focused()?.space, hue = spaceHue(t, place, shared("space.colors")) ?? look(t)?.hues[0] ?? t.accent;
+    const g = this.gesture, view = this.now();
+    const root = v_flex().id("astrolabe-studio").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body);
+    const title = board ? tidy(board.board.title, LIMITS.title) || this.open.file : this.open?.file ?? "Studio";
+    root.child(head(t, { title, open: this.menu === "boards", undo: (this.open?.past.length ?? 0) > 0, fit: board ? this.view !== null : null,
+      onBoards: (cx) => this.toggleBoards(cx), onUndo: (cx) => this.undo(cx), onFit: (cx) => { this.view = null; cx.notify(); } }));
+    const stage = div().id("studio-stage").relative().flex_1().min_h(0).w_full().overflow_hidden()
+      .on_size_change((size, cx) => { this.size = { width: size.width / z, height: size.height / z }; cx.notify(); });
+    if (!board) {
+      return root.child(stage.flex().flex_col().child(this.empty(t))
+        .when(this.menu === "boards", (el) => el.child(this.list(t, height))));
+    }
+    const shift = g?.moved && g.ids ? { ids: g.ids, dx: g.dx, dy: g.dy } : null;
+    const port = g?.moved && g.type === "port" ? placeOf(this.node(g.id)) : null;
+    // A box being sized draws at the size it will take.
+    const shown = g?.moved && g.type === "grip" && this.node(g.id) ? resize(board, g.id, (this.node(g.id).w ?? 1) + g.dx / CELL.w, (this.node(g.id).h ?? 1) + g.dy / CELL.h) : board;
+    const surface = div().id("studio-board").absolute().top(0).left(0).size_full().track_focus(this.keys)
+      .on_key_down((e, cx) => this.key(e, cx)).on_mouse_down("left", (e, cx) => this.down(e, cx)).on_mouse_move((e, cx) => this.over(e, cx))
+      .on_window_mouse_move((e, cx) => this.drag(e, cx)).on_window_mouse_up("left", (_e, cx) => this.up(cx))
+      .on_scroll_wheel((e, cx) => this.scroll(e, cx)).on_pinch((e, cx) => this.pinch(e, cx))
+      .children(boardLook(t, { board: shown, view, drawn: wires(shown, shift), shift, width, height, sel: this.sel, hovered: this.hovered, extra: this.extra, hue,
+        handles: g?.moved ? new Set() : this.handles(),
+        pull: port && { from: [(port.box ? port.x + port.w : port.x + PART.ring) * view.s + view.x, (port.box ? port.y + port.h / 2 : port.y) * view.s + view.y], to: [g.to.x, g.to.y] } }));
+    const picking = this.menu && this.menu !== "boards", note = this.note(), card = this.menu || g?.moved ? null : this.card(t, width);
+    return root.child(stage.child(surface)
+      .when(board.nodes.length === 0 && !this.menu, (el) => el.child(div().absolute().top(0).left(0).size_full().flex().flex_col().items_center().justify_center().pb(48).text_color(t.dim).child("Pick a part below, or double-click where it should go.")))
+      .children(card ? [card] : [])
+      .children(picking ? [picker(t, { width, height, input: this.field(t, this.find, "studio-find"), parts: this.choices(), onPart: (p, cx) => this.add(p, cx) })] : [])
+      .child(tray(t, { width, open: picking ? this.menu.family : null, families: new Set(["construct", "work", "needs", "flow", ...this.extra.map((p) => p.family)]),
+        onFamily: (id, cx) => { if (picking && this.menu.family === id) { this.menu = null; cx.notify(); } else this.offer(id, picking ? { from: this.menu.from, at: this.menu.at } : { from: this.node(this.sel) ? this.sel : null }, cx); } }))
+      .children(note ? [noteBar(t, note)] : [])
+      .when(this.menu === "boards", (el) => el.child(this.list(t, height))));
+  }
+
+  list(t, height) {
+    return boardList(t, { boards: this.boards, file: this.board ? this.open.file : null, archived: this.board?.board.archived === true, height,
+      input: this.board && this.name?.id === "board" ? this.field(t, this.name.input, "studio-board-name") : div(),
+      act: { open: (file, cx) => cx.spawn((cx) => this.show(file, cx)), create: (cx) => this.create(cx),
+        archive: (cx) => { this.commitName(); this.edit(setBoard(this.board, { archived: !this.board.board.archived }), cx); cx.spawn(async (cx) => { await this.open.saving; await this.relist(cx); }); } } });
+  }
+}
