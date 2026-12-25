@@ -61,7 +61,9 @@ build() {
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-  codesign --force --sign - "$app" 2>/dev/null
+  # codesign says why it refused; `set -e` alone would end the script without a word.
+  local said
+  said=$(codesign --force --sign - "$app" 2>&1) || { echo "run: couldn't sign the app: $said" >&2; exit 1; }
 }
 
 replay=
@@ -83,5 +85,10 @@ if [[ -n $replay ]]; then
   trap 'kill "$relay" 2>/dev/null || true; rm -rf "${dir:?}"' EXIT
   export ASTROLABE_STATE_DIR=$dir
   for _ in $(seq 50); do [[ -S $dir/session.sock ]] && break; sleep 0.1; done
+  [[ -S $dir/session.sock ]] || echo "run: the stand-in relay didn't start, so the chat will be empty" >&2
 fi
-"$app/Contents/MacOS/AstrolabeSpike"
+echo "Opening the window. This tab waits until you close it (hc: $hc)."
+status=0
+"$app/Contents/MacOS/AstrolabeSpike" || status=$?
+[[ $status -eq 0 ]] || echo "run: the window ended with status $status" >&2
+exit "$status"

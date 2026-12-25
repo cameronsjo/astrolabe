@@ -26,6 +26,8 @@ final class ShellWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let session = env["SPIKE_SESSION"] ?? "swift-spike"
         let core: HcClient
         do { core = try HcClient(executable: env["SPIKE_HC"] ?? "\(NSHomeDirectory())/.local/bin/hc", session: session) } catch {
+            FileHandle.standardError.write(Data("Can't reach herdr-core: \(error)\n".utf8))
+            NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
             alert.messageText = "Can't reach herdr-core"
             alert.informativeText = "\(error)\n\nSPIKE_HC names the hc program to run."
@@ -83,7 +85,10 @@ final class ShellWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if env["SPIKE_BENCH"] == nil, env["SPIKE_PLAIN"] == nil { window.setFrameAutosaveName("spike") }
         window.delegate = self
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        // `run` starts the program from a terminal, not through the Dock, and macOS may then keep
+        // its window behind the terminal's.
+        window.orderFrontRegardless()
+        NSApp.activate(ignoringOtherApps: true)
 
         model.$terminal.compactMap { $0 }.removeDuplicates().sink { [weak self] address in
             guard let self else { return }
