@@ -237,6 +237,18 @@ test.skipIf(skip)("the same version with another sha256 is an error", () => {
   expect(run().code).toBe(1);
 });
 
+// The repo was renamed: a build from before names the old one, for good.
+test.skipIf(skip)("a build made under the repo's old name moves the feed, its attestation pinned to that name", () => {
+  master(SHA);
+  ready();
+  const url = `https://github.com/o/was/releases/download/browser-${SHA}/herdr-browser-webkit.tar.gz`;
+  rel(`browser-${SHA}`, "app-latest.json", manifest("0.1.21-fork-000412", SHA, { url }));
+  expect(run({ REPO_WAS: "o/was" }).code).toBe(0);
+  expect(calls()).toContain("--repo o/was --cert-identity https://github.com/o/was/.github/workflows/fork-mac-build.yml@refs/heads/master");
+  // Any other repo's address is still refused.
+  expect(run({ REPO_WAS: "o/other" }).code).toBe(1);
+});
+
 test.skipIf(skip)("a bad manifest, tarball or attestation fails and moves nothing", () => {
   master(SHA);
   const cases: [string, () => void, Record<string, string>?][] = [
@@ -309,8 +321,8 @@ test("fork-app-latest.yml still moves the feed only on a successful push run, an
   expect(yml).toContain("workflows: [ci, fork-browser, fork-mac-build, fork-astrolabe]");
   expect(yml).toContain("      attestations: read\n");
   const script = readFileSync(join(ROOT, "scripts/fork/app-latest"), "utf8");
-  expect(script).toContain('gh attestation verify "$dir/herdr-browser-webkit.tar.gz" --repo "$REPO"');
-  expect(script).toContain('--cert-identity "https://github.com/$REPO/.github/workflows/fork-mac-build.yml@refs/heads/master"');
+  expect(script).toContain('gh attestation verify "$dir/herdr-browser-webkit.tar.gz" --repo "$built_as"');
+  expect(script).toContain('--cert-identity "https://github.com/$built_as/.github/workflows/fork-mac-build.yml@refs/heads/master"');
   expect(script).toContain('--source-ref refs/heads/master --source-digest "$sha" --signer-digest "$sha"');
 });
 

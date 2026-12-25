@@ -8,7 +8,7 @@
 |---|---|
 | `astrolabe`, `herdr-app` | The same command: it drives the running app. `herdr-app` is upstream's name, kept because scripts call it. On a Mac without `astrolabe` yet, use `herdr-app`. |
 | "the Astrolabe browser", "herdr browser" | The app's own browser pane, driven with `agent-browser`. |
-| `cameronsjo/herdr-app` | This repo's name before 2026-12-25. GitHub redirects it. |
+| `cameronsjo/herdr-app` | This repo's name before 2026-12-25. GitHub redirects it. **MUST NOT** create a repo or fork with that name: it would end the redirect that installed apps not yet updated read their updates through. |
 | `astrolabe-relay`, `astrolabe-ctl`, `astrolabe-hook` | The background service behind Chat and approvals, its command, and its agent hook (`astrolabe/`). |
 | `hc`, `herdr-core` | A separate program, upstream's: it runs the terminals. Not renamed. |
 | Herdr, `herdrdev/herdr-app` | The upstream app this is a fork of. |

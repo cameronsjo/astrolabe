@@ -1488,6 +1488,19 @@ fn a_repeated_unchanged_line_is_written_once() {
     fs::remove_dir_all(h).unwrap();
 }
 
+/// A build that names its executable after the app is found, and wins over a leftover.
+#[test]
+fn the_app_executable_is_found_under_either_name() {
+    let app = home().join("Astrolabe.app");
+    let dir = app.join("Contents/MacOS");
+    fs::create_dir_all(&dir).unwrap();
+    assert_eq!(app_exe(&app), dir.join("Herdr"));
+    fs::write(dir.join("Astrolabe"), "").unwrap();
+    assert_eq!(app_exe(&app), dir.join("Astrolabe"));
+    fs::write(dir.join("Herdr"), "").unwrap();
+    assert_eq!(app_exe(&app), dir.join("Astrolabe"));
+}
+
 #[test]
 fn the_record_names_the_app_version_herdr_prints() {
     let _io = io_serial();
