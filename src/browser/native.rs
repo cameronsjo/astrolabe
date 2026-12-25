@@ -20,6 +20,8 @@ pub enum Event {
     /// CEF says the page got focus: a click into it, or CEF on its own.
     Focused(String),
     CloseAsked(String),
+    /// FORK(browser-tabs): a load failed with nothing on the page before it.
+    Failed { browser: String, url: String, why: &'static str },
     /// A mouse press on Herdr (outside every page) while a page had the keyboard.
     ClickedHerdr,
     /// A user-visible notification (e.g., download complete or failed).
@@ -319,6 +321,17 @@ impl Browsers {
                 Update { browser, ..Update::default() }
             }
             Event::CloseAsked(browser) => Update { browser, close: true, ..Update::default() },
+            // Where an agent may drive, the page keeps its view, so a toast says it.
+            Event::Failed { browser, why, .. } if self.registry.get(&browser).is_some_and(|e| e.agent_access) => {
+                Update { browser, notice: Some(("Page failed to load".into(), why.into(), true)), ..Update::default() }
+            }
+            Event::Failed { browser, url, why } => {
+                self.registry.failed(&browser, &url, why);
+                let zoom = self.registry.get(&browser).map_or(100.0, |e| e.page.zoom);
+                self.record_session_entry(&browser, &url, zoom);
+                self.flush_session_if_due(false);
+                Update { url: Some(url), browser, ..Update::default() }
+            }
             Event::ClickedHerdr => Update { clicked_herdr: true, ..Update::default() },
             Event::Notice { browser, title, body, error } => Update { browser, notice: Some((title, body, error)), ..Update::default() },
             Event::OpenTab { url } => Update { open_tab: Some(url), ..Update::default() },
@@ -488,10 +501,18 @@ impl Browsers {
                 let url = args.get("url").and_then(Value::as_str).unwrap_or_default();
                 let url = normalize_open_url(url, self.agent_profile(browser))?;
                 engine::navigate(browser, &url)?;
+                self.registry.retried(browser);
                 Ok(json!({ "browser": browser, "url": url }))
             }
             "browser.back" => engine::history(browser, -1).map(|()| json!({ "browser": browser })),
             "browser.forward" => engine::history(browser, 1).map(|()| json!({ "browser": browser })),
+            // A page that never came up has nothing to reload: load its address again.
+            "browser.reload" if self.registry.get(browser).is_some_and(|e| e.failed.is_some()) => {
+                let url = self.registry.get(browser).map(|e| e.page.url.clone()).unwrap_or_default();
+                engine::navigate(browser, &url)?;
+                self.registry.retried(browser);
+                Ok(json!({ "browser": browser }))
+            }
             "browser.reload" => engine::reload(browser).map(|()| json!({ "browser": browser })),
             // Herdr's own record of the page's url (the engine's), never one a caller passes.
             "browser.open_external" => {
@@ -557,6 +578,11 @@ impl Browsers {
     /// `page_url_has_two_callers` pins the callers.
     pub fn page_url(&self, browser: &str) -> Option<String> {
         self.registry.get(browser).map(|e| e.page.url.clone())
+    }
+
+    /// FORK(browser-tabs): `Entry::bare`.
+    pub fn is_bare(&self, browser: &str) -> bool {
+        self.registry.get(browser).is_some_and(|e| e.bare())
     }
 
     /// FORK(browser-tabs): the saved title of a page that hasn't opened this

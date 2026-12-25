@@ -351,6 +351,8 @@ export interface BrowserPage {
   /** Scheme and host only, as in browsers(). */
   url: string;
   loading: boolean;
+  /** Why it didn't load, in words to show; null when it did. */
+  failed: string | null;
   /** Not opened since the app started: it opens when it is shown. */
   asleep: boolean;
   shown: boolean;
@@ -377,6 +379,10 @@ export interface BrowserInfo {
   pane: string | null;
   /** FORK(browser-tabs): the page its pane has on screen, not one behind it. */
   shown: boolean;
+  /** FORK(browser-tabs): why the page didn't load, in words to show; null when it did. browser.reload tries again. */
+  failed: string | null;
+  /** FORK(browser-tabs): there is no page to show (it didn't load, or is an empty new one): Herdr hides its view. */
+  bare: boolean;
   /** Whether agents may drive it. Off until the person turns it on in the pane's header. */
   agent_access: boolean;
   /** Its pane is the focused one. */
@@ -652,6 +658,8 @@ export function notify(n: {
   timeout?: number;
   icon?: string;
   action?: { name: string; args?: Record<string, unknown> };
+  /** FORK(browser-tabs): what a click does, in a word ("Undo"): Astrolabe's toast shows it as a button in place of the body. */
+  verb?: string;
 }): string;
 
 /** A Ctrl/Cmd-click on a terminal link, passed to the mod's link.js. */

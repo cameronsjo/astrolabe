@@ -129,6 +129,21 @@ impl Pages {
         Some((page, at))
     }
 
+    /// Takes a page out of `content` for a block of its own, and saves what is
+    /// left. None when it is the block's only page. A handle goes with its page,
+    /// so two blocks never share one.
+    pub fn take(content: &mut Content, browser: &str) -> Option<PageRef> {
+        let mut pages = Pages::read(content)?;
+        let (page, _) = pages.close(browser)?;
+        pages.write(content);
+        if let Content::Mod { props: Value::Object(props), .. } = content
+            && props.get("handle").and_then(Value::as_str) == Some(browser)
+        {
+            props.remove("handle");
+        }
+        Some(page)
+    }
+
     /// Moves a page to a place in the strip (0 = first). The page on screen stays.
     pub fn move_to(&mut self, browser: &str, to: usize) -> bool {
         let Some(at) = self.position(browser) else { return false };
@@ -350,6 +365,18 @@ mod tests {
         change(&|p| assert!(p.close("b1").is_some()));
         change(&|p| assert!(p.close("b2").is_some()));
         assert_eq!(block::block(&c).unwrap().browser, "b3");
+    }
+
+    #[test]
+    fn a_page_taken_out_takes_its_handle() {
+        let mut c = block_of(&["b1", "b2", "b3"], 1);
+        assert_eq!(handle(&c), Some("b1"));
+        assert_eq!(Pages::take(&mut c, "b1").map(|p| p.browser), Some("b1".into()));
+        assert_eq!((handle(&c), ids(&Pages::read(&c).unwrap()).0), (Some("b2"), vec!["b2", "b3"]));
+        assert!(Pages::take(&mut c, "b9").is_none());
+        Pages::take(&mut c, "b2");
+        assert!(Pages::take(&mut c, "b3").is_none(), "the last page stays");
+        assert_eq!(handle(&c), Some("b3"));
     }
 
     #[test]

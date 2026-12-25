@@ -91,14 +91,17 @@ export default class Toast extends View {
           .overflow_hidden()
           .child(h_flex().gap(8).items_center().min_w(0)
             .child(text(login ? `${login[1]} needs a login: run` : p.title ?? "").min_w(0).font_semibold().text_size(TEXT.body).text_color(t.foreground)))
-          .when(!login && Boolean(p.body), (el) => el.child(text(p.body).text_size(TEXT.meta).text_color(t.muted)))
+          .when(!login && Boolean(p.body) && !p.verb, (el) => el.child(text(p.body).text_size(TEXT.meta).text_color(t.muted)))
           .when(Boolean(login), (el) => el.child(h_flex().gap(8).items_center()
             .child(div().flex_1().min_w(0).truncate().tooltip(command).text_size(TEXT.meta).text_color(t.muted).child(command))
             .child(div().id("toast-login-copy").flex_none().px(8).py(4).rounded(RADIUS.control).bg(t.raised)
               .text_size(TEXT.meta).text_color(t.foreground).cursor_pointer().hover(lift(t)).active(sink)
               .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(command); this.copied = true; cx.notify(); })
               .child(this.copied ? "Copied" : "Copy")))),
-      );
+      )
+      // The whole toast runs its action; the verb says which.
+      .when(Boolean(p.verb), (el) => el.child(div().id("toast-verb").flex_none().h(24).px(8).flex().items_center().rounded(RADIUS.control)
+        .bg(t.selected).text_size(TEXT.meta).font_medium().text_color(t.foreground).child(p.verb)));
   }
 
   // An agent's toast: the quiet one-line card, centered in its frameless slot.

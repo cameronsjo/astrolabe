@@ -1059,6 +1059,31 @@ test("browser-prototype's placeholder never shows a saved address's query or sig
   expect(placeholder({ loading: false, url: "https://example.test/", title: "" }, "x")).toEqual({ title: null, note: "https://example.test/" });
 });
 
+test("browser-prototype: a page tab's name, hover text and menu", async () => {
+  const src = inlineTokens(await readFile(new URL("../defaults/mods/browser-prototype/strip.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
+  const { label, tip, menuRows, Strip } = new Function("ScrollHandle", `${src}; return { label, tip, menuRows, Strip };`)({ new: () => ({ scroll_to_item: (i: number) => scrolled.push(i) }) });
+  const scrolled: number[] = [];
+  const page = (browser: string, over = {}) => ({ browser, title: `Title ${browser}`, url: "https://a.test", loading: false, asleep: false, failed: null, shown: false, ...over });
+  expect(label(page("b1"))).toBe("Title b1");
+  expect(label(page("b1", { title: "https://a.test" }))).toBe("a.test");
+  expect(label(page("b1", { title: "about:blank", url: "about:blank" }))).toBe("New page");
+  expect(tip(page("b1", { asleep: true }))).toBe("Title b1\nhttps://a.test\nLoads when you open it");
+  expect(tip(page("b1", { title: "https://a.test", failed: "This computer is offline." }))).toBe("https://a.test\nThis computer is offline.");
+  const pages = [page("b1"), page("b2", { shown: true }), page("b3", { asleep: true })];
+  const commands = (rows: any[], id: string) => rows.find((r) => r[0] === id)[2];
+  expect(commands(menuRows(pages[1], pages), "others")).toEqual([["browser.page_show", { browser: "b2" }], ["browser.page_close", { browser: "b1" }], ["browser.page_close", { browser: "b3" }]]);
+  expect(commands(menuRows(pages[1], pages), "tab")).toEqual([["browser.page_to_tab", { browser: "b2" }]]);
+  // A page asleep has nothing to reload: it opens.
+  expect(menuRows(pages[2], pages)[0]).toEqual(["open", "Open", [["browser.page_show", { browser: "b3" }]]]);
+  // The shown tab is scrolled to once, and again only when it, its place or the count changes.
+  const strip = new Strip();
+  strip.reveal(pages); strip.reveal(pages);
+  expect(scrolled).toEqual([1]);
+  strip.reveal(pages.slice(1));
+  expect(scrolled).toEqual([1, 0]);
+});
+
 // `intl`: undefined stands in for QuickJS, which has no Intl.Segmenter.
 // An explicit `undefined` reaches the module as its Intl (no default parameter,
 // which would swap it for the real one), so a run without Intl tests the fallback.
@@ -2375,6 +2400,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     "browser.navigate", "browser.back", "browser.forward", "browser.reload",
     "browser.zoom", "browser.viewport", "browser.open_external", "browser.devtools",
     "browser.markdown", // CAM-2836: the page as markdown on the clipboard
+    "browser.page_new", // FORK(browser-tabs): the bar's + button
   ];
   // FORK(astrolabe-trouble): only trouble.js may scroll (Read the log) and send a key (Stop it).
   const TROUBLE_COMMANDS = ["terminal.scroll", "terminal.send_key"];

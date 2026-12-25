@@ -324,12 +324,31 @@ export default class BrowserBar {
       .when(Boolean(label), (el) => el.child(div().text_size(11).child(label)));
   }
 
+  // FORK(browser-tabs): another page of the pane came on screen. What was typed for the last one
+  // goes. A blank one takes the keyboard to the address, as a new page is for typing one.
+  turned(cx) {
+    this.opening = false;
+    this.held = this.shown = null;
+    if (this.url || !this.focused) {
+      this.editing = false;
+    } else if (this.editing) {
+      cx.timer.after(0, () => this.input.set_value("")); // it has the keyboard already
+    } else {
+      this.opening = true;
+      cx.timer.after(30, () => { if (this.opening) this.input.focus(); });
+    }
+  }
+
   render(t, p, cx, hovered) {
     const b = browsers().find((x) => x.browser === p.browser);
+    const turned = this.browser && this.browser !== p.browser;
     this.browser = p.browser;
     this.pane = p.pane;
     this.focused = Boolean(p.focused);
     this.url = b?.url ?? p.url ?? "";
+    // A person's empty page has no address to show: the field asks for one.
+    if (this.url === "about:blank" && b?.profile !== "agent") this.url = "";
+    if (turned) this.turned(cx);
     this.follow(this.url, cx);
     const pane = p.pane;
     const zoom = b?.zoom ?? 100;
@@ -389,6 +408,8 @@ export default class BrowserBar {
       .when(Boolean(b) && (hovered || Boolean(viewport)), (el) => el.child(this.viewport(t, pane, viewport)))
       // Pages Herdr's browser can't sign into (passkeys) open in the default browser.
       .when(Boolean(b) && hovered && !this.narrow, (el) => el.child(this.button(t, `pb-ext-${pane}`, "external", "browser.open_external", /^https?:\/\//i.test(b.url))))
+      // FORK(browser-tabs): another page in this pane. A test browser holds one.
+      .when(b?.profile !== "agent", (el) => el.child(this.button(t, `pb-new-${pane}`, "zoom-in", "browser.page_new", true).tooltip("New page")))
       // The page as markdown (CAM-2836): the menu picks the part and where it goes.
       .child(this.markdownButton(t, pane, Boolean(b)))
       .child(this.button(t, `pb-dev-${pane}`, "devtools", "browser.devtools", Boolean(b)));

@@ -316,11 +316,12 @@ Close one of a browser pane's pages. No browser (not from the control socket): t
 
 ## `browser.page_reopen`
 
-Bring back the page last closed in a browser pane (default: the focused one).
+Bring back the page last closed in a browser pane (default: the focused one), or the one whose id was closed.
 
 | Argument | Required |
 |---|---|
 | `pane` | no |
+| `closed` | no |
 
 ## `browser.page_move`
 
@@ -330,6 +331,15 @@ Move a page to another place among its pane's pages (0 is the first).
 |---|---|
 | `browser` | yes |
 | `index` | yes |
+
+## `browser.page_to_tab`
+
+Move one of a browser pane's pages to a tab of its own. The page keeps running.
+
+| Argument | Required |
+|---|---|
+| `browser` | yes |
+| `focus` | no |
 
 ## `browser.page_next`
 
