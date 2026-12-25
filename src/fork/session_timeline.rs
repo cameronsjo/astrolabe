@@ -41,6 +41,10 @@ pub const ASK_CHARS: usize = 240;
 pub const FULL_ASK_CHARS: usize = 4000;
 /// Most of an assistant reply summary kept per turn.
 pub const REPLY_SUMMARY_CHARS: usize = 240;
+/// How many of the latest turns keep their reply for the recap digest, and how much of each. The
+/// end is kept: it usually says where a session stands and what waits on the person.
+pub const LAST_REPLIES: usize = 5;
+pub const LAST_REPLY_CHARS: usize = 4000;
 /// Most characters of a commit subject kept.
 const SUBJECT_CHARS: usize = 120;
 /// Most deduped file basenames kept per ask.
@@ -60,7 +64,7 @@ const REGISTRY_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const PEEK_BYTES: u64 = 64 * 1024;
 /// Most directory entries inspected during bounded `auto:` discovery.
 const MAX_SCAN_ENTRIES: usize = 512;
-/// Maximum UTF-8 byte length of a sanitized non-Claude recap digest.
+/// Maximum UTF-8 byte length of a sanitized recap digest.
 pub const DIGEST_BYTES: usize = 48 * 1024;
 /// Maximum length of a safe relay session id or sanitized session key.
 const MAX_KEY_CHARS: usize = 72;
@@ -262,6 +266,9 @@ impl Ask {
 pub struct Timeline {
     pub facts: Facts,
     pub entries: Vec<Entry>,
+    /// The latest [`LAST_REPLIES`] replies, oldest first: each ask's index in `entries` and the
+    /// last [`LAST_REPLY_CHARS`] of all the text written under it. Only the recap digest reads them.
+    pub last_replies: Vec<(usize, String)>,
 }
 
 /// A tool call waiting for its result.
@@ -322,6 +329,7 @@ impl Reader {
         let timeline = Timeline {
             facts: Facts { harness, ..Facts::default() },
             entries: Vec::new(),
+            last_replies: Vec::new(),
         };
         Self {
             source,
@@ -502,6 +510,37 @@ impl Reader {
             ask.reply_summary = Some(summary);
             self.dirty = true;
         }
+    }
+
+    /// One whole message of the agent's: the turn's summary line, and more of its reply. The reply
+    /// adds up, so a short note after a long report doesn't take the report's place.
+    fn add_message(&mut self, ask_idx: Option<usize>, text: &str) {
+        self.set_reply_summary(ask_idx, text);
+        self.add_reply(ask_idx, "\n\n", &clean_multiline(text, usize::MAX));
+    }
+
+    fn add_reply(&mut self, ask_idx: Option<usize>, before: &str, text: &str) {
+        let Some(idx) = ask_idx else { return };
+        if text.is_empty() {
+            return;
+        }
+        let kept = &mut self.timeline.last_replies;
+        if kept.last().is_none_or(|(i, _)| *i != idx) {
+            kept.push((idx, String::new()));
+            if kept.len() > LAST_REPLIES {
+                kept.remove(0);
+            }
+        }
+        let Some((_, reply)) = kept.last_mut() else { return };
+        if !reply.is_empty() {
+            reply.push_str(before);
+        }
+        reply.push_str(text);
+        if let Some((cut, _)) = reply.char_indices().rev().nth(LAST_REPLY_CHARS) {
+            let start = cut + reply[cut..].chars().next().map_or(0, char::len_utf8);
+            reply.replace_range(..start, "");
+        }
+        self.dirty = true;
     }
 
     fn record_tool_call(&mut self, ask_idx: Option<usize>) {
@@ -735,7 +774,7 @@ impl Reader {
             match part["type"].as_str() {
                 Some("text") => {
                     if let Some(t) = part["text"].as_str() {
-                        self.set_reply_summary(ask, t);
+                        self.add_message(ask, t);
                     }
                 }
                 Some("tool_use") => {
@@ -805,7 +844,7 @@ impl Reader {
                                 match part["type"].as_str() {
                                     Some("text") => {
                                         if let Some(t) = part["text"].as_str() {
-                                            self.set_reply_summary(ask, t);
+                                            self.add_message(ask, t);
                                         }
                                     }
                                     Some("toolCall" | "tool_use") => {
@@ -818,7 +857,7 @@ impl Reader {
                                 }
                             }
                         } else if let Some(s) = content.as_str() {
-                            self.set_reply_summary(ask, s);
+                            self.add_message(ask, s);
                         }
                     }
                     "toolResult" | "tool_result" => {
@@ -906,7 +945,7 @@ impl Reader {
             self.update_duration(ask, at);
             let text = text_of(content_val);
             if !text.trim().is_empty() {
-                self.set_reply_summary(ask, &text);
+                self.add_message(ask, &text);
             }
             if let Some(parts) = content_val.as_array() {
                 for part in parts {
@@ -968,7 +1007,7 @@ impl Reader {
                     let ask = self.last_ask_index();
                     self.update_duration(ask, at);
                     if let Some(msg) = payload["message"].as_str() {
-                        self.set_reply_summary(ask, msg);
+                        self.add_message(ask, msg);
                     }
                 }
                 Some("context_compacted" | "compacted") => {
@@ -991,7 +1030,7 @@ impl Reader {
                         "assistant" => {
                             let ask = self.last_ask_index();
                             self.update_duration(ask, at);
-                            self.set_reply_summary(ask, &text);
+                            self.add_message(ask, &text);
                         }
                         _ => {}
                     }
@@ -1096,6 +1135,9 @@ impl Reader {
                     }
                     let ask = self.last_ask_index();
                     self.update_duration(ask, at);
+                    // Kept as streamed: a chunk's own spaces and newlines are part of the reply.
+                    let streamed: String = delta.chars().filter(|c| *c == '\n' || !hidden(*c)).collect();
+                    self.add_reply(ask, "", &streamed);
                     if appended {
                         let buf = self.relay_reply_buf.clone();
                         self.set_reply_summary(ask, &buf);
@@ -1795,7 +1837,8 @@ pub fn format_duration(ms: i64) -> Option<String> {
     }
 }
 
-/// Builds a bounded, sanitized plain-text digest of `timeline` for non-Claude recap stdin.
+/// Builds a bounded, sanitized plain-text digest of `timeline` for the recap's stdin: every turn
+/// in short, and the latest ones with their replies ([`Timeline::last_replies`]).
 /// Always valid UTF-8 and at most `max_bytes` bytes.
 pub fn build_digest(timeline: &Timeline, max_bytes: usize) -> String {
     if max_bytes == 0 {
@@ -1826,7 +1869,8 @@ pub fn build_digest(timeline: &Timeline, max_bytes: usize) -> String {
         header_parts.push(format!("PRs: {}", facts.prs.join(", ")));
     }
     let header = format!("Session Digest\n{}\n\n", header_parts.join(" | "));
-    let blocks: Vec<String> = timeline.entries.iter().map(format_digest_entry).collect();
+    let reply = |i: usize| timeline.last_replies.iter().find(|(at, _)| *at == i).map(|(_, r)| r.as_str());
+    let blocks: Vec<String> = timeline.entries.iter().enumerate().map(|(i, e)| format_digest_entry(e, reply(i))).collect();
     let full = format!("{header}{}", blocks.join("\n"));
     if full.len() <= max_bytes {
         return full;
@@ -1868,14 +1912,16 @@ pub fn build_digest(timeline: &Timeline, max_bytes: usize) -> String {
     truncate_utf8(&head, max_bytes).to_owned()
 }
 
-fn format_digest_entry(entry: &Entry) -> String {
+fn format_digest_entry(entry: &Entry, reply: Option<&str>) -> String {
     match entry {
         Entry::Compacted { .. } => "[compacted]\n".to_owned(),
         Entry::Ask(ask) => {
             let role = if ask.from_peer { "Peer" } else { "User" };
             let prompt = if ask.full_text.is_empty() { &ask.text } else { &ask.full_text };
             let mut out = format!("{role}: {}\n", clean_multiline(prompt, 1200));
-            if let Some(reply) = ask.reply_summary.as_deref() {
+            if let Some(reply) = reply {
+                out.push_str(&format!("Reply: {reply}\n"));
+            } else if let Some(reply) = ask.reply_summary.as_deref() {
                 out.push_str(&format!("Reply: {}\n", clean(reply, REPLY_SUMMARY_CHARS)));
             }
             if !ask.files_touched.is_empty() {
@@ -2814,6 +2860,40 @@ mod tests {
         assert!(d.len() <= 4096);
         assert!(d.contains("Harness: Pi"));
         assert!(d.contains("earlier turns omitted"));
+    }
+
+    #[test]
+    fn a_streamed_reply_keeps_its_spaces_and_breaks() {
+        let ev = |seq: u64, event: Value| json!({"seq": seq, "tsMs": seq * 1000, "sessionId": "r-1", "event": event});
+        let mut rows = vec![ev(1, json!({"type": "user.message", "text": "go"}))];
+        for (i, delta) in ["Waiting", " on", " ", "you.", "\n\n", "- merge\u{202e} it"].into_iter().enumerate() {
+            rows.push(ev(i as u64 + 2, json!({"type": "turn.delta", "kind": "text", "delta": delta})));
+        }
+        let t = read_kind(SourceKind::Relay, Some("r-1"), &rows);
+        assert_eq!(t.last_replies.last().map(|(_, r)| r.as_str()), Some("Waiting on you.\n\n- merge it"), "{:?}", t.entries);
+    }
+
+    #[test]
+    fn the_digest_keeps_the_latest_replies_and_a_line_of_the_older_ones() {
+        let mut rows = Vec::new();
+        for i in 0..LAST_REPLIES + 2 {
+            rows.push(user(&format!("ask {i}"), "2026-12-11T13:00:00Z"));
+            rows.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Looking."}]}}));
+            rows.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": format!("Did {i}.\n\nNext {i}: approve it.")}]}}));
+        }
+        let t = read(&rows);
+        assert_eq!(t.last_replies.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [2, 3, 4, 5, 6]);
+        let d = build_digest(&t, DIGEST_BYTES);
+        assert!(d.contains("Reply: Did 1.\n") && !d.contains("Next 1:"), "{d}");
+        assert!(d.contains("Reply: Looking.\n\nDid 2.\n\nNext 2: approve it.\n") && d.contains("Next 6: approve it."), "{d}");
+
+        // A long report keeps its end, and a short note after it doesn't take its place.
+        rows.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": format!("Start. {}\nWaiting on you: merge it.", "é".repeat(LAST_REPLY_CHARS))}]}}));
+        rows.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Noted."}]}}));
+        let t = read(&rows);
+        let last = &t.last_replies.last().unwrap().1;
+        assert_eq!(last.chars().count(), LAST_REPLY_CHARS);
+        assert!(last.ends_with("Waiting on you: merge it.\n\nNoted.") && !last.contains("Start."), "{last}");
     }
 
     #[test]

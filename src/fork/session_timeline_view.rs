@@ -10,8 +10,8 @@
 //! `render` wakes it), so a closed pane's retained view costs nothing. New rows
 //! scroll into view when the list was at its end.
 //!
-//! For non-Claude, `relay:`, or `auto:` sources, updates also write a bounded, sanitized
-//! digest (`<= DIGEST_BYTES`) atomically to `<app dir>/astrolabe/recaps/<key>.digest.txt`
+//! Once the reader has caught up, updates also write a bounded, sanitized digest
+//! (`<= DIGEST_BYTES`) atomically to `<app dir>/astrolabe/recaps/<key>.digest.txt`
 //! so the mod's Recap button can pipe it to a tool-less `claude -p` over stdin without
 //! reading the raw transcript.
 //!
@@ -22,7 +22,7 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -40,7 +40,7 @@ use herdr_shell::{
 };
 
 use super::session_timeline::{
-    Ask, DIGEST_BYTES, Entry, Made, MadeKind, Reader, ResolvedSource, SourceKind, Timeline, build_digest, context_label,
+    Ask, DIGEST_BYTES, Entry, Made, MadeKind, Reader, Timeline, build_digest, context_label,
     format_duration, is_safe_session_key, resolve_source, short_model,
 };
 use super::tokens;
@@ -316,18 +316,7 @@ fn ensure_private_dir(dir: &Path) -> bool {
     true
 }
 
-/// Whether the view should emit a sanitized recap digest file for `label` / `source`.
-/// Every non-Claude, `auto:`, or `relay:` source (including `relay:<id>` backed by a
-/// Claude Code transcript via `sessions.json`) emits a digest because the mod checks
-/// `isClaudeTranscript(spec)` on the source spec string.
-fn should_write_digest(label: &str, source: &ResolvedSource) -> bool {
-    source.kind != SourceKind::ClaudeCode
-        || source.auto_discovered
-        || label.trim().starts_with("relay:")
-        || source.session_key.starts_with("relay_")
-}
-
-/// Writes the sanitized bounded recap digest atomically for non-Claude, `relay:`, or `auto:` sources.
+/// Writes the sanitized bounded recap digest atomically.
 fn write_digest_file(recaps_dir: &Path, session_key: &str, timeline: &Timeline) {
     if !is_safe_session_key(session_key) {
         return;
@@ -351,7 +340,7 @@ fn write_digest_file(recaps_dir: &Path, session_key: &str, timeline: &Timeline) 
     }
     let Ok(mut f) = opts.open(&tmp) else { return };
     use std::io::Write as _;
-    let ok = f.write_all(digest.as_bytes()).is_ok() && f.sync_all().is_ok();
+    let ok = f.write_all(digest.as_bytes()).is_ok(); // no sync: a lost digest is written again
     drop(f);
     if !ok || std::fs::rename(&tmp, &target).is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -380,7 +369,8 @@ impl TimelineView {
         let base_recaps_dir = crate::mods::app_dir().join("astrolabe").join("recaps");
         let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
         let poll = cx.spawn(async move |weak, cx| {
-            let mut active: Option<(Arc<Mutex<Reader>>, Option<PathBuf>, String)> = None;
+            let mut active: Option<(Arc<Mutex<Reader>>, String)> = None;
+            let mut digest_due = false; // rows read since the digest was last written
             loop {
                 let Ok(shown_recently) = weak.update(cx, |v: &mut Self, _cx| {
                     let shown = v.drawn.elapsed() < IDLE;
@@ -400,12 +390,15 @@ impl TimelineView {
                     let resolved = cx.background_executor().spawn(async move { resolve_source(&spec) }).await;
                     match resolved {
                         Some(source) => {
-                            let write_digest = should_write_digest(&label, &source);
                             let harness = source.kind;
                             let session_key = source.session_key.clone();
-                            let recaps_dir = write_digest.then(|| base_recaps_dir.clone());
+                            // An older digest would pass for this session's state until the reader
+                            // catches up; without one, Recap says it is still reading.
+                            if is_safe_session_key(&session_key) {
+                                let _ = std::fs::remove_file(base_recaps_dir.join(format!("{session_key}.digest.txt")));
+                            }
                             let reader = Arc::new(Mutex::new(Reader::for_source(source)));
-                            active = Some((reader, recaps_dir, session_key));
+                            active = Some((reader, session_key));
                             let alive = weak.update(cx, |v, cx| {
                                 v.resolving = false;
                                 v.unresolved = false;
@@ -433,9 +426,9 @@ impl TimelineView {
                         }
                     }
                 }
-                let Some((reader, recaps_dir, session_key)) = active.as_ref() else { continue };
+                let Some((reader, session_key)) = active.as_ref() else { continue };
                 let reader = reader.clone();
-                let recaps_dir = recaps_dir.clone();
+                let recaps_dir = base_recaps_dir.clone();
                 let session_key = session_key.clone();
                 let read = cx
                     .background_executor()
@@ -444,12 +437,15 @@ impl TimelineView {
                         let polled = r.poll();
                         let changed = matches!(polled, Ok(true));
                         let next = changed.then(|| r.timeline().clone());
-                        if let (Some(dir), Some(t)) = (recaps_dir.as_deref(), next.as_ref()) {
-                            write_digest_file(dir, &session_key, t);
+                        // Not while a backlog is still being read: a recap of half a session misleads.
+                        let due = digest_due || changed;
+                        if due && !r.behind() {
+                            write_digest_file(&recaps_dir, &session_key, r.timeline());
                         }
-                        (polled.err().map(|e| e.to_string()), r.behind(), next)
+                        (polled.err().map(|e| e.to_string()), r.behind(), next, due && r.behind())
                     })
                     .await;
+                digest_due = read.3;
                 let behind = read.1 && read.0.is_none();
                 let alive = weak.update(cx, |v, cx| {
                     let mut redraw = v.error != read.0;
@@ -1062,31 +1058,6 @@ mod tests {
         assert_eq!(far.downcast_ref::<Args>().unwrap().offset_min, 14 * 60);
         assert!(payload(&[ComponentArgument::String("/x".into()), ComponentArgument::Number(f64::NAN)]).is_err());
         assert!(payload(&[ComponentArgument::String("/x".into())]).is_err());
-    }
-
-    #[test]
-    fn should_write_digest_covers_relay_backed_by_claude_and_plain_claude() {
-        let uuid = "0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
-        let claude_path = format!("/w/.claude/projects/-app/{uuid}.jsonl");
-        let make = |kind, session_key: &str, auto_discovered| ResolvedSource {
-            kind,
-            path: PathBuf::from(&claude_path),
-            relay_session_id: None,
-            session_key: session_key.to_owned(),
-            auto_discovered,
-        };
-
-        // relay:<id> backed by a Claude Code transcript (auto_discovered: false) MUST emit a digest.
-        assert!(should_write_digest("relay:sess-1", &make(SourceKind::ClaudeCode, "relay_sess-1", false)));
-        assert!(should_write_digest("  relay:sess-1  ", &make(SourceKind::ClaudeCode, uuid, false)));
-        assert!(should_write_digest(&claude_path, &make(SourceKind::ClaudeCode, "relay_sess-1", false)));
-
-        // Plain Claude Code transcript path uses --fork-session and does NOT emit a digest.
-        assert!(!should_write_digest(&claude_path, &make(SourceKind::ClaudeCode, uuid, false)));
-
-        // auto: and non-Claude sources emit digests.
-        assert!(should_write_digest("auto:claude:/w/app", &make(SourceKind::ClaudeCode, "auto_claude_0123", true)));
-        assert!(should_write_digest("/w/.pi/agent/sessions/--app--/x.jsonl", &make(SourceKind::Pi, uuid, false)));
     }
 
     #[cfg(unix)]

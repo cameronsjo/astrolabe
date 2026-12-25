@@ -104,20 +104,21 @@ test("blocker copy mentions all five harnesses and keeps Claude status-line hint
   expect(empty?.body).toContain('hc label "$HC_TERMINAL_ID" transcript_path=');
 });
 
-test("recapPlan uses --fork-session for Claude and tool-less stdin digest for non-Claude", async () => {
-  const { RECAP_DEFAULT, RECAP_DIGEST_DEFAULT, MAX_DIGEST_BYTES, recapFolder, recapPlan, sanitizeDigest, digestFile } = await timelineModule();
+test("recapPlan pipes the digest to the shipped command for every source, and leaves a custom one its transcript", async () => {
+  const { RECAP_DEFAULT, MAX_DIGEST_BYTES, recapFolder, recapPlan, sanitizeDigest, digestFile } = await timelineModule();
   const uuid = "0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718";
   const claude = `/u/.claude/projects/-w/${uuid}.jsonl`;
 
-  const claudePlan = recapPlan({ source: claude, session: uuid, argv: RECAP_DEFAULT, digest: "ignored" });
-  expect(claudePlan.argv).toContain("--fork-session");
-  expect(claudePlan.stdin).toBeUndefined();
+  const claudePlan = recapPlan({ source: claude, session: uuid, argv: RECAP_DEFAULT, digest: "User: hi" });
+  expect(claudePlan).toEqual({ argv: RECAP_DEFAULT, stdin: "User: hi" });
+  const fork = recapPlan({ source: claude, session: uuid, argv: ["claude", "-p", "--resume", "{transcript}", "--fork-session"], digest: "ignored" });
+  expect(fork).toEqual({ argv: ["claude", "-p", "--resume", claude, "--fork-session"], stdin: undefined });
+
+  // A command of your own that names no transcript reads the digest, on a Claude session too.
+  expect(recapPlan({ source: claude, session: uuid, argv: ["my-recap", "{session}"], digest: "User: hi" })).toEqual({ argv: ["my-recap", uuid], stdin: "User: hi" });
 
   const relayPlan = recapPlan({ source: "relay:pi-1", session: "relay_pi-1", argv: RECAP_DEFAULT, digest: "hi\u0007\u00ad\u061c\u202e\u206f\u{e0041}\u{e007f}\u2028\u2029\ufeff\nnext" });
-  expect(relayPlan.argv).toEqual(RECAP_DIGEST_DEFAULT);
-  expect(relayPlan.argv).not.toContain("--fork-session");
-  expect(relayPlan.argv).toContain("--tools");
-  expect(relayPlan.stdin).toBe("hi\nnext");
+  expect(relayPlan).toEqual({ argv: RECAP_DEFAULT, stdin: "hi\nnext" });
 
   const huge = "é".repeat(MAX_DIGEST_BYTES);
   const clamped = sanitizeDigest(huge);
@@ -125,9 +126,10 @@ test("recapPlan uses --fork-session for Claude and tool-less stdin digest for no
   expect(digestFile("/h", "relay_pi-1")).toBe("/h/astrolabe/recaps/relay_pi-1.digest.txt");
 
   // The digest is all the shipped command needs: it never runs in a folder the person may not have
-  // trusted in Claude Code. A Claude session's own recap and a custom command keep the folder.
+  // trusted in Claude Code. A custom command keeps the folder.
   expect(recapFolder(relayPlan, "/w/app")).toBeUndefined();
-  expect(recapFolder(claudePlan, "/w/app")).toBe("/w/app");
+  expect(recapFolder(claudePlan, "/w/app")).toBeUndefined();
+  expect(recapFolder(fork, "/w/app")).toBe("/w/app");
 
   const custom = ["my-recap", "{session}"];
   const customPlan = recapPlan({ source: "relay:pi-1", session: "relay_pi-1", argv: custom, digest: "body" });
