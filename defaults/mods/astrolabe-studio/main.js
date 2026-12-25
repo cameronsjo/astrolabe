@@ -14,7 +14,7 @@ import { agents, appHome, checking, exec, focused, hc, home, props, readTextFile
 import { TEXT, RADIUS, quiet } from "./tokens.js";
 import { look, spaceHue } from "./parts.js";
 import { LIMITS, addLink, addPart, boardId, boardText, freeCell, isBox, isId, move, newBoard, remove, resize, setBoard, setLink, setNode, tidy, unplaced, within } from "./board.js";
-import { CELL, PART, cellAt, dropAt, fit, hit, placeOf, reveal, wires, zoomAt } from "./plan.js";
+import { CELL, PART, cellAt, dropAt, fit, hit, onWay, placeOf, reveal, wires, zoomAt } from "./plan.js";
 import { OpenBoard, listBoards } from "./files.js";
 import { boardList, boardLook, head, hintCard, hintColor, hintId, hintPlaces, noteBar, partCard, partsFor, picker, tray, wireCard } from "./boardlook.js";
 import { besideAgent, agentAt, readHints, sameAgent, sendRefusal, sendText, takeHint, withoutHint } from "./suggest.js";
@@ -53,6 +53,7 @@ export default class Studio extends View {
     this.trouble = null; // what went wrong outside a board
     this.agent = typeof p.agent === "string" ? p.agent : null; // the terminal of the agent it opened beside
     this.sending = false; this.said = null; // what came of the last Send
+    this.answered = new Set(); // what was kept or dropped, by its words, while the file still has it
     this.hintText = null; this.hints = []; // the suggestions file, and those the board can take
     this.keys = cx.focus_handle();
     this.find = InputState.new({ placeholder: "Find a part" });
@@ -131,22 +132,33 @@ export default class Studio extends View {
     this.hintText = text;
     this.said = null;
     this.fresh();
-    // Something to answer comes into view, unless the board is in use.
-    const first = this.hints.find((h) => h.at), { width, height } = this.stage();
-    if (first && !this.gesture) this.view = reveal(this.now(), first.at, width, height);
+    // Something new to answer comes into view, unless the board is in use. (A view of the whole board has it.)
+    const known = this.known ?? new Set(), first = this.hints.find((h) => h.at && !known.has(h.key)), { width, height } = this.stage();
+    this.known = new Set(this.hints.map((h) => h.key));
+    if (first && this.view && !this.gesture && !this.menu && !this.sel) this.view = reveal(this.view, first.at, width, height);
     cx.notify();
+    if (text === null || readHints(text, open.board)) return;
+    // Half a file is mended by its next change; one that stays broken is worth saying.
+    cx.spawn(async (cx) => {
+      await cx.timer.after(4000);
+      if (this.open !== open || this.hintText !== text) return;
+      this.said = { text: `The suggestions in ${open.file}.suggest.json can't be read: it isn't valid JSON.`, error: true };
+      cx.notify();
+    });
   }
 
   // The hints this board can take as it is now: one whose part went is left out.
   fresh() {
-    const now = this.hintText && this.board ? readHints(this.hintText, this.board) : [];
-    if (now) this.hints = now;
+    this.hints = ((this.hintText && this.board && readHints(this.hintText, this.board)) || []).filter((h) => !this.answered.has(h.key));
     if (this.sel?.startsWith("hint:") && !this.hint(this.sel)) this.sel = null;
   }
   hint(id) { return this.hints.find((h) => hintId(h.id) === id) ?? null; }
 
   // Keeps a suggestion as one edit to undo, or drops it. Either way it leaves the file.
   answer(hint, keep, cx) {
+    // The next one's card takes this one's place: a double-click answers only the first.
+    if (Date.now() - (this.answeredAt ?? 0) < 400) return;
+    this.answeredAt = Date.now();
     if (keep) {
       this.commitName();
       const made = takeHint(this.board, hint);
@@ -154,20 +166,24 @@ export default class Studio extends View {
       this.edit(made.board, cx);
       this.sel = null;
     }
-    this.hints = this.hints.filter((h) => h.id !== hint.id);
-    if (this.sel === hintId(hint.id)) this.sel = null;
+    this.answered.add(hint.key);
+    this.fresh();
     cx.notify();
-    const path = this.hintPath();
-    cx.spawn(async (cx) => {
+    const path = this.hintPath(), open = this.open;
+    const job = async (cx) => {
+      // Kept, but the board isn't saved: the suggestion stays in its file until it is on disk.
+      await open.saving;
+      if (keep && open.unsaved) return;
       // The agent may be writing it too: then take this one out of what it wrote.
       for (let tries = 0; tries < 3; tries++) {
-        const was = await readTextFile(path).catch(() => null), next = was && withoutHint(was, hint.id);
-        if (!next) return;
-        try { await writeTextFile(path, next, was); if (this.board && this.hintPath() === path) { this.hintText = next; this.fresh(); cx.notify(); } return; } catch { /* changed under it: again */ }
+        const was = await readTextFile(path).catch(() => null), next = was && withoutHint(was, hint.key);
+        if (!next) return; // gone, or half written: `answered` keeps it off the board
+        try { await writeTextFile(path, next, was); if (this.open === open) { this.hintText = next; this.fresh(); cx.notify(); } return; } catch { /* changed under it: again */ }
       }
       this.trouble = "The suggestion's file can't be changed, so it may come back.";
       cx.notify();
-    });
+    };
+    cx.spawn((cx) => (this.answering = Promise.resolve(this.answering).then(() => job(cx))));
   }
 
   beside() { return besideAgent(agents(), this.agent, focused()?.tab); }
@@ -185,12 +201,15 @@ export default class Studio extends View {
       try {
         await open.saving;
         const now = agentAt(agents(), agent.terminal);
-        if (open.unsaved) why = "the board isn't saved yet";
+        const no = sendRefusal(now);
+        if (open.unsaved || open.problem || open.disk === null) why = "the board isn't saved yet";
+        else if (no) why = no.replace(/\.$/, "");
         else if (!sameAgent(agent, now)) why = `${agent.name} changed since you pressed. Try again`;
         else { const out = await hc(["send", agent.terminal, sendText(open.path, open.file)]); if (out.code !== 0) why = tidy(out.stderr || out.stdout, 160) || "the agent didn't take it"; }
       } catch (e) { why = tidy(String(e?.message ?? e), 160); }
       this.sending = false;
-      if (this.open === open) this.said = why ? { text: `Not sent: ${why}.`, error: true } : { text: `Sent to ${agent.name}. It answers in its own pane.`, error: false };
+      if (this.open !== open) { if (why) this.trouble = `${tidy(open.board?.board.title, 60) || open.file} was not sent: ${why}.`; }
+      else this.said = why ? { text: `Not sent: ${why}.`, error: true } : { text: `Sent to ${agent.name}. It answers in its own pane.`, error: false };
       cx.notify();
     });
   }
@@ -199,7 +218,7 @@ export default class Studio extends View {
     if (!(await this.leave(cx))) return false;
     this.sel = null; this.name = null; this.hovered = null; // a name still being typed is the old board's
     this.menu = null; this.view = null; this.gesture = null;
-    this.hintText = null; this.hints = []; this.said = null;
+    this.hintText = null; this.hints = []; this.said = null; this.known = null; this.answered = new Set();
     const open = new OpenBoard(io, this.folder, file, () => { if (this.open === open) this.settle(); cx.notify(); });
     this.open = open;
     localStorage.setItem(LAST, file);
@@ -232,6 +251,7 @@ export default class Studio extends View {
     this.watch?.cancel?.();
     this.commitName();
     await this.open?.saving;
+    await this.answering;
   }
 
   // ---- what is picked, and its name ----
@@ -345,7 +365,10 @@ export default class Studio extends View {
     if (this.view) return this.view;
     const { width, height } = this.stage(), board = this.board, was = this.whole;
     if (!board) return { x: 0, y: 0, s: 1 };
-    if (was?.board !== board || was.width !== width || was.height !== height) this.whole = { board, width, height, view: fit(board, width, height) };
+    if (was?.board !== board || was.hints !== this.hints || was.width !== width || was.height !== height) {
+      const all = { ...board, nodes: [...board.nodes, ...this.hints.filter((h) => h.at).map((h) => ({ id: hintId(h.id), ...h.at }))] };
+      this.whole = { board, hints: this.hints, width, height, view: fit(all, width, height) };
+    }
     return this.whole.view;
   }
 
@@ -371,7 +394,7 @@ export default class Studio extends View {
     this.menu = null;
     const at = this.point(e), view = this.now(), found = hit(this.board, at.bx, at.by, { showPort: this.handles(), scale: view.s });
     this.view = view;
-    const near = hintPlaces(this.board, this.hints).find(({ p }) => p && Math.hypot(at.bx - p.x, at.by - p.y) <= PART.ring);
+    const near = hintPlaces(this.board, this.hints).find(({ p, ways }) => (p ? Math.hypot(at.bx - p.x, at.by - p.y) <= PART.ring : !found && ways.some((w) => onWay(w.steps, at.bx, at.by, view.s))));
     if (near) { this.gesture = null; this.pick(hintId(near.hint.id)); cx.notify(); return; }
     if (!found && e.click_count === 2) { this.gesture = null; this.pick(null); this.offer("flow", { at: cellAt(at.bx, at.by) }, cx); return; }
     this.gesture = { type: found?.type ?? "pan", id: found?.id ?? null, node: this.node(found?.id), at, view, moved: false, to: at,

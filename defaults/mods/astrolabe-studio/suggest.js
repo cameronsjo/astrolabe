@@ -5,32 +5,38 @@
 //       "wire"?: { "from", "to", "verb"?, "label"? } }] }
 // and each one waits on the board, dashed, until the person keeps it or says no.
 
-import { LIMITS, PARTS, VERBS, addLink, addPart, freeCell, isId, setLink, tidy } from "./board.js";
+import { LIMITS, PARTS, VERBS, addLink, addPart, cells, freeCell, isId, setLink, tidy } from "./board.js";
 
 const MOST = 20;
+const KIND = 40; // a kind starts its part's id, which has 64 letters at most
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const cell = (v) => Number.isInteger(v) && Math.abs(v) <= LIMITS.coordinate;
 
-// The suggestions in a file's text that this board can take: a wire's ends must be on it. Null when the text
-// isn't JSON, as half a file is while it's written.
+// The suggestions in a file's text that this board can take: what one goes between must be on it. Null when
+// the text isn't JSON, as half a file is while it's written.
+//   → [{ id, key, title, why, part, between, at } or { id, key, title, why, wire }]. `key` is all it said: the
+//   same id with other words is another suggestion.
 export function readHints(text, board) {
   let raw;
   try { raw = JSON.parse(text); } catch { return null; }
   const on = (id) => typeof id === "string" && board.nodes.some((n) => n.id === id), seen = new Set();
+  let taken = board; // with the parts suggested so far on it, so no two ask for one cell
   return (Array.isArray(raw?.suggestions) ? raw.suggestions : []).slice(0, MOST).flatMap((s) => {
     if (!isObject(s) || !isId(s.id) || seen.has(s.id)) return [];
     const between = Array.isArray(s.between) && s.between.length === 2 && s.between.every(on) && s.between[0] !== s.between[1] ? s.between : null;
-    const part = isObject(s.part) && isId(s.part.kind) ? { kind: s.part.kind, label: tidy(s.part.label, LIMITS.label) || (PARTS.find((p) => p.id === s.part.kind)?.label ?? s.part.kind) } : null;
+    if (s.between !== undefined && s.between !== null && !between) return []; // what it was for is gone
+    const part = isObject(s.part) && isId(s.part.kind) && s.part.kind.length <= KIND ? { kind: s.part.kind, label: tidy(s.part.label, LIMITS.label) || (PARTS.find((p) => p.id === s.part.kind)?.label ?? s.part.kind) } : null;
     const wire = !part && isObject(s.wire) && on(s.wire.from) && on(s.wire.to) && s.wire.from !== s.wire.to && !board.links.some((l) => l.from === s.wire.from && l.to === s.wire.to)
       ? { from: s.wire.from, to: s.wire.to, verb: VERBS.some((v) => v[0] === s.wire.verb) ? s.wire.verb : "hands-to", label: tidy(s.wire.label, LIMITS.label) } : null;
     if (!part && !wire) return [];
     seen.add(s.id);
-    const title = tidy(s.title, 80) || (part ? `Add ${part.label}?` : "Add this wire?"), base = { id: s.id, title, why: tidy(s.why, 280) };
+    const title = tidy(s.title, 80) || (part ? `Add ${part.label}?` : "Add this wire?"), base = { id: s.id, key: JSON.stringify(s), title, why: tidy(s.why, 280) };
     if (wire) return [{ ...base, wire }];
     // Where it asked to be, else beside what it follows; never on another part.
-    const after = between && board.nodes.find((n) => n.id === between[0]);
-    const want = cell(s.part.x) && cell(s.part.y) ? s.part : cell(after?.x) && cell(after?.y) ? { x: after.x + (after.w ?? 1), y: after.y } : { x: 0, y: 0 };
-    return [{ ...base, part, between, at: freeCell(board, want.x, want.y) }];
+    const asked = cells({ x: s.part.x, y: s.part.y }), after = between && cells(board.nodes.find((n) => n.id === between[0]));
+    const { x, y } = freeCell(taken, asked?.x ?? (after ? after.x + after.w : 0), asked?.y ?? after?.y ?? 0);
+    if (!cells({ x, y })) return []; // off the edge of the grid
+    taken = { ...taken, nodes: [...taken.nodes, { x, y }] };
+    return [{ ...base, part, between, at: { x, y } }];
   });
 }
 
@@ -43,17 +49,18 @@ export function takeHint(board, hint, random = Math.random) {
   }
   const made = addPart(board, { id: hint.part.kind, label: hint.part.label }, hint.at, null, random);
   if (!made || !hint.between) return made;
+  if (board.links.length + 2 > LIMITS.links) return null; // half of it would cut the wire it goes into
   const [from, to] = hint.between, was = board.links.find((l) => l.from === from && l.to === to);
   let next = was ? setLink(made.board, was.id, { to: made.id }) : addLink(made.board, from, made.id, random)?.board ?? made.board;
   next = addLink(next, made.id, to, random)?.board ?? next;
   return { board: next, id: made.id };
 }
 
-// The suggestion file's text without one of them.
-export function withoutHint(text, id) {
+// The suggestion file's text without the one that said `key` (readHints), as it stood.
+export function withoutHint(text, key) {
   let raw;
   try { raw = JSON.parse(text); } catch { return null; }
-  return Array.isArray(raw?.suggestions) ? `${JSON.stringify({ ...raw, suggestions: raw.suggestions.filter((s) => s?.id !== id) }, null, 2)}\n` : null;
+  return Array.isArray(raw?.suggestions) ? `${JSON.stringify({ ...raw, suggestions: raw.suggestions.filter((s) => JSON.stringify(s) !== key) }, null, 2)}\n` : null;
 }
 
 // ---- the agent beside the board ----
@@ -83,6 +90,7 @@ export function sendRefusal(agent) {
 
 // What the agent is asked. It names the file instead of quoting it, so nothing typed on a board reads as an order.
 export function sendText(path, file) {
+  path = path.replace(/[\p{Cc}\p{Cf}]/gu, ""); // it is typed into a terminal
   const beside = path.replace(/[^\\/]*$/, `${file}.suggest.json`);
   return [
     `Please read this Studio board: ${path}`,
@@ -90,6 +98,7 @@ export function sendText(path, file) {
     "Then tell me in a few plain sentences how the work goes, so I can check it matches what I drew.",
     `If something is missing, don't edit the board. Write your suggestions to ${beside} and I'll keep or drop each one on the board:`,
     '{"suggestions": [{"id": "s1", "title": "Add your sign-off?", "why": "Nothing stops the work before it merges.", "part": {"kind": "gate", "label": "Your sign-off"}, "between": ["<node id>", "<node id>"]}]}',
+    "Each id is letters, digits, - or _.",
     `A suggestion can be a wire instead of a part: "wire": {"from", "to", "verb"}. Part kinds: ${PARTS.map((p) => p.id).join(", ")}.`,
   ].join("\n");
 }

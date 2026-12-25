@@ -214,7 +214,7 @@ test("plugin: its extra parts come in one color; a picture that isn't plain shap
 const THEME = { background: "#111111", foreground: "#eeeeee", dim: "#888888", muted: "#999999", border: "#333333", input: "#444444", hover: "#222222", raised: "#2a2a2a", chrome: "#0a0a0a", accent: "#4488ff", blocked: "#ff8888", ansi6: "#66cccc" };
 
 // The agents the pane sees, and what it sent them.
-const crew: { agents: any[]; sent: string[][]; out: any } = { agents: [], sent: [], out: { code: 0, stdout: "", stderr: "" } };
+const crew: { agents: any[]; sent: string[][]; out: any; wait?: Promise<void> } = { agents: [], sent: [], out: { code: 0, stdout: "", stderr: "" } };
 async function pane(files: Record<string, string> = { "/h/astrolabe/studio/boards/b.json": B.boardText(sample()) }) {
   const source = (await inlineForkImports(await readFile(new URL("main.js", dir), "utf8"), dir)).replace(/^import \{[^}]*\} from "[^"]+";/gm, "").replace("export default class", "class");
   const d = disk(files), words: string[] = [], on = new Map<string, any>(), stored: Record<string, string> = {};
@@ -236,7 +236,7 @@ async function pane(files: Record<string, string> = { "/h/astrolabe/studio/board
   const path: any = new Proxy({}, { get: () => () => path });
   const env: Record<string, unknown> = {
     View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Input: { new: el }, InputState: input, PathBuilder: path, appHome: () => "/h", home: () => "/u", checking: () => false,
-    exec: async () => ({ code: 0, stdout: Object.keys(d.files).join("\0"), stderr: "" }), focused: () => ({ space: "s1", tab: "t1" }), props: () => ({}), agents: () => crew.agents, hc: async (args: string[]) => { crew.sent.push(args); return crew.out; }, readTextFile: d.read, writeTextFile: d.write, settings: () => ({ zoom: 1 }), shared: () => null,
+    exec: async () => ({ code: 0, stdout: Object.keys(d.files).join("\0"), stderr: "" }), focused: () => ({ space: "s1", tab: "t1" }), props: () => ({}), agents: () => crew.agents, hc: async (args: string[]) => { crew.sent.push(args); await crew.wait; return crew.out; }, readTextFile: d.read, writeTextFile: d.write, settings: () => ({ zoom: 1 }), shared: () => null,
     theme: () => THEME, watchFolder: () => new Promise(() => {}), window: () => ({ platform: "macos" }), localStorage: { getItem: (k: string) => stored[k] ?? null, setItem: (k: string, v: string) => { stored[k] = v; } },
   };
   (globalThis as any).window = { paint_path: el };
@@ -509,7 +509,7 @@ test("suggest: kept between two parts it takes their wire over; a kept wire keep
   expect(kept.board.links.at(-1)).toMatchObject({ from: kept.id, to: "merge", verb: "hands-to" });
   const wired = S.takeHint(b, wire, seeded());
   expect(wired.board.links.at(-1)).toMatchObject({ from: "idea", to: "merge", verb: "blocks" });
-  expect(JSON.parse(S.withoutHint(JSON.stringify(HINTS), "s1")).suggestions.some((s: any) => s?.id === "s1")).toBe(false);
+  expect(JSON.parse(S.withoutHint(JSON.stringify(HINTS), gate.key)).suggestions.some((s: any) => s?.title)).toBe(false);
 });
 
 const claude = (more = {}) => ({ address: "t9", tab: "t1", focused: false, title: "Retry backoff", program: { name: "Claude", agent: true }, app: "claude", status: "idle", since: 1, ...more });
@@ -543,10 +543,57 @@ test("pane: a suggestion waits on the board; Keep it is one step to undo, No tha
   expect(p.draw()).toEqual(expect.arrayContaining(["Add your sign-off?", "Nothing stops it.", "Suggested", "1 more"]));
   p.press("studio-keep"); await new Promise((done) => setTimeout(done, 0));
   expect((await p.file()).nodes.some((n: any) => n.kind === "gate")).toBe(true);
-  expect(JSON.parse(p.d.files[`${at}b.suggest.json`]!).suggestions.some((s: any) => s?.id === "s1")).toBe(false);
+  expect(JSON.parse(p.d.files[`${at}b.suggest.json`]!).suggestions.some((s: any) => s?.title)).toBe(false);
   p.press("studio-undo");
   expect((await p.file()).nodes.some((n: any) => n.kind === "gate")).toBe(false);
-  p.press("studio-drop"); await new Promise((done) => setTimeout(done, 0));
+  p.press("studio-drop"); // the second click of a double-click
+  expect(p.view.hints.some((h: any) => h.id === "s2")).toBe(true);
+  for (const id of ["s1", "s2"]) { p.view.answeredAt = 0; const h = p.view.hints.find((v: any) => v.id === id); if (h) p.view.answer(h, false, p.cx); }
+  await new Promise((done) => setTimeout(done, 0));
   expect(p.view.hints).toEqual([]);
   expect(p.draw()).not.toContain("Keep it");
+});
+
+test("suggest: one that can't stand on this board is left out, and no two share a cell", () => {
+  const b = sample(), gate = (id: string, more = {}) => ({ id, part: { kind: "gate" }, between: ["spec", "merge"], ...more }), read = (list: any[], board = b) => S.readHints(JSON.stringify({ suggestions: list }), board);
+  const two = read([gate("a"), gate("b")]);
+  expect(two[0].at).not.toEqual(two[1].at);
+  expect(read([gate("a")], B.remove(b, "merge"))).toEqual([]);
+  expect(read([{ id: "a", part: { kind: "k".repeat(41) } }])).toEqual([]);
+  const odd = B.setNode(b, "spec", { w: 1.5 });
+  expect(read([gate("a")], odd)[0].at).toEqual({ x: 2, y: 1 });
+  expect(read([gate("a")], B.setNode(b, "spec", { x: 10000 }))).toEqual([]);
+  const full = { ...b, links: [...b.links, ...Array.from({ length: 596 }, (_v, i) => ({ id: `x${i}`, from: "loop", to: "idea" }))] };
+  expect(S.takeHint(full, two[0])).toBeNull();
+});
+
+test("pane: an answer holds while the agent still writes its file, and other words under the same id come back", async () => {
+  const at = "/h/astrolabe/studio/boards/", path = `${at}b.suggest.json`, p = await pane({ [`${at}b.json`]: B.boardText(sample()), [path]: JSON.stringify(HINTS) });
+  const text = p.d.files[path]!, tick = () => new Promise((done) => setTimeout(done, 0));
+  p.d.files[path] = text.slice(0, 40);
+  p.press("studio-keep"); await tick();
+  p.d.files[path] = text; await p.view.readHints(p.cx);
+  expect(p.view.hints.map((h: any) => h.id)).toEqual(["s2"]);
+  p.d.files[path] = text.replace("Nothing stops it.", "Look again."); await p.view.readHints(p.cx);
+  expect(p.view.hints.map((h: any) => h.id)).toEqual(expect.arrayContaining(["s2"]));
+});
+
+test("pane: a send that fails after the board was switched is still told", async () => {
+  crew.agents = [claude()]; crew.sent = []; crew.out = { code: 1, stdout: "", stderr: "no such terminal" };
+  const at = "/h/astrolabe/studio/boards/", p = await pane({ [`${at}b.json`]: B.boardText(sample()), [`${at}c.json`]: B.boardText(B.newBoard("c", "Other")) });
+  let go = () => {}; crew.wait = new Promise((done) => { go = done; });
+  p.press("studio-send"); await p.view.show("c", p.cx); go(); crew.wait = undefined; await new Promise((done) => setTimeout(done, 0));
+  expect(p.view.trouble).toBe("Build loop was not sent: no such terminal.");
+  crew.out = { code: 0, stdout: "", stderr: "" };
+  const q = await pane(); q.view.beside = () => S.agentAt([claude()], "t9"); crew.agents = [claude({ reason: "permission" })]; crew.sent = [];
+  q.press("studio-send"); await new Promise((done) => setTimeout(done, 0));
+  expect(crew.sent).toEqual([]);
+  crew.agents = [];
+});
+
+test("pane: new suggestions leave a view of the whole board alone, and a wire one can be pressed", async () => {
+  const at = "/h/astrolabe/studio/boards/", p = await pane({ [`${at}b.json`]: B.boardText(sample()), [`${at}b.suggest.json`]: JSON.stringify(HINTS) });
+  expect(p.view.view).toBeNull();
+  p.drag([400, 146]);
+  expect(p.view.sel).toBe("hint:s2");
 });

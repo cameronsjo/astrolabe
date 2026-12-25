@@ -14,7 +14,7 @@ import { BOX_HEAD, CELL, PART, bounds, placeOf, route } from "./plan.js";
 
 const ART = "mods/astrolabe-studio/icons";
 const WIRE = { "hands-to": { width: 4 }, calls: { width: 3, dash: [9, 8] }, blocks: { width: 4, dash: [4, 7] }, "waits-for": { width: 3, dash: [14, 6, 3, 6] } };
-const LONG = 6000; // a dashed wire longer than this on the screen draws solid: dashes cost by the length
+const LONG = 2000; // a dashed wire longer than this on the screen draws solid: dashes cost by the length
 const MANY = 300; // and past this many wires on the screen, only short ones are dashed
 const DOTS = 300; // the side of dots.svg, a 25 px grid
 // Below these widths the tray drops its words, and the card sits over it instead of at the side.
@@ -70,7 +70,7 @@ function wire(t, w, { view, sel }, boxes, crowded) {
   // A solid wire hands to; the others say theirs once picked. A wire's own words always show.
   const words = picked ? [VERBS.find((v) => v[0] === verb)[1], own].filter(Boolean).join(", ") : own;
   const color = picked ? t.foreground : t.input ?? t.border, [l, top, r, b] = bounds(w.steps);
-  const pen = (r - l + b - top) * view.s > (crowded ? LONG / 10 : LONG / 3) ? { width: WIRE[verb].width } : WIRE[verb];
+  const pen = (r - l + b - top) * view.s > (crowded ? LONG / 3 : LONG) ? { width: WIRE[verb].width } : WIRE[verb];
   return [
     paint(stroke(w.steps, view, pen), color),
     ...(picked ? [paint(tip(w.steps, view), color)] : []),
