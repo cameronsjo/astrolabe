@@ -24,7 +24,7 @@ function direct(source: string): number[] {
   return source.split("\n").flatMap((line, i) => {
     if (/\/\/ raw-exec: \S/.test(line)) return [];
     const code = line.replace(/^\s*(\/\/|\/?\*).*/, "").replace(/\s\/\/ .*/, "");
-    return Array(code.match(/(?<![.\w])(?:exec|execStoppable)\(/g)?.length ?? 0).fill(i + 1);
+    return Array(code.match(/(?<![.\w])(?:exec|execStoppable)\s*(?:\?\.)?\(/g)?.length ?? 0).fill(i + 1);
   });
 }
 
