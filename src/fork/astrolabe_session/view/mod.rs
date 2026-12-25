@@ -766,13 +766,13 @@ pub(super) fn withdraw_one(client: &SessionClient, store: &mut ThreadStore, clie
     store.withdraw_queued(client_id, unsent);
 }
 
-/// Stops the run and returns the text no agent will read, for the message box. Messages not
+/// Stops the run and returns the text that never left the app, for the message box. Messages not
 /// yet sent are taken back whether or not the Stop itself goes out, so none of them starts
 /// the agent again.
 pub(super) fn stop_run(client: &SessionClient, store: &mut ThreadStore) -> Vec<String> {
     let unsent: HashSet<String> = store.unechoed().into_iter().filter(|id| client.withdraw(id)).collect();
     let sent = client.send(SessionSocketRequest::Stop { session_id: store.session_id.clone() });
-    let back = store.take_back_unread(&unsent, sent);
+    let back = store.take_back_unsent(&unsent, sent);
     if sent {
         store.stop_sent(true);
     } else {
@@ -818,6 +818,7 @@ fn apply_ordered_client_events(store: &mut ThreadStore, batch: Vec<ClientEvent>)
                 if !frames.is_empty() {
                     store.apply_frames(std::mem::take(&mut frames));
                 }
+                store.stop_lost();
                 store.connection = ConnectionState::Reconnecting { attempt, error };
                 clear_pending_perm = true;
             }
@@ -825,6 +826,7 @@ fn apply_ordered_client_events(store: &mut ThreadStore, batch: Vec<ClientEvent>)
                 if !frames.is_empty() {
                     store.apply_frames(std::mem::take(&mut frames));
                 }
+                store.stop_lost();
                 store.connection = ConnectionState::Error(e);
                 clear_pending_perm = true;
             }
@@ -832,6 +834,8 @@ fn apply_ordered_client_events(store: &mut ThreadStore, batch: Vec<ClientEvent>)
                 if !frames.is_empty() {
                     store.apply_frames(std::mem::take(&mut frames));
                 }
+                // The client's only notice: a Stop it could not deliver.
+                store.stop_lost();
                 store.push_error_notice(msg);
             }
         }

@@ -1479,16 +1479,18 @@ pub async fn handoff_to_ui(
 /// idle: that child reports nothing more, so the log would end on `working`, and a chat
 /// opened later replays it and would show the agent busy for good.
 fn show_stopped(state: &SharedRelay, session_id: &str, killed: bool) {
-    let session = {
-        let mut st = lock(state);
-        st.write_state_file();
-        st.sessions.get(session_id).cloned()
-    };
-    let Some(sess) = session.filter(|_| killed) else {
+    let runtime = Arc::clone(&lock(state).runtime);
+    let mut st = lock(state);
+    st.write_state_file();
+    // A message sent since the kill may have started the next child: its reports stand.
+    if !killed || lock_runtime(&runtime).is_live(session_id) {
+        return;
+    }
+    let Some(sess) = st.sessions.get(session_id).cloned() else {
         return;
     };
-    emit_event(
-        state,
+    emit_event_locked(
+        &st,
         session_id,
         RelayEvent::SessionState {
             session_id: session_id.to_string(),

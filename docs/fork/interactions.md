@@ -38,8 +38,8 @@ this.recap.view(t, { args: [session] })
   those in review.
   A command nobody waits for, or one that answers at once, ends its line with `// raw-exec: why`.
 - Native views (chat, approval cards) can't use the file. They follow the same rules by hand.
-  In chat, Stop says "Stopping" at once and comes back as "Stop now" after 5 s. Text the agent
-  never read goes back in the message box, before anything already written there.
+  In chat, Stop says "Stopping" at once and comes back as "Stop now" after 5 s. Messages
+  not sent yet go back in the message box, before anything already written there.
 
 ## The clock
 

@@ -595,6 +595,12 @@ impl ThreadStore {
         self.stopping = Some(Stopping { since, ends_agent });
     }
 
+    /// The connection dropped before the relay answered a Stop. Nobody knows if it arrived, so the
+    /// chat goes back to what the relay last said; an agent that did end replays as idle.
+    pub fn stop_lost(&mut self) {
+        self.stopping = None;
+    }
+
     /// The agent is no longer busy: closes what its turn left open and, after a Stop, says so.
     fn turn_over(&mut self) {
         for idx in (0..self.blocks.len()).rev() {
@@ -616,11 +622,10 @@ impl ThreadStore {
         }
     }
 
-    /// Text the operator sent that no agent will act on once the run is stopped: messages
-    /// `withdraw` still had here and, when the Stop was `sent`, follow-ups the relay was
-    /// holding for later. They leave the chat and the tray, oldest first. A follow-up stays
-    /// in the tray when the Stop was not sent: the agent still gets it.
-    pub fn take_back_unread(&mut self, unsent: &HashSet<String>, sent: bool) -> Vec<String> {
+    /// The text of the messages that never left this app (`unsent`), oldest first, taken out of
+    /// the chat and the tray. A message the relay has may have been read, so it is not given
+    /// back; it leaves the tray only when the Stop was `sent`, as the agent still gets it otherwise.
+    pub fn take_back_unsent(&mut self, unsent: &HashSet<String>, sent: bool) -> Vec<String> {
         let mut back: Vec<String> = self
             .blocks
             .iter()
@@ -629,8 +634,7 @@ impl ThreadStore {
                 _ => None,
             })
             .collect();
-        let held = |q: &QueuedMessage| sent && matches!(q.behavior.as_str(), "followUp" | "follow_up");
-        back.extend(self.queued_messages.iter().filter(|q| unsent.contains(&q.client_id) || held(q)).map(|q| q.text.clone()));
+        back.extend(self.queued_messages.iter().filter(|q| unsent.contains(&q.client_id)).map(|q| q.text.clone()));
         self.queued_messages.retain(|q| !sent && !unsent.contains(&q.client_id));
         self.discard_optimistic_users();
         back
@@ -767,6 +771,8 @@ impl ThreadStore {
                 }
                 SessionSocketFrame::Reseed { earliest_seq, latest_seq, events, .. } => {
                     self.reset_arena_for_reseed();
+                    // The replay runs through old turns; none of their ends is this Stop's.
+                    let stopping = self.stopping.take();
                     // A reseed after a relay restart replays seqs at or below the old
                     // `last_seq`; start over so they are not dropped as already seen.
                     self.last_seq = 0;
@@ -775,6 +781,10 @@ impl ThreadStore {
                         self.ingest_logged_event(ev);
                     }
                     self.last_seq = self.last_seq.max(latest_seq);
+                    self.stopping = stopping;
+                    if stopping.is_some() && !self.is_busy() {
+                        self.turn_over();
+                    }
                 }
                 SessionSocketFrame::Live { seq, .. } => {
                     self.connection = ConnectionState::Live;
@@ -2372,6 +2382,27 @@ mod tests {
     }
 
     #[test]
+    fn a_reseed_never_ends_a_stop_on_an_old_turn() {
+        let old = [("idle", 1), ("working", 2)];
+        let replay = |last: Option<&str>| {
+            let mut events: Vec<LoggedEvent> = Vec::new();
+            for (state, seq) in old.iter().map(|(s, n)| (*s, *n)).chain(last.map(|s| (s, 3))) {
+                let SessionSocketFrame::Event { event } = state_ev(seq, state) else { unreachable!() };
+                events.push(event);
+            }
+            SessionSocketFrame::Reseed { session_id: "s1".into(), reason: "lagged".into(), earliest_seq: 1, latest_seq: 3, events }
+        };
+        let mut store = running_tool();
+        store.stop_sent(true);
+        store.apply_frame(replay(None));
+        assert!(store.is_busy() && store.stopping().is_some(), "the Stop was lost in the replay");
+        assert_eq!(stopped_notes(&store), 0);
+        store.apply_frame(replay(Some("idle")));
+        assert!(!store.is_busy() && store.stopping().is_none());
+        assert_eq!(stopped_notes(&store), 1);
+    }
+
+    #[test]
     fn a_refused_stop_says_so_and_can_be_pressed_again() {
         let mut store = running_tool();
         store.stop_sent(true);
@@ -2381,7 +2412,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_gives_back_what_no_agent_will_read() {
+    fn a_stop_gives_back_only_what_never_left() {
         let fill = || {
             let mut store = running_tool();
             store.record_local_send("c0".into(), "first".into(), None);
@@ -2392,11 +2423,11 @@ mod tests {
         };
         let unsent = HashSet::from(["c0".to_owned(), "c1".to_owned()]);
         let mut store = fill();
-        assert_eq!(store.take_back_unread(&unsent, true), ["first", "waiting here", "for later"]);
+        assert_eq!(store.take_back_unsent(&unsent, true), ["first", "waiting here"]);
         assert!(store.queued_messages.is_empty());
         // The Stop never left: the relay still hands these two to the agent.
         let mut store = fill();
-        assert_eq!(store.take_back_unread(&unsent, false), ["first", "waiting here"]);
+        assert_eq!(store.take_back_unsent(&unsent, false), ["first", "waiting here"]);
         assert_eq!(store.queued_messages.iter().map(|q| q.client_id.as_str()).collect::<Vec<_>>(), ["c2", "c3"]);
     }
 
