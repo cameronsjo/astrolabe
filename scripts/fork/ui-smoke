@@ -9,7 +9,12 @@
 # (`hc`) on PATH. On macOS pointer ops (move|click|drag) run via `herdr-app pointer`
 # without Weston/Xwayland; keyboard ops (key|type) still require Linux Xwayland/XTest.
 # CI runs it in .github/workflows/fork-ui-smoke.yml and posts the shots on the PR.
-# Writes <out-dir>/NNN-step.png, <out-dir>/steps.tsv (step, result, errors) and app.log.
+#
+# The steps run as three parts side by side, each its own app, core and display (on macOS one
+# after the other: its windows share the desktop). Every part opens the same busy window first;
+# only part 1 shoots that. UI_SMOKE_PART=<n> runs one part alone.
+# Writes <out-dir>/NNN-step.png, numbered through all parts, <out-dir>/steps.tsv (step, result,
+# errors) and part-<n>/app.log.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -18,7 +23,9 @@ is_macos=false
 [[ $(uname -s) == Darwin ]] && is_macos=true
 out=${1:-$repo/target/ui-smoke}
 fixtures=$here/ui-smoke-fixtures
-export HERDR_APP_SANDBOX=ui-smoke
+parts=3
+part=${UI_SMOKE_PART:-}
+export HERDR_APP_SANDBOX=ui-smoke-${part:-all}
 root=/var/tmp/herdr-app-$HERDR_APP_SANDBOX
 user=$root/user
 export HERDR_APP_SANDBOX_USER_HOME=$user
@@ -52,20 +59,91 @@ pointer_or_sandbox() {
   "$sandbox" "$@"
 }
 
+# ---- all parts --------------------------------------------------------------------
+if [[ -z $part ]]; then
+  # Only this script's own outputs go: out-dir may be any folder the caller names.
+  mkdir -p "$out"
+  out=$(cd "$out" && pwd)
+  rm -f "$out"/[0-9][0-9]-*.png "$out"/[0-9][0-9][0-9]-*.png "$out/steps.tsv"
+  for p in $(seq "$parts"); do rm -rf "$out/part-$p"; mkdir "$out/part-$p"; done
+  pids=()
+  trap '[[ -z ${relay:-} ]] || kill "$relay" 2>/dev/null || true; ((${#pids[@]} == 0)) || kill "${pids[@]}" 2>/dev/null || true' EXIT
+  # Rust parts (the approval card, the chat pane) read the relay's files under the account's
+  # passwd home, not $HOME. CI's runner is throwaway, so the fixture goes there too, once
+  # for all parts; a local run never writes there (the card then says "approval not found").
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    account=$(getent passwd "$(id -un)" | cut -d: -f6)
+    target=$account/.local/state/astrolabe/state.json
+    if [[ -n $account && ! -e $target && ! -L $target ]]; then
+      mkdir -p "$account/.local/state/astrolabe"
+      python3 "$fixtures/state.py" "$target" "$repo/astrolabe/tests/fixtures/state-sessions.json"
+      # FORK(astrolabe-chat): one short conversation for the chat pane, from a stand-in relay.
+      python3 "$fixtures/relay.py" "$account/.local/state/astrolabe/session.sock" cc-2b3c4d5e eg_1f00aa11bb22cc33dd >"$out/relay.log" 2>&1 &
+      relay=$!
+      relay_socket=$account/.local/state/astrolabe/session.sock
+      for _ in $(seq 20); do [[ -S $relay_socket ]] && break; sleep 0.25; done
+      [[ -S $relay_socket ]] || { echo "the stand-in relay didn't start:" >&2; cat "$out/relay.log" >&2; exit 1; }
+    fi
+    # The Cost pane's History (FORK(spend)) reads the account's transcripts too.
+    if [[ -n $account && ! -e $account/.claude && ! -L $account/.claude ]]; then
+      python3 "$fixtures/spend.py" "$account/.claude/projects"
+    fi
+  fi
+  # Built once here: the parts then find it fresh.
+  (cd "$repo" && cargo build --locked)
+  results=()
+  for p in $(seq "$parts"); do
+    UI_SMOKE_PART=$p "$0" "$out/part-$p" >"$out/part-$p/run.log" 2>&1 &
+    pids+=($!)
+    if [[ $is_macos == true ]]; then wait "$!" && results+=(0) || results+=($?); fi
+  done
+  if [[ $is_macos != true ]]; then
+    for pid in "${pids[@]}"; do wait "$pid" && results+=(0) || results+=($?); done
+  fi
+  pids=()
+  # One list, in part order: the shots move up and get their numbers here.
+  n=0
+  failed=0
+  printf 'step\tresult\terrors\n' >"$out/steps.tsv"
+  for p in $(seq "$parts"); do
+    echo "---- part $p"
+    cat "$out/part-$p/run.log"
+    # A part that stopped before its end is a failure, whatever its steps said.
+    if [[ ${results[p - 1]} != 0 ]]; then
+      failed=$((failed + 1))
+      [[ -f $out/part-$p/finished ]] || printf 'part %s\tstopped before its last step\t\n' "$p" >>"$out/steps.tsv"
+    fi
+    [[ -f $out/part-$p/steps.tsv ]] || continue
+    while IFS= read -r row; do
+      name=${row%%$'\t'*}
+      if [[ $name =~ ^[0-9]{3}-(.+)$ ]]; then
+        n=$((n + 1))
+        new=$(printf '%03d-%s' "$n" "${BASH_REMATCH[1]}")
+        [[ ! -f $out/part-$p/$name.png ]] || mv "$out/part-$p/$name.png" "$out/$new.png"
+        row=$new${row#"$name"}
+      fi
+      printf '%s\n' "$row" >>"$out/steps.tsv"
+    done < <(tail -n +2 "$out/part-$p/steps.tsv")
+    rm "$out/part-$p/steps.tsv"
+  done
+  ((n <= 150)) || { echo "ui-smoke: at most 150 steps (the PR comment lists them all)" >&2; exit 1; }
+  echo "ui-smoke: $n steps in $parts parts, $failed parts with problems; shots in $out"
+  ((failed == 0)) || exit 1
+  exit 0
+fi
+
 # On any exit: keep the logs, then stop the sandbox (it deletes $root).
 finish() {
   cp "$root/app.log" "$out/app.log" 2>/dev/null || true
   cp "$root/weston.log" "$out/weston.log" 2>/dev/null || true
   rm -f "$out/.do.out" "$out/.shot.err"
   "$sandbox" down >/dev/null 2>&1 || true
-  [[ -z ${relay:-} ]] || kill "$relay" 2>/dev/null || true
 }
 
 # ---- fixture state, written before the window starts --------------------------
 "$sandbox" down >/dev/null 2>&1 || true
-# Only this script's own outputs go: out-dir may be any folder the caller names.
 mkdir -p "$out"
-rm -f "$out"/[0-9][0-9]-*.png "$out"/[0-9][0-9][0-9]-*.png "$out"/{steps.tsv,app.log,weston.log,ls.json,status.json}
+rm -f "$out"/[0-9][0-9][0-9]-*.png "$out"/{steps.tsv,finished,app.log,weston.log,ls.json,status.json}
 trap finish EXIT
 mkdir -p "$root/bin" "$root/home/astrolabe" "$user/.local/state/astrolabe"
 for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
@@ -107,27 +185,6 @@ for agent in claude codex pi; do cp "$fixtures/fake-agent" "$root/bin/$agent"; d
 cp "$fixtures/tracker" "$root/bin/"
 # The relay's own state fixture, which the relay and the mods test against.
 python3 "$fixtures/state.py" "$user/.local/state/astrolabe/state.json" "$repo/astrolabe/tests/fixtures/state-sessions.json"
-# Rust parts (the approval card, the chat pane) read the relay's files under the account's
-# passwd home, not $HOME. CI's runner is throwaway, so the fixture goes there too; a local
-# run never writes there (the card then says "approval not found").
-if [[ ${GITHUB_ACTIONS:-} == true ]]; then
-  account=$(getent passwd "$(id -un)" | cut -d: -f6)
-  target=$account/.local/state/astrolabe/state.json
-  if [[ -n $account && ! -e $target && ! -L $target ]]; then
-    mkdir -p "$account/.local/state/astrolabe"
-    cp "$user/.local/state/astrolabe/state.json" "$target"
-    # FORK(astrolabe-chat): one short conversation for the chat pane, from a stand-in relay.
-    python3 "$fixtures/relay.py" "$account/.local/state/astrolabe/session.sock" cc-2b3c4d5e eg_1f00aa11bb22cc33dd >"$out/relay.log" 2>&1 &
-    relay=$!
-    relay_socket=$account/.local/state/astrolabe/session.sock
-    for _ in $(seq 20); do [[ -S $relay_socket ]] && break; sleep 0.25; done
-    [[ -S $relay_socket ]] || { echo "the stand-in relay didn't start:" >&2; cat "$out/relay.log" >&2; exit 1; }
-  fi
-  # The Cost pane's History (FORK(spend)) reads the account's transcripts too.
-  if [[ -n $account && ! -e $account/.claude && ! -L $account/.claude ]]; then
-    python3 "$fixtures/spend.py" "$account/.claude/projects"
-  fi
-fi
 # The first-run welcome is upstream's screen and would cover every shot.
 printf '{"frame.welcomed":"ui-smoke"}\n' >"$root/home/shared.json"
 printf '{"tracker":"Tracker","list":["tracker"]}\n' >"$root/home/astrolabe/queue.json"
@@ -168,10 +225,12 @@ shot() {
 
 # step <name> [herdr-app do args...]: runs the command (if any), waits, shoots, checks errors.
 # step <name> - <sandbox input...>: the same with pointer or key input (`- click 230 65`).
+# With shots=off (the opening in every part but the first) it does all that but the shot, and only a
+# problem is written down.
+shots=on
 step() {
   local name=$1; shift
-  n=$((n + 1))
-  ((n <= 150)) || { echo "ui-smoke: at most 150 steps (the PR comment lists them all)" >&2; exit 1; }
+  [[ $shots == off ]] || n=$((n + 1))
   local file result=ok
   file=$(printf '%s/%03d-%s.png' "$out" "$n" "$name")
   if [[ ${1:-} == - ]]; then
@@ -181,10 +240,14 @@ step() {
     app "do" "$@" >"$out/.do.out" 2>&1 || result="do $1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
   fi
   sleep "$settle"
-  shot "$file" || result="shot failed"
+  [[ $shots == off ]] || shot "$file" || result="shot failed"
   local errs
   errs=$(errors_now)
   [[ $result == ok && -z $errs ]] || failed=$((failed + 1))
+  if [[ $shots == off ]]; then
+    [[ $result == ok && -z $errs ]] || printf 'opening %s\t%s\t%s\n' "$name" "$result" "$errs" >>"$out/steps.tsv"
+    return 0
+  fi
   printf '%s\t%s\t%s\n' "$(basename "$file" .png)" "$result" "$errs" >>"$out/steps.tsv"
   echo "step $n $name: $result${errs:+ (errors: $errs)}"
 }
@@ -213,6 +276,8 @@ PY
 # Numbers in the comments are the Astrolabe screen each step shows (CHANGES.md uses the same).
 alpha=$user/Projects/alpha beta=$user/Projects/beta
 pane_mod() { printf '{"direction":"right","mod":"%s","props":{"bare":true,"folder":"%s"%s}}' "$1" "$beta" "${2:-}"; }
+# ---- the opening, in every part: a busy window with four agents in two projects ----
+[[ $part == 1 ]] || shots=off
 step launch
 step first-open-light layout.switch '{"name":"astrolabe"}'                    # 2, light theme
 appearance dark
@@ -224,6 +289,24 @@ setup tab.new "{\"name\":\"release notes\",\"folder\":\"$alpha\",\"focus\":false
 setup space.new "{\"name\":\"beta\",\"folder\":\"$beta\",\"argv\":[\"pi\",\"@idle\",\"api docs\"]}"
 sleep 2  # the release notes stand-in works 1.5 s before it finishes (fake-agent)
 step busy-day                                                                  # 1
+shots=on
+
+# Every part but the first starts here with the opening's window: beta's one tab, by name.
+[[ $part == 1 ]] || setup tab.rename '{"name":"api docs"}'
+
+# Names a folder of review items in beta, and waits until the app lists them.
+review=$beta/.review
+review_items() {
+  python3 "$fixtures/review.py" "$review" "$beta/plan.md"
+  setup tab.new "{\"name\":\"reviews\",\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"claude\",\"@idle\",\"--review=$review\",\"reviews\"]}"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $review.terminal ]] && break; sleep 0.5; done
+  [[ -s $review.terminal ]] || { failed=$((failed + 1)); printf 'setup review-label\tfailed\t\n' >>"$out/steps.tsv"; echo "review items: the stand-in never labeled its terminal" >&2; }
+  # The needs-you copy reads review folders every 4 s and publishes the rows to shared.json: wait for them.
+  for _ in $(seq 1 30); do grep -q 'review:retry-plan@' "$root/home/shared.json" 2>/dev/null && break; sleep 0.5; done
+  grep -q 'review:retry-plan@' "$root/home/shared.json" 2>/dev/null || { failed=$((failed + 1)); printf 'setup review-rows\tfailed\t\n' >>"$out/steps.tsv"; echo "review items: no rows published in 15 s" >&2; }
+}
+
+if [[ $part == 1 ]]; then # ---- part 1: the sidebar and the Doc pane ----
 step sidebar-by-state - click 230 65
 step sidebar-state-folded - click 100 107                                      # the Needs you heading folds its group
 pointer_or_sandbox click 100 107 >/dev/null 2>&1 || true
@@ -336,6 +419,8 @@ step doc-marks-list - click 1122 131                                           #
 sleep 1
 step doc-tab-dot - click 600 207
 setup tab.close
+fi
+if [[ $part == 2 ]]; then # ---- part 2: the working panes, asks and reviews ----
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
 # A click on the added line opens a note on it; what is typed ends up in its card under the diff.
 pointer_or_sandbox click 1140 271 >/dev/null 2>&1 || true
@@ -387,14 +472,7 @@ step later-open - click 850 656
 close_overlays
 # Review items (docs/fork/review-items.md): a stand-in in beta names a folder of items, and the
 # panel lists them, a blocking plan on top.
-review=$beta/.review
-python3 "$fixtures/review.py" "$review" "$beta/plan.md"
-setup tab.new "{\"name\":\"reviews\",\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"claude\",\"@idle\",\"--review=$review\",\"reviews\"]}"
-for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $review.terminal ]] && break; sleep 0.5; done
-[[ -s $review.terminal ]] || { failed=$((failed + 1)); printf 'setup review-label\tfailed\t\n' >>"$out/steps.tsv"; echo "review items: the stand-in never labeled its terminal" >&2; }
-# The needs-you copy reads review folders every 4 s and publishes the rows to shared.json: wait for them.
-for _ in $(seq 1 30); do grep -q 'review:retry-plan@' "$root/home/shared.json" 2>/dev/null && break; sleep 0.5; done
-grep -q 'review:retry-plan@' "$root/home/shared.json" 2>/dev/null || { failed=$((failed + 1)); printf 'setup review-rows\tfailed\t\n' >>"$out/steps.tsv"; echo "review items: no rows published in 15 s" >&2; }
+review_items
 step review-items astrolabe-asks.open
 close_overlays
 # FORK(astrolabe-doc): the plan as Review plan opens it, in a tab of its own: the strip and the answer
@@ -418,6 +496,13 @@ step plan-revised-ready
 step plan-revised - click 1196 131
 step plan-changes - click 1200 131
 setup tab.close
+fi
+if [[ $part == 3 ]]; then # ---- part 3: the palette, windows, sessions and the Astrolabe theme ----
+# What part 2 leaves behind and the last shots here need: review items, and a Diff pane that was looked at.
+review_items
+setup pane.split "$(pane_mod astrolabe-diff)"
+sleep "$settle"
+setup pane.close
 step capture mod.open '{"name":"astrolabe-capture"}'                           # 5
 close_overlays
 step palette-hotkey - key p Control_L Shift_L                                  # 13
@@ -651,7 +736,10 @@ app ls >"$out/ls.json" 2>&1 || true
 # Last: on the main layout (no Asks panel) the Needs you pane lists the review items as cards.
 setup layout.switch '{"name":"main"}'
 step review-items-main astrolabe-needs-you.open
+fi
+[[ -f $out/ls.json ]] || app ls >"$out/ls.json" 2>&1 || true
 app status >"$out/status.json" 2>&1 || true
 
-echo "ui-smoke: $n steps, $failed with problems; shots in $out"
+echo "ui-smoke: part $part, $n steps, $failed with problems"
+touch "$out/finished"
 ((failed == 0))
