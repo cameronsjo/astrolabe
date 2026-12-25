@@ -146,6 +146,7 @@ cat >"$root/home/astrolabe/projects.json" <<JSON
 JSON
 
 "$sandbox" up
+rm -rf "$root/home/mods/astrolabe-studio" && cp -R "$repo/defaults/mods/astrolabe-studio" "$root/home/mods/" # the branch's mod, not the binary's
 
 # ---- steps ----------------------------------------------------------------------
 n=0

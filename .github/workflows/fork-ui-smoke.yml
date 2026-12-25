@@ -43,41 +43,49 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           submodules: true
           persist-credentials: false
+      - id: bin
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/herdr-app
+          key: shots-bin-v1
       # Install Rust, up to three tries (CAM-2827): a stalled download hits the
       # step timeout instead of the job's, and a quick network error gets a
       # pause before the next try. The action itself retries only checksum errors.
       - id: rust
         name: Install Rust
+        if: steps.bin.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         continue-on-error: true
         timeout-minutes: 5
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Wait before retrying the Rust install
-        if: steps.rust.outcome != 'success'
+        if: steps.bin.outputs.cache-hit != 'true' && steps.rust.outcome != 'success'
         run: sleep 20
       - id: rust-retry
         name: Retry the Rust install
-        if: steps.rust.outcome != 'success'
+        if: steps.bin.outputs.cache-hit != 'true' && steps.rust.outcome != 'success'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         continue-on-error: true
         timeout-minutes: 5
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Wait before the last Rust install try
-        if: steps.rust.outcome != 'success' && steps.rust-retry.outcome != 'success'
+        if: steps.bin.outputs.cache-hit != 'true' && steps.rust.outcome != 'success' && steps.rust-retry.outcome != 'success'
         run: sleep 60
       - name: Retry the Rust install a last time
-        if: steps.rust.outcome != 'success' && steps.rust-retry.outcome != 'success'
+        if: steps.bin.outputs.cache-hit != 'true' && steps.rust.outcome != 'success' && steps.rust-retry.outcome != 'success'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         timeout-minutes: 5
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - if: steps.bin.outputs.cache-hit != 'true'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
       # Only master pushes save (as in ci.yml), so a PR restores master's build.
       - name: Restore build cache
+        if: steps.bin.outputs.cache-hit != 'true'
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -100,10 +108,12 @@ jobs:
             libvulkan-dev mesa-vulkan-drivers libfontconfig-dev libfreetype-dev \
             weston xwayland imagemagick
       - name: Keep unchanged sources fresh
+        if: steps.bin.outputs.cache-hit != 'true'
         run: scripts/ci-sources restore
       # Plain `cargo build`, as scripts/sandbox runs it: any other profile flags here
       # and the sandbox rebuilds every dependency.
       - name: Build
+        if: steps.bin.outputs.cache-hit != 'true'
         run: cargo build --locked
       - name: Note the sources the cache was built from
         if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cache.outputs.cache-hit != 'true'
