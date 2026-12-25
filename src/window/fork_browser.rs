@@ -558,7 +558,8 @@ impl AppWindow {
         // The inline person-profile find bar keeps keyboard focus while focused
         // so typing reaches the find field instead of the WKWebView below it.
         if let Some(b) = self.fork.find_state.active_browser.as_deref()
-            && self.fork.browsers.info(b, false).is_none()
+            // FORK(browser-tabs): a page behind another one has no bar to type in.
+            && self.fork.browsers.info(b, false).is_none_or(|i| i["shown"] == false)
         {
             self.fork.find_state.dismiss();
         }
@@ -662,11 +663,8 @@ impl AppWindow {
             return;
         }
         if u.close && let Some(pane) = &pane {
-            if self.close_page_of_several(pane, &u.browser) {
-                self.sync(window, cx);
-                return;
-            }
-            let r = self.run_as("pane.close", json!({ "pane": pane }), false, window, cx);
+            // Takes the pane too when it is the pane's only page.
+            let r = self.run_as("browser.page_close", json!({ "browser": u.browser }), false, window, cx);
             if let Some(e) = r.get("error") {
                 tracing::warn!("browser {}: the page asked to close: {e}", crate::browser::log_safe(&u.browser));
             }

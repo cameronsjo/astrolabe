@@ -7,7 +7,7 @@
 //!
 //! Pure data: which pages open, close or sleep is `registry`'s.
 
-use super::block;
+use super::{block, registry};
 use crate::layout::Content;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -34,6 +34,11 @@ impl Pages {
     pub fn read(content: &Content) -> Option<Self> {
         let Content::Mod { name, props } = content else { return None };
         let b = block::of_mod(name, props)?;
+        // An agent test browser holds one page, whatever a layout file says:
+        // agent access is for a page the person sees.
+        if registry::is_agent(b.profile.as_deref()) {
+            return Some(Pages { list: vec![PageRef { browser: b.browser, url: b.url, profile: b.profile }], shown: 0 });
+        }
         let mut list = side(props, "before", &b.browser);
         let shown = list.len();
         list.push(PageRef { browser: b.browser.clone(), url: b.url, profile: b.profile });
@@ -103,7 +108,8 @@ impl Pages {
 
     /// Shows the page `by` places right (left when negative), wrapping.
     pub fn step(&mut self, by: i64) {
-        self.shown = (self.shown as i64 + by).rem_euclid(self.list.len() as i64) as usize;
+        let len = self.list.len() as i64;
+        self.shown = (self.shown as i64 + by.rem_euclid(len)).rem_euclid(len) as usize;
     }
 
     /// Takes a page out, with the place it had. The page to its right shows
@@ -183,14 +189,14 @@ pub fn handle_of(props: &Value) -> Option<&str> {
     props.get("handle")?.as_str().filter(|h| !h.is_empty())
 }
 
-/// One side of the strip. An entry that can't be read, or that names a page
-/// already in the block, is left out: one bad entry never hides the others.
+/// One side of the strip. An entry that can't be read, names a page already in
+/// the block, or is on the agent profile is left out: one bad entry never hides the others.
 fn side(props: &Value, key: &str, shown: &str) -> Vec<PageRef> {
     let other = if key == "after" { side_ids(props, "before") } else { Vec::new() };
     let mut out: Vec<PageRef> = Vec::new();
     for v in props.get(key).and_then(Value::as_array).into_iter().flatten() {
         let Ok(p) = PageRef::deserialize(v) else { continue };
-        if !p.browser.is_empty() && p.browser != shown && !other.contains(&p.browser.as_str()) && out.iter().all(|q| q.browser != p.browser) {
+        if !p.browser.is_empty() && !registry::is_agent(p.profile.as_deref()) && p.browser != shown && !other.contains(&p.browser.as_str()) && out.iter().all(|q| q.browser != p.browser) {
             out.push(p);
         }
     }
@@ -265,6 +271,15 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_page_never_sits_with_others() {
+        let of = |props| Pages::read(&Content::Mod { name: block::BROWSER_MOD.into(), props }).unwrap();
+        let p = of(json!({ "browser": "b1", "profile": "agent", "after": [{ "browser": "b2" }] }));
+        assert_eq!(ids(&p), (vec!["b1"], "b1"));
+        let p = of(json!({ "browser": "b1", "before": [{ "browser": "b2", "profile": "agent" }], "after": [{ "browser": "b3" }] }));
+        assert_eq!(ids(&p), (vec!["b1", "b3"], "b1"));
+    }
+
+    #[test]
     fn a_page_goes_in_at_its_place_and_shows_only_when_asked() {
         let mut p = Pages::read(&block_of(&["b1", "b2"], 0)).unwrap();
         p.insert(page("b3"), 1, true);
@@ -299,6 +314,9 @@ mod tests {
         assert_eq!(p.shown().browser, "b1");
         p.step(-1);
         assert_eq!(p.shown().browser, "b3");
+        p.step(i64::MAX); // 1 mod 3
+        assert_eq!(p.shown().browser, "b1");
+        p.step(-1);
         assert!(p.move_to("b3", 0));
         assert_eq!(ids(&p), (vec!["b3", "b1", "b2"], "b3"));
         assert!(p.move_to("b1", 99));

@@ -308,7 +308,7 @@ Show one of a browser pane's pages.
 
 ## `browser.page_close`
 
-Close one of a browser pane's pages. No browser: the page on screen in the focused pane, or the tab when it is the pane's only page.
+Close one of a browser pane's pages. No browser (keys and the palette only): the page on screen in the focused pane, or the tab when it is the pane's only page.
 
 | Argument | Required |
 |---|---|

@@ -55,6 +55,18 @@ impl AppWindow {
     /// The `browser.page_*` commands. Returns what `fork_dispatch` does: true
     /// when another command took over and already did what follows a dispatch.
     pub(super) fn page_dispatch(&mut self, name: &str, a: &Value, person: bool, reply: &mut Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Never the focused page in place of one a script meant to name.
+        let unnamed = if a.get("browser").is_some_and(|b| !b.is_string()) {
+            Some(format!("{name}: browser is an id from `herdr-app ls`"))
+        } else if name == "browser.page_close" && !person && a.get("browser").is_none() {
+            Some("browser.page_close needs browser on the control socket".to_owned())
+        } else {
+            None
+        };
+        if let Some(e) = unnamed {
+            self.answer(Err(e));
+            return true;
+        }
         let (pane, mut pages) = match self.page_target(a) {
             Ok(t) => t,
             Err(e) => {
@@ -82,7 +94,15 @@ impl AppWindow {
             },
             // One page: the key does what it does everywhere else.
             "browser.page_next" => {
-                let by = a.get("by").and_then(Value::as_i64).unwrap_or(1);
+                // keys.json's `browser.page_next:-1` gives text.
+                let by = match a.get("by") {
+                    None | Some(Value::Null) => Some(1),
+                    Some(v) => v.as_i64().or_else(|| v.as_str()?.parse().ok()),
+                };
+                let Some(by) = by else {
+                    self.answer(Err("browser.page_next by is a whole number: 1 or -1".into()));
+                    return true;
+                };
                 if pages.list().len() == 1 {
                     self.dispatch(if by < 0 { "tab.prev" } else { "tab.next" }, &json!({}), person, reply, window, cx);
                     return true;
@@ -259,7 +279,7 @@ mod tests {
             assert_eq!(strip(this), is("b1 b2 b3", "b3"));
             run(this, "browser.page_next", json!({}));
             assert_eq!(strip(this), is("b1 b2 b3", "b1"));
-            run(this, "browser.page_next", json!({ "by": -1, "pane": "p1" }));
+            run(this, "browser.page_next:-1", json!({}));
             assert_eq!(strip(this), is("b1 b2 b3", "b3"));
             let moved = run(this, "browser.page_move", json!({ "browser": "b3", "index": 0 }));
             assert_eq!((moved["index"].as_u64(), strip(this)), (Some(0), is("b3 b1 b2", "b3")));
@@ -267,7 +287,11 @@ mod tests {
             // browser.close and the key close one page while others are left.
             run(this, "browser.close", json!({ "browser": "b2" }));
             assert_eq!(strip(this), is("b3 b1", "b3"));
-            run(this, "browser.page_close", json!({}));
+            for args in [json!({}), json!({ "browser": null }), json!({ "browser": 3 })] {
+                assert!(run(this, "browser.page_close", args).get("error").is_some(), "a script names the page it closes");
+            }
+            assert_eq!(strip(this), is("b3 b1", "b3"));
+            run(this, "browser.page_close", json!({ "browser": "b3" }));
             assert_eq!(strip(this), is("b1", "b1"));
             let left = this.fork_pane_json(&node(this), "tb1", true, false).unwrap();
             assert_eq!(left["closed_pages"], json!(["https://three.test", "https://two.test"]));
