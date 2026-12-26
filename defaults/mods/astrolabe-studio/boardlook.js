@@ -288,7 +288,7 @@ export function manyCard(t, { board, nodes, width, act }) {
 //   here: crewOf's list. ways: where the work can go from here. others: agents to bring.
 export function liveCard(t, { node, here, ways, others, starting, width, extra, hueOf, act }) {
   const [first] = here, waits = first?.state === "waiting", kind = partOf(node.kind, extra), gold = look(t);
-  const says = first ? (waits ? first.why : first.state === "running" ? "Working." : "Stopped, ready for a message.") : "Nobody here yet.";
+  const says = first ? (waits ? first.why : first.state === "running" ? "Working." : "Stopped, ready for a message.") : starting ? "Claude is starting here." : "Nobody here yet.";
   const row = (kids) => div().flex().flex_row().flex_wrap().gap(4).children(kids);
   const answer = button(t, "studio-open", waits ? "Answer it" : "Open its terminal", () => act.open(first), { solid: waits });
   return cardFrame(t, width).id("studio-card").when(waits, (el) => el.border_color(needs(t)))
@@ -300,8 +300,7 @@ export function liveCard(t, { node, here, ways, others, starting, width, extra, 
     .when(Boolean(first), (el) => el.child(row([waits && gold ? answer.bg(gold.fill).text_color(gold.ink) : answer,
       ...(first.state === "here" ? ways.map((w) => button(t, `studio-way-${w.id}`, `${w.back ? "Back" : "On"} to ${tidy(w.label, 24)}`, (cx) => act.go(first, w, cx))) : []),
       button(t, "studio-leave", "Take off", (cx) => act.leave(first, cx), { quiet: true })])))
-    .when(!first, (el) => el.child(row([starting ? button(t, "studio-start", "Starting…", () => {}).opacity(STATE.disabled) : button(t, "studio-start", "Start Claude here", act.start)])))
-    .when(!first && others.length > 0, (el) => el.child(v_flex().gap(4).child(div().text_size(TEXT.meta).text_color(t.dim).child("Or bring one over")).child(row(others.map((o) => button(t, `studio-bring-${o.terminal.replace(/[^A-Za-z0-9_-]/g, "-")}`, tidy(o.name, 28), (cx) => act.bring(o, cx)))))));
+    .when(!first && !starting && others.length > 0, (el) => el.child(v_flex().gap(4).child(div().text_size(TEXT.meta).text_color(t.dim).child("Bring one over")).child(row(others.map((o) => button(t, `studio-bring-${o.terminal.replace(/[^A-Za-z0-9_-]/g, "-")}`, tidy(o.name, 28), (cx) => act.bring(o, cx)))))));
 }
 
 // What the agent suggests, to keep or not. `more`: how many wait after it.
@@ -327,8 +326,8 @@ export function wireCard(t, { link, width, input, act }) {
 }
 
 // The head: which board, and what acts on all of it.
-//   send: null without an agent, else { label, busy, onClick }.
-export function head(t, { title, open, undo, fit, send, live, narrow, onBoards, onUndo, onFit, onLive }) {
+//   send: null without an agent, else { label, busy, onClick }. start: the same, while live and a part is free.
+export function head(t, { title, open, undo, fit, start, send, live, narrow, onBoards, onUndo, onFit, onLive }) {
   const quiet = (id, label, onClick, on = true) => div().id(id).flex_none().h(28).px(8).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta).font_semibold().text_color(t.dim)
     .when(on, (el) => el.cursor_pointer().hover(liftText(t)).active(sink).on_click((_e, cx) => onClick(cx))).when(!on, (el) => el.opacity(STATE.disabled)).child(label);
   return h_flex().id("studio-head").flex_none().h(44).px(8).gap(4).items_center().border_b(1).border_color(t.border)
@@ -339,8 +338,9 @@ export function head(t, { title, open, undo, fit, send, live, narrow, onBoards, 
         .when(on === live, (seg) => seg.bg(t.raised).text_color(t.foreground)).when(on !== live, (seg) => seg.text_color(t.dim).hover(liftText(t)).active(sink))
         .on_click((_e, cx) => onLive(on, cx)).child(label)))))
     .child(div().flex_1())
-    .when(fit !== null && !(narrow && !undo), (el) => el.child(quiet("studio-undo", "Undo", onUndo, undo)))
+    .when(fit !== null && !live && !(narrow && !undo), (el) => el.child(quiet("studio-undo", "Undo", onUndo, undo)))
     .when(fit !== null && !(narrow && !fit), (el) => el.child(quiet("studio-fit", "Fit", onFit, fit)))
+    .when(Boolean(start), (el) => el.child(start.busy ? button(t, "studio-start", start.label, () => {}).opacity(STATE.disabled) : button(t, "studio-start", start.label, start.onClick)))
     .when(Boolean(send), (el) => el.child(send.busy ? button(t, "studio-send", send.label, () => {}, { solid: true }).opacity(STATE.disabled) : button(t, "studio-send", send.label, send.onClick, { solid: true })));
 }
 

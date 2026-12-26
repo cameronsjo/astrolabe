@@ -649,6 +649,16 @@ test("live: the work goes on along a wire, or back, and lights the wires it went
   expect(L.startText("/h/b.json", "b", "spec")).toContain("studio=b/<node id>");
 });
 
+test("live: with nothing picked, Claude starts on the first part, left to right, that has work and nobody on it", () => {
+  const b = sample(), on = (sel: string | null, crew: string[] = [], board = b) => L.startsOn(board, sel, new Map(crew.map((id) => [id, [1]])))?.id ?? null;
+  expect([on(null), on(null, ["idea"]), on(null, [], B.setNode(b, "idea", { state: "done" }))]).toEqual(["idea", "spec", "spec"]);
+  // A picked part wins, unless someone is on it.
+  expect([on("merge"), on("merge", ["merge"]), on("gone")]).toEqual(["merge", "idea", "idea"]);
+  // A box, a note and what waits for you are only started on when picked.
+  const quiet = { ...b, nodes: b.nodes.map((n: any) => (n.id === "loop" ? n : { ...n, kind: { idea: "note", spec: "gate", merge: "start" }[n.id as string] })) };
+  expect([on(null, [], quiet), on("spec", [], quiet), on(null, ["idea", "spec", "merge"])]).toEqual([null, "spec", null]);
+});
+
 test("pane: live shows who is where, what waits, and moves them; nothing can be dragged or deleted", async () => {
   const tick = () => new Promise((done) => setTimeout(done, 0));
   crew.agents = [claude({ status: "blocked", reason: "question", space: "s1", labels: { studio: "b/spec" } }), claude({ address: "t8", title: "Other", labels: {} })]; crew.sent = []; crew.ran = [];
@@ -659,7 +669,7 @@ test("pane: live shows who is where, what waits, and moves them; nothing can be 
   p.drag([75, 218], [75, 530]); p.drag([75, 218]);
   expect([p.view.open.past.length, p.view.sel]).toEqual([0, "idea"]);
   p.key("delete"); p.key("cmd-z"); expect(p.view.board.nodes).toHaveLength(4);
-  expect(p.draw()).toEqual(expect.arrayContaining(["Nobody here yet.", "Start Claude here"]));
+  expect(p.draw()).toEqual(expect.arrayContaining(["Nobody here yet.", "Start Claude on “idea”"]));
   p.press("studio-bring-t8"); await tick();
   expect(crew.sent).toEqual([["label", "t8", "studio=b/idea"]]);
   crew.agents = [claude({ labels: { studio: "b/idea" } })]; crew.sent = [];
@@ -673,7 +683,10 @@ test("pane: an agent started on a part is found by its new tab and put there; on
   const tick = () => new Promise((done) => setTimeout(done, 5));
   crew.agents = []; crew.sent = []; crew.ran = [];
   const p = await pane();
-  p.press("studio-mode-live"); p.drag([225, 218]);
+  expect(p.draw().some((x: string) => x.startsWith("Start Claude"))).toBe(false);
+  p.press("studio-mode-live");
+  expect(p.draw()).toContain("Start Claude on “idea”"); // before any part is picked
+  p.drag([225, 218]);
   crew.onRun = () => { crew.agents = [claude({ address: "new", space: "s1", tab_name: "spec", labels: {} })]; };
   p.press("studio-start"); await tick();
   expect(crew.ran[0][0]).toBe("tab.new");

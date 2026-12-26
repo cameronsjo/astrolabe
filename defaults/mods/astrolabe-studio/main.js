@@ -21,7 +21,7 @@ import { CELL, PART, STEP, ZOOM, bendBy, cellAt, dropAt, fit, hit, inside, knobs
 import { OpenBoard, listBoards } from "./files.js";
 import { boardList, boardLook, head, hintCard, hintColor, hintId, hintPlaces, lineOf, liveCard, manyCard, noteBar, partCard, partsFor, picker, tray, wireCard } from "./boardlook.js";
 import { besideAgent, agentAt, readHints, sameAgent, sendRefusal, sendText, takeHint, withoutHints } from "./suggest.js";
-import { LABEL, crewOf, moved, others, place, startText, ways } from "./live.js";
+import { LABEL, crewOf, moved, others, place, startText, startsOn, ways } from "./live.js";
 import { iconsPath, pluginParts } from "./plugin.js";
 
 const FOLDER = "astrolabe/studio"; // under the app's home: boards/, and icons/ from the plugin
@@ -775,8 +775,15 @@ export default class Studio extends View {
     if (!node) return null;
     const here = crew.get(id) ?? [], open = this.open;
     return liveCard(t, { node, here, ways: ways(this.board, id), others: others(this.near(), here, focused()?.space), starting: this.starting?.file === open.file && this.starting.id === id, width, extra: this.extra, hueOf: this.hueOf(t),
-      act: { open: (who) => run("pane.focus", { terminal: who.terminal }), leave: (who, cx) => this.bring(who, null, cx), start: (cx) => this.start(id, cx), bring: (who, cx) => this.bring(who, id, cx),
+      act: { open: (who) => run("pane.focus", { terminal: who.terminal }), leave: (who, cx) => this.bring(who, null, cx), bring: (who, cx) => this.bring(who, id, cx),
         go: (who, way, cx) => this.bring(who, way.id, cx, (cx) => { if (this.open === open && this.node(id) && this.node(way.id)) { this.edit(moved(this.board, id, way), cx); if (this.live && (this.sel === id || !this.sel)) this.sel = way.id; } }) } });
+  }
+
+  // The head's button: it names the part Claude would start on, and picks it.
+  startButton(crew, narrow) {
+    if (this.starting) return { label: "Starting…", busy: true };
+    const node = startsOn(this.board, this.sel, crew);
+    return node && { label: narrow ? "Start Claude" : `Start Claude on “${tidy(node.label, 20) || partOf(node.kind, this.extra).label}”`, busy: false, onClick: (cx) => { this.sel = node.id; this.start(node.id, cx); } };
   }
 
   hueOf(t) { const colors = shared("space.colors"); return (space) => spaceHue(t, space, colors) ?? look(t)?.hues[0] ?? t.accent; }
@@ -796,6 +803,7 @@ export default class Studio extends View {
     const root = v_flex().id("astrolabe-studio").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body);
     const title = board ? tidy(board.board.title, LIMITS.title) || this.open.file : this.open?.file ?? "Studio";
     root.child(head(t, { title, open: this.menu === "boards", undo: !this.live && (this.open?.past.length ?? 0) > 0, fit: board ? this.view !== null : null,
+      start: crew && this.startButton(crew, width < 560),
       send: board && agent ? { label: this.sending ? "Sending…" : `Send to ${agent.brand}`, busy: this.sending, onClick: (cx) => this.send(cx) } : null,
       live: this.live, narrow: width < 560, onLive: (on, cx) => this.setLive(on, cx), onBoards: (cx) => this.toggleBoards(cx), onUndo: (cx) => this.undo(cx), onFit: (cx) => { this.view = null; cx.notify(); } }));
     const stage = div().id("studio-stage").relative().flex_1().min_h(0).w_full().overflow_hidden()
