@@ -13,7 +13,7 @@ import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec
 import {
   outline, sameHeading, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, placeTab, dropTab, journalsOf, withJournal, forReading,
-  mermaidBlocks, withDiagrams, diagramSwaps, movedPlace, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, widthLayout, splitFits, clean,
+  mermaidBlocks, withDiagrams, diagramSwaps, movedPlace, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, widthLayout, splitFits, clean, onShelf,
 } from "./doc.js";
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { LEVELS, SAYS, fold, foldTarget, readingTime, samePlace, withoutFolds } from "./fold.js";
@@ -66,7 +66,7 @@ export default class Doc extends View {
     this.folder = typeof p.folder === "string" && ABSOLUTE.test(p.folder) ? p.folder : null;
     // FORK(review-items): a file a session raised for review (props {untrusted: true}) is drawn
     // with images and raw HTML off, so opening it fetches nothing (docs/fork/review-items.md).
-    this.untrusted = p.untrusted === true;
+    this.wary = p.untrusted === true; // every doc of this pane; `untrusted` also counts a Folio piece
     this.mode = "Read"; this.split = false; // split: the person's last pick was Split, which the next doc keeps
     this.text = null; this.error = null; this.reads = 0;
     this.selection = null; this.status = null; this.readStatus = null; this.coveredStatus = null;
@@ -121,7 +121,7 @@ export default class Doc extends View {
     this.review = item ? new Review(this, item, start) : null;
     this.marks = null; // what changed since the doc was last read (marks.js)
     this.others = new OtherTabs(this); // and which other tabs' docs did
-    if (this.review) this.untrusted = true;
+    if (this.review) this.wary = true;
     if (!checking()) this.sizeKeys(cx); // before the first run: commands()
     this.picker = new Picker(this, (text) => this.readAs(text), cutOff);
     if (start && ABSOLUTE.test(start)) this.open(start, cx);
@@ -142,6 +142,9 @@ export default class Doc extends View {
       if (this.pollTicks % (this.on ? 6 : 2) === 0) this.lookAtOthers(cx); // 30 s and 20 s
     });
   }
+
+  // Whether the shown doc is drawn with images, diagrams and raw HTML off.
+  get untrusted() { return this.wary || onShelf(this.file); }
 
   // Shows another doc in this pane once an unsaved edit is saved; a failed save stays put and
   // says so. `where` is "here" (the shown tab now holds it) or "new" (a tab of its own, or the

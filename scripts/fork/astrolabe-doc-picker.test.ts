@@ -36,14 +36,15 @@ const el = (words: string[]): any => { const self: any = new Proxy(() => {}, { g
 
 let scrolled = -1;
 const words: string[] = [];
-async function module(exec: any = run) {
+const ran: any[] = [];
+async function module(exec: any = run, homeAt = "/home/none") {
   const source = (await inlineForkImports((await readFile(new URL("picker.js", dir), "utf8")).replace(/^import .* from "\.\/doc\.js";\n/m, ""), dir)).replace(/^import [^;]*;.*$/gm, "").replace(/^export /gm, "");
-  const { clean, journalsOf, recentDocs, shown, tilde } = await import(new URL("doc.js", dir).href);
+  const { clean, journalsOf, onShelf, recentDocs, shown, tilde } = await import(new URL("doc.js", dir).href);
   const env: Record<string, unknown> = {
-    clean, journalsOf, recentDocs, shown, tilde,
+    clean, journalsOf, onShelf, recentDocs, shown, tilde,
     div: () => el(words), h_flex: () => el(words), v_flex: () => el(words), svg: () => el(words), Input: { new: () => el(words) }, Scrollbar: {},
     InputState: { new: () => ({ on() {}, value: () => "", set_value() {} }) }, ScrollHandle: { new: () => ({ scroll_to_item(i: number) { scrolled = i; } }) },
-    appHome: () => join(root, "app"), home: () => "/home/none", checking: () => false, shared: () => null, settings: () => ({}), theme: () => ({}), props: () => ({}), nextCommand: () => new Promise(() => {}),
+    appHome: () => join(root, "app"), home: () => homeAt, run: (c: string, a: any) => { ran.push([c, a]); }, checking: () => false, shared: () => null, settings: () => ({}), theme: () => ({}), props: () => ({}), nextCommand: () => new Promise(() => {}),
     readTextFile: (p: string) => readFile(p, "utf8"), terminals: () => [{ address: "t1", labels: { transcript_path: transcript } }],
     copyId: () => "c1", exec: async () => ({ code: 1, stdout: "", stderr: "" }), execStoppable: (cmd: string, args: string[]) => Object.assign(exec(cmd, args), { cancel() {} }), hostname: () => "", setShared() {}, writeTextFile: async () => {},
   };
@@ -136,4 +137,31 @@ test.skipIf(process.platform === "win32")("picker: a doc the session changed aft
   Bun.spawnSync(["mkfifo", join(odd, "pipe.md")]);
   const about = await run("sh", ["-c", ABOUT, "docs", join(odd, "one.md"), join(odd, "pipe.md"), join(odd, "two.md")]);
   expect(about.stdout.split("\n").filter((l) => l.includes("\t")).map((l) => l.split("\t")[1])).toEqual(["# One ==", "# Two"]);
+});
+
+test.skipIf(process.platform === "win32")("picker: the newest Folio pieces have their own group, a search finds the rest, and the shelf is this computer's", async () => {
+  const items = [1, 2, 3, 4].map((n) => ({ id: `piece-${n}`, kind: "brief", title: `Piece ${n}`, version: n, updatedAtMs: (now - n * 3600) * 1000, ...(n === 2 ? { nodeId: "harbor" } : {}) }));
+  put("me/.local/state/astrolabe/folio/index.json", JSON.stringify({ items: [...items, { id: "../out", kind: "brief", title: "Outside" }] }), 0);
+  const shelf = join(root, "me/.local/state/astrolabe/folio"), two = put("me/.local/state/astrolabe/folio/piece-2.md", "# Piece 2\n", 0);
+  writeFileSync(kept, JSON.stringify({ v: 1, docs: [{ key: `:${two}`, text: "older" }] })); // read before: once, under From Folio
+  const { onShelf } = await import(new URL("doc.js", dir).href), { Picker } = await module(run, join(root, "me")), opened: string[] = [];
+  const view: any = { folder: join(root, "elsewhere"), on: null, agent: null, file: null, layout: "wide", open: (f: string) => opened.push(f) };
+  const p = new Picker(view, (text: string) => ({ plain: text, props: [] }), (text: string) => text);
+  p.start(cx); await settled(p);
+  expect(p.rows().map((s: any) => [s.head, s.docs.map((d: any) => d.title)])).toEqual([["From Folio", ["Piece 1", "Piece 2", "Piece 3"]], ["Changed lately", ["An idea"]]]);
+  words.length = 0; p.draw({});
+  for (const w of ["Brief, version 1", "Brief, version 2, from harbor", "Changed since", "All of Folio"]) expect(words).toContain(w);
+  p.go(cx); expect(opened).toEqual([join(shelf, "piece-1.md")]);
+  p.query = "piece 4"; expect(p.rows()[0].docs.map((d: any) => d.title)).toEqual(["Piece 4"]);
+  p.query = "";
+  const far = new Picker({ ...view, on: "harbor" }, (text: string) => ({ plain: text, props: [] }), (text: string) => text);
+  far.start(cx); await settled(far); expect(far.folio).toEqual([]);
+  expect([join(shelf, "piece-1.md"), "/Volumes/x/state/Astrolabe/folio/./a.md", "/r/folio/a.md", null].map(onShelf)).toEqual([true, true, false, false]);
+});
+
+test("doc: a Folio piece is untrusted however it was opened, and the shelf's rules are Folio's own bytes", async () => {
+  const main = await readFile(new URL("main.js", dir), "utf8");
+  expect(main).toContain("get untrusted() { return this.wary || onShelf(this.file); }");
+  expect(main).not.toMatch(/this\.untrusted = /);
+  for (const f of ["folio.js", "folio.svg"]) expect(await readFile(new URL(f, dir), "utf8")).toBe(await readFile(new URL(`../astrolabe-folio/${f}`, dir), "utf8"));
 });

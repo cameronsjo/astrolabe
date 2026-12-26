@@ -458,3 +458,6 @@ export function movedPlace(before, after, offset) {
   }
   return Math.min(offset, after.length); // nothing of it is left
 }
+
+// Any text on the shelf is an agent's, maybe from another machine. However it is opened, it is drawn untrusted.
+export const onShelf = (file) => /\/astrolabe\/folio\//i.test(file ?? "");
