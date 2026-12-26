@@ -450,6 +450,8 @@ Changed 2026-12-24 (Cameron: "why's it so slow?"): Recap sends Claude Code sessi
 
 Changed 2026-12-25: Recap is the shared button (`FORK(astrolabe-actions)`), one per session. It adds the spinner, the time, a line after a stop, and Try again with Details after a failure. A failure stays with its own session.
 
+Changed 2026-12-26 (Cameron: "it's hard to read/understand that it's a recap"): the pane has two tabs, Recap and Timeline, in place of a card over the list. The Recap page (`recaplook.js`) has its own color from edge to edge, the lead line as a headline, what waits on the person first, then the other bullets by label. It opens on Recap once the session has one, else on Timeline. `sessionTimeline(...).since(atMs)` now draws one line, how many things were asked after that time, in place of the list and a card: it keeps the session read, so the digest is written from either tab. The prompt asks for each thing that waits on the person as its own `Waiting:` bullet. Also fixed: links in a recap showed as raw Markdown (they are links now, https only, opened in the browser pane), bullets were cut at 200 characters (600 now, eight at most), and a reply's line in the list showed its `**`, backticks and links as typed.
+
 ## Review items (`FORK(review-items)`)
 
 - One contract for every "the session asks the person to review something" flow: plan, questions, findings, risk call, handoff. Spec `docs/fork/review-items.md`; shared cases and `item.schema.json` in `tests/fixtures/review-items/`, which the session-side writer tests against too.

@@ -2788,20 +2788,78 @@ test("astrolabe-timeline: a saved recap keeps no images, so opening it fetches n
   }
 });
 
-test("astrolabe-timeline: a recap's answer becomes a lead line and up to four labelled bullets", async () => {
+test("astrolabe-timeline: a recap's answer becomes a lead line and up to eight labelled bullets", async () => {
   const { parseRecap, readRecord } = await timelineModule();
   const text = "## Recap\n\n**Yes, one side quest**; one detour.\n\n- **Yours:** PR link in the toast\n* Found: the check never ran\n1. plain item\n- four\n- five\n";
   expect(parseRecap(text)).toEqual({
     lead: "Yes, one side quest; one detour.",
-    items: [{ label: "Yours", text: "PR link in the toast" }, { label: "Found", text: "the check never ran" }, { label: "", text: "plain item" }, { label: "", text: "four" }],
+    items: [{ label: "Yours", text: "PR link in the toast" }, { label: "Found", text: "the check never ran" }, { label: "", text: "plain item" }, { label: "", text: "four" }, { label: "", text: "five" }],
   });
   expect(parseRecap("- only: bullets\n- two")).toEqual({ lead: "only: bullets", items: [{ label: "", text: "two" }] });
   expect(parseRecap("")).toBeNull();
   expect(parseRecap("# Heading only")).toBeNull();
   expect(parseRecap("a\u202eb\u0007c")?.lead).toBe("a b c");
-  expect(parseRecap("x".repeat(300))?.lead.length).toBe(200);
+  expect(parseRecap("x".repeat(400))?.lead.length).toBe(300);
+  expect(parseRecap(`L\n${"- b\n".repeat(9)}`)?.items.length).toBe(8);
+  // A long bullet stays whole, and a cut never leaves half a link.
+  expect(parseRecap(`L\n- ${"y".repeat(500)}`)?.items[0].text.length).toBe(500);
+  expect(parseRecap(`L\n- ${"y".repeat(590)} [a page](https://x.example/long)`)?.items[0].text).toBe(`${"y".repeat(590)}…`);
   expect(readRecord(JSON.stringify({ at: 5, lead: "L", items: [{ label: "a", text: "b" }, { label: 1 }] }))).toEqual({ at: 5, lead: "L", items: [{ label: "a", text: "b" }] });
   for (const bad of ["{", "null", '{"at": -1, "lead": "L", "items": []}', '{"at": 1, "lead": "", "items": []}', '{"at": 1, "lead": "L"}']) expect(readRecord(bad), bad).toBeNull();
+});
+
+test("astrolabe-timeline: what waits on the person comes apart from the rest, and a record names Claude only when Claude wrote it", async () => {
+  const { RECAP_DEFAULT, madeAt, parts, readRecord, writerOf } = await timelineModule();
+  expect(parts([{ label: "Waiting", text: "a" }, { label: "Left", text: "b" }, { label: "", text: "c" }]))
+    .toEqual({ waiting: ["a"], rows: [{ label: "Left", text: "b" }, { label: "", text: "c" }] });
+  expect([writerOf(RECAP_DEFAULT), writerOf(["/usr/local/bin/claude"]), writerOf(["codex"])]).toEqual(["Claude", "Claude", ""]);
+  expect(readRecord('{"at": 1, "by": "Claude", "lead": "L", "items": []}')?.by).toBe("Claude");
+  expect(readRecord('{"at": 9e15, "lead": "L", "items": []}')).toBeNull(); // no such date
+  expect(readRecord('{"at": 1, "lead": "L", "items": [{"label": "", "text": "`f` __b__ [i](https://x.example/__init__.py)"}]}')?.items[0].text).toBe("f b [i](https://x.example/__init__.py)");
+  expect(readRecord('{"at": 1, "by": "Mallory", "lead": "L", "items": []}')?.by).toBeUndefined();
+  const at = Date.UTC(2026, 11, 26, 1, 5); // 7:05 PM the day before, six hours west
+  expect(madeAt(at, at + 60_000, -360)).toBe("7:05 PM");
+  expect(madeAt(at, at + 86_400_000, -360)).toBe("Dec 25, 7:05 PM");
+  expect(madeAt(Date.UTC(2026, 0, 1, 0, 30), Date.UTC(2026, 0, 1, 9), 0)).toBe("12:30 AM");
+});
+
+test("astrolabe-timeline: a recap line holds words and https links, and every other mark shows as typed", async () => {
+  const { linked, parseRecap, unlinked } = await timelineModule();
+  // What the text view reads back: escaped punctuation as itself.
+  const seen = (s: string) => linked(s).replace(/\\([!-/:-@[-`{-~])/g, "$1");
+  expect(seen("See [the spec](https://x.example/a_b), then [this](http://x.example) or [run](file:///etc/x)"))
+    .toBe("See [the spec](https://x.example/a_b), then this or run");
+  expect(unlinked("See [the spec](https://x.example/a) now")).toBe("See the spec now");
+  // Every mark in the words is escaped, `www.` and `a@b.c` too, so the text view makes nothing of them.
+  expect(linked("<img src=x> # a | *b* [r] $1 www.x.example a@b.c"))
+    .toBe("\\<img src\\=x\\> \\# a \\| \\*b\\* \\[r\\] \\$1 www\\.x\\.example a\\@b\\.c");
+  expect([linked("- a"), linked("12. a"), linked("![a](https://x.example/p.png)")]).toEqual(["\\- a", "12\\. a", "\\![a](https://x.example/p.png)"]);
+  // A bare address is a link with its scheme off; its sentence's full stop and brackets stay out.
+  expect(seen("PR https://x.example/my_repo/3#a-1.")).toBe("PR [x.example/my_repo/3#a-1](https://x.example/my_repo/3#a-1).");
+  expect(seen("<https://x.example/a>")).toBe("<[x.example/a](https://x.example/a)>");
+  expect(seen("[A](https://x.example/A_(b))")).toBe("[A](https://x.example/A_(b))");
+  expect(seen("https://x.example/s?ids[]=1&n=2 https://x.example/Xc_")).toBe("[x.example/s?ids[]=1&n=2](https://x.example/s?ids%5B%5D=1&n=2) [x.example/Xc_](https://x.example/Xc_)");
+  expect(parseRecap("L\n- Merged **https://x.example/5** today")?.items[0].text).toBe("Merged https://x.example/5 today");
+  // Words that look like an address say where the link goes, and one that hides its host is no link.
+  expect(seen("[https://good.example/1](https://other.example/2)")).toBe("[other.example/2](https://other.example/2)");
+  expect(seen("[good.example/login](https://other.example/2)")).toBe("[good.example/login (other.example)](https://other.example/2)");
+  expect(seen("[localhost:3000/a](https://other.example/2) [1.1.1.1](https://other.example/2) [other.example](https://other.example/2)"))
+    .toBe("[localhost:3000/a (other.example)](https://other.example/2) [1.1.1.1 (other.example)](https://other.example/2) [other.example](https://other.example/2)");
+  expect(seen("[(https://good.example)](https://other.example/2)")).toBe("[(https://good.example) (other.example)](https://other.example/2)");
+  expect(seen("[a](https://good.example@other.example/2)")).toBe("a");
+  // Nothing in an address closes the link, opens math or an image, or is read as an entity.
+  expect(linked("[a](https://x.example/$![)")).toBe("[a](https://x.example/%24%21%5B)");
+  expect(linked("[a](https://x.example/?a=1&b=2)")).toBe("[a](https://x.example/?a=1\\&b=2)");
+  expect(seen("https://www.x.example](https://other.example/)")).toBe("[www.x.example](https://www.x.example)]([other.example/](https://other.example/))");
+  // The mark of a cut never joins an address before it. A cut leaves out the whole link it goes through.
+  for (const link of ["https://x.example/pull/1234567", "[A](https://x.example/A_(bcdefgh))"]) {
+    expect(parseRecap(`${"y".repeat(280)} ${link} z ${"z".repeat(50)}`)?.lead).toBe(`${"y".repeat(280)}…`);
+  }
+  expect(parseRecap(`${"y".repeat(272)} https://x.example/pull/12 and more words`)?.lead).toBe(`${"y".repeat(272)} https://x.example/pull/12…`);
+  for (const by of [" ", ", "]) {
+    const cut = parseRecap(`${"y".repeat(250)} https://x.example/12${by}https://x.example/${"3".repeat(40)} and more`)!.lead;
+    expect(seen(cut)).toBe(`${"y".repeat(250)} [x.example/12](https://x.example/12)${by.trim()}…`);
+  }
 });
 
 test("astrolabe-tabs: Web opens a blank person browser with only url, place and pane", async () => {
