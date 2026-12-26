@@ -367,6 +367,22 @@ test("a highlight stays on its words when the text changes elsewhere, and never 
   expect([view.file, view.selection]).toEqual(["/r/b.md", null]);
 });
 
+test("Split stays for the next doc, until another view is picked", async () => {
+  const { view, cx, settle } = await docOn("# One\n\ntext");
+  view.splitRoom = true; view.setMode("Split", cx);
+  const first = view.editor;
+  view.open("/r/b.md", cx); await settle();
+  expect([view.file, view.mode, view.editor !== null, view.editor !== first, view.editor.value() === view.text, view.dirty]).toEqual(["/r/b.md", "Split", true, true, true, false]);
+  view.setMode("Read", cx); view.open("/r/c.md", cx); await settle();
+  expect(view.mode).toBe("Read");
+  // Edit is for one doc.
+  view.setMode("Edit", cx); view.open("/r/b.md", cx); await settle();
+  expect(view.mode).toBe("Read");
+  // Too narrow for two columns: Read.
+  view.setMode("Split", cx); view.splitRoom = false; view.open("/r/c.md", cx); await settle();
+  expect(view.mode).toBe("Read");
+});
+
 test("a highlight in Split outlives typing elsewhere, a change on disk under an edit, and a drawing", async () => {
   const { view, cx, pick, reload } = await docOn("one two three");
   view.splitRoom = true; view.setMode("Split", cx);
