@@ -218,6 +218,10 @@ impl WarmPool {
         }
     }
 
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
     pub fn is_warm(&self) -> bool {
         self.warm.is_some()
     }

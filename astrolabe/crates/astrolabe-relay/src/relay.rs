@@ -65,7 +65,9 @@ pub struct RelayConfig {
     pub spawn_approval_ticker: bool,
     /// Keep one idle `pi --mode rpc` process warm so a Terminal to Rich UI handoff of a Pi
     /// session skips Pi's start-up. Always true in the relay binary; off in tests that do not
-    /// exercise it, so no extra child is spawned.
+    /// exercise it, so no extra child is spawned. Even when true, the pool stays off until
+    /// the relay has a Pi session: one in `sessions.json` at start, or the first Pi spawn
+    /// ([`want_warm_pi_pool`]), so someone who never uses Pi gets no idle Node process.
     pub warm_pi_pool: bool,
     /// Bind `<state_dir>/session.sock` (0600, peer-auth verified). Always true in the relay
     /// binary; off in tests that use long `temp_dir()` paths exceeding `SUN_LEN` and do not
@@ -148,6 +150,8 @@ pub struct RelayState {
     pub allowed_roots: Vec<PathBuf>,
     approval_wake: Arc<Notify>,
     pool_wake: Arc<Notify>,
+    /// [`RelayConfig::warm_pi_pool`]: the warm Pi pool may be turned on.
+    warm_pi_pool: bool,
     /// Test seam: see [`PreSpawnBarrier`]. Absent from release builds.
     #[cfg(any(test, feature = "test-seams"))]
     pub pre_spawn_barrier: Option<PreSpawnBarrier>,
@@ -398,9 +402,6 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
     let (notice_tx, notice_rx) = mpsc::unbounded_channel();
     let mut session_runtime = SessionRuntime::new(config.harness_bins, notice_tx);
     session_runtime.set_state_dir(config.state_dir.clone());
-    if config.warm_pi_pool {
-        session_runtime.enable_warm_pool();
-    }
     let runtime = Arc::new(Mutex::new(session_runtime));
     let blocked_pids = Arc::new(Mutex::new(HashSet::from([std::process::id()])));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -482,6 +483,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         allowed_roots: config.allowed_roots,
         approval_wake: Arc::new(Notify::new()),
         pool_wake: Arc::new(Notify::new()),
+        warm_pi_pool: config.warm_pi_pool,
         #[cfg(any(test, feature = "test-seams"))]
         pre_spawn_barrier: None,
         #[cfg(any(test, feature = "test-seams"))]
@@ -497,6 +499,12 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         (st.state_writer.path().to_path_buf(), bytes)
     };
     write_atomic(&first_path, &first_bytes)?;
+    {
+        let st = lock(&state);
+        if st.sessions.list().iter().any(|s| s.harness == HarnessKind::Pi) {
+            want_warm_pi_pool(&st);
+        }
+    }
 
     let conns = ConnTasks::default();
     let mut tasks = vec![
@@ -1670,6 +1678,18 @@ fn lock_runtime(runtime: &Mutex<SessionRuntime>) -> MutexGuard<'_, SessionRuntim
     }
 }
 
+/// Turns the warm Pi pool on, once, when the config allows it and the relay is not stopping,
+/// and wakes the maintainer to fill it. Called at start when `sessions.json` has a Pi row and
+/// before every Pi spawn, so a relay that never runs Pi never spawns a warm process.
+pub fn want_warm_pi_pool(st: &RelayState) {
+    if !st.warm_pi_pool || st.stopping {
+        return;
+    }
+    if lock_runtime(&st.runtime).enable_warm_pool() {
+        st.pool_wake.notify_one();
+    }
+}
+
 /// Keeps one warm `pi --mode rpc` process ready: fills the pool at start and refills it
 /// after a handoff consumed it. A failed spawn, a dead process, or a failed switch backs the
 /// next attempt off (see `pool::refill_backoff`) rather than respawning every tick.
@@ -1784,6 +1804,8 @@ async fn spawn_plan_for(
     if SessionRuntime::infer_harness(session_id) != HarnessKind::Pi {
         return plan;
     }
+    // The first Pi spawn of this relay runs cold; it turns the pool on for the next one.
+    want_warm_pi_pool(&lock(state));
     // A row the start policy refuses never takes the warm process: `ensure_session` refuses
     // it anyway, and the warm process would be spent switching to it.
     if let Err(e) = crate::start_policy::check_start(
