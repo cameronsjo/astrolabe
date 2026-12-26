@@ -31,8 +31,8 @@ export function recapTheme(t) {
 }
 
 // The two tabs. The one shown has the page's ground and no line under it, so they read as one piece.
-//   busy: a recap is being written. pick(tab, cx).
-export function tabBar(t, { tab, busy, pick }) {
+//   state: the recap run's ("busy", "failed" or ""), told on its tab so it shows from the other one. pick(tab, cx).
+export function tabBar(t, { tab, state, pick }) {
   const one = (id, icon, words) => {
     const on = tab === id;
     const el = h_flex().id(`timeline-tab-${id}`).flex_1().h_full().min_w(0).gap(8).items_center().justify_center().text_size(TEXT.title)
@@ -42,7 +42,7 @@ export function tabBar(t, { tab, busy, pick }) {
       .cursor_pointer().hover(lift(t)).active(sink).on_click((_e, cx) => pick(id, cx));
   };
   return h_flex().id("timeline-tabs").flex_none().w_full().h(48)
-    .child(one("recap", STAR, busy ? "Recapping" : "Recap")).child(one("timeline", LIST, "Timeline"));
+    .child(one("recap", STAR, state === "busy" ? "Recapping" : state === "failed" ? "Recap failed" : "Recap")).child(one("timeline", LIST, "Timeline"));
 }
 
 // The Recap page: the lead as a headline, what waits on the person, the rest by label, and how much

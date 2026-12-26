@@ -2813,6 +2813,8 @@ test("astrolabe-timeline: what waits on the person comes apart from the rest, an
     .toEqual({ waiting: ["a"], rows: [{ label: "Left", text: "b" }, { label: "", text: "c" }] });
   expect([writerOf(RECAP_DEFAULT), writerOf(["/usr/local/bin/claude"]), writerOf(["codex"])]).toEqual(["Claude", "Claude", ""]);
   expect(readRecord('{"at": 1, "by": "Claude", "lead": "L", "items": []}')?.by).toBe("Claude");
+  expect(readRecord('{"at": 9e15, "lead": "L", "items": []}')).toBeNull(); // no such date
+  expect(readRecord('{"at": 1, "lead": "L", "items": [{"label": "", "text": "`f` __b__ [i](https://x.example/__init__.py)"}]}')?.items[0].text).toBe("f b [i](https://x.example/__init__.py)");
   expect(readRecord('{"at": 1, "by": "Mallory", "lead": "L", "items": []}')?.by).toBeUndefined();
   const at = Date.UTC(2026, 11, 26, 1, 5); // 7:05 PM the day before, six hours west
   expect(madeAt(at, at + 60_000, -360)).toBe("7:05 PM");
@@ -2825,6 +2827,12 @@ test("astrolabe-timeline: a recap line holds words and https links, and every ot
   expect(linked("See [the spec](https://x.example/a_b), then [this](http://x.example) or [run](file:///etc/x)"))
     .toBe("See [the spec](https://x.example/a_b), then this or run");
   expect(unlinked("See [the spec](https://x.example/a) now")).toBe("See the spec now");
+  // A bare address is a link with its scheme off, whole whatever marks it holds; its sentence's full stop stays out.
+  expect(linked("PR https://x.example/my_repo/3#a-1.")).toBe("PR [x.example/my\\_repo/3\\#a-1](https://x.example/my_repo/3#a-1).");
+  expect(linked("[A](https://x.example/A_(b))")).toBe("[A](https://x.example/A_(b))");
+  // Words can't name another page, and math or an image can't come out of an address.
+  expect(linked("[https://good.example/1](https://other.example/2)")).toBe("[other.example/2](https://other.example/2)");
+  expect(linked("[a$b](https://x.example/$![) $[y$z](https://x.example/p.png)")).toBe("[a\\$b](https://x.example/%24%21%5B) \\$[y\\$z](https://x.example/p.png)");
   expect(linked("![a](https://x.example/p.png)")).toBe("\\![a](https://x.example/p.png)");
   expect(linked("<img src=x> # a | *b* [r]")).toBe("\\<img src=x\\> \\# a \\| \\*b\\* \\[r\\]");
   expect([linked("- a"), linked("12. a"), linked("+1 more")]).toEqual(["\\- a", "12\\. a", "\\+1 more"]);

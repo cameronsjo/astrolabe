@@ -57,6 +57,8 @@ const RESOLVE_RETRY: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(10);
 /// Most retained views per window; the least recently drawn goes first.
 const MAX_VIEWS: usize = 16;
+/// Count lines a view keeps: two panes may show one session with recaps from different times.
+const MAX_COUNTS: usize = 4;
 
 /// Per-process monotonic counter so digest temp files never collide or use predictable names.
 static DIGEST_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -215,18 +217,17 @@ fn list_or_count(view: Entity<TimelineView>, since: Option<Since>, cx: &mut gpui
     let Some(Since(at)) = since else {
         return view.into_any_element();
     };
-    if let Some(count) = view.read(cx).count.clone() {
-        count.update(cx, |c, cx| {
-            if c.at != at {
-                c.at = at;
-                cx.notify();
-            }
-        });
+    if let Some(count) = view.read(cx).counts.iter().find(|c| c.read(cx).at == at).cloned() {
         return count.into_any_element();
     }
     let list = view.clone();
     let count = cx.new(|cx| AsksSince { _redraw: cx.observe(&list, |_, _, cx| cx.notify()), list: list.downgrade(), at });
-    view.update(cx, |v, _| v.count = Some(count.clone()));
+    view.update(cx, |v, _| {
+        if v.counts.len() >= MAX_COUNTS {
+            v.counts.remove(0);
+        }
+        v.counts.push(count.clone());
+    });
     count.into_any_element()
 }
 
@@ -242,7 +243,13 @@ impl Render for AsksSince {
         let at = self.at;
         let words = self.list.update(cx, |v, _| {
             v.keep_reading();
-            if v.resolving { "Reading the session…".to_owned() } else { since_words(asks_after(&v.shown, at), at) }
+            if v.unresolved || v.error.is_some() {
+                "Can't read this session".to_owned()
+            } else if !v.caught_up {
+                "Reading the session…".to_owned()
+            } else {
+                since_words(asks_after(&v.shown, at), at)
+            }
         });
         div().child(SharedString::from(words.unwrap_or_default()))
     }
@@ -340,7 +347,9 @@ pub struct TimelineView {
     drawn: Instant,
     parked: bool,
     wake_tx: async_channel::Sender<()>,
-    count: Option<Entity<AsksSince>>,
+    /// The first read of the whole transcript is done, so a count is the real one.
+    caught_up: bool,
+    counts: Vec<Entity<AsksSince>>,
     _poll: Task<()>,
 }
 
@@ -430,6 +439,10 @@ impl TimelineView {
                 let alive = weak.update(cx, |v, cx| {
                     let mut redraw = v.error != read.0;
                     v.error = read.0;
+                    if !behind && !v.caught_up {
+                        v.caught_up = true;
+                        redraw = true;
+                    }
                     if let Some(t) = read.2 {
                         let grew = t.entries.len() > v.shown.entries.len();
                         if t.entries.len() < v.shown.entries.len() {
@@ -467,7 +480,8 @@ impl TimelineView {
             drawn: Instant::now(),
             parked: false,
             wake_tx,
-            count: None,
+            caught_up: false,
+            counts: Vec::new(),
             _poll: poll,
         }
     }
@@ -931,7 +945,9 @@ fn outcome_subtitle(ask: &Ask) -> Option<String> {
 /// down to their words, one cut short by the line's limit too. The digest keeps the marks, so a
 /// recap can still link.
 fn without_marks(line: &str) -> String {
-    let line = line.trim_start_matches('#').trim_start().replace("**", "").replace('`', "");
+    let heading = line.trim_start_matches('#');
+    let line = if heading.starts_with(' ') { heading.trim_start() } else { line };
+    let line = line.replace("**", "").replace('`', "");
     let mut out = String::with_capacity(line.len());
     let mut rest = line.as_str();
     while let Some(open) = rest.find('[') {
@@ -1047,6 +1063,7 @@ mod tests {
     #[test]
     fn a_reply_line_shows_words_not_marks() {
         assert_eq!(without_marks("## **Merged** [the fix](https://x.test/1) and `b.rs`"), "Merged the fix and b.rs");
+        assert_eq!(without_marks("#123 is merged"), "#123 is merged");
         assert_eq!(without_marks("see [the long one](https://x.te…"), "see the long one");
         assert_eq!(without_marks("a [1] b [é](u) [x"), "a [1] b é [x");
     }

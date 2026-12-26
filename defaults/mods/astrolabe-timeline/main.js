@@ -113,9 +113,10 @@ export default class Timeline extends View {
         .child(div().text_color(t.dim).child(stop.body)));
     }
     // A saved recap is what the pane opens on, until the person picks a tab.
-    const tab = this.tabs.get(session) ?? (this.loading ? null : this.record ? "recap" : "timeline");
-    const recap = this.recaps.of(session);
-    const bar = (t) => tabBar(t, { tab, busy: recap.busy(), pick: (next, cx) => { this.tabs.set(session, next); cx.notify(); } });
+    // A source with no session key has nowhere to keep a recap: it is only a list.
+    const tab = !session ? "timeline" : this.tabs.get(session) ?? (this.loading ? null : this.record ? "recap" : "timeline");
+    const recap = session ? this.recaps.of(session) : null;
+    const bar = (t) => tabBar(t, { tab, state: recap.busy() ? "busy" : recap.state === "failed" ? "failed" : "", pick: (next, cx) => { this.tabs.set(session, next); cx.notify(); } });
     if (tab === "recap") {
       const page = recapTheme(t);
       return root.child(recapPage(page, {
@@ -127,7 +128,7 @@ export default class Timeline extends View {
         openLink: (url) => { if (/^https:\/\//.test(url)) run("browser.open", { url, place: "right" }); },
       }));
     }
-    return root.child(bar(t)).when(tab !== null, (el) => el
+    return root.when(recap !== null, (el) => el.child(bar(t))).when(tab !== null, (el) => el
       .child(h_flex().id("timeline-head").flex_none().px(16).pt(12).pb(4).gap(8).items_center()
         .child(div().flex_none().text_size(TEXT.body).font_semibold().child("Everything you asked"))
         .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(name))

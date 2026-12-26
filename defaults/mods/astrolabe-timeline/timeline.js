@@ -341,26 +341,40 @@ const MAX_LABEL = 24;
 const MAX_TEXT = 600;
 const MAX_ITEMS = 8;
 
-// Markdown emphasis and code marks off, whitespace collapsed, cut to `max` characters. Links stay
+// Markdown emphasis and code marks off (not the ones in an address), whitespace collapsed, cut to `max` characters. Links stay
 // (`linked` draws them); one that the cut goes through is left out whole.
 function plain(s, max) {
-  const t = s.replace(/\*\*|__|`/g, "").replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ").replace(/\s+/g, " ").trim();
+  const t = s.replace(/(\]\(\S*?\)|https:\/\/[^\s*`]+)|\*\*|__|`/g, (_m, address) => address ?? "").replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ").replace(/\s+/g, " ").trim();
   const chars = [...t];
   return chars.length > max ? `${chars.slice(0, max - 1).join("").replace(/\[[^\[\]]*(\](\([^()]*)?)?$/, "").trimEnd()}…` : t;
 }
 
-const LINK = /\[([^\[\]]+)\]\(([^\s()]+)\)/g;
+// `[words](address)`, whose address may hold one pair of parentheses, or a bare https address.
+const ADDRESS = String.raw`(?:[^\s()]|\([^\s()]*\))+`;
+const LINK = new RegExp(String.raw`\[([^\[\]]+)\]\((${ADDRESS})\)|https:\/\/${ADDRESS}`, "g");
 
 // A line of a recap with each link down to its words, for text that can't hold a link.
-export const unlinked = (text) => text.replace(LINK, "$1");
+export const unlinked = (text) => text.replace(LINK, (m, words) => words ?? m);
 
 // A line of a recap as Markdown that can hold only words and https links: the model wrote it from
-// the session, so every other mark (an image, HTML, a heading, a list) shows as it is typed.
+// the session, so every other mark (an image, HTML, math, a heading, a list) shows as it is typed.
+// Words that are an address themselves give way to the real one, so a link can't name another page.
 export function linked(text) {
-  const words = (s) => s.replace(/[\\`*_{}[\]<>#!|~&]/g, "\\$&").replace(/^(\s*)([-+=])/, "$1\\$2").replace(/^(\s*\d+)([.)])/, "$1\\$2");
+  const words = (s) => s.replace(/[\\`*_{}[\]<>#!|~&$]/g, "\\$&").replace(/^(\s*)([-+=])/, "$1\\$2").replace(/^(\s*\d+)([.)])/, "$1\\$2");
+  // Nothing in an address may close the link or open another mark.
+  const target = (url) => url.replace(/[![\]$`*\\<>]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  // Without its scheme, or the text view would make a second link of the words.
+  const shown = (url) => words(url.replace(/^https:\/\/(www\.)?/, ""));
+  const link = (label, url) => `[${/^(https?:\/\/|www\.)/i.test(label.trim()) ? shown(url) : words(label)}](${target(url)})`;
   let out = "", at = 0;
   for (const m of text.matchAll(LINK)) {
-    out += words(text.slice(at, m.index)) + (/^https:\/\/[^<>\\]+$/.test(m[2]) ? `[${words(m[1])}](${m[2]})` : words(m[1]));
+    if (m[1] === undefined) {
+      const url = m[0].replace(/[.,;:!?'"]+$/, ""); // the sentence's, not the address's
+      out += words(text.slice(at, m.index)) + link(url, url);
+      at = m.index + url.length;
+      continue;
+    }
+    out += words(text.slice(at, m.index)) + (/^https:\/\//.test(m[2]) ? link(m[1], m[2]) : words(m[1]));
     at = m.index + m[0].length;
   }
   return out + words(text.slice(at));
@@ -418,7 +432,7 @@ export function parseRecap(text) {
 export function readRecord(text) {
   let doc;
   try { doc = JSON.parse(text); } catch { return null; }
-  if (!Number.isFinite(doc?.at) || doc.at < 0 || typeof doc.lead !== "string" || !doc.lead || !Array.isArray(doc.items)) return null;
+  if (!Number.isFinite(doc?.at) || doc.at < 0 || doc.at >= 1e15 || typeof doc.lead !== "string" || !doc.lead || !Array.isArray(doc.items)) return null;
   const items = doc.items.slice(0, MAX_ITEMS).filter((i) => typeof i?.label === "string" && typeof i?.text === "string")
     .map((i) => ({ label: plain(i.label, MAX_LABEL), text: plain(i.text, MAX_TEXT) }));
   return { at: doc.at, ...(doc.by === "Claude" ? { by: "Claude" } : {}), lead: plain(doc.lead, MAX_LEAD), items };
