@@ -123,7 +123,7 @@ jobs:
           "$core" --version
       - name: Measure
         timeout-minutes: 45
-        run: scripts/fork/panel-bench --out "$RUNNER_TEMP/panel-bench"
+        run: scripts/fork/panel-bench --only timeline,chat --out "$RUNNER_TEMP/panel-bench"
       - name: Summary
         if: always()
         run: |
