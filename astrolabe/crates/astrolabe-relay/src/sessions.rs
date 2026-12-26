@@ -378,9 +378,17 @@ impl SessionManager {
     /// under the relay's state lock. A failed write is logged, never fatal, and tried again
     /// every second until it works or a newer save replaces it.
     pub fn save(&mut self) {
+        self.save_with(None);
+    }
+
+    /// [`Self::save`], held for `hold` ([`FileWriter::post_parts_held`]) when given.
+    fn save_with(&mut self, hold: Option<std::time::Duration>) {
         let Some(writer) = &self.writer else { return };
         match self.rows.parts_for(&self.sessions) {
-            Ok(parts) => writer.post_parts(parts),
+            Ok(parts) => match hold {
+                Some(hold) => writer.post_parts_held(parts, hold),
+                None => writer.post_parts(parts),
+            },
             Err(e) => crate::relay_log!(
                 "[astrolabe-relay] session registry not saved: could not serialize it. Path: {}, Error: {e}",
                 writer.path().display()
@@ -493,7 +501,13 @@ impl SessionManager {
         if s.state != next {
             s.state = next;
             self.touch(session_id);
-            self.save();
+            // A respawn's `starting` is followed within milliseconds by the prompt's
+            // `working`: held, one write usually carries both.
+            if event == Observed::Spawning {
+                self.save_with(Some(crate::writer::STARTING_HOLD));
+            } else {
+                self.save();
+            }
         }
         true
     }

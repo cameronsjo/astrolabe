@@ -275,6 +275,12 @@ impl RelayState {
 
     /// Hands the current snapshot to the `state.json` writer thread. Never blocks on disk.
     fn write_state_file(&mut self) {
+        self.post_state_file(None);
+    }
+
+    /// [`Self::write_state_file`], held for `hold` ([`FileWriter::post_parts_held`]) when
+    /// given.
+    fn post_state_file(&mut self, hold: Option<Duration>) {
         let (head, entries_changed) = self.build_snapshot();
         // A failed entry counts as changed: the file is behind until it is written.
         self.entries_unwritten |= !matches!(entries_changed, Ok(false));
@@ -288,7 +294,10 @@ impl RelayState {
         };
         match bytes {
             Ok(parts) => {
-                self.state_writer.post_parts(parts);
+                match hold {
+                    Some(hold) => self.state_writer.post_parts_held(parts, hold),
+                    None => self.state_writer.post_parts(parts),
+                }
                 self.last_state = Some(key);
                 self.entries_unwritten = false;
             }
@@ -2155,7 +2164,9 @@ fn track_spawn(state: &SharedRelay, session_id: &str, default_cwd: &std::path::P
     if let Some(known) = st.sessions.get(session_id) {
         let cwd = known.cwd.clone();
         st.sessions.observe(session_id, Observed::Spawning);
-        st.write_state_file();
+        // The prompt's `working` follows once the child is spawned: held, one write usually
+        // carries both (the app draws `starting` as working too).
+        st.post_state_file(Some(crate::writer::STARTING_HOLD));
         return cwd;
     }
     let tracked = st.sessions.register(TrackedSession::new(
