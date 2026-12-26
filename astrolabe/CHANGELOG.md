@@ -49,6 +49,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Changed
 
+- New Study ACP sessions now enable the built-in `study-folio` and `study-panes` connectors by default when `acp-study.json` is missing or omits `builtin_connectors`; set `"builtin_connectors": []` to opt out. Invalid or untrusted policy files fail closed with all connectors disabled (`CAM-3690`).
 - `astrolabe-ctl mcp --role folio`: `folio_list` with no `limit` returns the newest 20 deliverables instead of up to 200, so a call puts less into an agent's context. Its answer adds `total` (every match for the filters) and `truncated`, and the tool's description names `limit` (still up to 200).
 - An operator answer whose frame the writer took but never finished writing no longer holds the operator connection open indefinitely: after 30 s more it is recorded `resolvedBy: delivery_unknown` with the operator's decision. Its reply carries the new error code `delivery_unknown`, whose hint says to check the agent before asking again, because a retry could repeat the tool call.
 - `scripts/install.sh` installs and rolls back all three programs (`astrolabe-hook` too), writes its record line in the installer's format (`actor=install.sh`), and sets `~/.local/state/astrolabe/install-hold` so the app does not replace a dev build. To replace it, run `astrolabe-ctl stack release-hold`, then `astrolabe-ctl stack install-relay --force-dev --stop-idle`.
