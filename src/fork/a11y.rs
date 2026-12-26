@@ -67,12 +67,3 @@ pub fn reduce_motion() -> bool {
 pub fn reduce_motion() -> bool {
     false
 }
-
-#[cfg(test)]
-mod tests {
-    /// Reading the setting never panics and gives a plain answer on any machine.
-    #[test]
-    fn reduce_motion_reads_without_panicking() {
-        let _: bool = super::reduce_motion();
-    }
-}

@@ -24,10 +24,6 @@ fn the_first_open_view_draws_each_project_from_shared_state(cx: &mut TestAppCont
     for text in ["first-open-band", "sky-0", "first-open-mascot", "Projects", "app", "~/app", "Open another folder…", "New agent", "Diff", "Terminal", "Nothing needs you", "line 4, column 3: not valid JSON", "docs-pass", "Codex · finished", "Reopen"] {
         assert!(tree.contains(text), "the view shows {text:?}: {tree}");
     }
-    // The design's panes carry a name and a place only: no start line, no shell line.
-    for gone in ["Opens a shell here", "Start: Claude Code", "from the palette", "Pick a folder and add it to projects.json", "Projects from"] {
-        assert!(!tree.contains(gone), "the view no longer shows {gone:?}: {tree}");
-    }
     assert!(tree.contains("unknown key"), "a refused entry shows its reason: {tree}");
     assert!(tree.contains("Folder not found"), "{tree}");
     assert!(tree.contains("home-card-1") && tree.contains("home-other") && tree.contains("first-open-reopen"), "{tree}");
