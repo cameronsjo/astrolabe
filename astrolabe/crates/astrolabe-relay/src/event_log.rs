@@ -59,6 +59,96 @@ impl Default for EventBus {
 const THIRTY_DAYS_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Maximum number of events retained in RAM by [`EventLog`] before oldest entries are evicted.
 pub const DEFAULT_MAX_IN_MEMORY_EVENTS: usize = 50_000;
+/// Lines older than the retention window are removed from the file only once they are more than
+/// this share of its lines, or more than [`STALE_REWRITE_BYTES`], so a start does not rewrite
+/// and fsync the whole log to drop the day or so that aged out since the last one.
+const STALE_REWRITE_PERCENT: u64 = 25;
+const STALE_REWRITE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The two fields of an `events.jsonl` line the open scan needs; the rest is skipped unparsed.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LineHeader {
+    seq: u64,
+    ts_ms: u64,
+}
+
+/// What the open scan saw of lines older than the retention window.
+#[derive(Debug, Default)]
+struct StaleScan {
+    lines: u64,
+    stale_lines: u64,
+    stale_bytes: u64,
+}
+
+impl StaleScan {
+    fn worth_rewriting(&self) -> bool {
+        self.stale_lines > 0
+            && (self.stale_lines * 100 > self.lines * STALE_REWRITE_PERCENT
+                || self.stale_bytes > STALE_REWRITE_BYTES)
+    }
+}
+
+fn is_stale_line(line: &[u8], cutoff_ms: u64) -> bool {
+    serde_json::from_slice::<LineHeader>(line).is_ok_and(|h| h.ts_ms < cutoff_ms)
+}
+
+/// Rewrites `path` without its lines older than `cutoff_ms`, copying every other line byte for
+/// byte from the file itself. It never writes from the in-memory window, which holds only the
+/// newest entries: the file keeps every line inside the retention window, `approval.resolved`
+/// audit records included, and lines this build cannot read. Blank lines are dropped. Returns
+/// how many lines were removed; with none, the file is left as it is.
+fn rewrite_without_stale(path: &Path, cutoff_ms: u64) -> std::io::Result<usize> {
+    let src = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let tmp = path.with_extension("jsonl.tmp");
+    let f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let mut w = BufWriter::new(f);
+    let mut reader = BufReader::new(src);
+    let mut buf = Vec::new();
+    let mut removed = 0usize;
+    let copied = (|| -> std::io::Result<()> {
+        loop {
+            buf.clear();
+            if reader.read_until(b'\n', &mut buf)? == 0 {
+                return Ok(());
+            }
+            let line = buf.strip_suffix(b"\n").unwrap_or(&buf);
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            if line.trim_ascii().is_empty() {
+                continue;
+            }
+            if is_stale_line(line, cutoff_ms) {
+                removed += 1;
+                continue;
+            }
+            w.write_all(line)?;
+            w.write_all(b"\n")?;
+        }
+    })();
+    if let Err(e) = copied {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if removed == 0 {
+        drop(w);
+        let _ = fs::remove_file(&tmp);
+        return Ok(0);
+    }
+    w.flush()?;
+    let f = w.into_inner().map_err(|e| e.into_error())?;
+    f.sync_all()?;
+    fs::rename(&tmp, path)?;
+    Ok(removed)
+}
 
 /// Result of a session replay query against [`EventLog`].
 #[derive(Debug, Clone, PartialEq)]
@@ -91,7 +181,8 @@ impl ReplayWindow {
     }
 }
 
-/// Durable append-only event log with monotonic sequence numbers, 30-day rolling retention,
+/// Durable append-only event log with monotonic sequence numbers, 30-day retention (older lines
+/// leave the file in batches, see [`STALE_REWRITE_PERCENT`]),
 /// bounded in-memory retention, persistent buffered append handle, and O(session_events)
 /// `replay_since` / `replay_window`.
 pub struct EventLog {
@@ -157,8 +248,15 @@ impl EventLog {
             fs::create_dir_all(parent)?;
         }
 
-        let mut entries = VecDeque::new();
+        let max_entries = max_entries.max(1);
+        let cutoff_ms = now_ms().saturating_sub(THIRTY_DAYS_MS);
+        // One pass that reads only each line's `seq` and `tsMs`: the relay keeps just the
+        // newest `max_entries` in memory, so only those lines are parsed in full. This runs
+        // before the sockets bind, so it is the wait before the first Chat after the relay
+        // starts.
+        let mut tail: VecDeque<String> = VecDeque::new();
         let mut max_seq = 0u64;
+        let mut scan = StaleScan::default();
         if path.exists() {
             // The log holds approval records and tool input; keep it owner-only even if an
             // earlier build created it with the default umask.
@@ -169,25 +267,42 @@ impl EventLog {
                 if line.trim().is_empty() {
                     continue;
                 }
-                if let Ok(ev) = serde_json::from_str::<LoggedEvent>(&line) {
-                    max_seq = max_seq.max(ev.seq);
-                    entries.push_back(ev);
+                scan.lines += 1;
+                let Ok(header) = serde_json::from_str::<LineHeader>(&line) else {
+                    continue;
+                };
+                max_seq = max_seq.max(header.seq);
+                if header.ts_ms < cutoff_ms {
+                    scan.stale_lines += 1;
+                    scan.stale_bytes += line.len() as u64 + 1;
+                    continue;
                 }
+                if tail.len() == max_entries {
+                    tail.pop_front();
+                }
+                tail.push_back(line);
             }
         }
+        let entries: VecDeque<LoggedEvent> = tail
+            .iter()
+            .filter_map(|line| serde_json::from_str::<LoggedEvent>(line).ok())
+            .collect();
+        drop(tail);
 
         let by_session = build_session_index(&entries, 0);
         let mut log = Self {
             path,
             next_seq: max_seq + 1,
-            max_entries: max_entries.max(1),
+            max_entries,
             entries,
             base_offset: 0,
             by_session,
             writer: None,
             last_gap_seq: None,
         };
-        if let Err(e) = log.prune_older_than(now_ms().saturating_sub(THIRTY_DAYS_MS)) {
+        if scan.worth_rewriting()
+            && let Err(e) = rewrite_without_stale(&log.path, cutoff_ms)
+        {
             crate::relay_log!(
                 "[astrolabe-relay] event log prune failed; keeping all entries. Path: {}, Error: {e}",
                 log.path.display()
@@ -336,41 +451,23 @@ impl EventLog {
         }
     }
 
+    /// Drops entries older than `cutoff_ms` from memory and their lines from the file (every
+    /// other line on disk is kept, including those older than the in-memory window). Returns
+    /// how many lines were removed from the file.
     pub fn prune_older_than(&mut self, cutoff_ms: u64) -> std::io::Result<usize> {
         let before = self.entries.len();
         self.entries.retain(|e| e.ts_ms >= cutoff_ms);
-        let removed = before.saturating_sub(self.entries.len());
-        if removed > 0 {
+        if self.entries.len() != before {
             self.base_offset = 0;
             self.by_session = build_session_index(&self.entries, 0);
-            self.writer = None;
-            self.rewrite_file()?;
         }
-        Ok(removed)
+        // The rewrite replaces the file, so the append handle must reopen it.
+        self.writer = None;
+        rewrite_without_stale(&self.path, cutoff_ms)
     }
 
     pub fn path(&self) -> &Path {
         &self.path
-    }
-
-    fn rewrite_file(&self) -> std::io::Result<()> {
-        let tmp = self.path.with_extension("jsonl.tmp");
-        let f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        let mut w = BufWriter::new(f);
-        for entry in &self.entries {
-            let line = serde_json::to_string(entry).unwrap_or_default();
-            writeln!(w, "{line}")?;
-        }
-        w.flush()?;
-        let f = w.into_inner().map_err(|e| e.into_error())?;
-        f.sync_all()?;
-        fs::rename(&tmp, &self.path)?;
-        Ok(())
     }
 }
 
@@ -615,6 +712,113 @@ mod tests {
         assert_eq!(reopened.earliest_seq(), 7);
         assert_eq!(reopened.latest_seq(), 10);
 
+        let _ = fs::remove_file(&path);
+    }
+
+    fn raw_line(seq: u64, ts_ms: u64, sid: &str) -> String {
+        serde_json::to_string(&LoggedEvent {
+            seq,
+            ts_ms,
+            session_id: sid.into(),
+            event: delta(sid, &format!("ev-{seq}")),
+        })
+        .unwrap()
+    }
+
+    fn file_lines(path: &Path) -> Vec<String> {
+        fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn open_prune_keeps_every_fresh_line_on_disk_beyond_the_memory_cap() {
+        let path =
+            std::env::temp_dir().join(format!("astrolabe-evlog-keep-{}.jsonl", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let now = now_ms();
+        let stale_ts = now - THIRTY_DAYS_MS - 60_000;
+        // 6 stale of 17 lines (35%) is over the rewrite threshold.
+        let mut lines: Vec<String> = (1..=6).map(|s| raw_line(s, stale_ts, "cc-1")).collect();
+        let mut fresh: Vec<String> = (7..=16)
+            .map(|s| raw_line(s, now, if s % 2 == 0 { "cc-2" } else { "cc-1" }))
+            .collect();
+        // A line this build cannot read stays where it was.
+        fresh.insert(
+            3,
+            r#"{"seq":"not-a-number","note":"from another build"}"#.to_string(),
+        );
+        lines.extend(fresh.iter().cloned());
+        fs::write(&path, lines.join("\n") + "\n").unwrap();
+
+        let log = EventLog::open_with_max_entries(&path, 4).unwrap();
+        assert_eq!(log.entries.len(), 4);
+        assert_eq!(log.earliest_seq(), 13);
+        assert_eq!(log.latest_seq(), 16);
+        assert_eq!(log.next_seq, 17);
+        // The stale lines are gone, and every fresh line is still there, byte for byte, even
+        // though only the newest 4 are in memory.
+        assert_eq!(file_lines(&path), fresh);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(log);
+
+        let reopened = EventLog::open_with_max_entries(&path, 50).unwrap();
+        let seqs: Vec<u64> = reopened.entries.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, (7..=16).collect::<Vec<_>>());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn open_leaves_the_file_alone_below_the_stale_threshold() {
+        use std::os::unix::fs::MetadataExt;
+        let path = std::env::temp_dir().join(format!(
+            "astrolabe-evlog-thresh-{}.jsonl",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+        let now = now_ms();
+        let stale_ts = now - THIRTY_DAYS_MS - 60_000;
+        // 2 stale of 10 lines (20%) is under the threshold.
+        let mut lines: Vec<String> = (1..=2).map(|s| raw_line(s, stale_ts, "cc-1")).collect();
+        lines.extend((3..=10).map(|s| raw_line(s, now, "cc-1")));
+        let raw = lines.join("\n") + "\n";
+        fs::write(&path, &raw).unwrap();
+        let ino = fs::metadata(&path).unwrap().ino();
+
+        let log = EventLog::open(&path).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().ino(), ino);
+        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+        // Stale entries are still kept out of memory.
+        assert_eq!(log.earliest_seq(), 3);
+        assert_eq!(log.latest_seq(), 10);
+        assert_eq!(log.replay_since("cc-1", 0).len(), 8);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn prune_older_than_rewrites_from_disk_not_from_the_memory_window() {
+        let path = std::env::temp_dir().join(format!(
+            "astrolabe-evlog-prune-{}.jsonl",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+        let now = now_ms();
+        let lines: Vec<String> = (1..=10).map(|s| raw_line(s, now + s, "cc-1")).collect();
+        fs::write(&path, lines.join("\n") + "\n").unwrap();
+
+        let mut log = EventLog::open_with_max_entries(&path, 4).unwrap();
+        assert_eq!(log.entries.len(), 4);
+        assert_eq!(log.prune_older_than(now + 4).unwrap(), 3);
+        assert_eq!(file_lines(&path), lines[3..].to_vec());
+        // Appends after the rewrite land in the new file.
+        let e = log.append("cc-1", delta("cc-1", "after")).unwrap();
+        assert_eq!(e.seq, 11);
+        assert_eq!(file_lines(&path).len(), 8);
         let _ = fs::remove_file(&path);
     }
 
