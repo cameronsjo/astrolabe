@@ -140,6 +140,7 @@ test("Points folds under a task's box too, and leaves an item alone where foldin
   expect(plain(fold("- [ ] One. Two.\n  - in\n- [x] next", 3).text)).toBe("- [ ] One. [+2]\n- [x] next");
   expect(plain(fold("1. [ ] One.\n   - in", 3).text)).toBe("1. [ ] One. [+1]");
   expect(plain(fold("-\tOne.\n\t- in", 3).text)).toBe("-\tOne. [+1]");
+  expect(plain(fold("1. One.\n   1. a\n   2. b\n2. Two.\n   - `x` y", 3).text)).toBe("1. One. [+2]\n2. Two. [+1]");
   const task = fold("- [ ] A\n\n      deep", 3), opened = fold("- [ ] A\n\n      deep", 3, new Set(task.keys)).text;
   expect(plain(opened)).not.toMatch(/ {6,}\[close\]/); // six in, the link would be code
   for (const text of [
@@ -147,6 +148,10 @@ test("Points folds under a task's box too, and leaves an item alone where foldin
     "- A\n  - b\n  ---\n\nend", "- A\n  - b\n    - c\n      <!--\n      ![x](http://a.b/p.png)\n\n      -->", // a rule, a comment
     "- [a]:\n  - b\n\nsee [a]", "- [a]: http://a.b\n  - b\n\nsee [a]", "- A\n  - [a]: http://a.b\n\nsee [a]", // a link's address
     "- [x]\n  - b", "- A <!X y\n  - b", "- | a | b |\n  |---|---|\n  | c | d |\n  - in", "- A\n  ===\n  - b",
+    "- [ ] Run this:\n\n      make test", // code under a task
+    "- Run `![x](http://a.b/p.png)\n  2. done`", "  1. A\n     - b `x\n    - ![x](http://a.b/p.png)`", // text that only looks like the next item
+    "- A\n  - - [a]: http://a.b\n\nsee [a]", "- A\n  - > [a]: http://a.b\n\nsee [a]", "- A\n  - [a\\]]: http://a.b",
+    "- A\n<b>\n  - b\n- ![x](http://a.b/p.png)", "- A\n  - > ```\n1. b", "-     code\n  - b", "-     [ ] code\n  - b", "- > $$\n  - b", "- > q\n      - b\n        - c",
   ]) expect(fold(text, 3).text).toBe(text);
 });
 
@@ -167,6 +172,6 @@ test("a cut's link names its block; times read as a person says them", () => {
 
 test("odd text doesn't stall the pane", () => {
   const started = performance.now();
-  for (const text of ["` `` ``` ".repeat(2200), "[".repeat(20000), "](a(".repeat(5000), "![a](".repeat(4000), "a. ".repeat(6000), "- ".repeat(9000), "a" + " ".repeat(60000) + "b", ">".repeat(20000) + " a", "a.\n\n" + "#".repeat(80000), "a|b\n" + " ".repeat(80000) + "x|", "<!--\n\n".repeat(20000), "](a".repeat(60000), "|".repeat(20000) + "\n|-|-|\n" + "a|".repeat(9000)]) for (const level of [2, 3, 4]) fold(text, level);
+  for (const text of ["` `` ``` ".repeat(2200), "[".repeat(20000), "](a(".repeat(5000), "![a](".repeat(4000), "a. ".repeat(6000), "- ".repeat(9000), "a" + " ".repeat(60000) + "b", ">".repeat(20000) + " a", "a.\n\n" + "#".repeat(80000), "a|b\n" + " ".repeat(80000) + "x|", "<!--\n\n".repeat(20000), "](a".repeat(60000), Array.from({ length: 300 }, (_, k) => "\t".repeat(k) + "- a\n").join("") + ("\t".repeat(300) + "- b\n").repeat(1000) + "\t".repeat(300) + "```", "|".repeat(20000) + "\n|-|-|\n" + "a|".repeat(9000)]) for (const level of [2, 3, 4]) fold(text, level);
   expect(performance.now() - started).toBeLessThan(3000);
 });

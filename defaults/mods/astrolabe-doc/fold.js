@@ -111,7 +111,6 @@ const ITEM = /^(\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)(\S.*)$/;
 const HEADING = /^\s{0,3}#{1,6}(?:\s|$)/;
 const RULE = /^\s{0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/;
 const DEFINITION = /^\s{0,3}\[[^\]]{1,500}\]:\s/;
-const DEFINES = /^\[[^\]]{1,500}\]:/; // the same at the start of a list item, its address maybe on the next line
 // Raw blocks that run to their own end, blank lines included: [how one starts, what ends it].
 const RAW = [[/^\s*<!--/, /-->/g], [/^\s*<(?:pre|script|style|textarea)\b/i, /<\/(?:pre|script|style|textarea)>/gi], [/^\s*<\?/, /\?>/g], [/^\s*<![A-Za-z]/, />/g], [/^\s*<!\[CDATA\[/, /\]\]>/g], [/^\s*\$\$/, /\$\$/g]];
 // Columns before a line's text; a tab counts as four.
@@ -145,7 +144,7 @@ function blocksOf(markdown) {
     const fence = FENCE.exec(body);
     if (fence) {
       const run = fence[1] ?? fence[2], close = new RegExp(`^\\s*\\${run[0]}{${run.length},}\\s*$`);
-      if (item) content = lead.length;
+      if (item) content = columnOf(lead);
       // It ends at its closing line, or before the first line that has left its list item.
       const inside = item ? /^\s*\S+\s+/.exec(line)[0].length : indent(line) >= content ? Math.max(content, 0) : 0;
       const left = (l) => l.trim() !== "" && indent(l) < inside;
@@ -173,7 +172,7 @@ function blocksOf(markdown) {
     }
     if (DEFINITION.test(line)) { add("definition", span((l) => !l.trim())); continue; }
     if (/^\s*<[A-Za-z!/?]/.test(body) && !/^\s*<(?:mark|b|i|em|strong|code|kbd|a|sub|sup|https?:)\b/i.test(body)) { add("whole", span((l) => !l.trim() || HEADING.test(l))); continue; }
-    if (item) content = lead.length;
+    if (item) content = columnOf(lead);
     if (item && HEADING.test(body)) { add("whole", 1, lead); continue; }
     // A line of dashes underlines the text above it as a heading, or ends a list item as a rule.
     let under = false;
@@ -213,22 +212,44 @@ function columnOf(lead) {
   for (const c of after) to += c === "\t" ? 4 - to % 4 : 1;
   return to - end > 4 ? end + 1 : to;
 }
-// The text nested in the list item at `i`: the items and paragraphs under it. None when Points can't fold them into the
-// item: something else is nested there too (code, a table), which means what it does only where it stands, or the
-// item's text can't take a link after it.
+// A line that is more than words in a list item: a quote, a tag, a table, a link's address, another list mark, a fence,
+// math, a rule or a heading's underline, or a task box with nothing after it.
+const MORE = /^(?:[>|<]|\[.*\]:|(?:[-*+]|\d{1,9}[.)])(?:\s|$)|```|~~~|\$\$|\[[ xX]\]\s*$|[\s|:=*_-]+$)/;
+const MOST = 200; // blocks one item folds; also bounds the time a doc of refusals takes
+// Whether a block's words end with it: no tag or code runs on out of it.
+function closed(body) {
+  const runs = body.match(/`+/g) ?? [];
+  return body.lastIndexOf("<") <= body.lastIndexOf(">") && !body.includes("\\`") && runs.length % 2 === 0 && runs.every((r, k) => k % 2 === 0 || r.length === runs[k - 1].length);
+}
+// The text nested in the list item at `i`: the items and paragraphs under it. None unless all of it is plain words
+// that Points can leave out with nothing around them reading differently.
 function inside(blocks, i) {
-  const from = columnOf(blocks[i].lead), body = bodyOf(blocks[i]);
-  let n = i + 1;
-  while (n < blocks.length && blocks[n].kind === "text" && indent(blocks[n].lines[0]) >= from) n++;
-  const next = blocks[n], run = blocks.slice(i + 1, n);
-  if (next && next.kind !== "text" && (indent(next.lines[0]) >= from || !next.gap && !HEADING.test(next.lines[0]))) return [];
-  // Its text is a bare task box, a second list mark or a table, has a rule or a heading's underline, or leaves a tag open.
-  if (/^\[[ xX]\]\s/.test(`${body}\n`) || ITEM.test(body) || isTable(blocks[i].lines, 0) || body.split("\n").some((l) => /^\s*(?:=+|-+)\s*$/.test(l)) || body.lastIndexOf("<") > body.lastIndexOf(">")) return [];
-  if ([blocks[i], ...run].some((b) => DEFINES.test(bodyOf(b).trimStart()))) return [];
-  // Far in after a plain paragraph, markdown may read it as that paragraph's text or as code.
+  const own = indent(blocks[i].lines[0]), from = columnOf(blocks[i].lead), lists = [];
+  if (/^\s*\S+\s{5}/.test(blocks[i].lead)) return []; // code
+  let n = i;
+  do {
+    const block = blocks[n], body = bodyOf(block), at = indent(block.lines[0]);
+    if (n - i > MOST || block.kind !== "text" || !closed(body) || body.split("\n").some((l) => MORE.test(l.trimStart()))) return [];
+    if (runsOn(block, at)) return [];
+    n++;
+  } while (n < blocks.length && indent(blocks[n].lines[0]) >= from);
+  // What follows starts for itself: after a blank line, as a heading, or as an item no further in than this one.
+  const next = blocks[n];
+  if (next && !next.gap && !HEADING.test(next.lines[0]) && (next.kind !== "text" || !next.lead.trim() || indent(next.lines[0]) > own || runsOn(next, indent(next.lines[0])))) return [];
+  // Four further in than the item above, or so far in after a plain paragraph, markdown may read an item as text or code.
   const before = blocks[i - 1];
-  if (indent(blocks[i].lines[0]) >= 4 && before?.kind === "text" && !before.lead.trim()) return [];
-  return run;
+  if (before?.kind === "text" && own - (before.lead.trim() ? columnOf(before.lead) : 0) >= 4) return [];
+  return blocks.slice(i + 1, n);
+
+  // A number other than 1 starts an item only in a list of numbers already going, or after a blank line; else it is
+  // text of the item above.
+  function runsOn(block, at) {
+    const number = /^\s*(\d+)[.)]/.exec(block.lead)?.[1];
+    while (lists.length && lists.at(-1).at > at) lists.pop();
+    const going = lists.at(-1)?.at === at && lists.at(-1).numbers;
+    if (block.lead.trim()) lists.push({ at, numbers: Boolean(number) });
+    return block !== blocks[i] && Boolean(number) && Number(number) !== 1 && !going && !block.gap;
+  }
 }
 
 // What there is to choose from, in order: each heading as { heading }, and each paragraph or item
