@@ -751,6 +751,8 @@ Added 2026-12-22 (Linear CAM-3349). `scripts/fork/panel-bench` opens each Astrol
 
 Added 2026-12-10 (cameronsjo/herdr-app#261). `fork-ui-smoke.yml` runs the app in the headless sandbox with fixture state, shoots each scripted step, and comments the shots on the PR (`docs/fork/ui-smoke.md`). Fork-only files: `.github/workflows/fork-ui-smoke.yml`, `scripts/fork/ui-smoke`, `scripts/fork/ui-smoke-fixtures/`. No seams.
 
+Changed 2026-12-25: the steps had grown from 90 seconds to 8 minutes in two weeks, one after another in one app. They now run as three parts side by side in the same job, each in its own sandbox. Same steps, same waits, same checks.
+
 ## Pane close refuses a tab id
 
 Added 2026-11-30 (cameronsjo/herdr-app#69). Upstream's `pane.close` finds the pane's tab with `tab_of`, which also matches a tab's own id and a split's id, since both are nodes in the tab's tree. So `herdr-app do pane.close --pane <tab id>` answered `ok` and closed nothing. In a one-pane tab it closed the whole tab. The fork refuses any id that isn't a pane, as `pane.rename` already does. A tab id gets a hint to use `tab.close`.
