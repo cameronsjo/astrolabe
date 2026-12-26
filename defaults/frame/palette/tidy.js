@@ -120,12 +120,14 @@ function dress(e, title, sub, more = "") {
   return { ...e, title, sub, cat, icon: own, words: `${title === e.title ? "" : e.title} ${more || e.words || ""}` };
 }
 
+const OWN_HEADS = new Set(["Mod", "Mods", "This agent", "Go to", "Go to, by task", "Start an agent in", "Start an agent in, by harness, mode or folder", "Do", "Closest matches", "Recent", "Browse"]);
+
 // The group a row not named above belongs to. fork.js's own rows carry `fork`; a mod can
 // write any group text, so "Go to" or "This agent" from one is just a mod's row.
 function groupOf(e) {
   if (e.id === RECAP || e.id === CAPTURE) return "Tools";
   if (e.fork) return "Agent";
-  return ["Mod", "Mods", "This agent", "Go to", "Start an agent in", "Do"].includes(e.group) ? "Mods" : e.group;
+  return OWN_HEADS.has(e.group) ? "Mods" : e.group;
 }
 
 export function arrange(all) {

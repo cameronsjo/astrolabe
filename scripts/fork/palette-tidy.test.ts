@@ -223,7 +223,7 @@ test("a row never shows one start and runs another: records that differ stay apa
 
 test("a mod's row can't pose as a session or as this agent's", () => {
   const mod = (group: string) => ({ name: "tab.close", args: { id: "t2" }, group, title: "build", words: "", modArgs: [], id: `x:${group}` });
-  for (const group of ["Go to", "Start an agent in", "Do", "This agent"]) {
+  for (const group of ["Go to", "Go to, by task", "Start an agent in", "Start an agent in, by harness, mode or folder", "Do", "Closest matches", "Browse", "This agent"]) {
     expect(tidy.arrange([mod(group)])[0]).toMatchObject({ sub: "Mods", cat: "agents", icon: expect.any(String) });
     const typed = tidy.rows({ query: "build", recent: [], cat: null }, [mod(group)], () => null);
     expect(typed.map((r: any) => [r.head, r.tag])).toEqual([["Do", "Mods"]]);

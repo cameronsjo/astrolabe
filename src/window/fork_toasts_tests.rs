@@ -50,18 +50,24 @@ export default class Fixture extends View {
     });
     cx.run_until_parked();
     // Its time runs out behind the palette: it stays, with time to be read.
-    view.update_in(cx, |this, window, _| {
+    view.update_in(cx, |this, window, cx| {
         let now = std::time::Instant::now();
         this.overlays.iter_mut().filter(|o| o.id == "late").for_each(|o| o.expires = Some(now));
-        this.hold_toasts(now, window.viewport_size());
-        assert!(this.overlays.iter().find(|o| o.id == "late").unwrap().expires > Some(now));
+        this.poll(window, cx);
+        assert!(this.overlays.iter().find(|o| o.id == "late").expect("still there").expires >= Some(now + std::time::Duration::from_secs(4)));
     });
     cx.simulate_mouse_move(top, None, gpui::Modifiers::default());
     cx.simulate_click(top, gpui::Modifiers::default());
     cx.run_until_parked();
     assert!(open(&view, cx) && view.read_with(cx, |this, _| this.overlays.iter().any(|o| o.id == "late")), "the palette took the click");
     assert!(!view.read_with(cx, |this, _| this.overlays.iter().any(|o| o.id == "palette")), "and closed on it");
-    view.update_in(cx, |this, window, cx| this.close_overlay("late", window, cx));
+    // With the palette gone its time counts again.
+    view.update_in(cx, |this, window, cx| {
+        let now = std::time::Instant::now();
+        this.overlays.iter_mut().filter(|o| o.id == "late").for_each(|o| o.expires = Some(now));
+        this.poll(window, cx);
+        assert!(!this.overlays.iter().any(|o| o.id == "late"), "timed out");
+    });
     cx.run_until_parked();
     cx.simulate_mouse_move(top, None, gpui::Modifiers::default());
     cx.simulate_click(top, gpui::Modifiers::default());
