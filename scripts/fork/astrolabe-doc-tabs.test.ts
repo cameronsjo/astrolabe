@@ -50,6 +50,7 @@ async function pane(tabs: string[], active: number, layout: string, working: any
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     ...(await import(new URL("doc.js", mods).href)), ...(await import(new URL("epub.js", mods).href)),
     ...(await import(new URL("look.js", mods).href)), ...(await import(new URL("phrases.js", mods).href)), ...(await import(new URL("fold.js", mods).href)), ...(await import(new URL("picks.js", mods).href)), shared: () => null, setShared() {},
+    Picker: class { start() {} focus() {} },
     OtherTabs: (await loadMarks({ div: () => el("div") })).OtherTabs,
   };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
