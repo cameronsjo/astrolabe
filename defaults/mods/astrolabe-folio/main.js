@@ -78,6 +78,7 @@ export default class Folio extends View {
   }
 
   async reload(cx) {
+    if (this.seen === null) await this.readRequest(cx); // first, so one made while the shelf loads counts
     await this.readShelf(cx);
     await this.readRequest(cx);
   }
@@ -92,11 +93,13 @@ export default class Folio extends View {
     // One from before this pane opened is no reason to move: a new pane was told its piece.
     if (first) { taken = Math.max(taken, next.seq); return; }
     if (!this.items.some((it) => it.id === next.id)) await this.readShelf(cx); // published since
+    if (this.seen !== next.seq) return; // a newer one came meanwhile
     this.asked = next;
     cx.notify();
   }
 
   // Only panes on screen draw, so the first to draw answers and one in another tab keeps its place.
+  // With two side by side either may answer: a pane isn't told which one it is.
   answer() {
     const { id, seq } = this.asked;
     this.asked = null;

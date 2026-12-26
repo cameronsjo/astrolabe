@@ -257,6 +257,19 @@ test("folio: a piece asked for shows over a kind or a search that hid it, and on
   expect(p.view.selectedId).toBe("z");
 });
 
+test("folio: a request made while the pane loads counts, and an older one never replaces a newer", async () => {
+  const files: Record<string, string> = { ...FILES, "open.json": ask("wait", 1) }, p = await pane(files);
+  const late = new p.view.constructor(), readShelf = late.readShelf;
+  late.readShelf = async function (cx: any) { files["open.json"] = ask("crew", 2); return readShelf.call(this, cx); };
+  late.init({}, p.cx); await p.rest(); late.render(); await p.rest();
+  expect(late.selectedId).toBe("crew");
+  // One for a piece not on the shelf yet looks at the shelf again; a newer one lands during that.
+  files["open.json"] = ask("new", 3);
+  p.view.readShelf = async () => { files["open.json"] = ask("crew", 4); p.view.readShelf = async () => {}; await p.view.readRequest(p.cx); };
+  await p.view.readRequest(p.cx);
+  expect(p.view.asked).toEqual({ id: "crew", seq: 4 });
+});
+
 test("folio: how old a piece is, in words", async () => {
   const { ago } = await pane(), now = new Date(2026, 11, 26, 12).getTime(), min = 60_000;
   expect([0, now, now - 5 * min, now - 3 * 60 * min, new Date(2026, 11, 23).getTime(), new Date(2025, 0, 2).getTime()].map((ms) => ago(ms, now)))
