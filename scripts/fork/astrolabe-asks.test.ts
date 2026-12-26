@@ -1047,7 +1047,7 @@ test("the tray opens on Parked over a script's detail, and only turns the page o
 // Cameron 2026-12-26: one place for what needs you, on Home; the sidebar's row goes there and back.
 test("the Needs you row goes to Home and back; Parked opens its list there; a layout with no Home keeps the tray", async () => {
   const store: Record<string, any> = {}, calls: string[] = [];
-  const stack = (active: string, mod = "astrolabe-asks") => ({ id: "root", children: [{ id: "work-main", type: "stack", active, children: [{ id: "main" }, { id: "first-open", type: "block", content: { mod } }] }] });
+  const stack = (active: string, mod = "astrolabe-asks", part: string | undefined = "home") => ({ id: "root", children: [{ id: "work-main", type: "stack", active, children: [{ id: "main" }, { id: "first-open", type: "block", content: { mod, props: { part } } }] }] });
   let tree: any = stack("main");
   const { homeStack, homeInFront } = await import("../../defaults/mods/astrolabe-asks/homeview.js").catch(async () => {
     const src = (await readFile(here("mods/astrolabe-asks/homeview.js"), "utf8"));
@@ -1077,4 +1077,44 @@ test("the Needs you row goes to Home and back; Parked opens its list there; a la
   store["astrolabe.asks.open"] = null;
   toggleNeeds();
   expect(calls).toEqual(["tray"]);
+  // Nor does one whose block names this mod without the part: it draws the sidebar's row.
+  tree = stack("first-open", "astrolabe-asks", "row");
+  expect(homeStack(tree)).toBeNull();
+});
+
+// The list moves for an approval, but never under someone typing: Enter would send an answer they no longer see.
+test("Home goes to its top for a new approval, waits while an answer is typed, and takes the keys when asked for", async () => {
+  const store: Record<string, any> = {}, went: number[] = [];
+  let focused = 0;
+  const source = (await readFile(here("mods/astrolabe-asks/tray.js"), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
+  const none = () => [];
+  const env = { shared: (k: string) => store[k], parkedRows: none, endedRows: none, terminals: none, panes: none, home: () => "/h", layout: none, homeInFront: () => true };
+  const Tray = new Function(...Object.keys(env), `${source}; return Tray;`)(...Object.values(env));
+  const view: any = { asking: null, rowsAt: { scroll_to_item: (n: number) => went.push(n) } };
+  const tray = Object.assign(Object.create(Tray.prototype), { view, onHome: true, approved: null, first: null, handle: { focus: () => { focused++; } },
+    needs: () => ["row"], parked: () => ["p1", "p2"], section: () => "line", link: () => "link" });
+  const draw = (...ids: string[]) => { tray.home({}, { relay: { approvals: ids.map((id) => ({ id })) } }); return went.splice(0); };
+  expect(draw()).toEqual([]);
+  expect(draw("a")).toEqual([0]);
+  expect(draw("a")).toEqual([]);
+  // Typing: the new one waits, then comes once the box lets go.
+  view.asking = { key: "q", typing: true };
+  tray.first = { key: "q" };
+  expect(draw("a", "b")).toEqual([]);
+  view.asking.typing = false;
+  expect(draw("a", "b")).toEqual([0]);
+  // Asked for while typing: to the top, and the list takes the keys from the box on its next look.
+  view.asking.typing = true;
+  store["astrolabe.asks.top"] = 1;
+  expect(draw("a", "b")).toEqual([0]);
+  expect(tray.wantsKeys).toBe(true);
+  tray.read({});
+  expect([focused, tray.wantsKeys]).toEqual([1, false]);
+  // Parked: its rows come into view, unless an approval is new: that one shows first.
+  view.asking = null;
+  store["astrolabe.asks.parked"] = 1;
+  expect(draw("a", "b")).toEqual([5]);
+  store["astrolabe.asks.parked"] = 2;
+  expect(draw("a", "b", "c")).toEqual([0]);
+  expect(draw("a", "b", "c")).toEqual([]);
 });

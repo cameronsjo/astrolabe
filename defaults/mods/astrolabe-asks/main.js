@@ -309,7 +309,7 @@ export default class Asks extends View {
   }
 
   // The sidebar's Needs you row (CAM-2797): a dot, "Needs you" and the one count; "· N changes
-  // while away" after an absence; "· 10 to look at", quiet, when only uncounted rows are listed;
+  // while away" after an absence; "· 10 can wait", quiet, when only uncounted rows are listed;
   // "· all clear" with nothing listed above the folded line. On the rail, the count alone.
   row(t) {
     const { data, relay, uncounted, n, recap } = this.inbox();
@@ -712,7 +712,10 @@ export default class Asks extends View {
     if (!r || (was?.key === r.key && !again)) { this.asking = null; cx.notify(); return; }
     const a = { key: r.key, view: null, why: null, busy: false, said: null, pendingLink: null,
       box: InputState.new({ value: this.drafts.get(r.key) ?? "", placeholder: "Your answer" }) };
-    a.box.on("submit", (_e, cx) => this.sendTyped(r, cx));
+    a.box.on("focus", (_e, cx) => { a.typing = true; cx.notify(); });
+    a.box.on("blur", (_e, cx) => { a.typing = false; cx.notify(); });
+    // Not once Home was asked for: the list has moved, and takes the keys on its next look.
+    a.box.on("submit", (_e, cx) => { if (!this.tray?.wantsKeys) this.sendTyped(r, cx); });
     this.asking = a;
     cx.notify();
     cx.spawn(async (cx) => {

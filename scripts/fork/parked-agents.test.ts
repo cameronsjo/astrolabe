@@ -323,4 +323,6 @@ test("parked agents: an ended one is listed once, after its terminal is gone", (
   const ended = add([], comeback(agent()).record, 0);
   expect(endedRows(ended, [], null, "/h")).toMatchObject([{ id: S, title: "Fix login", sub: "Claude · my.app" }]);
   expect(endedRows(ended, [agent()], null, "/h")).toEqual([]);
+  // Home draws this beside the approvals: a bad record never takes the list down.
+  expect(endedRows([null, { session: "x", name: 4, cwd: 7, program: { name: 3 } }], [], null, "/h")).toHaveLength(1);
 });

@@ -25,8 +25,8 @@ const LAST = "astrolabe.lastSession";
 const clip = (v, n = 200) => (typeof v === "string" ? Array.from(v.replace(/[\p{Cc}\p{Cf}\u{2028}\u{2029}]+/gu, " ").trim()).slice(0, n).join("") : "");
 
 // The astrolabe layout's work stack, whose `first-open` child is Home, or null on another layout. A copy
-// made before Home moved here has another mod in that child: it draws no approval, so it is not Home.
-const isHome = (c) => c.id === "first-open" && c.content?.mod === "astrolabe-asks";
+// made before Home moved here has another mod in that child, or no `part`: it draws no approval, so it is not Home.
+const isHome = (c) => c.id === "first-open" && c.content?.mod === "astrolabe-asks" && c.content.props?.part === "home";
 export function homeStack(node) {
   if (node?.id === "work-main") return node.type === "stack" && (node.children ?? []).some(isHome) ? node : null;
   for (const c of node?.children ?? []) {

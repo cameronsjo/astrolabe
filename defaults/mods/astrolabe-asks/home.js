@@ -13,7 +13,7 @@ export function expandHome(folder, homeDir) {
   return f.replace(/\/+$/, "") || "/";
 }
 export function belongs(s, p, ps, homeDir) {
-  if (!p?.openable || (s.machine ?? null) !== (p.machine ?? null)) return false;
+  if (!p?.openable || typeof p.folder !== "string" || (s.machine ?? null) !== (p.machine ?? null)) return false;
   const want = p.machine === null ? expandHome(p.folder, homeDir) : p.folder.replace(/\/+$/, "") || "/";
   const norm = (f) => (p.machine === null ? expandHome(f, homeDir) : String(f).replace(/\/+$/, "") || "/");
   if (s.folder && norm(s.folder) === want) return true;
