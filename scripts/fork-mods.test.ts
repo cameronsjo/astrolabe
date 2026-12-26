@@ -2985,7 +2985,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     "sidebar.js": ["layout", "layoutOptions", "run", "setShared", "shared", "window"],
   };
   const COMMANDS = [
-    "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next",
+    "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next", "tab.close",
     "layout.show", "layout.hide", "layout.resize",
     "window.minimize", "window.maximize", "window.close",
     "astrolabe-projects.main", // a tab click leaves the home view (CAM-2799)
@@ -3028,9 +3028,9 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     for (const [, key] of src.matchAll(/\bsetShared\(\s*([^,]+),/g)) expect(`${f}: setShared(${key.trim()})`).toBe(`${f}: setShared(${key.trim() === "sidebarWidthKey()" || (f === "sidebar.js" && key.trim() === "key") ? key.trim() : "<not allowed>"})`);
     // No browser it opens names a profile or chrome: it gets the person's, with full chrome.
     expect(`${f}: ${src.match(/\b(profile|chrome)\s*:/)?.[0] ?? "none"}`).toBe(`${f}: none`);
-    // The only overlays are the tab's right-click menu and, when the tabs overflow, the tab picker
+    // The only overlays are the tab's right-click menu, the End dialog its ✕ asks with and, when the tabs overflow, the tab picker
     // (the one cmd-p opens) to list them all.
-    for (const [, o] of src.matchAll(/\bopenOverlay\(([^)]*)/g)) expect(o).toMatch(/^\{\s*mod:\s*"(menu|picker)"/);
+    for (const [, o] of src.matchAll(/\bopenOverlay\(([^)]*)/g)) expect(o).toMatch(/^\{\s*mod:\s*"(menu|picker|astrolabe-tab-batch)"/);
   }
   expect([...files["main.js"].matchAll(/\baction\.command\b/g)].length).toBe(1);
   expect([...files["main.js"].matchAll(/\bs\.(?:open|close)\b/g)].map(([m]) => m)).toEqual(["s.open", "s.close"]);
@@ -3140,6 +3140,32 @@ test("astrolabe-tabs: Home's tab opens and closes Home, and the pane toggles wai
   const narrow = await tabRowScene({ panes, stack: "main", rowWidth: 500 });
   expect([narrow.ids.includes("screen-home"), narrow.ids.includes("screen-close-home")]).toEqual([true, false]);
   expect((await tabRowScene({ panes })).ids).not.toContain("screen-home");
+});
+
+// FORK(astrolabe-tabs): a tab's ✕ asks first when something runs in it, and never selects the tab.
+test("astrolabe-tabs: a tab's close asks when something is running, and closes an idle one by name", async () => {
+  const shell = { key: "shell", agent: false, shell: true };
+  const press = async (panes: any[]) => {
+    const scene = await tabRowScene({ panes });
+    scene.calls.length = scene.overlays.length = 0;
+    let stopped = 0;
+    for (const [, click] of scene.clicks("tab-close-t2")) click({ click_count: 1 }, { stop_propagation: () => stopped++, notify() {} });
+    // The release reaches the tab as well, with no press of its own.
+    scene.row.pressed = null;
+    for (const [k, up] of scene.nodes.filter((n: any) => n.id === "tab-t2" || n.id === "tab-slot-t2").flatMap((n: any) => n.handlers)) if (k === "on_mouse_up") up({}, {});
+    expect(stopped).toBe(1);
+    return { calls: scene.calls.map(({ command, args }: any) => [command, args]), asks: scene.overlays };
+  };
+  const agent = await press([tp("p1", "t2", { terminal: "1", program: { key: "claude", agent: true } })]);
+  expect(agent.calls).toEqual([]);
+  expect(agent.asks).toEqual([{ mod: "astrolabe-tab-batch", kind: "dialog", width: 400, height: 260, modal: true, props: { part: "end", tabs: ["t2"], name: "Terminal", names: ["Terminal"] } }]);
+  expect((await press([tp("p1", "t2", { terminal: "1", program: shell }), tp("p2", "t2", { terminal: "2", program: { key: "vim", agent: false, shell: false } })])).asks.length).toBe(1);
+  // A program not known yet may be anything.
+  expect((await press([tp("p1", "t2", { terminal: "1" })])).asks.length).toBe(1);
+  for (const panes of [[tp("p1", "t2", { terminal: "1", program: shell })], [tp("p1", "t2", { terminal: null, mod: "files" })]])
+    expect(await press(panes)).toEqual({ calls: [["tab.close", { id: "t2" }]], asks: [] });
+  const batch = await readFile(new URL("../defaults/mods/astrolabe-tab-batch/main.js", import.meta.url), "utf8");
+  expect(batch).toContain("END_DIALOG = { width: 400, height: 260, modal: true }");
 });
 
 // CAM-2591: the row remembers the terminal focused last, so a toggle clicked while a mod pane has
@@ -3330,7 +3356,7 @@ test("astrolabe-tabs: every click the row can make sends only allowed commands, 
   for (const kept of ["toggle-web", "toggle-diff", "cost-chip"]) expect(on.ids).toContain(kept);
   // As the tree's click test on master: every command any fired handler (or render) sends is in one
   // allowed set, and the scenes reach every toggle command, so that check is not empty.
-  const allowed = new Set([...TOGGLE_COMMANDS, "astrolabe-cost.open", "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next", "layout.show", "layout.hide", "layout.resize", "window.minimize", "window.maximize", "window.close", "astrolabe-projects.main"]);
+  const allowed = new Set([...TOGGLE_COMMANDS, "astrolabe-cost.open", "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next", "layout.show", "layout.hide", "layout.resize", "window.minimize", "window.maximize", "window.close", "astrolabe-projects.main", "tab.close"]);
   const seen = new Set<string>();
   for (const scene of scenes) {
     const { calls, clicks } = await tabRowScene(scene);
@@ -6437,9 +6463,11 @@ test("astrolabe-tabs: a theme with the look's colors draws the same tabs, toggle
   const kept = (ids: (string | null)[]) => ids.filter((id) => id && !/^(tab-marks-|tab-sq-|cost-pace)/.test(id));
   expect(kept(look.ids)).toEqual(kept(plain.ids));
   // Under the look a tab's slot takes the clicks, so the edges around the chip work.
-  expect(look.calls.some((c: any) => /^tab-(?!slot-)/.test(c.from ?? ""))).toBe(false);
+  expect(look.calls.some((c: any) => /^tab-(?!slot-|close-)/.test(c.from ?? ""))).toBe(false);
   const onTab = look.calls.map((c: any) => ({ ...c, from: c.from?.replace(/^tab-slot-/, "tab-") }));
-  expect(onTab).toEqual(plain.calls);
+  // Element by element: the stand-in presses them in the order they were made, and the slot comes after its ✕.
+  const byElement = (calls: any[]) => calls.slice().sort((a, b) => String(a.from).localeCompare(String(b.from)));
+  expect(byElement(onTab)).toEqual(byElement(plain.calls));
   expect(look.ids.some((id) => id?.startsWith("tab-sq-"))).toBe(false); // one dash, not a square per agent
 });
 

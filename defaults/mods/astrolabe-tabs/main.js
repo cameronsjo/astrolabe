@@ -1,7 +1,7 @@
 // FORK(astrolabe-tabs): the astrolabe layout's tab row (CAM-2381). A whole clone of upstream's
 // sheet-tabs/main.js (CLONED_FROM in scripts/fork-mods.test.ts), cut to tabs (the group's agent
 // squares and its name) and extended with pane toggles at
-// the right, then the cost chip (CAM-2386). Home stands first, as a tab with a ✕ (screens.js). On the space's tabs: no +, close, done dot, spinner, panel buttons or Needs you button: those stay in upstream's sheet-tabs for the main layout.
+// the right, then the cost chip (CAM-2386). Home stands first, as a tab with a ✕ (screens.js). On the space's tabs: a ✕ that asks first when something is running. No +, done dot, spinner, panel buttons or Needs you button: those stay in upstream's sheet-tabs for the main layout.
 import { View, div, svg, Background, PathBuilder } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { spaces, panes, browsers, run, notify, openOverlay, theme, window, shared, setShared, layout, layoutOptions, settings, terminals } from "herdr";
@@ -58,6 +58,11 @@ function label(tab, lead) {
   const telling = live && live !== lead.terminal && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program.key;
   return (tab.name === prog || !tab.named) && telling ? live : base;
 }
+
+// Closing a tab ends what runs in it. With an agent, or any program but a shell at its prompt, the ✕
+// asks first (the sidebar's End dialog); else it closes, and the app itself asks about a space's last tab.
+const END_DIALOG = { width: 400, height: 260, modal: true }; // as astrolabe-tab-batch's
+const running = (allPanes, tab) => allPanes.some(p => p.tab === tab && p.terminal && !p.program?.shell);
 
 // Black or white text, whichever reads better on a program's background.
 function inkOn(hex) {
@@ -329,7 +334,7 @@ export default class Tabs extends View {
         .on_mouse_up("left", () => {
           const from = this.pressed; this.pressed = null;
           if (from && from !== c.id && shown.some(tab => tab.id === from)) run("tab.move", { id: from, index: i + 1 });
-          else { run("astrolabe-projects.main", {}); run("tab.select", { id: c.id }); } // a tab click leaves the home view (CAM-2799)
+          else if (from) { run("astrolabe-projects.main", {}); run("tab.select", { id: c.id }); } // not after a press on the ✕; a tab click leaves the home view (CAM-2799)
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); });
       const tab = h_flex().id(`tab-${c.id}`).h(skin ? 28 : TAB_HEIGHT).px(squeeze ? 4 : 12).gap(squeeze ? 4 : 8).when(!skin, el => el.rounded_t(9)).when(Boolean(skin), el => el.rounded(RADIUS.card)).items_center().flex_none().text_size(TEXT.meta)
@@ -343,7 +348,14 @@ export default class Tabs extends View {
         .when(Boolean(skin), el => el.child(dash(hue)))
         // No status mark on a tab (CAM-2613, as the design draws the row): the sidebar and the pane
         // headers say which agent needs you.
-        .child(div().min_w(0).max_w(170).truncate().child(name));
+        .child(div().min_w(0).max_w(170).truncate().child(name))
+        .when(!squeeze, el => el.pr(4).child(div().id(`tab-close-${c.id}`).size(20).flex_none().flex().items_center().justify_center().rounded(RADIUS.control)
+          .hover(liftText(t)).active(sink).accessibility_label(`Close ${name}`).tooltip("Close tab")
+          .on_mouse_down("left", stop).on_click((_e, cx) => {
+            cx.stop_propagation();
+            if (running(panes(), c.id)) openOverlay({ mod: "astrolabe-tab-batch", kind: "dialog", ...END_DIALOG, props: { part: "end", tabs: [c.id], name, names: [name] } });
+            else run("tab.close", { id: c.id });
+          }).child(svg("mods/workspace-chrome/x.svg").size(12))));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
         .when(Boolean(skin), el => press(el.items_center().pr(4)))
         .when(on && !compact && !skin, el => el.px(8))
