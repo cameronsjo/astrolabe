@@ -24,7 +24,22 @@ the app to see a change.
 through `herdr-app do`, and saves `herdr-app shot` after it. A step fails when
 its command fails or `herdr-app status` lists an error (a mod, layout,
 settings or keys error). The run's summary has the step table; the artifact
-also holds `app.log`, `weston.log`, `ls.json` and `status.json`.
+also holds `app.log`, `weston.log`, `ls.json` and `status.json` for each part,
+in `part-1/` to `part-3/`.
+
+The steps run as three parts side by side, each with its own app, core and
+display, so the run takes as long as its longest part, about 3.5 minutes, in
+place of 8 for all steps in a row:
+
+| Part | Steps |
+|---|---|
+| 1 | The opening, the sidebar, the Doc pane |
+| 2 | The Diff, Files, Queue and Cost panes, asks, review items |
+| 3 | The palette, tab overflow, settings, sessions, decisions, the Astrolabe theme |
+
+Every part runs the opening first (the same two projects and four agents);
+part 1 shoots it, and in the others a problem in it still fails the run. The
+shots and `steps.tsv` are numbered through all parts, in this order.
 
 ## Fixtures
 
@@ -50,6 +65,11 @@ step my-view layout.switch '{"name":"astrolabe"}'
 setup tab.new '{"name":"x"}'       # a command with no shot of its own
 close_overlays                     # dismiss what the step opened
 ```
+
+Put it in the part it belongs to, inside that part's `if`. A step can only
+count on the opening and on what its own part did before it. When one part is
+much longer than the others, move steps to a shorter one. To run one part:
+`UI_SMOKE_PART=2 scripts/fork/ui-smoke target/ui-smoke-2`.
 
 Step names are 1-40 characters of `[a-z0-9-]` and at most 150 steps. The post
 job drops other names and posts at most 150 shots. Keep fixture data
