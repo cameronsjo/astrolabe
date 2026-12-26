@@ -111,6 +111,7 @@ const ITEM = /^(\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)(\S.*)$/;
 const HEADING = /^\s{0,3}#{1,6}(?:\s|$)/;
 const RULE = /^\s{0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/;
 const DEFINITION = /^\s{0,3}\[[^\]]{1,500}\]:\s/;
+const DEFINES = /^\[[^\]]{1,500}\]:/; // the same at the start of a list item, its address maybe on the next line
 // Raw blocks that run to their own end, blank lines included: [how one starts, what ends it].
 const RAW = [[/^\s*<!--/, /-->/g], [/^\s*<(?:pre|script|style|textarea)\b/i, /<\/(?:pre|script|style|textarea)>/gi], [/^\s*<\?/, /\?>/g], [/^\s*<![A-Za-z]/, />/g], [/^\s*<!\[CDATA\[/, /\]\]>/g], [/^\s*\$\$/, /\$\$/g]];
 // Columns before a line's text; a tab counts as four.
@@ -204,14 +205,30 @@ const hard = (block) => block.lines.some((l, i) => i < block.lines.length - 1 &&
 const bodyOf = (block) => block.lines.join("\n").slice(block.lead.length);
 const unquoted = (block) => block.lines.map((l) => l.replace(/^\s*>\s?/, "")).join("\n");
 
-const columns = (lead) => lead.replaceAll("\t", "    ").length;
-// The text nested in the list item at `i`: the items and paragraphs after it that start under its own text or further
-// in, up to code, a table or the like, which Points shows wherever it stands.
+// The column a list item's own text starts at, where markdown looks for what is nested in it. A task's box is part of
+// that text, and so is all but one of five spaces or more.
+function columnOf(lead) {
+  const [, space, mark, after] = /^(\s*)(\S+)(\s*)/.exec(lead), end = indent(space) + mark.length;
+  let to = end;
+  for (const c of after) to += c === "\t" ? 4 - to % 4 : 1;
+  return to - end > 4 ? end + 1 : to;
+}
+// The text nested in the list item at `i`: the items and paragraphs under it. None when Points can't fold them into the
+// item: something else is nested there too (code, a table), which means what it does only where it stands, or the
+// item's text can't take a link after it.
 function inside(blocks, i) {
-  const from = columns(blocks[i].lead);
+  const from = columnOf(blocks[i].lead), body = bodyOf(blocks[i]);
   let n = i + 1;
   while (n < blocks.length && blocks[n].kind === "text" && indent(blocks[n].lines[0]) >= from) n++;
-  return blocks.slice(i + 1, n);
+  const next = blocks[n], run = blocks.slice(i + 1, n);
+  if (next && next.kind !== "text" && (indent(next.lines[0]) >= from || !next.gap && !HEADING.test(next.lines[0]))) return [];
+  // Its text is a bare task box, a second list mark or a table, has a rule or a heading's underline, or leaves a tag open.
+  if (/^\[[ xX]\]\s/.test(`${body}\n`) || ITEM.test(body) || isTable(blocks[i].lines, 0) || body.split("\n").some((l) => /^\s*(?:=+|-+)\s*$/.test(l)) || body.lastIndexOf("<") > body.lastIndexOf(">")) return [];
+  if ([blocks[i], ...run].some((b) => DEFINES.test(bodyOf(b).trimStart()))) return [];
+  // Far in after a plain paragraph, markdown may read it as that paragraph's text or as code.
+  const before = blocks[i - 1];
+  if (indent(blocks[i].lines[0]) >= 4 && before?.kind === "text" && !before.lead.trim()) return [];
+  return run;
 }
 
 // What there is to choose from, in order: each heading as { heading }, and each paragraph or item
@@ -354,7 +371,7 @@ export function fold(markdown, level, opened = new Set(), picks = null, depth = 
         const last = nested.at(-1), key = `item\n${markdown.slice(block.start, last.start + last.lines.join("\n").length)}`;
         if (opened.has(key)) {
           for (const b of [block, ...nested]) put(b, b.lines.join("\n"));
-          put({ ...last, gap: true }, `${" ".repeat(columns(lead))}${cut(key, "close")}`);
+          put({ ...last, gap: true }, `${" ".repeat(columnOf(lead))}${cut(key, "close")}`);
           apart = true;
         } else {
           const { drawn, more, upto } = sentences(block, 1);

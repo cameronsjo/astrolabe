@@ -136,6 +136,20 @@ test("Points keeps a list to its own items, and one link opens what is nested in
   expect(at(text, 2)).toContain("  - In. Side.\n    - Deep.");
 });
 
+test("Points folds under a task's box too, and leaves an item alone where folding would change what the doc says", () => {
+  expect(plain(fold("- [ ] One. Two.\n  - in\n- [x] next", 3).text)).toBe("- [ ] One. [+2]\n- [x] next");
+  expect(plain(fold("1. [ ] One.\n   - in", 3).text)).toBe("1. [ ] One. [+1]");
+  expect(plain(fold("-\tOne.\n\t- in", 3).text)).toBe("-\tOne. [+1]");
+  const task = fold("- [ ] A\n\n      deep", 3), opened = fold("- [ ] A\n\n      deep", 3, new Set(task.keys)).text;
+  expect(plain(opened)).not.toMatch(/ {6,}\[close\]/); // six in, the link would be code
+  for (const text of [
+    "- A\n    - b\n\n      ```sh\n      run\n      ```", "- A\n    - b\n      | a | b |\n      |---|---|\n      | c | d |", // code and a table under a nested item
+    "- A\n  - b\n  ---\n\nend", "- A\n  - b\n    - c\n      <!--\n      ![x](http://a.b/p.png)\n\n      -->", // a rule, a comment
+    "- [a]:\n  - b\n\nsee [a]", "- [a]: http://a.b\n  - b\n\nsee [a]", "- A\n  - [a]: http://a.b\n\nsee [a]", // a link's address
+    "- [x]\n  - b", "- A <!X y\n  - b", "- | a | b |\n  |---|---|\n  | c | d |\n  - in", "- A\n  ===\n  - b",
+  ]) expect(fold(text, 3).text).toBe(text);
+});
+
 test("a place in the doc is found again at another level", () => {
   const points = fold(DOC, 3), top = fold(DOC, 4);
   const here = (r: any, o: number) => r.text.slice(o).split("\n")[0];
