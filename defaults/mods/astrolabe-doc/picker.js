@@ -14,16 +14,19 @@ const DOCS_MAX = 2000, WROTE = 6, READ = 5, ROWS = 200, ROW_H = 52;
 // Portable: macOS find has no -printf, so stat the files in batches, picking GNU or BSD stat once
 // (GNU `stat -f` also succeeds: it means the filesystem).
 const STAT = 'if stat -c %Y / >/dev/null 2>&1; then how=-c; form="%Y %n"; else how=-f; form="%m %N"; fi';
-const PRUNE = '-maxdepth 3 \\( -name .git -o -name node_modules -o -name .obsidian \\) -prune -o -type f';
-export const LIST = `${STAT}; find "$1" ${PRUNE} \\( -iname "*.md" -o -iname "*.markdown" -o -iname "*.epub" -o -iname "*.pdf" \\) -exec stat "$how" "$form" {} +`;
+const PRUNE = '-maxdepth 3 \\( -name .git -o -name node_modules -o -name .obsidian \\) -prune -o';
+export const LIST = `${STAT}; find "$1" ${PRUNE} -type f \\( -iname "*.md" -o -iname "*.markdown" -o -iname "*.epub" -o -iname "*.pdf" \\) -exec stat "$how" "$form" {} +`;
 // Each file's first heading, or its front matter's title: "<path>\t<line>". Bytes, not characters: a
-// file in another encoding would end macOS's awk.
-const TITLE = `'{ sub(/\\r$/, "") } FNR == 1 { front = ($0 == "---"); if (front) next } front && $0 == "---" { front = 0; next } (front && /^title:/) || (!front && /^# /) { print FILENAME "\\t" substr($0, 1, 300); nextfile } FNR > 80 { nextfile }'`;
-export const TITLES = `LC_ALL=C; export LC_ALL; find "$1" ${PRUNE} \\( -iname "*.md" -o -iname "*.markdown" \\) -exec awk ${TITLE} {} +`;
+// file in another encoding would end macOS's awk, and so would one it can't open. Under 1 MB: awk holds
+// a whole line, and a file can be one line.
+const SMALL = "-type f -perm -400 -size -2048";
+const TITLE = `'{ sub(/\\r$/, "") } FNR == 1 { code = 0; front = ($0 == "---"); if (front) next } !front && /^(\`\`\`|~~~)/ { code = !code } front && $0 == "---" { front = 0; next } (front && /^title:/) || (!front && !code && /^# /) { print FILENAME "\\t" substr($0, 1, 300); nextfile } FNR > 80 { nextfile }'`;
+export const TITLES = `LC_ALL=C; export LC_ALL; find "$1" ${PRUNE} ${SMALL} \\( -iname "*.md" -o -iname "*.markdown" \\) -exec awk ${TITLE} {} +`;
 // The same two for files named one by one: their times, a line "==", their titles.
-export const ABOUT = `${STAT}; stat "$how" "$form" "$@" 2>/dev/null; echo ==; LC_ALL=C; export LC_ALL; for f in "$@"; do case "$f" in *.md|*.MD|*.markdown) [ -r "$f" ] && awk ${TITLE} "$f";; esac; done; true`;
-// The docs a session's transcript says it wrote or edited, the last one last.
-export const WRITTEN = `grep -E '"name":"(Write|Edit|MultiEdit)"' "$1" | grep -oE '"file_path":"/[^"\\\\]*\\.(md|markdown)"' | tail -n 400; true`;
+export const ABOUT = `${STAT}; stat "$how" "$form" "$@" 2>/dev/null; echo ==; LC_ALL=C; export LC_ALL; for f in "$@"; do case "$f" in *.md|*.MD|*.markdown) find -H "$f" ${SMALL} -exec awk ${TITLE} {} \\; 2>/dev/null;; esac; done; true`;
+// The docs a session's transcript says it wrote or edited, the last one last. Only the agent's own
+// messages count: what a tool answered can name any file.
+export const WRITTEN = `grep '"type":"assistant"' "$1" | grep -E '"name":"(Write|Edit|MultiEdit)"' | grep -oE '"file_path":"/[^"\\\\]*\\.(md|markdown)"' | tail -n 400; true`;
 
 export function titlesOf(stdout) {
   const out = new Map();
@@ -74,7 +77,10 @@ export function ago(time, now) {
 
 // What the list shows: [{ head, docs }]. `all`: the whole folder, folder by folder.
 export function sections({ docs, wrote, read, query, all, folder }) {
-  if (query.trim()) return [{ head: null, docs: found([...new Map([...wrote, ...read, ...docs].map((d) => [d.file, d])).values()], query) }];
+  if (query.trim()) {
+    const seen = new Set(), once = (d) => !seen.has(d.file) && seen.add(d.file); // the first keeps its New
+    return [{ head: null, docs: found([...wrote, ...read, ...docs].filter(once), query) }];
+  }
   if (all) {
     const by = new Map();
     for (const d of docs) by.set(d.where, [...(by.get(d.where) ?? []), d]);
@@ -105,7 +111,10 @@ export class Picker {
     this.note = !folder ? "Open the Doc pane from a project's terminal to list its docs."
       // A home or root folder is too big to walk.
       : folder === "/" || (!view.on && folder.replace(/\/$/, "") === home().replace(/\/$/, "")) ? "Open the Doc pane from a project's terminal to list its docs." : null;
-    if (this.folder !== folder) { this.folder = folder; this.docs = null; this.reads.at = null; }
+    if (this.folder !== folder) {
+      this.reads.drop(); // a look at the old folder must not fill the new one's list
+      Object.assign(this, { folder, docs: null, wrote: [], read: [], changed: new Set() });
+    }
     if (checking()) { this.docs ??= []; return; }
     this.reads.tick(cx);
   }
@@ -120,26 +129,31 @@ export class Picker {
     const kept = parseDocs(await readTextFile(readDocsFile(appHome())).catch(() => null)), prefix = `${view.on ?? ""}:`;
     const opened = kept.filter((d) => d.key.startsWith(prefix)).map((d) => d.key.slice(prefix.length)).reverse();
     const mine = writtenOf(wrote.stdout).filter((f) => !isJournal(f)).slice(0, 40);
-    const lately = opened.filter((f) => f.startsWith("/") && !isJournal(f) && !mine.slice(0, WROTE).includes(f)).slice(0, 12);
-    const found = recentDocs(list.stdout, DOCS_MAX), titles = titlesOf(heads.stdout);
+    const lately = opened.filter((f) => f.startsWith("/") && !isJournal(f)).slice(0, 12);
+    // A file name can hold a new line, and the rest of it would read as another file.
+    const within = (file) => file.startsWith(`${folder.replace(/\/$/, "")}/`);
+    const found = recentDocs(list.stdout, DOCS_MAX).filter((d) => within(d.file)), titles = new Map([...titlesOf(heads.stdout)].filter(([f]) => within(f)));
     const known = new Map(found.map((d) => [d.file, d]));
     const others = [...new Set([...mine, ...lately])].filter((f) => !known.has(f));
     if (others.length) {
-      const [times, more] = (await quietly(sh(ABOUT, ...others))).stdout.split("==\n");
-      for (const d of recentDocs(times ?? "")) known.set(d.file, d);
-      for (const [f, title] of titlesOf(more ?? "")) titles.set(f, title);
+      const about = (await quietly(sh(ABOUT, ...others))).stdout.split("\n"), at = about.indexOf("==");
+      for (const d of recentDocs(about.slice(0, at).join("\n"), others.length)) known.set(d.file, d);
+      for (const [f, title] of titlesOf(about.slice(at + 1).join("\n"))) titles.set(f, title);
     }
     const about = (d) => ({ ...d, title: titles.get(d.file) ?? null, where: this.where(d.file), isNew: false });
     const pick = (files) => files.filter((f) => known.has(f)).map((f) => about(known.get(f)));
+    go.check(); // dropped while it looked
+    const lit = this.at > 0 ? this.lit()?.file : null;
     this.docs = found.map(about);
     this.wrote = pick(mine).slice(0, WROTE).map((d) => ({ ...d, isNew: !opened.includes(d.file) }));
-    this.read = pick(lately).slice(0, READ);
+    this.read = pick(lately.filter((f) => !this.wrote.some((d) => d.file === f))).slice(0, READ);
+    if (lit) this.at = Math.max(0, this.rows().flatMap((s) => s.docs).findIndex((d) => d.file === lit)); // rows moved: the same doc stays lit
     this.compare(go.cx, kept, prefix);
   }
 
-  // Which of the docs read lately are not as they were read: after the list is on screen, one by one.
+  // Which of the docs on top are not as they were read: after the list is on screen, one by one.
   compare(cx, kept, prefix) {
-    const files = this.read.map((d) => d.file), { on } = this.view;
+    const files = [...this.wrote.filter((d) => !d.isNew), ...this.read].map((d) => d.file), { on } = this.view;
     cx.spawn(async (cx) => {
       const changed = new Set();
       for (const file of files) {
@@ -161,23 +175,27 @@ export class Picker {
 
   rows() {
     let left = ROWS;
-    return sections({ docs: this.docs ?? [], wrote: this.wrote, read: this.read, query: this.query, all: this.all, folder: this.where(`${this.folder ?? ""}/x`) })
+    const parts = sections({ docs: this.docs ?? [], wrote: this.wrote, read: this.read, query: this.query, all: this.all, folder: this.where(`${this.folder ?? ""}/x`) })
       .map((s) => { const docs = s.docs.slice(0, left); left -= docs.length; return { ...s, docs, more: s.docs.length - docs.length }; });
+    const shown = parts.filter((s) => s.docs.length), more = parts.reduce((n, s) => n + s.more, 0);
+    return shown.map((s, i) => ({ ...s, more: i === shown.length - 1 ? more : 0 }));
   }
 
   // The keys go to the search field, once it is drawn.
   focus(cx) { cx.timer.after(60, () => { if (this.view.picking) this.input.focus(); }); }
 
+  lit() { return this.rows().flatMap((s) => s.docs)[this.at]; }
+
   // Return: the lit row's doc.
   go(cx) {
-    const doc = this.rows().flatMap((s) => s.docs)[this.at];
+    const doc = this.lit();
     if (doc) this.view.open(doc.file, cx, "new");
   }
 
   key(e, cx) {
     const count = this.rows().reduce((n, s) => n + s.docs.length, 0);
     if (e.key === "escape") { if (!this.view.file) return; this.view.stopPicking(cx); }
-    else if (e.key === "down") this.at = Math.min(this.at + 1, count - 1);
+    else if (e.key === "down") this.at = Math.max(0, Math.min(this.at + 1, count - 1));
     else if (e.key === "up") this.at = Math.max(this.at - 1, 0);
     else return;
     this.reveal();
@@ -197,7 +215,7 @@ export class Picker {
 
   row(t, d, i, wide) {
     const file = nameOf(d.file), changed = this.changed.has(d.file), now = Date.now();
-    return h_flex().id(`doc-pick-${i}`).h(ROW_H).flex_none().px(8).gap(12).items_center().rounded(RADIUS.card).cursor_pointer().tooltip(tilde(d.file, home()))
+    return h_flex().id(`doc-pick-${i}`).h(ROW_H).flex_none().px(8).gap(12).items_center().rounded(RADIUS.card).cursor_pointer().tooltip(clean(tilde(d.file, home())))
       .when(i === this.at, (el) => el.bg(t.selected)).when(i !== this.at, (el) => el.hover(lift(t)).active(sink))
       .on_click((_e, cx) => this.view.open(d.file, cx, "new"))
       .child(svg("mods/astrolabe-doc/doc.svg").size(16).flex_none().text_color(t.dim))
@@ -213,7 +231,7 @@ export class Picker {
     const wide = this.view.layout !== "narrow", parts = this.rows(), count = this.docs?.length ?? 0;
     const waits = this.docs === null ? this.reads.pane(t) : null, stale = this.docs === null ? null : this.reads.stale(t);
     let i = 0;
-    const none = this.query.trim() ? `No doc has "${clean(this.query.trim()).slice(0, 60)}" in its name or title.` : this.note ? null : `No docs in ${tilde(this.folder ?? "", home())} yet.`;
+    const none = this.query.trim() ? `No doc has "${clean(this.query.trim()).slice(0, 60)}" in its name or title.` : this.note ? null : `No docs in ${clean(tilde(this.folder ?? "", home()))} yet.`;
     const items = [];
     for (const s of parts) {
       if (s.head) items.push(div().flex_none().px(8).pt(16).pb(4).text_size(TEXT.meta).font_medium().text_color(t.dim).child(s.head));
@@ -231,7 +249,7 @@ export class Picker {
       .when(waits === null && i === 0 && none !== null, (el) => el.child(div().id("doc-pick-none").flex_none().px(24).pt(16).text_color(t.dim).child(none)))
       .when(waits === null, (el) => el.child(v_flex().id("doc-pick-rows").flex_1().min_h(0).px(16).pb(16).overflow_y_scrollbar().track_scroll(this.scroll).children(items)))
       .child(h_flex().h(40).flex_none().px(16).gap(8).items_center().border_t(1).border_color(t.border).text_size(TEXT.meta).text_color(t.dim)
-        .when(count > 0, (el) => el.child(h_flex().id("doc-pick-all").h(24).px(8).gap(8).items_center().rounded(RADIUS.control).cursor_pointer().text_color(t.foreground).hover(lift(t)).active(sink)
+        .when(count > 0 && !this.query.trim(), (el) => el.child(h_flex().id("doc-pick-all").h(24).px(8).gap(8).items_center().rounded(RADIUS.control).cursor_pointer().text_color(t.foreground).hover(lift(t)).active(sink)
           .on_click((_e, cx) => { this.all = !this.all; this.at = 0; this.scroll.scroll_to_item(0); cx.notify(); })
           .child(this.all ? "Back to the latest" : `All ${count} docs, by folder`)))
         .child(div().flex_1())
