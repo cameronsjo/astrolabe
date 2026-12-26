@@ -88,7 +88,7 @@ fn the_astrolabe_palette_opens_on_short_groups(cx: &mut TestAppContext) {
 /// field lets it go and the window moves the keyboard to the next input, so only a real key proves it.
 #[gpui::test]
 fn tab_in_the_palette_lists_a_projects_chats_and_return_starts_one(cx: &mut TestAppContext) {
-    use gpui::{AppContext as _, VisualTestContext};
+    use gpui::VisualTestContext;
 
     cx.update(herdr_shell::init);
     let staged = Staged::new();
@@ -106,15 +106,11 @@ fn tab_in_the_palette_lists_a_projects_chats_and_return_starts_one(cx: &mut Test
         .unwrap();
     std::fs::write(staged.0.join("main.js"), "export { default } from './frame/palette/main.js';").unwrap();
     let runtime = ShellRuntime::new_isolated_with_components(crate::browser::element::components()).unwrap();
-    let root = staged.0.clone();
-    let mut held = None;
-    let window = cx.add_window(|window, cx| {
-        let session = DescriptionSession::load(runtime, root, policy, window, cx).unwrap();
-        let content = session.view().clone().into();
-        held = Some(session);
-        RootedView(cx.new(|cx| herdr_shell::ShellRoot::new(content, window, cx)))
-    });
-    let view = held.as_ref().unwrap().view().clone();
+    herdr_shell::policy::set_default(policy);
+    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
+    let view = window
+        .read_with(cx, |root, cx| root.0.read(cx).content().clone().downcast::<herdr_shell::ScriptView>().ok().unwrap())
+        .unwrap();
     let mut context = VisualTestContext::from_window(window.into(), cx);
     let settle = |context: &mut VisualTestContext| {
         for _ in 0..3 {

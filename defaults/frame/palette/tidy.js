@@ -220,9 +220,10 @@ const runs = (at) => at.reduce((out, i) => {
 
 // ---- the rows: [{ e, head, hits, tag }]
 
-// Where an entry, or a project's chat start, is in Recent; Infinity when it isn't.
+// Where an entry, or any chat started in a project's folder, is in Recent; Infinity when it isn't.
 function recency(view, e) {
-  const at = [e.id, e.chat?.id].map((id) => view.recent.indexOf(id)).filter((i) => i >= 0);
+  const chat = e.project?.here ? `"folder":${JSON.stringify(e.project.root)}` : null;
+  const at = [view.recent.indexOf(e.id), chat ? view.recent.findIndex((id) => id.startsWith("session.start:") && id.includes(chat)) : -1].filter((i) => i >= 0);
   return at.length ? Math.min(...at) : Infinity;
 }
 
@@ -282,7 +283,7 @@ function search(view, all, fuzzy) {
 // FORK(palette-chats): the agents to chat with in the project `view.with`, narrowed by name.
 const lastChat = (view, list) => Math.min(...list.map((e) => view.recent.indexOf(e.id)).filter((i) => i >= 0));
 function chats(view) {
-  const list = chatsWith(view.with.key)?.rows ?? [], last = lastChat(view, list), typed = wordsOf(view.query).map(([w]) => w);
+  const list = chatsWith(view.with.key, view.with.found)?.rows ?? [], last = lastChat(view, list), typed = wordsOf(view.query).map(([w]) => w);
   return list.map((e) => ({ e: { ...e, icon: ICONS.chat, beside: true }, head: e.head, hits: typed.length ? hitsIn(typed, e.title) : [], tag: view.recent.indexOf(e.id) === last ? "Last used" : "" })).filter((r) => r.hits);
 }
 
@@ -310,7 +311,9 @@ const canChat = (e) => Boolean(e?.project?.here);
 function openChats(view, e, cx) {
   if (!canChat(e)) return;
   const back = { cat: view.cat, query: view.query };
-  view.with = { key: e.project.key, name: e.project.name, folder: e.project.folder, back };
+  // The folder is said when the row said it.
+  const folder = e.project.folder && e.meta.endsWith(e.project.folder) ? e.project.folder : null;
+  view.with = { key: e.project.key, name: e.project.name, folder, found: shared("astrolabe.acp_presets"), back };
   show(view, CHATS, 0, cx);
   // The agent started here last is one Return away.
   view.at = Math.max(0, chats(view).findIndex((r) => r.tag));
@@ -400,9 +403,6 @@ function projectColors(t) {
   return { ids, names };
 }
 
-// FORK(palette-chats): a folder that isn't named like its project is said, as on the project's row.
-const chatTitle = ({ name, folder }) => `Chat in ${name}${folder && folder.split("/").filter(Boolean).pop() !== name ? ` (${folder})` : ""}`;
-
 // The list's height: what the rows take, up to what fits the popup (85% of the window). render() asks
 // for the most, whatever is listed, so the palette never changes size while you type.
 export function listHeight(total, height, zoom) {
@@ -422,7 +422,7 @@ export function render(view, list, keyLabel) {
     y += (head ? HEAD_H : 0) + ROW_H;
   });
   // FORK(palette-chats): the agents this computer lacks, under the ones it has.
-  const missing = view.cat === CHATS && !view.query.trim() ? chatsWith(view.with.key)?.missing ?? [] : [];
+  const missing = view.cat === CHATS && !view.query.trim() ? chatsWith(view.with.key, view.with.found)?.missing ?? [] : [];
   const note = y;
   if (missing.length) y += HEAD_H;
   const high = listHeight(LIST_MAX, globalThis.window.viewport_size().height, settings().zoom);
@@ -471,7 +471,7 @@ export function render(view, list, keyLabel) {
 
   const here = list[view.at]?.e;
   const mac = win()?.platform === "macos";
-  const inside = chatting ? { title: chatTitle(view.with) } : CATEGORIES.find((c) => c.cat === view.cat);
+  const inside = chatting ? { title: `Chat in ${view.with.name}${view.with.folder ? ` (${view.with.folder})` : ""}` } : CATEGORIES.find((c) => c.cat === view.cat);
   const does = !here ? null : chatting ? "start" : here.browse ? "open" : here.project ? (here.chatOnly ? "start as a chat" : "start in a terminal") : here.agent ? "go to it" : "run";
   const hints = [does && ["↵", does], here?.chat && [mac ? "⌘↵" : "Ctrl ↵", "start as a chat"], canChat(here) && ["Tab", "chat with…"], inside && !view.query && ["⌫", "back"], ["Esc", "close"]].filter(Boolean);
 
