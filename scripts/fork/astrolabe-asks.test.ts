@@ -1082,8 +1082,8 @@ test("the Needs you row goes to Home and back; Parked opens its list there; a la
   expect(homeStack(tree)).toBeNull();
 });
 
-// The list moves for an approval, but never under someone typing: Enter would send an answer they no longer see.
-test("Home goes to its top for a new approval, waits while an answer is typed, and takes the keys when asked for", async () => {
+// The list moves for an approval, so an answer being typed gives up the keys: Enter must not send what is out of sight.
+test("Home goes to its top for a new approval or when asked for, and takes the keys from an answer being typed", async () => {
   const store: Record<string, any> = {}, went: number[] = [];
   let focused = 0;
   const source = (await readFile(here("mods/astrolabe-asks/tray.js"), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
@@ -1097,19 +1097,23 @@ test("Home goes to its top for a new approval, waits while an answer is typed, a
   expect(draw()).toEqual([]);
   expect(draw("a")).toEqual([0]);
   expect(draw("a")).toEqual([]);
-  // Typing: the new one waits, then comes once the box lets go.
+  // Typing: the new one shows, the box gives up the keys, and what it holds can't be sent unseen.
   view.asking = { key: "q", typing: true };
   tray.first = { key: "q" };
-  expect(draw("a", "b")).toEqual([]);
-  view.asking.typing = false;
   expect(draw("a", "b")).toEqual([0]);
+  expect([view.asking.moved, tray.wantsKeys]).toEqual([true, true]);
+  tray.read({});
+  expect([focused, tray.wantsKeys]).toEqual([1, false]);
+  // The window was not in front, so the box had let go: nothing takes the keys, and Enter still won't send.
+  view.asking = { key: "q", typing: false };
+  expect(draw("a", "b", "b2")).toEqual([0]);
+  expect([view.asking.moved, Boolean(tray.wantsKeys)]).toEqual([true, false]);
   // Asked for while typing: to the top, and the list takes the keys from the box on its next look.
-  view.asking.typing = true;
   store["astrolabe.asks.top"] = 1;
   expect(draw("a", "b")).toEqual([0]);
   expect(tray.wantsKeys).toBe(true);
   tray.read({});
-  expect([focused, tray.wantsKeys]).toEqual([1, false]);
+  expect([focused, tray.wantsKeys]).toEqual([2, false]);
   // Parked: its rows come into view, unless an approval is new: that one shows first.
   view.asking = null;
   store["astrolabe.asks.parked"] = 1;
@@ -1117,4 +1121,20 @@ test("Home goes to its top for a new approval, waits while an answer is typed, a
   store["astrolabe.asks.parked"] = 2;
   expect(draw("a", "b", "c")).toEqual([0]);
   expect(draw("a", "b", "c")).toEqual([]);
+});
+
+test("Enter in an answer box the list moved away brings it back first, and sends on the next", async () => {
+  const { Asks } = await load("astrolabe-asks", ["Asks"], { InputState: { new: () => { const on: any = {}; return { on: (e: string, f: any) => { on[e] = f; }, value: () => "main", fire: (e: string) => on[e]({}, {}) }; } } });
+  const went: number[] = [], sent: string[] = [];
+  const v = Object.assign(Object.create(Asks.prototype), { asking: null, rowsAt: { scroll_to_item: (n: number) => went.push(n) }, tray: { rows: [{ key: "q", i: 4 }] }, sendTyped: (r: any) => sent.push(r.key) });
+  v.ask({ key: "q", open: { id: "x" } }, { notify() {}, spawn() {} });
+  const box = v.asking.box;
+  v.asking.moved = true;
+  box.fire("submit");
+  expect([went, sent]).toEqual([[4], []] as any);
+  box.fire("submit");
+  expect(sent).toEqual(["q"]);
+  v.tray.wantsKeys = true;
+  box.fire("submit");
+  expect(sent).toEqual(["q"]);
 });

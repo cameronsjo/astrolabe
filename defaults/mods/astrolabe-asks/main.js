@@ -714,8 +714,13 @@ export default class Asks extends View {
       box: InputState.new({ value: this.drafts.get(r.key) ?? "", placeholder: "Your answer" }) };
     a.box.on("focus", (_e, cx) => { a.typing = true; cx.notify(); });
     a.box.on("blur", (_e, cx) => { a.typing = false; cx.notify(); });
-    // Not once Home was asked for: the list has moved, and takes the keys on its next look.
-    a.box.on("submit", (_e, cx) => { if (!this.tray?.wantsKeys) this.sendTyped(r, cx); });
+    // Enter never sends from a box the list moved away (`moved`, tray.js): the first brings it back into view.
+    a.box.on("submit", (_e, cx) => {
+      if (this.tray?.wantsKeys) return;
+      if (!a.moved) return this.sendTyped(r, cx);
+      a.moved = false;
+      this.toRow(a);
+    });
     this.asking = a;
     cx.notify();
     cx.spawn(async (cx) => {
@@ -737,11 +742,16 @@ export default class Asks extends View {
       // Once it is drawn: the whole question in view, and, since the person clicked Answer, the box takes the keys.
       cx.timer.after(60, () => {
         if (this.asking !== a) return;
-        const at = this.tray?.rows.find((x) => x.key === a.key)?.i ?? -1;
-        if (at >= 0) this.rowsAt.scroll_to_item(at);
+        if (a.moved) return; // an approval came meanwhile, and shows first
+        this.toRow(a);
         if (focus && a.view?.open && this.canAnswer && answerHint(a.view.allow)) a.box.focus();
       });
     });
+  }
+
+  toRow(a) {
+    const at = this.tray?.rows.find((x) => x.key === a.key)?.i ?? -1;
+    if (at >= 0) this.rowsAt.scroll_to_item(at);
   }
 
   sendTyped(r, cx) {
