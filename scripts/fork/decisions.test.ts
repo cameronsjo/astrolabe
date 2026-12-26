@@ -2,6 +2,7 @@
 // as is; main.js runs against stand-ins for gpui and herdr, as scripts/worktree.test.ts does.
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 import { Slate, parseSlate, parseDir, clean, cleanBlock, OTHER_ID, TIE_ID } from "../../defaults/mods/decisions/slate.js";
 import { cardParts, quotePreview, mermaidBlocks, forView, openableLink, outline, headingsAsBold, linkRefs, DIAGRAM_ALT, JOINER } from "../../defaults/mods/decisions/card-text.js";
 
@@ -77,7 +78,7 @@ test("a draft comes back, minus what no longer fits the slate", () => {
 
 // --- main.js against stand-ins ---
 
-const source = (await readFile(new URL("../../defaults/mods/decisions/main.js", import.meta.url), "utf8"))
+const source = inlineTokens(await readFile(new URL("../../defaults/mods/decisions/main.js", import.meta.url), "utf8"))
   .replace(/^import [^;]*;\n/gm, "").replace("export default class Decisions", "class Decisions");
 
 // The style methods that take a color, and the rule the host applies to them

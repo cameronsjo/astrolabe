@@ -13,7 +13,7 @@ import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec
 import {
   outline, sameHeading, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, placeTab, dropTab, journalsOf, withJournal, forReading,
-  mermaidBlocks, withDiagrams, diagramSwaps, movedPlace, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, widthLayout, splitFits, clean,
+  mermaidBlocks, withDiagrams, diagramSwaps, movedPlace, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, clean,
 } from "./doc.js";
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { LEVELS, SAYS, fold, foldTarget, readingTime, samePlace, withoutFolds } from "./fold.js";
@@ -28,12 +28,14 @@ import { HEADLINE, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
 import { Review } from "./review.js";
 import { action, actions, commands, failure, plain, pulse, waiting } from "./actions.js";
 import { headRow, segments, toolButton, toolRow, topTab } from "./toolbar.js";
-import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
+import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet, reaches, widthClass } from "./tokens.js";
 
 const LIMIT = 400000;
 const cutOff = (text) => (text.length > LIMIT ? text.slice(0, LIMIT) + "\n\n… (file truncated)" : text);
 const PICKS_TIMEOUT = 180000, PICKED_DOCS = 20;
 const picked = new Map(); // Claude's picks by doc, for every Doc pane until the app restarts
+// Split (editor and drawing side by side) needs about 360 px for each half.
+const SPLIT_W = 720;
 const PINCH = 0.25; // the change in scale that moves one zoom level
 // Formatted copy passes the HTML as one argument, in bytes; macOS allows about 1 MB for all of them.
 const COPY_LIMIT = 500000;
@@ -1200,8 +1202,8 @@ export default class Doc extends View {
   // divider drag costs nothing in between; a menu open under the old layout closes.
   resized(width, cx) {
     this.width = width;
-    const layout = widthLayout(width, this.layout);
-    let room = splitFits(width, this.splitRoom);
+    const layout = widthClass(width, this.layout);
+    let room = reaches(width, SPLIT_W, this.splitRoom);
     // Split folding to Read hides the editor, so an unsaved edit is saved first, and Split folds
     // only once nothing is left unsaved. A save refused (the file changed on disk) keeps Split on
     // screen with its status line, so the edit stays visible.
@@ -1857,7 +1859,7 @@ export default class Doc extends View {
     // The view forgets which jumps it made once it isn't drawn, so an old one would run again.
     if (!this.drawsText()) this.jump = null;
     const root = v_flex().id("astrolabe-doc").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
-      .on_size_change(({ width }, cx) => this.resized(width, cx))
+      .on_size_change(({ width }, cx) => this.resized(width / (settings().zoom || 1), cx))
       .child(this.header(t));
     const failed = () => quiet(div, t, { id: "doc-error", error: true, title: "This doc didn't open", hint: this.error, action: this.file ? { label: "Try again", onClick: (cx) => this.reload(cx) } : undefined });
     if (!this.file) return root.child(this.error ? failed() : this.picker.draw(t));

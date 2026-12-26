@@ -135,6 +135,11 @@ test("files look: a changed file is named, marked and opens its diff", async () 
   expect([p.ids.includes("files-tree"), p.ids.includes("files-back")]).toEqual([false, true]);
   p.view.width = 800; p.draw();
   expect([p.ids.includes("files-tree"), p.ids.includes("files-back")]).toEqual([true, false]);
+  // A divider dragged back and forth at the cut (480) doesn't flip them.
+  for (const [width, tree] of [[474, true], [471, false], [486, false], [488, true]] as const) {
+    p.view.width = width; p.draw();
+    expect([width, p.ids.includes("files-tree")]).toEqual([width, tree]);
+  }
   // A file with nothing committed has no diff to see there.
   p.clicks.get("file-src/b.js")({}, p.cx); await p.settle(); p.draw(); await p.settle();
   expect(p.ids).not.toContain("files-see-change");
