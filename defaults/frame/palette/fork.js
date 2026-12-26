@@ -17,7 +17,7 @@
 //   Typing also offers "What happened while I was away" (Home). The field
 //   reads "Search or run" (`searchWords`). tidy.js arranges and draws all of it there.
 
-import { appHome, readTextFile, openOverlay, commands, exec, shared, window as win, agents, spaces, focused, terminals, panes } from "herdr";
+import { appHome, readTextFile, openOverlay, commands, exec, shared, window as win, agents, spaces, focused, terminals, panes, layout, run } from "herdr";
 import * as fs from "fs/promises";
 
 // Commands the palette names once per direction, gathered into one row.
@@ -452,9 +452,21 @@ export function entries(list, query, recent = []) {
   return out;
 }
 
+// Home covers the shown tab: "Close tab" and "Close pane" then mean Home, as the keys do (src/window/fork_home.rs).
+// One that names its tab or pane keeps its meaning.
+const closes = (e) => (e?.name === "tab.close" && !e.args?.id) || (e?.name === "pane.close" && !e.args?.pane);
+function homeInFront(node) {
+  if (node?.id === "work-main") return node.active === "first-open" && (node.children ?? []).some((c) => c.id === "first-open" && c.content?.mod === "astrolabe-asks" && c.content.props?.part === "home");
+  return (node?.children ?? []).some(homeInFront);
+}
+
 // Runs what the palette chose when it's the fork's: a family opens the chooser, a
 // hand-off opens the astrolabe-projects dialog, a move opens move-pane moving at once.
 export function go(e) {
+  if (closes(e) && homeInFront(layout())) {
+    run("astrolabe-projects.home_close", {});
+    return true;
+  }
   if (e?.fork === "handoff") {
     openOverlay({ mod: "astrolabe-projects", kind: "dialog", width: 560, height: 480, props: { part: "handoff", terminal: e.terminal } });
     return true;

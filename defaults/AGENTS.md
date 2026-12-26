@@ -1335,7 +1335,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   The box shows the project, harness and mode before Enter.
   `astrolabe-projects.home` shows the astrolabe layout's Home (where launch lands: what needs you, what can wait, what is parked, then the projects; `astrolabe-asks` draws it; it stays until
   the focus moves or `astrolabe-projects.main` lets go; the focus it waits on is the one at the
-  background copy's next look, within half a second). `astrolabe-projects.open:<name>` opens project `<name>` from the projects file (its space, or
+  background copy's next look, within half a second). Home is a tab at the start of the tab row: `astrolabe-projects.home_close`
+  (its ✕, and `tab.close` from its key while Home is in front) takes it off the row and shows the tabs, `astrolabe-projects.home`
+  brings it back, and with no other tab open it stays. `astrolabe-projects.open:<name>` opens project `<name>` from the projects file (its space, or
   a new one in its folder; a shell, nothing starts): the sidebar's row for a project with no space.
   `astrolabe-projects.other` picks a folder to open, and `astrolabe-projects.reopen` opens a shell in the last session's folder: Home's two links.
   `astrolabe-projects.remove:<name>` removes project `<name>` from the projects file (the row's

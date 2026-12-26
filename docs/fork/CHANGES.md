@@ -1482,3 +1482,13 @@ Added 2026-12-26. The Doc, Diff and Queue panes have the same two rows as a brow
 - Diff: the three ways to review, GitHub and Merge are in the second row. Merge's second press names the branch it goes into, since a narrow row may cut it. The bottom bar keeps what GitHub says and Ask agent to fix.
 - Queue: the states are in the second row. Start next hands Claude the first ready task that has a spec, as that row's Claude button does, and never one already sent from this pane. It rests for 3 s after a press, and is absent when there is nothing to start.
 - Folio (added 2026-12-26): which piece is open, then the kinds on the shelf, Find and Open in Doc. Find takes the kinds' place while it is open. A narrow pane shows the shelf, or one piece with a way back. The shelf looks every 5 s for its folder until an agent publishes the first piece, so an open pane fills by itself.
+
+## Home as a tab (`FORK(astrolabe-tabs)`, `FORK(astrolabe-home)`)
+
+Added 2026-12-26. Every full screen the app shows stands in the astrolabe layout's tab row, so a person can see where they are and close it. Home is the only one so far.
+
+- `defaults/mods/astrolabe-tabs/screens.js` lists the screens; another joins with one entry. A screen is a child of the `work-main` stack, not a space's tab, so nothing in the model changes. Its commands belong to the mod that turns the stack.
+- Home's ✕ runs `astrolabe-projects.home_close`. The background copy of `astrolabe-projects` records it in shared `astrolabe-projects.home_closed` and shows the tabs. Launch, `astrolabe-projects.home` and losing the last tab open it again. The record is the app's, not a window's: a new window opens Home's tab in every window. With no tab to go back to there is no ✕.
+- While Home is in front, the tab it covers draws unselected and the pane toggles are off the row: they would change a tab that is out of sight.
+- `tab.close` and `pane.close` from a key or the menu close Home while it is in front (`src/window/fork_home.rs`, reached from the fork's `page_key`). Before, they closed the hidden tab or pane behind it. One that names its tab or pane is unchanged. The palette's Close tab and Close pane do the same (`go` in `defaults/frame/palette/fork.js`). Seam: the `mod fork_home` line in `src/window.rs`.
+- Pins: `scripts/fork-mods.test.ts`, `scripts/fork/astrolabe-projects.test.ts`, `src/mods/render_tests/fork_tab_row.rs`, `fork_home.rs`, and the `ui-smoke` step `astrolabe-dark-home-closed`.

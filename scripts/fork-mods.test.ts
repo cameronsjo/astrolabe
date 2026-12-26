@@ -2968,12 +2968,13 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
-  for (const f of ["main.js", "sidebar.js", "toggles.js", "marks.js", "cost.js", "parts.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "sidebar.js", "toggles.js", "marks.js", "cost.js", "parts.js", "screens.js"]) files[f] = code(await read(f));
 
   const SOURCES: Record<string, string[]> = {
-    "main.js": ["gpui-kit", "gpui-base", "herdr", "./sidebar.js", "./toggles.js", "./marks.js", "./cost.js", "./tokens.js", "./parts.js"],
+    "main.js": ["gpui-kit", "gpui-base", "herdr", "./sidebar.js", "./toggles.js", "./marks.js", "./cost.js", "./tokens.js", "./parts.js", "./screens.js"],
     "sidebar.js": ["herdr"],
     "parts.js": ["gpui-kit", "./tokens.js"], // FORK(astrolabe-parts)
+    "screens.js": [], // FORK(astrolabe-tabs): which full screens stand as tabs, pure
     "toggles.js": [],
     "marks.js": [],
     // FORK(astrolabe-cost): the cost chip's rules, pure (CAM-2386).
@@ -2994,7 +2995,9 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
   // an agent's terminal) fails here.
   // The cost chip's open command lives there too (costAction).
   const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close", "astrolabe-cost.open"];
-  const allowed = (f: string, c: string) => f === "toggles.js" ? TOGGLE_COMMANDS.includes(c) : COMMANDS.includes(c) || (f === "sidebar.js" && c === "sidebar.width") || (f === "main.js" && c === "space.colors"); // read only: the project hues
+  // Home's tab: shows it, closes it, and the record of which (read only: screens.js imports nothing).
+  const SCREEN_COMMANDS = ["astrolabe-projects.home", "astrolabe-projects.home_close", "astrolabe-projects.home_closed"];
+  const allowed = (f: string, c: string) => f === "screens.js" ? SCREEN_COMMANDS.includes(c) : f === "toggles.js" ? TOGGLE_COMMANDS.includes(c) : COMMANDS.includes(c) || (f === "sidebar.js" && c === "sidebar.width") || (f === "main.js" && c === "space.colors"); // read only: the project hues
   for (const [f, src] of Object.entries(files)) {
     // run is never bound to another name (an alias would slip past the run( scans below).
     const body = src.replace(/^\s*import\b[^;]*;/gm, "");
@@ -3011,7 +3014,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${allowed(f, c) ? c : "<not allowed>"}`);
     // run() takes a literal, a choice between two literals, or (once, in main.js) the toggle's action.
     for (const [, arg] of src.matchAll(/\brun\(\s*([^,)]+)/g)) {
-      const ok = /^"[a-z][a-z-]*\.[a-z_]+"$/.test(arg.trim()) || /^[^"]+\?\s*"[a-z]+\.[a-z_]+"\s*:\s*"[a-z]+\.[a-z_]+"$/.test(arg.trim()) || (f === "main.js" && arg.trim() === "action.command");
+      const ok = /^"[a-z][a-z-]*\.[a-z_]+"$/.test(arg.trim()) || /^[^"]+\?\s*"[a-z]+\.[a-z_]+"\s*:\s*"[a-z]+\.[a-z_]+"$/.test(arg.trim()) || (f === "main.js" && ["action.command", "s.open", "s.close"].includes(arg.trim()));
       expect(`${f}: run(${arg.trim()})`).toBe(`${f}: run(${ok ? arg.trim() : "<not a literal>"})`);
     }
     // Layout ids it names: the sidebar and the margin that stands in for it. Never the approval blocks.
@@ -3030,11 +3033,12 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     for (const [, o] of src.matchAll(/\bopenOverlay\(([^)]*)/g)) expect(o).toMatch(/^\{\s*mod:\s*"(menu|picker)"/);
   }
   expect([...files["main.js"].matchAll(/\baction\.command\b/g)].length).toBe(1);
+  expect([...files["main.js"].matchAll(/\bs\.(?:open|close)\b/g)].map(([m]) => m)).toEqual(["s.open", "s.close"]);
 });
 
 // The tab row's main.js and sidebar.js, imports replaced by stand-ins: every element records its id
 // and the handlers it is given, and run() records each call with the element whose handler made it.
-async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown>; scroll?: { viewport: number; content: number; offset?: number }; tabs?: any[]; zoom?: number }) {
+async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown>; scroll?: { viewport: number; content: number; offset?: number }; tabs?: any[]; zoom?: number; stack?: "main" | "first-open"; shared?: Record<string, unknown> }) {
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export default class (\w+)/m, "class $1").replace(/^export /gm, "");
   const nodes: { id: string | null; handlers: [string, Function][]; texts: string[] }[] = [];
@@ -3069,9 +3073,10 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
     openOverlay: (o: any) => (overlays.push(o), "o1"),
     theme: () => scene.theme ?? new Proxy({}, { get: (_t, k) => (/^(needs|hue)/.test(String(k)) ? undefined : "#202020") }),
     window: () => ({ platform: scene.platform ?? "macos", titlebar: "none", buttons: true, fullscreen: false }),
-    shared: () => null,
+    shared: (k: string) => scene.shared?.[k] ?? null,
     setShared: () => null,
-    layout: () => ({ id: "root", children: [{ id: "sidebar", hidden: Boolean(scene.sidebarHidden), size: { px: 268 } }, { id: "sheet-left-margin", hidden: !scene.sidebarHidden }] }),
+    layout: () => ({ id: "root", children: [{ id: "sidebar", hidden: Boolean(scene.sidebarHidden), size: { px: 268 } }, { id: "sheet-left-margin", hidden: !scene.sidebarHidden },
+      ...(scene.stack ? [{ id: "work-main", type: "stack", active: scene.stack, children: [{ id: "main" }, { id: "first-open", content: { mod: "astrolabe-asks", props: { part: "home" } } }] }] : [])] }),
     layoutOptions: () => scene.options ?? {},
     settings: () => ({ zoom: scene.zoom ?? 1 }),
     terminals: () => [],
@@ -3081,12 +3086,13 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
   const toggles = await tabsModule("toggles.js");
   const marks = await tabsModule("marks.js");
   const cost = await tabsModule("cost.js");
+  const screens = await tabsModule("screens.js");
   const ui = { View: class {}, div: el, svg: el, Button: { new: (id: string) => el().id(id) }, h_flex: el, Scrollbar: { horizontal: el }, ScrollHandle: { new: () => scene.scroll
     ? { viewport_size: () => ({ width: scene.scroll!.viewport, height: 35 }), content_size: () => ({ width: scene.scroll!.content, height: 35 }), offset: () => ({ x: scene.scroll!.offset ?? 0, y: 0 }), scroll_to_item() {} }
     : el() },
     // The fades' gradient: mods paint it through the window global, which main.js reads as globalThis.window.
     Background: { linear_gradient: () => null }, PathBuilder: { fill: el }, globalThis: { window: { paint_path: el } } };
-  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, lastTerminals: toggles.lastTerminals, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
+  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ...screens, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, lastTerminals: toggles.lastTerminals, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
   const Tabs = new Function(...Object.keys(env), `${strip(inlineTokens(await read("main.js")))}; return Tabs;`)(...Object.values(env));
   const row = new Tabs();
   let task: ((cx: any) => Promise<unknown>) | null = null;
@@ -3104,6 +3110,37 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
     // The size-change handlers of the first render: the scroll area's and every tab slot's.
     sizeHandlers: () => nodes.slice(rendered).filter((n) => n.id === "tab-scroll" || n.id?.startsWith("tab-slot-")).flatMap((n) => n.handlers.filter(([k]) => k === "on_size_change").map(([, h]) => h)) };
 }
+
+// FORK(astrolabe-tabs): Home is a tab: a click shows it, its ✕ closes it, and only it.
+test("astrolabe-tabs: Home's tab opens and closes Home, and the pane toggles wait while Home covers the tab", async () => {
+  const panes = [tp("p1", "t1", { terminal: "1", cwd: "/a", focused: true })];
+  const press = (scene: any, id: string) => {
+    let stopped = 0;
+    scene.calls.length = 0;
+    for (const [, click] of scene.clicks(id)) click({ click_count: 1 }, { stop_propagation: () => stopped++, notify() {} });
+    return [scene.calls.map((c: any) => c.command), stopped];
+  };
+  const behind = await tabRowScene({ panes, stack: "main" });
+  expect(press(behind, "screen-home")).toEqual([["astrolabe-projects.home"], 0]);
+  // The ✕ sits on the tab: its press goes no further, or it would open Home as it closes it.
+  expect(press(behind, "screen-close-home")).toEqual([["astrolabe-projects.home_close"], 1]);
+  expect(behind.ids).toContain("toggle-diff");
+  const front = await tabRowScene({ panes, stack: "first-open" });
+  expect(front.clicks("screen-home")).toEqual([]);
+  expect(press(front, "screen-close-home")[0]).toEqual(["astrolabe-projects.home_close"]);
+  expect(front.ids.filter((id) => id?.startsWith("toggle-"))).toEqual([]);
+  expect(front.ids).toContain("tab-t1");
+  // Closed: gone, unless it is what shows. With no tab to go back to it has no ✕.
+  const closed = { "astrolabe-projects.home_closed": true };
+  expect((await tabRowScene({ panes, stack: "main", shared: closed })).ids).not.toContain("screen-home");
+  const only = await tabRowScene({ panes: [], tabs: [], stack: "first-open", shared: closed });
+  expect(only.ids).toContain("screen-home");
+  expect(only.ids).not.toContain("screen-close-home");
+  // A narrow window keeps the icon; another layout has no Home.
+  const narrow = await tabRowScene({ panes, stack: "main", rowWidth: 500 });
+  expect([narrow.ids.includes("screen-home"), narrow.ids.includes("screen-close-home")]).toEqual([true, false]);
+  expect((await tabRowScene({ panes })).ids).not.toContain("screen-home");
+});
 
 // CAM-2591: the row remembers the terminal focused last, so a toggle clicked while a mod pane has
 // focus pins that terminal's folder, not the tab's first terminal's.

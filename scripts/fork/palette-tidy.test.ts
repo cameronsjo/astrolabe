@@ -41,6 +41,7 @@ const find = (n: any, id: string): any => n?.calls?.id?.[0] === id ? n : (n?.nod
 
 const store: Record<string, string> = {};
 let sharedState: Record<string, any> = {};
+let tree: any = null;
 let agentList: any[] = [];
 let ran: any[] = [];
 let overlays: any[] = [];
@@ -53,7 +54,7 @@ const values: Record<string, any> = {
   theme: () => ({ foreground: "fg", muted: "muted", dim: "dim", border: "border", accent: "gold", selected: "sel", hover: "hov", ansi6: "cyan", ansi13: "violet" }),
   window: () => ({ platform: "macos" }), win: () => ({ platform: "macos" }),
   keys: () => [{ section: "global", keys: "cmd-t", action: "tab.new" }],
-  commands: () => table, layouts: () => ["main", "astrolabe"], shared: (k: string) => sharedState[k] ?? null, setShared: () => {},
+  commands: () => table, layouts: () => ["main", "astrolabe"], shared: (k: string) => sharedState[k] ?? null, setShared: () => {}, layout: () => tree,
   themes: () => [{ name: "artificer-dark", light: false }, { name: "ink", light: false }], settings: () => ({ dark: true, zoom }),
   appHome: () => "/h", agents: () => agentList, terminals: () => [], panes: () => [], focused: () => ({ space: "s1", tab: "t1", pane: "p1", terminal: "a1" }),
   spaces: () => spacesNow?.() ?? [{ id: "s1", name: "alpha", tabs: [{ id: "t1", panes: 2 }, { id: "t2", panes: 1 }] }],
@@ -128,6 +129,30 @@ test("a project is one row: Enter starts the terminal, Cmd+Enter the chat, harne
   // Cmd+Enter on a row with no chat start runs the row.
   tidy.choose(view, { e: tidy.arrange(fork.entries([], "", [])).find((e: any) => e.name === "astrolabe-projects.home") }, true, cx);
   expect(ran.at(-1)[0]).toBe("astrolabe-projects.home");
+});
+
+test("Close tab and Close pane close Home while it covers the tab", () => {
+  const view = open();
+  const stack = (active: string) => ({ id: "root", children: [{ id: "work-main", type: "stack", active, children: [{ id: "main" }, { id: "first-open", content: { mod: "astrolabe-asks", props: { part: "home" } } }] }] });
+  const close = (name: string, active: string, args = {}) => {
+    tree = stack(active);
+    tidy.choose(view, { e: { id: `${name}:{}`, name, args } }, false, cx);
+    tree = null;
+    return ran.at(-1);
+  };
+  for (const name of ["tab.close", "pane.close"]) {
+    expect(close(name, "first-open")).toEqual(["astrolabe-projects.home_close", {}]);
+    expect(close(name, "main")).toEqual([name, {}]);
+    expect(view.recent[0]).toBe(`${name}:{}`);
+  }
+  expect(close("tab.next", "first-open")[0]).toBe("tab.next");
+  expect(close("tab.close", "first-open", { id: "t2" })).toEqual(["tab.close", { id: "t2" }]);
+  // A copy of the layout has Home too, with upstream's list.
+  sharedState.layout = "astrolabe-2";
+  tree = stack("first-open");
+  view.go({ id: "tab.close:{}", name: "tab.close", args: {} });
+  tree = null;
+  expect(ran.at(-1)[0]).toBe("astrolabe-projects.home_close");
 });
 
 test("the projects started last come first; past three, the rest are behind All projects", () => {

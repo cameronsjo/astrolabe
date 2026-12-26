@@ -1,6 +1,6 @@
 //! FORK(astrolabe-tabs): the astrolabe layout's tab row (`defaults/mods/astrolabe-tabs`, Linear
 //! CAM-2381): tabs show the group's agent squares and its name, the right end holds the pane
-//! toggles that exist, then the cost chip (CAM-2386),
+//! toggles that exist, then the cost chip (CAM-2386), Home stands first as a tab of its own,
 //! and nothing else (no +, close, status dot, spinner or panel buttons; CAM-2613).
 
 use super::fork_needs_you::{astrolabe_layout, draw_with};
@@ -166,4 +166,25 @@ fn astrolabe_tabs_draw_no_blocked_dot(cx: &mut TestAppContext) {
         // CAM-2591: no 6 px dot under any other id either (a done dot would be one).
         assert!(!tab.contains(".size[Number(6.0)]"), "a tab has a dot: {tab}");
     }
+}
+
+/// Home stands first in the row with its name and a ✕. In front, it is the one filled tab: the tab it
+/// covers draws unselected.
+#[gpui::test]
+fn astrolabe_tabs_put_home_first_and_fill_it_when_it_is_in_front(cx: &mut TestAppContext) {
+    let at = |tree: &str, id: &str| tree.find(&format!("\"{id}\"")).unwrap_or_else(|| panic!("no {id}: {tree}"));
+    let filled = |tree: &str, id: &str| subtree(tree, id).iter().take(12).any(|l| l.contains(".font_medium"));
+    let behind = tab_row(cx, "macos", json!([]), |_| {});
+    assert!(at(&behind, "screen-home") < at(&behind, "tab-tab1"), "{behind}");
+    let home = subtree(&behind, "screen-home").join("\n");
+    for want in ["house.svg", "\"Home\"", "Close Home"] {
+        assert!(home.contains(want), "missing {want}: {home}");
+    }
+    assert_eq!((filled(&behind, "screen-home"), filled(&behind, "tab-tab1")), (false, true), "{behind}");
+    let front = tab_row(cx, "macos", json!([]), |values| {
+        let mut tree: crate::layout::Node = serde_json::from_value(values["layout"].clone()).unwrap();
+        assert!(tree.select("work-main", "first-open"));
+        values.insert("layout".into(), serde_json::to_value(&tree).unwrap());
+    });
+    assert_eq!((filled(&front, "screen-home"), filled(&front, "tab-tab1")), (true, false), "{front}");
 }

@@ -1,7 +1,7 @@
 // FORK(astrolabe-tabs): the astrolabe layout's tab row (CAM-2381). A whole clone of upstream's
 // sheet-tabs/main.js (CLONED_FROM in scripts/fork-mods.test.ts), cut to tabs (the group's agent
 // squares and its name) and extended with pane toggles at
-// the right, then the cost chip (CAM-2386). No +, close, done dot, spinner, panel buttons or Needs you button: those stay in upstream's sheet-tabs for the main layout.
+// the right, then the cost chip (CAM-2386). Home stands first, as a tab with a ✕ (screens.js). On the space's tabs: no +, close, done dot, spinner, panel buttons or Needs you button: those stay in upstream's sheet-tabs for the main layout.
 import { View, div, svg, Background, PathBuilder } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { spaces, panes, browsers, run, notify, openOverlay, theme, window, shared, setShared, layout, layoutOptions, settings, terminals } from "herdr";
@@ -11,6 +11,7 @@ import { agentMarks } from "./marks.js";
 import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "./cost.js";
 import { TEXT, RADIUS, lift, liftText, sink } from "./tokens.js";
 import { dash, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
+import { SCREEN_ICON_WIDTH, SCREEN_WIDTH, screenTabs } from "./screens.js";
 
 
 // The cost chip's room (CAM-2386): the 8 px gap, 16 px padding, the 44 px bar, an 8 px gap and
@@ -191,6 +192,23 @@ export default class Tabs extends View {
     }
   }
 
+  // A full screen's tab (Home): its icon, name and ✕, drawn as the space's tabs are. A narrow window
+  // shows the icon alone. With no tab to go back to there is no ✕.
+  screenTab(s, t, narrow, stop) {
+    const skin = look(t);
+    const tab = h_flex().id(`screen-${s.key}`).h(skin ? 28 : TAB_HEIGHT).pl(12).pr(s.closable && !narrow ? 4 : 12).gap(8).items_center().flex_none().text_size(TEXT.meta)
+      .when(!skin, el => el.rounded_t(9)).when(Boolean(skin), el => el.rounded(RADIUS.card))
+      .when(s.front, el => el.bg(skin ? t.raised : t.background).font_medium()).when(!s.front, el => el.hover(lift(t)).active(sink))
+      .text_color(s.front ? t.foreground : t.muted).accessibility_label(s.front ? `${s.label}, in front` : s.label)
+      .on_mouse_down("left", stop).when(!s.front, el => el.on_click(() => run(s.open, {})))
+      .when(narrow, el => el.tooltip(s.label))
+      .child(svg(s.icon).size(14).flex_none()).when(!narrow, el => el.child(s.label))
+      .when(s.closable && !narrow, el => el.child(div().id(`screen-close-${s.key}`).size(20).flex_none().flex().items_center().justify_center().rounded(RADIUS.control)
+        .text_color(t.muted).hover(liftText(t)).active(sink).accessibility_label(`Close ${s.label}`).tooltip(`Close ${s.label}`)
+        .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run(s.close, {}); }).child(svg("mods/workspace-chrome/x.svg").size(12))));
+    return h_flex().id(`screen-slot-${s.key}`).h(TAB_HEIGHT).self_end().flex_none().items_center().when(Boolean(skin), el => el.pr(4)).child(tab);
+  }
+
   // The tab row's cost chip: the rate-limit pace as a bar and a percent, then spend today, a dash
   // for what no harness reports. It opens the Cost pane, lit while one is open in the shown tab.
   // It only reads: limits warn and never block work.
@@ -264,9 +282,15 @@ export default class Tabs extends View {
     // the tabs' width. The tab box shrinks around it instead.
     const options = layoutOptions() ?? {};
     const cost = chipShown("cost", options);
-    const tabRoom = rowWidth - left - right - restore - captionWidth - (cost ? CHIP_WIDTH : 0);
+    const baseRoom = rowWidth - left - right - restore - captionWidth - (cost ? CHIP_WIDTH : 0);
+    // Home and any other full screen, before the space's tabs. While one is in front it covers the shown
+    // tab: that tab reads as unselected, and the pane toggles go, since they would change a hidden tab.
+    const screens = screenTabs(root, shared, spaces().some(s => (s.tabs ?? []).length > 0));
+    const covered = screens.some(s => s.front);
+    const narrowScreens = baseRoom < 300 + screens.length * SCREEN_WIDTH;
+    const tabRoom = baseRoom - screens.length * (narrowScreens ? SCREEN_ICON_WIDTH : SCREEN_WIDTH);
     // Keep room for the active tab before giving any of it to the toggles: labels, then icons only.
-    const toggles = selected ? shownToggles(w?.platform, options) : [];
+    const toggles = selected && !covered ? shownToggles(w?.platform, options) : [];
     const lit = litToggles(toggles, allPanes, browsers(), selected);
     const labelWidths = toggles.reduce((sum, toggle) => sum + toggle.width, 0);
     const toggleLabels = tabRoom >= 110 + labelWidths;
@@ -292,11 +316,12 @@ export default class Tabs extends View {
       .child(globalThis.window.paint_path(rect, Background.linear_gradient(side === "left" ? 270 : 90, clear(rowColor), rowColor)).absolute().top(0).left(0).size_full());
     const foot = side => svg(`mods/sheet-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
     const item = (c, i) => {
+      const on = c.active && !covered;
       const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
       const name = label(c, lead);
-      const programSheet = c.active && sheetColor && !skin;
-      const ink = c.active ? (skin ? null : sheetInk) ?? t.foreground : t.muted;
-      const squeeze = c.active && narrowTab;
+      const programSheet = on && sheetColor && !skin;
+      const ink = on ? (skin ? null : sheetInk) ?? t.foreground : t.muted;
+      const squeeze = on && narrowTab;
       const marks = skin ? [] : agentMarks(allPanes, c.id, t);
       // Click, drag and menu. Under a look they sit on the slot, so the edges around a chip work too.
       const press = el => el
@@ -308,12 +333,12 @@ export default class Tabs extends View {
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); });
       const tab = h_flex().id(`tab-${c.id}`).h(skin ? 28 : TAB_HEIGHT).px(squeeze ? 4 : 12).gap(squeeze ? 4 : 8).when(!skin, el => el.rounded_t(9)).when(Boolean(skin), el => el.rounded(RADIUS.card)).items_center().flex_none().text_size(TEXT.meta)
-        .when(c.active, el => el.bg(skin ? t.raised : sheetColor ?? t.background).font_medium()
+        .when(on, el => el.bg(skin ? t.raised : sheetColor ?? t.background).font_medium()
           .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 16))).tooltip(name)))
         .when(!programSheet, el => el.hover(lift(t)).active(sink))
         .text_color(ink)
         .when(!skin, press)
-        .when(marks.length > 0, el => el.child(h_flex().id(`tab-marks-${c.id}`).flex_none().gap(4).opacity(c.active ? 1 : 0.7)
+        .when(marks.length > 0, el => el.child(h_flex().id(`tab-marks-${c.id}`).flex_none().gap(4).opacity(on ? 1 : 0.7)
           .children(marks.map((mark, n) => div().id(`tab-sq-${c.id}-${n}`).size(7).rounded(RADIUS.mark).bg(mark.color)))))
         .when(Boolean(skin), el => el.child(dash(hue)))
         // No status mark on a tab (CAM-2613, as the design draws the row): the sidebar and the pane
@@ -321,7 +346,7 @@ export default class Tabs extends View {
         .child(div().min_w(0).max_w(170).truncate().child(name));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
         .when(Boolean(skin), el => press(el.items_center().pr(4)))
-        .when(c.active && !compact && !skin, el => el.px(8))
+        .when(on && !compact && !skin, el => el.px(8))
         // A rename on this or an earlier tab can push the active one out.
         // Any tab that appears or changes width can tip the row into overflow or out of it.
         .on_size_change(({ width }, cx) => {
@@ -332,8 +357,8 @@ export default class Tabs extends View {
           this.wake?.();
         })
         .child(tab)
-        .when(c.active && !compact && !skin, el => el.child(foot("left").left(0)))
-        .when(c.active && !compact && !skin, el => el.child(foot("right").right(0)));
+        .when(on && !compact && !skin, el => el.child(foot("left").left(0)))
+        .when(on && !compact && !skin, el => el.child(foot("right").right(0)));
     };
     // A lit toggle is a filled chip, never an underline or a border. One whose pane is the tab's only
     // pane can't close it (that would close the tab): it stays lit, dimmed, with no click, and says why.
@@ -367,6 +392,7 @@ export default class Tabs extends View {
           .text_color(t.muted).hover(liftText(t)).active(sink).focus(s => s.bg(t.selected).border_color(t.ring)) /* CAM-2392: the keyboard ring is gold */
           .accessibility_label("Show sidebar").tooltip("Show sidebar").on_mouse_down("left", stop)
           .on_click(toggleSidebar).child(svg("mods/workspace-chrome/sidebar.svg").size(15)))))
+      .children(screens.map(s => this.screenTab(s, t, narrowScreens, stop)))
       .child(div().relative().flex_initial().min_w(0).h_full()
         .child(h_flex().id("tab-scroll").h_full().items_end().overflow_x_scroll().track_scroll(this.scroll)
           .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } this.checkOverflow(shown.length, cx); this.wake?.(); })
