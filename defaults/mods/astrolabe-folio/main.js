@@ -6,11 +6,13 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, TextView, InputState, Input } from "gpui-base";
-import { props, home, readTextFile, watchFolder, theme, checking, run } from "herdr";
+import { props, home, readTextFile, watchFolder, theme, checking, run, settings } from "herdr";
 import { FOLIO_KINDS, isValidFolioId, parseIndex, filterItems, sanitizePreviewMarkdown, openInDocArgs } from "./folio.js";
-import { TEXT, RADIUS, lift, liftText, sink, quiet } from "./tokens.js";
+import { TEXT, RADIUS, brighten, dimMore, lift, liftText, reaches, sink, quiet } from "./tokens.js";
 
 const BODY_LIMIT = 200000;
+// From this width the shelf and the preview sit side by side.
+const BESIDE_W = 480;
 
 export default class Folio extends View {
   init(_props, cx) {
@@ -19,6 +21,8 @@ export default class Folio extends View {
     this.folioDir = h ? `${h}/.local/state/astrolabe/folio` : "";
     this.items = [];
     this.selectedId = isValidFolioId(p.id) ? p.id : null;
+    this.width = null; this.beside = null;
+    this.reading = this.selectedId !== null; // narrow: the preview is up, not the shelf
     this.body = null;
     this.bodyFor = null;
     this.kind = "all";
@@ -26,6 +30,7 @@ export default class Folio extends View {
     this.search = InputState.new({ placeholder: "Filter folio…" });
     this.search.on("change", (ev, cx) => {
       this.query = typeof ev?.value === "string" ? ev.value : this.search.value();
+      this.reading = false; // a narrow pane shows what matches, not the preview over it
       this.syncSelection(cx);
       cx.notify();
     });
@@ -136,6 +141,7 @@ export default class Folio extends View {
           .hover(liftText(t)).active(sink)
           .on_click((_e, cx) => {
             this.kind = k;
+            this.reading = false;
             this.syncSelection(cx);
             cx.notify();
           })
@@ -154,7 +160,11 @@ export default class Folio extends View {
         .child(quiet(div, t, { id: "folio-empty", title: "No Folio deliverables yet", hint: "Publish a brief, walkthrough, table, or proposal with study-folio to see it here." }));
     }
 
-    const list = v_flex().id("folio-list").w(268).min_w(200).h_full().min_h(0).border_r_1().border_color(t.border).p(8).gap(4).overflow_y_scrollbar()
+    // Without room for both, the shelf is the pane, and what is picked takes its place until ←.
+    const beside = !this.width || reaches(this.width / (settings().zoom || 1), BESIDE_W, this.beside);
+    if (this.width) this.beside = beside; // a guess before the first layout is no answer to hold to
+    const alone = !beside && this.reading && active !== null;
+    const list = v_flex().id("folio-list").h_full().min_h(0).when(beside, (el) => el.w(268).min_w(200).border_r_1().border_color(t.border)).when(!beside, (el) => el.flex_1().min_w(0)).p(8).gap(4).overflow_y_scrollbar()
       .children(visible.length
         ? visible.map((it) => {
           const lit = active?.id === it.id;
@@ -163,6 +173,7 @@ export default class Folio extends View {
             .hover(lift(t)).active(sink)
             .on_click((_e, cx) => {
               this.selectedId = it.id;
+              this.reading = true;
               this.loadBody(it.id, cx);
               cx.notify();
             })
@@ -176,10 +187,12 @@ export default class Folio extends View {
     const detail = active
       ? v_flex().id("folio-detail").flex_1().h_full().min_h(0).min_w(0).p(16).gap(12).overflow_y_scrollbar()
         .child(h_flex().w_full().gap(8).items_center()
-          .child(v_flex().flex_1().gap(4)
+          .when(alone, (el) => el.child(div().id("folio-back").flex_none().px(4).cursor_pointer().text_color(t.dim).tooltip("Back to the shelf")
+            .hover(brighten(t)).active(dimMore).on_click((_e, cx) => { this.reading = false; cx.notify(); }).child("←")))
+          .child(v_flex().flex_1().min_w(0).gap(4)
             .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(active.title))
             .child(div().text_size(TEXT.meta).text_color(t.dim).child([active.kind, `v${active.version}`, active.room || null, active.nodeId].filter(Boolean).join(" · "))))
-          .child(div().id("folio-open-doc").px(12).py(8).rounded(RADIUS.control).bg(t.raised).cursor_pointer()
+          .child(div().id("folio-open-doc").flex_none().px(12).py(8).rounded(RADIUS.control).bg(t.raised).cursor_pointer()
             .text_size(TEXT.meta).font_medium().text_color(t.foreground)
             .hover(lift(t)).active(sink)
             .on_click(() => this.openInDoc(active.id))
@@ -191,8 +204,11 @@ export default class Folio extends View {
       : quiet(div, t, { id: "folio-select", title: "Select a deliverable" });
 
     return v_flex().id("astrolabe-folio").size_full().min_h(0).bg(t.background).text_color(t.foreground)
+      .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
       .child(header)
       .child(filters)
-      .child(h_flex().flex_1().min_h(0).w_full().child(list).child(detail));
+      .child(h_flex().flex_1().min_h(0).w_full()
+        .when(!alone, (el) => el.child(list))
+        .when(beside || alone, (el) => el.child(detail)));
   }
 }

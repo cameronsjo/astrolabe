@@ -22,10 +22,11 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, InputState, Input } from "gpui-base";
-import { browsers, layout, nextCommand, run, openOverlay, shared } from "herdr";
+import { browsers, layout, nextCommand, run, openOverlay, settings, shared } from "herdr";
 import { nativeView } from "herdr-native";
 import { badge, profilesOf } from "./badge.js";
 import Strip from "./strip.js";
+import { reaches } from "./tokens.js";
 
 /** Whether `text` is a hostname by the strict rule (the host's `strict_host`
  *  too, which has no IPv6 case): localhost, an IPv4 address, a bracketed IPv6 literal, or labels of
@@ -116,7 +117,7 @@ export function stillHeld(held, url) {
   return Boolean(held) && held.at === url;
 }
 
-/** Below this bar width (px) the bar is narrow: no - and +, no "%", no viewport name. */
+/** Below this bar width (px, at zoom 1) the bar is narrow: no - and +, no "%", no viewport name. */
 export const NARROW = 340;
 
 /** The least width (px) the address field keeps. */
@@ -148,6 +149,7 @@ export default class BrowserBar {
     this.focused = false;
     this.shown = null; // the url the field holds while nobody edits it
     this.narrow = true; // narrower than NARROW when last measured; unmeasured counts as narrow
+    this.measured = false;
     this.input.on("focus", (_e, cx) => {
       this.editing = true;
       this.opening = false;
@@ -415,7 +417,8 @@ export default class BrowserBar {
       .items_center()
       // Only the pointer reports the bar's size: measured while it's over the bar.
       .on_mouse_move((e, cx) => {
-        const narrow = e.bounds.width < NARROW;
+        const narrow = !reaches(e.bounds.width / (settings().zoom || 1), NARROW, this.measured ? !this.narrow : null);
+        this.measured = true;
         if (narrow !== this.narrow) { this.narrow = narrow; cx.notify(); }
       })
       .child(this.button(t, `pb-back-${pane}`, "back", "browser.back", b?.can_go_back))

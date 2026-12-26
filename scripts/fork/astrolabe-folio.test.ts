@@ -1,7 +1,8 @@
 // FORK(astrolabe-folio): unit tests for the pure Study Folio helpers.
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
-import { isValidFolioId, parseIndex, filterItems, sanitizePreviewMarkdown, openInDocArgs } from "../../defaults/mods/astrolabe-folio/folio.js";
+import { inlineTokens } from "./astrolabe-tokens-inline.ts";
+import { FOLIO_KINDS, isValidFolioId, parseIndex, filterItems, sanitizePreviewMarkdown, openInDocArgs } from "../../defaults/mods/astrolabe-folio/folio.js";
 
 test("astrolabe-folio: id validation rejects traversal and bad characters", () => {
   expect(isValidFolioId("brief-1")).toBe(true);
@@ -66,4 +67,36 @@ test("astrolabe-folio: openInDocArgs always marks untrusted true and rejects bad
   });
   expect(openInDocArgs("/home/op/.local/state/astrolabe/folio", "../evil")).toBeNull();
   expect(openInDocArgs("relative/dir", "brief-1")).toBeNull();
+});
+
+test("astrolabe-folio: in a narrow pane a filter or a search goes back to the shelf", () => {
+  const src = inlineTokens(readFileSync(new URL("../../defaults/mods/astrolabe-folio/main.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;[^\n]*\n/gm, "").replace("export default class", "return class");
+  const byId: Record<string, any> = {};
+  const el = (): any => {
+    const on: any = {};
+    const node: any = new Proxy({}, { get: (_t, prop) => {
+      if (prop === "id") return (id: string) => { byId[id] = on; return node; };
+      if (prop === "when") return (c: unknown, f: (e: any) => any) => (c ? f(node) : node);
+      if (prop === "on_click") return (f: any) => { on.click = f; return node; };
+      return () => node;
+    } });
+    return node;
+  };
+  const input = { on() {}, value: () => "", set_value() {} };
+  const Folio = new Function("View", "div", "v_flex", "h_flex", "TextView", "InputState", "Input", "theme", "settings", "shared", "FOLIO_KINDS", "filterItems", src)(
+    class {}, el, el, el, { markdown: el }, { new: () => input }, { new: el }, () => new Proxy({}, { get: () => "#000000" }), () => ({ zoom: 1 }), () => null, FOLIO_KINDS, filterItems);
+  const items = parseIndex(JSON.stringify({ items: [{ id: "a", kind: "brief", title: "A", updatedAtMs: 2 }, { id: "b", kind: "proposal", title: "B", updatedAtMs: 1 }] }));
+  const pane = Object.create(Folio.prototype), cx = { notify() {} };
+  Object.assign(pane, { items, kind: "all", query: "", selectedId: "a", width: 320, beside: null, reading: true, body: null, bodyFor: null, search: input, loadBody() {} });
+  const back = () => { for (const k of Object.keys(byId)) delete byId[k]; pane.render(); return Boolean(byId["folio-back"]); };
+  expect(back()).toBe(true); // the preview is up
+  byId["folio-kind-proposal"].click({}, cx);
+  expect(back()).toBe(false);
+  byId["folio-item-b"].click({}, cx);
+  expect(back()).toBe(true);
+  // The search field's handler is wired in init.
+  const init = /this\.search\.on\("change", (\(ev, cx\) => \{[\s\S]*?\n {4}\})\);/.exec(src)![1];
+  new Function(`return (${init});`).call(pane)({ value: "a" }, cx);
+  expect(back()).toBe(false);
 });

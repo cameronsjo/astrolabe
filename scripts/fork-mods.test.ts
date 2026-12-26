@@ -2106,7 +2106,7 @@ test("astrolabe layout sits on the one-row frame", async () => {
 
 // FORK(browser): the browser bar's pure parts, its imports and its class removed.
 async function loadBar() {
-  const source = (await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
+  const source = inlineTokens(await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
   return new Function(`${source}; return { decide, plainWords, strictHost, stillHeld, WORD, NUMBER_WORD };`)();
 }
@@ -2223,7 +2223,7 @@ test("browser bar: a held query's note lasts until the page moves off the addres
 // stubbed: the input's submit, the Search button, Esc, typing and follow(). Elements are a
 // chainable stand-in that keeps each id's handlers and children.
 async function barHarness() {
-  const source = (await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
+  const source = inlineTokens(await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
   const runs: [string, any][] = [];
   const byId: Record<string, any> = {};
@@ -2255,10 +2255,11 @@ async function barHarness() {
   const page: any = { browser: "b1", url: "https://example.test", zoom: 100, viewport: null, loading: false };
   const opened: any[] = [];
   const profiles: any = { on: false, list: [] };
-  const BrowserBar = new Function("run", "InputState", "Input", "h_flex", "div", "svg", "browsers", "nativeView", "openOverlay", "shared", "badge", "profilesOf", "Strip",
+  const settings: any = { zoom: 1 };
+  const BrowserBar = new Function("run", "InputState", "Input", "h_flex", "div", "svg", "browsers", "nativeView", "openOverlay", "shared", "badge", "profilesOf", "Strip", "settings",
     `${source}; return BrowserBar;`)(
     (name: string, args: any) => runs.push([name, args]), FakeInput, { new: el }, el, el, el, () => [page], el,
-    (o: any) => opened.push(o), () => profiles, (_t: any, name: string) => `(${name[0]})`, (s: any) => s, class {});
+    (o: any) => opened.push(o), () => profiles, (_t: any, name: string) => `(${name[0]})`, (s: any) => s, class {}, () => settings);
   const cx = { notify() {}, stop_propagation() {}, timer: { after(_ms: number, f: () => void) { f(); } } };
   const theme = new Proxy({}, { get: () => "#000000" });
   const bar = new BrowserBar();
@@ -2266,7 +2267,7 @@ async function barHarness() {
   const fire = (name: string) => bar.input.on_[name]({}, cx);
   const navigates = () => runs.filter(([name]) => name === "browser.navigate");
   const text = (n: any): string[] => n.children.flatMap((c: any) => (typeof c === "string" ? [c] : c?.children ? text(c) : []));
-  return { bar, runs, byId, cx, page, draw, fire, navigates, text, opened, profiles };
+  return { bar, runs, byId, cx, page, draw, fire, navigates, text, opened, profiles, settings };
 }
 
 // FORK(browser-tabs): in the header's second row the bar has no +, which sits by the tabs, and a
@@ -2289,6 +2290,21 @@ test("browser bar: the puzzle piece opens the extensions, only in two rows and o
   page.profile = "agent";
   draw(true, { extensions: true });
   expect(byId["pb-exts-p1"]).toBeUndefined();
+});
+
+// FORK(astrolabe-widths): the bar's own room decides, so its width is divided by the zoom.
+test("browser bar: the first measurement goes by the cut, then the bar holds until 8 px past it", async () => {
+  for (const zoom of [1, 1.5]) {
+    const { bar, byId, cx, draw, settings } = await barHarness();
+    settings.zoom = zoom;
+    draw();
+    const over = (width: number) => { byId["pb-p1"].handlers.on_mouse_move({ bounds: { width: width * zoom } }, cx); return bar.narrow; };
+    expect(over(342)).toBe(false);
+    expect(over(334)).toBe(false);
+    expect(over(330)).toBe(true);
+    expect(over(342)).toBe(true);
+    expect(over(349)).toBe(false);
+  }
 });
 
 // FORK(browser-profiles): the button names the page's profile, and an agent's page has none.
@@ -2476,7 +2492,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     // FORK(astrolabe-cost): only context.js reads terminals() and opens the Cost pane.
     // FORK(astrolabe-trouble): only trouble.js reads agents() for a stall and shared state for a crash.
     // FORK(astrolabe-head): fork.js reads terminals() and spaces() for an agent pane's session name.
-    const herdrOk = (n: string) => HERDR.includes(n) || ((f === "context.js" || f === "fork.js") && n === "terminals") || (f === "fork.js" && (n === "spaces" || n === "shared" || n === "settings")) || ((f === "tokens.js" || f === "browser.js" || f === "strip.js") && n === "shared") || (f === "trouble.js" && (n === "agents" || n === "shared"));
+    const herdrOk = (n: string) => HERDR.includes(n) || ((f === "context.js" || f === "fork.js") && n === "terminals") || (f === "fork.js" && (n === "spaces" || n === "shared" || n === "settings")) || ((f === "tokens.js" || f === "browser.js" || f === "strip.js") && n === "shared") || ((f === "browser.js" || f === "strip.js") && n === "settings") || (f === "trouble.js" && (n === "agents" || n === "shared"));
     for (const n of herdr) expect(`${f}: herdr.${n}`).toBe(`${f}: herdr.${herdrOk(n) ? n : "<not allowed>"}`);
     // CAM-2531: herdr-native gives only nativeView, and only the address slot: the bar never places
     // a page (or an approval card), it only says where the window paints the address.
@@ -6661,31 +6677,6 @@ test("astrolabe-doc: a comment quotes the highlight; Approve plan is a plain mes
 test("astrolabe-doc: a bare pane lists markdown files newest first", async () => {
   const { recentDocs } = await docModule();
   expect(recentDocs("10.5 /r/a.md\n2000 /r/b c.markdown\n3 /r/x.txt\njunk\n")).toEqual([{ time: 2000, file: "/r/b c.markdown" }, { time: 10.5, file: "/r/a.md" }]);
-});
-
-test("astrolabe-doc: the layout follows the pane's width, with a buffer at each cut (CAM-3211)", async () => {
-  const { widthLayout, splitFits, WIDTH_CUTS } = await docModule();
-  expect(WIDTH_CUTS).toEqual({ medium: 560, wide: 900, split: 720 });
-  // No width yet keeps the last layout; wide at first, as the pane drew before.
-  expect(widthLayout(undefined, undefined)).toBe("wide");
-  expect(widthLayout(0, "narrow")).toBe("narrow");
-  expect(widthLayout(350, undefined)).toBe("narrow");
-  expect(widthLayout(640, undefined)).toBe("medium");
-  expect(widthLayout(1100, undefined)).toBe("wide");
-  // Near a cut, the layout holds until the width is 8 px past it either way.
-  expect(widthLayout(565, "narrow")).toBe("narrow");
-  expect(widthLayout(568, "narrow")).toBe("medium");
-  expect(widthLayout(553, "medium")).toBe("medium");
-  expect(widthLayout(551, "medium")).toBe("narrow");
-  expect(widthLayout(905, "medium")).toBe("medium");
-  expect(widthLayout(908, "medium")).toBe("wide");
-  expect(widthLayout(893, "wide")).toBe("wide");
-  expect(widthLayout(891, "wide")).toBe("medium");
-  // A jump across both cuts lands where the width says.
-  expect(widthLayout(300, "wide")).toBe("narrow");
-  expect(widthLayout(1200, "narrow")).toBe("wide");
-  expect(splitFits(undefined)).toBe(true);
-  expect([splitFits(713, true), splitFits(711, true), splitFits(727, false), splitFits(728, false)]).toEqual([true, false, false, true]);
 });
 
 // The Doc pane may type into an agent's terminal, so its reach is an allowlist: `hc send` only

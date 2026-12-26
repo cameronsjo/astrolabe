@@ -737,6 +737,26 @@ setup tab.new "{\"name\":\"retry backoff\",\"folder\":\"$alpha\",\"focus\":false
 setup tab.new "{\"name\":\"outline jump\",\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"codex\",\"@working\",\"--labels=studio=build-loop/spec\",\"outline jump\"]}"
 step astrolabe-dark-studio-live tab.new '{"mod":"astrolabe-studio","props":{"bare":true,"live":true}}'  # FORK(astrolabe-studio): which agent is on which part
 setup tab.close
+# FORK(astrolabe-widths): each pane at about 320 px, half the window with its divider dragged over.
+folio=$user/.local/state/astrolabe/folio
+mkdir -p "$folio"
+printf '{"items":[{"id":"retry-brief","kind":"brief","title":"Retry failed webhooks, a brief","summary":"What changes and who needs to know.","version":2,"updatedAtMs":2000},{"id":"schema-walk","kind":"walkthrough","title":"The event table, walked through","summary":"Each column and why it is there.","version":1,"updatedAtMs":1000}]}' >"$folio/index.json"
+printf '# Retry failed webhooks\n\nThe worker waits and sends the event again. After six tries it stops and flags the event.\n' >"$folio/retry-brief.md"
+cp "$folio/retry-brief.md" "$folio/schema-walk.md"
+narrow() { setup pane.split "$2"; sleep 1; setup pane.resize '{"direction":"right","px":180}'; sleep 1; step "$1" "${@:3}"; }
+narrow narrow-usage '{"direction":"right","mod":"astrolabe-cost","props":{"view":"pane"}}'
+setup pane.close
+narrow narrow-diff "$(pane_mod astrolabe-diff)"
+setup pane.close
+narrow narrow-files "$(pane_mod files)" - click 1060 260                        # config.js, in the tree's place
+setup pane.close
+narrow narrow-queue "{\"direction\":\"right\",\"mod\":\"astrolabe-queue\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"
+setup pane.close
+narrow narrow-studio '{"direction":"right","mod":"astrolabe-studio","props":{"bare":true}}'
+setup pane.close
+narrow narrow-folio "$(pane_mod astrolabe-folio)"
+step narrow-folio-open - click 1100 250                                          # the brief, in the shelf's place
+setup pane.close
 step astrolabe-dark-guide tab.new '{"mod":"astrolabe-guide"}'                       # FORK(astrolabe-actions): every shared part in every state
 appearance light
 setup app.theme '{"name":"astrolabe-light"}'
