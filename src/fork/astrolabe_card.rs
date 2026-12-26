@@ -1786,7 +1786,7 @@ pub(super) mod tests {
         let mut names: Vec<_> = catalog.descriptors().map(|d| d.name()).collect();
         names.sort_unstable();
         assert_eq!(names, [COMPONENT, crate::fork::astrolabe_session::COMPONENT, "NativeView", crate::fork::session_timeline_view::COMPONENT]);
-        // The only method is the Timeline's `since`, which pins a recap card's time; any other
+        // The only method is the Timeline's `since`, which counts asks after a time; any other
         // method needs a look here first.
         for d in catalog.descriptors() {
             let methods: Vec<_> = d.methods().iter().map(|m| m.name()).collect();

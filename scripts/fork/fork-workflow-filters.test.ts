@@ -134,6 +134,11 @@ test("fork-mods.yml wires changes output to the full fork-mods matrix", () => {
   expect(steps.length).toBe(6); // FORK(browser): the scripts/fork test-dependency install
   for (const step of steps) expect(step).toMatch(/^(if: env\.RUN [!=]= 'true'|.*\n\s+if: env\.RUN == 'true'\n)/s);
   expect(MODS_YML).toContain("os: [ubuntu-latest, windows-latest, macos-latest]");
+  // A leg moves to Linux only on the same condition that makes RUN false, so a
+  // leg that tests anything always runs on its own system.
+  const run = "github.event_name == 'push' || needs.changes.outputs.run != 'false'";
+  expect(MODS_YML).toContain(`    runs-on: \${{ (${run}) && matrix.os || 'ubuntu-latest' }}\n`);
+  expect(MODS_YML).toContain(`      RUN: \${{ ${run} }}\n`);
 });
 
 test.skipIf(skip)("fork-browser changes queries PR files with pagination and previous_filename", () => {
