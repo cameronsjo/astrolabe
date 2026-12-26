@@ -20,11 +20,11 @@ export const toolRow = (t, id) => h_flex().id(id).h(40).flex_none().px(8).gap(8)
 export const topTab = (t, id, on) => h_flex().id(id).h(30).max_w(200).flex_none().pr(4).gap(2).items_center().rounded_t(RADIUS.card)
   .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.background)).when(!on, (el) => el.hover(lift(t)).active(sink));
 
-/** What a pane with no tabs is: its name, which one, and where that is. `where` keeps its room
- *  whatever `which` says, so a long title can't push it out of sight. */
-export const paneName = (t, name, which, where = null) => [div().flex_none().px(4).text_size(TEXT.body).font_semibold().child(name),
-  div().id("pane-which").min_w(0).truncate().font_normal().text_color(where ? t.foreground : t.dim).tooltip(which).child(which),
-  ...(where ? [div().id("pane-where").flex_none().max_w(280).px(4).truncate().font_normal().text_color(t.dim).tooltip(where).child(where)] : [])];
+/** What a pane with no tabs is: its name, which one, and where that is. The two share the room, so a
+ *  long title can't push `where` out of sight. `tip`: all of it, when `where` is cut short. */
+export const paneName = (t, name, which, where = null, tip = where) => [div().flex_none().px(4).text_size(TEXT.body).font_semibold().child(name),
+  div().id("pane-which").min_w(0).flex_shrink(1).max_w(where ? 480 : 960).truncate().font_normal().text_color(where ? t.foreground : t.dim).tooltip(which).child(which),
+  ...(where ? [div().id("pane-where").min_w(0).flex_shrink(1).px(4).truncate().font_normal().text_color(t.dim).tooltip(tip).child(where)] : [])];
 
 /** One choice of a few, side by side.
  *    In a pane too narrow for the row these give way and scroll, so what you can do stays in reach.

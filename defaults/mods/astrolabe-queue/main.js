@@ -45,6 +45,7 @@ export default class Queue extends View {
     this.starts = actions({ ...tell, id: "queue-start", label: "Update the tracker", doing: "Updating the tracker", run: (go, id, argv) => this.tell(go, id, argv, "Started, but the tracker wasn't updated.", "Started, but couldn't tell if the tracker was updated.") });
     this.sends = actions({ ...tell, id: "queue-factory", label: "Factory", doing: "Sending to Factory", run: async (go, id, argv) => {
       await this.tell(go, id, argv, "Factory didn't take it.", "Couldn't tell if Factory took it. Look there before you send it again.");
+      this.went.add(id);
       this.status = { text: `Sent ${id} to Factory.`, level: "info" };
     } });
     if (checking()) return;
@@ -133,7 +134,6 @@ export default class Queue extends View {
     if (!argv || this.away(task.id)) return;
     this.forget(task.id);
     this.status = null;
-    this.went.add(task.id);
     this.sends.of(task.id).start(cx, task.id, argv);
   }
 

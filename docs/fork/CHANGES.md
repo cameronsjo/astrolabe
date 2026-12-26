@@ -1439,5 +1439,5 @@ Added 2026-12-26. The Doc, Diff and Queue panes have the same two rows as a brow
 - `toolbar.js` draws them. Each of the three mods holds the same bytes (`scripts/fork/astrolabe-parts.test.ts`), and the same test holds `OWN_HEAD` in `src/window/fork_browser.rs` equal to the mods that have the file.
 - On the astrolabe layout a pane in `OWN_HEAD` gets no header from the app: one marked line in `frame_pane` (`src/window.rs`). Its grip sits at the end of the first row, where `headRow` keeps 48 px free. Other layouts draw their own header above the rows, as before. A zoomed pane keeps the app's header, which says it is zoomed.
 - Doc: Copy moved into ⋯. The zoom levels have no bar of their own, and a narrow pane has its views under ⋯.
-- Diff: the three ways to review, GitHub and Merge are in the second row. The bottom bar keeps what GitHub says and Ask agent to fix.
+- Diff: the three ways to review, GitHub and Merge are in the second row. Merge's second press names the branch it goes into, since a narrow row may cut it. The bottom bar keeps what GitHub says and Ask agent to fix.
 - Queue: the states are in the second row. Start next hands Claude the first ready task that has a spec, as that row's Claude button does, and never one already sent from this pane. It rests for 3 s after a press, and is absent when there is nothing to start.

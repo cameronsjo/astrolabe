@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
 import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
-import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, ownerFolders, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blanks, untab, SETTLED } from "./review.js";
+import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, ownerFolders, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, shortBranch, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blanks, untab, SETTLED } from "./review.js";
 import { action, actions, commands, failure, plain, pulse, waiting } from "./actions.js";
 import { TEXT, RADIUS, lift, sink, quiet } from "./tokens.js";
 import { headRow, paneName, segments, toolRow } from "./toolbar.js";
@@ -721,14 +721,14 @@ export default class Diff extends View {
       .when(Boolean(why) && !failed, (e) => e.child(div().id("diff-why").w_full().text_size(TEXT.meta).text_color(t.dim).whitespace_normal().child(why)))
       .child(failed ? div().flex_1().min_w(STATUS_MIN).child(failed) : words)
       .when(fixes.state !== "failed", (e) => e.child(fixes.button(t, { off: !fixes.busy() && (Boolean(fixOff) || sending), press: (cx) => this.askFix(cx) })));
-    const which = subtitle(this.pr, this.branch, this.base, this.repo);
+    const said = (cut) => subtitle(this.pr && { ...this.pr, head: cut(this.pr.head) }, cut(this.branch), this.base, this.repo);
     // The two rows at the top: what is on review, then the ways to look at it and what to do with it.
     const rows = [
-      headRow(t, "diff-head").children(paneName(t, "Diff", title(this.pr, this.branch), which)),
+      headRow(t, "diff-head").children(paneName(t, "Diff", title(this.pr, this.branch), said(shortBranch), said((name) => name))),
       toolRow(t, "diff-bar").child(segments(t, "diff-modes", MODES.map((m) => ({ id: `mode-${m.key}`, label: modeLabel(m), on: this.mode === m.key, press: (cx) => this.setMode(m.key, cx) }))))
         .child(div().flex_1())
         .when(Boolean(githubUrl(this.pr?.url)), (e) => e.child(plain(t, "open-github", "GitHub", () => this.openOnGithub(), true, true).tooltip("Open on GitHub")))
-        .when(Boolean(this.pr) && merges.state !== "failed", (e) => e.child(merges.button(t, { small: true, primary: true, label: this.armed && Date.now() < this.armed.until ? `Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)}?` : "Merge",
+        .when(Boolean(this.pr) && merges.state !== "failed", (e) => e.child(merges.button(t, { small: true, primary: true, label: this.armed && Date.now() < this.armed.until ? `Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)} ${visible(this.armed.pr.base)}?` : "Merge",
           off: Boolean(mergeOff) && !merges.busy(), press: (cx) => this.merge(cx) }))),
     ];
     const own = look(t);

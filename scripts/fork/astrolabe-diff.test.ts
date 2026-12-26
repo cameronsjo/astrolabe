@@ -881,6 +881,8 @@ test("astrolabe-diff: git is told every protocol is off; partial clones are spot
   expect(review.headerLines(["diff --git a/x b/x", "old mode 100644", "new mode 100755"])).toEqual(["old mode 100644", "new mode 100755"]);
   expect(review.headerLines(["diff --git a/x b/x", "index 1..2"])).toEqual([]);
   expect(review.subtitle(pr(), "auth-fix", "main", "me/app")).toBe("me/app · auth-fix → main · checks green");
+  // The top row cuts a long branch in the middle, so the one Merge goes into stays in sight.
+  expect(["auth-fix", "a-branch-of-24-characters", null].map(review.shortBranch)).toEqual(["auth-fix", "a-branch-of-…-characters", null]);
   expect(review.subtitle(null, "auth-fix", "main", "me/a\u202epp")).toBe("me/a\\u{202e}pp · auth-fix → main · no PR yet");
 });
 
@@ -1053,7 +1055,7 @@ test("astrolabe-diff: Merge's confirmation names the repo it merges into", async
   p.view.merge(p.cx);
   expect(p.view.armed?.pr.repo).toBe("me/app");
   const main = await readFile(new URL("main.js", dir), "utf8");
-  expect(main).toContain("`Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)}?`");
+  expect(main).toContain("`Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)} ${visible(this.armed.pr.base)}?`");
 });
 
 // Repo config an agent could write: a promisor remote whose ssh command leaves a marker. Without
