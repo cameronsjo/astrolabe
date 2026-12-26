@@ -1026,19 +1026,19 @@ test("astrolabe-asks: a markdown link inside steps shows its validated host befo
 test("the tray opens on Parked over a script's detail, and only turns the page of an open tray", async () => {
   const store: Record<string, any> = {}, calls: string[] = [];
   let n = 0;
-  const { togglePanel } = await load("astrolabe-asks", ["togglePanel"], {
+  const { togglePanel, openScript } = await load("astrolabe-asks", ["togglePanel", "openScript"], {
     shared: (k: string) => store[k], setShared: (k: string, v: unknown) => { store[k] = v; }, settings: () => ({}), layout: () => null,
     openOverlay: () => { calls.push("open"); return `o${++n}`; }, closeOverlay: (id: string) => { calls.push(`close ${id}`); }, run: () => {},
     TRAY_W: 1, TRAY_H: 1,
   });
   const OPEN = "astrolabe.asks.open";
-  store[OPEN] = { id: "s1", script: true };
+  openScript("rotate.sh");
   togglePanel("parked", true);
-  expect([calls, store[OPEN]]).toEqual([["close s1", "open"], { id: "o1", tab: "parked" }]);
+  expect([calls, store[OPEN]]).toEqual([["open", "close o1", "open"], { id: "o2", tab: "parked" }]);
   togglePanel("needs");
-  expect([calls.length, store[OPEN]]).toEqual([2, { id: "o1", tab: "needs" }]);
+  expect([calls.length, store[OPEN]]).toEqual([3, { id: "o2", tab: "needs" }]);
   togglePanel("needs", true);
-  expect(calls).toHaveLength(2);
+  expect(calls).toHaveLength(3);
   togglePanel("needs");
-  expect(calls.at(-1)).toBe("close o1");
+  expect(calls.at(-1)).toBe("close o2");
 });
