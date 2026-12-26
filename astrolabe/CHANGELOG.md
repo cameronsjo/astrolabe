@@ -20,6 +20,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 - A Codex turn posted a `turn_diff` notice with the whole diff on every change. It now posts one, with the last diff, just before the turn ends or when Codex exits (cameronsjo/herdr-app#554).
 - `scripts/install.sh` restarted the relay while an approval was waiting, which dropped the request. `install` and `rollback` now refuse while one waits, or when the count can't be read, unless `--force` is given (cameronsjo/herdr-app#592).
 - A successful `astrolabe-ctl stack rollback` printed `installed: installed the bundled relay`. It now says it rolled back to the previous relay and that installs are held until `astrolabe-ctl stack release-hold`. Exit codes are unchanged.
+- A session whose turn ended just as its prompt was written could stay `working` in `state.json` and `sessions.json` after it finished: the prompt was recorded after the relay let go of its state lock (and after the topic save), so a fast turn's end landing in between was overwritten. The prompt is now recorded in the same lock hold as its write, so the turn's end always comes after it. Under load (3,000 sessions, 20 instant turns) this hit 1 run in 4; now none in 20.
 
 ### Added
 
