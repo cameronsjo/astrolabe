@@ -1632,7 +1632,7 @@ test("home: launch holds only on the astrolabe layout, waits for a focus, and Ho
   expect(w.held).toBeUndefined();
   foc = { space: "s1", tab: "t1", pane: "p1" };
   w.stackTick();
-  expect(w.held).toBe("s1/t1/p1");
+  expect(w.held).toBe("pane/p1");
   // Home while the palette has the keyboard (no focus): held at the next focus, not released by it.
   await w.command("main");
   foc = null;
@@ -1640,17 +1640,17 @@ test("home: launch holds only on the astrolabe layout, waits for a focus, and Ho
   w.stackTick();
   foc = { space: "s1", tab: "t1", pane: "p1" };
   w.stackTick();
-  expect(w.held).toBe("s1/t1/p1");
+  expect(w.held).toBe("pane/p1");
   // Opening a project lets go.
   await w.command("open:app");
   expect(w.held).toBeNull();
   // Auto-sort moving the focused tab to another project is not a person going there: Home stays.
   await w.command("home");
-  foc = { space: "s1", tab: "t1", pane: "p1", terminal: "c1" };
+  foc = { space: "s1", tab: "t1", pane: "p1", terminal: null }; // a mod's pane has no terminal
   w.stackTick();
   foc = { ...foc, space: "s2" };
   w.stackTick();
-  expect(w.held).toBe("terminal/c1");
+  expect(w.held).toBe("pane/p1");
   foc = { ...foc, tab: "t2", pane: "p2", terminal: "c2" };
   w.stackTick();
   expect(w.held).toBeNull();
