@@ -25,6 +25,7 @@ import { h_flex, InputState, Input } from "gpui-base";
 import { browsers, layout, nextCommand, run, openOverlay, shared } from "herdr";
 import { nativeView } from "herdr-native";
 import { badge, profilesOf } from "./badge.js";
+import Strip from "./strip.js";
 
 /** Whether `text` is a hostname by the strict rule (the host's `strict_host`
  *  too, which has no IPv6 case): localhost, an IPv4 address, a bracketed IPv6 literal, or labels of
@@ -159,6 +160,7 @@ export default class BrowserBar {
     this.input.on("change", (_e, cx) => {
       if (this.held && this.input.value() !== this.held.text) { this.held = null; cx.notify(); }
     });
+    this.strip = new Strip(); // FORK(browser-tabs): the pane's pages, for the astrolabe layout's first row
     this.held = null; // { search, text, at }: a query held back, its search url, and the address it was held on
     if (cx && typeof cx.spawn === "function" && typeof nextCommand === "function") {
       cx.spawn(async (cx) => {
@@ -283,6 +285,24 @@ export default class BrowserBar {
       .child(svg("mods/browser-profiles/chevron.svg").size(10).flex_none().text_color(t.dim));
   }
 
+  // FORK(browser-tabs): another page in this pane. A test browser holds one.
+  newPage(t, pane, b) {
+    return b?.profile === "agent" ? null : this.button(t, `pb-new-${pane}`, "zoom-in", "browser.page_new", true).tooltip("New page");
+  }
+
+  // The puzzle piece: opens the web extensions' own window (1Password's, say). The extension
+  // answers for the pane with the keyboard, so that is this one first.
+  extensions(t, p) {
+    return div().id(`pb-exts-${p.pane}`).p(3).rounded(4).flex_none().text_color(t.dim).tooltip("Extensions")
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        if (!p.focused) run("pane.focus", { pane: p.pane });
+        run("browser.extension_action", { browser: this.browser });
+      })
+      .child(svg("mods/pane/puzzle.svg").size(14));
+  }
+
   // What a held query shows: "Not searched" ("Held" in a narrow bar) and a Search
   // button, the only way the held text goes to the search engine (no key does).
   // The button keeps the press from the header, as the field does, so the field
@@ -369,7 +389,8 @@ export default class BrowserBar {
     }
   }
 
-  render(t, p, cx, hovered) {
+  // `rows`: the bar is the header's second row; the tabs and + are in the first (fork.js).
+  render(t, p, cx, hovered, rows = false) {
     const b = browsers().find((x) => x.browser === p.browser);
     const turned = this.browser && this.browser !== p.browser;
     this.browser = p.browser;
@@ -406,13 +427,13 @@ export default class BrowserBar {
         .flex_1()
         // A floor for the address: in a very narrow pane what's right of it clips first.
         .min_w(ADDRESS_MIN)
-        .h(22)
+        .h(rows ? 26 : 22)
         .mx(4)
         .px(8)
         .flex()
         .items_center()
         .rounded(6)
-        .bg(t.raised)
+        .bg(rows ? t.chrome ?? t.raised : t.raised)
         .border_1()
         .border_color(this.editing ? t.accent : t.border)
         .cursor_text()
@@ -423,12 +444,13 @@ export default class BrowserBar {
       // The window paints the page's whole address here (nativeView "address"). While the field
       // shows, the slot stays at zero width: an empty report tells the window to paint nothing
       // (a missing one would leave it painting the last spot over the field).
-      .child(div().id(`pb-addr-${pane}`).h(22).relative()
+      .child(div().id(`pb-addr-${pane}`).h(rows ? 26 : 22).relative()
         .when(field, (el) => el.w(0).min_w(0).flex_none())
         // In the field's place: its floor, and a click that opens the field (the host, CAM-2398).
         .when(!field, (el) => el.flex_1().min_w(ADDRESS_MIN).mx(4).cursor_text()
+          .when(rows, (s) => s.rounded(6).bg(t.chrome ?? t.raised))
           .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.open(cx, !p.focused); }))
-        .child(nativeView("address", p.browser).absolute().inset_0()))
+        .child(nativeView("address", p.browser).absolute().inset_0().when(rows && !field, (el) => el.left(8).right(8))))
       .when(Boolean(this.held), (el) => el.child(this.heldNote(t, pane)))
       // On the astrolabe layout nothing turns (CAM-2542): loading is a still dot there.
       .when(Boolean(b?.loading), (el) => el.child(layout()?.terminal_menu === "astrolabe-menu"
@@ -440,8 +462,8 @@ export default class BrowserBar {
       .when(Boolean(b) && (hovered || Boolean(viewport)), (el) => el.child(this.viewport(t, pane, viewport)))
       // Pages Herdr's browser can't sign into (passkeys) open in the default browser.
       .when(Boolean(b) && hovered && !this.narrow, (el) => el.child(this.button(t, `pb-ext-${pane}`, "external", "browser.open_external", /^https?:\/\//i.test(b.url))))
-      // FORK(browser-tabs): another page in this pane. A test browser holds one.
-      .when(b?.profile !== "agent", (el) => el.child(this.button(t, `pb-new-${pane}`, "zoom-in", "browser.page_new", true).tooltip("New page")))
+      .when(!rows && b?.profile !== "agent", (el) => el.child(this.newPage(t, pane, b)))
+      .when(Boolean(rows && p.extensions) && b?.profile === "person", (el) => el.child(this.extensions(t, p)))
       // The page as markdown (CAM-2836): the menu picks the part and where it goes.
       .child(this.markdownButton(t, pane, Boolean(b)))
       .child(this.button(t, `pb-dev-${pane}`, "devtools", "browser.devtools", Boolean(b)));
