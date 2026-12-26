@@ -128,6 +128,7 @@ MD
 # ---- stand-ins for the agents, the tracker, forgectl and the relay ------------------
 cp "$fixtures/forgectl" "$fixtures/tracker" "$root/bin/"
 for agent in claude codex pi; do cp "$fixtures/fake-agent" "$root/bin/$agent"; done
+cp "$(command -v sleep)" "$root/bin/vite" # the dev server: the Parked list names its program
 printf '{"frame.welcomed":"readme-shots"}\n' >"$root/home/shared.json"
 printf '{"tracker":"Tracker","list":["tracker"]}\n' >"$root/home/astrolabe/queue.json"
 cp "$fixtures/studio-board.json" "$root/home/astrolabe/studio/boards/build-loop.json"
@@ -290,7 +291,7 @@ show "login fix"
 run pane.split "{\"direction\":\"right\",\"mod\":\"astrolabe-timeline\",\"props\":{\"agent\":\"$(cat "$login.terminal" 2>/dev/null)\"}}"
 shoot timeline
 # Home with its Parked list open: a dev server, put away while it runs.
-run tab.new "{\"name\":\"dev server\",\"folder\":\"$web\",\"argv\":[\"sleep\",\"900\"]}"
+run tab.new "{\"name\":\"dev server\",\"folder\":\"$web\",\"argv\":[\"vite\",\"900\"]}"
 sleep 1
 run mod.open '{"name":"park-pane"}'
 sleep 12 # its notice goes
@@ -318,7 +319,7 @@ printf '# api\n\nThe API client. A failed call waits, then tries again.\n' >"$ap
 git -C "$api" commit -q -am "Say how calls retry"
 run tab.new "$diff_tab"
 sleep "$settle"
-"$sandbox" click 632 869 >/dev/null || note diff "the click on retry.js failed" # screen px: twice the window's
+"$sandbox" click 632 753 >/dev/null || note diff "the click on retry.js failed" # screen px: twice the window's
 shoot diff
 run tab.close
 
