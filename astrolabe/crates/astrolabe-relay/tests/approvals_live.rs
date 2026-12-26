@@ -213,10 +213,15 @@ impl Live {
             // A Terminal -> Rich UI handoff of a Pi session: the relay knows its session file.
             let session_file = cwd_dir.join("session.jsonl");
             fs::write(&session_file, "{\"type\":\"session\",\"version\":3}\n").unwrap();
-            state.lock().unwrap().sessions.register(TrackedSession {
-                session_file: Some(session_file),
-                ..TrackedSession::new(case.session_id, HarnessKind::Pi, cwd_dir)
-            });
+            {
+                let mut st = state.lock().unwrap();
+                st.sessions.register(TrackedSession {
+                    session_file: Some(session_file),
+                    ..TrackedSession::new(case.session_id, HarnessKind::Pi, cwd_dir)
+                });
+                // Registered after start, so turn the pool on as a Pi row at start would.
+                relay::want_warm_pi_pool(&st);
+            }
             let st = Arc::clone(&state);
             wait_until(move || pool_warm_pid(&st).is_some()).await;
         }

@@ -853,6 +853,73 @@ async fn a_claude_child_gets_claude_config_dir_from_relay_config_only() {
     }
 }
 
+/// A harness wrapper that appends its arguments to `<dir>/launches` before running the fake
+/// harness, so a test can count every process the relay starts.
+fn counting_harness(dir: &Path) -> PathBuf {
+    let inner = fake_harness(dir, &[]);
+    let wrapper = dir.join("counting-harness.sh");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/bash\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            dir.join("launches").display(),
+            inner.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    wrapper
+}
+
+fn launches(dir: &Path) -> usize {
+    fs::read_to_string(dir.join("launches"))
+        .map(|s| s.lines().count())
+        .unwrap_or(0)
+}
+
+/// A relay with no Pi session in its registry starts no warm `pi --mode rpc`: the pool turns
+/// on at the first Pi spawn, and a relay whose registry has a Pi row warms one at start.
+#[tokio::test]
+async fn the_warm_pi_pool_waits_for_a_pi_session() {
+    let dir = scratch("warm-lazy");
+    let harness = counting_harness(&dir);
+    let rows = serde_json::json!({"version": 1, "sessions": [
+        {"sessionId": "cc-only", "harness": "claude-code", "cwd": dir, "state": "idle",
+         "mode": "ui", "createdAtMs": 1},
+    ]});
+    fs::write(dir.join("sessions.json"), rows.to_string()).unwrap();
+    let state = start_with(&dir, &harness, None, true);
+    let warm_pid = |state: &SharedRelay| {
+        let rt = Arc::clone(&state.lock().unwrap().runtime);
+        rt.lock().unwrap().pool().warm_pid()
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        warm_pid(&state),
+        None,
+        "a warm Pi was kept with no Pi session"
+    );
+    assert_eq!(
+        launches(&dir),
+        0,
+        "a process was started with no Pi session"
+    );
+
+    // The first Pi spawn runs cold and turns the pool on.
+    relay::handle_client_command(&state, prompt("pi-lazy")).await;
+    wait_until(|| warm_pid(&state).is_some()).await;
+    assert_eq!(launches(&dir), 2, "one cold Pi child and one warm Pi");
+    relay::shutdown(&state).await;
+
+    // The registry now has a Pi row, so the next relay warms one at start.
+    fs::remove_file(dir.join("launches")).unwrap();
+    let state = start_with(&dir, &harness, None, true);
+    wait_until(|| warm_pid(&state).is_some()).await;
+    assert_eq!(launches(&dir), 1);
+    relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A Pi registry row with a stray permission mode is refused on the warm path too: the warm
 /// pool is on and the row has a session file, so without the check the warm process would
 /// take the session.

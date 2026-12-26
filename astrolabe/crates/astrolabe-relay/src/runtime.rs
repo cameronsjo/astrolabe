@@ -1028,9 +1028,14 @@ impl SessionRuntime {
         self.acp_test_cmd = Some((bin, args));
     }
 
-    /// Turns on the single warm `pi --mode rpc` process the relay keeps for handoffs.
-    pub fn enable_warm_pool(&mut self) {
+    /// Turns on the single warm `pi --mode rpc` process the relay keeps for handoffs. Returns
+    /// false when it was already on (the pool, and any warm process, is left as it is).
+    pub fn enable_warm_pool(&mut self) -> bool {
+        if self.pool.is_enabled() {
+            return false;
+        }
         self.pool = WarmPool::new(true);
+        true
     }
 
     pub fn pool(&self) -> &WarmPool {
