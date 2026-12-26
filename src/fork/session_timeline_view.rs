@@ -967,7 +967,8 @@ fn without_marks(line: &str) -> String {
     out + rest
 }
 
-/// Where a link's address closes: the `)` that isn't the pair of one inside the address.
+/// Where a link's address closes: the `)` that isn't the pair of one inside the address, else the
+/// first one, so a stray `(` never hides the words after the link.
 fn link_end(target: &str) -> Option<usize> {
     let mut inner = 0usize;
     for (at, c) in target.char_indices() {
@@ -978,7 +979,7 @@ fn link_end(target: &str) -> Option<usize> {
             _ => {}
         }
     }
-    None
+    target.find(')')
 }
 
 fn made_chip(i: usize, j: usize, m: &Made) -> AnyElement {
@@ -1082,6 +1083,7 @@ mod tests {
         assert_eq!(without_marks("see [the long one](https://x.te…"), "see the long one");
         assert_eq!(without_marks("a [1] b [é](u) [x"), "a [1] b é [x");
         assert_eq!(without_marks("[docs](https://x.test/a_(b)/guide) next"), "docs next");
+        assert_eq!(without_marks("[docs](https://x.test/a(b) failed"), "docs failed");
     }
 
     #[test]

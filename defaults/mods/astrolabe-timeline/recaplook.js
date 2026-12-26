@@ -36,11 +36,13 @@ export function recapTheme(t) {
 export function tabBar(t, { tab, state, pick }) {
   const one = (id, icon, words) => {
     const on = tab === id;
-    const el = h_flex().id(`timeline-tab-${id}`).flex_1().h_full().min_w(0).items_center().justify_center().text_size(TEXT.title);
+    const cell = div().flex_1().h_full().min_w(0).text_size(TEXT.title);
+    const face = h_flex().id(`timeline-tab-${id}`).size_full().min_w(0).items_center().justify_center();
     const says = h_flex().min_w(0).gap(8).items_center().child(svg(icon).size(16).flex_none().text_color(on ? t.foreground : t.dim)).child(words);
-    if (on) return el.font_semibold().text_color(t.foreground).child(says);
-    return reach(el.font_medium().text_color(t.dim).bg(t.chrome).border_b(1).border_color(t.border)
-      .cursor_pointer().hover(lift(t)).active(sink).on_click((_e, cx) => pick(id, cx)), t, `timeline-tab-${id}`, says); // Tab gets to it
+    if (on) return cell.font_semibold().text_color(t.foreground).child(face.child(says));
+    // Tab gets to it. The ring is drawn on the face, so the cell keeps its width and its line.
+    return cell.font_medium().text_color(t.dim).bg(t.chrome).border_b(1).border_color(t.border)
+      .child(reach(face.cursor_pointer().hover(lift(t)).active(sink).on_click((_e, cx) => pick(id, cx)), t, `timeline-tab-${id}`, says));
   };
   return h_flex().id("timeline-tabs").flex_none().w_full().h(48)
     .child(one("recap", STAR, state === "busy" ? "Recapping" : state === "failed" ? "Recap failed" : "Recap")).child(one("timeline", LIST, "Timeline"));

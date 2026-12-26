@@ -375,7 +375,7 @@ test("astrolabe-timeline: Tab reaches the tab that isn't shown, and only that on
   const w = world(), picked: string[] = [];
   const source = await readFile(new URL("astrolabe-timeline/recaplook.js", mods), "utf8");
   const body = /export (function tabBar[^]*?\n})\n/.exec(source)![1];
-  const tabBar = new Function("h_flex", "svg", "reach", "lift", "sink", "TEXT", "STAR", "LIST", `${body}\nreturn tabBar;`)(el, el, w.reach, () => null, null, { title: 1 }, "", "");
+  const tabBar = new Function("h_flex", "div", "svg", "reach", "lift", "sink", "TEXT", "STAR", "LIST", `${body}\nreturn tabBar;`)(el, el, el, w.reach, () => null, null, { title: 1 }, "", "");
   const draw = async (tab: string) => { const e = tabBar(T, { tab, state: "", pick: (id: string) => picked.push(id) }); await w.settle(); return flat(e.node); };
   w.commands(w.cx);
   await draw("timeline");
