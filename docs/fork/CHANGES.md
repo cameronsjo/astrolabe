@@ -79,6 +79,7 @@ Replaces the earlier sync PRs #490 and #500, which stopped at `11ca88f`. Supply-
 |---|---|---|---|
 | `src/window.rs` | `sync()` now only calls the new `sync_with_launch(None, ..)`, which holds the old body | The #1539 cherry-pick's tab-opener block at the top of `sync()` | Upstream's split; the tab-opener block moves to the top of `sync_with_launch`, so both callers run it. |
 | `src/sprites.rs` | `BRANCH` range added to `is_sprite` | `FORK(terminal-perf)`: `is_sprite` is a byte-check and scalar `matches!`; upstream's old body is `is_sprite_legacy` (test-only, compared over every scalar in `src/fork/terminal_perf.rs`) | Upstream's `BRANCH` const and its `is_sprite_legacy` line; `0xF5D0..=0xF60D` added to the fork's fast `matches!`, so the parity test still holds. |
+| `src/fork/terminal_perf.rs` (no textual conflict) | — | `FORK(terminal-perf)`: the terminal paints sprites with its own `paint_sprite`, which hands only a fixed list to `sprites::paint` and draws nothing for any other shape | U+F5D0 to U+F60D join that list (now `delegates_to_sprites`), else branch glyphs would count as sprites, skip the font and draw blank. New test `paint_sprite_draws_every_sprite` fails for any sprite neither path draws. |
 
 ### 2026-12-11 (second): `97a21d5` → `b0e6d7d` (9 commits)
 
