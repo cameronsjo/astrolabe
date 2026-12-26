@@ -27,6 +27,9 @@ const PREVIOUS: &[(&str, &str)] = &[
     // longer reads as a link.
     ("artificer-dark", include_str!("artificer_previous/artificer-dark.v2.json")),
     ("artificer-light", include_str!("artificer_previous/artificer-light.v2.json")),
+    // FORK(astrolabe-home): the pair gained the home view's sky and dial colors.
+    ("astrolabe-dark", include_str!("astrolabe_previous/astrolabe-dark.v1.json")),
+    ("astrolabe-light", include_str!("astrolabe_previous/astrolabe-light.v1.json")),
 ];
 
 /// Whether `installed` is an unedited earlier shipped copy of theme `name`.

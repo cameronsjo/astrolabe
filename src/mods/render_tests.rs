@@ -23,6 +23,8 @@ mod fork_queue_pane;
 mod fork_sidebar_tree;
 // FORK(astrolabe-doc): the Doc pane, in render_tests/fork_doc_pane.rs.
 mod fork_doc_pane;
+// FORK(app-update): What's new names fork builds, in render_tests/fork_whatsnew.rs.
+mod fork_whatsnew;
 use super::*;
 use gpui::TestAppContext;
 use herdr_shell::{ShellRuntime, plugin::DescriptionSession, policy::Policy};
@@ -130,6 +132,8 @@ impl Staged {
         for folder in ["mods", "frame"] {
             for entry in std::fs::read_dir(self.0.join(folder)).unwrap() {
                 let entry = entry.unwrap();
+                // FORK(browser-links): a link handler alone has no view to describe.
+                if entry.path().join("link.js").is_file() && !entry.path().join("main.js").is_file() { continue; }
                 assert!(entry.path().join("main.js").is_file(), "missing main.js: {:?}", entry.path());
                 entries.push(format!("{folder}/{}", entry.file_name().to_str().unwrap()));
             }
@@ -232,7 +236,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
         shared.borrow_mut().shared.insert(a.string(0)?.into(), from_host(a.value(1)?));
         Ok(HostValue::Null)
     });
-    for name in ["run", "playSound", "setAgentOrder", "setWindowTitle", "setBadge", "systemNotify", "withdrawSystemNotification", "openOverlay", "closeOverlay", "notify", "presentUpdateNotes"] {
+    for name in ["run", "playSound", "setAgentOrder", "setWindowTitle", "setBadge", "setPaneTitle", "systemNotify", "withdrawSystemNotification", "openOverlay", "closeOverlay", "notify", "presentUpdateNotes"] {
         let calls = calls.clone();
         module = module.function(name, move |a| {
             if name == "run" {
@@ -260,6 +264,16 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("mermaidSvg", |a| Ok(crate::fork::mermaid::svg_future(a.string(0)?.to_owned(), crate::fork::mermaid::Colors::from_host(a.get(1))))); // FORK(mermaid)
+    module = module.async_function("monoFonts", |_| Ok(async { Ok(HostValue::Array(vec![])) })); // FORK(font-picker)
+    module = module.cancellable_async_function("execStoppable", HostValue::Null, |_| Ok(std::future::pending::<herdr_shell::HostResult>())); // FORK(exec-stop)
+    module = module.function("copyId", |_| Ok(HostValue::Number(1.))); // FORK(copy-id)
+    module = module.async_function("reviewItems", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
+    module = module.async_function("reviewFile", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
+    module = module.async_function("reviewAnswer", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
+    module = module.async_function("askAnswerReady", |_| Ok(async { Ok(HostValue::Bool(true)) })); // FORK(ask-answer)
+    module = module.async_function("askAnswer", |_| Ok(async { Ok(HostValue::Null) })); // FORK(ask-answer)
+    module = module.async_function("spendScan", |_| Ok(async { Ok(HostValue::Null) })); // FORK(spend)
+    module = module.async_function("spendHistory", |_| Ok(async { Ok(fork_cost::history()) })); // FORK(spend)
     module = module.async_function("nextCommand", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.async_function("nextSystemNotificationClick", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
@@ -271,6 +285,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                 "readTextFile"
                     if first == "/fixture/app/settings.json"
                         || first == "/fixture/.ssh/config"
+                        || first == "/fixture/.claude/plugins/installed_plugins.json" // FORK(astrolabe-studio)
+                        || first == "/fixture/.local/state/astrolabe/folio/index.json" // FORK(astrolabe-folio)
                         || first == "/fixture/.local/state/astrolabe/state.json" => // FORK(astrolabe)
                 {
                     Some(Value::Null)
@@ -299,8 +315,14 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                 }
                 // FORK(astrolabe-asks): the script detail reads one desk item from forgectl.
                 "exec" if first == "forgectl" && fork_asks::desk_status(a.get(1).map(from_host)).is_some() => fork_asks::desk_status(a.get(1).map(from_host)),
+                // FORK(ask-answer): the open question reads one desk ask from forgectl.
+                "exec" if first == "forgectl" && fork_asks::desk_ask(a.get(1).map(from_host)).is_some() => fork_asks::desk_ask(a.get(1).map(from_host)),
                 // FORK(palette): the palette lists mods/ with ls when the app home is outside home.
                 "exec" if first == "ls" && a.get(1).map(from_host) == Some(json!(["-1A", "--", "/fixture/app/mods"])) => Some(json!({"code":0,"stdout":"","stderr":""})),
+                // FORK(astrolabe-studio): the pane lists its boards; none yet.
+                "exec" if matches!(first.as_str(), Some("find" | "cmd")) && a.get(1).map(from_host).is_some_and(|v| v.to_string().replace("\\\\", "/").contains("astrolabe/studio/boards")) => {
+                    Some(json!({"code":0,"stdout":"","stderr":""}))
+                }
                 // The files panel lists a folder with sh: kind and name pairs.
                 "exec" if first == "sh" && a.get(1).map(from_host).and_then(|v| v.get(2).cloned()) == Some(json!("files")) => {
                     Some(json!({"code":0,"stdout":"d\u{0}src\u{0}f\u{0}README.md\u{0}","stderr":""}))
@@ -829,7 +851,7 @@ fn font_pickers_contain_scroll_on_the_wrapper(cx: &mut TestAppContext) {
             Some(&format!("this.picking = '{which}';")),
         ).unwrap();
         let scroll = tree.lines().find(|line| line.contains(&format!("st-fl-{which}"))).unwrap();
-        assert!(scroll.contains("uniform_list"), "{tree}"); // FORK(font-picker): a lazy list scrolls itself
+        assert!(scroll.contains("v_virtual_list"), "{tree}"); // FORK(font-picker): a lazy list scrolls itself
         assert!(!scroll.contains("on_scroll_wheel"), "the native scroller must receive the event: {tree}");
         assert_eq!(tree.matches("on_scroll_wheel").count(), 1, "the wrapper must stop scroll chaining: {tree}");
     }
@@ -846,13 +868,22 @@ fn font_picker_lists_every_installed_font(cx: &mut TestAppContext) {
     let mut values = fixture(true, p, updates("current", "current"));
     values.insert("fonts".into(), json!(names));
     let tree = describe_with_values(cx, &staged, "frame/settings", values.clone(), Some("this.picking = 'font';")).unwrap();
-    let list = tree.lines().find(|line| line.contains("uniform_list")).unwrap();
+    let list = tree.lines().find(|line| line.contains("v_virtual_list")).unwrap();
     // 300 fonts plus the "Default" row.
     assert!(list.contains("\u{d7}301"), "{list}");
-    let tree = describe_with_values(cx, &staged, "frame/settings", values, Some("this.picking = 'font'; this.filter = 'Font 2';")).unwrap();
-    let list = tree.lines().find(|line| line.contains("uniform_list")).unwrap();
+    let tree = describe_with_values(cx, &staged, "frame/settings", values.clone(), Some("this.picking = 'font'; this.filter = 'Font 2';")).unwrap();
+    let list = tree.lines().find(|line| line.contains("v_virtual_list")).unwrap();
     // A search drops the "Default" row: Font 200..Font 299.
     assert!(list.contains("\u{d7}100"), "{list}");
+    // The terminal picker lists only the monospace families `monoFonts()` gave; the interface one lists all.
+    let mono = "this.monoFonts = ['Font 001', 'Font 002'];";
+    let tree = describe_with_values(cx, &staged, "frame/settings", values.clone(), Some(&format!("this.picking = 'font'; {mono}"))).unwrap();
+    let list = tree.lines().find(|line| line.contains("v_virtual_list")).unwrap();
+    // The "Default" row and the two monospace families.
+    assert!(list.contains("\u{d7}3") && !list.contains("\u{d7}30"), "{list}");
+    let tree = describe_with_values(cx, &staged, "frame/settings", values, Some(&format!("this.picking = 'ui_font'; {mono}"))).unwrap();
+    let list = tree.lines().find(|line| line.contains("v_virtual_list")).unwrap();
+    assert!(list.contains("\u{d7}301"), "{list}");
 }
 
 struct RootedView(gpui::Entity<herdr_shell::ShellRoot>);
@@ -1468,7 +1499,7 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let start = Instant::now();
     let staged = Staged::new();
-    for section in ["look", "alerts", "privacy", "updates"] {
+    for section in ["look", "alerts", "browser", "privacy", "updates"] { // FORK(browser-links): browser
         let mut p = props();
         p["section"] = json!(section);
         describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), None).unwrap();
@@ -1842,7 +1873,7 @@ fn shipped_layouts_and_keys(cx: &mut gpui::TestAppContext) {
         layouts.insert(path.file_stem().unwrap().to_str().unwrap().to_owned());
     }
     assert_eq!(layouts, crate::window::shipped_layouts().into_iter().map(str::to_owned).collect());
-    let mod_commands = ["ribbon.next", "astrolabe-needs-you.oldest-ask", "sheet-pane.focus-address"]; // FORK(astrolabe, browser): shipped keys naming mod commands
+    let mod_commands = ["ribbon.next", "astrolabe-needs-you.oldest-ask", "sheet-pane.focus-address", "astrolabe-doc.bigger-text", "astrolabe-doc.smaller-text", "astrolabe-doc.reset-text-size"]; // FORK(astrolabe, browser, astrolabe-doc): shipped keys naming mod commands
     for text in [
         include_str!("../../defaults/keys.json"),
         include_str!("../../defaults/keys.macos.json"),

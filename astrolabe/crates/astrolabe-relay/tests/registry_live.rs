@@ -2,7 +2,7 @@
 //! a prompt, records it under the relay's id, picks up what the child says about itself, and
 //! keeps the record across a relay restart. Runs on every platform.
 
-use astrolabe_protocol::{ClientCommand, HarnessKind, SessionMode};
+use astrolabe_protocol::{ClientCommand, HarnessKind, RelayEvent, SessionMode, SessionStatus};
 use astrolabe_relay::peer_auth::ApproverPolicy;
 use astrolabe_relay::error::ErrorCode;
 use astrolabe_relay::relay::{self, PreSpawnBarrier, RelayConfig, SharedRelay};
@@ -211,6 +211,7 @@ fn new_session(harness: HarnessKind, folder: &Path) -> relay::NewSession {
         space: Some("demo".into()),
         model: None,
         permission_mode: None,
+        preset: None,
         worktree: false,
     }
 }
@@ -432,6 +433,56 @@ async fn session_new_refuses_bad_requests_without_registering() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `operator.sock` ops that name a session check the id as `session.sock` does: a bad id
+/// is refused as `no_session` with the id escaped, never echoed raw into the reply.
+#[tokio::test]
+async fn operator_session_ops_refuse_an_invalid_session_id_escaped() {
+    use astrolabe_protocol::OperatorRequest;
+    let dir = scratch("op-bad-id");
+    let harness = fake_harness(&dir, &[]);
+    let state = start(&dir, &harness);
+    let bad = "pi-1\nforged";
+    let reqs = [
+        OperatorRequest::Kill {
+            session_id: bad.into(),
+        },
+        OperatorRequest::HandoffToTerminal {
+            session_id: bad.into(),
+        },
+        OperatorRequest::HandoffToUi {
+            session_id: bad.into(),
+        },
+    ];
+    for req in reqs {
+        let shown = format!("{req:?}");
+        // pid 1 descends from no relay or agent pid, so the ancestry check passes.
+        let resp = relay::handle_operator_request(&state, 1, Err("no identity".into()), req).await;
+        assert!(!resp.ok, "{shown}: {resp:?}");
+        assert_eq!(
+            resp.code.as_deref(),
+            Some("no_session"),
+            "{shown}: {resp:?}"
+        );
+        let err = resp.error.unwrap_or_default();
+        assert_eq!(err, "invalid session_id: pi-1\\nforged", "{shown}");
+    }
+    // A valid id that is not running is still answered by name.
+    let resp = relay::handle_operator_request(
+        &state,
+        1,
+        Err("no identity".into()),
+        OperatorRequest::Kill {
+            session_id: "pi-9".into(),
+        },
+    )
+    .await;
+    assert_eq!(resp.code.as_deref(), Some("no_session"), "{resp:?}");
+    assert_eq!(resp.error.as_deref(), Some("session pi-9 not running"));
+    assert!(state.lock().unwrap().sessions.list().is_empty());
+    relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// `session_new` over `operator.sock` is gated like Approve: only the exact herdr-app GUI
 /// executable may start a session. `astrolabe-ctl`, any other executable, and an
 /// unidentified peer (always the case off macOS) are refused by name, with nothing registered.
@@ -449,6 +500,7 @@ async fn session_new_on_the_operator_socket_is_gated_like_approve() {
         space: None,
         model: None,
         permission_mode: None,
+        preset: None,
         worktree: false,
     };
     let refused = [
@@ -906,5 +958,184 @@ async fn a_prompt_racing_shutdown_spawns_nothing() {
         state.lock().unwrap().sessions.get("cc-1").map(|s| s.state),
         Some(SessionState::Exited)
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `stop_if_idle` stops nothing while a session is live: the count is read under the state
+/// lock, and the refusal names it. Once the relay is idle the same request stops it.
+#[tokio::test]
+async fn stop_if_idle_refuses_a_relay_with_a_live_session_and_stops_an_idle_one() {
+    use astrolabe_protocol::OperatorRequest;
+    use astrolabe_relay::peer_auth::PeerIdentity;
+    let dir = scratch("stop-if-idle");
+    let harness = fake_harness(&dir, &[]);
+    let state = start(&dir, &harness);
+    // Not the test process: that pid is the in-process relay's own, which the peer check blocks.
+    let peer = || {
+        Ok(PeerIdentity {
+            pid: 1,
+            exe: PathBuf::from("/usr/bin/true"),
+        })
+    };
+    let active = |state: &SharedRelay| {
+        let rt = Arc::clone(&state.lock().unwrap().runtime);
+        rt.lock().unwrap().active_count()
+    };
+
+    let status = relay::handle_operator_request(&state, 1, peer(), OperatorRequest::Status).await;
+    let features = status.data.as_ref().unwrap()["features"].clone();
+    assert!(
+        features
+            .as_array()
+            .is_some_and(|f| f.iter().any(|v| v == "stop_if_idle")),
+        "status does not advertise stop_if_idle: {features}"
+    );
+
+    relay::handle_client_command(&state, prompt("pi-1")).await;
+    wait_until(|| active(&state) == 1).await;
+
+    let resp = relay::handle_operator_request(&state, 1, peer(), OperatorRequest::StopIfIdle).await;
+    assert!(!resp.ok, "a relay with a live session was stopped");
+    assert_eq!(resp.code.as_deref(), Some("not_idle"), "{resp:?}");
+    assert_eq!(resp.data.as_ref().unwrap()["liveSessions"], 1);
+    {
+        let st = state.lock().unwrap();
+        assert!(!st.stopping, "stopping was set");
+        assert!(st.shutdown_tx.is_some(), "shutdown was signalled");
+    }
+    assert_eq!(active(&state), 1, "the live session was killed");
+
+    let mut events = state.lock().unwrap().events_tx.subscribe("pi-1");
+    relay::stop_session(&state, "pi-1", None).await;
+    wait_until(|| active(&state) == 0).await;
+    // A chat replays the log: it must not end on the killed child's `working`.
+    let mut last = None;
+    while let Ok(ev) = events.try_recv() {
+        if let RelayEvent::SessionState { status, .. } = ev.event {
+            last = Some(status);
+        }
+    }
+    assert_eq!(last, Some(SessionStatus::Idle), "a stopped session did not say it is idle");
+    let resp = relay::handle_operator_request(&state, 1, peer(), OperatorRequest::StopIfIdle).await;
+    assert!(resp.ok, "an idle relay was not stopped: {resp:?}");
+    {
+        let st = state.lock().unwrap();
+        assert!(st.stopping);
+        assert!(st.shutdown_tx.is_none(), "shutdown was not signalled");
+    }
+    relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// CAM-2561: a fast child's own report that lands before `session_new` marks the session
+/// spawned stands; only a session still `Starting` becomes `Idle`. Pins that `session_new`
+/// goes through `phase::next_state`'s `Starting` guard, not a plain `Idle`.
+#[tokio::test]
+async fn a_report_before_session_new_marks_spawned_stands() {
+    let dir = scratch("fast-report");
+    let harness = fake_harness(&dir, &[]);
+    let state = start(&dir, &harness);
+    let barrier = PreSpawnBarrier::default();
+    state.lock().unwrap().post_spawn_barrier = Some(barrier.clone());
+
+    let st = Arc::clone(&state);
+    let folder = dir.clone();
+    let starting = tokio::spawn(async move {
+        relay::session_new(&st, new_session(HarnessKind::Pi, &folder)).await
+    });
+    barrier.reached.notified().await;
+    let sid = {
+        let st = state.lock().unwrap();
+        let rows = st.sessions.list();
+        assert_eq!(rows.len(), 1, "one session registered");
+        assert_eq!(rows[0].state, SessionState::Starting);
+        rows[0].session_id.clone()
+    };
+    let (generation, notices) = {
+        let rt = Arc::clone(&state.lock().unwrap().runtime);
+        let rt = rt.lock().unwrap();
+        assert!(rt.is_live(&sid), "child spawned before the barrier");
+        (rt.generation_of(&sid).unwrap(), rt.notice_sender())
+    };
+    // The child reports work before `session_new` gets to mark it spawned.
+    notices
+        .send(RuntimeNotice::State {
+            session_id: sid.clone(),
+            generation,
+            state: SessionState::Working,
+        })
+        .unwrap();
+    wait_until(|| {
+        state.lock().unwrap().sessions.get(&sid).map(|s| s.state) == Some(SessionState::Working)
+    })
+    .await;
+
+    barrier.release.notify_one();
+    starting.await.unwrap().unwrap();
+    assert_eq!(
+        state.lock().unwrap().sessions.get(&sid).map(|s| s.state),
+        Some(SessionState::Working),
+        "session_new's spawned mark overwrote the child's own report"
+    );
+    relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// CAM-2561: the same guard on the second spawn site. A child respawned by a handoff back to
+/// the UI may report before `handoff_to_ui` marks it spawned; that report stands. Pins that
+/// the handoff respawn goes through `phase::next_state` (`Spawned { after_handoff: true }`
+/// moves only `Exited` or `Starting` to `Idle`), not a plain `Idle`.
+#[tokio::test]
+async fn a_report_before_the_handoff_respawn_marks_spawned_stands() {
+    let dir = scratch("handoff-fast-report");
+    let harness = fake_harness(&dir, &[]);
+    let state = start(&dir, &harness);
+    relay::handle_client_command(&state, prompt("pi-1")).await;
+    relay::handle_client_command(
+        &state,
+        ClientCommand::HandoffRequest {
+            session_id: "pi-1".into(),
+            target: "terminal".into(),
+        },
+    )
+    .await;
+    // The killed child leaves the session `Exited`, the state a handoff respawn starts from.
+    wait_until(|| {
+        state.lock().unwrap().sessions.get("pi-1").map(|s| s.state) == Some(SessionState::Exited)
+    })
+    .await;
+    let barrier = PreSpawnBarrier::default();
+    state.lock().unwrap().post_spawn_barrier = Some(barrier.clone());
+
+    let st = Arc::clone(&state);
+    let resuming = tokio::spawn(async move { relay::handoff_to_ui(&st, "pi-1", true).await });
+    barrier.reached.notified().await;
+    let (generation, notices) = {
+        let rt = Arc::clone(&state.lock().unwrap().runtime);
+        let rt = rt.lock().unwrap();
+        assert!(rt.is_live("pi-1"), "child respawned before the barrier");
+        (rt.generation_of("pi-1").unwrap(), rt.notice_sender())
+    };
+    // The new child reports work before `handoff_to_ui` gets to mark it spawned.
+    notices
+        .send(RuntimeNotice::State {
+            session_id: "pi-1".into(),
+            generation,
+            state: SessionState::Working,
+        })
+        .unwrap();
+    wait_until(|| {
+        state.lock().unwrap().sessions.get("pi-1").map(|s| s.state) == Some(SessionState::Working)
+    })
+    .await;
+
+    barrier.release.notify_one();
+    resuming.await.unwrap().unwrap();
+    assert_eq!(
+        state.lock().unwrap().sessions.get("pi-1").map(|s| s.state),
+        Some(SessionState::Working),
+        "the handoff respawn's spawned mark overwrote the child's own report"
+    );
+    relay::shutdown(&state).await;
     let _ = fs::remove_dir_all(&dir);
 }

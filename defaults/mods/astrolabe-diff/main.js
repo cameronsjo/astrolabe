@@ -6,8 +6,12 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
 import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
-import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blankColumns, inkColumns, untab, SETTLED } from "./review.js";
-import { TEXT, RADIUS, lift, brighten, sink, dimMore, quiet } from "./tokens.js";
+import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, ownerFolders, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, shortBranch, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blanks, untab, SETTLED } from "./review.js";
+import { action, actions, commands, failure, plain, pulse, waiting } from "./actions.js";
+import { TEXT, RADIUS, lift, sink, quiet, reaches } from "./tokens.js";
+import { headRow, paneName, segments, toolRow } from "./toolbar.js";
+import { checkWords, diffLook, noteBox } from "./difflook.js";
+import { look, spaceHue } from "./parts.js";
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
 const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
@@ -30,10 +34,12 @@ const NOTE_MAX = 2000;
 const SHA = /^[0-9a-f]{40}$/, REPO = /^(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/;
 const LOOKS = "astrolabe-diff.looks", GITHUB_DOWN = "Couldn't reach GitHub; showing what was last read";
 const PR_POLL_MS = 60000;
-const MAX_LINES = 3000, MAX_FILES = 1000, MAX_COMMITS = 300, NOTE_H = 78, EDIT_H = 86, MAX_BLANK = 120;
+const MAX_LINES = 3000, MAX_FILES = 1000, MAX_COMMITS = 300, NOTES_MAX_H = 240, MAX_BLANK = 120;
 // A narrow pane: the diff keeps a floor and the file list gives up width to it, and the bottom bar wraps its
 // buttons to a second line instead of clipping them (the status text keeps a floor).
 const NAV_W = 250, NAV_MIN = 140, DIFF_MIN = 240, STATUS_MIN = 120;
+// Under this width the look puts the files above the lines (difflook.js).
+const BESIDE_W = 400;
 const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 0.64;
 const short = (sha) => sha ? sha.slice(0, 12) : "working tree";
 
@@ -48,9 +54,12 @@ function lineCuts(label, lines) {
   const shown = lines.slice(0, MAX_LINES).map((l) => visible(untab(l.slice(1))));
   // Rows draw at most 4000 characters. Width needs no cut: the row box is sized to its upper bound.
   if (lines.some((l) => l.length > 4000)) cut.push(`${label}: long lines cut`);
-  if (shown.some((l) => blankRun(l) > MAX_BLANK)) cut.push(`${label}: a line with ${MAX_BLANK}+ blank columns`);
+  // A line of at most MAX_BLANK columns trips neither blank rule, and few lines are blank enough to
+  // hold a wide run, so the slower measures read few of a file's lines.
+  const wide = shown.filter((l) => displayWidth(l) > MAX_BLANK).map((text) => ({ text, ...blanks(text) }));
+  if (wide.some((l) => l.blank > MAX_BLANK && blankRun(l.text) > MAX_BLANK)) cut.push(`${label}: a line with ${MAX_BLANK}+ blank columns`);
   // Blank columns at most, against ink at least: a few wide-counted characters can't dilute it.
-  if (shown.some((l) => { const b = blankColumns(l), ink = inkColumns(l); return b + ink > 160 && b > (b + ink) * 0.6; })) cut.push(`${label}: a long line that is mostly blank`);
+  if (wide.some(({ blank, ink }) => blank + ink > 160 && blank > (blank + ink) * 0.6)) cut.push(`${label}: a long line that is mostly blank`);
   if (shown.some((l) => /\p{M}{4}/u.test(l))) cut.push(`${label}: stacked combining marks`);
   return cut;
 }
@@ -67,12 +76,14 @@ function location() {
 
 export default class Diff extends View {
   init(_props, cx) {
+    commands(cx); // Tab and ⌘. reach it from the start
     this.mode = "whole"; this.files = []; this.rows = []; this.notes = []; this.nextNote = 1; this.gen = 0; this.diffGen = 0; this.pending = 0;
     this.commits = []; this.commitIndex = 0; this.message = null; this.status = null; this.cut = []; this.handle = cx.focus_handle();
     this.input = InputState.new({ placeholder: "A note for the agent. Enter saves, Esc cancels" });
     this.input.on("submit", (_e, cx) => this.saveNote(cx));
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+    if (typeof props()?.file === "string") this.open = props().file; // the file to start on, from the repo's root
     this.load(cx);
     cx.timer.every(15000, (cx) => { if (window()?.active !== false && !this.loading && !this.busy) this.load(cx, false, { poll: true }); });
     // Merge's second click is good for five seconds; then the button reads Merge again.
@@ -84,18 +95,20 @@ export default class Diff extends View {
     });
   }
 
-  git(args) { return exec("git", [...READ, ...args], { cwd: this.root, on: this.on }); }
+  // `cwd`: another folder of this repo (an agent's, for its git root); its config is an agent's too.
+  // `execBy`: the way to run it, an action's own when it is part of one.
+  git(args, cwd = this.root, timeout, execBy = exec) { return execBy("git", [...READ, ...args], { cwd, on: this.on, ...(timeout ? { timeout } : {}) }); }
   async ok(args) {
     const r = await this.git(args);
     if (r.code !== 0) throw new Error((r.stderr || r.stdout || `git ${args[0]} failed`).trim());
     return r.stdout;
   }
-  gh(args) { return exec("gh", args, { cwd: this.root, on: this.on, timeout: 60000 }); }
+  gh(args, execBy = exec) { return execBy("gh", args, { cwd: this.root, on: this.on, timeout: 60000 }); }
 
   // The PR, null when GitHub says there is none, undefined when it couldn't be asked.
-  async fetchPr(number, branch, repo = this.repo) {
+  async fetchPr(number, branch, repo = this.repo, execBy) {
     if (!repo || (number == null && !branch)) return null;
-    const r = await this.gh(["pr", "view", String(number ?? branch), "-R", repo, "--json", PR_FIELDS]).catch(() => undefined);
+    const r = await this.gh(["pr", "view", String(number ?? branch), "-R", repo, "--json", PR_FIELDS], execBy).catch(() => undefined);
     if (!r) return undefined;
     if (r.code !== 0) return /no pull requests? found/i.test(r.stderr ?? "") ? null : undefined;
     try {
@@ -111,78 +124,129 @@ export default class Diff extends View {
   // `prRange`/`branchRange`/`loadFiles` when nothing changed.
   load(cx, keepStatus = false, { poll = false } = {}) {
     if (this.loading) return;
+    this.wait(cx);
     this.loading = true;
     cx.spawn(async (cx) => {
-      let notify = true;
-      try {
-        const { cwd, on } = location();
-        if (!cwd) { this.clear("No folder: open this pane beside a terminal"); return; }
-        // Reads no object, so no fetch can start here; render tests answer this exact call.
-        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
-        if (top.code !== 0) { this.clear("Not a git repository"); return; }
-        const next = { root: top.stdout.trim(), on };
-        const prevRoot = this.root, prevRepo = this.repo;
-        // Another repo (a pane that follows focus): its last look is read afresh.
-        if (this.root !== next.root) { this.lookKey = null; this.lastLook = null; this.lastLookKnown = undefined; this.lastPrAt = 0; this.lastPrKey = null; this.loadedState = null; }
-        this.root = next.root; this.on = on;
-        // Config that could open a transport NO_FETCH doesn't name, or that fetches on demand, is
-        // refused before any object is read. Exit 1 means no such key; any other failure refuses.
-        const risky = await this.git(["config", "-z", "--show-scope", "--get-regexp", RISKY_CONFIG]);
-        const refusal = risky.code === 0 ? configRefusal(risky.stdout) : risky.code === 1 ? null : "Couldn't read this repo's git config";
-        if (refusal) { this.clear(refusal); return; }
-        next.branch = (await this.git(["branch", "--show-current"])).stdout.trim() || null;
-        const head = (await this.git(["rev-parse", "--verify", "HEAD"])).stdout.trim();
-        next.localHead = SHA.test(head) ? head : null;
-        const origin = remoteRepo((await this.git(["remote", "get-url", "origin"])).stdout);
-        // A caller's repo (a PR row) must be the one this folder's config names as origin: catches a
-        // same-named checkout of another owner's repo. Not proof of a clone: config can name anything.
-        const asked = typeof props()?.repo === "string" && props().repo ? props().repo : null;
-        if (asked && asked.toLowerCase() !== (origin ?? "").toLowerCase()) { this.clear(`This folder's origin is ${visible(origin ?? "not a github.com repo").slice(0, 120)}, not ${visible(asked).slice(0, 120)}. Open the PR from its GitHub page, or from a checkout of that repo`); return; }
-        const repo = asked ?? origin;
-        next.repo = repo && REPO.test(repo) ? repo : null;
-        this.repo = next.repo;
-        const wanted = Number.isInteger(props()?.pr) ? props().pr : null;
-        const prKey = JSON.stringify([next.root, next.branch, next.localHead, next.repo, wanted]);
-        const now = Date.now();
-        let pr;
-        if (poll && this.lastPrKey === prKey && this.lastPrAt && now - this.lastPrAt < PR_POLL_MS) {
-          pr = this.pr;
-        } else {
-          pr = await this.fetchPr(wanted, next.branch);
-          this.lastPrKey = prKey;
-          this.lastPrAt = now;
-        }
-        if (pr === undefined) {
-          // GitHub didn't answer: keep the PR already on screen, if it is this one; say so.
-          pr = this.pr && (wanted ? this.pr.number === wanted : this.pr.head === next.branch) ? this.pr : null;
-          this.status = GITHUB_DOWN;
-        } else if (this.status === GITHUB_DOWN) this.status = null;
-        // A branch name reused after an old PR merged: that PR isn't this work.
-        if (pr && !wanted && pr.state !== "OPEN" && pr.headOid !== next.localHead) pr = null;
-        // gh reads a branch named like a number ("212") as PR 212: found by branch, it must be this branch's.
-        if (pr && !wanted && pr.head !== next.branch) pr = null;
-        next.pr = pr;
-        const stateSig = JSON.stringify([next.root, next.on, next.branch, next.localHead, next.repo, pr]);
-        if (poll && !this.message && prevRoot === next.root && prevRepo === next.repo && this.loadedState === stateSig) {
-          notify = false;
-          return;
-        }
-        Object.assign(next, pr ? await this.prRange(pr) : await this.branchRange(next.localHead));
-        const headNow = pr ? pr.headOid : next.localHead;
-        if (this.headNow !== headNow) { this.lastLookKnown = undefined; this.armed = null; }
-        Object.assign(this, next, { headNow, loadedState: stateSig });
-        this.loadLook();
-        if (this.commitIndex >= this.commits.length) this.commitIndex = Math.max(0, this.commits.length - 1);
-        // Newer than any mode change or pick started meanwhile: it reloads the mode now shown.
-        await this.loadFiles(++this.gen);
-        if (!keepStatus && this.status !== GITHUB_DOWN) this.status = null;
-      } catch (e) {
-        this.status = `Can't read this change: ${visible(String(e?.message ?? e)).slice(0, 300)}`;
-      } finally {
-        this.loading = false;
-        if (notify) cx.notify();
-      }
+      const { error, quiet } = await this.read(keepStatus, poll);
+      if (error) this.reads.report(error);
+      else if (!quiet && this.reads.state === "failed") { this.reads.drop(); cx.notify(); }
+      if (!quiet) cx.notify();
     });
+  }
+
+  // When the reading on screen began; the pane shows it only while it has nothing else to show.
+  wait(cx) {
+    const at = (this.readingAt = Date.now());
+    pulse(cx, () => this.readingAt === at && this.reading());
+  }
+  reading() { return this.pending > 0 || this.reads.busy() || (this.loading && !this.message && !this.loadedState && this.reads.state !== "failed"); }
+
+  // One load. Returns { error } when it failed, { quiet: true } when nothing changed.
+  async read(keepStatus, poll) {
+    try {
+      const { cwd, on } = location();
+      if (!cwd) { this.clear("No folder: open this pane beside a terminal"); return {}; }
+      // Reads no object, so no fetch can start here; render tests answer this exact call.
+      const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
+      if (top.code !== 0) { this.clear("Not a git repository"); return {}; }
+      const next = { root: top.stdout.trim(), on };
+      const prevRoot = this.root, prevRepo = this.repo;
+      // Another repo (a pane that follows focus): its last look is read afresh.
+      if (this.root !== next.root) { this.roots = null; this.lookKey = null; this.lastLook = null; this.lastLookKnown = undefined; this.lastPrAt = 0; this.lastPrKey = null; this.loadedState = null; }
+      this.root = next.root; this.on = on;
+      // Config that could open a transport NO_FETCH doesn't name, or that fetches on demand, is
+      // refused before any object is read. Exit 1 means no such key; any other failure refuses.
+      const risky = await this.git(["config", "-z", "--show-scope", "--get-regexp", RISKY_CONFIG]);
+      const refusal = risky.code === 0 ? configRefusal(risky.stdout) : risky.code === 1 ? null : "Couldn't read this repo's git config";
+      if (refusal) { this.clear(refusal); return {}; }
+      next.branch = (await this.git(["branch", "--show-current"])).stdout.trim() || null;
+      const head = (await this.git(["rev-parse", "--verify", "HEAD"])).stdout.trim();
+      next.localHead = SHA.test(head) ? head : null;
+      const origin = remoteRepo((await this.git(["remote", "get-url", "origin"])).stdout);
+      // A caller's repo (a PR row) must be the one this folder's config names as origin: catches a
+      // same-named checkout of another owner's repo. Not proof of a clone: config can name anything.
+      const asked = typeof props()?.repo === "string" && props().repo ? props().repo : null;
+      if (asked && asked.toLowerCase() !== (origin ?? "").toLowerCase()) { this.clear(`This folder's origin is ${visible(origin ?? "not a github.com repo").slice(0, 120)}, not ${visible(asked).slice(0, 120)}. Open the PR from its GitHub page, or from a checkout of that repo`); return {}; }
+      const repo = asked ?? origin;
+      next.repo = repo && REPO.test(repo) ? repo : null;
+      this.repo = next.repo;
+      const wanted = Number.isInteger(props()?.pr) ? props().pr : null;
+      const prKey = JSON.stringify([next.root, next.branch, next.localHead, next.repo, wanted]);
+      const now = Date.now();
+      let pr;
+      if (poll && this.lastPrKey === prKey && this.lastPrAt && now - this.lastPrAt < PR_POLL_MS) {
+        pr = this.pr;
+      } else {
+        pr = await this.fetchPr(wanted, next.branch);
+        this.lastPrKey = prKey;
+        this.lastPrAt = now;
+      }
+      if (pr === undefined) {
+        // GitHub didn't answer: keep the PR already on screen, if it is this one; say so.
+        pr = this.pr && (wanted ? this.pr.number === wanted : this.pr.head === next.branch) ? this.pr : null;
+        this.status = GITHUB_DOWN;
+      } else if (this.status === GITHUB_DOWN) this.status = null;
+      // A branch name reused after an old PR merged: that PR isn't this work.
+      if (pr && !wanted && pr.state !== "OPEN" && pr.headOid !== next.localHead) pr = null;
+      // gh reads a branch named like a number ("212") as PR 212: found by branch, it must be this branch's.
+      if (pr && !wanted && pr.head !== next.branch) pr = null;
+      next.pr = pr;
+      const stateSig = JSON.stringify([next.root, next.on, next.branch, next.localHead, next.repo, pr]);
+      if (poll && !this.message && prevRoot === next.root && prevRepo === next.repo && this.loadedState === stateSig) {
+        return { quiet: true };
+      }
+      Object.assign(next, pr ? await this.prRange(pr) : await this.branchRange(next.localHead));
+      const headNow = pr ? pr.headOid : next.localHead;
+      if (this.headNow !== headNow) { this.lastLookKnown = undefined; this.armed = null; }
+      Object.assign(this, next, { headNow, loadedState: stateSig });
+      this.loadLook();
+      if (this.commitIndex >= this.commits.length) this.commitIndex = Math.max(0, this.commits.length - 1);
+      // Newer than any mode change or pick started meanwhile: it reloads the mode now shown.
+      await this.loadFiles(++this.gen);
+      if (!keepStatus && this.status !== GITHUB_DOWN) this.status = null;
+      return {};
+    } catch (e) {
+      this.loadedState = null; // so the next timed read reads it all again
+      return { error: this.unread(e) };
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  unread(e) { return e?.says ? e : failure("Couldn't read this change.", visible(String(e?.message ?? e))); }
+
+  // What the pane runs for the person (actions.js). Merge, and the message with every note, are kept
+  // per piece of work, so what failed for one PR is never tried again on another.
+  get acts() {
+    if (this.actsMade) return this.actsMade;
+    const sent = { doing: "Sending", limit: 60000, stopped: "Nothing was sent.", failed: "Not sent.", run: (go, ...message) => this.deliver(go, ...message) };
+    return (this.actsMade = {
+      // Through send(), which lets one message go at a time.
+      notes: actions({ ...sent, id: "send", label: "Send", again: (cx, text, notes, left) => this.send(text, notes, cx, left) }),
+      fixes: actions({ ...sent, id: "ask-fix", label: "Ask agent to fix", alone: true, again: (cx) => this.askFix(cx) }),
+      // Try again asks for the two presses again, on the PR as it is drawn now.
+      merges: actions({ id: "merge", label: "Merge", doing: "Merging", limit: 240000, stopped: "Nothing was merged.", failed: "Not merged.", alone: true,
+        run: (go, shown) => this.mergeNow(go, shown), again: (cx) => { if (this.mergeOff()) return cx.notify(); this.merges.drop(); this.merge(cx); cx.notify(); } }),
+      reads: action({ id: "diff-read", label: "Try again", doing: "Reading", limit: 300000, stopped: "Nothing changed.", again: (cx) => this.readAgain(cx),
+        run: async (go) => {
+          go.commit(); // many short reads, each with its own limit: nothing to stop
+          const { error } = await this.read(false, false);
+          if (error) throw error;
+        } }),
+    });
+  }
+  get fixes() { return this.acts.fixes.of(this.targetKey()); }
+  get merges() { return this.acts.merges.of(this.targetKey()); }
+  get reads() { return this.acts.reads; }
+  get busy() { return Boolean(this.sending?.busy() || this.merging?.busy()); }
+
+  // Try again: asks GitHub too, however lately it was asked.
+  readAgain(cx) {
+    if (this.loading) return;
+    this.lastPrAt = 0;
+    this.wait(cx);
+    this.loading = true;
+    this.reads.start(cx);
   }
 
   // Nothing on screen but the reason: the folder isn't one this pane can read.
@@ -204,7 +268,7 @@ export default class Diff extends View {
     if (this.ghDiff?.key === key) return this.ghDiff.files;
     if (!REPO.test(this.repo ?? "") || !SHA.test(pr.baseOid) || !SHA.test(pr.headOid)) throw new Error("no PR to compare");
     const r = await this.gh(["api", "-H", "Accept: application/vnd.github.diff", `repos/${this.repo}/compare/${pr.baseOid}...${pr.headOid}`]);
-    if (r.code !== 0) throw new Error(`GitHub's diff couldn't be read: ${(r.stderr || r.stdout || "gh api failed").trim()}`);
+    if (r.code !== 0) throw failure("GitHub's diff couldn't be read.", (r.stderr || r.stdout || "gh api failed").trim());
     const files = parseUnified(r.stdout);
     this.ghDiff = { key, files };
     return files;
@@ -346,6 +410,7 @@ export default class Diff extends View {
   }
 
   setLines(lines) {
+    this.rowsGen = (this.rowsGen ?? 0) + 1;
     this.rows = diffRows(lines).map((r) => ({ ...r, text: visible(r.text) }));
     // Columns as drawn (tabs expanded, wide characters two), so the row's box fits its text.
     this.longest = Math.max(0, ...this.rows.map((r) => displayWidth(r.text)));
@@ -355,7 +420,8 @@ export default class Diff extends View {
   pick(path, cx) {
     if (this.open === path) return;
     const diffGen = ++this.diffGen;
-    this.open = path; this.editing = null; this.setLines([]);
+    this.closeNote();
+    this.open = path; this.setLines([]);
     cx.spawn(async (cx) => { await this.loadDiff(path, diffGen); cx.notify(); });
     cx.notify();
   }
@@ -363,6 +429,13 @@ export default class Diff extends View {
   setMode(mode, cx) {
     if (this.mode === mode) return;
     this.mode = mode;
+    this.reloadFiles(cx);
+  }
+
+  // One commit, picked on the line of stops.
+  pickCommit(index, cx) {
+    if (!this.commits[index] || (this.mode === "commits" && this.commitIndex === index)) return;
+    this.mode = "commits"; this.commitIndex = index;
     this.reloadFiles(cx);
   }
 
@@ -378,9 +451,10 @@ export default class Diff extends View {
   reloadFiles(cx) {
     const gen = ++this.gen;
     this.pending++;
-    this.editing = null; this.open = null; this.shown = null; this.files = []; this.range = null; this.cut = []; this.setLines([]);
+    this.wait(cx);
+    this.closeNote(); this.open = null; this.shown = null; this.files = []; this.range = null; this.cut = []; this.setLines([]);
     cx.spawn(async (cx) => {
-      try { await this.loadFiles(gen); } catch (e) { if (gen === this.gen) this.status = visible(String(e?.message ?? e)).slice(0, 300); }
+      try { await this.loadFiles(gen); if (gen === this.gen && this.reads.state === "failed") this.reads.drop(); } catch (e) { if (gen === this.gen) { this.loadedState = null; this.reads.report(this.unread(e)); } }
       finally { this.pending--; cx.notify(); }
     });
     cx.notify();
@@ -398,10 +472,23 @@ export default class Diff extends View {
     // A removed line's number is on the old side: GitHub's old side is the merge base it found.
     const r = this.range, old = row.side === "old";
     const at = !old ? short(r?.to) : r?.github ? (this.mergeBase ? short(this.mergeBase) : "the PR's merge base") : short(r?.from);
+    this.closeNote();
     this.editing = { path: this.open, line: row.number, side: row.side, range: this.rangeKey(), target: this.targetKey(), at };
-    this.input.set_value("");
+    const draft = this.drafts?.get(this.spot());
+    this.editing.draft = Boolean(draft);
+    this.input.set_value(draft ?? "");
     this.input.focus();
     cx.notify();
+  }
+
+  // Closing the box keeps what was typed for its line, until it is saved or emptied.
+  spot() { const { path, line, side, range, target } = this.editing; return JSON.stringify([target, range, path, side, line]); }
+  closeNote() {
+    if (!this.editing) return;
+    const text = this.input.value();
+    this.drafts ??= new Map();
+    if (text.trim()) this.drafts.set(this.spot(), text); else this.drafts.delete(this.spot());
+    this.editing = null; this.input.set_value("");
   }
 
   saveNote(cx) {
@@ -409,34 +496,73 @@ export default class Diff extends View {
     // A note is sent whole or not at all: one longer than a message carries is refused here.
     if (text.length > NOTE_MAX) { this.status = `A note holds at most ${NOTE_MAX} characters`; cx.notify(); return; }
     if (this.editing && text) this.notes.push({ id: this.nextNote++, ...this.editing, text, sent: false });
+    if (this.editing) this.drafts?.delete(this.spot());
     this.editing = null; this.input.set_value(""); this.handle.focus();
     cx.notify();
   }
 
   // A fork's PR has no local owner: a local branch of the same name is other work.
-  owner() { if (this.pr?.crossRepo) return null; return ownerAgent(agents(), panes(), this.pr ? this.pr.head : this.branch, focused()?.tab ?? null, this.root, this.on ?? null); }
+  // `rootOf`: each candidate folder's git root. By default the roots the last Send read (render and
+  // the 1 s timer call this, so it runs no git); a folder not read yet counts until Send reads it.
+  owner(rootOf = (cwd) => this.roots?.get(cwd)) {
+    if (this.pr?.crossRepo) return null;
+    return ownerAgent(agents(), panes(), this.ownerBranch(), focused()?.tab ?? null, this.root, this.on ?? null, rootOf);
+  }
+  ownerBranch() { return this.pr ? this.pr.head : this.branch; }
+  // What the Send buttons show, with no git: while a candidate folder's root is unread, the owner
+  // isn't known (a nested repo's agent may be the one named), so Send stays on and its click reads
+  // the roots and decides. Without that, a busy nested agent would keep Send off and the idle owner
+  // unreachable.
+  sendGate() {
+    const folders = this.pr?.crossRepo ? [] : ownerFolders(agents(), panes(), this.ownerBranch(), this.root, this.on ?? null);
+    if (folders.some((cwd) => !this.roots?.has(cwd))) return { owner: null, block: null };
+    const owner = this.owner();
+    return { owner, block: sendBlock(owner) };
+  }
 
-  // The one place text reaches a terminal. The owner and its status are read again at the click,
-  // and the send goes out in the same turn as that check.
-  send(text, sent, cx, left = 0) {
-    if (this.busy) return;
-    const target = this.targetKey();
-    if (sent.some((n) => n.target !== target)) { this.status = "These notes are for other work: look again"; cx.notify(); return; }
-    const agent = this.owner(), block = sendBlock(agent);
-    if (block) { this.status = block; cx.notify(); return; }
+  // The one place text reaches a terminal. At the click, each candidate folder's git root is read
+  // (`rev-parse --show-toplevel` there, with READ: that folder's config is an agent's to write);
+  // then the owner and its status are read again, and the send goes out in the same turn as that check.
+  // Only Send reads these roots, never a poll or a render. No owner check comes before the reads:
+  // one made on unread roots could pick a nested repo's busy agent and refuse the real owner.
+  // `by`: the button that was pressed. One message at a time: two at once could run together.
+  send(text, sent, cx, left = 0, by = this.acts.notes.of(sent[0]?.id)) {
+    if (this.sending?.busy() || sent.some((n) => n.sent)) return;
+    this.status = null;
+    this.sending = by;
+    by.start(cx, text, sent, left);
+  }
+
+  async deliver(go, text, sent, left) {
+    const target = this.targetKey(), root = this.root, on = this.on;
+    if (sent.some((n) => n.target !== target)) throw failure("These notes are for other work. Look again.");
+    const folders = ownerFolders(agents(), panes(), this.ownerBranch(), root, on ?? null);
+    const roots = new Map(await Promise.all(folders.map(async (cwd) => {
+      const r = await this.git(["rev-parse", "--show-toplevel"], cwd, 5000, go.exec).catch(() => null);
+      return [cwd, r?.code === 0 ? r.stdout.trim() : null];
+    })));
+    go.check(); // stopped meanwhile: those roots say nothing
+    if (this.root !== root || this.on !== on || this.targetKey() !== target) throw failure("Not sent. The pane moved to other work, so look again.");
+    this.roots = roots;
+    // Strict: a folder whose root wasn't read just now (an agent that moved) doesn't count.
+    const agent = this.owner((cwd) => roots.get(cwd) ?? null);
+    const block = sendBlock(agent);
+    if (block) throw failure(`Not sent. ${block}.`);
+    go.commit(); // a message on its way can't be called back
     // Same turn as the check above: nothing can run between it and the send leaving.
-    this.busy = true;
-    const pending = hc(["send", agent.address, text]);
-    cx.spawn(async (cx) => {
-      try {
-        const r = await pending;
-        if (r.code !== 0) throw new Error((r.stderr || r.stdout || "hc send failed").trim());
-        for (const n of sent) n.sent = true;
-        this.status = left ? `Sent ${sent.length} ${sent.length === 1 ? "note" : "notes"} to ${agentName(agent)}; ${left} more didn't fit, click again` : `Sent to ${agentName(agent)}`;
-      } catch (e) { this.status = `Couldn't send: ${visible(String(e?.message ?? e)).slice(0, 200)}`; }
-      finally { this.busy = false; cx.notify(); }
-    });
-    cx.notify();
+    let r;
+    try { r = await hc(["send", agent.address, text]); } catch (e) { throw failure(`Couldn't tell if ${agentName(agent)} got it. Look at its terminal before you send again.`, visible(String(e?.message ?? e))); }
+    if (r.code !== 0) throw failure(`${agentName(agent)} didn't take the message.`, (r.stderr || r.stdout).trim());
+    for (const n of sent) n.sent = true;
+    if (this.fixes.state === "failed" && !this.unsent().length) this.fixes.drop(); // nothing is left to try again
+    this.status = left ? `Sent ${sent.length} ${sent.length === 1 ? "note" : "notes"} to ${agentName(agent)}; ${left} more didn't fit, click again` : `Sent to ${agentName(agent)}`;
+  }
+
+  // Every unsent note that fits, as one message. Read again on Try again: notes come and go.
+  askFix(cx) {
+    const unsent = this.unsent(), batch = fixBatch(unsent, this.pr);
+    if (batch.length) this.send(fixMessage(batch, this.pr), batch, cx, unsent.length - batch.length, this.fixes);
+    else { this.fixes.drop(); cx.notify(); }
   }
 
   openOnGithub() {
@@ -446,7 +572,7 @@ export default class Diff extends View {
 
   // Why Merge is off, or null: the PR's own state, plus this pane's (the whole PR drawn, nothing cut).
   mergeOff() {
-    if (this.busy) return "Busy";
+    if (this.merging?.busy()) return "Merging";
     if (this.loading || this.pending > 0) return "Loading";
     const block = mergeBlock(this.pr);
     if (block) return block;
@@ -465,109 +591,166 @@ export default class Diff extends View {
     const shown = this.shown;
     const same = (a) => a && a.repo === shown.repo && a.number === shown.number && a.headOid === shown.headOid && a.base === shown.base && a.baseOid === shown.baseOid;
     if (!this.armed || Date.now() > this.armed.until || !same(this.armed.pr)) { this.armed = { until: Date.now() + 5000, pr: { ...shown } }; cx.notify(); return; }
-    this.armed = null; this.busy = true; this.status = `Merging PR ${shown.number} in ${visible(shown.repo)}…`;
-    cx.spawn(async (cx) => {
-      try {
-        const now = await this.fetchPr(shown.number, null, shown.repo);
-        if (!now) throw new Error("couldn't read the PR again");
-        const block = mergeBlock(now) ?? (now.headOid !== shown.headOid ? "New commits arrived since this pane drew the PR. Look again"
-          : now.base !== shown.base ? `The PR now targets ${visible(now.base)}. Look again`
-          : now.baseOid !== shown.baseOid ? `${visible(now.base)} moved since this pane drew the PR. Look again` : null);
-        if (block) throw new Error(block);
-        const r = await exec("gh", ["pr", "merge", String(shown.number), "-R", shown.repo, "--merge", "--match-head-commit", shown.headOid], { cwd: this.root, on: this.on, timeout: 60000 });
-        if (r.code !== 0) throw new Error((r.stderr || r.stdout || "gh pr merge failed").trim());
-        // A merge queue takes the request without merging yet: say which happened.
-        const after = await this.fetchPr(shown.number, null, shown.repo);
-        this.status = after?.state === "MERGED" ? `Merged PR ${shown.number}`
-          : after ? `Merge requested for PR ${shown.number}; GitHub hasn't merged it yet`
-          : `Merge sent for PR ${shown.number}; couldn't read whether it merged`;
-      } catch (e) { this.status = `Not merged: ${visible(String(e?.message ?? e)).slice(0, 300)}`; }
-      finally { this.busy = false; this.load(cx, true); cx.notify(); }
-    });
-    cx.notify();
+    this.armed = null; this.status = null;
+    this.merging = this.merges;
+    this.merging.start(cx, shown);
   }
 
-  // What the list draws: diff rows, each line's notes under it, and the open editor.
-  listItems() {
-    const key = this.rangeKey();
-    const target = this.targetKey();
-    const notes = this.notes.filter((n) => n.path === this.open && n.range === key && n.target === target);
-    const ed = this.editing && this.editing.path === this.open && this.editing.range === key ? this.editing : null;
-    const items = [];
-    for (const row of this.rows) {
-      items.push({ row });
-      if (row.number === undefined) continue;
-      for (const n of notes) if (n.line === row.number && n.side === row.side) items.push({ note: n });
-      if (ed && ed.line === row.number && ed.side === row.side) items.push({ edit: true });
-    }
-    return items;
+  async mergeNow(go, shown) {
+    const moved = (why) => failure(`Not merged. ${why}.`);
+    try {
+      const now = await this.fetchPr(shown.number, null, shown.repo, go.exec);
+      if (!now) throw moved("Couldn't read the PR again");
+      const block = mergeBlock(now) ?? (now.headOid !== shown.headOid ? "New commits arrived since this pane drew the PR. Look again"
+        : now.base !== shown.base ? `The PR now targets ${visible(now.base)}. Look again`
+        : now.baseOid !== shown.baseOid ? `${visible(now.base)} moved since this pane drew the PR. Look again` : null);
+      if (block) throw moved(block);
+      go.commit(); // from here GitHub may have it: no Stop
+      let r;
+      try { r = await go.exec("gh", ["pr", "merge", String(shown.number), "-R", shown.repo, "--merge", "--match-head-commit", shown.headOid], { cwd: this.root, on: this.on, timeout: 60000 }); }
+      catch (e) { throw failure(`Couldn't tell if PR ${shown.number} merged. Look on GitHub before you try again.`, visible(String(e?.message ?? e))); }
+      if (r.code !== 0) throw failure("GitHub didn't merge it.", (r.stderr || r.stdout).trim());
+      // A merge queue takes the request without merging yet: say which happened.
+      const after = await this.fetchPr(shown.number, null, shown.repo, go.exec);
+      this.status = after?.state === "MERGED" ? `Merged PR ${shown.number}`
+        : after ? `Merge requested for PR ${shown.number}; GitHub hasn't merged it yet`
+        : `Merge sent for PR ${shown.number}; couldn't read whether it merged`;
+    } finally { this.load(go.cx, true); }
+  }
+
+  // What the open file shows under its diff in this range: its notes, and the open editor.
+  fileNotes() {
+    const key = this.rangeKey(), target = this.targetKey();
+    const here = (n) => n.path === this.open && n.range === key && n.target === target;
+    return { notes: this.notes.filter(here), editing: this.editing && this.editing.path === this.open && this.editing.range === key ? this.editing : null };
+  }
+
+  // A click on a row. The list takes one handler for all rows (one inside a row throws, and then
+  // nothing draws), so the key says which row, and which lines it was drawn from.
+  clickRow(key, cx) {
+    const [gen, i] = key.split(":").map(Number);
+    if (gen === this.rowsGen && this.rows[i]) this.startNote(this.rows[i], cx);
   }
 
   gutter(size) { return Math.ceil(this.gutterChars * charWidth(size)) + 2; }
 
-  diffRow(row, t, size, i) {
+  diffRow(row, t, size, i, noted) {
     const height = rowHeight(size);
     if (row.kind === "@") return div().id(`r${i}`).w_full().px(16).h(height).flex_none().truncate().text_color(t.dim).child(row.text);
     const add = row.kind === "+", del = row.kind === "-";
     return h_flex().id(`r${i}`).w_full().h(height).flex_none().gap(12).px(4)
       .when(add, (e) => e.bg(t.ansi2 + "22").text_color(t.ansi2))
-      .when(del, (e) => e.bg(t.ansi1 + "22").text_color(t.ansi1).line_through())
-      .when(row.number !== undefined, (e) => e.cursor_pointer().hover(lift(t)).active(sink).on_click((_e, cx) => this.startNote(row, cx)))
-      .child(div().w(this.gutter(size)).flex_none().text_right().text_color(t.dim).child(row.number === undefined ? "" : String(row.number)))
+      .when(del, (e) => e.bg(t.ansi1 + "22").text_color(t.ansi1).when(!look(t), (e) => e.line_through()))
+      .when(row.number !== undefined, (e) => e.cursor_pointer().hover(lift(t)).active(sink))
+      .child(div().w(this.gutter(size)).flex_none().text_right().text_color(noted ? look(t) ? t.foreground : t.accent : t.dim).when(noted, (e) => e.font_medium()).child(row.number === undefined ? "" : String(row.number)))
       // No ellipsis: a cut-off tail would hide code. The row's box is sized to the widest line.
       .child(div().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().child(row.text));
   }
 
   noteCard(n, t, owner, block) {
+    // The look's card is as light as a button: its buttons take the pane's color to stand out on it.
+    const on = look(t) ? { ...t, raised: t.background } : t;
     const where = n.side === "old" ? `removed line ${n.line}` : `line ${n.line}`;
-    return div().id(`note-${n.id}`).h(NOTE_H).flex_none().py(4).px(16).child(
-      v_flex().size_full().px(12).py(8).gap(8).rounded(RADIUS.card).border_1().border_color(t.input).bg(t.background).font_family(settings().ui_font ?? "Recursive").text_size(TEXT.body)
+    const act = this.acts.notes.of(n.id), says = n.sent ? null : act.line(on, { why: this.sending?.busy() ? "Another message is going out." : null });
+    // A failed one has Try again in its line. Why it can't go now is said once, in the bottom row.
+    const send = n.sent || act.state === "failed" ? null : act.button(on, { small: true, label: owner ? `Send to ${agentName(owner)}` : "Send to the agent",
+      off: !act.busy() && (Boolean(block) || Boolean(this.sending?.busy())), press: (cx) => this.send(noteMessage(n, this.pr), [n], cx) });
+    const remove = act.busy() ? null : plain(t, `drop-${n.id}`, "Remove", (_e, cx) => { this.notes = this.notes.filter((m) => m !== n); cx.notify(); }, true);
+    const line = says && div().w_full().child(says);
+    if (look(t)) {
+      return noteBox(t, `note-${n.id}`, where, div().w_full().whitespace_normal().child(n.text), [
+        remove,
+        n.sent ? div().text_color(t.dim).child(`Sent to ${agentName(owner)}`) : send,
+        n.sent ? null : line,
+      ].filter(Boolean));
+    }
+    return div().id(`note-${n.id}`).flex_none().py(4).px(16).child(
+      v_flex().w_full().px(12).py(8).gap(8).rounded(RADIUS.card).border_1().border_color(t.input).bg(t.background).font_family(settings().ui_font_family).text_size(TEXT.body)
         .child(h_flex().gap(8).min_w(0).child(div().flex_none().font_semibold().child(`Your note on ${where}`)).child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(n.text)))
-        .child(h_flex().gap(16)
-          .child(n.sent ? div().text_color(t.dim).child(`Sent to ${agentName(owner)}`)
-            : div().id(`send-${n.id}`).text_color(block ? t.dim : t.accent).when(!block, (e) => e.cursor_pointer().hover(brighten(t)).active(dimMore))
-              .when(Boolean(block), (e) => e.tooltip(block)).when(!block, (e) => e.on_click((_e, cx) => this.send(noteMessage(n, this.pr), [n], cx)))
-              .child(owner ? `Send to ${agentName(owner)}` : "Send to the agent"))
-          .child(div().id(`drop-${n.id}`).text_color(t.dim).cursor_pointer().hover(brighten(t)).active(dimMore)
-            .on_click((_e, cx) => { this.notes = this.notes.filter((m) => m !== n); cx.notify(); }).child("Remove"))));
+        .child(h_flex().gap(8).children([n.sent ? div().text_color(t.dim).child(`Sent to ${agentName(owner)}`) : send, remove].filter(Boolean)))
+        .when(!n.sent && line !== null, (e) => e.child(line)));
   }
 
   editor(t) {
-    const where = this.editing.side === "old" ? `removed line ${this.editing.line}` : `line ${this.editing.line}`;
-    return div().id("note-editor").h(EDIT_H).flex_none().py(4).px(16).child(
-      v_flex().size_full().px(12).py(8).gap(8).rounded(RADIUS.card).border_1().border_color(t.accent).bg(t.background).font_family(settings().ui_font ?? "Recursive").text_size(TEXT.body)
-        .on_key_down((e, cx) => { if (e.key === "escape") { this.editing = null; this.handle.focus(); cx.stop_propagation(); cx.notify(); } })
+    const where = `${this.editing.side === "old" ? "removed line" : "line"} ${this.editing.line}${this.editing.draft ? ", as you left it" : ""}`;
+    const escape = (e, cx) => { if (e.key === "escape") { this.closeNote(); this.handle.focus(); cx.stop_propagation(); cx.notify(); } };
+    const field = div().id("note-input").h(28).px(8).flex().items_center().rounded(RADIUS.control).border_1().border_color(this.typing ? look(t) ? t.ring : t.accent : t.input)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(TEXT.body).text_color(t.foreground));
+    if (look(t)) return noteBox(t, "note-editor", where, field, []).on_key_down(escape);
+    return div().id("note-editor").flex_none().py(4).px(16).child(
+      v_flex().w_full().px(12).py(8).gap(8).rounded(RADIUS.card).border_1().border_color(t.accent).bg(t.background).font_family(settings().ui_font_family).text_size(TEXT.body)
+        .on_key_down(escape)
         .child(div().font_semibold().child(`Your note on ${where}`))
-        .child(div().id("note-input").h(28).px(8).flex().items_center().rounded(RADIUS.control).border_1().border_color(this.typing ? t.accent : t.input)
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(TEXT.body).text_color(t.foreground))));
-  }
-
-  button(t, id, label, { primary = false, block = null, onClick }) {
-    const on = !block;
-    return div().id(id).h(36).px(16).flex().items_center().rounded(RADIUS.control).border_1().text_size(TEXT.body).font_medium()
-      .border_color(primary && on ? t.solid : t.border)
-      .when(primary && on, (e) => e.bg(t.solid).text_color(t.solid_foreground))
-      .when(!primary && on, (e) => e.text_color(t.foreground).hover(lift(t)).active(sink))
-      .when(!on, (e) => e.text_color(t.dim).tooltip(block))
-      .when(on, (e) => e.cursor_pointer().on_click((_e, cx) => onClick(cx)))
-      .child(label);
+        .child(field));
   }
 
   render(cx) {
     const t = theme(), size = settings().font_size ?? 12;
     const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
-    const items = this.listItems(), owner = this.owner(), block = sendBlock(owner);
+    const { notes, editing } = this.fileNotes(), { owner, block } = this.sendGate();
     const unsent = this.unsent(), batch = fixBatch(unsent, this.pr);
     const mergeOff = this.mergeOff();
-    const fixOff = this.busy ? "Busy" : !unsent.length ? "Add a note on a line first: click the line" : block;
-    const sizes = items.map((it) => it.note ? NOTE_H : it.edit ? EDIT_H : rowHeight(size));
+    const { fixes, merges, reads } = this, sending = Boolean(this.sending?.busy());
+    const fixOff = !unsent.length ? "Click a line to write the agent a note" : block;
+    const spot = (n) => `${n.side}:${n.line}`, noted = new Set([...notes, ...(editing ? [editing] : [])].map(spot));
     const modeLabel = (m) => m.key === "whole" && !this.pr ? "Whole branch" : m.label;
     const commit = this.mode === "commits" ? this.commits?.[this.commitIndex] : null;
+    const code = div().flex_1().min_h(0).relative().pt(12).font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
+      .child(div().id("diff-x").size_full().overflow_x_scrollbar()
+        .child(div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + this.gutter(size) + 40)).h_full()
+          .child(v_virtual_list("diff-rows", this.rows.length, rowHeight(size), (i) => `${this.rowsGen}:${i}`,
+            (range) => this.rows.slice(range.start, range.end).map((row, k) => this.diffRow(row, t, size, range.start + k, row.number !== undefined && noted.has(`${row.side}:${row.number}`))))
+            .on_item_click((key, cx) => this.clickRow(key, cx)).size_full())))
+      .child(Scrollbar.vertical("diff-rows").viewport_from_layout().absolute().inset_0())
+      .when(!this.rows.length, (e) => e.child(div().absolute().inset_0().flex().font_family(settings().ui_font_family)
+        .child(this.reading() ? waiting(t, "diff-loading", "Reading the change", this.readingAt ?? Date.now())
+          : !this.files.length && reads.state === "failed" ? div().size_full().flex().items_center().justify_center().p(24).child(div().w(280).child(reads.line(t)))
+          : quiet(div, t, this.message ? { id: "diff-message", title: this.message }
+          : this.files.length ? { id: "diff-pick", title: "Pick a file", hint: "Its changes show here." }
+          : { id: "diff-none", title: "No changes" }))));
+    const noteList = notes.length > 0 || editing ? v_flex().id("diff-notes").flex_none().max_h(NOTES_MAX_H).overflow_y_scroll().py(8).border_t(1).border_color(t.border)
+      .when(Boolean(editing), (e) => e.child(this.editor(t))).children(notes.map((n) => this.noteCard(n, t, owner, block))) : null;
+    // What went wrong last, else the news, then why a button is off: said here, not left to a tooltip.
+    const wrong = [merges, fixes, reads].find((a) => a.state === "failed" && (a !== reads || this.files.length));
+    const failed = wrong ? wrong.line(t, { why: wrong === merges ? mergeOff : wrong === fixes ? (unsent.length ? block : null) ?? (sending ? "Another message is going out" : null) : null }) : null;
+    const stopped = [merges, fixes].find((a) => a.state === "stopped");
+    const news = this.status ?? (stopped ? `Stopped. ${stopped.spec.stopped}` : this.cut.length ? `Not all shown: ${this.cut.join("; ")}` : this.rows.length ? this.message ?? (look(t) ? checkWords(this.pr) : "") : "");
+    const why = [this.pr && this.files.length && mergeOff && mergeOff !== "Loading" && mergeOff !== "Merging" && (this.status || stopped || !this.cut.length) ? `Can't merge: ${mergeOff}` : null, this.rows.length && !sending ? fixOff : null].filter(Boolean).join(" · ");
+    const words = h_flex().flex_1().min_w(STATUS_MIN).gap(8).items_center().text_size(TEXT.meta)
+      .child(div().min_w(0).truncate().text_color(t.muted).child(news))
+      .when(!failed && (this.status === GITHUB_DOWN || (reads.busy() && this.files.length > 0)), (e) => e.child(reads.button(t, { small: true, press: (cx) => this.readAgain(cx) })));
+    const bar = h_flex().flex_none().flex_wrap().gap(12).px(16).py(12).items_center().border_t(1).border_color(t.border)
+      .when(Boolean(why) && !failed, (e) => e.child(div().id("diff-why").w_full().text_size(TEXT.meta).text_color(t.dim).whitespace_normal().child(why)))
+      .child(failed ? div().flex_1().min_w(STATUS_MIN).child(failed) : words)
+      .when(fixes.state !== "failed", (e) => e.child(fixes.button(t, { off: !fixes.busy() && (Boolean(fixOff) || sending), press: (cx) => this.askFix(cx) })));
+    const said = (cut) => subtitle(this.pr && { ...this.pr, head: cut(this.pr.head) }, cut(this.branch), this.base, this.repo);
+    // The two rows at the top: what is on review, then the ways to look at it and what to do with it.
+    const rows = [
+      headRow(t, "diff-head").children(paneName(t, "Diff", title(this.pr, this.branch), said(shortBranch), said((name) => name))),
+      toolRow(t, "diff-bar").child(segments(t, "diff-modes", MODES.map((m) => ({ id: `mode-${m.key}`, label: modeLabel(m), on: this.mode === m.key, press: (cx) => this.setMode(m.key, cx) }))))
+        .child(div().flex_1())
+        .when(Boolean(githubUrl(this.pr?.url)), (e) => e.child(plain(t, "open-github", "GitHub", () => this.openOnGithub(), true, true).tooltip("Open on GitHub")))
+        .when(Boolean(this.pr) && merges.state !== "failed", (e) => e.child(merges.button(t, { small: true, primary: true, label: this.armed && Date.now() < this.armed.until ? `Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)} ${visible(this.armed.pr.base)}?` : "Merge",
+          off: Boolean(mergeOff) && !merges.busy(), press: (cx) => this.merge(cx) }))),
+    ];
+    const own = look(t);
+    if (own) {
+      const width = (this.width ?? 720) / (settings().zoom || 1);
+      const beside = reaches(width, BESIDE_W, this.beside);
+      if (this.width) this.beside = beside; // a guess before the first layout is no answer to hold to
+      return v_flex().id("astrolabe-diff").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).track_focus(this.handle)
+        .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
+        .child(diffLook(t, {
+          rows,
+          commits: (this.commits ?? []).map((c) => ({ sha: c.sha, parents: c.parents, subject: visible(c.subject) })), capped: (this.commits?.length ?? 0) >= MAX_COMMITS, lastLook: this.lastLookKnown === false ? null : this.lastLook, picked: this.mode === "commits" ? this.commitIndex : null,
+          width, beside, hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0], onCommit: (i, cx) => this.pickCommit(i, cx),
+          files: this.files, totals: `+${add} -${del}`, path: this.open, onFile: (path, cx) => this.pick(path, cx), mono: settings().font_family ?? "JetBrains Mono", show: visible, minCode: DIFF_MIN,
+          code, notes: noteList, bar,
+        }));
+    }
     return v_flex().id("astrolabe-diff").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
       .track_focus(this.handle)
-      .child(h_flex().h(32).flex_none().px(16).gap(8).items_center().text_size(TEXT.meta).font_medium()
-        .child(div().flex_none().max_w(420).truncate().child(title(this.pr, this.branch)))
-        .child(div().flex_1().min_w(0).truncate().font_normal().text_color(t.muted).child(subtitle(this.pr, this.branch, this.base, this.repo))))
+      .children(rows)
       .child(h_flex().flex_1().min_h(0)
         .child(v_flex().id("diff-nav").w(NAV_W).min_w(NAV_MIN).flex_shrink(1).h_full().p(12).gap(4).border_r(1).border_color(t.border).text_size(TEXT.meta)
           .child(div().mb(4).text_color(t.muted).child(`${this.files.length} ${this.files.length === 1 ? "file" : "files"} · +${add} -${del}`))
@@ -579,10 +762,6 @@ export default class Diff extends View {
                 .child(div().flex_1().min_w(0).truncate().child(visible(f.path)))
                 .child(div().flex_none().text_color(t.muted).child(f.binary ? "bin" : `+${f.add} -${f.del}`)))))
             .child(Scrollbar.vertical("diff-files").absolute().inset_0()))
-          .child(div().mt(8).text_color(t.muted).child("Review by"))
-          .children(MODES.map((m) => div().id(`mode-${m.key}`).py(2).cursor_pointer().text_color(this.mode === m.key ? t.foreground : t.muted)
-            .when(this.mode === m.key, (e) => e.font_medium()).hover(brighten(t)).active(dimMore)
-            .on_click((_e, cx) => this.setMode(m.key, cx)).child(modeLabel(m))))
           .when(this.mode === "commits" && (this.commits?.length ?? 0) > 0, (e) => e.child(h_flex().mt(4).gap(8).items_center()
             .child(div().id("commit-prev").px(8).rounded(RADIUS.control).cursor_pointer().text_color(this.commitIndex > 0 ? t.foreground : t.dim).hover(lift(t)).active(sink).on_click((_e, cx) => this.step(-1, cx)).child("‹"))
             .child(div().text_color(t.muted).child(`${this.commitIndex + 1} of ${this.commits.length}${this.commits.length >= MAX_COMMITS ? " (the newest)" : ""}`))
@@ -593,24 +772,9 @@ export default class Diff extends View {
           // truncates it, and its end (conftest.py, build.rs) decides what runs it.
           .when(Boolean(this.open), (e) => e.child(div().id("diff-path").flex_none().w_full().min_w(0).px(16).pt(12).text_size(TEXT.meta).text_color(t.muted)
             .font_family(settings().font_family ?? "JetBrains Mono").whitespace_normal().child(visible(this.open))))
-          .child(div().flex_1().min_h(0).relative().pt(12).font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
-            .child(div().id("diff-x").size_full().overflow_x_scrollbar()
-              .child(div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + this.gutter(size) + 40)).h_full()
-                .child(v_virtual_list("diff-rows", items.length, sizes.length ? sizes : rowHeight(size), (i) => {
-                  const it = items[i];
-                  return it.note ? `n${it.note.id}` : it.edit ? "edit" : `r${i}`;
-                }, (range) => items.slice(range.start, range.end).map((it, k) =>
-                  it.note ? this.noteCard(it.note, t, owner, block) : it.edit ? this.editor(t) : this.diffRow(it.row, t, size, range.start + k))).size_full())))
-            .child(Scrollbar.vertical("diff-rows").viewport_from_layout().absolute().inset_0())
-            .when(!items.length, (e) => e.child(div().absolute().inset_0().flex().font_family(settings().ui_font ?? "Recursive")
-              .child(quiet(div, t, this.loading || this.pending > 0 ? { id: "diff-loading", title: "Loading…" }
-                : this.message ? { id: "diff-message", title: this.message }
-                : this.files.length ? { id: "diff-pick", title: "Pick a file", hint: "Its changes show here." }
-                : { id: "diff-none", title: "No changes" })))))
-          .child(h_flex().flex_none().flex_wrap().gap(12).px(16).py(12).items_center().border_t(1).border_color(t.border)
-            .child(div().flex_1().min_w(STATUS_MIN).truncate().text_size(TEXT.meta).text_color(t.muted).child(this.status ?? (this.cut.length ? `Not all shown: ${this.cut.join("; ")}` : items.length ? this.message ?? "" : "")))
-            .child(this.button(t, "ask-fix", "Ask agent to fix", { block: fixOff, onClick: (cx) => this.send(fixMessage(batch, this.pr), batch, cx, unsent.length - batch.length) }))
-            .child(this.button(t, "open-github", "Open on GitHub", { block: githubUrl(this.pr?.url) ? null : "No PR for this branch", onClick: () => this.openOnGithub() }))
-            .child(this.button(t, "merge", this.armed && Date.now() < this.armed.until ? `Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)}?` : "Merge", { primary: true, block: mergeOff, onClick: (cx) => this.merge(cx) })))));
+          .child(code)
+          // The file's notes and the editor sit under the diff: a row of the list can't hold a button.
+          .when(Boolean(noteList), (e) => e.child(noteList))
+          .child(bar)));
   }
 }

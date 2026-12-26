@@ -3,6 +3,9 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as cost from "../../defaults/mods/astrolabe-cost/cost.js";
+import * as Draw from "../../defaults/mods/astrolabe-cost/draw.js";
+import * as history from "../../defaults/mods/astrolabe-cost/history.js";
+import * as W from "../../defaults/mods/astrolabe-cost/window.js";
 
 const read = (p: string) => readFile(new URL(`../../defaults/mods/${p}`, import.meta.url), "utf8");
 const term = (address: string, labels: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({ address, labels, parent: null, ...extra });
@@ -176,20 +179,187 @@ test("limits warn once per window and step, and the daily line once per day", as
 test("astrolabe-cost uses only its allowed imports, commands and shared keys", async () => {
   const code = (await read("astrolabe-cost/main.js")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const imports = code.match(/^\s*import\b[^;]*;/gm) ?? [];
-  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./cost.js", "./tokens.js"]);
+  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./cost.js", "./costlook.js", "./history.js", "./parts.js", "./tokens.js"]);
   expect(`${code.match(/\bimport\s*\*|\bimport\s*\(|^\s*export\b[^;\n]*\bfrom\b/m)?.[0] ?? "none"}`).toBe("none");
   const herdr = [...code.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
-  expect(herdr).toEqual(["agents", "checking", "focused", "nextCommand", "notify", "panes", "props", "run", "setShared", "shared", "terminals", "theme"]);
+  expect(herdr).toEqual(["agents", "checking", "focused", "nextCommand", "notify", "panes", "props", "run", "setShared", "settings", "shared", "spendHistory", "spendScan", "terminals", "theme"]);
+  // What it draws with reaches nothing: values and callbacks are handed in.
+  for (const f of ["costlook.js", "history.js", "window.js", "draw.js", "parts.js"]) expect(`${f}: ${(await read(`astrolabe-cost/${f}`)).match(/from "herdr[^"]*"|\bimport\s*\(|(?<!\.)\b(run|setShared|exec)\s*\(/)?.[0] ?? "none"}`).toBe(`${f}: none`);
   const body = code.replace(/^\s*import\b[^;]*;/gm, "");
   expect(`${body.match(/(^|[=:(,])\s*(run|setShared|notify)\b(?!\s*\()/m)?.[0] ?? "none"}`).toBe("none");
   const COMMANDS = ["pane.focus", "pane.split", "pane.rename", "astrolabe-cost.open"];
-  for (const [, , c] of code.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${c}`).toBe(COMMANDS.includes(c) ? c : "<not allowed>");
+  const READ_KEYS = ["space.colors"]; // shared, read only: a project's hue
+  for (const [, , c] of code.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${c}`).toBe([...COMMANDS, ...READ_KEYS].includes(c) ? c : "<not allowed>");
   for (const [, arg] of code.matchAll(/\brun\s*\(\s*([^,)]+)/g)) expect(arg.trim()).toMatch(/^"(pane\.focus|pane\.split|pane\.rename)"$/);
-  for (const [, key] of code.matchAll(/\bsetShared\s*\(\s*([^,)]+)[,)]/g)) expect(["LEDGER_KEY", "LINE_KEY"]).toContain(key.trim());
+  for (const [, key] of code.matchAll(/\bsetShared\s*\(\s*([^,)]+)[,)]/g)) expect(["LEDGER_KEY", "LINE_KEY", "HISTORY_KEY"]).toContain(key.trim());
   for (const word of ["astrolabe.state", "herdr-native", "approval", "openOverlay", "exec", "writeTextFile"]) expect(`${word}: ${code.includes(word)}`).toBe(`${word}: false`);
   // A toast's click only opens the Cost pane.
   for (const [, action] of code.matchAll(/\baction\s*:\s*([^,\n}]*\}?)/g)) expect(action).toBe('{ name: "astrolabe-cost.open" }');
   expect(code.match(/\baction\s*:/g)?.length).toBe(1);
   expect(cost.LEDGER_KEY).toBe("astrolabe.cost.ledger");
   expect(cost.LINE_KEY).toBe("astrolabe.cost.dailyLine");
+  expect(history.HISTORY_KEY).toBe("astrolabe.cost.history");
+  expect((await read("astrolabe-cost/history.js")).match(/^import .*$/gm)).toEqual(['import { DASH, money } from "./cost.js";']);
+});
+
+// FORK(spend): the history under the live figures (#443).
+const sum = (over: Record<string, unknown> = {}) => ({ turns: 3, input: 1200, output: 950, cacheRead: 4_500_000, cacheWrite: 120_000, cost: 1.25, estimated: false, unpriced: 0, ...over });
+
+test("a history row keeps cache reads apart from new input and marks estimates", () => {
+  expect(history.historyRow(sum())).toEqual({ turns: "3", input: "1.2K", output: "950", cacheRead: "4.5M", cacheWrite: "120K", cost: "$1.25" });
+  expect(history.spent(sum({ estimated: true }))).toBe("~$1.25");
+  expect(history.spent(sum({ estimated: true, unpriced: 2 }))).toBe("~$1.25+");
+  expect(history.spent(sum({ cost: null, unpriced: 3 }))).toBe("–"); // unknown, never zero
+  expect(history.spent(sum({ cost: 0 }))).toBe("$0.00");
+  expect(history.spent(sum({ cost: 0.001, estimated: true }))).toBe("~<$0.01");
+  expect([999, 1000, 99_950, 999_499, 999_500, 2_000_000_000, null].map((n) => history.count(n as number))).toEqual(["999", "1K", "100K", "999K", "1M", "2B", "–"]);
+});
+
+test("the history's note says what is estimated, left out and covered", () => {
+  const note = (total: object, more = 0) => history.historyNote({ total, more, prices: "2026-12-24" });
+  expect(note(sum())).toMatch(/^Tokens: New in .* Claude Code and Pi on this computer; a Pi or subagent turn has a branch only if .*\.$/);
+  expect(note(sum())).not.toContain("~");
+  expect(note(sum({ estimated: true }))).toContain("table of 2026-12-24");
+  expect(note(sum({ unpriced: 1 }))).toContain("leaves out 1 turn (subagents' included)");
+  expect(note(sum(), 4)).toContain("4 more not listed");
+  expect(history.missingNote({ skipped: 12, unreadable: 1 })).toMatch(/^12 older transcripts are not read.* 1 transcript can't be read/);
+  for (const whole of [null, {}, { skipped: 0, unreadable: 0 }]) expect(history.missingNote(whole)).toBeNull();
+  expect(history.readingNote({ reading: 0 })).toContain("0% done. Sums are partial");
+  for (const done of [null, {}, { reading: null }]) expect(history.readingNote(done)).toBeNull();
+});
+
+test("only this computer's transcript labels are scanned", () => {
+  const path = "/c/projects/-w/a.jsonl";
+  expect(history.transcripts([term("t1", { transcript_path: ` ${path} ` }), term("t2", { transcript_path: path }), term("vps/t3", { transcript_path: "/other/projects/x/b.jsonl" }), term("t4"), null as any])).toEqual([path]);
+  expect(history.transcripts(undefined)).toEqual([]);
+});
+
+// The Cost class with its views stubbed: what a background copy and a pane do with the ledger.
+async function costClass(env: Record<string, unknown>) {
+  const source = (await read("astrolabe-cost/main.js")).replace(/^import [^;]*;\n/gm, "").replace("export default class", "class").replace(/^export /gm, "");
+  const all = { View: class {}, ...cost, ...history, ...env };
+  return new Function(...Object.keys(all), `${source}; return Cost;`)(...Object.values(all));
+}
+
+test("the background copy scans on, tells the pane only of new turns, and survives a failed scan", async () => {
+  const answers: any[] = [{ added: 0, behind: true }, { added: 9, behind: true }, new Error("disk full"), { added: 0, behind: false }, { added: 0, behind: false }, { added: 2, behind: false }];
+  const waits: number[] = [], told: string[] = [];
+  const Cost = await costClass({
+    terminals: () => [], console: { log() {} },
+    setShared: (key: string) => told.push(key),
+    spendScan: async () => { const a = answers.shift(); if (a instanceof Error) throw a; return a; },
+  });
+  const stop = new Error("stop");
+  const cx = { sleep: async (ms: number) => { waits.push(ms); if (!answers.length) throw stop; } };
+  await expect(new Cost().scan(cx)).rejects.toBe(stop);
+  expect(waits).toEqual([history.SCAN_START_MS, history.SCAN_SOON_MS, history.SCAN_SOON_MS, history.SCAN_MS, history.SCAN_MS, history.SCAN_MS, history.SCAN_MS]);
+  // The backlog's start (its next step came within PROGRESS_MS), its end, and the two new turns.
+  expect(told).toEqual(Array(3).fill("astrolabe.cost.history"));
+});
+
+test("the pane asks once per range, grouping and new turn, and a late answer never replaces a newer one", async () => {
+  const asked: any[] = [];
+  let rev = 1;
+  const Cost = await costClass({ shared: () => rev, spendHistory: (q: any) => new Promise((done, fail) => asked.push({ q, done, fail })) });
+  const pane = Object.assign(new Cost(), { range: "7d", by: "project", asks: 0, asked: null, history: null, shown: null });
+  const running: Promise<void>[] = [];
+  const cx: any = { notify() {}, spawn: (f: any) => running.push(f(cx)) };
+  pane.load(cx);
+  pane.load(cx);
+  expect(asked.map((a) => a.q)).toEqual([{ range: "7d", by: "project" }]);
+  pane.by = "day";
+  pane.load(cx);
+  asked[1].done("days");
+  asked[0].done("projects");
+  await Promise.all(running);
+  expect(pane.history).toBe("days");
+  expect(pane.shown).toEqual({ range: "7d", by: "day" }); // the table's heading follows its sums
+  rev = 2;
+  pane.load(cx);
+  expect(asked.length).toBe(3);
+  // A failed ask keeps sums for the same choice, and drops them for another.
+  asked[2].fail(new Error("no"));
+  await Promise.all(running);
+  expect([pane.history, pane.historyError]).toEqual(["days", "no"]);
+  pane.by = "pr";
+  pane.load(cx);
+  asked[3].fail(new Error("no"));
+  await Promise.all(running);
+  expect(pane.history).toBeNull();
+});
+
+// ---- the Usage dial (costlook.js), under a theme that names the look ----
+
+const at = (h: number, m = 0) => new Date(2026, 11, 7, h, m).getTime();
+test("the window: how much has gone, and its hours where they fall", () => {
+  const limit = (reset: number, pct = 38) => ({ pct, reset });
+  expect(W.windowOf(limit(at(19)), at(16, 42))).toEqual({ start: at(14), gone: 0.54 });
+  expect(W.windowOf(limit(at(19)), at(12))).toBeNull(); // a longer window: its start is not known
+  expect(W.windowOf(limit(at(19)), at(14) - 5000)?.gone).toBe(0); // a clock a little behind
+  expect(W.windowOf(null, at(12))).toBeNull();
+  expect(W.hourMarks(at(14))).toEqual([2, 3, 4, 5, 6].map((h, i) => ({ deg: i * 72, label: String(h) })));
+  expect(W.hourMarks(at(10, 30)).map((x: any) => [Math.round(x.deg), x.label])).toEqual([[36, "11"], [108, "12"], [180, "1"], [252, "2"], [324, "3"]]);
+});
+
+test("the window in words: where the pace leads, and nothing about it too early", () => {
+  const say = (pct: number, now: number, reset = at(19)) => W.windowWords({ pct, reset }, now);
+  expect(say(38, at(16, 42))).toBe("At this pace you end at about 70% when it resets at 7:00 pm.");
+  expect(say(80, at(16, 30))).toBe("At this pace you run out at 5:07 pm. It resets at 7:00 pm.");
+  for (const quiet of [say(9, at(14, 10)), say(0, at(17))]) expect(quiet).toBe("It resets at 7:00 pm.");
+  expect(say(100, at(17))).toBe("Used up. It resets at 7:00 pm.");
+  expect(say(12, at(9), at(19) + 2 * 86400000)).toBe("Resets Wednesday at 7:00 pm.");
+  expect(W.windowWords(null, at(9))).toBe("No agent has reported its limit yet.");
+});
+
+function kit() {
+  const el = (): any => {
+    const calls: any[][] = [];
+    const self: any = new Proxy({}, { get: (_t, k: string) => k === "calls" ? calls : (...a: any[]) => { if (k === "when") { if (a[0]) a[1](self); return self; } calls.push([k, ...a]); return self; } });
+    return self;
+  };
+  const path = (): any => new Proxy({}, { get: (_t, _k, r) => () => r });
+  return { el, path };
+}
+async function drawLook(over: Record<string, unknown> = {}) {
+  const { el, path } = kit();
+  const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
+  const src = strip(await read("astrolabe-cost/tokens.js")) + strip(await read("astrolabe-cost/parts.js")) + strip(await read("astrolabe-cost/costlook.js"));
+  const env = { ...cost, ...W, ...Draw, div: el, h_flex: el, v_flex: el, image: el, svg: el, PathBuilder: { fill: path, stroke: path }, Background: { linear_gradient: () => "gradient" } };
+  (globalThis as any).window = { ...(globalThis as any).window, paint_path: () => el() };
+  const { costLook } = new Function(...Object.keys(env), `${src}\nreturn { costLook };`)(...Object.values(env));
+  const t = JSON.parse(await readFile(new URL("../../defaults/themes/astrolabe-dark.json", import.meta.url), "utf8")).colors;
+  const went: string[] = [];
+  const row = (address: string, context: number | null, helpers = 0) => ({ address, pane: `p-${address}`, space: "s1", name: `agent ${address}`, harness: "Codex", context, spend: 1.5, helpers });
+  const view = costLook(t, {
+    width: 1180, now: at(16, 42), limit: { pct: 38, reset: at(19), terminal: { program: { name: "Claude Code" } } }, rows: [row("t1", 81, 1), row("t2", null)],
+    spend: 18.4, yesterday: 31.2, line: 40, input: "field", colors: { s1: "ansi6" }, go: (p: string) => went.push(p), ...over,
+  });
+  const all = (n: any): any[] => [n, ...n.calls.flatMap((c: any[]) => (c[0] === "child" ? [c[1]] : c[0] === "children" ? c[1] : []).flatMap((x: any) => (x?.calls ? all(x) : [])))];
+  const words = all(view).flatMap((n) => n.calls.filter((c: any[]) => c[0] === "child" && typeof c[1] === "string").map((c: any[]) => c[1]));
+  const byId = (id: string) => all(view).find((n) => n.calls.some((c: any[]) => c[0] === "id" && c[1] === id));
+  return { words, byId, went, t };
+}
+test("the Usage pane: the window, today's spend and a row per agent; a name goes to its pane", async () => {
+  const { words, byId, went, t } = await drawLook();
+  for (const w of ["38%", "used of this window", "Usage, 38% · Claude Code", "Time, 54%", "$18.40 today", "Yesterday $31.20", "Runs on", "agent t1", "Codex", "81%", "$1.50", "1", "–"]) expect(words).toContain(w);
+  byId("cost-name-t1").calls.find((c: any[]) => c[0] === "on_click")[1]();
+  expect(went).toEqual(["p-t1"]);
+  const fill = byId("cost-ctx-t1").calls.find((c: any[]) => c[0] === "child")[1].calls.find((c: any[]) => c[0] === "bg")[1];
+  expect(fill).toBe(t.blocked); // past 80 %
+});
+test("the Usage pane: the dial fits a pane of 260 px, with shallower sides", async () => {
+  const width = (v: any) => v.byId("cost-dial").calls.find((c: any[]) => c[0] === "w")[1];
+  expect(width(await drawLook({ width: 260 }))).toBe(228);
+  expect(width(await drawLook({ width: 480 }))).toBe(360);
+  expect(width(await drawLook({ width: 1180 }))).toBe(400);
+});
+test("the Usage pane: a narrow one moves the program and helpers under the name; what nobody reports is a dash", async () => {
+  const narrow = (await drawLook({ width: 480, history: "the history" })).words;
+  expect(narrow).toContain("the history"); // FORK(spend): under this look too
+  expect(narrow).toContain("Codex · 1 helper");
+  expect(narrow).not.toContain("Runs on");
+  const none = await drawLook({ limit: null, spend: null, yesterday: null, line: null, rows: [] });
+  for (const w of ["–", "no limit reported", "No spend reported", "No agents running."]) expect(none.words).toContain(w);
+  expect(none.byId("cost-spend-bar")).toBeUndefined();
+  expect(none.words.some((w) => /^(0%|\$0\.00)/.test(w))).toBe(false);
 });

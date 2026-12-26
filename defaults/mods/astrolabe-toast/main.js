@@ -4,16 +4,17 @@
 // 180 ms (MOTION.base) and an info or success toast is gone after 3.6 s. Errors and warnings,
 // and a toast whose poster set its own timeout, keep the app's timing.
 // An agent's toast (`kind` "needs" or "finished", Linear CAM-2800) is the quiet
-// card: one line, 36 px tall, 300 wide, slightly see-through, with a soft
-// shadow. The agent's name is bold, then what happened, then the program's
-// notice or the project, dimmed. Only "needs you" has a button (`verb`); a
-// finished card is dimmer and has none (the whole card goes there). The window
+// card: one line, 36 px tall, 300 wide, solid, with a soft shadow. The
+// agent's name is bold, then what happened, then the program's notice or the
+// project, dimmed. Only "needs you" has a button (`verb`); a
+// finished card is dimmer and has none (the whole card goes there). Any other toast with an
+// `action` may name it in `verb` ("Undo", "Try again"): it gets that button and a ✕. The window
 // opens it frameless (src/window/fork_agent_toasts.rs), so the card is all drawn here.
 
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, theme } from "herdr";
-import { TEXT, RADIUS, MOTION, RISE_PX, calm, lift, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, MOTION, RISE_PX, calm, lift, liftText, sink, dim, dimMore } from "./tokens.js";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 // An agent's toast colors by what happened: needing you is the accent (as the
@@ -28,6 +29,8 @@ const FADE_IN_MS = MOTION.base;
 const GONE_MS = 3600;
 // The quiet card (an agent's toast): its size. It rises in like every arriving view (tokens.js).
 const QUIET = Object.freeze({ w: 300, h: 36 });
+// How much faster the dim note gives way than the name when the line is too long.
+const NOTE_SHRINK = 100;
 
 // An agent's card in one line: who (bold), what happened, and a dim note (the
 // program's notice, else the project). The window titles it "<who> needs you"
@@ -39,11 +42,6 @@ function quietLine(p) {
   const project = typeof p.place === "string" ? p.place.split(" / ")[0] : "";
   const note = typeof p.harness === "string" && p.harness ? p.harness : project;
   return who ? { who, what, note } : { who: title, what: "", note };
-}
-
-// A theme color with an alpha byte ("#313540" -> "#313540e6"); other forms stay as they are.
-function seeThrough(color, alpha) {
-  return /^#[0-9a-fA-F]{6}$/.test(color ?? "") ? color + alpha : color;
 }
 
 // Whether this toast goes at GONE_MS: only a quiet one whose poster left the timing to us.
@@ -101,29 +99,46 @@ export default class Toast extends View {
               .text_size(TEXT.meta).text_color(t.foreground).cursor_pointer().hover(lift(t)).active(sink)
               .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(command); this.copied = true; cx.notify(); })
               .child(this.copied ? "Copied" : "Copy")))),
-      );
+      )
+      .when(Boolean(p.verb && p.action?.name), (el) => el
+        .child(div().id("toast-act").flex_none().px(8).py(4).rounded(RADIUS.control).bg(t.raised)
+          .text_size(TEXT.meta).font_medium().text_color(t.foreground).cursor_pointer().hover(lift(t)).active(sink)
+          .on_click((_e, cx) => { cx.stop_propagation(); go(); })
+          .child(p.verb))
+        .child(div().id("toast-close").flex_none().size(24).flex().items_center().justify_center().rounded(RADIUS.control)
+          .text_size(TEXT.meta).text_color(t.muted).cursor_pointer().tooltip("Dismiss").hover(liftText(t)).active(sink)
+          .on_click((_e, cx) => { cx.stop_propagation(); closeOverlay(p.overlay); })
+          .child("✕")));
   }
 
   // An agent's toast: the quiet one-line card, centered in its frameless slot.
+  // The card is solid and the hover and press tints sit on a face inside it:
+  // the slot has no background, so a see-through card (or a hover that swaps
+  // its fill for the theme's see-through `hover`) shows the terminal's text
+  // through it. A finished card dims its face, not its fill, for the same reason.
   quiet(t, p, go, needs) {
     const line = quietLine(p);
     return div().id("toast").size_full().flex().items_center().justify_center()
-      .child(h_flex().id("toast-card")
-        .relative().top(this.shown || calm() ? 0 : RISE_PX).opacity(this.shown ? (needs ? 1 : 0.85) : 0)
+      .child(div().id("toast-card")
+        .relative().top(this.shown || calm() ? 0 : RISE_PX).opacity(this.shown ? 1 : 0)
         .transition("top", MOTION.base).transition("opacity", MOTION.base)
-        .w(QUIET.w).h(QUIET.h).flex_none().pl(12).pr(needs ? 8 : 12).gap(12).items_center()
-        .rounded(RADIUS.card).bg(seeThrough(t.popover, "e6")).border(1).border_color(t.border).shadow_sm()
-        .cursor_pointer().hover(lift(t)).active(sink)
-        .on_click(go)
-        .child(div().size(8).rounded(RADIUS.pill).flex_none().bg(t[dotColor(p)]))
-        .child(h_flex().flex_1().min_w(0).gap(4).items_center().text_size(TEXT.body)
-          .child(div().flex_none().max_w(150).truncate().font_semibold().text_color(t.foreground).child(line.who))
-          .when(Boolean(line.what), (el) => el.child(div().flex_none().text_color(t.foreground).child(line.what)))
-          .when(Boolean(line.note), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(line.note))))
-        .when(needs && Boolean(p.verb), (el) => el.child(div().id("toast-verb").flex_none().px(8).py(4).rounded(RADIUS.control).text_size(TEXT.meta)
-          .bg(t.accent).text_color(t.accent_foreground ?? t.background).font_weight(600)
-          .cursor_pointer().hover(dim).active(dimMore)
-          .on_click((_e, cx) => { cx.stop_propagation(); go(); })
-          .child(p.verb))));
+        .w(QUIET.w).h(QUIET.h).flex_none()
+        .rounded(RADIUS.card).bg(t.popover).border(1).border_color(t.border).shadow_sm()
+        .child(h_flex().id("toast-face").size_full().pl(12).pr(needs ? 8 : 12).gap(12).items_center()
+          .rounded(RADIUS.card).opacity(needs ? 1 : 0.85)
+          .cursor_pointer().hover(lift(t)).active(sink)
+          .on_click(go)
+          .child(div().size(8).rounded(RADIUS.pill).flex_none().bg(t[dotColor(p)]))
+          // The words never run under the button: "needs you" keeps its width, the note gives
+          // way mostly first (NOTE_SHRINK), then the name, each cut with an ellipsis.
+          .child(h_flex().flex_1().min_w(0).overflow_hidden().gap(4).items_center().text_size(TEXT.body)
+            .child(div().min_w(0).flex_shrink(1).max_w(150).truncate().font_semibold().text_color(t.foreground).child(line.who))
+            .when(Boolean(line.what), (el) => el.child(div().flex_none().text_color(t.foreground).child(line.what)))
+            .when(Boolean(line.note), (el) => el.child(div().min_w(0).flex_shrink(NOTE_SHRINK).truncate().text_size(TEXT.meta).text_color(t.dim).child(line.note))))
+          .when(needs && Boolean(p.verb), (el) => el.child(div().id("toast-verb").flex_none().px(8).py(4).rounded(RADIUS.control).text_size(TEXT.meta)
+            .bg(t.accent).text_color(t.accent_foreground ?? t.background).font_weight(600)
+            .cursor_pointer().hover(dim).active(dimMore)
+            .on_click((_e, cx) => { cx.stop_propagation(); go(); })
+            .child(p.verb)))));
   }
 }

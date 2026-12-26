@@ -12,10 +12,8 @@
 //!   [`Capabilities::resolve`], never through `std::fs` directly. `fs` and
 //!   the capability-gated `os.*` entry points that arrive later therefore share
 //!   one policy, and there is no second place for a traversal bug to hide.
-//! - **A denial names its manifest key.** The error a script sees is the
-//!   instruction for fixing it: which `capabilities.*` key to declare. Wording
-//!   follows [`CapabilityError`], and the cases that resolver does not cover
-//!   (clipboard read versus write) are spelled out the same way here.
+//! - **A denial explains the fix.** Plugins get the manifest key to declare.
+//!   Hosts that set fixed filesystem roots can supply their own guidance.
 //!
 //! # Where the work happens
 //!
@@ -37,7 +35,7 @@ use std::{
     rc::Rc,
 };
 
-use gpui::{App, ClipboardItem};
+use gpui::{App, ClipboardEntry, ClipboardItem, ImageFormat};
 use rquickjs::{
     Ctx, Error as JsError, Exception, FromJs, IntoJs, Object, Promise, Result as JsResult,
     TypedArray, Value,
@@ -90,6 +88,8 @@ pub fn install(_ctx: &Ctx<'_>, module: &Object<'_>) -> JsResult<()> {
     // prelude composes onto it; nothing names them from script.
     let globals = ctx.globals();
     globals.set("__clipboard_read_text", Func::from(read_from_clipboard))?;
+    globals.set("__clipboard_read_files", Func::from(read_clipboard_files))?;
+    globals.set("__clipboard_read_image", Func::from(read_clipboard_image))?;
     globals.set("__clipboard_write_text", Func::from(write_to_clipboard))?;
     globals.set("__open_url", Func::from(open_url))?;
 
@@ -528,17 +528,21 @@ fn grant(ctx: &Ctx<'_>, path: &str, access: Access) -> JsResult<Grant> {
         .map_err(|error| Exception::throw_type(ctx, &denial(&error)))
 }
 
-/// Turns a [`CapabilityError`] into a message that always ends in the manifest
-/// key to add. `OutsideRoots` on its own says only that the path is out of
-/// bounds, which leaves an author guessing at the fix.
 fn denial(error: &CapabilityError) -> String {
-    match error {
-        CapabilityError::OutsideRoots { access, .. } => format!(
-            "{error}; add its directory to capabilities.fs.{} in the manifest",
-            access_key(*access)
-        ),
-        other => other.to_string(),
+    let CapabilityError::OutsideRoots { access, .. } = error else {
+        return error.to_string();
+    };
+    if let Some((read, write)) = scope::policy().fs_denial_hints {
+        let hint = match access {
+            Access::Read => read,
+            Access::Write => write,
+        };
+        return format!("{error}. {hint}");
     }
+    format!(
+        "{error}; add its directory to capabilities.fs.{} in the manifest",
+        access_key(*access)
+    )
 }
 
 fn access_key(access: Access) -> &'static str {
@@ -920,6 +924,77 @@ fn read_from_clipboard(ctx: Ctx<'_>) -> JsResult<Option<String>> {
     with_app(&ctx, "cx.read_from_clipboard()", |app| {
         app.read_from_clipboard().and_then(|item| item.text())
     })
+}
+
+/// FORK(clipboard-files-images): read external file paths from the clipboard using the
+/// exact same validation/conversion helper as `dispatch_file_drop`.
+fn read_clipboard_files(ctx: Ctx<'_>) -> JsResult<Vec<String>> {
+    if !capabilities().is_clipboard_readable() {
+        return Err(Exception::throw_type(&ctx, CLIPBOARD_READ_DENIED));
+    }
+    with_app(&ctx, "cx.read_clipboard_files()", |app| {
+        let Some(item) = app.read_from_clipboard() else {
+            return Vec::new();
+        };
+        let mut raw = Vec::new();
+        for entry in item.entries() {
+            if let ClipboardEntry::ExternalPaths(ext) = entry {
+                raw.extend_from_slice(ext.paths());
+            }
+        }
+        super::external_paths_to_strings(&raw)
+    })
+}
+
+fn image_format_name(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Png => "png",
+        ImageFormat::Jpeg => "jpeg",
+        ImageFormat::Gif => "gif",
+        ImageFormat::Webp => "webp",
+        ImageFormat::Svg => "svg",
+        ImageFormat::Tiff => "tiff",
+        ImageFormat::Bmp => "bmp",
+        ImageFormat::Ico => "ico",
+        ImageFormat::Pnm => "pnm",
+    }
+}
+
+/// FORK(clipboard-files-images): cap clipboard image bytes handed to JS so a
+/// huge clipboard bitmap cannot exhaust VM memory.
+const MAX_CLIPBOARD_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+
+/// FORK(clipboard-files-images): read the first image entry on the clipboard as
+/// `{ format: string, bytes: Uint8Array }`. Consumes `item.entries` directly
+/// without cloning `img.bytes`, and returns `None` (`undefined`) with a warning
+/// when the image exceeds [`MAX_CLIPBOARD_IMAGE_BYTES`].
+fn read_clipboard_image<'js>(ctx: Ctx<'js>) -> JsResult<Option<Object<'js>>> {
+    if !capabilities().is_clipboard_readable() {
+        return Err(Exception::throw_type(&ctx, CLIPBOARD_READ_DENIED));
+    }
+    let image = with_app(&ctx, "cx.read_clipboard_image()", |app| {
+        let item = app.read_from_clipboard()?;
+        let img = item.entries.into_iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(img) => Some(img),
+            _ => None,
+        })?;
+        if img.bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+            tracing::warn!(
+                bytes = img.bytes.len(),
+                limit = MAX_CLIPBOARD_IMAGE_BYTES,
+                "skipping clipboard image exceeding size limit"
+            );
+            return None;
+        }
+        Some((image_format_name(img.format), img.bytes))
+    })?;
+    let Some((format, bytes)) = image else {
+        return Ok(None);
+    };
+    let object = Object::new(ctx.clone())?;
+    object.set("format", format)?;
+    object.set("bytes", TypedArray::<u8>::new(ctx, bytes)?)?;
+    Ok(Some(object))
 }
 
 fn write_to_clipboard(ctx: Ctx<'_>, text: String) -> JsResult<()> {

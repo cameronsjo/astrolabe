@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+
+    <linearGradient id="ar-brand" gradientUnits="userSpaceOnUse" x1="27" y1="0" x2="997" y2="0"><stop offset="0" stop-color="#dbbb6f"/><stop offset="0.25" stop-color="#c4808a"/><stop offset="0.5" stop-color="#5a3a9a"/><stop offset="0.75" stop-color="#b8cad4"/><stop offset="1" stop-color="#4a8a5e"/></linearGradient>
+    <mask id="ar-glyph" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024"><g fill="#fff"><g transform="translate(512 573.0) scale(1.2128) translate(-512 -548)">
+  <g>
+    <circle cx="512" cy="548" r="292" fill="none" stroke="#fff" stroke-width="58"/>
+    <path d="M454 241.0 Q462 187.0 512 181.0 Q562 187.0 570 241.0 Z" fill="#fff"/>
+    <circle cx="512" cy="161.0" r="26" fill="none" stroke="#fff" stroke-width="18"/>
+    <circle cx="558" cy="508" r="150" fill="none" stroke="#fff" stroke-width="22"/>
+  </g>
+</g></g></mask>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#ar-brand)" mask="url(#ar-glyph)"/>
+</svg>

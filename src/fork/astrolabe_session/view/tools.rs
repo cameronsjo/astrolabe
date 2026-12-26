@@ -25,7 +25,7 @@ impl SessionView {
         let open = self.store.is_row_open(row_key, default_open, has_active_nested);
         let key_owned = row_key.to_owned();
 
-        let state = StepState::of(node.complete, node.is_error);
+        let state = StepState::of_tool(node);
         let (icon, title) = tool_title(&node.name, &node.target_summary().unwrap_or_default());
 
         let mut card = div().w_full().flex().flex_col().child(
@@ -35,6 +35,11 @@ impl SessionView {
                     cx.notify();
                 }))
                 .when_some(node.diff.as_ref(), |d, diff| {
+                    if self.look.is_some() {
+                        // Whole, however long the name: the name gives way.
+                        let counts = format!("{} added, {} removed", diff.added, diff.removed);
+                        return d.child(div().flex_none().text_size(tokens::text::BODY).text_color(dim).child(SharedString::from(counts)));
+                    }
                     d.child(
                         div()
                             .flex_none()
@@ -125,6 +130,16 @@ impl SessionView {
 
 }
 
+/// The box code and output sit in: under the look, the chrome's ground and the terminal's font.
+fn code_box() -> gpui::Div {
+    let el = div().w_full().rounded(tokens::radius::CONTROL);
+    if crate::fork::look::on() {
+        el.px(px(12.)).py(px(8.)).bg(crate::settings::color("chrome")).font_family(SharedString::from(crate::settings::terminal_font()))
+    } else {
+        el.p(px(6.)).bg(crate::settings::color("background"))
+    }
+}
+
 /// Cap full-diff preview lines in the Files tab so large `Write` tool diffs do not
 /// build thousands of unvirtualized GPUI `div()` elements in a single frame.
 const MAX_FULL_DIFF_LINES: usize = 400;
@@ -132,7 +147,6 @@ const MAX_FULL_DIFF_LINES: usize = 400;
 pub(super) fn render_diff_preview(diff: &DiffSummary, inline_cap: bool) -> gpui::Div {
     let fg = crate::settings::color("foreground");
     let dim = crate::settings::color("dim");
-    let bg = crate::settings::color("background");
     let done = crate::settings::color("done");
     let blocked = crate::settings::color("blocked");
 
@@ -143,11 +157,7 @@ pub(super) fn render_diff_preview(diff: &DiffSummary, inline_cap: bool) -> gpui:
     } else {
         (diff.lines.as_slice(), 0)
     };
-    let mut box_el = div()
-        .w_full()
-        .p(px(6.))
-        .rounded(tokens::radius::CONTROL)
-        .bg(bg)
+    let mut box_el = code_box()
         .flex()
         .flex_col()
         .gap(px(1.))
@@ -182,7 +192,6 @@ pub(super) fn render_diff_preview(diff: &DiffSummary, inline_cap: bool) -> gpui:
 pub(super) fn render_output_box(text: &str, is_error: bool) -> gpui::Div {
     let dim = crate::settings::color("dim");
     let blocked = crate::settings::color("blocked");
-    let bg = crate::settings::color("background");
     // Cap inline preview length so 50KB bash output never creates a giant layout box.
     let preview: String = if text.len() > 4096 {
         let mut s: String = text.chars().take(2048).collect();
@@ -191,11 +200,7 @@ pub(super) fn render_output_box(text: &str, is_error: bool) -> gpui::Div {
     } else {
         text.to_owned()
     };
-    div()
-        .w_full()
-        .p(px(6.))
-        .rounded(tokens::radius::CONTROL)
-        .bg(bg)
+    code_box()
         .text_size(tokens::text::META)
         .text_color(if is_error { blocked } else { dim })
         .child(SharedString::from(preview))

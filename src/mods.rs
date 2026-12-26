@@ -59,13 +59,14 @@ pub fn note_fonts(cx: &gpui::App) {
     names.sort_by_key(|n| n.to_lowercase());
     names.dedup();
     *FONTS.lock().unwrap() = names;
+    crate::fork::mono_fonts::note(cx); // FORK(font-picker): the monospace check uses this text system
 }
 
 /// The app's home: `$HERDR_APP_HOME` (tests, experiments), else
 /// `$XDG_CONFIG_HOME/herdr-app`, else `~/.config/herdr-app`, on every OS.
 pub fn app_dir() -> PathBuf {
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    env("HERDR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config")).join("herdr-app"))
+    crate::fork::app_home::resolve_app_dir(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config"))) // FORK(brand): own config home with legacy migration
 }
 
 pub fn mods_dir() -> PathBuf {
@@ -109,6 +110,7 @@ pub fn write_workspace() -> std::io::Result<()> {
     }
     std::fs::create_dir_all(mods_dir())?;
     write_if_changed(&dir.join("AGENTS.md"), AGENTS_MD)?;
+    write_if_changed(&dir.join("COMMANDS.md"), crate::fork::commands_sheet::COMMANDS_MD)?; // FORK(cheatsheet): the short action sheet beside the guide
     // Agents read AGENTS.md now; the pointer file we used to write goes (only ours).
     if std::fs::read_to_string(dir.join("CLAUDE.md")).is_ok_and(|s| s == "@AGENTS.md\n") {
         let _ = std::fs::remove_file(dir.join("CLAUDE.md"));
@@ -505,6 +507,7 @@ pub struct Found {
 
 pub fn scan(previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
     let mut found = scan_dir(&mods_dir(), "", previous);
+    crate::fork::frame_names::refuse_user_frame_names(&mut found); // FORK(frame-names): `frame-` ids come only from the frame folder
     found.extend(scan_dir(&frame_dir(), "frame-", previous));
     found
 }
@@ -539,6 +542,7 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
             if !has_view && !has_link && link_rules.is_empty() && manifest_error.is_none() {
                 return None;
             }
+            crate::fork::mod_pane_title::update_manifest(&dir, source.as_deref().ok()); // FORK(mod-pane-title): cache optional mod.json title
             let stamp = std::fs::read_dir(&dir)
                 .into_iter()
                 .flatten()
@@ -885,6 +889,11 @@ pub fn publish_terminals(mut v: Value) -> bool {
 pub(crate) fn terminal_list() -> Value {
     SNAPSHOT.with_borrow(|s| s.terminals.clone())
 }
+/// FORK(mod-pane-title): read the published `panes` snapshot from window tests.
+#[cfg(test)]
+pub(crate) fn snapshot_panes() -> Value {
+    SNAPSHOT.with_borrow(|s| s.panes.clone())
+}
 /// Only selection changes refresh readers; output and cursor motion do not.
 pub fn publish_selection(address: &str, selection: Value) -> bool {
     publish("terminals", |s| {
@@ -1148,7 +1157,11 @@ fn exec_output(bytes: &[u8], wsl_list: bool) -> String {
 }
 
 pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, limit: Duration) -> Result<(i32, String, String), String> {
-    use std::io::Read;
+    run_with_stdin(command, args, cwd, None, limit)
+}
+
+fn run_with_stdin(command: &str, args: &[String], cwd: Option<String>, stdin: Option<String>, limit: Duration) -> Result<(i32, String, String), String> {
+    use std::io::{Read, Write};
     let wsl_host = cfg!(windows) && (command.eq_ignore_ascii_case("wsl.exe") || command.eq_ignore_ascii_case("wsl"));
     // The core may have no `hc` link beside it (a Windows zip has only herdr-core.exe).
     let program = if command == "hc" { crate::core_bin::path() } else { PathBuf::from(command) };
@@ -1167,11 +1180,16 @@ pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, 
     // return their own bytes, including legitimate UTF-8 NULs and CRLFs.
     let wsl_list = wsl_host && args.first().is_some_and(|a| a == "--list" || a == "-l");
     let mut child = cmd
-        .stdin(Stdio::null())
+        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run {command}: {e}"))?;
+    if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(text.as_bytes());
+        });
+    }
     // Bounded: a chatty command can't fill memory; the rest is drained and dropped. The reader fills a shared
     // buffer and says when it reached the end, so exec can stop waiting for a pipe that a grandchild keeps open
     // after the child exited (`sleep &`, a daemon, an ssh control master).
@@ -1210,7 +1228,7 @@ pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, 
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
-            Ok(None) if start.elapsed() > limit => {
+            Ok(None) if start.elapsed() > limit || crate::fork::exec_stop::asked() => { // FORK(exec-stop): a stopped `execStoppable` ends as one over its limit does
                 // detached_command made the child a session (and group) leader with setsid: stop the whole
                 // group, or a grandchild (ssh, a shell pipeline) keeps running after the limit.
                 #[cfg(unix)]
@@ -1232,20 +1250,23 @@ pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, 
 
 /// Runs a program on another machine through the core's exec: its exact output.
 pub fn run_remote(machine: &str, command: &str, args: &[String], cwd: Option<String>) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
-    run_remote_with_limit(machine, command, args, cwd, EXEC_LIMIT)
+    run_remote_with_limit(machine, command, args, cwd, None, EXEC_LIMIT)
 }
 
-fn run_remote_with_limit(machine: &str, command: &str, args: &[String], cwd: Option<String>, limit: Duration) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+fn run_remote_with_limit(machine: &str, command: &str, args: &[String], cwd: Option<String>, stdin: Option<String>, limit: Duration) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
     use base64::Engine;
     let mut hc_args: Vec<String> = vec!["exec".into(), "--json".into(), "--on".into(), machine.into(), "--timeout".into(), limit.as_secs_f64().to_string()];
     if let Some(c) = cwd {
         hc_args.extend(["--cwd".into(), c]);
     }
+    if stdin.is_some() {
+        hc_args.push("--stdin".into());
+    }
     hc_args.push("--".into());
     hc_args.push(command.into());
     hc_args.extend(args.iter().cloned());
     // Let the remote timeout end the program and deliver its result before the wrapper expires.
-    let (_, out, err) = run_blocking("hc", &hc_args, None, limit + Duration::from_secs(5))?;
+    let (_, out, err) = run_with_stdin("hc", &hc_args, None, stdin, limit + Duration::from_secs(5))?;
     let v: Value = serde_json::from_str(out.trim()).or_else(|_| serde_json::from_str(err.trim())).map_err(|_| format!("hc exec: {}", err.trim()))?;
     if let Some(e) = v.get("error") {
         return Err(e.get("message").and_then(Value::as_str).unwrap_or("hc exec failed").to_owned());
@@ -1405,12 +1426,12 @@ fn read_remote_with(
     Ok(Some(String::from_utf8_lossy(&out).into_owned()))
 }
 
-fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Option<String>, limit: Duration) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
+fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Option<String>, stdin: Option<String>, limit: Duration) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
     let run = move || {
         let r = match on {
-            Some(m) => run_remote_with_limit(&m, &command, &args, cwd, limit).map(|(c, o, e)| (c, String::from_utf8_lossy(&o).into_owned(), String::from_utf8_lossy(&e).into_owned())),
-            None => run_blocking(&command, &args, cwd, limit),
+            Some(m) => run_remote_with_limit(&m, &command, &args, cwd, stdin, limit).map(|(c, o, e)| (c, String::from_utf8_lossy(&o).into_owned(), String::from_utf8_lossy(&e).into_owned())),
+            None => run_with_stdin(&command, &args, cwd, stdin, limit),
         };
         let _ = tx.send_blocking(r);
     };
@@ -1450,17 +1471,36 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let clicks = std::cell::OnceCell::new();
     let click_mod = inst.name.clone();
     let (notify_as, withdraw_as) = (inst.name.clone(), inst.name.clone());
+    let (ready_mod, answer_mod) = (inst.name.clone(), inst.name.clone()); // FORK(ask-answer): ask_host.rs answers for one mod only
+    let (scan_mod, history_mod) = (inst.name.clone(), inst.name.clone()); // FORK(spend): spend.rs answers one mod only
     let module = HostModule::new("herdr")
+        .async_function("spendScan", move |a| Ok(crate::fork::spend::scan_future(scan_mod.clone(), strings(a.get(0))))) // FORK(spend): src/fork/spend.rs
+        .async_function("spendHistory", move |a| Ok(crate::fork::spend::history_future(history_mod.clone(), a.get(0).map(from_host).unwrap_or(Value::Null)))) // FORK(spend)
         .async_function("exec", |a| {
             let command = a.string(0)?.to_owned();
             if checking() { tracing::warn!("check: mod exec'd `{command}`; the child runs for real"); }
-            Ok(exec_future(command, strings(a.get(1)), opt_str(a.get(2), "cwd"), opt_str(a.get(2), "on"), exec_limit(a.get(2))?))
+            Ok(exec_future(command, strings(a.get(1)), opt_str(a.get(2), "cwd"), opt_str(a.get(2), "on"), opt_str(a.get(2), "stdin"), exec_limit(a.get(2))?))
+        })
+        .cancellable_async_function("execStoppable", HostValue::Null, |a| { // FORK(exec-stop): src/fork/exec_stop.rs
+            if opt_str(a.get(2), "on").is_some() { return Err(HostError::new("execStoppable runs on this machine only; use exec with `on`")); }
+            let (command, args, cwd, stdin, limit) = (a.string(0)?.to_owned(), strings(a.get(1)), opt_str(a.get(2), "cwd"), opt_str(a.get(2), "stdin"), exec_limit(a.get(2))?);
+            if checking() { tracing::warn!("check: mod exec'd `{command}`; the child runs for real"); }
+            Ok(crate::fork::exec_stop::future(move || run_with_stdin(&command, &args, cwd, stdin, limit)))
         })
         .async_function("mermaidSvg", |a| Ok(crate::fork::mermaid::svg_future(a.string(0)?.to_owned(), crate::fork::mermaid::Colors::from_host(a.get(1))))) // FORK(mermaid): diagrams drawn natively, src/fork/mermaid.rs
+        .async_function("reviewItems", |a| Ok(crate::fork::review_host::items_future(a.string(0)?.to_owned(), a.boolean(1)?))) // FORK(review-items): src/fork/review_host.rs
+        .async_function("reviewFile", |a| Ok(crate::fork::review_host::file_future(a.string(0)?.to_owned(), a.string(1)?.to_owned()))) // FORK(review-items)
+        .async_function("reviewAnswer", |a| Ok(crate::fork::review_host::answer_future(a.string(0)?.to_owned(), a.string(1)?.to_owned(), a.string(2)?.to_owned(), a.get(3).map(from_host).unwrap_or(Value::Null), a.get(4).map(from_host).unwrap_or(Value::Null)))) // FORK(review-items)
+        .async_function("askAnswerReady", move |_| Ok(crate::fork::ask_host::ready_future(ready_mod.clone()))) // FORK(ask-answer): src/fork/ask_host.rs
+        .async_function("askAnswer", move |a| { // FORK(ask-answer)
+            let value = match a.get(2) { Some(HostValue::Str(s)) => Some(s.to_string()), _ => None };
+            Ok(crate::fork::ask_host::answer_future(answer_mod.clone(), a.string(0)?.to_owned(), a.string(1)?.to_owned(), value))
+        })
         .async_function("readTextFile", |a| {
             let path = a.string(0)?.to_owned();
             let on = opt_str(a.get(1), "on");
-            let read = crate::mod_files::read_with(on, path, |on, path| match on {
+            // FORK(test-threads): in tests the read is done in place, so no thread wakes a GPUI test (src/fork/mod_threads.rs)
+            let read = crate::fork::mod_threads::read_with(on, path, |on, path| match on {
                 Some(m) => read_remote(m, path),
                 None => read_local(path),
             });
@@ -1473,16 +1513,18 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let expected = a.get(2).and_then(|v| match v { HostValue::Str(s) => Some(s.clone()), _ => None });
             let path = a.string(0)?.to_owned();
             if checking() { tracing::warn!("check: mod wrote `{path}`; the write lands for real"); }
-            Ok(crate::mod_files::write_text(path, a.string(1)?.to_owned(), expected))
+            // FORK(test-threads): in tests the write is done in place, so no thread wakes a GPUI test (src/fork/mod_threads.rs)
+            Ok(crate::fork::mod_threads::write_text(path, a.string(1)?.to_owned(), expected))
         })
         .async_function("hc", |a| {
             if checking() { tracing::warn!("check: mod called hc; it runs for real"); }
-            Ok(exec_future("hc".into(), strings(a.get(0)), None, None, EXEC_LIMIT))
+            Ok(exec_future("hc".into(), strings(a.get(0)), None, None, None, EXEC_LIMIT))
         })
         .function("checking", |_| Ok(HostValue::Bool(checking())))
         .function("home", |_| Ok(home().to_string_lossy().into_owned().into()))
         .function("appHome", |_| Ok(app_dir().to_string_lossy().into_owned().into()))
         .function("fonts", |_| Ok(to_host(&json!(*FONTS.lock().unwrap()))))
+        .async_function("monoFonts", |_| Ok(crate::fork::mono_fonts::future(FONTS.lock().unwrap().clone()))) // FORK(font-picker): src/fork/mono_fonts.rs
         .function("updates", |_| Ok(to_host(&crate::update::status())))
         .function("presentUpdateNotes", |a| {
             crate::update_notes::presented(&strings(a.get(0)));
@@ -1528,7 +1570,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             // The table is loaded on the window thread; workers have only defaults.
             let list = crate::programs::startable();
             let (tx, rx) = async_channel::bounded(1);
-            std::thread::spawn(move || {
+            // FORK(test-threads): in tests the check runs in place, so no thread wakes a GPUI test (src/fork/mod_threads.rs)
+            crate::fork::mod_threads::spawn(move || {
                 let _ = tx.send_blocking(known_agents(on, list));
             });
             Ok(async move {
@@ -1629,6 +1672,16 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             request(Request::SetBadge(text));
             Ok(HostValue::Null)
         })
+        .function("setPaneTitle", move |a| { // FORK(mod-pane-title): scoped strictly to this copy id
+            let title = match a.get(0) {
+                Some(v) if !v.is_null() => Some(a.string(0)?),
+                _ => None,
+            };
+            if crate::fork::mod_pane_title::set_runtime_title(copy, title) {
+                request(Request::Changed);
+            }
+            Ok(HostValue::Null)
+        })
         .function("systemNotify", move |a| {
             let n = from_host(a.value(0)?);
             let field = |k: &str| n.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -1696,6 +1749,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             move |_| Ok(float.as_ref().map_or(HostValue::Null, |id| read(&reads, "floats", |s| s.floats.get(id).unwrap_or(&Value::Null))))
         })
         .function("props", move |_| Ok(to_host(&props)))
+        .function("copyId", move |_| Ok(HostValue::Number(copy as f64))) // FORK(copy-id): copies of a mod share its module-level state
         .function("shared", {
             let reads = reads.clone();
             move |a| {
@@ -1801,6 +1855,21 @@ fn capabilities_at(home: PathBuf, app: PathBuf, read_mods: bool) -> Capabilities
         .clipboard_write(true)
 }
 
+// The checker replaces the file grants with its own, but keeps the host policy.
+fn with_mod_fs_hints(policy: herdr_shell::policy::Policy) -> herdr_shell::policy::Policy {
+    if checking() {
+        policy.with_fs_denial_hints(
+            "During a check, fs reads only the mod folder and its private store. For other paths, use readTextFile or exec from 'herdr'.",
+            "During a check, fs writes only to the mod's private store. For other paths, use writeTextFile or exec from 'herdr'.",
+        )
+    } else {
+        policy.with_fs_denial_hints(
+            "fs reads under home() and, in WSL mode, the Windows user folder. For other paths, use readTextFile or exec from 'herdr'.",
+            "fs writes under appHome(). For other paths, use writeTextFile or exec from 'herdr'.",
+        )
+    }
+}
+
 /// Checks exercise shared state in memory, without reading or writing the person's
 /// file. A check still loads the mod for real, so mods are told (`herdr.checking()`)
 /// and its exec and write side effects warn.
@@ -1813,7 +1882,7 @@ pub fn install_check_policy() {
 /// What mods may touch, and the `herdr` module they import.
 pub fn install_policy() -> async_channel::Receiver<Request> {
     herdr_shell::policy::update_default(|p| {
-        p.with_capabilities(capabilities())
+        with_mod_fs_hints(p).with_capabilities(capabilities())
             .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))
             .expect("herdr module is valid")
     });
@@ -1840,7 +1909,7 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
     });
     let path = mod_store_path(&app_dir(), inst);
     let _ = std::fs::create_dir_all(path.parent().unwrap());
-    let policy = herdr_shell::policy::Policy::new()
+    let policy = with_mod_fs_hints(herdr_shell::policy::Policy::new())
         .with_application(inst.key())
         // The shipped palette reads manifests even when the app home is outside the login home.
         .with_capabilities(capabilities_at(home(), app_dir(), crate::browser::loads_shipped_palette(&inst.name))) // FORK(browser): granted only to the shipped bytes; the cache key changes with it
@@ -2269,13 +2338,15 @@ mod tests {
     #[cfg(unix)]
     #[gpui::test]
     async fn exec_returns_real_output_and_errors_under_the_test_scheduler(_cx: &mut gpui::TestAppContext) {
-        let result = exec_future("sh".into(), vec!["-c".into(), "printf out; printf err >&2; exit 7".into()], None, None, EXEC_LIMIT).await.unwrap();
+        let result = exec_future("sh".into(), vec!["-c".into(), "printf out; printf err >&2; exit 7".into()], None, None, None, EXEC_LIMIT).await.unwrap();
         assert!(matches!(result.get("code"), Some(HostValue::Number(7.0))));
         assert!(matches!(result.get("stdout"), Some(HostValue::Str(s)) if s == "out"));
         assert!(matches!(result.get("stderr"), Some(HostValue::Str(s)) if s == "err"));
-        assert!(exec_future("herdr_test_missing_command_638".into(), vec![], None, None, EXEC_LIMIT).await.is_err());
-        let error = exec_future("sh".into(), vec!["-c".into(), "sleep 0.15; printf late".into()], None, None, Duration::from_millis(30)).await.unwrap_err();
+        assert!(exec_future("herdr_test_missing_command_638".into(), vec![], None, None, None, EXEC_LIMIT).await.is_err());
+        let error = exec_future("sh".into(), vec!["-c".into(), "sleep 0.15; printf late".into()], None, None, None, Duration::from_millis(30)).await.unwrap_err();
         assert!(error.to_string().contains("0.03 s"), "{error}");
+        let piped = exec_future("sh".into(), vec!["-c".into(), "tr a-z A-Z".into()], None, None, Some("secret\n".into()), EXEC_LIMIT).await.unwrap();
+        assert!(matches!(piped.get("stdout"), Some(HostValue::Str(s)) if s == "SECRET\n"));
     }
 
     #[test]

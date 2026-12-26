@@ -10,15 +10,19 @@
 # check below and is newer than what app-latest holds. Looking at the last
 # few, not one given commit, means any run converges: a run that GitHub
 # dropped from the concurrency queue, or a manual one, still catches up.
-# A build qualifies when (daily-update's gate, moved into CI so every Mac gets
-# it without gh or a token):
+# A build qualifies when (the gate runs here in CI, so every Mac gets it without
+# gh or a token):
 #   - it is the merge commit of a PR merged into master;
 #   - ci.yml, fork-browser.yml and fork-mac-build.yml each succeeded on that
 #     push to master, and no run of them failed;
+#   - FORK(astrolabe): fork-astrolabe.yml (the relay's tests; the relay ships
+#     inside the app) succeeded or skipped on that push. Its path filter gives a
+#     commit that leaves the relay alone no run; that commit ships the relay of
+#     the newest earlier push that has one, so that run must have succeeded;
 #   - its `browser-<sha>` release is published and holds app-latest.json
 #     (fork-mac-build writes it only for a Developer ID signed build);
 #   - that manifest names this release's tarball with a sha256, and its
-#     version is x.y.z-fork.NNNNNN where NNNNNN is the run number of the
+#     version is x.y.z-fork-NNNNNN where NNNNNN is the run number of the
 #     fork-mac-build run that succeeded for that commit;
 #   - the tarball matches that sha256 and its attestation says
 #     fork-mac-build.yml on master built it from that commit.
@@ -31,9 +35,15 @@
 set -uo pipefail
 
 : "${REPO:?app-latest: REPO (owner/name) is not set}"
+# The repo's name before 2026-12-25. A build from then names it in its manifest and
+# its attestation, for good. Nothing else may be built under it.
+repo_was=${REPO_WAS:-cameronsjo/herdr-app}
 scan=${HERDR_APP_LATEST_SCAN:-10}
 [[ $scan =~ ^[1-9][0-9]?$ ]] || { echo "app-latest: HERDR_APP_LATEST_SCAN must be 1 to 99" >&2; exit 1; }
-required=(.github/workflows/ci.yml .github/workflows/fork-browser.yml .github/workflows/fork-mac-build.yml)
+required=(.github/workflows/ci.yml .github/workflows/fork-browser.yml .github/workflows/fork-mac-build.yml .github/workflows/fork-astrolabe.yml)
+# Path-filtered on push: a run whose jobs all skipped counts as a pass, and a commit
+# with no run takes the result of the newest earlier one (relay_before).
+may_skip=.github/workflows/fork-astrolabe.yml
 latest_tag=app-latest
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -55,12 +65,34 @@ elif ! grep -q 'HTTP 404' "$work/err"; then
 fi
 echo "app-latest: holds ${have:-nothing yet}"
 
+# The relay in <sha>, a commit with no $may_skip run, was last tested by the newest
+# run on master whose commit <sha> contains. Returns 0 when that run succeeded;
+# prints why and returns 1 when it did not, or no run is found, and 2 when the API failed.
+relay_runs=''
+relay_before() {
+  local sha=$1 head status conclusion rel
+  if [[ -z $relay_runs ]]; then
+    relay_runs=$(gh api "repos/$REPO/actions/workflows/${may_skip##*/}/runs?event=push&branch=master&per_page=100" --jq '.workflow_runs[] | "\(.head_sha) \(.status) \(.conclusion)"') ||
+      { relay_runs=''; echo "  the GitHub API did not answer (relay runs)"; return 2; }
+  fi
+  while read -r head status conclusion; do
+    [[ $head =~ ^[0-9a-f]{40}$ && $conclusion != skipped ]] || continue
+    rel=$(gh api "repos/$REPO/compare/$head...$sha" --jq .status) ||
+      { echo "  the GitHub API did not answer (compare)"; return 2; }
+    [[ $rel == ahead || $rel == identical ]] || continue
+    [[ $status == completed ]] || { echo "  $may_skip has not finished on master yet at ${head:0:8}, whose relay this ships"; return 1; }
+    [[ $conclusion == success ]] || { echo "  $may_skip did not pass at ${head:0:8}, whose relay this ships ($conclusion)"; return 1; }
+    return 0
+  done <<<"$relay_runs"
+  echo "  no run of $may_skip on master covers the relay this ships"; return 1
+}
+
 # Prints why <sha> does not qualify and returns 1, or returns 0 with its
 # manifest at $work/<sha>/app-latest.json and its version in $version.
 # Returns 2 for a manifest or tarball that failed a check (an error).
 version='' stop=0
 check() {
-  local sha=$1 tag="browser-$1" prs runs wf line ok failed run_no draft new url want got
+  local sha=$1 tag="browser-$1" built_as prs runs wf line ok failed seen ended run_no draft new url want got
   local dir="$work/$sha"
   prs=$(gh api "repos/$REPO/commits/$sha/pulls" --jq ".[] | select(.merged_at != null and .base.ref == \"master\" and .merge_commit_sha == \"$sha\") | .number") ||
     { echo "  the GitHub API did not answer (pulls)"; return 2; }
@@ -69,14 +101,25 @@ check() {
     { echo "  the GitHub API did not answer (runs)"; return 2; }
   run_no=''
   for wf in "${required[@]}"; do
-    ok='' failed=''
+    ok='' failed='' seen='' ended=''
     while IFS= read -r line; do
       case $line in
         "$wf completed success "*) ok=1; [[ $wf == *fork-mac-build.yml ]] && run_no=${line##* } ;;
         "$wf completed failure "* | "$wf completed cancelled "* | "$wf completed timed_out "*) failed=1 ;;
+        "$wf completed skipped "*) [[ $wf == "$may_skip" ]] && ok=1 ;;
+        # Any other end (neutral, stale, action_required, ...): over, and not a pass.
+        "$wf completed "*) line=${line#"$wf completed "}; ended=${line%% *} ;;
+        "$wf "*) seen=1 ;;
       esac
     done <<<"$runs"
     [[ -z $failed ]] || { echo "  a run of $wf failed"; return 1; }
+    if [[ $wf == "$may_skip" ]]; then
+      [[ -n $ok ]] && continue
+      [[ -z $seen ]] || { echo "  $wf has not finished on master yet"; return 1; }
+      [[ -z $ended ]] || { echo "  $wf did not pass on master ($ended)"; return 1; }
+      relay_before "$sha" || return
+      continue
+    fi
     [[ -n $ok ]] || { echo "  $wf has not succeeded on master yet"; return 1; }
   done
   draft=$(gh api "repos/$REPO/releases/tags/$tag" --jq .draft 2>/dev/null) || { echo "  no release $tag"; return 1; }
@@ -88,11 +131,15 @@ check() {
   url=$(jq -r '.targets["macos-aarch64"].url // ""' "$new")
   want=$(jq -r '.targets["macos-aarch64"].sha256 // ""' "$new")
   # sort -V below relies on this exact shape (zero-padded build number).
-  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-fork\.([0-9]{6})$ ]] || { echo "::error::$tag's version '$version' is not x.y.z-fork.NNNNNN"; return 2; }
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-fork-([0-9]{6})$ ]] || { echo "::error::$tag's version '$version' is not x.y.z-fork-NNNNNN"; return 2; }
   local build_no=$((10#${BASH_REMATCH[1]}))
   [[ $run_no =~ ^[0-9]+$ ]] && (( build_no == run_no )) ||
     { echo "::error::$tag's version $version does not carry the run number of the fork-mac-build run that built it ($run_no)"; return 2; }
-  [[ $url == "https://github.com/$REPO/releases/download/$tag/herdr-browser-webkit.tar.gz" ]] || { echo "::error::$tag's manifest points at '$url', not its own tarball"; return 2; }
+  case $url in
+    "https://github.com/$REPO/releases/download/$tag/herdr-browser-webkit.tar.gz") built_as=$REPO ;;
+    "https://github.com/$repo_was/releases/download/$tag/herdr-browser-webkit.tar.gz") built_as=$repo_was ;;
+    *) echo "::error::$tag's manifest points at '$url', not its own tarball"; return 2 ;;
+  esac
   [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "::error::$tag's manifest has no sha256"; return 2; }
   if [[ -n $have ]]; then
     if [[ $have == "$version" ]]; then
@@ -106,9 +153,9 @@ check() {
     { echo "::error::could not download $tag's tarball"; return 2; }
   got=$(sha256sum "$dir/herdr-browser-webkit.tar.gz" | cut -d' ' -f1)
   [[ $got == "$want" ]] || { echo "::error::$tag's tarball is $got, not the manifest's $want"; return 2; }
-  # The pins daily-update's verify_attested uses.
-  gh attestation verify "$dir/herdr-browser-webkit.tar.gz" --repo "$REPO" \
-      --cert-identity "https://github.com/$REPO/.github/workflows/fork-mac-build.yml@refs/heads/master" \
+  # Every pin: this repo's fork-mac-build.yml on master, at this exact commit.
+  gh attestation verify "$dir/herdr-browser-webkit.tar.gz" --repo "$built_as" \
+      --cert-identity "https://github.com/$built_as/.github/workflows/fork-mac-build.yml@refs/heads/master" \
       --cert-oidc-issuer https://token.actions.githubusercontent.com \
       --source-ref refs/heads/master --source-digest "$sha" --signer-digest "$sha" \
       --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners >/dev/null ||

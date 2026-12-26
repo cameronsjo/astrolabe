@@ -1,0 +1,273 @@
+// FORK(files-look): the Files pane under a theme with the look's colors (defaults/mods/files/
+// fileslook.js, branch.js). branch.js runs here on real git; the drawing is checked on stand-ins.
+import { test, expect } from "bun:test";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { inlineForkImports } from "./inline-fork-imports.ts";
+
+const dir = new URL("../../defaults/mods/files/", import.meta.url);
+const branch = await import(new URL("branch.js", dir).href);
+
+function repo() {
+  const root = mkdtempSync(join(tmpdir(), "files-look-"));
+  const raw = (args: string[]) => {
+    const p = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: root });
+    return { code: p.exitCode, stdout: p.stdout.toString() };
+  };
+  const calls: string[][] = [];
+  return { root, raw, calls, git: async (args: string[]) => { calls.push(args); return raw([...branch.READ, ...args]); }, write: (path: string, text: string) => writeFileSync(join(root, path), text) };
+}
+
+test("files look: what a branch changed, committed or not, by real git", async () => {
+  const r = repo();
+  try {
+    r.raw(["init", "-q", "-b", "main"]);
+    mkdirSync(join(r.root, "src"));
+    r.write("src/a.js", "one\ntwo\nthree\nfour\n"); r.write("gone.js", "x\n"); r.write("same.js", "x\n");
+    r.raw(["add", "."]); r.raw(["commit", "-qm", "first"]);
+    r.raw(["switch", "-qc", "work"]);
+    // Nothing yet: a branch with no commit of its own has changed nothing.
+    expect([...(await branch.branchFiles(r.git)).files]).toEqual([]);
+    r.write("src/a.js", "one\nTWO\nthree\nfour\n"); r.write("src/new name.js", "n\n");
+    r.raw(["rm", "-q", "gone.js"]); r.raw(["add", "."]); r.raw(["commit", "-qm", "second"]);
+    const found = await branch.branchFiles(r.git);
+    expect(Object.fromEntries(found.files)).toEqual({ "gone.js": "M", "src/a.js": "M", "src/new name.js": "A" });
+    // Asked again with nothing moved: the same answer, without another diff.
+    r.calls.length = 0;
+    expect(await branch.branchFiles(r.git, found)).toBe(found);
+    expect(r.calls.some((c) => c[0] === "diff")).toBe(false);
+    // The lines go by the file on disk: the commit's edit and one not committed yet, and a removal.
+    r.write("src/a.js", "one\nTWO\nthree\nfive\nsix\n");
+    expect(await branch.changedLines(r.git, found.base, "src/a.js")).toEqual([[2, 1], [4, 2]]);
+    r.write("src/a.js", "one\nthree\nfour\n");
+    expect(await branch.changedLines(r.git, found.base, "src/a.js")).toEqual([[1, 0]]);
+    expect(await branch.changedLines(r.git, null, "src/a.js")).toEqual([[1, 0]]);
+    // No main branch, or no commit at all: no answer.
+    r.raw(["branch", "-m", "main", "trunk"]);
+    expect(await branch.branchFiles(r.git)).toBeNull();
+  } finally { rmSync(r.root, { recursive: true, force: true }); }
+});
+
+test("files look: git reads start no program of the repo's and fetch nothing", async () => {
+  expect(branch.READ).toContain("core.fsmonitor=false");
+  expect(branch.READ).toContain("protocol.allow=never");
+  const src = await readFile(new URL("branch.js", dir), "utf8");
+  for (const flag of ["--no-ext-diff", "--no-textconv"]) expect(src).toContain(flag);
+  const look = await readFile(new URL("fileslook.js", dir), "utf8");
+  // Every program it starts is that git; every command only moves the person around.
+  expect([...look.matchAll(/\bexec\(([^,]+),/g)].map((m) => m[1])).toEqual(['"git"']);
+  expect(new Set([...look.matchAll(/\brun\("([\w.]+)"/g)].map((m) => m[1]))).toEqual(new Set(["pane.split", "tab.new"]));
+});
+
+test("files look: the folders that hold a change, down from the pane's own", () => {
+  const out = branch.foldersOf(["/r/app/src/deep/a.js", "/r/app/src/b.js", "/r/app/top.js", "/r/other/c.js", "/r/apple/d.js"], "/r/app");
+  expect([...out].sort()).toEqual(["/r/app/src", "/r/app/src/deep"]);
+  expect([...branch.foldersOf(["/etc/hosts"], "/")]).toEqual(["/etc"]);
+});
+
+const THEME = { background: "#000", foreground: "#fff", dim: "#888", muted: "#999", border: "#333", raised: "#222", hover: "#444", ansi1: "#f00", ansi2: "#0f0", ansi6: "#0ff" };
+const LOOK = { needs: "#fc0", needs_fill: "#fc1", needs_ink: "#100", hue1: "#d79aa3", hue2: "#b9a0e8", hue3: "#8fbf9b" };
+
+// The whole mod on stand-ins that keep what is drawn: every text, and each click by its element id.
+const THEMES: { now: any } = { now: null };
+async function pane(theme: any, answers: (args: string[]) => string = () => "", terminal: string | null = "p1") {
+  const source = (await inlineForkImports(await readFile(new URL("main.js", dir), "utf8"), dir)).replace(/^import .*;.*$/gm, "").replace("export default class", "class");
+  const words: string[] = [], ids: string[] = [], clicks = new Map<string, any>(), ran: any[] = [], git: string[][] = [], dirs: string[] = [], marked: any[] = [];
+  let drawing = false; // the host refuses to change an editor inside a draw
+  const el = (): any => {
+    let id = "";
+    const self: any = new Proxy(() => {}, { get: (_t, k) => {
+      if (k === "then" || typeof k !== "string") return undefined;
+      if (k === "when") return (c: unknown, f: (e: any) => any) => { if (c) f(self); return self; };
+      if (k === "id") return (x: string) => { id = x; ids.push(x); return self; };
+      if (k === "child") return (x: unknown) => { if (typeof x === "string") words.push(x); return self; };
+      if (k === "on_click") return (f: any) => { clicks.set(id, f); return self; };
+      return () => self;
+    } });
+    return self;
+  };
+  const tasks: Promise<unknown>[] = [];
+  const cx: any = { notify() {}, sleep: async () => {}, spawn: (f: any) => { let done = false; tasks.push(f(cx).finally(() => { done = true; })); return { is_done: () => done, cancel() {} }; }, timer: { every() {} } };
+  const env: Record<string, unknown> = {
+    View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Editor: { new: el }, TextView: { markdown: el }, EditorState: { new: (o: any) => ({ value: () => o.value, release() {}, mark_lines: (l: any, c: string) => { if (drawing) throw new Error("mark_lines cannot run during render"); marked.push([l, c]); } }) },
+    spaces: () => [{ id: "s1", active: true, folder: "/r" }], panes: () => [], focused: () => ({ tab: "t1", pane: terminal, terminal: "1", space: "s1" }), watchFolder: async () => { throw new Error("no watch here"); },
+    exec: async (cmd: string, args: string[], opts: any) => {
+      if (cmd === "sh") return { code: 0, stdout: args[3] === "/r" ? "d\0src\0f\0new.js\0" : "f\0a.js\0f\0b.js\0", stderr: "" };
+      const plain = args.slice(args.findIndex((a, i) => i > 0 && !a.startsWith("-") && args[i - 1] !== "-c"));
+      const rest = args[0] === "rev-parse" ? args : plain;
+      git.push(rest); if (rest[0] === "diff") dirs.push(opts.cwd);
+      return { code: 0, stdout: answers(rest), stderr: "" };
+    },
+    readTextFile: async () => "one\ntwo\n", theme: () => THEMES.now ?? theme, settings: () => ({ zoom: 1 }), window: () => ({ active: true, platform: "macos" }), props: () => ({ bare: true, folder: "/r" }),
+    run: (c: string, a: any) => ran.push([c, a]), shared: () => null, setShared: () => null, now: Date.now, copyId: () => 1, nextCommand: () => new Promise(() => {}),
+  };
+  const Files = new Function(...Object.keys(env), `${source}; return Files;`)(...Object.values(env));
+  const view = new Files();
+  const settle = async () => { while (tasks.length) await tasks.shift(); };
+  const draw = () => { words.length = 0; ids.length = 0; clicks.clear(); drawing = true; try { view.render(cx); } finally { drawing = false; } };
+  view.init({}, cx);
+  tasks.shift(); // the one that waits for keys, for as long as the pane is open
+  await settle();
+  return { view, cx, draw, settle, words, ids, clicks, ran, git, dirs, marked };
+}
+
+const HEAD = "b".repeat(40), BASE = "a".repeat(40);
+const answers = (args: string[]) => args.includes("--show-toplevel") ? "/r\n" : args[0] === "status" || args.includes("status") ? "?? new.js\0"
+  : args[0] === "rev-parse" ? `${HEAD}\n` : args[0] === "merge-base" ? `${BASE}\n` : args.includes("--name-status") ? "M\0src/a.js\0" : "@@ -2,1 +2,1 @@\n-x\n+two\n";
+
+test("files look: a changed file is named, marked and opens its diff", async () => {
+  const p = await pane({ ...THEME, ...LOOK }, answers);
+  p.draw(); await p.settle(); p.draw();
+  expect(p.words).toContain("new");
+  expect(p.words).toContain("Changed on this branch");
+  p.clicks.get("file-src")({}, p.cx); await p.settle(); p.draw();
+  p.clicks.get("file-src/a.js")({}, p.cx); await p.settle(); p.draw(); await p.settle(); p.draw(); await p.settle();
+  expect(p.marked).toEqual([[[[2, 1]], LOOK.hue1]]);
+  // Another project color: the same bars again, in it.
+  THEMES.now = { ...THEME, ...LOOK, hue1: "#123456" }; p.draw(); await p.settle();
+  expect(p.marked.slice(1)).toEqual([[[[2, 1]], "#123456"]]);
+  THEMES.now = null;
+  p.clicks.get("files-see-change")({}, p.cx);
+  expect(p.ran).toEqual([["pane.split", { direction: "down", mod: "astrolabe-diff", props: { bare: true, folder: "/r", on: null, file: "src/a.js" } }]]);
+  // Narrow, the file takes the tree's place; wide, they stand side by side.
+  expect([p.ids.includes("files-tree"), p.ids.includes("files-back")]).toEqual([false, true]);
+  p.view.width = 800; p.draw();
+  expect([p.ids.includes("files-tree"), p.ids.includes("files-back")]).toEqual([true, false]);
+  // A divider dragged back and forth at the cut (480) doesn't flip them.
+  for (const [width, tree] of [[474, true], [471, false], [486, false], [488, true]] as const) {
+    p.view.width = width; p.draw();
+    expect([width, p.ids.includes("files-tree")]).toEqual([width, tree]);
+  }
+  // A file with nothing committed has no diff to see there.
+  p.clicks.get("file-src/b.js")({}, p.cx); await p.settle(); p.draw(); await p.settle();
+  expect(p.ids).not.toContain("files-see-change");
+  expect(p.marked.length).toBe(2);
+});
+
+test("files look: a refused config reads nothing, and the bars are read where the config was", async () => {
+  const no = await pane({ ...THEME, ...LOOK }, (args) => args[0] === "config" ? "local\0remote.o.vcs\nx/h\0" : answers(args));
+  no.draw(); await no.settle();
+  no.view.show("src/a.js", no.cx); await no.settle();
+  no.view.marks = { "/r/src/a.js": "M" };
+  for (let i = 0; i < 3; i++) { no.draw(); await no.settle(); }
+  expect(no.git.filter(([c]) => c === "diff" || c === "merge-base")).toEqual([]);
+  expect(no.marked).toEqual([]);
+  // git may call another folder the top of this repo: that one's config was checked.
+  const p = await pane({ ...THEME, ...LOOK }, (args) => args.includes("--show-toplevel") ? "/r/src\n" : args.includes("--name-status") ? "M\0a.js\0" : answers(args));
+  p.draw(); await p.settle();
+  p.view.show("src/a.js", p.cx); await p.settle(); p.draw(); await p.settle();
+  expect(p.dirs).toEqual(["/r/src", "/r/src"]);
+  expect(p.git.findLast(([c]) => c === "diff")!.at(-1)).toBe("a.js");
+});
+
+test("files look: an edit git has not reported yet gets its bars when it is", async () => {
+  let edited = false;
+  const p = await pane({ ...THEME, ...LOOK }, (args) => args.includes("--name-status") ? "" : args.includes("status") && edited ? " M src/a.js\0" : args.includes("status") ? "" : answers(args));
+  p.draw(); await p.settle();
+  p.view.show("src/a.js", p.cx); await p.settle(); p.draw(); await p.settle();
+  expect(p.marked).toEqual([]);
+  p.view.marks = { "/r/src/a.js": "M" };
+  for (let i = 0; i < 3; i++) { p.draw(); await p.settle(); }
+  expect(p.marked.length).toBe(1);
+  // The file changed on disk since it was opened: its new numbers don't fit the text on screen.
+  p.view.show("src/b.js", p.cx); await p.settle();
+  p.view.code.value = () => "older text";
+  p.view.marks = { "/r/src/b.js": "M" };
+  for (let i = 0; i < 3; i++) { p.draw(); await p.settle(); }
+  expect(p.marked.length).toBe(1);
+});
+
+test("files look: with a terminal that can't split in front, the diff opens in a tab", async () => {
+  const p = await pane({ ...THEME, ...LOOK }, answers, null);
+  p.draw(); await p.settle();
+  p.view.show("src/a.js", p.cx); await p.settle(); p.draw();
+  p.clicks.get("files-see-change")({}, p.cx);
+  expect(p.ran.map(([c]: any) => c)).toEqual(["tab.new"]);
+});
+
+test.skipIf(process.platform === "win32")("files look: a config that names a transport the flags don't is refused", async () => {
+  const review = await import(new URL("../astrolabe-diff/review.js", dir).href);
+  expect(branch.RISKY_CONFIG).toBe(review.RISKY_CONFIG);
+  const r = repo();
+  try {
+    r.raw(["init", "-q", "-b", "main"]);
+    expect(await branch.safeConfig(r.git)).toBe(true);
+    for (const [key, value, ok] of [["protocol.https.allow", "never", true], ["protocol.x/h.allow", "always", false], ["remote.o.vcs", "x/h", false], ["remote.o.promisor", "true", false], ["remote.o.partialCloneFilter", "blob:none", false], ["extensions.partialClone", "o", false]] as const) {
+      r.raw(["config", key, value]);
+      expect(`${key} ${await branch.safeConfig(r.git)}`).toBe(`${key} ${ok}`);
+      r.raw(["config", "--unset", key]);
+    }
+    expect(await branch.safeConfig(async () => ({ code: 3, stdout: "" }))).toBe(false);
+  } finally { rmSync(r.root, { recursive: true, force: true }); }
+});
+
+test("files look: a file's own text can't pass for a hunk header, and the ranges end", () => {
+  expect(branch.parseHunks("@@ -1 +1 @@\n+x\r@@ -1 +1,9999 @@\u2028@@ -1 +7 @@\n@@ -4,2 +3,0 @@\n")).toEqual([[1, 1], [3, 0]]);
+  expect(branch.parseHunks("@@ -1 +1 @@\n".repeat(9000)).length).toBe(5000);
+});
+
+test("files look: any other theme draws upstream's pane and never reads the branch", async () => {
+  const p = await pane(THEME, answers);
+  p.draw(); await p.settle(); p.draw();
+  expect(p.git.some((a) => a[0] === "merge-base" || a.includes("--name-status"))).toBe(false);
+  expect(p.words).toContain("A");
+  expect(p.words).not.toContain("Changed on this branch");
+});
+
+test("files: a folder or a file that can't be read says so in plain words, with Try again", async () => {
+  for (const theme of [THEME, { ...THEME, ...LOOK }]) {
+    const p = await pane(theme, answers);
+    const has = (...words: string[]) => expect(p.words).toEqual(expect.arrayContaining(words));
+    p.view.entries = new Map(); p.view.error = "Error: herdr.exec: timed out"; p.draw();
+    has("Couldn't read this folder.", "Try again", "Details");
+    expect(p.words.join()).not.toContain("herdr.exec");
+    p.clicks.get("files-read-again")({}, p.cx);
+    // It reads: nothing at first, then what it does, then for how long.
+    p.draw();
+    expect(p.words).not.toContain("Couldn't read this folder.");
+    const { since } = p.view.reading;
+    since.set("folder", Date.now() - 6000); p.draw();
+    has("Still reading the folder");
+    await p.settle(); p.draw();
+    expect([p.view.error, p.ids.includes("file-new.js"), p.words.includes("Try again")]).toEqual([null, true, false]);
+    // The file.
+    p.view.show("new.js", p.cx); p.draw();
+    since.set("open:new.js", Date.now() - 1000); p.draw();
+    has("Opening the file");
+    await p.settle(); p.view.code = null; p.view.fileError = "Cannot preview this file"; p.draw();
+    p.clicks.get("files-open-again")({}, p.cx);
+    expect(p.view.fileError).toBeNull();
+    await p.settle();
+    p.view.code = null; p.view.fileError = "Binary file · no text preview"; p.draw();
+    expect(p.ids).not.toContain("files-open-again");
+  }
+});
+
+test("files: a refresh says nothing over an empty folder, and another folder starts its own clock", async () => {
+  const p = await pane({ ...THEME, ...LOOK }, answers);
+  p.view.entries = new Map([["", []]]); p.view.loading = true; p.draw();
+  expect(p.words).toContain("Nothing in this folder.");
+  p.view.show("slow.js", p.cx); p.draw();
+  expect(p.view.reading.since.has("open:slow.js")).toBe(true);
+  p.view.reading.since.set("open:slow.js", 0);
+  p.view.context = { ...p.view.context }; p.draw();
+  expect(p.view.reading.since.get("open:slow.js")).toBeGreaterThan(0);
+  await p.settle();
+  // A failure slower than the pane's own pace still shows, though the next read starts at once.
+  const v = p.view;
+  v.show(null); v.entries = new Map(); v.error = "Error: timed out"; v.loading = false; v.reading.again = true; v.context.pollAt = 0;
+  v.refreshIfDue = () => { v.loading = true; }; p.draw();
+  expect(p.words).toContain("Couldn't read this folder.");
+});
+
+test("files look: an open folder says that it is empty, or that it reads", async () => {
+  const p = await pane({ ...THEME, ...LOOK }, answers);
+  p.view.folders.add("src"); p.view.entries.set("src", []); p.draw();
+  expect(p.words).toContain("Empty");
+  p.view.entries.delete("src"); p.view.pending.add("src"); p.draw();
+  expect(p.words).not.toContain("Reading");
+  p.view.reading.since.set("in:src", Date.now() - 400); p.draw();
+  expect(p.words).toContain("Reading");
+});

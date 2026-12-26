@@ -127,7 +127,8 @@ CEF, `webkit.rs` for WebKit. On WebKit:
   (0.30 MB gzipped). The `.app` is 62 MB either way, against 387 MB for CEF.
   WebKit is part of macOS, so Herdr ships, signs and patches no engine, and
   none of CEF's app-class hook, message pump or helper apps.
-- **Agents.** agent-browser 0.39.1 speaks CDP, and WebKit doesn't, so
+- **Agents.** agent-browser 0.39.1–0.45.1 speaks CDP (including
+  `DOM.getContentQuads` and `DOM.getNodeForLocation`), and WebKit doesn't, so
   `src/browser/translate.rs` maps the CDP calls agent-browser makes onto
   WKWebView's own calls. Methods outside its table are refused. The demo
   ran end to end inside Herdr with trusted (`isTrusted`) input: snapshot,
@@ -265,11 +266,13 @@ page](browser-dev.md#agents-drive-a-page-agent-access) in
   theme can cover or recolor them.
 - **Whole addresses that still leave the browser module** (CAM-2398).
   `browsers()`, `panes()`, `herdr-app ls`, `herdr-app status` and the logs
-  give a page's address as scheme and host only, but three copies keep the
-  whole url. (R1) The browser block's saved url is in the tab tree Herdr
-  mirrors to herdr-core and restores from, readable by anything that can
-  already read the person's files or the core socket, and it travels to a
-  remote machine's core with the space (CAM-2530). (R2) A layout
+  give a page's address as scheme and host only, but three copies keep more.
+  (R1) The browser block's saved url is in the tab tree Herdr mirrors to
+  herdr-core and restores from, readable by anything that can already read
+  the person's files or the core socket, and it travels to a remote
+  machine's core with the space. Since CAM-2530 that copy keeps scheme, host
+  and path only (`browser::mirror_url`), so a restore reopens the page's
+  path; a token in the path itself still reaches the core. (R2) A layout
   file's browser block carries its url as written, and `layout()` gives it
   to mods. (R3) A token in the host itself (a per-session subdomain) is
   not removed by a host-only rule.
@@ -277,11 +280,13 @@ page](browser-dev.md#agents-drive-a-page-agent-access) in
   paints the whole address, drawn by the window after the bar mod, and
   `browser.copy_url` (`cmd-shift-c`, or the palette) copies it in Rust. What
   that leaves:
-  - (R1) Persisted state keeps the whole url: the tab document (CAM-2530)
-    and, larger, the CEF profile's History and session files, `cef.log`
-    (written by CEF, not through Herdr's log filter) and WebKit's data
-    store. Every mod can read the app home and `exec` anything, and so can
-    any process running as you. Unchanged by this change.
+  - (R1) Persisted state keeps the url: the tab document its path (query
+    and fragment cut since CAM-2530) and, larger, the whole url in the CEF
+    profile's History and session files, `cef.log` (written by CEF, not
+    through Herdr's log filter) and WebKit's data store. Every mod can read
+    the app home and `exec` anything, and so can any process running as you.
+    A token in the path (a magic link, a `;jsessionid=` parameter) stays in
+    the tab document.
   - (R2) After a copy the clipboard holds the url: every mod can read the
     clipboard, `exec("pbpaste")` or paste into a terminal and read its rows;
     any process or app can read the pasteboard; a clipboard-history manager
@@ -345,7 +350,8 @@ Smaller ones are in [browser-dev.md](browser-dev.md#known-gaps).
 ## Try it
 
 Needs macOS on Apple silicon, `cmake` and `ninja`, and for the agent part
-`agent-browser` (tested with 0.39.1). Steps: [Try it](browser-dev.md#try-it)
+`agent-browser` (tested with 0.39.1–0.45.1; `agent-browser plugin run herdr herdr.check`
+warns if a newer version is installed). Steps: [Try it](browser-dev.md#try-it)
 and [Agents drive a page](browser-dev.md#agents-drive-a-page-agent-access)
 in `docs/browser-dev.md`; show it on `just browser-dev --release`. The
 WebKit engine needs no CEF download: `scripts/browser-dev-run --webkit`
@@ -389,7 +395,7 @@ anything where the real cursor is. An agent click on an input that calls
 | Chromium version | 156.0.8078.48 | `CEF_VERSION` in the distribution's `include/cef_version.h`; the framework's `Info.plist` carries only `156.0.14.0` and branch 8078 |
 | Signing | ad hoc, no hardened runtime, no team | `codesign -dv` on the app and a helper: `flags=0x2(adhoc)`, `Signature=adhoc`, `TeamIdentifier=not set`; `codesign --verify --deep --strict` exits 0 |
 | Notarization | not attempted | — |
-| Signing, everyday WebKit build | Developer ID (team `5H883FMW6H`), hardened runtime, notarized and stapled, bundle id `dev.herdr.app.browser-daily` | the `sign` job of `fork-mac-build.yml`; not yet measured on a published release (Linear CAM-543) |
+| Signing, everyday WebKit build | Developer ID (team `5H883FMW6H`), hardened runtime, notarized and stapled, bundle id `com.artificermade.astrolabe` | the `sign` job of `fork-mac-build.yml`; not yet measured on a published release (Linear CAM-543) |
 | Sandbox | renderer, GPU and utility processes run sandboxed with ad hoc signing | checked once, in the first spike (each helper process reported sandboxed); not re-checked on this build |
 | Notices | not covered | `just notices` with cargo-about 0.9.3 exits 0 and leaves `THIRD-PARTY-NOTICES` unchanged; it has no `cef` or `cef-dll-sys` entry and nothing from Chromium's `CREDITS.html`; `licenses/inventory.json` has no CEF entry |
 | CEF download | about 135 MB to download, about 470 MB in `CEF_PATH` once unpacked | size of the `.tar.bz2`; `du -sh` on `CEF_PATH` |

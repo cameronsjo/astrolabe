@@ -1,9 +1,69 @@
 <!-- FORK(readme): this section is the fork's; everything from "# Herdr" down is upstream's README, unchanged. -->
-# Astrolabe: a Herdr fork
+# Astrolabe
 
-This is a personal fork of [Herdr](https://github.com/herdrdev/herdr-app), the desktop app for terminals and coding agents. It adds **Astrolabe**, a layout for running many Claude Code (and Pi) sessions at once, plus a browser pane and features carried over from the archived fork of the Herdr terminal app ([cameronsjo/herdr](https://github.com/cameronsjo/herdr)). Nothing here goes back upstream.
+Astrolabe is a Mac app for running many coding agents at once. It shows what each one is doing, brings the ones that need you to the front, and puts the plan, the diff and the chat beside the terminal they belong to.
 
-The fork tracks upstream closely: a weekly job merges upstream's changes in. Everything below the line further down is upstream's own README, left as it is.
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/fork/images/home-light.webp">
+  <img alt="Home: the agents that need you, every agent by project with its step line, and a dial of the day" src="docs/fork/images/home.webp">
+</picture>
+
+It is a personal fork of [Herdr](https://github.com/herdrdev/herdr-app), the desktop app for terminals and coding agents. It works with Claude Code, Codex and Pi, and ships as `Astrolabe.app`, signed and notarized, on [Releases](https://github.com/cameronsjo/astrolabe/releases). Some features came from an earlier fork of the Herdr terminal app, [cameronsjo/herdr](https://github.com/cameronsjo/herdr). A weekly job merges upstream's changes in; nothing here goes back upstream.
+
+The screenshots are the real app with made-up projects. They show the Astrolabe layout and theme, which you [switch on after installing](#install-on-a-mac). [What the fork changes](#what-the-fork-changes) lists everything else, and [upstream's own README](#herdr) is at the end, left as it is.
+
+## What the Astrolabe layout does
+
+### See what an agent was asked, beside its terminal
+
+![A Claude Code terminal with the Timeline pane beside it](docs/fork/images/timeline.webp)
+
+**Timeline** lists what the session was asked, live, with the PRs and issues it made. **Recap** sends a short digest of the session to a tool-less Claude for a summary. In the Astrolabe theme, an agent's planned steps show as a line in its row and its pane header.
+
+### Answer the ones that need you
+
+![The Needs you panel over the window, listing what waits on you](docs/fork/images/needs-you.webp)
+
+**Needs you** is one inbox for approvals, questions, plans to review and stuck agents. `cmd-shift-j` opens it when an approval or a plan is waiting, and otherwise jumps to the agent that has waited longest.
+
+### Approve a plan, or send it back with notes
+
+![A plan open in the Doc pane, with Keep planning and Approve](docs/fork/images/plan.webp)
+
+**Doc** opens markdown beside its agent, with the session's journal as the first tab. Select words to pin a note to them, then approve the plan or send your notes back. For long documents it can show the full text, a brief, the points or just the outline. It also marks what changed since you last read a file.
+
+### Chat, or drop to the terminal
+
+![A chat with an agent: its edits, its steps and a network approval](docs/fork/images/chat.webp)
+
+**Chat** shows a session as a conversation, with edits, test runs and approvals in line. It works for sessions started through the [Astrolabe relay](astrolabe/), the background service that comes with the app. You can flip the pane between Chat and Terminal.
+
+### Review the work
+
+![The Diff pane with the branch's commits as stops on a line](docs/fork/images/diff.webp)
+
+**Diff** shows a PR or branch by file, with its commits as stops on a line and a ring where you last looked. Click a line to send the agent a note, or merge from the pane.
+
+### Watch the limits
+
+![The usage dial with each agent's context and spend](docs/fork/images/usage.webp)
+
+**Usage** (called Cost in other themes) shows today's spend, each agent's context, and whether your pace fits the limit window. It warns past 80% and 95%, and keeps a history by project, PR, session, day and model.
+
+### Draw how the work moves
+
+![A Studio board in Live, with one agent working and one waiting for an answer](docs/fork/images/studio.webp)
+
+**Studio** is a board of parts and wires you draw. **Live** shows which agent is on which part, and which one waits for you.
+
+### And the rest
+
+- **Sidebar.** One tree of projects, tabs and agents, or the same agents grouped by state. Pin one to keep it on top, or pick several rows to move them together.
+- **Queue.** The project's tracker tasks, from a command you configure, with a button to start an agent on one.
+- **Files.** The project's files, with the ones this branch changed marked.
+- **Browser.** Real web pages in a pane, in tabs, which stay signed in after a restart. An agent can use a separate test browser once you allow it.
+- **Capture.** `cmd-shift-k` jots down a thought, or hands it to a new agent.
+- **Stop.** `cmd-.` stops what the focused pane is doing. In a terminal it does nothing.
 
 ## Install on a Mac
 
@@ -11,39 +71,28 @@ The install commands in upstream's README install upstream's app, not this one.
 
 1. Install upstream's Herdr first. The fork's build switches back to it when you turn the fork off.
 2. Get the fork's build, one of two ways:
-   - **Download it.** Each merge to `master` publishes a signed, notarized build as a `browser-<sha>` prerelease. On a Mac with no checkout, `scripts/fork/bootstrap-download-only` sets up a small agent that verifies and installs the newest one ([details](docs/browser-dev.md#another-mac-download-only)).
-   - **Build it.** Follow [CLAUDE.md § Building](CLAUDE.md#building) (the `vendor/ghostty` submodule and Zig 0.16), run `just browser-build --webkit`, then `bash scripts/browser-daily on` to make it your everyday app ([details](docs/browser-dev.md#as-your-everyday-herdr)).
-3. Switch to the Astrolabe layout with `layout.switch` (`ctrl-shift-l` cycles layouts).
+   - **Download it.** Each merge to `master` publishes a signed, notarized build as a `browser-<sha>` prerelease. On a Mac with no checkout, install it once into `~/Applications`; it then updates itself ([details](docs/browser-dev.md#another-mac-no-checkout)).
+   - **Build it.** Run `just bootstrap` once: it installs what the build needs (the `vendor/ghostty` submodule, CI's Rust and Zig, `just`) through rustup, mise and Homebrew, and prints the command for anything it can't install. Then run `just browser-build --webkit --release`, then `bash scripts/browser-daily on` to make it your everyday app ([details](docs/browser-dev.md#as-your-everyday-herdr)).
+3. Switch to the Astrolabe layout: `cmd-shift-l` cycles layouts.
+4. For the look in the screenshots, pick the `astrolabe-dark` and `astrolabe-light` themes in Settings. A new install starts in the Artificer theme.
 
-The Astrolabe relay (the background service behind the Chat pane and approvals) lives in [`astrolabe/`](astrolabe/), with its own build steps in its README. Releases don't ship it yet.
+The Astrolabe relay (the background service behind the Chat pane and approvals) lives in [`astrolabe/`](astrolabe/), with its own build steps in its README. The released app carries it and installs it itself.
 
 ## Updates
 
-Today the `daily-update` agent keeps the app current. It checks for a new build, verifies where it came from, and installs it. If the app is open, it waits until the Mac has been idle for 5 minutes, then restarts it (your terminals keep running). `daily-update apply` installs right away ([details](docs/browser-dev.md#keeping-it-current-scriptsforkdaily-update)).
+The app updates itself. It downloads a newer build in the background and shows a **Restart** prompt. The new build goes in when you click it, when you quit the app, or at the next start after a crash, and your terminals keep running ([details](docs/browser-dev.md#keeping-it-current-the-apps-updater), including how to remove the old `daily-update` agent).
 
-Fork builds are moving to the app's own updater, which downloads in the background and shows a **Restart** prompt. CI already publishes the feed; the app side is not merged yet.
+## Runbooks
 
-## The Astrolabe layout
-
-- **Sidebar.** One tree of projects, tabs and agents. Its header switches between **Projects** and **State**, which groups agents by Needs you, Done, Working and Idle. Pin an agent to keep it on top.
-- **Needs you.** One inbox for approvals, questions and stuck agents. `cmd-shift-j` jumps to the oldest ask.
-- **Home.** Where the app opens: a card per project, with **New agent** to start one.
-- **Capture.** `cmd-shift-k` jots down a thought, or hands it to a new agent.
-- **Per-tab panes**, opened from chips on the tab row:
-  - **Doc.** A markdown file beside its agent, in tabs, with the session's journal first, comments that go to the agent, and copy as markdown or formatted text.
-  - **Timeline.** What the session was asked, live, with the PRs and issues it made. **Recap** asks a tool-less copy of the session for a summary.
-  - **Diff.** A PR or branch by file, with line notes sent to the agent and Merge.
-  - **Queue.** The project's tracker tasks, from a command you configure.
-  - **Cost.** Spend today and rate-limit pace, with warnings past 80% and 95%.
-- **Chat.** A native pane for relay sessions. Flip a pane between Chat and Terminal.
+Step-by-step pages for the jobs that come up most, each short enough to follow alone: [docs/fork/runbooks/](docs/fork/runbooks/).
 
 ## Status-line labels
 
-Several panes read terminal labels that your Claude Code status line sets with `hc label`. Without them, those panes show a dash or a hint.
+Some panes need numbers only your agent knows. They read them from terminal labels that your Claude Code status line sets with `hc label`. Without them, those panes show a dash or a hint.
 
 | Label | Claude Code status-line field | Used by |
 |---|---|---|
-| `transcript_path` | `transcript_path` | Timeline, Doc journal |
+| `transcript_path` | `transcript_path` | Timeline, Doc journal, step lines (Astrolabe themes) |
 | `context_pct` | `context_window.used_percentage` | Cost, pane header |
 | `cost_usd` | `cost.total_cost_usd` | Cost |
 | `limit_pct` | `rate_limits.five_hour.used_percentage` | Cost |
@@ -71,6 +120,8 @@ fi
 jq -r '.model.display_name' <<<"$json"
 ```
 
+The step lines also need a task list, which Claude Code gives newer models only when `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` is set where it starts.
+
 Only plain numbers in range count, so a missing or odd value shows a dash, never a wrong figure. The full rules are in [`defaults/AGENTS.md`](defaults/AGENTS.md).
 
 ## What the fork changes
@@ -79,6 +130,7 @@ Only plain numbers in range count, so a missing or odd value shows a dash, never
 
 - **Browser pane.** Open a real web page beside your terminals, using the Mac's own WebKit engine (a Chromium build is also there, off by default). It saves as an ordinary mod block, so a stock Herdr shows it as a mod that didn't load instead of failing to load the layout.
 - **Agents can drive it, with your say-so.** A coding agent in a Herdr terminal can read and click a page in a separate test profile through [agent-browser](https://github.com/vercel-labs/agent-browser), but only after you click **Allow agent…** and confirm. **Stop agent** cuts it off. The agent always reaches the window that holds its terminal now, even after the terminal moves.
+- **It keeps you signed in.** Sites that forget you when a browser quits still know you after the app restarts or updates. `browser.keep_sign_ins: false` in `settings.json` turns it off.
 - Details: [design and security model](docs/browser-prototype.md), [building and running it](docs/browser-dev.md), [moving to upstream's browser when it ships](docs/browser-transition.md).
 
 ### Knowing which agents need you
@@ -103,6 +155,8 @@ Only plain numbers in range count, so a missing or odd value shows a dash, never
 - **Move a repo's worktree spaces as one group** with `space-groups.up` and `space-groups.down`.
 - **Move a pane to another tab or space** from the move button in its header (or the `move-pane` and `smart-move` mods on a key), and **park a pane** with its terminal still running (`park-pane`; `parked` lists them).
 - **A named agent names its tab**, and the tab follows when the agent's name changes. With no named agent, the first agent's first task gives the tab a short name, once. A tab you renamed yourself is left alone.
+- **A new session goes to its repo's project** by itself, once, soon after its terminal opens. A tab you move yourself stays put; `auto-sort.off` turns it off.
+- **Agents are labeled with their repo and thread** by themselves: the git repo they work in, a thread from your rules in `threads.rules` in the app's folder, and an Antigravity session's conversation title. `threads.preview` shows what it would set.
 - **Extra environment variables for an agent**: start it with `argv: ["env", "KEY=value", "claude"]`; no shell quoting involved.
 
 ### Command palette
@@ -113,12 +167,13 @@ Only plain numbers in range count, so a missing or odd value shows a dash, never
 ### Look and settings
 
 - **Artificer theme**, dark and light, is the default for layouts that don't name their own theme.
+- **Astrolabe theme**, dark and light, is the second pair, with its own home, chat, diff, queue and usage screens.
 - **Font picker lists every font.** Upstream's shows only the first 200 font families unless you search.
 
 ### Under the hood
 
-- **Background mods.** A mod can run with nothing on screen, which is what the folder, worktree-group, tab-name and outside-agent features above use.
-- **Release on merge.** Each change merged to `master` is built on GitHub's Mac runners, signed with the fork's Developer ID and notarized, and published as an attested prerelease. A small agent on the Mac checks every 15 minutes, verifies the build came from this repo's workflow, and installs it, never quitting a running app.
+- **Background mods.** A mod can run with nothing on screen, which is what the folder, worktree-group, tab-name, project-sort, agent-label and outside-agent features above use.
+- **Release on merge.** Each change merged to `master` is built on GitHub's Mac runners, signed with the fork's Developer ID and notarized, and published as an attested prerelease. CI checks the attestation and that the commit's tests passed before it points the app's update feed at the build. The app downloads it, checks its sha256, signature and notarization, and swaps it in when you click **Restart**, when you quit the app, or at the next start after a crash.
 - **Weekly upstream sync.** A scheduled Claude session reviews upstream's new code for supply-chain risk before running any of it, then merges it in. A clean sync merges itself once tests pass. One with conflicts or a workflow change waits for a person, and a security concern stops the sync and opens an issue. [How it works](docs/fork/weekly-sync.md).
 - **Extra CI** for what upstream's doesn't test: the WebKit browser build on macOS and the fork's own mods.
 

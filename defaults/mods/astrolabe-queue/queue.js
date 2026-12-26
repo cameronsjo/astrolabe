@@ -147,3 +147,13 @@ export function agentWords(task, agent) {
 }
 
 export const prWords = (task, agent) => [`PR ${task.pr.number}`, agent ? agentWords(task, agent) : null].filter(Boolean).join(" · ");
+
+// "Three ready to start": the count in words up to twelve, as a heading.
+const WORDS = ["Nothing", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
+export const headline = (n) => `${WORDS[n] ?? n} ready to start`;
+
+// A task's way through the three states, as the steps parts.js draws a line from.
+export const trackOf = (state) => {
+  const at = STATES.indexOf(state);
+  return STATES.map((s, i) => ({ name: STATE_LABEL[s], state: i < at ? "done" : i === at ? "now" : "todo" }));
+};

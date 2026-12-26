@@ -60,7 +60,7 @@ Move a space to a position (1 = first).
 
 ## `tab.new`
 
-Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).
+Make a tab in a space (default: the caller's space when run via `herdr-app do` from a Herdr terminal, else the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).
 
 | Argument | Required |
 |---|---|
@@ -140,7 +140,7 @@ Flip a pane (default: the focused one) in place between its terminal and its nat
 
 ## `session.start`
 
-Start a new local Astrolabe relay session (`claude-code` or `pi`) in `folder` and open it in a new Chat (`astrolabe-session`) tab. Palette-only: refused on the control socket and from other mods.
+Start a new local Astrolabe relay session (`claude-code`, `pi`, `codex` or `acp`) in `folder` and open it in a new Chat (`astrolabe-session`) tab. Palette-only: refused on the control socket and from other mods.
 
 | Argument | Required |
 |---|---|
@@ -148,11 +148,12 @@ Start a new local Astrolabe relay session (`claude-code` or `pi`) in `folder` an
 | `folder` | yes |
 | `model` | no |
 | `permission_mode` | no |
+| `preset` | no |
 | `space_id` | no |
 
 ## `pane.split`
 
-Split a pane (default: the focused one) "right" or "down" with a new terminal, or with a mod (`mod`, its `props`) beside it.
+Split a pane (default: the caller's pane when run via `herdr-app do` from a Herdr terminal, else the focused one) "right" or "down" with a new terminal, or with a mod (`mod`, its `props`) beside it.
 
 | Argument | Required |
 |---|---|
@@ -172,7 +173,7 @@ Close a pane and end its terminal.
 
 ## `terminal.open`
 
-Start a terminal: as a new tab (place "tab", default), or "right"/"down" of the focused pane.
+Start a terminal: as a new tab (place "tab", default) in the caller's space (when run via `herdr-app do` from a Herdr terminal) or the selected space, or "right"/"down" of the caller's or focused pane.
 
 | Argument | Required |
 |---|---|
@@ -183,7 +184,7 @@ Start a terminal: as a new tab (place "tab", default), or "right"/"down" of the 
 
 ## `terminal.keep`
 
-Give a running terminal without a pane (a sub-agent) a pane: a new tab, or "right"/"down".
+Give a running terminal without a pane (a sub-agent) a pane: a new tab, or "right"/"down" of the caller's pane (when run via `herdr-app do` from a Herdr terminal) or the focused pane.
 
 | Argument | Required |
 |---|---|
@@ -226,7 +227,7 @@ End a terminal and its sub-agents. Spare branches whose first sub-agent has a pa
 
 ## `browser.open`
 
-Open a web page (http, https or about:blank) in a browser pane (macOS builds with the browser feature): "right" (default) or "down" of a pane (default: the focused one), or as a new "tab" in its space. profile "agent": a separate test profile, the only kind an agent can drive once the person allows it. chrome "none": hide browser toolbar and test-profile banner (strictly restricted to trusted loopback http://127.0.0.1:<port>/session/* and /doc/*; external URLs always keep full chrome). Says its browser id and pane.
+Open a web page (http, https or about:blank) in a browser pane (macOS builds with the browser feature): "right" (default) or "down" of a pane (default: the caller's pane when run via `herdr-app do` from a Herdr terminal, else the focused one), or as a new "tab" in its space. When opening a "tab" in the caller's space while another space is shown, `focus` defaults to false; otherwise true. Beside a pane, `focus` false leaves the keyboard where it is. profile "agent": a separate test profile, the only kind an agent can drive once the person allows it; from a mod or a key, also a name or id from settings.json's browser.profiles. chrome "full" (default); "none" (chromeless) is refused until a shipped surface needs it, and always with the person profile. Says its browser id and pane.
 
 | Argument | Required |
 |---|---|
@@ -235,15 +236,83 @@ Open a web page (http, https or about:blank) in a browser pane (macOS builds wit
 | `pane` | no |
 | `profile` | no |
 | `chrome` | no |
+| `focus` | no |
+
+## `browser.new_profile`
+
+Add a browser profile to settings.json's browser.profiles (a name of at most 24 characters; one already listed is used as it is) and open a browser's page (default: the focused browser) in it, as browser.switch_profile does. A new profile is signed out everywhere. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `name` | yes |
+| `browser` | no |
+
+## `browser.switch_profile`
+
+Open a browser's page (default: the focused browser) at the same address in another of the person's browser profiles, each with its own logins: a name or id from settings.json's browser.profiles, or "person" for Personal. The old page stays open for 8 seconds, so browser.undo_profile brings it back as it was. beside true keeps this page and opens the other as a page beside it instead. WebKit engine on macOS 14 or later; refused on agent-profile pages. Says the new browser id. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `profile` | yes |
+| `browser` | no |
+| `beside` | no |
+
+## `browser.undo_profile`
+
+Undo a profile switch. Within 8 seconds of browser.switch_profile, the page this browser (default: the focused one) replaced comes back with what was typed in it. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `browser` | no |
+
+## `browser.rename_profile`
+
+Rename a browser profile (a name or id from settings.json's browser.profiles) to a name of at most 24 characters. Its sign-ins stay. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `profile` | yes |
+| `name` | yes |
+
+## `browser.sign_out_profile`
+
+Sign one browser profile (a name or id, or "person" for Personal) out of every site: removes all its website data for good, then loads its open pages again. Asks nothing. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `profile` | yes |
+
+## `browser.delete_profile`
+
+Delete a browser profile (a name or id) for good: closes its pages, takes it off settings.json's browser.profiles and removes its website data. Asks nothing. Personal can't be deleted. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `profile` | yes |
+
+## `browser.count_profile_data`
+
+Count the sites with saved data in each browser profile, for Settings > Browser (the shared value browser.profile_data). Refused on the control socket.
+
+No arguments.
+
+## `browser.open_link`
+
+Open a web link (http or https) where the person's link rules say (Settings > Browser): a browser pane or the default web browser. What $BROWSER runs in Herdr's terminals; the calling terminal's space gets the pane. To open a browser pane whatever the rules say, use browser.open.
+
+| Argument | Required |
+|---|---|
+| `url` | yes |
 
 ## `browser.navigate`
 
-Show another page in a browser (an id from `herdr-app ls`).
+Show another page in a browser (an id from `herdr-app ls`). quiet: accepted so a batch run can pass it to every browser command; navigating shows no toast.
 
 | Argument | Required |
 |---|---|
 | `browser` | yes |
 | `url` | yes |
+| `quiet` | no |
 
 ## `browser.back`
 
@@ -271,11 +340,74 @@ Reload a browser's page.
 
 ## `browser.close`
 
-Close a browser and its pane.
+Close a browser and its pane. In a pane with several pages, only that page.
 
 | Argument | Required |
 |---|---|
 | `browser` | yes |
+
+## `browser.page_new`
+
+Open another page. It goes in a browser pane; default: the focused browser's pane, right of `browser` or of the page on screen, with that page's profile. No url: a blank page. focus false opens it without showing it. An agent-profile pane holds one page. Says its browser id.
+
+| Argument | Required |
+|---|---|
+| `url` | no |
+| `pane` | no |
+| `browser` | no |
+| `focus` | no |
+
+## `browser.page_show`
+
+Show a page of a browser pane.
+
+| Argument | Required |
+|---|---|
+| `browser` | yes |
+
+## `browser.page_close`
+
+Close a page of a browser pane. No browser (not from the control socket): the page on screen in the focused pane, or the tab when it is the pane's only page.
+
+| Argument | Required |
+|---|---|
+| `browser` | no |
+
+## `browser.page_reopen`
+
+Reopen a closed page. The page last closed in a browser pane (default: the focused one), or the one whose id was closed.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `closed` | no |
+
+## `browser.page_move`
+
+Move a page in its pane's strip. Index 0 is the first.
+
+| Argument | Required |
+|---|---|
+| `browser` | yes |
+| `index` | yes |
+
+## `browser.page_to_tab`
+
+Move a page to its own tab. The page keeps running.
+
+| Argument | Required |
+|---|---|
+| `browser` | yes |
+| `focus` | no |
+
+## `browser.page_next`
+
+Show a browser pane's next page (by -1: the previous). A pane with one page: the next tab.
+
+| Argument | Required |
+|---|---|
+| `by` | no |
+| `pane` | no |
 
 ## `browser.agent_browser_setup`
 
@@ -299,12 +431,13 @@ No arguments.
 
 ## `browser.devtools`
 
-Open or close a browser's web inspector (no open: toggle): Chromium's DevTools window on the CEF engine; on the WebKit engine the page becomes inspectable from Safari's Develop menu.
+Open or close a browser's web inspector (no open: toggle): Chromium's DevTools window on the CEF engine; on the WebKit engine the page becomes inspectable from Safari's Develop menu, and a toast says so (quiet true: only the reply's note).
 
 | Argument | Required |
 |---|---|
 | `browser` | yes |
 | `open` | no |
+| `quiet` | no |
 
 ## `browser.zoom`
 
@@ -318,7 +451,7 @@ Zoom a browser's page (default: the focused browser): step "in" or "out" along C
 
 ## `browser.viewport`
 
-Lay a browser's page out at another screen size (default: the focused browser): preset "phone" (390x844), "tablet" (820x1180), both mobile with touch, or "fit" (the pane's own size again); or width and height in pixels, with mobile true or false. A size bigger than the pane is shrunk to fit it. The WebKit engine sets the size only: no mobile, touch or pixel ratio.
+Set a browser page's screen size. Default: the focused browser. Lays it out at preset "phone" (390x844), "tablet" (820x1180), both mobile with touch, or "fit" (the pane's own size again); or width and height in pixels, with mobile true or false. A size bigger than the pane is shrunk to fit it. The WebKit engine sets the size only: no mobile, touch or pixel ratio.
 
 | Argument | Required |
 |---|---|
@@ -330,7 +463,7 @@ Lay a browser's page out at another screen size (default: the focused browser): 
 
 ## `browser.find`
 
-Find text in a browser's page on the WebKit engine (unsupported on CEF; default: the focused browser, or the browser in `pane`). Set `backwards` to search upward, `case_sensitive` to match case, or `clear` (or an empty `query`) to clear the selection.
+Find text in a browser's page. WebKit engine only (not CEF; default: the focused browser, or the browser in `pane`). Set `backwards` to search upward, `case_sensitive` to match case, or `clear` (or an empty `query`) to clear the selection.
 
 | Argument | Required |
 |---|---|
@@ -343,7 +476,7 @@ Find text in a browser's page on the WebKit engine (unsupported on CEF; default:
 
 ## `browser.extension_action`
 
-Invoke a WebExtension's toolbar action (and open its native popover, if it has one) on a person-profile WebKit browser pane (default: the focused browser, or the browser in `pane`). Optional `extension` selects a loaded extension by id or display name (default: the first loaded extension). Refused on agent-profile panes.
+Press a browser extension's button. Invokes its toolbar action (and opens its native popover, if it has one) on a person-profile WebKit browser pane (default: the focused browser, or the browser in `pane`). Optional `extension` selects a loaded extension by id or display name (default: the first loaded extension). Refused on agent-profile panes.
 
 | Argument | Required |
 |---|---|
@@ -353,7 +486,7 @@ Invoke a WebExtension's toolbar action (and open its native popover, if it has o
 
 ## `browser.print`
 
-Open the macOS print dialog for a person-profile WebKit browser pane (unsupported on CEF; default: the focused browser, or the browser in `pane`). Refused on agent-profile panes.
+Open a page's print dialog. The macOS one, for a person-profile WebKit browser pane (unsupported on CEF; default: the focused browser, or the browser in `pane`). Refused on agent-profile panes.
 
 | Argument | Required |
 |---|---|
@@ -362,7 +495,7 @@ Open the macOS print dialog for a person-profile WebKit browser pane (unsupporte
 
 ## `browser.markdown`
 
-A browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". to "copy" (default: the clipboard), "file" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips), "doc" (that file, opened in the Doc pane beside the page) or "agent" (that file, handed to a new agent in a projects.json project: `project`, `grant` and `shown` as the markdown menu's project row gives them; astrolabe-projects starts it; never on the control socket). A toast says how many words. The control socket converts only agent-profile (test) pages.
+A browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". to "copy" (default: the clipboard), "file" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips, or at `path`), "doc" (that file, opened in the Doc pane beside the page) or "agent" (that file, handed to a new agent in a projects.json project: `project`, `grant` and `shown` as the markdown menu's project row gives them; astrolabe-projects starts it; never on the control socket). `path` (only with to "file" or "doc"): an absolute or ~/… path ending in .md or .markdown; never overwrites an existing file. Over the control socket, waits for completion and returns `path` (for file/doc), `words`, and `truncated`. A toast says how many words; quiet true skips it for a batch run (an error still shows). The control socket converts only agent-profile (test) pages.
 
 | Argument | Required |
 |---|---|
@@ -370,13 +503,15 @@ A browser's page as markdown, with front matter (title, address, date), on the W
 | `browser` | no |
 | `scope` | no |
 | `to` | no |
+| `path` | no |
 | `project` | no |
 | `grant` | no |
 | `shown` | no |
+| `quiet` | no |
 
 ## `browser.agent_access`
 
-Turn agent access off for a browser (on: false): its agent's connection ends and the page reopens. Turning it on is only for the person: "Allow agent…" in an agent-profile browser's header opens a macOS dialog, and only its Allow turns it on; this command refuses on: true.
+Turn agent access off. With on: false, a browser's agent's connection ends and the page reopens. Turning it on is only for the person: "Allow agent…" in an agent-profile browser's header opens a macOS dialog, and only its Allow turns it on; this command refuses on: true.
 
 | Argument | Required |
 |---|---|
@@ -494,6 +629,12 @@ Swap a pane (default: the focused one) with its neighbor in a direction, or with
 | `direction` | no |
 | `pane` | no |
 | `target` | no |
+
+## `pane.stop`
+
+Stop what the focused pane is doing: a run with a Stop button, or a Chat's agent, which also denies what it asked for. Never touches a terminal. Refused on the control socket.
+
+No arguments.
 
 ## `terminal.peek`
 
@@ -723,11 +864,12 @@ Reset a shipped layout and its clicks (the old file is kept aside).
 
 ## `mod.open`
 
-Toggle a mod as the overlay its mod.json describes; calling again closes it.
+Toggle a mod as the overlay its mod.json describes; calling again closes it. `props` add to its mod.json props.
 
 | Argument | Required |
 |---|---|
 | `name` | yes |
+| `props` | no |
 
 ## `overlay.close`
 
@@ -772,7 +914,7 @@ No arguments.
 
 ## `app.settings`
 
-Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboard (macOS only).
+Open Settings. Sections are look, machines, alerts, browser, updates, privacy, and keyboard (macOS only).
 
 | Argument | Required |
 |---|---|
@@ -795,6 +937,25 @@ No arguments.
 Send a test system notification now (macOS asks for permission the first time).
 
 No arguments.
+
+## `app.notify`
+
+Post a system notification as Herdr. A later one with the same tag (1 to 64 letters, digits, - or _) replaces it. A click shows `terminal` (an id from `herdr-app ls`), or just brings Herdr forward. Nothing is posted when macOS would not show it: the error starts with notifications_denied, notifications_not_asked, notifications_unavailable or notifications_unknown.
+
+| Argument | Required |
+|---|---|
+| `title` | yes |
+| `body` | yes |
+| `tag` | no |
+| `terminal` | no |
+
+## `app.withdraw_notification`
+
+Take down the system notification app.notify posted with this tag.
+
+| Argument | Required |
+|---|---|
+| `tag` | yes |
 
 ## `app.update_core`
 

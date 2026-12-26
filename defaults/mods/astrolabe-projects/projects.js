@@ -31,6 +31,8 @@ export const HARNESSES = {
   // Pi has no permission or sandbox flag: it runs at its own config, so the
   // file may give it no mode, and it is shown as having no permission control.
   pi: { label: "Pi", modes: {}, fallback: null, aliases: {}, unrestricted: "no permission control" },
+  // ACP sessions start exclusively in Chat (`astrolabe-session`) via the relay.
+  acp: { label: "ACP (agy)", modes: {}, fallback: null, aliases: {}, unrestricted: "chat only", chatOnly: true },
 };
 
 // The allowed modes per harness, as the file may write them (aliases included).
@@ -49,7 +51,7 @@ const INVISIBLE = /[\u{0}-\u{1f}\u{7f}-\u{9f}\u{ad}\u{34f}\u{61c}\u{115f}\u{1160
 
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const quoted = (v) => JSON.stringify(String(v)).slice(0, 60);
+const quoted = (v) => Array.from(JSON.stringify(String(v))).slice(0, 60).join(""); // never half an emoji
 
 // UTF-8 bytes in `text`, counting no further than `max + 1`.
 export function bytes(text, max) {
@@ -217,6 +219,7 @@ export function startArgv(p) {
     if (p.mode != null) throw new Error("pi takes no mode");
     return ["command", "pi", ...m];
   }
+  if (h.chatOnly) throw new Error(`${harness} starts in Chat only`);
   if (typeof p.mode !== "string" || !own(h.modes, p.mode)) throw new Error(`mode ${quoted(p.mode)} is not allowed for ${harness}`);
   if (harness === "claude") return ["command", "claude", ...m, "--permission-mode", p.mode];
   return ["command", "codex", "--no-daemon", ...m, "--sandbox", p.mode, "--ask-for-approval", "on-request"];
@@ -281,6 +284,50 @@ export function append(text, folder, homeDir) {
   if (check.bad) return { error: `Can't add ${name}: ${check.bad.reason}.` };
   const added = check.projects.at(-1);
   if (!added.openable) return { error: `Can't add ${name}: ${added.reason}.` };
+  return { text: out, name };
+}
+
+// "Remove from list" (herdr-app#235): the file's new text with the entry named `name`
+// removed, that entry and `order` (for `restore`), or {error}. `order`: the names as they stood,
+// those a remove just before this one took out included, when that remove's own is passed in. Preserves every other entry and key the person wrote.
+export function remove(text, name, order = []) {
+  if (text == null) return { error: "projects.json does not exist." };
+  const parsed = parse(text);
+  if (parsed.bad) return { error: `Fix projects.json before removing a project: ${parsed.bad.reason}.` };
+  const raw = parsed.raw;
+  const idx = raw.projects.findIndex((p) => isObject(p) && p.name === name);
+  if (idx < 0) return { error: `${name} is not in projects.json.` };
+  const names = namesIn(raw);
+  const known = names.filter((n) => order.includes(n));
+  // The list was sorted or rewritten since: only what it says now counts.
+  const same = order.filter((n) => known.includes(n)).join("\n") === known.join("\n");
+  const all = same ? [...order] : [...names];
+  // One added or renamed since stands after the name before it.
+  names.forEach((n, i) => { if (!all.includes(n)) all.splice(i ? all.indexOf(names[i - 1]) + 1 : 0, 0, n); });
+  const [entry] = raw.projects.splice(idx, 1);
+  const out = canonical(raw);
+  const check = parse(out);
+  if (check.bad) return { error: `Can't remove ${name}: ${check.bad.reason}.` };
+  return { text: out, name, entry, order: all };
+}
+
+const namesIn = (raw) => raw.projects.map((p) => (isObject(p) && typeof p.name === "string" ? p.name : null)).filter(Boolean);
+
+// Undo of a remove: the file's new text with `entry` back before the next project that followed it
+// and is still there (last when none is), or {error}. What else changed in
+// the file since stays. `again`: it can work once the person has mended the file.
+export function restore(text, { name, entry, order }) {
+  if (text == null) return { error: "projects.json does not exist." };
+  const parsed = parse(text);
+  if (parsed.bad) return { error: `Fix projects.json before putting ${name} back: ${parsed.bad.reason}.`, again: true };
+  const raw = parsed.raw;
+  if (raw.projects.some((p) => isObject(p) && String(p.name).toLowerCase() === name.toLowerCase())) return { error: `${name} is already in the list.` };
+  const names = namesIn(raw);
+  const next = order.slice(order.indexOf(name) + 1).find((n) => names.includes(n));
+  raw.projects.splice(next ? raw.projects.findIndex((p) => p?.name === next) : raw.projects.length, 0, entry);
+  const out = canonical(raw);
+  const check = parse(out);
+  if (check.bad) return { error: `Can't put ${name} back: ${check.bad.reason}.`, again: true };
   return { text: out, name };
 }
 

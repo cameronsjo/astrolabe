@@ -451,6 +451,13 @@ pub fn send_to_relay(line: &str) -> Result<Value, String> {
 /// (`bypassPermissions`, `dontAsk`) are never allowed.
 pub const SAFE_PERMISSION_MODES: &[&str] = &["default", "manual", "plan", "acceptEdits"];
 
+/// Safe Codex App Server sandbox modes `session.start` may request.
+/// `danger-full-access` and `never` are never allowed.
+pub const SAFE_CODEX_MODES: &[&str] = &["read-only", "workspace-write"];
+
+/// Allowed ACP preset names `session.start` may request (searched on `PATH`).
+pub const SAFE_ACP_PRESETS: &[&str] = &["agy", "gemini", "claude-acp", "codex-acp", "pi-acp", "opencode"];
+
 /// Longest model name `session.start` accepts, in bytes (matches relay `MODEL_MAX_LEN`).
 const MODEL_MAX_LEN: usize = 128;
 
@@ -467,6 +474,7 @@ pub struct StartSessionRequest {
     pub space: Option<String>,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
+    pub preset: Option<String>,
 }
 
 /// Relay reply from a successful `session_new` request.
@@ -488,13 +496,15 @@ struct WireSessionNew<'a> {
     model: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     permission_mode: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preset: Option<&'a str>,
 }
 
 /// Validates a `StartSessionRequest` before it reaches `operator.sock`.
 pub fn validate_start_request(req: &StartSessionRequest) -> Result<(), String> {
-    if !matches!(req.harness.as_str(), "claude-code" | "pi") {
+    if !matches!(req.harness.as_str(), "claude-code" | "pi" | "codex" | "acp") {
         return Err(format!(
-            "unsupported harness {:?}; expected \"claude-code\" or \"pi\"",
+            "unsupported harness {:?}; expected \"claude-code\", \"pi\", \"codex\", or \"acp\"",
             req.harness
         ));
     }
@@ -514,13 +524,32 @@ pub fn validate_start_request(req: &StartSessionRequest) -> Result<(), String> {
         }
     }
     if let Some(mode) = req.permission_mode.as_deref() {
-        if req.harness == "pi" {
-            return Err("permission_mode is not allowed for pi".into());
+        match req.harness.as_str() {
+            "pi" => return Err("permission_mode is not allowed for pi".into()),
+            "acp" => return Err("permission_mode is not allowed for acp".into()),
+            "codex" if !SAFE_CODEX_MODES.contains(&mode) => {
+                return Err(format!(
+                    "permission_mode {mode:?} is not allowed for codex; allowed: {}",
+                    SAFE_CODEX_MODES.join(", ")
+                ));
+            }
+            "claude-code" if !is_safe_permission_mode(mode) => {
+                return Err(format!(
+                    "permission_mode {mode:?} is not allowed; allowed: {}",
+                    SAFE_PERMISSION_MODES.join(", ")
+                ));
+            }
+            _ => {}
         }
-        if !is_safe_permission_mode(mode) {
+    }
+    if let Some(preset) = req.preset.as_deref() {
+        if req.harness != "acp" {
+            return Err("preset is only allowed for acp".into());
+        }
+        if !SAFE_ACP_PRESETS.contains(&preset) {
             return Err(format!(
-                "permission_mode {mode:?} is not allowed; allowed: {}",
-                SAFE_PERMISSION_MODES.join(", ")
+                "preset {preset:?} is not allowed; allowed: {}",
+                SAFE_ACP_PRESETS.join(", ")
             ));
         }
     }
@@ -538,6 +567,7 @@ pub fn start_session_line(req: &StartSessionRequest) -> Result<String, String> {
         space: req.space.as_deref().map(str::trim).filter(|s| !s.is_empty()),
         model: req.model.as_deref(),
         permission_mode: req.permission_mode.as_deref(),
+        preset: req.preset.as_deref(),
     };
     let mut line = serde_json::to_string(&wire).map_err(|e| e.to_string())?;
     line.push('\n');
@@ -654,10 +684,12 @@ pub fn start_session(req: &StartSessionRequest) -> Result<StartedSession, String
         validate_start_request(req)?;
         // Off macOS the peer check refuses every start, so a started relay would only idle.
         #[cfg(target_os = "macos")]
-        super::astrolabe_autostart::ensure_running(&sock)?;
+        let installer_ran = std::cell::Cell::new(false);
+        #[cfg(target_os = "macos")]
+        super::astrolabe_autostart::ensure_running(&sock, &installer_ran)?;
         let restart = || {
             #[cfg(target_os = "macos")]
-            super::astrolabe_autostart::ensure_running(&sock)?;
+            super::astrolabe_autostart::ensure_running(&sock, &installer_ran)?;
             Ok(())
         };
         start_session_retrying(&sock, req, Some(&relay_exe()?), restart)
@@ -837,6 +869,7 @@ mod tests {
             space: Some("sp1".into()),
             model: Some("opus".into()),
             permission_mode: Some("plan".into()),
+            preset: None,
         };
         let line = start_session_line(&req).unwrap();
         assert_eq!(
@@ -850,6 +883,7 @@ mod tests {
             space: None,
             model: None,
             permission_mode: None,
+            preset: None,
         };
         assert_eq!(
             start_session_line(&pi).unwrap(),
@@ -865,6 +899,7 @@ mod tests {
             space: None,
             model: None,
             permission_mode: mode.map(str::to_owned),
+            preset: None,
         };
         for ok_mode in ["default", "manual", "plan", "acceptEdits"] {
             assert!(is_safe_permission_mode(ok_mode));
@@ -879,8 +914,25 @@ mod tests {
         let pi_err = start_session_line(&base("pi", "/tmp/a", Some("manual"))).unwrap_err();
         assert!(pi_err.contains("pi"), "{pi_err}");
 
+        // Codex accepts only safe sandbox modes (read-only, workspace-write).
+        assert!(start_session_line(&base("codex", "/tmp/a", None)).is_ok());
+        assert!(start_session_line(&base("codex", "/tmp/a", Some("read-only"))).is_ok());
+        assert!(start_session_line(&base("codex", "/tmp/a", Some("workspace-write"))).is_ok());
+        for bad_mode in ["danger-full-access", "never", "acceptEdits", ""] {
+            assert!(start_session_line(&base("codex", "/tmp/a", Some(bad_mode))).is_err());
+        }
+
+        // ACP accepts only allowlisted presets and no permission_mode.
+        let mut acp_ok = base("acp", "/tmp/a", None);
+        acp_ok.preset = Some("agy".into());
+        assert!(start_session_line(&acp_ok).is_ok());
+        assert!(start_session_line(&base("acp", "/tmp/a", Some("manual"))).is_err());
+        let mut acp_bad = base("acp", "/tmp/a", None);
+        acp_bad.preset = Some("/bin/sh".into());
+        assert!(start_session_line(&acp_bad).is_err());
+
         // Unsupported harnesses.
-        for bad_harness in ["codex", "claude", "", "bash"] {
+        for bad_harness in ["claude", "", "bash"] {
             assert!(start_session_line(&base(bad_harness, "/tmp/a", None)).is_err());
         }
         // Relative or empty folders.
@@ -912,6 +964,7 @@ mod tests {
             space: Some("sp1".into()),
             model: Some("sonnet".into()),
             permission_mode: Some("acceptEdits".into()),
+            preset: None,
         };
         let started = start_session_on(&sock, &req, None).unwrap();
         assert_eq!(started.session_id, "cc-42");
@@ -933,7 +986,7 @@ mod tests {
     }
 
     fn pi_request() -> StartSessionRequest {
-        StartSessionRequest { harness: "pi".into(), folder: "/tmp/app".into(), space: None, model: None, permission_mode: None }
+        StartSessionRequest { harness: "pi".into(), folder: "/tmp/app".into(), space: None, model: None, permission_mode: None, preset: None }
     }
 
     /// CAM-2821: every `operator.sock` line names this app's protocol, and a relay from

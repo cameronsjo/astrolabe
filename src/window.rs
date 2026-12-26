@@ -14,7 +14,10 @@ mod fork_held; // FORK(held-close): undo for closing a space or tab
 mod fork_attention; // FORK(attention): the attention queue's part of the window
 mod fork_browser; // FORK(browser): the browser pane's part of the window
 mod fork_mods; // FORK(background-mods): fork mods with no block of their own
-mod fork_session; // FORK(astrolabe-session): flipping a pane between terminal and native session view
+mod fork_notify; // FORK(app-notify): system notifications posted from the CLI
+mod fork_pane_title; // FORK(mod-pane-title): manifest title fallback & per-copy setPaneTitle
+pub(crate) mod fork_session; // FORK(astrolabe-session): flipping a pane between terminal and native session view
+mod fork_stop; // FORK(astrolabe-actions): ⌘. stops the focused pane's work
 mod fork_spaces; // FORK(spaces): moving a tab to another space, merging spaces
 mod fork_toasts; // FORK(toasts): where the toast stack hangs
 mod fork_update_line; // FORK(update-line): "Updated to" in the layout's sidebar
@@ -390,6 +393,15 @@ struct Copy {
     error: Option<String>,
 }
 
+impl Copy {
+    /// What `status` says is wrong with it: a failed load, and renders whose error shows now.
+    fn errors(&self, cx: &App) -> Vec<String> {
+        let view = self.root.as_ref().and_then(|root| root.read(cx).content().clone().downcast::<herdr_shell::ScriptView>().ok());
+        let renders = view.map(|view| view.read(cx).build_errors(cx)).unwrap_or_default();
+        self.error.iter().chain(&renders).map(|error| format!("mod {}: {error}", self.inst.name)).collect()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum OverlayKind {
     Dialog,
@@ -460,6 +472,7 @@ pub fn follow_notification_clicks(cx: &mut App) {
     cx.on_system_notification_response(|response, cx| {
         cx.activate(true);
         if fork_desktop_notices::clicked(&response.tag, cx) { return; } // FORK(desktop-notices): an agent notice's click
+        if fork_notify::clicked(&response.tag, cx) { return; } // FORK(app-notify): a CLI notification's click shows its terminal
         if let Some(main) = cx.windows().into_iter().find_map(|w| w.downcast::<AppWindow>()) {
             let _ = main.update(cx, |this, window, cx| {
                 window.activate_window();
@@ -512,6 +525,7 @@ pub struct AppWindow {
     restarting_mods: bool,
     load_recovery: Option<Instant>,
     failed_loads: HashSet<String>,
+    runtime_oom_recovered: Option<BTreeMap<String, crate::files::ModStamp>>,
     mod_stamps: RefCell<HashMap<String, crate::files::ModStamp>>,
     chrome: Node,
     /// Which layout `chrome` is (`layouts/<name>.json`).
@@ -541,6 +555,8 @@ pub struct AppWindow {
     divider_window_hovered: bool,
     model: Model,
     fork: fork_browser::ForkBrowser, // FORK(browser)
+    /// FORK(caller): pane of the calling terminal for the current `Request::Control` command only.
+    caller_pane: Option<String>,
     /// Terminal views by block id (panes and chrome terminal blocks).
     terms: HashMap<String, Term>,
     /// Mod copies by slot (block id, `<stack>#header`, or `overlay:<id>`).
@@ -617,6 +633,8 @@ pub struct AppWindow {
     /// The mod block holding the keyboard for directional navigation.
     focused_block: Option<String>,
     synced_model_pane: Option<String>,
+    /// (New tab, opener) while this window is still showing the tab it opened.
+    tab_opener: Option<(String, String)>,
     /// A terminal block in a window (an overlay's layout) holding the keyboard.
     /// `focused()` reports it like a layout terminal block; the focused pane stays.
     window_terminal: Option<String>,
@@ -667,6 +685,7 @@ impl AppWindow {
             restarting_mods: false,
             load_recovery: None,
             failed_loads: HashSet::new(),
+            runtime_oom_recovered: None,
             mod_stamps: RefCell::new(HashMap::new()),
             chrome: default_layout("main"),
             layout_name: "main".into(),
@@ -687,6 +706,7 @@ impl AppWindow {
             divider_window_hovered: true,
             model: Model::default(),
             fork: fork_browser::ForkBrowser::new(), // FORK(browser)
+            caller_pane: None, // FORK(caller)
             terms: HashMap::new(),
             copies: HashMap::new(),
             overlays: Vec::new(),
@@ -746,6 +766,7 @@ impl AppWindow {
             focused_pane: None,
             focused_block: None,
             synced_model_pane: None,
+            tab_opener: None,
             window_terminal: None,
             tab_shown: true,
             pane_history: Vec::new(),
@@ -830,6 +851,7 @@ impl AppWindow {
             }));
         }
         w.fork_spawn_events(window, cx); // FORK(browser)
+        w.fork_tab_keys(window, cx); // FORK(astrolabe-actions)
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while let Ok(req) = requests.recv().await {
                 let req = match req {
@@ -849,6 +871,14 @@ impl AppWindow {
                                     json!({ "error": format!("cannot save screenshot: {error:#}") })
                                 }
                             };
+                            let _ = reply.send(body);
+                            continue;
+                        }
+                        if let Some(pointer) = cmd.get("pointer") { // FORK(test-pointer)
+                            if this.upgrade().is_none() {
+                                break;
+                            }
+                            let body = crate::fork::test_pointer::handle_control(cx.window_handle(), cx, pointer);
                             let _ = reply.send(body);
                             continue;
                         }
@@ -1230,6 +1260,7 @@ impl AppWindow {
     fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (settings_changed, programs_changed) = self.read_config(cx);
         if settings_changed {
+            self.fork.browsers.profiles_changed(); // FORK(browser-profiles): the menu lists what the file says
             let changed = self.refresh_option_projection();
             self.apply_look(window, cx);
             if changed {
@@ -1681,10 +1712,11 @@ impl AppWindow {
     }
 
     fn remove_copy(&mut self, slot: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(copy) = self.copies.remove(slot)
-            && let (Some(runtime), Some(root)) = (&self.runtime, copy.root)
-        {
-            runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx).detach();
+        if let Some(copy) = self.copies.remove(slot) {
+            crate::fork::mod_pane_title::clear_runtime_title(copy.id); // FORK(mod-pane-title): drop copy's runtime title
+            if let (Some(runtime), Some(root)) = (&self.runtime, copy.root) {
+                runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx).detach();
+            }
         }
     }
 
@@ -1807,7 +1839,7 @@ impl AppWindow {
     }
 
     fn refresh_link_handlers(&self) {
-        *self.link_handlers.borrow_mut() = self.chrome.link_handlers.iter().filter_map(|id| {
+        *self.link_handlers.borrow_mut() = self.chrome.link_handlers.iter().filter(|id| fork_mods::handles_links(id)).filter_map(|id| { // FORK(browser-links): not in a build without browser panes
             let rules = &self.folders.get(id)?.link_rules;
             (!rules.is_empty()).then(|| (id.clone(), rules.clone()))
         }).collect();
@@ -1815,6 +1847,17 @@ impl AppWindow {
 
     /// Creates what's visible, drops what isn't, publishes state, saves, focuses.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A close command and the last shell exiting both reach here before focus is published.
+        if let Some((opened, opener)) = &self.tab_opener
+            && !self.model.active_tab().is_some_and(|tab| tab.id == *opened)
+        {
+            if self.model.tab(opened).is_none()
+                && self.model.active_space().and_then(|s| s.tab(opener)).is_some_and(|tab| tab.settled.is_none())
+            {
+                self.model.select_tab(opener);
+            }
+            self.tab_opener = None;
+        }
         self.enroll_link_handlers();
         if self.option_projection_dirty {
             let look = self.shown_chrome().look.clone();
@@ -1950,7 +1993,7 @@ impl AppWindow {
         self.synced_model_pane = model_pane;
         self.focused_pane = focused.clone();
         if pane_changed { self.fork_focus_moved(); } // FORK(browser)
-        let no_dialog = !self.overlays.iter().any(|o| o.kind.modal_keys());
+        let no_dialog = self.keyboard_overlay(window, cx).is_none();
         // The tab shown again (`layout.select` back from another stack child): its
         // focused pane gets the keyboard, which went to the window while it was hidden.
         let tab_shown = self.shows_tab();
@@ -2026,6 +2069,14 @@ impl AppWindow {
             .detach();
         }
         changed
+    }
+
+    /// The overlay holding the keyboard: the top dialog or popup, else one of the
+    /// app's own windows with the focus in it (Settings takes it when it opens).
+    fn keyboard_overlay(&self, window: &Window, cx: &App) -> Option<&Overlay> {
+        self.overlays.iter().rev().find(|o| o.kind.modal_keys()).or_else(|| {
+            self.overlays.iter().rev().find(|o| o.kind == OverlayKind::Window && o.frame && o.focus.contains_focused(window, cx))
+        })
     }
 
     /// The keyboard never ends up nowhere. When what had it leaves the screen (a
@@ -2171,7 +2222,7 @@ impl AppWindow {
             Err(e) => {
                 tracing::warn!("mod {} failed to load: {e:#}", copy.inst.name);
                 copy.error = Some(format!("{e:#}"));
-                if !self.restarting_mods && (out_of_memory(&e) || runtime.memory_share() >= RESTART_MODS_AT) {
+                if !self.restarting_mods && (out_of_memory(&e) || runtime.oom_observed() || runtime.memory_share() >= RESTART_MODS_AT) {
                     // Finish mounting before retrying all copies. Other failures on
                     // this VM must not restart the replacement again.
                     let failed = Rc::downgrade(runtime);
@@ -2265,7 +2316,8 @@ impl AppWindow {
                     if let Some(v) = self.fork_pane_json(p, &ctx.id, focused, zoomed) { panes.push(v); continue; } // FORK(browser): before mods (a browser is a mod block)
                     // A mod pane: what it shows, no terminal.
                     if let Some(Content::Mod { name, .. }) = p.content() {
-                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
+                        let title = self.fork_mod_pane_title(&p.id, name); // FORK(mod-pane-title): runtime setPaneTitle, else mod.json title, else folder name
+                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": title, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
                         fork_session::add_pane_session(panes.last_mut(), p.content()); // FORK(astrolabe-sessions): a Chat pane names its relay session
                         continue;
                     }
@@ -3169,9 +3221,22 @@ impl AppWindow {
         }
     }
 
-    /// A tab in a space (default: the shown one), shown at once unless focus is false.
+    // FORK(caller): default placement targets prefer the calling terminal's pane/space.
+    pub(super) fn default_placement_pane(&self) -> Option<String> {
+        self.caller_pane.clone().or_else(|| self.model.focused_pane())
+    }
+
+    pub(super) fn default_placement_space(&self) -> Option<String> {
+        self.caller_pane
+            .as_deref()
+            .and_then(|p| self.model.space_of(p))
+            .or_else(|| self.model.active_space())
+            .map(|s| s.id.clone())
+    }
+
+    /// A tab in a space (default: the caller's or shown one), shown at once unless focus is false.
     fn prepare_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, focus: bool, window: &Window) -> Result<TerminalLaunch, String> {
-        let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).ok_or("no space yet: make one first (space.new)")?;
+        let space = space.or_else(|| self.default_placement_space()).ok_or("no space yet: make one first (space.new)")?; // FORK(caller)
         if self.model.space(&space).is_none() {
             return Err(format!("no space {space:?}"));
         }
@@ -3190,6 +3255,8 @@ impl AppWindow {
     /// Adds a new tab to its space and shows it, or (focus false) leaves what is shown as it is.
     fn add_new_tab(&mut self, space: &str, tab: Tab, focus: bool) {
         if focus {
+            self.tab_opener = self.model.active_space().filter(|s| s.id == space).and_then(|s| s.active_tab())
+                .map(|opener| (tab.id.clone(), opener.id.clone()));
             self.model.add_tab(space, tab);
             self.model.active = Some(space.to_owned());
         } else {
@@ -3199,7 +3266,7 @@ impl AppWindow {
 
     /// A tab whose only pane is a mod (a file, a board), shown at once unless focus is false.
     fn new_mod_tab(&mut self, space: Option<String>, name: &str, m: String, props: Value, focus: bool) -> Result<Value, String> {
-        let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).ok_or("no space yet: make one first (space.new)")?;
+        let space = space.or_else(|| self.default_placement_space()).ok_or("no space yet: make one first (space.new)")?; // FORK(caller)
         if self.model.space(&space).is_none() {
             return Err(format!("no space {space:?}"));
         }
@@ -3218,7 +3285,7 @@ impl AppWindow {
     }
 
     fn prepare_split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, folder: Option<String>, window: &Window) -> Result<TerminalLaunch, String> {
-        let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
+        let target = pane.or_else(|| self.default_placement_pane()).ok_or("no pane to split")?; // FORK(caller)
         let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else { return Err(format!("no pane {target:?}")) };
         let (space, ctx, fallback) = (p.id.clone(), c.id.clone(), p.folder.clone());
         let target_addr = self.model.address_of(&target);
@@ -3239,7 +3306,7 @@ impl AppWindow {
 
     /// A mod as a pane beside the target (a viewer next to the shell).
     fn split_mod(&mut self, pane: Option<String>, axis: Axis, name: String, props: Value) -> Result<Value, String> {
-        let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
+        let target = pane.or_else(|| self.default_placement_pane()).ok_or("no pane to split")?; // FORK(caller)
         if self.model.tab_of(&target).is_none() {
             return Err(format!("no pane {target:?}"));
         }
@@ -3302,8 +3369,7 @@ impl AppWindow {
         born.get(addr).is_some_and(|t| t.elapsed() < Duration::from_secs(5))
     }
 
-    /// Gives a running terminal without a pane (a sub-agent, say) one in the
-    /// shown space and focuses it; already in a pane: focuses that.
+    /// Gives a running terminal a pane and focuses it, or focuses its existing pane.
     fn keep_terminal(&mut self, addr: &str, place: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         if let Some(p) = self.model.pane_of(addr) {
             self.model.focus_pane(&p);
@@ -3311,13 +3377,18 @@ impl AppWindow {
         }
         if !self.live.contains_key(addr) { return Err(format!("no running terminal {addr:?}")); }
         if self.changing_terminals.contains(addr) { return Err("This terminal already has a pane change in progress.".into()); }
-        let space = self.model.active_space().map(|p| p.id.clone()).ok_or("no space to keep it in")?;
+        // FORK(caller): right/down splits target the caller's pane and derive space/machine/tab from it.
+        let target = matches!(place, "right" | "down").then(|| self.default_placement_pane()).flatten();
+        let space = if matches!(place, "right" | "down") {
+            target.as_deref().and_then(|p| self.model.space_of(p)).or_else(|| keep_space(&self.model, &self.live, addr, place))
+        } else {
+            keep_space(&self.model, &self.live, addr, place)
+        }.ok_or("no space to keep it in")?.id.clone();
         let machine = self.machine_of(&space);
         if addr.split_once('/').map(|(m, _)| m) != machine.as_deref() {
             return Err("A terminal's pane must stay on its own machine.".into());
         }
         self.require_document(machine.as_deref())?;
-        let target = matches!(place, "right" | "down").then(|| self.model.focused_pane()).flatten();
         let ctx = target.as_deref().and_then(|p| self.model.tab_of(p)).map(|t| t.id.clone())
             .unwrap_or_else(|| self.model.fresh_id_on("tb", machine.as_deref()));
         let pane = self.model.fresh_id_on("p", machine.as_deref());
@@ -3456,16 +3527,17 @@ impl AppWindow {
     }
 
     fn run_key(&mut self, name: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
-        // Close the dialog holding the keyboard, not the terminal behind it.
+        // Close the dialog or the app's window holding the keyboard, not the terminal behind it.
         let implicit_close = match crate::keys::current(name).as_str() {
             "tab.close" => Self::arg(&args, "id").is_none(),
             "pane.close" => Self::arg(&args, "pane").is_none(),
             _ => false,
         };
-        if implicit_close && self.overlays.iter().any(|o| o.kind.modal_keys())
+        if implicit_close && let Some(id) = self.keyboard_overlay(window, cx).map(|o| o.id.clone())
         {
-            self.run("overlay.close", json!({}), window, cx);
+            self.run("overlay.close", json!({ "id": id }), window, cx);
         } else {
+            let name = self.page_key(name, &args); // FORK(browser-tabs): the page, not every page's tab
             self.run(name, args, window, cx);
         }
     }
@@ -3543,6 +3615,7 @@ impl AppWindow {
             return self.run_command(n, args, person, reply, window, cx);
         }
         let Some(command) = crate::commands::find(name) else {
+            if !person && fork_stop::is_key(name.split_once('.').map_or("", |(_, c)| c)) { return json!({ "error": format!("{name}: only the person can press it") }); } // FORK(astrolabe-actions)
             // `<mod>.<command>` goes to that mod's nextCommand().
             if let Some((m, c)) = name.split_once('.')
                 && mods::send_command(m, c)
@@ -3555,10 +3628,12 @@ impl AppWindow {
         if let Err(error) = crate::commands::validate_args(command, &args) {
             return json!({ "error": error });
         }
+        if let Some(error) = fork_browser::named_block_refusal(person, &args) { return json!({ "error": error }); } // FORK(browser-profiles)
         // pane.go from a mod block starts at the block, not at the terminal block focused before it.
         if terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_some()
             && needs_model_pane(name, &args)
             && !(name == "pane.go" && self.focused_block.is_some())
+            && !(self.caller_pane.is_some() && matches!(name, "pane.split" | "terminal.open" | "terminal.keep" | "browser.open")) // FORK(caller)
         {
             return json!({ "error": "a terminal layout block is focused, not a pane; focus a pane or pass an explicit pane id" });
         }
@@ -3579,9 +3654,15 @@ impl AppWindow {
         }
         if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") || fork_browser::structural(name) || matches!(name, "session.flip" | "session.start") { // FORK(browser, astrolabe-session)
             let node = ["id", "space", "space_id", "pane"].into_iter().find_map(|k| Self::arg(&args, k)); // FORK(astrolabe-session): space_id for session.start
-            let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id))).or_else(|| self.model.active_space());
+            let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id)))
+                .or_else(|| if matches!(name, "tab.new" | "pane.split" | "terminal.keep" | "browser.open") {
+                    self.caller_pane.as_deref().and_then(|id| self.model.space_of(id)) // FORK(caller)
+                } else {
+                    None
+                })
+                .or_else(|| self.model.active_space());
             let machine = if name == "space.new" { Self::arg(&args, "machine") }
-                else if name == "terminal.park" { Self::arg(&args, "terminal").and_then(|a| a.split_once('/').map(|(m, _)| m)) }
+                else if matches!(name, "terminal.keep" | "terminal.park") { Self::arg(&args, "terminal").and_then(|a| a.split_once('/').map(|(m, _)| m)) }
                 else { target.and_then(|s| s.machine.as_deref()) };
             if let Err(error) = self.require_document(machine) { return json!({"error":error}); }
         }
@@ -3601,7 +3682,7 @@ impl AppWindow {
             Err(error) => return json!({"error": error}),
         }
         self.reply = None;
-        self.dispatch(name, &args, person, window, cx);
+        self.dispatch(name, &args, person, reply, window, cx);
         self.flush_documents(false, window, cx);
         self.reply.take().unwrap_or_else(|| json!({ "ok": true }))
     }
@@ -3651,7 +3732,9 @@ impl AppWindow {
                         let title = Self::arg(args, "name")
                             .or_else(|| argv.as_ref()?.first().map(|p| p.rsplit('/').next().unwrap_or(p)))
                             .unwrap_or("shell").to_owned();
-                        self.prepare_tab(None, &title, folder, argv, None, true, window)?
+                        // FORK(caller): don't yank focus out of another space when opening a tab in the caller's space.
+                        let focus = !(self.caller_pane.is_some() && self.default_placement_space().as_deref() != self.model.active.as_deref());
+                        self.prepare_tab(None, &title, folder, argv, None, focus, window)?
                     }
                 }
             }
@@ -3696,7 +3779,7 @@ impl AppWindow {
         self.open_overlay("rename".into(), spec, window, cx);
     }
 
-    fn dispatch(&mut self, name: &str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn dispatch(&mut self, name: &str, a: &Value, person: bool, reply: &mut Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
         let active_ctx = self.model.active_tab().map(|c| c.id.clone());
         match name {
             // ---- spaces
@@ -3759,7 +3842,7 @@ impl AppWindow {
                 if p.tabs.len() == 1 {
                     let mut args = json!({ "id": p.id });
                     args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
-                    return self.dispatch("space.close", &args, person, window, cx);
+                    return self.dispatch("space.close", &args, person, reply, window, cx);
                 }
                 if self.fork_hold_tab(&id, a, person, window, cx) { return self.sync(window, cx); } // FORK(held-close)
                 let (addrs, _) = self.model.remove_tab(&id);
@@ -3841,12 +3924,13 @@ impl AppWindow {
                 }
                 if c.root.panes().len() == 1 {
                     let id = c.id.clone();
-                    return self.dispatch("tab.close", &json!({ "id": id }), person, window, cx);
+                    return self.dispatch("tab.close", &json!({ "id": id }), person, reply, window, cx);
                 }
                 let addr = self.model.address_of(&pane);
                 self.model.remove_pane(&pane);
                 self.close_terminals(addr.into_iter().collect(), cx);
             }
+            "pane.stop" => self.fork_stop(person, window, cx), // FORK(astrolabe-actions)
             "pane.zoom" => {
                 if let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) {
                     self.model.toggle_zoom(&pane);
@@ -4017,7 +4101,7 @@ impl AppWindow {
                 }
                 return;
             }
-            n if n.starts_with("browser.") => if self.fork_dispatch(n, a, person, window, cx) { return }, // FORK(browser)
+            n if n.starts_with("browser.") => if self.fork_dispatch(n, a, person, reply, window, cx) { return }, // FORK(browser)
             "tab.move_to_space" | "space.merge" => self.fork_spaces(name, a, active_ctx, cx), // FORK(spaces)
             "tab.arrange" => self.fork_arrange(a, active_ctx, cx), // FORK(arrange)
             "agent.dismiss" => self.fork_dismiss(a, window, cx), // FORK(attention)
@@ -4220,6 +4304,14 @@ impl AppWindow {
                 let Some(f) = self.view_mod(name) else { return self.fail(format!("no mod folder {name:?}")) };
                 let mut spec = mod_overlay(&f.dir);
                 spec["mod"] = json!(name);
+                if let Some(given) = a.get("props").and_then(Value::as_object) {
+                    if !spec["props"].is_object() {
+                        spec["props"] = json!({});
+                    }
+                    if let Some(props) = spec["props"].as_object_mut() {
+                        props.extend(given.clone());
+                    }
+                }
                 // One popup per mod: running mod.open again toggles it, like app.settings.
                 let id = format!("mod-{name}");
                 if self.overlays.iter().any(|o| o.id == id) {
@@ -4290,6 +4382,7 @@ impl AppWindow {
                     return self.fail(error);
                 }
             }
+            "app.notify" | "app.withdraw_notification" => self.fork_notify(name, a, reply, window, cx), // FORK(app-notify)
             "app.test_notification" => cx.show_system_notification(crate::alert::test_notification()),
             "app.update_core" => {
                 if crate::update::disabled_by_env() {
@@ -4416,6 +4509,19 @@ impl AppWindow {
             self.focus.focus(window, cx);
             self.hand_keyboard();
         }
+    }
+
+    /// The focusable mod block whose own element holds the keyboard, however it
+    /// got it (`pane.go`, its own `focus()` on a click or a command).
+    fn block_with_keyboard(&self, window: &Window, cx: &App) -> Option<String> {
+        // `context_stack` describes the last drawn frame, so it can't place a
+        // focus that frame didn't draw (on the first render, nothing is drawn yet).
+        if !window.focused(cx)?.is_rendered(window) {
+            return None;
+        }
+        let stack = window.context_stack();
+        let block = stack.iter().rev().find_map(|c| c.get("block"))?.to_string();
+        (self.focusable(&block) && self.mod_block_shown(&block)).then_some(block)
     }
 
     /// Its copy gets `focus` from `nextCommand()`.
@@ -4785,12 +4891,22 @@ impl AppWindow {
             Request::SystemNotify(notification) => cx.show_system_notification(notification),
             Request::WithdrawSystemNotification(tag) => cx.dismiss_system_notification(&tag).detach(),
             Request::Refresh => self.refresh_mods(cx),
-            Request::Changed => self.refresh_snapshot_mods(cx),
+            Request::Changed => {
+                if crate::fork::mod_pane_title::take_runtime_dirty() { // FORK(mod-pane-title): setPaneTitle updates panes()
+                    self.publish_model(cx);
+                }
+                self.refresh_snapshot_mods(cx);
+            }
             Request::Control { cmd, reply } => {
                 let mut reply = Some(reply);
                 let value = if let Some(name) = cmd.get("do").and_then(Value::as_str) {
                     let args = cmd.get("args").cloned().unwrap_or(Value::Null);
-                    self.run_command(name, args, false, &mut reply, window, cx)
+                    // FORK(caller): scope default placement to the calling terminal for this command only.
+                    let our_core = crate::control::core_id_from_hello(&self.core.hello);
+                    self.caller_pane = resolve_caller_pane(cmd.get("caller"), our_core.as_deref(), &self.model, &self.live);
+                    let result = self.run_command(name, args, false, &mut reply, window, cx);
+                    self.caller_pane = None;
+                    result
                 } else {
                     self.control(cmd, window, cx)
                 };
@@ -4821,7 +4937,7 @@ impl AppWindow {
             let errors: Vec<String> = ["settings", "keys", "layout", "programs"]
                 .iter()
                 .filter_map(|w| std::fs::read_to_string(file(&format!("{w}.error"))).ok())
-                .chain(self.copies.values().filter_map(|c| Some(format!("mod {}: {}", c.inst.name, c.error.as_ref()?))))
+                .chain(self.copies.values().flat_map(|c| c.errors(cx)))
                 .chain(self.folders.iter().filter_map(|(id, f)| Some(format!("mod {id}: {}", f.manifest_error.as_ref()?))))
                 .chain(self.link_errors.iter().map(|(id, err)| format!("mod {id}: link.js: {err}")))
                 .chain(self.documents.iter().filter_map(|(m, s)| s.error.as_ref().map(|e| format!("layout {}: {e}", if m.is_empty() { "local" } else { m }))))
@@ -4894,6 +5010,7 @@ impl AppWindow {
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_documents(false, window, cx);
         let ready = Self::update_label();
+        let ready = self.update_pill_label(ready); // FORK(update-line): the sidebar may say a build waits
         if ready != self.update_ready {
             self.update_ready = ready;
             cx.notify();
@@ -4903,10 +5020,21 @@ impl AppWindow {
         if status != self.update_status {
             reconcile_core_update_error(&mut self.core_update_error_dismissed, &crate::update::core());
             self.update_status = status;
+            fork_update_line::publish_state(); // FORK(update-line): the waiting and running builds, for the sidebar
             self.refresh_mods(cx);
         }
         if let Some(r) = &self.runtime {
             crate::bench::note_mods(&r.read_metrics());
+        }
+        if !self.restarting_mods && self.runtime.as_ref().is_some_and(|r| r.oom_observed()) {
+            let stamps = self.mounted_mod_stamps();
+            if !stamps.is_empty() && self.runtime_oom_recovered.as_ref() != Some(&stamps) {
+                let names: BTreeSet<String> = stamps.keys().cloned().collect();
+                if self.can_recover_mods(&names) {
+                    self.runtime_oom_recovered = Some(stamps);
+                    self.recover_mods(&names, window, cx);
+                }
+            }
         }
         // With file events the disk is only checked now and then, in case one
         // was missed.
@@ -4920,6 +5048,7 @@ impl AppWindow {
             self.sync_folders(window, cx);
         }
         let now = Instant::now();
+        self.hold_toasts(now, window.viewport_size()); // FORK(toasts): one not drawn yet doesn't time out
         let expired: Vec<String> = self.overlays.iter().filter(|o| o.expires.is_some_and(|e| e <= now)).map(|o| o.id.clone()).collect();
         for id in expired {
             self.close_overlay(&id, window, cx);
@@ -4993,10 +5122,13 @@ impl AppWindow {
         // A reload keeps the code it replaces: QuickJS frees evaluated modules
         // only with the whole context. Before the window's VM runs out, start a
         // new one, which also loads the saved code.
-        if runtime.memory_share() >= RESTART_MODS_AT
+        if (runtime.oom_observed() || runtime.memory_share() >= RESTART_MODS_AT)
             && self.copies.values().any(|c| edited.contains(&c.inst.name) && loaded.contains(&c.id))
         {
-            if self.load_recovery.is_none_or(|last| last.elapsed() >= Duration::from_secs(60)) && self.copies.values().all(|c| c.error.is_none()) {
+            if !runtime.oom_observed()
+                && self.load_recovery.is_none_or(|last| last.elapsed() >= Duration::from_secs(60))
+                && self.copies.values().all(|c| c.error.is_none())
+            {
                 self.restart_mods(window, cx);
                 return;
             }
@@ -5007,9 +5139,13 @@ impl AppWindow {
         let mut exhausted = BTreeSet::new();
         for copy in self.copies.values_mut().filter(|c| edited.contains(&c.inst.name) && loaded.contains(&c.id) && c.inst.name != crate::browser::COPY_URL_MOD) { // FORK(browser): reload_now keeps the load's grant; the palette reloads only by a new load
             let Some(root) = &copy.root else { continue };
+            crate::fork::mod_pane_title::clear_runtime_title(copy.id); // FORK(mod-pane-title): reload starts without a stale title
             let near_limit = runtime.memory_share() >= RESTART_MODS_AT;
             let error = runtime.reload_now(root, window, cx).err();
-            if error.as_ref().is_some_and(|e| near_limit || out_of_memory(e) || runtime.memory_share() >= RESTART_MODS_AT) {
+            if error.as_ref().is_some_and(|e| near_limit || out_of_memory(e))
+                || runtime.oom_observed()
+                || runtime.memory_share() >= RESTART_MODS_AT
+            {
                 exhausted.insert(copy.inst.name.clone());
             }
             let error = error.map(|e| format!("{e:#}"));
@@ -5018,18 +5154,45 @@ impl AppWindow {
             }
             copy.error = error;
         }
+        if crate::fork::mod_pane_title::take_runtime_dirty() { // FORK(mod-pane-title): publish cleared or re-set title after reload
+            self.publish_model(cx);
+        }
         if !exhausted.is_empty() {
-            self.recover_mods(&exhausted, window, cx);
+            if !runtime.oom_observed()
+                && self.load_recovery.is_none_or(|last| last.elapsed() >= Duration::from_secs(60))
+                && self.copies.values().all(|c| c.error.is_none())
+            {
+                self.restart_mods(window, cx);
+            } else {
+                self.recover_mods(&exhausted, window, cx);
+            }
         }
     }
 
+    fn mounted_mod_stamps(&self) -> BTreeMap<String, crate::files::ModStamp> {
+        let stamps = self.mod_stamps.borrow();
+        self.copies
+            .values()
+            .filter(|c| c.root.is_some())
+            .map(|c| {
+                let stamp = stamps.get(&c.inst.name).cloned().unwrap_or_else(|| {
+                    self.folders
+                        .get(&c.inst.name)
+                        .map(|folder| crate::files::mod_stamp(&folder.dir))
+                        .unwrap_or(None)
+                });
+                (c.inst.name.clone(), stamp)
+            })
+            .collect()
+    }
+
+    fn can_recover_mods(&self, names: &BTreeSet<String>) -> bool {
+        !self.load_recovery.is_some_and(|last| last.elapsed() < Duration::from_secs(60))
+            && !names.iter().all(|name| self.failed_loads.contains(name))
+    }
+
     fn recover_mods(&mut self, names: &BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.load_recovery.is_some_and(|last| last.elapsed() < Duration::from_secs(60))
-            || names.iter().all(|name| self.failed_loads.contains(name))
-        {
-            return false;
-        }
-        if !self.restart_mods(window, cx) {
+        if !self.can_recover_mods(names) || !self.restart_mods(window, cx) {
             return false;
         }
         self.load_recovery = Some(Instant::now());
@@ -5087,6 +5250,9 @@ impl AppWindow {
         }
         self.sync(window, cx);
         self.restarting_mods = false;
+        if self.runtime.as_ref().is_some_and(|r| r.oom_observed()) {
+            self.runtime_oom_recovered = Some(self.mounted_mod_stamps());
+        }
         if self.copies.values().any(|c| c.error.is_some()) {
             self.load_recovery = Some(Instant::now());
             self.failed_loads.extend(self.copies.values().filter(|c| c.error.is_some()).map(|c| c.inst.name.clone()));
@@ -5104,10 +5270,28 @@ impl AppWindow {
         }).collect();
         let added = found.keys().any(|k| !self.folders.contains_key(k));
         let removed = self.folders.keys().any(|k| !found.contains_key(k));
-        self.mod_stamps.borrow_mut().retain(|name, _| found.contains_key(name));
+        {
+            let mut stamps = self.mod_stamps.borrow_mut();
+            stamps.retain(|name, _| found.contains_key(name));
+            if self.file_events.is_none() {
+                for name in &edited {
+                    if self.copies.values().any(|c| c.root.is_some() && c.inst.name == *name)
+                        && let Some(folder) = found.get(name)
+                    {
+                        stamps.insert(name.clone(), crate::files::mod_stamp(&folder.dir));
+                    }
+                }
+            }
+        }
         self.link_errors.retain(|name, _| found.contains_key(name) && !edited.contains(name));
         let view_changed = edited.iter().any(|name| self.folders[name].has_view != found[name].has_view);
+        for (id, old) in &self.folders {
+            if found.get(id).is_none_or(|f| f.dir != old.dir) {
+                crate::fork::mod_pane_title::remove_manifest(&old.dir); // FORK(mod-pane-title)
+            }
+        }
         self.folders = found;
+        let manifest_title_changed = crate::fork::mod_pane_title::take_manifest_dirty(); // FORK(mod-pane-title)
         if added || removed || view_changed {
             self.option_projection_dirty = true;
         }
@@ -5145,6 +5329,9 @@ impl AppWindow {
             self.sync(window, cx);
         } else {
             self.refresh_link_handlers();
+            if manifest_title_changed {
+                self.publish_model(cx); // FORK(mod-pane-title): a mod.json title edit updates panes()
+            }
             if !edited.is_empty() {
                 cx.notify();
             }
@@ -5296,8 +5483,8 @@ impl AppWindow {
             body = body.child(veil_layer(v));
         }
         if let Some(head) = self.fork_chromeless_header(n, cx) { return finish(el.child(head).child(body)); } // FORK(browser): slim native header for chromeless panes
-        let Some(h) = &f.header else { return finish(el.child(body)) };
-        let mut head = div().flex_none().h(settings::z(pane_size::header_height(h))).w_full().flex();
+        let Some(h) = f.header.as_ref().filter(|_| !self.fork_own_head(n.content())) else { return finish(el.child(body)) }; // FORK(astrolabe-toolbar): a mod that draws its own
+        let mut head = div().flex_none().h(settings::z(self.fork_head_height(n.content(), pane_size::header_height(h)))).w_full().flex(); // FORK(browser-tabs): room for a browser pane's two rows
         if h.program_background && f.radius.unwrap_or(0.) == 0. && n.radius.unwrap_or(0.) == 0.
             && let Some(term) = self.pane_term(&n.id)
         {
@@ -5527,7 +5714,12 @@ impl AppWindow {
         match self.copies.get(slot) {
             Some(Copy { root: Some(root), inst, .. }) => div()
                 .size_full()
-                .key_context(key_context("Mod", "mod", &inst.name))
+                .key_context({
+                    // The block lets `render` see which mod holds the keyboard.
+                    let mut context = key_context("Mod", "mod", &inst.name);
+                    context.set("block", slot.to_owned());
+                    context
+                })
                 .when(in_pane, |d| {
                     let id = slot.to_owned();
                     d.on_any_mouse_down(cx.listener(move |this, _, _, cx| {
@@ -5754,6 +5946,7 @@ impl AppWindow {
         let inset = settings::z(16.0);
         let gap = settings::z(8.0);
         for o in &self.overlays {
+            if self.toast_waits(o, viewport) { continue } // FORK(toasts): none over the open command palette
             let id = o.id.clone();
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
@@ -5971,6 +6164,7 @@ impl AppWindow {
 
     fn render_update_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let app_version = crate::update::ready();
+        let app_version = self.update_pill_ready(app_version); // FORK(update-line): the sidebar may offer it
         let app_ready = app_version.is_some();
         let success = self.update_ready.is_none() && self.update_success;
         let success = self.update_pill_success(success); // FORK(update-line): the sidebar may say it
@@ -6366,6 +6560,60 @@ fn legacy_terminal_core(address: &str, hello: &Value, documents: &BTreeMap<Strin
     }
 }
 
+/// FORK(caller): resolves a `herdr-app do` caller (`{terminal, core}`) to a pane
+/// on this core, walking `parent` links (with cycle guard) for sub-agents.
+fn resolve_caller_pane(
+    caller: Option<&Value>,
+    our_core: Option<&str>,
+    model: &Model,
+    live: &HashMap<String, Value>,
+) -> Option<String> {
+    let caller = caller?;
+    let terminal = caller.get("terminal").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+    let core = caller.get("core").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+    let our_core = our_core.filter(|s| !s.is_empty())?;
+    if core != our_core {
+        return None;
+    }
+    if let Some(pane) = model.pane_of(terminal) {
+        return Some(pane);
+    }
+    let mut seen = HashSet::new();
+    seen.insert(terminal);
+    let mut cur = terminal;
+    while let Some(parent) = live.get(cur).and_then(|r| r["parent"].as_str()).filter(|s| !s.is_empty()) {
+        if !seen.insert(parent) {
+            break;
+        }
+        if let Some(pane) = model.pane_of(parent) {
+            return Some(pane);
+        }
+        cur = parent;
+    }
+    None
+}
+
+/// A new tab follows the nearest ancestor with a pane on this terminal's
+/// machine. Splits still target the focused pane.
+fn keep_space<'a>(model: &'a Model, live: &HashMap<String, Value>, addr: &str, place: &str) -> Option<&'a model::Space> {
+    if place == "tab" {
+        let machine = addr.split_once('/').map(|(m, _)| m);
+        let mut seen = HashSet::new();
+        let mut current = addr;
+        while let Some(parent) = live.get(current).and_then(|r| r["parent"].as_str()) {
+            if !seen.insert(parent) { break; }
+            if let Some(pane) = model.pane_of(parent)
+                && let Some(space) = model.space_of(&pane)
+                && space.machine.as_deref() == machine
+            {
+                return Some(space);
+            }
+            current = parent;
+        }
+    }
+    model.active_space()
+}
+
 fn kill_targets(mut doomed: Vec<String>, model: &Model, live: &HashMap<String, Value>, walk: impl Fn(&str) -> bool) -> Vec<String> {
     let mut i = 0;
     while i < doomed.len() {
@@ -6514,6 +6762,14 @@ impl Render for AppWindow {
             .find(|(_, t)| t.focus.is_focused(window))
             .map(|(id, _)| id.clone());
         if clicked.is_some() && self.focused_block.take().is_some() {
+            self.publish(cx);
+        }
+        // A focusable mod that took the keyboard by itself is where `pane.go` starts.
+        if clicked.is_none()
+            && let Some(block) = self.block_with_keyboard(window, cx)
+            && self.focused_block.as_ref() != Some(&block)
+        {
+            self.focused_block = Some(block);
             self.publish(cx);
         }
         // A window's terminal with the keyboard is what focused() reports; the pane under it stays.
@@ -6710,6 +6966,48 @@ mod tests {
 
     use gpui::{div, point, px, size, Context, IntoElement, Render, TestAppContext, Window};
     use gpui::prelude::*;
+
+    #[test]
+    fn keep_tab_follows_the_nearest_placed_ancestor_but_splits_stay_here() {
+        use super::{Model, Tab, keep_space};
+        use serde_json::json;
+
+        let mut model = Model::default();
+        model.add_space("a", "", "", Tab::new("ta", "", "pa", "parent"));
+        model.add_space("b", "", "", Tab::new("tb", "", "pb", "root"));
+        let live = [
+            ("parent", json!({"parent": "root"})),
+            ("child", json!({"parent": "parent"})),
+            ("nested", json!({"parent": "child"})),
+            ("orphan", json!({"parent": "gone"})),
+            ("loop", json!({"parent": "loop"})),
+        ].into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+        let destination = |addr, place| keep_space(&model, &live, addr, place).unwrap().id.as_str();
+        assert_eq!(destination("child", "tab"), "a");
+        assert_eq!(destination("nested", "tab"), "a");
+        for place in ["right", "down"] {
+            assert_eq!(destination("child", place), "b");
+        }
+        for addr in ["root", "orphan", "loop"] {
+            assert_eq!(destination(addr, "tab"), "b");
+        }
+    }
+
+    #[test]
+    fn keep_tab_skips_ancestors_on_other_machines() {
+        use super::{Model, Tab, keep_space};
+        use serde_json::json;
+
+        let mut model = Model::default();
+        model.add_space("remote", "", "", Tab::new("ta", "", "pa", "lab/t1"));
+        model.spaces[0].machine = Some("lab".into());
+        model.add_space("local", "", "", Tab::new("tb", "", "pb", "t1"));
+        let live = [
+            ("lab/t2".to_owned(), json!({"parent": "t1"})),
+            ("t1".to_owned(), json!({"parent": "lab/t1"})),
+        ].into_iter().collect();
+        assert_eq!(keep_space(&model, &live, "lab/t2", "tab").unwrap().id, "remote");
+    }
 
     #[test]
     fn close_only_walks_hidden_children_on_older_cores() {
@@ -7572,7 +7870,7 @@ export default class Probe extends View {
         assert_eq!(crate::mods::shared("init.meter"), Some(json!(["root", true, true])));
         view.update_in(cx, |this, window, cx| {
             for name in ["layout.show", "layout.hide", "layout.toggle", "layout.resize"] {
-                this.dispatch(name, &json!({"id":"meter","px":150}), false, window, cx);
+                this.dispatch(name, &json!({"id":"meter","px":150}), false, &mut None, window, cx);
                 assert!(this.reply.take().unwrap()["error"].as_str().unwrap().contains("layout option"));
             }
             assert!(this.resizable_divider(this.shown_chrome(), 0).is_none());
@@ -7605,7 +7903,7 @@ export default class Probe extends View {
             this.sync(window, cx);
             assert!(this.shown_chrome().find("meter").unwrap().hidden);
             for name in ["layout.show", "layout.hide", "layout.toggle"] {
-                this.dispatch(name, &json!({"id":"meter"}), false, window, cx);
+                this.dispatch(name, &json!({"id":"meter"}), false, &mut None, window, cx);
                 assert_eq!(this.reply.take().unwrap()["error"], "\"meter\" needs the mod meter-probe");
             }
             assert_eq!(super::read_state("test").nodes["meter"].hidden, Some(false));
@@ -8111,6 +8409,64 @@ export default class TestSettings extends Settings {
     }
 
     #[test]
+    fn status_lists_render_errors_while_they_show() {
+        in_own_process("status_render_errors");
+    }
+
+    #[gpui::test]
+    fn status_render_errors(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("status_render_errors") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "probe", r#"
+            import { View, div } from "gpui-kit";
+            import { DockArea, dock_area } from "gpui-base";
+            import { nextCommand } from "herdr";
+            class Part extends View {
+              init(props) { this.props = props; }
+              update(props) { this.props = props; }
+              render() {
+                if (this.props.broken) throw new Error(`${this.props.name} broke`);
+                return div().child(this.props.name);
+              }
+            }
+            export default class Probe extends View {
+              init(_props, cx) {
+                this.child = cx.new(Part, { name: "child" });
+                this.panel = cx.new(Part, { name: "panel" });
+                this.dock = DockArea.new("probe");
+                this.dock.add_panel(this.panel, { name: "panel" });
+                cx.spawn(async (cx) => {
+                  while (true) {
+                    this.broken = await nextCommand();
+                    for (const name of ["child", "panel"]) this[name].set_props({ name, broken: this.broken === name });
+                    cx.notify();
+                  }
+                });
+              }
+              render() {
+                while (this.broken === "root") {}
+                return div().size_full().child(this.child).child(dock_area(this.dock).size_full());
+              }
+            }"#, json!({ "id": "probe", "type": "block", "content": { "mod": "probe" } }));
+        cx.run_until_parked();
+        let mut errors_with = |broken: &str| {
+            assert!(crate::mods::send_command("probe", broken));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let status = view.update_in(cx, |this, window, cx| this.control(json!({ "status": true }), window, cx));
+            status["errors"].as_array().unwrap().iter().filter_map(|e| Some(e.as_str()?.strip_prefix("mod probe: ")?.to_owned())).collect::<Vec<_>>()
+        };
+        assert!(errors_with("nothing").is_empty());
+        for (broken, message) in [("root", "interrupted"), ("child", "child broke"), ("panel", "panel broke")] {
+            let errors = errors_with(broken);
+            assert!(errors.len() == 1 && errors[0].contains(message), "{broken}: {errors:?}");
+            assert!(errors_with("nothing").is_empty(), "a good render clears it");
+        }
+    }
+
+    #[test]
     fn unchanged_mod_events_do_not_restart_a_healthy_vm() {
         in_own_process("unchanged_mod_events");
     }
@@ -8351,6 +8707,247 @@ export default class TestSettings extends Settings {
         view.update(cx, |this, _| {
             assert_eq!(this.copies.values().filter(|c| c.error.is_some()).count(), 1);
         });
+    }
+
+    #[test]
+    fn post_reload_high_memory_triggers_vm_restart() {
+        in_own_process("post_reload_high_memory_restarts_vm");
+    }
+
+    #[gpui::test]
+    fn post_reload_high_memory_restarts_vm(cx: &mut gpui::TestAppContext) {
+        if !running_alone("post_reload_high_memory_restarts_vm") {
+            return;
+        }
+        // ~47% before reload (< RESTART_MODS_AT); editing to 100 MiB pushes the
+        // VM to ~86% (>= RESTART_MODS_AT) without failing the reload itself.
+        let (view, cx) = open_heavy(cx, 120);
+        let first = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
+        let before = view.update(cx, |this, _| this.runtime.as_ref().unwrap().memory_share());
+        assert!(before < super::RESTART_MODS_AT, "before reload must be below threshold: {before}");
+
+        assert_eq!(edit_heavy(&view, 1, 100, cx), (1, vec![]));
+        assert!(first.upgrade().is_none(), "post-reload high memory must replace the old VM");
+        let after = view.update(cx, |this, _| this.runtime.as_ref().unwrap().memory_share());
+        assert!(after < super::RESTART_MODS_AT, "fresh VM should hold only the new version: {after}");
+    }
+
+    #[test]
+    fn runtime_oom_without_file_events_recovers_on_poll_once() {
+        in_own_process("runtime_oom_recovers_on_poll_without_looping");
+    }
+
+    #[gpui::test]
+    fn runtime_oom_recovers_on_poll_without_looping(cx: &mut gpui::TestAppContext) {
+        if !running_alone("runtime_oom_recovers_on_poll_without_looping") {
+            return;
+        }
+        let main_js = r#"import { View, div } from "gpui-kit";
+            export default class Leaky extends View {
+              init(_props, cx) {
+                cx.timer.after(10, () => {
+                  const kept = [];
+                  for (let i = 0; i < 300; i++) {
+                    kept.push(`${i}-`.padEnd(1 << 20, "x"));
+                  }
+                });
+              }
+              render() { return div().child("ok"); }
+            }"#;
+        let (view, cx) = open_window(
+            cx,
+            "leaky",
+            main_js,
+            serde_json::json!({ "id": "leaky", "type": "block", "content": { "mod": "leaky" } }),
+        );
+        cx.run_until_parked();
+        let first = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
+
+        // Let the runtime timer hit OOM with no file events.
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(
+            view.update(cx, |this, _| this.runtime.as_ref().unwrap().oom_observed()),
+            "runtime OOM must set oom_observed"
+        );
+
+        // Next 400ms poll tick recovers onto a fresh VM.
+        cx.executor().advance_clock(std::time::Duration::from_millis(450));
+        cx.run_until_parked();
+        assert!(first.upgrade().is_none(), "poll must replace the OOM'd VM");
+
+        // The reloaded mod OOMs again on the fresh VM; even after the 60s
+        // cooldown expires, poll() must not restart again for the same source.
+        let fresh = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(
+            view.update(cx, |this, _| this.runtime.as_ref().unwrap().oom_observed()),
+            "replacement VM must also observe the repeated runtime OOM"
+        );
+        view.update(cx, |this, _| {
+            this.load_recovery = Some(std::time::Instant::now() - std::time::Duration::from_secs(61));
+        });
+        cx.executor().advance_clock(std::time::Duration::from_millis(900));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(
+                std::rc::Rc::ptr_eq(&fresh.upgrade().unwrap(), this.runtime.as_ref().unwrap()),
+                "repeated runtime OOM for the same mod source must not loop even after cooldown"
+            );
+        });
+
+        // Editing an unrelated unmounted mod must not clear poll()'s dedup.
+        let unmounted = crate::mods::app_dir().join("mods/unmounted");
+        std::fs::create_dir_all(&unmounted).unwrap();
+        std::fs::write(unmounted.join("mod.json"), r#"{"place":"none"}"#).unwrap();
+        std::fs::write(unmounted.join("main.js"), "export default class { render() { return 'x'; } }\n").unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.files_changed(vec!["mods/unmounted/main.js".into()], window, cx);
+                this.sync_folders(window, cx);
+            });
+        });
+        cx.executor().advance_clock(std::time::Duration::from_millis(900));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(
+                std::rc::Rc::ptr_eq(&fresh.upgrade().unwrap(), this.runtime.as_ref().unwrap()),
+                "unmounted mod changes must not reset poll() runtime OOM dedup"
+            );
+        });
+
+        // Editing the mod source updates its stamp and recovers.
+        std::fs::write(
+            crate::mods::app_dir().join("mods/leaky/main.js"),
+            "import { View, div } from \"gpui-kit\";\n\
+             export default class Fixed extends View { render() { return div().child(\"fixed\"); } }\n",
+        )
+        .unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| this.files_changed(vec!["mods/leaky/main.js".into()], window, cx));
+        });
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(fresh.upgrade().is_none(), "source edit must allow recovering the OOM'd VM");
+        view.update(cx, |this, _| {
+            assert!(!this.runtime.as_ref().unwrap().oom_observed());
+            assert!(this.copies.values().all(|c| c.error.is_none()));
+        });
+    }
+
+    #[test]
+    fn runtime_oom_during_cooldown_recovers_once_after_expiry() {
+        in_own_process("runtime_oom_cooldown_deferred_recovery");
+    }
+
+    #[gpui::test]
+    fn runtime_oom_cooldown_deferred_recovery(cx: &mut gpui::TestAppContext) {
+        if !running_alone("runtime_oom_cooldown_deferred_recovery") {
+            return;
+        }
+        let main_js = r#"import { View, div } from "gpui-kit";
+            export default class Leaky extends View {
+              init(_props, cx) {
+                cx.timer.after(10, () => {
+                  const kept = [];
+                  for (let i = 0; i < 300; i++) {
+                    kept.push(`${i}-`.padEnd(1 << 20, "x"));
+                  }
+                });
+              }
+              render() { return div().child("ok"); }
+            }"#;
+        let (view, cx) = open_window(
+            cx,
+            "leaky",
+            main_js,
+            serde_json::json!({ "id": "leaky", "type": "block", "content": { "mod": "leaky" } }),
+        );
+        cx.run_until_parked();
+        let first = view.update(cx, |this, _| {
+            this.load_recovery = Some(std::time::Instant::now());
+            std::rc::Rc::downgrade(this.runtime.as_ref().unwrap())
+        });
+
+        // Runtime OOM occurs while an earlier cooldown is still active; poll()
+        // must wait without consuming this source version's recovery attempt.
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(view.update(cx, |this, _| this.runtime.as_ref().unwrap().oom_observed()));
+        cx.executor().advance_clock(std::time::Duration::from_millis(900));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(std::rc::Rc::ptr_eq(&first.upgrade().unwrap(), this.runtime.as_ref().unwrap()));
+            this.load_recovery = Some(std::time::Instant::now() - std::time::Duration::from_secs(61));
+        });
+
+        // Once the cooldown expires, poll() recovers this source version once.
+        cx.executor().advance_clock(std::time::Duration::from_millis(450));
+        cx.run_until_parked();
+        assert!(first.upgrade().is_none(), "poll must recover once cooldown expires");
+
+        let fresh = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(view.update(cx, |this, _| this.runtime.as_ref().unwrap().oom_observed()));
+        view.update(cx, |this, _| {
+            this.load_recovery = Some(std::time::Instant::now() - std::time::Duration::from_secs(61));
+        });
+        cx.executor().advance_clock(std::time::Duration::from_millis(900));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(
+                std::rc::Rc::ptr_eq(&fresh.upgrade().unwrap(), this.runtime.as_ref().unwrap()),
+                "after recovering once for this source version, poll must not restart again"
+            );
+        });
+    }
+
+    #[test]
+    fn sync_folders_before_files_changed_does_not_swallow_hot_reload() {
+        in_own_process("sync_folders_before_files_changed_keeps_hot_reload");
+    }
+
+    #[gpui::test]
+    fn sync_folders_before_files_changed_keeps_hot_reload(cx: &mut gpui::TestAppContext) {
+        if !running_alone("sync_folders_before_files_changed_keeps_hot_reload") {
+            return;
+        }
+        let mod_src = |ver: &str| {
+            format!(
+                "import {{ View }} from \"gpui-kit\";\n\
+                 import {{ setShared }} from \"herdr\";\n\
+                 export default class Probe extends View {{\n\
+                   init() {{ setShared(\"probe.ver\", \"{ver}\"); }}\n\
+                   render() {{ return null; }}\n\
+                 }}\n"
+            )
+        };
+        let (view, cx) = open_window(
+            cx,
+            "probe",
+            &mod_src("v1"),
+            serde_json::json!({ "id": "probe", "type": "block", "content": { "mod": "probe" } }),
+        );
+        cx.run_until_parked();
+        assert_eq!(crate::mods::shared("probe.ver"), Some(serde_json::json!("v1")));
+
+        // Edit the mounted mod, then run sync_folders() before files_changed().
+        std::fs::write(crate::mods::app_dir().join("mods/probe/main.js"), mod_src("version-2")).unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                assert!(this.file_events.is_some());
+                this.sync_folders(window, cx);
+                this.files_changed(vec!["mods/probe/main.js".into()], window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            crate::mods::shared("probe.ver"),
+            Some(serde_json::json!("version-2")),
+            "sync_folders must not overwrite mod_stamps ahead of files_changed"
+        );
     }
 
     #[test]
@@ -8614,6 +9211,70 @@ export default class extends View {
                     }
                 }
             }
+        }));
+    }
+
+    #[test]
+    fn settings_holding_the_keyboard_counts_as_a_dialog() {
+        in_own_process("settings_holds_keyboard");
+    }
+
+    /// Settings is a window that takes the keyboard when it opens. While it has
+    /// it, the close keys close it, and a pane focused behind it (a layout
+    /// switch, a tab that closed) doesn't take the keyboard away.
+    #[gpui::test]
+    fn settings_holds_keyboard(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("settings_holds_keyboard") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "block", "content": { "tab": "active" }
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
+            this.model.split("p1", crate::layout::Axis::Row, "p2", "t2");
+            this.sync(window, cx);
+        }));
+        // Settings without its file reads, which run on their own threads.
+        let frame = crate::mods::app_dir().join("frame/settings");
+        std::fs::rename(frame.join("main.js"), frame.join("settings.js")).unwrap();
+        std::fs::write(frame.join("main.js"), r#"
+import Settings from "./settings.js";
+export default class TestSettings extends Settings {
+  async load() {}
+  loadPreviews() {}
+}
+"#).unwrap();
+        let open =|cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| view.update(cx, |this, cx| this.run("app.settings", json!({}), window, cx)));
+            cx.run_until_parked();
+        };
+        let held = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| view.read(cx).overlays.iter().any(|o| o.id == "settings" && o.focus.contains_focused(window, cx)))
+        };
+        for name in ["tab.close", "pane.close"] {
+            open(cx);
+            assert!(held(cx), "Settings takes the keyboard when it opens");
+            cx.update(|window, cx| view.update(cx, |this, cx| {
+                this.run_action(name, window, cx);
+                assert!(!this.overlays.iter().any(|o| o.id == "settings"), "{name} closes Settings");
+                assert_eq!(this.model.tab("tb1").map(|t| t.root.panes().len()), Some(2), "{name} leaves the tab and its panes");
+            }));
+            cx.run_until_parked();
+        }
+        open(cx);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.focus_pane("p1");
+            this.focused_pane = None;
+            this.sync(window, cx);
+        }));
+        cx.run_until_parked();
+        assert!(held(cx), "a pane focused behind Settings leaves it the keyboard");
+        // In the background Settings is a window like any other: the keys mean the tab.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.focus.focus(window, cx);
+            assert!(this.keyboard_overlay(window, cx).is_none());
         }));
     }
 
@@ -8990,6 +9651,45 @@ export default class extends View {
     }
 
     #[test]
+    fn closing_a_new_tab_returns_to_its_opener_until_you_switch_tabs() {
+        in_own_process("tab_return_on_close");
+    }
+
+    #[gpui::test]
+    fn tab_return_on_close(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tab_return_on_close") { return; }
+        let (view, cx) = open_window(cx, "board", "", json!({
+            "id": "main", "type": "block", "content": {"tab": "active"}
+        }));
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s", "space", "", crate::model::Tab::new("a", "A", "pa", "t1"));
+            this.model.add_tab_unselected("s", crate::model::Tab::new("b", "B", "pb", "t2"));
+            let mut run = |name: &str, args| {
+                let result = this.run_as(name, args, false, window, cx);
+                assert!(result.get("error").is_none(), "{name}: {result}");
+                this.model.active_tab().unwrap().id.clone()
+            };
+            let new = run("tab.new", json!({"mod":"board"})); // A, new, B
+            assert_eq!(run("tab.new", json!({"mod":"board", "focus":false})), new);
+            assert_eq!(run("tab.close", json!({})), "a");
+
+            let new = run("tab.new", json!({"mod":"board"}));
+            run("tab.select", json!({"id":"b"}));
+            run("tab.select", json!({"id":new}));
+            assert_eq!(run("tab.close", json!({})), "b", "ordinary close still selects the next tab");
+
+            run("tab.select", json!({"id":"a"}));
+            this.add_new_tab("s", crate::model::Tab::new("shell", "", "temp-pane", "t3"), true);
+            this.sync(window, cx);
+            this.terms["temp-pane"].view.update(cx, |t, _| t.ended = Some("exited".into()));
+            this.terminal_ended("temp-pane", window, cx);
+            assert_eq!(this.model.active_tab().unwrap().id, "a", "last shell exited");
+        });
+    }
+
+    #[test]
     fn new_tabs_without_focus_leave_the_shown_tab() {
         in_own_process("tab_new_without_focus");
     }
@@ -9061,7 +9761,7 @@ export default class extends View {
             this.model.add_space("s2", "two", "", crate::model::Tab::new("c", "c", "pc", "t3"));
             this.model.select_tab("a");
             this.sync(window, cx);
-            this.dispatch("terminal.search", &json!({}), true, window, cx);
+            this.dispatch("terminal.search", &json!({}), true, &mut None, window, cx);
         }));
         cx.run_until_parked();
         cx.simulate_keystrokes("n e e d l e");
@@ -9072,7 +9772,7 @@ export default class extends View {
             ("space.select", json!({"id": "s1"})),
         ] {
             cx.update(|window, cx| view.update(cx, |this, cx| {
-                this.dispatch(action, &args, true, window, cx);
+                this.dispatch(action, &args, true, &mut None, window, cx);
             }));
             cx.run_until_parked();
             if args["id"] == "a" || args["id"] == "s1" {
@@ -9197,6 +9897,134 @@ export default class Probe extends View {
             let this = view.read(cx);
             assert!(this.terms["pa"].focus.is_focused(window));
         });
+    }
+
+    #[test]
+    fn clicking_an_input_in_a_floating_block_keeps_the_keyboard_there() {
+        in_own_process("float_input_keeps_keys");
+    }
+
+    #[gpui::test]
+    fn float_input_keeps_keys(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("float_input_keeps_keys") {
+            return;
+        }
+        let probe = r#"import { View, div } from "gpui-kit";
+import { Button, Input, InputState } from "gpui-base";
+import { nextCommand, props, setShared } from "herdr";
+
+export default class Probe extends View {
+  init(_, cx) {
+    this.role = props()?.role;
+    this.field = InputState.new({ value: "" });
+    this.button = cx.focus_handle();
+    if (this.role === "field") {
+      this.field.on("focus", () => setShared("probe.focused", true));
+      this.field.on("blur", () => setShared("probe.blurred", true));
+    }
+    cx.spawn(async () => {
+      for (;;) {
+        if (await nextCommand() !== "read") continue;
+        if (this.role === "field") setShared("probe.value", this.field.value());
+        if (this.role === "button") setShared("probe.button", this.button.is_focused());
+      }
+    });
+  }
+  render() {
+    if (this.role === "field") return div().w(240).child(Input.new(this.field));
+    if (this.role === "button") return div().child(Button.new("go").track_focus(this.button).child("Go"));
+    return div().w(120).h(40);
+  }
+}
+"#;
+        let float = |id: &str, role: &str, edge: &str, align: &str| json!({ "id": id, "content": { "mod": "probe", "props": { "role": role } }, "edge": edge, "align": align });
+        let (view, cx) = open_window(cx, "probe", probe, json!({
+            "id": "root", "type": "row", "children": [
+                { "id": "main", "type": "block", "content": { "tab": "active" } }
+            ],
+            "floating": [
+                float("field", "field", "bottom", "center"),
+                float("blank", "blank", "bottom", "start"),
+                float("button", "button", "top", "end"),
+                { "id": "term", "content": { "terminal": "t2" }, "edge": "top", "align": "start" }
+            ]
+        }));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |this, cx| {
+                this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+                for address in ["t1", "t2"] {
+                    this.live.insert(address.into(), json!({ "address": address }));
+                }
+                this.sync(window, cx);
+            });
+        });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        let click = |cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>| {
+            cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
+            settle(cx);
+            cx.simulate_mouse_up(at, gpui::MouseButton::Left, Default::default());
+            settle(cx);
+        };
+        settle(cx);
+        let has_keys = |cx: &mut gpui::VisualTestContext, slot: &str| cx.update(|window, cx| view.read(cx).terms[slot].focus.is_focused(window));
+        let center = |cx: &mut gpui::VisualTestContext, id: &str| {
+            cx.update(|_, cx| view.read_with(cx, |this, _| this.bounds.borrow().get(&super::floats::slot(id)).copied())).unwrap_or_else(|| panic!("the floating block {id} was not painted")).center()
+        };
+        assert!(has_keys(cx, "pa"), "the pane starts with the keyboard");
+
+        // A click on a bare spot of a floating block leaves the keyboard with the pane.
+        let blank = center(cx, "blank");
+        click(cx, blank);
+        assert!(has_keys(cx, "pa"), "a bare click on a floating block kept the keyboard in the pane");
+
+        // A plain click on an input: it takes the keyboard and keeps it.
+        let at = center(cx, "field");
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
+        settle(cx);
+        assert_eq!(crate::mods::shared("probe.focused"), Some(json!(true)), "the press focused the floating input");
+        cx.simulate_mouse_up(at, gpui::MouseButton::Left, Default::default());
+        settle(cx);
+        assert!(!has_keys(cx, "pa"), "the click left the keyboard in the floating input");
+        assert_eq!(crate::mods::shared("probe.blurred"), None, "the floating input lost the keyboard right after the click");
+        cx.simulate_keystrokes("a b c");
+        settle(cx);
+        assert!(crate::mods::send_command("probe", "read"));
+        settle(cx);
+        assert_eq!(crate::mods::shared("probe.value"), Some(json!("abc")), "typing reaches the floating input");
+
+        // Any focusable control keeps the keyboard it took, as in a layout block.
+        let button = center(cx, "button");
+        click(cx, button);
+        assert!(crate::mods::send_command("probe", "read"));
+        settle(cx);
+        assert_eq!(crate::mods::shared("probe.button"), Some(json!(true)), "the clicked floating button kept the keyboard");
+        assert!(!has_keys(cx, "pa"), "the click on the floating button left the keyboard there");
+
+        // Carrying the block is not typing: dropping it gives the keyboard back to the pane.
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
+        settle(cx);
+        let away = gpui::point(at.x, at.y - gpui::px(80.0));
+        cx.simulate_mouse_move(away, Some(gpui::MouseButton::Left), Default::default());
+        settle(cx);
+        cx.simulate_mouse_up(away, gpui::MouseButton::Left, Default::default());
+        settle(cx);
+        assert!(has_keys(cx, "pa"), "a dragged block gives the keyboard back to the pane");
+
+        // A floating terminal is typed into like any other.
+        let term = center(cx, "term");
+        click(cx, term);
+        assert!(has_keys(cx, &super::floats::slot("term")), "the clicked floating terminal kept the keyboard");
+        assert!(!has_keys(cx, "pa"), "the click on the floating terminal left the keyboard there");
     }
 
     #[test]
@@ -9926,6 +10754,57 @@ export default class Probe extends View {
         });
     }
 
+    #[test]
+    fn directional_navigation_starts_from_a_mod_that_focused_itself() {
+        in_own_process("self_focused_mod_navigation");
+    }
+
+    #[gpui::test]
+    fn self_focused_mod_navigation(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("self_focused_mod_navigation") { return; }
+        let grab = r#"
+            import { View, div } from "gpui-kit";
+            import { nextCommand } from "herdr";
+            export default class Grab extends View {
+              init(_props, cx) {
+                this.handle = cx.focus_handle();
+                cx.spawn(async () => { for (;;) if (await nextCommand() === "grab") this.handle.focus(); });
+              }
+              render() { return div().size_full().track_focus(this.handle); }
+            }
+        "#;
+        let (view, cx) = open_window(cx, "grab", grab, json!({
+            "id": "root", "type": "row", "children": [
+                { "id": "context", "type": "block", "content": { "tab": "active" } },
+                { "id": "side", "type": "block", "size": { "px": 200 }, "content": { "mod": "grab" } }
+            ]
+        }));
+        std::fs::write(crate::mods::app_dir().join("mods/grab/mod.json"), r#"{ "place": "none", "focusable": true }"#).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            this.sync_folders(window, cx);
+            this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "a", "term-a"));
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // The mod takes the keyboard by itself, not through pane.go.
+        let copy = view.update(cx, |this, _| this.copies["side"].id);
+        assert!(crate::mods::send_command_to(copy, "grab"));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, window, _| {
+            assert!(!this.terms["a"].focus.is_focused(window), "the mod holds the keyboard");
+            assert_eq!(this.focused_block.as_deref(), Some("side"));
+        });
+        view.update_in(cx, |this, window, cx| this.run("pane.go", json!({"direction": "left"}), window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, window, _| {
+            assert_eq!(this.focused_block, None);
+            assert!(this.terms["a"].focus.is_focused(window), "pane.go left went from the mod to the terminal");
+        });
+    }
+
     include!("window/drag_tests.rs");
 
     /// The whole path, in a real window: a layout names the toast mod, a
@@ -10297,6 +11176,38 @@ export default class Probe extends View { render() { return div().child("probe")
     }
 
     #[test]
+    fn mod_open_props_add_to_the_mod_json_props() {
+        in_own_process("mod_open_props");
+    }
+
+    #[gpui::test]
+    fn mod_open_props(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("mod_open_props") {
+            return;
+        }
+        let name = "picker";
+        let picker = r#"import { View, div } from "gpui-kit";
+export default class Picker extends View { render() { return div().child("picker"); } }
+"#;
+        let (view, cx) = open_window(cx, name, picker, json!({ "id": "root", "type": "row", "children": [] }));
+        let folder = crate::mods::app_dir().join("mods").join(name);
+        std::fs::write(folder.join("mod.json"), r#"{ "place": "none", "overlay": { "kind": "popup", "props": { "kept": 1, "query": "" } } }"#).unwrap();
+        view.update_in(cx, |this, window, cx| this.run("mod.open", json!({ "name": name, "props": { "query": "lo", "mode": "files" } }), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            let props = &this.copies.values().find(|c| c.inst.name == name).expect("the popup's copy").inst.props;
+            assert_eq!(props["kept"], 1);
+            assert_eq!(props["query"], "lo");
+            assert_eq!(props["mode"], "files");
+            assert!(this.overlays.iter().any(|o| o.id == "mod-picker"), "the same id, so the key still toggles it");
+        });
+        view.update_in(cx, |this, window, cx| this.run("mod.open", json!({ "name": name, "props": { "query": "lo" } }), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |this, _| assert!(!this.overlays.iter().any(|o| o.id == "mod-picker")));
+    }
+
+    #[test]
     fn docking_keeps_the_layouts_notification_and_menu_mods() {
         in_own_process("dock_root_choices");
     }
@@ -10653,5 +11564,416 @@ export default class Probe extends View { render() { return div().child("probe")
             "popup lost its left margin: left = {:?}",
             bounds.left(),
         );
+    }
+
+    /// Switching focus directly from one text input to another across hidden
+    /// tabs (where the previous view unmounts instead of painting unfocused)
+    /// must invalidate IME character coordinates for the newly focused handler.
+    #[gpui::test]
+    fn switching_focused_text_input_invalidates_ime_coordinates(cx: &mut TestAppContext) {
+        use gpui::{Bounds, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Pixels, Point, UTF16Selection, canvas};
+        use std::cell::Cell;
+        use std::ops::Range;
+        use std::rc::Rc;
+
+        struct StubTextInput {
+            focus: FocusHandle,
+            bounds_queries: Rc<Cell<usize>>,
+        }
+
+        impl EntityInputHandler for StubTextInput {
+            fn text_for_range(
+                &mut self,
+                _range_utf16: Range<usize>,
+                _adjusted_range: &mut Option<Range<usize>>,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> Option<String> {
+                Some(String::new())
+            }
+
+            fn selected_text_range(
+                &mut self,
+                _ignore_disabled_input: bool,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> Option<UTF16Selection> {
+                Some(UTF16Selection { range: 0..0, reversed: false })
+            }
+
+            fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
+                None
+            }
+
+            fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+            fn replace_text_in_range(
+                &mut self,
+                _range_utf16: Option<Range<usize>>,
+                _new_text: &str,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) {
+            }
+
+            fn replace_and_mark_text_in_range(
+                &mut self,
+                _range_utf16: Option<Range<usize>>,
+                _new_text: &str,
+                _new_selected_range: Option<Range<usize>>,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) {
+            }
+
+            fn bounds_for_range(
+                &mut self,
+                _range_utf16: Range<usize>,
+                element_bounds: Bounds<Pixels>,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> Option<Bounds<Pixels>> {
+                self.bounds_queries.set(self.bounds_queries.get() + 1);
+                Some(element_bounds)
+            }
+
+            fn character_index_for_point(
+                &mut self,
+                _point: Point<Pixels>,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> Option<usize> {
+                None
+            }
+        }
+
+        impl Render for StubTextInput {
+            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let focus = self.focus.clone();
+                let view = cx.entity();
+                div().track_focus(&self.focus).size_full().child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, cx| {
+                            window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
+                        },
+                    )
+                    .size_full(),
+                )
+            }
+        }
+
+        struct TabRoot {
+            tabs: [Entity<StubTextInput>; 2],
+            active: usize,
+        }
+
+        impl Render for TabRoot {
+            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.tabs[self.active].clone())
+            }
+        }
+
+        let queries = [Rc::new(Cell::new(0)), Rc::new(Cell::new(0))];
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let tab0 = cx.new(|cx| StubTextInput {
+                focus: cx.focus_handle(),
+                bounds_queries: queries[0].clone(),
+            });
+            let tab1 = cx.new(|cx| StubTextInput {
+                focus: cx.focus_handle(),
+                bounds_queries: queries[1].clone(),
+            });
+            TabRoot { tabs: [tab0, tab1], active: 0 }
+        });
+
+        cx.update(|window, app| {
+            let tab0_focus = root.read(app).tabs[0].read(app).focus.clone();
+            let tab1_focus = root.read(app).tabs[1].read(app).focus.clone();
+            let non_text_focus = app.focus_handle();
+
+            // Focus tab 0 (None -> Some): handled by FocusGained / element itself.
+            tab0_focus.focus(window, app);
+            window.draw(app).clear(app);
+            assert_eq!(window.simulate_next_frame(app), 0);
+
+            // Switch directly to tab 1 (unmounting tab 0): Some(tab0) -> Some(tab1)
+            // must invalidate IME coordinates for tab 1.
+            root.update(app, |root, _| root.active = 1);
+            tab1_focus.focus(window, app);
+            window.draw(app).clear(app);
+            assert_eq!(window.simulate_next_frame(app), 1);
+            assert_eq!(queries[1].get(), 1);
+
+            // Staying on tab 1 must not re-invalidate.
+            window.draw(app).clear(app);
+            assert_eq!(window.simulate_next_frame(app), 0);
+            assert_eq!(queries[1].get(), 1);
+
+            // Switch directly back to tab 0 (which never painted unfocused while hidden).
+            root.update(app, |root, _| root.active = 0);
+            tab0_focus.focus(window, app);
+            window.draw(app).clear(app);
+            assert_eq!(window.simulate_next_frame(app), 1);
+            assert_eq!(queries[0].get(), 1);
+
+            // Blurring to a non-text handle (Some -> None) must not invalidate.
+            non_text_focus.focus(window, app);
+            window.draw(app).clear(app);
+            assert_eq!(window.simulate_next_frame(app), 0);
+        });
+    }
+
+    // FORK(caller)
+    #[test]
+    fn resolve_caller_pane_matches_core_and_walks_parents_with_cycle_guard() {
+        use serde_json::json;
+        let mut model = super::Model::default();
+        model.add_space("s_a", "A", "", crate::model::Tab::new("tb_a", "", "p_a", "t_a"));
+        model.add_space("s_b", "B", "", crate::model::Tab::new("tb_b", "", "p_b", "t_b"));
+        let mut live = super::HashMap::new();
+        live.insert("t_sub".to_owned(), json!({ "parent": "t_a" }));
+        live.insert("t_grand".to_owned(), json!({ "parent": "t_sub" }));
+        live.insert("t_cyc1".to_owned(), json!({ "parent": "t_cyc2" }));
+        live.insert("t_cyc2".to_owned(), json!({ "parent": "t_cyc1" }));
+
+        let caller = |term: &str, core: &str| json!({ "terminal": term, "core": core });
+        assert_eq!(super::resolve_caller_pane(Some(&caller("t_a", "c1")), Some("c1"), &model, &live).as_deref(), Some("p_a"));
+        assert_eq!(super::resolve_caller_pane(Some(&caller("t_sub", "c1")), Some("c1"), &model, &live).as_deref(), Some("p_a"));
+        assert_eq!(super::resolve_caller_pane(Some(&caller("t_grand", "c1")), Some("c1"), &model, &live).as_deref(), Some("p_a"));
+        assert_eq!(super::resolve_caller_pane(Some(&caller("t_cyc1", "c1")), Some("c1"), &model, &live), None);
+        assert_eq!(super::resolve_caller_pane(Some(&caller("t_a", "other")), Some("c1"), &model, &live), None);
+        assert_eq!(super::resolve_caller_pane(Some(&caller("t_a", "c1")), None, &model, &live), None);
+        assert_eq!(super::resolve_caller_pane(Some(&caller("t_unknown", "c1")), Some("c1"), &model, &live), None);
+        assert_eq!(super::resolve_caller_pane(Some(&caller("", "c1")), Some("c1"), &model, &live), None);
+        assert_eq!(super::resolve_caller_pane(None, Some("c1"), &model, &live), None);
+    }
+
+    // FORK(caller)
+    #[test]
+    fn caller_placement_defaults_to_caller_pane_and_space() {
+        in_own_process("window_caller_placement_defaults_to_caller_pane_and_space");
+    }
+
+    #[gpui::test]
+    fn window_caller_placement_defaults_to_caller_pane_and_space(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("window_caller_placement_defaults_to_caller_pane_and_space") {
+            return;
+        }
+        let layout = json!({
+            "id": "root",
+            "type": "row",
+            "children": [
+                { "id": "term_block", "type": "block", "content": { "terminal": "t_block" } },
+                { "id": "tabs", "type": "block", "content": { "tab": "active" } }
+            ]
+        });
+        let (view, cx) = open_window(
+            cx,
+            "caller-mod",
+            "import { View, div } from \"gpui-kit\"; export default class M extends View { render() { return div(); } }",
+            layout,
+        );
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter_rpc = counter.clone();
+        let mut core = crate::hc::with_test_rpc(move |request| {
+            match request["method"].as_str() {
+                Some("terminal.run") => {
+                    let n = counter_rpc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some(Ok(json!({ "address": format!("t_new_{n}") })))
+                }
+                _ => Some(Ok(json!({}))),
+            }
+        });
+        std::sync::Arc::get_mut(&mut core).unwrap().hello = json!({ "core": { "id": "core-test" } });
+
+        let caller_a = json!({ "terminal": "t_a", "core": "core-test" });
+        let caller_sub = json!({ "terminal": "t_sub", "core": "core-test" });
+        let caller_wrong = json!({ "terminal": "t_a", "core": "core-other" });
+        let caller_unknown = json!({ "terminal": "t_missing", "core": "core-test" });
+
+        let send_ctrl = |this: &mut super::AppWindow, cmd: serde_json::Value, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            this.handle(super::Request::Control { cmd, reply: tx }, window, cx);
+            rx
+        };
+
+        let reset = |this: &mut super::AppWindow| {
+            this.model = super::Model::default();
+            this.model.add_space("s_a", "A", "", crate::model::Tab::new("tb_a", "", "p_a", "t_a"));
+            this.model.add_space("s_b", "B", "", crate::model::Tab::new("tb_b", "", "p_b", "t_b"));
+            this.model.active = Some("s_b".into());
+            this.focused_pane = None;
+            this.pending_launches.clear();
+            this.changing_terminals.clear();
+            this.pending_terminals.clear();
+            this.live.clear();
+            this.live.insert("t_a".into(), json!({ "state": "live" }));
+            this.live.insert("t_b".into(), json!({ "state": "live" }));
+            this.live.insert("t_sub".into(), json!({ "state": "live", "parent": "t_a" }));
+            this.live.insert("t_keep".into(), json!({ "state": "live", "parent": "t_a" }));
+        };
+
+        view.update_in(cx, |this, _window, _cx| {
+            this.core = core.clone();
+            this.documents.entry(String::new()).or_default().available = true;
+            reset(this);
+        });
+
+        // 1. tab.new (mod) for direct caller and sub-agent lands in s_a; caller_pane resets afterward.
+        for caller in [&caller_a, &caller_sub] {
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "tab.new", "args": { "mod": "caller-mod", "focus": false }, "caller": caller }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert_eq!(r["space"], "s_a", "{r}");
+            view.update_in(cx, |this, _, _| assert_eq!(this.caller_pane, None));
+        }
+
+        // 2. tab.new (terminal) lands in s_a; explicit space overrides to s_b; wrong/unknown/missing caller fall back to s_b.
+        for (cmd, expected_space) in [
+            (json!({ "do": "tab.new", "args": { "argv": ["sh"], "focus": false }, "caller": caller_a }), "s_a"),
+            (json!({ "do": "tab.new", "args": { "argv": ["sh"], "focus": false, "space": "s_b" }, "caller": caller_a }), "s_b"),
+            (json!({ "do": "tab.new", "args": { "argv": ["sh"], "focus": false }, "caller": caller_wrong }), "s_b"),
+            (json!({ "do": "tab.new", "args": { "argv": ["sh"], "focus": false }, "caller": caller_unknown }), "s_b"),
+            (json!({ "do": "tab.new", "args": { "argv": ["sh"], "focus": false } }), "s_b"),
+        ] {
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, cmd, window, cx)
+            });
+            cx.run_until_parked();
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert_eq!(r["space"], expected_space, "{r}");
+        }
+
+        // 3. pane.split (mod & terminal) target p_a in s_a; explicit pane overrides to p_b.
+        {
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "pane.split", "args": { "direction": "right", "mod": "caller-mod" }, "caller": caller_sub }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert!(r.get("error").is_none(), "{r}");
+            view.update_in(cx, |this, _, _| {
+                let new_pane = r["pane"].as_str().unwrap();
+                assert_eq!(this.model.space_of(new_pane).map(|s| s.id.as_str()), Some("s_a"));
+            });
+
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "pane.split", "args": { "direction": "down", "argv": ["sh"] }, "caller": caller_a }), window, cx)
+            });
+            cx.run_until_parked();
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            view.update_in(cx, |this, _, _| {
+                let new_pane = r["pane"].as_str().unwrap();
+                assert_eq!(this.model.space_of(new_pane).map(|s| s.id.as_str()), Some("s_a"));
+            });
+
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "pane.split", "args": { "direction": "right", "pane": "p_b", "mod": "caller-mod" }, "caller": caller_a }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            view.update_in(cx, |this, _, _| {
+                let new_pane = r["pane"].as_str().unwrap();
+                assert_eq!(this.model.space_of(new_pane).map(|s| s.id.as_str()), Some("s_b"));
+            });
+        }
+
+        // 4. terminal.open (right, down, tab) land in caller's space s_a.
+        for place in ["right", "down", "tab"] {
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "terminal.open", "args": { "place": place, "argv": ["sh"] }, "caller": caller_a }), window, cx)
+            });
+            cx.run_until_parked();
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert!(r.get("error").is_none(), "{place}: {r}");
+            view.update_in(cx, |this, _, _| {
+                if place == "tab" {
+                    assert_eq!(r["space"], "s_a");
+                    assert_eq!(this.model.active.as_deref(), Some("s_b"), "terminal.open tab must not yank focus out of space B");
+                } else {
+                    let new_pane = r["pane"].as_str().unwrap();
+                    assert_eq!(this.model.space_of(new_pane).map(|s| s.id.as_str()), Some("s_a"));
+                }
+            });
+        }
+
+        // 5. terminal.keep (right/down) targets caller's pane p_a / tab tb_a in s_a.
+        for place in ["right", "down"] {
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "terminal.keep", "args": { "terminal": "t_keep", "place": place }, "caller": caller_sub }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert_eq!(r["tab"], "tb_a", "{place}: {r}");
+            cx.run_until_parked();
+        }
+
+        // 6. terminal_block pre-check does NOT block a caller-targeted split.
+        {
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                this.focused_pane = Some("term_block".into());
+                send_ctrl(this, json!({ "do": "pane.split", "args": { "direction": "right", "mod": "caller-mod" }, "caller": caller_a }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert!(r.get("error").is_none(), "caller-targeted split must bypass terminal_block guard: {r}");
+            // Without caller, terminal_block guard still blocks.
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                this.focused_pane = Some("term_block".into());
+                send_ctrl(this, json!({ "do": "pane.split", "args": { "direction": "right", "mod": "caller-mod" } }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert!(r["error"].as_str().is_some_and(|e| e.contains("terminal layout block")), "{r}");
+        }
+
+        // 7. browser.open (right, down, tab default focus=false when another space is active, tab explicit focus=true).
+        if crate::browser::AVAILABLE {
+            for place in ["right", "down"] {
+                let rx = view.update_in(cx, |this, window, cx| {
+                    reset(this);
+                    send_ctrl(this, json!({ "do": "browser.open", "args": { "url": "about:blank", "place": place }, "caller": caller_a }), window, cx)
+                });
+                let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+                assert!(r.get("error").is_none(), "{place}: {r}");
+                view.update_in(cx, |this, _, _| {
+                    let new_pane = r["pane"].as_str().unwrap();
+                    assert_eq!(this.model.space_of(new_pane).map(|s| s.id.as_str()), Some("s_a"));
+                });
+            }
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "browser.open", "args": { "url": "about:blank", "place": "tab" }, "caller": caller_a }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert_eq!(r["space"], "s_a", "{r}");
+            view.update_in(cx, |this, _, _| {
+                assert_eq!(this.model.active.as_deref(), Some("s_b"), "must not yank focus out of space B");
+            });
+
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "browser.open", "args": { "url": "about:blank", "place": "tab", "focus": true }, "caller": caller_a }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert_eq!(r["space"], "s_a", "{r}");
+            view.update_in(cx, |this, _, _| {
+                assert_eq!(this.model.active.as_deref(), Some("s_a"), "explicit focus: true switches to space A");
+            });
+
+            let rx = view.update_in(cx, |this, window, cx| {
+                reset(this);
+                send_ctrl(this, json!({ "do": "browser.open", "args": { "url": "about:blank", "place": "tab", "focus": "yes" }, "caller": caller_a }), window, cx)
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert!(r["error"].as_str().is_some_and(|e| e.contains("focus")), "{r}");
+        }
     }
 }

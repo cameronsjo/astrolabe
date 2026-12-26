@@ -5,6 +5,7 @@ import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as P from "../../defaults/mods/astrolabe-projects/projects.js";
 import * as F from "../../defaults/mods/astrolabe-projects/firstopen.js";
+import { mix } from "../../defaults/mods/astrolabe-projects/draw.js";
 import * as H from "../../defaults/mods/astrolabe-projects/home.js";
 import * as C from "../../defaults/mods/astrolabe-projects/cost.js";
 import { inlineTokens } from "./astrolabe-tokens-inline.ts";
@@ -159,7 +160,7 @@ test("astrolabe-projects: each refused mode gives no start and a message naming 
     else expect(p.reason).toBe(`mode "${mode}" is not allowed for ${harness} (allowed: ${P.ALLOW[harness].join(", ")})`);
   }
   const h = good({ projects: [{ name: "x", folder: "~/x", harness: "opencode" }] }).projects[0];
-  expect(h).toMatchObject({ openable: true, startable: false, reason: 'harness "opencode" is not one of claude, codex, pi' });
+  expect(h).toMatchObject({ openable: true, startable: false, reason: 'harness "opencode" is not one of claude, codex, pi, acp' });
   // A bad default refuses every project that falls back to it, and only those.
   const d = good({ defaults: { mode: "bypassPermissions" }, projects: [{ name: "a", folder: "~/a" }, { name: "b", folder: "~/b", mode: "plan" }] }).projects;
   expect(d[0]).toMatchObject({ startable: false, reason: 'defaults: mode "bypassPermissions" is not allowed for any harness' });
@@ -205,6 +206,10 @@ test("astrolabe-projects: no argv ever carries a bypass or config flag", () => {
   for (const [harness, modes] of Object.entries(P.ALLOW)) {
     for (const mode of modes.length ? modes : [null]) {
       const p = good({ projects: [{ name: "x", folder: "~/x", harness, ...(mode ? { mode } : {}), model: "m" }] }).projects[0];
+      if (harness === "acp") {
+        expect(() => P.startArgv(p)).toThrow("acp starts in Chat only");
+        continue;
+      }
       const argv = P.startArgv(p);
       expect(argv.slice(0, 2)).toEqual(["command", harness]);
       for (const f of FORBIDDEN) expect(argv).not.toContain(f);
@@ -239,6 +244,79 @@ test("astrolabe-projects: add keeps refused entries, unknown keys and $schema", 
   expect(after.projects[2]).toEqual({ name: "new-app", folder: "~/code/new-app" });
   // Canonical: two-space indent, one project per line.
   expect(r.text.split("\n").filter((l: string) => l.startsWith("    {")).length).toBe(3);
+});
+
+test("astrolabe-projects: remove drops one named entry and keeps the rest", () => {
+  const before = { $schema: "./projects.schema.json", defaults: { mode: "plan" }, projects: [
+    { name: "lab", folder: "~/lab", worktree: true },
+    { name: "a", folder: "~/a", harness: "codex" },
+  ] };
+  const r = P.remove(file(before), "lab");
+  expect(r.error).toBeUndefined();
+  const after = JSON.parse(r.text);
+  expect(after.$schema).toBe("./projects.schema.json");
+  expect(after.defaults).toEqual({ mode: "plan" });
+  expect(after.projects).toEqual([before.projects[1]]);
+  expect(P.remove(null, "lab").error).toBe("projects.json does not exist.");
+  expect(P.remove("{nope", "lab").error).toStartWith("Fix projects.json before removing a project: not valid JSON");
+  expect(P.remove(file(before), "missing").error).toBe("missing is not in projects.json.");
+  // Undo: the same entry, back in its place, over whatever else changed since.
+  const added = P.append(r.text, "/x/new", "/home/me");
+  const back = JSON.parse(P.restore(added.text, r).text);
+  expect(back.projects).toEqual([before.projects[0], before.projects[1], { name: "new", folder: "/x/new" }]);
+  expect(back.defaults).toEqual({ mode: "plan" });
+  expect(P.restore(file(before), r).error).toBe("lab is already in the list.");
+  expect(P.restore(null, r).error).toBe("projects.json does not exist.");
+  expect(P.restore("{nope", r).error).toStartWith("Fix projects.json before putting lab back: not valid JSON");
+});
+
+test("astrolabe-projects: a remove is undone from its toast, and a failed write stays with Try again", async () => {
+  const src = await readFile(here("main.js"), "utf8");
+  const at = (s: string) => { const i = src.indexOf(s); expect(i, s).toBeGreaterThan(0); return i; };
+  const methods = src.slice(at("  async removeNamed("), at("  render(_props, cx) {"));
+  let text: string = file({ projects: [{ name: "lab", folder: "~/lab" }, { name: "a", folder: "~/a" }] });
+  const first = text;
+  let fails: string[] = [];
+  const toasts: any[] = [];
+  const Home = new Function("remove", "restore", "readTextFile", "writeTextFile", "notify", "clip", "UNDO_MS", "STAYS_MS", `return class { removed = new Map(); order = []; path = "p"; ${methods} };`)(
+    P.remove, P.restore, async () => text,
+    async (_p: string, next: string, was: string) => { expect(was).toBe(text); const e = fails.shift(); if (e) throw new Error(e); text = next; },
+    (n: any) => toasts.push(n), (s: string) => s, 8000, 86_400_000);
+  const v = new Home();
+  // The file changed in between: read again, once.
+  fails = ["file changed"];
+  await v.removeNamed("lab");
+  expect(JSON.parse(text).projects.map((p: any) => p.name)).toEqual(["a"]);
+  expect(toasts.pop()).toEqual({ title: "Removed lab", body: "Click to put it back in the list.", level: "success", timeout: 8000, verb: "Undo", action: { name: "astrolabe-projects.restore:lab" } });
+  await v.restoreNamed("lab");
+  expect(JSON.parse(text)).toEqual(JSON.parse(first));
+  // A second click puts nothing back twice.
+  await v.restoreNamed("lab");
+  expect(toasts).toEqual([]);
+  fails = ["disk full"];
+  await v.removeNamed("lab");
+  expect(JSON.parse(text)).toEqual(JSON.parse(first));
+  expect(toasts.pop()).toMatchObject({ title: "lab wasn't removed", body: "Can't write projects.json: disk full. Click to try again.", level: "error", timeout: 86_400_000, verb: "Try again", action: { name: "astrolabe-projects.remove:lab" } });
+  // Two removes, undone either way round, come back in the order they were.
+  const three = file({ projects: ["A", "B", "C"].map((name) => ({ name, folder: `~/${name}` })) });
+  const names = (s: string) => JSON.parse(s).projects.map((p: any) => p.name).join("");
+  for (const [first, second] of ["AB", "BA", "BC", "CB", "AC", "CA"]) {
+    const x = P.remove(three, first), y = P.remove(x.text, second, x.order);
+    expect(names(P.restore(P.restore(y.text, x).text, y).text)).toBe("ABC");
+    expect(names(P.restore(P.restore(y.text, y).text, x).text)).toBe("ABC");
+  }
+  // One added or renamed by hand between two removes goes back where it was.
+  for (const hand of ["AXD", "DAB"]) {
+    const x = P.remove(file({ projects: [...hand].map((name) => ({ name, folder: `~/${name}` })) }), hand[hand === "AXD" ? 1 : 0], ["A", "B", "C", ...(hand === "AXD" ? ["D"] : [])]);
+    expect(names(P.restore(x.text, x).text)).toBe(hand);
+  }
+  // A list put in another order since is taken as it is now.
+  expect(P.remove(three, "A", ["C", "B", "A"]).order).toEqual(["A", "B", "C"]);
+  const c = P.remove(three, "C");
+  expect(names(P.restore(P.append(c.text, "/x/D", "/h").text, c).text)).toBe("ABDC");
+  // Nothing to try again when the name isn't there.
+  await v.removeNamed("zz");
+  expect(toasts.pop()).toEqual({ title: "zz wasn't removed", body: "zz is not in projects.json.", level: "error" });
 });
 
 test("astrolabe-projects: add refuses a bad file and a full file, and names an all-non-ASCII folder project", () => {
@@ -1502,6 +1580,23 @@ test("home: shared state that isn't a session or an agent row shows nothing", ()
   expect(H.cards({ projects: "x", spaces: null, agents: null, panes: null, chats: null, homeDir: HOME, now: 1 })).toEqual([]);
 });
 
+test("home view: an agent goes by its pane, its tab or its title, never by a mark or its program while one of them says more", () => {
+  const claude = { key: "claude", name: "Claude Code" };
+  const nameOf = (over: any, more: any[] = []) => H.cards({ projects: [proj({})], spaces: [space("s1", "/h/alpha", ["t1"])], agents: [{ address: "a1", tab: "t1", status: "idle", program: claude, tab_name: "1", title: "", ...over }, ...more], panes: [], chats: [], homeDir: HOME, now: 100 })[0].rows[0].name;
+  expect(nameOf({ tab_name: "Fix login", title: "Fix login" })).toBe("Fix login"); // the tab is named from the title
+  expect(nameOf({ title: "✳ Fix login" })).toBe("Fix login");
+  expect(nameOf({ tab_name: "Claude Code", title: "Fix login" })).toBe("Fix login");
+  expect(nameOf({ pane_name: "api", tab_name: "Fix login" })).toBe("api");
+  for (const title of ["Claude Code", "✳ claude", "~/src", "/tmp/x", "me@host:~", "", "✳", "π - app"]) expect(nameOf({ title })).toBe("Claude Code");
+  expect(nameOf({ title: "⠋ Working — π - fix login - app" })).toBe("fix login");
+  expect(nameOf({ title: `π - ${"x".repeat(300)} - app` })).toMatch(/^x+…?$/);
+  expect(nameOf({ title: "[ ! ] Action needed" })).toBe("Action needed");
+  // Two in one tab go by their own titles.
+  expect(nameOf({ tab_name: "auth", title: "Fix login" }, [{ address: "a2", tab: "t1", status: "idle" }])).toBe("Fix login");
+  // An emoji at the cut stays whole or goes: half of one can't be drawn.
+  for (let n = 36; n < 42; n++) expect(nameOf({ title: `✳ ${"a".repeat(n)}😀 rest` }).isWellFormed()).toBe(true);
+});
+
 test("home: at most ROWS_MAX rows, the rest counted", () => {
   const agents = Array.from({ length: H.ROWS_MAX + 2 }, (_, i) => ({ address: `a${i}`, pane: `p${i}`, tab: "t1", status: "idle", since: i, tab_name: `n${i}` }));
   const [alpha] = H.cards({ projects: [proj({})], spaces: [space("s1", "/h/alpha", ["t1"])], agents, panes: [], chats: [], homeDir: HOME, now: 100 });
@@ -1609,8 +1704,8 @@ test("projects: clip starts the project's agent with the saved page, once, from 
 });
 
 test("home: the sky eases from night (dusk on a light sheet) into the sheet with no edge", () => {
-  expect(F.mix("#000000", "#ffffff", 0.5)).toBe("#808080");
-  expect(F.mix("#bad", "#ffffff", 0.5)).toBe("#ffffff");
+  expect(mix("#000000", "#ffffff", 0.5)).toBe("#808080");
+  expect(mix("#bad", "#ffffff", 0.5)).toBe("#ffffff");
   const dark = F.skySteps("#292c33");
   // Steps cover the band top to bottom, each starting where the last one ended.
   expect(dark.map(([at, h]) => [at, h])).toEqual([[0, 30], [30, 30], [60, 22], [82, 18]]);
@@ -1622,4 +1717,13 @@ test("home: the sky eases from night (dusk on a light sheet) into the sheet with
   expect(light.at(-1)![3]).toBe("#e3d4b2");
   // A color the painter can't read still draws: the sheet's own color.
   expect(F.skySteps("transparent").every(([, , from, to]) => from === "transparent" && to === "transparent")).toBe(true);
+});
+
+test("every popup in the mod closes itself by its overlay id", async () => {
+  // closeOverlay throws without an id, so a bare call skips what follows it.
+  const main = await readFile(new URL("../../defaults/mods/astrolabe-projects/main.js", import.meta.url), "utf8");
+  const all = main.match(/\bcloseOverlay\(/g) ?? [];
+  const byId = main.match(/\bcloseOverlay\(props\(\)\?\.overlay\)/g) ?? [];
+  expect(all.length).toBeGreaterThan(0);
+  expect(byId.length).toBe(all.length);
 });

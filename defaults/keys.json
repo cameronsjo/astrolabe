@@ -59,9 +59,17 @@
     "ctrl-shift-w": "tab.close",
     "ctrl-shift-x": "pane.close",
     "ctrl-shift-z": "pane.zoom",
+    "ctrl-shift-.": "pane.stop",
+    "ctrl->": "pane.stop",
     "ctrl-shift-l": "layout.switch",
     "f2": "tab.rename",
     "shift-f2": "space.rename"
+  },
+  "mod:astrolabe-doc": {
+    "ctrl-=": "astrolabe-doc.bigger-text",
+    "ctrl-+": "astrolabe-doc.bigger-text",
+    "ctrl--": "astrolabe-doc.smaller-text",
+    "ctrl-0": "astrolabe-doc.reset-text-size"
   },
   "terminal": {
     "ctrl-backspace": "send:\u0017",

@@ -7,6 +7,16 @@ import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const dir = new URL("../../defaults/mods/astrolabe-diff/", import.meta.url);
 const review = await import(new URL("review.js", dir).href);
+const stops = await import(new URL("stops.js", dir).href);
+const LOOK_NAMES = ["needs", "needs_fill", "needs_ink", "hue1", "hue2", "hue3"];
+// A theme with the look's colors, or one without them (Artificer).
+const themed = (own: boolean) => () => new Proxy({}, { get: (_t, k) => (!own && LOOK_NAMES.includes(String(k)) ? undefined : "#202020") });
+// difflook.js on the same stand-ins as the pane that draws through it.
+async function lookModule(env: Record<string, unknown>) {
+  const source = inlineTokens(await readFile(new URL("difflook.js", dir), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
+  const all = { ...env, ...stops };
+  return new Function(...Object.keys(all), `${source}; return { checkWords, diffLook, noteBox };`)(...Object.values(all));
+}
 const SHA_A = "a".repeat(40), SHA_B = "b".repeat(40), SHA_C = "c".repeat(40);
 
 test("astrolabe-diff: diff rows carry the side and number a note binds to", () => {
@@ -23,8 +33,8 @@ test("astrolabe-diff: numstat and log parse, binary and odd paths included", () 
     { path: "weird\tname", add: 1, del: 0, binary: false },
   ]);
   expect(review.parseLog(`${SHA_B}\0${SHA_A}\0Fix the race\n${SHA_C}\0\0first\nnot-a-sha\0\0x\n`)).toEqual([
-    { sha: SHA_B, parent: SHA_A, subject: "Fix the race" },
-    { sha: SHA_C, parent: null, subject: "first" },
+    { sha: SHA_B, parent: SHA_A, parents: [SHA_A], subject: "Fix the race" },
+    { sha: SHA_C, parent: null, parents: [], subject: "first" },
   ]);
 });
 
@@ -99,6 +109,20 @@ test("astrolabe-diff: the owner is an agent on the branch in this repo and machi
   expect(review.ownerAgent(agents, panes, "auth-fix", "tabB", null, null)).toBeNull();
 });
 
+// CAM-2644: a nested repo under the compared repo's folder, on a branch of the same name, is other work.
+test("astrolabe-diff: the owner's folder must have this repo's git root, not a nested repo's", () => {
+  const panes = [{ pane: "p1", branch: "auth-fix", cwd: "/repo/src" }, { pane: "p9", branch: "auth-fix", cwd: "/repo/vendor/lib" }];
+  const agents = [agent("t1", "p1", "tabB", "idle"), agent("t9", "p9", "tabA", "idle")];
+  const roots: Record<string, string | null> = { "/repo/src": "/repo", "/repo/vendor/lib": "/repo/vendor/lib" };
+  expect(review.ownerFolders(agents, panes, "auth-fix", "/repo", null)).toEqual(["/repo/src", "/repo/vendor/lib"]);
+  // The nested repo's agent is in this tab, so it won by tab before the root counted.
+  expect(review.ownerAgent(agents, panes, "auth-fix", "tabA", "/repo", null, (cwd: string) => roots[cwd])?.address).toBe("t1");
+  expect(review.ownerAgent(agents.slice(1), panes, "auth-fix", "tabA", "/repo", null, (cwd: string) => roots[cwd])).toBeNull();
+  // A root that couldn't be read never counts; one not read yet does (render's provisional name).
+  expect(review.ownerAgent(agents, panes, "auth-fix", "tabB", "/repo", null, () => null)).toBeNull();
+  expect(review.ownerAgent(agents, panes, "auth-fix", "tabA", "/repo", null)?.address).toBe("t9");
+});
+
 test("astrolabe-diff: a note goes only to an agent at its prompt, never one asking a question", () => {
   expect(review.sendBlock(null)).toMatch(/No agent/);
   expect(review.sendBlock(agent("t1", "p1", "a", "blocked"))).toMatch(/waiting on you/);
@@ -153,15 +177,20 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   const pure = code(await readFile(new URL("review.js", dir), "utf8"));
   expect(pure).not.toMatch(/\bimport\b/);
   const imports = main.match(/^\s*import\b[^;]*;/gm) ?? [];
-  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./review.js", "./tokens.js"]);
+  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./review.js", "./actions.js", "./tokens.js", "./toolbar.js", "./difflook.js", "./parts.js"]);
+  // The look's drawing has no powers of its own: no host module, no command, no program.
+  const drawn = code(await readFile(new URL("difflook.js", dir), "utf8"));
+  expect((drawn.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "./tokens.js", "./stops.js"]);
+  expect(drawn).not.toMatch(/\bimport\s*\(|\b(?:run|exec|hc|fetch)\(/);
+  expect(code(await readFile(new URL("stops.js", dir), "utf8"))).not.toMatch(/\bimport\b/);
   const herdr = imports[2].match(/\{([^}]*)\}/)![1].split(",").map((s) => s.trim());
   expect(herdr).toEqual(["agents", "panes", "focused", "exec", "hc", "run", "shared", "setShared", "theme", "settings", "window", "props"]);
   expect(main).not.toMatch(/\bimport\s*\(|\bopenOverlay\b|\bwriteTextFile\b|\breadTextFile\b|\bfetch\(/);
-  // The one command: a PR page in a browser pane.
-  for (const [, , c] of main.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(c).toBe("browser.open");
+  // The one command: a PR page in a browser pane. (The space colors are a value it reads.)
+  for (const [, , c] of main.replace('shared("space.colors")', "").matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(c).toBe("browser.open");
   expect([...main.matchAll(/\brun\(/g)].length).toBe(1);
   // Programs: git and gh, by literal name; hc once, and only `send`.
-  for (const [, p] of main.matchAll(/\bexec\(\s*([^,]+),/g)) expect(["\"git\"", "\"gh\""]).toContain(p.trim());
+  for (const [, p] of main.matchAll(/\bexec\w*\(\s*([^,]+),/g)) expect(["\"git\"", "\"gh\""]).toContain(p.trim());
   expect([...main.matchAll(/\bhc\(([^)]*)\)/g)].map((m) => m[1])).toEqual(["[\"send\", agent.address, text]"]);
   // gh merges as a merge commit, bound to the head shown; never admin, auto, squash, rebase or a branch delete.
   expect(main).toContain("\"--merge\", \"--match-head-commit\", shown.headOid");
@@ -176,14 +205,14 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   // Every git call but the first (rev-parse --show-toplevel, which reads no object) goes through
   // this.git, whose READ carries NO_FETCH.
   expect(main).toMatch(/const READ = \[[^\]]*\.\.\.NO_FETCH\];/);
-  expect([...main.matchAll(/exec\("git", (\[[^\]]*\])/g)].map((m) => m[1])).toEqual(["[...READ, ...args]", "[\"rev-parse\", \"--show-toplevel\"]"]);
+  expect([...main.matchAll(/exec\w*\("git", (\[[^\]]*\])/g)].map((m) => m[1])).toEqual(["[...READ, ...args]", "[\"rev-parse\", \"--show-toplevel\"]"]);
   for (const [, args] of main.matchAll(/this\.(?:git|ok)\(\["diff",([^\]]*)\]/g)) expect(args).toContain("...DIFF");
   for (const [, args] of main.matchAll(/this\.ok\(\["log",([^\]]*)\]/g)) expect(args).toContain("\"--no-show-signature\"");
   // Approval words never appear: this pane approves nothing.
   for (const word of ["approve", "astrolabe-needs-you", "herdr-native", "send_key", "\"approval\""]) expect(`${word}: ${main.toLowerCase().includes(word.toLowerCase())}`).toBe(`${word}: false`);
 });
 
-type Scene = { agents?: any[]; panes?: any[]; tab?: string; props?: any; exec?: (cmd: string, args: string[]) => any };
+type Scene = { own?: boolean; agents?: any[]; panes?: any[]; tab?: string; props?: any; exec?: (cmd: string, args: string[], opts?: any) => any };
 
 // main.js with stand-ins: every element is a no-op chain; exec, hc and run record their calls.
 async function pane(scene: Scene) {
@@ -196,14 +225,16 @@ async function pane(scene: Scene) {
     View: class {}, div: el, v_flex: el, h_flex: el, Input: { new: el }, Scrollbar: { vertical: el }, v_virtual_list: el,
     InputState: { new: () => ({ on() {}, set_value() {}, value: () => "", focus() {} }) },
     agents: () => scene.agents ?? [], panes: () => scene.panes ?? [], focused: () => ({ tab: scene.tab ?? "tabA", pane: null }),
-    exec: async (cmd: string, args: string[]) => { calls.exec.push([cmd, ...args]); return (scene.exec?.(cmd, args)) ?? { code: 0, stdout: "", stderr: "" }; },
+    exec: async (cmd: string, args: string[], opts?: any) => { calls.exec.push([cmd, ...args]); return (scene.exec?.(cmd, args, opts)) ?? { code: 0, stdout: "", stderr: "" }; },
+    execStoppable: (cmd: string, args: string[], opts?: any) => Object.assign((env.exec as any)(cmd, args, opts), { cancel() {} }),
     hc: async (args: string[]) => { calls.hc.push(args); return { code: 0, stdout: "", stderr: "" }; },
     run: (c: string, a: any) => { calls.run.push([c, a]); return null; },
     shared: (k: string) => sharedState[k] ?? null, setShared: (k: string, v: unknown) => { sharedState[k] = v; return null; },
-    theme: () => new Proxy({}, { get: () => "#202020" }), settings: () => ({ font_size: 12 }),
+    theme: themed(scene.own ?? true), settings: () => ({ font_size: 12 }),
     window: () => ({ active: true }), props: () => scene.props ?? { bare: true, folder: "/repo" },
     ...review,
   };
+  Object.assign(env, await lookModule(env));
   const Diff = new Function(...Object.keys(env), `${source}; return Diff;`)(...Object.values(env));
   const view = new Diff();
   const tasks: Promise<unknown>[] = [];
@@ -220,26 +251,115 @@ function showing(view: any, p = pr()) {
   });
 }
 
+// git rev-parse --show-toplevel answered by folder; anything else falls through to the default.
+const topLevel = (roots: Record<string, string>) => (cmd: string, args: string[], opts?: any) =>
+  cmd === "git" && args.slice(-2).join(" ") === "rev-parse --show-toplevel"
+    ? (opts?.cwd in roots ? { code: 0, stdout: roots[opts.cwd] + "\n", stderr: "" } : { code: 128, stdout: "", stderr: "fatal: not a git repository" })
+    : undefined;
+
 test("astrolabe-diff: Send goes to the idle owner, as fixed words, and never to a blocked one", async () => {
   const panes = [{ pane: "p1", branch: "auth-fix", cwd: "/repo" }];
   const note = { id: 1, path: "src/a.ts", line: 92, side: "new", text: "What if the refresh throws?", sent: false };
 
-  const blocked = await pane({ agents: [agent("t1", "p1", "tabA", "blocked")], panes });
+  const blocked = await pane({ agents: [agent("t1", "p1", "tabA", "blocked")], panes, exec: topLevel({ "/repo": "/repo" }) });
   showing(blocked.view); blocked.view.pr = null;
   (note as any).target = blocked.view.targetKey();
   blocked.view.send(review.noteMessage(note, null), [note], blocked.cx);
   await blocked.settle();
   expect(blocked.calls.hc).toEqual([]);
   expect(note.sent).toBe(false);
-  expect(blocked.view.status).toMatch(/waiting on you/);
+  expect(blocked.view.sending.error.says).toMatch(/^Not sent\. .*waiting on you/);
 
-  const idle = await pane({ agents: [agent("t1", "p1", "tabA", "idle")], panes });
+  const idle = await pane({ agents: [agent("t1", "p1", "tabA", "idle")], panes, exec: topLevel({ "/repo": "/repo" }) });
   showing(idle.view); idle.view.pr = null;
   (note as any).target = idle.view.targetKey();
   idle.view.send(review.noteMessage(note, null), [note], idle.cx);
   await idle.settle();
   expect(idle.calls.hc).toEqual([["send", "t1", "Review note, src/a.ts line 92: What if the refresh throws?"]]);
   expect(note.sent).toBe(true);
+});
+
+test("astrolabe-diff: Send skips an agent in a nested repo on the same branch name; the real owner gets the note", async () => {
+  const panes = [{ pane: "p1", branch: "auth-fix", cwd: "/repo/src" }, { pane: "p9", branch: "auth-fix", cwd: "/repo/vendor/lib" }];
+  const roots = { "/repo/src": "/repo", "/repo/vendor/lib": "/repo/vendor/lib" };
+  const mk = () => ({ id: 1, path: "src/a.ts", line: 3, side: "new", text: "Check this", sent: false } as any);
+
+  // The nested repo's agent sits in the focused tab; the real owner is in another.
+  const p = await pane({ agents: [agent("t1", "p1", "tabB", "idle"), agent("t9", "p9", "tabA", "idle")], panes, tab: "tabA", exec: topLevel(roots) });
+  showing(p.view); p.view.pr = null;
+  const note = mk(); note.target = p.view.targetKey();
+  p.view.send(review.noteMessage(note, null), [note], p.cx);
+  await p.settle();
+  expect(p.calls.hc).toEqual([["send", "t1", "Review note, src/a.ts line 3: Check this"]]);
+  expect(note.sent).toBe(true);
+  // Each root is read in that folder with READ: the folder's git config is an agent's to write.
+  const reads = p.calls.exec.filter((c: any[]) => c.slice(-2).join(" ") === "rev-parse --show-toplevel");
+  expect(reads.length).toBe(2);
+  for (const c of reads) expect(c).toEqual(expect.arrayContaining(["--no-replace-objects", "core.fsmonitor=false", "protocol.allow=never", "credential.helper="]));
+  // Render now names the real owner, from the roots Send read, with no git call of its own.
+  expect(p.view.owner()?.address).toBe("t1");
+
+  // With only the nested repo's agent on that branch name, no note goes anywhere.
+  const q = await pane({ agents: [agent("t9", "p9", "tabA", "idle")], panes, tab: "tabA", exec: topLevel(roots) });
+  showing(q.view); q.view.pr = null;
+  const other = mk(); other.target = q.view.targetKey();
+  q.view.send(review.noteMessage(other, null), [other], q.cx);
+  await q.settle();
+  expect(q.calls.hc).toEqual([]);
+  expect(other.sent).toBe(false);
+  expect(q.view.sending.error.says).toMatch(/No agent here has this branch checked out/);
+});
+
+test("astrolabe-diff: a busy nested repo's agent in this tab doesn't keep Send off for the idle owner", async () => {
+  const panes = [{ pane: "p1", branch: "auth-fix", cwd: "/repo/src" }, { pane: "p9", branch: "auth-fix", cwd: "/repo/vendor/lib" }];
+  const roots = { "/repo/src": "/repo", "/repo/vendor/lib": "/repo/vendor/lib" };
+  for (const status of ["working", "blocked"]) {
+    const p = await pane({ agents: [agent("t1", "p1", "tabB", "idle"), agent("t9", "p9", "tabA", status)], panes, tab: "tabA", exec: topLevel(roots) });
+    showing(p.view); p.view.pr = null;
+    // Before any root is read, Send is on and names no agent: the click decides.
+    expect(p.view.sendGate()).toEqual({ owner: null, block: null });
+    const note: any = { id: 1, path: "src/a.ts", line: 3, side: "new", text: "Check this", sent: false, target: p.view.targetKey() };
+    p.view.send(review.noteMessage(note, null), [note], p.cx);
+    await p.settle();
+    expect(p.calls.hc).toEqual([["send", "t1", "Review note, src/a.ts line 3: Check this"]]);
+    // With the roots read, the gate names the real owner.
+    expect(p.view.sendGate().owner?.address).toBe("t1");
+    expect(p.view.sendGate().block).toBeNull();
+  }
+});
+
+test("astrolabe-diff: a nested repo's agent gets no note, against real git", async () => {
+  const { mkdtempSync, writeFileSync, mkdirSync, rmSync, realpathSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "astrolabe-diff-nest-")));
+  const nested = join(root, "vendor", "lib");
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: join(root, "no-global"), GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  const git = (cwd: string, args: string[]) => {
+    const r = Bun.spawnSync(["git", ...args], { cwd, env });
+    return { code: r.exitCode, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+  };
+  try {
+    for (const dir of [root, nested]) {
+      mkdirSync(dir, { recursive: true });
+      git(dir, ["init", "-q", "-b", "auth-fix"]);
+      writeFileSync(join(dir, "a.ts"), "one\n");
+      git(dir, ["add", "a.ts"]); git(dir, ["commit", "-q", "-m", "base"]);
+    }
+    mkdirSync(join(root, "src"));
+    // Folders as git spells them (forward slashes on Windows), as the pane's own root is.
+    const top = git(root, ["rev-parse", "--show-toplevel"]).stdout.trim();
+    const panes = [{ pane: "p1", branch: "auth-fix", cwd: `${top}/src` }, { pane: "p9", branch: "auth-fix", cwd: `${top}/vendor/lib` }];
+    const p = await pane({ agents: [agent("t1", "p1", "tabB", "idle"), agent("t9", "p9", "tabA", "idle")], panes, tab: "tabA",
+      exec: (cmd, args, opts) => cmd === "git" ? git(opts.cwd, args) : undefined });
+    showing(p.view); p.view.pr = null; p.view.root = top;
+    const note: any = { id: 1, path: "a.ts", line: 1, side: "new", text: "x", sent: false, target: p.view.targetKey() };
+    p.view.send(review.noteMessage(note, null), [note], p.cx);
+    await p.settle();
+    expect(p.calls.hc.map((c: any[]) => c[1])).toEqual(["t1"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("astrolabe-diff: a note written on other work is never sent, nor offered in the batch", async () => {
@@ -250,7 +370,7 @@ test("astrolabe-diff: a note written on other work is never sent, nor offered in
   p.view.notes = [note];
   expect(p.view.unsent()).toEqual([]);
   p.view.open = "a.ts"; p.view.range = null;
-  expect(p.view.listItems().some((it: any) => it.note)).toBe(false);
+  expect(p.view.fileNotes().notes).toEqual([]);
   p.view.send(review.noteMessage(note, null), [note], p.cx);
   await p.settle();
   expect(p.calls.hc).toEqual([]);
@@ -310,7 +430,7 @@ test("astrolabe-diff: Merge takes two clicks, checks the PR again, and merges on
     p.view.merge(p.cx); p.view.merge(p.cx);
     await p.settle();
     expect(merges(p.calls)).toEqual([]);
-    expect(p.view.status).toMatch(why);
+    expect(p.view.merges.error.says).toMatch(why);
   }
 });
 
@@ -488,7 +608,7 @@ test("astrolabe-diff: every file of GitHub's diff must be drawable, and all file
   down.view.githubDiff = async () => { throw new Error("GitHub's diff couldn't be read: HTTP 406"); };
   down.view.init({}, down.cx);
   await down.settle();
-  expect(down.view.status).toMatch(/HTTP 406/);
+  expect(down.view.reads.error.details).toMatch(/HTTP 406/);
   expect(down.view.shown ?? null).toBeNull();
   expect(down.view.mergeOff()).not.toBeNull();
 });
@@ -544,25 +664,42 @@ test("astrolabe-diff: notes show only in the range they were written in, and nam
   p.view.startNote(row, p.cx);
   p.view.input.value = () => "why?";
   p.view.saveNote(p.cx);
-  expect(p.view.listItems().filter((i: any) => i.note).length).toBe(1);
+  expect(p.view.fileNotes().notes.length).toBe(1);
   expect(p.view.notes[0].at).toBe(SHA_B.slice(0, 12));
   p.view.setMode("commits", p.cx);
   await p.settle();
   p.view.range = { from: SHA_C, to: SHA_B };
-  expect(p.view.listItems().filter((i: any) => i.note).length).toBe(0);
+  expect(p.view.fileNotes().notes.length).toBe(0);
+});
+
+test("astrolabe-diff: a click on a row opens a note on its line, and a click on lines since replaced does nothing", async () => {
+  const p = await pane({ exec: repoExec() });
+  p.view.init({}, p.cx);
+  await p.settle();
+  const i = p.view.rows.findIndex((r: any) => r.kind === "+"), gen = p.view.rowsGen;
+  p.view.clickRow(`${gen}:${i}`, p.cx);
+  expect(p.view.fileNotes().editing).toMatchObject({ line: p.view.rows[i].number, side: "new" });
+  p.view.editing = null;
+  p.view.clickRow(`${gen}:0`, p.cx); // the @@ row holds no line
+  expect(p.view.editing).toBeNull();
+  p.view.setLines(["@@ -1 +1 @@", "+x", "+y"]);
+  p.view.clickRow(`${gen}:${i}`, p.cx);
+  expect(p.view.editing).toBeNull();
 });
 
 // Every builder method render() calls is one gpui-kit declares, on every path: rows, notes, the
 // editor, the commit stepper and the disabled buttons. (A real render runs in the app's own tests.)
-test("astrolabe-diff: render calls only gpui-kit's declared builders, on every path", async () => {
+for (const own of [true, false]) test(`astrolabe-diff: render calls only gpui-kit's declared builders, on every path (${own ? "the look" : "a plain theme"})`, async () => {
   const dts = await readFile(new URL("../../api/gpui-kit.d.ts", import.meta.url), "utf8");
   const declared = new Set([...dts.matchAll(/^\s+(\w+)\s*(?:<[^>(]*>)?\s*\(/gm)].map((m) => m[1]));
   const unknown = new Set<string>();
-  let rowsDrawn = 0;
+  let rowsDrawn = 0, inRows = false;
   const el = (): any => new Proxy(() => {}, {
     get: (_t, k) => {
       if (typeof k !== "string") return undefined;
       if (!declared.has(k)) unknown.add(k);
+      // As the real list: a handler registered inside a row throws, and then no row draws at all.
+      if (inRows && k.startsWith("on_")) throw new Error(`${k} inside a virtual list's row`);
       if (k === "when") return (c: unknown, f: (e: any) => any) => (c ? f(el()) : el());
       if (k === "hover") return (f: (s: any) => any) => (f(el()), el());
       return () => el();
@@ -581,15 +718,18 @@ test("astrolabe-diff: render calls only gpui-kit's declared builders, on every p
   for (const n of v.notes) n.target = v.targetKey();
   v.setLines(["@@ -88,3 +88,4 @@ f()", " keep", "-old", "+new", "+more"]);
   // The view's state, drawn by a copy of the class whose builders are the strict ones.
-  const strict = await strictPane(el, (count: number, render: any) => { rowsDrawn += render({ start: 0, end: count }).length; });
+  const strict = await strictPane(el, (count: number, render: any) => {
+    inRows = true;
+    try { rowsDrawn += render({ start: 0, end: count }).length; } finally { inRows = false; }
+  }, own);
   Object.setPrototypeOf(v, strict);
-  v.render({ notify() {} });
+  for (const width of [1000, 320]) { v.width = width; rowsDrawn = 0; v.render({ notify() {} }); } // the files beside the lines, then above
   expect([...unknown]).toEqual([]);
-  // 5 diff rows, 2 notes, the editor.
-  expect(rowsDrawn).toBe(8);
+  // The list holds the diff's rows only; notes and the editor sit under it.
+  expect(rowsDrawn).toBe(5);
 });
 
-async function strictPane(el: () => any, list: (count: number, render: any) => void) {
+async function strictPane(el: () => any, list: (count: number, render: any) => void, own = true) {
   const source = inlineTokens(await readFile(new URL("main.js", dir), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export default class (\w+)/m, "class $1");
   const env: Record<string, unknown> = {
@@ -602,10 +742,11 @@ async function strictPane(el: () => any, list: (count: number, render: any) => v
     InputState: { new: () => ({}) },
     agents: () => [agent("t1", "p1", "tabA", "idle")], panes: () => [{ pane: "p1", branch: "auth-fix", cwd: "/repo" }], focused: () => ({ tab: "tabA" }),
     exec: async () => ({ code: 0 }), hc: async () => ({ code: 0 }), run: () => null,
-    shared: () => null, setShared: () => null, theme: () => new Proxy({}, { get: () => "#202020" }), settings: () => ({ font_size: 12 }),
+    shared: () => null, setShared: () => null, theme: themed(own), settings: () => ({ font_size: 12 }),
     window: () => ({ active: true }), props: () => ({}),
     ...review,
   };
+  Object.assign(env, await lookModule(env));
   const Diff = new Function(...Object.keys(env), `${source}; return Diff;`)(...Object.values(env));
   return Diff.prototype;
 }
@@ -740,6 +881,8 @@ test("astrolabe-diff: git is told every protocol is off; partial clones are spot
   expect(review.headerLines(["diff --git a/x b/x", "old mode 100644", "new mode 100755"])).toEqual(["old mode 100644", "new mode 100755"]);
   expect(review.headerLines(["diff --git a/x b/x", "index 1..2"])).toEqual([]);
   expect(review.subtitle(pr(), "auth-fix", "main", "me/app")).toBe("me/app · auth-fix → main · checks green");
+  // The top row cuts a long branch in the middle, so the one Merge goes into stays in sight.
+  expect(["auth-fix", "a-branch-of-24-characters", null].map(review.shortBranch)).toEqual(["auth-fix", "a-branch-of-…-characters", null]);
   expect(review.subtitle(null, "auth-fix", "main", "me/a\u202epp")).toBe("me/a\\u{202e}pp · auth-fix → main · no PR yet");
 });
 
@@ -779,6 +922,103 @@ test("astrolabe-diff: a local view shows mode lines, hunks or not, and counts a 
   expect(blank.view.cut).toEqual(["src/a.ts: not shown"]);
 });
 
+test("astrolabe-diff: a read that fails says so with Try again, which asks GitHub at once, and a good read takes it down", async () => {
+  let down = true;
+  const p = await pane({ exec: (cmd, args) => cmd === "gh" && args[0] === "api" && down ? { code: 1, stdout: "", stderr: "HTTP 502" } : repoExec()(cmd, args) });
+  p.view.init({}, p.cx);
+  await p.settle();
+  expect([p.view.reads.state, p.view.reads.error]).toEqual(["failed", { says: "GitHub's diff couldn't be read.", details: "HTTP 502" }]);
+  const views = () => p.calls.exec.filter((c) => c[0] === "gh" && c[2] === "view").length, before = views();
+  p.view.reads.retry(p.cx);
+  expect(p.view.reading()).toBe(true);
+  await p.settle();
+  expect([p.view.reads.state, views()]).toEqual(["failed", before + 1]);
+  down = false;
+  p.view.load(p.cx, false, { poll: true });
+  await p.settle();
+  expect([p.view.reads.state, p.view.files.length]).toEqual(["ready", 1]);
+});
+
+test("astrolabe-diff: a merge GitHub refuses keeps its words behind Details, and one that got no answer isn't called unmerged", async () => {
+  for (const [answer, says] of [[() => ({ code: 1, stdout: "", stderr: "GraphQL: not allowed" }), "GitHub didn't merge it."], [() => { throw new Error("timed out"); }, "Couldn't tell if PR 212 merged. Look on GitHub before you try again."]] as const) {
+    const p = await pane({ exec: (cmd, args) => cmd === "gh" && args[1] === "merge" ? answer() : repoExec()(cmd, args) });
+    p.view.init({}, p.cx);
+    await p.settle();
+    p.view.merge(p.cx); p.view.merge(p.cx);
+    await p.settle();
+    expect(p.view.merges.error.says).toBe(says);
+    expect(p.view.merges.error.details).toMatch(/not allowed|timed out/);
+  }
+});
+
+test("astrolabe-diff: a note's Try again waits for the message going out, so nothing is sent twice", async () => {
+  const agents = [agent("t1", "p1", "tabA", "working")], panes = [{ pane: "p1", branch: "auth-fix", cwd: "/repo" }];
+  const p = await pane({ agents, panes, exec: topLevel({ "/repo": "/repo" }) });
+  showing(p.view); p.view.pr = null;
+  const note: any = { id: 1, path: "src/a.ts", line: 3, side: "new", text: "Check this", sent: false, target: p.view.targetKey() };
+  p.view.notes = [note];
+  p.view.send(review.noteMessage(note, null), [note], p.cx);
+  await p.settle();
+  expect(p.view.acts.notes.of(1).state).toBe("failed");
+  agents[0] = agent("t1", "p1", "tabA", "idle");
+  p.view.askFix(p.cx);
+  p.view.acts.notes.of(1).retry(p.cx);
+  await p.settle();
+  expect(p.calls.hc.length).toBe(1);
+  // It went out with the rest, so its old failure isn't drawn. Tab would stop on a Try again nobody sees.
+  expect([note.sent, p.view.acts.notes.of(1).state]).toEqual([true, "failed"]);
+  p.view.acts.notes.of(1).line = () => { throw new Error("built"); };
+  expect(() => p.view.noteCard(note, {}, null, null)).not.toThrow();
+});
+
+test("astrolabe-diff: a stopped Send leaves the agent as known as it was", async () => {
+  const panes = [{ pane: "p1", branch: "auth-fix", cwd: "/repo" }];
+  const p = await pane({ agents: [agent("t1", "p1", "tabA", "idle")], panes, exec: () => new Promise((ok) => setTimeout(() => ok({ code: 0, stdout: "/repo\n", stderr: "" }), 5)) });
+  showing(p.view); p.view.pr = null;
+  const note: any = { id: 1, path: "src/a.ts", line: 3, side: "new", text: "Check this", sent: false, target: p.view.targetKey() };
+  p.view.send(review.noteMessage(note, null), [note], p.cx);
+  p.view.sending.stop(p.cx);
+  await p.settle();
+  expect([p.view.sending.state, p.calls.hc.length, p.view.sendGate().block]).toEqual(["stopped", 0, null]);
+});
+
+test("astrolabe-diff: a mode switch that fails stays failed until a read has filled the pane", async () => {
+  let bad = false;
+  const p = await pane({ exec: (cmd, args) => bad && args.includes("--numstat") ? { code: 1, stdout: "", stderr: "fatal: bad object" } : repoExec()(cmd, args) });
+  p.view.init({}, p.cx);
+  await p.settle();
+  bad = true;
+  p.view.setMode("commits", p.cx);
+  await p.settle();
+  expect(p.view.reads.state).toBe("failed");
+  p.view.load(p.cx, false, { poll: true });
+  await p.settle();
+  expect(p.view.reads.state).toBe("failed");
+  bad = false;
+  p.view.load(p.cx, false, { poll: true });
+  await p.settle();
+  expect(p.view.reads.state).toBe("ready");
+});
+
+test("astrolabe-diff: closing a note keeps what was typed for its line, and no other", async () => {
+  const p = await pane({ exec: repoExec() });
+  p.view.init({}, p.cx);
+  await p.settle();
+  let typed = "";
+  p.view.input = { value: () => typed, set_value: (v: string) => { typed = v; }, focus() {} };
+  const [one, two] = p.view.rows.filter((r: any) => r.number !== undefined);
+  p.view.startNote(one, p.cx);
+  typed = "half a tho";
+  p.view.startNote(two, p.cx); // another line, with this one unsaved
+  expect([typed, p.view.editing.draft]).toEqual(["", false]);
+  p.view.startNote(one, p.cx);
+  expect([typed, p.view.editing.draft]).toEqual(["half a tho", true]);
+  p.view.handle = { focus() {} };
+  p.view.saveNote(p.cx);
+  p.view.startNote(one, p.cx);
+  expect([typed, p.view.notes.length]).toEqual(["", 1]);
+});
+
 test("astrolabe-diff: Merge's result stays in the footer after the reload it starts", async () => {
   let state: Record<string, unknown> = {};
   const p = await pane({ exec: (cmd, args) => cmd === "gh" && args[1] === "view" ? ghView(state)(cmd, args) : repoExec()(cmd, args) });
@@ -788,7 +1028,11 @@ test("astrolabe-diff: Merge's result stays in the footer after the reload it sta
   state = { headRefOid: "c".repeat(40) };
   p.view.merge(p.cx);
   await p.settle();
-  expect(p.view.status).toMatch(/Not merged: New commits arrived/);
+  expect(p.view.merges.error.says).toMatch(/^Not merged\. New commits arrived/);
+  // Try again asks for the press again: it never merges by itself.
+  p.view.merges.retry(p.cx);
+  await p.settle();
+  expect([merges(p.calls).length, p.view.merges.state]).toEqual([0, "ready"]);
 });
 
 test("astrolabe-diff: a refused repo leaves nothing of the last one on screen", async () => {
@@ -811,7 +1055,7 @@ test("astrolabe-diff: Merge's confirmation names the repo it merges into", async
   p.view.merge(p.cx);
   expect(p.view.armed?.pr.repo).toBe("me/app");
   const main = await readFile(new URL("main.js", dir), "utf8");
-  expect(main).toContain("`Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)}?`");
+  expect(main).toContain("`Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)} ${visible(this.armed.pr.base)}?`");
 });
 
 // Repo config an agent could write: a promisor remote whose ssh command leaves a marker. Without
@@ -941,7 +1185,7 @@ test("astrolabe-diff: a line that pushes code out of sight with blank columns ke
   // come from a fallback font at any width.
   expect(review.displayWidth("\u00e9\u0301\u0436")).toBe(25);
   expect(review.displayWidth("\u22d8\u01c4\ufdfd")).toBe(36);
-  expect(review.inkColumns(" a\tb ")).toBe(2);
+  expect(review.blanks(" a\tb ")).toEqual({ ink: 2, blank: 4 });
   expect(review.blankRun("x\t\ty")).toBe(7);
   const hide = (pad: string) => `diff --git a/src/a.ts b/src/a.ts\nindex 1..2 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n x\n+${pad}run()\n`;
   for (const [pad, cuts] of [["\t".repeat(40), true], ["\u3000".repeat(70), true], [" ".repeat(100), false]] as [string, boolean][]) {
@@ -963,7 +1207,7 @@ test("astrolabe-diff: Merge refuses when the base branch moved after the pane dr
   p.view.merge(p.cx);
   await p.settle();
   expect(p.calls.exec.some((c) => c[0] === "gh" && c[2] === "merge")).toBe(false);
-  expect(p.view.status).toMatch(/main moved since this pane drew the PR/);
+  expect(p.view.merges.error.says).toMatch(/main moved since this pane drew the PR/);
 });
 
 test("astrolabe-diff: sparse padding, stacked marks and hidden path ends keep Merge off; the row box is an upper bound", async () => {
@@ -996,7 +1240,7 @@ test("astrolabe-diff: sparse padding, stacked marks and hidden path ends keep Me
   expect(prose.view.cut).toEqual([]);
 });
 
-test("astrolabe-diff: the open file's whole path is drawn above its diff and as the list row's tooltip", async () => {
+for (const own of [true, false]) test(`astrolabe-diff: the open file's whole path is drawn above its diff and as the list row's tooltip (${own ? "the look" : "a plain theme"})`, async () => {
   const children: string[] = [], tips: string[] = [];
   const el = (): any => new Proxy(() => {}, {
     get: (_t, k) => {
@@ -1014,7 +1258,7 @@ test("astrolabe-diff: the open file's whole path is drawn above its diff and as 
   showing(v);
   Object.assign(v, { files: [{ path: long, add: 1, del: 0, binary: false }], open: long, range: { from: SHA_A, to: SHA_B } });
   v.setLines(["@@ -1 +1 @@", "+x"]);
-  Object.setPrototypeOf(v, await strictPane(el, () => {}));
+  Object.setPrototypeOf(v, await strictPane(el, () => {}, own));
   v.render({ notify() {} });
   // Once in the (truncated) list row, once whole above the diff.
   expect(children.filter((c) => c === long).length).toBe(2);
@@ -1044,4 +1288,48 @@ test("astrolabe-diff: a PR is from a fork unless GitHub says it isn't", () => {
   expect(pr({ isCrossRepository: true }).crossRepo).toBe(true);
   expect(pr({ isCrossRepository: false }).crossRepo).toBe(false);
   expect(review.PR_FIELDS.split(",")).toContain("isCrossRepository");
+});
+
+test("astrolabe-diff: the commits as stops: seen, where you looked, new, and only what fits", () => {
+  const commits = Array.from({ length: 10 }, (_, i) => ({ sha: `sha${i}`, parents: i ? [`sha${i - 1}`] : ["base"], subject: `s${i}` }));
+  const words = (r: any) => r.stops.map((s: any) => `${s.index}:${s.word}`);
+  const four = commits.slice(0, 4);
+  expect(words(stops.stopsOf(four, "sha1", null, 5))).toEqual(["0:seen", "1:looked", "2:new", "3:new"]);
+  // A first look, or a look at a commit that isn't here (a rewritten history): no words.
+  for (const look of [null, "gone"]) expect(words(stops.stopsOf(four, look, null, 5))).toEqual(["0:null", "1:null", "2:null", "3:null"]);
+  // Too many: around the last look, with the rest counted.
+  expect(stops.stopsOf(commits, "sha4", null, 4)).toMatchObject({ earlier: 3, later: 3, stops: [{ index: 3 }, { index: 4 }, { index: 5 }, { index: 6 }] });
+  // With no look the newest show; the picked commit always does.
+  expect(stops.stopsOf(commits, null, null, 4)).toMatchObject({ earlier: 6, later: 0 });
+  for (let picked = 0; picked < 10; picked++) for (const room of [0, 1, 2, 3, 7, 50, NaN]) {
+    const got = stops.stopsOf(commits, "sha9", picked, room);
+    expect(got.stops.some((s: any) => s.index === picked)).toBe(true);
+    expect(got.earlier + got.stops.length + got.later).toBe(10);
+  }
+  // A branch merged in after the look, with an older date, sits before it and is still new.
+  const merged = [{ sha: "one", parents: ["base"] }, { sha: "side", parents: ["base"] }, { sha: "looked", parents: ["one"] }, { sha: "merge", parents: ["looked", "side"] }];
+  expect(words(stops.stopsOf(merged, "looked", null, 5))).toEqual(["0:seen", "1:new", "2:looked", "3:new"]);
+  expect(stops.stopsOf([], "sha1", null, 5)).toEqual({ stops: [], earlier: 0, later: 0 });
+});
+
+test("astrolabe-diff: a click on a stop reviews that commit alone", async () => {
+  const p = await pane({});
+  showing(p.view);
+  let loads = 0;
+  Object.assign(p.view, { commits: [{ sha: SHA_A, subject: "one" }, { sha: SHA_B, subject: "two" }], reloadFiles() { loads++; } });
+  p.view.pickCommit(1, p.cx);
+  expect([p.view.mode, p.view.commitIndex, loads]).toEqual(["commits", 1, 1]);
+  p.view.pickCommit(1, p.cx);   // already on screen
+  p.view.pickCommit(7, p.cx);   // gone
+  expect([p.view.commitIndex, loads]).toEqual([1, 1]);
+});
+
+test("astrolabe-diff: a caller can name the file to start on", async () => {
+  const two = [`diff --git a/src/a.ts b/src/a.ts\n@@ -1,1 +1,2 @@\n x\n+y\n`, `diff --git a/src/b.ts b/src/b.ts\n@@ -1,1 +1,2 @@\n x\n+z\n`].join("");
+  for (const [file, open] of [["src/b.ts", "src/b.ts"], ["src/gone.ts", "src/a.ts"], [undefined, "src/a.ts"]]) {
+    const p = await pane({ props: { bare: true, folder: "/repo", file }, exec: repoExec({ ghDiff: two }) });
+    p.view.init({}, p.cx);
+    await p.settle();
+    expect(p.view.open).toBe(open);
+  }
 });

@@ -1,6 +1,6 @@
 # FORK(app-update): moves the app updater's feed (release `app-latest`,
 # latest.json) to the newest fork build that passed CI. Runs after ci,
-# fork-browser or fork-mac-build finishes a push to master; whichever
+# fork-browser, fork-mac-build or fork-astrolabe finishes a push to master; whichever
 # finishes last for a commit moves it. scripts/fork/app-latest looks at
 # master's newest commits, so a run GitHub drops from the queue is caught up
 # by the next one (it has the checks). Fork-only file: upstream syncs never conflict on it.
@@ -8,8 +8,8 @@ name: fork-app-latest
 run-name: ${{ format('app-latest {0}', github.event.workflow_run.head_sha || github.sha) }}
 
 on:
-  workflow_run:
-    workflows: [ci, fork-browser, fork-mac-build]
+  workflow_run: # zizmor: ignore[dangerous-triggers] runs master's script, never the commit under check
+    workflows: [ci, fork-browser, fork-mac-build, fork-astrolabe]
     types: [completed]
     branches: [master]
   # Checks master again (e.g. after a re-run of a failed workflow).

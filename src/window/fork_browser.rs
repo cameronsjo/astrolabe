@@ -8,6 +8,9 @@ use super::*;
 use crate::browser::block::{self, BrowserNode};
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 
+/// FORK(browser-tabs): the pages a browser pane holds.
+mod pages;
+
 /// The height of an agent browser's header (`AppWindow::agent_bar`).
 const AGENT_HEADER: f32 = 26.0;
 
@@ -59,10 +62,20 @@ pub(super) struct ForkBrowser {
     /// Whether the Astrolabe review modal was open in this window at the
     /// last render: a change syncs the keyboard (`fork_astrolabe_layer`).
     modal_open: bool,
-    /// Person-profile browser whose inline `Cmd+F` find bar is currently open.
-    find_browser: Option<String>,
+    /// Inline `Cmd+F` browser find-bar state.
+    find_state: FindBarState,
     /// Shared GPUI input state for the inline `Cmd+F` browser find bar.
     find_input: Option<Entity<InputState>>,
+    /// Whether a debounced `session-state.json` flush timer is already queued.
+    #[cfg(all(target_os = "macos", feature = "browser-pane"))]
+    session_flush_scheduled: bool,
+    /// FORK(browser-tabs): pages closed this run, last closed last.
+    closed_pages: Vec<pages::ClosedPage>,
+    /// FORK(browser-tabs): the page a link opened, while `adopt_page` places it: the
+    /// next page opened is this one, not a new one.
+    adopting: Option<(String, String)>,
+    /// FORK(browser-tabs): the toast offering one back, and that page's old id.
+    closed_toast: Option<(String, String)>,
 }
 
 impl ForkBrowser {
@@ -81,10 +94,84 @@ impl ForkBrowser {
             taken_checked: None,
             prototype_edited: prototype_edited(),
             modal_open: false,
-            find_browser: None,
+            find_state: FindBarState::default(),
             find_input: None,
+            #[cfg(all(target_os = "macos", feature = "browser-pane"))]
+            session_flush_scheduled: false,
+            closed_pages: Vec::new(),
+            closed_toast: None,
+            adopting: None,
         }
     }
+}
+
+/// Action resolved from a keystroke pressed inside the inline `Cmd+F` find bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FindBarKey {
+    Dismiss,
+    Next,
+    Previous,
+    Ignore,
+}
+
+/// Classifies a keystroke pressed inside the inline `Cmd+F` browser find bar:
+/// - `Escape` dismisses the bar and restores focus
+/// - `Enter` / `Return` steps forward (`Next`)
+/// - `Shift+Enter` / `Shift+Return` steps backward (`Previous`)
+pub(super) fn classify_find_bar_key(key: &str, shift: bool) -> FindBarKey {
+    match key.to_ascii_lowercase().as_str() {
+        "escape" => FindBarKey::Dismiss,
+        "enter" | "return" if shift => FindBarKey::Previous,
+        "enter" | "return" => FindBarKey::Next,
+        _ => FindBarKey::Ignore,
+    }
+}
+
+/// Builds the JSON payload sent to `browser.find` for an inline find-bar query or step.
+pub(super) fn find_bar_command_args(query: &str, backwards: Option<bool>) -> Value {
+    if query.is_empty() {
+        return json!({ "clear": true });
+    }
+    match backwards {
+        Some(back) => json!({ "query": query, "backwards": back }),
+        None => json!({ "query": query }),
+    }
+}
+
+/// Pure focus-transition state for the inline `Cmd+F` browser find bar.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct FindBarState {
+    pub(super) active_browser: Option<String>,
+    pub(super) previous_focus_was_page: bool,
+}
+
+impl FindBarState {
+    pub(super) fn open(&mut self, browser: &str, was_page_focused: bool) {
+        if self.active_browser.as_deref() != Some(browser) {
+            self.previous_focus_was_page = was_page_focused;
+        }
+        self.active_browser = Some(browser.to_owned());
+    }
+
+    pub(super) fn dismiss(&mut self) -> (Option<String>, bool) {
+        let browser = self.active_browser.take();
+        let restore_page = std::mem::take(&mut self.previous_focus_was_page);
+        (browser, restore_page)
+    }
+
+    pub(super) fn is_open_for(&self, browser: &str) -> bool {
+        self.active_browser.as_deref() == Some(browser)
+    }
+}
+
+/// Whether dismissing the inline find bar should call `restore_focus`:
+/// - always when `find_input` itself holds focus;
+/// - also when the browser page originally held focus (`restore_page`), focus
+///   has not moved to another control, overlay, or pane (`!other_focused`), and
+///   the same browser pane is still active (`same_browser`), such as when
+///   dismissing from a find-bar button.
+pub(super) fn should_restore_find_focus(find_focused: bool, restore_page: bool, other_focused: bool, same_browser: bool) -> bool {
+    find_focused || (restore_page && !other_focused && same_browser)
 }
 
 /// Whether `browser.find` arguments represent an interactive find-bar open
@@ -102,6 +189,24 @@ pub(super) fn should_open_find_bar(args: &Value) -> bool {
 /// Agent-profile panes and chromeless panes NEVER show it.
 pub(super) fn should_show_person_bar(is_agent: bool, chromeless: bool, find_open: bool, has_extensions: bool) -> bool {
     !is_agent && !chromeless && (find_open || has_extensions)
+}
+
+/// The heights of a browser pane's two header rows on the astrolabe layout: the
+/// page tabs, then the bar (`browserRows` in `sheet-pane/fork.js` draws them).
+const HEAD_ROWS: (f32, f32) = (36., 40.);
+
+/// Whether a pane holding `content` has those rows on a layout with `terminal_menu`.
+fn head_rows(terminal_menu: Option<&str>, content: Option<&Content>) -> bool {
+    terminal_menu == Some("astrolabe-menu") && content.is_some_and(|c| block::block_ref(c).is_some())
+}
+
+/// Pane mods that draw the two header rows themselves (`toolbar.js` in each), so
+/// on the astrolabe layout they get no header over them.
+const OWN_HEAD: [&str; 4] = ["astrolabe-doc", "astrolabe-diff", "astrolabe-queue", "astrolabe-folio"];
+
+/// Whether a pane holding `content` is one of those on a layout with `terminal_menu`.
+fn own_head(terminal_menu: Option<&str>, content: Option<&Content>) -> bool {
+    terminal_menu == Some("astrolabe-menu") && matches!(content, Some(Content::Mod { name, .. }) if OWN_HEAD.contains(&name.as_str()))
 }
 
 /// Editor colors for the inline browser find bar, following the current theme.
@@ -145,17 +250,18 @@ pub(super) fn header_over(hover: bool, content: Option<&Content>) -> bool {
 /// loopback Astrolabe URL immediately restores full browser chrome and the
 /// agent/test-profile banner. Before the browser opens (`None`), falls back to
 /// the block's saved `chrome` and `url`, still gated by
-/// `block::is_trusted_chromeless_url`.
-fn should_hide_chrome_ref(chrome: Option<&str>, url: &str, live_chromeless: Option<bool>) -> bool {
+/// `block::is_chromeless_honored` and `block::is_trusted_chromeless_url`.
+fn should_hide_chrome_ref(b: block::BrowserRef<'_>, live_chromeless: Option<bool>) -> bool {
     match live_chromeless {
         Some(live) => live,
-        None => block::is_chromeless_requested(chrome) && block::is_trusted_chromeless_url(url),
+        None => block::is_chromeless_honored(b.chrome, b.profile) && block::is_trusted_chromeless_url(b.url),
     }
 }
 
 #[cfg(test)]
 pub(super) fn should_hide_chrome(b: &block::BrowserBlock, live_chromeless: Option<bool>) -> bool {
-    should_hide_chrome_ref(b.chrome.as_deref(), &b.url, live_chromeless)
+    let r = block::BrowserRef { browser: &b.browser, url: &b.url, profile: b.profile.as_deref(), chrome: b.chrome.as_deref() };
+    should_hide_chrome_ref(r, live_chromeless)
 }
 
 /// Whether an agent-profile browser block should show its agent/test-profile
@@ -166,15 +272,18 @@ pub(super) fn should_show_agent_bar(has_agent_state: bool, b: &block::BrowserBlo
     has_agent_state && !should_hide_chrome(b, live_chromeless)
 }
 
-/// Validates the `chrome` option of `browser.open` against the normalized `url`.
-/// Returns `Ok(Some("none"))` only when `chrome == Some("none")` AND `url` is a
-/// trusted loopback Astrolabe URL; returns `Ok(None)` for default/`"full"`;
-/// returns `Err` for unknown values or `chrome: "none"` on any untrusted URL.
-pub(super) fn validate_open_chrome(chrome: Option<&str>, url: &str) -> Result<Option<String>, String> {
+/// Validates the `chrome` option of `browser.open` against its `profile`
+/// (`"agent"` or `None`) and the normalized `url`. `Ok(None)` for
+/// default/`"full"`; `Err` for unknown values, and for `"none"` whenever
+/// `block::chromeless_refusal` refuses it (today: always, CAM-2564) or `url`
+/// isn't a trusted loopback Astrolabe URL.
+pub(super) fn validate_open_chrome(chrome: Option<&str>, profile: Option<&str>, url: &str) -> Result<Option<String>, String> {
     match chrome {
         None | Some("full") => Ok(None),
         Some("none") => {
-            if block::is_trusted_chromeless_url(url) {
+            if let Some(refusal) = block::chromeless_refusal(profile) {
+                Err(refusal.to_owned())
+            } else if block::is_trusted_chromeless_url(url) {
                 Ok(Some("none".to_owned()))
             } else {
                 Err("browser.open chrome \"none\" is only allowed for trusted loopback URLs (http://127.0.0.1:<port>/session/* or /doc/*)".into())
@@ -184,7 +293,16 @@ pub(super) fn validate_open_chrome(chrome: Option<&str>, url: &str) -> Result<Op
     }
 }
 
+/// Whether `browser.open_link` takes `url`: http or https, and no blanks or control
+/// characters, so the system's opener can only read it as one web address.
+fn is_web_link(url: &str) -> bool {
+    let scheme = url.split_once("://").filter(|(_, rest)| !rest.is_empty()).map(|(scheme, _)| scheme);
+    scheme.is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https")) && !url.contains(|c: char| c.is_whitespace() || c.is_control())
+}
+
 /// Whether a command changes the tab document (`dispatch`'s structural list).
+/// Not the `browser.page_*` ones: they check the document of the pane they are
+/// about, where this list falls back to the shown space's.
 pub(super) fn structural(name: &str) -> bool {
     matches!(name, "browser.open" | "browser.close")
 }
@@ -214,6 +332,22 @@ pub(super) fn capture_press(_: &mut AppWindow, _: &MouseDownEvent, window: &mut 
         })
         .detach();
     });
+}
+
+/// FORK(browser-profiles): what the control socket hears when it asks for one
+/// of the person's named profiles: an agent opens pages in Personal or the
+/// test profile, and which account a page uses is the person's choice.
+const PROFILES_SOCKET: &str = "browser profiles are refused on the control socket: the person picks one from the browser bar; agents use profile \"agent\"";
+
+/// Why the control socket may not run a command with these `args`: they bring
+/// a browser block in one of the person's named profiles (`pane.split`, `tab.new`, `layout.set`).
+pub(super) fn named_block_refusal(person: bool, args: &Value) -> Option<&'static str> {
+    (!person && crate::browser::profiles::names_a_profile(args)).then_some(PROFILES_SOCKET)
+}
+
+/// Whether `browser.open` with this `profile` is refused: a named one, from the socket.
+fn named_open_refused(person: bool, profile: Option<&str>) -> bool {
+    !person && !matches!(profile, None | Some("person" | "agent"))
 }
 
 /// What the control socket hears for `browser.markdown` on a person-profile page.
@@ -276,8 +410,8 @@ fn paint_address(browser: &str, url: &str, spot: gpui::Bounds<Pixels>, window: &
 /// A browser block in `herdr-app status`: the open browser's url and title
 /// (`info`, already scheme and host only; `public_url` runs again here so
 /// status never depends on `info` alone), or, when it isn't open, the tab
-/// document's url as scheme and host (codes and magic links stay in the tab
-/// document; restore needs them; CAM-2530 tracks that copy).
+/// document's url as scheme and host (the live tab tree keeps the whole url;
+/// the copy mirrored to herdr-core keeps the path only).
 fn browser_status(info: Option<Value>, browser: &str, pane: &str, saved_url: &str) -> Value {
     match info {
         Some(i) => json!({ "browser": browser, "pane": pane, "url": crate::browser::public_url(i["url"].as_str().unwrap_or_default()), "title": i["title"] }),
@@ -321,6 +455,11 @@ impl AppWindow {
         if edited.contains(block::BROWSER_MOD) {
             self.fork.prototype_edited = prototype_edited();
         }
+    }
+
+    /// Whether the person clicked into a page that is a layout block, not a pane.
+    pub(super) fn on_layout_page(&self) -> bool {
+        self.fork.layout_page.is_some()
     }
 
     /// Focus moved on purpose: a layout block's page, or a control the
@@ -419,6 +558,12 @@ impl AppWindow {
         // `shown_chrome()` by its fields, so `fork.browsers` can still be borrowed mutably.
         let shown = self.option_projection.as_ref().map_or(&self.chrome, |p| &p.tree);
         self.fork.browsers.reconcile(&self.model, shown, window, cx);
+        for (browser, url) in self.fork.browsers.take_restored_urls() {
+            self.save_browser_url(&browser, &url);
+        }
+        self.fork.browsers.flush_session_if_due(false);
+        self.fork.browsers.share_profiles();
+        let shown = self.option_projection.as_ref().map_or(&self.chrome, |p| &p.tree);
         crate::fork::astrolabe_session::reconcile_window(window.window_handle().window_id(), &self.model, shown);
         self.sync_browser_keys(window, cx);
     }
@@ -461,12 +606,15 @@ impl AppWindow {
         let control = control || self.overlays.iter().any(|o| o.focus.contains_focused(window, cx));
         // The inline person-profile find bar keeps keyboard focus while focused
         // so typing reaches the find field instead of the WKWebView below it.
-        if let Some(b) = self.fork.find_browser.as_deref()
-            && self.fork.browsers.info(b, false).is_none()
+        if let Some(b) = self.fork.find_state.active_browser.as_deref()
+            // FORK(browser-tabs): a page behind another one has no bar to type in.
+            && self.fork.browsers.info(b, false).is_none_or(|i| i["shown"] == false)
         {
-            self.fork.find_browser = None;
+            let (left, _) = self.fork.find_state.dismiss();
+            // Its marks go with the bar; a page that is gone refuses, which is fine.
+            let _ = self.fork.browsers.command("browser.find", &left.unwrap_or_default(), &json!({ "clear": true }));
         }
-        let find_focused = self.fork.find_browser.is_some()
+        let find_focused = self.fork.find_state.active_browser.is_some()
             && self
                 .fork
                 .find_input
@@ -505,19 +653,35 @@ impl AppWindow {
         self.fork.layout_page.clone().or_else(|| self.pane_page())
     }
 
-    /// The pane showing a browser.
-    fn browser_pane(&self, browser: &str) -> Option<String> {
-        self.model.tabs().flat_map(|t| t.root.walk()).find(|n| n.browser() == Some(browser)).map(|n| n.id.clone())
-    }
-
     /// A page changed, took the keyboard or asked to close.
     fn browser_event(&mut self, event: crate::browser::Event, window: &mut Window, cx: &mut Context<Self>) {
         let u = self.fork.browsers.apply(event);
+        #[cfg(all(target_os = "macos", feature = "browser-pane"))]
+        if self.fork.browsers.needs_session_flush() && !self.fork.session_flush_scheduled {
+            self.fork.session_flush_scheduled = true;
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(crate::browser::persist::SAVE_DEBOUNCE).await;
+                let _ = this.update(cx, |this, _| {
+                    this.fork.session_flush_scheduled = false;
+                    this.fork.browsers.flush_session_if_due(true);
+                });
+            })
+            .detach();
+        }
         if u.clicked_herdr {
             // A click on Herdr: a layout block's page lets go (a pane's page
             // keeps it until the click moves the focused pane).
             self.fork.layout_page = None;
             return self.sync_browser_keys(window, cx);
+        }
+        if let Some((opener, url)) = u.child {
+            return self.adopt_page(&u.browser, &opener, url, window, cx);
+        }
+        if let Some(url) = u.open_behind {
+            return self.open_behind(&u.browser, &url, window, cx);
+        }
+        if let Some(opener) = u.downloaded_for {
+            return self.drop_download_page(&u.browser, &opener, window, cx);
         }
         let pane = self.browser_pane(&u.browser);
         if let Some(url) = &u.url {
@@ -552,14 +716,15 @@ impl AppWindow {
             self.open_overlay(mods::new_overlay_id(), spec, window, cx);
         }
         if let Some(url) = u.open_tab {
-            let r = self.run_as("browser.open", json!({ "url": url, "place": "tab" }), true, window, cx);
+            let r = self.open_extension_page(&url, window, cx);
             if let Some(e) = r.get("error") {
                 tracing::warn!("browser: WebExtension openNewTab failed: {e}");
             }
             return;
         }
-        if u.close && let Some(pane) = &pane {
-            let r = self.run_as("pane.close", json!({ "pane": pane }), false, window, cx);
+        if u.close && pane.is_some() {
+            // Takes the pane too when it is the pane's only page.
+            let r = self.run_as("browser.page_close", json!({ "browser": u.browser }), false, window, cx);
             if let Some(e) = r.get("error") {
                 tracing::warn!("browser {}: the page asked to close: {e}", crate::browser::log_safe(&u.browser));
             }
@@ -609,7 +774,8 @@ impl AppWindow {
         if self.fork.browsers.is_chromeless(browser) == Some(true) {
             return Err("browser find bar is disabled on chromeless panes".to_owned());
         }
-        let reopening = self.fork.find_browser.as_deref() != Some(browser);
+        let reopening = !self.fork.find_state.is_open_for(browser);
+        let was_page_focused = self.focused_browser().as_deref() == Some(browser);
         let input = if let Some(input) = self.fork.find_input.clone() {
             input
         } else {
@@ -617,12 +783,8 @@ impl AppWindow {
             cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
                     let query = input.read(cx).value().to_string();
-                    if let Some(b) = this.fork.find_browser.clone() {
-                        let args = if query.is_empty() {
-                            json!({ "clear": true })
-                        } else {
-                            json!({ "query": query })
-                        };
+                    if let Some(b) = this.fork.find_state.active_browser.clone() {
+                        let args = find_bar_command_args(&query, None);
                         let _ = this.fork.browsers.command("browser.find", &b, &args);
                     }
                 }
@@ -636,7 +798,7 @@ impl AppWindow {
             input
         };
         input.update(cx, |state, _| state.set_editor_style(browser_find_input_style()));
-        self.fork.find_browser = Some(browser.to_owned());
+        self.fork.find_state.open(browser, was_page_focused);
         input.update(cx, |state, cx| {
             state.focus(window, cx);
             if reopening && !state.value().is_empty() {
@@ -651,23 +813,37 @@ impl AppWindow {
     /// Steps to the next (`backwards == false`) or previous (`backwards == true`)
     /// match for the active inline browser find bar.
     fn run_browser_find_step(&mut self, backwards: bool, cx: &mut Context<Self>) {
-        let Some(browser) = self.fork.find_browser.clone() else { return };
+        let Some(browser) = self.fork.find_state.active_browser.clone() else { return };
         let Some(input) = self.fork.find_input.as_ref() else { return };
         let query = input.read(cx).value().to_string();
         if query.is_empty() {
             return;
         }
-        let _ = self
-            .fork
-            .browsers
-            .command("browser.find", &browser, &json!({ "query": query, "backwards": backwards }));
+        let args = find_bar_command_args(&query, Some(backwards));
+        let _ = self.fork.browsers.command("browser.find", &browser, &args);
     }
 
     /// Closes the inline browser find bar, clears the active find highlight, and
-    /// returns keyboard focus to the browser pane.
+    /// returns keyboard focus to the browser pane (or GPUI's prior focus if no
+    /// browser pane holds the keyboard).
     fn close_browser_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(browser) = self.fork.find_browser.take() {
+        let find_focused = self
+            .fork
+            .find_input
+            .as_ref()
+            .is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(window));
+        let (browser, restore_page) = self.fork.find_state.dismiss();
+        let other_focused = !find_focused
+            && (window.focused(cx).is_some_and(|f| f != self.focus && !self.fork.browsers.is_page_focus(&f, cx))
+                || self.overlays.iter().any(|o| o.focus.contains_focused(window, cx))
+                || self.fork.control_focus.as_ref().is_some_and(|f| f.is_focused(window))
+                || self.focused_block.is_some());
+        let same_browser = browser.is_some() && browser.as_deref() == self.focused_browser().as_deref();
+        if let Some(browser) = browser {
             let _ = self.fork.browsers.command("browser.find", &browser, &json!({ "clear": true }));
+        }
+        if should_restore_find_focus(find_focused, restore_page, other_focused, same_browser) {
+            self.restore_focus(window, cx);
         }
         self.sync_browser_keys(window, cx);
         cx.notify();
@@ -697,13 +873,25 @@ impl AppWindow {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
         if let Some(input) = find_input {
+            let input_key = input.clone();
             let input_prev = input.clone();
             let input_next = input.clone();
             strip = strip
-                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                    if ev.keystroke.key == "escape" {
-                        this.close_browser_find(window, cx);
-                        cx.stop_propagation();
+                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                    match classify_find_bar_key(&ev.keystroke.key, ev.keystroke.modifiers.shift) {
+                        FindBarKey::Dismiss => {
+                            this.close_browser_find(window, cx);
+                            cx.stop_propagation();
+                        }
+                        FindBarKey::Next if !input_key.read(cx).focus_handle(cx).is_focused(window) => {
+                            this.run_browser_find_step(false, cx);
+                            cx.stop_propagation();
+                        }
+                        FindBarKey::Previous if !input_key.read(cx).focus_handle(cx).is_focused(window) => {
+                            this.run_browser_find_step(true, cx);
+                            cx.stop_propagation();
+                        }
+                        _ => {}
                     }
                 }))
                 .child(div().flex_1().min_w(settings::z(80.0)).max_w(settings::z(360.0)).child(Input::new(&input)))
@@ -767,6 +955,14 @@ impl AppWindow {
                     .cursor_pointer()
                     .hover(|s| s.bg(c("hover")))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        // FORK(browser-profiles): a tab the extension opens takes this page's profile.
+                        let pane = this.browser_pane(&b_ext);
+                        this.fork.layout_page = pane.is_none().then(|| b_ext.clone());
+                        if let Some(pane) = pane.filter(|p| this.model.focused_pane().as_ref() != Some(p) || this.focused_pane.as_ref() != Some(p)) {
+                            this.model.focus_pane(&pane);
+                            this.focused_pane = None;
+                            this.sync(window, cx);
+                        }
                         if let Err(e) = this.fork.browsers.command("browser.extension_action", &b_ext, &json!({})) {
                             let spec = json!({ "kind": "toast", "notification": { "title": "Extensions", "body": e, "level": "error" } });
                             this.open_overlay(mods::new_overlay_id(), spec, window, cx);
@@ -1002,6 +1198,7 @@ impl AppWindow {
         }
         let (space, tab) = (space.id.clone(), self.model.tab_of(&pane).map(|t| t.id.clone()).unwrap_or_default());
         let wanted = req.get("browser").and_then(Value::as_str);
+        self.fork.browsers.check_attach_epoch(req, wanted)?;
         let tab_of = |p: &str| self.model.tab_of(p).map(|t| t.id.clone());
         let check = req.get("check").and_then(Value::as_bool).unwrap_or(false);
         let r = self.fork.browsers.attach(terminal, &space, &tab, wanted, check, &tab_of);
@@ -1020,25 +1217,29 @@ impl AppWindow {
         if let Some(n) = self.model.tab_of(&pane).map(|t| t.id.clone()).and_then(|t| self.model.tab_mut(&t)).and_then(|t| t.root.find_mut(&pane))
             && let Kind::Block { content } = &mut n.kind
         {
-            block::set_url(content, url);
+            crate::browser::pages::set_url(content, browser, url);
         }
     }
 
     /// `browser.open`: a browser pane beside a pane, or as a new tab in its space.
     /// `profile`: `"agent"` (a separate Chromium profile, the only kind an
     /// agent may drive) or `"person"` (default).
-    /// `chrome`: `"full"` (default) or `"none"` (chromeless embedded surface,
-    /// strictly restricted to trusted loopback `http://127.0.0.1:<port>/session/*`
-    /// and `/doc/*`).
-    fn open_browser(&mut self, url: &str, place: &str, pane: Option<String>, profile: Option<&str>, chrome: Option<&str>) -> Result<Value, String> {
+    /// `chrome`: `"full"` (default); `"none"` (chromeless) is refused until a
+    /// shipped surface needs it, and always with the person profile
+    /// (`block::chromeless_refusal`).
+    fn open_browser(&mut self, url: &str, place: &str, pane: Option<String>, profile: Option<&str>, chrome: Option<&str>, focus: Option<bool>) -> Result<Value, String> {
         let profile = match profile {
             None | Some("person") => None,
             Some("agent") => Some("agent".to_owned()),
-            Some(other) => return Err(format!("browser.open profile is \"agent\" or \"person\", not {other:?}")),
+            // FORK(browser-profiles): the person's own, by id or name (`named_open_refused` keeps the socket out).
+            Some(other) => self.fork.browsers.named_profile(other)?,
         };
-        let (browser, url) = self.fork.browsers.prepare_open(url, &self.model, &self.chrome)?;
-        let chrome = validate_open_chrome(chrome, &url)?;
-        let target = pane.or_else(|| self.model.focused_pane());
+        let (browser, url) = match self.fork.adopting.take() {
+            Some(page) => page,
+            None => self.fork.browsers.prepare_open_for(url, profile.as_deref() == Some("agent"), &self.model, &self.chrome)?,
+        };
+        let chrome = validate_open_chrome(chrome, profile.as_deref(), &url)?;
+        let target = pane.or_else(|| self.default_placement_pane()); // FORK(caller)
         let block = |id: &str| Node::block(id, block::content_with_chrome(&browser, &url, profile.as_deref(), chrome.as_deref()));
         match place {
             "right" | "down" => {
@@ -1050,7 +1251,11 @@ impl AppWindow {
                 self.require_document(machine.as_deref())?;
                 let new = self.model.fresh_id_on("p", machine.as_deref());
                 let axis = if place == "right" { Axis::Row } else { Axis::Column };
-                self.model.split_with(&target, axis, block(&new));
+                if focus == Some(false) {
+                    self.model.split_with_unfocused(&target, axis, block(&new));
+                } else {
+                    self.model.split_with(&target, axis, block(&new));
+                }
                 Ok(json!({ "browser": browser, "pane": new, "url": url }))
             }
             "tab" => {
@@ -1059,27 +1264,194 @@ impl AppWindow {
                 let machine = self.machine_of(&space);
                 self.require_document(machine.as_deref())?;
                 let (tab, new) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
-                self.model.add_tab(&space, Tab::with_pane(&tab, "", block(&new)));
-                self.model.active = Some(space.clone());
+                // FORK(caller): don't yank focus out of another space unless explicitly asked.
+                let effective_focus = match focus {
+                    Some(explicit) => explicit,
+                    None => !(self.caller_pane.is_some() && self.model.active.as_deref() != Some(space.as_str())),
+                };
+                self.add_new_tab(&space, Tab::with_pane(&tab, "", block(&new)), effective_focus);
                 Ok(json!({ "browser": browser, "pane": new, "tab": tab, "space": space, "url": url }))
             }
             other => Err(format!("browser.open place is \"right\", \"down\" or \"tab\", not {other:?}")),
         }
     }
 
+    /// FORK(browser-profiles): the block showing `browser`, in a tab.
+    fn browser_content(&mut self, browser: &str) -> Option<&mut Content> {
+        let pane = self.browser_pane(browser)?;
+        let tab = self.model.tab_of(&pane)?.id.clone();
+        match &mut self.model.tab_mut(&tab)?.root.find_mut(&pane)?.kind {
+            Kind::Block { content } => Some(content),
+            _ => None,
+        }
+    }
+
+    /// FORK(browser-profiles): shows `browser`'s address in another profile.
+    /// Its page can't move to another store, so a new page takes its place and
+    /// the old one stays open for Undo (`profiles::UNDO`), with what was typed.
+    fn switch_browser_profile(&mut self, browser: &str, wanted: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        if wanted.is_empty() {
+            return Err("browser.switch_profile needs profile: a name or an id from settings.json, browser.profiles, or \"person\"".to_owned());
+        }
+        let profile = self.fork.browsers.named_profile(wanted)?;
+        let pane = self.browser_pane(browser).ok_or_else(|| format!("no browser pane {browser:?}: see `herdr-app ls`"))?;
+        self.require_document(self.model.space_of(&pane).and_then(|s| s.machine.clone()).as_deref())?;
+        let Some(new) = self.fork.browsers.prepare_switch(browser, profile, &self.model, &self.chrome)? else {
+            return Ok(json!({ "browser": browser, "switched": false }));
+        };
+        let old = self.browser_content(browser).and_then(|c| crate::browser::profiles::swap_block(c, browser, &new)).ok_or("the browser's pane went away")?;
+        let number = self.fork.browsers.switched(old, &new.browser);
+        let name = crate::browser::profiles::name_of(&crate::browser::prefs::get().profiles, new.profile.as_deref()).to_owned();
+        let undo = json!({ "name": "browser.undo_profile", "args": { "browser": new.browser } });
+        let ms = crate::browser::profiles::UNDO.as_millis() as u64;
+        let spec = json!({ "kind": "toast", "notification": { "title": format!("Now in {name}"), "body": "Click to undo", "level": "info", "timeout": ms, "action": undo, "verb": "Undo" } });
+        self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(crate::browser::profiles::UNDO).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.fork.browsers.end_undo(number) {
+                    this.fork_after_sync(window, cx);
+                }
+            });
+        })
+        .detach();
+        Ok(json!({ "browser": new.browser, "switched": true }))
+    }
+
+    /// FORK(browser-profiles): adds a profile and shows `browser`'s address in it.
+    /// Nothing is added when the page can't move.
+    fn new_browser_profile(&mut self, browser: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let pane = self.browser_pane(browser).filter(|_| !self.fork.browsers.agent_profile(browser) && self.fork.browsers.info(browser, false).is_some());
+        let pane = pane.ok_or_else(|| format!("no browser pane {browser:?} that can change profile: see `herdr-app ls`"))?;
+        self.require_document(self.model.space_of(&pane).and_then(|s| s.machine.clone()).as_deref())?;
+        let profile = self.fork.browsers.new_profile(name)?;
+        self.switch_browser_profile(browser, profile.as_deref().unwrap_or("person"), window, cx)
+    }
+
+    /// FORK(browser-profiles): `browser`'s address in another profile, as a page
+    /// right of its own in the same pane. Its own page stays.
+    fn open_profile_beside(&mut self, browser: &str, wanted: &str) -> Result<Value, String> {
+        let pane = self.browser_pane(browser).ok_or_else(|| format!("no browser pane {browser:?}: see `herdr-app ls`"))?;
+        if self.fork.browsers.agent_profile(browser) {
+            return Err("an agent's test browser keeps its own profile".to_owned());
+        }
+        // None: a page behind the one on screen that hasn't opened since the app started.
+        let url = self.fork.browsers.page_url(browser).ok_or_else(|| format!("no open browser {browser:?}: see `herdr-app ls`"))?;
+        let url = if url.is_empty() { "about:blank".to_owned() } else { url };
+        let profile = self.fork.browsers.named_profile(wanted)?;
+        self.require_document(self.model.space_of(&pane).and_then(|s| s.machine.clone()).as_deref())?;
+        self.add_page_in(&pane, browser, &url, profile)
+    }
+
+    /// FORK(browser-profiles): what Settings does to one profile, or to Personal.
+    fn change_browser_profile(&mut self, name: &str, a: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let wanted = Self::arg(a, "profile").filter(|p| !p.is_empty()).ok_or_else(|| format!("{name} needs profile"))?;
+        let id = self.fork.browsers.named_profile(wanted)?;
+        if name == "browser.sign_out_profile" {
+            return self.fork.browsers.sign_out_profile(id, cx);
+        }
+        let id = id.ok_or("Personal can't be renamed or deleted")?;
+        if name == "browser.rename_profile" {
+            crate::browser::profiles::rename(&id, Self::arg(a, "name").unwrap_or_default())?;
+        } else {
+            self.delete_browser_profile(&id, window, cx)?;
+        }
+        self.fork.browsers.share_profiles();
+        Ok(Value::Null)
+    }
+
+    /// FORK(browser-profiles): closes the profile's pages, takes it off the
+    /// list and deletes its data. Nothing changes when a page can't close, and
+    /// no data goes while one is open: it could sign itself back in.
+    fn delete_browser_profile(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let shows = |n: &&Node| block::is_in_profile(n, id);
+        if self.chrome.walk().iter().any(shows) {
+            return Err("the window's layout shows a page of this profile: take it out of the layout first".to_owned());
+        }
+        let holding: Vec<String> = self.model.tabs().flat_map(|t| t.root.walk()).filter(shows).map(|n| n.id.clone()).collect();
+        // A pane with pages of other profiles too loses only this one's.
+        let (mut stay, mut panes) = (Vec::new(), Vec::new());
+        for pane in holding {
+            self.require_document(self.model.space_of(&pane).and_then(|s| s.machine.clone()).as_deref())?;
+            match self.pages_outside(&pane, id) {
+                Some(pages) => stay.push((pane, pages)),
+                None => panes.push(pane),
+            }
+        }
+        for pane in &panes {
+            if self.model.tab_of(pane).and_then(|t| t.root.find(pane)).is_some_and(|n| !n.closable()) {
+                return Err("a page of this profile is in a pane that can't close".to_owned());
+            }
+        }
+        self.leave_profile(id, &stay);
+        for pane in panes {
+            // A tab's last pane takes the tab along, and a space's last tab the space:
+            // the person said yes to that in Settings, so it isn't asked again.
+            match self.model.tab_of(&pane).filter(|t| t.root.panes().len() == 1).map(|t| t.id.clone()) {
+                Some(tab) => self.dispatch("tab.close", &json!({ "id": tab, "confirmed": true }), true, &mut None, window, cx),
+                None => self.dispatch("pane.close", &json!({ "pane": pane }), true, &mut None, window, cx),
+            }
+        }
+        if self.model.tabs().flat_map(|t| t.root.walk()).any(|n| block::is_in_profile(n, id)) {
+            return Err("a page of this profile didn't close, so the profile is still there".to_owned());
+        }
+        crate::browser::profiles::remove(id)?;
+        self.fork.browsers.delete_profile_data(id, cx);
+        Ok(())
+    }
+
+    /// FORK(browser-profiles): puts back the page `browser` replaced.
+    fn undo_browser_profile(&mut self, browser: &str) -> Result<Value, String> {
+        let pane = self.browser_pane(browser).ok_or("too late to undo: that page is closed")?;
+        self.require_document(self.model.space_of(&pane).and_then(|s| s.machine.clone()).as_deref())?;
+        let old = self.fork.browsers.undo_switch(browser).ok_or("too late to undo: switch back from the profile menu")?;
+        self.browser_content(browser).and_then(|c| crate::browser::profiles::swap_block(c, browser, &old)).ok_or("the browser's pane went away")?;
+        Ok(json!({ "browser": old.browser }))
+    }
+
+    /// Hands a program's link to the layout's `browser-links` handler as a click in the
+    /// calling terminal (else the focused pane); with none, or when it passes, the link
+    /// opens in the default web browser. `program` in the link tells the handler apart
+    /// from a click. Other link handlers never see it: they were written for clicks.
+    fn open_program_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        if !is_web_link(url) {
+            return Err("browser.open_link opens http and https links".into());
+        }
+        let handlers: crate::links::Handlers = self.link_handlers.borrow().iter().filter(|(id, _)| id == fork_mods::BROWSER_LINKS).cloned().collect();
+        let mut click = crate::links::resolve(url, None, false).click(&handlers).ok_or("browser.open_link: not a link")?;
+        for (_, link) in &mut click.handlers {
+            link["program"] = true.into();
+        }
+        let pane = self.default_placement_pane().unwrap_or_default();
+        let address = self.model.address_of(&pane).unwrap_or_default();
+        self.handle_link(&pane, &address, &click, window, cx);
+        Ok(json!({ "ok": true }))
+    }
+
     /// `browser.*` commands. Returns whether `dispatch` returns at once
     /// (every command but `browser.open`, which goes on through dispatch's
     /// common tail, as `terminal.open` does).
-    pub(super) fn fork_dispatch(&mut self, name: &str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn fork_dispatch(&mut self, name: &str, a: &Value, person: bool, reply: &mut Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match name {
             "browser.open" => {
-                let r = self.open_browser(
-                    Self::arg(a, "url").unwrap_or_default(),
-                    Self::arg(a, "place").unwrap_or("right"),
-                    Self::owned(a, "pane"),
-                    Self::arg(a, "profile"),
-                    Self::arg(a, "chrome"),
-                );
+                let focus = match a.get("focus") {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(Value::Bool(b)) => Ok(Some(*b)),
+                    Some(_) => Err("browser.open focus is true or false".to_owned()),
+                };
+                let r = focus.and_then(|focus| {
+                    if named_open_refused(person, Self::arg(a, "profile")) {
+                        return Err(PROFILES_SOCKET.to_owned());
+                    }
+                    self.open_browser(
+                        Self::arg(a, "url").unwrap_or_default(),
+                        Self::arg(a, "place").unwrap_or("right"),
+                        Self::owned(a, "pane"),
+                        Self::arg(a, "profile"),
+                        Self::arg(a, "chrome"),
+                        focus,
+                    )
+                });
                 self.answer(r);
                 return false;
             }
@@ -1109,7 +1481,10 @@ impl AppWindow {
             "browser.close" => {
                 let b = Self::arg(a, "browser").unwrap_or_default();
                 if let Some(pane) = self.browser_pane(b) {
-                    self.dispatch("pane.close", &json!({ "pane": pane }), person, window, cx);
+                    if self.holds_several(&pane) {
+                        return self.page_dispatch("browser.page_close", &json!({ "browser": b }), person, reply, window, cx);
+                    }
+                    self.dispatch("pane.close", &json!({ "pane": pane }), person, reply, window, cx);
                     return true;
                 }
                 let r = match self.chrome.walk().into_iter().find(|n| n.browser() == Some(b)) {
@@ -1117,6 +1492,46 @@ impl AppWindow {
                     None => Err(format!("no browser {b:?}: see `herdr-app ls`")),
                 };
                 self.answer(r);
+            }
+            n if pages::is_page_command(n) => return self.page_dispatch(n, a, person, reply, window, cx),
+            // FORK(browser-links): a program's link takes the way a click on it takes.
+            "browser.open_link" => {
+                let r = self.open_program_link(Self::arg(a, "url").unwrap_or_default(), window, cx);
+                self.answer(r);
+            }
+            // FORK(browser-profiles): the same address as another account. The common
+            // tail opens the new page (`fork_after_sync`) and saves the tab.
+            "browser.switch_profile" | "browser.undo_profile" | "browser.new_profile" => {
+                let b = Self::owned(a, "browser").or_else(|| self.focused_browser()).unwrap_or_default();
+                let r = if !person {
+                    Err(PROFILES_SOCKET.to_owned())
+                } else if a.get("browser").is_some_and(|b| !b.is_string() && !b.is_null()) {
+                    // Never the page the person is on in place of one a mod meant to name.
+                    Err(format!("{name}: browser is an id from `herdr-app ls`"))
+                } else if name == "browser.undo_profile" {
+                    self.undo_browser_profile(&b)
+                } else if name == "browser.new_profile" {
+                    self.new_browser_profile(&b, Self::arg(a, "name").unwrap_or_default(), window, cx)
+                } else if a.get("beside").is_some_and(|b| !b.is_boolean() && !b.is_null()) {
+                    Err("browser.switch_profile beside is true or false".to_owned())
+                } else if a.get("beside").and_then(Value::as_bool) == Some(true) {
+                    self.open_profile_beside(&b, Self::arg(a, "profile").unwrap_or_default())
+                } else {
+                    self.switch_browser_profile(&b, Self::arg(a, "profile").unwrap_or_default(), window, cx)
+                };
+                self.answer(r);
+                return false;
+            }
+            "browser.rename_profile" | "browser.sign_out_profile" | "browser.delete_profile" | "browser.count_profile_data" => {
+                let r = if !person {
+                    Err(PROFILES_SOCKET.to_owned())
+                } else if name == "browser.count_profile_data" {
+                    self.fork.browsers.count_profile_data(cx)
+                } else {
+                    self.change_browser_profile(name, a, window, cx)
+                };
+                self.answer(r);
+                return false;
             }
             "browser.agent_browser_setup" => self.answer(crate::browser::agent_browser_setup()),
             // The focused page's whole url onto the clipboard, from Herdr's own
@@ -1160,6 +1575,16 @@ impl AppWindow {
                 }
                 let r = if name == "browser.find" && should_open_find_bar(a) {
                     self.open_browser_find(&b, window, cx)
+                } else if name == "browser.markdown" {
+                    #[cfg(all(target_os = "macos", feature = "browser-pane"))]
+                    {
+                        self.fork.browsers.markdown_with_reply(&b, a, reply)
+                    }
+                    #[cfg(not(all(target_os = "macos", feature = "browser-pane")))]
+                    {
+                        let _ = &reply;
+                        self.fork.browsers.command(name, &b, a)
+                    }
                 } else {
                     self.fork.browsers.command(name, &b, a)
                 };
@@ -1168,13 +1593,24 @@ impl AppWindow {
             "browser.navigate" | "browser.back" | "browser.forward" | "browser.reload" | "browser.devtools" | "browser.zoom" | "browser.viewport" | "browser.open_external" => {
                 // Zoom and viewport default to the focused browser (keys.json's `browser` keys name none).
                 let b = Self::owned(a, "browser").or_else(|| self.focused_browser()).unwrap_or_default();
+                // `quiet` (CAM-3202, navigate and devtools): checked before the command acts.
+                let quiet = match crate::browser::quiet_arg(name, a) {
+                    Ok(q) => q,
+                    Err(e) => {
+                        self.answer(Err(e));
+                        return true;
+                    }
+                };
+                // A socket caller can't silence devtools on a signed-in page.
+                let quiet = crate::browser::quiet_for(quiet, person, self.fork.browsers.agent_profile(&b));
                 let r = self.fork.browsers.command(name, &b, a);
                 if let Some(url) = r.as_ref().ok().and_then(|v| v.get("url")).and_then(Value::as_str) {
                     let url = url.to_owned();
                     self.save_browser_url(&b, &url);
                 }
-                // The engine's word for the person (WebKit: its inspector is Safari's).
-                if let Some(note) = r.as_ref().ok().and_then(|v| v.get("note")).and_then(Value::as_str) {
+                // The engine's word for the person (WebKit: its inspector is Safari's);
+                // a quiet caller still gets it in the reply.
+                if let Some(note) = r.as_ref().ok().filter(|_| !quiet).and_then(|v| v.get("note")).and_then(Value::as_str) {
                     let note = note.to_owned();
                     self.layout_notice("Web Inspector", &note, window, cx);
                 }
@@ -1189,14 +1625,43 @@ impl AppWindow {
     /// because it is an approved chromeless trusted loopback Astrolabe surface.
     pub(super) fn fork_hide_pane_header(&self, content: Option<&Content>) -> bool {
         let Some(b) = content.and_then(block::block_ref) else { return false };
-        should_hide_chrome_ref(b.chrome, b.url, self.fork.browsers.is_chromeless(b.browser))
+        should_hide_chrome_ref(b, self.fork.browsers.is_chromeless(b.browser))
     }
 
     /// The top header row height for `pane_grip`: chromeless panes use the
     /// slim native strip height (`CHROMELESS_HEADER`) so the 18px hover grip
     /// sits strictly above the webview, never over the page.
     pub(super) fn fork_grip_row(&self, content: Option<&Content>, header_row: Option<f32>) -> Option<f32> {
-        if self.fork_hide_pane_header(content) { Some(CHROMELESS_HEADER) } else { header_row }
+        if self.fork_hide_pane_header(content) {
+            Some(CHROMELESS_HEADER)
+        } else if self.has_head_rows(content) || self.fork_own_head(content) {
+            header_row.map(|_| HEAD_ROWS.0) // the first row: the tabs
+        } else {
+            header_row
+        }
+    }
+
+    /// Whether `sheet-pane` draws a browser pane's header in two rows, the page
+    /// tabs and then the bar: on the astrolabe layout (`stillMarks` in its `fork.js`).
+    fn has_head_rows(&self, content: Option<&Content>) -> bool {
+        head_rows(self.chrome.terminal_menu.as_deref(), content)
+    }
+
+    /// Whether a pane's grip sits at the end of its first header row, off the
+    /// tabs there, and not at its center.
+    pub(super) fn fork_grip_at_end(&self, pane: &str) -> bool {
+        self.model.active_tab().and_then(|t| t.root.find(pane)).is_some_and(|n| self.has_head_rows(n.content()) || self.fork_own_head(n.content()))
+    }
+
+    /// Whether the pane's mod draws the header itself: the window then draws none.
+    /// A zoomed pane keeps the window's, which says so and ends the zoom.
+    pub(super) fn fork_own_head(&self, content: Option<&Content>) -> bool {
+        own_head(self.chrome.terminal_menu.as_deref(), content) && self.model.active_tab().is_none_or(|t| t.zoomed.is_none())
+    }
+
+    /// The height of a pane's header: room for both rows of a browser pane's.
+    pub(super) fn fork_head_height(&self, content: Option<&Content>, height: f32) -> f32 {
+        if self.has_head_rows(content) { height.max(HEAD_ROWS.0 + HEAD_ROWS.1) } else { height }
     }
 
     /// The page's whole address in a browser pane's header (CAM-2531),
@@ -1212,15 +1677,26 @@ impl AppWindow {
         }
         let url = self.fork.browsers.page_url(b.browser).filter(|u| !u.is_empty())?;
         let browser = b.browser.to_owned();
+        // Accessibility clients get the host alone (CAM-2562), never the
+        // whole address the canvas paints.
+        let label = crate::browser::address::a11y_host_label(&url);
         Some(
-            canvas(|_, _, _| {}, move |header, _, window, cx| {
-                if let Some(spot) = crate::browser::element::spot(crate::browser::element::Kind::Address, &browser, header) {
-                    paint_address(&browser, &url, spot, window, cx);
-                }
-            })
-            .absolute()
-            .inset_0()
-            .into_any_element(),
+            div()
+                .id(SharedString::from(format!("browser-address-{browser}")))
+                .role(gpui::Role::Label)
+                .aria_label(label)
+                .absolute()
+                .inset_0()
+                .child(
+                    canvas(|_, _, _| {}, move |header, _, window, cx| {
+                        if let Some(spot) = crate::browser::element::spot(crate::browser::element::Kind::Address, &browser, header) {
+                            paint_address(&browser, &url, spot, window, cx);
+                        }
+                    })
+                    .absolute()
+                    .inset_0(),
+                )
+                .into_any_element(),
         )
     }
 
@@ -1231,7 +1707,7 @@ impl AppWindow {
     /// (Rename, Split, Zoom, Close) on right-click.
     pub(super) fn fork_chromeless_header(&self, n: &Node, cx: &mut Context<Self>) -> Option<AnyElement> {
         let b = n.content().and_then(block::block_ref)?;
-        if !should_hide_chrome_ref(b.chrome, b.url, self.fork.browsers.is_chromeless(b.browser)) {
+        if !should_hide_chrome_ref(b, self.fork.browsers.is_chromeless(b.browser)) {
             return None;
         }
         let pane_id = n.id.clone();
@@ -1285,7 +1761,7 @@ impl AppWindow {
     /// A browser pane in the mods' `panes` list: its page, no terminal.
     pub(super) fn fork_pane_json(&self, p: &Node, tab: &str, focused: bool, zoomed: bool) -> Option<Value> {
         let b = p.content().and_then(block::block_ref)?;
-        let chromeless = should_hide_chrome_ref(b.chrome, b.url, self.fork.browsers.is_chromeless(b.browser));
+        let chromeless = should_hide_chrome_ref(b, self.fork.browsers.is_chromeless(b.browser));
         let (browser, url) = (b.browser, b.url);
         // A browser that isn't open: its saved url as scheme and host (codes
         // and magic links stay in the tab document only; an open one's comes
@@ -1293,9 +1769,10 @@ impl AppWindow {
         let url = &crate::browser::public_url(url);
         let info = self.fork.browsers.info(browser, focused);
         let field = |k: &str| info.as_ref().and_then(|i| i.get(k)).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned);
-        let title = field("title").or_else(|| field("url")).unwrap_or_else(|| url.clone());
+        let title = field("title").or_else(|| if info.is_none() { self.fork.browsers.saved_title(browser) } else { None }).or_else(|| field("url")).unwrap_or_else(|| url.clone());
         Some(json!({ "pane": p.id, "terminal": null, "browser": browser, "url": field("url").unwrap_or_else(|| url.clone()),
-            "chrome": if chromeless { "none" } else { "full" },
+            "chrome": if chromeless { "none" } else { "full" }, "extensions": self.fork.browsers.has_loaded_extensions(),
+            "handle": p.content().and_then(crate::browser::pages::handle), "pages": self.pages_json(p), "closed_pages": self.closed_pages_json(&p.id),
             "tab": tab, "title": title, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }))
     }
 
@@ -1341,10 +1818,12 @@ impl AppWindow {
         let chromeless = n
             .content()
             .and_then(block::block_ref)
-            .is_some_and(|b| should_hide_chrome_ref(b.chrome, b.url, self.fork.browsers.is_chromeless(browser)));
+            .is_some_and(|b| should_hide_chrome_ref(b, self.fork.browsers.is_chromeless(browser)));
         let show_agent_bar = has_agent && !chromeless;
-        let find_open = self.fork.find_browser.as_deref() == Some(browser);
-        let has_extensions = self.fork.browsers.has_loaded_extensions();
+        let find_open = self.fork.find_state.is_open_for(browser);
+        // On the astrolabe layout the header's puzzle piece opens them; a block in the layout has no header.
+        let in_header = self.has_head_rows(n.content()) && self.model.tab_of(&n.id).is_some();
+        let has_extensions = !in_header && self.fork.browsers.has_loaded_extensions();
         let bar = if show_agent_bar {
             Some(self.agent_bar(&n.id, browser, cx))
         } else if should_show_person_bar(has_agent, chromeless, find_open, has_extensions) {
@@ -1356,7 +1835,8 @@ impl AppWindow {
         let root = self.copies.get(&n.id).and_then(|c| c.root.clone());
         let owns = self.fork.browsers.owns(&n.id, browser);
         let body = if let Some(root) = root.filter(|_| !self.fork.prototype_edited && self.fork.browsers.drawn_by_mod(&n.id, browser)) {
-            let place = owns.then(|| crate::browser::page(browser, false, look.surface)).flatten();
+            // An empty or failed page shows the mod's words: its view, bare white, hides.
+            let place = (owns && !self.fork.browsers.is_bare(browser)).then(|| crate::browser::page(browser, false, look.surface)).flatten();
             // The mod's root as `render_slot` draws a pane mod, without its
             // click handler: that one focuses the pane as a mod that keeps the
             // keyboard (publish, save), and the handler below would at once undo
@@ -1376,7 +1856,8 @@ impl AppWindow {
             // The window's own placeholder. Also when the mod didn't load (the mods' VM
             // failed, a broken edit) or was edited: the page then fills the body, so it
             // never depends on the mod runtime or code Herdr didn't ship.
-            let fill = owns.then(|| crate::browser::page(browser, true, look.surface)).flatten();
+            // A page that didn't load says why there instead.
+            let fill = (owns && !self.fork.browsers.is_bare(browser)).then(|| crate::browser::page(browser, true, look.surface)).flatten();
             div().size_full().relative().child(self.fork.browsers.element(&n.id, browser, url, look)).children(fill).into_any_element()
         };
         div()
@@ -1412,12 +1893,23 @@ impl AppWindow {
 mod tests {
     // Not `super::*`: it brings `gpui::test`, which shadows `#[test]`.
     use super::{
-        CHROMELESS_HEADER, browser_status, header_over, needs_model_pane, should_hide_chrome, should_open_find_bar,
-        should_show_agent_bar, should_show_person_bar, structural, validate_open_chrome,
+        CHROMELESS_HEADER, FindBarKey, FindBarState, browser_status, classify_find_bar_key, find_bar_command_args,
+        head_rows, header_over, own_head, is_web_link, named_open_refused, needs_model_pane, should_hide_chrome, should_open_find_bar, should_show_agent_bar,
+        should_show_person_bar, structural, validate_open_chrome,
     };
     use crate::browser::block;
     use crate::layout::Content;
     use serde_json::json;
+
+    #[test]
+    fn only_a_browser_pane_on_the_astrolabe_layout_has_two_header_rows() {
+        let page = Content::Mod { name: block::BROWSER_MOD.into(), props: json!({ "browser": "b1" }) };
+        let other = Content::Mod { name: "astrolabe-doc".into(), props: json!({}) };
+        assert!(head_rows(Some("astrolabe-menu"), Some(&page)));
+        assert!(!head_rows(Some("menu"), Some(&page)) && !head_rows(None, Some(&page)));
+        assert!(own_head(Some("astrolabe-menu"), Some(&other)) && !own_head(Some("menu"), Some(&other)) && !own_head(Some("astrolabe-menu"), Some(&page)));
+        assert!(!head_rows(Some("astrolabe-menu"), Some(&other)) && !head_rows(Some("astrolabe-menu"), None));
+    }
 
     #[test]
     fn browser_status_gives_only_the_host() {
@@ -1430,6 +1922,17 @@ mod tests {
         // An open page: `info` is already host only; status cuts it again.
         let open = serde_json::json!({ "url": "https://example.test/cb?step=2", "title": "T" });
         assert_eq!(browser_status(Some(open), "b1", "p1", saved)["url"], "https://example.test");
+    }
+
+    #[test]
+    fn only_the_person_opens_a_named_profile() {
+        for ok in [None, Some("person"), Some("agent")] {
+            assert!(!named_open_refused(false, ok), "{ok:?}");
+        }
+        for named in ["Work", "Agent", "Personal", "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01"] {
+            assert!(named_open_refused(false, Some(named)), "{named:?}");
+            assert!(!named_open_refused(true, Some(named)), "{named:?}");
+        }
     }
 
     #[test]
@@ -1453,69 +1956,60 @@ mod tests {
     }
 
     #[test]
-    fn chromeless_hides_url_bar_and_test_profile_banner_only_for_trusted_loopback() {
-        for trusted in [
+    fn open_link_takes_only_whole_web_addresses() {
+        assert!(is_web_link("https://example.com/a?b#c") && is_web_link("HTTP://localhost:3000"));
+        for no in ["", "https://", "file:///etc/passwd", "javascript:alert(1)", "-a Calculator", "https://a.test/b c", "https://a.test/\n"] {
+            assert!(!is_web_link(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn browser_open_refuses_chromeless_for_every_profile_and_url() {
+        // CAM-2564: chromeless panes are refused until a shipped surface needs them.
+        let urls = [
             "http://127.0.0.1:48110/session/pi-live",
             "http://127.0.0.1:48110/doc/architecture.md",
-        ] {
-            assert_eq!(validate_open_chrome(Some("none"), trusted), Ok(Some("none".to_owned())));
-            assert_eq!(validate_open_chrome(Some("full"), trusted), Ok(None));
-            assert_eq!(validate_open_chrome(None, trusted), Ok(None));
-
-            let b = block::BrowserBlock {
-                browser: "b1".into(),
-                url: trusted.into(),
-                profile: Some("agent".into()),
-                chrome: Some("none".into()),
-            };
-            // Before open (saved URL) and while open on trusted loopback:
-            // both the URL bar (pane header) and the agent/test-profile banner are hidden.
-            assert!(should_hide_chrome(&b, None), "trusted loopback should hide URL bar before open: {trusted}");
-            assert!(!should_show_agent_bar(true, &b, None), "trusted loopback should hide test-profile banner before open: {trusted}");
-            assert!(should_hide_chrome(&b, Some(true)), "trusted loopback should hide URL bar when live: {trusted}");
-            assert!(!should_show_agent_bar(true, &b, Some(true)), "trusted loopback should hide test-profile banner when live: {trusted}");
-
-            // If the pane later navigates to an external URL, live_chromeless flips to false:
-            // both the URL bar and the test-profile banner MUST immediately reappear.
-            assert!(!should_hide_chrome(&b, Some(false)), "navigating away must restore URL bar");
-            assert!(should_show_agent_bar(true, &b, Some(false)), "navigating away must restore test-profile banner");
-
-            // Without chrome: "none", trusted loopback keeps full browser chrome + banner.
-            let default_chrome = block::BrowserBlock { chrome: None, ..b.clone() };
-            assert!(!should_hide_chrome(&default_chrome, None));
-            assert!(should_show_agent_bar(true, &default_chrome, None));
-        }
-
-        // Unknown chrome values are rejected.
-        assert!(validate_open_chrome(Some("minimal"), "http://127.0.0.1:48110/session/pi-live").is_err());
-
-        // Arbitrary external or non-allowlisted URLs can NEVER strip browser chrome or the test-profile banner.
-        for untrusted in [
             "https://example.com/",
-            "https://example.com/session/pi-live",
-            "http://evil.test:48110/session/pi-live",
-            "https://127.0.0.1:48110/session/pi-live",
-            "http://127.0.0.1:48110@evil.test/session/pi-live",
             "http://localhost:48110/session/pi-live",
-            "http://127.0.0.1:48110/other",
             "http://127.0.0.1:48110/session/../admin",
+        ];
+        for url in urls {
+            for profile in [None, Some("agent")] {
+                assert!(validate_open_chrome(Some("none"), profile, url).is_err(), "browser.open must refuse chrome=none: {profile:?} {url}");
+                assert_eq!(validate_open_chrome(Some("full"), profile, url), Ok(None));
+                assert_eq!(validate_open_chrome(None, profile, url), Ok(None));
+            }
+            // The person profile is refused by its own rule, whatever the URL.
+            let person = validate_open_chrome(Some("none"), None, url).unwrap_err();
+            assert!(person.contains("person's browser"), "{person}");
+            assert_ne!(validate_open_chrome(Some("none"), Some("agent"), url).unwrap_err(), person);
+        }
+        // Unknown chrome values are rejected.
+        assert!(validate_open_chrome(Some("minimal"), Some("agent"), urls[0]).is_err());
+    }
+
+    #[test]
+    fn a_saved_chromeless_block_keeps_its_url_bar_and_test_profile_banner() {
+        // A layout file or a mod's layout edit may still carry chrome: "none";
+        // the block loads, with full chrome, for every profile and URL.
+        for url in [
+            "http://127.0.0.1:48110/session/pi-live",
+            "http://127.0.0.1:48110/doc/architecture.md",
+            "https://example.com/",
+            "http://127.0.0.1:48110@evil.test/session/pi-live",
         ] {
-            assert!(
-                validate_open_chrome(Some("none"), untrusted).is_err(),
-                "browser.open must reject chrome=none for untrusted URL: {untrusted}"
-            );
-            // Even if hand-edited into a layout file on disk with chrome: "none",
-            // both the URL bar and the test-profile banner remain visible.
-            let injected = block::BrowserBlock {
-                browser: "b2".into(),
-                url: untrusted.into(),
-                profile: Some("agent".into()),
-                chrome: Some("none".into()),
-            };
-            assert!(!should_hide_chrome(&injected, None), "external URL must never hide URL bar: {untrusted}");
-            assert!(should_show_agent_bar(true, &injected, None), "external URL must never hide test-profile banner: {untrusted}");
-            assert!(!should_hide_chrome(&injected, Some(false)), "external URL live must never hide URL bar: {untrusted}");
-            assert!(should_show_agent_bar(true, &injected, Some(false)), "external URL live must never hide test-profile banner: {untrusted}");
+            for profile in [None, Some("person"), Some("agent")] {
+                let b = block::BrowserBlock {
+                    browser: "b1".into(),
+                    url: url.into(),
+                    profile: profile.map(Into::into),
+                    chrome: Some("none".into()),
+                };
+                assert!(!should_hide_chrome(&b, None), "URL bar must show before open: {profile:?} {url}");
+                assert!(should_show_agent_bar(true, &b, None), "test-profile banner must show before open: {profile:?} {url}");
+                assert!(!should_hide_chrome(&b, Some(false)), "URL bar must show while open: {profile:?} {url}");
+                assert!(should_show_agent_bar(true, &b, Some(false)), "test-profile banner must show while open: {profile:?} {url}");
+            }
         }
     }
 
@@ -1551,6 +2045,45 @@ mod tests {
         // Agent profile and chromeless panes NEVER show the person bar.
         assert!(!should_show_person_bar(true, false, true, true));
         assert!(!should_show_person_bar(false, true, true, true));
+    }
+
+    #[test]
+    fn find_bar_keys_commands_and_focus_state_behave_consistently() {
+        assert_eq!(classify_find_bar_key("escape", false), FindBarKey::Dismiss);
+        assert_eq!(classify_find_bar_key("Escape", true), FindBarKey::Dismiss);
+        assert_eq!(classify_find_bar_key("enter", false), FindBarKey::Next);
+        assert_eq!(classify_find_bar_key("return", false), FindBarKey::Next);
+        assert_eq!(classify_find_bar_key("enter", true), FindBarKey::Previous);
+        assert_eq!(classify_find_bar_key("Return", true), FindBarKey::Previous);
+        assert_eq!(classify_find_bar_key("a", false), FindBarKey::Ignore);
+
+        assert_eq!(find_bar_command_args("", None), json!({ "clear": true }));
+        assert_eq!(find_bar_command_args("", Some(true)), json!({ "clear": true }));
+        assert_eq!(find_bar_command_args("needle", None), json!({ "query": "needle" }));
+        assert_eq!(find_bar_command_args("needle", Some(false)), json!({ "query": "needle", "backwards": false }));
+        assert_eq!(find_bar_command_args("needle", Some(true)), json!({ "query": "needle", "backwards": true }));
+
+        let mut state = FindBarState::default();
+        assert!(!state.is_open_for("b1"));
+        state.open("b1", true);
+        assert!(state.is_open_for("b1"));
+        assert!(state.previous_focus_was_page);
+        // Re-opening on the same pane preserves the original focus origin.
+        state.open("b1", false);
+        assert!(state.previous_focus_was_page);
+        // Switching to another pane updates the focus origin.
+        state.open("b2", false);
+        assert!(!state.is_open_for("b1"));
+        assert!(state.is_open_for("b2"));
+        assert!(!state.previous_focus_was_page);
+        assert_eq!(state.dismiss(), (Some("b2".to_owned()), false));
+        assert_eq!(state.dismiss(), (None, false));
+
+        assert!(super::should_restore_find_focus(true, false, true, false));
+        assert!(super::should_restore_find_focus(false, true, false, true));
+        assert!(!super::should_restore_find_focus(false, true, true, true));
+        assert!(!super::should_restore_find_focus(false, true, false, false));
+        assert!(!super::should_restore_find_focus(false, false, false, true));
     }
 }
 
@@ -1675,6 +2208,48 @@ mod window_tests {
             assert!(r["error"].as_str().is_some_and(|e| !e.contains("control socket")), "{r}");
         }
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"), "nothing was copied");
+        // FORK(browser-profiles): the menu's commands are the person's, and with no page to move no profile is added.
+        for (name, args) in [("browser.new_profile", json!({ "name": "Work" })), ("browser.switch_profile", json!({ "profile": "person", "beside": true })), ("browser.switch_profile", json!({ "profile": "person", "beside": "true" })), ("browser.undo_profile", json!({})), ("browser.undo_profile", json!({ "browser": { "browser": "b1" } })), ("browser.rename_profile", json!({ "profile": "person", "name": "Me" })), ("browser.sign_out_profile", json!({ "profile": "Nobody" })), ("browser.delete_profile", json!({ "profile": "person" }))] {
+            let r = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as(name, args.clone(), false, window, cx)));
+            assert_eq!(r["error"].as_str(), Some(super::PROFILES_SOCKET), "{name}: {r}");
+            let r = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as(name, args, true, window, cx)));
+            assert!(r["error"].as_str().is_some_and(|e| e != super::PROFILES_SOCKET), "{name}: {r}");
+        }
+        assert!(crate::browser::prefs::get().profiles.is_empty());
+
+        // Deleting a profile closes its pages without asking, also one alone in its space, and leaves the others.
+        const WORK: &str = "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01";
+        let page = |pane: &str, browser: &str, profile: Option<&str>| crate::layout::Node::block(pane, crate::browser::block::content_with_chrome(browser, "https://example.test", profile, None));
+        let list = json!({ "browser": { "profiles": [{ "id": WORK, "name": "Work" }] } }).to_string();
+        std::fs::write(crate::settings::path(), &list).unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.documents.entry(String::new()).or_default().available = true;
+                this.model.add_space("s1", "", "/", crate::model::Tab::with_pane("tb1", "", page("p1", "b1", Some(WORK))));
+                // Pages of this profile behind another one's go too, the pane stays.
+                let mut mixed = page("p2", "b2", None);
+                if let crate::layout::Kind::Block { content: crate::layout::Content::Mod { props, .. } } = &mut mixed.kind {
+                    props["before"] = json!([{ "browser": "b5", "url": "https://example.test", "profile": WORK }]);
+                    props["after"] = json!([{ "browser": "b6", "url": "https://example.test" }, { "browser": "b7", "url": "https://example.test", "profile": WORK }]);
+                }
+                this.model.add_space("s2", "", "/", crate::model::Tab::with_pane("tb2", "", mixed));
+                this.model.split_with("p2", crate::layout::Axis::Row, page("p3", "b3", Some(WORK)));
+                let mut fixed = page("p4", "b4", Some(WORK));
+                fixed.closable = Some(false);
+                this.model.split_with("p2", crate::layout::Axis::Row, fixed);
+                let left = |this: &super::AppWindow| this.model.tabs().flat_map(|t| t.root.walk()).filter_map(|n| crate::browser::block::BrowserNode::browser(n).map(str::to_owned)).collect::<std::collections::BTreeSet<_>>();
+                let before = left(this);
+                assert!(this.delete_browser_profile(WORK, window, cx).unwrap_err().contains("can't close"));
+                assert_eq!((left(this), std::fs::read_to_string(crate::settings::path()).unwrap()), (before, list.clone()), "nothing changed");
+                this.model.tab_mut("tb2").unwrap().root.find_mut("p4").unwrap().closable = None;
+                this.delete_browser_profile(WORK, window, cx).unwrap();
+                assert_eq!(left(this).into_iter().collect::<Vec<_>>(), ["b2"]);
+                assert_eq!(["b5", "b6", "b7"].map(|b| this.browser_pane(b).is_some()), [false, true, false]);
+                assert!(this.model.space("s1").is_none(), "its space went with it, unasked");
+            })
+        });
+        crate::browser::prefs::forget();
+        assert!(crate::browser::prefs::get().profiles.is_empty());
     }
 
     /// CAM-2531: the control socket can't copy a page's address (an agent
@@ -1884,10 +2459,29 @@ mod window_tests {
         assert!(body.contains("shape_line(text, size, &runs, None)"), "the truncated painted text is what is shaped");
     }
 
-    /// `Browsers::page_url` hands out a page's whole url, so its callers are
-    /// pinned: the `browser.copy_url` arm and `fork_header_address`.
+    /// CAM-2562: the header's address slot is an accessibility node whose
+    /// label is `a11y_host_label`'s host, the only label it sets; the whole
+    /// url goes only to the canvas that paints it.
     #[test]
-    fn page_url_has_two_callers() {
+    fn the_address_slot_is_labelled_with_the_host() {
+        let source = include_str!("fork_browser.rs").replace("\r\n", "\n");
+        let start = source.find("\n    pub(super) fn fork_header_address(").expect("fork_header_address");
+        let body = &source[start..];
+        let body = &body[..body.find("\n    }\n").unwrap()];
+        assert!(body.contains("let label = crate::browser::address::a11y_host_label(&url);"));
+        assert_eq!(body.matches(".aria_label(").count(), 1, "one label");
+        assert!(body.contains(".aria_label(label)"), "the label is a11y_host_label's");
+        assert!(body.contains(".role(gpui::Role::Label)"), "a node is only in the tree with a role");
+        for unlabelled in [".aria_value(", ".aria_description(", ".accessibility_id(", ".aria_placeholder("] {
+            assert!(!body.contains(unlabelled), "{unlabelled} would publish more than the host");
+        }
+    }
+
+    /// `Browsers::page_url` hands out a page's whole url, so its callers are
+    /// pinned: the `browser.copy_url` arm, `fork_header_address` and
+    /// `open_profile_beside`.
+    #[test]
+    fn page_url_has_three_callers() {
         fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
                 let p = e.path();
@@ -1913,7 +2507,7 @@ mod window_tests {
             .collect();
         callers.sort();
         assert!(files.len() > 50, "read the real tree: {} files", files.len());
-        assert_eq!(callers, vec![("window/fork_browser.rs".to_owned(), 2)], "a new caller of the whole-url getter");
+        assert_eq!(callers, vec![("window/fork_browser.rs".to_owned(), 3)], "a new caller of the whole-url getter");
     }
 
     /// The body of `fn <name>(` in `source`: up to the next item at the same

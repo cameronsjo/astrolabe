@@ -198,6 +198,8 @@ export default class Worktree extends View {
 
   async work(cx) {
     const remove = props()?.action === "remove";
+    // FORK(worktree-open-enter): Open never creates; its Enter opens the selected row in key().
+    if (this.opening) return;
     if (this.busy || !this.repo || (remove && !this.repo.linked)) return;
     this.busy = true;
     this.error = "";

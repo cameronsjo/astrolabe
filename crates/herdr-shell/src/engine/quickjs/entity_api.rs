@@ -149,6 +149,42 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         ),
     )?;
 
+    let read_placeholder = runtime.clone();
+    globals.set(
+        "__input_placeholder",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<String> {
+                let state = live(&ctx, &read_placeholder, handle)?;
+                scope::with_current_app(|cx| state.read(cx).presentation().placeholder().to_string())
+                    .ok_or_else(|| needs_call(&ctx, "placeholder()"))
+            },
+        ),
+    )?;
+
+    let write_placeholder = runtime.clone();
+    globals.set(
+        "__input_set_placeholder",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle, placeholder: String| -> JsResult<()> {
+                let state = live(&ctx, &write_placeholder, handle)?;
+                scope::with_current_app(|cx| {
+                    state.update(cx, |state, cx| state.set_placeholder_value(placeholder, cx));
+                })
+                .ok_or_else(|| needs_call(&ctx, "set_placeholder()"))
+            },
+        ),
+    )?;
+
+    let on_paste_input = runtime.clone();
+    globals.set(
+        "__input_on_paste",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle, handler: Handler| -> JsResult<bool> {
+                register_on_paste(&ctx, &on_paste_input, handle, handler, "input")
+            },
+        ),
+    )?;
+
     let write = runtime.clone();
     globals.set(
         "__input_set_value",
@@ -284,7 +320,8 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
             move |ctx: Ctx<'_>,
                   placeholder: Option<String>,
                   value: Option<String>,
-                  rows: Option<usize>|
+                  rows: Option<usize>,
+                  spellcheck: Option<bool>|
                   -> JsResult<EntityHandle> {
                 refuse_creation_in_render(&ctx, "TextareaState.new(...)")?;
 
@@ -296,6 +333,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
                             placeholder,
                             value,
                             rows,
+                            spellcheck,
                             scope::current_application_generation(),
                             window,
                             cx,
@@ -319,6 +357,42 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         Func::from(
             move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<String> {
                 read_value(&ctx, &live_textarea(&ctx, &read_textarea, handle)?)
+            },
+        ),
+    )?;
+
+    let read_textarea_placeholder = runtime.clone();
+    globals.set(
+        "__textarea_placeholder",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<String> {
+                let state = live_textarea(&ctx, &read_textarea_placeholder, handle)?;
+                scope::with_current_app(|cx| state.read(cx).presentation().placeholder().to_string())
+                    .ok_or_else(|| needs_call(&ctx, "placeholder()"))
+            },
+        ),
+    )?;
+
+    let write_textarea_placeholder = runtime.clone();
+    globals.set(
+        "__textarea_set_placeholder",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle, placeholder: String| -> JsResult<()> {
+                let state = live_textarea(&ctx, &write_textarea_placeholder, handle)?;
+                scope::with_current_app(|cx| {
+                    state.update(cx, |state, cx| state.set_placeholder_value(placeholder, cx));
+                })
+                .ok_or_else(|| needs_call(&ctx, "set_placeholder()"))
+            },
+        ),
+    )?;
+
+    let on_paste_textarea = runtime.clone();
+    globals.set(
+        "__textarea_on_paste",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle, handler: Handler| -> JsResult<bool> {
+                register_on_paste(&ctx, &on_paste_textarea, handle, handler, "textarea")
             },
         ),
     )?;
@@ -422,6 +496,33 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
                     state.update(cx, |state, cx| state.set_soft_wrap(wrap, window, cx));
                 })
                 .ok_or_else(|| needs_call(&ctx, "set_soft_wrap()"))
+            },
+        ),
+    )?;
+
+    // FORK(spellcheck): read and toggle spell checking on a textarea handle.
+    let read_spellcheck = runtime.clone();
+    globals.set(
+        "__textarea_spellcheck",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<bool> {
+                let state = live_textarea(&ctx, &read_spellcheck, handle)?;
+                scope::with_current_app(|cx| state.read(cx).is_spellcheck_enabled())
+                    .ok_or_else(|| needs_call(&ctx, "spellcheck()"))
+            },
+        ),
+    )?;
+
+    let write_spellcheck = runtime.clone();
+    globals.set(
+        "__textarea_set_spellcheck",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle, enabled: bool| -> JsResult<()> {
+                let state = live_textarea(&ctx, &write_spellcheck, handle)?;
+                scope::with_current_app(|cx| {
+                    state.update(cx, |state, cx| state.set_spellcheck(enabled, cx));
+                })
+                .ok_or_else(|| needs_call(&ctx, "set_spellcheck()"))
             },
         ),
     )?;
@@ -591,6 +692,25 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
                     state.update(cx, |state, cx| state.set_soft_wrap(wrap, window, cx));
                 })
                 .ok_or_else(|| needs_call(&ctx, "set_soft_wrap()"))
+            },
+        ),
+    )?;
+
+    // FORK(mark-lines): a bar beside the lines a diff changed (src/fork_mark_lines.rs).
+    let mark_editor = runtime.clone();
+    globals.set(
+        "__editor_mark_lines",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle, ranges: String, color: String| -> JsResult<()> {
+                refuse_mutation_in_render(&ctx, "mark_lines(ranges, color)")?;
+                let ranges: Vec<(usize, usize)> = serde_json::from_str(&ranges)
+                    .map_err(|_| Exception::throw_type(&ctx, "mark_lines(ranges, color) takes [start, count] pairs of whole numbers"))?;
+                let color = crate::value::Bridged::Str(color)
+                    .as_color()
+                    .map_err(|error| Exception::throw_type(&ctx, &error.to_string()))?;
+                let editor = live_editor(&ctx, &mark_editor, handle)?;
+                scope::with_current(|_, cx| crate::fork_mark_lines::mark(&editor, &ranges, color, cx))
+                    .ok_or_else(|| needs_call(&ctx, "mark_lines()"))
             },
         ),
     )?;
@@ -1583,6 +1703,49 @@ fn subscribe(
     })?;
 
     if !subscribed {
+        return Err(Exception::throw_type(
+            ctx,
+            &format!("this {what} state has been released"),
+        ));
+    }
+    Ok(true)
+}
+
+/// FORK(on-paste-hook): registers a pre-insertion paste interceptor on an input or textarea.
+fn register_on_paste(
+    ctx: &Ctx<'_>,
+    runtime: &Weak<ShellRuntime>,
+    handle: EntityHandle,
+    handler: Handler,
+    what: &str,
+) -> JsResult<bool> {
+    let saved = handler.0;
+    let dispatch = runtime.clone();
+    let store = alive(ctx, runtime)?;
+    let owner = InputCallbackOwner {
+        policy: scope::policy(),
+        application: scope::current_application_generation(),
+        view: scope::current_view().map(|view| view.downgrade()),
+    };
+
+    let installed = scope::with_current_app(|cx| {
+        store
+            .entities()
+            .set_input_on_paste(handle, cx, move |window, cx| {
+                let Some(runtime) = dispatch.upgrade() else {
+                    return false;
+                };
+                runtime.dispatch_input_paste(&saved, &owner, window, cx)
+            })
+    })
+    .ok_or_else(|| {
+        Exception::throw_type(
+            ctx,
+            "on_paste(...) needs a live host call; register from init() or an event handler",
+        )
+    })?;
+
+    if !installed {
         return Err(Exception::throw_type(
             ctx,
             &format!("this {what} state has been released"),

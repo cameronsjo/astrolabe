@@ -73,6 +73,9 @@ enum Record {
         /// `Subscription` stops delivering: a script that registers a handler
         /// and moves on would otherwise silently receive nothing.
         subscriptions: Vec<Subscription>,
+        /// Keeps the pre-insertion paste handler tied to this record's lifetime
+        /// so a `Persistent<Function>` never outlives the QuickJS runtime.
+        on_paste: Option<PasteGuard>,
     },
     /// Multi-line text state.
     ///
@@ -85,6 +88,7 @@ enum Record {
         state: Entity<TextareaState>,
         application: Option<Rc<ApplicationGeneration>>,
         subscriptions: Vec<Subscription>,
+        on_paste: Option<PasteGuard>,
     },
     // HERDR: retained code-editor state has the same ownership and events as textareas.
     Editor {
@@ -221,6 +225,19 @@ impl Default for EditorOptions {
 }
 
 type OtpHandler = dyn Fn(&OtpEvent, &mut Window, &mut App);
+type PasteHandler = dyn Fn(&mut Window, &mut App) -> bool;
+
+/// FORK(on-paste-hook): clears the pre-insertion paste closure installed on
+/// `InputBaseState` when its owning store record drops (on release, unload, or
+/// runtime drop), so a `Persistent<Function>` can never outlive the QuickJS
+/// runtime even if GPUI still retains the entity.
+struct PasteGuard(Rc<RefCell<Option<Rc<PasteHandler>>>>);
+
+impl Drop for PasteGuard {
+    fn drop(&mut self) {
+        self.0.borrow_mut().take();
+    }
+}
 
 /// One native subscription per event name. Re-registering replaces only the
 /// script handler behind it, so the subscription count stays bounded and GPUI's
@@ -402,6 +419,7 @@ impl EntityStore {
             state,
             application,
             subscriptions: Vec::new(),
+            on_paste: None,
         })
     }
 
@@ -427,6 +445,7 @@ impl EntityStore {
         placeholder: Option<String>,
         value: Option<String>,
         rows: Option<usize>,
+        spellcheck: Option<bool>,
         application: Option<Rc<ApplicationGeneration>>,
         window: &mut Window,
         cx: &mut App,
@@ -440,6 +459,10 @@ impl EntityStore {
             if let Some(rows) = rows {
                 state = state.rows(rows);
             }
+            // FORK(spellcheck): default on; honour explicit opt-out.
+            if let Some(enabled) = spellcheck {
+                state = state.spellcheck(enabled);
+            }
             state.set_editor_style(editor_style());
             state
         });
@@ -452,6 +475,7 @@ impl EntityStore {
             state,
             application,
             subscriptions: Vec::new(),
+            on_paste: None,
         })
     }
 
@@ -898,6 +922,46 @@ impl EntityStore {
         }
     }
 
+    /// FORK(on-paste-hook): install a pre-insertion paste interceptor on an input or textarea.
+    pub fn set_input_on_paste(
+        &mut self,
+        handle: EntityHandle,
+        cx: &mut App,
+        handler: impl Fn(&mut Window, &mut App) -> bool + 'static,
+    ) -> bool {
+        let slot: Rc<RefCell<Option<Rc<PasteHandler>>>> =
+            Rc::new(RefCell::new(Some(Rc::new(handler))));
+        let weak = Rc::downgrade(&slot);
+        let wrapper: Rc<dyn Fn(&mut Window, &mut App) -> bool> = Rc::new(move |window, cx| {
+            // Clone the Rc and drop the RefCell borrow before invoking so a JS
+            // callback can safely re-register `on_paste` or release the input.
+            let handler = weak.upgrade().and_then(|slot| slot.borrow().clone());
+            match handler {
+                Some(handler) => handler(window, cx),
+                None => false,
+            }
+        });
+        match self.record_mut(handle) {
+            Some(Record::Input {
+                state, on_paste, ..
+            }) => {
+                let state = state.clone();
+                *on_paste = Some(PasteGuard(slot));
+                state.update(cx, |state, _| state.set_on_paste(Some(wrapper)));
+                true
+            }
+            Some(Record::Textarea {
+                state, on_paste, ..
+            }) => {
+                let state = state.clone();
+                *on_paste = Some(PasteGuard(slot));
+                state.update(cx, |state, _| state.set_on_paste(Some(wrapper)));
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Subscribes to one slider event for as long as the handle lives.
     ///
     /// Kept apart from [`Self::subscribe_input`] rather than made generic over
@@ -1237,6 +1301,16 @@ impl EntityStore {
             .values()
             .find_map(|stored| match &stored.record {
                 Record::Input { state, .. } => Some(state.clone()),
+                _ => None,
+            })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn first_textarea(&self) -> Option<Entity<TextareaState>> {
+        self.records
+            .values()
+            .find_map(|stored| match &stored.record {
+                Record::Textarea { state, .. } => Some(state.clone()),
                 _ => None,
             })
     }
@@ -1591,7 +1665,9 @@ mod tests {
             .update(|window, cx| store.create_input(None, None, None, window, cx))
             .expect("room");
         let textarea = context
-            .update(|window, cx| store.create_textarea(None, None, Some(4), None, window, cx))
+            .update(|window, cx| {
+                store.create_textarea(None, None, Some(4), None, None, window, cx)
+            })
             .expect("room");
 
         assert!(store.textarea(input).is_none());

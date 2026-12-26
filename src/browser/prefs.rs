@@ -45,6 +45,9 @@ pub struct BrowserPrefs {
     /// On WebKit (macOS 14+), persist the isolated agent profile's cookies and storage
     /// across restarts using a named `WKWebsiteDataStore`.
     pub persistent_agent_profile: bool,
+    /// On WebKit, bring back the cookies a site set without an expiry date after the
+    /// app restarts, so its sign-in lasts (`session_cookies.rs`).
+    pub keep_sign_ins: bool,
     /// On WebKit, attach a native `WKContentRuleList` that blocks third-party trackers.
     pub block_trackers: bool,
     /// On WebKit (macOS 15.4+), unpacked WebExtensions loaded on the person profile only.
@@ -52,6 +55,9 @@ pub struct BrowserPrefs {
     /// Where `browser.markdown` saves pages (`to: "file"` or `"doc"`); `~/` is the
     /// account's home. None: `~/Documents/Clips`.
     pub clips_folder: Option<String>,
+    /// The person's named browser profiles (`profiles.rs`). WebKit only.
+    #[serde(deserialize_with = "super::profiles::deserialize")]
+    pub profiles: Vec<super::profiles::Profile>,
 }
 
 impl Default for BrowserPrefs {
@@ -60,9 +66,11 @@ impl Default for BrowserPrefs {
             agent_access: AgentAccessMode::Auto,
             agent_strip: false,
             persistent_agent_profile: true,
+            keep_sign_ins: true,
             block_trackers: true,
             extensions: Vec::new(),
             clips_folder: None,
+            profiles: Vec::new(),
         }
     }
 }
@@ -75,7 +83,16 @@ pub fn parse(text: &str) -> BrowserPrefs {
     let Some(section) = val.get("browser") else {
         return BrowserPrefs::default();
     };
-    serde_json::from_value(section.clone()).unwrap_or_default()
+    // A mistake in another field must not turn saving sign-ins back on.
+    self::section(section).unwrap_or_else(|| BrowserPrefs {
+        keep_sign_ins: section.get("keep_sign_ins").and_then(serde_json::Value::as_bool).unwrap_or(true),
+        ..BrowserPrefs::default()
+    })
+}
+
+/// The `"browser"` section, when every value in it can be read.
+pub fn section(value: &serde_json::Value) -> Option<BrowserPrefs> {
+    serde_json::from_value(value.clone()).ok()
 }
 
 const STAT_TTL: Duration = Duration::from_millis(250);
@@ -126,6 +143,11 @@ pub fn get() -> BrowserPrefs {
     prefs
 }
 
+/// Settings Herdr itself just wrote: the next `get` reads the file again.
+pub fn forget() {
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +158,9 @@ mod tests {
         assert_eq!(p.agent_access, AgentAccessMode::Auto);
         assert!(!p.agent_strip);
         assert!(p.persistent_agent_profile);
+        assert!(p.keep_sign_ins);
+        assert!(!parse(r#"{ "browser": { "keep_sign_ins": false } }"#).keep_sign_ins);
+        assert!(!parse(r#"{ "browser": { "keep_sign_ins": false, "agent_strip": "yes" } }"#).keep_sign_ins);
         assert!(p.block_trackers);
         assert!(p.extensions.is_empty());
         assert_eq!(p.clips_folder, None);

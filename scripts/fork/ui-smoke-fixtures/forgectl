@@ -8,12 +8,34 @@ case "$1 $2" in
 {"rows":[
  {"kind":"pr","key":"00000000000000a1","tag":"example/widgets#42","worker":"fix-login","at":"$now"},
  {"kind":"desk","key":"00000000000000a2","tag":"01-rotate-keys","worker":"infra","text":"Rotate the staging keys","at":"$now"},
- {"kind":"ask","key":"00000000000000a3","text":"Which branch should the release cut from?","bucket":"today","at":"$now"}
+ {"kind":"ask","key":"00000000000000a3","tag":"ask-0000000a","text":"Which branch should the release cut from?","bucket":"now","at":"$now"},
+ {"kind":"ask","key":"00000000000000a4","tag":"ask-0000000b","text":"Pick an icon for the release page","bucket":"optional","at":"$now"}
 ],"sources":{"desk":"ok","asks":"ok","sweep":"ok","sweepGeneratedAt":"$now"}}
 JSON
     ;;
   "desk status")
-    printf '{"name":"%s","state":"waiting","lines":["step 1 of 2: staged"]}\n' "$3"
+    # The three answers the script detail draws, in the shapes forgectl really prints
+    # (tests/fixtures/forgectl-desk). ui-smoke writes which one beside this file.
+    mode=$(cat "$(dirname "$0")/forgectl-mode" 2>/dev/null || echo ok)
+    case "$mode $*" in
+      old*--script*) echo '{"error":"unknown flag: --script","code":"usage_error","path":""}' >&2; exit 2 ;;
+      gone*) echo '{"error":"desk status: no item named '"$3"'; forgectl desk status lists every item","code":"failed","path":""}' >&2; exit 1 ;;
+    esac
+    sha=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    item='"item":{"name":"'$3'","kind":"script","state":"waiting","what":"Rotate the staging keys","why":"The old keys expire on Friday","sha256":"'$sha'"}'
+    if [ "$mode" = old ]; then printf '{%s}\n' "$item"; exit 0; fi
+    printf '{%s,"staged":{"folder":"/home/me/infra","terminal":"","pane":""},"hash_matches":true,"script_sha256":"%s","script_utf8":true,"script_hidden_runes":0,"output":null,"script":"#!/bin/bash\\nset -euo pipefail\\nrotate-keys --env staging\\n"}\n' "$item" "$sha"
+    ;;
+  # The open question (FORK(ask-answer)): the ask in the shape `desk asks ID --json` prints, and a
+  # respond that takes the app's answer, as a forgectl with --via does.
+  "desk asks")
+    printf '{"ask":{"id":"%s","at":"2026-12-06T10:00:00Z","title":"Which branch should the release cut from?","steps":"The release job needs a branch.\\n\\n1. Open **Releases** and look at the last two.\\n2. Say `main` or `next`.","bucket":"now","links":[{"label":"Releases","url":"https://example.com/releases"}],"from":"release-notes","allow":["done","reply","link","snooze"]},"state":"open"}\n' "$3"
+    ;;
+  "desk respond")
+    case "$*" in
+      *--help*) echo '      --via string   app: record an answer the operator gave in an app' ;;
+      *) echo "$*" >"$(dirname "$0")/forgectl-answer"; printf '{"response":{"id":"resp-1","ask":"%s","kind":"%s","via":"app","origin":"operator"},"item":{}}\n' "$7" "$8" ;;
+    esac
     ;;
   *) echo "forgectl (ui-smoke stand-in): unknown command: $*" >&2; exit 2 ;;
 esac

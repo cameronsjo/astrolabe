@@ -13,10 +13,11 @@ on:
 permissions:
   contents: read
 
-# A newer push cancels older runs, on a PR and on master: PRs were tested
-# before merging, so only master's newest commit needs a run.
+# A newer push cancels older runs on a PR.
+# FORK(release): on master each commit gets its own group, so every run finishes:
+# the update feed (scripts/fork/app-latest) needs a passed run on the commit it ships.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -56,11 +57,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Match release's glibc floor and native platform runners.
-          - { platform: linux-x86_64, runner: ubuntu-22.04 }
-          - { platform: macos-aarch64, runner: macos-15 }
-          - { platform: windows-x86_64, runner: windows-2022 }
+        # Match release's glibc floor and native platform runners.
+        # FORK(ci-macos): a PR leaves macOS out, so `test` doesn't wait on a macOS
+        # machine; fork-browser.yml's `macos` job runs these tests on the PR
+        # instead, without blocking it. Master runs all three here.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"platform":"linux-x86_64","runner":"ubuntu-22.04"},{"platform":"windows-x86_64","runner":"windows-2022"}]' || '[{"platform":"linux-x86_64","runner":"ubuntu-22.04"},{"platform":"macos-aarch64","runner":"macos-15"},{"platform":"windows-x86_64","runner":"windows-2022"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     defaults:
@@ -77,6 +78,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
+          use-cache: false # FORK(ci-cache): its per-run copy fills the 10 GB cache limit (CHANGES.md § CI caches)
       # The whole target/, like release.yml: rust-cache drops the vendored crates.
       # Keyed by what the dependencies build from, so a source-only push
       # restores an exact hit and saves nothing (no cache per commit).

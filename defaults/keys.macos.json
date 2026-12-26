@@ -26,6 +26,7 @@
     "cmd-shift-d": "pane.split:down",
     "cmd-shift-w": "pane.close",
     "cmd-shift-enter": "pane.zoom",
+    "cmd-.": "pane.stop",
     "cmd-alt-left": "pane.go:left",
     "cmd-alt-right": "pane.go:right",
     "cmd-alt-up": "pane.go:up",
@@ -63,6 +64,11 @@
     "ctrl-9": "space.select:9"
   },
   "browser": {
+    "cmd-t": "browser.page_new",
+    "cmd-w": "browser.page_close",
+    "cmd-shift-t": "browser.page_reopen",
+    "ctrl-tab": "browser.page_next",
+    "ctrl-shift-tab": "browser.page_next:-1",
     "cmd-=": "browser.zoom:in",
     "cmd-+": "browser.zoom:in",
     "cmd--": "browser.zoom:out",
@@ -72,6 +78,12 @@
     "cmd-f": "browser.find",
     "cmd-p": "browser.print",
     "cmd-shift-m": "browser.markdown"
+  },
+  "mod:astrolabe-doc": {
+    "cmd-=": "astrolabe-doc.bigger-text",
+    "cmd-+": "astrolabe-doc.bigger-text",
+    "cmd--": "astrolabe-doc.smaller-text",
+    "cmd-0": "astrolabe-doc.reset-text-size"
   },
   "terminal": {
     "cmd-f": "terminal.search",

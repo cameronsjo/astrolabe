@@ -58,3 +58,43 @@ fn the_cost_pane_shows_dashes_when_no_harness_reports(cx: &mut TestAppContext) {
         assert!(!tree.contains(gone), "{gone}: {tree}");
     }
 }
+
+/// FORK(spend): what the stub `spendHistory` answers (src/mods/render_tests.rs).
+pub(super) fn history() -> HostValue {
+    let sum = |key: &str, label: &str, cost: Value, unpriced: u64| {
+        json!({"key": key, "label": label, "turns": 12, "input": 1200, "output": 950, "cacheRead": 4_500_000, "cacheWrite": 120_000, "cost": cost, "estimated": true, "unpriced": unpriced})
+    };
+    crate::mods::to_host(&json!({
+        "groups": [sum("a1", "herdr-app", json!(7.5), 0), sum("b2", "dotfiles", Value::Null, 12)],
+        "total": sum("", "", json!(7.5), 12), "more": 0, "prices": "2026-12-24", "reading": 42, "skipped": 0, "unreadable": 0,
+    }))
+}
+
+/// FORK(spend): the history under the sessions (#443), with nothing reported by a label.
+#[gpui::test]
+fn the_cost_pane_shows_the_history_without_any_label(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    // One description is drawn here: ask for the sums before it, as the first render does.
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-cost", json!({"view":"pane"}), 268, "this.load(cx);", |_| {});
+    for want in [
+        "\"History\"", "\"24 hours\"", "\"All time\"", "\"PR\"", "\"Model\"", "\"New in\"", "\"Cached\"", "\"To cache\"",
+        "cost-history-a1", "\"herdr-app\"", "\"1.2K\"", "\"4.5M\"", "\"~$7.50\"", "cost-history-total", "\"~$7.50+\"", "\"Total so far\"", "42% done. Sums are partial until then.",
+    ] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    let row = subtree(&tree, "cost-history-b2").join("\n");
+    assert!(row.contains("\"–\"") && !row.contains('$'), "no price is a dash: {row}");
+}
+
+/// FORK(spend) #633: with no row to show, what is missing is still told.
+#[gpui::test]
+fn the_history_tells_of_missing_transcripts_with_no_rows(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let setup = r#"this.load = () => {}; this.shown = {range: this.range, by: this.by};
+        this.history = {groups: [], total: {turns: 0, cost: null}, more: 0, prices: "", reading: null, skipped: 12, unreadable: 3};"#;
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-cost", json!({"view":"pane"}), 268, setup, |_| {});
+    for want in ["No turns recorded in this range.", "3 transcripts can't be read, so what they cost is missing.", "12 older transcripts are not read"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    assert!(!tree.contains("cost-history-table"), "{tree}");
+}

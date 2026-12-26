@@ -218,6 +218,9 @@ pub struct Queue {
     /// label still goes once a failed removal's wait is over, even if the
     /// agent has stopped working by then.
     worked_since: BTreeSet<String>,
+    /// Each labeled terminal's label text. A different text is a new label:
+    /// the marks above belong to the old one (herdr-app#174).
+    label_text: HashMap<String, String>,
 }
 
 static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
@@ -232,6 +235,7 @@ impl Queue {
     /// [`word`], remembering which terminals the label alone shows blocked,
     /// so one whose label goes while it isn't working is [`Queue::handled`].
     pub fn word(&mut self, addr: &str, rec: &Value) -> Option<String> {
+        self.note_label(addr, rec);
         // A dismissed error was dealt with: its going is no Done alert.
         if !dismissed(rec) {
             self.dismissed.remove(addr);
@@ -264,7 +268,8 @@ impl Queue {
     /// was first seen (a turn shorter than a tick: done, working, done). Each
     /// is returned once until the core echoes the label gone;
     /// [`Queue::cleared_failed`] lets one be tried again after [`RETRY_MS`].
-    pub fn labels_to_clear(&mut self, live: &HashMap<String, Value>, now: u64) -> Vec<String> {
+    /// Each comes with the label text it is cleared for.
+    pub fn labels_to_clear(&mut self, live: &HashMap<String, Value>, now: u64) -> Vec<(String, String)> {
         self.clearing.retain(|a| live.get(a).is_some_and(has_attention));
         self.labeled.retain(|a| live.contains_key(a));
         self.handled.retain(|a| live.contains_key(a));
@@ -273,11 +278,13 @@ impl Queue {
         self.retry_at.retain(|a, at| *at > now && live.contains_key(a));
         self.label_turn.retain(|a, _| live.get(a).is_some_and(has_attention));
         self.worked_since.retain(|a| live.get(a).is_some_and(has_attention));
+        self.label_text.retain(|a, _| live.get(a).is_some_and(has_attention));
         let mut out = Vec::new();
         for (addr, rec) in live {
             if !has_attention(rec) {
                 continue;
             }
+            self.note_label(addr, rec);
             let turn = rec.get("turn").and_then(Value::as_u64);
             let first = *self.label_turn.entry(addr.clone()).or_insert(turn.unwrap_or(0));
             let worked = rec.get("status").and_then(Value::as_str) == Some("working") || turn.is_some_and(|t| t > first) || self.worked_since.contains(addr);
@@ -288,15 +295,42 @@ impl Queue {
                 if self.labeled.contains(addr) {
                     self.worked_off.insert(addr.clone());
                 }
-                out.push(addr.clone());
+                out.push((addr.clone(), self.label_text.get(addr).cloned().unwrap_or_default()));
             }
         }
         out.sort();
         out
     }
 
+    /// Forgets a terminal's marks when its label text changes. A label taken
+    /// off and set again between two ticks is a new ask: it must not inherit
+    /// the old one's work marks, turn, or pending removal (herdr-app#174).
+    /// Marks follow the label's exact raw text: an edit that changes only
+    /// whitespace is a new label too.
+    fn note_label(&mut self, addr: &str, rec: &Value) {
+        let text = has_attention(rec).then(|| rec.pointer("/labels").and_then(|l| l.get(LABEL)).and_then(Value::as_str)).flatten();
+        let Some(text) = text else {
+            self.label_text.remove(addr);
+            return;
+        };
+        if self.label_text.get(addr).is_some_and(|old| old != text) {
+            self.worked_off.remove(addr);
+            self.worked_since.remove(addr);
+            self.label_turn.remove(addr);
+            self.clearing.remove(addr);
+            self.retry_at.remove(addr);
+        }
+        self.label_text.insert(addr.to_owned(), text.to_owned());
+    }
+
     /// A label removal that failed: try it again once [`RETRY_MS`] have passed.
-    pub fn cleared_failed(&mut self, addr: &str, now: u64) {
+    /// `text` is the label the removal was sent for ([`Queue::labels_to_clear`]);
+    /// a late failure for a label since replaced is ignored, so it can't hold
+    /// up the new label's own removal.
+    pub fn cleared_failed(&mut self, addr: &str, text: &str, now: u64) {
+        if self.label_text.get(addr).is_some_and(|t| t != text) {
+            return;
+        }
         self.clearing.remove(addr);
         self.retry_at.insert(addr.to_owned(), now + RETRY_MS);
     }
@@ -384,6 +418,11 @@ mod tests {
         json!({ "status": status, "report": { "state": status, "kind": kind }, "labels": labels })
     }
 
+    /// The terminals of a [`Queue::labels_to_clear`] answer, without their texts.
+    fn addrs(v: Vec<(String, String)>) -> Vec<String> {
+        v.into_iter().map(|(a, _)| a).collect()
+    }
+
     #[test]
     fn the_attention_label_shows_a_finished_agent_as_blocked() {
         assert_eq!(word(&rec("done", None, Some("asks you to run make deploy"))).as_deref(), Some("blocked"));
@@ -428,19 +467,19 @@ mod tests {
         let mut live = HashMap::new();
         live.insert("t1".to_owned(), rec("working", None, Some("run X")));
         live.insert("t2".to_owned(), rec("done", None, Some("run Y")));
-        assert_eq!(q.labels_to_clear(&live, 0), vec!["t1".to_owned()]);
+        assert_eq!(addrs(q.labels_to_clear(&live, 0)), vec!["t1".to_owned()]);
         // Not again while the removal is on its way.
         assert!(q.labels_to_clear(&live, 500).is_empty());
         // A failed removal is tried again, but not on the very next tick.
-        q.cleared_failed("t1", 1_000);
+        q.cleared_failed("t1", "run X", 1_000);
         assert!(q.labels_to_clear(&live, 1_500).is_empty());
         assert!(q.labels_to_clear(&live, 5_999).is_empty());
-        assert_eq!(q.labels_to_clear(&live, 6_000), vec!["t1".to_owned()]);
+        assert_eq!(addrs(q.labels_to_clear(&live, 6_000)), vec!["t1".to_owned()]);
         // Gone: forgotten, so a later label on t1 clears again.
         live.insert("t1".to_owned(), rec("working", None, None));
         assert!(q.labels_to_clear(&live, 7_000).is_empty());
         live.insert("t1".to_owned(), rec("working", None, Some("again")));
-        assert_eq!(q.labels_to_clear(&live, 7_500), vec!["t1".to_owned()]);
+        assert_eq!(addrs(q.labels_to_clear(&live, 7_500)), vec!["t1".to_owned()]);
     }
 
     #[test]
@@ -459,7 +498,7 @@ mod tests {
         // Done, working, done between two ticks: the turn moved on, so it goes.
         live.insert("t1".to_owned(), with_turn("done", 5));
         q.word("t1", &live["t1"]);
-        assert_eq!(q.labels_to_clear(&live, 1_000), vec!["t1".to_owned()]);
+        assert_eq!(addrs(q.labels_to_clear(&live, 1_000)), vec!["t1".to_owned()]);
         // The label gone, the agent at rest: that turn's finish is still news.
         q.word("t1", &rec("done", None, None));
         assert!(!q.handled("t1"), "a label cleared because the agent worked is not dealt with");
@@ -478,7 +517,7 @@ mod tests {
         q.word("t1", &rec("done", None, Some("run X")));
         live.insert("t1".to_owned(), rec("working", None, Some("run X")));
         q.word("t1", &live["t1"]);
-        assert_eq!(q.labels_to_clear(&live, 0), vec!["t1".to_owned()]);
+        assert_eq!(addrs(q.labels_to_clear(&live, 0)), vec!["t1".to_owned()]);
         q.word("t1", &rec("done", None, None));
         // The next label, dealt with while the agent rests: no Done alert.
         q.word("t1", &rec("done", None, Some("run Y")));
@@ -491,17 +530,97 @@ mod tests {
         let mut q = Queue::default();
         let mut live = HashMap::new();
         live.insert("t1".to_owned(), rec("working", None, Some("run X")));
-        assert_eq!(q.labels_to_clear(&live, 0), vec!["t1".to_owned()]);
-        q.cleared_failed("t1", 1_000);
+        assert_eq!(addrs(q.labels_to_clear(&live, 0)), vec!["t1".to_owned()]);
+        q.cleared_failed("t1", "run X", 1_000);
         // The agent stops while the removal waits, its turn unchanged: it still goes.
         live.insert("t1".to_owned(), rec("done", None, Some("run X")));
         assert!(q.labels_to_clear(&live, 2_000).is_empty());
-        assert_eq!(q.labels_to_clear(&live, 6_000), vec!["t1".to_owned()]);
+        assert_eq!(addrs(q.labels_to_clear(&live, 6_000)), vec!["t1".to_owned()]);
         // Once gone, a new label on a resting agent waits for work again.
         live.insert("t1".to_owned(), rec("done", None, None));
         assert!(q.labels_to_clear(&live, 7_000).is_empty());
         live.insert("t1".to_owned(), rec("done", None, Some("run Y")));
         assert!(q.labels_to_clear(&live, 8_000).is_empty());
+    }
+
+    #[test]
+    fn a_label_replaced_between_two_ticks_starts_fresh() {
+        let with_turn = |status: &str, turn: u64, label: Option<&str>| {
+            let mut r = rec(status, None, label);
+            r["turn"] = json!(turn);
+            r
+        };
+        let mut q = Queue::default();
+        let mut live = HashMap::new();
+        live.insert("t1".to_owned(), with_turn("done", 4, Some("run X")));
+        q.word("t1", &live["t1"]);
+        assert!(q.labels_to_clear(&live, 0).is_empty());
+        // The agent worked: X's removal is sent.
+        live.insert("t1".to_owned(), with_turn("done", 5, Some("run X")));
+        q.word("t1", &live["t1"]);
+        assert_eq!(addrs(q.labels_to_clear(&live, 1_000)), vec!["t1".to_owned()]);
+        // X goes and Y is set before the next tick: Y is a new ask on a resting agent.
+        live.insert("t1".to_owned(), with_turn("done", 5, Some("run Y")));
+        q.word("t1", &live["t1"]);
+        assert!(q.labels_to_clear(&live, 2_000).is_empty(), "Y inherited X's work marks");
+        // The agent works for Y: Y goes too, not stuck behind X's pending removal.
+        live.insert("t1".to_owned(), with_turn("done", 6, Some("run Y")));
+        q.word("t1", &live["t1"]);
+        assert_eq!(addrs(q.labels_to_clear(&live, 3_000)), vec!["t1".to_owned()]);
+    }
+
+    #[test]
+    fn a_late_failure_for_a_replaced_label_leaves_the_new_one_alone() {
+        let with_turn = |status: &str, turn: u64, label: Option<&str>| {
+            let mut r = rec(status, None, label);
+            r["turn"] = json!(turn);
+            r
+        };
+        let mut q = Queue::default();
+        let mut live = HashMap::new();
+        live.insert("t1".to_owned(), with_turn("done", 4, Some("run X")));
+        assert!(q.labels_to_clear(&live, 0).is_empty());
+        // The agent worked: X's removal is sent, with X's text.
+        live.insert("t1".to_owned(), with_turn("done", 5, Some("run X")));
+        assert_eq!(q.labels_to_clear(&live, 1_000), vec![("t1".to_owned(), "run X".to_owned())]);
+        // Y replaces X, and the agent works for Y: Y's removal is sent.
+        live.insert("t1".to_owned(), with_turn("done", 5, Some("run Y")));
+        assert!(q.labels_to_clear(&live, 2_000).is_empty());
+        live.insert("t1".to_owned(), with_turn("done", 6, Some("run Y")));
+        assert_eq!(q.labels_to_clear(&live, 2_500), vec![("t1".to_owned(), "run Y".to_owned())]);
+        // X's removal fails late. It must not end Y's removal on its way: had
+        // it, Y's removal would be sent again once X's wait was over.
+        q.cleared_failed("t1", "run X", 2_600);
+        assert!(q.labels_to_clear(&live, 7_600).is_empty(), "Y's removal sent twice");
+        // Y's own failure still waits and retries.
+        q.cleared_failed("t1", "run Y", 8_000);
+        assert!(q.labels_to_clear(&live, 9_000).is_empty());
+        assert_eq!(addrs(q.labels_to_clear(&live, 13_000)), vec!["t1".to_owned()]);
+    }
+
+    // Limit: `terminal.label` has no compare-and-clear, so X's removal, still
+    // in flight when Y is set, takes off whatever label the core holds when
+    // it lands, Y included. The queue cannot see which write won; Y's going
+    // then reads like any other removal (here, one the person dealt with).
+    #[test]
+    fn a_replaced_label_the_person_clears_is_dealt_with() {
+        let with_turn = |status: &str, turn: u64, label: Option<&str>| {
+            let mut r = rec(status, None, label);
+            r["turn"] = json!(turn);
+            r
+        };
+        let mut q = Queue::default();
+        let mut live = HashMap::new();
+        live.insert("t1".to_owned(), with_turn("done", 4, Some("run X")));
+        q.word("t1", &live["t1"]);
+        q.labels_to_clear(&live, 0);
+        live.insert("t1".to_owned(), with_turn("done", 5, Some("run X")));
+        q.word("t1", &live["t1"]);
+        assert_eq!(addrs(q.labels_to_clear(&live, 1_000)), vec!["t1".to_owned()]);
+        // Y replaces X between ticks; the person clears Y while the agent rests.
+        q.word("t1", &with_turn("done", 5, Some("run Y")));
+        q.word("t1", &with_turn("done", 5, None));
+        assert!(q.handled("t1"), "Y's going was dealt with, not X's work");
     }
 
     #[test]
@@ -519,7 +638,7 @@ mod tests {
         // The turn moved on: the label goes because the agent worked.
         live.insert("t1".to_owned(), with_turn("done", 5, Some("run X")));
         q.word("t1", &live["t1"]);
-        assert_eq!(q.labels_to_clear(&live, 1_000), vec!["t1".to_owned()]);
+        assert_eq!(addrs(q.labels_to_clear(&live, 1_000)), vec!["t1".to_owned()]);
         // The agent works and rests again while the label is still there.
         q.word("t1", &with_turn("working", 5, Some("run X")));
         q.word("t1", &with_turn("done", 5, Some("run X")));

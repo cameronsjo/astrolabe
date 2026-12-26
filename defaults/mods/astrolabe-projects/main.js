@@ -11,12 +11,15 @@
 //   astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>] and
 //   astrolabe-projects.capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model> (the Capture box), the only paths
 //   that start anything, and astrolabe-projects.open:<name> (the sidebar's row for a project
-//   with no space: opens a space in its folder, a shell only);
+//   with no space: opens a space in its folder, a shell only) and
+//   astrolabe-projects.remove:<name> (that row's right-click menu: drops it from the file);
 // - the layout block (`first-open` in the `work-main` stack) draws one pane per
 //   project and "Other…" while no space has a tab. It reads no commands;
 // - the hand-off dialog (`part: "handoff"`, opened by the palette, Linear CAM-2384)
 //   shows which projects cover an agent's folder and the exact first message, then
-//   sends handoff:. It reads no commands either.
+//   sends handoff:. It reads no commands either;
+// - the project menu (`part: "project-menu"`, the sidebar row's right-click) sends
+//   open: or remove:. It reads no commands either.
 // Everything visible acts only on a layout with the `work-main` stack and the
 // astrolabe terminal menu.
 
@@ -24,10 +27,13 @@ import { Background, PathBuilder, View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, focused, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf, skySteps } from "./firstopen.js";
-import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, clipCheck, clipCommand, clipMessage, clipPath, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
+import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, clipCheck, clipCommand, clipMessage, clipPath, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, remove, restore, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
 import { TEXT, RADIUS, fade, riseSoon, lift, brighten, sink, dimMore, dim } from "./tokens.js";
 import { LEDGER_KEY, pace, sessionToday, spentToday } from "./cost.js";
-import { cards, needsWords, stats } from "./home.js";
+import { cards, needsWords, span, stats } from "./home.js";
+import { look } from "./parts.js"; // FORK(astrolabe-home)
+import { DAY_KEY, nextDay, runsOf } from "./dial.js"; // FORK(astrolabe-home)
+import { homeLook } from "./homelook.js"; // FORK(astrolabe-home)
 
 const KEY = "astrolabe.projects";
 // A thought the Capture box hands to a new agent ({terminal, thought, at}), used once within CAPTURED_MS.
@@ -56,6 +62,8 @@ const REREAD_MS = 300;
 // How often the background copy looks at the tabs, and at the space order.
 const STACK_TICK_MS = 500;
 const ORDER_TICK_MS = 1000;
+// FORK(astrolabe-home): the dial's record is shared at most this often.
+const DAY_SHARE_MS = 15000;
 // A file problem shows on the first-open view at once, and as a toast only once
 // it has lasted this long (an autosaving editor passes through broken states).
 const TOAST_AFTER_MS = 2000;
@@ -87,7 +95,7 @@ function astrolabeStack(lay) {
 
 // Which copy this is: the background one (fork_mods.rs passes background: true), the
 // hand-off dialog, else a block.
-const roleOf = (p) => (p?.background === true ? "background" : p?.part === "handoff" ? "handoff" : "block");
+const roleOf = (p) => (p?.background === true ? "background" : p?.part === "handoff" ? "handoff" : p?.part === "project-menu" ? "project-menu" : "block");
 
 // What a command asks: {action: "start", name, grant}, {action: "handoff", ...handoffCommand},
 // {action: "capture", terminal, grant, check, name}, {action: "clip", name, grant, shown, check}, or null.
@@ -106,6 +114,16 @@ function commandOf(text) {
     const name = s.slice("open:".length);
     return /^[A-Za-z0-9._ -]{1,64}$/.test(name) ? { action: "open", name } : null;
   }
+  // Sidebar menu "Remove from list" (herdr-app#235): remove the named entry from projects.json.
+  if (s.startsWith("remove:")) {
+    const name = s.slice("remove:".length);
+    return /^[A-Za-z0-9._ -]{1,64}$/.test(name) ? { action: "remove", name } : null;
+  }
+  // Undo on that remove's toast.
+  if (s.startsWith("restore:")) {
+    const name = s.slice("restore:".length);
+    return /^[A-Za-z0-9._ -]{1,64}$/.test(name) ? { action: "restore", name } : null;
+  }
   if (s.startsWith("handoff:")) {
     const h = handoffCommand(s.slice("handoff:".length));
     return h && { action: "handoff", ...h };
@@ -117,6 +135,10 @@ function commandOf(text) {
   const c = startCommand(s.slice("start:".length));
   return c && { action: "start", ...c };
 }
+
+// How long Undo stays on a toast (docs/fork/interactions.md), and a failure that waits to be dismissed.
+const UNDO_MS = 8000;
+const STAYS_MS = 86_400_000;
 
 // The stack child the tabs call for: `first-open` (the home view) while it is held, `main`
 // once any space has a tab, `first-open` after `noTabTicks` looks in a row with none, else
@@ -211,6 +233,8 @@ export default class Projects extends View {
     this.parsed = null;
     this.problem = null; // {text, since, toasted}
     this.sent = null;
+    this.removed = new Map(); // name -> the entry a remove took out, for Undo
+    this.order = []; // the names as they stood, removed ones included
     this.started = Date.now();
     this.noTabTicks = 0;
     this.held = undefined; // the focus the home view was held at (undefined: not looked yet; null: let go)
@@ -347,6 +371,20 @@ export default class Projects extends View {
     setShared(LAST, this.last);
   }
 
+  // FORK(astrolabe-home): today's runs for the home view's dial, kept only while a theme draws one.
+  dayTick() {
+    if (!look(theme())) return;
+    const now = Date.now();
+    this.day ??= shared(DAY_KEY);
+    const next = nextDay(this.day, (agents() ?? []).filter((a) => typeof a?.address === "string"), now);
+    if (next) { this.day = next; this.dayDirty = true; }
+    // An agent that flips every few seconds redraws the view a few times a minute, not each time.
+    if (!this.dayDirty || now - (this.dayShared ?? 0) < DAY_SHARE_MS) return;
+    this.dayDirty = false;
+    this.dayShared = now;
+    setShared(DAY_KEY, this.day);
+  }
+
   // One look at this computer's agents: an agent that left, or one done or idle, may be a newer
   // finished session. Only a newer one is written (compare-and-swap, once more after losing to
   // another window's write) and published.
@@ -355,6 +393,7 @@ export default class Projects extends View {
     // While this computer's layout loads, agents are missing, not gone.
     const local = (machines() ?? []).find((m) => m.name == null);
     if (local && local.layout !== "ready") return;
+    this.dayTick(); // FORK(astrolabe-home)
     const ps = panes() ?? [];
     const now = (agents() ?? [])
       .filter((a) => typeof a?.address === "string" && !a.address.includes("/"))
@@ -458,7 +497,7 @@ export default class Projects extends View {
     for (const m of orderMoves(order, wanted)) run("space.move", m);
   }
 
-  // astrolabe-projects.<command>: home, main, open:<name>, start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
+  // astrolabe-projects.<command>: home, main, open:<name>, remove:<name>, restore:<name>, start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
   // capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model> and clip:<name>:<grant>:<shown>:<check>.
   async command(text) {
     const c = commandOf(text);
@@ -467,6 +506,8 @@ export default class Projects extends View {
     else if (c?.action === "capture") await this.capture(c);
     else if (c?.action === "clip") await this.clip(c);
     else if (c?.action === "open") { this.held = null; this.openNamed(c.name); }
+    else if (c?.action === "remove") await this.removeNamed(c.name);
+    else if (c?.action === "restore") await this.restoreNamed(c.name);
     else if (c?.action === "home") { this.held = HOLD_NEXT; this.asked = null; }
     else if (c?.action === "main") { this.held = null; this.asked = null; }
     else if (String(text ?? "").startsWith("clip:")) {
@@ -771,15 +812,117 @@ export default class Projects extends View {
     this.open({ openable: true, machine: null, folder: last.folder, name: last.name });
   }
 
+  // Removes at once: Undo, on the toast for 8 s, puts the entry back where it was. The entry is
+  // kept here, not in shared state, so what goes back is what was taken out.
+  async removeNamed(name) {
+    const res = await this.rewrite((text) => remove(text, name, this.order));
+    if (res.error) return this.unsaved(`${name} wasn't removed`, res, `remove:${name}`);
+    this.removed.set(name, res);
+    this.order = res.order;
+    notify({ title: `Removed ${name}`, body: "Click to put it back in the list.", level: "success", timeout: UNDO_MS, verb: "Undo", action: { name: `astrolabe-projects.restore:${name}` } });
+  }
+
+  async restoreNamed(name) {
+    const was = this.removed.get(name);
+    if (!was) return;
+    const res = await this.rewrite((text) => restore(text, was));
+    if (res.error) return this.unsaved(`${name} wasn't put back`, res, `restore:${name}`);
+    this.removed.delete(name);
+  }
+
+  // Writes what `change(text)` makes of projects.json. writeTextFile replaces an existing file only
+  // when given the text it read (compare-and-swap); one retry when the file changed in between.
+  // The folder watcher reloads the list. → what `change` gave, or {error}; `again`: a retry can work.
+  async rewrite(change) {
+    for (let attempt = 0; ; attempt++) {
+      let text;
+      try { text = await readTextFile(this.path); } catch (e) { return { error: `Can't read projects.json: ${clip(String(e?.message ?? e), 160)}.`, again: true }; }
+      const res = change(text);
+      if (res.error) return res;
+      try {
+        await writeTextFile(this.path, res.text, text);
+        return res;
+      } catch (e) {
+        const changed = /changed/i.test(String(e?.message ?? e));
+        if (attempt === 0 && changed) continue;
+        return { error: changed ? "projects.json keeps changing." : `Can't write projects.json: ${clip(String(e?.message ?? e), 160)}.`, again: true };
+      }
+    }
+  }
+
+  // `again`: false when the same try would fail the same way. A failure stays until it is dismissed or tried again.
+  unsaved(title, { error, again }, command) {
+    notify({ title, body: again ? `${error} Click to try again.` : error, level: "error", ...(again ? { timeout: STAYS_MS, verb: "Try again", action: { name: `astrolabe-projects.${command}` } } : {}) });
+  }
+
   render(_props, cx) {
     const t = theme();
     if (this.role === "background") return div();
     // The hand-off dialog fills its overlay, so rising would bare a strip: it only fades in.
     if (this.role === "handoff") return fade(this.renderHandoff(t), this.risen);
+    if (this.role === "project-menu") return this.renderProjectMenu(t);
     return this.renderHome(t);
   }
 
+  renderProjectMenu(t) {
+    const name = String(props()?.name ?? "");
+    const row = (id, label, danger, action) => div()
+      .id(id)
+      .w_full()
+      .px(10)
+      .py(6)
+      .rounded(RADIUS.control)
+      .cursor_pointer()
+      .text_size(TEXT.body)
+      .text_color(danger ? t.blocked : t.foreground)
+      .hover(lift(t)).active(sink)
+      .on_click(() => {
+        closeOverlay(props()?.overlay);
+        if (name) action();
+      })
+      .child(label);
+    return v_flex()
+      .size_full()
+      .p(6)
+      .gap(2)
+      .bg(t.surface)
+      .rounded(RADIUS.card)
+      .border_1()
+      .border_color(t.border)
+      .child(row("proj-menu-open", `Open ${name}`, false, () => run(`astrolabe-projects.open:${name}`, {})))
+      .child(row("proj-menu-remove", "Remove from list", true, () => run(`astrolabe-projects.remove:${name}`, {})));
+  }
+
   // ---- the home view (Linear CAM-2799): the day's top line, then one card per project ----
+
+  // FORK(astrolabe-home): homelook.js draws; here is what its clicks do, the same as the cards'.
+  renderLook(t, { list, now, ag, stats, pending, usage, last, message }) {
+    const view = globalThis.window.viewport_size?.() ?? { width: 1280, height: 820 };
+    const side = besideWidth(layout());
+    const cardsIn = list.map((c) => {
+      const p = c.project;
+      return { ...c, project: { ...p, shownName: clip(p.name, 40), reason: clip(p.reason, 160) }, where: p.machine ? clip(p.machine, 64) : clip(p.shownFolder ?? p.folder ?? "", 120), ago: c.last ? `last session ${finishedWords(c.last.at, now)}` : "" };
+    });
+    const since = new Map(ag.map((a) => [a.address, Number(a.since)]));
+    const go = (c) => { if (!c) return; run(c.command, c.args ?? {}); run("astrolabe-projects.main", {}); };
+    return homeLook(t, {
+      width: view.width - side, height: view.height - 46, list: cardsIn, now, stats, usage, message,
+      pending: Number.isFinite(pending) ? Math.floor(pending) : 0,
+      runs: runsOf(shared(DAY_KEY), now), steps: shared("astrolabe.steps"), colors: shared("space.colors"),
+      waits: (address) => (since.get(address) > 0 ? span(now - since.get(address)) : ""),
+      last: last?.name && last.folder && !list.some((c) => c.last) ? { name: clip(last.name, 40), program: clip(last.program, 40), ago: finishedWords(last.at, now), folder: clip(last.folder, 200) } : null,
+      hovered: this.hovered, onHover: (position, on, cx) => { if (on) this.hovered = position; else if (this.hovered === position) this.hovered = null; cx.notify(); },
+      act: {
+        // One project that can start an agent: start it there. More: the palette lists each one.
+        start: () => {
+          const fresh = list.flatMap((c) => c.actions.filter((a) => a.id === "new" && a.run));
+          if (fresh.length === 1) go(fresh[0].run); else run("app.palette");
+        },
+        go, needs: () => run("astrolabe-asks.show", {}), other: () => void this.other(), reopen: () => this.reopen(last), openProject: (name) => openFromFile(name),
+        action: (c, a) => { if (a.id === "resume") return this.reopen(c.last); if (a.run) return go(a.run); openFromFile(c.project.name); },
+      },
+    });
+  }
 
   renderHome(t) {
     const data = shared(KEY);
@@ -800,6 +943,8 @@ export default class Projects extends View {
       projects, spaces: spaces() ?? [], agents: ag, panes: panes() ?? [], chats: shared("astrolabe.sessions"), terminals: all,
       homeDir, now, spendOf: (address) => sessionToday(ledger, address, now), last,
     });
+    // FORK(astrolabe-home): a theme that names the look's colors gets the dial and the sky.
+    if (look(t)) return this.renderLook(t, { list, now, ag, stats: top, pending, usage: pace(all, now)?.pct ?? null, last, message: data?.message ? clip(data.message, 400) : "" });
     // Gold and filled when it is the row's one action (Review); else a plain text link.
     const button = (id, label, onClick, gold = false) =>
       div().id(id).flex_none().h(26).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta)
@@ -959,6 +1104,16 @@ export default class Projects extends View {
           .when(Boolean(lastRow), (el) => el.child(lastRow)),
       );
   }
+}
+
+// FORK(astrolabe-home): how much of the window's width the layout gives to what sits beside the
+// home view: the sidebar, the asks panel and the margins, each only while shown.
+function besideWidth(node) {
+  if (!node || typeof node !== "object" || node.hidden) return 0;
+  if (node.id === "sidebar") return Number(node.size?.px) || 268;
+  if (node.id === "asks-dock") return Number(node.size?.px) || 360;
+  if (node.id === "sheet-left-margin" || node.id === "sheet-right-margin") return Number(node.size?.px) || 0;
+  return (Array.isArray(node.children) ? node.children : []).reduce((sum, c) => sum + besideWidth(c), 0);
 }
 
 const RECT = () => PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();

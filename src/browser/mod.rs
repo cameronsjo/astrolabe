@@ -30,6 +30,8 @@ compile_error!("browser-pane (or dev-agent-access) needs an engine: add the `bro
 pub mod socket;
 /// Browser blocks: mod blocks the fork reads as browsers (every build).
 pub mod block;
+/// FORK(browser-tabs): the pages one browser block holds.
+pub mod pages;
 /// The page's whole address, painted by the window in its header (every build).
 pub mod address;
 /// `nativeView`: the mod element a browser block's page, and its header's
@@ -37,7 +39,11 @@ pub mod address;
 pub mod element;
 /// Fork browser preferences from `settings.json`'s `"browser"` section.
 pub mod prefs;
-#[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]
+/// FORK(browser-profiles): the person's named profiles.
+pub mod profiles;
+/// Links programs in a terminal open (`$BROWSER`).
+#[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
+pub mod open_url;
 pub mod privacy;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod agent;
@@ -48,6 +54,12 @@ pub mod keys;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod markdown;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
+pub mod pdf;
+#[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
+pub mod persist;
+#[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]
+pub mod session_cookies;
+#[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod registry;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]
 pub mod translate;
@@ -55,6 +67,10 @@ pub mod translate;
 pub mod webkit_helpers;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod webkit_ext_helpers;
+#[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]
+pub mod webkit_ext_compat;
+#[cfg(all(target_os = "macos", feature = "browser-webkit"))]
+mod webkit_ext_idle;
 
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
 mod confirm;
@@ -69,9 +85,17 @@ use runtime as engine;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
 mod webkit;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
+mod webkit_cookies;
+#[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
 mod webkit_extensions;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
+mod webkit_profiles; // FORK(browser-profiles)
+#[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
 use webkit as engine;
+#[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
+mod reply;
+#[cfg(all(target_os = "macos", feature = "browser-pane"))]
+mod offscreen;
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
 mod view;
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
@@ -112,6 +136,13 @@ pub struct Update {
     pub notice: Option<(String, String, bool)>,
     /// A WebExtension requested opening a new person-profile tab at this URL.
     pub open_tab: Option<String>,
+    /// FORK(browser-tabs): the person ⌘-clicked a link in this page, to this address.
+    pub open_behind: Option<String>,
+    /// FORK(browser-tabs): the page only started a download, which its opener (this id) has now.
+    pub downloaded_for: Option<String>,
+    /// FORK(browser-tabs): `browser` is a new page that a link in this one (its
+    /// opener, and the new page's url) opened.
+    pub child: Option<(String, String)>,
     /// Text for the clipboard: a page converted by `browser.markdown`.
     pub copy: Option<String>,
     /// A markdown file `browser.markdown` saved, to open in the Doc pane beside the page.
@@ -364,8 +395,9 @@ pub fn dev_switch() -> bool {
 /// query, fragment or userinfo: OAuth codes, magic links, signed download
 /// paths and passwords stay out of reach (CAM-2398). A url with no
 /// authority goes out as its scheme (`mailto:`, `data:`), `about:blank` as
-/// itself, and text with no valid scheme as nothing. The tab document keeps
-/// the whole url (restore needs it; CAM-2530 tracks that copy).
+/// itself, and text with no valid scheme as nothing. The live tab tree keeps
+/// the whole url; its copy mirrored to herdr-core keeps the path only
+/// (`mirror_url`).
 pub fn public_url(url: &str) -> String {
     if url == "about:blank" {
         return url.to_owned();
@@ -374,6 +406,21 @@ pub fn public_url(url: &str) -> String {
         (Some((scheme, host)), _) => format!("{scheme}://{host}"),
         (None, Some((scheme, _))) => format!("{scheme}:"),
         (None, None) => String::new(),
+    }
+}
+
+/// What the tab tree mirrored to herdr-core keeps of a browser block's url
+/// (Linear CAM-2530): scheme, host and path, as written, with no query,
+/// fragment or userinfo, so a restore reopens the page's path. A url with
+/// no authority keeps its scheme alone (`public_url`: a `data:` url's
+/// content is its secret), except an `about:` page, cut at `?` or `#`.
+/// Known residual: a token in the path itself (a magic link, a signed
+/// download) is kept, as the restore needs the path.
+pub fn mirror_url(url: &str) -> String {
+    match url_authority(url) {
+        Some((scheme, host)) => format!("{scheme}://{host}{}", url_path(url)),
+        None if url_scheme(url).is_some_and(|(s, _)| s.eq_ignore_ascii_case("about")) => url.split(['?', '#']).next().unwrap_or_default().to_owned(),
+        None => public_url(url),
     }
 }
 
@@ -829,6 +876,32 @@ pub fn notification_may_run(command: &str) -> bool {
     mod_may_run(&caller, command).is_ok()
 }
 
+/// A browser command's `quiet` (CAM-3202): true when the caller (an agent's
+/// batch run, say) asks that the action not announce itself with a success
+/// toast. Absent or null is false; anything but a boolean is refused.
+pub fn quiet_arg(command: &str, args: &serde_json::Value) -> Result<bool, String> {
+    match args.get("quiet") {
+        None | Some(serde_json::Value::Null) => Ok(false),
+        Some(serde_json::Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("{command}: quiet must be a boolean")),
+    }
+}
+
+/// Whether a caller's `quiet` holds on this page: a control-socket caller
+/// can't silence a signed-in (person-profile) page's toasts, because the
+/// Web Inspector note is the person's only sign the page is inspectable.
+pub fn quiet_for(quiet: bool, person: bool, agent_profile: bool) -> bool {
+    quiet && (person || agent_profile)
+}
+
+/// The toast an action shows, `(title, body, is_error)`, after a caller's
+/// `quiet`: it drops only success and info notes. An error always shows, so
+/// a quiet batch run still hears what went wrong.
+#[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
+pub fn announced(quiet: bool, notice: Option<(String, String, bool)>) -> Option<(String, String, bool)> {
+    notice.filter(|(_, _, error)| *error || !quiet)
+}
+
 #[cfg(test)]
 mod notification_gate_tests {
     #[test]
@@ -913,10 +986,18 @@ pub fn log_escaped(text: &str) -> String {
     out
 }
 
+/// FORK(browser-tabs): a page's title where it is a name in the app's own words (a
+/// tab, a toast): 200 characters at most, with nothing that hides or reorders text.
+/// The joiner inside an emoji stays.
+pub fn title_name(title: &str) -> String {
+    title.chars().filter(|&c| c == '\u{200d}' || !(c.is_control() || hidden(c))).take(200).collect()
+}
+
 /// Line and paragraph separators, bidi controls, and format characters
 /// that draw nothing (soft hyphen, zero-width spaces and joiners, word
 /// joiner and invisible operators, the byte order mark, the tag block).
-fn hidden(ch: char) -> bool {
+/// The crash log (`fork::crash`) escapes the same set.
+pub(crate) fn hidden(ch: char) -> bool {
     matches!(ch,
         '\u{00ad}' | '\u{061c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
         | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e007f}')
@@ -999,7 +1080,47 @@ pub const AVAILABLE: bool = cfg!(all(target_os = "macos", feature = "browser-pan
 
 #[cfg(test)]
 mod tests {
-    use super::{Hand, Responder, Source, access_line, copy_url, hand, keyboard_page, mod_may_run, log_escaped, log_safe, may_focus, public_title, public_title_after, public_url, url_title_cut};
+    use super::{Hand, Responder, Source, access_line, announced, quiet_arg, quiet_for, copy_url, hand, keyboard_page, mod_may_run, log_escaped, log_safe, may_focus, mirror_url, public_title, public_title_after, public_url, url_title_cut};
+
+    #[test]
+    fn a_title_used_as_a_name_is_short_and_plain() {
+        assert_eq!(super::title_name("a\u{202e}b\nc\u{200b}d"), "abcd");
+        assert_eq!(super::title_name("👩\u{200d}💻"), "👩\u{200d}💻");
+        assert_eq!(super::title_name(&"é".repeat(5000)).chars().count(), 200);
+    }
+
+    #[test]
+    fn quiet_is_a_boolean_and_off_by_default() {
+        use serde_json::json;
+        assert_eq!(quiet_arg("browser.markdown", &serde_json::Value::Null), Ok(false));
+        assert_eq!(quiet_arg("browser.markdown", &json!({ "to": "file" })), Ok(false));
+        assert_eq!(quiet_arg("browser.markdown", &json!({ "quiet": null })), Ok(false));
+        assert_eq!(quiet_arg("browser.markdown", &json!({ "quiet": true })), Ok(true));
+        assert_eq!(quiet_arg("browser.markdown", &json!({ "quiet": false })), Ok(false));
+        // `--quiet yes` reaches the command as a string: refused, not read as false.
+        assert_eq!(quiet_arg("browser.navigate", &json!({ "quiet": "yes" })), Err("browser.navigate: quiet must be a boolean".to_owned()));
+        assert!(quiet_arg("browser.devtools", &json!({ "quiet": 1 })).is_err());
+    }
+
+    #[test]
+    fn socket_quiet_holds_only_on_agent_profile_pages() {
+        assert!(quiet_for(true, true, false), "the person can quiet any page");
+        assert!(quiet_for(true, true, true));
+        assert!(quiet_for(true, false, true), "the socket can quiet a test-profile page");
+        assert!(!quiet_for(true, false, false), "the socket can't quiet a signed-in page");
+        assert!(!quiet_for(false, true, true), "no quiet asked, none given");
+    }
+
+    #[test]
+    fn quiet_drops_only_success_toasts() {
+        let note = || Some(("Saved to clips".to_owned(), "page.md · 1240 words".to_owned(), false));
+        let error = || Some(("Couldn't save as markdown".to_owned(), "the page has no text to convert".to_owned(), true));
+        assert_eq!(announced(false, note()), note(), "without quiet the note shows");
+        assert_eq!(announced(true, note()), None, "quiet drops the success note");
+        assert_eq!(announced(true, error()), error(), "an error shows even when quiet");
+        assert_eq!(announced(false, error()), error());
+        assert_eq!(announced(true, None), None);
+    }
 
     #[test]
     fn public_urls_go_out_as_scheme_and_host() {
@@ -1025,6 +1146,28 @@ mod tests {
         assert_eq!(public_url("1nvalid://a.test/MADEUPPATHTOKEN0001"), "");
         assert_eq!(public_url("a.test/MADEUPPATHTOKEN0001"), "");
         assert_eq!(public_url(""), "");
+    }
+
+    #[test]
+    fn mirrored_urls_keep_scheme_host_and_path_only() {
+        assert_eq!(mirror_url("https://a.test/cb?code=MADEUPSECRET#access_token=MADEUPTOKEN"), "https://a.test/cb");
+        assert_eq!(mirror_url("https://user:pw@a.test/x/y?q=1"), "https://a.test/x/y");
+        assert_eq!(mirror_url("https://a.test#/reset/MADEUPTOKEN"), "https://a.test");
+        assert_eq!(mirror_url("https://a.test/?x=1"), "https://a.test/");
+        assert_eq!(mirror_url("http://127.0.0.1:8765/session/s1?k=v#top"), "http://127.0.0.1:8765/session/s1");
+        assert_eq!(mirror_url("http://[::1]:8080/p?t=MADEUP"), "http://[::1]:8080/p");
+        // Unchanged where there is nothing to cut, case as written.
+        assert_eq!(mirror_url("HTTPS://A.Test/Docs/Page"), "HTTPS://A.Test/Docs/Page");
+        // A path token is the known residual: it stays.
+        assert_eq!(mirror_url("https://a.test/login/MADEUPPATHTOKEN0001?x=1"), "https://a.test/login/MADEUPPATHTOKEN0001");
+        // No authority: the scheme alone; `about:` pages keep their name.
+        assert_eq!(mirror_url("about:blank"), "about:blank");
+        assert_eq!(mirror_url("about:blank#MADEUP"), "about:blank");
+        assert_eq!(mirror_url("data:text/plain,MADEUPSECRET"), "data:");
+        assert_eq!(mirror_url("mailto:x@a.test?subject=MADEUP"), "mailto:");
+        // No valid scheme, or nothing: empty (a restore opens about:blank).
+        assert_eq!(mirror_url("a.test/x?code=MADEUP"), "");
+        assert_eq!(mirror_url(""), "");
     }
 
     #[test]
@@ -1377,8 +1520,8 @@ mod tests {
     /// gets the grant: every start rewrites the frame dir from the binary, the
     /// frame mod wins the name in `scan`, and the grant asks for the frame
     /// folder's shipped bytes at each load, so a copy loaded from the user's
-    /// folder, or from an edited frame folder, is refused. Another `frame-`
-    /// name stays a user mod's, which `mod_may_run` refuses.
+    /// folder, or from an edited frame folder, is refused. A user folder with
+    /// another `frame-` name is not loaded (`fork::frame_names`).
     #[test]
     fn a_user_mod_named_frame_palette_loses_to_the_shipped_one() {
         const CHILD: &str = "HERDR_TEST_FRAME_PALETTE_NAME";
@@ -1410,11 +1553,12 @@ mod tests {
         let shipped = std::fs::read_to_string(crate::mods::frame_dir().join("palette/main.js")).unwrap();
         assert!(!shipped.contains("MADEUP-PLANTED"), "a planted frame/palette survived a start");
         assert_eq!(shipped, include_str!("../../defaults/frame/palette/main.js"));
-        // A user mod can take another `frame-` name; the gate refuses it.
-        assert_eq!(found["frame-x"].dir, crate::mods::mods_dir().join("frame-x"));
+        // A user `frame-` folder is not loaded at all (CAM-2572); were it
+        // loaded under its name, the gate would still refuse it.
+        assert!(!found.contains_key("frame-x"));
         let palette = crate::mods::frame_dir().join("palette");
         {
-            let _load = super::loading_from("frame-x", &found["frame-x"].dir);
+            let _load = super::loading_from("frame-x", &crate::mods::mods_dir().join("frame-x"));
             assert!(mod_may_run(&super::RunCaller::of("frame-x"), "browser.copy_url").is_err());
         }
         // The shipped palette, loaded from the frame folder, is granted, and both

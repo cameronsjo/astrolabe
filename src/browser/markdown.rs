@@ -11,6 +11,15 @@ use serde_json::Value;
 /// The converter, an arrow function taking the scope.
 const CONVERTER: &str = include_str!("markdown.js");
 
+/// The main scope's script: Defuddle on an inert copy of the page, our pass
+/// and final check, and `CONVERTER` as the fallback. `markdown-script.js` has
+/// three placeholders; `main_script` fills them, and the bun test
+/// (`scripts/fork/browser-markdown.test.ts`) fills them the same way.
+const MAIN_SCRIPT: &str = include_str!("markdown-script.js");
+const MAIN: &str = include_str!("markdown-main.js");
+/// Vendored by `scripts/fork/vendor-defuddle`; `defuddle/SOURCE.md` pins it.
+const DEFUDDLE: &str = include_str!("defuddle/index.full.js");
+
 /// What part of the page becomes markdown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
@@ -153,6 +162,86 @@ pub fn file_stem(title: &str) -> String {
     if out.is_empty() { "page".to_owned() } else { out.to_owned() }
 }
 
+/// Validates an optional explicit output path for `browser.markdown` (`to: "file"` or `"doc"`).
+/// Expands `~/` against `home`, rejects bare `~`, relative paths, `..`, control chars,
+/// and any extension other than `.md` or `.markdown` (case-insensitive).
+pub fn resolve_output_path(raw: Option<&str>, to: Target, home: &Path) -> Result<Option<PathBuf>, String> {
+    let Some(raw) = raw else { return Ok(None) };
+    if !matches!(to, Target::File | Target::Doc) {
+        return Err(format!("browser.markdown: path is only allowed with to \"file\" or \"doc\", not \"{}\"", to.name()));
+    }
+    if raw.is_empty() || raw.chars().any(char::is_control) {
+        return Err("browser.markdown: path must be a non-empty path without control characters".to_owned());
+    }
+    if raw == "~" {
+        return Err("browser.markdown: path must be a .md or .markdown file, not bare \"~\"".to_owned());
+    }
+    let (expanded, rel_check) = match raw.strip_prefix("~/") {
+        Some(rest) if !rest.is_empty() => {
+            if rest.starts_with('/') || rest.starts_with('\\') || Path::new(rest).is_absolute() {
+                return Err(format!("browser.markdown: path {raw:?} must not start with an absolute path after ~/"));
+            }
+            (home.join(rest), Path::new(rest))
+        }
+        Some(_) => return Err("browser.markdown: path after ~/ must not be empty".to_owned()),
+        None => (PathBuf::from(raw), Path::new(raw)),
+    };
+    if !expanded.is_absolute() {
+        return Err(format!("browser.markdown: path {raw:?} must be absolute or start with ~/"));
+    }
+    if rel_check.components().any(|c| matches!(c, std::path::Component::ParentDir))
+        || expanded.components().any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("browser.markdown: path {raw:?} must not contain '..'"));
+    }
+    if raw.ends_with('/') || raw.ends_with('\\') {
+        return Err(format!("browser.markdown: path {raw:?} must name a .md or .markdown file"));
+    }
+    let ext_ok = expanded
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
+    if !ext_ok || expanded.file_stem().is_none_or(|s| s.is_empty()) {
+        return Err(format!("browser.markdown: path {raw:?} must end in .md or .markdown"));
+    }
+    Ok(Some(expanded))
+}
+
+/// Writes `text` to the explicit file `path`, creating parent directories (`0o700` on unix),
+/// refusing final-component symlinks (`symlink_metadata` + `O_NOFOLLOW` on unix) and existing files
+/// (`create_new(true)`, `0o600` on unix). System-prefix symlinked ancestors such as macOS
+/// `/tmp` -> `/private/tmp` are intentionally allowed.
+pub fn save_at(path: &Path, text: &str) -> Result<PathBuf, String> {
+    use std::io::Write as _;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| format!("browser.markdown: path {} has no parent directory", path.display()))?;
+    let mut folder = std::fs::DirBuilder::new();
+    folder.recursive(true);
+    let mut file = std::fs::OpenOptions::new();
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+        folder.mode(0o700);
+        file.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    folder.create(parent).map_err(|e| format!("couldn't make folder {}: {e}", parent.display()))?;
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => return Err(format!("couldn't write {}: file already exists", path.display())),
+        Err(e) => return Err(format!("couldn't check {}: {e}", path.display())),
+    }
+    let mut f = file.open(path).map_err(|e| format!("couldn't write {}: {e}", path.display()))?;
+    if let Err(e) = f.write_all(text.as_bytes()) {
+        drop(f);
+        let _ = std::fs::remove_file(path);
+        return Err(format!("couldn't write {}: {e}", path.display()));
+    }
+    Ok(path.to_path_buf())
+}
+
 /// Writes `text` to a new file in `dir` named after `title`, never over
 /// another file: `name.md`, `name-2.md`, … Makes `dir` first.
 pub fn save(dir: &Path, title: &str, text: &str) -> Result<PathBuf, String> {
@@ -187,10 +276,19 @@ pub fn save(dir: &Path, title: &str, text: &str) -> Result<PathBuf, String> {
 /// The script body the engine runs (WebKit's `callAsyncJavaScript`): it
 /// answers a JSON string, as the engine's other isolated-world calls do.
 pub fn script(scope: Scope) -> String {
+    if scope == Scope::Main {
+        return main_script();
+    }
     format!(
         "try {{ const r = ({CONVERTER})({scope:?}); const d = new Date(); r.clipped = `${{d.getFullYear()}}-${{String(d.getMonth() + 1).padStart(2, \"0\")}}-${{String(d.getDate()).padStart(2, \"0\")}}`; return JSON.stringify(r); }} catch (e) {{ return JSON.stringify({{ error: String(e && e.message || e) }}); }}",
         scope = scope.name()
     )
+}
+
+/// The main scope's script. The bundle goes in last, so no placeholder is
+/// ever looked for inside it.
+fn main_script() -> String {
+    MAIN_SCRIPT.replacen("/*@MAIN@*/", MAIN, 1).replacen("/*@BUILTIN@*/", CONVERTER, 1).replacen("/*@DEFUDDLE@*/", DEFUDDLE, 1)
 }
 
 /// A converted page, ready for the clipboard or a file.
@@ -210,6 +308,10 @@ pub fn document(answer: Result<Value, String>, url: &str) -> Result<Converted, S
     let v = answer?;
     if let Some(e) = v.get("error").and_then(Value::as_str) {
         return Err(e.to_owned());
+    }
+    if let Some(via) = v.get("via").and_then(Value::as_str) {
+        let why = v.get("why").and_then(Value::as_str).unwrap_or("");
+        tracing::debug!("browser.markdown: converted via {} {}", super::log_safe(via), super::log_safe(why));
     }
     let body = v.get("markdown").and_then(Value::as_str).filter(|m| !m.trim().is_empty()).ok_or("the page has no text to convert")?;
     let title = v.get("title").and_then(Value::as_str).map(scalar).unwrap_or_default();
@@ -267,6 +369,38 @@ pub fn copied_note(c: &Converted) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn the_main_script_is_markdown_script_filled_with_the_three_files() {
+        let s = script(Scope::Main);
+        assert!(!s.contains("/*@MAIN@*/") && !s.contains("/*@BUILTIN@*/") && !s.contains("/*@DEFUDDLE@*/"));
+        assert!(s.contains(DEFUDDLE) && s.contains(MAIN) && s.contains(CONVERTER));
+        assert!(s.starts_with(&MAIN_SCRIPT[..MAIN_SCRIPT.find("/*@DEFUDDLE@*/").unwrap()]));
+        assert!(s.contains("return JSON.stringify(r);"));
+    }
+
+    #[test]
+    fn page_and_selection_scripts_carry_no_bundle() {
+        for scope in [Scope::Page, Scope::Selection] {
+            let s = script(scope);
+            assert!(!s.contains(MAIN) && s.len() < DEFUDDLE.len() / 10, "{scope:?}");
+        }
+    }
+
+    #[test]
+    fn the_vendored_bundle_hashes_to_source_md() {
+        let digest = Sha256::digest(DEFUDDLE.as_bytes());
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let source = include_str!("defuddle/SOURCE.md");
+        assert!(source.contains(&format!("| sha256 | `{hex}` |")), "index.full.js is {hex}; SOURCE.md pins another hash");
+    }
+
+    #[test]
+    fn a_debug_line_never_needs_the_via_fields() {
+        let answer = json!({ "title": "T", "markdown": "x", "via": "builtin", "why": "no article" });
+        assert_eq!(document(Ok(answer), "").unwrap().text, "---\ntitle: \"T\"\n---\n\nx\n");
+    }
 
     #[test]
     fn scope_defaults_to_main_and_refuses_others() {
@@ -402,5 +536,56 @@ mod tests {
         let c = Converted { text: String::new(), title: String::new(), words: 1240, truncated: false };
         assert_eq!(copied_note(&c), "1240 words");
         assert_eq!(copied_note(&Converted { words: 1, ..c }), "1 word");
+    }
+
+    #[test]
+    fn resolve_output_path_validates_target_and_shape() {
+        let home = Path::new("/Users/me");
+        if cfg!(windows) {
+            return;
+        }
+        assert_eq!(resolve_output_path(None, Target::Copy, home), Ok(None));
+        assert_eq!(resolve_output_path(Some("/tmp/out.md"), Target::File, home), Ok(Some(PathBuf::from("/tmp/out.md"))));
+        assert_eq!(resolve_output_path(Some("~/notes/out.MARKDOWN"), Target::Doc, home), Ok(Some(PathBuf::from("/Users/me/notes/out.MARKDOWN"))));
+        assert!(resolve_output_path(Some("/tmp/out.md"), Target::Copy, home).is_err());
+        assert!(resolve_output_path(Some("/tmp/out.md"), Target::Agent, home).is_err());
+        assert!(resolve_output_path(Some("relative.md"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("~"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("~/"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("~//tmp/out.md"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("/tmp/../out.md"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("~/../out.md"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("/tmp/out.txt"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("/tmp/.md"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("/tmp/out\n.md"), Target::File, home).is_err());
+        assert!(resolve_output_path(Some("/tmp/dir/"), Target::File, home).is_err());
+    }
+
+    #[test]
+    fn save_at_creates_private_new_file_and_refuses_existing_or_symlink() {
+        let dir = std::env::temp_dir().join(format!("herdr-save-at-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let nested = dir.join("sub").join("clip.md");
+        let saved = save_at(&nested, "hello").unwrap();
+        assert_eq!(saved, nested);
+        assert_eq!(std::fs::read_to_string(&nested).unwrap(), "hello");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&nested).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        // Existing file refused.
+        assert!(save_at(&nested, "overwrite").is_err());
+        assert_eq!(std::fs::read_to_string(&nested).unwrap(), "hello");
+        // Symlink refused (including dangling symlink).
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.md");
+            std::os::unix::fs::symlink(dir.join("target.md"), &link).unwrap();
+            assert!(save_at(&link, "via link").is_err());
+            assert!(!dir.join("target.md").exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

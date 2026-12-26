@@ -55,6 +55,7 @@ impl AppWindow {
         let pane = pane.to_owned();
         Some(div().id(SharedString::from(format!("grip-{pane}")))
             .absolute().top(settings::z((row - 18.) / 2.)).left(relative(0.5)).ml(-settings::z(14.))
+            .when(self.fork_grip_at_end(&pane), |el| el.left(relative(1.)).ml(-settings::z(38.))) // FORK(browser-tabs): off the page tabs
             .w(settings::z(28.)).h(settings::z(18.)).rounded(settings::z(4.))
             .bg(c("background").opacity(0.85))
             .hover(|s| s.bg(c("hover")))

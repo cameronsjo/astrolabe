@@ -11,7 +11,7 @@ use crate::auth::{PaneAuthStore, PaneScope};
 use crate::backfill;
 use crate::egress::{deny_response, egress_operator_response, egress_request_to_needs_you};
 use crate::event_log::{EventBus, EventLog, LoggedEvent, ReplayWindow, emit_event as log_and_broadcast};
-use crate::network::{ChildKey, NetworkLedger, attribute_peer, session_entries};
+use crate::network::{ChildKey, NetworkLedger, Revoked, attribute_peer, session_entries};
 use crate::peer_auth::{self, ApproverPolicy, PeerIdentity, decide_approver};
 use crate::phase::Observed;
 use crate::runtime::{
@@ -38,6 +38,12 @@ use tokio::task::{JoinHandle, JoinSet};
 
 /// How long an operator answer waits for the harness child to take its frame.
 pub const OPERATOR_WRITE_ACK_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long an answer whose frame the writer already took may wait for the write to finish.
+/// Past it the answer is recorded `delivery_unknown` instead of holding the operator
+/// connection open for as long as the child's stdin stays blocked. It is longer than the
+/// GUI's 2 s `IO_TIMEOUT`, so the app may stop waiting first; the event log still records
+/// the outcome.
+pub const OPERATOR_WRITE_CLAIMED_LIMIT: Duration = Duration::from_secs(30);
 /// How long a kill, stop, or handoff waits for best-effort deny frames before going ahead.
 pub const DRAIN_WRITE_BUDGET: Duration = Duration::from_millis(500);
 /// Approval sweep cadence while anything is pending, and while nothing is.
@@ -115,6 +121,9 @@ pub struct RelayState {
     /// How long `egress.sock` waits for a request line ([`EGRESS_REQUEST_DEADLINE`]; a test
     /// may shorten it).
     pub egress_request_deadline: Duration,
+    /// How long `operator.sock` waits for a request line ([`OPERATOR_REQUEST_DEADLINE`]; a
+    /// test may shorten it).
+    pub operator_request_deadline: Duration,
     /// Session grants the relay delivered, per child life. In memory only.
     pub network: NetworkLedger,
     /// The last snapshot handed to the `state.json` writer, countdowns zeroed. A write that
@@ -142,6 +151,12 @@ pub struct RelayState {
     /// Test seam: see [`PreSpawnBarrier`]. Absent from release builds.
     #[cfg(any(test, feature = "test-seams"))]
     pub pre_spawn_barrier: Option<PreSpawnBarrier>,
+    /// Test seam: stops `session_new` and the eager respawn of `handoff_to_ui` after the
+    /// child is spawned and before the session is marked spawned, so a test can land the
+    /// child's own report first. Same `reached` / `release` handshake as
+    /// [`PreSpawnBarrier`]. Absent from release builds.
+    #[cfg(any(test, feature = "test-seams"))]
+    pub post_spawn_barrier: Option<PreSpawnBarrier>,
 }
 
 /// Stops `handle_client_command` after it has planned a spawn and before it takes the locks
@@ -158,6 +173,16 @@ pub struct PreSpawnBarrier {
 }
 
 pub type SharedRelay = Arc<Mutex<RelayState>>;
+
+/// Waits at [`RelayState::post_spawn_barrier`], when a test set one.
+#[cfg(any(test, feature = "test-seams"))]
+async fn post_spawn_barrier(state: &SharedRelay) {
+    let barrier = lock(state).post_spawn_barrier.clone();
+    if let Some(b) = barrier {
+        b.reached.notify_one();
+        b.release.notified().await;
+    }
+}
 
 pub struct RelayHandles {
     pub state: SharedRelay,
@@ -245,7 +270,7 @@ impl RelayState {
                 self.state_writer.post(bytes);
                 self.last_state = Some(key);
             }
-            Err(e) => eprintln!(
+            Err(e) => crate::relay_log!(
                 "[astrolabe-relay] state.json not written: could not serialize it. Path: {}, Error: {e}",
                 self.state_writer.path().display()
             ),
@@ -306,21 +331,36 @@ pub fn binary_config(
     let (allowed_roots, roots_problem) =
         crate::start_policy::load_allowed_roots(&state_dir.join("allowed-roots.json"), euid);
     if let Some(problem) = roots_problem {
-        eprintln!(
+        crate::relay_log!(
             "[astrolabe-relay] allowed-roots refused; session_new accepts only the default folder. Reason: {problem}"
         );
     }
-    eprintln!("[astrolabe-relay] session_new allowed roots: {allowed_roots:?}");
+    crate::relay_log!("[astrolabe-relay] session_new allowed roots: {allowed_roots:?}");
     let (harness_bins, ccd_problem) = HarnessBins::from_state_dir(state_dir, euid);
     if let Some(problem) = ccd_problem {
-        eprintln!(
+        crate::relay_log!(
             "[astrolabe-relay] claude-config-dir refused; Claude children use the default config dir. Reason: {problem}"
         );
     }
-    eprintln!(
+    crate::relay_log!(
         "[astrolabe-relay] Claude children CLAUDE_CONFIG_DIR: {:?}",
         harness_bins.claude_config_dir
     );
+    let (study_policy, study_problem) = crate::study_acp::load_study_policy(
+        &state_dir.join(crate::study_acp::POLICY_FILE_NAME),
+        euid,
+    );
+    if let Some(problem) = study_problem {
+        crate::relay_log!(
+            "[astrolabe-relay] acp-study policy refused; ACP sessions start with empty defaults. Reason: {}",
+            log_text(&problem)
+        );
+    } else if !study_policy.mcp_servers.is_empty() {
+        crate::relay_log!(
+            "[astrolabe-relay] acp-study policy loaded: {} MCP server(s)",
+            study_policy.mcp_servers.len()
+        );
+    }
     RelayConfig {
         state_dir: state_dir.to_path_buf(),
         port,
@@ -342,7 +382,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
     let (event_log, event_log_state) = match EventLog::open(&log_path) {
         Ok(l) => (Some(Arc::new(Mutex::new(l))), EventLogState::Ok),
         Err(e) => {
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] event log disabled: open failed. Path: {}, Error: {e}",
                 log_path.display()
             );
@@ -357,6 +397,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
     let fallback_seq = Arc::new(AtomicU64::new(initial_seq));
     let (notice_tx, notice_rx) = mpsc::unbounded_channel();
     let mut session_runtime = SessionRuntime::new(config.harness_bins, notice_tx);
+    session_runtime.set_state_dir(config.state_dir.clone());
     if config.warm_pi_pool {
         session_runtime.enable_warm_pool();
     }
@@ -374,9 +415,46 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         None => (None, None),
     };
 
-    let sessions = SessionManager::load(config.state_dir.join("sessions.json"));
+    let live_holders = crate::holder::probe_live_holders_sync(&config.state_dir);
+    let live_ids: HashSet<String> = live_holders
+        .iter()
+        .map(|h| h.session_id.clone())
+        .collect();
+    let sessions = SessionManager::load_with_live(config.state_dir.join("sessions.json"), &live_ids);
+    for h in &live_holders {
+        if let Some(sess) = sessions.get(&h.session_id)
+            && sess.mode == SessionMode::Ui
+        {
+            let mut rt = match runtime.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            let remote_id = sess
+                .harness_session_id
+                .clone()
+                .filter(|id| crate::sessions::filter_harness_session_id(sess.harness, id));
+            if let Err(e) = rt.adopt_holder(
+                &h.session_id,
+                sess.cwd.clone(),
+                h.pid,
+                h.socket_path.clone(),
+                remote_id,
+                events_tx.clone(),
+                event_log.clone(),
+                Arc::clone(&fallback_seq),
+                Arc::clone(&blocked_pids),
+            ) {
+                crate::relay_log!(
+                    "[astrolabe-relay] failed to re-adopt live holder. SessionId: {}, Error: {e}",
+                    h.session_id
+                );
+            }
+        }
+    }
     // Rows an earlier relay registered: their grant lists are unknown until respawned here.
-    let network = NetworkLedger::new(sessions.list().into_iter().map(|s| s.session_id));
+    let network = NetworkLedger::new(
+        sessions.list().into_iter().map(|s| s.session_id),
+    );
     let state = Arc::new(Mutex::new(RelayState {
         approvals: ApprovalQueue::default(),
         sessions,
@@ -388,6 +466,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         egress_waiters: HashMap::new(),
         stopping: false,
         egress_request_deadline: EGRESS_REQUEST_DEADLINE,
+        operator_request_deadline: OPERATOR_REQUEST_DEADLINE,
         blocked_pids,
         shutdown_tx: Some(shutdown_tx),
         last_activity: Instant::now(),
@@ -405,6 +484,8 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         pool_wake: Arc::new(Notify::new()),
         #[cfg(any(test, feature = "test-seams"))]
         pre_spawn_barrier: None,
+        #[cfg(any(test, feature = "test-seams"))]
+        post_spawn_barrier: None,
     }));
     // The first write is direct (nothing else holds the state yet), so a relay that cannot
     // write `state.json` at all fails to start.
@@ -453,18 +534,18 @@ async fn run_session_sock_loop(
                 let st = Arc::clone(&state);
                 conns.spawn(async move {
                     if let Err(e) = session_sock::handle_session_conn(stream, st).await {
-                        eprintln!("[astrolabe-relay] session.sock conn error: {e}");
+                        crate::relay_log!("[astrolabe-relay] session.sock conn error: {e}");
                     }
                 });
             }
             Err(e) => {
                 if accept_error_is_fatal(&e) {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] accept on session.sock failed fatally; stopping listener. Error: {e}"
                     );
                     break;
                 }
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] accept on session.sock failed; retrying in 100 ms. Error: {e}"
                 );
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -573,11 +654,38 @@ fn queue_frame(frame: OutFrame) -> Result<(AckRx, Option<FrameGate>), String> {
     Ok((rx, gate))
 }
 
-fn ack_result(res: Result<std::io::Result<()>, oneshot::error::RecvError>) -> Result<(), String> {
+/// Why a frame's write did not succeed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WriteError {
+    message: String,
+    /// The writer took the frame but its outcome never came: it may have reached the child.
+    delivery_unknown: bool,
+}
+
+impl WriteError {
+    fn failed(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            delivery_unknown: false,
+        }
+    }
+}
+
+impl std::fmt::Display for WriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+fn ack_result(
+    res: Result<std::io::Result<()>, oneshot::error::RecvError>,
+) -> Result<(), WriteError> {
     match res {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) => Err(format!("stdin write failed: {e}")),
-        Err(_) => Err("stdin writer stopped before writing the frame".into()),
+        Ok(Err(e)) => Err(WriteError::failed(format!("stdin write failed: {e}"))),
+        Err(_) => Err(WriteError::failed(
+            "stdin writer stopped before writing the frame",
+        )),
     }
 }
 
@@ -585,35 +693,54 @@ async fn await_ack(
     mut rx: AckRx,
     deadline: tokio::time::Instant,
     gate: Option<FrameGate>,
-) -> Result<(), String> {
+    claimed_limit: Duration,
+) -> Result<(), WriteError> {
     match tokio::time::timeout_at(deadline, &mut rx).await {
         Ok(res) => ack_result(res),
         Err(_) => match gate {
-            Some(gate) if gate.cancel() => {
-                Err("no write ack before the deadline; frame cancelled, never written".into())
-            }
+            Some(gate) if gate.cancel() => Err(WriteError::failed(
+                "no write ack before the deadline; frame cancelled, never written",
+            )),
             Some(_) => {
                 // The writer claimed the frame before the deadline and is mid-write, so it
-                // will reach the child; report what actually happens rather than a deny.
-                eprintln!(
+                // may reach the child; report what actually happens rather than a deny, but
+                // only for so long: a child whose stdin never drains would hold this forever.
+                crate::relay_log!(
                     "[astrolabe-relay] write ack late but the frame is already being written; waiting for the outcome"
                 );
-                ack_result(rx.await)
+                match tokio::time::timeout(claimed_limit, rx).await {
+                    Ok(res) => ack_result(res),
+                    Err(_) => Err(WriteError {
+                        message: format!(
+                            "frame taken by the writer but no outcome within {}s; delivery unknown",
+                            claimed_limit.as_secs()
+                        ),
+                        delivery_unknown: true,
+                    }),
+                }
             }
-            None => Err("no write ack before the deadline".into()),
+            None => Err(WriteError::failed("no write ack before the deadline")),
         },
     }
 }
 
 /// Queues every frame first, then waits for each ack against one shared deadline.
-async fn write_frames(frames: Vec<OutFrame>, budget: Duration) -> Vec<Result<(), String>> {
+async fn write_frames(frames: Vec<OutFrame>, budget: Duration) -> Vec<Result<(), WriteError>> {
+    write_frames_with(frames, budget, OPERATOR_WRITE_CLAIMED_LIMIT).await
+}
+
+async fn write_frames_with(
+    frames: Vec<OutFrame>,
+    budget: Duration,
+    claimed_limit: Duration,
+) -> Vec<Result<(), WriteError>> {
     let deadline = tokio::time::Instant::now() + budget;
     let queued: Vec<_> = frames.into_iter().map(queue_frame).collect();
     let mut out = Vec::with_capacity(queued.len());
     for q in queued {
         out.push(match q {
-            Ok((rx, gate)) => await_ack(rx, deadline, gate).await,
-            Err(e) => Err(e),
+            Ok((rx, gate)) => await_ack(rx, deadline, gate, claimed_limit).await,
+            Err(e) => Err(WriteError::failed(e)),
         });
     }
     out
@@ -634,6 +761,8 @@ pub const HARNESS_TTL_FLOOR: Duration = Duration::from_millis(250);
 /// at that timeout minus the write-ack window, so an approve claimed just before expiry is
 /// written (or recorded undelivered) before the harness gives up on the dialog and drops
 /// late answers. Floored at [`HARNESS_TTL_FLOOR`]; `cap` (tests, debug builds) applies last.
+/// Under the floor the ack window no longer fits, so the answer path also cuts its write
+/// budget to the harness deadline ([`ApprovalBinding::write_budget`]).
 pub fn approval_ttl(
     awake_ttl_ms: u64,
     harness_timeout_ms: Option<u64>,
@@ -725,7 +854,7 @@ impl std::ops::Deref for ClaimedApproval {
 impl Drop for ClaimedApproval {
     fn drop(&mut self) {
         if let Some(p) = self.pending.take() {
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] approval task stopped before its resolution was recorded; recording child_exit. ApprovalId: {}, SessionId: {}",
                 log_text(&p.item.id),
                 p.item.session_id
@@ -774,7 +903,7 @@ fn record_resolution_with(
         }
         st.write_state_file();
     }
-    eprintln!(
+    crate::relay_log!(
         "[astrolabe-relay] approval resolved. ApprovalId: {}, SessionId: {}, Decision: {}, ResolvedBy: {resolved_by:?}, PeerPid: {peer_pid:?}",
         log_text(&pending.item.id),
         pending.item.session_id,
@@ -837,8 +966,9 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
             } => {
                 if is_current_child(&state, &session_id, generation, false) {
                     let mut st = lock(&state);
-                    st.sessions.set_identity(&session_id, identity);
-                    st.write_state_file();
+                    if st.sessions.set_identity(&session_id, identity) {
+                        st.write_state_file();
+                    }
                 }
             }
         }
@@ -932,7 +1062,7 @@ fn enqueue_harness_approval(
         provenance,
     } = &mut event
     else {
-        eprintln!("[astrolabe-relay] runtime sent a non-approval event as an approval; ignored");
+        crate::relay_log!("[astrolabe-relay] runtime sent a non-approval event as an approval; ignored");
         return;
     };
     let sid = session_id.clone();
@@ -953,7 +1083,7 @@ fn enqueue_harness_approval(
         } else {
             "during relay shutdown"
         };
-        eprintln!(
+        crate::relay_log!(
             "[astrolabe-relay] approval request {why}; denied without queueing. SessionId: {sid}, HarnessRequestId: {}, DenyQueued: {queued:?}",
             log_text(&binding.harness_request_id)
         );
@@ -987,7 +1117,7 @@ fn enqueue_harness_approval(
                 *awake_ttl_ms = ttl.as_millis() as u64;
             }
             Err(dup) => {
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] refusing duplicate approval request. SessionId: {session_id}, HarnessRequestId: {}, PendingId: {}",
                     log_text(&harness_request_id),
                     dup.existing_id
@@ -1043,7 +1173,7 @@ pub async fn approval_tick(state: &SharedRelay) {
         let p = claimed.settle();
         if p.binding.is_some() {
             if let Some(Err(e)) = results.next() {
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] timeout deny frame not delivered. ApprovalId: {}, SessionId: {}, Error: {e}",
                     log_text(&p.item.id),
                     p.item.session_id
@@ -1052,7 +1182,7 @@ pub async fn approval_tick(state: &SharedRelay) {
         } else if let Some(w) = waiter
             && !w.answer_unchosen()
         {
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] requester gone at timeout. ApprovalId: {}",
                 log_text(&p.item.id)
             );
@@ -1109,7 +1239,7 @@ pub async fn deny_and_drain(
     let results = write_frames(frames, DRAIN_WRITE_BUDGET).await;
     for ((p, _), res) in drained.iter().zip(results) {
         if let Err(e) = res {
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] best-effort deny before kill/handoff not delivered. ApprovalId: {}, SessionId: {}, Error: {e}",
                 log_text(&p.item.id),
                 p.item.session_id
@@ -1178,7 +1308,7 @@ pub async fn handoff_to_terminal(
             },
         );
     }
-    eprintln!(
+    crate::relay_log!(
         "[astrolabe-relay] session handed off to a terminal. SessionId: {session_id}, ChildKilled: {killed}, ApprovalsDenied: {drained}, PeerPid: {peer_pid:?}"
     );
     Ok(spec)
@@ -1233,6 +1363,39 @@ pub async fn handoff_to_ui(
         st.write_state_file();
     }
     if eager_resume {
+        let (default_cwd, allowed_roots) = {
+            let st = lock(state);
+            (st.default_cwd.clone(), st.allowed_roots.clone())
+        };
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        if let Err(e) =
+            crate::start_policy::check_folder(&sess.cwd, &default_cwd, &allowed_roots, euid)
+        {
+            crate::relay_log!(
+                "[astrolabe-relay] handoff_to_ui respawn refused by folder policy. SessionId: {session_id}, Reason: {}",
+                log_text(&e)
+            );
+            {
+                let mut st = lock(state);
+                st.sessions.observe(session_id, Observed::Gone);
+                st.write_state_file();
+            }
+            emit_event(
+                state,
+                session_id,
+                RelayEvent::HandoffState {
+                    session_id: session_id.to_string(),
+                    target: "ui".into(),
+                    phase: "failed".into(),
+                    elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                },
+            );
+            return Err(RelayError::new(
+                ErrorCode::StartRefused,
+                format!("handoff_to_ui: {e}"),
+            ));
+        }
         emit_event(
             state,
             session_id,
@@ -1290,7 +1453,11 @@ pub async fn handoff_to_ui(
             );
             return Err(e.into());
         }
+        #[cfg(any(test, feature = "test-seams"))]
+        post_spawn_barrier(state).await;
         {
+            // Only a session still `Exited` (or `Starting`) becomes `Idle`: a report the new
+            // child already made stands (`phase::next_state`).
             let mut st = lock(state);
             st.sessions
                 .observe(session_id, Observed::Spawned { after_handoff: true });
@@ -1324,12 +1491,42 @@ pub async fn handoff_to_ui(
     Ok(sess)
 }
 
+/// Writes `state.json` after a stop and, when a child was `killed`, tells its chats it is
+/// idle: that child reports nothing more, so the log would end on `working`, and a chat
+/// opened later replays it and would show the agent busy for good.
+fn show_stopped(state: &SharedRelay, session_id: &str, killed: bool) {
+    let runtime = Arc::clone(&lock(state).runtime);
+    let mut st = lock(state);
+    st.write_state_file();
+    // A message sent since the kill may have started the next child: its reports stand.
+    if !killed || lock_runtime(&runtime).is_live(session_id) {
+        return;
+    }
+    let Some(sess) = st.sessions.get(session_id).cloned() else {
+        return;
+    };
+    emit_event_locked(
+        &st,
+        session_id,
+        RelayEvent::SessionState {
+            session_id: session_id.to_string(),
+            harness: sess.harness,
+            mode: sess.mode,
+            status: SessionStatus::Idle,
+            model: sess.model,
+            cwd: sess.cwd.display().to_string(),
+            worktree: None,
+            thread_child: false,
+        },
+    );
+}
+
 /// Drains pending approvals and stops `session_id`'s live child (used by `session.sock` `stop`).
 pub async fn stop_session(state: &SharedRelay, session_id: &str, peer_pid: Option<u32>) -> bool {
     deny_and_drain(state, Some(session_id), peer_pid).await;
     let runtime = Arc::clone(&lock(state).runtime);
     let killed = lock_runtime(&runtime).kill_session(session_id);
-    lock(state).write_state_file();
+    show_stopped(state, session_id, killed);
     killed
 }
 
@@ -1409,7 +1606,7 @@ pub async fn shutdown(state: &SharedRelay) -> usize {
             None,
         );
     }
-    eprintln!(
+    crate::relay_log!(
         "[astrolabe-relay] shutdown: resolved {drained} harness approval(s) and {egress_denied} egress or hook ask(s) as child_exit"
     );
     let runtime = Arc::clone(&lock(state).runtime);
@@ -1430,7 +1627,7 @@ pub async fn shutdown(state: &SharedRelay) -> usize {
                 .iter()
                 .filter(|r| !r.load(std::sync::atomic::Ordering::SeqCst))
                 .count();
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] shutdown: {left} session child(ren) not confirmed reaped; state.json may show them stopped early"
             );
             break;
@@ -1452,7 +1649,7 @@ pub async fn shutdown(state: &SharedRelay) -> usize {
         .await
         .unwrap_or(false);
     if !flushed {
-        eprintln!(
+        crate::relay_log!(
             "[astrolabe-relay] shutdown: state.json or sessions.json still not written after {SHUTDOWN_FLUSH:?}"
         );
     }
@@ -1550,27 +1747,29 @@ async fn plan_spawn(
     spawn_plan_for(state, runtime, session_id).await
 }
 
-/// The spawn plan for `session_id`: its model, permission mode, and Claude UUID session id from
-/// the registry, and for a Pi session with a known session file (and matching cwd), a warm process
-/// already switched to that file.
+/// The spawn plan for `session_id`: its model, permission mode, and validated remote session
+/// id from the registry, and for a Pi session with a known session file (and matching cwd), a
+/// warm process already switched to that file.
 async fn spawn_plan_for(
     state: &SharedRelay,
     runtime: &Arc<Mutex<SessionRuntime>>,
     session_id: &str,
 ) -> SpawnPlan {
-    let (session_file, harness_session_id, model, permission_mode, session_cwd) = {
+    let (session_file, harness_session_id, model, permission_mode, preset, space, session_cwd) = {
         let st = lock(state);
         match st.sessions.get(session_id) {
             Some(s) => (
                 s.session_file.clone(),
                 s.harness_session_id
                     .clone()
-                    .filter(|id| crate::sessions::is_uuid(id)),
+                    .filter(|id| crate::sessions::filter_harness_session_id(s.harness, id)),
                 s.model.clone(),
                 s.permission_mode.clone(),
+                s.preset.clone(),
+                s.space.clone(),
                 s.cwd.clone(),
             ),
-            None => (None, None, None, None, st.default_cwd.clone()),
+            None => (None, None, None, None, None, None, st.default_cwd.clone()),
         }
     };
     let mut plan = SpawnPlan {
@@ -1578,6 +1777,8 @@ async fn spawn_plan_for(
         harness_session_id,
         model,
         permission_mode,
+        preset,
+        space,
         ..SpawnPlan::default()
     };
     if SessionRuntime::infer_harness(session_id) != HarnessKind::Pi {
@@ -1594,7 +1795,7 @@ async fn spawn_plan_for(
         return plan;
     }
     let miss = |reason: String| {
-        eprintln!(
+        crate::relay_log!(
             "[astrolabe-relay] warm pi not used; spawning cold. SessionId: {session_id}, Reason: {reason}"
         );
         Some(reason)
@@ -1673,7 +1874,7 @@ async fn dispatch_client_command(
             "command refused: session id must be 1-{SESSION_ID_MAX} letters, digits, '-' or '_', and not {}",
             astrolabe_protocol::UNATTRIBUTED_SESSION_ID
         );
-        eprintln!("[astrolabe-relay] {msg}. SessionId: {sid:?}");
+        crate::relay_log!("[astrolabe-relay] {msg}. SessionId: {sid:?}");
         return Err(RelayError::new(ErrorCode::NoSession, msg));
     }
     let (runtime, default_cwd, events_tx, log, fallback_seq, blocked) = {
@@ -1717,14 +1918,50 @@ async fn dispatch_client_command(
     .filter(|sid| !lock_runtime(&runtime).is_live(sid));
     // A session the relay is about to spawn is registered first (or marked starting again),
     // and its child runs in the folder the registry holds for it.
-    let cwd = match &spawning {
-        Some(sid) => track_spawn(state, sid, &default_cwd),
+    let (is_respawn, cwd) = match &spawning {
+        Some(sid) => {
+            let existed = lock(state).sessions.get(sid).is_some();
+            (existed, track_spawn(state, sid, &default_cwd))
+        }
         None => {
             let sid = command_session_id(&cmd);
-            sid.and_then(|sid| lock(state).sessions.get(sid).map(|s| s.cwd.clone()))
-                .unwrap_or(default_cwd)
+            let dir = sid
+                .and_then(|sid| lock(state).sessions.get(sid).map(|s| s.cwd.clone()))
+                .unwrap_or(default_cwd.clone());
+            (false, dir)
         }
     };
+    // Re-check folder policy whenever respawning an existing registered session so a changed
+    // allowed-roots file, symlink swap, or loosened permission cannot slip past start_policy.
+    if is_respawn && let Some(sid) = &spawning {
+        let allowed_roots = lock(state).allowed_roots.clone();
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        if let Err(e) =
+            crate::start_policy::check_folder(&cwd, &default_cwd, &allowed_roots, euid)
+        {
+            let msg = format!("respawn refused by folder policy: {e}");
+            crate::relay_log!(
+                "[astrolabe-relay] respawn refused by folder policy: {}. SessionId: {sid}",
+                log_text(&e)
+            );
+            {
+                let mut st = lock(state);
+                st.sessions.observe(sid, Observed::Gone);
+                st.write_state_file();
+            }
+            let err_ev = RelayEvent::TurnDelta {
+                session_id: sid.clone(),
+                message_id: "relay-spawn-error".into(),
+                kind: "error".into(),
+                delta: format!("[error] {msg}"),
+                block_index: None,
+                parent_tool_use_id: None,
+            };
+            log_and_broadcast(&log, &fallback_seq, &events_tx, sid, err_ev);
+            return Err(RelayError::new(ErrorCode::StartRefused, msg));
+        }
+    }
     let plan = plan_spawn(state, &runtime, &cmd).await;
     #[cfg(any(test, feature = "test-seams"))]
     {
@@ -1841,7 +2078,7 @@ fn refuse_terminal_command(
     events_tx: &EventBus,
     session_id: &str,
 ) {
-    eprintln!(
+    crate::relay_log!(
         "[astrolabe-relay] command refused: session is handed off to a terminal. SessionId: {session_id}"
     );
     let ev = RelayEvent::TurnDelta {
@@ -1901,7 +2138,7 @@ fn track_spawn(state: &SharedRelay, session_id: &str, default_cwd: &std::path::P
         SessionRuntime::infer_harness(session_id),
         default_cwd.to_path_buf(),
     ));
-    eprintln!(
+    crate::relay_log!(
         "[astrolabe-relay] session registered. SessionId: {session_id}, Harness: {:?}, Cwd: {}",
         tracked.harness,
         tracked.cwd.display()
@@ -1931,17 +2168,26 @@ pub enum RequestLine {
 }
 
 /// Reads one request line, never buffering more than `max` + 1 bytes of it.
+///
+/// The length is checked on raw bytes before UTF-8, so a cut at the limit that lands inside a
+/// multi-byte character is still `TooLong` and gets its refusal. A line within the limit that
+/// is not UTF-8 is an `InvalidData` error.
 pub async fn read_request_line<R: AsyncBufRead + Unpin>(
     reader: R,
     max: u64,
 ) -> std::io::Result<RequestLine> {
-    let mut line = String::new();
-    let n = reader.take(max + 1).read_line(&mut line).await?;
-    Ok(match n {
-        0 => RequestLine::Closed,
-        n if n as u64 > max => RequestLine::TooLong,
-        _ => RequestLine::Line(line),
-    })
+    let mut buf = Vec::new();
+    let n = reader.take(max + 1).read_until(b'\n', &mut buf).await?;
+    match n {
+        0 => Ok(RequestLine::Closed),
+        n if n as u64 > max => Ok(RequestLine::TooLong),
+        _ => String::from_utf8(buf).map(RequestLine::Line).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "request line is not valid UTF-8",
+            )
+        }),
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1956,7 +2202,7 @@ fn read_egress_peer(stream: &UnixStream) -> Option<EgressPeer> {
         match peer_auth::egress_peer(stream) {
             Ok(peer) => Some(peer),
             Err(e) => {
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] egress peer unidentified; the ask will be unattributed. Error: {e}"
                 );
                 None
@@ -1992,6 +2238,11 @@ impl EgressPeer {
 /// connection that sends nothing is closed rather than held while pids move on.
 pub const EGRESS_REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 
+/// How long `operator.sock` waits for a request line. The app and `astrolabe-ctl` write it
+/// on connect; an idle same-user connection is closed rather than held with up to
+/// [`REQUEST_LINE_MAX`] bytes buffered.
+pub const OPERATOR_REQUEST_DEADLINE: Duration = Duration::from_secs(10);
+
 /// The session life an egress ask belongs to, decided under the state lock: the connecting
 /// pid must be exactly an un-exited Pi child of this relay (`attribute_peer`), and the
 /// exact process that connected (its audit token) must still exist. An un-exited child's
@@ -2000,15 +2251,20 @@ pub const EGRESS_REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 ///
 /// Generic over [`EgressConnector`] only so a test can pass a connector whose pid matches a
 /// live Pi child but which is gone; the relay always passes the [`EgressPeer`] read at accept.
-/// `still_alive` runs only after the pid matched.
-pub fn attribute_egress<P: EgressConnector>(st: &RelayState, peer: Option<P>) -> Option<ChildKey> {
+/// `still_alive` runs only after the pid matched. Crate-private, with [`EgressConnector`], so
+/// no caller outside the crate can pass a connector of its own; the integration tests reach it
+/// through [`egress_test_seam`], compiled only for tests.
+pub(crate) fn attribute_egress<P: EgressConnector>(
+    st: &RelayState,
+    peer: Option<P>,
+) -> Option<ChildKey> {
     let peer_pid = peer.as_ref().map(EgressConnector::pid);
     let children = lock_runtime(&st.runtime).live_children();
     let key = attribute_peer(peer_pid, &children, st.network.ended())?;
     if peer.is_some_and(|p| p.still_alive()) {
         Some(key)
     } else {
-        eprintln!(
+        crate::relay_log!(
             "[astrolabe-relay] egress ask not attributed: the connecting process is gone though its pid matches a child. SessionId: {}, PeerPid: {peer_pid:?}",
             key.0
         );
@@ -2017,7 +2273,7 @@ pub fn attribute_egress<P: EgressConnector>(st: &RelayState, peer: Option<P>) ->
 }
 
 /// What attribution needs from the process that connected to `egress.sock`.
-pub trait EgressConnector {
+pub(crate) trait EgressConnector {
     /// The connecting process's pid, as read at accept.
     fn pid(&self) -> u32;
     /// True while the exact process that connected still exists.
@@ -2030,6 +2286,33 @@ impl EgressConnector for EgressPeer {
     }
     fn still_alive(&self) -> bool {
         EgressPeer::still_alive(self)
+    }
+}
+
+/// [`attribute_egress`] for the integration tests, with a connector whose pid and liveness the
+/// test sets. Compiled only with `cfg(test)` or the `test-seams` feature, which only the
+/// crate's own dev-dependency enables, so a release build has no way to pass one.
+#[cfg(any(test, feature = "test-seams"))]
+pub mod egress_test_seam {
+    use super::{ChildKey, EgressConnector, RelayState};
+
+    /// A stand-in for the process that connected to `egress.sock`.
+    pub struct FakeConnector {
+        pub pid: u32,
+        pub alive: bool,
+    }
+
+    impl EgressConnector for FakeConnector {
+        fn pid(&self) -> u32 {
+            self.pid
+        }
+        fn still_alive(&self) -> bool {
+            self.alive
+        }
+    }
+
+    pub fn attribute_egress(st: &RelayState, peer: Option<FakeConnector>) -> Option<ChildKey> {
+        super::attribute_egress(st, peer)
     }
 }
 
@@ -2068,7 +2351,7 @@ pub async fn handle_egress_conn(stream: UnixStream, state: SharedRelay) -> std::
     let read =
         tokio::time::timeout(deadline, read_request_line(&mut reader, REQUEST_LINE_MAX)).await;
     let Ok(read) = read else {
-        eprintln!(
+        crate::relay_log!(
             "[astrolabe-relay] egress request line not sent within {} ms; closing. PeerPid: {peer_pid:?}",
             deadline.as_millis()
         );
@@ -2078,7 +2361,7 @@ pub async fn handle_egress_conn(stream: UnixStream, state: SharedRelay) -> std::
         RequestLine::Closed => return Ok(()),
         RequestLine::Line(line) => line,
         RequestLine::TooLong => {
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] egress request over {REQUEST_LINE_MAX} bytes; denying unread"
             );
             let out = serde_json::to_string(&deny_response("too_long".into()))? + "\n";
@@ -2090,7 +2373,7 @@ pub async fn handle_egress_conn(stream: UnixStream, state: SharedRelay) -> std::
     let req: EgressRequest = match serde_json::from_str(line.trim()) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] invalid egress request; denying. Error: {}",
                 log_text(&e.to_string())
             );
@@ -2101,7 +2384,7 @@ pub async fn handle_egress_conn(stream: UnixStream, state: SharedRelay) -> std::
     };
 
     if req.hostname.len() > crate::egress::HOSTNAME_MAX {
-        eprintln!(
+        crate::relay_log!(
             "[astrolabe-relay] egress hostname over {} bytes; denying unqueued. ReqId: {}, PeerPid: {peer_pid:?}",
             crate::egress::HOSTNAME_MAX,
             log_text(&req.req_id)
@@ -2118,7 +2401,7 @@ pub async fn handle_egress_conn(stream: UnixStream, state: SharedRelay) -> std::
     let enqueued = {
         let mut st = lock(&state);
         if st.stopping {
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] egress ask during shutdown; denying unqueued. ReqId: {}, PeerPid: {peer_pid:?}",
                 log_text(&req.req_id)
             );
@@ -2131,11 +2414,11 @@ pub async fn handle_egress_conn(stream: UnixStream, state: SharedRelay) -> std::
                 st.network.confirm(key);
             }
             match &attribution {
-                Some((sid, generation)) => eprintln!(
+                Some((sid, generation)) => crate::relay_log!(
                     "[astrolabe-relay] egress ask attributed by peer. ClaimedSessionId: {}, SessionId: {sid}, Generation: {generation}, PeerPid: {peer_pid:?}",
                     log_text(&req.session_id)
                 ),
-                None => eprintln!(
+                None => crate::relay_log!(
                     "[astrolabe-relay] egress ask unattributed: the peer is not a live Pi child of this relay. ClaimedSessionId: {}, PeerPid: {peer_pid:?}",
                     log_text(&req.session_id)
                 ),
@@ -2160,7 +2443,7 @@ pub async fn handle_egress_conn(stream: UnixStream, state: SharedRelay) -> std::
                     Some((id, attribution))
                 }
                 Err(dup) => {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] egress enqueue refused; denying. ReqId: {}, PendingId: {}",
                         log_text(&req.req_id),
                         log_text(&dup.existing_id)
@@ -2203,18 +2486,76 @@ pub async fn handle_egress_conn(stream: UnixStream, state: SharedRelay) -> std::
         }
     };
 
-    let out = serde_json::to_string(&resp)? + "\n";
-    write_half.write_all(out.as_bytes()).await?;
+    deliver_egress_answer(&state, &mut write_half, &id, attribution, req.hostname, &resp).await
+}
+
+/// How long an egress answer that carries a session grant waits for `state.json` to list
+/// that grant before it is written to the requester anyway.
+const GRANT_LISTED_WAIT: Duration = Duration::from_secs(1);
+
+/// Writes an egress answer to its requester. A session-scope allow is recorded first: the
+/// grant goes into the ledger and `state.json` (waiting up to [`GRANT_LISTED_WAIT`] for the
+/// file to land) before the allow is written, since the requester's sandbox may enforce
+/// the host as soon as it reads the line. If the write fails, this answer is taken back;
+/// a host another delivered answer also allowed stays listed. A grant the ledger refuses
+/// (the child life ended or is no longer current) is not listed, and the allow still goes:
+/// that life's sandbox is gone or going, and the session's list shows its current child.
+async fn deliver_egress_answer<W: tokio::io::AsyncWrite + Unpin>(
+    state: &SharedRelay,
+    write_half: &mut W,
+    id: &str,
+    attribution: Option<ChildKey>,
+    hostname: String,
+    resp: &EgressResponse,
+) -> std::io::Result<()> {
+    let mut listed = None;
     if resp.decision == "allow" && resp.scope == ApprovalScope::Session {
         match attribution {
-            Some(key) => record_session_grant(&state, &id, key, req.hostname),
-            None => eprintln!(
-                "[astrolabe-relay] session allow delivered to an unattributed requester; no grant. ApprovalId: {}",
-                log_text(&id)
+            Some(key) => {
+                if record_session_grant(state, id, key.clone(), hostname) {
+                    listed = Some(key);
+                }
+                let writer = lock(state).state_writer.clone();
+                let landed = tokio::task::spawn_blocking(move || writer.flush(GRANT_LISTED_WAIT))
+                    .await
+                    .unwrap_or(false);
+                if !landed {
+                    crate::relay_log!(
+                        "[astrolabe-relay] state.json not yet written with a session grant; answering anyway, the writer keeps trying. ApprovalId: {}",
+                        log_text(id)
+                    );
+                }
+            }
+            None => crate::relay_log!(
+                "[astrolabe-relay] session allow for an unattributed requester; no grant. ApprovalId: {}",
+                log_text(id)
             ),
         }
     }
-    Ok(())
+    let out = serde_json::to_string(resp)? + "\n";
+    let written = write_half.write_all(out.as_bytes()).await;
+    let Some(key) = listed else {
+        return written;
+    };
+    let mut st = lock(state);
+    let Err(e) = &written else {
+        if st.network.delivered(&key, id) {
+            st.write_state_file();
+        }
+        return written;
+    };
+    let outcome = st.network.revoke(&key, id);
+    if matches!(outcome, Revoked::Removed | Revoked::HandedOver) {
+        st.write_state_file();
+    }
+    crate::relay_log!(
+        "[astrolabe-relay] session allow not delivered; answer taken back. ApprovalId: {}, SessionId: {}, Generation: {}, Grant: {outcome:?}, Error: {e}",
+        log_text(id),
+        key.0,
+        key.1
+    );
+    drop(st);
+    written
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2246,7 +2587,7 @@ fn read_hook_peer(stream: &UnixStream) -> HookPeer {
                 }
             }
             Err(e) => {
-                eprintln!("[astrolabe-relay] hook peer pid unread. Error: {e}");
+                crate::relay_log!("[astrolabe-relay] hook peer pid unread. Error: {e}");
                 HookPeer::default()
             }
         }
@@ -2285,14 +2626,14 @@ pub async fn handle_hook_conn(stream: UnixStream, state: SharedRelay) -> std::io
     .await;
     let line = match read {
         Err(_) => {
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] hook request line not sent in time; closing. PeerPid: {pid:?}"
             );
             return Ok(());
         }
         // A line that is not UTF-8 is malformed: answered `none` like any other.
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::InvalidData => {
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] hook request is not UTF-8; no decision. PeerPid: {pid:?}"
             );
             return write_hook_line(&mut write_half, &crate::hook::none_response("", "")).await;
@@ -2301,7 +2642,7 @@ pub async fn handle_hook_conn(stream: UnixStream, state: SharedRelay) -> std::io
             RequestLine::Closed => return Ok(()),
             RequestLine::Line(line) => line,
             RequestLine::TooLong => {
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] hook request over {REQUEST_LINE_MAX} bytes; no decision. PeerPid: {pid:?}"
                 );
                 return write_hook_line(&mut write_half, &crate::hook::none_response("", "")).await;
@@ -2311,7 +2652,7 @@ pub async fn handle_hook_conn(stream: UnixStream, state: SharedRelay) -> std::io
     let req: HookRequest = match serde_json::from_str(line.trim()) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] invalid hook request; no decision. PeerPid: {pid:?}, Error: {}",
                 log_text(&e.to_string())
             );
@@ -2320,7 +2661,7 @@ pub async fn handle_hook_conn(stream: UnixStream, state: SharedRelay) -> std::io
     };
     let sha = crate::hook::input_sha256(&req);
     if let Some(why) = crate::hook::refuse_reason(&req) {
-        eprintln!(
+        crate::relay_log!(
             "[astrolabe-relay] hook request not queued; no decision. ReqId: {}, Tool: {}, Reason: {why}, PeerPid: {pid:?}",
             log_text(&req.req_id),
             log_text(&req.tool_name)
@@ -2352,7 +2693,7 @@ pub async fn handle_hook_conn(stream: UnixStream, state: SharedRelay) -> std::io
         if st.stopping {
             None
         } else if pending_hooks >= crate::hook::HOOK_PENDING_MAX {
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] {pending_hooks} hook items pending; no decision for one more. ReqId: {}, PeerPid: {pid:?}",
                 log_text(&req.req_id)
             );
@@ -2374,14 +2715,14 @@ pub async fn handle_hook_conn(stream: UnixStream, state: SharedRelay) -> std::io
                     st.last_activity = Instant::now();
                     st.write_state_file();
                     st.approval_wake.notify_one();
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] hook item queued. ApprovalId: {id}, Tool: {}, PeerPid: {pid:?}, ParentPid: {parent_pid:?}",
                         req.tool_name
                     );
                     Some(id)
                 }
                 Err(dup) => {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] hook enqueue refused; no decision. PendingId: {}",
                         log_text(&dup.existing_id)
                     );
@@ -2422,11 +2763,13 @@ pub async fn handle_hook_conn(stream: UnixStream, state: SharedRelay) -> std::io
     write_hook_line(&mut write_half, &resp).await
 }
 
-/// After an allow with scope `session` reached its requester: record the grant for the child
-/// life the relay attributed the ask to, if that life is still the session's current one and
-/// has not ended. The host is the one the relay stored at enqueue. An unattributed ask never
-/// gets here with a session scope (it is not offered), and records nothing if it did.
-fn record_session_grant(state: &SharedRelay, approval_id: &str, key: ChildKey, hostname: String) {
+/// Before an allow with scope `session` is written to its requester: record the grant for
+/// the child life the relay attributed the ask to, if that life is still the session's
+/// current one and has not ended. The host is the one the relay stored at enqueue. An
+/// unattributed ask never gets here with a session scope (it is not offered), and records
+/// nothing if it did. True when the ledger took this answer, as a new grant or a backer of
+/// one already listed ([`NetworkLedger::grant`]), so a failed write must take it back.
+fn record_session_grant(state: &SharedRelay, approval_id: &str, key: ChildKey, hostname: String) -> bool {
     let approval_log = log_text(approval_id);
     let mut st = lock(state);
     let current = lock_runtime(&st.runtime).generation_of(&key.0);
@@ -2436,19 +2779,23 @@ fn record_session_grant(state: &SharedRelay, approval_id: &str, key: ChildKey, h
         granted_at_ms: now_ms(),
     };
     match st.network.grant(&key, current, grant) {
-        Ok(()) => {
-            eprintln!(
+        Ok(_) => {
+            crate::relay_log!(
                 "[astrolabe-relay] session grant recorded. ApprovalId: {approval_log}, SessionId: {}, Generation: {}",
                 key.0, key.1
             );
             st.write_state_file();
+            true
         }
-        Err(refused) => eprintln!(
-            "[astrolabe-relay] session grant refused. ApprovalId: {approval_log}, SessionId: {}, Generation: {}, Reason: {}",
-            key.0,
-            key.1,
-            refused.as_str()
-        ),
+        Err(refused) => {
+            crate::relay_log!(
+                "[astrolabe-relay] session grant refused. ApprovalId: {approval_log}, SessionId: {}, Generation: {}, Reason: {}",
+                key.0,
+                key.1,
+                refused.as_str()
+            );
+            false
+        }
     }
 }
 
@@ -2468,18 +2815,33 @@ fn refusal(code: ErrorCode, error: impl Into<String>) -> OperatorResponse {
 }
 
 pub async fn handle_operator_conn(stream: UnixStream, state: SharedRelay) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let peer = peer_auth::peer_pid(&stream)?;
-    #[cfg(not(target_os = "macos"))]
+    // No peer pid here: every request but Approve/Deny (refused by the approver check) is
+    // refused below.
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let peer = 0u32;
     // Taken at connect time from the socket's audit token, before any request is read.
     let identity = peer_auth::peer_identity(&stream);
 
     let (read_half, mut write_half) = stream.into_split();
-    let mut resp = match read_request_line(BufReader::new(read_half), REQUEST_LINE_MAX).await? {
+    let deadline = lock(&state).operator_request_deadline;
+    let read = tokio::time::timeout(
+        deadline,
+        read_request_line(BufReader::new(read_half), REQUEST_LINE_MAX),
+    )
+    .await;
+    let Ok(read) = read else {
+        crate::relay_log!(
+            "[astrolabe-relay] operator request line not sent within {} ms; closing. PeerPid: {peer}",
+            deadline.as_millis()
+        );
+        return Ok(());
+    };
+    let mut resp = match read? {
         RequestLine::Closed => return Ok(()),
         RequestLine::TooLong => {
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] operator request over {REQUEST_LINE_MAX} bytes from peer {peer}; refused unread"
             );
             refusal(ErrorCode::VersionMismatch, format!(
@@ -2537,7 +2899,7 @@ pub async fn handle_operator_request(
         req @ OperatorRequest::SessionNew { .. } => {
             let policy = lock(state).approver_policy.clone();
             if let Err(reason) = identity.and_then(|p| peer_auth::decide_starter(&p, &policy)) {
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] session_new refused. PeerPid: {peer}, Reason: {reason}"
                 );
                 return refusal(ErrorCode::NotAllowed, reason);
@@ -2556,7 +2918,13 @@ pub async fn handle_operator_request(
             resolve_by_operator(state, identity, id, None, None, reason).await
         }
         other => {
-            #[cfg(target_os = "macos")]
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            {
+                let reason = "operator requests need a peer pid check, which this platform lacks";
+                crate::relay_log!("[astrolabe-relay] operator request refused. Reason: {reason}");
+                return refusal(ErrorCode::NotAllowed, reason.to_string());
+            }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
                 let auth_err = {
                     let st = lock(state);
@@ -2568,7 +2936,7 @@ pub async fn handle_operator_request(
                         .err()
                 };
                 if let Some(reason) = auth_err {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] operator request refused. PeerPid: {peer}, Reason: {reason}"
                     );
                     return refusal(ErrorCode::NotAllowed, reason);
@@ -2603,7 +2971,7 @@ async fn resolve_by_operator(
     let peer = match identity.and_then(|p| decide_approver(&p, &policy).map(|()| p)) {
         Ok(p) => p,
         Err(reason) => {
-            eprintln!("[astrolabe-relay] {verb} refused. ApprovalId: {id_log}, Reason: {reason}");
+            crate::relay_log!("[astrolabe-relay] {verb} refused. ApprovalId: {id_log}, Reason: {reason}");
             return refusal(ErrorCode::NotAllowed, reason);
         }
     };
@@ -2632,7 +3000,7 @@ async fn resolve_by_operator(
                     peer_pid: peer.pid,
                 };
                 emit_event_locked(&st, &session_id, ev);
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] approve refused; item stays pending. ApprovalId: {id_log}, Reason: {}, Field: {}, PeerPid: {}",
                     refused.reason, refused.field, peer.pid
                 );
@@ -2671,7 +3039,7 @@ async fn resolve_by_operator(
                     peer_pid: peer.pid,
                 };
                 emit_event_locked(&st, &session_id, ev);
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] approve refused: session is handed off to a terminal. ApprovalId: {id_log}, SessionId: {session_id}, PeerPid: {}",
                     peer.pid
                 );
@@ -2691,7 +3059,7 @@ async fn resolve_by_operator(
                 peer_pid: peer.pid,
             };
             emit_event_locked(&st, &session_id, ev);
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] deny refused; item stays pending. ApprovalId: {id_log}, Reason: {e}, PeerPid: {}",
                 peer.pid
             );
@@ -2729,31 +3097,44 @@ async fn resolve_by_operator(
                 ),
             };
             reason_delivered = reason.is_some() && deny_reason_delivered(binding);
-            match write_frames(
-                vec![OutFrame {
-                    writer,
-                    line,
-                    cancel_on_timeout: decision == Decision::Allow,
-                }],
-                OPERATOR_WRITE_ACK_TIMEOUT,
-            )
-            .await
-            .pop()
-            .unwrap_or_else(|| Err("no write result".into()))
-            {
-                Ok(()) => (decision, ResolvedBy::Operator, None),
-                Err(e) => {
-                    eprintln!(
-                        "[astrolabe-relay] {verb} not delivered; recorded as deny. ApprovalId: {id_log}, SessionId: {}, Error: {e}",
-                        binding.session_id
-                    );
-                    (
-                        Decision::Deny,
-                        ResolvedBy::WriteFailed,
-                        Some(format!("approval {id}: {e}")),
-                    )
-                }
+            // Never past the harness deadline: an allow written after Pi gave up on its
+            // dialog would be recorded `allow` while Pi already applied its default.
+            let budget = binding.write_budget(OPERATOR_WRITE_ACK_TIMEOUT, Instant::now());
+            // Past the deadline already: queue nothing, or the stdin writer could still
+            // deliver the frame before the ack wait notices the deadline.
+            let result = if budget.is_zero() {
+                reason_delivered = false;
+                Err(WriteError::failed("the harness dialog already timed out"))
+            } else {
+                write_frames(
+                    vec![OutFrame {
+                        writer,
+                        line,
+                        cancel_on_timeout: decision == Decision::Allow,
+                    }],
+                    budget,
+                )
+                .await
+                .pop()
+                .unwrap_or_else(|| Err(WriteError::failed("no write result")))
+            };
+            if let Err(e) = &result {
+                let what = if e.delivery_unknown {
+                    "delivery unknown; recorded as answered"
+                } else {
+                    "not delivered; recorded as deny"
+                };
+                crate::relay_log!(
+                    "[astrolabe-relay] {verb} {what}. ApprovalId: {id_log}, SessionId: {}, Error: {e}",
+                    binding.session_id
+                );
             }
+            let (decision, resolved_by) = operator_write_outcome(decision, result.as_ref());
+            (
+                decision,
+                resolved_by,
+                result.err().map(|e| format!("approval {id}: {e}")),
+            )
         }
         None => match waiter {
             Some(EgressWaiter {
@@ -2766,7 +3147,7 @@ async fn resolve_by_operator(
                 if tx.send(resp).is_ok() {
                     (decision, ResolvedBy::Operator, None)
                 } else {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] egress waiter gone; recorded as deny. ApprovalId: {id_log}"
                     );
                     (
@@ -2793,7 +3174,7 @@ async fn resolve_by_operator(
                     reason_delivered = carries_reason;
                     (decision, ResolvedBy::Operator, None)
                 } else {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] hook requester gone; recorded as deny. ApprovalId: {id_log}"
                     );
                     (
@@ -2829,8 +3210,32 @@ async fn resolve_by_operator(
     }));
     match error {
         // The answer never reached the requester: recorded as a deny.
-        Some(error) => OperatorResponse::failed(ErrorCode::NotDelivered, error, data),
+        Some(error) => OperatorResponse::failed(operator_error_code(resolved_by), error, data),
         None => OperatorResponse::success(data),
+    }
+}
+
+/// What an operator answer is recorded as, from its frame's write result. A frame never
+/// written is a deny. A frame whose write never finished may have reached the harness, so
+/// the operator's own decision stands, marked `delivery_unknown`.
+fn operator_write_outcome(
+    decision: Decision,
+    result: Result<&(), &WriteError>,
+) -> (Decision, ResolvedBy) {
+    match result {
+        Ok(()) => (decision, ResolvedBy::Operator),
+        Err(e) if e.delivery_unknown => (decision, ResolvedBy::DeliveryUnknown),
+        Err(_) => (Decision::Deny, ResolvedBy::WriteFailed),
+    }
+}
+
+/// The error code for an operator answer that did not cleanly reach its requester. A
+/// `delivery_unknown` answer gets its own code, so a client does not advise a retry that
+/// could repeat the tool call.
+fn operator_error_code(resolved_by: ResolvedBy) -> ErrorCode {
+    match resolved_by {
+        ResolvedBy::DeliveryUnknown => ErrorCode::DeliveryUnknown,
+        _ => ErrorCode::NotDelivered,
     }
 }
 
@@ -2839,6 +3244,18 @@ async fn handle_other_request(
     peer: u32,
     req: OperatorRequest,
 ) -> OperatorResponse {
+    // A session id is checked as on `session.sock` before any op acts on it, and the
+    // refusal escapes it: the raw id would reach the reply and the relay log.
+    if let OperatorRequest::Kill { session_id }
+    | OperatorRequest::HandoffToTerminal { session_id }
+    | OperatorRequest::HandoffToUi { session_id } = &req
+        && !is_valid_session_id(session_id)
+    {
+        return refusal(
+            ErrorCode::NoSession,
+            format!("invalid session_id: {}", log_text(session_id)),
+        );
+    }
     match req {
         OperatorRequest::Kill { session_id } => {
             deny_and_drain(state, Some(&session_id), Some(peer)).await;
@@ -2849,14 +3266,14 @@ async fn handle_other_request(
             };
             // The killed child left `live` before its kill was sent; show that now rather
             // than after its reap, which can take up to `CHILD_REAP_TIMEOUT`.
-            lock(state).write_state_file();
+            show_stopped(state, &session_id, killed);
             let data = Some(serde_json::json!({ "sessionId": session_id, "killed": killed }));
             if killed {
                 OperatorResponse::success(data)
             } else {
                 OperatorResponse::failed(
                     ErrorCode::NoSession,
-                    format!("session {session_id} not running"),
+                    format!("session {} not running", log_text(&session_id)),
                     data,
                 )
             }
@@ -2878,6 +3295,7 @@ async fn handle_other_request(
                 ..Default::default()
             }
         }
+        OperatorRequest::StopIfIdle => stop_if_idle(state),
         OperatorRequest::HandoffToTerminal { session_id } => {
             match handoff_to_terminal(state, &session_id, Some(peer)).await {
                 Ok(spec) => OperatorResponse {
@@ -2923,6 +3341,7 @@ async fn handle_other_request(
             space,
             model,
             permission_mode,
+            preset,
             worktree,
         } => {
             let req = NewSession {
@@ -2931,6 +3350,7 @@ async fn handle_other_request(
                 space,
                 model,
                 permission_mode,
+                preset,
                 worktree,
             };
             match session_new(state, req).await {
@@ -2947,6 +3367,41 @@ async fn handle_other_request(
     }
 }
 
+/// `stop_if_idle`: stops the relay only when no session is live and no approval is pending.
+/// The counts are read and `stopping` is set under one hold of the state lock; every session
+/// start and every queued approval checks `stopping` under that lock, so nothing can begin
+/// between the check and the stop. Nothing is drained or killed: there is nothing to.
+fn stop_if_idle(state: &SharedRelay) -> OperatorResponse {
+    let mut st = lock(state);
+    let live = match st.runtime.lock() {
+        Ok(g) => g.active_count(),
+        Err(poisoned) => poisoned.into_inner().active_count(),
+    };
+    let pending = st.approvals.pending_count();
+    if st.stopping {
+        return refusal(
+            ErrorCode::Stopping,
+            "stop_if_idle: the relay is already stopping",
+        );
+    }
+    if live > 0 || pending > 0 {
+        return OperatorResponse::failed(
+            ErrorCode::NotIdle,
+            format!(
+                "stop_if_idle: the relay has {live} live session(s) and {pending} pending approval(s)"
+            ),
+            Some(serde_json::json!({ "liveSessions": live, "pendingApprovals": pending })),
+        );
+    }
+    st.stopping = true;
+    if let Some(tx) = st.shutdown_tx.take() {
+        let _ = tx.send(());
+    }
+    OperatorResponse::success(Some(
+        serde_json::json!({ "stopping": true, "killedSessions": 0 }),
+    ))
+}
+
 /// A `session_new` request, unpacked.
 pub struct NewSession {
     pub harness: HarnessKind,
@@ -2954,6 +3409,7 @@ pub struct NewSession {
     pub space: Option<String>,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
+    pub preset: Option<String>,
     pub worktree: bool,
 }
 
@@ -2988,8 +3444,10 @@ pub async fn session_new(
     // by name, never read as "none". Omit a field to get the default.
     let model = req.model;
     let permission_mode = req.permission_mode;
+    let preset = req.preset;
     let space = non_empty(req.space);
     crate::start_policy::check_start(req.harness, model.as_deref(), permission_mode.as_deref())
+        .and_then(|()| crate::start_policy::check_preset(req.harness, preset.as_deref()))
         .map_err(refused)?;
     let (default_cwd, allowed_roots) = {
         let st = lock(state);
@@ -3016,12 +3474,13 @@ pub async fn session_new(
             space: space.clone(),
             model,
             permission_mode,
+            preset,
             ..TrackedSession::new(&session_id, req.harness, cwd.clone())
         });
         st.write_state_file();
         (session_id, tracked)
     };
-    eprintln!(
+    crate::relay_log!(
         "[astrolabe-relay] session_new registered. SessionId: {session_id}, Harness: {:?}, Cwd: {}",
         tracked.harness,
         cwd.display()
@@ -3069,6 +3528,8 @@ pub async fn session_new(
         )
         .into());
     }
+    #[cfg(any(test, feature = "test-seams"))]
+    post_spawn_barrier(state).await;
     {
         // Only a session still `Starting` becomes `Idle` (`phase::next_state`).
         let mut st = lock(state);
@@ -3134,6 +3595,7 @@ fn handle_sync_request(st: &mut RelayState, peer: u32, req: OperatorRequest) -> 
                     "liveSessions": live_sessions,
                     "pendingApprovals": st.approvals.pending_count(),
                     "eventLog": event_log,
+                    "features": astrolabe_protocol::FEATURES,
                 })),
                 error: None,
                 ..Default::default()
@@ -3219,6 +3681,76 @@ mod tests {
             super::parse_operator_line(r#"{"op":"kill","session_id":"a","session_id":"b"}"#).is_err(),
             "a duplicate key is still refused"
         );
+    }
+
+    #[test]
+    fn a_write_result_maps_to_its_recorded_outcome_and_error_code() {
+        use super::{WriteError, operator_error_code, operator_write_outcome};
+        let unknown = WriteError {
+            message: "x".into(),
+            delivery_unknown: true,
+        };
+        let failed = WriteError::failed("x");
+        let cases = [
+            (Ok(&()), (Decision::Allow, ResolvedBy::Operator)),
+            (Err(&unknown), (Decision::Allow, ResolvedBy::DeliveryUnknown)),
+            (Err(&failed), (Decision::Deny, ResolvedBy::WriteFailed)),
+        ];
+        for (result, want) in cases {
+            assert_eq!(operator_write_outcome(Decision::Allow, result), want);
+        }
+        assert_eq!(
+            operator_write_outcome(Decision::Deny, Err(&unknown)),
+            (Decision::Deny, ResolvedBy::DeliveryUnknown)
+        );
+        assert_eq!(
+            operator_error_code(ResolvedBy::DeliveryUnknown),
+            ErrorCode::DeliveryUnknown
+        );
+        assert_eq!(
+            operator_error_code(ResolvedBy::WriteFailed),
+            ErrorCode::NotDelivered
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claimed_frame_that_never_finishes_is_delivery_unknown() {
+        use crate::runtime::FrameGate;
+        use std::time::Duration;
+        use tokio::sync::oneshot;
+        // The writer took the frame (begin_write) and then never reports an outcome.
+        let (tx, rx) = oneshot::channel::<std::io::Result<()>>();
+        let gate = FrameGate::new();
+        assert!(gate.begin_write());
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(20);
+        let err = super::await_ack(rx, deadline, Some(gate), Duration::from_millis(50))
+            .await
+            .unwrap_err();
+        assert!(err.delivery_unknown, "{err}");
+        assert!(err.to_string().contains("delivery unknown"), "{err}");
+        drop(tx);
+
+        // A claimed frame whose write finishes inside the limit still reports success.
+        let (tx, rx) = oneshot::channel::<std::io::Result<()>>();
+        let gate = FrameGate::new();
+        assert!(gate.begin_write());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let _ = tx.send(Ok(()));
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(10);
+        assert_eq!(
+            super::await_ack(rx, deadline, Some(gate), Duration::from_secs(5)).await,
+            Ok(())
+        );
+
+        // An unclaimed frame past the deadline is cancelled: a plain failure, not unknown.
+        let (_tx, rx) = oneshot::channel::<std::io::Result<()>>();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(10);
+        let err = super::await_ack(rx, deadline, Some(FrameGate::new()), Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(!err.delivery_unknown, "{err}");
     }
 
     #[tokio::test]
@@ -3338,6 +3870,72 @@ mod tests {
         assert_eq!(log_text("pi-a café.example"), "pi-a café.example");
     }
 
+    /// CAM-2594: a real call site, not just `log_text`, keeps requester text on one line. An
+    /// egress ask whose hostname is too long is denied unqueued and logs its `req_id`; a
+    /// `req_id` carrying a newline and an escape must come out escaped.
+    #[tokio::test]
+    async fn a_logged_requester_id_with_control_characters_is_escaped() {
+        let dir = std::env::temp_dir().join(format!("astrolabe-log-ctl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let handles = start(RelayConfig {
+            state_dir: dir.clone(),
+            port: 0,
+            approver_policy: ApproverPolicy::herdr_gui(),
+            approval_ttl_override: None,
+            harness_bins: HarnessBins::default(),
+            default_cwd: dir.clone(),
+            allowed_roots: Vec::new(),
+            spawn_approval_ticker: false,
+            warm_pi_pool: false,
+            bind_session_sock: false,
+        })
+        .unwrap();
+        let req = astrolabe_protocol::EgressRequest {
+            req_id: "r1\n[astrolabe-relay] forged\u{1b}[31m".into(),
+            session_id: "pi-a".into(),
+            space_id: String::new(),
+            hostname: "a".repeat(crate::egress::HOSTNAME_MAX + 1),
+            port: 443,
+            process: "curl".into(),
+            thread_child: false,
+        };
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client
+            .write_all((serde_json::to_string(&req).unwrap() + "\n").as_bytes())
+            .await
+            .unwrap();
+        crate::logline::capture::start();
+        handle_egress_conn(server, Arc::clone(&handles.state))
+            .await
+            .unwrap();
+        let lines = crate::logline::capture::take();
+        let mut answer = String::new();
+        BufReader::new(client).read_line(&mut answer).await.unwrap();
+        assert!(answer.contains(r#""decision":"deny""#), "{answer}");
+
+        let line = lines
+            .iter()
+            .find(|l| l.contains("egress hostname over"))
+            .unwrap_or_else(|| panic!("the call site logged nothing: {lines:?}"));
+        let expected_prefix = format!(
+            r"ReqId: r1\n[astrolabe-relay] forged\u{{1b}}[31m, PeerPid: {:?}",
+            Some(std::process::id())
+        );
+        assert!(
+            line.ends_with(&expected_prefix)
+                || line.ends_with(r"ReqId: r1\n[astrolabe-relay] forged\u{1b}[31m, PeerPid: None"),
+            "{line:?}"
+        );
+        assert!(!line.contains(['\n', '\u{1b}']), "{line:?}");
+
+        shutdown(&handles.state).await;
+        for t in handles.tasks {
+            t.abort();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The connector attribution gets in production is the audit-token peer read at accept,
     /// and through `EgressConnector` it reports an exited process as gone.
     #[cfg(target_os = "macos")]
@@ -3384,6 +3982,14 @@ mod tests {
         );
         assert_eq!(read(b"123456789".to_vec()).await, RequestLine::TooLong);
         assert_eq!(read(b"12345678\n".to_vec()).await, RequestLine::TooLong);
+        // The limit falls inside a multi-byte character: still TooLong, not a UTF-8 error.
+        let mut cut = b"1234567".to_vec();
+        cut.extend_from_slice("é".as_bytes());
+        cut.push(b'\n');
+        assert_eq!(read(cut).await, RequestLine::TooLong);
+        // A short line that is not UTF-8 is an InvalidData error.
+        let err = read_request_line(&b"\xff\xfe\n"[..], 8).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(
             read(b"ab\ncd".to_vec()).await,
             RequestLine::Line("ab\n".into())
@@ -3595,5 +4201,263 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(!late.exists(), "no write landed after finish returned");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A writer that, when the answer is first written, reads `state.json` from disk (no
+    /// flush: what a client would see that instant) and records it; then succeeds or fails.
+    struct StateAtWrite {
+        path: PathBuf,
+        seen: Option<String>,
+        fail: bool,
+    }
+
+    impl tokio::io::AsyncWrite for StateAtWrite {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            if self.seen.is_none() {
+                self.seen = Some(std::fs::read_to_string(&self.path).unwrap_or_default());
+            }
+            std::task::Poll::Ready(if self.fail {
+                Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+            } else {
+                Ok(buf.len())
+            })
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// A relay with a live fake Pi child for `pi-a`, and that child's key.
+    async fn relay_with_live_pi(tag: &str) -> (PathBuf, RelayHandles, ChildKey) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("astro-grant-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("frames.jsonl"), "").unwrap();
+        std::fs::write(dir.join("stdin.log"), "").unwrap();
+        let harness = dir.join("harness.sh");
+        let fake = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/fake-harness.sh")
+            .canonicalize()
+            .unwrap();
+        std::fs::write(
+            &harness,
+            format!(
+                "#!/bin/bash\nexport FAKE_FRAMES='{}' FAKE_STDIN_LOG='{}' FAKE_MODE=serve\nexec '{}' \"$@\"\n",
+                dir.join("frames.jsonl").display(),
+                dir.join("stdin.log").display(),
+                fake.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&harness, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let handles = start(RelayConfig {
+            state_dir: dir.clone(),
+            port: 0,
+            approver_policy: ApproverPolicy::exact_for_tests(Vec::new()),
+            approval_ttl_override: None,
+            harness_bins: HarnessBins {
+                claude: harness.clone(),
+                pi: harness,
+                claude_config_dir: None,
+            },
+            default_cwd: dir.clone(),
+            allowed_roots: vec![dir.clone()],
+            spawn_approval_ticker: false,
+            warm_pi_pool: false,
+            bind_session_sock: false,
+        })
+        .unwrap();
+        handle_client_command(
+            &handles.state,
+            ClientCommand::PromptSend {
+                session_id: "pi-a".into(),
+                text: "hi".into(),
+                behavior: None,
+            },
+        )
+        .await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let generation = loop {
+            let runtime = Arc::clone(&lock(&handles.state).runtime);
+            if let Some(g) = lock_runtime(&runtime).generation_of("pi-a") {
+                break g;
+            }
+            assert!(Instant::now() < deadline, "pi-a never went live");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let key = ("pi-a".to_string(), generation);
+        // As an attributed ask from this child would: its grants are then shown.
+        lock(&handles.state).network.confirm(&key);
+        (dir, handles, key)
+    }
+
+    fn session_allow() -> EgressResponse {
+        EgressResponse {
+            req_id: "r1".into(),
+            decision: "allow".into(),
+            scope: ApprovalScope::Session,
+            ttl_ms: None,
+        }
+    }
+
+    async fn finish_relay(dir: PathBuf, handles: RelayHandles) {
+        shutdown(&handles.state).await;
+        for t in handles.tasks {
+            t.abort();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// CAM-2594: the requester's sandbox may enforce a session-scope host as soon as it reads
+    /// the allow, so `state.json` on disk lists the grant before the allow is written.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_grant_is_in_state_json_before_the_allow_is_written() {
+        let (dir, handles, key) = relay_with_live_pi("listed").await;
+        let mut w = StateAtWrite {
+            path: dir.join("state.json"),
+            seen: None,
+            fail: false,
+        };
+        deliver_egress_answer(
+            &handles.state,
+            &mut w,
+            "eg_1",
+            Some(key),
+            "a.example.invalid".into(),
+            &session_allow(),
+        )
+        .await
+        .unwrap();
+        let seen: serde_json::Value = serde_json::from_str(w.seen.as_deref().unwrap()).unwrap();
+        let grants = &seen["sessions"]["pi-a"]["network"]["sessionGrants"];
+        assert_eq!(grants[0]["host"], "a.example.invalid", "state.json at write: {seen}");
+        assert_eq!(grants[0]["approvalId"], "eg_1");
+        finish_relay(dir, handles).await;
+    }
+
+    /// An allow that could not be written grants nothing: the grant listed for it is taken
+    /// back, and `state.json` no longer shows it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_grant_whose_allow_was_not_written_is_taken_back() {
+        let (dir, handles, key) = relay_with_live_pi("undelivered").await;
+        let mut w = StateAtWrite {
+            path: dir.join("state.json"),
+            seen: None,
+            fail: true,
+        };
+        let res = deliver_egress_answer(
+            &handles.state,
+            &mut w,
+            "eg_2",
+            Some(key),
+            "b.example.invalid".into(),
+            &session_allow(),
+        )
+        .await;
+        assert!(res.is_err());
+        assert_eq!(lock(&handles.state).network.held_for("pi-a"), 0);
+        assert!(flush_writes(&handles.state, Duration::from_secs(5)));
+        let after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            after["sessions"]["pi-a"]["network"]["sessionGrants"],
+            serde_json::json!([]),
+            "{after}"
+        );
+        finish_relay(dir, handles).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spawn_plan_for_preserves_valid_opaque_ids_for_acp_and_codex_only() {
+        let (dir, handles, _key) = relay_with_live_pi("opaque-ids").await;
+        let runtime = Arc::clone(&lock(&handles.state).runtime);
+        {
+            let mut st = lock(&handles.state);
+            st.sessions.register(TrackedSession {
+                harness_session_id: Some("acp-sess-1".into()),
+                ..TrackedSession::new("acp-1", HarnessKind::Acp, dir.clone())
+            });
+            st.sessions.register(TrackedSession {
+                harness_session_id: Some("codex_thread:1.2".into()),
+                ..TrackedSession::new("cx-1", HarnessKind::Codex, dir.clone())
+            });
+            st.sessions.register(TrackedSession {
+                harness_session_id: Some("../bad".into()),
+                ..TrackedSession::new("acp-bad1", HarnessKind::Acp, dir.clone())
+            });
+            st.sessions.register(TrackedSession {
+                harness_session_id: Some("bad\nid".into()),
+                ..TrackedSession::new("cx-bad1", HarnessKind::Codex, dir.clone())
+            });
+            st.sessions.register(TrackedSession {
+                harness_session_id: Some("acp-sess-1".into()),
+                ..TrackedSession::new("cc-nonuuid", HarnessKind::ClaudeCode, dir.clone())
+            });
+            let uuid = "0b9e1c7a-4d2f-4e8a-9c3b-5f6a7d8e9f01".to_string();
+            st.sessions.register(TrackedSession {
+                harness_session_id: Some(uuid),
+                ..TrackedSession::new("cc-uuid", HarnessKind::ClaudeCode, dir.clone())
+            });
+        }
+        assert_eq!(
+            spawn_plan_for(&handles.state, &runtime, "acp-1")
+                .await
+                .harness_session_id
+                .as_deref(),
+            Some("acp-sess-1")
+        );
+        assert_eq!(
+            spawn_plan_for(&handles.state, &runtime, "cx-1")
+                .await
+                .harness_session_id
+                .as_deref(),
+            Some("codex_thread:1.2")
+        );
+        assert_eq!(
+            spawn_plan_for(&handles.state, &runtime, "acp-bad1")
+                .await
+                .harness_session_id,
+            None
+        );
+        assert_eq!(
+            spawn_plan_for(&handles.state, &runtime, "cx-bad1")
+                .await
+                .harness_session_id,
+            None
+        );
+        assert_eq!(
+            spawn_plan_for(&handles.state, &runtime, "cc-nonuuid")
+                .await
+                .harness_session_id,
+            None
+        );
+        assert_eq!(
+            spawn_plan_for(&handles.state, &runtime, "cc-uuid")
+                .await
+                .harness_session_id
+                .as_deref(),
+            Some("0b9e1c7a-4d2f-4e8a-9c3b-5f6a7d8e9f01")
+        );
+        assert!(!crate::sessions::is_valid_opaque_remote_id(""));
+        assert!(!crate::sessions::is_valid_opaque_remote_id("-flag"));
+        assert!(!crate::sessions::is_valid_opaque_remote_id("a..b"));
+        assert!(!crate::sessions::is_valid_opaque_remote_id("a b"));
+        assert!(!crate::sessions::is_valid_opaque_remote_id(&"a".repeat(129)));
+        finish_relay(dir, handles).await;
     }
 }

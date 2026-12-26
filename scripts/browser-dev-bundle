@@ -26,6 +26,11 @@ set -euo pipefail
 
 [[ $(uname -s) == Darwin ]] || { echo 'browser-dev-bundle: macOS only' >&2; exit 1; }
 cd "$(dirname "$0")/.."
+# FORK(bootstrap): cargo and CI's Zig, found as `just bootstrap` finds them, so a
+# shell without ~/.cargo/bin or with another default zig still builds.
+# shellcheck source=scripts/fork/toolchain.sh
+. scripts/fork/toolchain.sh
+herdr_toolchain_setup || exit 2
 
 profile=debug
 engine=browser
@@ -95,6 +100,8 @@ if [[ $engine == browser-webkit ]]; then
   cp "target/$profile/herdr-app" "$app/Contents/MacOS/Herdr"
   cp assets/icons/Herdr.icns "$app/Contents/Resources/Herdr.icns"
   plist
+  # FORK(icon): the Liquid Glass icon for macOS 26 (flat Herdr.icns stays for older macOS).
+  scripts/fork/glass-icon "$app"
   codesign --force --sign - "$app"
   codesign --verify --strict "$app"
   echo "$app"
@@ -131,6 +138,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Framewor
 cp "target/$profile/herdr-app" "$app/Contents/MacOS/Herdr"
 cp assets/icons/Herdr.icns "$app/Contents/Resources/Herdr.icns"
 plist
+scripts/fork/glass-icon "$app" # FORK(icon)
 
 # A copy-on-write clone where the disk allows it: the framework is ~300 MB.
 cp -cR "$framework" "$app/Contents/Frameworks/" 2>/dev/null || cp -R "$framework" "$app/Contents/Frameworks/"

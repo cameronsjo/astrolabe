@@ -5,6 +5,7 @@
   "pendingCount": 1,
   "shownVersions": [2, 3],
   "denyReason": true,
+  "optionAllow": true,
   "needsYou": [
     {
       "id": "eg_1f00aa11bb22cc33dd",
@@ -17,7 +18,7 @@
       "title": "Blocked: crates.io:443",
       "detail": "cargo",
       "options": [
-        { "id": "once", "label": "Allow once", "scope": "once" },
+        { "id": "once", "label": "Allow once", "scope": "once", "allow": true },
         { "id": "deny", "label": "Deny" }
       ],
       "remainingAwakeMs": 3599000
@@ -127,6 +128,38 @@
       },
       "state": "exited",
       "createdAtMs": 1764870000000
+    },
+    "cx-4e5f6a7b": {
+      "harness": "codex",
+      "space": "work",
+      "mode": "ui",
+      "live": true,
+      "pane": { "kind": "session_page", "path": "/session/cx-4e5f6a7b" },
+      "network": {
+        "posture": "unknown",
+        "sessionGrants": [],
+        "grantsKnown": false,
+        "unknownReason": "not_sandboxed"
+      },
+      "topic": "Review API diff",
+      "state": "working",
+      "createdAtMs": 1764881000000
+    },
+    "acp-8c9d0e1f": {
+      "harness": "acp",
+      "space": "work",
+      "mode": "ui",
+      "live": true,
+      "pane": { "kind": "session_page", "path": "/session/acp-8c9d0e1f" },
+      "network": {
+        "posture": "unknown",
+        "sessionGrants": [],
+        "grantsKnown": false,
+        "unknownReason": "not_sandboxed"
+      },
+      "topic": "Explore repository",
+      "state": "idle",
+      "createdAtMs": 1764882000000
     }
   }
 }

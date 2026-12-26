@@ -30,8 +30,27 @@ impl Browsers {
         match event {}
     }
 
+    #[allow(dead_code)]
     pub fn prepare_open(&mut self,_url: &str, _model: &Model, _chrome: &Node) -> Result<(String, String), String> {
         Err(UNAVAILABLE.into())
+    }
+
+    pub fn prepare_open_for(&mut self, _url: &str, _agent_profile: bool, _model: &Model, _chrome: &Node) -> Result<(String, String), String> {
+        Err(UNAVAILABLE.into())
+    }
+
+    pub fn flush_session_if_due(&mut self, _force: bool) {}
+
+    pub fn needs_session_flush(&self) -> bool {
+        false
+    }
+
+    pub fn take_restored_urls(&mut self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    pub fn check_attach_epoch(&self, _req: &Value, _wanted: Option<&str>) -> Result<(), String> {
+        Ok(())
     }
 
     pub fn reconcile(&mut self, _model: &Model, _chrome: &Node, _window: &mut Window, _cx: &mut App) {}
@@ -44,11 +63,68 @@ impl Browsers {
         false
     }
 
+    pub fn named_profile(&self, _wanted: &str) -> Result<Option<String>, String> {
+        Err(UNAVAILABLE.into())
+    }
+
+    pub fn prepare_switch(&mut self, _browser: &str, _profile: Option<String>, _model: &Model, _chrome: &Node) -> Result<Option<super::pages::PageRef>, String> {
+        Err(UNAVAILABLE.into())
+    }
+
+    pub fn share_profiles(&self) {}
+
+    pub fn profiles_changed(&self) {}
+
+    pub fn count_profile_data(&self, _cx: &mut App) -> Result<Value, String> {
+        Ok(Value::Null)
+    }
+
+    pub fn sign_out_profile(&self, _profile: Option<String>, _cx: &mut App) -> Result<Value, String> {
+        Err(UNAVAILABLE.into())
+    }
+
+    pub fn delete_profile_data(&mut self, _id: &str, _cx: &mut App) {}
+
+    pub fn new_profile(&self, _name: &str) -> Result<Option<String>, String> {
+        Err(UNAVAILABLE.into())
+    }
+
+    /// FORK(browser-tabs): no engine opens a page from a link here, so none is unknown.
+    pub fn knows(&self, _browser: &str) -> bool {
+        true
+    }
+
+    pub fn named_of(&self, _browser: &str) -> Option<String> {
+        None
+    }
+
+    pub fn switched(&mut self, _old: super::pages::PageRef, _new: &str) -> u64 {
+        0
+    }
+
+    pub fn undo_switch(&mut self, _browser: &str) -> Option<super::pages::PageRef> {
+        None
+    }
+
+    pub fn end_undo(&mut self, _number: u64) -> bool {
+        false
+    }
+
     pub fn info(&self, _browser: &str, _focused: bool) -> Option<Value> {
         None
     }
 
     pub fn page_url(&self, _browser: &str) -> Option<String> {
+        None
+    }
+
+    pub fn drop_child(&mut self, _browser: &str) {}
+
+    pub fn is_bare(&self, _browser: &str) -> bool {
+        true // no engine, so never a page to show
+    }
+
+    pub fn saved_title(&self, _browser: &str) -> Option<String> {
         None
     }
 

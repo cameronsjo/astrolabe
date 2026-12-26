@@ -9,13 +9,13 @@ import { readFileSync } from "node:fs";
 // body with that line stripped (and no `shared`, so calm() reads false).
 const TOKENS_SRC = readFileSync(new URL("../../defaults/mods/astrolabe-asks/tokens.js", import.meta.url), "utf8");
 const TOKENS_BODY = TOKENS_SRC.replace(/^import [^\n]*\n/gm, "").replace(/^export /gm, "");
-const { TEXT, RADIUS, MOTION, RISE_PX, rise, fade, riseSoon, PRESS, STATE, lift, liftText, brighten, sink, dim, dimMore } = new Function(`${TOKENS_BODY}; return { TEXT, RADIUS, MOTION, RISE_PX, rise, fade, riseSoon, PRESS, STATE, lift, liftText, brighten, sink, dim, dimMore };`)();
+const { TEXT, RADIUS, WIDTH, reaches, widthFits, widthClass, MOTION, RISE_PX, rise, fade, riseSoon, PRESS, STATE, lift, liftText, brighten, sink, dim, dimMore } = new Function(`${TOKENS_BODY}; return { TEXT, RADIUS, WIDTH, reaches, widthFits, widthClass, MOTION, RISE_PX, rise, fade, riseSoon, PRESS, STATE, lift, liftText, brighten, sink, dim, dimMore };`)();
 import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const mods = new URL("../../defaults/mods/", import.meta.url);
 
 // The mods moved onto the tokens so far. Every astrolabe-* mod joins as it moves.
-const MIGRATED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-doc", "astrolabe-menu", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-status", "astrolabe-toast", "astrolabe-trouble", "astrolabe-agents", "astrolabe-tabs", "astrolabe-cost", "astrolabe-queue", "astrolabe-diff", "astrolabe-timeline"];
+const MIGRATED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-doc", "astrolabe-menu", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-status", "astrolabe-toast", "astrolabe-trouble", "astrolabe-agents", "astrolabe-tabs", "astrolabe-cost", "astrolabe-queue", "astrolabe-diff", "astrolabe-timeline", "astrolabe-tab-batch", "astrolabe-studio", "astrolabe-guide", "astrolabe-folio", "browser-profiles", "browser-prototype"];
 
 // Files that are byte-for-byte copies of another mod's file, checked by that file's own test.
 // astrolabe-agents/fork.js is agents/fork.js byte for byte, and the main layout draws that one.
@@ -27,8 +27,7 @@ test("tokens: the set is the design's, and every copy is the same bytes", async 
   expect(MOTION).toEqual({ quick: 120, base: 180, slow: 240 });
   expect(RISE_PX).toBe(4);
   const canonical = await readFile(new URL("astrolabe-asks/tokens.js", mods), "utf8");
-  const astro = (await readdir(mods)).filter((d) => d.startsWith("astrolabe-"));
-  for (const m of astro) {
+  for (const m of await readdir(mods)) { // sheet-pane has one too, for its copy of parts.js
     const copy = await readFile(new URL(`${m}/tokens.js`, mods), "utf8").catch(() => null);
     if (copy !== null) expect(copy, `${m}/tokens.js`).toBe(canonical);
   }
@@ -137,7 +136,7 @@ test("tokens: the state recipe: lift and sink for quiet controls, dim for filled
 });
 
 // Spacing moves onto the 4 px grid a few mods at a time (polish pass, item 7); every mod joins.
-const SPACED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-menu", "astrolabe-toast", "astrolabe-status", "astrolabe-timeline", "astrolabe-trouble", "astrolabe-queue", "astrolabe-tabs", "astrolabe-needs-you", "astrolabe-cost", "astrolabe-diff", "astrolabe-agents"];
+const SPACED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-menu", "astrolabe-toast", "astrolabe-status", "astrolabe-timeline", "astrolabe-trouble", "astrolabe-queue", "astrolabe-tabs", "astrolabe-needs-you", "astrolabe-cost", "astrolabe-diff", "astrolabe-agents", "astrolabe-tab-batch", "astrolabe-studio", "astrolabe-guide", "astrolabe-folio", "browser-profiles"];
 
 test("tokens: a spaced mod pads, spaces and gaps only on the grid", async () => {
   const SPACE = new Function(`${TOKENS_BODY}; return SPACE;`)();
@@ -154,6 +153,61 @@ test("tokens: a spaced mod pads, spaces and gaps only on the grid", async () => 
         for (const hit of line.matchAll(/\.(p|px|py|pt|pb|pl|pr|gap|gap_x|gap_y|m|mx|my|mt|mb|ml|mr)\(([^()]*)\)/g)) {
           for (const n of hit[2].matchAll(/(?<![\w.])(\d+)(?![\w.])/g)) if (!SPACE.includes(Number(n[1]))) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
         }
+      });
+    }
+  }
+  expect(bad).toEqual([]);
+});
+
+// Widths (Linear CAM-3211, CAM-3226): one way for every pane to ask what fits.
+test("widths: the class follows the pane's width, with a 16 px buffer at each cut", () => {
+  expect(WIDTH).toEqual({ medium: 560, wide: 900 });
+  // No width yet keeps the last class; wide at first, as the pane drew before.
+  expect(widthClass(undefined, undefined)).toBe("wide");
+  expect(widthClass(0, "narrow")).toBe("narrow");
+  // The first answer goes by the cut itself.
+  expect([559, 560, 899, 900].map((w) => widthClass(w))).toEqual(["narrow", "medium", "medium", "wide"]);
+  // After that, a class holds until the width is 8 px past the cut either way.
+  expect(widthClass(567, "narrow")).toBe("narrow");
+  expect(widthClass(568, "narrow")).toBe("medium");
+  expect(widthClass(552, "medium")).toBe("medium");
+  expect(widthClass(551, "medium")).toBe("narrow");
+  expect(widthClass(907, "medium")).toBe("medium");
+  expect(widthClass(908, "medium")).toBe("wide");
+  expect(widthClass(892, "wide")).toBe("wide");
+  expect(widthClass(891, "wide")).toBe("medium");
+  // A jump across both cuts lands where the width says.
+  expect(widthClass(300, "wide")).toBe("narrow");
+  expect(widthClass(1200, "narrow")).toBe("wide");
+});
+
+test("widths: a pane's own cuts hold the same buffer, each on its own", () => {
+  expect(reaches(null, 400, null)).toBe(true);
+  expect(reaches(NaN, 400, false)).toBe(false);
+  expect([713, 711].map((w) => reaches(w, 720, true))).toEqual([true, false]);
+  expect([727, 728].map((w) => reaches(w, 720, false))).toEqual([false, true]);
+  const cuts = { a: 400, b: 700 };
+  const first = widthFits(700, cuts);
+  expect(first).toEqual({ a: true, b: true });
+  expect(widthFits(695, cuts, first)).toEqual({ a: true, b: true });
+  const under = widthFits(690, cuts, first);
+  expect(under).toEqual({ a: true, b: false });
+  // Dragging back and forth over the cut changes nothing until it is 8 px past.
+  let held = under, flips = 0;
+  for (const w of [699, 701, 698, 703, 707, 693, 706]) { const now = widthFits(w, cuts, held); if (now.b !== held.b) flips++; held = now; }
+  expect(flips).toBe(0);
+  expect(widthFits(708, cuts, held)).toEqual({ a: true, b: true });
+});
+
+test("widths: no pane compares its width with a cut by hand", async () => {
+  const bad: string[] = [];
+  for (const m of [...MIGRATED, "files", "decisions", "sheet-pane"]) {
+    // sidebar.js is upstream's rule for the rail, a fold the person sets, not a pane.
+    for (const f of (await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "tokens.js" && f !== "sidebar.js")) {
+      const src = await readFile(new URL(`${m}/${f}`, mods), "utf8");
+      src.split("\n").forEach((line, i) => {
+        const code = line.replace(/\/\/.*$/, "");
+        for (const hit of code.matchAll(/\bwidth\)? (?:<|<=|>|>=) (?:[0-9]{3,}|[A-Z][A-Z_]+)\b/g)) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
       });
     }
   }

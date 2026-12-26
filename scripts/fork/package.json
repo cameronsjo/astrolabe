@@ -1,0 +1,7 @@
+{
+  "name": "herdr-app-fork-scripts",
+  "private": true,
+  "devDependencies": {
+    "happy-dom": "21.0.4"
+  }
+}

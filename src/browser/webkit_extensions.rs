@@ -23,7 +23,7 @@ use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolOb
 use objc2::{AnyThread as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send};
 use objc2_app_kit::{NSApplication, NSView};
 use objc2_foundation::{
-    NSArray, NSData, NSDate, NSDictionary, NSError, NSJSONReadingOptions, NSJSONSerialization, NSJSONWritingOptions,
+    NSArray, NSBundle, NSData, NSDate, NSDictionary, NSError, NSJSONReadingOptions, NSJSONSerialization, NSJSONWritingOptions,
     NSLocalizedDescriptionKey, NSNotFound, NSPoint, NSRect, NSRectEdge, NSSet, NSSize, NSString, NSUInteger, NSURL,
     NSURLRequest, NSUUID,
 };
@@ -32,11 +32,14 @@ use objc2_web_kit::{
     WKWebExtensionController, WKWebExtensionControllerConfiguration, WKWebExtensionControllerDelegate,
     WKWebExtensionMatchPattern, WKWebExtensionMessagePort, WKWebExtensionPermission, WKWebExtensionTab,
     WKWebExtensionTabChangedProperties, WKWebExtensionTabConfiguration, WKWebExtensionWindow,
-    WKWebExtensionWindowState, WKWebExtensionWindowType, WKWebView,
+    WKWebExtensionWindowState, WKWebExtensionWindowType, WKUserScript, WKUserScriptInjectionTime, WKWebView,
 };
 use serde_json::{Value, json};
 
 use super::prefs::{self, ExtensionEntry};
+use super::reply; // FORK(callback-guard)
+use crate::fork::guard;
+use super::webkit_ext_compat;
 use super::webkit_ext_helpers::{self, EXTENSION_CONTROLLER_UUID, NativeHostSpec};
 
 /// One loaded WebExtension context and its metadata.
@@ -103,6 +106,15 @@ fn ns(s: &str) -> Retained<NSString> {
     NSString::from_str(s)
 }
 
+/// What a guarded callback (`reply`) tells the extension when its own code panicked.
+const BUG: &str = "the browser hit a bug here; crash.log has the details";
+
+/// Answers a completion handler with `BUG` as the error.
+fn answer_bug(handler: &block2::DynBlock<dyn Fn(*mut NSError)>) {
+    let err = ns_error(-1, BUG);
+    handler.call((Retained::as_ptr(&err) as *mut NSError,));
+}
+
 fn ns_error(code: isize, message: &str) -> Retained<NSError> {
     let domain = ns("dev.herdr.webkit-extensions");
     let desc = ns(message);
@@ -124,6 +136,14 @@ fn default_extensions_dir() -> Option<PathBuf> {
     crate::fork::astrolabe::account_home()
         .ok()
         .map(|home| home.join(".config").join("herdr").join("extensions"))
+}
+
+/// Where copies made for WebKit go (`webkit_ext_compat`). None: the app has no
+/// bundle id (a bare binary), so there is no folder of its own.
+fn copies_dir() -> Option<PathBuf> {
+    let bundle_id = NSBundle::mainBundle().bundleIdentifier()?.to_string();
+    let home = crate::fork::astrolabe::account_home().ok()?;
+    Some(home.join("Library/Caches").join(bundle_id).join("AstrolabeExtensions"))
 }
 
 /// Expands a leading `~/` against the account home directory when present.
@@ -209,6 +229,17 @@ pub fn controller_for_person(mtm: MainThreadMarker) -> Option<Retained<WKWebExte
             .unwrap_or_else(|| WKWebExtensionControllerConfiguration::defaultConfiguration(mtm));
         let default_store = objc2_web_kit::WKWebsiteDataStore::defaultDataStore(mtm);
         config.setDefaultWebsiteDataStore(Some(&default_store));
+        // Extension pages get the Chrome APIs WebKit lacks (webkit_ext_compat.rs).
+        let pages = config.webViewConfiguration();
+        let compat = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+            WKUserScript::alloc(mtm),
+            &ns(webkit_ext_compat::SCRIPT),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            false,
+        );
+        pages.userContentController().addUserScript(&compat);
+        super::webkit_ext_idle::install(mtm, &pages.userContentController());
+        config.setWebViewConfiguration(Some(&pages));
         let ctrl = WKWebExtensionController::initWithConfiguration(WKWebExtensionController::alloc(mtm), &config);
         ctrl.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         ctrl
@@ -245,11 +276,19 @@ fn load_extension(mtm: MainThreadMarker, controller: &WKWebExtensionController, 
         );
         return;
     }
-    let Some(path_str) = path.to_str() else {
+    // From the extension's own folder, so its saved data stays with it when a copy is loaded.
+    let unique_id = webkit_ext_helpers::deterministic_extension_id(&path);
+    let folder = match copies_dir() {
+        Some(copies) => webkit_ext_compat::loadable(&path, &copies.join(&unique_id)).unwrap_or_else(|e| {
+            tracing::warn!("browser: could not prepare WebExtension {}, loading it as it is: {e}", super::log_safe(&entry.path));
+            path.clone()
+        }),
+        None => path.clone(),
+    };
+    let Some(path_str) = folder.to_str() else {
         tracing::warn!("browser: skipping WebExtension with non-UTF-8 path");
         return;
     };
-    let unique_id = webkit_ext_helpers::deterministic_extension_id(&path);
     let native_origin = entry.native_origin.clone();
     let label_for_log = path
         .file_name()
@@ -260,114 +299,118 @@ fn load_extension(mtm: MainThreadMarker, controller: &WKWebExtensionController, 
     let url = NSURL::fileURLWithPath_isDirectory(&ns(path_str), true);
 
     let done = RcBlock::new(move |ext_ptr: *mut WKWebExtension, err_ptr: *mut NSError| {
-        if EXT_STATE.with_borrow(|s| s.down) {
-            return;
-        }
-        if !err_ptr.is_null() {
-            // SAFETY: WebKit hands a valid NSError pointer when non-null.
-            let msg = unsafe { (*err_ptr).localizedDescription().to_string() };
-            tracing::warn!(
-                "browser: failed to parse WebExtension {}: {msg}",
-                super::log_safe(&label_for_log)
-            );
-            return;
-        }
-        // SAFETY: WebKit hands a valid WKWebExtension pointer when non-null.
-        let Some(ext) = (unsafe { Retained::retain(ext_ptr) }) else {
-            tracing::warn!(
-                "browser: WebExtension {} returned nil without error",
-                super::log_safe(&label_for_log)
-            );
-            return;
-        };
-
-        // SAFETY: main-thread WebKit reads and context setup.
-        unsafe {
-            let errors = ext.errors();
-            for err in errors.iter() {
+        guard::quiet("extension loaded", || {
+            if EXT_STATE.with_borrow(|s| s.down) {
+                return;
+            }
+            if !err_ptr.is_null() {
+                // SAFETY: WebKit hands a valid NSError pointer when non-null.
+                let msg = unsafe { (*err_ptr).localizedDescription().to_string() };
                 tracing::warn!(
-                    "browser: WebExtension {} parse warning: {}",
-                    super::log_safe(&label_for_log),
-                    err.localizedDescription()
-                );
-            }
-
-            let display_name = ext
-                .displayName()
-                .map(|s| s.to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| label_for_log.clone());
-
-            let ctx = WKWebExtensionContext::contextForExtension(&ext);
-            ctx.setUniqueIdentifier(&ns(&unique_id));
-            ctx.setInspectable(cfg!(debug_assertions));
-
-            // Grant permissions requested in manifest.json since the user explicitly
-            // installed/configured this extension for their person profile.
-            let requested_perms = ext.requestedPermissions();
-            for perm in requested_perms.iter() {
-                ctx.setPermissionStatus_forPermission(
-                    WKWebExtensionContextPermissionStatus::GrantedExplicitly,
-                    &perm,
-                );
-            }
-            let requested_patterns = ext.requestedPermissionMatchPatterns();
-            for pattern in requested_patterns.iter() {
-                ctx.setPermissionStatus_forMatchPattern(
-                    WKWebExtensionContextPermissionStatus::GrantedExplicitly,
-                    &pattern,
-                );
-            }
-
-            // Register before loadExtensionContext_error so any synchronous delegate
-            // callbacks during load can resolve this extension's configured native_origin.
-            EXT_STATE.with_borrow_mut(|s| {
-                s.extensions.push(LoadedExtension {
-                    unique_id: unique_id.clone(),
-                    display_name: display_name.clone(),
-                    native_origin: native_origin.clone(),
-                    context: ctx.clone(),
-                });
-            });
-
-            if let Err(err) = controller.loadExtensionContext_error(&ctx) {
-                EXT_STATE.with_borrow_mut(|s| {
-                    s.extensions.retain(|e| e.unique_id != unique_id);
-                });
-                tracing::warn!(
-                    "browser: failed to load WebExtension {}: {}",
-                    super::log_safe(&display_name),
-                    err.localizedDescription()
+                    "browser: failed to parse WebExtension {}: {msg}",
+                    super::log_safe(&label_for_log)
                 );
                 return;
             }
+            // SAFETY: WebKit hands a valid WKWebExtension pointer when non-null.
+            let Some(ext) = (unsafe { Retained::retain(ext_ptr) }) else {
+                tracing::warn!(
+                    "browser: WebExtension {} returned nil without error",
+                    super::log_safe(&label_for_log)
+                );
+                return;
+            };
 
-            tracing::info!(
-                "browser: loaded WebExtension {} (id={})",
-                super::log_safe(&display_name),
-                super::log_safe(&unique_id)
-            );
-            super::webkit::notify_extensions_changed();
+            // SAFETY: main-thread WebKit reads and context setup.
+            unsafe {
+                let errors = ext.errors();
+                for err in errors.iter() {
+                    tracing::warn!(
+                        "browser: WebExtension {} parse warning: {}",
+                        super::log_safe(&label_for_log),
+                        err.localizedDescription()
+                    );
+                }
 
-            if ext.hasBackgroundContent() {
-                let bg_name = display_name.clone();
-                let bg_done = RcBlock::new(move |bg_err: *mut NSError| {
-                    if !bg_err.is_null() {
-                        let msg = (*bg_err).localizedDescription().to_string();
-                        tracing::warn!(
-                            "browser: WebExtension {} background failed to load: {msg}",
-                            super::log_safe(&bg_name)
-                        );
-                    } else {
-                        tracing::debug!(
-                            "browser: WebExtension {} background content ready",
-                            super::log_safe(&bg_name)
-                        );
-                    }
+                let display_name = ext
+                    .displayName()
+                    .map(|s| s.to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| label_for_log.clone());
+
+                let ctx = WKWebExtensionContext::contextForExtension(&ext);
+                ctx.setUniqueIdentifier(&ns(&unique_id));
+                ctx.setInspectable(cfg!(debug_assertions));
+
+                // Grant permissions requested in manifest.json since the user explicitly
+                // installed/configured this extension for their person profile.
+                let requested_perms = ext.requestedPermissions();
+                for perm in requested_perms.iter() {
+                    ctx.setPermissionStatus_forPermission(
+                        WKWebExtensionContextPermissionStatus::GrantedExplicitly,
+                        &perm,
+                    );
+                }
+                let requested_patterns = ext.requestedPermissionMatchPatterns();
+                for pattern in requested_patterns.iter() {
+                    ctx.setPermissionStatus_forMatchPattern(
+                        WKWebExtensionContextPermissionStatus::GrantedExplicitly,
+                        &pattern,
+                    );
+                }
+
+                // Register before loadExtensionContext_error so any synchronous delegate
+                // callbacks during load can resolve this extension's configured native_origin.
+                EXT_STATE.with_borrow_mut(|s| {
+                    s.extensions.push(LoadedExtension {
+                        unique_id: unique_id.clone(),
+                        display_name: display_name.clone(),
+                        native_origin: native_origin.clone(),
+                        context: ctx.clone(),
+                    });
                 });
-                ctx.loadBackgroundContentWithCompletionHandler(&bg_done);
+
+                if let Err(err) = controller.loadExtensionContext_error(&ctx) {
+                    EXT_STATE.with_borrow_mut(|s| {
+                        s.extensions.retain(|e| e.unique_id != unique_id);
+                    });
+                    tracing::warn!(
+                        "browser: failed to load WebExtension {}: {}",
+                        super::log_safe(&display_name),
+                        err.localizedDescription()
+                    );
+                    return;
+                }
+
+                tracing::info!(
+                    "browser: loaded WebExtension {} (id={})",
+                    super::log_safe(&display_name),
+                    super::log_safe(&unique_id)
+                );
+                super::webkit::notify_extensions_changed();
+
+                if ext.hasBackgroundContent() {
+                    let bg_name = display_name.clone();
+                    let bg_done = RcBlock::new(move |bg_err: *mut NSError| {
+                        guard::quiet("background content loaded", || {
+                            if !bg_err.is_null() {
+                                let msg = (*bg_err).localizedDescription().to_string();
+                                tracing::warn!(
+                                    "browser: WebExtension {} background failed to load: {msg}",
+                                    super::log_safe(&bg_name)
+                                );
+                            } else {
+                                tracing::debug!(
+                                    "browser: WebExtension {} background content ready",
+                                    super::log_safe(&bg_name)
+                                );
+                            }
+                        });
+                    });
+                    ctx.loadBackgroundContentWithCompletionHandler(&bg_done);
+                }
             }
-        }
+        });
     });
 
     // SAFETY: main-thread async WebKit extension loader.
@@ -728,13 +771,15 @@ define_class!(
             &self,
             _context: &WKWebExtensionContext,
         ) -> Retained<NSArray<ProtocolObject<dyn WKWebExtensionTab>>> {
-            let tabs: Vec<Retained<ProtocolObject<dyn WKWebExtensionTab>>> = EXT_STATE.with_borrow(|s| {
-                s.tab_order
-                    .iter()
-                    .filter_map(|id| s.tabs.get(id).map(|t| ProtocolObject::from_retained(t.clone())))
-                    .collect()
-            });
-            NSArray::from_retained_slice(&tabs)
+            guard::run("tabs_for_context", NSArray::new, || {
+                let tabs: Vec<Retained<ProtocolObject<dyn WKWebExtensionTab>>> = EXT_STATE.with_borrow(|s| {
+                    s.tab_order
+                        .iter()
+                        .filter_map(|id| s.tabs.get(id).map(|t| ProtocolObject::from_retained(t.clone())))
+                        .collect()
+                });
+                NSArray::from_retained_slice(&tabs)
+            })
         }
 
         #[unsafe(method_id(activeTabForWebExtensionContext:))]
@@ -742,12 +787,14 @@ define_class!(
             &self,
             _context: &WKWebExtensionContext,
         ) -> Option<Retained<ProtocolObject<dyn WKWebExtensionTab>>> {
-            EXT_STATE.with_borrow(|s| {
-                s.active_browser
-                    .as_deref()
-                    .and_then(|id| s.tabs.get(id))
-                    .or_else(|| s.tab_order.last().and_then(|id| s.tabs.get(id)))
-                    .map(|t| ProtocolObject::from_retained(t.clone()))
+            guard::run("active_tab_for_context", || None, || {
+                EXT_STATE.with_borrow(|s| {
+                    s.active_browser
+                        .as_deref()
+                        .and_then(|id| s.tabs.get(id))
+                        .or_else(|| s.tab_order.last().and_then(|id| s.tabs.get(id)))
+                        .map(|t| ProtocolObject::from_retained(t.clone()))
+                })
             })
         }
 
@@ -768,29 +815,33 @@ define_class!(
 
         #[unsafe(method(frameForWebExtensionContext:))]
         fn frame_for_context(&self, _context: &WKWebExtensionContext) -> NSRect {
-            let Some(mtm) = MainThreadMarker::new() else {
-                return NSRect::ZERO;
-            };
-            NSApplication::sharedApplication(mtm)
-                .mainWindow()
-                .map(|w| w.frame())
-                .unwrap_or(NSRect::ZERO)
+            guard::run("frame_for_context", || NSRect::ZERO, || {
+                let Some(mtm) = MainThreadMarker::new() else {
+                    return NSRect::ZERO;
+                };
+                NSApplication::sharedApplication(mtm)
+                    .mainWindow()
+                    .map(|w| w.frame())
+                    .unwrap_or(NSRect::ZERO)
+            })
         }
 
         #[unsafe(method(screenFrameForWebExtensionContext:))]
         fn screen_frame_for_context(&self, _context: &WKWebExtensionContext) -> NSRect {
-            let Some(mtm) = MainThreadMarker::new() else {
-                return NSRect::ZERO;
-            };
-            let Some(win) = NSApplication::sharedApplication(mtm).mainWindow() else {
-                return NSRect::ZERO;
-            };
-            // SAFETY: NSWindow.screen returns NSScreen? and NSScreen.frame returns NSRect.
-            let screen: Option<Retained<AnyObject>> = unsafe { msg_send![&*win, screen] };
-            match screen {
-                Some(scr) => unsafe { msg_send![&*scr, frame] },
-                None => win.frame(),
-            }
+            guard::run("screen_frame_for_context", || NSRect::ZERO, || {
+                let Some(mtm) = MainThreadMarker::new() else {
+                    return NSRect::ZERO;
+                };
+                let Some(win) = NSApplication::sharedApplication(mtm).mainWindow() else {
+                    return NSRect::ZERO;
+                };
+                // SAFETY: NSWindow.screen returns NSScreen? and NSScreen.frame returns NSRect.
+                let screen: Option<Retained<AnyObject>> = unsafe { msg_send![&*win, screen] };
+                match screen {
+                    Some(scr) => unsafe { msg_send![&*scr, frame] },
+                    None => win.frame(),
+                }
+            })
         }
 
         #[unsafe(method(focusForWebExtensionContext:completionHandler:))]
@@ -799,12 +850,14 @@ define_class!(
             _context: &WKWebExtensionContext,
             completion_handler: &block2::DynBlock<dyn Fn(*mut NSError)>,
         ) {
-            if let Some(mtm) = MainThreadMarker::new()
-                && let Some(win) = NSApplication::sharedApplication(mtm).mainWindow()
-            {
-                win.makeKeyAndOrderFront(None);
-            }
-            completion_handler.call((std::ptr::null_mut(),));
+            reply::reply1("focus_for_context", completion_handler, |h| answer_bug(h), |completion_handler| {
+                if let Some(mtm) = MainThreadMarker::new()
+                    && let Some(win) = NSApplication::sharedApplication(mtm).mainWindow()
+                {
+                    win.makeKeyAndOrderFront(None);
+                }
+                completion_handler.call((std::ptr::null_mut(),));
+            });
         }
 
         #[unsafe(method(closeForWebExtensionContext:completionHandler:))]
@@ -813,8 +866,10 @@ define_class!(
             _context: &WKWebExtensionContext,
             completion_handler: &block2::DynBlock<dyn Fn(*mut NSError)>,
         ) {
-            // Do not close the entire Herdr window from an extension call.
-            completion_handler.call((std::ptr::null_mut(),));
+            reply::reply1("close_for_context", completion_handler, |h| answer_bug(h), |completion_handler| {
+                // Do not close the entire Herdr window from an extension call.
+                completion_handler.call((std::ptr::null_mut(),));
+            });
         }
     }
 );
@@ -850,67 +905,85 @@ define_class!(
             &self,
             _context: &WKWebExtensionContext,
         ) -> Option<Retained<ProtocolObject<dyn WKWebExtensionWindow>>> {
-            EXT_STATE.with_borrow(|s| {
-                s.window
-                    .as_ref()
-                    .map(|w| ProtocolObject::from_retained(w.clone()))
+            guard::run("window_for_context", || None, || {
+                EXT_STATE.with_borrow(|s| {
+                    s.window
+                        .as_ref()
+                        .map(|w| ProtocolObject::from_retained(w.clone()))
+                })
             })
         }
 
         #[unsafe(method(indexInWindowForWebExtensionContext:))]
         fn index_in_window(&self, _context: &WKWebExtensionContext) -> NSUInteger {
-            let id = &self.ivars().browser_id;
-            EXT_STATE.with_borrow(|s| {
-                s.tab_order
-                    .iter()
-                    .position(|x| x == id)
-                    .map_or(NSNotFound as NSUInteger, |idx| idx as NSUInteger)
+            guard::run("index_in_window", || NSNotFound as NSUInteger, || {
+                let id = &self.ivars().browser_id;
+                EXT_STATE.with_borrow(|s| {
+                    s.tab_order
+                        .iter()
+                        .position(|x| x == id)
+                        .map_or(NSNotFound as NSUInteger, |idx| idx as NSUInteger)
+                })
             })
         }
 
         #[unsafe(method_id(webViewForWebExtensionContext:))]
         fn web_view_for_context(&self, _context: &WKWebExtensionContext) -> Option<Retained<WKWebView>> {
-            self.ivars().web.load()
+            guard::run("web_view_for_context", || None, || {
+                self.ivars().web.load()
+            })
         }
 
         #[unsafe(method_id(titleForWebExtensionContext:))]
         fn title_for_context(&self, _context: &WKWebExtensionContext) -> Option<Retained<NSString>> {
-            // SAFETY: main-thread read of a live WKWebView.
-            self.ivars().web.load().and_then(|web| unsafe { web.title() })
+            guard::run("title_for_context", || None, || {
+                // SAFETY: main-thread read of a live WKWebView.
+                self.ivars().web.load().and_then(|web| unsafe { web.title() })
+            })
         }
 
         #[unsafe(method_id(urlForWebExtensionContext:))]
         fn url_for_context(&self, _context: &WKWebExtensionContext) -> Option<Retained<NSURL>> {
-            // SAFETY: main-thread read of a live WKWebView.
-            self.ivars().web.load().and_then(|web| unsafe { web.URL() })
+            guard::run("url_for_context", || None, || {
+                // SAFETY: main-thread read of a live WKWebView.
+                self.ivars().web.load().and_then(|web| unsafe { web.URL() })
+            })
         }
 
         #[unsafe(method(isLoadingCompleteForWebExtensionContext:))]
         fn is_loading_complete(&self, _context: &WKWebExtensionContext) -> bool {
-            // SAFETY: main-thread read of a live WKWebView.
-            self.ivars().web.load().is_none_or(|web| !unsafe { web.isLoading() })
+            guard::run("is_loading_complete", || true, || {
+                // SAFETY: main-thread read of a live WKWebView.
+                self.ivars().web.load().is_none_or(|web| !unsafe { web.isLoading() })
+            })
         }
 
         #[unsafe(method(isSelectedForWebExtensionContext:))]
         fn is_selected(&self, _context: &WKWebExtensionContext) -> bool {
-            let id = &self.ivars().browser_id;
-            EXT_STATE.with_borrow(|s| s.active_browser.as_deref() == Some(id.as_str()))
+            guard::run("is_selected", || false, || {
+                let id = &self.ivars().browser_id;
+                EXT_STATE.with_borrow(|s| s.active_browser.as_deref() == Some(id.as_str()))
+            })
         }
 
         #[unsafe(method(sizeForWebExtensionContext:))]
         fn size_for_context(&self, _context: &WKWebExtensionContext) -> NSSize {
-            self.ivars()
-                .web
-                .load()
-                .map(|w| w.bounds().size)
-                .unwrap_or(NSSize::ZERO)
+            guard::run("size_for_context", || NSSize::ZERO, || {
+                self.ivars()
+                    .web
+                    .load()
+                    .map(|w| w.bounds().size)
+                    .unwrap_or(NSSize::ZERO)
+            })
         }
 
         #[unsafe(method(zoomFactorForWebExtensionContext:))]
         fn zoom_factor(&self, _context: &WKWebExtensionContext) -> f64 {
-            let Some(web) = self.ivars().web.load() else { return 1.0 };
-            // SAFETY: main-thread read of a live WKWebView.
-            unsafe { web.pageZoom() }
+            guard::run("zoom_factor", || 1.0, || {
+                let Some(web) = self.ivars().web.load() else { return 1.0 };
+                // SAFETY: main-thread read of a live WKWebView.
+                unsafe { web.pageZoom() }
+            })
         }
 
         #[unsafe(method(loadURL:forWebExtensionContext:completionHandler:))]
@@ -920,18 +993,21 @@ define_class!(
             _context: &WKWebExtensionContext,
             completion_handler: &block2::DynBlock<dyn Fn(*mut NSError)>,
         ) {
-            let url_str = url.absoluteString().map(|s| s.to_string()).unwrap_or_default();
-            if !webkit_ext_helpers::allowed_extension_tab_url(&url_str) {
-                let err = ns_error(201, "URL scheme is not allowed for extension tab navigation");
-                completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
-                return;
-            }
-            if let Some(web) = self.ivars().web.load() {
-                let req = NSURLRequest::requestWithURL(url);
-                // SAFETY: main-thread navigation on a live WKWebView.
-                unsafe { web.loadRequest(&req) };
-            }
-            completion_handler.call((std::ptr::null_mut(),));
+            reply::reply1("load_url", completion_handler, |h| answer_bug(h), |completion_handler| {
+                let url_str = url.absoluteString().map(|s| s.to_string()).unwrap_or_default();
+                if !webkit_ext_helpers::allowed_extension_tab_url(&url_str) {
+                    let err = ns_error(201, "URL scheme is not allowed for extension tab navigation");
+                    completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
+                    return;
+                }
+                if let Some(web) = self.ivars().web.load() {
+                    super::webkit::loading_from_extension(&self.ivars().browser_id); // FORK(browser-tabs)
+                    let req = NSURLRequest::requestWithURL(url);
+                    // SAFETY: main-thread navigation on a live WKWebView.
+                    unsafe { web.loadRequest(&req) };
+                }
+                completion_handler.call((std::ptr::null_mut(),));
+            });
         }
 
         #[unsafe(method(reloadFromOrigin:forWebExtensionContext:completionHandler:))]
@@ -941,17 +1017,19 @@ define_class!(
             _context: &WKWebExtensionContext,
             completion_handler: &block2::DynBlock<dyn Fn(*mut NSError)>,
         ) {
-            if let Some(web) = self.ivars().web.load() {
-                // SAFETY: main-thread reload on a live WKWebView.
-                unsafe {
-                    if from_origin {
-                        let _ = web.reloadFromOrigin();
-                    } else {
-                        let _ = web.reload();
+            reply::reply1("reload_from_origin", completion_handler, |h| answer_bug(h), |completion_handler| {
+                if let Some(web) = self.ivars().web.load() {
+                    // SAFETY: main-thread reload on a live WKWebView.
+                    unsafe {
+                        if from_origin {
+                            let _ = web.reloadFromOrigin();
+                        } else {
+                            let _ = web.reload();
+                        }
                     }
                 }
-            }
-            completion_handler.call((std::ptr::null_mut(),));
+                completion_handler.call((std::ptr::null_mut(),));
+            });
         }
 
         #[unsafe(method(goBackForWebExtensionContext:completionHandler:))]
@@ -960,15 +1038,17 @@ define_class!(
             _context: &WKWebExtensionContext,
             completion_handler: &block2::DynBlock<dyn Fn(*mut NSError)>,
         ) {
-            if let Some(web) = self.ivars().web.load() {
-                // SAFETY: main-thread navigation on a live WKWebView.
-                unsafe {
-                    if web.canGoBack() {
-                        let _ = web.goBack();
+            reply::reply1("go_back", completion_handler, |h| answer_bug(h), |completion_handler| {
+                if let Some(web) = self.ivars().web.load() {
+                    // SAFETY: main-thread navigation on a live WKWebView.
+                    unsafe {
+                        if web.canGoBack() {
+                            let _ = web.goBack();
+                        }
                     }
                 }
-            }
-            completion_handler.call((std::ptr::null_mut(),));
+                completion_handler.call((std::ptr::null_mut(),));
+            });
         }
 
         #[unsafe(method(goForwardForWebExtensionContext:completionHandler:))]
@@ -977,15 +1057,17 @@ define_class!(
             _context: &WKWebExtensionContext,
             completion_handler: &block2::DynBlock<dyn Fn(*mut NSError)>,
         ) {
-            if let Some(web) = self.ivars().web.load() {
-                // SAFETY: main-thread navigation on a live WKWebView.
-                unsafe {
-                    if web.canGoForward() {
-                        let _ = web.goForward();
+            reply::reply1("go_forward", completion_handler, |h| answer_bug(h), |completion_handler| {
+                if let Some(web) = self.ivars().web.load() {
+                    // SAFETY: main-thread navigation on a live WKWebView.
+                    unsafe {
+                        if web.canGoForward() {
+                            let _ = web.goForward();
+                        }
                     }
                 }
-            }
-            completion_handler.call((std::ptr::null_mut(),));
+                completion_handler.call((std::ptr::null_mut(),));
+            });
         }
 
         #[unsafe(method(activateForWebExtensionContext:completionHandler:))]
@@ -994,8 +1076,10 @@ define_class!(
             _context: &WKWebExtensionContext,
             completion_handler: &block2::DynBlock<dyn Fn(*mut NSError)>,
         ) {
-            super::webkit::focus_from_extension(&self.ivars().browser_id);
-            completion_handler.call((std::ptr::null_mut(),));
+            reply::reply1("activate", completion_handler, |h| answer_bug(h), |completion_handler| {
+                super::webkit::focus_from_extension(&self.ivars().browser_id);
+                completion_handler.call((std::ptr::null_mut(),));
+            });
         }
 
         #[unsafe(method(closeForWebExtensionContext:completionHandler:))]
@@ -1004,8 +1088,10 @@ define_class!(
             _context: &WKWebExtensionContext,
             completion_handler: &block2::DynBlock<dyn Fn(*mut NSError)>,
         ) {
-            super::webkit::close_from_extension(&self.ivars().browser_id);
-            completion_handler.call((std::ptr::null_mut(),));
+            reply::reply1("close_tab", completion_handler, |h| answer_bug(h), |completion_handler| {
+                super::webkit::close_from_extension(&self.ivars().browser_id);
+                completion_handler.call((std::ptr::null_mut(),));
+            });
         }
 
         #[unsafe(method(shouldGrantPermissionsOnUserGestureForWebExtensionContext:))]
@@ -1044,15 +1130,17 @@ define_class!(
             _controller: &WKWebExtensionController,
             _extension_context: &WKWebExtensionContext,
         ) -> Retained<NSArray<ProtocolObject<dyn WKWebExtensionWindow>>> {
-            let win = EXT_STATE.with_borrow(|s| {
-                s.window
-                    .as_ref()
-                    .map(|w| ProtocolObject::from_retained(w.clone()))
-            });
-            match win {
-                Some(w) => NSArray::from_retained_slice(&[w]),
-                None => NSArray::new(),
-            }
+            guard::run("open_windows", NSArray::new, || {
+                let win = EXT_STATE.with_borrow(|s| {
+                    s.window
+                        .as_ref()
+                        .map(|w| ProtocolObject::from_retained(w.clone()))
+                });
+                match win {
+                    Some(w) => NSArray::from_retained_slice(&[w]),
+                    None => NSArray::new(),
+                }
+            })
         }
 
         #[unsafe(method_id(webExtensionController:focusedWindowForExtensionContext:))]
@@ -1061,10 +1149,12 @@ define_class!(
             _controller: &WKWebExtensionController,
             _extension_context: &WKWebExtensionContext,
         ) -> Option<Retained<ProtocolObject<dyn WKWebExtensionWindow>>> {
-            EXT_STATE.with_borrow(|s| {
-                s.window
-                    .as_ref()
-                    .map(|w| ProtocolObject::from_retained(w.clone()))
+            guard::run("focused_window", || None, || {
+                EXT_STATE.with_borrow(|s| {
+                    s.window
+                        .as_ref()
+                        .map(|w| ProtocolObject::from_retained(w.clone()))
+                })
             })
         }
 
@@ -1078,34 +1168,39 @@ define_class!(
                 dyn Fn(*mut ProtocolObject<dyn WKWebExtensionTab>, *mut NSError),
             >,
         ) {
-            // SAFETY: main-thread read of WKWebExtensionTabConfiguration.url.
-            let url_str = unsafe { configuration.url() }
-                .and_then(|u| u.absoluteString())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "about:blank".to_owned());
+            reply::reply2("open_new_tab", completion_handler, |h| {
+                let err = ns_error(-1, BUG);
+                h.call((std::ptr::null_mut(), Retained::as_ptr(&err) as *mut NSError));
+            }, |completion_handler| {
+                // SAFETY: main-thread read of WKWebExtensionTabConfiguration.url.
+                let url_str = unsafe { configuration.url() }
+                    .and_then(|u| u.absoluteString())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "about:blank".to_owned());
 
-            if !webkit_ext_helpers::allowed_extension_tab_url(&url_str) {
-                tracing::warn!(
-                    "browser: WebExtension refused openNewTab to disallowed URL {}",
-                    super::agent::loggable(&url_str)
-                );
-                let err = ns_error(202, "URL scheme is not allowed");
-                completion_handler.call((std::ptr::null_mut(), Retained::as_ptr(&err) as *mut NSError));
-                return;
-            }
+                if !webkit_ext_helpers::allowed_extension_tab_url(&url_str) {
+                    tracing::warn!(
+                        "browser: WebExtension refused openNewTab to disallowed URL {}",
+                        super::agent::loggable(&url_str)
+                    );
+                    let err = ns_error(202, "URL scheme is not allowed");
+                    completion_handler.call((std::ptr::null_mut(), Retained::as_ptr(&err) as *mut NSError));
+                    return;
+                }
 
-            if super::agent::allowed_url(&url_str) {
-                // `Event::OpenTab` creates the pane asynchronously via the window event loop,
-                // so we return `(nil, nil)` here rather than blocking the delegate callback.
-                super::webkit::open_tab_from_extension(url_str);
-                completion_handler.call((std::ptr::null_mut(), std::ptr::null_mut()));
-            } else {
-                // `webkit-extension://` tabs require a dedicated extension webViewConfiguration;
-                // decline cleanly rather than leaking an extension URL into the tab document.
-                tracing::debug!("browser: WebExtension requested internal extension tab (not yet hosted in pane)");
-                let err = ns_error(203, "opening extension-scheme pages in standalone tabs is not supported");
-                completion_handler.call((std::ptr::null_mut(), Retained::as_ptr(&err) as *mut NSError));
-            }
+                if super::agent::allowed_url(&url_str) {
+                    // `Event::OpenTab` creates the pane asynchronously via the window event loop,
+                    // so we return `(nil, nil)` here rather than blocking the delegate callback.
+                    super::webkit::open_tab_from_extension(url_str);
+                    completion_handler.call((std::ptr::null_mut(), std::ptr::null_mut()));
+                } else {
+                    // `webkit-extension://` tabs require a dedicated extension webViewConfiguration;
+                    // decline cleanly rather than leaking an extension URL into the tab document.
+                    tracing::debug!("browser: WebExtension requested internal extension tab (not yet hosted in pane)");
+                    let err = ns_error(203, "opening extension-scheme pages in standalone tabs is not supported");
+                    completion_handler.call((std::ptr::null_mut(), Retained::as_ptr(&err) as *mut NSError));
+                }
+            });
         }
 
         #[unsafe(method(webExtensionController:promptForPermissions:inTab:forExtensionContext:completionHandler:))]
@@ -1155,13 +1250,15 @@ define_class!(
             action: &WKWebExtensionAction,
             _context: &WKWebExtensionContext,
         ) {
-            // SAFETY: main-thread reads of WKWebExtensionAction properties.
-            let (label, badge) = unsafe { (action.label().to_string(), action.badgeText().to_string()) };
-            tracing::debug!(
-                "browser: WebExtension action updated label={} badge={}",
-                super::log_safe(&label),
-                super::log_safe(&badge)
-            );
+            guard::quiet("did_update_action", || {
+                // SAFETY: main-thread reads of WKWebExtensionAction properties.
+                let (label, badge) = unsafe { (action.label().to_string(), action.badgeText().to_string()) };
+                tracing::debug!(
+                    "browser: WebExtension action updated label={} badge={}",
+                    super::log_safe(&label),
+                    super::log_safe(&badge)
+                );
+            });
         }
 
         #[unsafe(method(webExtensionController:presentPopupForAction:forExtensionContext:completionHandler:))]
@@ -1172,57 +1269,59 @@ define_class!(
             context: &WKWebExtensionContext,
             completion_handler: &block2::DynBlock<dyn Fn(*mut NSError)>,
         ) {
-            // SAFETY: main-thread WebKit action popup lookup.
-            let popover = unsafe { action.popupPopover() };
-            let Some(popover) = popover else {
-                let err = ns_error(301, "extension action has no popup popover");
-                completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
-                return;
-            };
+            reply::reply1("present_popup", completion_handler, |h| answer_bug(h), |completion_handler| {
+                // SAFETY: main-thread WebKit action popup lookup.
+                let popover = unsafe { action.popupPopover() };
+                let Some(popover) = popover else {
+                    let err = ns_error(301, "extension action has no popup popover");
+                    completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
+                    return;
+                };
 
-            // Anchor on the associated tab's WKWebView, falling back to the active person-profile tab.
-            // SAFETY: main-thread reads of associatedTab and webViewForWebExtensionContext.
-            let target_web = unsafe { action.associatedTab() }
-                .and_then(|tab| unsafe { tab.webViewForWebExtensionContext(context) })
-                .or_else(|| {
-                    EXT_STATE.with_borrow(|s| {
-                        s.active_browser
-                            .as_deref()
-                            .and_then(|id| s.tabs.get(id))
-                            .or_else(|| s.tab_order.last().and_then(|id| s.tabs.get(id)))
-                            .and_then(|t| t.ivars().web.load())
-                    })
-                });
+                // Anchor on the associated tab's WKWebView, falling back to the active person-profile tab.
+                // SAFETY: main-thread reads of associatedTab and webViewForWebExtensionContext.
+                let target_web = unsafe { action.associatedTab() }
+                    .and_then(|tab| unsafe { tab.webViewForWebExtensionContext(context) })
+                    .or_else(|| {
+                        EXT_STATE.with_borrow(|s| {
+                            s.active_browser
+                                .as_deref()
+                                .and_then(|id| s.tabs.get(id))
+                                .or_else(|| s.tab_order.last().and_then(|id| s.tabs.get(id)))
+                                .and_then(|t| t.ivars().web.load())
+                        })
+                    });
 
-            let Some(web) = target_web else {
-                let err = ns_error(302, "no open person-profile browser view to anchor extension popup");
-                completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
-                return;
-            };
+                let Some(web) = target_web else {
+                    let err = ns_error(302, "no open person-profile browser view to anchor extension popup");
+                    completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
+                    return;
+                };
 
-            let view: &NSView = web.as_ref();
-            if view.window().is_none() {
-                let err = ns_error(303, "browser view is not attached to a window");
-                completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
-                return;
-            }
+                let view: &NSView = web.as_ref();
+                if view.window().is_none() {
+                    let err = ns_error(303, "browser view is not attached to a window");
+                    completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
+                    return;
+                }
 
-            let bounds = view.bounds();
-            let x = (bounds.size.width - 16.0).max(0.0);
-            let (anchor, edge) = if view.isFlipped() {
-                (
-                    NSRect::new(NSPoint::new(x, 0.0), NSSize::new(1.0, 1.0)),
-                    NSRectEdge::NSMaxYEdge,
-                )
-            } else {
-                let y = (bounds.size.height - 1.0).max(0.0);
-                (
-                    NSRect::new(NSPoint::new(x, y), NSSize::new(1.0, 1.0)),
-                    NSRectEdge::NSMinYEdge,
-                )
-            };
-            popover.showRelativeToRect_ofView_preferredEdge(anchor, view, edge);
-            completion_handler.call((std::ptr::null_mut(),));
+                let bounds = view.bounds();
+                let x = (bounds.size.width - 16.0).max(0.0);
+                let (anchor, edge) = if view.isFlipped() {
+                    (
+                        NSRect::new(NSPoint::new(x, 0.0), NSSize::new(1.0, 1.0)),
+                        NSRectEdge::NSMaxYEdge,
+                    )
+                } else {
+                    let y = (bounds.size.height - 1.0).max(0.0);
+                    (
+                        NSRect::new(NSPoint::new(x, y), NSSize::new(1.0, 1.0)),
+                        NSRectEdge::NSMinYEdge,
+                    )
+                };
+                popover.showRelativeToRect_ofView_preferredEdge(anchor, view, edge);
+                completion_handler.call((std::ptr::null_mut(),));
+            });
         }
 
         #[unsafe(method(webExtensionController:connectUsingMessagePort:forExtensionContext:completionHandler:))]
@@ -1233,182 +1332,188 @@ define_class!(
             extension_context: &WKWebExtensionContext,
             completion_handler: &block2::DynBlock<dyn Fn(*mut NSError)>,
         ) {
-            // SAFETY: main-thread read of port.applicationIdentifier.
-            let app_id = unsafe { port.applicationIdentifier() }
-                .map(|s| s.to_string())
-                .unwrap_or_default();
+            reply::reply1("connect_native_port", completion_handler, |h| answer_bug(h), |completion_handler| {
+                // SAFETY: main-thread read of port.applicationIdentifier.
+                let app_id = unsafe { port.applicationIdentifier() }
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
 
-            let Some(spec) = webkit_ext_helpers::resolve_native_host(&app_id) else {
-                tracing::warn!(
-                    "browser: refused native messaging connect for non-allowlisted host {}",
-                    super::log_safe(&app_id)
-                );
-                let err = ns_error(403, "native messaging host is not allowlisted");
-                completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
-                return;
-            };
-
-            if !Path::new(spec.binary_path).is_file() {
-                tracing::warn!(
-                    "browser: native messaging host binary missing for {}",
-                    super::log_safe(&app_id)
-                );
-                let err = ns_error(404, "native messaging host application is not installed");
-                completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
-                return;
-            }
-
-            let Some(native_tx) = EXT_STATE.with_borrow(|s| (!s.down).then(|| s.native_tx.clone()).flatten()) else {
-                let err = ns_error(500, "browser foreground dispatcher unavailable");
-                completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
-                return;
-            };
-
-            let origin = origin_for_context(extension_context, spec);
-            let mut child = match Command::new(spec.binary_path)
-                .arg(&origin)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-            {
-                Ok(child) => child,
-                Err(e) => {
+                let Some(spec) = webkit_ext_helpers::resolve_native_host(&app_id) else {
                     tracing::warn!(
-                        "browser: failed to spawn native messaging host {}: {e}",
+                        "browser: refused native messaging connect for non-allowlisted host {}",
                         super::log_safe(&app_id)
                     );
-                    let err = ns_error(501, &format!("failed to start native messaging host: {e}"));
+                    let err = ns_error(403, "native messaging host is not allowlisted");
+                    completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
+                    return;
+                };
+
+                if !Path::new(spec.binary_path).is_file() {
+                    tracing::warn!(
+                        "browser: native messaging host binary missing for {}",
+                        super::log_safe(&app_id)
+                    );
+                    let err = ns_error(404, "native messaging host application is not installed");
                     completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
                     return;
                 }
-            };
 
-            let Some(mut stdin) = child.stdin.take() else {
-                let _ = child.kill();
-                let _ = child.wait();
-                let err = ns_error(502, "native messaging host stdin unavailable");
-                completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
-                return;
-            };
-            let Some(mut stdout) = child.stdout.take() else {
-                let _ = child.kill();
-                let _ = child.wait();
-                let err = ns_error(502, "native messaging host stdout unavailable");
-                completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
-                return;
-            };
-            let stderr = child.stderr.take();
+                let Some(native_tx) = EXT_STATE.with_borrow(|s| (!s.down).then(|| s.native_tx.clone()).flatten()) else {
+                    let err = ns_error(500, "browser foreground dispatcher unavailable");
+                    completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
+                    return;
+                };
 
-            let port_id = EXT_STATE.with_borrow_mut(|s| {
-                s.next_port_id += 1;
-                s.next_port_id
-            });
-
-            let child_slot = Arc::new(Mutex::new(Some(child)));
-            let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>();
-
-            // Dedicated writer thread so extension -> native writes never block the main thread.
-            std::thread::spawn(move || {
-                while let Ok(frame) = writer_rx.recv() {
-                    if stdin.write_all(&frame).is_err() || stdin.flush().is_err() {
-                        break;
-                    }
-                }
-            });
-
-            // Drain stderr so the native host never blocks on a full stderr pipe.
-            if let Some(stderr) = stderr {
-                let host_label = app_id.clone();
-                std::thread::spawn(move || {
-                    let reader = BufReader::new(stderr);
-                    for line in reader.lines().map_while(Result::ok) {
-                        tracing::debug!(
-                            "browser: native host {} stderr ({} bytes)",
-                            super::log_safe(&host_label),
-                            line.len()
+                let origin = origin_for_context(extension_context, spec);
+                let mut child = match Command::new(spec.binary_path)
+                    .arg(&origin)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                {
+                    Ok(child) => child,
+                    Err(e) => {
+                        tracing::warn!(
+                            "browser: failed to spawn native messaging host {}: {e}",
+                            super::log_safe(&app_id)
                         );
-                    }
-                });
-            }
-
-            // Reader thread: reads framed JSON messages from native host stdout and dispatches to main thread.
-            std::thread::spawn(move || {
-                let reason = loop {
-                    match webkit_ext_helpers::read_native_message(&mut stdout) {
-                        Ok(Some(bytes)) => {
-                            if native_tx.send_blocking(NativeHostEvent::Message { port_id, bytes }).is_err() {
-                                break None;
-                            }
-                        }
-                        Ok(None) => break None,
-                        Err(e) => break Some(format!("native host read error: {e}")),
+                        let err = ns_error(501, &format!("failed to start native messaging host: {e}"));
+                        completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
+                        return;
                     }
                 };
-                let _ = native_tx.send_blocking(NativeHostEvent::Exited { port_id, reason });
-            });
 
-            let msg_tx = writer_tx.clone();
-            let msg_handler = RcBlock::new(move |message_ptr: *mut AnyObject, err_ptr: *mut NSError| {
-                if !err_ptr.is_null() {
-                    // SAFETY: WebKit hands a valid NSError pointer when non-null.
-                    let msg = unsafe { (*err_ptr).localizedDescription().to_string() };
-                    tracing::debug!("browser: native port {port_id} message error: {msg}");
+                let Some(mut stdin) = child.stdin.take() else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let err = ns_error(502, "native messaging host stdin unavailable");
+                    completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
                     return;
-                }
-                // SAFETY: WebKit hands a valid ObjC object when non-null.
-                let Some(obj) = (unsafe { message_ptr.as_ref() }) else { return };
-                match serialize_ns_json(obj).and_then(|json| {
-                    webkit_ext_helpers::encode_native_message(&json).map_err(str::to_owned)
-                }) {
-                    Ok(frame) => {
-                        let _ = msg_tx.send(frame);
-                    }
-                    Err(e) => {
-                        tracing::warn!("browser: failed to encode native message on port {port_id}: {e}");
-                    }
-                }
-            });
-
-            let disconnect_fired = Cell::new(false);
-            let disc_handler = RcBlock::new(move |_err_ptr: *mut NSError| {
-                if disconnect_fired.replace(true) {
+                };
+                let Some(mut stdout) = child.stdout.take() else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let err = ns_error(502, "native messaging host stdout unavailable");
+                    completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
                     return;
-                }
-                let active = EXT_STATE.with_borrow_mut(|s| s.ports.remove(&port_id));
-                if let Some(mut active) = active {
-                    active.writer_tx.take();
-                    kill_and_reap_child(&active.child);
-                    // SAFETY: clear handler closures to break any retain cycles.
-                    unsafe {
-                        active.port.setMessageHandler(None);
-                        active.port.setDisconnectHandler(None);
+                };
+                let stderr = child.stderr.take();
+
+                let port_id = EXT_STATE.with_borrow_mut(|s| {
+                    s.next_port_id += 1;
+                    s.next_port_id
+                });
+
+                let child_slot = Arc::new(Mutex::new(Some(child)));
+                let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>();
+
+                // Dedicated writer thread so extension -> native writes never block the main thread.
+                std::thread::spawn(move || {
+                    while let Ok(frame) = writer_rx.recv() {
+                        if stdin.write_all(&frame).is_err() || stdin.flush().is_err() {
+                            break;
+                        }
                     }
+                });
+
+                // Drain stderr so the native host never blocks on a full stderr pipe.
+                if let Some(stderr) = stderr {
+                    let host_label = app_id.clone();
+                    std::thread::spawn(move || {
+                        let reader = BufReader::new(stderr);
+                        for line in reader.lines().map_while(Result::ok) {
+                            tracing::debug!(
+                                "browser: native host {} stderr ({} bytes)",
+                                super::log_safe(&host_label),
+                                line.len()
+                            );
+                        }
+                    });
                 }
-            });
 
-            // SAFETY: main-thread setters on a live WKWebExtensionMessagePort.
-            unsafe {
-                port.setMessageHandler(Some(&msg_handler));
-                port.setDisconnectHandler(Some(&disc_handler));
-            }
+                // Reader thread: reads framed JSON messages from native host stdout and dispatches to main thread.
+                std::thread::spawn(move || {
+                    let reason = loop {
+                        match webkit_ext_helpers::read_native_message(&mut stdout) {
+                            Ok(Some(bytes)) => {
+                                if native_tx.send_blocking(NativeHostEvent::Message { port_id, bytes }).is_err() {
+                                    break None;
+                                }
+                            }
+                            Ok(None) => break None,
+                            Err(e) => break Some(format!("native host read error: {e}")),
+                        }
+                    };
+                    let _ = native_tx.send_blocking(NativeHostEvent::Exited { port_id, reason });
+                });
 
-            EXT_STATE.with_borrow_mut(|s| {
-                s.ports.insert(
-                    port_id,
-                    ActivePort {
-                        port: port.retain(),
-                        writer_tx: Some(writer_tx),
-                        child: child_slot,
-                    },
+                let msg_tx = writer_tx.clone();
+                let msg_handler = RcBlock::new(move |message_ptr: *mut AnyObject, err_ptr: *mut NSError| {
+                    guard::quiet("native port message", || {
+                        if !err_ptr.is_null() {
+                            // SAFETY: WebKit hands a valid NSError pointer when non-null.
+                            let msg = unsafe { (*err_ptr).localizedDescription().to_string() };
+                            tracing::debug!("browser: native port {port_id} message error: {msg}");
+                            return;
+                        }
+                        // SAFETY: WebKit hands a valid ObjC object when non-null.
+                        let Some(obj) = (unsafe { message_ptr.as_ref() }) else { return };
+                        match serialize_ns_json(obj).and_then(|json| {
+                            webkit_ext_helpers::encode_native_message(&json).map_err(str::to_owned)
+                        }) {
+                            Ok(frame) => {
+                                let _ = msg_tx.send(frame);
+                            }
+                            Err(e) => {
+                                tracing::warn!("browser: failed to encode native message on port {port_id}: {e}");
+                            }
+                        }
+                    });
+                });
+
+                let disconnect_fired = Cell::new(false);
+                let disc_handler = RcBlock::new(move |_err_ptr: *mut NSError| {
+                    guard::quiet("native port disconnected", || {
+                        if disconnect_fired.replace(true) {
+                            return;
+                        }
+                        let active = EXT_STATE.with_borrow_mut(|s| s.ports.remove(&port_id));
+                        if let Some(mut active) = active {
+                            active.writer_tx.take();
+                            kill_and_reap_child(&active.child);
+                            // SAFETY: clear handler closures to break any retain cycles.
+                            unsafe {
+                                active.port.setMessageHandler(None);
+                                active.port.setDisconnectHandler(None);
+                            }
+                        }
+                    });
+                });
+
+                // SAFETY: main-thread setters on a live WKWebExtensionMessagePort.
+                unsafe {
+                    port.setMessageHandler(Some(&msg_handler));
+                    port.setDisconnectHandler(Some(&disc_handler));
+                }
+
+                EXT_STATE.with_borrow_mut(|s| {
+                    s.ports.insert(
+                        port_id,
+                        ActivePort {
+                            port: port.retain(),
+                            writer_tx: Some(writer_tx),
+                            child: child_slot,
+                        },
+                    );
+                });
+
+                tracing::info!(
+                    "browser: connected WebExtension native messaging port {port_id} to {}",
+                    super::log_safe(&app_id)
                 );
+                completion_handler.call((std::ptr::null_mut(),));
             });
-
-            tracing::info!(
-                "browser: connected WebExtension native messaging port {port_id} to {}",
-                super::log_safe(&app_id)
-            );
-            completion_handler.call((std::ptr::null_mut(),));
         }
 
         #[unsafe(method(webExtensionController:sendMessage:toApplicationWithIdentifier:forExtensionContext:replyHandler:))]
@@ -1420,98 +1525,103 @@ define_class!(
             extension_context: &WKWebExtensionContext,
             reply_handler: &block2::DynBlock<dyn Fn(*mut AnyObject, *mut NSError)>,
         ) {
-            let app_id = application_identifier.map(|s| s.to_string()).unwrap_or_default();
-            let Some(spec) = webkit_ext_helpers::resolve_native_host(&app_id) else {
-                tracing::warn!(
-                    "browser: refused one-shot native message for non-allowlisted host {}",
-                    super::log_safe(&app_id)
-                );
-                let err = ns_error(403, "native messaging host is not allowlisted");
-                reply_handler.call((std::ptr::null_mut(), Retained::as_ptr(&err) as *mut NSError));
-                return;
-            };
+            reply::reply2("send_native_message", reply_handler, |h| {
+                let err = ns_error(-1, BUG);
+                h.call((std::ptr::null_mut(), Retained::as_ptr(&err) as *mut NSError));
+            }, |reply_handler| {
+                let app_id = application_identifier.map(|s| s.to_string()).unwrap_or_default();
+                let Some(spec) = webkit_ext_helpers::resolve_native_host(&app_id) else {
+                    tracing::warn!(
+                        "browser: refused one-shot native message for non-allowlisted host {}",
+                        super::log_safe(&app_id)
+                    );
+                    let err = ns_error(403, "native messaging host is not allowlisted");
+                    reply_handler.call((std::ptr::null_mut(), Retained::as_ptr(&err) as *mut NSError));
+                    return;
+                };
 
-            if !Path::new(spec.binary_path).is_file() {
-                let err = ns_error(404, "native messaging host application is not installed");
-                reply_handler.call((std::ptr::null_mut(), Retained::as_ptr(&err) as *mut NSError));
-                return;
-            }
-
-            let frame = match serialize_ns_json(message).and_then(|json| {
-                webkit_ext_helpers::encode_native_message(&json).map_err(str::to_owned)
-            }) {
-                Ok(frame) => frame,
-                Err(e) => {
-                    let err = ns_error(400, &format!("could not serialize native message: {e}"));
+                if !Path::new(spec.binary_path).is_file() {
+                    let err = ns_error(404, "native messaging host application is not installed");
                     reply_handler.call((std::ptr::null_mut(), Retained::as_ptr(&err) as *mut NSError));
                     return;
                 }
-            };
 
-            let Some(native_tx) = EXT_STATE.with_borrow(|s| (!s.down).then(|| s.native_tx.clone()).flatten()) else {
-                let err = ns_error(500, "browser foreground dispatcher unavailable");
-                reply_handler.call((std::ptr::null_mut(), Retained::as_ptr(&err) as *mut NSError));
-                return;
-            };
-
-            let origin = origin_for_context(extension_context, spec);
-            let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
-            let reply_id = EXT_STATE.with_borrow_mut(|s| {
-                s.next_reply_id += 1;
-                let id = s.next_reply_id;
-                s.pending_replies.insert(
-                    id,
-                    PendingReply {
-                        reply: reply_handler.copy(),
-                        child: child_slot.clone(),
-                    },
-                );
-                id
-            });
-
-            std::thread::spawn(move || {
-                let outcome = match Command::new(spec.binary_path)
-                    .arg(&origin)
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .spawn()
-                {
-                    Err(e) => Err(format!("failed to start native messaging host: {e}")),
-                    Ok(mut child) => {
-                        let stdin = child.stdin.take();
-                        let stdout = child.stdout.take();
-                        if let Ok(mut guard) = child_slot.lock() {
-                            *guard = Some(child);
-                        } else {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            let _ = native_tx.send_blocking(NativeHostEvent::OneShotReply {
-                                reply_id,
-                                outcome: Err("native messaging child lock poisoned".to_owned()),
-                            });
-                            return;
-                        }
-                        let io_result = (|| -> Result<Option<Vec<u8>>, String> {
-                            if let Some(mut stdin) = stdin {
-                                stdin
-                                    .write_all(&frame)
-                                    .and_then(|()| stdin.flush())
-                                    .map_err(|e| format!("failed to write to native host: {e}"))?;
-                            }
-                            if let Some(mut stdout) = stdout {
-                                webkit_ext_helpers::read_native_message(&mut stdout)
-                                    .map_err(|e| format!("failed to read from native host: {e}"))
-                            } else {
-                                Ok(None)
-                            }
-                        })();
-                        kill_and_reap_child_sync(&child_slot);
-                        io_result
+                let frame = match serialize_ns_json(message).and_then(|json| {
+                    webkit_ext_helpers::encode_native_message(&json).map_err(str::to_owned)
+                }) {
+                    Ok(frame) => frame,
+                    Err(e) => {
+                        let err = ns_error(400, &format!("could not serialize native message: {e}"));
+                        reply_handler.call((std::ptr::null_mut(), Retained::as_ptr(&err) as *mut NSError));
+                        return;
                     }
                 };
 
-                let _ = native_tx.send_blocking(NativeHostEvent::OneShotReply { reply_id, outcome });
+                let Some(native_tx) = EXT_STATE.with_borrow(|s| (!s.down).then(|| s.native_tx.clone()).flatten()) else {
+                    let err = ns_error(500, "browser foreground dispatcher unavailable");
+                    reply_handler.call((std::ptr::null_mut(), Retained::as_ptr(&err) as *mut NSError));
+                    return;
+                };
+
+                let origin = origin_for_context(extension_context, spec);
+                let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+                let reply_id = EXT_STATE.with_borrow_mut(|s| {
+                    s.next_reply_id += 1;
+                    let id = s.next_reply_id;
+                    s.pending_replies.insert(
+                        id,
+                        PendingReply {
+                            reply: reply_handler.copy(),
+                            child: child_slot.clone(),
+                        },
+                    );
+                    id
+                });
+
+                std::thread::spawn(move || {
+                    let outcome = match Command::new(spec.binary_path)
+                        .arg(&origin)
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null())
+                        .spawn()
+                    {
+                        Err(e) => Err(format!("failed to start native messaging host: {e}")),
+                        Ok(mut child) => {
+                            let stdin = child.stdin.take();
+                            let stdout = child.stdout.take();
+                            if let Ok(mut guard) = child_slot.lock() {
+                                *guard = Some(child);
+                            } else {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                let _ = native_tx.send_blocking(NativeHostEvent::OneShotReply {
+                                    reply_id,
+                                    outcome: Err("native messaging child lock poisoned".to_owned()),
+                                });
+                                return;
+                            }
+                            let io_result = (|| -> Result<Option<Vec<u8>>, String> {
+                                if let Some(mut stdin) = stdin {
+                                    stdin
+                                        .write_all(&frame)
+                                        .and_then(|()| stdin.flush())
+                                        .map_err(|e| format!("failed to write to native host: {e}"))?;
+                                }
+                                if let Some(mut stdout) = stdout {
+                                    webkit_ext_helpers::read_native_message(&mut stdout)
+                                        .map_err(|e| format!("failed to read from native host: {e}"))
+                                } else {
+                                    Ok(None)
+                                }
+                            })();
+                            kill_and_reap_child_sync(&child_slot);
+                            io_result
+                        }
+                    };
+
+                    let _ = native_tx.send_blocking(NativeHostEvent::OneShotReply { reply_id, outcome });
+                });
             });
         }
     }

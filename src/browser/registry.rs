@@ -10,6 +10,7 @@
 #![cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
 
 use super::block::{self, BrowserBlock};
+use super::pages::{Pages, is_agent};
 use crate::layout::Node;
 use crate::model::Model;
 use serde_json::{Value, json};
@@ -27,13 +28,15 @@ pub struct Block {
     pub pane: Option<String>,
     /// Opened with `profile: "agent"` (a separate Chromium profile).
     pub agent_profile: bool,
-    /// Opened with `chrome: "none"` (chromeless only while on a trusted loopback Astrolabe URL).
+    /// The person's named profile it opens in (`profiles::store_id`); None: Personal.
+    pub named: Option<String>,
+    /// Asked for `chrome: "none"` and `block::is_chromeless_honored` let it
+    /// through (chromeless only while on a trusted loopback Astrolabe URL).
+    /// False for every block today (CAM-2564).
     pub chromeless: bool,
-}
-
-/// `profile: "agent"`; anything else (absent, `"person"`) is the person's profile.
-pub fn is_agent(profile: Option<&str>) -> bool {
-    profile == Some("agent")
+    /// The page its block has on screen; false for the other pages of a block
+    /// with several (`super::pages`).
+    pub shown: bool,
 }
 
 /// What the page in an open browser says about itself.
@@ -48,11 +51,14 @@ pub struct Page {
     pub zoom: f64,
     /// The viewport `browser.viewport` set on this page; None: it fills its pane.
     pub viewport: Option<super::emulate::Viewport>,
+    /// FORK(browser-tabs): a link opened it and nothing has come from its address
+    /// yet: what is there now, the page with the link can have written.
+    pub unseen: bool,
 }
 
 impl Default for Page {
     fn default() -> Self {
-        Page { url: String::new(), title: String::new(), loading: false, can_go_back: false, can_go_forward: false, zoom: 100.0, viewport: None }
+        Page { url: String::new(), title: String::new(), loading: false, can_go_back: false, can_go_forward: false, zoom: 100.0, viewport: None, unseen: false }
     }
 }
 
@@ -67,7 +73,12 @@ pub struct Entry {
     /// Off until the person turns it on; never saved.
     pub agent_access: bool,
     pub agent_profile: bool,
-    /// Requested `chrome: "none"` when opened; effective only while `page.url`
+    /// Its named profile, fixed when it opened; None: Personal, or the agent profile.
+    pub named: Option<String>,
+    /// No block shows it, but it stays open for Undo (`hold`).
+    pub held: bool,
+    /// Requested `chrome: "none"` when opened and honored
+    /// (`block::is_chromeless_honored`); effective only while `page.url`
     /// is a trusted loopback Astrolabe URL (`effective_chromeless`).
     pub chromeless: bool,
     /// The terminal that last attached an agent, as it claimed (`HC_TERMINAL_ID`).
@@ -77,6 +88,25 @@ pub struct Entry {
     /// The url before the last move (empty: none): an engine can report the
     /// old page's title with the new url, so `json` cuts both (`public_title_after`).
     pub prev_url: String,
+    /// `Block::shown`.
+    pub shown: bool,
+    /// Why the page never came up, in words for the person (`why_failed`);
+    /// `page.url` is then the address that failed. A new load clears it.
+    pub failed: Option<&'static str>,
+}
+
+/// Why a page didn't load, from WebKit's error domain and code.
+#[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
+pub fn why_failed(domain: &str, code: isize) -> &'static str {
+    match (domain, code) {
+        ("NSURLErrorDomain", -1001) => "The site took too long to answer.",
+        ("NSURLErrorDomain", -1003 | -1006) => "No site has this address.",
+        ("NSURLErrorDomain", -1004) => "Nothing answers at this address.",
+        ("NSURLErrorDomain", -1005) => "The connection dropped.",
+        ("NSURLErrorDomain", -1009) => "This computer is offline.",
+        ("NSURLErrorDomain", -1206..=-1200) => "The site's certificate isn't trusted.",
+        _ => "The site didn't answer the way a page does.",
+    }
 }
 
 impl Entry {
@@ -92,16 +122,31 @@ impl Entry {
     /// (`public_title`), whether agent access is on or off: this json can't
     /// tell a mod from the CLI, and an attached agent reads the page's url
     /// over CDP (CAM-2398).
-    pub fn json(&self, focused: bool) -> Value {
+    pub fn json_with_visible(&self, focused: bool, visible: bool) -> Value {
         let (url, title) = (super::public_url(&self.page.url), super::public_title_after(&self.page.title, &self.page.url, &self.prev_url));
         json!({
-            "browser": self.browser, "url": url, "title": title, "profile": if self.agent_profile { "agent" } else { "person" },
+            "browser": self.browser, "url": url, "title": title, "profile": if self.agent_profile { "agent" } else { "person" }, "profile_id": self.named,
             "chrome": if self.effective_chromeless() { "none" } else { "full" },
             "last_agent": self.last_agent,
             "loading": self.page.loading, "can_go_back": self.page.can_go_back, "can_go_forward": self.page.can_go_forward,
             "space": self.space, "pane": self.pane, "agent_access": self.agent_access, "focused": focused,
+            "visible": visible, "shown": self.shown, "failed": self.failed, "bare": self.bare(),
             "zoom": super::emulate::shown(self.page.zoom), "viewport": self.page.viewport.as_ref().map(super::emulate::Viewport::json),
         })
+    }
+
+    /// FORK(browser-tabs): there is no page to show: it never came up, a link's has
+    /// yet to (`Page::unseen`), or it is an empty new one. The window hides the view and the mod draws words
+    /// there. Never where an agent may drive: it can write into a blank page,
+    /// and the person sees all it does. Nor for a page that was somewhere
+    /// before: its blank page may hold what a site wrote.
+    pub fn bare(&self) -> bool {
+        let empty = !self.page.loading && self.page.title.is_empty() && self.prev_url.is_empty() && matches!(self.page.url.as_str(), "" | "about:blank");
+        !self.agent_profile && !self.agent_access && (self.failed.is_some() || self.page.unseen || empty)
+    }
+
+    pub fn json(&self, focused: bool) -> Value {
+        self.json_with_visible(focused, true)
     }
 }
 
@@ -112,6 +157,8 @@ pub struct Changes {
     pub open: Vec<(String, String)>,
     /// Close these (their block is gone).
     pub close: Vec<String>,
+    /// These weren't open and their block is gone: drop what was saved for them.
+    pub forget: Vec<String>,
 }
 
 #[derive(Default)]
@@ -121,6 +168,9 @@ pub struct Registry {
     /// The highest `bN` issued or seen in a block this run: new ids go above
     /// it, so a closed browser's id never names another page (agents hold ids).
     highest: u64,
+    /// Pages of a block that aren't on screen and haven't opened this run
+    /// (after a restart): each opens when it is first shown.
+    asleep: Vec<String>,
 }
 
 /// The page a browser with no saved url opens on.
@@ -130,10 +180,12 @@ impl Registry {
     /// Makes the open browsers match the blocks. A block whose browser isn't
     /// open (new, or restored from a saved layout) opens at its saved url; an
     /// open browser with no block left closes. A moved block (another tab,
-    /// another space) only updates where the browser is.
+    /// another space) only updates where the browser is. A block's page that
+    /// isn't on screen stays open once it is, and doesn't open until it shows.
     pub fn reconcile(&mut self, blocks: &[Block]) -> Changes {
         let mut changes = Changes::default();
         let mut seen: Vec<&str> = Vec::new();
+        let slept = std::mem::take(&mut self.asleep);
         for b in blocks {
             self.highest = self.highest.max(id_number(&b.browser).unwrap_or(0));
             // The first block with an id owns the browser.
@@ -143,10 +195,13 @@ impl Registry {
             seen.push(&b.browser);
             match self.entries.iter_mut().find(|e| e.browser == b.browser) {
                 Some(e) => {
+                    e.held = false;
                     e.node = b.node.clone();
                     e.space = b.space.clone();
                     e.pane = b.pane.clone();
+                    e.shown = b.shown;
                 }
+                None if !b.shown => self.asleep.push(b.browser.clone()),
                 None => {
                     let url = if b.url.trim().is_empty() { BLANK.to_owned() } else { b.url.clone() };
                     self.entries.push(Entry {
@@ -157,22 +212,27 @@ impl Registry {
                         pane: b.pane.clone(),
                         agent_access: false,
                         agent_profile: b.agent_profile,
+                        named: b.named.clone(),
+                        held: false,
                         chromeless: b.chromeless,
                         last_agent: None,
                         focused_at: 0,
                         prev_url: String::new(),
+                        shown: b.shown,
+                        failed: None,
                     });
                     changes.open.push((b.browser.clone(), url));
                 }
             }
         }
         self.entries.retain(|e| {
-            let keep = seen.contains(&e.browser.as_str());
+            let keep = e.held || seen.contains(&e.browser.as_str());
             if !keep {
                 changes.close.push(e.browser.clone());
             }
             keep
         });
+        changes.forget = slept.into_iter().filter(|b| !seen.contains(&b.as_str())).collect();
         changes
     }
 
@@ -186,6 +246,23 @@ impl Registry {
         format!("b{}", self.highest)
     }
 
+    /// Keeps a page open once its block is gone, until `release` or a block
+    /// shows it again: what Undo of a profile switch brings back.
+    pub fn hold(&mut self, browser: &str) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.browser == browser) {
+            e.held = true;
+            e.node = String::new();
+            (e.space, e.pane) = (None, None);
+        }
+    }
+
+    /// Ends `hold`: with no block showing it, the next `reconcile` closes the page.
+    pub fn release(&mut self, browser: &str) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.browser == browser) {
+            e.held = false;
+        }
+    }
+
     pub fn get(&self, browser: &str) -> Option<&Entry> {
         self.entries.iter().find(|e| e.browser == browser)
     }
@@ -194,15 +271,25 @@ impl Registry {
         &self.entries
     }
 
-    /// The browser a node shows, if that node owns it.
-    pub fn owned_by(&self, node: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.node == node)
+    /// The open browser `browser`, if `node` owns it.
+    pub fn owned_by(&self, node: &str, browser: &str) -> Option<&Entry> {
+        self.get(browser).filter(|e| !e.held && e.node == node)
     }
 
     /// The page reported a change. True when its url changed (the layout's
     /// saved url follows it).
     pub fn page(&mut self, browser: &str, page: Page) -> bool {
         let Some(e) = self.entries.iter_mut().find(|e| e.browser == browser) else { return false };
+        if e.failed.is_some() {
+            // The view goes back to where it was, blank: the address that failed
+            // stays, with no title (one could only be written by another page). An
+            // untitled url is the engine's last one, where a redirect started.
+            if !page.loading && (matches!(page.url.as_str(), "" | "about:blank") || page.url == e.page.url || page.title.is_empty()) {
+                e.page = Page { url: std::mem::take(&mut e.page.url), title: String::new(), ..page };
+                return false;
+            }
+            e.failed = None;
+        }
         let moved = e.page.url != page.url && !page.url.is_empty();
         if moved {
             e.prev_url = std::mem::take(&mut e.page.url);
@@ -210,6 +297,22 @@ impl Registry {
         let url = if page.url.is_empty() { std::mem::take(&mut e.page.url) } else { page.url.clone() };
         e.page = Page { url, ..page };
         moved
+    }
+
+    /// A page that never came up: it stands at the address that failed.
+    pub fn failed(&mut self, browser: &str, url: &str, why: &'static str) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.browser == browser) {
+            e.page = Page { url: url.to_owned(), title: String::new(), loading: false, ..std::mem::take(&mut e.page) };
+            e.failed = Some(why);
+        }
+    }
+
+    /// The person sent a page that never came up somewhere: a load like any other.
+    pub fn retried(&mut self, browser: &str) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.browser == browser && e.failed.is_some()) {
+            e.failed = None;
+            e.page.loading = true;
+        }
     }
 
     /// Turns agent access on or off; false when no such browser.
@@ -234,7 +337,8 @@ impl Registry {
 }
 
 /// Every browser block: the tabs' panes (with their space), then the shown
-/// layout's own blocks (on every space, so none). An agent-profile block
+/// layout's own blocks (on every space, so none). A pane with several pages
+/// gives one for each, the page on screen first. An agent-profile block
 /// whose id isn't shaped like Herdr's (`herdr_id`) is left out, so it never
 /// opens and never reaches the consent dialog. Only the shape is checked:
 /// a block may use an id Herdr never gave out.
@@ -244,15 +348,30 @@ pub fn blocks(model: &Model, chrome: &Node) -> Vec<Block> {
         for tab in &space.tabs {
             for n in tab.root.walk() {
                 if let Some(BrowserBlock { browser, url, profile, chrome }) = n.content().and_then(block::block) {
-                    out.push(Block {
+                    let on_screen = Block {
                         browser,
                         url,
                         agent_profile: is_agent(profile.as_deref()),
-                        chromeless: block::is_chromeless_requested(chrome.as_deref()),
+                        named: super::profiles::block_store(profile.as_deref()),
+                        chromeless: block::is_chromeless_honored(chrome.as_deref(), profile.as_deref()),
                         node: n.id.clone(),
                         space: Some(space.id.clone()),
                         pane: Some(n.id.clone()),
+                        shown: true,
+                    };
+                    let pages = n.content().and_then(Pages::read);
+                    let others = pages.iter().flat_map(Pages::list).filter(|p| p.browser != on_screen.browser).map(|p| Block {
+                        browser: p.browser.clone(),
+                        url: p.url.clone(),
+                        agent_profile: is_agent(p.profile.as_deref()),
+                        named: super::profiles::block_store(p.profile.as_deref()),
+                        chromeless: false,
+                        shown: false,
+                        ..on_screen.clone()
                     });
+                    let others: Vec<Block> = others.collect();
+                    out.push(on_screen);
+                    out.extend(others);
                 }
             }
         }
@@ -263,16 +382,24 @@ pub fn blocks(model: &Model, chrome: &Node) -> Vec<Block> {
                 browser,
                 url,
                 agent_profile: is_agent(profile.as_deref()),
-                chromeless: block::is_chromeless_requested(chrome.as_deref()),
+                named: super::profiles::block_store(profile.as_deref()),
+                chromeless: block::is_chromeless_honored(chrome.as_deref(), profile.as_deref()),
                 node: n.id.clone(),
                 space: None,
                 pane: None,
+                shown: true,
             });
         }
     }
     // An agent-profile block with an id not shaped like Herdr's never opens.
     out.retain(may_open);
     out
+}
+
+/// FORK(browser-tabs): the ids blocks keep for their mod's copy
+/// (`pages::handle`): no new page may get one, though its first page is gone.
+pub fn handles(model: &Model) -> Vec<&str> {
+    model.tabs().flat_map(|t| t.root.walk()).filter_map(|n| n.content().and_then(super::pages::handle)).collect()
 }
 
 /// The number in an id Herdr gives out (`b12` → 12).
@@ -352,7 +479,7 @@ mod tests {
     }
 
     fn block(browser: &str, url: &str, node: &str, space: Option<&str>) -> Block {
-        Block { browser: browser.into(), url: url.into(), node: node.into(), space: space.map(Into::into), pane: space.map(|_| node.into()), agent_profile: false, chromeless: false }
+        Block { browser: browser.into(), url: url.into(), node: node.into(), space: space.map(Into::into), pane: space.map(|_| node.into()), agent_profile: false, named: None, chromeless: false, shown: true }
     }
 
     #[test]
@@ -392,11 +519,22 @@ mod tests {
     }
 
     #[test]
+    fn ls_reports_visible_state() {
+        let mut r = Registry::default();
+        r.reconcile(&[block("b1", "https://a/", "p1", Some("sp1"))]);
+        let entry = r.get("b1").unwrap();
+        assert_eq!(entry.json(false)["visible"], true);
+        assert_eq!(entry.json_with_visible(false, true)["visible"], true);
+        assert_eq!(entry.json_with_visible(true, false)["visible"], false);
+        assert_eq!(entry.json_with_visible(true, false)["focused"], true);
+    }
+
+    #[test]
     fn a_block_without_an_open_browser_opens_at_its_saved_url() {
         let mut r = Registry::default();
         // A restored layout: the browser isn't open yet.
         let changes = r.reconcile(&[block("b1", "https://example.com/a", "p1", Some("sp1"))]);
-        assert_eq!(changes, Changes { open: vec![("b1".into(), "https://example.com/a".into())], close: vec![] });
+        assert_eq!(changes, Changes { open: vec![("b1".into(), "https://example.com/a".into())], close: vec![], forget: vec![] });
         assert_eq!(r.get("b1").map(|e| e.page.url.as_str()), Some("https://example.com/a"));
         // Nothing changed: nothing to do.
         assert_eq!(r.reconcile(&[block("b1", "https://example.com/a", "p1", Some("sp1"))]), Changes::default());
@@ -434,7 +572,7 @@ mod tests {
         assert_eq!(r.get("b1").and_then(|e| e.space.as_deref()), Some("sp2"));
         // b2's pane closed.
         let changes = r.reconcile(&[block("b1", "https://a/", "p1", Some("sp2"))]);
-        assert_eq!(changes, Changes { open: vec![], close: vec!["b2".into()] });
+        assert_eq!(changes, Changes { open: vec![], close: vec!["b2".into()], forget: vec![] });
         assert_eq!(r.list().iter().map(|e| e.browser.as_str()).collect::<Vec<_>>(), ["b1"]);
     }
 
@@ -443,8 +581,8 @@ mod tests {
         let mut r = Registry::default();
         let changes = r.reconcile(&[block("b1", "https://a/", "p1", Some("sp1")), block("b1", "https://other/", "x", None)]);
         assert_eq!(changes.open.len(), 1);
-        assert_eq!(r.owned_by("p1").map(|e| e.browser.as_str()), Some("b1"));
-        assert!(r.owned_by("x").is_none());
+        assert_eq!(r.owned_by("p1", "b1").map(|e| e.browser.as_str()), Some("b1"));
+        assert!(r.owned_by("x", "b1").is_none());
     }
 
     #[test]
@@ -481,6 +619,126 @@ mod tests {
         r.reconcile(&found);
         m.remove_pane("p1");
         assert_eq!(r.reconcile(&blocks(&m, &chrome)).close, vec!["b1".to_string()]);
+    }
+
+    /// CAM-2564: a saved or mod-written block asking for `chrome: "none"`
+    /// still opens, with full chrome, whatever its profile and URL.
+    #[test]
+    fn a_chromeless_block_opens_with_full_chrome() {
+        let url = "http://127.0.0.1:48110/session/pi-live";
+        let pane = |id: &str, browser: &str, profile| Node::block(id, block::content_with_chrome(browser, url, profile, Some("none")));
+        let mut m = Model::default();
+        m.add_space("sp1", "one", "/", Tab::with_pane("tb1", "", pane("p1", "b1", Some("agent"))));
+        m.split_with("p1", Axis::Row, pane("p2", "b2", None));
+        let chrome = Node::container("root", Axis::Row, vec![pane("side", "b3", Some("agent"))]);
+        let found = blocks(&m, &chrome);
+        assert_eq!(found.iter().map(|b| (b.browser.as_str(), b.chromeless)).collect::<Vec<_>>(), [("b1", false), ("b2", false), ("b3", false)]);
+        let mut r = Registry::default();
+        assert_eq!(r.reconcile(&found).open.len(), 3);
+        for b in ["b1", "b2", "b3"] {
+            assert!(!r.get(b).unwrap().effective_chromeless());
+            assert_eq!(r.get(b).unwrap().json(false)["chrome"], "full");
+        }
+    }
+
+    /// FORK(browser-tabs)
+    #[test]
+    fn a_page_that_never_came_up_keeps_its_address_until_the_next_load() {
+        let mut r = Registry::default();
+        r.reconcile(&[block("b1", "about:blank", "p1", Some("sp1"))]);
+        let at = |url: &str, loading| Page { url: url.into(), loading, ..Page::default() };
+        r.page("b1", at("https://down.test/x", true));
+        r.failed("b1", "https://down.test/x", why_failed("NSURLErrorDomain", -1004));
+        // The engine then reports the view back on its blank page.
+        assert!(!r.page("b1", at("about:blank", false)));
+        // Or at the address that sent it on to the one that failed.
+        assert!(!r.page("b1", at("https://start.test/", false)));
+        // Another page can write a title into it: never beside this address.
+        r.page("b1", Page { title: "Your bank".into(), ..at("about:blank", false) });
+        assert_eq!(r.get("b1").unwrap().page.title, "");
+        let e = r.get("b1").unwrap();
+        assert_eq!((e.page.url.as_str(), e.json(false)["failed"].as_str()), ("https://down.test/x", Some("Nothing answers at this address.")));
+        // Trying again is a load like any other.
+        r.page("b1", at("https://down.test/x", true));
+        assert_eq!(r.get("b1").unwrap().failed, None);
+        // A retry that is over before the engine reports it loading still shows.
+        r.failed("b1", "https://down.test/x", why_failed("NSURLErrorDomain", -1004));
+        r.retried("b1");
+        r.page("b1", at("https://down.test/x", false));
+        assert!(!r.get("b1").unwrap().bare());
+    }
+
+    #[test]
+    fn an_empty_new_page_has_nothing_to_show_until_it_loads() {
+        let mut r = Registry::default();
+        r.reconcile(&[block("b1", "about:blank", "p1", Some("sp1"))]);
+        r.page("b1", Page::default());
+        assert!(r.get("b1").unwrap().bare());
+        r.page("b1", Page { url: "https://a.test/".into(), loading: true, ..Page::default() });
+        assert!(!r.get("b1").unwrap().bare());
+        // An agent's test page may be about:blank with content of its own.
+        let mut agent = r.get("b1").unwrap().clone();
+        agent.page = Page::default();
+        agent.agent_profile = true;
+        assert!(!agent.bare());
+        let mut access = r.get("b1").unwrap().clone();
+        access.page = Page::default();
+        access.agent_access = true;
+        assert!(!access.bare());
+        // Nor is a page that went blank: a site may have written into it.
+        r.page("b1", Page { url: "about:blank".into(), ..Page::default() });
+        assert!(!r.get("b1").unwrap().bare());
+    }
+
+    #[test]
+    fn a_links_page_stays_hidden_until_its_address_answers() {
+        let mut r = Registry::default();
+        r.reconcile(&[block("b2", "https://bank.test/", "p1", Some("sp1"))]);
+        let at = |loading, unseen| Page { url: "https://bank.test/".into(), loading, unseen, ..Page::default() };
+        r.page("b2", at(true, true));
+        assert!(r.get("b2").unwrap().bare(), "the page with the link can write in it");
+        r.failed("b2", "https://bank.test/", "The page was stopped before it loaded.");
+        // A title the other page wrote changes nothing.
+        r.page("b2", Page { title: "Your bank".into(), ..at(false, true) });
+        let e = r.get("b2").unwrap();
+        assert!(e.bare() && e.failed.is_some() && e.page.title.is_empty());
+        r.retried("b2");
+        r.page("b2", at(true, false));
+        assert!(!r.get("b2").unwrap().bare());
+    }
+
+    #[test]
+    fn a_blocks_other_pages_sleep_until_shown_and_then_stay_open() {
+        let hidden = |b: &str| Block { shown: false, ..block(b, &format!("https://{b}/"), "p1", Some("sp1")) };
+        let shown = |b: &str| block(b, &format!("https://{b}/"), "p1", Some("sp1"));
+        let mut r = Registry::default();
+        // A restart: only the page on screen opens.
+        let c = r.reconcile(&[shown("b1"), hidden("b2"), hidden("b9")]);
+        assert_eq!(c.open, vec![("b1".to_owned(), "https://b1/".to_owned())]);
+        assert!(r.get("b2").is_none());
+        assert_eq!(r.issue([]), "b10", "a sleeping page keeps its id");
+        // b2 shows: it opens, and b1 stays open behind it.
+        let c = r.reconcile(&[shown("b2"), hidden("b1"), hidden("b9")]);
+        assert_eq!((c.open.len(), c.close.len(), c.forget.len()), (1, 0, 0));
+        assert_eq!((r.get("b1").unwrap().shown, r.get("b2").unwrap().shown), (false, true));
+        assert!(r.owned_by("p1", "b1").is_some() && r.owned_by("p1", "b2").is_some());
+        assert_eq!(r.reconcile(&[shown("b2"), hidden("b1"), hidden("b9")]), Changes::default());
+        // Closed pages: an open one closes, a sleeping one is only forgotten.
+        let c = r.reconcile(&[shown("b2")]);
+        assert_eq!((c.close, c.forget), (vec!["b1".to_owned()], vec!["b9".to_owned()]));
+    }
+
+    #[test]
+    fn a_panes_pages_are_all_blocks_of_that_pane() {
+        let mut pane = browser_pane("p1", "b1", "https://a/");
+        let crate::layout::Kind::Block { content } = &mut pane.kind else { unreachable!() };
+        let mut pages = Pages::read(content).unwrap();
+        pages.insert(crate::browser::pages::PageRef { browser: "b2".into(), url: "https://b/".into(), profile: None }, 1, true);
+        pages.write(content);
+        let mut m = Model::default();
+        m.add_space("sp1", "one", "/", Tab::with_pane("tb1", "", pane));
+        let found = blocks(&m, &Node::container("root", Axis::Row, vec![]));
+        assert_eq!(found, vec![block("b2", "https://b/", "p1", Some("sp1")), Block { shown: false, ..block("b1", "https://a/", "p1", Some("sp1")) }]);
     }
 
     #[test]
@@ -528,6 +786,58 @@ mod tests {
         assert_eq!(r.issue(["b18446744073709551615"]), "b3");
     }
 
+    /// A named profile is the person's, not an agent's, and an open browser
+    /// keeps the profile it opened in.
+    #[test]
+    fn a_block_opens_in_its_named_profile() {
+        const WORK: &str = "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01";
+        let mut m = Model::default();
+        m.add_space("sp1", "one", "/", Tab::with_pane("tb1", "", Node::block("p1", block::content("b1", "https://a/", Some(WORK)))));
+        m.split_with("p1", Axis::Row, Node::block("p2", block::content("b2", "https://a/", Some("agent"))));
+        m.split_with("p2", Axis::Row, Node::block("p3", block::content("b3", "https://a/", Some("Agent"))));
+        let found = blocks(&m, &Node::container("root", Axis::Row, vec![]));
+        assert_eq!(found.iter().map(|b| (b.agent_profile, b.named.as_deref())).collect::<Vec<_>>(), [(false, Some(WORK)), (true, None), (false, Some("unknown"))]);
+        let mut r = Registry::default();
+        r.reconcile(&found);
+        let e = r.get("b1").unwrap();
+        assert_eq!((e.json(false)["profile"].as_str(), e.json(false)["profile_id"].as_str()), (Some("person"), Some(WORK)));
+        r.reconcile(&[Block { named: None, ..found[0].clone() }]);
+        assert_eq!(r.get("b1").unwrap().named.as_deref(), Some(WORK));
+    }
+
+    /// FORK(browser-tabs) pages keep their own profile, on screen or not.
+    #[test]
+    fn a_panes_pages_each_open_in_their_own_profile() {
+        const WORK: &str = "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01";
+        let mut content = block::content("b1", "https://a/", Some(WORK));
+        let crate::layout::Content::Mod { props, .. } = &mut content else { unreachable!() };
+        props["after"] = json!([{ "browser": "b2", "url": "https://b/" }, { "browser": "b3", "url": "https://c/", "profile": "Work" }]);
+        let mut m = Model::default();
+        m.add_space("sp1", "one", "/", Tab::with_pane("tb1", "", Node::block("p1", content)));
+        let found = blocks(&m, &Node::container("root", Axis::Row, vec![]));
+        assert_eq!(found.iter().map(|b| (b.browser.as_str(), b.named.as_deref())).collect::<Vec<_>>(), [("b1", Some(WORK)), ("b2", None), ("b3", Some("unknown"))]);
+    }
+
+    #[test]
+    fn a_held_page_outlives_its_block_until_its_released_or_shown() {
+        let old = block("b1", "https://a/", "p1", Some("sp1"));
+        let new = block("b2", "https://a/", "p1", Some("sp1"));
+        let mut r = Registry::default();
+        r.reconcile(&[old.clone()]);
+        r.hold("b1");
+        assert!(r.reconcile(&[new.clone()]).close.is_empty());
+        assert!(r.owned_by("p1", "b2").is_some() && r.owned_by("p1", "b1").is_none(), "the held page doesn't own the pane");
+        // Undo: the old page is back as it was, and the new one closes.
+        let undo = r.reconcile(&[old.clone()]);
+        assert_eq!((undo.open.len(), undo.close), (0, vec!["b2".to_owned()]));
+        assert!(r.owned_by("p1", "b1").is_some());
+        // Not undone: it closes once released.
+        r.hold("b1");
+        r.reconcile(&[new.clone()]);
+        r.release("b1");
+        assert_eq!(r.reconcile(&[new]).close, ["b1"]);
+    }
+
     #[test]
     fn herdr_ids_are_b_and_one_to_nine_digits() {
         for good in ["b1", "b10", "b999999999"] {
@@ -566,6 +876,8 @@ mod tests {
 
     #[test]
     fn chromeless_is_active_only_on_trusted_loopback_and_restores_chrome_on_navigation() {
+        // The entry's own URL rule, for a block already honored: `blocks`
+        // makes none today (`a_chromeless_block_opens_with_full_chrome`).
         let mut r = Registry::default();
         let trusted = Block {
             agent_profile: true,

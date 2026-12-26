@@ -10,8 +10,9 @@ export interface ExecResult {
 /** Runs a program with the user's real environment (HOME, PATH, auth). 8 MiB output.
  *  `timeout`: milliseconds, defaults to 30,000, capped at 600,000 (10 minutes).
  *  `on`: on that machine (a space's `machine`) through herdr-core, its home by default.
+ *  `stdin`: written to the program's standard input, which then closes; without it the program reads nothing.
  *  Rejects when it can't start (not installed, no such folder, the machine is unreachable). */
-export function exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number }): Promise<ExecResult>;
+export function exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number; stdin?: string }): Promise<ExecResult>;
 
 /** Runs `hc` (herdr-core) with the given arguments. Add "--json" for machine output. */
 export function hc(args: string[]): Promise<ExecResult>;
@@ -24,12 +25,72 @@ export function appHome(): string;
  *  (exec and writeTextFile included), so guard process side effects. */
 export function checking(): boolean;
 
+// FORK(exec-stop): an exec a mod can end early.
+/** `exec` on this machine that ends when you call `cancel()` on its promise, or when the pane that
+ *  started it goes: the program and its process group (on Windows, the program alone). A cancelled
+ *  call resolves with null. It refuses `on`. For slow work someone may want to stop; plain `exec` keeps
+ *  running after its pane closes. */
+export function execStoppable(command: string, args?: string[], options?: { cwd?: string; timeout?: number; stdin?: string }): StoppableExec;
+
+/** One running `execStoppable`. */
+export interface StoppableExec extends Promise<ExecResult | null> {
+  cancel(): void;
+}
+
+// FORK(astrolabe-actions): telling a mod's copies apart.
+/** This copy's number: every pane or popup showing the mod has its own. Copies share one runtime, so a
+ *  `const` or `let` outside the class is the same one in each; key what belongs to one copy by this. */
+export function copyId(): number;
+
 // FORK(mermaid): a Mermaid diagram drawn natively.
 /** Draws Mermaid diagram text (up to 16 KiB, 200 lines, 8 `&` per line, 300 shapes, 80 links, 4 KiB of labels and 64 block columns) as an SVG document, one at a time, off the UI thread.
  *  Rejects with a one-line reason when the text isn't a diagram it can draw, or styles or links it with markup a drawing can't carry (only `#id` and http(s) links pass).
  *  `dark` picks the base palette; each color (`#rrggbb`, `#rrggbbaa` or a name) replaces
  *  its part of it; `font` is a font family name. */
 export function mermaidSvg(source: string, colors?: { dark?: boolean; fill?: string; border?: string; line?: string; text?: string; background?: string; font?: string }): Promise<string>;
+
+// FORK(font-picker): the terminal font picker lists only these.
+/** The monospace families among `fonts()`, in the same order: the ones whose narrow and wide
+ *  letters share one advance. The first call checks every family off the UI thread (it can
+ *  take a few seconds on a machine with many fonts); later calls answer at once until fonts
+ *  are added. */
+export function monoFonts(): Promise<string[]>;
+
+// FORK(review-items): review items a session raised (docs/fork/review-items.md).
+/** Reads one `review_dir` off the UI thread: a row per item folder, with its state
+ *  (`open`, `answered`, `delivered`, `closed`, `expired`, `orphaned`, `superseded`, `stuck`,
+ *  or `refused` with `why`). `waiting`: the terminal is alive and its label still names `dir`.
+ *  `more`: folders past the first 64 weren't read. Rejects when `dir` isn't an absolute path. */
+export function reviewItems(dir: string, waiting: boolean): Promise<{ rows: Array<{ folder: string; state: string; why?: string; id?: string; kind?: "plan" | "slate" | "findings" | "risk" | "handoff"; ask?: "approval" | "taste" | "hands"; title?: string; file?: string; sha?: string; urgency?: "blocking" | "soon" | "fyi"; raisedMs?: number; expiresMs?: number | null; cwd?: string | null }>; more: boolean }>;
+/** Reads an item's `file` once, off the UI thread: the text to draw and the SHA-256 of
+ *  those same bytes. Rejects when it is gone, not a plain file, over 1 MiB or not UTF-8. */
+export function reviewFile(dir: string, id: string): Promise<{ text: string; sha: string }>;
+/** Writes an item's `response.json` (`file` "response") or `closed.json` ("closed"), once,
+ *  never replacing one. An answer goes only to an open item (`waiting` as for reviewItems)
+ *  and only with `sha`, required for "response": the hash reviewFile gave for what was drawn. Closing refuses an item already
+ *  answered, closed or delivered. `fields` is what the person chose (`choice`, `notes`, `slate`,
+ *  `reason`); the app adds `v`, `run`, `sha` and the time. Rejects with a one-line reason.
+ *  macOS and Linux only. */
+export function reviewAnswer(dir: string, id: string, file: "response" | "closed", fields: Record<string, unknown>, options: { waiting: boolean; sha?: string }): Promise<null>;
+
+// FORK(ask-answer): a desk question answered in its row (src/fork/ask_host.rs, CHANGES.md).
+/** Whether the installed forgectl can take an answer from the app. Only the astrolabe-asks mod may call it. */
+export function askAnswerReady(): Promise<boolean>;
+/** Answers a desk question as the person, on their click: `desk respond --via app`. `value` is the
+ *  reply, the link or the snooze (`"7d"`); `done` takes none. Only the astrolabe-asks mod may call it. */
+export function askAnswer(id: string, kind: "done" | "reply" | "link" | "snooze", value?: string): Promise<{ code: number; stdout: string; stderr: string }>;
+
+// FORK(spend): the spend ledger behind the Cost pane's history (src/fork/spend.rs, CHANGES.md).
+/** Reads what agent transcripts gained since the last call and records each turn that ended. `transcripts`:
+ *  paths from terminals' `transcript_path` labels. `behind`: more is waiting, call again soon. Only the astrolabe-cost mod may call it. */
+export function spendScan(transcripts: string[]): Promise<{ added: number; behind: boolean }>;
+/** One group's sums. `cost` is null when no turn in it has a price; `unpriced` counts those that don't. */
+export interface SpendSum { key: string; label: string; turns: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number | null; estimated: boolean; unpriced: number }
+/** The recorded turns of a range, summed. `more`: groups past the first 200. `prices`: the date of the price list that
+ *  estimates use now. `reading`: percent of the transcripts read while a backlog waits, so the sums are partial; null
+ *  when done. `skipped`: older transcripts never read, past the limit of files.
+ *  `unreadable`: transcripts that can't be read. Only the astrolabe-cost mod may call it. */
+export function spendHistory(query: { range: "24h" | "7d" | "30d" | "all"; by: "session" | "project" | "pr" | "day" | "model" }): Promise<{ groups: SpendSum[]; total: SpendSum; more: number; prices: string; reading: number | null; skipped: number; unreadable: number }>;
 
 /** Reads UTF-8 text (up to 1 MiB), or null if absent. Runs off the UI thread.
  *  `on`: from that machine (a space's `machine`). */
@@ -94,10 +155,11 @@ export function playSound(sound: string): null;
  *   terminal.right_click {to: "program" | "menu", terminal?} (right-clicks to a program that takes the mouse; Shift: the menu).
  *   terminal.scroll {lines | pages | to: "top" | "bottom", terminal?} (Herdr's view of the history: negative goes up; pages may be fractional).
  * Browsers (FORK(browser); macOS builds with the browser feature): browser.open {url, place?, pane?, profile?, chrome?},
- *   browser.navigate {browser, url}, browser.back|forward|reload|close {browser}, browser.devtools {browser, open?},
+ *   browser.navigate {browser, url, quiet?}, browser.back|forward|reload|close {browser}, browser.devtools {browser, open?, quiet?},
  *   browser.open_external {browser?} (the page in the default web browser; http and https only),
+ *   browser.switch_profile {profile, browser?, beside?}, browser.new_profile {name, browser?}, browser.rename_profile {profile, name}, browser.sign_out_profile {profile}, browser.delete_profile {profile}, browser.count_profile_data, browser.undo_profile {browser?} (the page's address in another of the person's browser.profiles, by name or id, or "person"; the old page stays 8 seconds for undo; never from the socket),
  *   browser.copy_url {} (the focused browser's whole address to the clipboard; its key or the palette only; the socket and another mod's plain run() are refused, a guard against accidents, not against a mod that replaces a shared builtin: docs/browser-prototype.md, the copy's R3),
- *   browser.markdown {pane?, browser?, scope?: "main" | "page" | "selection", to?: "copy" | "file" | "doc" | "agent", project?, grant?, shown?} (the page as markdown onto the clipboard, into a new file in the clips folder, that file in the Doc pane, or that file handed to a new agent in a projects.json project (project, grant, shown as the markdown menu's row gives them; never from the socket); WebKit only; the socket converts only agent-profile pages),
+ *   browser.markdown {pane?, browser?, scope?: "main" | "page" | "selection", to?: "copy" | "file" | "doc" | "agent", project?, grant?, shown?, quiet?} (the page as markdown onto the clipboard, into a new file in the clips folder, that file in the Doc pane, or that file handed to a new agent in a projects.json project (project, grant, shown as the markdown menu's row gives them; never from the socket); WebKit only; the socket converts only agent-profile pages; quiet true: no success toast, errors still show),
  *   browser.agent_browser_setup {} (adds Herdr's provider to ~/.agent-browser/config.json for terminals older than this Herdr),
  *   browser.agent_access {browser, on: false} (only the person's click in the pane turns it on).
  * Agents: agent.next, agent.prev, agent.select {index} (1 = first), agent.focus {terminal} (sub-agents too).
@@ -110,7 +172,7 @@ export function playSound(sound: string): null;
  *   Shipped layouts/mods are replaced at start; edits move to <name>-edited.
  *   Herdr (main) inherits settings; Herdr 98 and Terminals bring their own look. Clone to change shipped looks beyond theme picks.
  *   layout.reset {name?} resets a shipped layout and its clicks.
- * App: mod.open {name}, overlay.close {id?}, app.help, app.reset, app.theme {name}, app.zoom_in|zoom_out|zoom_reset.
+ * App: mod.open {name, props?}, overlay.close {id?}, app.help, app.reset, app.theme {name}, app.zoom_in|zoom_out|zoom_reset.
  * Mods: "<mod>.<command>" delivers <command> to that mod's nextCommand().
  */
 export function run(name: string, args?: Record<string, unknown>): null;
@@ -253,8 +315,16 @@ export interface PaneInfo {
   mod?: string;
   browser?: string; // FORK(browser)
   url?: string; // FORK(browser): a browser pane's page, scheme and host only
+  /** FORK(browser-tabs): a browser pane's pages, left to right; `browser` is the one on screen. */
+  pages?: BrowserPage[];
+  /** FORK(browser-tabs): the names of the pages closed in this pane this run, last closed first (browser.page_reopen). */
+  closed_pages?: string[];
+  /** FORK(browser-tabs): a browser pane: whether any web extension is loaded (browser.extension_action opens them). */
+  extensions?: boolean;
+  /** FORK(browser-tabs): the `browser` its block's mod gets in props(): the same whichever page shows. */
+  handle?: string;
   tab: string;
-  /** The terminal's title (what the program set), or the mod's name. */
+  /** The terminal's title (what the program set), or for a mod pane its `setPaneTitle`, `mod.json` `"title"`, or folder name. */
   title: string;
   /** The name someone gave it (`pane.rename`), or null. */
   name: string | null;
@@ -280,6 +350,24 @@ export interface PaneInfo {
  *  `panes().find((p) => p.pane === props().pane)`. Live. */
 export function panes(): PaneInfo[];
 
+// FORK(browser-tabs): one page of a browser pane.
+export interface BrowserPage {
+  /** Its id, for browser.page_show, browser.page_close, ... */
+  browser: string;
+  /** Its title, or its address until it has one. */
+  title: string;
+  /** Scheme and host only, as in browsers(). */
+  url: string;
+  /** The person's named profile it is in (settings.json's browser.profiles); null: Personal. */
+  profile_id: string | null;
+  loading: boolean;
+  /** Why it didn't load, in words to show; null when it did. */
+  failed: string | null;
+  /** Not opened since the app started: it opens when it is shown. */
+  asleep: boolean;
+  shown: boolean;
+}
+
 // FORK(browser): to browsers().
 export interface BrowserInfo {
   /** Its id (`b1`), for browser.navigate, browser.close, ... */
@@ -289,7 +377,9 @@ export interface BrowserInfo {
   title: string;
   /** "agent": a separate test profile, the only kind agents can drive. */
   profile: "agent" | "person";
-  /** "none": chromeless trusted loopback surface (/session/* or /doc/*); "full": standard browser chrome. */
+  /** The person's named profile it opened in, by its id in settings.json's browser.profiles; null: Personal, or the agent profile. */
+  profile_id: string | null;
+  /** "full": standard browser chrome. "none" (chromeless) is refused until a shipped surface needs it. */
   chrome: "full" | "none";
   /** The terminal that last attached an agent, as it claimed (HC_TERMINAL_ID). */
   last_agent: string | null;
@@ -299,6 +389,12 @@ export interface BrowserInfo {
   /** Where it is: null for a browser block in the layout itself. */
   space: string | null;
   pane: string | null;
+  /** FORK(browser-tabs): the page its pane has on screen, not one behind it. */
+  shown: boolean;
+  /** FORK(browser-tabs): why the page didn't load, in words to show; null when it did. browser.reload tries again. */
+  failed: string | null;
+  /** FORK(browser-tabs): there is no page to show (it didn't load, or is an empty new one): Herdr hides its view. */
+  bare: boolean;
   /** Whether agents may drive it. Off until the person turns it on in the pane's header. */
   agent_access: boolean;
   /** Its pane is the focused one. */
@@ -418,6 +514,13 @@ export function setWindowTitle(title: string | null): null;
  *  ignore it for now. It doesn't outlive the app, so set it again when your mod starts. Call it
  *  when the text changes, not on every render. */
 export function setBadge(text: string | null): null;
+
+// FORK(mod-pane-title): per-copy runtime title for a mod pane.
+/** Sets this mod copy's pane title (`PaneInfo.title`), overriding `mod.json`'s `"title"` and the
+ *  folder name for this copy alone. A user's `pane.rename` (`PaneInfo.name`) still wins in pane
+ *  headers. `null`, `""`, or whitespace restores the manifest title (or folder name). Cleared
+ *  when this copy closes or reloads. */
+export function setPaneTitle(title: string | null): null;
 
 /** Posts a native notification (Notification Center on macOS) as Herdr. A newer one from this mod
  *  with the same `tag` replaces the older one; another mod's tags never clash with yours. Nothing
@@ -567,6 +670,8 @@ export function notify(n: {
   timeout?: number;
   icon?: string;
   action?: { name: string; args?: Record<string, unknown> };
+  /** FORK(browser-tabs): what a click does, in a word ("Undo"): Astrolabe's toast shows it as a button, with a ✕. */
+  verb?: string;
 }): string;
 
 /** A Ctrl/Cmd-click on a terminal link, passed to the mod's link.js. */

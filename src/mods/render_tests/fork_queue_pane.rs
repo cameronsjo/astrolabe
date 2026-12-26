@@ -39,7 +39,7 @@ const FILLED: &str = "this.config = {tracker:'Linear', list:['q'], start:null, f
 fn the_queue_shows_the_tracker_chips_and_a_row_per_task(cx: &mut TestAppContext) {
     let tree = queue(cx, &format!("{FILLED}{TASKS};"));
     for want in [
-        "\"Work queue\"", "Tracker on this Mac: Linear · project herdr-app", "\"Ready 2\"", "\"In progress 1\"", "\"In review 1\"",
+        "\"Queue\"", "4 open · herdr-app, from Linear", "queue-next", "\"Start next\"", "\"Ready 2\"", "\"In progress 1\"", "\"In review 1\"",
         "\"Task\"", "\"Title\"", "\"State\"", "\"Hand to\"",
         "\"CAM-41\"", "\"Group asks by repo\"", "queue-row-CAM-41-claude", "queue-row-CAM-41-pi", "queue-row-CAM-41-codex",
         "\"Ready · needs a spec\"", "queue-row-CAM-30-spec", "\"Write the spec first\"",
@@ -66,7 +66,8 @@ fn a_chip_filters_the_rows_and_factory_shows_when_configured(cx: &mut TestAppCon
 
 #[gpui::test]
 fn the_queue_says_how_to_set_up_a_tracker_and_shows_a_failed_read(cx: &mut TestAppContext) {
-    let bare = queue(cx, "");
+    // What a read that finds no queue.json leaves (this copy reads nothing).
+    let bare = queue(cx, "this.missing = true;");
     for want in ["queue-setup", "No tracker on this Mac yet.", "/fixture/app/astrolabe/queue.json"] {
         assert!(bare.contains(want), "missing {want}: {bare}");
     }

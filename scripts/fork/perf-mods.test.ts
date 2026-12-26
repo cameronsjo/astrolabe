@@ -1,11 +1,12 @@
 // Regression tests for #339: mod watch filtering, poll short-circuiting, and O(N) indexing.
 import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
+import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const modDir = (name: string) => new URL(`../../defaults/mods/${name}/`, import.meta.url);
 
 async function loadMod(name: string, exportsList: string[], env: Record<string, unknown> = {}) {
-  const src = readFileSync(new URL("main.js", modDir(name)), "utf8")
+  const src = inlineTokens(readFileSync(new URL("main.js", modDir(name)), "utf8"))
     .replace(/^\s*import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*$/gm, "")
     .replace(/export\s+default\s+class\s+/g, "class ")
     .replace(/export\s+(?=(?:async\s+)?(?:function|const|let|var|class)\b)/g, "");
@@ -141,8 +142,6 @@ test("astrolabe-cost: sessions counts exact and bare parent helpers in one pass"
     sessionToday: () => 0,
     spentToday: () => 0,
     spentYesterday: () => 0,
-    TEXT: {},
-    RADIUS: {},
   });
   const agentList = [
     { address: "t1", pane: "p1", pane_name: "local" },

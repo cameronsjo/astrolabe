@@ -94,6 +94,23 @@ fn a_browser_pane_gets_the_browser_bar(cx: &mut TestAppContext) {
     assert!(!tree.contains("ph-r-p1"), "{tree}");
 }
 
+/// FORK(browser-tabs): on the astrolabe layout the header is two rows: the pages (one page's tab
+/// too) with the + after them, then the bar. Elsewhere it stays the bar alone.
+#[gpui::test]
+fn the_astrolabe_header_has_the_page_tabs_over_the_bar(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let mut values = browser_values();
+    values.get_mut("panes").unwrap()[0]["extensions"] = json!(true);
+    values.get_mut("panes").unwrap()[0]["pages"] =
+        json!([{"browser":"b1","title":"Docs","url":"https://example.test","profile_id":null,"loading":false,"failed":null,"asleep":false,"shown":true}]);
+    let one = head(cx, values.clone(), None);
+    assert!(!one.contains("page-strip") && !one.contains("pb-exts-p1") && one.contains("pb-new-p1"), "{one}");
+    fork_needs_you::astrolabe_layout(&mut values);
+    let two = head(cx, values, None);
+    let at = |id: &str| two.find(id).unwrap_or_else(|| panic!("no {id}: {two}"));
+    assert!(at("page-open-b1") < at("pb-new-p1") && at("pb-new-p1") < at("pb-back-p1") && at("pb-back-p1") < at("pb-exts-p1"), "{two}");
+}
+
 /// CAM-2531, #224/#228: while nobody edits the field, the bar draws only the
 /// `address` slot the window paints the whole address into (the address reads
 /// once); while editing, the field and a zero-width slot.
@@ -241,6 +258,34 @@ fn a_hovered_mod_pane_has_no_move_button_and_no_bar(cx: &mut TestAppContext) {
     assert!(tree.contains("ph-r-p1"), "the hover group draws: {tree}");
     assert!(!tree.contains("ph-m-p1"), "a mod pane has no terminal to move: {tree}");
     assert!(!tree.contains("mods/pane/back.svg"), "no browser bar on a mod pane: {tree}");
+}
+
+/// FORK(mod-pane-title): a mod pane header displays `p.title` (runtime or manifest title)
+/// unless the person renamed the pane (`p.name`).
+#[gpui::test]
+fn a_mod_pane_shows_its_title_unless_renamed(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let mut p = props();
+    p["terminal"] = Value::Null;
+    let mut values = fixture(true, p, updates("current", "current"));
+    let pane = values.get_mut("panes").unwrap()[0].as_object_mut().unwrap();
+    pane.insert("terminal".into(), Value::Null);
+    pane.insert("mod".into(), json!("my-chat-mod"));
+    pane.insert("title".into(), json!("Teams"));
+    pane.insert("name".into(), Value::Null);
+    pane.insert("status".into(), Value::Null);
+    pane.remove("program");
+    pane.remove("cwd");
+    pane.remove("branch");
+    pane.remove("app");
+    let tree = head(cx, values.clone(), None);
+    assert!(tree.contains("\"Teams\""), "expected manifest/runtime title: {tree}");
+    assert!(!tree.contains("\"my-chat-mod\""), "must not fall back to folder name: {tree}");
+
+    values.get_mut("panes").unwrap()[0]["name"] = json!("Renamed");
+    let tree = head(cx, values, None);
+    assert!(tree.contains("\"Renamed\""), "pane.rename must win over title: {tree}");
+    assert!(!tree.contains("\"Teams\""), "title must not override pane.rename: {tree}");
 }
 
 #[gpui::test]

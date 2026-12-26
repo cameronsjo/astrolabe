@@ -181,6 +181,9 @@ struct Grid {
     /// The cursor's cell in window coordinates, from the last paint: where the
     /// input method puts its candidate window.
     cursor_at: Option<Bounds<Pixels>>,
+    /// The cursor bounds last reported to the platform IME while focused;
+    /// cleared on blur so refocusing re-reports the caret even if it did not move.
+    ime_cursor: Option<Bounds<Pixels>>,
     /// The scroll thumb's grabbable lane from the last paint, in window
     /// coordinates (wider than the few px drawn).
     thumb: Option<Bounds<Pixels>>,
@@ -438,6 +441,7 @@ impl TerminalView {
                 link_spans: Vec::new(),
                 marked: None,
                 cursor_at: None,
+                ime_cursor: None,
                 thumb: None,
                 track: None,
                 painted: Vec::new(),
@@ -1268,6 +1272,9 @@ impl TerminalView {
         } else if n == 0 {
             return;
         } else if g.vt.alt_screen() {
+            if !g.vt.alternate_scroll() {
+                return;
+            }
             let key = if up { GHOSTTY_KEY_ARROW_UP } else { GHOSTTY_KEY_ARROW_DOWN };
             let mut out = Vec::new();
             for _ in 0..n {
@@ -2002,12 +2009,7 @@ fn synthetic_key(keys: &str) -> Result<KeyDownEvent, String> {
     let modifiers = keystroke.modifiers;
     if !(modifiers.control || cfg!(target_os = "macos") && modifiers.platform) {
         keystroke.key_char = base.map(|base| {
-            let text = if shifted || modifiers.shift {
-                SHIFTED_KEYS.iter().find(|(_, unshifted)| *unshifted == base)
-                    .map_or_else(|| base.to_ascii_uppercase(), |(shifted, _)| *shifted)
-            } else {
-                base
-            };
+            let text = if shifted || modifiers.shift { shifted_char(base) } else { base };
             text.to_string()
         });
     }
@@ -2098,6 +2100,25 @@ fn key_bytes_with_alt_override(vt: &mut vt::Vt, ev: &KeyDownEvent, force_alt: bo
     if m.alt && !option_as_alt && text.as_deref().is_some_and(|t| !t.is_empty() && (cfg!(target_os = "macos") || !t.is_ascii())) {
         consumed |= GHOSTTY_MODS_ALT as GhosttyMods;
     }
+    // Kitty's report_alternates reads the shifted codepoint from utf8, while
+    // preventsText suppresses associated text for non-text modifier chords.
+    // GPUI and synthetic_key leave key_char absent (or a control byte) on
+    // Ctrl/Super chords, so supply the shifted character for libghostty.
+    let has_printable_text = text.as_deref().is_some_and(|t| !t.is_empty() && !t.chars().any(char::is_control));
+    let prevents_text = m.control || m.platform || (m.alt && (!cfg!(target_os = "macos") || option_as_alt));
+    let text = if !has_printable_text
+        && prevents_text
+        && (m.shift || shifted)
+        && (vt.kitty_keyboard_flags() & GHOSTTY_KITTY_KEY_REPORT_ALTERNATES as u8) != 0
+    {
+        unshifted
+            .map(shifted_char)
+            .filter(|&c| Some(c) != unshifted)
+            .map(|c| c.to_string())
+            .or(text)
+    } else {
+        text
+    };
     Some(vt.encode_key_with_alt_override(key, mods, consumed, text.as_deref(), unshifted, force_alt))
 }
 
@@ -2114,6 +2135,11 @@ const SHIFTED_KEYS: &[(char, char)] = &[
     ('*', '8'), ('(', '9'), (')', '0'), ('_', '-'), ('+', '='), ('{', '['), ('}', ']'), ('|', '\\'),
     (':', ';'), ('"', '\''), ('<', ','), ('>', '.'), ('?', '/'),
 ];
+
+fn shifted_char(base: char) -> char {
+    SHIFTED_KEYS.iter().find(|(_, unshifted)| *unshifted == base)
+        .map_or_else(|| base.to_ascii_uppercase(), |(shifted, _)| *shifted)
+}
 
 fn map_key(key: &str) -> Option<(GhosttyKey, bool, Option<char>)> {
     let named = match key {
@@ -2571,6 +2597,7 @@ struct PaintedRow {
 /// frame (`Vt::frame` keeps a row that didn't change, even when it moved) with
 /// the same cursor column keeps its drawing; only the others are `build`.
 /// Drawings are in cells from the row's start, so they move with their row.
+#[cfg_attr(not(test), allow(dead_code))] // FORK(terminal-perf): kept for unit tests; paint_grid uses keep_rows_cached.
 fn keep_rows(
     last: Vec<PaintedRow>,
     rows: &[Rc<Vec<vt::Cell>>],
@@ -2587,6 +2614,254 @@ fn keep_rows(
             PaintedRow { cells: row.clone(), cursor: column, ops }
         })
         .collect()
+}
+
+// FORK(terminal-perf): cross-frame 512-entry cache for evicted `PaintedRow` drawings.
+fn keep_rows_cached(
+    with: &(u32, Size<Pixels>, Font, u16, u64, bool, bool),
+    last: Vec<PaintedRow>,
+    rows: &[Rc<Vec<vt::Cell>>],
+    cursor: Option<(u16, u16)>,
+    mut build: impl FnMut(&[vt::Cell], Option<usize>) -> Vec<RowOp>,
+) -> Vec<PaintedRow> {
+    use std::hash::{Hash, Hasher};
+    thread_local! {
+        static ROW_OP_CACHE: RefCell<crate::fork::terminal_perf::RowOpCache<Vec<RowOp>>> = RefCell::new(Default::default());
+    }
+    let mut h = std::hash::DefaultHasher::new();
+    with.0.hash(&mut h);
+    f32::from(with.1.width).to_bits().hash(&mut h);
+    f32::from(with.1.height).to_bits().hash(&mut h);
+    with.2.hash(&mut h);
+    with.3.hash(&mut h);
+    with.4.hash(&mut h);
+    with.5.hash(&mut h);
+    with.6.hash(&mut h);
+    let with_key = h.finish();
+
+    let mut kept: HashMap<_, _> =
+        last.into_iter().map(|p| ((Rc::as_ptr(&p.cells), p.cursor), (p.cells, p.ops))).collect();
+    ROW_OP_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.ensure_with(with_key);
+        let next = rows
+            .iter()
+            .enumerate()
+            .map(|(y, row)| {
+                let column = cursor.filter(|(_, cy)| *cy as usize == y).map(|(x, _)| x as usize);
+                let ops = kept
+                    .remove(&(Rc::as_ptr(row), column))
+                    .map(|(_, ops)| ops)
+                    .or_else(|| cache.take_by_ptr(row, column))
+                    .unwrap_or_else(|| build(row, column));
+                PaintedRow { cells: row.clone(), cursor: column, ops }
+            })
+            .collect();
+        for ((_, col), (cells, ops)) in kept {
+            cache.insert(cells, col, ops);
+        }
+        next
+    })
+}
+
+// FORK(terminal-perf): layered foreground emission (Sprites < Icons+Text direct glyphs < Decorations),
+// matching Ghostty's layered renderer. Safe against cross-layer occlusion because `row_ops` gives
+// `RowOp::Icon` `room = 2.0` only when the next cell is empty/whitespace (`room = 1.0` next to a sprite,
+// so glyphs stay within their cell), and decorations are clamped to row height.
+#[allow(clippy::too_many_arguments)]
+fn paint_foreground_layers(
+    painted: &[PaintedRow],
+    origin: Point<Pixels>,
+    cell: Size<Pixels>,
+    metrics: CellMetrics,
+    scale: f32,
+    terminal_rtl: bool,
+    mut timers: Option<&mut crate::fork::terminal_perf::StageTimers>,
+    window: &mut Window,
+    cx: &mut App,
+) -> usize {
+    use crate::fork::terminal_perf::{is_coalescable_sprite, paint_sprite, paint_sprite_span_edges, row_has_rtl, thread_cpu_ns};
+    let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+    let snap_box = |b: Bounds<Pixels>| {
+        let (x0, x1) = (snap(b.origin.x), snap(b.origin.x + b.size.width));
+        let (y0, y1) = (snap(b.origin.y), snap(b.origin.y + b.size.height));
+        Bounds::new(point(x0, y0), size(x1 - x0, y1 - y0))
+    };
+    let at = |x: usize, y: usize| origin + point(cell.width * x as f32, cell.height * y as f32);
+    let (mut has_sprite, mut has_glyph, mut has_deco) = (false, false, false);
+    for row in painted {
+        for op in &row.ops {
+            match op {
+                RowOp::Bg { .. } => {}
+                RowOp::Sprite { .. } => has_sprite = true,
+                RowOp::Icon { .. } | RowOp::Text { .. } => has_glyph = true,
+                RowOp::Decoration { .. } => has_deco = true,
+            }
+        }
+    }
+    let measure = timers.is_some();
+    let mut count = 0usize;
+
+    if has_sprite {
+        let p0 = if measure { thread_cpu_ns() } else { 0 };
+        let mut sprite_ops = 0usize;
+        window.paint_layer(|window| {
+            for (y, row) in painted.iter().enumerate() {
+                let ops = &row.ops;
+                let mut i = 0;
+                while i < ops.len() {
+                    if let RowOp::Sprite { x, text, color } = &ops[i] {
+                        let start_x = *x;
+                        let mut end_x = *x;
+                        let mut span = 1usize;
+                        if is_coalescable_sprite(text) {
+                            while i + span < ops.len() {
+                                if let RowOp::Sprite { x: nx, text: nt, color: nc } = &ops[i + span]
+                                    && *nx == end_x + 1
+                                    && nt == text
+                                    && *nc == *color
+                                {
+                                    end_x = *nx;
+                                    span += 1;
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                        if span > 1 {
+                            let left = at(start_x, y);
+                            let right = at(end_x, y).x + cell.width;
+                            paint_sprite_span_edges(text, left.x, right, left.y, cell, *color, window);
+                        } else {
+                            paint_sprite(text, Bounds::new(at(start_x, y), cell), *color, window);
+                        }
+                        count += span;
+                        sprite_ops += span;
+                        i += span;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+        });
+        if let Some(t) = timers.as_deref_mut() {
+            t.sprite_ns += thread_cpu_ns().saturating_sub(p0);
+            t.sprite_ops += sprite_ops;
+        }
+    }
+
+    if has_glyph {
+        let p0 = if measure { thread_cpu_ns() } else { 0 };
+        let mut text_runs = 0usize;
+        window.paint_layer(|window| {
+            for (y, row) in painted.iter().enumerate() {
+                let use_fallback = terminal_rtl && row_has_rtl(&row.cells);
+                for op in &row.ops {
+                    match op {
+                        RowOp::Icon { x, offset, font, glyph, size, color } => {
+                            let _ = window.paint_glyph(at(*x, y) + *offset, *font, *glyph, *size, *color);
+                            count += 1;
+                        }
+                        RowOp::Text { x, line } => {
+                            if use_fallback {
+                                paint_cell_text(line, at(*x, y), metrics, window, cx);
+                            } else {
+                                let color = cell_color(&row.cells[*x]);
+                                let line_origin = text_origin(line, at(*x, y), metrics);
+                                let baseline_offset = point(px(0.0), (metrics.size.height - line.ascent - line.descent) / 2.0 + line.ascent);
+                                let mut glyph_origin = line_origin;
+                                let mut prev_glyph_pos = Point::default();
+                                for run in &line.runs {
+                                    for glyph in &run.glyphs {
+                                        glyph_origin.x += glyph.position.x - prev_glyph_pos.x;
+                                        prev_glyph_pos = glyph.position;
+                                        let pos = glyph_origin + baseline_offset + point(px(0.0), glyph.position.y);
+                                        if glyph.is_emoji {
+                                            let _ = window.paint_emoji_with_color(pos, run.font_id, glyph.id, line.font_size, color);
+                                        } else {
+                                            let _ = window.paint_glyph(pos, run.font_id, glyph.id, line.font_size, color);
+                                        }
+                                    }
+                                }
+                            }
+                            count += 1;
+                            text_runs += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+        if let Some(t) = timers.as_deref_mut() {
+            t.text_ns += thread_cpu_ns().saturating_sub(p0);
+            t.text_runs += text_runs;
+        }
+    }
+
+    if has_deco {
+        let p0 = if measure { thread_cpu_ns() } else { 0 };
+        window.paint_layer(|window| {
+            for (y, row) in painted.iter().enumerate() {
+                for op in &row.ops {
+                    if let RowOp::Decoration { from, to, underline, strike } = op {
+                        let width = cell.width * (to - from) as f32;
+                        let line = |offset: Pixels, thickness: Pixels| snap_box(Bounds::new(at(*from, y) + point(px(0.0), offset), size(width, thickness)));
+                        let (top, thick) = (metrics.underline, metrics.underline_thickness);
+                        match *underline {
+                            None => {}
+                            Some((vt::Underline::Single, color)) => {
+                                window.paint_quad(fill(line(top, thick), color));
+                                count += 1;
+                            }
+                            Some((vt::Underline::Double, color)) => {
+                                let top = top.min(cell.height - thick * 2.0);
+                                window.paint_quad(fill(line(top - thick, thick), color));
+                                window.paint_quad(fill(line(top + thick, thick), color));
+                                count += 1;
+                            }
+                            Some((vt::Underline::Curly, color)) => {
+                                let offset = (top - thick).min(cell.height - thick * 3.0);
+                                let style = UnderlineStyle { thickness: thick, color: Some(color), wavy: true };
+                                window.paint_underline(at(*from, y) + point(px(0.0), offset), width, &style);
+                                count += 1;
+                            }
+                            Some((vt::Underline::Dotted, color)) => {
+                                let (width, radius) = (f32::from(cell.width) * scale, std::f32::consts::FRAC_1_SQRT_2 * f32::from(thick) * scale);
+                                let count_d = (width / (4.0 * radius)).ceil().min((width / (3.0 * radius)).floor()).min((width / (2.0 * radius + 1.0)).floor()).max(1.0);
+                                let (step, dot) = (cell.width / count_d, px(2.0 * radius / scale));
+                                let offset = (top + (thick - dot) / 2.0).min(cell.height - dot);
+                                for i in 0..(to - from) * count_d as usize {
+                                    let b = Bounds::new(at(*from, y) + point(step * (i as f32 + 0.5) - dot / 2.0, offset), size(dot, dot));
+                                    window.paint_quad(fill(b, color).corner_radii(dot / 2.0));
+                                }
+                                count += 1;
+                            }
+                            Some((vt::Underline::Dashed, color)) => {
+                                let width = f32::from(cell.width) * scale;
+                                let dash = (width / 3.0).floor() + 1.0;
+                                for x in *from..*to {
+                                    for (start, len) in [(0.0, dash.min(width)), (2.0 * dash, (width - 2.0 * dash).max(0.0))] {
+                                        let b = Bounds::new(at(x, y) + point(px(start / scale), top), size(px(len / scale), thick));
+                                        window.paint_quad(fill(snap_box(b), color));
+                                    }
+                                }
+                                count += 1;
+                            }
+                        }
+                        if let Some(color) = *strike {
+                            window.paint_quad(fill(line(metrics.strike, metrics.strike_thickness), color));
+                            count += 1;
+                        }
+                    }
+                }
+            }
+        });
+        if let Some(t) = timers.as_deref_mut() {
+            t.deco_ns += thread_cpu_ns().saturating_sub(p0);
+        }
+    }
+
+    count
 }
 
 /// A row's drawing: its backgrounds, merged into runs of one color, then its
@@ -3003,27 +3278,34 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     if grid.borrow().painted_with != with {
         last.clear();
     }
-    let painted = keep_rows(last, &frame.rows, cursor, |row, column| row_ops(row, cell, column, window));
+    // FORK(terminal-perf): cross-frame 512-entry row-op cache + layered scene emission.
+    let painted = keep_rows_cached(&with, last, &frame.rows, cursor, |row, column| row_ops(row, cell, column, window));
 
     let mut selection = Vec::new();
-    for (y, row) in painted.iter().enumerate() {
-        for op in row.ops.iter() {
-            if let RowOp::Bg { from, to, color, selected } = op {
-                let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
-                let quad = fill(snap_box(b), *color);
-                if *selected {
-                    selection.push(quad);
-                } else {
-                    window.paint_quad(quad);
+    window.paint_layer(|window| {
+        for (y, row) in painted.iter().enumerate() {
+            for op in row.ops.iter() {
+                if let RowOp::Bg { from, to, color, selected } = op {
+                    let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
+                    let quad = fill(snap_box(b), *color);
+                    if *selected {
+                        selection.push(quad);
+                    } else {
+                        window.paint_quad(quad);
+                    }
                 }
             }
         }
-    }
+    });
     paint_images(ImageLayer::BelowText, window);
 
     // Keep selection and search highlights visible over negative-z images.
-    for quad in selection {
-        window.paint_quad(quad);
+    if !selection.is_empty() {
+        window.paint_layer(|window| {
+            for quad in selection {
+                window.paint_quad(quad);
+            }
+        });
     }
     // Cells and columns in the frame are logical; a right-to-left row shows them reordered.
     let visual_row = |y: usize| {
@@ -3048,66 +3330,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             }
         }
     }
-    for (y, row) in painted.iter().enumerate() {
-        for op in row.ops.iter() {
-            match op {
-                RowOp::Bg { .. } => {}
-                RowOp::Sprite { x, text, color } => crate::sprites::paint(text, Bounds::new(at(*x, y), cell), *color, window),
-                RowOp::Icon { x, offset, font, glyph, size, color } => {
-                    let _ = window.paint_glyph(at(*x, y) + *offset, *font, *glyph, *size, *color);
-                }
-                RowOp::Text { x, line } => {
-                    paint_cell_text(line, at(*x, y), metrics, window, cx);
-                }
-                RowOp::Decoration { from, to, underline, strike } => {
-                    let width = cell.width * (to - from) as f32;
-                    let line = |offset: Pixels, thickness: Pixels| snap_box(Bounds::new(at(*from, y) + point(px(0.0), offset), size(width, thickness)));
-                    let (top, thick) = (metrics.underline, metrics.underline_thickness);
-                    match *underline {
-                        None => {}
-                        Some((vt::Underline::Single, color)) => window.paint_quad(fill(line(top, thick), color)),
-                        Some((vt::Underline::Double, color)) => {
-                            // A line above and a line below where the single one is, as Ghostty draws it.
-                            let top = top.min(cell.height - thick * 2.0);
-                            window.paint_quad(fill(line(top - thick, thick), color));
-                            window.paint_quad(fill(line(top + thick, thick), color));
-                        }
-                        Some((vt::Underline::Curly, color)) => {
-                            // GPUI's wave is three thicknesses tall, around its middle.
-                            let offset = (top - thick).min(cell.height - thick * 3.0);
-                            let style = UnderlineStyle { thickness: thick, color: Some(color), wavy: true };
-                            window.paint_underline(at(*from, y) + point(px(0.0), offset), width, &style);
-                        }
-                        Some((vt::Underline::Dotted, color)) => {
-                            // Dots wider than the line and about a dot apart, at least one a cell, as Ghostty draws them.
-                            let (width, radius) = (f32::from(cell.width) * scale, std::f32::consts::FRAC_1_SQRT_2 * f32::from(thick) * scale);
-                            let count = (width / (4.0 * radius)).ceil().min((width / (3.0 * radius)).floor()).min((width / (2.0 * radius + 1.0)).floor()).max(1.0);
-                            let (step, dot) = (cell.width / count, px(2.0 * radius / scale));
-                            let offset = (top + (thick - dot) / 2.0).min(cell.height - dot);
-                            for i in 0..(to - from) * count as usize {
-                                let b = Bounds::new(at(*from, y) + point(step * (i as f32 + 0.5) - dot / 2.0, offset), size(dot, dot));
-                                window.paint_quad(fill(b, color).corner_radii(dot / 2.0));
-                            }
-                        }
-                        Some((vt::Underline::Dashed, color)) => {
-                            // In every cell a dash, a gap, and the start of the next dash, as Ghostty draws it.
-                            let width = f32::from(cell.width) * scale;
-                            let dash = (width / 3.0).floor() + 1.0;
-                            for x in *from..*to {
-                                for (start, len) in [(0.0, dash.min(width)), (2.0 * dash, (width - 2.0 * dash).max(0.0))] {
-                                    let b = Bounds::new(at(x, y) + point(px(start / scale), top), size(px(len / scale), thick));
-                                    window.paint_quad(fill(snap_box(b), color));
-                                }
-                            }
-                        }
-                    }
-                    if let Some(color) = *strike {
-                        window.paint_quad(fill(line(metrics.strike, metrics.strike_thickness), color));
-                    }
-                }
-            }
-        }
-    }
+    paint_foreground_layers(&painted, origin, cell, metrics, scale, settings.terminal_rtl, None, window, cx);
     {
         let mut g = grid.borrow_mut();
         (g.painted, g.painted_with) = (painted, with);
@@ -3531,6 +3754,16 @@ impl Render for TerminalView {
                         // dead keys) type into this terminal.
                         if terminal_focused {
                             window.handle_input(&input_focus, ElementInputHandler::new(bounds, input_view), cx);
+                            let mut g = grid_paint.borrow_mut();
+                            let cursor_at = g.cursor_at;
+                            if g.ime_cursor != cursor_at {
+                                g.ime_cursor = cursor_at;
+                                if cursor_at.is_some() {
+                                    window.invalidate_character_coordinates();
+                                }
+                            }
+                        } else {
+                            grid_paint.borrow_mut().ime_cursor = None;
                         }
                     },
                 )
@@ -3723,6 +3956,114 @@ impl Render for TerminalView {
 impl Focusable for TerminalView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+// FORK(terminal-perf): thin offscreen benchmark pane reusing the real row_ops + paint path.
+pub(crate) struct BenchPane {
+    vt: Vt,
+    painted: Vec<PaintedRow>,
+    painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
+    origin: Point<Pixels>,
+    cell: Size<Pixels>,
+    metrics: CellMetrics,
+    bg: Rgb,
+    step: usize,
+    scroll_period: usize,
+}
+
+impl BenchPane {
+    pub(crate) fn new(origin: Point<Pixels>, seed_lines: usize, scroll_period: usize, window: &mut Window) -> Self {
+        use crate::fork::terminal_perf::{BENCH_COLS, BENCH_ROWS, build_bench_vt_content};
+        let mut vt = Vt::new(BENCH_COLS, BENCH_ROWS);
+        let data = build_bench_vt_content(seed_lines);
+        for chunk in data.chunks(16 * 1024) {
+            vt.write(chunk);
+        }
+        let frame = vt.frame();
+        let cell = cell_size(window);
+        let metrics = cell_metrics(window);
+        let settings = crate::settings::get();
+        let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), settings.font_weight_bold, crate::settings::fonts_added(), settings.font_ligatures, settings.terminal_rtl);
+        let painted = keep_rows(Vec::new(), &frame.rows, None, |row, col| row_ops(row, cell, col, window));
+        Self { vt, painted, painted_with: with, origin, cell, metrics, bg: frame.bg, step: 0, scroll_period: scroll_period.max(1) }
+    }
+
+    pub(crate) fn scroll_step(&mut self) {
+        let delta = if (self.step / self.scroll_period) % 2 == 0 { -1 } else { 1 };
+        self.step += 1;
+        self.vt.scroll_viewport(delta);
+    }
+
+    pub(crate) fn row_ops_uncached(&self, window: &mut Window) -> (u64, usize) {
+        let mut ops_count = 0usize;
+        let mut chk = 0u64;
+        for row in &self.painted {
+            let ops = row_ops(&row.cells, self.cell, None, window);
+            ops_count += ops.len();
+            chk = chk.wrapping_add(ops.len() as u64);
+        }
+        (chk, ops_count)
+    }
+
+    pub(crate) fn paint(&mut self, update_frame: bool, mut timers: Option<&mut crate::fork::terminal_perf::StageTimers>, window: &mut Window, cx: &mut App) -> (u64, usize) {
+        use crate::fork::terminal_perf::{BENCH_COLS, BENCH_ROWS, thread_cpu_ns};
+        let (cell, metrics, origin) = (self.cell, self.metrics, self.origin);
+        let scale = window.scale_factor();
+        let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+        let snap_box = |b: Bounds<Pixels>| {
+            let (x0, x1) = (snap(b.origin.x), snap(b.origin.x + b.size.width));
+            let (y0, y1) = (snap(b.origin.y), snap(b.origin.y + b.size.height));
+            Bounds::new(point(x0, y0), size(x1 - x0, y1 - y0))
+        };
+        let at = |x: usize, y: usize| origin + point(cell.width * x as f32, cell.height * y as f32);
+        if update_frame {
+            let t0 = if timers.is_some() { thread_cpu_ns() } else { 0 };
+            let frame = self.vt.frame();
+            self.bg = frame.bg;
+            let t1 = if timers.is_some() { thread_cpu_ns() } else { 0 };
+            let settings = crate::settings::get();
+            let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), settings.font_weight_bold, crate::settings::fonts_added(), settings.font_ligatures, settings.terminal_rtl);
+            let mut last = std::mem::take(&mut self.painted);
+            if self.painted_with != with {
+                last.clear();
+            }
+            self.painted = keep_rows_cached(&with, last, &frame.rows, None, |row, col| row_ops(row, cell, col, window));
+            self.painted_with = with;
+            let t2 = if timers.is_some() { thread_cpu_ns() } else { 0 };
+            if let Some(t) = timers.as_deref_mut() {
+                t.vt_ns += t1.saturating_sub(t0);
+                t.ops_ns += t2.saturating_sub(t1);
+            }
+        }
+        let bounds = Bounds::new(origin, size(cell.width * BENCH_COLS as f32, cell.height * BENCH_ROWS as f32));
+        let mut count = 0usize;
+        let bg = self.bg;
+        let painted = &self.painted;
+        let terminal_rtl = crate::settings::get().terminal_rtl;
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            let b0 = if timers.is_some() { thread_cpu_ns() } else { 0 };
+            let mut bg_ops = 0usize;
+            window.paint_layer(|window| {
+                window.paint_quad(fill(bounds, hsla(bg)));
+                for (y, row) in painted.iter().enumerate() {
+                    for op in &row.ops {
+                        if let RowOp::Bg { from, to, color, .. } = op {
+                            let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
+                            window.paint_quad(fill(snap_box(b), *color));
+                            count += 1;
+                            bg_ops += 1;
+                        }
+                    }
+                }
+            });
+            if let Some(t) = timers.as_deref_mut() {
+                t.bg_ns += thread_cpu_ns().saturating_sub(b0);
+                t.bg_ops += bg_ops;
+            }
+            count += paint_foreground_layers(painted, origin, cell, metrics, scale, terminal_rtl, timers, window, cx);
+        });
+        (count as u64, count)
     }
 }
 
@@ -4607,6 +4948,60 @@ mod tests {
     }
 
     #[gpui::test]
+    fn focused_terminal_invalidates_ime_coordinates_when_cursor_moves(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
+            super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)
+        })));
+        cx.run_until_parked();
+
+        cx.update(|window, app| {
+            let frame = |window: &mut Window, app: &mut App| {
+                window.draw(app).clear(app);
+                window.simulate_next_frame(app)
+            };
+            let terminal = root.read(app).0.clone();
+            let term_focus = terminal.read(app).focus.clone();
+            let other_focus = app.focus_handle();
+
+            // Unfocused: should not report IME coordinates.
+            let _ = frame(window, app);
+            assert_eq!(frame(window, app), 0, "unfocused terminal should not invalidate IME");
+
+            // Focusing reports the initial cursor cell once.
+            term_focus.focus(window, app);
+            assert_eq!(frame(window, app), 1, "focused terminal should report its cursor");
+            assert_eq!(frame(window, app), 0, "stationary cursor should not re-invalidate");
+
+            // Advancing the VT cursor invalidates IME coordinates again.
+            let first = terminal.read(app).grid.borrow().cursor_at.expect("cursor_at painted");
+            terminal.update(app, |t, cx| {
+                t.grid.borrow_mut().vt.write(b"hello\r\n");
+                cx.notify();
+            });
+            assert_eq!(frame(window, app), 1, "moved cursor should invalidate IME");
+            let second = terminal.read(app).grid.borrow().cursor_at.expect("cursor_at moved");
+            assert_ne!(first.origin, second.origin, "cursor should have moved to the next row");
+            assert_eq!(frame(window, app), 0, "stationary moved cursor should not re-invalidate");
+
+            // Blurring clears the cached IME cursor so refocusing re-reports it even without movement.
+            other_focus.focus(window, app);
+            assert_eq!(frame(window, app), 0, "blurred terminal should not invalidate IME");
+            term_focus.focus(window, app);
+            assert_eq!(frame(window, app), 1, "refocused terminal should re-report its cursor");
+        });
+    }
+
+    #[gpui::test]
     fn typing_reaches_the_program_while_the_find_bar_is_open(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
@@ -4749,7 +5144,22 @@ mod tests {
             terminal.scroll(&wheel, window, cx);
             assert!(terminal.typed_at.replace(None).is_some(), "wheel sent arrow keys to the program");
 
-            terminal.grid.borrow_mut().vt.write(b"\x1b[?1003h\x1b[?1006h");
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1007l");
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.get().is_none(), "disabled alternate scroll must send nothing");
+
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1007h");
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.replace(None).is_some(), "re-enabling alternate scroll restores arrows");
+
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1007l\x1b[?1049l");
+            let rows = terminal.grid.borrow().vt.rows;
+            terminal.grid.borrow_mut().vt.write(&b"line\r\n".repeat(rows as usize + 1));
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.scroll_metrics().unwrap().from_bottom > 0);
+            assert!(terminal.typed_at.get().is_none());
+
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1049h\x1b[?1007l\x1b[?1003h\x1b[?1006h");
             terminal.scroll(&wheel, window, cx);
             assert!(terminal.typed_at.replace(None).is_some(), "wheel sent mouse input to the program");
 
@@ -6232,6 +6642,43 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn kitty_report_alternates_includes_shifted_control_chords() {
+        for setup in [b"\x1b[>5u".as_slice(), b"\x1b[>13u", b"\x1b[>21u", b"\x1b[>31u"] {
+            for (spec, typed, expected) in [
+                ("ctrl-_", None, b"\x1b[45:95;6u".as_slice()),
+                ("ctrl-_", Some("\x1f"), b"\x1b[45:95;6u"),
+                ("ctrl-shift--", None, b"\x1b[45:95;6u"),
+                ("ctrl-shift--", Some("\x1f"), b"\x1b[45:95;6u"),
+                ("ctrl-shift-a", None, b"\x1b[97:65;6u"),
+                ("ctrl-:", None, b"\x1b[59:58;6u"),
+                ("ctrl--", None, b"\x1b[45;5u"),
+            ] {
+                let mut vt = Vt::new(20, 3);
+                vt.write(setup);
+                assert_eq!(
+                    key_bytes(&mut vt, &press(spec, typed)).as_deref(),
+                    Some(expected),
+                    "{spec}, typed={typed:?}, setup={setup:?}",
+                );
+            }
+            for (spec, expected) in [
+                ("ctrl-_", b"\x1b[45:95;6u".as_slice()),
+                ("ctrl-shift--", b"\x1b[45:95;6u"),
+                ("ctrl-shift-a", b"\x1b[97:65;6u"),
+            ] {
+                let mut vt = Vt::new(20, 3);
+                vt.write(setup);
+                let event = super::synthetic_key(spec).unwrap();
+                assert_eq!(
+                    super::key_bytes_with_alt_override(&mut vt, &event, true).as_deref(),
+                    Some(expected),
+                    "synthetic {spec}, setup={setup:?}",
+                );
+            }
+        }
     }
 
     #[test]

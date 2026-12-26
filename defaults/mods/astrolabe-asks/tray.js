@@ -1,0 +1,367 @@
+// FORK(astrolabe-asks): the tray beside the sidebar's foot: what needs you and what is parked, as two
+// tabs of one list (Cameron 2026-12-25, "One tray, two tabs"). The sidebar's two foot rows open it on
+// their tab. This file draws it and keeps which row is open; what a row can do is main.js's (`view`).
+//
+// Keys: up and down move, Enter opens a row (or brings a parked one back), Esc closes. No key approves,
+// answers or ends anything.
+
+import { div, svg } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { agents, home, layoutOptions, notify, panes, run, setShared, shared, spaces, terminals, focused } from "herdr";
+import { ageLabel, awaySpan, canApprove, canClear, laterLine, openReviews, changedReviews, recapLine, REVIEW_CHIPS, sourceNotes, spendShown, complete } from "./rows.js";
+import { parkedRows, endedRows, endedAgo, endsIn, limitMs, shortAge, idleShells, SWEEP_FROM, endAsk, refusal } from "./parked.js";
+import { TEXT, RADIUS, lift, sink, liftText, brighten, dim, dimMore } from "./tokens.js";
+import { look, star, statusMark } from "./parts.js"; // FORK(astrolabe-parts)
+
+export const TRAY_W = 440;
+export const TRAY_H = 626;
+
+// How soon after a question comes up as the open row it is read.
+const TICK_MS = 400;
+
+// The mark's column, so every row's words start at the same place: 8, the mark's 16, 8.
+const mark = (child) => div().size(16).flex_none().flex().items_center().justify_center().when(Boolean(child), (el) => el.child(child));
+const spot = (color) => mark(div().size(4).rounded(RADIUS.pill).bg(color));
+
+export class Tray {
+  constructor(view, cx) {
+    this.view = view;
+    this.open = undefined; // the open row's key; null: the person closed it; undefined: the first one
+    this.at = null; // the row the arrow keys are on
+    this.over = null; // the parked row under the pointer
+    this.asking = null; // the parked row whose End asks first ("*": all idle shells)
+    this.since = Date.now();
+    this.rows = []; // the tab's rows as last drawn, for the keys: { key, act(cx) }
+    this.first = null; // the open row's question, to read once it is drawn
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+    cx.timer.after(200, () => { if (!view.asking) this.handle.focus(); });
+    cx.timer.every(TICK_MS, (cx) => this.read(cx));
+    cx.timer.every(30_000, (cx) => cx.notify()); // the times count
+  }
+
+  // Reads the question of the row that is open, when it came to be open by itself.
+  read(cx) {
+    const key = this.first?.key ?? null;
+    if (key === (this.view.asking?.key ?? null)) return;
+    this.view.ask(this.first, cx, false, false);
+  }
+
+  pick(item, cx) {
+    this.open = this.shown === item.key ? null : item.key;
+    this.at = item.key;
+    this.view.ask(this.open && item.question ? item.question : null, cx);
+    cx.notify();
+  }
+
+  tab() {
+    return shared("astrolabe.asks.open")?.tab === "parked" ? "parked" : "needs";
+  }
+
+  draw(t) {
+    const tab = this.tab();
+    const inbox = this.view.inbox();
+    const ending = shared("parked-end.ending");
+    const parked = parkedRows(terminals(), panes(), ending, home(), shared("fork.held")); // FORK(held-close)
+    const body = tab === "parked" ? this.parked(t, parked, ending) : this.needs(t, inbox, parked.length);
+    const seg = (id, label, n) => h_flex().id(`tray-${id}`).flex_none().h(28).px(12).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
+      .font_medium().text_color(tab === id ? t.foreground : t.muted)
+      .when(tab === id, (el) => el.bg(t.selected))
+      .hover(liftText(t)).active(sink)
+      .on_click((_e, cx) => this.show(id, cx))
+      .child(label).when(n > 0, (el) => el.child(div().font_normal().text_color(t.dim).child(String(n))));
+    return v_flex().id("asks-panel").track_focus(this.handle).w(TRAY_W).max_h(TRAY_H).p(8).gap(8)
+      .bg(t.popover).border_1().border_color(t.border).rounded(RADIUS.card).shadow_lg()
+      .text_size(TEXT.body).text_color(t.foreground)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_key_down((e, cx) => this.key(e, cx))
+      .child(h_flex().flex_none().gap(4).items_center()
+        .child(seg("needs", "Needs you", inbox.n)).child(seg("parked", "Parked", parked.length))
+        .child(div().flex_1())
+        .child(div().id("asks-close").flex_none().size(28).flex().items_center().justify_center().rounded(RADIUS.control)
+          .text_color(t.dim).cursor_pointer().tooltip("Close (Esc)").hover(liftText(t)).active(sink)
+          .on_click(() => this.view.closePanel()).child("✕")))
+      .child(v_flex().id("asks-rows").flex_shrink(1).min_h(0).overflow_y_scrollbar().track_scroll(this.view.rowsAt).children(body));
+  }
+
+  show(tab, cx) {
+    if (tab === this.tab()) return;
+    this.at = this.over = this.asking = this.first = null;
+    this.view.ask(null, cx);
+    setShared("astrolabe.asks.open", { ...shared("astrolabe.asks.open"), tab });
+    cx.notify();
+  }
+
+  key(e, cx) {
+    if (!this.handle.is_focused()) return; // the answer box has the keys while it is typed in
+    if (e.key === "escape") {
+      if (!this.asking) return this.view.closePanel();
+      this.asking = null;
+    } else if (e.key === "up" || e.key === "down") {
+      const n = this.rows.length;
+      if (!n) return;
+      const i = this.rows.findIndex((r) => r.key === this.at);
+      const next = i < 0 ? (e.key === "down" ? 0 : n - 1) : (i + (e.key === "down" ? 1 : n - 1)) % n;
+      this.at = this.rows[next].key;
+      this.asking = null;
+      this.view.rowsAt.scroll_to_item(this.rows[next].i);
+    } else if (e.key === "enter" && !e.is_held) {
+      this.rows.find((r) => r.key === this.at)?.act(cx);
+    } else return;
+    cx.stop_propagation();
+    cx.notify();
+  }
+
+  section(t, id, label, end = null) {
+    return h_flex().id(id).flex_none().px(8).pt(12).pb(4).gap(8).items_center().text_size(TEXT.meta).text_color(t.dim)
+      .child(div().flex_1().min_w(0).truncate().child(label)).when(Boolean(end), (el) => el.child(end));
+  }
+
+  // A row's first line: its mark, its name over who it is, and what stands at the end.
+  head(t, { key, mark: m, title, sub, end, open = false, wrap = false }) {
+    return h_flex().id(`tray-row-${key}`).flex_none().w_full().min_w(0).min_h(48).px(8).py(4).gap(8).items_center().rounded(RADIUS.card)
+      .child(m)
+      .child(v_flex().flex_1().min_w(0)
+        .child(div().min_w(0).when(open, (el) => el.font_semibold().whitespace_normal()).when(!open, (el) => el.font_medium().truncate()).child(title))
+        .when(Boolean(sub), (el) => el.child(div().min_w(0).when(!wrap, (x) => x.truncate()).text_size(TEXT.meta).text_color(t.dim).child(sub))))
+      .when(Boolean(end), (el) => el.child(typeof end === "string" ? div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(end) : end));
+  }
+
+  // One button. `kind`: "go" is the gold one for what an agent is stopped on, "main" the filled one,
+  // "bad" ends something; else a quiet outline.
+  button(t, id, label, click, kind = "") {
+    const own = look(t);
+    const el = h_flex().id(id).flex_none().h(28).px(12).rounded(RADIUS.control).items_center().text_size(TEXT.meta).font_medium().cursor_pointer()
+      .on_click((e, cx) => { cx.stop_propagation(); click(e, cx); }).child(label);
+    if (kind === "go") return el.font_semibold().bg(own?.fill ?? t.accent).text_color(own?.ink ?? t.accent_foreground ?? t.background).hover(dim).active(dimMore);
+    if (kind === "main") return el.bg(t.solid ?? t.foreground).text_color(t.solid_foreground ?? t.background).hover(dim).active(dimMore);
+    const bad = kind === "bad";
+    return el.border_1().border_color(bad ? t.blocked : t.input ?? t.border).text_color(bad ? t.blocked : t.foreground).hover(lift(t)).active(sink);
+  }
+
+  // A verb as { label, click } or, when it can't act, { label, why }.
+  verb(t, id, act, kind) {
+    return act.click ? this.button(t, id, act.label, act.click, kind).when(Boolean(act.tip), (el) => el.tooltip(act.tip)) : this.view.quiet(t, id, act.label, act.why);
+  }
+
+  // ── Needs you ──────────────────────────────────────────────────────────────
+
+  // What each kind of row is, on one shape: { key, hot, title, sub, wait, acts() → its buttons, or
+  // question: the desk question its body asks }.
+  items(t, { relay, waiting, blocking, yours, reviews, later }) {
+    const now = Date.now(), view = this.view;
+    const age = (at) => (at ? shortAge(now - at) : "");
+    const plain = (r, hot) => ({
+      key: r.key, hot, title: r.title.replace(/\.$/, ""), sub: r.who ?? r.detail, wait: age(r.at),
+      ...(r.open?.kind === "ask" ? { question: r } : { acts: () => [this.verb(t, `asks-open-${r.key}`, view.rowAction(r), hot && r.reason === "permission" ? "go" : "main")] }),
+    });
+    const review = (r) => ({
+      key: r.key, hot: r.blocking && !r.clearing, title: `${r.label}: ${r.title}`, sub: r.who, wait: age(r.at),
+      acts: () => (r.clearing ? [view.reviewCleared(t, r)] : [
+        this.verb(t, `asks-open-${r.key}`, view.reviewAct(r), "main"),
+        canApprove(r) && this.verb(t, `asks-approve-${r.key}`, view.approveAct(r)),
+        canClear(r) && view.reviewClear(t, r),
+      ].filter(Boolean)),
+    });
+    const open = openReviews(reviews);
+    // One answered here is done with, before forgectl's next read says so.
+    const here = (r) => !view.answeredNow(r.key);
+    return {
+      hot: [
+        ...open.filter((r) => r.blocking).map(review),
+        ...relay.forms.map((f) => ({ key: `form-${f.id}`, hot: true, title: f.title, sub: "a form from the relay", wait: "", acts: () => [this.verb(t, `asks-open-form-${f.id}`, view.formAct(f), "main")] })),
+        // Counted as one that waits: an approval may be in the file that can't be read.
+        ...(relay.unreadable ? [{ key: "relay-unreadable", hot: true, title: "The relay's state could not be read", sub: "an approval may be waiting that is not listed here", wait: "", acts: () => [this.button(t, "asks-open-relay-unreadable", "Read again", () => run("astrolabe-needs-you.refresh", {}), "main")] }] : []),
+        ...waiting.map((r) => plain(r, true)),
+        ...blocking.filter(here).map((r) => plain(r, true)),
+      ],
+      rest: [...open.filter((r) => !r.blocking).map(review), ...yours.filter(here).map((r) => plain(r, false))],
+      later: later.filter(here).map((r) => plain(r, false)),
+      changed: changedReviews(reviews).map((r) => ({ ...review(r), hot: false, sub: r.detail, chip: r.clearing ? null : REVIEW_CHIPS[r.state], acts: () => (r.clearing ? [view.reviewCleared(t, r)] : [
+        r.state === "superseded" && this.verb(t, `asks-open-${r.key}`, view.reviewAct(r), "main"), canClear(r) && view.reviewClear(t, r)].filter(Boolean)) })),
+    };
+  }
+
+  item(t, i) {
+    const open = this.shown === i.key;
+    const body = !open ? null : i.question ? this.view.askBody(t, i.question) : i.acts();
+    const empty = Array.isArray(body) && body.length === 0;
+    const own = look(t);
+    return v_flex().id(`asks-${i.key}`).flex_none().min_w(0).rounded(RADIUS.card).border_1().border_color(this.at === i.key ? t.border : "#00000000")
+      .when(open, (el) => el.bg(t.hover))
+      .child(this.head(t, { ...i, open, end: i.chip ?? i.wait, mark: i.hot ? mark(own ? star(own.needs) : div().size(8).rounded(RADIUS.pill).bg(t.accent)) : spot(t.dim) })
+        .cursor_pointer().when(!open, (el) => el.hover(lift(t)).active(sink))
+        .on_click((_e, cx) => this.pick(i, cx)))
+      .when(Boolean(body) && !empty, (el) => el.child(div().pl(32).pr(8).pt(4).pb(12).min_w(0)
+        .child(Array.isArray(body) ? h_flex().gap(8).items_center().flex_wrap().children(body) : body)));
+  }
+
+  needs(t, inbox, parked) {
+    const { data, relay, recap } = inbox;
+    const groups = this.items(t, inbox);
+    const lines = recap ? recap.lines.map(recapLine) : [];
+    const known = complete(data) && relay.read;
+    const later = this.view.later ? groups.later : [];
+    const all = [...groups.hot, ...groups.rest, ...later, ...groups.changed];
+    // The first row is open until the person opens another or closes it; once theirs is done with, the
+    // first again. An approval's own card is open already, so then none is.
+    if (this.open !== null && !all.some((i) => i.key === this.open)) this.open = undefined;
+    const first = relay.approvals.length ? null : groups.hot[0] ?? groups.rest[0];
+    this.shown = this.open === undefined ? first?.key ?? null : this.open;
+    this.first = all.find((i) => i.key === this.shown)?.question ?? null;
+
+    const out = [];
+    this.rows = [];
+    const add = (el) => { out.push(el); };
+    const addItem = (i) => { this.rows.push({ key: i.key, i: out.length, act: (cx) => this.pick(i, cx) }); add(this.item(t, i)); };
+    const notes = data ? sourceNotes(data.sources, data.failure) : [];
+    const note = (id, says) => div().id(id).flex_none().px(8).py(4).text_size(TEXT.meta).text_color(t.dim).child(says);
+
+    // An approval no one sees times out as a deny, so each is drawn whole, first, whatever is open.
+    for (const a of relay.approvals) add(this.view.approval(a));
+    groups.hot.forEach(addItem);
+    if (groups.rest.length) {
+      if (groups.hot.length || relay.approvals.length) add(this.section(t, "tray-rest", "When you have a minute"));
+      groups.rest.forEach(addItem);
+    }
+    if (groups.later.length) {
+      add(this.section(t, "asks-later", laterLine(inbox.later), this.link(t, "asks-later-show", this.view.later ? "Hide" : "Show", (cx) => { this.view.later = !this.view.later; cx.notify(); })));
+      later.forEach(addItem);
+    }
+    if (groups.changed.length) {
+      add(this.section(t, "tray-changed", "Changed since you looked"));
+      groups.changed.forEach(addItem);
+    }
+    if (lines.length) {
+      const spend = spendShown(recap.spend);
+      add(this.section(t, "tray-away", `While you were away · ${awaySpan(recap.leftAt, recap.backAt)}${spend !== null ? ` · spent $${spend.toFixed(2)}` : ""}`,
+        this.link(t, "asks-read", "Mark as read", () => setShared("astrolabe.recap", null))));
+      for (const l of lines) {
+        const go = l.pane ? () => { this.view.closePanel(); if (agents().some((a) => a.pane === l.pane)) run("pane.focus", { pane: l.pane }); } : null;
+        if (go) this.rows.push({ key: `away-${l.address}`, i: out.length, act: go });
+        add(h_flex().id(`asks-recap-${l.address}`).flex_none().h(32).px(8).gap(8).items_center().rounded(RADIUS.card)
+          .border_1().border_color(this.at === `away-${l.address}` ? t.border : "#00000000")
+          .when(Boolean(go), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(go))
+          .child(l.status === "gone" ? spot(t.blocked) : mark(statusMark(t, { status: l.status, address: `away-${l.address}` }, { compact: true })))
+          .child(div().flex_none().max_w(240).truncate().child(l.name))
+          .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(l.text.replace(/\.$/, "").toLowerCase()))
+          .when(Boolean(l.at), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(shortAge(Date.now() - l.at)))));
+      }
+    }
+    if (!relay.read) add(note("asks-relay-reading", "Reading the relay's approvals…"));
+    if (!known && !out.length) add(note("asks-reading", data ? "The asks could not be read." : "Reading the asks…"));
+    else if (!known && data && !all.length && !relay.approvals.length) add(note("asks-reading", "The asks could not be read."));
+    // Never "nothing is waiting" on part of a read.
+    if (!out.length) add(this.empty(t, "Nothing is waiting on you.", parked ? `${parked} parked` : ""));
+    notes.forEach((says, i) => add(note(`asks-note-${i}`, says)));
+    return out;
+  }
+
+  link(t, id, label, click) {
+    return div().id(id).flex_none().cursor_pointer().hover(brighten(t)).active(dimMore).on_click((_e, cx) => click(cx)).child(label);
+  }
+
+  empty(t, says, more) {
+    return v_flex().id("tray-empty").flex_none().py(32).items_center().gap(4)
+      .child(div().text_color(t.muted).child(says))
+      .when(Boolean(more), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(more)));
+  }
+
+  // ── Parked ─────────────────────────────────────────────────────────────────
+
+  parked(t, running, ending) {
+    const now = Date.now();
+    const clocks = shared("parked-end.since") ?? {};
+    const options = layoutOptions();
+    const limits = { shell: limitMs(options), agent: limitMs(options, "parked_agent_end") };
+    const ended = endedRows(shared("parked-end.ended"), terminals(), ending, home());
+    const idle = idleShells(running, clocks);
+    const many = idle.length >= SWEEP_FROM;
+    const loose = many ? running.filter((r) => !idle.includes(r)) : running;
+    // An agent End was pressed on here that parked-end won't end without asking.
+    const cant = shared("parked-end.cant");
+    const refused = cant && cant.at >= this.since ? cant : null;
+    // A question whose row went is not asked again.
+    if (this.asking && !(this.asking === "*" ? many : running.some((r) => r.id === this.asking))) this.asking = null;
+    const meta = (r) => (r.ended ? endedAgo(r.ended, now) : r.status === "working" ? "working"
+      : r.status === "blocked" ? "needs you" : endsIn(clocks[r.id], r.status ? limits.agent : limits.shell, now) ?? "");
+
+    const out = [];
+    this.rows = [];
+    const add = (r) => {
+      this.rows.push({ key: r.id, i: out.length, act: () => this.back(r) });
+      const why = refusal(refused, r.id, terminals());
+      out.push(why || this.asking === r.id ? this.confirm(t, r, why) : this.row(t, r, meta(r)));
+    };
+    loose.forEach(add);
+    if (many) {
+      out.push(this.asking === "*"
+        ? this.ask(t, "sweep", { title: `End ${idle.length} idle shells?`, says: "Nothing runs in them. They can't be brought back." }, "End them", "Keep them",
+          () => run(`parked-end.sweep:${now}`), () => {})
+        : this.section(t, "tray-idle", `${idle.length} idle shells`, this.link(t, "tray-sweep", "End all", (cx) => { this.asking = "*"; cx.notify(); })));
+      idle.forEach(add);
+    }
+    if (ended.length) {
+      out.push(this.section(t, "tray-ended", "Ended, can come back"));
+      ended.forEach(add);
+    }
+    if (!out.length) out.push(this.empty(t, "Nothing parked.", "Park a pane to keep it running out of sight."));
+    return out;
+  }
+
+  row(t, r, meta) {
+    const on = this.over === r.id || this.at === r.id;
+    const m = r.ended ? mark(div().size(8).rounded(RADIUS.pill).border_1().border_dashed().border_color(t.dim))
+      : r.status === "working" || r.status === "blocked" ? mark(statusMark(t, { status: r.status, address: r.id }, { compact: true })) : spot(t.dim);
+    const buttons = () => h_flex().flex_none().gap(8)
+      .child(this.button(t, `pk-back-${r.id}`, "Bring back", () => this.back(r)))
+      .child(r.ended ? this.button(t, `pk-forget-${r.id}`, "Forget", () => run(`parked-end.forget:${r.id}`))
+        : this.button(t, `pk-end-${r.id}`, "End", (_e, cx) => this.end(r, cx)));
+    return this.head(t, { key: r.id, mark: m, title: r.title, sub: r.sub, end: on ? buttons() : meta })
+      .border_1().border_color(this.at === r.id ? t.border : "#00000000").cursor_pointer().hover(lift(t)).active(sink)
+      .on_hover((over, cx) => {
+        if (over) this.over = r.id;
+        else if (this.over === r.id) this.over = null;
+        cx.notify();
+      })
+      .on_click(() => this.back(r));
+  }
+
+  // `why`: parked-end just said this agent can't come back, so End it means for good.
+  confirm(t, r, why) {
+    const forget = () => { if (shared("parked-end.cant")?.terminal === r.id) setShared("parked-end.cant", null); };
+    return this.ask(t, r.id, endAsk(r, why) ?? endAsk({ ...r, status: null }), "End it", "Keep it",
+      () => {
+        const still = why && refusal(shared("parked-end.cant"), r.id, terminals()); // else parked-end looks again
+        forget();
+        run(...(r.status && !still ? [`parked-end.end:${r.id}`] : ["terminal.kill", { terminal: r.id }]));
+      }, forget);
+  }
+
+  // A question in a row's place, with verbs for answers.
+  ask(t, key, { title, says }, yes, no, end, keep) {
+    const done = (act) => (_e, cx) => { act(); this.asking = null; cx.notify(); };
+    return this.head(t, { key, mark: spot(t.dim), title, sub: says, open: true, wrap: true, end: h_flex().flex_none().gap(8)
+      .child(this.button(t, `pk-yes-${key}`, yes, done(end), "bad")).child(this.button(t, `pk-no-${key}`, no, done(keep))) }).border_1().border_color("#00000000").bg(t.hover);
+  }
+
+  // An agent that can come back ends at once, with Undo; anything else asks first.
+  end(r, cx) {
+    if (endAsk(r)) this.asking = r.id;
+    else run(`parked-end.end:${r.id}`);
+    cx.notify();
+  }
+
+  // Back in a tab of the space shown, or of one on this computer: terminal.keep takes no other.
+  back(r) {
+    if (r.ended) run(`parked-end.restore:${r.id}`);
+    else {
+      const all = spaces(), shown = all.find((s) => s.id === focused()?.space);
+      const here = shown && !shown.machine ? shown : all.find((s) => !s.machine);
+      if (!here) return void notify({ title: "Parked", body: "No space on this computer to open it in: open one, then try again.", level: "warning" });
+      if (here !== shown) run("space.select", { id: here.id });
+      run("terminal.keep", { terminal: r.id, place: "tab" });
+    }
+    this.view.closePanel();
+  }
+}

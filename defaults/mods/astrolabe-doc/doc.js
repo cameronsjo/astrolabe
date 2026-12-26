@@ -19,16 +19,37 @@ export function outline(markdown) {
       if (!fence) fence = f[1][0];
       else if (f[1][0] === fence) fence = null;
     } else if (!fence) {
-      const h = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
-      if (h && h[2]) out.push({ level: h[1].length, text: plain(h[2]), offset });
+      const h = /^\s{0,3}(#{1,6})\s+(\S[^]*)$/.exec(line), text = h ? unclosed(h[2]) : "";
+      if (text) out.push({ level: h[1].length, text: plain(text), offset });
     }
     offset += line.length + 1;
   }
   return out;
 }
 
-// Heading text without inline markup.
-const plain = (s) => s.replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1")
+// A heading's words without the #s that may close it. No regex: one here is slow on a long run of spaces.
+function unclosed(words) {
+  let end = words.trimEnd().length;
+  while (end > 0 && words[end - 1] === "#") end--;
+  return words.slice(0, end).trimEnd();
+}
+
+// Row `i` of the outline `rows` as it stands in `others`, the outline of the same doc in another
+// form (as typed, or as Source draws it), or null. An edit since can add or drop headings, so it is
+// the one with the same words, counting from the top when several share them; words changed since
+// leave its place in the list, while both list as many.
+export function sameHeading(rows, i, others) {
+  const { text } = rows[i];
+  if (rows.length === others.length && others[i].text === text) return others[i];
+  const nth = rows.slice(0, i).filter((h) => h.text === text).length;
+  const alike = others.filter((h) => h.text === text);
+  return alike[nth] ?? alike.at(-1) ?? (rows.length === others.length ? others[i] : null);
+}
+
+// Heading text without inline markup, the same whether its highlight is as typed or as Read draws it.
+const unmarked = (s) => s.split(/(`[^`]*`)/).map((part, i) => i % 2 ? part
+  : part.replace(/==(?=\S)([^=\n]*?\S)==/g, "$1").replace(/<\/?mark>/g, "")).join(""); // code spans keep theirs
+const plain = (s) => unmarked(s).replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1")
   .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "");
 
 // Wikilinks become ordinary links the view can catch: [[note]] and [[note|shown]] point at
@@ -47,6 +68,11 @@ export function withWikilinks(markdown) {
 
 const dir = (path) => path.replace(/[\\/][^\\/]*$/, "") || "/";
 const MD = /\.(md|markdown)$/i;
+const DOC = /\.(md|markdown|epub|pdf)$/i;
+const EPUB_CHAPTER = "epub-chapter:";
+const BAD_PATH_CHAR = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\u{e0000}-\u{e007f}]/u;
+
+export { EPUB, PDF, EPUB_SCHEME, EPUB_CACHE_CAP, isEpub, isPdf, encodeFileUrl, epubChapterTarget, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 
 // Folds "." and ".." out of an absolute POSIX path.
 export function normal(path) {
@@ -63,6 +89,20 @@ export function normal(path) {
 // an http(s) address outside ({url}). Anything else does nothing (null).
 export function linkTarget(url, file) {
   if (typeof url !== "string" || !url) return null;
+  if (url.startsWith(EPUB_CHAPTER)) {
+    const rest = url.slice(EPUB_CHAPTER.length);
+    const hash = rest.indexOf("#");
+    const idxPart = hash >= 0 ? rest.slice(0, hash) : rest;
+    if (!/^\d+$/.test(idxPart)) return null;
+    const chapter = Number(idxPart);
+    if (!Number.isSafeInteger(chapter) || chapter < 0) return null;
+    let anchor = null;
+    if (hash >= 0 && rest.slice(hash + 1)) {
+      try { anchor = decodeURIComponent(rest.slice(hash + 1)); } catch { anchor = rest.slice(hash + 1); }
+      anchor = clean(anchor).trim() || null;
+    }
+    return { chapter, anchor };
+  }
   if (url.startsWith(WIKI)) {
     let note;
     try { note = decodeURIComponent(url.slice(WIKI.length)); } catch { return null; }
@@ -75,7 +115,7 @@ export function linkTarget(url, file) {
   else if (/^[a-z][a-z0-9+.-]*:/i.test(path)) return null;
   path = path.replace(/[?#].*$/, "");
   try { path = decodeURI(path); } catch { return null; }
-  if (!path || !MD.test(path)) return null;
+  if (!path || !DOC.test(path)) return null;
   return { file: normal(path.startsWith("/") ? path : `${dir(file)}/${path}`) };
 }
 
@@ -157,7 +197,7 @@ export function sendRefusal(agent) {
 // Text a doc puts into a message goes into an agent's terminal as a paste: drop control bytes
 // (an ESC could end the paste and type keys), DEL, C1 and invisible or direction-changing marks.
 // Tag characters (U+E0000 to U+E007F) go too: they can hide words a model reads.
-export const clean = (text) => String(text ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\u{e0000}-\u{e007f}]/gu, "");
+export const clean = (text) => String(text ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\u{e0000}-\u{e007f}]/gu, "");
 
 // One line, quoted: a selection's lines each start with "> ".
 const quote = (text) => text.trim().split("\n").map((l) => `> ${l}`.trimEnd()).join("\n");
@@ -173,12 +213,12 @@ export function commentMessage(path, highlight, comment) {
 // The message Approve plan sends: a plain chat message, never an answer to a harness prompt.
 export const approveMessage = (path) => `Plan approved: ${clean(path)}. Go ahead.`;
 
-// The markdown files a bare Doc pane offers, newest first: one "<mtime> <path>" per line.
+// The docs a list command found, [{ time, file }] with `time` in seconds, newest first: one "<mtime> <path>" per line.
 export function recentDocs(stdout, limit = 40) {
   return stdout.split("\n").filter(Boolean).map((row) => {
     const at = row.indexOf(" ");
     return { time: Number(row.slice(0, at)), file: row.slice(at + 1) };
-  }).filter((r) => Number.isFinite(r.time) && MD.test(r.file)).sort((a, b) => b.time - a.time).slice(0, limit).map((r) => r.file);
+  }).filter((r) => Number.isFinite(r.time) && DOC.test(r.file)).sort((a, b) => b.time - a.time).slice(0, limit);
 }
 
 // Tabs: the docs open in one pane, as absolute paths, and which one shows. `where` is "here"
@@ -204,19 +244,29 @@ export function placeTab(tabs, active, file, where, max = MAX_TABS, pinned = nul
 
 // The journal a Claude Code session keeps (the cadence journaling skill), from the transcript path
 // its terminal's `transcript_path` label names: `<config>/projects/<folder>/<session>.jsonl` gives
-// `<config>/cadence/sessions/<session>/journal.md`. The label is any process's text, so a path that
-// isn't absolute, climbs with "..", or doesn't end in a session id under `projects/` gives null.
+// `<home>/.local/state/cadence/sessions/<session>/journal.md`, then `<config>/cadence/sessions/<session>/journal.md`
+// (the old path, for journals not moved yet; it can go after 2027-03-31). A machine that points
+// `CADENCE_STATE_HOME` (other than `~/.local/state/cadence`) or `XDG_STATE_HOME` (other than `~/.local/state`)
+// elsewhere keeps its journal there, and the tab is then not shown. The label is any process's text, so a path that
+// isn't absolute, climbs with "..", or doesn't end in a session id under `projects/` gives [].
 // The Timeline pane's `sessionOf` checks, for POSIX paths only (macOS and Linux, where Claude
 // Code and this pane's agents run); mods can't import across folders.
-export function journalOf(transcript) {
-  if (typeof transcript !== "string") return null;
+export function journalsOf(transcript, home) {
+  if (typeof transcript !== "string") return [];
+  // Reject control, C1, and direction-changing characters before parsing (preserving one trailing LF).
+  if (BAD_PATH_CHAR.test(transcript.replace(/^ +/, "").replace(/\n$/, ""))) return [];
   const path = transcript.trim();
-  if (!path.startsWith("/") || path.includes("\n")) return null;
+  if (!path.startsWith("/") || path.includes("\n") || BAD_PATH_CHAR.test(path)) return [];
   const parts = path.split("/");
-  if (parts.includes("..") || parts.length < 5 || parts.at(-3) !== "projects" || !parts.at(-2)) return null;
+  if (parts.includes("..") || parts.length < 5 || parts.at(-3) !== "projects" || !parts.at(-2)) return [];
   const m = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$/.exec(parts.at(-1));
-  if (!m) return null;
-  return `${parts.slice(0, -3).join("/")}/cadence/sessions/${m[1]}/journal.md`;
+  if (!m) return [];
+  const old = `${parts.slice(0, -3).join("/")}/cadence/sessions/${m[1]}/journal.md`;
+  // A home from another machine is untrusted text: no control or direction-changing characters, bounded length.
+  if (typeof home !== "string" || home.length > 1024 || BAD_PATH_CHAR.test(home)) return [old];
+  const base = home.replace(/\/+$/, "");
+  if (!base.startsWith("/") || base.includes("\n") || base.split("/").includes("..")) return [old];
+  return [`${base}/.local/state/cadence/sessions/${m[1]}/journal.md`, old];
 }
 
 // Puts the journal first among the tabs (once), keeping the shown tab shown.
@@ -308,15 +358,30 @@ export function mermaidBlocks(markdown) {
   return found;
 }
 // `drawn(source)` gives `{url}` (draw it), `{error}` (keep the text, say why) or nothing (keep).
-export function withDiagrams(markdown, drawn) {
-  const lines = markdown.split("\n"), swaps = [];
+function swapsIn(lines, drawn) {
+  const swaps = [];
   fences(lines, (start, end, source) => {
     const d = source.trim() ? drawn(source) : null;
     if (d?.url) swaps.push([start, end, [`![${DIAGRAM_ALT}](${d.url})`]]);
     else if (d?.error) swaps.push([start, end, [...lines.slice(start, end + 1), "", `*⚠ Diagram didn't draw: ${mdText(d.error)}. Showing the text.*`]]);
   });
-  for (const [start, end, put] of swaps.reverse()) lines.splice(start, end - start + 1, ...put);
+  return swaps;
+}
+export function withDiagrams(markdown, drawn) {
+  const lines = markdown.split("\n");
+  for (const [start, end, put] of swapsIn(lines, drawn).reverse()) lines.splice(start, end - start + 1, ...put);
   return lines.join("\n");
+}
+// The blocks withDiagrams changes, as { from, to, by, image }: offsets into `markdown`, how much
+// longer the text gets there, and whether a drawing took the block's place.
+export function diagramSwaps(markdown, drawn) {
+  const lines = markdown.split("\n"), starts = [];
+  let at = 0;
+  for (const line of lines) { starts.push(at); at += line.length + 1; }
+  return swapsIn(lines, drawn).map(([start, end, put]) => {
+    const from = starts[start], to = starts[end] + lines[end].length;
+    return { from, to, by: put.join("\n").length - (to - from), image: put.length === 1 };
+  });
 }
 // The drawn images back to their mermaid blocks: what Copy as markdown gives for a highlighted part.
 export function withoutDiagrams(markdown, sourceOf) {
@@ -330,10 +395,46 @@ export function svgDataUrl(svg) {
 }
 // The colors a diagram is drawn in, from the theme: dark when the surface is dark.
 export function diagramColors(t, font) {
-  const hex = /^#([0-9a-f]{6})/i.exec(t.surface ?? "");
-  const lum = hex ? [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16)).reduce((a, c, i) => a + c * [0.299, 0.587, 0.114][i], 0) / 255 : 1;
-  const c = { dark: lum < 0.5, fill: t.raised ?? t.surface, border: t.accent, line: t.dim, text: t.foreground, background: t.surface };
+  const c = { dark: isDark(t), fill: t.raised ?? t.surface, border: t.accent, line: t.dim, text: t.foreground, background: t.surface };
   if (font) c.font = font;
   for (const k of Object.keys(c)) if (c[k] == null) delete c[k];
   return c;
+}
+
+// Whether the theme's page is dark; one that can't be read counts as light.
+export function isDark(t) {
+  const hex = /^#([0-9a-f]{6})/i.exec(t.surface ?? "");
+  return Boolean(hex) && [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16)).reduce((a, c, i) => a + c * [0.299, 0.587, 0.114][i], 0) / 255 < 0.5;
+}
+
+// Where the line at `offset` of `before` is in `after`, the same doc drawn again: the reader's place
+// when text came in or went above it. A line that is there twice, or changed, goes by the nearest
+// one that is there once in both.
+export function movedPlace(before, after, offset) {
+  if (before === after) return offset;
+  // The block must be the same to its end, and the line after it: text put in above often begins
+  // like it does (a heading of the same name, a table with the same columns).
+  const past = /\n[ \t\r]*\n\s*[^\n]*\n?/g;
+  past.lastIndex = offset;
+  const end = past.exec(before) ? past.lastIndex : before.length;
+  if (before.slice(0, end) === after.slice(0, end)) return offset;
+  // By pieces first: drawings make the text megabytes long, and a step has 500 ms.
+  const n = Math.min(before.length, after.length), from = (s, k, size) => s.slice(s.length - k - size, s.length - k);
+  let tail = 0;
+  for (const size of [65536, 4096, 256, 16, 1]) while (tail + size <= n && from(before, tail, size) === from(after, tail, size)) tail += size;
+  if (offset >= before.length - tail) return offset + after.length - before.length;
+  const a = before.split("\n"), b = after.split("\n"), starts = [];
+  let line = 0;
+  for (let at = 0, i = 0; i < b.length; i++) { starts.push(at); at += b[i].length + 1; }
+  for (let at = 0; line < a.length - 1 && at + a[line].length < offset; line++) at += a[line].length + 1;
+  const once = (list) => { const at = new Map(); list.forEach((x, i) => { if (x.length < 4000 && x.trim()) at.set(x, at.has(x) ? -1 : i); }); return at; };
+  const inA = once(a), inB = once(b);
+  for (let d = 0; d < a.length; d++) for (const i of d ? [line + d, line - d] : [line]) {
+    if (i < 0 || i >= a.length || inA.get(a[i]) !== i) continue;
+    const j = inB.get(a[i]) ?? -1;
+    if (j < 0) continue;
+    const to = Math.max(0, Math.min(j - (i - line), b.length - 1));
+    return starts[to] + b[to].length - b[to].trimStart().length; // a block starts after its indent
+  }
+  return Math.min(offset, after.length); // nothing of it is left
 }

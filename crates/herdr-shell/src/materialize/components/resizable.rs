@@ -142,6 +142,10 @@ fn panel(parts: NodeParts) -> ResizablePanel {
     if let Some(range) = behavior.size_range.clone() {
         panel = panel.size_range(range);
     }
+    // FORK(resizable-panel-fixed): keep panel size fixed when container resizes.
+    if behavior.panel_fixed.unwrap_or(false) {
+        panel = panel.fixed();
+    }
 
     // Not `finish`: the group needs the panel, not an `AnyElement`, which is
     // the whole reason this component reads descriptions.

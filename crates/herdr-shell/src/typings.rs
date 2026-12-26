@@ -182,7 +182,12 @@ fn base_declarations() -> String {
 }
 
 pub(crate) fn declarations_with_components(components: &crate::FrozenComponentRegistry) -> String {
-    let (nullary, parametric) = style_methods();
+    // FORK(typings-once): the style methods come from fixed tables and don't depend on
+    // `components`, but this runs for each folder of each mod loaded. Built once a process.
+    static STYLES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let (nullary, parametric) = style_methods();
+        parametric_styles(&parametric) + &nullary_styles(&nullary)
+    });
 
     let mut out = String::with_capacity(160 * 1024);
     out.push_str(&PREAMBLE.replace("{version}", crate::plugin::SHELL_VERSION));
@@ -216,8 +221,7 @@ pub(crate) fn declarations_with_components(components: &crate::FrozenComponentRe
     out.push_str("  export interface NativeElement {\n");
     out.push_str(ELEMENT_METHODS);
     out.push_str("    token(render: (token: import(\"gpui-base\").InlineTokenContext, cx: Context) => Element | null): this;\n    on_token_click(listener: (event: import(\"gpui-base\").InlineTokenClickEvent, cx: Context) => void): this;\n    on_token_hover(listener: (event: import(\"gpui-base\").InlineTokenHoverEvent, cx: Context) => void): this;\n");
-    out.push_str(&parametric_styles(&parametric));
-    out.push_str(&nullary_styles(&nullary));
+    out.push_str(&STYLES);
     out.push_str("  }\n");
     out.push_str(ELEMENTS);
     out.push_str(WINDOW);
@@ -1026,6 +1030,10 @@ const CONTEXT_AND_VIEW: &str = r#"  /**
 
     /** `App::read_from_clipboard`. `undefined` when it holds no text. */
     read_from_clipboard(): string | undefined;
+    /** External file paths currently on the clipboard, converted like `on_drop`. Empty when none. */
+    read_clipboard_files(): string[];
+    /** The first image currently on the clipboard, or `undefined` when it holds no image or exceeds the 32 MiB limit. */
+    read_clipboard_image(): { format: "png" | "jpeg" | "gif" | "webp" | "svg" | "tiff" | "bmp" | "ico" | "pnm"; bytes: Uint8Array } | undefined;
     /** `App::write_to_clipboard`. */
     write_to_clipboard(text: string): void;
 
@@ -1486,6 +1494,12 @@ const ELEMENT_METHODS: &str = r#"    /**
      * for any button.
      */
     on_mouse_down_out<Self extends Element>(this: Self, handler: (event: MouseButtonEvent, cx: Context) => void): Self;
+    /**
+     * GPUI `InteractiveElement::occlude`: blocks pointer hit-testing from
+     * reaching elements drawn behind this one (for example, a drag strip or
+     * overlay sitting above clickable rows).
+     */
+    occlude<Self extends Element>(this: Self): Self;
     /**
      * Makes a plain layout element a native file/folder drag source. Paths are
      * absolute on `on` (a host-owned machine name); omitted/null means local.
@@ -2483,6 +2497,19 @@ const BASE: &str = r#"  /** A row. */
     /** Where the selection ended, in logical window pixels. Absent for select-all. */
     position?: import("gpui-kit").Point;
   }
+  /** FORK(textview-scroll): where a scrollable TextView is scrolled. */
+  export interface TextViewScrollPosition {
+    /**
+     * Where the top-level block (paragraph, heading, list, code block, table)
+     * at the top edge of the view starts: a UTF-16 offset into the Markdown
+     * source, like `selection.range`.
+     */
+    offset: number;
+    /** Whether the view shows the start of the document. */
+    at_top: boolean;
+    /** Whether the view shows the end of the document (also when it all fits). */
+    at_end: boolean;
+  }
   /** Rich HTML or Markdown text. CSS in HTML is not supported. */
   export interface TextViewElement extends NativeElement {
     /** Overrides TextView's default URL opening and reports the resolved URL. */
@@ -2499,6 +2526,77 @@ const BASE: &str = r#"  /** A row. */
      * per range; later ones paint over earlier ones. Markdown only.
      */
     highlight_range(start: number, end: number, color: Color): this;
+    /**
+     * FORK(textview-scroll): scrolls a `scrollable(true)` view so the text at
+     * `offset`, a UTF-16 offset into the Markdown source like
+     * `selection.range`, is on screen once its text has parsed. `"nearest"`
+     * (the default) scrolls the least that shows its line; `"top"` and
+     * `"center"` put the block holding it at the top or the middle; `"hold"`,
+     * passed with a changed text, puts it where the top block was. Runs once
+     * per distinct `(offset, align, request)`: chaining the same call on
+     * later renders leaves the position alone, so pass a new `request` number
+     * to repeat a jump. An offset past the end of the text waits and runs
+     * when the text grows to hold it. On a view that does not scroll itself
+     * the call does nothing and waits, running if the view becomes
+     * scrollable. Markdown only.
+     */
+    scroll_to_offset(offset: number, align?: "nearest" | "top" | "center" | "hold", request?: number): this;
+    /**
+     * FORK(textview-colors): highlights the fenced code blocks and gives the
+     * parts called `name` this color. Chain once per name; a name left out
+     * keeps the default `EditorState.new({ syntax })` gives it. Without any,
+     * code is drawn plain. A block needs a language after its fence.
+     */
+    code_color(
+      name: "comment" | "string" | "number" | "keyword" | "boolean" | "constant" | "function" | "type" | "operator" | "variable" | "punctuation",
+      color: Color,
+    ): this;
+    /**
+     * FORK(word-colors): gives the words of one part of speech this color in
+     * the running text. Chain once per kind. Headings, a table's header row,
+     * code, links and `<mark>`ed text keep their own color. English only. A
+     * paragraph is drawn plain until its words are known, a moment later.
+     */
+    word_color(kind: "noun" | "verb" | "weak_verb" | "contracted_verb" | "adjective" | "adverb" | "conjunction", color: Color): this;
+    /**
+     * FORK(phrase-marks): draws a wavy line in `color` under each of `phrases`,
+     * one a line, in the running text: whole words, in any case. Headings, a
+     * table's header row, code, links and `<mark>`ed text get none, nor does a
+     * phrase partly in one, or a paragraph over 16 KB.
+     */
+    mark_phrases(phrases: string, color: Color): this;
+    /**
+     * FORK(textview-style): sets one property of one part of the text. The body
+     * takes its size, font and line height from the element around the view, and
+     * headings, lists and tables follow it. Sizes are pixels from 6 to 96;
+     * fenced code stays at the theme's mono size unless given one here. The
+     * paragraph gap is in rems (0.75 unless set).
+     */
+    text_part(part: "code" | "heading1" | "heading2" | "heading3" | "heading4" | "heading5" | "heading6", property: "size", value: number): this;
+    text_part(part: "paragraph", property: "gap", value: number): this;
+    /** The color of every heading, or of a list's bullets and numbers. */
+    text_part(part: "heading" | "list", property: "color", value: Color): this;
+    /** A line in this color under the headings of one level. */
+    text_part(part: "heading1" | "heading2" | "heading3" | "heading4" | "heading5" | "heading6", property: "line", value: Color): this;
+    /** A table with lines between its rows only; the one under the header row takes this color. */
+    text_part(part: "table", property: "lines", value: Color): this;
+    /** A quote's background, or the bar at its left. */
+    text_part(part: "quote", property: "fill" | "bar", value: Color): this;
+    /**
+     * FORK(page-track): lays a `scrollable(true)` document along a line in
+     * a gutter on its left: a ring in `ring` at each level 1 heading, a tick in
+     * `line` at each level 2 one. Level 1 headings draw in the font `face`,
+     * code sits on `ground`, and tables keep only thin rules between rows.
+     * `link` colors links and ticked boxes. Headings keep in step with a
+     * body text of `size` pixels, 13 when not given.
+     */
+    page_track(line: Color, ring: Color, ground: Color, face: string, link?: Color, size?: number): this;
+    /**
+     * FORK(textview-scroll): called with where a `scrollable(true)` view is
+     * scrolled after its first layout and whenever that changes. Markdown
+     * only.
+     */
+    on_scroll_change(handler: (position: TextViewScrollPosition, cx: Context) => void): this;
     selectable(value?: boolean): this;
     scrollable(value?: boolean): this;
     /**
@@ -2842,8 +2940,13 @@ const BASE: &str = r#"  /** A row. */
    * - `visible(value)` is whether the panel is drawn at all, not the
    *   `visibility` style. A hidden panel keeps its place in the group, so its
    *   siblings' sizes are undisturbed while it is away. Default `true`.
+   * - `fixed(fixed?)` keeps this panel's size when the group's container
+   *   resizes (defaulting omitted arg to `true`). Requires `size(pixels)`.
    */
-  export function resizable_panel(): NativeElement;
+  export interface ResizablePanelElement extends NativeElement {
+    fixed(fixed?: boolean): this;
+  }
+  export function resizable_panel(): ResizablePanelElement;
 
   /**
    * A region whose `content` is materialized and rendered only while `open` is
@@ -3182,6 +3285,12 @@ const BASE: &str = r#"  /** A row. */
     value(): string;
     /** Plain text, or a content snapshot to restore its tokens as well. */
     set_value(next: string | InputContent): void;
+    /** The current placeholder text. */
+    placeholder(): string;
+    /** Updates the placeholder text without disturbing text, selection, undo history, or focus. */
+    set_placeholder(placeholder: string): void;
+    /** Runs before paste insertion or `paste_other`; returning `true` cancels default paste handling. */
+    on_paste(handler: (cx: Context) => boolean | void): boolean;
     /** `change`, `submit`, `focus`, `blur`, or `paste_other`: a paste found no text (an image, say). */
     on(event: "change" | "submit" | "focus" | "blur" | "paste_other", handler: (event: InputEvent, cx: Context) => void): boolean;
     /**
@@ -3259,6 +3368,12 @@ const BASE: &str = r#"  /** A row. */
     value(): string;
     /** Plain text, or a content snapshot to restore its tokens as well. */
     set_value(next: string | InputContent): void;
+    /** The current placeholder text. */
+    placeholder(): string;
+    /** Updates the placeholder text without disturbing text, selection, undo history, or focus. */
+    set_placeholder(placeholder: string): void;
+    /** Runs before paste insertion or `paste_other`; returning `true` cancels default paste handling. */
+    on_paste(handler: (cx: Context) => boolean | void): boolean;
     /** `change`, `submit`, `focus`, `blur`, or `paste_other`: a paste found no text (an image, say). */
     on(event: "change" | "submit" | "focus" | "blur" | "paste_other", handler: (event: InputEvent, cx: Context) => void): boolean;
     /** Shows this many rows. */
@@ -3267,6 +3382,10 @@ const BASE: &str = r#"  /** A row. */
     set_auto_grow(min_rows: number, max_rows: number): void;
     /** Wraps long lines instead of scrolling sideways. Default is on. */
     set_soft_wrap(wrap: boolean): void;
+    /** Whether native spell checking is enabled. Default is on. */
+    spellcheck(): boolean;
+    /** Enables or disables native spell checking; turning it off clears underlines immediately. */
+    set_spellcheck(enabled: boolean): void;
     /** Moves the keyboard onto the textarea. */
     focus(): void;
     /**
@@ -3279,7 +3398,7 @@ const BASE: &str = r#"  /** A row. */
   }
 
   export const TextareaState: {
-    new: (options?: { placeholder?: string; value?: string; rows?: number }) => TextareaState;
+    new: (options?: { placeholder?: string; value?: string; rows?: number; spellcheck?: boolean }) => TextareaState;
   };
 
   /** The frame around retained multi-line text state. */
@@ -3307,6 +3426,13 @@ const BASE: &str = r#"  /** A row. */
     blur(): void;
     /** Wraps long lines instead of scrolling sideways, keeping the text and selection. */
     set_soft_wrap(wrap: boolean): void;
+    /**
+     * FORK(mark-lines): a bar in `color` beside the numbers of changed lines.
+     * Each range is `[start, count]` as a diff's hunk header gives it, from
+     * line 1; a count of 0 marks where lines were taken away, after `start`.
+     * A second call replaces the marks. Not while rendering.
+     */
+    mark_lines(ranges: [start: number, count: number][], color: Color): void;
     /** Frees the state; it can't be read or drawn afterwards. Not a blur. */
     release(): boolean;
   }
@@ -4158,6 +4284,7 @@ mod tests {
         "on_mouse_up",
         "on_window_mouse_up",
         "on_mouse_down_out",
+        "occlude",
         "on_drop",
         "on_size_change",
         "drag_paths",

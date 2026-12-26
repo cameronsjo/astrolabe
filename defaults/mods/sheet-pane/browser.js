@@ -1,5 +1,5 @@
 // A browser pane's header (sheet-pane's, drawn through fork.js, for a pane with PaneInfo.browser):
-// back, forward, reload, the address, zoom, the viewport, open in the default
+// back, forward, reload, the profile (FORK(browser-profiles)), the address, zoom, the viewport, open in the default
 // browser, copy as markdown, DevTools. Only commands any mod may run. The address is what
 // browsers() gives: scheme and host only, so the field shows and copies the
 // host, never a page's path or query (CAM-2398). While nobody edits it, the
@@ -22,8 +22,11 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, InputState, Input } from "gpui-base";
-import { browsers, layout, nextCommand, run, openOverlay } from "herdr";
+import { browsers, layout, nextCommand, run, openOverlay, settings, shared } from "herdr";
 import { nativeView } from "herdr-native";
+import { badge, profilesOf } from "./badge.js";
+import Strip from "./strip.js";
+import { reaches } from "./tokens.js";
 
 /** Whether `text` is a hostname by the strict rule (the host's `strict_host`
  *  too, which has no IPv6 case): localhost, an IPv4 address, a bracketed IPv6 literal, or labels of
@@ -47,12 +50,20 @@ export function strictHost(text) {
  *  ? ! , . at its end (what is rust?, node.js, c++, hello,). */
 const WORD = /^[\p{L}\p{N}][\p{L}\p{N}'’.+#-]*[?!,]?$/u;
 
+/** A number word: decimal digits (any script), groups joined by any joiner
+ *  WORD allows inside a word, and WORD's end mark. Keep the joiners equal to
+ *  WORD's, or a code joined by the missing one searches unheld (CAM-2538). */
+const NUMBER_WORD = /^\p{Nd}+(?:['’.+#-]\p{Nd}+)*[?!,.]?$/u;
+
 /** Whether `text` reads as a plain-words query, safe to send to a search
  *  engine unasked: every word is a WORD; no word of 20 or more characters
  *  but all-lowercase letters; no run of 6 or more digits in a word, and no
- *  6 or more digits across adjacent number words (digits joined by - or .
- *  inside a word, or by spaces between them: a code or card number typed in
- *  groups, "482 913", "482-913", "1234 5678 9012 3456"); and a one-word
+ *  6 or more digits across adjacent number words (digits joined by any
+ *  joiner WORD allows, - . ' ’ + #, inside a word, or by spaces between
+ *  them: a code or card number typed in groups, "482 913", "482-913",
+ *  "482+913", "1234 5678 9012 3456"). A digit is any Unicode decimal digit
+ *  (\p{Nd}: full-width "４８２９１３", Arabic-Indic "٤٨٢٩١٣"), as WORD
+ *  accepts them (CAM-2538); and a one-word
  *  query of 8 or more characters doesn't mix letters and digits.
  *  An allowlist of what a query looks like, not a list of key formats.
  *  Accepted limits (CAM-2398 plan, Q3): a short mixed word inside a longer
@@ -65,8 +76,8 @@ export function plainWords(text) {
   if (words.some((w) => w.length >= 20 && !/^[\p{Ll}'’-]+[?!,.]?$/u.test(w))) return false;
   let digits = 0; // in the current run of adjacent number words
   for (const w of words) {
-    if (/\d{6}/.test(w)) return false;
-    digits = /^\d+(?:[-.]\d+)*[?!,.]?$/.test(w) ? digits + w.replace(/\D/g, "").length : 0;
+    if (/\p{Nd}{6}/u.test(w)) return false;
+    digits = NUMBER_WORD.test(w) ? digits + w.replace(/\P{Nd}/gu, "").length : 0;
     if (digits >= 6) return false;
   }
   const w = words[0];
@@ -106,7 +117,7 @@ export function stillHeld(held, url) {
   return Boolean(held) && held.at === url;
 }
 
-/** Below this bar width (px) the bar is narrow: no - and +, no "%", no viewport name. */
+/** Below this bar width (px, at zoom 1) the bar is narrow: no - and +, no "%", no viewport name. */
 export const NARROW = 340;
 
 /** The least width (px) the address field keeps. */
@@ -138,6 +149,7 @@ export default class BrowserBar {
     this.focused = false;
     this.shown = null; // the url the field holds while nobody edits it
     this.narrow = true; // narrower than NARROW when last measured; unmeasured counts as narrow
+    this.measured = false;
     this.input.on("focus", (_e, cx) => {
       this.editing = true;
       this.opening = false;
@@ -150,6 +162,7 @@ export default class BrowserBar {
     this.input.on("change", (_e, cx) => {
       if (this.held && this.input.value() !== this.held.text) { this.held = null; cx.notify(); }
     });
+    this.strip = new Strip(); // FORK(browser-tabs): the pane's pages, for the astrolabe layout's first row
     this.held = null; // { search, text, at }: a query held back, its search url, and the address it was held on
     if (cx && typeof cx.spawn === "function" && typeof nextCommand === "function") {
       cx.spawn(async (cx) => {
@@ -250,6 +263,48 @@ export default class BrowserBar {
       .child(svg("mods/pane/markdown.svg").size(14));
   }
 
+  // FORK(browser-profiles): which account the page is in, and the menu that changes it. Just a
+  // person icon while Personal is the only profile; a narrow bar shows the letter without the name.
+  profileButton(t, pane, b) {
+    const { on, list } = profilesOf(shared("browser.profiles"));
+    if (!b || b.profile !== "person" || !on) return null;
+    const open = (_e, cx) => {
+      cx.stop_propagation();
+      openOverlay({ mod: "browser-profiles", kind: "popup", width: 276, props: { browser: this.browser } });
+    };
+    const id = b.profile_id;
+    if (!id && !list.length) {
+      return div().id(`pb-prof-${pane}`).p(3).rounded(4).flex_none().text_color(t.dim).tooltip("Profiles")
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(open)
+        .child(svg("mods/pane/profile.svg").size(14));
+    }
+    const name = id ? list.find((p) => p.id === id)?.name ?? "Removed profile" : "Personal";
+    return h_flex().id(`pb-prof-${pane}`).flex_none().h(24).ml(4).pl(4).pr(6).gap(6).items_center().max_w(150)
+      .rounded(6).bg(t.raised).border_1().border_color(t.border).text_size(12).font_medium().text_color(t.foreground)
+      .tooltip(`Profile: ${name}`).hover((s) => s.bg(t.hover)).on_click(open)
+      .child(badge(t, name, !id))
+      .when(!this.narrow, (el) => el.child(div().min_w(0).truncate().child(name)))
+      .child(svg("mods/browser-profiles/chevron.svg").size(10).flex_none().text_color(t.dim));
+  }
+
+  // FORK(browser-tabs): another page in this pane. A test browser holds one.
+  newPage(t, pane, b) {
+    return b?.profile === "agent" ? null : this.button(t, `pb-new-${pane}`, "zoom-in", "browser.page_new", true).tooltip("New page");
+  }
+
+  // The puzzle piece: opens the web extensions' own window (1Password's, say). The extension
+  // answers for the pane with the keyboard, so that is this one first.
+  extensions(t, p) {
+    return div().id(`pb-exts-${p.pane}`).p(3).rounded(4).flex_none().text_color(t.dim).tooltip("Extensions")
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        if (!p.focused) run("pane.focus", { pane: p.pane });
+        run("browser.extension_action", { browser: this.browser });
+      })
+      .child(svg("mods/pane/puzzle.svg").size(14));
+  }
+
   // What a held query shows: "Not searched" ("Held" in a narrow bar) and a Search
   // button, the only way the held text goes to the search engine (no key does).
   // The button keeps the press from the header, as the field does, so the field
@@ -316,17 +371,43 @@ export default class BrowserBar {
       .when(Boolean(label), (el) => el.child(div().text_size(11).child(label)));
   }
 
-  render(t, p, cx, hovered) {
+  // FORK(browser-tabs): another page of the pane came on screen. What was typed for the last one
+  // goes. A blank one takes the keyboard to the address, as a new page is for typing one.
+  turned(cx) {
+    this.opening = false;
+    this.held = this.shown = null;
+    if (this.url || !this.focused) {
+      this.editing = false;
+    } else if (this.editing) {
+      cx.timer.after(0, () => this.input.set_value("")); // it has the keyboard already
+    } else {
+      this.opening = true;
+      cx.timer.after(30, (cx) => {
+        if (!this.opening) return;
+        if (this.focused) return this.input.focus();
+        this.opening = false;
+        cx.notify();
+      });
+    }
+  }
+
+  // `rows`: the bar is the header's second row; the tabs and + are in the first (fork.js).
+  render(t, p, cx, hovered, rows = false) {
     const b = browsers().find((x) => x.browser === p.browser);
+    const turned = this.browser && this.browser !== p.browser;
     this.browser = p.browser;
     this.pane = p.pane;
     this.focused = Boolean(p.focused);
     this.url = b?.url ?? p.url ?? "";
+    // A person's empty page has no address to show: the field asks for one.
+    if (this.url === "about:blank" && b?.profile !== "agent") this.url = "";
+    if (turned) this.turned(cx);
     this.follow(this.url, cx);
     const pane = p.pane;
     const zoom = b?.zoom ?? 100;
     const viewport = b?.viewport ?? null;
     // The field shows while it is edited or holds a query, or when there is no address to paint.
+    const profile = this.profileButton(t, pane, b);
     const field = this.editing || this.opening || Boolean(this.held) || !b || !this.url;
     return h_flex()
       .id(`pb-${pane}`)
@@ -336,24 +417,26 @@ export default class BrowserBar {
       .items_center()
       // Only the pointer reports the bar's size: measured while it's over the bar.
       .on_mouse_move((e, cx) => {
-        const narrow = e.bounds.width < NARROW;
+        const narrow = !reaches(e.bounds.width / (settings().zoom || 1), NARROW, this.measured ? !this.narrow : null);
+        this.measured = true;
         if (narrow !== this.narrow) { this.narrow = narrow; cx.notify(); }
       })
       .child(this.button(t, `pb-back-${pane}`, "back", "browser.back", b?.can_go_back))
       .child(this.button(t, `pb-fwd-${pane}`, "forward", "browser.forward", b?.can_go_forward))
       .child(this.button(t, `pb-reload-${pane}`, "reload", "browser.reload", Boolean(b)))
+      .when(Boolean(profile), (el) => el.child(profile))
       .when(field, (el) => el.child(div()
         .id(`pb-url-${pane}`)
         .flex_1()
         // A floor for the address: in a very narrow pane what's right of it clips first.
         .min_w(ADDRESS_MIN)
-        .h(22)
+        .h(rows ? 26 : 22)
         .mx(4)
         .px(8)
         .flex()
         .items_center()
         .rounded(6)
-        .bg(t.raised)
+        .bg(rows ? t.chrome ?? t.raised : t.raised)
         .border_1()
         .border_color(this.editing ? t.accent : t.border)
         .cursor_text()
@@ -364,12 +447,13 @@ export default class BrowserBar {
       // The window paints the page's whole address here (nativeView "address"). While the field
       // shows, the slot stays at zero width: an empty report tells the window to paint nothing
       // (a missing one would leave it painting the last spot over the field).
-      .child(div().id(`pb-addr-${pane}`).h(22).relative()
+      .child(div().id(`pb-addr-${pane}`).h(rows ? 26 : 22).relative()
         .when(field, (el) => el.w(0).min_w(0).flex_none())
         // In the field's place: its floor, and a click that opens the field (the host, CAM-2398).
         .when(!field, (el) => el.flex_1().min_w(ADDRESS_MIN).mx(4).cursor_text()
+          .when(rows, (s) => s.rounded(6).bg(t.chrome ?? t.raised))
           .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.open(cx, !p.focused); }))
-        .child(nativeView("address", p.browser).absolute().inset_0()))
+        .child(nativeView("address", p.browser).absolute().inset_0().when(rows && !field, (el) => el.left(8).right(8))))
       .when(Boolean(this.held), (el) => el.child(this.heldNote(t, pane)))
       // On the astrolabe layout nothing turns (CAM-2542): loading is a still dot there.
       .when(Boolean(b?.loading), (el) => el.child(layout()?.terminal_menu === "astrolabe-menu"
@@ -381,6 +465,8 @@ export default class BrowserBar {
       .when(Boolean(b) && (hovered || Boolean(viewport)), (el) => el.child(this.viewport(t, pane, viewport)))
       // Pages Herdr's browser can't sign into (passkeys) open in the default browser.
       .when(Boolean(b) && hovered && !this.narrow, (el) => el.child(this.button(t, `pb-ext-${pane}`, "external", "browser.open_external", /^https?:\/\//i.test(b.url))))
+      .when(!rows && b?.profile !== "agent", (el) => el.child(this.newPage(t, pane, b)))
+      .when(Boolean(rows && p.extensions) && b?.profile === "person", (el) => el.child(this.extensions(t, p)))
       // The page as markdown (CAM-2836): the menu picks the part and where it goes.
       .child(this.markdownButton(t, pane, Boolean(b)))
       .child(this.button(t, `pb-dev-${pane}`, "devtools", "browser.devtools", Boolean(b)));

@@ -96,6 +96,21 @@ fn over(panes: &[Bounds<Pixels>]) -> Option<Bounds<Pixels>> {
 }
 
 impl AppWindow {
+    /// A toast that waits has at least this long left once it is drawn (see [`Self::toast_waits`]).
+    pub(super) fn hold_toasts(&mut self, now: Instant, viewport: Size<Pixels>) {
+        let until = now + Duration::from_secs(4);
+        let waiting: Vec<usize> = (0..self.overlays.len()).filter(|&i| self.toast_waits(&self.overlays[i], viewport)).collect();
+        for i in waiting {
+            self.overlays[i].expires = self.overlays[i].expires.map(|e| e.max(until));
+        }
+    }
+
+    /// Whether a toast isn't drawn now: the command palette opens where the stack hangs, so a toast
+    /// waits for it to close. In the corner nothing is in its way.
+    pub(super) fn toast_waits(&self, overlay: &Overlay, viewport: Size<Pixels>) -> bool {
+        overlay.kind == OverlayKind::Toast && self.overlays.iter().any(|o| o.id == "palette") && self.toast_hang(viewport, px(0.0)).is_some()
+    }
+
     /// The toast stack, and where it goes: `(Some(stack), None)` keeps it in
     /// the corner column, `(None, Some(element))` hangs it (see [`hang`]).
     /// Nothing is read unless a toast is up; the "+N more" line shows only
@@ -135,7 +150,10 @@ impl AppWindow {
             crowded().remove(&cx.entity_id());
             return;
         };
-        let toasts: Vec<String> = self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast).map(|o| o.id.clone()).collect();
+        // FORK(astrolabe-actions): one that offers Undo or Try again (a `verb`, and no agent's `kind`)
+        // neither counts nor closes: its button is the only way back.
+        let offers = |id: &str| self.copies.get(&format!("overlay:{id}")).is_some_and(|c| c.inst.props["verb"].is_string() && c.inst.props["kind"].is_null());
+        let toasts: Vec<String> = self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast && !offers(&o.id)).map(|o| o.id.clone()).collect();
         for id in toasts.iter().take(toasts.len().saturating_sub(max)) {
             let needs = self.copies.get(&format!("overlay:{id}")).is_some_and(|c| c.inst.props["kind"] == "needs");
             if let Some(home) = id.strip_prefix("agent-toast:").filter(|_| needs) {

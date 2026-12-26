@@ -2,6 +2,7 @@
 
 use super::*;
 use super::tools::render_diff_preview;
+use crate::fork::look::StepAt;
 
 impl SessionView {
     // --- Plan & Files tabs ---
@@ -80,10 +81,10 @@ impl SessionView {
             todo_box = todo_box.child(div().text_size(tokens::text::META).text_color(dim).child("No active plan items yet."));
         } else {
             for item in &plan.todos {
-                let (mark, color) = match item.status.as_str() {
-                    "completed" | "done" => ("✓", done),
-                    "in_progress" => ("●", accent),
-                    _ => ("○", dim),
+                let (mark, color) = match super::track::step_at(&item.status) {
+                    StepAt::Done => ("✓", done),
+                    StepAt::Now => ("●", accent),
+                    StepAt::Todo => ("○", dim),
                 };
                 todo_box = todo_box.child(
                     div()

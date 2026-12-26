@@ -188,7 +188,7 @@ impl EventLog {
             last_gap_seq: None,
         };
         if let Err(e) = log.prune_older_than(now_ms().saturating_sub(THIRTY_DAYS_MS)) {
-            eprintln!(
+            crate::relay_log!(
                 "[astrolabe-relay] event log prune failed; keeping all entries. Path: {}, Error: {e}",
                 log.path.display()
             );
@@ -399,7 +399,7 @@ pub fn emit_event(
                 entry
             }
             Err(e) => {
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] event log append failed. Path: {}, SessionId: {session_id}, Error: {e}",
                     guard.path().display()
                 );

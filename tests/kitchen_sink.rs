@@ -345,6 +345,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         "setAgentOrder",
         "setWindowTitle",
         "setBadge",
+        "setPaneTitle", // FORK(mod-pane-title)
         "systemNotify",
         "withdrawSystemNotification",
         "presentUpdateNotes",
@@ -368,6 +369,14 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("exec", json!({ "code": 0, "stdout": "ok\n", "stderr": "" })),
         ("hc", json!({ "code": 0, "stdout": "0.1.22\n", "stderr": "" })),
         ("mermaidSvg", json!("<svg/>")), // FORK(mermaid): the fork-only call in defaults/herdr.d.ts
+        ("monoFonts", json!(["JetBrains Mono"])), // FORK(font-picker)
+        ("reviewItems", json!({ "rows": [], "more": false })), // FORK(review-items)
+        ("reviewFile", json!({ "text": "# Plan\n", "sha": "0" })), // FORK(review-items)
+        ("reviewAnswer", Value::Null), // FORK(review-items)
+        ("askAnswerReady", json!(true)), // FORK(ask-answer)
+        ("askAnswer", json!({ "code": 0, "stdout": "{}", "stderr": "" })), // FORK(ask-answer)
+        ("spendScan", json!({ "added": 0, "behind": false })), // FORK(spend)
+        ("spendHistory", json!({ "groups": [], "total": {}, "more": 0, "prices": "", "reading": null, "skipped": 0, "unreadable": 0 })), // FORK(spend)
         ("readTextFile", json!("{}")),
         ("writeTextFile", Value::Null),
         ("knownAgents", json!([])),
@@ -397,6 +406,24 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
                 Ok(std::future::pending::<herdr_shell::HostResult>())
             },
         );
+    }
+
+    // FORK(astrolabe-actions)
+    {
+        let state = state.clone();
+        module = module.function("copyId", move |_| {
+            state.borrow_mut().called.insert("copyId".into());
+            Ok(HostValue::Number(1.))
+        });
+    }
+
+    // FORK(exec-stop)
+    {
+        let state = state.clone();
+        module = module.cancellable_async_function("execStoppable", HostValue::Null, move |_| {
+            state.borrow_mut().called.insert("execStoppable".into());
+            Ok(std::future::pending::<herdr_shell::HostResult>())
+        });
     }
 
     module

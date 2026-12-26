@@ -296,6 +296,12 @@ pub const MAX_POPUP_HEIGHT: f64 = 1000.0;
 /// application confirmation alert.
 pub const MAX_EXTERNAL_LINK_DISPLAY_CHARS: usize = 240;
 
+/// FORK(browser-tabs): whether a new window a person's page asks for is a page of
+/// its pane: an address, and no size of its own.
+pub fn opens_as_page(url: &str, width: Option<f64>, height: Option<f64>) -> bool {
+    !url.is_empty() && url != "about:blank" && width.is_none() && height.is_none()
+}
+
 /// Clamps optional popup window dimensions from `WKWindowFeatures` to
 /// `[360..1400] x [320..1000]`, falling back to `520x680` when absent,
 /// non-finite, or non-positive.
@@ -465,6 +471,45 @@ pub fn parse_find_args(args: &Value) -> Result<FindRequest, String> {
         case_sensitive,
         clear,
     })
+}
+
+/// Tracks per-browser pending KVO refresh generations so a burst of property
+/// updates (`title`, `URL`, `loading`, `canGoBack`, `canGoForward`) within one
+/// main-run-loop tick collapses into a single `Event::Page` emission.
+#[derive(Default)]
+pub struct KvoCoalescer {
+    pending: Vec<(String, u64)>,
+    scheduled: bool,
+}
+
+impl KvoCoalescer {
+    /// Marks `(id, generation)` dirty. Returns `true` only on the transition
+    /// from idle to scheduled, signaling the caller to enqueue one flush tick.
+    pub fn mark_dirty(&mut self, id: &str, generation: u64) -> bool {
+        if let Some((_, slot)) = self.pending.iter_mut().find(|(b, _)| b == id) {
+            *slot = generation;
+        } else {
+            self.pending.push((id.to_owned(), generation));
+        }
+        if self.scheduled {
+            false
+        } else {
+            self.scheduled = true;
+            true
+        }
+    }
+
+    /// Drains all queued refreshes and resets `scheduled` so subsequent bursts
+    /// schedule a fresh tick.
+    pub fn take_all(&mut self) -> Vec<(String, u64)> {
+        self.scheduled = false;
+        std::mem::take(&mut self.pending)
+    }
+
+    /// Drops any queued refresh for a closing browser.
+    pub fn remove(&mut self, id: &str) {
+        self.pending.retain(|(b, _)| b != id);
+    }
 }
 
 #[cfg(test)]
@@ -694,6 +739,15 @@ mod tests {
     }
 
     #[test]
+    fn a_link_opens_as_a_page_unless_it_asks_for_a_window() {
+        assert!(opens_as_page("https://a.test/", None, None));
+        assert!(!opens_as_page("https://a.test/", Some(500.0), Some(600.0)));
+        assert!(!opens_as_page("https://a.test/", None, Some(600.0)));
+        assert!(!opens_as_page("", None, None));
+        assert!(!opens_as_page("about:blank", None, None));
+    }
+
+    #[test]
     fn external_deep_link_accepts_known_app_schemes_and_rejects_unsafe_ones() {
         for (url, expected) in [
             ("mailto:alice@example.com", "mailto"),
@@ -776,5 +830,25 @@ mod tests {
             format_auth_prompt_title("router.lan", 0, None),
             "Sign in to router.lan"
         );
+    }
+
+    #[test]
+    fn kvo_coalescer_batches_bursts_per_browser_and_reschedules() {
+        let mut c = KvoCoalescer::default();
+        // First dirty mark triggers scheduling; subsequent marks in the same tick coalesce.
+        assert!(c.mark_dirty("b1", 1));
+        assert!(!c.mark_dirty("b1", 1));
+        assert!(!c.mark_dirty("b1", 2));
+        assert!(!c.mark_dirty("b2", 5));
+        assert!(!c.mark_dirty("b1", 3));
+
+        // Closing b2 drops it before flush.
+        c.remove("b2");
+        assert_eq!(c.take_all(), vec![("b1".to_owned(), 3)]);
+
+        // Next tick after flush is clean and schedules again.
+        assert!(c.take_all().is_empty());
+        assert!(c.mark_dirty("b2", 6));
+        assert_eq!(c.take_all(), vec![("b2".to_owned(), 6)]);
     }
 }

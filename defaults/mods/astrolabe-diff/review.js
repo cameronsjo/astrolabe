@@ -2,7 +2,11 @@
 // every rule here (what a note sends, who may get it, when Merge is allowed) is tested in bun.
 
 // Numbers each diff line once, so a frame only draws the rows on screen. From upstream's changes mod.
-export const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
+// Split, not matched: a pattern that starts at every character takes time by the line's length squared.
+export function untab(text) {
+  const parts = text.split("\t"), last = parts.pop();
+  return parts.map((s) => s.padEnd(s.length - s.length % 4 + 4)).join("") + last;
+}
 export function diffRows(lines) {
   let old = 0, next = 0;
   return lines.map((line) => {
@@ -30,7 +34,7 @@ export const NO_FETCH = ["-c", "protocol.allow=never",
   "-c", "credential.helper="];
 
 // The config keys configRefusal reads, for `git config --show-scope --get-regexp`.
-export const RISKY_CONFIG = "^(extensions\\.partialclone|remote\\..*\\.promisor|remote\\..*\\.vcs|protocol\\..*\\.allow)$";
+export const RISKY_CONFIG = "^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter)|remote\\..*\\.vcs|protocol\\..*\\.allow)$";
 // Why this repo's config is refused, or null. Input is `git config -z --show-scope --get-regexp`:
 // "<scope>\0<key>\n<value>\0" per entry (no "\n<value>" for a key with no value); a subsection
 // name may hold spaces. A partial-clone or remote-helper key refuses whatever its value: a
@@ -42,7 +46,7 @@ export function configRefusal(stdout) {
   for (let i = 0; i + 1 < parts.length; i += 2) {
     const scope = parts[i], entry = parts[i + 1], nl = entry.indexOf("\n");
     const key = (nl < 0 ? entry : entry.slice(0, nl)).toLowerCase(), value = nl < 0 ? "" : entry.slice(nl + 1).trim();
-    if (key === "extensions.partialclone" || /^remote\..*\.promisor$/.test(key)) return "This checkout is set up as a partial clone, which fetches missing files on demand. The pane doesn't read partial clones";
+    if (key === "extensions.partialclone" || /^remote\..*\.(promisor|partialclonefilter)$/.test(key)) return "This checkout is set up as a partial clone, which fetches missing files on demand. The pane doesn't read partial clones";
     if (/^remote\..*\.vcs$/.test(key)) return "This repo's git config names a remote helper (remote.<name>.vcs). The pane doesn't read it";
     if (/^protocol\..*\.allow$/.test(key) && scope !== "global" && scope !== "system" && value.toLowerCase() !== "never") return "This repo's own git config allows a network protocol (protocol.<name>.allow). The pane doesn't read it";
   }
@@ -191,6 +195,8 @@ export function subtitle(pr, branch, base, repo) {
   }
   return branch ? `${where}${visible(branch)} → ${visible(base) || "?"} · no PR yet` : "";
 }
+// The pane's top row has little room, and the branch Merge goes into comes after this one.
+export const shortBranch = (name) => typeof name === "string" && [...name].length > 24 ? `${[...name].slice(0, 12).join("")}…${[...name].slice(-11).join("")}` : name;
 export const title = (pr, branch) => pr ? `PR ${pr.number} · ${visible(pr.title).slice(0, 300)}` : visible(branch) || "Changes";
 
 // Why Merge is off, or null. Merge also binds to the head this pane showed (--match-head-commit).
@@ -218,14 +224,28 @@ export function remoteRepo(url) {
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
-// The agent that owns a branch: an agent whose pane has that branch checked out, in this tab first.
-// The pane's folder must be inside this repo, on the same machine (a remote address is "vps/t7").
-export function ownerAgent(agents, panes, branch, tab, root, on) {
-  if (!branch || !root) return null;
+// The agents that may own a branch, each with its pane's folder: an agent whose pane has that
+// branch checked out, in a folder inside this repo, on the same machine (a remote address is "vps/t7").
+function onBranch(agents, panes, branch, root, on) {
+  if (!branch || !root) return [];
   const inRepo = (cwd) => typeof cwd === "string" && (cwd === root || cwd.startsWith(root.endsWith("/") ? root : root + "/"));
   const here = (a) => on ? String(a.address).startsWith(`${on}/`) : !String(a.address).includes("/");
-  const onBranch = (agents ?? []).filter((a) => here(a) && (panes ?? []).some((p) => p.pane === a.pane && p.branch === branch && inRepo(p.cwd)));
-  return onBranch.find((a) => a.tab === tab) ?? onBranch[0] ?? null;
+  return (agents ?? []).flatMap((a) => {
+    const p = here(a) ? (panes ?? []).find((p) => p.pane === a.pane && p.branch === branch && inRepo(p.cwd)) : null;
+    return p ? [{ agent: a, cwd: p.cwd }] : [];
+  });
+}
+// The folders whose git root decides which of those agents count (ownerAgent's `rootOf`).
+export const ownerFolders = (agents, panes, branch, root, on) => [...new Set(onBranch(agents, panes, branch, root, on).map((c) => c.cwd))];
+
+// The agent that owns a branch: one of those, in this tab first, whose folder's git root (the top
+// of the repo at its cwd) is this repo's root. A folder inside the repo can be a nested repo with a
+// branch of the same name: its agent is other work (CAM-2644). `rootOf(cwd)` gives that folder's
+// git root, null when it has none or couldn't be read, undefined when not looked up yet; an
+// unknown root counts, so the caller that sends maps unknown to null first.
+export function ownerAgent(agents, panes, branch, tab, root, on, rootOf = () => undefined) {
+  const owners = onBranch(agents, panes, branch, root, on).filter((c) => { const r = rootOf(c.cwd); return r === undefined || r === root; }).map((c) => c.agent);
+  return owners.find((a) => a.tab === tab) ?? owners[0] ?? null;
 }
 
 const agentName = (a) => a?.pane_name || a?.tab_name || a?.program?.name || "the agent";
@@ -259,35 +279,23 @@ const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\u{16fe4}\u{1d159}\u0
 // any width (a math operator or a spacing mark can draw over two columns, U+FDFD many), so it
 // counts as 12. The row's box is sized from this, and text painted past it can't be scrolled
 // to, so it must never come up short. Non-Latin text costs more, and a long line of it is cut.
-const ONE = /[\u0020-\u007e\u00a0-\u00ff]/u;
-const columns = (c) => ONE.test(c) ? 1 : 12;
+const ONE = /[\u0020-\u007e\u00a0-\u00ff]+/g, PAIR = /[\ud800-\udbff][\udc00-\udfff]/g;
+// Whole runs are matched, never one character at a time: these read every line of a diff, and the
+// pane's script is stopped after 500 ms. ONE holds no character outside the BMP.
+const runs = (text, pattern) => text.match(pattern) ?? [];
+const total = (list) => list.reduce((n, s) => n + s.length, 0);
+const characters = (text) => text.length - runs(text, PAIR).length;
+const columns = (text) => { const n = characters(text); return 12 * n - 11 * total(runs(text, ONE)); };
 // At most how many columns a line takes once its tabs are expanded.
-export function displayWidth(text) {
-  let w = 0;
-  for (const c of untab(String(text ?? ""))) w += columns(c);
-  return w;
+export const displayWidth = (text) => columns(untab(String(text ?? "")));
+// A line's blank columns at most, all runs together, and its ink at least: one column per
+// character that isn't blank (tabs, ideographic and other spaces).
+export function blanks(text) {
+  const s = untab(String(text ?? "")), gaps = s.replace(/\S+/g, "");
+  return { ink: characters(s) - gaps.length, blank: columns(gaps) };
 }
-// At least how many columns hold something other than blank: one per character.
-export function inkColumns(text) {
-  let n = 0;
-  for (const c of untab(String(text ?? ""))) if (!/\s/u.test(c)) n++;
-  return n;
-}
-// Blank columns in a line, all runs together.
-export function blankColumns(text) {
-  let w = 0;
-  for (const c of untab(String(text ?? ""))) if (/\s/u.test(c)) w += columns(c);
-  return w;
-}
-// The widest run of blank columns in a line (tabs, ideographic and other spaces): enough of
-// them pushes the rest of the line out of sight.
-export function blankRun(text) {
-  let run = 0, most = 0;
-  for (const c of untab(String(text ?? ""))) {
-    if (/\s/u.test(c)) { run += columns(c); if (run > most) most = run; } else run = 0;
-  }
-  return most;
-}
+// The widest run of blank columns in a line: enough of them pushes the rest of it out of sight.
+export const blankRun = (text) => runs(untab(String(text ?? "")), /\s+/g).reduce((most, s) => Math.max(most, columns(s)), 0);
 
 // Text that reaches a terminal as a paste, on one line. Control characters (ESC above all, which
 // could end a bracketed paste and type keys) and line breaks become spaces, because a terminal
@@ -330,8 +338,8 @@ export function fixBatch(notes, pr) {
 // Returns { from, to, note } or { empty } when nothing is new.
 export const MODES = [
   { key: "whole", label: "Whole PR" },
-  { key: "since", label: "Since your last look" },
-  { key: "commits", label: "One commit at a time" },
+  { key: "since", label: "Since you looked" },
+  { key: "commits", label: "One commit" },
 ];
 export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 export function rangeFor(mode, s) {
@@ -356,7 +364,8 @@ export function rangeFor(mode, s) {
 export function parseLog(stdout) {
   return (stdout ?? "").split("\n").filter(Boolean).map((line) => {
     const [sha, parents, ...rest] = line.split("\0");
-    return { sha, parent: (parents ?? "").split(" ")[0] || null, subject: rest.join(" ") };
+    const from = (parents ?? "").split(" ").filter(Boolean);
+    return { sha, parent: from[0] ?? null, parents: from, subject: rest.join(" ") };
   }).filter((c) => /^[0-9a-f]{40}$/.test(c.sha));
 }
 

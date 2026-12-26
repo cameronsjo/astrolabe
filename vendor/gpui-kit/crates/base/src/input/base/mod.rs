@@ -5,6 +5,9 @@ use gpui::{
     Styled, Window, div, prelude::FluentBuilder as _,
 };
 
+// FORK(spellcheck): native macOS spell checking for TextareaState.
+pub(crate) mod spellcheck;
+
 /// What the input can offer to its context menu, at the moment it is opened.
 ///
 /// Built by the input and read by the menu, the fields are private and reached

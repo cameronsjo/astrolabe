@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# FORK(browser): vendors Defuddle's browser bundle (dist/index.full.js) and its
+# LICENSE into src/browser/defuddle/, for browser.markdown's main scope.
+#
+#   scripts/fork/vendor-defuddle <version>
+#
+# Refuses, and writes nothing, unless all of these hold:
+#   - the npm tarball's sha512 is the pinned dist.integrity;
+#   - its build attestation verifies: repo kepano/defuddle, workflow
+#     .github/workflows/release.yml, source commit the pinned one;
+#   - dist/index.full.js hashes to the pinned sha256.
+# A new version needs its pins added below in the same PR, after reviewing the
+# release (docs/fork/CHANGES.md § browser.markdown says how).
+# VENDOR_DEFUDDLE_TGZ=<file> checks a local tarball instead of downloading one.
+set -euo pipefail
+
+usage() { echo "usage: scripts/fork/vendor-defuddle <version>" >&2; exit 2; }
+refuse() { echo "vendor-defuddle: refused: $1" >&2; exit 1; }
+[[ $# -eq 1 ]] || usage
+version=$1
+
+case $version in
+  0.19.13)
+    integrity='sha512-BMrCxWUmHge6o8ZBKRDTFxXNSfGDiWiV2rzJLh9vVMJnDExzCvLzaSrSH1mwa/sZZtCBa3Z+jccCXNblj3qnCg=='
+    commit=aabdc3156a69a45a14fce20b9e4d6c6f571dfb0d
+    bundle_sha256=efcd7f6cd3e8f8a7ffd3760e2f60def4f08435bde83c11d44bc2e59c024c26d9
+    ;;
+  *) refuse "no pins for defuddle $version; review the release and add them here" ;;
+esac
+repo=kepano/defuddle
+workflow=kepano/defuddle/.github/workflows/release.yml
+
+for tool in gh openssl shasum tar; do
+  command -v "$tool" >/dev/null || refuse "$tool is not installed"
+done
+cd "$(dirname "$0")/../.."
+dest=src/browser/defuddle
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+tgz=${VENDOR_DEFUDDLE_TGZ:-}
+if [[ -z $tgz ]]; then
+  command -v npm >/dev/null || refuse "npm is not installed"
+  (cd "$tmp" && npm pack --silent "defuddle@$version" >/dev/null) || refuse "npm pack defuddle@$version failed"
+  tgz=$tmp/defuddle-$version.tgz
+fi
+[[ -f $tgz ]] || refuse "no tarball at $tgz"
+
+got="sha512-$(openssl dgst -sha512 -binary "$tgz" | openssl base64 -A)"
+[[ $got == "$integrity" ]] || refuse "tarball integrity is $got, the pin is $integrity"
+
+if ! gh attestation verify "$tgz" --repo "$repo" --signer-workflow "$workflow" --source-digest "$commit" >"$tmp/attestation.log" 2>&1; then
+  cat "$tmp/attestation.log" >&2
+  refuse "the build attestation does not verify for $repo, $workflow at $commit"
+fi
+
+mkdir "$tmp/x"
+tar -xzf "$tgz" -C "$tmp/x" package/dist/index.full.js package/LICENSE
+bundle=$tmp/x/package/dist/index.full.js
+sha=$(shasum -a 256 "$bundle" | cut -d' ' -f1)
+[[ $sha == "$bundle_sha256" ]] || refuse "dist/index.full.js hashes to $sha, the pin is $bundle_sha256"
+bytes=$(wc -c <"$bundle" | tr -d ' ')
+
+mkdir -p "$dest"
+cp "$bundle" "$dest/index.full.js"
+cp "$tmp/x/package/LICENSE" "$dest/LICENSE"
+cat >"$dest/SOURCE.md" <<EOF
+# Vendored Defuddle
+
+Written by \`scripts/fork/vendor-defuddle $version\`; do not edit \`index.full.js\` by hand.
+
+| Field | Value |
+|---|---|
+| Package | \`defuddle@$version\` (npm) |
+| dist.integrity | \`$integrity\` |
+| Source | \`$repo\` at \`$commit\` |
+| Build attestation | \`$workflow\`, verified with \`gh attestation verify\` |
+| File | \`dist/index.full.js\`, unmodified, $bytes bytes |
+| sha256 | \`$bundle_sha256\` |
+| License | MIT (\`LICENSE\`); bundles turndown, mathml-to-latex, temml and @xmldom/xmldom, MIT each (\`licenses/\`) |
+EOF
+echo "vendor-defuddle: wrote $dest for defuddle $version ($sha)"
+echo "next: bun test scripts/fork/browser-markdown.test.ts scripts/fork/browser-markdown-pages.test.ts shows what it changes on whole pages (docs/fork/CHANGES.md, Vendoring)"

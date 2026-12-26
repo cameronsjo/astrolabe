@@ -84,6 +84,28 @@ docs-check: build
     bun test scripts/docs.test.ts
     bun scripts/docs.ts check
 
+# FORK(bootstrap): bootstrap and preflight, the fork's toolchain setup
+# (scripts/fork/bootstrap). Versions come from CI's workflows.
+# Installs what this checkout needs to build (submodule, Rust, Zig, just), then checks
+[unix]
+bootstrap:
+    bash scripts/fork/bootstrap
+
+# Checks the toolchain in seconds, installing nothing; the browser recipes run it first
+[unix]
+preflight:
+    bash scripts/fork/bootstrap --check
+
+# Upstream's build with CI's cargo, Rust and Zig found for you (scripts/fork/with-toolchain)
+[unix]
+fork-build:
+    bash scripts/fork/with-toolchain {{quote(just_executable())}} build
+
+# Upstream's test with CI's cargo, Rust and Zig found for you (scripts/fork/with-toolchain)
+[unix]
+fork-test:
+    bash scripts/fork/with-toolchain {{quote(just_executable())}} test
+
 # FORK(browser): browser dev recipes, from here to browser-fixture.
 # Builds target/browser-dev/Herdr Dev.app (scripts/browser-dev-bundle): the
 # `browser` feature, CEF's framework and helpers. CEF_PATH (default
@@ -91,7 +113,7 @@ docs-check: build
 # bare `cargo build --features browser` without it is refused (build.rs).
 # Herdr with Chromium browser panes, built but not started (macOS)
 [macos]
-browser-build *args:
+browser-build *args: preflight
     bash scripts/browser-dev-bundle {{args}}
 
 # Runs the dev bundle on its own home and core (/tmp/hbd.dev, kept between
@@ -100,12 +122,12 @@ browser-build *args:
 # home opens a terminal and the test page. Details: scripts/browser-dev-run.
 # Herdr with Chromium browser panes, on its own home (macOS)
 [macos]
-browser-dev *args:
+browser-dev *args: preflight
     bash scripts/browser-dev-run {{args}}
 
 # Rebuilds, then quits the running dev app and starts the new build in the background
 [macos]
-browser-relaunch *args:
+browser-relaunch *args: preflight
     bash scripts/browser-dev-run --relaunch {{args}}
 
 # Quits the dev app and stops its core

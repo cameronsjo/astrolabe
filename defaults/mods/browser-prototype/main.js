@@ -10,7 +10,9 @@
 
 import { View, div } from "gpui-kit";
 import { nativeView } from "herdr-native";
-import { browsers, panes, props, theme } from "herdr";
+import { browsers, layout, panes, props, run, theme } from "herdr";
+import Strip from "./strip.js";
+import { quiet } from "./tokens.js";
 
 /** A saved address without its query, fragment or sign-in (codes and magic
  *  links stay in the layout): what a page that isn't open shows. */
@@ -38,14 +40,36 @@ function placeholder(info, savedUrl, floating) {
 }
 
 export default class BrowserPage extends View {
+  init() {
+    this.strip = new Strip();
+  }
+
+  // What shows instead of the page: why it didn't load, or an empty new page.
+  // Neither has a page to draw, and an engine's own blank one is bare white.
+  empty(t, pane, info) {
+    if (info.failed) {
+      return quiet(div, t, { id: "page-failed", title: info.failed, hint: info.url, error: true,
+        action: { label: "Try again", onClick: () => run("browser.reload", { browser: info.browser }) } });
+    }
+    const [last] = pane?.closed_pages ?? [];
+    return quiet(div, t, { id: "page-new", title: "Type an address or a search above",
+      hint: last ? "Closed in this pane:" : "Links from this pane open here too",
+      action: last ? { label: Array.from(last).length > 40 ? `${Array.from(last).slice(0, 39).join("")}…` : last, onClick: () => run("browser.page_reopen", { pane: pane.pane }) } : undefined });
+  }
+
   render() {
     const t = theme();
     // The props name the browser only: the page's url isn't in them (it
     // follows every navigation). A page not open yet shows its pane's saved
     // address, which panes() gives as scheme and host.
-    const { browser, float } = props() ?? {};
-    const saved = panes().find((p) => p.browser === browser)?.url;
-    const { title, note } = placeholder(browsers().find((b) => b.browser === browser), saved, Boolean(float));
+    // A pane may hold several pages (cameronsjo/astrolabe: browser.page_new): the
+    // props' id is the pane's lasting handle, and panes() says which page shows.
+    const { browser: handle, float } = props() ?? {};
+    const pane = panes().find((p) => p.handle === handle);
+    const browser = pane?.browser ?? handle;
+    const saved = pane?.url;
+    const info = browsers().find((b) => b.browser === browser);
+    const { title, note } = placeholder(info, saved, Boolean(float));
     // A float never holds the page (its report would move it). It is sized
     // to its content, where size_full() collapses to nothing
     // (cameronsjo/herdr-app#43), so its note gets a width of its own.
@@ -62,10 +86,22 @@ export default class BrowserPage extends View {
       .bg(t.surface)
       .when(Boolean(title), (d) => d.child(div().text_color(t.foreground).child(title)))
       .child(div().text_color(t.dim).child(note));
-    return div()
-      .size_full()
-      .relative()
-      .child(card)
-      .when(Boolean(browser), (d) => d.child(nativeView("browser", browser).absolute().inset_0()));
+    // Herdr hides the page's own view then; leaving out nativeView alone would not.
+    // A link's page that is still loading has none yet either: the card says so.
+    const page = info?.bare && info.loading && !info.failed ? card : info?.bare
+      ? div().size_full().flex().flex_col().bg(t.surface).child(this.empty(t, pane, info))
+      : div()
+        .size_full()
+        .relative()
+        .child(card)
+        .when(Boolean(browser), (d) => d.child(nativeView("browser", browser).absolute().inset_0()));
+    const pages = pane?.pages ?? [];
+    // On the astrolabe layout the pane's header has the tabs (sheet-pane/fork.js).
+    if (pages.length < 2 || layout()?.terminal_menu === "astrolabe-menu") {
+      this.strip.list = false;
+      this.strip.menu = null;
+      return page;
+    }
+    return div().size_full().flex().flex_col().child(this.strip.render(t, pages)).child(div().flex_1().min_h(0).w_full().child(page));
   }
 }

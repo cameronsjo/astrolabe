@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+
+    <clipPath id="ar-focal"><circle cx="512" cy="548" r="263.0" transform="translate(512 573.0) scale(1.2128) translate(-512 -548)"/></clipPath>
+    <linearGradient id="ar-room" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e2d3b0"/><stop offset="0.3333" stop-color="#c4808a"/><stop offset="0.6667" stop-color="#b095e0"/><stop offset="1" stop-color="#b8cad4"/></linearGradient>
+    <filter id="ar-soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="28"/></filter>
+  </defs>
+  <g clip-path="url(#ar-focal)">
+    <rect width="1024" height="1024" fill="url(#ar-room)"/>
+    <ellipse cx="512" cy="660.3" rx="218.25" ry="252.20000000000002" fill="#e2d3b0" opacity="0.75" filter="url(#ar-soft)"/>
+  </g>
+</svg>

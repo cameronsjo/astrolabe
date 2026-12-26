@@ -108,6 +108,16 @@ import {
   machines,
   browsers, // FORK(browser)
   mermaidSvg, // FORK(mermaid)
+  execStoppable, // FORK(exec-stop)
+  copyId, // FORK(astrolabe-actions)
+  monoFonts, // FORK(font-picker)
+  reviewItems, // FORK(review-items)
+  reviewFile, // FORK(review-items)
+  reviewAnswer, // FORK(review-items)
+  askAnswerReady, // FORK(ask-answer)
+  askAnswer, // FORK(ask-answer)
+  spendScan, // FORK(spend)
+  spendHistory, // FORK(spend)
   spaces,
   agents,
   panes,
@@ -122,6 +132,7 @@ import {
   window as herdrWindow,
   setWindowTitle,
   setBadge,
+  setPaneTitle, // FORK(mod-pane-title)
   systemNotify,
   withdrawSystemNotification,
   nextSystemNotificationClick,
@@ -236,6 +247,8 @@ export default class KitchenSink extends View {
     cx.open_url("https://example.com");
     cx.write_to_clipboard("kitchen-sink");
     cx.read_from_clipboard();
+    cx.read_clipboard_files();
+    cx.read_clipboard_image();
 
     // Retained scroll handles
     this.scrollHandle = ScrollHandle.new();
@@ -255,6 +268,9 @@ export default class KitchenSink extends View {
     this.input.tokens();
     this.input.content();
     this.input.set_value("seed");
+    void this.input.placeholder();
+    this.input.set_placeholder("Updated");
+    this.input.on_paste((_cx) => false);
     this.input.set_masked(false);
     this.input.set_loading(false);
     this.input.on("change", (_ev, cx) => {
@@ -296,6 +312,11 @@ export default class KitchenSink extends View {
     this.textarea.content();
     this.textarea.set_value("line 1");
     this.textarea.value();
+    void this.textarea.placeholder();
+    this.textarea.set_placeholder("Updated notes");
+    void this.textarea.spellcheck();
+    this.textarea.set_spellcheck(false);
+    this.textarea.on_paste((_cx) => false);
     this.textarea.on("change", (_ev, cx) => cx.notify());
 
     this.editor = EditorState.new({
@@ -310,6 +331,7 @@ export default class KitchenSink extends View {
     });
     this.editor.set_tab_size(2, false);
     this.editor.set_soft_wrap(true);
+    this.editor.mark_lines([[1, 1], [1, 0]], "#d79aa3");
     this.editor.set_selected_range({ start: 0, end: 0 });
     this.editor.selected_range();
     this.editor.replace("// ");
@@ -454,6 +476,8 @@ export default class KitchenSink extends View {
     void herdrWindow();
     setWindowTitle("Kitchen Sink");
     setBadge("1");
+    setPaneTitle("Kitchen Sink Pane"); // FORK(mod-pane-title)
+    setPaneTitle(null);
     systemNotify({ tag: "ks", title: "Kitchen Sink", body: "Loaded" });
     withdrawSystemNotification("ks");
     void placement();
@@ -487,12 +511,22 @@ export default class KitchenSink extends View {
 
     this.watch = watchFolder("/fixture/project");
     this.watch.cancel();
+    execStoppable("sleep", ["30"], { timeout: 5000 }).cancel(); // FORK(exec-stop)
+    copyId(); // FORK(astrolabe-actions)
 
     this.asyncTask = cx.spawn(async (acx) => {
       await acx.sleep(1);
       await exec("echo", ["ok"], { cwd: "/fixture/project", timeout: 5000 });
       await hc(["version"]);
       await mermaidSvg("flowchart TD\n  A --> B", { dark: true }); // FORK(mermaid)
+      await monoFonts(); // FORK(font-picker)
+      await reviewItems("/fixture/review", true); // FORK(review-items)
+      await reviewFile("/fixture/review", "retry-plan"); // FORK(review-items)
+      await reviewAnswer("/fixture/review", "retry-plan", "closed", {}, { waiting: true }); // FORK(review-items)
+      await askAnswerReady(); // FORK(ask-answer)
+      await askAnswer("ask-1a2b3c4d", "reply", "main"); // FORK(ask-answer)
+      await spendScan([]); // FORK(spend)
+      await spendHistory({ range: "7d", by: "project" }); // FORK(spend)
       await readTextFile("/fixture/app/settings.json");
       await writeTextFile("/fixture/app/ks.txt", "ok", null);
       await knownAgents();
@@ -696,6 +730,7 @@ export default class KitchenSink extends View {
             this.events.push("drop");
             cx.notify();
           })
+          .occlude()
           .on_pinch((ev, cx) => {
             this.events.push(`pinch:${ev.delta}:${ev.touch_phase}`);
             cx.notify();
@@ -939,6 +974,20 @@ export default class KitchenSink extends View {
               .on_link_click((_url, cx) => cx.notify())
               .on_selection_change((_sel, cx) => cx.notify()),
           )
+          // FORK(textview-colors): code in a mod's colors.
+          .child(TextView.markdown("ks-md-code", "```js\nconst a = 1;\n```").scrollable(false).code_color("keyword", "#334155")
+            .text_part("code", "size", 16).text_part("heading", "color", "#334155").text_part("heading2", "line", "#334155")) // FORK(textview-style)
+          // FORK(word-colors): one part of speech in a color.
+          .child(TextView.markdown("ks-md-words", "The fox jumps.").scrollable(false).word_color("noun", "#334155")
+            .mark_phrases("fox jumps", "#aa3333") // FORK(phrase-marks)
+            .page_track("#334155", "#ffffff", "#000000", "Geist")) // FORK(page-track)
+          // FORK(textview-scroll): scroll to a source offset and hear the position.
+          .child(
+            TextView.markdown("ks-md-scroll", "# Top\n\nbody")
+              .scrollable(true)
+              .scroll_to_offset(7, "center", 1)
+              .on_scroll_change((position, cx) => { if (position.at_end && position.offset >= 0) cx.notify(); }),
+          )
           .child(TextView.html("ks-html", "<span>html</span>").scrollable(false)),
       )
       // Accordion, Collapsible, Popover, HoverCard, Select, Combobox, DatePicker
@@ -1098,7 +1147,7 @@ export default class KitchenSink extends View {
         h_resizable("ks-hres")
           .h(60)
           .on_resize((_sizes, cx) => cx.notify())
-          .child(resizable_panel().size_range(40, 400).child(div().child("Left")))
+          .child(resizable_panel().size(120).size_range(40, 400).fixed(true).child(div().child("Left")))
           .child(
             resizable_panel().child(
               v_resizable("ks-vres")

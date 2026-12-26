@@ -4,12 +4,12 @@
 //
 // The panel is the one attention inbox (Linear CAM-2797): the relay's approvals and forms, the
 // agents waiting on a prompt (as the background needs-you copy counted them), ready PRs, staged
-// scripts and desk asks. Its count is inboxCount, and the needs-you copy's pendingCount, which
+// scripts and desk asks. Its count is inboxCount, only what something is stopped on (never a ready
+// PR or a staged script), and the needs-you copy's pendingCount, which
 // the tab bar, the Dock badge and the sidebar draw, is the same sum over the same lists.
 // forgectl's own blocked-worker rows are left out: the agents list already names those.
 
-// What a row of each forgectl kind becomes. `group` picks the filter chip; "other" rows
-// (an open desk ask, a stuck drain) list under All only.
+// What a row of each forgectl kind becomes.
 const KINDS = {
   pr: "pr",
   desk: "script",
@@ -17,16 +17,10 @@ const KINDS = {
   drain: "other",
 };
 
-// The filter chips, in order. A chip's count is how many rows it shows.
-export const CHIPS = [
-  { id: "all", label: "All" },
-  { id: "pr", label: "PRs" },
-  { id: "factory", label: "Factory" },
-  { id: "script", label: "Scripts" },
-];
-
-// How many rows show before the "N more" row.
-export const FIRST_ROWS = 5;
+// A row this old folds away with the optional ones: nobody was waiting on it.
+export const OLD_MS = 14 * 24 * 3600 * 1000;
+// forgectl's buckets that can wait: they fold too.
+const CAN_WAIT = new Set(["optional", "coming"]);
 
 // After this long away, the panel opens with a Since you left section.
 export const AWAY_MS = 15 * 60 * 1000;
@@ -41,7 +35,7 @@ const PANE = /^[A-Za-z0-9_-]{1,64}$/;
 // One line, no control, format (bidi, zero-width, tag) or filler characters, at most `max`
 // characters. forgectl already cleans its text; this keeps a bad or older forgectl, or a
 // value another mod wrote to shared state, from drawing raw bytes.
-const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u180e\u3164\uffa0\u2028\u2029\u{e0000}-\u{e007f}]/gu;
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0\u2028\u2029\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
 export function clean(text, max = 200) {
   const s = String(text ?? "").replace(UNSAFE, " ").replace(/\s+/g, " ").trim();
   const chars = Array.from(s);
@@ -108,8 +102,8 @@ export function sourceNotes(sources, failure, now = Date.now()) {
 }
 
 // One forgectl row as a panel row, or null when it doesn't belong here or is malformed.
-// → { key, kind, group, label, title, detail, at, open }
-//   open: { kind: "pr", url, repo, n } | { kind: "script", name } | { kind: "pane", pane } | { kind: "desk" }
+// → { key, kind, group, label, title, detail, at, open }, and a question's { blocking, canWait }
+//   open: { kind: "pr", url, repo, n } | { kind: "script", name } | { kind: "ask", id } | { kind: "pane", pane } | { kind: "desk" }
 export function toAsk(row) {
   if (!row || typeof row !== "object") return null;
   const group = KINDS[row.kind];
@@ -129,12 +123,14 @@ export function toAsk(row) {
     const from = clean(row.worker, 40);
     return { ...base, label: "Script", title: scriptName(row.tag), detail: `${from ? `from ${from}` : clean(row.text, 80) || "staged"} · runs in the desk`, worker: from, open: { kind: "script", name: row.tag } };
   }
-  // A desk ask is answered in the desk dashboard: its text is whatever the asker wrote, and
+  // A desk ask is answered in its row (FORK(ask-answer)): its text is whatever the asker wrote, and
   // forgectl's pane for it is the asker's claim, so it never moves focus (a focused permission
-  // prompt takes the next Enter). The row opens the desk, as a staged script's does.
+  // prompt takes the next Enter). With no usable id the row opens `forgectl desk ui` instead.
   if (row.kind === "ask") {
-    const bucket = clean(row.bucket, 12);
-    return { ...base, label: "Question", title: clean(row.text, 120) || "An ask", detail: `${bucket ? `${bucket} · ` : ""}answer in the desk`, open: { kind: "desk" } };
+    const id = askId(row.tag);
+    const when = Object.hasOwn(BUCKETS, String(row.bucket)) ? BUCKETS[row.bucket] : clean(row.bucket, 12);
+    const detail = [when, id ? "" : "answer in the desk"].filter(Boolean).join(" · ");
+    return { ...base, blocking: row.bucket === "now", canWait: CAN_WAIT.has(row.bucket), label: "Question", title: clean(row.text, 120) || "An ask", detail, open: id ? { kind: "ask", id } : { kind: "desk", asks: true } };
   }
   // drain: forgectl's text is fixed, so nothing a process wrote reaches it. Held launches are
   // released from the desk too.
@@ -183,28 +179,53 @@ export function complete(data) {
   return READ.has(s.desk) && READ.has(s.sweep) && (READ.has(s.asks) || s.asks === "remote");
 }
 
-// The rows a chip shows.
-export function filterRows(rows, chip) {
-  const list = Array.isArray(rows) ? rows : [];
-  return chip === "all" || !chip ? list : list.filter((r) => r.group === chip);
-}
-
-// Each chip's count, as { all, pr, factory, script }. `extra`: the relay's approvals and forms,
-// which every chip view lists above the rows, so All counts them and matches the heading.
-export function chipCounts(rows, extra = 0) {
-  const out = {};
-  for (const c of CHIPS) out[c.id] = filterRows(rows, c.id).length;
-  out.all += Math.max(0, Number(extra) || 0);
+// forgectl's rows in the order they matter: `blocking` (a question its asker needs now), `yours`
+// (the rest), each oldest first, and `later`, which folds into one line and counts nowhere: what
+// its asker called optional or coming up, and a script or question older than OLD_MS. A question
+// needed now never folds, however old: something is stopped on it. Held launches don't either: no
+// worker starts until they are released, though no session waits on them, so they don't count. Nor
+// does a ready PR: its `at` is when forgectl last swept, never how long the PR has waited.
+// debt: a snoozed question's `at` is when it was asked, so one snoozed past OLD_MS comes back
+// folded; measure from the snooze once forgectl sends it (cameronsjo/forgectl#1765).
+const NEVER_OLD = new Set(["drain", "pr"]);
+export function arrange(rows, now = Date.now()) {
+  const out = { blocking: [], yours: [], later: [] };
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const old = Number.isFinite(r?.at) && now - r.at > OLD_MS;
+    if (r?.blocking) out.blocking.push(r);
+    // A folded row says how long it has been there.
+    else if (r?.canWait || (old && !NEVER_OLD.has(r?.kind))) out.later.push({ ...r, detail: [r.detail, Number.isFinite(r.at) ? ageLabel(now - r.at) : ""].filter(Boolean).join(" · ") });
+    else out.yours.push(r);
+  }
+  const at = (r) => (Number.isFinite(r.at) ? r.at : Infinity);
+  for (const list of Object.values(out)) list.sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b)));
   return out;
 }
 
-// The chips worth drawing, as [{ id, label, n }]: All, then each chip with rows in it. None at
-// all when no chip would narrow the list (every row is in one chip, or none is).
-export function chipsShown(counts) {
-  const all = Number(counts?.all) || 0;
-  const rest = CHIPS.filter((c) => c.id !== "all").map((c) => ({ ...c, n: Number(counts?.[c.id]) || 0 })).filter((c) => c.n > 0);
-  if (!rest.some((c) => c.n < all)) return [];
-  return [{ ...CHIPS[0], n: all }, ...rest];
+// How many of forgectl's rows count in "Needs you": only what something is stopped on (Cameron,
+// 2026-12-22: the number means a session is waiting on me now). The rest are listed, not counted.
+export function countRows(raw, now = Date.now()) {
+  return arrange(asksFrom(raw), now).blocking.length;
+}
+
+// How many of forgectl's rows the panel lists above its folded line, counted or not: the jump
+// opens the panel for any of them.
+export function listedRows(raw, now = Date.now()) {
+  const { blocking, yours } = arrange(asksFrom(raw), now);
+  return blocking.length + yours.length;
+}
+
+// The sidebar row's words for what is listed but not counted: "10 to look at", or "" for none.
+export function restLine(n) {
+  return n > 0 ? `${n} to look at` : "";
+}
+
+// The folded line: "9 can wait, 3 are over 2 weeks old".
+export function laterLine(later) {
+  const list = Array.isArray(later) ? later : [];
+  const wait = list.filter((r) => r?.canWait).length;
+  const old = list.length - wait;
+  return [wait ? `${wait} can wait` : "", old ? `${old} ${old === 1 ? "is" : "are"} over 2 weeks old` : ""].filter(Boolean).join(", ");
 }
 
 // The verb on a row's button: the outcome the click leads to, never a bare "Open". Every row
@@ -214,6 +235,7 @@ export function rowVerb(row) {
   const o = row?.open;
   if (o?.kind === "pr") return "Review diff";
   if (o?.kind === "script") return "Read and run";
+  if (o?.kind === "ask") return "Answer";
   if (o?.kind === "desk") return row?.kind === "drain" ? "Open the desk" : "Answer";
   if (o?.kind === "pane" || row?.kind === "agent") return PANE_VERBS[row?.reason] ?? "Answer";
   return "Go to";
@@ -222,25 +244,17 @@ export function rowVerb(row) {
 // The desk dashboard in a new terminal tab: where a staged script is run, by the person, in a
 // terminal (forgectl ADR-0016). Fixed argv; nothing from the item reaches it.
 export const DESK_TAB = { name: "Desk", argv: ["forgectl", "desk"] };
+// Questions are answered in `desk ui`: the dashboard above lists scripts only, never an ask.
+export const ASKS_TAB = { name: "Desk asks", argv: ["forgectl", "desk", "ui"] };
 
 // tab.new's args for the desk tab, in a space on this computer (the desk lives where forgectl
 // was read): the active space when it is local, else the first local one; null with none.
 // A tab.new with no space would follow the active space, which can be another machine's.
-export function deskTab(spaces) {
+export function deskTab(spaces, tab = DESK_TAB) {
   const list = Array.isArray(spaces) ? spaces : [];
   const local = (s) => s && typeof s.id === "string" && s.machine == null;
   const space = list.find((s) => local(s) && s.active) ?? list.find(local);
-  return space ? { ...DESK_TAB, space: space.id } : null;
-}
-
-// The "N more" row's words for the rows past the first few: "6 more: 2 PRs, 2 scripts".
-export function moreLine(hidden) {
-  const list = Array.isArray(hidden) ? hidden : [];
-  if (list.length === 0) return "";
-  const n = (g) => list.filter((r) => r.group === g).length;
-  const part = (count, one, many) => (count ? `${count} ${count === 1 ? one : many}` : null);
-  const parts = [part(n("pr"), "PR", "PRs"), part(n("factory"), "order", "orders"), part(n("script"), "script", "scripts"), part(n("other"), "other", "others")].filter(Boolean);
-  return `${list.length} more: ${parts.join(", ")}`;
+  return space ? { ...tab, space: space.id } : null;
 }
 
 // The name an agent goes by in the recap: its pane's name, else its tab's, else its title.
@@ -307,7 +321,7 @@ export function recapLines(before, agents, now = Date.now(), crashed = null) {
       text = "Stopped.";
       go = "Go to";
     }
-    lines.push({ address: a.address, pane: a.pane ?? null, name: agentName(a), mark: markOf(a), status: a.status, text, wait, go });
+    lines.push({ address: a.address, pane: a.pane ?? null, name: agentName(a), mark: markOf(a), status: a.status, text, wait, go, at: since });
   }
   // An agent that was here when the person left, is gone now, and astrolabe-trouble counts as
   // crashed (its pane still there, two looks without it; CAM-2391). A closed pane or an
@@ -342,6 +356,7 @@ export function recapLine(l) {
     text: clean(l?.text, 80),
     wait: clean(l?.wait, 40),
     go: clean(l?.go, 12) || "Go to",
+    at: Number.isFinite(l?.at) && l.at > 0 ? l.at : null,
   };
 }
 
@@ -353,6 +368,12 @@ export function awayLabel(leftAt, backAt) {
   const span = Number(backAt) - Number(leftAt);
   const m = minutes(Number.isFinite(span) ? Math.max(0, span) : 0);
   return m < 120 ? `Since you left · ${m} min` : `Since you left · ${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+// The same stretch for the tray: "47m", "2h 10m".
+export function awaySpan(leftAt, backAt) {
+  const m = minutes(Math.max(0, Number(backAt) - Number(leftAt)) || 0);
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
 // ── Script detail (Linear CAM-2361) ──────────────────────────────────────────
@@ -374,8 +395,34 @@ export function visible(text, max = 20000, oneLine = false) {
   return chars.length > max ? chars.slice(0, max - 1).join("") + "…" : shown;
 }
 
+// Why a `forgectl desk` call failed, in words a person can act on. With --json forgectl prints
+// {"error","code"} on stderr; an older one, or a crash, prints plain text. Cleaned to one line.
+export function forgectlError(r) {
+  const raw = String(r?.stderr ?? "");
+  let said = null;
+  try { said = JSON.parse(raw)?.error; } catch { said = null; }
+  return clean(typeof said === "string" ? said : raw, 240);
+}
+
+// forgectl 0.72 and older have no `desk status --script`: the call exits 2 on the unknown flag, so
+// the detail reads the item again without it and draws all but the script.
+export function noScriptFlag(r) {
+  return r?.code !== 0 && /unknown flag: --script\b/.test(forgectlError(r));
+}
+
+// The detail's failure, as { title, said, desk }: what happened, forgectl's own words, and whether
+// opening the desk could help. `r`: exec's result, or null when forgectl did not start or answer.
+export function readFailure(r) {
+  if (!r) return { title: "forgectl did not answer.", said: "It isn't installed where Astrolabe looks, or it took too long.", desk: false };
+  if (r.code === 0) return { title: "Astrolabe could not read forgectl's answer.", said: "The two may be different versions. The desk reads the script itself.", desk: true };
+  const said = forgectlError(r);
+  if (/\bno item named\b/.test(said)) return { title: "This script is no longer on the desk.", said, desk: true };
+  return { title: "forgectl could not read this script.", said: said || `It exited ${Number(r.code)} and said nothing.`, desk: true };
+}
+
 // `forgectl desk status NAME --json --script` as the detail draws it, or null when it is not
-// one item. `worker`: the attention row's worker, a label only.
+// one item. `worker`: the attention row's worker, a label only. `partial`: the answer has no
+// `script` key at all, as an older forgectl's (noScriptFlag) doesn't.
 export function scriptView(detail, worker, name = detail?.item?.name) {
   const item = detail?.item;
   if (!item || typeof item !== "object" || !DESK_NAME.test(String(item.name ?? "")) || item.name !== name) return null;
@@ -391,7 +438,9 @@ export function scriptView(detail, worker, name = detail?.item?.name) {
     name: item.name,
     title: scriptName(item.name),
     state: clean(item.state, 20),
-    pending: item.state === "pending",
+    // forgectl's word for an item in pending/ that can be run or skipped now (desk.StateWaiting).
+    pending: item.state === "waiting",
+    partial: !Object.hasOwn(detail, "script"),
     who: clean(worker, 60),
     folder: visible(staged.folder, 300, true),
     terminal: PANE.test(String(staged.terminal ?? "")) ? staged.terminal : null,
@@ -441,6 +490,102 @@ export function awaySpend(atLeave, atReturn, leftAt, backAt) {
 // A spend from shared state, or null: any mod can write the recap.
 export function spendShown(v) {
   return Number.isFinite(v) && v >= 0 && v < 1e7 ? v : null;
+}
+
+// ── Answer a question in its row (FORK(ask-answer)) ──────────────────────────
+// The row reads the ask with `forgectl desk asks ID --json` and answers through the app's
+// askAnswer (src/fork/ask_host.rs), which records the answer as the person's.
+
+const ASK_ID = /^ask-[a-z0-9]{1,28}$/;
+// An ask's id, or null: the only ids the row reads or answers.
+export function askId(tag) {
+  return ASK_ID.test(String(tag ?? "")) ? String(tag) : null;
+}
+
+// forgectl's buckets, in the words `desk ui` groups them under.
+const BUCKETS = { now: "needed now", soon: "when you have 10 minutes", optional: "optional", coming: "coming up" };
+
+// An asker's link as { label, host, url }, or null: http(s) only, no user part. The host is always
+// drawn beside the label (punycode, as URL gives it), since the label is the asker's.
+export function askLink(l) {
+  let u;
+  try { u = new URL(String(l?.url ?? "")); } catch { return null; }
+  if ((u.protocol !== "https:" && u.protocol !== "http:") || u.username || u.password || !u.host) return null;
+  return { label: clean(l?.label, 60), host: u.host, url: u.href };
+}
+
+// Confirmation state for a link clicked inside an asker's Markdown steps: shows the validated
+// host (punycode, as URL gives it) before navigation, since link text is the asker's.
+export function askLinkConfirm(url) {
+  const l = askLink({ url });
+  return l ? { host: l.host, url: l.url, prompt: `Open ${l.host}?` } : null;
+}
+
+// The asker's steps as Markdown to draw: control, bidi and zero-width characters gone, line breaks
+// kept, and no image (a word joiner splits each `![`, as the Doc pane does for an untrusted file).
+export function askSteps(text, max = 12000) {
+  const s = String(text ?? "").replace(/\r\n/g, "\n").split("\n").map((l) => l.replace(/\t/g, "    ").replace(UNSAFE, " ")).join("\n").trim();
+  const chars = Array.from(s);
+  return (chars.length > max ? `${chars.slice(0, max).join("")}…` : s).replace(/!(?=\[)/g, "!\u2060");
+}
+
+const ALLOW = ["done", "reply", "link", "snooze"];
+// `forgectl desk asks ID --json` as the row draws it, or null when it is not that ask.
+// → { id, from, at, steps, links, open, state, allow: Set }
+export function askView(parsed, id) {
+  const a = parsed?.ask;
+  if (!a || typeof a !== "object" || a.id !== id || !askId(id)) return null;
+  const at = Date.parse(a.at ?? "");
+  const state = clean(parsed.state, 20);
+  return {
+    id,
+    from: clean(a.from, 60),
+    at: Number.isFinite(at) ? at : null,
+    steps: askSteps(a.steps),
+    links: (Array.isArray(a.links) ? a.links : []).slice(0, 10).map(askLink).filter(Boolean),
+    state,
+    open: state === "open" || state === "snoozed",
+    allow: new Set((Array.isArray(a.allow) ? a.allow : []).filter((k) => ALLOW.includes(k))),
+  };
+}
+
+// What Send sends for the text in the box: a bare http(s) address goes as a link where the ask
+// takes one, anything else as a reply. Null when there is nothing to send or the ask takes neither.
+export function typedAnswer(text, allow) {
+  const value = String(text ?? "").trim();
+  if (!value) return null;
+  if (allow?.has("link") && !/\s/.test(value) && askLink({ url: value })) return { kind: "link", value };
+  return allow?.has("reply") ? { kind: "reply", value } : null;
+}
+
+// The line over the box, by what the ask takes; null draws no box.
+export function answerHint(allow) {
+  if (allow?.has("reply")) return allow.has("link") ? "Type your answer or paste a link." : "Type your answer.";
+  return allow?.has("link") ? "It wants a link back." : null;
+}
+
+// What an answer came to: { ok: true, notified } or { ok: false, why }. `r`: askAnswer's result.
+// The answer counts only when forgectl's own record says so.
+export function answerResult(r, id) {
+  if (r?.code === 0) {
+    let parsed = null;
+    try { parsed = JSON.parse(r.stdout); } catch { parsed = null; }
+    if (parsed?.response?.ask === id) return { ok: true, unheard: Boolean(parsed.notify_error) };
+    return { ok: false, why: "forgectl's reply could not be read. Check the desk before you answer again." };
+  }
+  if (r?.code === 127) return { ok: false, why: "forgectl isn't installed where Astrolabe looks." };
+  return { ok: false, why: forgectlError(r) || `forgectl exited ${Number(r?.code)}.` };
+}
+
+// How many questions `forgectl desk tidy --json` closed. It exits 1 when it could not read some, so
+// the exit code is not the answer; an older forgectl's error is none.
+export function tidied(r) {
+  try {
+    const gone = JSON.parse(String(r?.stdout ?? "")).withdrawn;
+    return Array.isArray(gone) ? gone.length : 0;
+  } catch {
+    return 0;
+  }
 }
 
 // ── Relay approvals and forms (Linear CAM-2541) ──────────────────────────────
@@ -504,9 +649,10 @@ export function waitingRows(state, spaceList = [], now = Date.now()) {
     const address = !pane && ADDRESS.test(String(o.address ?? "")) ? o.address : null;
     const reason = typeof o.reason === "string" && Object.hasOwn(REASON_LABELS, o.reason) ? o.reason : o.reason === "attention" ? "attention" : "";
     const at = Number.isFinite(o.since) && o.since > 0 && o.since <= now ? o.since : null;
-    const where = [clean(o.name, 40) || "agent", names.get(o.space) || "", at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
+    const who = [clean(o.name, 40) || "agent", names.get(o.space) || ""].filter(Boolean).join(" · ");
+    const where = [who, at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
     const open = pane ? { kind: "pane", pane } : address ? { kind: "pane", terminal: address } : null;
-    rows.push({ key: `agent-${rows.length}-${pane ?? address ?? "x"}`, kind: "agent", group: "agent", reason, label: REASON_LABELS[reason] ?? "Question", title: askedFor({ reason, attention: o.attention }), detail: where, at, open });
+    rows.push({ key: `agent-${rows.length}-${pane ?? address ?? "x"}`, kind: "agent", group: "agent", reason, label: REASON_LABELS[reason] ?? "Question", title: askedFor({ reason, attention: o.attention }), who, detail: where, at, open });
   }
   return rows;
 }
@@ -520,17 +666,83 @@ export function ageLabel(ms) {
   return h < 48 ? `${h} h` : `${Math.floor(h / 24)} d`;
 }
 
-// The one count (CAM-2797): every approval, form, waiting agent and forgectl row the inbox
-// lists, plus one for a relay file that won't parse (something may be waiting in it). The
+// The one count (CAM-2797): every approval, form, waiting agent, blocking review item and forgectl
+// row something is stopped on (`rows`: `arrange`'s blocking ones), plus one for a relay file that won't parse (something may be waiting in it). The
 // needs-you copy's pendingCount is the same sum, so every surface shows this number.
-export function inboxCount(relay, waiting, rows) {
-  return relayCount(relay) + (Array.isArray(waiting) ? waiting.length : 0) + (Array.isArray(rows) ? rows.length : 0);
+export function inboxCount(relay, waiting, rows, reviews = []) {
+  return relayCount(relay) + (Array.isArray(waiting) ? waiting.length : 0) + (Array.isArray(rows) ? rows.length : 0) + openReviews(reviews).filter((r) => r.blocking && !r.clearing).length;
 }
 
-// The heading's words after "Needs you": "4 things · oldest 12 min". Only rows with a time
-// count toward "oldest" (the relay gives none for an approval).
-export function inboxLine(n, timed, now = Date.now()) {
-  const count = `${n} ${n === 1 ? "thing" : "things"}`;
-  const ats = (Array.isArray(timed) ? timed : []).map((r) => r?.at).filter((at) => Number.isFinite(at) && at <= now);
-  return ats.length > 0 ? `${count} · oldest ${ageLabel(now - Math.min(...ats))}` : count;
+// The panel heading's words after "Needs you": "1 blocking · 3 for you". `n`: everything listed above the folded line.
+export function inboxLine(n, blocking) {
+  const b = Math.min(n, Math.max(0, blocking));
+  return [b ? `${b} blocking` : "", n - b ? `${n - b} for you` : ""].filter(Boolean).join(" · ") || "nothing waiting";
 }
+
+// ── Review items (docs/fork/review-items.md) ─────────────────────────────────
+// The items sessions raised in their `review_dir` folders, as the background needs-you copy read
+// them (shared "astrolabe.reviews"). Any mod can write shared state: every field is checked and
+// cleaned here. The pane answers through reviewAnswer, which checks the folder again itself.
+// → [{ key, kind: "review", label, title, detail, at, state, blocking, review: { dir, id, terminal, waiting, kind, file } }]
+const REVIEW_KINDS = { plan: "Plan", slate: "Questions", findings: "Findings", risk: "Risk", handoff: "Handoff" };
+const REVIEW_STATES = new Set(["open", "answered", "delivered", "superseded", "expired", "orphaned", "stuck"]);
+const REVIEW_ID = /^[a-z0-9-]{1,64}$/; // review.rs is_id
+// review.rs `absolute`: starts with `/`, no second separator right after it, no `..` split on `/` or `\`.
+const absolute = (p) => typeof p === "string" && p.startsWith("/") && !/^\/[\\/]/.test(p) && p.length <= 4096 && !p.split(/[\\/]/).includes("..");
+export const REVIEW_ROWS_MAX = 64;
+// `sent`: keys this panel answered whose new state the background copy hasn't read yet: they show
+// as answered, so a second click can't try again. `clearing`: "undo" while a clear can still be
+// taken back, then "writing"; such a row waits on nobody.
+export function reviewRows(shared, names = new Map(), now = Date.now(), sent = new Set()) {
+  const out = [];
+  const seen = new Set();
+  for (const r of Array.isArray(shared?.rows) ? shared.rows : []) {
+    if (out.length >= REVIEW_ROWS_MAX) break;
+    const o = r && typeof r === "object" ? r : {};
+    if (!absolute(o.dir) || !REVIEW_ID.test(String(o.id ?? "")) || !Object.hasOwn(REVIEW_KINDS, o.kind) || !REVIEW_STATES.has(o.state)) continue;
+    // An id has no "@", so the first one ends it: no two folders and ids give one key.
+    const key = `review:${o.id}@${o.dir}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const terminal = ADDRESS.test(String(o.terminal ?? "")) ? o.terminal : null;
+    const at = Number.isFinite(o.raisedMs) && o.raisedMs > 0 && o.raisedMs <= now ? o.raisedMs : null;
+    const blocking = o.urgency === "blocking";
+    const state = o.state === "open" && sent.has(key) ? "answered" : o.state;
+    const who = (terminal && clean(names.get(terminal), 40)) || "a session";
+    const why = REVIEW_WHY[state] ?? "";
+    const clearing = o.clearing === "undo" || o.clearing === "writing" ? o.clearing : null;
+    const detail = [who, why || (blocking && state === "open" && !clearing ? "the session waits for this" : ""), at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
+    out.push({
+      key, kind: "review", label: REVIEW_KINDS[o.kind],
+      title: clean(o.title, 120) || o.id, who, detail, at, state, blocking: blocking && state === "open",
+      clearing,
+      review: { dir: o.dir, id: o.id, terminal, waiting: o.waiting === true, kind: o.kind, file: absolute(o.file) ? o.file : null },
+    });
+  }
+  return out;
+}
+// What a row that changed says, after who raised it.
+const REVIEW_WHY = {
+  answered: "sent · the session gets it on its next turn",
+  delivered: "the session has it",
+  superseded: "it changed after it was raised · an old answer won't count",
+  expired: "the session stopped waiting",
+  orphaned: "the session ended before you answered",
+  stuck: "its answer file isn't this item's · ask the session to raise it again",
+};
+// The ones waiting on the person, and the ones that changed since (listed below them).
+export const openReviews = (rows) => (Array.isArray(rows) ? rows : []).filter((r) => r?.state === "open");
+export const changedReviews = (rows) => (Array.isArray(rows) ? rows : []).filter((r) => r?.state && r.state !== "open");
+
+// A review row's chip (changed rows only): what happened, in a word.
+export const REVIEW_CHIPS = { answered: "Sent", delivered: "Sent", superseded: "Changed", expired: "Expired", orphaned: "Ended", stuck: "Ask again" };
+
+// A review row's verb, by kind: the outcome the click leads to.
+const REVIEW_VERBS = { plan: "Review plan", slate: "Review", findings: "Review", risk: "Review", handoff: "Resume" };
+export const reviewVerb = (r) => REVIEW_VERBS[r?.review?.kind] ?? "Review";
+// Approve on the card is a fast path (docs/fork/review-items.md `choice`).
+// Only a plan: a risk call is a yes or no on something hard to undo, so it is read first.
+export const canApprove = (r) => r?.state === "open" && r.review?.kind === "plan";
+// Clear writes closed.json: the session sees the person dismissed it. Not on a row already answered,
+// nor a stuck one (an answer file is already there, so the app can't write one).
+export const canClear = (r) => Boolean(r?.state) && !["answered", "delivered", "stuck"].includes(r.state);

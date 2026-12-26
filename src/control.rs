@@ -16,6 +16,9 @@ fn reply_timeout(cmd: &Value) -> Duration {
     if cmd.get("shot").is_some() {
         return Duration::from_secs(30);
     }
+    if cmd.get("pointer").is_some() { // FORK(test-pointer)
+        return Duration::from_secs(15);
+    }
     if let Some(name) = cmd.get("do").and_then(Value::as_str) {
         let name = crate::keys::current(name);
         let action = name.split_once(':').map_or(name.as_str(), |(action, _)| action);
@@ -23,8 +26,70 @@ fn reply_timeout(cmd: &Value) -> Duration {
             // Two folders, each with a possible shell fallback, at up to 10s per call.
             return Duration::from_secs(45);
         }
+        // FORK(browser): wait for browser.markdown's converter (MARKDOWN_WAIT = 30s) to finish and report its saved path.
+        if action == "browser.markdown" {
+            return Duration::from_secs(35);
+        }
     }
     Duration::from_secs(5)
+}
+
+// FORK(caller): extract core id from an `hc connect` hello reply.
+pub fn core_id_from_hello(hello: &Value) -> Option<String> {
+    hello
+        .pointer("/result/core/id")
+        .or_else(|| hello.pointer("/core/id"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+// FORK(caller): identify the calling Herdr terminal and its core for caller-scoped placement.
+fn caller_info() -> Option<Value> {
+    let terminal = std::env::var("HC_TERMINAL_ID").ok().filter(|s| !s.is_empty())?;
+    let mut child = crate::spawn::command(crate::core_bin::path())
+        .arg("connect")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let result = (|| -> Option<Value> {
+        let mut stdin = child.stdin.take()?;
+        let stdout = child.stdout.take()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Detach the reader so a stalled grandchild holding stdout can never hang `herdr-app do`.
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = BufReader::new(stdout).read_line(&mut line);
+            let _ = tx.send(line);
+        });
+        let write_ok = stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"hello\",\"params\":{}}\n").is_ok()
+            && stdin.flush().is_ok();
+        let line = if write_ok {
+            rx.recv_timeout(Duration::from_millis(500)).ok()
+        } else {
+            None
+        };
+        drop(stdin);
+        let hello: Value = serde_json::from_str(line.as_deref()?).ok()?;
+        let core = core_id_from_hello(&hello)?;
+        Some(json!({ "terminal": terminal, "core": core }))
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
+// FORK(feedback): handle --help/-h and refuse flag-like or blank feedback messages.
+fn parse_feedback_args(rest: &[String]) -> Result<Option<&str>, &'static str> {
+    match rest {
+        [flag] if flag == "--help" || flag == "-h" => Ok(None),
+        [msg] if msg.trim().is_empty() => Err("usage: herdr-app feedback \"<message>\""),
+        [msg] if msg.starts_with('-') => Err("feedback message must not start with '-': pass a plain message string"),
+        [msg] => Ok(Some(msg.as_str())),
+        _ => Err("usage: herdr-app feedback \"<message>\""),
+    }
 }
 
 fn socket() -> PathBuf {
@@ -105,12 +170,35 @@ pub fn client(args: &[String]) -> i32 {
         },
         [verb] if verb == "status" => json!({ "status": true }),
         [verb] if verb == "ls" => json!({ "ls": true }),
-        [verb, message] if verb == "feedback" => json!({ "do": "app.feedback", "args": { "message": message, "from": "agent" } }),
-        [verb, command, rest @ ..] if verb == "do" => match parse_args(rest) {
-            Ok(a) => json!({ "do": command, "args": a }),
+        [verb, rest @ ..] if verb == "pointer" => match crate::fork::test_pointer::parse_cli(rest) { // FORK(test-pointer)
+            Ok(None) => {
+                println!("{}", crate::fork::test_pointer::USAGE);
+                return 0;
+            }
+            Ok(Some(payload)) => json!({ "pointer": payload }),
             Err(e) => return fail(&e),
         },
-        _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] | herdr-app do <command> [--arg value ... | json]"),
+        [verb, rest @ ..] if verb == "feedback" => match parse_feedback_args(rest) { // FORK(feedback)
+            Ok(None) => {
+                println!("usage: herdr-app feedback \"<message>\"");
+                println!("Draft feedback for the person to review and send in Herdr. Does not silently send feedback.");
+                return 0;
+            }
+            Ok(Some(message)) => json!({ "do": "app.feedback", "args": { "message": message, "from": "agent" } }),
+            Err(e) => return fail(e),
+        },
+        [verb, command, rest @ ..] if verb == "do" => match parse_args(rest) {
+            Ok(mut a) => {
+                crate::fork::app_notify::as_typed(command, rest, &mut a); // FORK(app-notify): "1.10" stays text
+                let mut cmd = json!({ "do": command, "args": a });
+                if let Some(info) = caller_info() { // FORK(caller)
+                    cmd["caller"] = info;
+                }
+                cmd
+            }
+            Err(e) => return fail(&e),
+        },
+        _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] | herdr-app pointer <move|click|drag> ... | herdr-app do <command> [--arg value ... | json]"), // FORK(test-pointer)
     };
     let mut stream = match UnixStream::connect(socket()) {
         Ok(s) => s,
@@ -207,6 +295,40 @@ mod tests {
         assert_eq!(parse_args(&args).unwrap(), json!({ "name": "eng-123", "focus": false, "argv": ["claude"] }));
     }
 
+    /// FORK(app-notify): what `client` puts on the socket, so losing its `as_typed` line fails
+    /// here. In a process of its own: the socket's path comes from the app home.
+    #[test]
+    fn notification_text_is_sent_as_typed() {
+        const CHILD: &str = "HERDR_TEST_NOTIFY_CLIENT";
+        if std::env::var_os(CHILD).is_none() {
+            let home = crate::test_tmp().join(format!("herdr-notify-{}", std::process::id()));
+            std::fs::create_dir_all(&home).unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "control::tests::notification_text_is_sent_as_typed", "--nocapture"])
+                .env("HERDR_APP_HOME", &home)
+                .env(CHILD, "1")
+                .env_remove("ASTROLABE_HOME") // it wins over HERDR_APP_HOME
+                .env_remove("HC_TERMINAL_ID")
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&home);
+            let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        }
+        let listener = UnixListener::bind(socket()).unwrap();
+        let asked = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            (&stream).write_all(b"{\"ok\":true}\n").unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        });
+        let args = ["do", "app.notify", "--title", "404", "--body", "1.10"].map(String::from);
+        assert_eq!(client(&args), 0);
+        assert_eq!(asked.join().unwrap(), json!({ "do": "app.notify", "args": { "title": "404", "body": "1.10" } }));
+    }
+
     #[test]
     fn a_second_launch_raises_the_running_window() {
         let dir = std::env::temp_dir().join(format!("herdr-app-raise-{}", std::process::id()));
@@ -226,5 +348,30 @@ mod tests {
         assert!(raise_running_at(&path));
         assert_eq!(asked.join().unwrap(), json!({ "raise": true }));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // FORK(feedback)
+    #[test]
+    fn feedback_args_handle_help_and_refuse_flags() {
+        let s = |v: &[&str]| -> Vec<String> { v.iter().map(|x| (*x).to_owned()).collect() };
+        assert_eq!(parse_feedback_args(&s(&["--help"])), Ok(None));
+        assert_eq!(parse_feedback_args(&s(&["-h"])), Ok(None));
+        assert!(parse_feedback_args(&s(&["-x"])).is_err());
+        assert!(parse_feedback_args(&s(&["--flag"])).is_err());
+        assert!(parse_feedback_args(&s(&[""])).is_err());
+        assert!(parse_feedback_args(&s(&["   "])).is_err());
+        assert!(parse_feedback_args(&s(&[])).is_err());
+        assert!(parse_feedback_args(&s(&["one", "two"])).is_err());
+        assert_eq!(parse_feedback_args(&s(&["something broke"])), Ok(Some("something broke")));
+    }
+
+    // FORK(caller)
+    #[test]
+    fn core_id_from_hello_reads_result_or_root() {
+        assert_eq!(core_id_from_hello(&json!({ "result": { "core": { "id": "core-1" } } })).as_deref(), Some("core-1"));
+        assert_eq!(core_id_from_hello(&json!({ "core": { "id": "core-2" } })).as_deref(), Some("core-2"));
+        assert_eq!(core_id_from_hello(&json!({ "result": { "core": { "id": "" } } })), None);
+        assert_eq!(core_id_from_hello(&json!({ "core": { "id": 42 } })), None);
+        assert_eq!(core_id_from_hello(&json!({})), None);
     }
 }

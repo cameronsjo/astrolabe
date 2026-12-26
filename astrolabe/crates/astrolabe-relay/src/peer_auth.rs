@@ -2,8 +2,12 @@ use std::collections::HashSet;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 
-/// The Astrolabe GUI bundle path below the account's passwd home directory.
-const ASTROLABE_GUI_EXE_SUFFIX: &str = "Applications/Astrolabe.app/Contents/MacOS/Astrolabe";
+/// The Astrolabe GUI bundle path below the account's passwd home directory. The
+/// executable keeps upstream's name, `Herdr`: installed apps' in-app updater looks for it.
+const ASTROLABE_GUI_EXE_SUFFIX: &str = "Applications/Astrolabe.app/Contents/MacOS/Herdr";
+/// The same bundle once a build names its executable after the app. Accepted ahead of
+/// that build, so the installed relay does not refuse the first app that has it.
+const RENAMED_GUI_EXE_SUFFIX: &str = "Applications/Astrolabe.app/Contents/MacOS/Astrolabe";
 /// Legacy Herdr Browser GUI bundle path kept during the Astrolabe rename transition.
 const LEGACY_GUI_EXE_SUFFIX: &str = "Applications/Herdr Browser.app/Contents/MacOS/Herdr";
 
@@ -47,6 +51,49 @@ pub fn parent_pid(pid: u32) -> Option<u32> {
         return None;
     }
     Some(info.pbi_ppid)
+}
+
+/// Reads the peer PID from a connected Unix domain socket on Linux (`SO_PEERCRED`).
+#[cfg(target_os = "linux")]
+pub fn peer_pid<T: AsRawFd>(stream: &T) -> std::io::Result<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` is a valid, aligned ucred and `len` holds its exact size, which is what
+    // SO_PEERCRED writes; the fd is a live socket borrowed from `stream`.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast::<libc::c_void>(),
+            &mut len,
+        )
+    };
+    if rc != 0 || cred.pid <= 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(cred.pid as u32)
+}
+
+/// The parent of `pid` from `/proc/<pid>/stat` on Linux, or `None` when it can't be read.
+#[cfg(target_os = "linux")]
+pub fn parent_pid(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_stat_ppid(&stat)
+}
+
+/// The `ppid` field of a `/proc/<pid>/stat` line. The command name (field 2) is in
+/// parentheses and may itself hold spaces or `)`, so fields are counted after the last `)`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_stat_ppid(stat: &str) -> Option<u32> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    // After the name: state, then ppid.
+    let ppid: u32 = rest.split_whitespace().nth(1)?.parse().ok()?;
+    (ppid != 0).then_some(ppid)
 }
 
 /// The executable path of `pid` (`proc_pidpath`), or `None` when it can't be read. Display
@@ -112,17 +159,18 @@ pub struct ApproverPolicy {
 impl ApproverPolicy {
     /// The production policy: only the Astrolabe (or legacy Herdr Browser during rename
     /// transition) GUI process, at the per-user install path under the account's passwd home
-    /// directory (where daily-update installs it). The system `/Applications` copy is not
-    /// accepted: nothing installs there, and that directory is writable by the admin group.
+    /// directory (where the person installs it). The system `/Applications` copy is not
+    /// accepted: that directory is writable by the admin group.
     /// If the passwd lookup fails the list is empty and every approval is refused.
     pub fn herdr_gui() -> Self {
         let allowed_exes = match passwd_home_dir() {
             Some(home) => vec![
                 home.join(ASTROLABE_GUI_EXE_SUFFIX),
+                home.join(RENAMED_GUI_EXE_SUFFIX),
                 home.join(LEGACY_GUI_EXE_SUFFIX),
             ],
             None => {
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] passwd home lookup failed for uid {}; approver policy is empty, every approve/deny will be refused",
                     current_uid()
                 );
@@ -401,6 +449,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stat_ppid_is_read_after_the_last_paren() {
+        assert_eq!(parse_stat_ppid("42 (bash) S 7 42 42 0 -1"), Some(7));
+        assert_eq!(parse_stat_ppid("42 (a) b) S 9 42"), Some(9));
+        assert_eq!(parse_stat_ppid("1 (init) S 0 1 1"), None);
+        assert_eq!(parse_stat_ppid("garbage"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_peer_pid_and_parent_are_read() {
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert_eq!(peer_pid(&a).unwrap(), std::process::id());
+        assert_eq!(
+            parent_pid(std::process::id()),
+            Some(std::os::unix::process::parent_id())
+        );
+    }
+
+    #[test]
     fn a_socket_must_be_0600_and_owned_by_the_relay() {
         assert_eq!(check_private_socket(0o140600, 501, 501), Ok(()));
         for mode in [0o140666, 0o140660, 0o140700, 0o140644, 0o140400] {
@@ -437,6 +504,7 @@ mod tests {
 
     fn gui_policy() -> ApproverPolicy {
         ApproverPolicy::exact_for_tests(vec![
+            PathBuf::from("/Users/op/Applications/Astrolabe.app/Contents/MacOS/Herdr"),
             PathBuf::from("/Users/op/Applications/Astrolabe.app/Contents/MacOS/Astrolabe"),
             PathBuf::from("/Users/op/Applications/Herdr Browser.app/Contents/MacOS/Herdr"),
         ])
@@ -454,6 +522,11 @@ mod tests {
         let policy = gui_policy();
         let rows: &[(&str, bool)] = &[
             (
+                "/Users/op/Applications/Astrolabe.app/Contents/MacOS/Herdr",
+                true,
+            ),
+            ("/Applications/Astrolabe.app/Contents/MacOS/Herdr", false),
+            (
                 "/Users/op/Applications/Astrolabe.app/Contents/MacOS/Astrolabe",
                 true,
             ),
@@ -462,18 +535,31 @@ mod tests {
                 false,
             ),
             (
-                "/Users/op/Applications/Astrolabe.app/Contents/MacOS/Astrolabe2",
+                "/Users/op/Applications/Astrolabe.app/Contents/MacOS/astrolabe",
                 false,
             ),
             (
-                "/Users/other/Applications/Astrolabe.app/Contents/MacOS/Astrolabe",
+                "/Users/op/Applications/Astrolabe.app/Contents/Helpers/Astrolabe",
+                false,
+            ),
+            (
+                "/Users/op/Applications/Herdr Browser.app/Contents/MacOS/Astrolabe",
+                false,
+            ),
+            ("/Users/op/.local/bin/astrolabe", false),
+            (
+                "/Users/op/Applications/Astrolabe.app/Contents/MacOS/Herdr2",
+                false,
+            ),
+            (
+                "/Users/other/Applications/Astrolabe.app/Contents/MacOS/Herdr",
                 false,
             ),
             (
                 "/Users/op/Applications/Herdr Browser.app/Contents/MacOS/Herdr",
                 true,
             ),
-            // The system copy: not installed by daily-update, admin-group writable.
+            // The system copy: not where the app is installed, admin-group writable.
             (
                 "/Applications/Herdr Browser.app/Contents/MacOS/Herdr",
                 false,
@@ -539,7 +625,14 @@ mod tests {
     fn production_policy_is_only_the_per_user_gui_path() {
         let policy = ApproverPolicy::herdr_gui();
         let home = passwd_home_dir().expect("passwd home");
-        assert_eq!(policy.allowed_exes(), &[home.join(GUI_EXE_SUFFIX)]);
+        assert_eq!(
+            policy.allowed_exes(),
+            &[
+                home.join(ASTROLABE_GUI_EXE_SUFFIX),
+                home.join(RENAMED_GUI_EXE_SUFFIX),
+                home.join(LEGACY_GUI_EXE_SUFFIX)
+            ]
+        );
         let system = peer("/Applications/Herdr Browser.app/Contents/MacOS/Herdr");
         assert!(
             decide_approver(&system, &policy).is_err(),

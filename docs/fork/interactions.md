@@ -1,0 +1,131 @@
+# How controls behave
+
+Every action a person can start in Astrolabe, they can follow, stop and repeat. These rules apply to
+every pane the fork owns. The palette's **Interaction guide** draws each state from the shared parts.
+
+## Use the parts
+
+`defaults/mods/astrolabe-guide/actions.js` does the work. Copy it, unchanged, into the mod that needs
+it (with `tokens.js`), and change it only there first: a test holds the copies equal.
+
+```js
+import { action } from "./actions.js";
+
+// init
+this.recap = action({
+  id: "timeline-recap",
+  label: "Recap",
+  doing: "Recapping",
+  done: "Recapped",                 // leave out when the pane shows the result
+  limit: 600_000,                   // at most 10 minutes, the app's own limit
+  stopped: "Nothing was saved.",
+  run: async (go, session) => {
+    const out = await go.must("claude", ["-p", "…"], {}, "Claude didn't answer.");
+    go.commit();                    // it saves from here, so Stop goes away
+    await writeTextFile(file, out.stdout);
+  },
+});
+
+// render
+this.recap.view(t, { args: [session] })
+```
+
+- `action` is one button. `actions` is the same button for many things, each with its own lock.
+- `load` is what fills a pane. `pane(t)` draws the first load; `stale(t)` is the line over old rows.
+- A missing word stops the pane from loading.
+- A test (`scripts/fork/astrolabe-actions-used.test.ts`) fails a pane that adds an `exec` outside
+  the parts. It counts calls per file, so it can't see `hc()` or a call added through a helper: look for
+  those in review.
+  A command nobody waits for, or one that answers at once, ends its line with `// raw-exec: why`.
+- Native views (chat, approval cards) can't use the file. They follow the same rules by hand.
+  In chat, Stop says "Stopping" at once and comes back as "Stop now" after 5 s. Messages
+  not sent yet go back in the message box, before anything already written there.
+  An approval's button says "Denying" or "Approving" while its answer is on the way. A failure says
+  which answer wasn't confirmed, with the relay's own words under it.
+
+## Toolbars
+
+A pane has two rows at the top, the same in every one. `toolbar.js` draws them; copy it unchanged from
+`defaults/mods/astrolabe-doc/` and add the mod to `OWN_HEAD` in `src/window/fork_browser.rs`, so the app
+draws no header of its own over them. A web pane's rows are drawn by `sheet-pane` and look the same.
+
+- **First row** (`headRow`): what is open. Tabs (`topTab`) and a + when it can hold several, or its name and which one (`paneName`).
+- **Second row** (`toolRow`), left: how you see it. A choice of a few is one group of `segments`.
+- **Second row**, right: what you can do. Quiet buttons (`toolButton`), then at most one solid one
+  (`mainButton`, or an action's `button` with `primary`): the thing the pane is for.
+- A narrow pane keeps the buttons on the right in reach. The segments scroll, or the rest goes under ⋯.
+- News and errors go in a strip under the rows, never in them.
+
+## The clock
+
+| When | What shows |
+|---|---|
+| 0 s | The button holds down and locks. |
+| 0.3 s | A spinner and the "-ing" word. On a button, Stop too, if it could run past 5 s. |
+| 5 s | The time it has run. Stop, on a pane that is loading. |
+| The limit | It stops itself, says so, and offers Try again. |
+
+## Words
+
+- **Failed:** one plain sentence. The raw output goes behind Details, never in the sentence.
+- **Stopped:** say what a stop leaves behind.
+- **Not available:** write the reason beside the button. Never just "Busy".
+- **Done:** a tick for two seconds. No toast when the result is on screen.
+- An action locks only itself.
+
+## Loading
+
+- A quick load shows nothing extra.
+- Empty says why, and gives one next step (`quiet` in `tokens.js`).
+- When a filter hides everything, say so and offer to show all.
+- A pane that reads on a timer calls `tick(cx)`, not `start(cx)`, so a failure doesn't blink.
+- A refresh shows nothing until it has run 5 s. A failed one keeps the old rows and says how old they are.
+
+## Writing
+
+- What a person typed stays in the box until it has arrived. A failure keeps it, with Try again.
+- Closing a box halfway keeps a draft. The next open says how old it is and offers "Start over".
+- If a send never answered, say it may have arrived and where to look, before Try again.
+
+## Taking things away
+
+- If it can be put back, do it at once and offer Undo for 8 seconds. Don't ask first.
+- If it tells someone else (clearing a review item tells its session), wait those 8 seconds before
+  sending. Keep the wait in a background copy, so closing the pane doesn't lose it. Never delay an approval.
+- If it can't be put back, ask in place, name the thing, and put the verb on both buttons
+  ("End it", "Keep it"). Never "Confirm".
+
+## Notices
+
+- A finished one leaves in 3.6 seconds. Skip it when the result is on screen.
+- A failed one stays, with Try again: `notify({ title, body, level: "error", timeout: 86_400_000,
+  verb: "Try again", action: { name } })`. `verb` puts a button for `action` on the notice, and a ✕.
+  A click anywhere on the notice runs `action` too, so the body says what a click does when that isn't plain.
+
+## Stop
+
+- Stop ends the command itself, not only the wait for it.
+- After `go.commit()` there is no Stop and no limit but the app's own 10 minutes for one command.
+  Closing the pane lets that command finish and runs nothing after it, so make a save one step.
+- A command on another machine can't be ended from here, so it shows no Stop.
+- ⌘. (`ctrl-shift-.` off a Mac) is Stop for the focused pane, or for the dialog over it. It presses every
+  Stop button on screen there, in Chat too. In a terminal, and while an approval's review is open, it
+  does nothing.
+  `actions.js` listens for it. A pane with commands of its own reads them with `commands(cx, handler)`,
+  never `nextCommand()`: a copy has one queue, and two readers would each miss half of it.
+
+## The keyboard
+
+- Tab and Shift-Tab move a ring over the focused pane's buttons, in the order they are drawn, round
+  and round. Return or Space presses the one with the ring. The ring is the text color; gold only ever
+  means "needs you".
+- Only the button with the ring can take the keyboard, and only a Tab in its own pane puts the ring
+  there. Nothing outside a tab's panes gets one.
+- Call `commands(cx)` in `init`, so Tab works before anything has run (a test checks). Build a button
+  only where it is shown: Tab counts every one that is built.
+- `button()`, `view()`, `line()` and `plain()` in `actions.js` do this. A clickable `div` of your own is
+  not reached, so draw buttons with those. For one that isn't a pill, like a tab, use `reach()`. It adds a
+  border and side padding for the ring, so put it on an inner element that fills its cell (`tabBar` in
+  `astrolabe-timeline/recaplook.js`).
+- An input keeps its own Tab. Terminals, Chat, the sidebar and dialogs don't change.
+- The pane doesn't scroll to the ring yet: put what matters where it can be seen.

@@ -1,5 +1,7 @@
 # UI smoke run
 
+To check one pull request: [Check a UI change](runbooks/check-a-ui-change.md). This page says how the run works.
+
 Every PR runs the real app and shows what it looks like. Nobody has to open
 the app to see a change.
 
@@ -22,7 +24,22 @@ the app to see a change.
 through `herdr-app do`, and saves `herdr-app shot` after it. A step fails when
 its command fails or `herdr-app status` lists an error (a mod, layout,
 settings or keys error). The run's summary has the step table; the artifact
-also holds `app.log`, `weston.log`, `ls.json` and `status.json`.
+also holds `app.log`, `weston.log`, `ls.json` and `status.json` for each part,
+in `part-1/` to `part-3/`.
+
+The steps run as three parts side by side, each with its own app, core and
+display, so the run takes as long as its longest part, about 3.5 minutes, in
+place of 8 for all steps in a row:
+
+| Part | Steps |
+|---|---|
+| 1 | The opening, the sidebar, the Doc pane |
+| 2 | The Diff, Files, Queue and Cost panes, asks, review items |
+| 3 | The palette, tab overflow, settings, sessions, decisions, the Astrolabe theme, each pane at about 320 px |
+
+Every part runs the opening first (the same two projects and four agents);
+part 1 shoots it, and in the others a problem in it still fails the run. The
+shots and `steps.tsv` are numbered through all parts, in this order.
 
 ## Fixtures
 
@@ -34,8 +51,9 @@ also holds `app.log`, `weston.log`, `ls.json` and `status.json`.
 | Agent tabs | `scripts/fork/ui-smoke-fixtures/fake-agent`, copied as `claude`, `codex` and `pi`: prints and sleeps. A first word like `@working` or `@blocked:kind=permission` is the status it reports over OSC 7501, so the sidebar shows working, blocked, done and idle agents. |
 | Work queue | `<app home>/astrolabe/queue.json` lists with `scripts/fork/ui-smoke-fixtures/tracker`, a stand-in that prints fixed tasks |
 | Timeline pane | `scripts/fork/ui-smoke-fixtures/transcript.py` writes a small Claude Code transcript under the sandbox user's `.claude/projects/`. The stand-in's `--transcript=<path>` sets its terminal's `transcript_path` label with `hc label`, as a status line does |
-| Diff and Doc panes | The `beta` project is a git repo with one uncommitted change and a `plan.md` |
-| Theme | The first-open screen is shot in the default theme. The script then sets settings.json `appearance` to `dark` (the app reloads it) and every later step runs in `artificer-dark`: `app.theme` alone only sets the dark half, and CI's system is light |
+| Studio pane | `scripts/fork/ui-smoke-fixtures/studio-board.json`, copied to `<app home>/astrolabe/studio/boards/build-loop.json`, and `studio-suggest.json`, what an agent suggested for it |
+| Diff and Doc panes | The `beta` project is a git repo on branch `retry-backoff`, two commits past `main` (the Diff pane lists `README.md` and `retry.js`), with one uncommitted change and a `plan.md`. The Doc pane reads `alpha/docs`: five notes, one with a very long name |
+| Theme | The first-open screen is shot in the default theme. The script then sets settings.json `appearance` to `dark` (the app reloads it) and every later step runs in `artificer-dark`: `app.theme` alone only sets the dark half, and CI's system is light. Near the end, `astrolabe-dark` and `astrolabe-light` shoot the same window in the second theme pair |
 
 ## Adding a step
 
@@ -48,9 +66,28 @@ setup tab.new '{"name":"x"}'       # a command with no shot of its own
 close_overlays                     # dismiss what the step opened
 ```
 
-Step names are 1-40 characters of `[a-z0-9-]` and at most 99 steps. The post
-job drops other names and posts at most 40 shots. Keep fixture data
+Put it in the part it belongs to, inside that part's `if`. A step can only
+count on the opening and on what its own part did before it. When one part is
+much longer than the others, move steps to a shorter one. To run one part:
+`UI_SMOKE_PART=2 scripts/fork/ui-smoke target/ui-smoke-2`.
+
+Step names are 1-40 characters of `[a-z0-9-]` and at most 150 steps. The post
+job drops other names and posts at most 150 shots. Keep fixture data
 generic: this repo is public.
+
+## README screenshots
+
+`scripts/fork/readme-shots` takes the README's pictures with the same sandbox
+and stand-ins: made-up projects, the Astrolabe theme, twice the pixel size. It
+runs in CI only, because the chat pane reads the relay's files in the account's
+own home. To take them again:
+
+1. On a draft PR, add a temporary commit that makes `scripts/fork/ui-smoke` run
+   `exec "$(dirname "$0")/readme-shots" "$@"` right after `set -euo pipefail`.
+   The PR comment then shows the README shots.
+2. Look at every shot. Then save each one the README uses as
+   `docs/fork/images/<name>.webp`, quality 88 (about 100 to 200 KB each).
+3. Revert the temporary commit, so the PR gets its normal smoke run before it merges.
 
 ## Not covered
 

@@ -1,166 +1,22 @@
-// FORK(move): list parked terminals and give one a pane again.
-// Cmd+Shift+T: terminals on this computer that are running with no pane, the ones
-// park-pane (Cmd+W) put away, plus any sub-agent nobody gave a pane. Enter or a
-// click keeps it again as a tab in the shown space and focuses it; Esc leaves.
-// There is deliberately no "end" here: bring it back and exit it, so ending a
-// session stays a thing you do inside it.
-// Only this computer's terminals are listed (a remote address is "<machine>/<id>",
-// as the changes and files mods read it). terminal.keep refuses a space on another
-// machine, so with a remote space shown, Enter shows a space on this computer first.
+// FORK(move): Cmd+Shift+T's way to the Parked list, which is a tab of the tray (astrolabe-asks/tray.js).
+// A key can only mod.open a mod by name, so this opens as a 1x1 popup, asks for the tray and goes
+// (park-pane's pattern).
 
-import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, notify, theme, panes, spaces, focused, terminals, home, checking, shared } from "herdr";
-
-const ICONS = "mods/workspace-chrome";
-const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
-const local = (id) => !String(id).includes("/");
-
-function tilde(p) {
-  const h = home();
-  return p && h && (p === h || p.startsWith(`${h}/`)) ? `~${p.slice(h.length)}` : p;
-}
-
-// Shows a space on this computer, unless one already is. false: there is none.
-function showLocalSpace() {
-  const all = spaces();
-  const shown = all.find((s) => s.id === focused()?.space);
-  if (shown && !shown.machine) return true;
-  const sp = all.find((s) => !s.machine);
-  if (!sp) return false;
-  run("space.select", { id: sp.id });
-  return true;
-}
-
-function parked() {
-  const shown = new Set(panes().map((p) => p.terminal).filter(Boolean));
-  // FORK(held-close): a listed hold's terminals come back with held.reopen; one whose hold
-  // is lost (held.json gone) shows here, so it never runs unseen.
-  const held = shared("fork.held")?.items;
-  const holding = new Set((Array.isArray(held) ? held : []).flatMap((i) => i.terminals ?? []));
-  return terminals()
-    .filter((t) => idOf(t) && local(idOf(t)) && (t.state ?? "live") === "live" && !shown.has(idOf(t)))
-    .filter((t) => !holding.has(idOf(t)))
-    .map((t) => ({
-      id: idOf(t),
-      program: t.program ?? null,
-      status: t.status ?? null,
-      label: t.name || t.template || t.title || t.program?.name || idOf(t),
-      detail: [t.program?.name, tilde(t.cwd), t.parent ? `under ${t.parent}` : null].filter(Boolean).join("  ·  "),
-    }));
-}
-
-// The program's own icon in a small tile, else a terminal glyph.
-function glyph(t, p) {
-  const inner = p?.icon
-    ? (p.tint ? svg(p.icon).size(15).text_color(t.foreground) : image(p.icon).w(15).h(15))
-    : svg(`${ICONS}/terminal.svg`).size(15).text_color(t.muted);
-  return div().size(30).flex_none().rounded(8).bg(t.raised).border_1().border_color(t.border).flex().items_center().justify_center().child(inner);
-}
-
-const kbd = (t, key) =>
-  div().px(6).h(18).flex().items_center().rounded(5).border_1().border_color(t.border).bg(t.raised)
-    .text_size(10.5).text_color(t.muted).child(key);
-
-const hint = (t, key, what) => h_flex().gap(6).items_center().child(kbd(t, key)).child(div().text_size(11).text_color(t.dim).child(what));
+import { View, div } from "gpui-kit";
+import { run, props, closeOverlay, checking } from "herdr";
 
 export default class Parked extends View {
   init(_props, cx) {
-    this.at = 0;
-    this.handle = cx.focus_handle();
-    this.handle.focus();
-    if (!checking()) cx.timer.after(200, () => this.handle.focus()); // none left pending after herdr-app check
-  }
-
-  dismiss() {
-    const id = props()?.overlay;
-    if (id) closeOverlay(id);
-  }
-
-  keep(row) {
-    if (!row) return;
-    // A refused keep is reported by the app ("terminal.keep failed").
-    if (showLocalSpace()) run("terminal.keep", { terminal: row.id, place: "tab" });
-    else notify({ title: "Parked", body: `No space on this computer to keep ${row.id} in: open one, then try again.`, level: "warning" });
-    this.dismiss();
+    if (checking()) return;
+    // The popup goes first: the tray opened over it would close with it.
+    cx.timer.after(0, () => {
+      const id = props()?.overlay;
+      if (id) closeOverlay(id);
+      run("astrolabe-asks.parked");
+    });
   }
 
   render() {
-    const t = theme();
-    const rows = parked();
-    this.at = Math.max(0, Math.min(this.at, rows.length - 1));
-
-    const row = (r, i) => {
-      const on = i === this.at;
-      return h_flex()
-        .id(`pk-${i}`)
-        .px(10)
-        .h(48)
-        .flex_none()
-        .rounded(9)
-        .gap(12)
-        .items_center()
-        .cursor_pointer()
-        .when(on, (el) => el.bg(t.selected))
-        .when(!on, (el) => el.hover((st) => st.bg(t.hover)))
-        .on_click(() => this.keep(r))
-        .child(glyph(t, r.program))
-        .child(
-          v_flex().flex_1().min_w(0).gap(2)
-            .child(div().truncate().text_size(13).font_semibold().text_color(t.foreground).child(r.label))
-            .child(div().truncate().text_size(11.5).text_color(t.dim).child(r.detail || r.id)),
-        )
-        .when(Boolean(r.status), (el) => el.child(div().size(7).flex_none().rounded_full().bg(t[r.status] ?? t.dim)))
-        .child(div().w(44).flex_none().text_right().text_size(11).text_color(t.dim).child(r.id))
-        .when(on, (el) => el.child(svg(`${ICONS}/chevron-right.svg`).size(12).flex_none().text_color(t.muted)));
-    };
-
-    const empty = v_flex().flex_1().items_center().justify_center().gap(10)
-      .child(div().size(40).rounded(12).bg(t.raised).flex().items_center().justify_center()
-        .child(svg(`${ICONS}/circle-check.svg`).size(18).text_color(t.muted)))
-      .child(div().text_size(13).text_color(t.foreground).child("Nothing parked"))
-      .child(div().text_size(11.5).text_color(t.dim).child("Every running terminal has a pane. park-pane parks one."));
-
-    return v_flex()
-      .id("parked")
-      .track_focus(this.handle)
-      .size_full()
-      .min_h(0)
-      .bg(t.popover)
-      .text_size(13)
-      .on_key_down((e, cx) => {
-        const k = e.key;
-        const n = Math.max(1, rows.length);
-        if (k === "escape") return this.dismiss();
-        if (k === "enter") return this.keep(rows[this.at]);
-        if (k === "down") this.at = (this.at + 1) % n;
-        else if (k === "up") this.at = (this.at + n - 1) % n;
-        else return;
-        cx.stop_propagation();
-        cx.notify();
-      })
-      .child(
-        h_flex().px(18).pt(16).pb(12).items_center().gap(10)
-          .child(svg(`${ICONS}/archive.svg`).size(15).flex_none().text_color(t.muted))
-          .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Parked"))
-          .when(rows.length > 0, (el) => el.child(
-            div().px(7).h(18).flex().items_center().rounded_full().bg(t.raised).text_size(11).text_color(t.muted).child(String(rows.length))))
-          .child(div().flex_1())
-          .child(kbd(t, "esc")),
-      )
-      .child(div().h(1).flex_none().bg(t.border))
-      .child(
-        rows.length
-          ? v_flex().flex_1().min_h(0).p(8).gap(2).overflow_y_scrollbar().children(rows.map(row))
-          : empty,
-      )
-      .child(div().h(1).flex_none().bg(t.border))
-      .child(
-        h_flex().px(18).h(38).flex_none().items_center().gap(16)
-          .child(hint(t, "↵", "bring back as a tab"))
-          .child(hint(t, "↑↓", "move"))
-          .child(div().flex_1())
-          .child(div().text_size(11).text_color(t.dim).child("end one by exiting it")),
-      );
+    return div();
   }
 }

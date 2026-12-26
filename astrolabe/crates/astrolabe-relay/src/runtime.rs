@@ -1,14 +1,16 @@
+use crate::acp;
 use crate::adapters::{
     claude_stream_args, claude_tool_input, normalize_claude_frame, normalize_pi_frame,
     pi_dialog_timeout_ms, pi_rpc_args,
 };
 use crate::approvals::ApprovalBinding;
+use crate::codex_app;
 use crate::event_log::{EventBus, EventLog, emit_event};
 use crate::pool::{WarmPool, WarmProcess};
 use crate::sessions::{HarnessIdentity, SessionState};
 use astrolabe_protocol::{ClientCommand, HarnessKind, RelayEvent, SessionMode, SessionStatus};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -108,6 +110,100 @@ pub fn encode_client_command(harness: HarnessKind, cmd: &ClientCommand) -> Optio
             })
             .to_string(),
         ),
+        _ => None,
+    }
+}
+
+/// Per-session state for JSON-RPC harnesses (Codex App Server and ACP).
+#[derive(Debug)]
+pub struct RpcSessionState {
+    pub remote_session_id: Option<String>,
+    /// Remote id sent in a cold `thread/resume` or `session/load` (`id=2`) request; promoted
+    /// to `remote_session_id` only after `id=2` returns a `result` without error.
+    pub pending_resume_id: Option<String>,
+    pub active_turn_id: Option<String>,
+    /// Recently completed Codex turn ids so a late `turn/start` response cannot revive them.
+    pub completed_turn_ids: VecDeque<String>,
+    pub pending_prompts: VecDeque<(String, Option<String>)>,
+    /// JSON-RPC request ids for Codex non-turn requests (`turn/steer`, `turn/interrupt`)
+    /// whose error responses must not end an active turn or mark the session `Idle`.
+    pub non_turn_request_ids: HashSet<u64>,
+    /// Optional four-block `<study-context>` preamble prepended once on the first
+    /// `session/prompt` of a fresh ACP session (`session/new`). Always `None` on `session/load`.
+    pub pending_study_preamble: Option<String>,
+    pub next_id: u64,
+}
+
+impl Default for RpcSessionState {
+    fn default() -> Self {
+        Self {
+            remote_session_id: None,
+            pending_resume_id: None,
+            active_turn_id: None,
+            completed_turn_ids: VecDeque::new(),
+            pending_prompts: VecDeque::new(),
+            non_turn_request_ids: HashSet::new(),
+            pending_study_preamble: None,
+            next_id: 10,
+        }
+    }
+}
+
+impl RpcSessionState {
+    fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        id
+    }
+}
+
+/// Encodes a `ClientCommand` for JSON-RPC harnesses (Codex App Server or ACP) using their
+/// live remote thread/session id and active turn id.
+pub fn encode_rpc_command(
+    harness: HarnessKind,
+    cmd: &ClientCommand,
+    rpc: &mut RpcSessionState,
+) -> Option<String> {
+    match (harness, cmd) {
+        (HarnessKind::Codex, ClientCommand::PromptSend { text, behavior, .. }) => {
+            let Some(thread_id) = rpc.remote_session_id.clone() else {
+                rpc.pending_prompts
+                    .push_back((text.clone(), behavior.clone()));
+                return None;
+            };
+            let id = rpc.alloc_id();
+            if behavior.as_deref() == Some("steer")
+                && let Some(turn_id) = rpc.active_turn_id.clone()
+            {
+                rpc.non_turn_request_ids.insert(id);
+                return Some(codex_app::turn_steer_request(id, &thread_id, &turn_id, text));
+            }
+            Some(codex_app::turn_start_request(id, &thread_id, text))
+        }
+        (HarnessKind::Codex, ClientCommand::TurnAbort { .. }) => {
+            let thread_id = rpc.remote_session_id.clone()?;
+            let turn_id = rpc.active_turn_id.clone()?;
+            let id = rpc.alloc_id();
+            rpc.non_turn_request_ids.insert(id);
+            Some(codex_app::turn_interrupt_request(id, &thread_id, &turn_id))
+        }
+        (HarnessKind::Acp, ClientCommand::PromptSend { text, behavior, .. }) => {
+            let Some(acp_sid) = rpc.remote_session_id.clone() else {
+                rpc.pending_prompts
+                    .push_back((text.clone(), behavior.clone()));
+                return None;
+            };
+            let id = rpc.alloc_id();
+            let prompt_text = match rpc.pending_study_preamble.take() {
+                Some(preamble) => format!("{preamble}\n\n{text}"),
+                None => text.clone(),
+            };
+            Some(acp::session_prompt_request(id, &acp_sid, &prompt_text))
+        }
+        (HarnessKind::Acp, ClientCommand::TurnAbort { .. }) => {
+            let acp_sid = rpc.remote_session_id.clone()?;
+            Some(acp::session_cancel_notification(&acp_sid))
+        }
         _ => None,
     }
 }
@@ -289,6 +385,22 @@ pub fn harness_identity(harness: HarnessKind, frame: &Value) -> Option<HarnessId
             };
             (id != HarnessIdentity::default()).then_some(id)
         }
+        HarnessKind::Codex => {
+            let tid = codex_app::extract_thread_id(frame)?;
+            Some(HarnessIdentity {
+                harness_session_id: Some(tid),
+                session_file: None,
+                model: None,
+            })
+        }
+        HarnessKind::Acp => {
+            let sid = acp::extract_session_id(frame)?;
+            Some(HarnessIdentity {
+                harness_session_id: Some(sid),
+                session_file: None,
+                model: None,
+            })
+        }
     }
 }
 
@@ -354,8 +466,12 @@ pub struct SpawnPlan {
     pub cold_reason: Option<String>,
     /// `--model` for a cold spawn (both harnesses).
     pub model: Option<String>,
-    /// Claude Code `--permission-mode` for a cold spawn.
+    /// Claude Code `--permission-mode` or Codex sandbox mode for a cold spawn.
     pub permission_mode: Option<String>,
+    /// Optional ACP preset name (for `HarnessKind::Acp`).
+    pub preset: Option<String>,
+    /// Session space name used to filter Study ACP `mcpServers` and room charters.
+    pub space: Option<String>,
 }
 
 /// The environment changes for a cold spawn of `harness`: for Claude, `CLAUDE_CONFIG_DIR`
@@ -367,19 +483,20 @@ pub fn harness_env(
 ) -> Vec<(&'static str, Option<PathBuf>)> {
     match harness {
         HarnessKind::ClaudeCode => vec![("CLAUDE_CONFIG_DIR", bins.claude_config_dir.clone())],
-        HarnessKind::Pi => Vec::new(),
+        HarnessKind::Pi | HarnessKind::Codex | HarnessKind::Acp => Vec::new(),
     }
 }
 
-/// The argv for a cold spawn of `harness` under `plan`. The model and permission mode are
-/// checked again here (`start_policy`), so a respawn from a registry row gets the same
-/// refusals as a new start; each value goes as its own argument after its flag.
+/// The argv for a cold spawn of `harness` under `plan`. The model, permission mode, and
+/// preset are checked again here (`start_policy`), so a respawn from a registry row gets
+/// the same refusals as a new start; each value goes as its own argument after its flag.
 pub fn cold_spawn_args(harness: HarnessKind, plan: &SpawnPlan) -> Result<Vec<String>, String> {
     crate::start_policy::check_start(
         harness,
         plan.model.as_deref(),
         plan.permission_mode.as_deref(),
     )?;
+    crate::start_policy::check_preset(harness, plan.preset.as_deref())?;
     let mut args = match harness {
         HarnessKind::Pi => pi_rpc_args(plan.session_file.as_deref()),
         HarnessKind::ClaudeCode => {
@@ -389,8 +506,16 @@ pub fn cold_spawn_args(harness: HarnessKind, plan: &SpawnPlan) -> Result<Vec<Str
                 .filter(|id| crate::sessions::is_uuid(id));
             claude_stream_args(resume)
         }
+        HarnessKind::Codex => codex_app::codex_app_server_args(),
+        HarnessKind::Acp => acp::resolve_preset(plan.preset.as_deref())?
+            .args
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
     };
-    if let Some(model) = &plan.model {
+    if matches!(harness, HarnessKind::ClaudeCode | HarnessKind::Pi)
+        && let Some(model) = &plan.model
+    {
         args.push("--model".into());
         args.push(model.clone());
     }
@@ -423,6 +548,8 @@ pub struct LiveSessionHandle {
     pub exited: Arc<AtomicBool>,
     /// Set by the reader task once the killed child was reaped (or its reap timed out).
     pub reaped: Arc<AtomicBool>,
+    /// Shared JSON-RPC state for Codex App Server and ACP sessions.
+    pub rpc: Arc<Mutex<RpcSessionState>>,
 }
 
 impl LiveSessionHandle {
@@ -442,11 +569,433 @@ pub struct LiveSessionInfo {
     pub pid: Option<u32>,
 }
 
+/// Per-child stdout line processor shared between direct spawns (`ensure_session`)
+/// and re-adopted detached holders (`adopt_holder`).
+struct LineProcessor {
+    harness: HarnessKind,
+    sid: String,
+    cwd_str: String,
+    generation: u64,
+    events_tx: EventBus,
+    event_log: Option<Arc<Mutex<EventLog>>>,
+    fallback_seq: Arc<AtomicU64>,
+    notice_tx: mpsc::UnboundedSender<RuntimeNotice>,
+    rpc: Arc<Mutex<RpcSessionState>>,
+    stdin_tx: SessionWriter,
+    turn_seq: u64,
+    /// The child's latest assistant text, for the approval card's last lines. A new
+    /// assistant message replaces it once that message has text of its own.
+    last_text: String,
+    fresh_message: bool,
+    /// Set when ACP finishes a turn so the next ACP chunk bumps `turn_seq` and clears `last_text`.
+    acp_after_turn_end: bool,
+    last_reported_remote_id: Option<String>,
+    /// Each running Codex turn's latest aggregated diff, by turn id (a subagent's turns share
+    /// this stream). Codex resends the whole diff on every change, so it is held and emitted
+    /// once, when the turn or the child ends.
+    held_turn_diffs: Vec<(String, RelayEvent)>,
+}
+
+impl LineProcessor {
+    /// Refuses a JSON-RPC server request the relay does not queue as an approval.
+    fn refuse_unhandled_request(&self, frame: &Value) {
+        let reply = match self.harness {
+            HarnessKind::Codex => codex_app::unhandled_request_reply(frame),
+            HarnessKind::Acp => acp::unhandled_request_reply(frame),
+            _ => None,
+        };
+        let Some(reply) = reply else {
+            return;
+        };
+        let method = frame["method"].as_str().unwrap_or_default();
+        crate::relay_log!(
+            "[astrolabe-relay] refused an unsupported harness request. SessionId: {}, Method: {}",
+            self.sid,
+            crate::relay::log_text(&method.chars().take(128).collect::<String>())
+        );
+        if self
+            .stdin_tx
+            .send(QueuedLine::fire_and_forget(reply.to_string()))
+            .is_err()
+        {
+            crate::relay_log!(
+                "[astrolabe-relay] session writer closed; refusal dropped. SessionId: {}",
+                self.sid
+            );
+        }
+    }
+
+    /// Emits the diff held for `turn_id`, or every held diff when it is `None`.
+    fn flush_turn_diffs(&mut self, turn_id: Option<&str>) {
+        let (flush, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_turn_diffs)
+            .into_iter()
+            .partition(|(id, _)| turn_id.is_none_or(|t| t == id));
+        self.held_turn_diffs = keep;
+        for (_, ev) in flush {
+            emit_event(
+                &self.event_log,
+                &self.fallback_seq,
+                &self.events_tx,
+                &self.sid,
+                ev,
+            );
+        }
+    }
+
+    fn handle_line(&mut self, line: &str) {
+        let Ok(frame) = serde_json::from_str::<Value>(line.trim()) else {
+            return;
+        };
+        self.refuse_unhandled_request(&frame);
+        let mut suppress_turn_end = false;
+        if self.harness == HarnessKind::Codex {
+            let flush_prompts = {
+                let mut rpc = self.rpc.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(id) = frame.get("id").and_then(Value::as_u64)
+                    && frame.get("method").is_none()
+                {
+                    if frame.get("error").is_some() {
+                        if matches!(id, 1 | 2) {
+                            rpc.pending_resume_id = None;
+                            rpc.pending_prompts.clear();
+                        }
+                        if rpc.non_turn_request_ids.remove(&id) {
+                            suppress_turn_end = true;
+                        }
+                    } else if frame.get("result").is_some() {
+                        rpc.non_turn_request_ids.remove(&id);
+                        if id == 2 {
+                            let resumed = rpc.pending_resume_id.take();
+                            if rpc.remote_session_id.is_none()
+                                && let Some(rid) =
+                                    resumed.filter(|r| crate::sessions::is_valid_opaque_remote_id(r))
+                            {
+                                rpc.remote_session_id = Some(rid);
+                            }
+                        }
+                    }
+                }
+                if let Some(tid) = codex_app::extract_thread_id(&frame) {
+                    if crate::sessions::is_valid_opaque_remote_id(&tid) {
+                        rpc.pending_resume_id = None;
+                        rpc.remote_session_id = Some(tid);
+                    } else {
+                        crate::relay_log!(
+                            "[astrolabe-relay] ignoring invalid Codex thread id. SessionId: {}, ThreadId: {}",
+                            self.sid,
+                            crate::relay::log_text(&tid)
+                        );
+                    }
+                }
+                if frame.get("method").and_then(Value::as_str) == Some("turn/completed") {
+                    if let Some(done_id) = frame
+                        .pointer("/params/turn/id")
+                        .or_else(|| frame.pointer("/params/turnId"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        && !rpc.completed_turn_ids.iter().any(|c| c == done_id)
+                    {
+                        if rpc.completed_turn_ids.len() >= 64 {
+                            rpc.completed_turn_ids.pop_front();
+                        }
+                        rpc.completed_turn_ids.push_back(done_id.to_string());
+                    }
+                    rpc.active_turn_id = None;
+                }
+                if let Some(turn_id) = codex_app::extract_turn_id(&frame)
+                    && !rpc.completed_turn_ids.iter().any(|c| c == &turn_id)
+                {
+                    rpc.active_turn_id = Some(turn_id);
+                }
+                let mut out = Vec::new();
+                if let Some(tid) = rpc.remote_session_id.clone() {
+                    while let Some((text, behavior)) = rpc.pending_prompts.pop_front() {
+                        let id = rpc.alloc_id();
+                        let encoded = if behavior.as_deref() == Some("steer")
+                            && let Some(turn_id) = rpc.active_turn_id.clone()
+                        {
+                            rpc.non_turn_request_ids.insert(id);
+                            codex_app::turn_steer_request(id, &tid, &turn_id, &text)
+                        } else {
+                            codex_app::turn_start_request(id, &tid, &text)
+                        };
+                        out.push(encoded);
+                    }
+                }
+                out
+            };
+            for line in flush_prompts {
+                if self.stdin_tx.send(QueuedLine::fire_and_forget(line)).is_err() {
+                    crate::relay_log!(
+                        "[astrolabe-relay] session writer closed; queued prompt dropped. SessionId: {}",
+                        self.sid
+                    );
+                }
+            }
+            if frame.get("method").and_then(Value::as_str) == Some("turn/started") {
+                self.turn_seq += 1;
+                self.fresh_message = true;
+            }
+        } else if self.harness == HarnessKind::Acp {
+            let flush_prompts = {
+                let mut rpc = self.rpc.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(id) = frame.get("id").and_then(Value::as_u64)
+                    && frame.get("method").is_none()
+                {
+                    if frame.get("error").is_some() {
+                        if matches!(id, 1 | 2) {
+                            rpc.pending_resume_id = None;
+                            rpc.pending_prompts.clear();
+                        }
+                        if rpc.non_turn_request_ids.remove(&id) {
+                            suppress_turn_end = true;
+                        }
+                    } else if frame.get("result").is_some() {
+                        rpc.non_turn_request_ids.remove(&id);
+                        if id == 2 {
+                            let resumed = rpc.pending_resume_id.take();
+                            if rpc.remote_session_id.is_none()
+                                && let Some(rid) =
+                                    resumed.filter(|r| crate::sessions::is_valid_opaque_remote_id(r))
+                            {
+                                rpc.remote_session_id = Some(rid);
+                            }
+                        }
+                    }
+                }
+                if let Some(acp_sid) = acp::extract_session_id(&frame) {
+                    if crate::sessions::is_valid_opaque_remote_id(&acp_sid) {
+                        rpc.pending_resume_id = None;
+                        rpc.remote_session_id = Some(acp_sid);
+                    } else {
+                        crate::relay_log!(
+                            "[astrolabe-relay] ignoring invalid ACP session id. SessionId: {}, AcpSessionId: {}",
+                            self.sid,
+                            crate::relay::log_text(&acp_sid)
+                        );
+                    }
+                }
+                let mut out = Vec::new();
+                if let Some(acp_sid) = rpc.remote_session_id.clone() {
+                    while let Some((text, _)) = rpc.pending_prompts.pop_front() {
+                        let id = rpc.alloc_id();
+                        let prompt_text = match rpc.pending_study_preamble.take() {
+                            Some(preamble) => format!("{preamble}\n\n{text}"),
+                            None => text,
+                        };
+                        out.push(acp::session_prompt_request(id, &acp_sid, &prompt_text));
+                    }
+                }
+                out
+            };
+            for line in flush_prompts {
+                if self.stdin_tx.send(QueuedLine::fire_and_forget(line)).is_err() {
+                    crate::relay_log!(
+                        "[astrolabe-relay] session writer closed; queued prompt dropped. SessionId: {}",
+                        self.sid
+                    );
+                }
+            }
+        }
+        if let Some(identity) = harness_identity(self.harness, &frame) {
+            let remote_id_unchanged = identity.harness_session_id.is_some()
+                && identity.harness_session_id == self.last_reported_remote_id
+                && identity.session_file.is_none()
+                && identity.model.is_none();
+            if !remote_id_unchanged {
+                if let Some(rid) = &identity.harness_session_id {
+                    self.last_reported_remote_id = Some(rid.clone());
+                }
+                let _ = self.notice_tx.send(RuntimeNotice::Identity {
+                    session_id: self.sid.clone(),
+                    generation: self.generation,
+                    identity,
+                });
+            }
+        }
+        if self.harness == HarnessKind::ClaudeCode
+            && frame.get("type").and_then(Value::as_str) == Some("result")
+            && !has_parent_tool_use_id(&frame)
+        {
+            let _ = self.notice_tx.send(RuntimeNotice::State {
+                session_id: self.sid.clone(),
+                generation: self.generation,
+                state: SessionState::Idle,
+            });
+        }
+        if frame.get("type").and_then(Value::as_str) == Some("message_start")
+            && frame.pointer("/message/role").and_then(Value::as_str) == Some("assistant")
+        {
+            self.turn_seq += 1;
+            self.fresh_message = true;
+        } else if frame.get("type").and_then(Value::as_str) == Some("extension_error") {
+            crate::relay_log!("[astrolabe-relay] [{} extension_error] {frame}", self.sid);
+        }
+        // Claude streams its message_start inside a stream_event.
+        if starts_assistant_message(&frame) {
+            self.turn_seq += 1;
+            self.fresh_message = true;
+        }
+        // A subagent's stream (Claude's parent_tool_use_id) is not
+        // what the session's own agent last said.
+        let own_text = !has_parent_tool_use_id(&frame);
+        let normalized = match self.harness {
+            HarnessKind::Pi => normalize_pi_frame(&self.sid, "default", false, &frame),
+            HarnessKind::ClaudeCode => normalize_claude_frame(&self.sid, "default", false, &frame),
+            HarnessKind::Codex => {
+                codex_app::normalize_codex_frame(&self.sid, "default", false, &frame)
+            }
+            HarnessKind::Acp => acp::normalize_acp_frame(&self.sid, "default", false, &frame),
+        };
+        if self.harness == HarnessKind::Codex
+            && frame.get("method").and_then(Value::as_str) == Some("turn/diff/updated")
+        {
+            // An empty diff (the turn undid its changes) normalizes to nothing and clears it.
+            let turn_id = frame
+                .pointer("/params/turnId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            self.held_turn_diffs.retain(|(id, _)| id != turn_id);
+            if let Some(ev) = normalized.into_iter().next() {
+                self.held_turn_diffs.push((turn_id.to_string(), ev));
+            }
+            return;
+        }
+        for mut ev in normalized {
+            if suppress_turn_end
+                && matches!(
+                    ev,
+                    RelayEvent::TurnEnd { .. }
+                        | RelayEvent::SessionState {
+                            status: SessionStatus::Idle,
+                            ..
+                        }
+                )
+            {
+                continue;
+            }
+            if let RelayEvent::ApprovalRequest {
+                id, kind, options, ..
+            } = &ev
+            {
+                let tool_input = match self.harness {
+                    HarnessKind::ClaudeCode => claude_tool_input(&frame),
+                    _ => None,
+                };
+                let harness_timeout_ms = match self.harness {
+                    HarnessKind::Pi => pi_dialog_timeout_ms(&frame),
+                    _ => None,
+                };
+                let (rpc_id, explicit_allow) = match self.harness {
+                    HarnessKind::Codex => (codex_app::approval_rpc_id(&frame), None),
+                    HarnessKind::Acp => (
+                        acp::permission_rpc_id(&frame),
+                        Some(acp::allow_option_ids(&frame)),
+                    ),
+                    _ => (None, None),
+                };
+                let mut binding = ApprovalBinding::with_rpc(
+                    &self.sid,
+                    self.harness,
+                    self.generation,
+                    id,
+                    *kind,
+                    options,
+                    tool_input,
+                    rpc_id,
+                    explicit_allow,
+                );
+                // Counted from here, as close to Pi's own clock start as the relay sees.
+                binding.harness_deadline = crate::approvals::harness_deadline(
+                    std::time::Instant::now(),
+                    harness_timeout_ms,
+                );
+                let id = id.clone();
+                if self
+                    .notice_tx
+                    .send(RuntimeNotice::Approval {
+                        binding: Box::new(binding),
+                        event: Box::new(ev),
+                        harness_timeout_ms,
+                        cwd: self.cwd_str.clone(),
+                        last_lines: astrolabe_protocol::last_lines(&self.last_text),
+                    })
+                    .is_err()
+                {
+                    crate::relay_log!(
+                        "[astrolabe-relay] relay core gone; approval request dropped (harness waits, fail closed). SessionId: {}, HarnessRequestId: {}",
+                        self.sid,
+                        crate::relay::log_text(&id)
+                    );
+                }
+                continue;
+            }
+            if let RelayEvent::SessionState { status, .. } = &ev {
+                let _ = self.notice_tx.send(RuntimeNotice::State {
+                    session_id: self.sid.clone(),
+                    generation: self.generation,
+                    state: (*status).into(),
+                });
+            }
+            if let RelayEvent::TurnDelta { kind, delta, .. } = &ev
+                && (kind == "text" || kind == "thinking")
+            {
+                if self.harness == HarnessKind::Acp && self.acp_after_turn_end {
+                    self.turn_seq += 1;
+                    self.fresh_message = true;
+                    self.acp_after_turn_end = false;
+                }
+                if kind == "text" && own_text {
+                    if self.fresh_message {
+                        self.last_text.clear();
+                        self.fresh_message = false;
+                    }
+                    keep_tail(&mut self.last_text, delta);
+                }
+            }
+            if matches!(ev, RelayEvent::TurnEnd { .. }) {
+                self.flush_turn_diffs(frame.pointer("/params/turn/id").and_then(Value::as_str));
+            }
+            if self.harness == HarnessKind::Acp && matches!(ev, RelayEvent::TurnEnd { .. }) {
+                self.acp_after_turn_end = true;
+            }
+            match &mut ev {
+                RelayEvent::TurnDelta { message_id, .. }
+                | RelayEvent::BlockStart { message_id, .. }
+                | RelayEvent::BlockStop { message_id, .. }
+                    if message_id == "pi-stream"
+                        || message_id == "claude-stream"
+                        || message_id == "acp-stream" =>
+                {
+                    *message_id = format!("{message_id}-{}", self.turn_seq);
+                }
+                RelayEvent::SessionState { cwd, .. } if cwd.is_empty() => {
+                    *cwd = self.cwd_str.clone();
+                }
+                _ => {}
+            }
+            emit_event(
+                &self.event_log,
+                &self.fallback_seq,
+                &self.events_tx,
+                &self.sid,
+                ev,
+            );
+        }
+    }
+}
+
 pub struct SessionRuntime {
     live: HashMap<String, LiveSessionHandle>,
     /// Every session this runtime has started a child for, in this relay's life.
     spawned: HashSet<String>,
     bins: HarnessBins,
+    /// Relay state directory, used to reload `<state dir>/acp-study.json` at ACP spawn.
+    state_dir: Option<PathBuf>,
+    /// Test seam: overrides the ACP binary and argv in cold spawns without mutating `PATH`.
+    /// Absent from release builds.
+    #[cfg(any(test, feature = "test-seams"))]
+    acp_test_cmd: Option<(PathBuf, Vec<String>)>,
     notice_tx: mpsc::UnboundedSender<RuntimeNotice>,
     next_generation: u64,
     pool: WarmPool,
@@ -458,10 +1007,25 @@ impl SessionRuntime {
             live: HashMap::new(),
             spawned: HashSet::new(),
             bins,
+            state_dir: None,
+            #[cfg(any(test, feature = "test-seams"))]
+            acp_test_cmd: None,
             notice_tx,
             next_generation: 1,
             pool: WarmPool::new(false),
         }
+    }
+
+    /// Configures the private relay state directory so ACP spawns reload `acp-study.json`.
+    pub fn set_state_dir(&mut self, dir: PathBuf) {
+        self.state_dir = Some(dir);
+    }
+
+    /// Test seam: replaces the ACP executable lookup with `(bin, args)` for cold spawns.
+    /// Absent from release builds.
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn set_acp_test_cmd(&mut self, bin: PathBuf, args: Vec<String>) {
+        self.acp_test_cmd = Some((bin, args));
     }
 
     /// Turns on the single warm `pi --mode rpc` process the relay keeps for handoffs.
@@ -596,6 +1160,10 @@ impl SessionRuntime {
     pub fn infer_harness(session_id: &str) -> HarnessKind {
         if session_id.starts_with("claude") || session_id.starts_with("cc-") {
             HarnessKind::ClaudeCode
+        } else if session_id.starts_with("codex") || session_id.starts_with("cx-") {
+            HarnessKind::Codex
+        } else if session_id.starts_with("acp-") {
+            HarnessKind::Acp
         } else {
             HarnessKind::Pi
         }
@@ -619,7 +1187,7 @@ impl SessionRuntime {
             && existing.running()
         {
             if plan.warm.is_some() {
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] session already live; unused warm pi process discarded. SessionId: {session_id}"
                 );
             }
@@ -633,12 +1201,16 @@ impl SessionRuntime {
             plan.model.as_deref(),
             plan.permission_mode.as_deref(),
         )
+        .and_then(|()| crate::start_policy::check_preset(harness, plan.preset.as_deref()))
         .map_err(|e| {
-            eprintln!("[astrolabe-relay] spawn refused. SessionId: {session_id}, Reason: {e}");
+            crate::relay_log!("[astrolabe-relay] spawn refused. SessionId: {session_id}, Reason: {e}");
             std::io::Error::other(e)
         })?;
         // A Pi child resumed from a known session file is not asked for it again.
         let ask_pi_state = harness == HarnessKind::Pi && plan.session_file.is_none();
+        let rpc_init_model = plan.model.clone();
+        let rpc_init_mode = plan.permission_mode.clone();
+        let rpc_resume_id = plan.harness_session_id.clone();
         let generation = self.next_generation;
         self.next_generation += 1;
 
@@ -656,16 +1228,35 @@ impl SessionRuntime {
                 (child, stdin, stdout, SpawnPath::Warm)
             }
             _ => {
-                let bin = match harness {
-                    HarnessKind::Pi => self.bins.pi.clone(),
-                    HarnessKind::ClaudeCode => self.bins.claude.clone(),
+                #[cfg(any(test, feature = "test-seams"))]
+                let acp_override = if harness == HarnessKind::Acp {
+                    self.acp_test_cmd.clone()
+                } else {
+                    None
                 };
-                let args = cold_spawn_args(harness, &plan).map_err(|e| {
-                    eprintln!(
-                        "[astrolabe-relay] spawn refused. SessionId: {session_id}, Reason: {e}"
-                    );
-                    std::io::Error::other(e)
-                })?;
+                #[cfg(not(any(test, feature = "test-seams")))]
+                let acp_override: Option<(PathBuf, Vec<String>)> = None;
+                let (bin, args) = if let Some((override_bin, override_args)) = acp_override {
+                    (override_bin, override_args)
+                } else {
+                    let bin = match harness {
+                        HarnessKind::Pi => self.bins.pi.clone(),
+                        HarnessKind::ClaudeCode => self.bins.claude.clone(),
+                        HarnessKind::Codex => PathBuf::from("codex"),
+                        HarnessKind::Acp => {
+                            let (p, _) = acp::resolve_preset_on_path(plan.preset.as_deref())
+                                .map_err(std::io::Error::other)?;
+                            p
+                        }
+                    };
+                    let args = cold_spawn_args(harness, &plan).map_err(|e| {
+                        crate::relay_log!(
+                            "[astrolabe-relay] spawn refused. SessionId: {session_id}, Reason: {e}"
+                        );
+                        std::io::Error::other(e)
+                    })?;
+                    (bin, args)
+                };
                 let mut cmd = Command::new(&bin);
                 for (key, mut value) in harness_env(harness, &self.bins) {
                     // The config dir was checked at relay start; it is checked again at each
@@ -678,7 +1269,7 @@ impl SessionRuntime {
                         value = match crate::start_policy::check_private_dir(dir, euid) {
                             Ok(resolved) => Some(resolved),
                             Err(e) => {
-                                eprintln!(
+                                crate::relay_log!(
                                     "[astrolabe-relay] CLAUDE_CONFIG_DIR refused at spawn; removed. SessionId: {session_id}, Reason: {e}"
                                 );
                                 None
@@ -721,11 +1312,11 @@ impl SessionRuntime {
             blocked_pids.lock().unwrap().insert(p);
         }
         match &spawn_path {
-            SpawnPath::Warm => eprintln!(
+            SpawnPath::Warm => crate::relay_log!(
                 "[astrolabe-relay] session spawn path=warm. SessionId: {session_id}, Pid: {}",
                 pid.unwrap_or(0)
             ),
-            SpawnPath::Cold { reason } => eprintln!(
+            SpawnPath::Cold { reason } => crate::relay_log!(
                 "[astrolabe-relay] session spawn path=cold. SessionId: {session_id}, Pid: {}, FallbackReason: {}",
                 pid.unwrap_or(0),
                 reason.as_deref().unwrap_or("none")
@@ -740,7 +1331,7 @@ impl SessionRuntime {
                 while let Ok(Some(line)) = err_reader.next_line().await {
                     let trimmed = line.trim_end();
                     if !trimmed.is_empty() {
-                        eprintln!("[astrolabe-relay] [{stderr_sid} stderr] {trimmed}");
+                        crate::relay_log!("[astrolabe-relay] [{stderr_sid} stderr] {trimmed}");
                     }
                 }
             });
@@ -764,7 +1355,7 @@ impl SessionRuntime {
                 if let Some(gate) = &gate
                     && !gate.begin_write()
                 {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] skipping cancelled stdin frame; its sender already recorded it as undelivered. SessionId: {writer_sid}"
                     );
                     if let Some(ack) = ack {
@@ -780,7 +1371,7 @@ impl SessionRuntime {
                 };
                 let failed = res.is_err();
                 if let Err(e) = &res {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] stdin write to session child failed; closing writer. SessionId: {writer_sid}, Error: {e}"
                     );
                 }
@@ -819,135 +1410,127 @@ impl SessionRuntime {
         };
         emit_event(&log_clone, &fallback_seq, &ev_tx, &sid, init_ev);
 
+        let (acp_mcp_servers, acp_preamble) = if harness == HarnessKind::Acp {
+            if let Some(state_dir) = &self.state_dir {
+                // SAFETY: geteuid has no preconditions and cannot fail.
+                let euid = unsafe { libc::geteuid() };
+                let policy_path = state_dir.join(crate::study_acp::POLICY_FILE_NAME);
+                let (policy, err) = crate::study_acp::load_study_policy(&policy_path, euid);
+                if let Some(reason) = err {
+                    crate::relay_log!(
+                        "[astrolabe-relay] acp-study policy refused; using empty defaults. SessionId: {session_id}, Reason: {}",
+                        crate::relay::log_text(&reason)
+                    );
+                }
+                let ctl_bin = if !policy.builtin_connectors.is_empty() {
+                    let candidate = std::env::var_os("ASTROLABE_CTL_BIN")
+                        .filter(|v| !v.is_empty())
+                        .map(PathBuf::from)
+                        .or_else(|| {
+                            std::env::current_exe()
+                                .ok()
+                                .and_then(|exe| exe.parent().map(|d| d.join("astrolabe-ctl")))
+                        });
+                    match candidate {
+                        Some(path) => match crate::start_policy::check_private_executable(&path, euid) {
+                            Ok(resolved) => Some(resolved),
+                            Err(reason) => {
+                                crate::relay_log!(
+                                    "[astrolabe-relay] builtin_connectors skipped: astrolabe-ctl failed check. SessionId: {session_id}, Reason: {}",
+                                    crate::relay::log_text(&reason)
+                                );
+                                None
+                            }
+                        },
+                        None => {
+                            crate::relay_log!(
+                                "[astrolabe-relay] builtin_connectors skipped: astrolabe-ctl path unavailable. SessionId: {session_id}"
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let servers = policy.mcp_servers_for_session_with_builtins(
+                    plan.space.as_deref(),
+                    ctl_bin.as_deref(),
+                    Some(state_dir.as_path()),
+                );
+                let preamble = if rpc_resume_id.is_none() {
+                    match policy.compile_preamble(
+                        plan.space.as_deref(),
+                        plan.model.as_deref(),
+                        plan.preset.as_deref(),
+                        euid,
+                    ) {
+                        Ok(p) => p,
+                        Err(reason) => {
+                            crate::relay_log!(
+                                "[astrolabe-relay] acp-study preamble refused; continuing without preamble. SessionId: {session_id}, Reason: {}",
+                                crate::relay::log_text(&reason)
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                (servers, preamble)
+            } else {
+                (Vec::new(), None)
+            }
+        } else {
+            (Vec::new(), None)
+        };
+
         let fallback_seq_clone = Arc::clone(&fallback_seq);
+        let rpc_state = Arc::new(Mutex::new(RpcSessionState {
+            pending_resume_id: rpc_resume_id.clone(),
+            pending_study_preamble: acp_preamble,
+            ..RpcSessionState::default()
+        }));
+        let rpc_for_reader = Arc::clone(&rpc_state);
+        let stdin_for_reader = stdin_tx.clone();
+        let mut processor = LineProcessor {
+            harness,
+            sid: sid.clone(),
+            cwd_str,
+            generation,
+            events_tx: ev_tx,
+            event_log: log_clone,
+            fallback_seq: fallback_seq_clone,
+            notice_tx: notice_tx.clone(),
+            rpc: rpc_for_reader,
+            stdin_tx: stdin_for_reader,
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
+        };
         tokio::spawn(async move {
             let mut reader = child_stdout.lines();
-            let mut turn_seq: u64 = 1;
-            // The child's latest assistant text, for the approval card's last lines. A new
-            // assistant message replaces it once that message has text of its own.
-            let mut last_text = String::new();
-            let mut fresh_message = false;
             loop {
                 tokio::select! {
                     _ = &mut kill_rx => break,
                     line_res = reader.next_line() => {
                         match line_res {
-                            Ok(Some(line)) => {
-                                if let Ok(frame) = serde_json::from_str::<Value>(line.trim()) {
-                                    if let Some(identity) = harness_identity(harness, &frame) {
-                                        let _ = notice_tx.send(RuntimeNotice::Identity {
-                                            session_id: sid.clone(),
-                                            generation,
-                                            identity,
-                                        });
-                                    }
-                                    if harness == HarnessKind::ClaudeCode
-                                        && frame.get("type").and_then(Value::as_str) == Some("result")
-                                        && !has_parent_tool_use_id(&frame)
-                                    {
-                                        let _ = notice_tx.send(RuntimeNotice::State {
-                                            session_id: sid.clone(),
-                                            generation,
-                                            state: SessionState::Idle,
-                                        });
-                                    }
-                                    if frame.get("type").and_then(Value::as_str) == Some("message_start")
-                                        && frame.pointer("/message/role").and_then(Value::as_str) == Some("assistant")
-                                    {
-                                        turn_seq += 1;
-                                        fresh_message = true;
-                                    } else if frame.get("type").and_then(Value::as_str) == Some("extension_error") {
-                                        eprintln!("[astrolabe-relay] [{sid} extension_error] {frame}");
-                                    }
-                                    // Claude streams its message_start inside a stream_event.
-                                    if starts_assistant_message(&frame) {
-                                        turn_seq += 1;
-                                        fresh_message = true;
-                                    }
-                                    // A subagent's stream (Claude's parent_tool_use_id) is not
-                                    // what the session's own agent last said.
-                                    let own_text = !has_parent_tool_use_id(&frame);
-                                    let normalized = match harness {
-                                        HarnessKind::Pi => normalize_pi_frame(&sid, "default", false, &frame),
-                                        HarnessKind::ClaudeCode => normalize_claude_frame(&sid, "default", false, &frame),
-                                    };
-                                    for mut ev in normalized {
-                                        if let RelayEvent::ApprovalRequest { id, kind, options, .. } = &ev {
-                                            let tool_input = match harness {
-                                                HarnessKind::ClaudeCode => claude_tool_input(&frame),
-                                                HarnessKind::Pi => None,
-                                            };
-                                            let harness_timeout_ms = match harness {
-                                                HarnessKind::Pi => pi_dialog_timeout_ms(&frame),
-                                                HarnessKind::ClaudeCode => None,
-                                            };
-                                            let binding = ApprovalBinding::new(
-                                                &sid, harness, generation, id, *kind, options, tool_input,
-                                            );
-                                            let id = id.clone();
-                                            if notice_tx
-                                                .send(RuntimeNotice::Approval {
-                                                    binding: Box::new(binding),
-                                                    event: Box::new(ev),
-                                                    harness_timeout_ms,
-                                                    cwd: cwd_str.clone(),
-                                                    last_lines: astrolabe_protocol::last_lines(&last_text),
-                                                })
-                                                .is_err()
-                                            {
-                                                eprintln!(
-                                                    "[astrolabe-relay] relay core gone; approval request dropped (harness waits, fail closed). SessionId: {sid}, HarnessRequestId: {}",
-                                                    crate::relay::log_text(&id)
-                                                );
-                                            }
-                                            continue;
-                                        }
-                                        if let RelayEvent::SessionState { status, .. } = &ev {
-                                            let _ = notice_tx.send(RuntimeNotice::State {
-                                                session_id: sid.clone(),
-                                                generation,
-                                                state: (*status).into(),
-                                            });
-                                        }
-                                        if let RelayEvent::TurnDelta { kind, delta, .. } = &ev
-                                            && kind == "text"
-                                            && own_text
-                                        {
-                                            if fresh_message {
-                                                last_text.clear();
-                                                fresh_message = false;
-                                            }
-                                            keep_tail(&mut last_text, delta);
-                                        }
-                                        match &mut ev {
-                                            RelayEvent::TurnDelta { message_id, .. }
-                                            | RelayEvent::BlockStart { message_id, .. }
-                                            | RelayEvent::BlockStop { message_id, .. }
-                                                if message_id == "pi-stream" || message_id == "claude-stream" =>
-                                            {
-                                                *message_id = format!("{message_id}-{turn_seq}");
-                                            }
-                                            RelayEvent::SessionState { cwd, .. } if cwd.is_empty() => {
-                                                *cwd = cwd_str.clone();
-                                            }
-                                            _ => {}
-                                        }
-                                        emit_event(&log_clone, &fallback_seq_clone, &ev_tx, &sid, ev);
-                                    }
-                                }
-                            }
+                            Ok(Some(line)) => processor.handle_line(&line),
                             Ok(None) => {
-                                eprintln!("[astrolabe-relay] session {sid} child stdout closed");
+                                crate::relay_log!("[astrolabe-relay] session {sid} child stdout closed");
                                 break;
                             }
                             Err(e) => {
-                                eprintln!("[astrolabe-relay] session {sid} stdout read error: {e}");
+                                crate::relay_log!("[astrolabe-relay] session {sid} stdout read error: {e}");
                                 break;
                             }
                         }
                     }
                 }
             }
+            processor.flush_turn_diffs(None);
             // Every way out (kill, stdout EOF, a read error): mark the child exited before it is
             // reaped, since from the reap on its pid may be reused; then make sure it is gone,
             // so a child whose stdout closed cannot run on with grants the relay shows as none.
@@ -957,7 +1540,7 @@ impl SessionRuntime {
                 .await
                 .is_err()
             {
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] session child not reaped within {} ms of its kill. SessionId: {sid}",
                     CHILD_REAP_TIMEOUT.as_millis()
                 );
@@ -973,7 +1556,7 @@ impl SessionRuntime {
                 })
                 .is_err()
             {
-                eprintln!(
+                crate::relay_log!(
                     "[astrolabe-relay] relay core gone; session end not reported. SessionId: {sid}"
                 );
             }
@@ -994,6 +1577,43 @@ impl SessionRuntime {
             let state_req = json!({ "id": PI_STATE_REQ_ID, "type": "get_state" }).to_string();
             let _ = stdin_tx.send(QueuedLine::fire_and_forget(state_req));
         }
+        // Codex App Server handshake: initialize -> initialized -> thread/start|thread/resume.
+        if harness == HarnessKind::Codex {
+            let _ = stdin_tx.send(QueuedLine::fire_and_forget(codex_app::initialize_request(1)));
+            let _ = stdin_tx.send(QueuedLine::fire_and_forget(codex_app::initialized_notification()));
+            let thread_req = match rpc_resume_id.as_deref() {
+                Some(tid) => codex_app::thread_resume_request(
+                    2,
+                    tid,
+                    &cwd,
+                    rpc_init_model.as_deref(),
+                    rpc_init_mode.as_deref(),
+                ),
+                None => codex_app::thread_start_request(
+                    2,
+                    &cwd,
+                    rpc_init_model.as_deref(),
+                    rpc_init_mode.as_deref(),
+                ),
+            };
+            if let Ok(line) = thread_req {
+                let _ = stdin_tx.send(QueuedLine::fire_and_forget(line));
+            }
+        }
+        // ACP v1 handshake: initialize -> session/new|session/load.
+        if harness == HarnessKind::Acp {
+            let _ = stdin_tx.send(QueuedLine::fire_and_forget(acp::initialize_request(1)));
+            let sess_req = match rpc_resume_id.as_deref() {
+                Some(acp_sid) => acp::session_load_request_with_mcp(
+                    2,
+                    acp_sid,
+                    &cwd,
+                    &acp_mcp_servers,
+                ),
+                None => acp::session_new_request_with_mcp(2, &cwd, &acp_mcp_servers),
+            };
+            let _ = stdin_tx.send(QueuedLine::fire_and_forget(sess_req));
+        }
 
         self.live.insert(
             session_id.to_string(),
@@ -1006,6 +1626,199 @@ impl SessionRuntime {
                 kill_tx: Some(kill_tx),
                 exited,
                 reaped,
+                rpc: rpc_state,
+            },
+        );
+        self.spawned.insert(session_id.to_string());
+        Ok(stdin_tx)
+    }
+
+    /// Re-adopts a live session hosted by a detached `astrolabe-relay __hold` socket so it
+    /// keeps streaming after a relay restart instead of being marked `Exited`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn adopt_holder(
+        &mut self,
+        session_id: &str,
+        cwd: PathBuf,
+        pid: Option<u32>,
+        socket_path: PathBuf,
+        remote_session_id: Option<String>,
+        events_tx: EventBus,
+        event_log: Option<Arc<Mutex<EventLog>>>,
+        fallback_seq: Arc<AtomicU64>,
+        blocked_pids: Arc<Mutex<HashSet<u32>>>,
+    ) -> std::io::Result<SessionWriter> {
+        let harness = Self::infer_harness(session_id);
+        let generation = self.next_generation;
+        self.next_generation += 1;
+        if let Some(p) = pid {
+            blocked_pids
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(p);
+        }
+        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<QueuedLine>();
+        let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_flag = Arc::clone(&exited);
+        let reaped = Arc::new(AtomicBool::new(false));
+        let reaped_flag = Arc::clone(&reaped);
+        let pids_clone = Arc::clone(&blocked_pids);
+        let notice_tx = self.notice_tx.clone();
+        let sid = session_id.to_string();
+        let rpc_state = Arc::new(Mutex::new(RpcSessionState {
+            remote_session_id,
+            ..RpcSessionState::default()
+        }));
+        let mut processor = LineProcessor {
+            harness,
+            sid: sid.clone(),
+            cwd_str: cwd.display().to_string(),
+            generation,
+            events_tx,
+            event_log,
+            fallback_seq,
+            notice_tx: notice_tx.clone(),
+            rpc: Arc::clone(&rpc_state),
+            stdin_tx: stdin_tx.clone(),
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
+        };
+
+        tokio::spawn(async move {
+            let stream = match tokio::net::UnixStream::connect(&socket_path)
+                .await
+                .and_then(|s| crate::holder::verify_same_uid(&s).map(|()| s))
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    crate::relay_log!(
+                        "[astrolabe-relay] holder connect or peer uid check failed; marking ended. SessionId: {sid}, Error: {e}"
+                    );
+                    exited_flag.store(true, Ordering::SeqCst);
+                    reaped_flag.store(true, Ordering::SeqCst);
+                    if let Some(p) = pid {
+                        pids_clone
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&p);
+                    }
+                    let _ = notice_tx.send(RuntimeNotice::Ended {
+                        session_id: sid,
+                        generation,
+                    });
+                    return;
+                }
+            };
+            let (r, mut w) = stream.into_split();
+            let attach = serde_json::to_string(&crate::holder::HolderRequest::Attach)
+                .unwrap_or_else(|_| "{\"op\":\"attach\"}".into());
+            let _ = w.write_all(format!("{attach}\n").as_bytes()).await;
+            let _ = w.flush().await;
+            let mut lines = BufReader::new(r).lines();
+            let mut pending_acks: VecDeque<Option<StdinAck>> = VecDeque::new();
+            loop {
+                tokio::select! {
+                    _ = &mut kill_rx => {
+                        let kill = serde_json::to_string(&crate::holder::HolderRequest::Kill)
+                            .unwrap_or_else(|_| "{\"op\":\"kill\"}".into());
+                        let _ = w.write_all(format!("{kill}\n").as_bytes()).await;
+                        let _ = w.flush().await;
+                        break;
+                    }
+                    queued = stdin_rx.recv() => match queued {
+                        Some(QueuedLine { line, ack, gate }) => {
+                            if let Some(gate) = &gate && !gate.begin_write() {
+                                if let Some(ack) = ack {
+                                    let _ = ack.send(Err(std::io::Error::other("frame cancelled")));
+                                }
+                                continue;
+                            }
+                            let req = serde_json::to_string(&crate::holder::HolderRequest::Stdin { line });
+                            let res = match req {
+                                Ok(raw) => match w.write_all(format!("{raw}\n").as_bytes()).await {
+                                    Ok(()) => w.flush().await,
+                                    Err(e) => Err(e),
+                                },
+                                Err(e) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+                            };
+                            match res {
+                                Ok(()) => pending_acks.push_back(ack),
+                                Err(e) => {
+                                    if let Some(ack) = ack {
+                                        let _ = ack.send(Err(e));
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        None => break,
+                    },
+                    next = lines.next_line() => match next {
+                        Ok(Some(raw)) => match serde_json::from_str::<crate::holder::HolderEvent>(raw.trim()) {
+                            Ok(crate::holder::HolderEvent::Line { line }) => {
+                                processor.handle_line(&line);
+                            }
+                            Ok(crate::holder::HolderEvent::Ack { ok, error }) => {
+                                if let Some(Some(ack)) = pending_acks.pop_front() {
+                                    let res = if ok {
+                                        Ok(())
+                                    } else {
+                                        Err(std::io::Error::other(
+                                            error.unwrap_or_else(|| "holder write failed".into()),
+                                        ))
+                                    };
+                                    let _ = ack.send(res);
+                                }
+                            }
+                            Ok(crate::holder::HolderEvent::Error { error }) => {
+                                crate::relay_log!(
+                                    "[astrolabe-relay] session {sid} holder error: {}",
+                                    crate::relay::log_text(&error)
+                                );
+                            }
+                            Ok(crate::holder::HolderEvent::Exited { .. }) => break,
+                            Ok(crate::holder::HolderEvent::Live { .. })
+                            | Ok(crate::holder::HolderEvent::Status { .. })
+                            | Err(_) => {}
+                        },
+                        Ok(None) | Err(_) => break,
+                    }
+                }
+            }
+            processor.flush_turn_diffs(None);
+            exited_flag.store(true, Ordering::SeqCst);
+            reaped_flag.store(true, Ordering::SeqCst);
+            if let Some(p) = pid {
+                pids_clone
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&p);
+            }
+            let _ = notice_tx.send(RuntimeNotice::Ended {
+                session_id: sid,
+                generation,
+            });
+        });
+
+        self.live.insert(
+            session_id.to_string(),
+            LiveSessionHandle {
+                harness,
+                spawn_path: SpawnPath::Cold {
+                    reason: Some("adopted-holder".into()),
+                },
+                pid,
+                generation,
+                stdin_tx: stdin_tx.clone(),
+                kill_tx: Some(kill_tx),
+                exited,
+                reaped,
+                rpc: rpc_state,
             },
         );
         self.spawned.insert(session_id.to_string());
@@ -1046,8 +1859,13 @@ impl SessionRuntime {
             }
             ClientCommand::PromptSend { session_id, .. } => {
                 let harness = Self::infer_harness(session_id);
-                let Some(encoded) = encode_client_command(harness, cmd) else {
-                    return Err(format!("could not encode prompt for session {session_id}"));
+                let is_rpc = matches!(harness, HarnessKind::Codex | HarnessKind::Acp);
+                let encoded = if is_rpc {
+                    None
+                } else {
+                    Some(encode_client_command(harness, cmd).ok_or_else(|| {
+                        format!("could not encode prompt for session {session_id}")
+                    })?)
                 };
                 match self.ensure_session(
                     session_id,
@@ -1063,7 +1881,7 @@ impl SessionRuntime {
                             let msg = format!(
                                 "session writer closed; prompt dropped for {session_id}"
                             );
-                            eprintln!(
+                            crate::relay_log!(
                                 "[astrolabe-relay] session writer closed; command dropped. SessionId: {session_id}"
                             );
                             return Err(msg);
@@ -1071,11 +1889,21 @@ impl SessionRuntime {
                         if let Some(ev) = pre_write_event {
                             emit_event(&event_log, &fallback_seq, &events_tx, session_id, ev);
                         }
-                        if tx.send(QueuedLine::fire_and_forget(encoded)).is_err() {
+                        let to_send = if is_rpc {
+                            self.live.get(session_id).and_then(|h| {
+                                let mut rpc = h.rpc.lock().unwrap_or_else(|p| p.into_inner());
+                                encode_rpc_command(harness, cmd, &mut rpc)
+                            })
+                        } else {
+                            encoded
+                        };
+                        if let Some(line) = to_send
+                            && tx.send(QueuedLine::fire_and_forget(line)).is_err()
+                        {
                             let msg = format!(
                                 "session writer closed; prompt dropped for {session_id}"
                             );
-                            eprintln!(
+                            crate::relay_log!(
                                 "[astrolabe-relay] session writer closed; command dropped. SessionId: {session_id}"
                             );
                             return Err(msg);
@@ -1084,7 +1912,7 @@ impl SessionRuntime {
                     }
                     Err(e) => {
                         let msg = format!("failed to spawn session {session_id}: {e}");
-                        eprintln!("[astrolabe-relay] {msg}");
+                        crate::relay_log!("[astrolabe-relay] {msg}");
                         let err_ev = RelayEvent::TurnDelta {
                             session_id: session_id.clone(),
                             message_id: "relay-spawn-error".into(),
@@ -1102,16 +1930,23 @@ impl SessionRuntime {
                 // Never cold-spawn a harness child just to service an abort/interrupt:
                 // only forward to an already-live child.
                 let harness = Self::infer_harness(session_id);
-                if let Some(encoded) = encode_client_command(harness, cmd)
-                    && let Some(existing) = self.live.get(session_id)
-                    && existing
-                        .stdin_tx
-                        .send(QueuedLine::fire_and_forget(encoded))
-                        .is_err()
-                {
-                    eprintln!(
-                        "[astrolabe-relay] session writer closed; abort dropped. SessionId: {session_id}"
-                    );
+                if let Some(existing) = self.live.get(session_id) {
+                    let encoded = if matches!(harness, HarnessKind::Codex | HarnessKind::Acp) {
+                        let mut rpc = existing.rpc.lock().unwrap_or_else(|p| p.into_inner());
+                        encode_rpc_command(harness, cmd, &mut rpc)
+                    } else {
+                        encode_client_command(harness, cmd)
+                    };
+                    if let Some(encoded) = encoded
+                        && existing
+                            .stdin_tx
+                            .send(QueuedLine::fire_and_forget(encoded))
+                            .is_err()
+                    {
+                        crate::relay_log!(
+                            "[astrolabe-relay] session writer closed; abort dropped. SessionId: {session_id}"
+                        );
+                    }
                 }
                 Ok(())
             }
@@ -1119,7 +1954,7 @@ impl SessionRuntime {
                 session_id, model, ..
             } => {
                 if let Err(e) = crate::start_policy::check_model(Some(model)) {
-                    eprintln!("[astrolabe-relay] set_model refused. SessionId: {session_id}, Reason: {e}");
+                    crate::relay_log!("[astrolabe-relay] set_model refused. SessionId: {session_id}, Reason: {e}");
                     return Err(e);
                 }
                 let harness = Self::infer_harness(session_id);
@@ -1133,7 +1968,7 @@ impl SessionRuntime {
             ClientCommand::SetPermissionMode { session_id, mode } => {
                 let harness = Self::infer_harness(session_id);
                 if let Err(e) = crate::start_policy::check_permission_mode(harness, Some(mode)) {
-                    eprintln!(
+                    crate::relay_log!(
                         "[astrolabe-relay] set_permission_mode refused. SessionId: {session_id}, Reason: {e}"
                     );
                     return Err(e);
@@ -1402,6 +2237,7 @@ mod tests {
                     .chain(CLAUDE_PERMISSION_MODES.iter().copied().map(Some))
                     .collect(),
                 HarnessKind::Pi => vec![None],
+                HarnessKind::Codex | HarnessKind::Acp => vec![None],
             };
             for model in models {
                 for mode in &modes {
@@ -1536,5 +2372,985 @@ mod from_state_dir_tests {
         assert!(res.is_ok());
         assert!(!rt.is_live("cc-idle"));
         assert!(rt.spawned_sessions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn adopt_holder_feeds_streamed_lines_into_line_processor() {
+        let dir = PathBuf::from(format!("/tmp/ah-rt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let line_text = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "acp-s1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "from-holder" }
+                }
+            }
+        })
+        .to_string();
+        let line_perm = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "acp-s1",
+                "toolCall": { "title": "Bash", "rawInput": { "command": "echo hi" } },
+                "options": [
+                    { "optionId": "allow-1", "name": "Allow once", "kind": "allow_once" },
+                    { "optionId": "deny-1", "name": "Reject", "kind": "reject_once" }
+                ]
+            }
+        })
+        .to_string();
+        let script = format!(
+            "import sys\nprint({line_text:?}, flush=True)\nprint({line_perm:?}, flush=True)\nsys.stdin.read()\n"
+        );
+        let spec = crate::holder::HolderLaunchSpec {
+            program: "python3".into(),
+            args: vec!["-u".into(), "-c".into(), script],
+            cwd: dir.clone(),
+            env_changes: Vec::new(),
+        };
+        let d = dir.clone();
+        let holder_task = tokio::spawn(async move {
+            let _ = crate::holder::run_holder("acp-adp", &d, spec, Some(ready_tx)).await;
+        });
+        let sock = tokio::time::timeout(std::time::Duration::from_secs(5), ready_rx)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let (notice_tx, mut notice_rx) = mpsc::unbounded_channel();
+        let mut rt = SessionRuntime::new(HarnessBins::default(), notice_tx);
+        let events_tx = EventBus::new(16);
+        let mut ev_rx = events_tx.subscribe("acp-adp");
+        let _writer = rt
+            .adopt_holder(
+                "acp-adp",
+                dir.clone(),
+                Some(99999),
+                sock.clone(),
+                Some("acp-s1".into()),
+                events_tx,
+                None,
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(Mutex::new(HashSet::new())),
+            )
+            .unwrap();
+
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(5), ev_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            &ev.event,
+            RelayEvent::TurnDelta { kind, delta, .. } if kind == "text" && delta == "from-holder"
+        ));
+        let notice = tokio::time::timeout(std::time::Duration::from_secs(5), notice_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            notice,
+            RuntimeNotice::Approval { ref binding, .. }
+                if binding.session_id == "acp-adp" && binding.harness == HarnessKind::Acp
+        ));
+
+        rt.kill_session("acp-adp");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), holder_task).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn codex_pending_prompts_flush_fifo_and_preserve_steer_and_clear_on_handshake_error() {
+        let (notice_tx, _notice_rx) = mpsc::unbounded_channel();
+        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<QueuedLine>();
+        let events_tx = EventBus::new(16);
+        let rpc = Arc::new(Mutex::new(RpcSessionState::default()));
+
+        {
+            let mut r = rpc.lock().unwrap();
+            assert!(
+                encode_rpc_command(
+                    HarnessKind::Codex,
+                    &ClientCommand::PromptSend {
+                        session_id: "cx-fifo".into(),
+                        text: "first".into(),
+                        behavior: None,
+                    },
+                    &mut r,
+                )
+                .is_none()
+            );
+            assert!(
+                encode_rpc_command(
+                    HarnessKind::Codex,
+                    &ClientCommand::PromptSend {
+                        session_id: "cx-fifo".into(),
+                        text: "second".into(),
+                        behavior: Some("steer".into()),
+                    },
+                    &mut r,
+                )
+                .is_none()
+            );
+            assert_eq!(r.pending_prompts.len(), 2);
+        }
+
+        let mut proc = LineProcessor {
+            harness: HarnessKind::Codex,
+            sid: "cx-fifo".into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx,
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx,
+            rpc: Arc::clone(&rpc),
+            stdin_tx,
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
+        };
+
+        // Invalid thread id must be ignored.
+        proc.handle_line(&json!({ "id": 2, "result": { "thread": { "id": "../bad" } } }).to_string());
+        assert!(rpc.lock().unwrap().remote_session_id.is_none());
+        assert_eq!(rpc.lock().unwrap().pending_prompts.len(), 2);
+
+        // Valid thread id + active turn id flushes FIFO, preserving steer on the second prompt.
+        rpc.lock().unwrap().active_turn_id = Some("turn-1".into());
+        proc.handle_line(&json!({ "id": 2, "result": { "thread": { "id": "thr-1" } } }).to_string());
+        let first: Value = serde_json::from_str(&stdin_rx.try_recv().unwrap().line).unwrap();
+        let second: Value = serde_json::from_str(&stdin_rx.try_recv().unwrap().line).unwrap();
+        assert!(stdin_rx.try_recv().is_err());
+        assert_eq!(first["method"], "turn/start");
+        assert_eq!(first["params"]["input"][0]["text"], "first");
+        assert_eq!(second["method"], "turn/steer");
+        assert_eq!(second["params"]["expectedTurnId"], "turn-1");
+        assert_eq!(second["params"]["input"][0]["text"], "second");
+        let steer_id = second["id"].as_u64().unwrap();
+        assert!(rpc.lock().unwrap().non_turn_request_ids.contains(&steer_id));
+
+        // Handshake error clears queued prompts.
+        {
+            let mut r = rpc.lock().unwrap();
+            r.remote_session_id = None;
+            r.pending_prompts.push_back(("dropped".into(), None));
+        }
+        proc.handle_line(
+            &json!({ "id": 2, "error": { "code": -32000, "message": "init failed" } }).to_string(),
+        );
+        assert!(rpc.lock().unwrap().pending_prompts.is_empty());
+    }
+
+    #[test]
+    fn failed_codex_turn_steer_and_interrupt_do_not_emit_turn_end_or_idle() {
+        let (notice_tx, mut notice_rx) = mpsc::unbounded_channel();
+        let (stdin_tx, _stdin_rx) = mpsc::unbounded_channel::<QueuedLine>();
+        let events_tx = EventBus::new(16);
+        let mut ev_rx = events_tx.subscribe("cx-err");
+        let rpc = Arc::new(Mutex::new(RpcSessionState {
+            remote_session_id: Some("thr-1".into()),
+            active_turn_id: Some("turn-1".into()),
+            ..RpcSessionState::default()
+        }));
+
+        let steer_id = {
+            let mut r = rpc.lock().unwrap();
+            let line = encode_rpc_command(
+                HarnessKind::Codex,
+                &ClientCommand::PromptSend {
+                    session_id: "cx-err".into(),
+                    text: "pivot".into(),
+                    behavior: Some("steer".into()),
+                },
+                &mut r,
+            )
+            .unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            v["id"].as_u64().unwrap()
+        };
+        let interrupt_id = {
+            let mut r = rpc.lock().unwrap();
+            let line = encode_rpc_command(
+                HarnessKind::Codex,
+                &ClientCommand::TurnAbort {
+                    session_id: "cx-err".into(),
+                    cancel_queued: false,
+                },
+                &mut r,
+            )
+            .unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            v["id"].as_u64().unwrap()
+        };
+
+        let mut proc = LineProcessor {
+            harness: HarnessKind::Codex,
+            sid: "cx-err".into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx,
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx,
+            rpc: Arc::clone(&rpc),
+            stdin_tx,
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
+        };
+
+        // Failed steer error must keep error delta, suppress TurnEnd & Idle, and remove id.
+        proc.handle_line(
+            &json!({ "id": steer_id, "error": { "code": -32000, "message": "cannot steer" } })
+                .to_string(),
+        );
+        assert!(!rpc.lock().unwrap().non_turn_request_ids.contains(&steer_id));
+        let ev = ev_rx.try_recv().unwrap();
+        assert!(matches!(&ev.event, RelayEvent::TurnDelta { kind, delta, .. } if kind == "error" && delta.contains("cannot steer")));
+        assert!(ev_rx.try_recv().is_err());
+        assert!(notice_rx.try_recv().is_err());
+
+        // Failed interrupt behaves identically.
+        proc.handle_line(
+            &json!({ "id": interrupt_id, "error": { "code": -32000, "message": "cannot interrupt" } })
+                .to_string(),
+        );
+        assert!(
+            !rpc.lock()
+                .unwrap()
+                .non_turn_request_ids
+                .contains(&interrupt_id)
+        );
+        let ev = ev_rx.try_recv().unwrap();
+        assert!(matches!(&ev.event, RelayEvent::TurnDelta { kind, delta, .. } if kind == "error" && delta.contains("cannot interrupt")));
+        assert!(ev_rx.try_recv().is_err());
+        assert!(notice_rx.try_recv().is_err());
+
+        // Unknown / turn/start error still emits TurnEnd { is_error: true } + Idle.
+        proc.handle_line(
+            &json!({ "id": 999, "error": { "code": -32000, "message": "turn failed" } })
+                .to_string(),
+        );
+        assert!(matches!(&ev_rx.try_recv().unwrap().event, RelayEvent::TurnDelta { kind, .. } if kind == "error"));
+        assert!(matches!(ev_rx.try_recv().unwrap().event, RelayEvent::TurnEnd { is_error: true, .. }));
+        assert!(matches!(ev_rx.try_recv().unwrap().event, RelayEvent::SessionState { status: SessionStatus::Idle, .. }));
+    }
+
+    fn rpc_processor(
+        harness: HarnessKind,
+        sid: &str,
+        events_tx: EventBus,
+    ) -> (
+        LineProcessor,
+        mpsc::UnboundedReceiver<QueuedLine>,
+        mpsc::UnboundedReceiver<RuntimeNotice>,
+    ) {
+        let (notice_tx, notice_rx) = mpsc::unbounded_channel();
+        let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<QueuedLine>();
+        let proc = LineProcessor {
+            harness,
+            sid: sid.into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx,
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx,
+            rpc: Arc::new(Mutex::new(RpcSessionState::default())),
+            stdin_tx,
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
+        };
+        (proc, stdin_rx, notice_rx)
+    }
+
+    #[test]
+    fn unhandled_rpc_requests_are_answered_and_approvals_still_queue() {
+        for (harness, sid, unhandled, approval) in [
+            (
+                HarnessKind::Codex,
+                "cx-req",
+                "item/tool/requestUserInput",
+                "item/commandExecution/requestApproval",
+            ),
+            (
+                HarnessKind::Acp,
+                "acp-req",
+                "fs/read_text_file",
+                "session/request_permission",
+            ),
+        ] {
+            let (mut proc, mut stdin_rx, mut notice_rx) =
+                rpc_processor(harness, sid, EventBus::new(16));
+            proc.handle_line(&json!({ "id": 7, "method": unhandled, "params": {} }).to_string());
+            let sent: Value = serde_json::from_str(&stdin_rx.try_recv().unwrap().line).unwrap();
+            assert_eq!(sent["id"], 7, "{sent}");
+            assert_eq!(sent["error"]["code"], -32601, "{sent}");
+            assert!(notice_rx.try_recv().is_err(), "{unhandled} must not queue");
+
+            // The operator answers this one, so the relay writes nothing yet.
+            proc.handle_line(&json!({ "id": 8, "method": approval, "params": {} }).to_string());
+            assert!(stdin_rx.try_recv().is_err());
+            assert!(matches!(
+                notice_rx.try_recv(),
+                Ok(RuntimeNotice::Approval { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn codex_turn_diffs_become_one_notice_before_the_turn_ends() {
+        let events_tx = EventBus::new(16);
+        let mut ev_rx = events_tx.subscribe("cx-diff");
+        let (mut proc, _stdin_rx, _notice_rx) =
+            rpc_processor(HarnessKind::Codex, "cx-diff", events_tx);
+        let diff = |turn: &str, d: &str| {
+            json!({ "method": "turn/diff/updated", "params": { "turnId": turn, "diff": d } })
+                .to_string()
+        };
+        let completed = |turn: &str| {
+            json!({
+                "method": "turn/completed",
+                "params": { "turn": { "id": turn, "status": "completed" } }
+            })
+            .to_string()
+        };
+        let mut drain = || {
+            let mut seen = Vec::new();
+            while let Ok(ev) = ev_rx.try_recv() {
+                match &ev.event {
+                    RelayEvent::SystemNotice {
+                        subtype,
+                        detail: Some(d),
+                        ..
+                    } if subtype == "turn_diff" => seen.push(d.clone()),
+                    RelayEvent::TurnEnd { .. } => seen.push("end".into()),
+                    _ => {}
+                }
+            }
+            seen
+        };
+
+        for d in ["+one", "+one\n+two", "+one\n+two\n+three"] {
+            proc.handle_line(&diff("parent", d));
+        }
+        assert!(drain().is_empty(), "no notice while the turn runs");
+        // A subagent's turn on the same stream posts its own diff and leaves the parent's held.
+        proc.handle_line(&diff("child", "+child"));
+        proc.handle_line(&completed("child"));
+        assert_eq!(drain(), ["+child", "end"]);
+        proc.handle_line(&completed("parent"));
+        assert_eq!(drain(), ["+one\n+two\n+three", "end"]);
+
+        // A turn that undid its changes reports no diff.
+        proc.handle_line(&diff("undone", "+gone"));
+        proc.handle_line(&diff("undone", ""));
+        proc.handle_line(&completed("undone"));
+        assert_eq!(drain(), ["end"]);
+    }
+
+    #[tokio::test]
+    async fn a_held_turn_diff_is_emitted_when_the_child_exits_mid_turn() {
+        let dir = PathBuf::from(format!("/tmp/ah-df-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = json!({ "method": "turn/diff/updated", "params": { "diff": "+kept" } });
+        let spec = crate::holder::HolderLaunchSpec {
+            program: "python3".into(),
+            args: vec![
+                "-c".into(),
+                // Exits only on the line sent after adoption, so the socket is still there.
+                format!("print({:?}, flush=True)\ninput()", line.to_string()),
+            ],
+            cwd: dir.clone(),
+            env_changes: Vec::new(),
+        };
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let d = dir.clone();
+        let holder_task = tokio::spawn(async move {
+            let _ = crate::holder::run_holder("cx-adp", &d, spec, Some(ready_tx)).await;
+        });
+        let wait = std::time::Duration::from_secs(5);
+        let sock = tokio::time::timeout(wait, ready_rx).await.unwrap().unwrap();
+        let (notice_tx, _notice_rx) = mpsc::unbounded_channel();
+        let mut rt = SessionRuntime::new(HarnessBins::default(), notice_tx);
+        let events_tx = EventBus::new(16);
+        let mut ev_rx = events_tx.subscribe("cx-adp");
+        let writer = rt
+            .adopt_holder(
+                "cx-adp",
+                dir.clone(),
+                None,
+                sock,
+                Some("thr-1".into()),
+                events_tx,
+                None,
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(Mutex::new(HashSet::new())),
+            )
+            .unwrap();
+        assert!(writer.send(QueuedLine::fire_and_forget("go".into())).is_ok());
+        let ev = tokio::time::timeout(wait, ev_rx.recv()).await.unwrap().unwrap();
+        assert!(matches!(
+            &ev.event,
+            RelayEvent::SystemNotice { subtype, detail: Some(d), .. }
+                if subtype == "turn_diff" && d == "+kept"
+        ));
+        rt.kill_session("cx-adp");
+        let _ = tokio::time::timeout(wait, holder_task).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn acp_stream_message_id_and_turn_seq_bump_after_turn_end() {
+        let (notice_tx, _notice_rx) = mpsc::unbounded_channel();
+        let (stdin_tx, _stdin_rx) = mpsc::unbounded_channel::<QueuedLine>();
+        let events_tx = EventBus::new(16);
+        let mut ev_rx = events_tx.subscribe("acp-seq");
+        let mut proc = LineProcessor {
+            harness: HarnessKind::Acp,
+            sid: "acp-seq".into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx,
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx,
+            rpc: Arc::new(Mutex::new(RpcSessionState::default())),
+            stdin_tx,
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
+        };
+
+        let chunk = |text: &str| {
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": text }
+                    }
+                }
+            })
+            .to_string()
+        };
+        proc.handle_line(&chunk("first"));
+        assert!(matches!(
+            &ev_rx.try_recv().unwrap().event,
+            RelayEvent::TurnDelta { message_id, delta, .. } if message_id == "acp-stream-1" && delta == "first"
+        ));
+        proc.handle_line(
+            &json!({ "jsonrpc": "2.0", "id": 10, "result": { "stopReason": "end_turn" } })
+                .to_string(),
+        );
+        assert!(matches!(ev_rx.try_recv().unwrap().event, RelayEvent::TurnEnd { .. }));
+        assert!(matches!(ev_rx.try_recv().unwrap().event, RelayEvent::SessionState { status: SessionStatus::Idle, .. }));
+
+        proc.handle_line(&chunk("second"));
+        assert!(matches!(
+            &ev_rx.try_recv().unwrap().event,
+            RelayEvent::TurnDelta { message_id, delta, .. } if message_id == "acp-stream-2" && delta == "second"
+        ));
+        assert_eq!(proc.last_text, "second");
+    }
+
+    #[test]
+    fn cold_resume_waits_for_id2_response_and_late_turn_start_does_not_revive_completed_turn() {
+        let (notice_tx, _notice_rx) = mpsc::unbounded_channel();
+        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<QueuedLine>();
+        let events_tx = EventBus::new(16);
+        let rpc = Arc::new(Mutex::new(RpcSessionState {
+            pending_resume_id: Some("acp-res-1".into()),
+            ..RpcSessionState::default()
+        }));
+        {
+            let mut g = rpc.lock().unwrap();
+            assert!(
+                encode_rpc_command(
+                    HarnessKind::Acp,
+                    &ClientCommand::PromptSend {
+                        session_id: "acp-r".into(),
+                        text: "queued-before-resume".into(),
+                        behavior: None,
+                    },
+                    &mut g,
+                )
+                .is_none()
+            );
+            assert_eq!(g.pending_prompts.len(), 1);
+            assert!(g.remote_session_id.is_none());
+        }
+        let mut acp_proc = LineProcessor {
+            harness: HarnessKind::Acp,
+            sid: "acp-r".into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx: events_tx.clone(),
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx: notice_tx.clone(),
+            rpc: Arc::clone(&rpc),
+            stdin_tx: stdin_tx.clone(),
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
+        };
+        acp_proc.handle_line(&json!({ "jsonrpc": "2.0", "id": 2, "result": {} }).to_string());
+        assert_eq!(
+            rpc.lock().unwrap().remote_session_id.as_deref(),
+            Some("acp-res-1")
+        );
+        let sent = stdin_rx.try_recv().unwrap();
+        assert!(sent.line.contains("\"session/prompt\""));
+        assert!(sent.line.contains("\"queued-before-resume\""));
+
+        // An id=2 error on cold resume clears pending_prompts and keeps remote_session_id None.
+        let err_rpc = Arc::new(Mutex::new(RpcSessionState {
+            pending_resume_id: Some("acp-res-2".into()),
+            ..RpcSessionState::default()
+        }));
+        err_rpc
+            .lock()
+            .unwrap()
+            .pending_prompts
+            .push_back(("drop-me".into(), None));
+        let mut err_proc = LineProcessor {
+            harness: HarnessKind::Acp,
+            sid: "acp-r2".into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx: events_tx.clone(),
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx: notice_tx.clone(),
+            rpc: Arc::clone(&err_rpc),
+            stdin_tx: stdin_tx.clone(),
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
+        };
+        err_proc.handle_line(
+            &json!({ "jsonrpc": "2.0", "id": 2, "error": { "code": -32000, "message": "not found" } })
+                .to_string(),
+        );
+        assert!(err_rpc.lock().unwrap().pending_prompts.is_empty());
+        assert!(err_rpc.lock().unwrap().remote_session_id.is_none());
+
+        // Late Codex turn/start response arriving after turn/completed must not revive active_turn_id.
+        let cx_rpc = Arc::new(Mutex::new(RpcSessionState {
+            remote_session_id: Some("thr-1".into()),
+            ..RpcSessionState::default()
+        }));
+        let mut cx_proc = LineProcessor {
+            harness: HarnessKind::Codex,
+            sid: "cx-r".into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx,
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx,
+            rpc: Arc::clone(&cx_rpc),
+            stdin_tx,
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
+        };
+        cx_proc.handle_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "turn/completed",
+                "params": { "turn": { "id": "turn-done-1", "status": "completed" } }
+            })
+            .to_string(),
+        );
+        cx_proc.handle_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "result": { "turn": { "id": "turn-done-1" } }
+            })
+            .to_string(),
+        );
+        assert!(cx_rpc.lock().unwrap().active_turn_id.is_none());
+    }
+
+    #[test]
+    fn study_preamble_injects_once_on_fresh_turn1_and_skips_turn2_and_resume() {
+        // Fresh session with queued turn 1 + immediate turn 2.
+        let (notice_tx, _notice_rx) = mpsc::unbounded_channel();
+        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<QueuedLine>();
+        let events_tx = EventBus::new(16);
+        let preamble = "<study-context>\n## Voice Core\nBe warm and concise.\n</study-context>";
+        let rpc = Arc::new(Mutex::new(RpcSessionState {
+            pending_study_preamble: Some(preamble.into()),
+            ..RpcSessionState::default()
+        }));
+        {
+            let mut g = rpc.lock().unwrap();
+            assert!(
+                encode_rpc_command(
+                    HarnessKind::Acp,
+                    &ClientCommand::PromptSend {
+                        session_id: "acp-s1".into(),
+                        text: "first user prompt".into(),
+                        behavior: None,
+                    },
+                    &mut g,
+                )
+                .is_none()
+            );
+        }
+        let mut proc = LineProcessor {
+            harness: HarnessKind::Acp,
+            sid: "acp-s1".into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx,
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx,
+            rpc: Arc::clone(&rpc),
+            stdin_tx,
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
+        };
+        proc.handle_line(
+            &json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "acp-live-1" } })
+                .to_string(),
+        );
+        let turn1: Value = serde_json::from_str(&stdin_rx.try_recv().unwrap().line).unwrap();
+        let t1_text = turn1["params"]["prompt"][0]["text"].as_str().unwrap();
+        assert_eq!(t1_text, format!("{preamble}\n\nfirst user prompt"));
+
+        let turn2_raw = {
+            let mut g = rpc.lock().unwrap();
+            assert!(g.pending_study_preamble.is_none());
+            encode_rpc_command(
+                HarnessKind::Acp,
+                &ClientCommand::PromptSend {
+                    session_id: "acp-s1".into(),
+                    text: "second user prompt".into(),
+                    behavior: None,
+                },
+                &mut g,
+            )
+            .unwrap()
+        };
+        let turn2: Value = serde_json::from_str(&turn2_raw).unwrap();
+        let t2_text = turn2["params"]["prompt"][0]["text"].as_str().unwrap();
+        assert_eq!(t2_text, "second user prompt");
+
+        // Resumed session has no preamble attached, so turn 1 stays raw.
+        let mut resume_rpc = RpcSessionState {
+            remote_session_id: Some("acp-res-9".into()),
+            pending_resume_id: None,
+            pending_study_preamble: None,
+            ..RpcSessionState::default()
+        };
+        let resumed_raw = encode_rpc_command(
+            HarnessKind::Acp,
+            &ClientCommand::PromptSend {
+                session_id: "acp-s2".into(),
+                text: "resumed prompt".into(),
+                behavior: None,
+            },
+            &mut resume_rpc,
+        )
+        .unwrap();
+        let resumed: Value = serde_json::from_str(&resumed_raw).unwrap();
+        assert_eq!(
+            resumed["params"]["prompt"][0]["text"].as_str().unwrap(),
+            "resumed prompt"
+        );
+    }
+
+    #[tokio::test]
+    async fn study_acp_end_to_end_injects_mcp_and_single_shot_preamble_without_polluting_topic() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+
+        let dir = crate::start_policy::test_base().join(format!(
+            "study-e2e-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let voice_path = dir.join("voice.md");
+        std::fs::write(&voice_path, "Be warm and direct.").unwrap();
+        std::fs::set_permissions(&voice_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let policy_json = json!({
+            "mcp_servers": [
+                {
+                    "name": "desk",
+                    "command": "study-desk",
+                    "args": ["--stdio"],
+                    "env": { "STUDY_ROLE": "desk" }
+                },
+                {
+                    "name": "ops",
+                    "transport": "http",
+                    "url": "http://127.0.0.1:8123/mcp",
+                    "headers": { "X-Study-Role": "ops" },
+                    "tier": "privileged",
+                    "allowed_spaces": ["ops-room"]
+                }
+            ],
+            "prompt": {
+                "voice_core_file": voice_path,
+                "default_charter": "Default charter.",
+                "rooms": { "ops-room": "Ops charter." },
+                "memory_index": "- queue: active",
+                "model_shims": {
+                    "model-": "Keep it short.",
+                    "model-pro": "Be crisp on ops."
+                }
+            }
+        });
+        let policy_path = dir.join(crate::study_acp::POLICY_FILE_NAME);
+        std::fs::write(&policy_path, policy_json.to_string()).unwrap();
+        std::fs::set_permissions(&policy_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let capture_path = dir.join("capture.jsonl");
+        let script = r#"
+import json, sys
+cap_path = sys.argv[1]
+tag = sys.argv[2]
+def record(obj):
+    with open(cap_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"tag": tag, "msg": obj}) + "\n")
+for line in sys.stdin:
+    msg = json.loads(line)
+    record(msg)
+    mid = msg.get("id")
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1,"agentCapabilities":{}}}), flush=True)
+    elif m == "session/new":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"remote-" + tag}}), flush=True)
+    elif m == "session/load":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":msg["params"]["sessionId"]}}), flush=True)
+    elif m == "session/prompt":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}}), flush=True)
+"#;
+
+        let wait_for = |tag: &'static str, method: &'static str, count: usize| {
+            let path = capture_path.clone();
+            async move {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    let raw = std::fs::read_to_string(&path).unwrap_or_default();
+                    let matches: Vec<Value> = raw
+                        .lines()
+                        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                        .filter(|v| {
+                            v.get("tag").and_then(Value::as_str) == Some(tag)
+                                && v.pointer("/msg/method").and_then(Value::as_str) == Some(method)
+                        })
+                        .map(|v| v["msg"].clone())
+                        .collect();
+                    if matches.len() >= count {
+                        return matches;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out waiting for {count} {method} frame(s) for {tag}; got {matches:?}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        };
+
+        let handles = crate::relay::start(crate::relay::RelayConfig {
+            state_dir: dir.clone(),
+            port: 0,
+            approver_policy: crate::peer_auth::ApproverPolicy::herdr_gui(),
+            approval_ttl_override: None,
+            harness_bins: HarnessBins::default(),
+            default_cwd: dir.clone(),
+            allowed_roots: vec![dir.clone()],
+            spawn_approval_ticker: false,
+            warm_pi_pool: false,
+            bind_session_sock: false,
+        })
+        .unwrap();
+
+        let register_and_set_cmd = |sid: &str,
+                                    space: &str,
+                                    model: Option<&str>,
+                                    resume_id: Option<&str>,
+                                    tag: &str| {
+            let mut st = handles.state.lock().unwrap();
+            let mut tracked = crate::sessions::TrackedSession::new(sid, HarnessKind::Acp, dir.clone());
+            tracked.space = Some(space.into());
+            tracked.model = model.map(String::from);
+            tracked.preset = Some("agy".into());
+            tracked.harness_session_id = resume_id.map(String::from);
+            st.sessions.register(tracked);
+            st.runtime.lock().unwrap().set_acp_test_cmd(
+                PathBuf::from("python3"),
+                vec![
+                    "-u".into(),
+                    "-c".into(),
+                    script.into(),
+                    capture_path.to_string_lossy().into_owned(),
+                    tag.into(),
+                ],
+            );
+        };
+
+        // 1. Fresh ops-room session: both desk and ops injected; preamble once on turn 1; clean topic; raw turn 2.
+        register_and_set_cmd("acp-ops1", "ops-room", Some("model-pro"), None, "ops1");
+        crate::relay::handle_client_command(
+            &handles.state,
+            ClientCommand::PromptSend {
+                session_id: "acp-ops1".into(),
+                text: "inspect queue".into(),
+                behavior: None,
+            },
+        )
+        .await;
+        let ops_new = wait_for("ops1", "session/new", 1).await;
+        let ops_arr = ops_new[0]["params"]["mcpServers"].as_array().unwrap();
+        let ops_servers: Vec<&str> = ops_arr
+            .iter()
+            .filter_map(|v| v.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(ops_servers, vec!["desk", "ops"]);
+        assert_eq!(
+            ops_arr[0]["env"],
+            json!([{ "name": "STUDY_ROLE", "value": "desk" }])
+        );
+        assert_eq!(
+            ops_arr[1]["headers"],
+            json!([{ "name": "X-Study-Role", "value": "ops" }])
+        );
+
+        let ops_p1 = wait_for("ops1", "session/prompt", 1).await;
+        let expected_preamble = "<study-context>\n## Voice Core\nBe warm and direct.\n\n## Room Charter\nOps charter.\n\n## Memory Index\n- queue: active\n\n## Model Calibration\nBe crisp on ops.\n</study-context>";
+        assert_eq!(
+            ops_p1[0]["params"]["prompt"][0]["text"].as_str().unwrap(),
+            format!("{expected_preamble}\n\ninspect queue")
+        );
+        assert_eq!(
+            handles
+                .state
+                .lock()
+                .unwrap()
+                .sessions
+                .get("acp-ops1")
+                .and_then(|s| s.topic.clone()),
+            Some("inspect queue".into())
+        );
+
+        crate::relay::handle_client_command(
+            &handles.state,
+            ClientCommand::PromptSend {
+                session_id: "acp-ops1".into(),
+                text: "follow up".into(),
+                behavior: None,
+            },
+        )
+        .await;
+        let ops_p2 = wait_for("ops1", "session/prompt", 2).await;
+        assert_eq!(
+            ops_p2[1]["params"]["prompt"][0]["text"].as_str().unwrap(),
+            "follow up"
+        );
+
+        // 2. Fresh docs-room session: privileged ops connector withheld.
+        register_and_set_cmd("acp-doc1", "docs-room", None, None, "doc1");
+        crate::relay::handle_client_command(
+            &handles.state,
+            ClientCommand::PromptSend {
+                session_id: "acp-doc1".into(),
+                text: "draft notes".into(),
+                behavior: None,
+            },
+        )
+        .await;
+        let doc_new = wait_for("doc1", "session/new", 1).await;
+        let doc_servers: Vec<&str> = doc_new[0]["params"]["mcpServers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(doc_servers, vec!["desk"]);
+
+        // 3. Cold-resumed ops-room session: session/load carries mcpServers, turn 1 skips preamble.
+        register_and_set_cmd("acp-res1", "ops-room", None, Some("acp-remote-42"), "res1");
+        crate::relay::handle_client_command(
+            &handles.state,
+            ClientCommand::PromptSend {
+                session_id: "acp-res1".into(),
+                text: "resumed turn".into(),
+                behavior: None,
+            },
+        )
+        .await;
+        let res_load = wait_for("res1", "session/load", 1).await;
+        assert_eq!(res_load[0]["params"]["sessionId"], "acp-remote-42");
+        let res_servers: Vec<&str> = res_load[0]["params"]["mcpServers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(res_servers, vec!["desk", "ops"]);
+
+        let res_p1 = wait_for("res1", "session/prompt", 1).await;
+        assert_eq!(
+            res_p1[0]["params"]["prompt"][0]["text"].as_str().unwrap(),
+            "resumed turn"
+        );
+
+        let _ = handles.state.lock().unwrap().runtime.lock().unwrap().kill_all();
+        for task in handles.tasks {
+            task.abort();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -5,17 +5,28 @@
 #
 #   scripts/fork/ui-smoke [out-dir]     default out-dir: target/ui-smoke
 #
-# Linux only: needs weston, Xwayland, python3, uv (pointer and key input) and herdr-core
-# (`hc`) on PATH.
+# On Linux needs weston, Xwayland, python3, uv (pointer and key input) and herdr-core
+# (`hc`) on PATH. On macOS pointer ops (move|click|drag) run via `herdr-app pointer`
+# without Weston/Xwayland; keyboard ops (key|type) still require Linux Xwayland/XTest.
 # CI runs it in .github/workflows/fork-ui-smoke.yml and posts the shots on the PR.
-# Writes <out-dir>/NN-step.png, <out-dir>/steps.tsv (step, result, errors) and app.log.
+#
+# The steps run as three parts side by side, each its own app, core and display (on macOS one
+# after the other: its windows share the desktop). Every part opens the same busy window first;
+# only part 1 shoots that. UI_SMOKE_PART=<n> runs one part alone.
+# Writes <out-dir>/NNN-step.png, numbered through all parts, <out-dir>/steps.tsv (step, result,
+# errors) and part-<n>/app.log.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
+is_macos=false
+[[ $(uname -s) == Darwin ]] && is_macos=true
 out=${1:-$repo/target/ui-smoke}
 fixtures=$here/ui-smoke-fixtures
-export HERDR_APP_SANDBOX=ui-smoke
+parts=3
+only=${UI_SMOKE_PART:-}
+[[ -z $only || $only =~ ^[1-$parts]$ ]] || { echo "ui-smoke: UI_SMOKE_PART is 1 to $parts, not '$only'" >&2; exit 2; }
+export HERDR_APP_SANDBOX=ui-smoke-${only:-all}
 root=/var/tmp/herdr-app-$HERDR_APP_SANDBOX
 user=$root/user
 export HERDR_APP_SANDBOX_USER_HOME=$user
@@ -26,9 +37,105 @@ settle=${UI_SMOKE_SETTLE:-2}
 
 # The same environment scripts/sandbox gives the window, so `do`, `shot` and `status` reach it.
 app() {
-  env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
-    HERDR_APP_HOME=$root/home HC_SESSION=herdr-app-$HERDR_APP_SANDBOX XDG_STATE_HOME=$root/state "$bin" "$@"
+  env -u ASTROLABE_HOME -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
+    HERDR_APP_SANDBOX=$HERDR_APP_SANDBOX HERDR_APP_HOME=$root/home HC_SESSION=herdr-app-$HERDR_APP_SANDBOX XDG_STATE_HOME=$root/state "$bin" "$@"
 }
+
+# FORK(test-pointer): route move/click/drag through `herdr-app pointer` on macOS.
+pointer_or_sandbox() {
+  if [[ $is_macos == true && ${1:-} =~ ^(move|click|drag)$ ]]; then
+    local op=$1 out
+    shift
+    if [[ $op == move && $# -eq 4 ]]; then
+      if ! out=$(app pointer move "$1" "$2" 2>&1); then
+        printf '%s\n' "$out" >&2
+        return 1
+      fi
+      app pointer move "$3" "$4"
+      return
+    fi
+    app pointer "$op" "$@"
+    return
+  fi
+  "$sandbox" "$@"
+}
+
+# ---- all parts --------------------------------------------------------------------
+if [[ -z $only ]]; then
+  # Only this script's own outputs go: out-dir may be any folder the caller names.
+  mkdir -p "$out"
+  out=$(cd "$out" && pwd)
+  rm -f "$out"/[0-9][0-9]-*.png "$out"/[0-9][0-9][0-9]-*.png "$out/steps.tsv"
+  for p in $(seq "$parts"); do rm -rf "$out/part-$p"; mkdir "$out/part-$p"; done
+  pids=()
+  trap '[[ -z ${relay:-} ]] || kill "$relay" 2>/dev/null || true; ((${#pids[@]} == 0)) || kill "${pids[@]}" 2>/dev/null || true' EXIT
+  # Rust parts (the approval card, the chat pane) read the relay's files under the account's
+  # passwd home, not $HOME. CI's runner is throwaway, so the fixture goes there too, once
+  # for all parts; a local run never writes there (the card then says "approval not found").
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    account=$(getent passwd "$(id -un)" | cut -d: -f6)
+    target=$account/.local/state/astrolabe/state.json
+    if [[ -n $account && ! -e $target && ! -L $target ]]; then
+      mkdir -p "$account/.local/state/astrolabe"
+      python3 "$fixtures/state.py" "$target" "$repo/astrolabe/tests/fixtures/state-sessions.json"
+      # FORK(astrolabe-chat): one short conversation for the chat pane, from a stand-in relay.
+      python3 "$fixtures/relay.py" "$account/.local/state/astrolabe/session.sock" cc-2b3c4d5e eg_1f00aa11bb22cc33dd >"$out/relay.log" 2>&1 &
+      relay=$!
+      relay_socket=$account/.local/state/astrolabe/session.sock
+      for _ in $(seq 20); do [[ -S $relay_socket ]] && break; sleep 0.25; done
+      [[ -S $relay_socket ]] || { echo "the stand-in relay didn't start:" >&2; cat "$out/relay.log" >&2; exit 1; }
+    fi
+    # The Cost pane's History (FORK(spend)) reads the account's transcripts too.
+    if [[ -n $account && ! -e $account/.claude && ! -L $account/.claude ]]; then
+      python3 "$fixtures/spend.py" "$account/.claude/projects"
+    fi
+  fi
+  # Built once here: the parts then find it fresh.
+  (cd "$repo" && cargo build --locked)
+  results=()
+  for p in $(seq "$parts"); do
+    UI_SMOKE_PART=$p "$0" "$out/part-$p" >"$out/part-$p/run.log" 2>&1 &
+    pids+=($!)
+    if [[ $is_macos == true ]]; then wait "$!" && results+=(0) || results+=($?); fi
+  done
+  if [[ $is_macos != true ]]; then
+    for pid in "${pids[@]}"; do wait "$pid" && results+=(0) || results+=($?); done
+  fi
+  pids=()
+  # One list, in part order: the shots move up and get their numbers here.
+  n=0
+  failed=0
+  printf 'step\tresult\terrors\n' >"$out/steps.tsv"
+  for p in $(seq "$parts"); do
+    echo "---- part $p"
+    cat "$out/part-$p/run.log"
+    # A part that stopped before its end is a failure, whatever its steps said.
+    if [[ ${results[p - 1]} != 0 ]]; then
+      failed=$((failed + 1))
+      [[ -f $out/part-$p/finished ]] || printf 'part %s\tstopped before its last step\t\n' "$p" >>"$out/steps.tsv"
+    fi
+    [[ -f $out/part-$p/steps.tsv ]] || continue
+    while IFS= read -r row; do
+      name=${row%%$'\t'*}
+      if [[ $name =~ ^[0-9]{3}-(.+)$ ]]; then
+        n=$((n + 1))
+        new=$(printf '%03d-%s' "$n" "${BASH_REMATCH[1]}")
+        [[ ! -f $out/part-$p/$name.png ]] || mv "$out/part-$p/$name.png" "$out/$new.png"
+        row=$new${row#"$name"}
+      fi
+      printf '%s\n' "$row" >>"$out/steps.tsv"
+    done < <(tail -n +2 "$out/part-$p/steps.tsv")
+    rm "$out/part-$p/steps.tsv"
+  done
+  # Every step written in this file ran, so a step outside all parts can't go missing unseen. One is
+  # written twice (macOS and Linux); a loop's step counts once here and more than once in n.
+  written=$(grep -cE '^ *step [a-z"]' "$0")
+  ((n >= written - 1)) || { failed=$((failed + 1)); printf 'steps\tonly %s of %s ran\t\n' "$n" "$written" >>"$out/steps.tsv"; echo "ui-smoke: only $n of $written steps ran" >&2; }
+  ((n <= 150)) || { echo "ui-smoke: at most 150 steps (the PR comment lists them all)" >&2; exit 1; }
+  echo "ui-smoke: $n steps in $parts parts, $failed problems; shots in $out"
+  ((failed == 0)) || exit 1
+  exit 0
+fi
 
 # On any exit: keep the logs, then stop the sandbox (it deletes $root).
 finish() {
@@ -40,41 +147,56 @@ finish() {
 
 # ---- fixture state, written before the window starts --------------------------
 "$sandbox" down >/dev/null 2>&1 || true
-# Only this script's own outputs go: out-dir may be any folder the caller names.
 mkdir -p "$out"
-rm -f "$out"/[0-9][0-9]-*.png "$out"/{steps.tsv,app.log,weston.log,ls.json,status.json}
+rm -f "$out"/[0-9][0-9][0-9]-*.png "$out"/{steps.tsv,finished,app.log,weston.log,ls.json,status.json}
 trap finish EXIT
 mkdir -p "$root/bin" "$root/home/astrolabe" "$user/.local/state/astrolabe"
 for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
-# beta is a git repo with one uncommitted change and a plan, for the Diff and Doc panes.
+# beta is a git repo on a feature branch two commits past main (the Diff pane compares the
+# branch's commits with main, never the work tree), with one uncommitted change and a plan for
+# the Doc pane.
 (
   cd "$user/Projects/beta"
-  git init -q -b main . && git config user.name ui-smoke && git config user.email ui-smoke@example.invalid
+  git init -q -b main . && git config user.name ui-smoke && git config user.email ui-smoke@example.invalid && git config commit.gpgsign false
   printf 'export const retries = 1;\nexport const timeoutMs = 5000;\n' >config.js
-  git add config.js && git commit -q -m "config: first cut"
+  printf '# beta\n\nThe API client.\n' >README.md
+  git add config.js README.md && git commit -q -m "config: first cut"
+  git switch -q -c retry-backoff
+  printf 'import { retries } from "./config.js";\n\nexport async function withRetry(call) {\n  for (let i = 0; ; i++) {\n    try { return await call(); } catch (e) { if (i >= retries) throw e; }\n  }\n}\n' >retry.js
+  git add retry.js && git commit -q -m "retry: wrap a call in retries"
+  printf '# beta\n\nThe API client. A failed call retries once (`withRetry` in retry.js).\n' >README.md
+  git commit -q -am "readme: say how calls retry"
   printf 'export const retries = 2;\nexport const timeoutMs = 8000;\nexport const backoff = "linear";\n' >config.js
   printf '# Retry plan\n\n## Goal\n\nRetry a failed token refresh once.\n\n## Steps\n\n1. Add a retry count.\n2. Back off between tries.\n\n## Open questions\n\n- Should a 401 retry?\n' >plan.md
 )
+# Docs with long names for the Doc pane, newest first in this order (the picker sorts by time).
+docs=$user/Projects/alpha/docs long=review_notes_3b7d20c4-8e15-4f6a-a2d9-6c01e5f8b394.md
+mkdir -p "$docs"
+printf '# Review notes\n\nWhat the review found, in the order it matters. The `withRetry` helper is right about counts and wrong about time, so a slow server still gets three calls at once.\n\n## Findings\n\n| Where | What | Severity |\n|---|---|---|\n| `retry.js` | No wait between tries | High |\n| `config.js` | The timeout is longer than the caller waits | Medium |\n\n## Fix\n\n```js\nconst wait = Math.min(1000 * 2 ** attempt, 8000) + Math.random() * 250; // spread retries so callers do not line up\n```\n\n- [x] Count tries\n- [ ] Wait between tries\n\n> At the end of the day, a retry with no wait is a second outage.\n' >"$docs/$long"
+# Longer than the pane, for the outline: eight parts of twelve short paragraphs.
+{ printf '# Field guide\n'; for part in 1 2 3 4 5 6 7 8; do printf '\n## Part %s\n' "$part"; for n in 1 2 3 4 5 6 7 8 9 10 11 12; do printf '\nPart %s, note %s.\n' "$part" "$n"; done; done; } >"$docs/field-guide.md"
+# Prose and a table for the zoom levels, in a folder of their own so the lists above keep their rows.
+zoom=$user/Projects/alpha/zoom; mkdir -p "$zoom"
+cp "$here/../../docs/fork/attention.md" "$zoom/"
+printf '# How hard things are\n\n| Tier | What it means | Typical cost | Where it lives |\n|---|---|---|---|\n| **Easy** | A JavaScript mod. No Rust. It reloads while the app runs. | Hours | `defaults/mods/` |\n| **Some work** | A Rust change in the fork. It goes behind a marked seam. | Days | `src/fork/` |\n| **Hard** | It fights the engine or the OS. Expect a new subsystem. | Weeks, or not possible | n/a |\n\nA mod comes first. A Rust change is only right when a mod cannot do it.\n' >"$zoom/tiers.md"
+i=0
+for doc in "$long" 2026-12-07-retry-plan-review.md ideas.md release-notes-draft-for-the-next-version.md session-tokens.md field-guide.md; do
+  [[ -e $docs/$doc ]] || printf '# %s\n\nA short note.\n' "${doc%.md}" >"$docs/$doc"
+  touch -d "-$((++i)) minutes" "$docs/$doc"
+done
 # The sandbox puts $root/bin first on the window's PATH.
 cp "$fixtures/forgectl" "$root/bin/"
 for agent in claude codex pi; do cp "$fixtures/fake-agent" "$root/bin/$agent"; done
 cp "$fixtures/tracker" "$root/bin/"
 # The relay's own state fixture, which the relay and the mods test against.
 python3 "$fixtures/state.py" "$user/.local/state/astrolabe/state.json" "$repo/astrolabe/tests/fixtures/state-sessions.json"
-# Rust parts (the approval card, the chat pane) read the relay's files under the account's
-# passwd home, not $HOME. CI's runner is throwaway, so the fixture goes there too; a local
-# run never writes there (the card then says "approval not found").
-if [[ ${GITHUB_ACTIONS:-} == true ]]; then
-  account=$(getent passwd "$(id -un)" | cut -d: -f6)
-  target=$account/.local/state/astrolabe/state.json
-  if [[ -n $account && ! -e $target && ! -L $target ]]; then
-    mkdir -p "$account/.local/state/astrolabe"
-    cp "$user/.local/state/astrolabe/state.json" "$target"
-  fi
-fi
 # The first-run welcome is upstream's screen and would cover every shot.
 printf '{"frame.welcomed":"ui-smoke"}\n' >"$root/home/shared.json"
 printf '{"tracker":"Tracker","list":["tracker"]}\n' >"$root/home/astrolabe/queue.json"
+mkdir -p "$root/home/astrolabe/studio/boards"
+cp "$fixtures/studio-board.json" "$root/home/astrolabe/studio/boards/build-loop.json"
+cp "$fixtures/studio-suggest.json" "$root/home/astrolabe/studio/boards/build-loop.suggest.json"
+cp "$fixtures/studio-looks.json" "$root/home/astrolabe/studio/boards/studio-looks.json"
 cat >"$root/home/astrolabe/projects.json" <<JSON
 {
   "defaults": {"harness": "claude", "model": "opus", "mode": "manual"},
@@ -97,6 +219,10 @@ errors_now() { app status 2>/dev/null | python3 -c 'import json,sys; print("; ".
 shot() {
   local file=$1
   if ! app shot "$file" >/dev/null 2>"$out/.shot.err"; then
+    if [[ $is_macos == true ]]; then
+      echo "herdr-app shot failed ($(cat "$out/.shot.err"))" >&2
+      return 1
+    fi
     echo "herdr-app shot failed ($(cat "$out/.shot.err")); falling back to an X grab" >&2
     import -display "$(cat "$root/display")" -window Herdr "$file"
   fi
@@ -104,23 +230,29 @@ shot() {
 
 # step <name> [herdr-app do args...]: runs the command (if any), waits, shoots, checks errors.
 # step <name> - <sandbox input...>: the same with pointer or key input (`- click 230 65`).
+# With shots=off (the opening in every part but the first) it does all that but the shot, and only a
+# problem is written down.
+shots=on
 step() {
   local name=$1; shift
-  n=$((n + 1))
-  ((n <= 99)) || { echo "ui-smoke: at most 99 steps (shot names are NN-name.png)" >&2; exit 1; }
+  [[ $shots == off ]] || n=$((n + 1))
   local file result=ok
-  file=$(printf '%s/%02d-%s.png' "$out" "$n" "$name")
+  file=$(printf '%s/%03d-%s.png' "$out" "$n" "$name")
   if [[ ${1:-} == - ]]; then
     shift
-    "$sandbox" "$@" >"$out/.do.out" 2>&1 || result="$1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
+    pointer_or_sandbox "$@" >"$out/.do.out" 2>&1 || result="$1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
   elif (($#)); then
     app "do" "$@" >"$out/.do.out" 2>&1 || result="do $1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
   fi
   sleep "$settle"
-  shot "$file" || result="shot failed"
+  [[ $shots == off ]] || shot "$file" || result="shot failed"
   local errs
   errs=$(errors_now)
   [[ $result == ok && -z $errs ]] || failed=$((failed + 1))
+  if [[ $shots == off ]]; then
+    [[ $result == ok && -z $errs ]] || printf 'opening %s\t%s\t%s\n' "$name" "$result" "$errs" >>"$out/steps.tsv"
+    return 0
+  fi
   printf '%s\t%s\t%s\n' "$(basename "$file" .png)" "$result" "$errs" >>"$out/steps.tsv"
   echo "step $n $name: $result${errs:+ (errors: $errs)}"
 }
@@ -149,6 +281,8 @@ PY
 # Numbers in the comments are the Astrolabe screen each step shows (CHANGES.md uses the same).
 alpha=$user/Projects/alpha beta=$user/Projects/beta
 pane_mod() { printf '{"direction":"right","mod":"%s","props":{"bare":true,"folder":"%s"%s}}' "$1" "$beta" "${2:-}"; }
+# ---- the opening, in every part: a busy window with four agents in two projects ----
+[[ $only == 1 ]] || shots=off
 step launch
 step first-open-light layout.switch '{"name":"astrolabe"}'                    # 2, light theme
 appearance dark
@@ -160,51 +294,488 @@ setup tab.new "{\"name\":\"release notes\",\"folder\":\"$alpha\",\"focus\":false
 setup space.new "{\"name\":\"beta\",\"folder\":\"$beta\",\"argv\":[\"pi\",\"@idle\",\"api docs\"]}"
 sleep 2  # the release notes stand-in works 1.5 s before it finishes (fake-agent)
 step busy-day                                                                  # 1
+shots=on
+
+# Every part but the first starts here with the opening's window: beta's one tab, by name.
+[[ $only == 1 ]] || setup tab.rename '{"name":"api docs"}'
+
+# Names a folder of review items in beta, and waits until the app lists them.
+review=$beta/.review
+review_items() {
+  python3 "$fixtures/review.py" "$review" "$beta/plan.md"
+  setup tab.new "{\"name\":\"reviews\",\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"claude\",\"@idle\",\"--review=$review\",\"reviews\"]}"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $review.terminal ]] && break; sleep 0.5; done
+  [[ -s $review.terminal ]] || { failed=$((failed + 1)); printf 'setup review-label\tfailed\t\n' >>"$out/steps.tsv"; echo "review items: the stand-in never labeled its terminal" >&2; }
+  # The needs-you copy reads review folders every 4 s and publishes the rows to shared.json: wait for them.
+  for _ in $(seq 1 30); do grep -q 'review:retry-plan@' "$root/home/shared.json" 2>/dev/null && break; sleep 0.5; done
+  grep -q 'review:retry-plan@' "$root/home/shared.json" 2>/dev/null || { failed=$((failed + 1)); printf 'setup review-rows\tfailed\t\n' >>"$out/steps.tsv"; echo "review items: no rows published in 15 s" >&2; }
+}
+
+if [[ $only == 1 ]]; then # ---- part 1: the sidebar and the Doc pane ----
 step sidebar-by-state - click 230 65
+step sidebar-state-folded - click 100 107                                      # the Needs you heading folds its group
+pointer_or_sandbox click 100 107 >/dev/null 2>&1 || true
 step sidebar-by-project - click 181 65
+step sidebar-folded-project - click 242 103                                    # alpha's chevron: what a folded project says
+pointer_or_sandbox click 242 103 >/dev/null 2>&1 || true
+# FORK(tab-batch): ⇧-click two rows (login fix's tab, then release notes: the run between), right-click
+# for the picks' menu, its third item for the Move dialog. The foot's End… asks first, and its ✕ ends picking; then a click on beta's row opens it.
+# Then beta's lone agent: its tab's menu, the list of spaces in it, and Rename in the row.
+if [[ $is_macos == true ]]; then
+  app pointer click 140 129 --shift >/dev/null 2>&1 || true
+  step sidebar-picked - click 140 217 --shift
+else
+  "$sandbox" hold Shift_L >/dev/null 2>&1 || true
+  "$sandbox" click 140 129 >/dev/null 2>&1 || true
+  step sidebar-picked - click 140 217
+  "$sandbox" release Shift_L >/dev/null 2>&1 || true
+fi
+pointer_or_sandbox click 230 65 >/dev/null 2>&1 || true
+step picked-by-state                                                           # violet rows, Pick all on each heading, the foot
+pointer_or_sandbox click 181 65 >/dev/null 2>&1 || true
+step picks-menu - click 140 217 3
+for k in Down Down; do "$sandbox" key "$k" >/dev/null 2>&1 || true; done
+step move-tabs - key Return
+close_overlays
+step picks-end - click 208 700
+close_overlays
+pointer_or_sandbox click 249 700 >/dev/null 2>&1 || true
+pointer_or_sandbox click 140 277 >/dev/null 2>&1 || true
+sleep 1
+step tab-menu - click 140 277 3
+for k in Down Down Down Down; do "$sandbox" key "$k" >/dev/null 2>&1 || true; done
+step tab-menu-spaces - key Return
+"$sandbox" key Left >/dev/null 2>&1 || true
+for k in Up Up Up Up; do "$sandbox" key "$k" >/dev/null 2>&1 || true; done
+step rename-row - key Return
+"$sandbox" type "api reference" >/dev/null 2>&1 || true
+step renamed-row - key Return
+setup tab.rename '{"name":"api docs"}'
 step home astrolabe-projects.home                                              # the home view with the agents above (the next split lets go)
-step doc-pane pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$beta/plan.md\"")"   # 7
+# A highlighted passage stays, with its ✕, after a click into the comment box.
+setup pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$docs/$long\"")"
+sleep "$settle"
+"$sandbox" drag 801 645 1036 645 >/dev/null 2>&1 || true
+"$sandbox" click 1000 781 >/dev/null 2>&1 || true
+step doc-pane                                                                  # 7, narrow
 setup pane.close
+# Wide, with more tabs than the row holds, in Split: + asks which doc, and each one named opens a tab.
+setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/$long\"}}"
+sleep "$settle"
+step doc-look - click 1211 102                                                 # the Aa menu, over a doc with code
+step doc-style - click 1181 184                                                # Strong
+step doc-customize - click 1073 232                                            # its choices
+pointer_or_sandbox click 1073 137 >/dev/null 2>&1 || true                      # back
+pointer_or_sandbox click 969 184 >/dev/null 2>&1 || true                       # Standard
+pointer_or_sandbox click 1073 296 >/dev/null 2>&1 || true                       # the Word colors page
+step doc-words - click 1123 174                                                # word colors on
+pointer_or_sandbox click 1073 137 >/dev/null 2>&1 || true
+step doc-phrases - click 1123 323                                              # stock phrases underlined
+pointer_or_sandbox click 1123 323 >/dev/null 2>&1 || true
+pointer_or_sandbox click 1073 296 >/dev/null 2>&1 || true
+pointer_or_sandbox click 1123 174 >/dev/null 2>&1 || true
+pointer_or_sandbox click 1073 137 >/dev/null 2>&1 || true
+for _ in 1 2 3; do pointer_or_sandbox click 1204 137 >/dev/null 2>&1 || true; done     # + in the size row: 14, 15, 16
+sleep 1
+"$sandbox" click 1211 102 >/dev/null 2>&1 || true
+pointer_or_sandbox click 900 660 >/dev/null 2>&1 || true
+step doc-size - key equal Control_L                                             # one more by the key: 18, and the app's own size stays
+"$sandbox" key 0 Control_L >/dev/null 2>&1 || true
+step doc-picker - click 489 64                                                 # +: the docs to open, by title
+for at in "- retry-plan" "691 ideas" "757 release-notes" "757 session-tokens"; do  # the + button's x after each tab, words of the doc
+  [[ $at == -* ]] || "$sandbox" click "${at% *}" 64 >/dev/null 2>&1 || true  # the first is open already
+  sleep 1
+  "$sandbox" type "${at#* }" >/dev/null 2>&1 || true
+  sleep 1
+  "$sandbox" key Return >/dev/null 2>&1 || true
+  sleep 1
+done
+step doc-tabs - click 1165 102
+setup tab.close
+# A press on an outline row puts that heading at the top: Part 4 in Read, then Part 6 on both sides of Split.
+setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/field-guide.md\"}}"
+sleep "$settle"
+step doc-outline - click 310 285
+"$sandbox" click 1165 102 >/dev/null 2>&1 || true
+sleep 1
+step doc-outline-split - click 310 335
+setup tab.close
+# The zoom levels: Points, then Outline, then a table at Points.
+setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/attention.md\"}}"
+sleep "$settle"
+step doc-zoom-points - click 415 102
+step doc-zoom-outline - key 4                                                  # the level's click left the keys on the text
+"$sandbox" key 3 >/dev/null 2>&1 || true
+sleep 1
+"$sandbox" click 543 102 >/dev/null 2>&1 || true                               # Claude's picks: the stand-in answers `claude -p`
+sleep 2
+step doc-zoom-picks - move 1000 760 700 760
+setup tab.close
+setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/tiers.md\"}}"
+sleep "$settle"
+step doc-zoom-table - click 415 102
+setup tab.close
+# What changed since a doc was last read: an agent saves the file while it is open.
+printf '# Retry failed webhooks\n\nThe queue drops a webhook when the receiver answers slowly.\n\n## What changes\n\nThe worker waits and sends the event again. After three tries it stops and flags the event.\n\n- Store every failed event with its next send time.\n- Double the wait after each failure.\n- Show stuck events on the admin page.\n\n## Rollout\n\nTurn it on for Email first and watch it for a day.\n\nTell support before Billing goes live.\n\n## Out of scope\n\nThe event format.\n' >"$zoom/webhooks.md"
+setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/webhooks.md\"}}"
+sleep "$settle"
+sleep 2  # the first open is written down as read
+sed -e 's/three tries/six tries/' -e 's/^- Show stuck.*/&\n- Send each event with an id, so a receiver can ignore a repeat./' -e '/^Tell support/d' "$zoom/webhooks.md" >"$zoom/webhooks.md.new"
+mv "$zoom/webhooks.md.new" "$zoom/webhooks.md"
+sleep 3  # the pane watches the folder
+step doc-marks - click 1053 138                                                # the strip's ↓: the first change
+step doc-marks-list - click 1122 138                                           # Show changes
+# Another doc in front: the tab just left, still unread, has a dot.
+"$sandbox" click 403 64 >/dev/null 2>&1 || true
+sleep 1
+"$sandbox" type "hard things" >/dev/null 2>&1 || true                           # a title, not a file name
+sleep 1
+step doc-tab-dot - key Return
+setup tab.close
+fi
+if [[ $only == 2 ]]; then # ---- part 2: the working panes, asks and reviews ----
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
+# A click on the added line opens a note on it; what is typed ends up in its card under the diff.
+pointer_or_sandbox click 1140 283 >/dev/null 2>&1 || true
+sleep 1
+"$sandbox" type "why three tries" >/dev/null 2>&1 || true
+step diff-note - key Return
 setup pane.close
 step files-pane pane.split "$(pane_mod files)"
 setup pane.close
 step queue-pane pane.split "$(pane_mod astrolabe-queue)"                        # 10
 setup pane.close
-step cost-pane astrolabe-cost.open                                             # 11
-step needs-you-pane astrolabe-needs-you.open                                   # opens the inbox (the Needs you panel)
+setup astrolabe-cost.open                                                      # 11
+sleep 1
+step cost-pane pane.zoom                                                       # the whole pane, down to the History's rows; one step, as only 90 shots are posted
+setup pane.zoom
+step needs-you-pane astrolabe-needs-you.open                                   # opens the inbox (the tray, on Needs you)
 step asks-panel                                                                # 4, still open (astrolabe-asks.open would toggle it shut)
-step approve-card - click 337 255                                              # 3
+step approve-card - click 324 458                                              # 3
 "$sandbox" key Escape >/dev/null 2>&1 || true                                   # the card is not an overlay
 close_overlays
 close_overlays
+# The script detail, opened as a person does: the tray's keys open the Script row, then its Read and run. The stand-in
+# forgectl answers as this file says: a script, a forgectl too old to send it, or a missing item.
+# Opens the tray's nth row with the keys: a form, the permission, the question, the PR, the script.
+tray_row() { for _ in $(seq "$1"); do "$sandbox" key Down >/dev/null 2>&1 || true; done; "$sandbox" key Return >/dev/null 2>&1 || true; sleep 1; }
+for script in ok:script-detail old:script-old-forgectl gone:script-gone; do
+  echo "${script%%:*}" >"$root/bin/forgectl-mode"
+  sleep 1  # the tray ignores an open within 400 ms of its last close (REOPEN_MS)
+  setup astrolabe-asks.open
+  sleep "$settle"
+  tray_row 5
+  step "${script#*:}" - click 350 741
+  close_overlays
+done
+rm -f "$root/bin/forgectl-mode"
+# FORK(ask-answer): Return on the question's row opens it with the box focused; typing and Enter
+# sends it through the app, which the stand-in forgectl writes down.
+sleep 1
+setup astrolabe-asks.open
+sleep "$settle"
+tray_row 3
+step question-open
+step question-typed - type "cut it from next"
+step question-answered - key Return
+[[ $(cat "$root/bin/forgectl-answer" 2>/dev/null) == "desk respond --via app --json -- ask-0000000a reply cut it from next" ]] \
+  || { failed=$((failed + 1)); printf 'check question-answered\tfailed\t\n' >>"$out/steps.tsv"; echo "the answer never reached forgectl: $(cat "$root/bin/forgectl-answer" 2>/dev/null)" >&2; }
+close_overlays
+# What can wait: Show on the folded line.
+sleep 1
+setup astrolabe-asks.open
+sleep "$settle"
+step later-open - click 684 787
+close_overlays
+# Review items (docs/fork/review-items.md): a stand-in in beta names a folder of items, and the
+# tray lists them, a blocking plan on top.
+review_items
+step review-items astrolabe-asks.open
+close_overlays
+# FORK(astrolabe-doc): the plan as Review plan opens it, in a tab of its own: the strip and the answer
+# foot, a note on a step (a drag picks its words), then Send feedback. The answer must be on disk.
+setup tab.new "{\"name\":\"plan\",\"mod\":\"astrolabe-doc\",\"props\":{\"file\":\"$beta/plan.md\",\"untrusted\":true,\"review_dir\":\"$review\",\"review_id\":\"retry-plan\"}}"
+sleep 4  # the pane reads the item, then its state
+step plan-review
+"$sandbox" drag 577 337 684 337 >/dev/null 2>&1 || true
+"$sandbox" click 800 738 >/dev/null 2>&1 || true
+"$sandbox" type "once is enough" >/dev/null 2>&1 || true
+step plan-review-note - key Return
+step plan-review-sent - click 960 780
+grep -q '"quote":"Add a retry count.*"text":"once is enough"\|"text":"once is enough".*"quote":"Add a retry count' "$review/retry-plan/response.json" 2>/dev/null \
+  || { failed=$((failed + 1)); printf 'check plan-review-sent\tfailed\t\n' >>"$out/steps.tsv"; echo "the plan's answer was not written: $(cat "$review/retry-plan/response.json" 2>&1)" >&2; }
+step plan-source - click 1157 102
+# The session revises: a second version is raised and the first removed. The old plan's strip offers
+# the new one, which opens in the same tab with its changes.
+python3 "$fixtures/review.py" "$review" "$beta/plan.md" --revise
+sleep 5  # the pane reads the folder every 4 s
+step plan-revised-ready
+step plan-revised - click 1196 138
+step plan-changes - click 1200 138
+setup tab.close
+fi
+if [[ $only == 3 ]]; then # ---- part 3: the palette, windows, sessions and the Astrolabe theme ----
+# What part 2 leaves behind and the last shots here need: review items, and a Diff pane that was looked at.
+review_items
+setup pane.split "$(pane_mod astrolabe-diff)"
+sleep "$settle"
+setup pane.close
 step capture mod.open '{"name":"astrolabe-capture"}'                           # 5
 close_overlays
 step palette-hotkey - key p Control_L Shift_L                                  # 13
 step palette-typed - type rate
 close_overlays
 step palette app.palette
+# FORK(palette-tidy): Down stops at the last row (App), so one up is Layouts and themes; Backspace goes back.
+for _ in $(seq 1 20); do "$sandbox" key Down >/dev/null 2>&1 || true; done
+"$sandbox" key Up >/dev/null 2>&1 || true
+step palette-category - key Return
+step palette-back - key BackSpace
 close_overlays
 for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"extra $i\"]}"; done
-step tab-overflow
+step tab-overflow                                                              # the last tab shown: a fade on the left, "N tabs"
+# CAM-2811: a tab in the middle of the overflowing row, so both ends fade.
+# Prints the space id and tab id of the tab with this name, tab-separated.
+tab_ids() { app ls 2>/dev/null | python3 -c 'import json,sys; print(next(("%s\t%s" % (s["id"], t["id"]) for s in json.load(sys.stdin)["spaces"] for t in s["tabs"] if t["name"] == sys.argv[1]), "\t"))' "$1"; }
+# Shows that tab's space (a setup, no shot); the step after selects the tab in "$tab_json".
+show_space_of() { local ids; ids=$(tab_ids "$1"); setup space.select "{\"id\":\"${ids%%$'\t'*}\"}"; tab_json="{\"id\":\"${ids#*$'\t'}\"}"; }
+show_space_of "extra tab 6"
+step tab-overflow-middle tab.select "$tab_json"
 step settings app.settings
+# FORK(browser-links): Settings > Browser, where web links from terminals open.
+step settings-browser app.settings '{"section":"browser"}'
+# Settings is a window, which a bare overlay.close leaves open; it covered later shots.
+app "do" overlay.close '{"id":"settings"}' >/dev/null 2>&1 || true
 close_overlays
-# The chat pane (no relay socket in CI, so it shows its frame: header, empty timeline, composer).
+# FORK(move): the Move pane dialog for a split pane: New tab and New space pinned over the tabs, grouped by space.
+setup pane.split '{"direction":"right","argv":["bash"]}'
+step move-pane mod.open '{"name":"move-pane"}'
+close_overlays
+# FORK(browser-profiles): the browser bar's profile menu. No engine here keeps named profiles, so it lists Personal alone.
+step browser-profiles mod.open '{"name":"browser-profiles"}'
+close_overlays
+# FORK(parked-end): parking a shell nobody used closes it, so the Parked tab lists the server alone.
+# Its buttons show under the pointer, and End asks in the row's place.
+setup tab.new "{\"name\":\"scratch\",\"folder\":\"$beta\"}"  # with an argv the app runs it inside a shell of its own
+sleep "$settle"
+setup mod.open '{"name":"park-pane"}'
+sleep 2
+setup tab.new "{\"name\":\"server\",\"folder\":\"$beta\",\"argv\":[\"sleep\",\"900\"]}"
+sleep 1
+step park-notice mod.open '{"name":"park-pane"}'
+setup astrolabe-asks.parked
+sleep 1
+step parked-list - move 400 700 420 778
+step parked-end-asks - click 677 778
+close_overlays
+# The chat pane: the conversation the stand-in relay seeds in CI (a local run shows its frame only).
 step chat-pane tab.new '{"mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'
 # The Timeline pane beside a Claude stand-in whose `transcript_path` label names a fixture transcript.
 transcript=$user/.claude/projects/-work-alpha/0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718.jsonl
 mkdir -p "$(dirname "$transcript")"
 python3 "$fixtures/transcript.py" "$transcript"
+# FORK(astrolabe-steps): a session's task list, one JSON file per task as Claude Code keeps it, for
+# the step lines the Astrolabe theme draws. tasks_for <transcript> <subject>=<status>...
+tasks_for() {
+  python3 - "$@" <<'PY'
+import json, os, sys
+path, *tasks = sys.argv[1:]
+config = os.path.dirname(os.path.dirname(os.path.dirname(path)))
+folder = os.path.join(config, "tasks", os.path.basename(path)[: -len(".jsonl")])
+os.makedirs(folder, exist_ok=True)
+for i, task in enumerate(tasks, 1):
+    subject, status = task.rsplit("=", 1)
+    with open(os.path.join(folder, f"{i}.json"), "w") as f:
+        json.dump({"id": str(i), "subject": subject, "description": "", "status": status, "blocks": [], "blockedBy": []}, f)
+PY
+}
+tasks_for "$transcript" "Find the failing test=completed" "Retry the refresh=completed" "Add the backoff=in_progress" "Run the tests=pending" "Open the PR=pending"
 # A saved recap for that session, so the shot shows the pinned card (asks after 13:45 count as since).
 mkdir -p "$root/home/astrolabe/recaps"
+if [[ $is_macos == true ]]; then
+  recap_ts=$(date -u -j -f "%Y-%m-%dT%H:%M:%SZ" 2026-12-11T13:45:00Z +%s)
+else
+  recap_ts=$(date -u -d 2026-12-11T13:45:00Z +%s)
+fi
 printf '{"at":%s,"lead":"Retry is in; one review finding fixed and one question filed.","items":[{"label":"Yours","text":"the 401 question, filed"},{"label":"Found","text":"a missing backoff"}]}\n' \
-  "$(date -u -d 2026-12-11T13:45:00Z +%s)000" >"$root/home/astrolabe/recaps/$(basename "$transcript" .jsonl).json"
+  "${recap_ts}000" >"$root/home/astrolabe/recaps/$(basename "$transcript" .jsonl).json"
 setup tab.new "{\"name\":\"login fix\",\"folder\":\"$alpha\",\"argv\":[\"claude\",\"@working\",\"--transcript=$transcript\",\"login fix\"]}"
 for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $transcript.terminal ]] && break; sleep 0.5; done
 # Without the label the pane shows a note, not an error: count it here so the run fails.
 [[ -s $transcript.terminal ]] || { failed=$((failed + 1)); printf 'setup timeline-label\tfailed\t\n' >>"$out/steps.tsv"; echo "timeline: the stand-in never labeled its terminal" >&2; }
 step timeline-pane pane.split "{\"direction\":\"right\",\"mod\":\"astrolabe-timeline\",\"props\":{\"agent\":\"$(cat "$transcript.terminal" 2>/dev/null)\"}}"
 
+# The Decisions pane on a card with a lead, bullets, a folded quote and a diagram.
+slate=$beta/.claude/decisions/ui-smoke
+mkdir -p "$slate"
+python3 - "$slate/slate.json" <<'PY'
+import json, sys
+context = "\n".join([
+    "Edits only save on export today, so **closing the tab loses work**. This picks how saving works.",
+    "",
+    "- **Autosave** writes a moment after you stop typing.",
+    "- **Explicit save** waits for you to press Save.",
+    "",
+    "> Settings file, section 4: every write goes through the export queue, which batches writes and holds them until the queue drains.",
+    "",
+    "```mermaid",
+    "flowchart LR",
+    "  A[You type] --> B[Pause] --> C[Saved]",
+    "```",
+    "",
+    "**If you skip:** nothing changes.",
+])
+json.dump({"title": "Two calls before the editor ships", "mode": "continue", "decisions": [
+    {"id": "saving", "issues": ["#124"], "title": "How should saving work?", "context": context, "options": [
+        {"id": "auto", "label": "Saves as you type", "recommended": True, "pros": ["Nothing lost on close"], "cons": ["More writes"]},
+        {"id": "manual", "label": "Save button", "pros": ["You choose when"], "cons": ["Easy to forget"]}]},
+    {"id": "name", "title": "What should it be called?", "context": "A short name.", "type": "text"}]}, open(sys.argv[1], "w"))
+PY
+step decisions-pane pane.split "{\"direction\":\"right\",\"mod\":\"decisions\",\"props\":{\"dir\":\"$slate\",\"run\":\"ui-smoke\"}}"
+
+# A compare card: two Markdown answers side by side, each scrolling on its own, and A / Tie / B.
+compare=$beta/.claude/decisions/ui-smoke-compare
+mkdir -p "$compare"
+python3 - "$compare/slate.json" <<'PY'
+import json, sys
+a = "\n".join([
+    "## What the symptoms tell you",
+    "",
+    "- **Child at 0% CPU, still alive**: it is blocked in `write(2)`, waiting for space.",
+    "- **Pipe full**: pipes hold 64 KiB, and a big search writes more.",
+    "- **Parent at 0% CPU**: it waits for `close`, which never fires.",
+    "",
+    "So: **a stdout backpressure deadlock.**",
+    "",
+    "## Ranked root causes",
+    "",
+    "1. **Truncation done wrong.** It stops reading, then waits for the child.",
+    "2. **An aborted call** that stopped reading but didn't kill.",
+    "3. **Backpressure from your own output path.**",
+    "",
+    "## How to confirm it",
+    "",
+    "Check the child's stack while it hangs.",
+])
+b = "\n".join([
+    "## Likely cause",
+    "",
+    "The parent stopped reading stdout. Once the **pipe buffer** fills, the child blocks on write and never exits.",
+    "",
+    "## Fix",
+    "",
+    "- Always **drain or destroy** stdout.",
+    "- On a cap or timeout, **kill the child**, then wait.",
+])
+json.dump({"title": "Model check", "mode": "wait", "decisions": [
+    {"id": "ab", "type": "compare", "title": "Which answer would you rather have?", "context": "Asked why a session hung with a child process still running and its output pipe full.", "options": [
+        {"id": "first", "label": "Answer A", "content": a},
+        {"id": "second", "label": "Answer B", "content": b}]}]}, open(sys.argv[1], "w"))
+PY
+# Closing the first Decisions pane gives the compare card the room it had (narrow: one answer at a
+# time, in tabs); a tab of its own shows the wide layout (side by side).
+setup pane.close
+step decisions-compare pane.split "{\"direction\":\"right\",\"mod\":\"decisions\",\"props\":{\"dir\":\"$compare\",\"run\":\"ui-smoke\"}}"
+setup pane.close
+step decisions-compare-wide tab.new "{\"name\":\"compare\",\"mod\":\"decisions\",\"props\":{\"dir\":\"$compare\",\"run\":\"ui-smoke-wide\"}}"
+# Close it again, so later shots show the tabs they showed before.
+setup tab.close
+
+# A session opened in alpha that says its repo is beta moves into beta's project by itself
+# (auto-sort looks every 2 s). The same title in alpha means it never moved.
+space_id() { app ls 2>/dev/null | python3 -c 'import json,sys; print(next((s["id"] for s in json.load(sys.stdin)["spaces"] if s["name"] == sys.argv[1]), ""))' "$1"; }
+space_of_tab() { app ls 2>/dev/null | python3 -c 'import json,sys; print(next((s["name"] for s in json.load(sys.stdin)["spaces"] for t in s["tabs"] if t["name"] == sys.argv[1]), ""))' "$1"; }
+sorted=$user/.claude/projects/-work-beta/1c2d3e4f-5061-4b72-9c83-d4e5f6071829.jsonl
+mkdir -p "$(dirname "$sorted")"
+tasks_for "$sorted" "Read the config=completed" "Move the session=in_progress" "Check the rows=pending"
+setup tab.new "{\"name\":\"sorted\",\"space\":\"$(space_id alpha)\",\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"claude\",\"@working\",\"--repo=beta\",\"--transcript=$sorted\",\"sorted\"]}"
+for _ in $(seq 20); do [[ $(space_of_tab sorted) == beta ]] && break; sleep 0.5; done
+[[ $(space_of_tab sorted) == beta ]] || { failed=$((failed + 1)); printf 'setup auto-sort\tfailed\t\n' >>"$out/steps.tsv"; echo "auto-sort: the beta session is in '$(space_of_tab sorted)', not beta" >&2; }
+step auto-sort auto-sort.preview
+
+# A long task name in a "needs you" toast: the name gives way with an ellipsis, never running
+# under the Review button (astrolabe-toast's quiet card, 2026-12-17).
+step toast-long-name tab.new "{\"name\":\"Studio v2 done-check\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"pi\",\"@blocked:kind=permission\",\"done check\"]}"
+
+# FORK(astrolabe-theme): the second theme pair, dark then light, on the same busy window.
+step astrolabe-dark app.theme '{"name":"astrolabe-dark"}'
+step astrolabe-dark-state astrolabe-agents.view                                   # its sidebar By state, as the footer's button switches it
+setup astrolabe-agents.view
+step astrolabe-dark-tray astrolabe-asks.open                                    # FORK(astrolabe-asks): the tray in this look
+close_overlays
+show_space_of "extra tab 6"
+step astrolabe-dark-tab-overflow tab.select "$tab_json"                           # CAM-2811: both fades and "N tabs" in this theme
+step astrolabe-dark-doc tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/$long\"}}"  # FORK(page-track): the doc along its line
+step astrolabe-dark-chat tab.new '{"mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'  # FORK(astrolabe-chat): the chat on its track
+step astrolabe-dark-home astrolabe-projects.home                                 # FORK(astrolabe-home): the dial, the sky and the corgi
+setup app.theme '{"name":"astrolabe-light"}'
+appearance light
+step astrolabe-light-home
+setup astrolabe-projects.main
+step astrolabe-light-chat
+setup tab.close
+step astrolabe-light-doc                                                          # the tab beside the chat's
+setup tab.close
+step astrolabe-light
+appearance dark
+setup app.theme '{"name":"astrolabe-dark"}'
+# Two stand-ins report what a status line does; the background copy reads it every 5 s. 54 % of the window has gone.
+reset=$(($(date +%s) + 8280))
+setup tab.new "{\"name\":\"spend one\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"claude\",\"@working\",\"--labels=context_pct=62,cost_usd=4.10,limit_pct=38,limit_reset=$reset\",\"spend one\"]}"
+setup tab.new "{\"name\":\"spend two\",\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"codex\",\"@working\",\"--labels=context_pct=81,cost_usd=3.60\",\"spend two\"]}"
+sleep 6
+step astrolabe-dark-usage tab.new '{"mod":"astrolabe-cost","props":{"view":"pane"}}'  # FORK(astrolabe-cost): the limit dial
+setup tab.close
+# One more commit than the Diff pane last showed: the line has a ring, then a new stop.
+git -C "$beta" commit -q -am "config: two tries, with backoff"
+step astrolabe-dark-diff tab.new "{\"mod\":\"astrolabe-diff\",\"props\":{\"bare\":true,\"folder\":\"$beta\"}}"  # FORK(astrolabe-diff): the commits as stops
+setup tab.close
+setup tab.new "{\"mod\":\"files\",\"props\":{\"bare\":true,\"folder\":\"$beta\"}}"
+sleep 2
+step astrolabe-dark-files - click 330 260                                         # FORK(files-look): config.js, its changed lines marked
+setup tab.close
+step astrolabe-dark-queue tab.new "{\"mod\":\"astrolabe-queue\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"  # FORK(astrolabe-queue): each task on its track
+setup tab.close
+step astrolabe-dark-studio tab.new '{"mod":"astrolabe-studio","props":{"bare":true}}'  # FORK(astrolabe-studio): a board of parts and wires
+setup tab.close
+step astrolabe-dark-studio-wires tab.new '{"mod":"astrolabe-studio","props":{"bare":true,"board":"studio-looks"}}'  # FORK(astrolabe-studio): every way a wire is drawn
+setup tab.close
+# Two agents on the board's parts, by the label Live reads: one waits, one works.
+setup tab.new "{\"name\":\"retry backoff\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"claude\",\"@blocked:kind=permission\",\"--labels=studio=build-loop/review\",\"retry backoff\"]}"
+setup tab.new "{\"name\":\"outline jump\",\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"codex\",\"@working\",\"--labels=studio=build-loop/spec\",\"outline jump\"]}"
+step astrolabe-dark-studio-live tab.new '{"mod":"astrolabe-studio","props":{"bare":true,"live":true}}'  # FORK(astrolabe-studio): which agent is on which part
+setup tab.close
+# FORK(astrolabe-widths): each pane at about 320 px, half the window with its divider dragged over.
+folio=$user/.local/state/astrolabe/folio
+mkdir -p "$folio"
+printf '{"items":[{"id":"retry-brief","kind":"brief","title":"Retry failed webhooks, a brief","summary":"What changes and who needs to know.","version":2,"updatedAtMs":%s000},{"id":"schema-walk","kind":"walkthrough","title":"The event table, walked through","summary":"Each column and why it is there.","version":1,"updatedAtMs":%s000,"nodeId":"harbor"}]}' "$(($(date +%s) - 500))" "$(($(date +%s) - 9000))" >"$folio/index.json"
+printf '# Retry failed webhooks\n\nThe worker waits and sends the event again. After six tries it stops and flags the event.\n' >"$folio/retry-brief.md"
+cp "$folio/retry-brief.md" "$folio/schema-walk.md"
+step astrolabe-dark-folio tab.new '{"mod":"astrolabe-folio","props":{"bare":true}}'  # FORK(astrolabe-folio): the shelf and a piece side by side
+setup tab.close
+narrow() { setup pane.split "$2"; sleep 1; setup pane.resize '{"direction":"right","px":180}'; sleep 1; step "$1" "${@:3}"; }
+narrow narrow-usage '{"direction":"right","mod":"astrolabe-cost","props":{"view":"pane"}}'
+setup pane.close
+narrow narrow-diff "$(pane_mod astrolabe-diff)"
+setup pane.close
+narrow narrow-files "$(pane_mod files)" - click 1060 260                        # config.js, in the tree's place
+setup pane.close
+narrow narrow-queue "{\"direction\":\"right\",\"mod\":\"astrolabe-queue\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"
+setup pane.close
+narrow narrow-studio '{"direction":"right","mod":"astrolabe-studio","props":{"bare":true}}'
+setup pane.close
+narrow narrow-folio "$(pane_mod astrolabe-folio)"
+step narrow-folio-open - click 1100 155                                          # the brief, in the shelf's place
+setup pane.close
+step astrolabe-dark-guide tab.new '{"mod":"astrolabe-guide"}'                       # FORK(astrolabe-actions): every shared part in every state
+appearance light
+setup app.theme '{"name":"astrolabe-light"}'
+step astrolabe-light-guide
+setup tab.close
+appearance dark
+setup app.theme '{"name":"astrolabe-dark"}'
+setup app.theme '{"name":"artificer-dark"}'
+setup app.theme '{"name":"artificer-light"}'
 # FORK(held-close): a person closes a space (its last tab: the app asks), it is held with its
 # agent still running, and Undo brings it back. Keys, not `app do`: a script's close ends at once.
 setup space.new "{\"name\":\"gamma\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"held close\"]}"
@@ -213,7 +784,13 @@ step held-space - key Return                                                   #
 step held-undo - key t Control_L Alt_L Shift_L                                 # held.reopen: gamma is back, same terminal
 
 app ls >"$out/ls.json" 2>&1 || true
+# Last: on the main layout (no Asks panel) the Needs you pane lists the review items as cards.
+setup layout.switch '{"name":"main"}'
+step review-items-main astrolabe-needs-you.open
+fi
+[[ -f $out/ls.json ]] || app ls >"$out/ls.json" 2>&1 || true
 app status >"$out/status.json" 2>&1 || true
 
-echo "ui-smoke: $n steps, $failed with problems; shots in $out"
+echo "ui-smoke: part $only, $n steps, $failed with problems"
+touch "$out/finished"
 ((failed == 0))

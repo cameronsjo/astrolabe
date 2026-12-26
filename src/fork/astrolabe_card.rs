@@ -64,6 +64,9 @@ pub struct Choice {
     /// the relay answers as allow, absent on its "no" options (Pi `cancel`,
     /// Claude `deny`). Part of the fingerprint, so a change closes the modal.
     pub scope: Option<String>,
+    /// The relay's own mark that it answers this option as allow (`"allow": true`).
+    /// Read only when [`Card::option_allow`] is set; any value but `true` is false.
+    pub allow: bool,
 }
 
 /// One relay approval, every string exactly as `state.json` has it.
@@ -90,6 +93,9 @@ pub struct Card {
     pub shown_v3: bool,
     /// The relay passes a Deny's reason on (`state.json` `denyReason: true`, CAM-2385).
     pub deny_reason: bool,
+    /// The relay marks every option it answers as allow (`state.json` `optionAllow: true`),
+    /// so [`approves`] reads each option's `allow` instead of inferring it.
+    pub option_allow: bool,
     /// The item's `hook` object: a Claude Code hook asked (CAM-2611 H2).
     /// None on every other item. Untrusted; display only.
     pub hook: Option<Hook>,
@@ -134,10 +140,11 @@ fn choice_from(option: &Value) -> Result<Choice, String> {
     let field = |key: &str| string_field(option, key).map_err(|e| format!("an option: {e}"));
     // A scope of any other type is read as none: it can hide an Approve, never add one.
     let scope = option.get("scope").and_then(Value::as_str).map(str::to_owned);
-    Ok(Choice { id: field("id")?, label: field("label")?, scope })
+    let allow = option.get("allow").and_then(Value::as_bool) == Some(true);
+    Ok(Choice { id: field("id")?, label: field("label")?, scope, allow })
 }
 
-fn card_from(item: &Value, id: &str, shown_v3: bool, deny_reason: bool) -> Result<Card, String> {
+fn card_from(item: &Value, id: &str, shown_v3: bool, deny_reason: bool, option_allow: bool) -> Result<Card, String> {
     let options = item.get("options").and_then(Value::as_array).ok_or("its \"options\" is not a list")?.iter().map(choice_from).collect::<Result<Vec<_>, String>>()?;
     let hook = super::astrolabe_requester::hook_of(item);
     Ok(Card {
@@ -154,6 +161,7 @@ fn card_from(item: &Value, id: &str, shown_v3: bool, deny_reason: bool) -> Resul
         last_lines: super::astrolabe_context::last_lines_of(item),
         shown_v3,
         deny_reason,
+        option_allow,
         requester: hook.as_ref().map(|_| Requester::Unverified { reason: "not checked yet".into() }),
         hook,
     })
@@ -183,7 +191,8 @@ pub fn lookup(state_json: &str, id: &str) -> Lookup {
     // Any shape other than a list holding the number 3 reads as v2 only.
     let shown_v3 = state.get("shownVersions").and_then(Value::as_array).is_some_and(|vs| vs.iter().any(|v| v.as_u64() == Some(u64::from(astrolabe::SHOWN_V3))));
     let deny_reason = state.get("denyReason").and_then(Value::as_bool) == Some(true);
-    card_from(item, id, shown_v3, deny_reason).map_or_else(|e| Lookup::Malformed(format!("approval {id}: {e}")), Lookup::Found)
+    let option_allow = state.get("optionAllow").and_then(Value::as_bool) == Some(true);
+    card_from(item, id, shown_v3, deny_reason, option_allow).map_or_else(|e| Lookup::Malformed(format!("approval {id}: {e}")), Lookup::Found)
 }
 
 /// The relay's id for the "no" option it lists itself (Claude's Deny).
@@ -197,12 +206,17 @@ pub const HARNESS_CLAUDE: &str = "claude-code";
 /// Any other value, the empty string included, is not an allow mark.
 pub const ALLOW_SCOPES: [&str; 3] = ["once", "session", "space"];
 
-/// Whether the option at `index` is an approve choice: the relay marked it
-/// with one of its allow scopes ([`ALLOW_SCOPES`]), or the item is a Pi select (harness `pi`), where every
-/// option is an answer. Other options (Pi's `cancel`) are answered as deny by the relay, so
-/// they are not drawn as approve. This keeps the drawing honest; the relay's
-/// own allow set is what decides.
+/// Whether the option at `index` is an approve choice. When the relay marks its allow
+/// options (`optionAllow`), exactly the options with `allow: true`. For an older relay,
+/// the fallback rule: the relay marked it with one of its allow scopes ([`ALLOW_SCOPES`]),
+/// or the item is a Pi select (harness `pi`), where every option is an answer. Other
+/// options (Pi's `cancel`) are answered as deny by the relay, so they are not drawn as
+/// approve. This keeps the drawing honest; the relay's own allow set is what decides.
+/// An option with id `deny` never approves on either path.
 pub fn approves(card: &Card, index: usize) -> bool {
+    if card.option_allow {
+        return card.options.get(index).is_some_and(|o| o.id != DENY_ID && o.allow);
+    }
     let select = card.harness == HARNESS_PI && card.kind == KIND_PI_SELECT;
     let allow = |scope: &Option<String>| scope.as_deref().is_some_and(|s| ALLOW_SCOPES.contains(&s));
     card.options.get(index).is_some_and(|o| o.id != DENY_ID && (select || allow(&o.scope)))
@@ -392,8 +406,12 @@ pub fn visible_rows(content: Bounds<Pixels>, mask: Bounds<Pixels>) -> Option<(f3
 pub fn outcome(answer: Result<Value, String>) -> Result<String, String> {
     let answer = answer?;
     if answer.get("ok").and_then(Value::as_bool) == Some(true) {
-        let decision = answer.pointer("/data/decision").and_then(Value::as_str).unwrap_or("sent");
-        return Ok(format!("Sent: {decision}"));
+        let decision = answer.pointer("/data/decision").and_then(Value::as_str).unwrap_or("answer");
+        return Ok(match decision {
+            "allow" => "Approved".into(),
+            "deny" => "Denied".into(),
+            other => format!("Sent: {other}"),
+        });
     }
     let error = answer.get("error").and_then(Value::as_str).unwrap_or("the Astrolabe relay refused the decision").to_owned();
     Err(astrolabe::with_hint(error, astrolabe::hint_of(&answer)))
@@ -406,7 +424,7 @@ pub fn outcome(answer: Result<Value, String>) -> Result<String, String> {
 pub fn fingerprint(card: &Card) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (&card.id, &card.session_id, &card.space_id, &card.harness, &card.kind, &card.title, &card.detail, &card.options, &card.cwd, &card.last_lines, card.shown_v3, card.deny_reason).hash(&mut h);
-    (&card.hook, &card.requester).hash(&mut h);
+    (&card.hook, &card.requester, card.option_allow).hash(&mut h);
     h.finish()
 }
 
@@ -414,9 +432,70 @@ pub fn fingerprint(card: &Card) -> u64 {
 /// status line says. Never consulted to allow an Approve.
 #[derive(Clone, Default)]
 struct Status {
-    busy: bool,
+    /// The answer on its way to the relay.
+    sending: Option<Sending>,
     outcome: Option<Result<String, String>>,
+    /// The answer `outcome` is about.
+    answer: Option<Answer>,
+    /// The reason of a Deny not confirmed yet. The card shows it and its Deny sends it again;
+    /// Review puts it back in the field.
+    reason: Option<String>,
 }
+
+impl Status {
+    /// No press counts while an answer is on its way, nor once the relay took one: the item
+    /// only waits to leave `state.json`.
+    fn closed(&self) -> bool {
+        self.sending.is_some() || matches!(self.outcome, Some(Ok(_)))
+    }
+}
+
+/// The two answers a click can send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Answer {
+    Approve,
+    Deny,
+}
+
+impl Answer {
+    fn doing(self) -> &'static str {
+        match self {
+            Self::Approve => "Approving",
+            Self::Deny => "Denying",
+        }
+    }
+
+    /// The plain line over what the relay (or the way to it) said. "Confirm", because an answer
+    /// whose reply was lost may have arrived.
+    fn unconfirmed(self) -> &'static str {
+        match self {
+            Self::Approve => "Couldn't confirm the Approve.",
+            Self::Deny => "Couldn't confirm the Deny.",
+        }
+    }
+}
+
+/// An answer sent and not yet answered.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Sending {
+    pub answer: Answer,
+    pub since: Instant,
+}
+
+impl Sending {
+    pub fn now(answer: Answer) -> Self {
+        Self { answer, since: Instant::now() }
+    }
+
+    /// The word, once the wait is long enough to notice (`docs/fork/interactions.md`, 0.3 s).
+    /// A quicker answer never flashes one.
+    pub fn word(&self) -> Option<&'static str> {
+        (self.since.elapsed() >= WORD_AFTER).then(|| self.answer.doing())
+    }
+}
+
+/// How long a send runs before it says so.
+const WORD_AFTER: Duration = Duration::from_millis(300);
 
 /// Parsed `state.json` snapshot cached across frames so `current(id)` is an O(1)
 /// lookup instead of re-parsing up to 8 MiB of JSON on every card and animation frame.
@@ -444,6 +523,7 @@ impl ParsedState {
             .and_then(Value::as_array)
             .is_some_and(|vs| vs.iter().any(|v| v.as_u64() == Some(u64::from(astrolabe::SHOWN_V3))));
         let deny_reason = state.get("denyReason").and_then(Value::as_bool) == Some(true);
+        let option_allow = state.get("optionAllow").and_then(Value::as_bool) == Some(true);
         let mut by_id: HashMap<String, Lookup> = HashMap::with_capacity(items.len());
         for item in items {
             let Some(id) = item.get("id").and_then(Value::as_str) else {
@@ -456,7 +536,7 @@ impl ParsedState {
                 );
                 continue;
             }
-            let entry = card_from(item, id, shown_v3, deny_reason)
+            let entry = card_from(item, id, shown_v3, deny_reason, option_allow)
                 .map_or_else(|e| Lookup::Malformed(format!("approval {id}: {e}")), Lookup::Found);
             by_id.insert(id.to_owned(), entry);
         }
@@ -498,9 +578,18 @@ fn status_of(id: &str) -> Status {
     STATUS.with_borrow(|s| s.get(id).cloned().unwrap_or_default())
 }
 
-fn set_status(id: &str, busy: bool, outcome: Option<Result<String, String>>) {
+fn set_sending(id: &str, answer: Answer) {
+    let sending = Some(Sending::now(answer));
     STATUS.with_borrow_mut(|s| {
-        s.insert(id.to_owned(), Status { busy, outcome });
+        let reason = s.remove(id).and_then(|s| s.reason);
+        s.insert(id.to_owned(), Status { sending, outcome: None, answer: Some(answer), reason });
+    });
+}
+
+fn set_outcome(id: &str, answer: Answer, outcome: Result<String, String>) {
+    STATUS.with_borrow_mut(|s| {
+        let reason = s.remove(id).and_then(|s| s.reason).filter(|_| outcome.is_err());
+        s.insert(id.to_owned(), Status { sending: None, outcome: Some(outcome), answer: Some(answer), reason });
     });
 }
 
@@ -593,6 +682,13 @@ pub(super) fn send(line: String, id: String, window: &mut Window, cx: &mut App, 
         SENT.with_borrow_mut(|s| s.push(line));
         let _ = tx.try_send(Err("tests send nothing".into()));
     }
+    // Draws again when the wait is long enough to say what is going on.
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor().timer(WORD_AFTER + Duration::from_millis(20)).await;
+            let _ = cx.update(|window, _| window.refresh());
+        })
+        .detach();
     window
         .spawn(cx, async move |cx| {
             let answer = rx.recv().await.unwrap_or_else(|_| Err("the Astrolabe request was lost".into()));
@@ -615,36 +711,44 @@ pub fn takes_reason(card: &Card) -> bool {
     card.deny_reason && card.harness == HARNESS_CLAUDE
 }
 
-/// Sends a Deny for `card` (from the summary card or the modal).
-pub(super) fn deny(card: &Card, window: &mut Window, cx: &mut App) {
-    deny_with(card, None, window, cx);
+/// The summary card's Deny. After one that wasn't confirmed it sends the same reason, which
+/// the card shows.
+fn deny(card: &Card, window: &mut Window, cx: &mut App) {
+    deny_with(card, unsent_reason(&card.id).as_deref(), window, cx);
 }
 
 /// Sends a Deny for `card` with the operator's `reason` for the agent, when
 /// the card [`takes_reason`]; any other card's reason is not sent.
 pub(super) fn deny_with(card: &Card, reason: Option<&str>, window: &mut Window, cx: &mut App) {
-    if status_of(&card.id).busy {
+    if status_of(&card.id).closed() {
         return;
     }
     let reason = reason.filter(|_| takes_reason(card));
     let line = match reason.map_or_else(|| request(card, &Action::Deny), |r| astrolabe::deny_line(&card.id, Some(r))) {
         Ok(line) => line,
-        Err(e) => return set_status(&card.id, false, Some(Err(e))),
+        Err(e) => return set_outcome(&card.id, Answer::Deny, Err(e)),
     };
-    set_status(&card.id, true, None);
+    set_sending(&card.id, Answer::Deny);
+    let typed = reason.filter(|r| !r.trim().is_empty()).map(str::to_owned);
+    STATUS.with_borrow_mut(|s| s.entry(card.id.clone()).or_default().reason = typed);
     let id = card.id.clone();
-    send(line, card.id.clone(), window, cx, move |result| set_status(&id, false, Some(result)));
+    send(line, card.id.clone(), window, cx, move |result| set_outcome(&id, Answer::Deny, result));
     window.refresh();
+}
+
+/// The reason a Deny of `id` carried when it was not confirmed.
+pub(super) fn unsent_reason(id: &str) -> Option<String> {
+    status_of(id).reason
 }
 
 /// The modal's Approve went to the relay: the summary shows it busy, then the answer.
 pub(super) fn approve_sent(id: &str) {
-    set_status(id, true, None);
+    set_sending(id, Answer::Approve);
 }
 
 /// The relay answered the modal's Approve.
 pub(super) fn approve_answered(id: &str, result: Result<String, String>) {
-    set_status(id, false, Some(result));
+    set_outcome(id, Answer::Approve, result);
 }
 
 /// Registers `approvalCard(id)` in `herdr-native`'s catalog (`src/browser/element.rs`).
@@ -1014,17 +1118,37 @@ pub(super) fn button_frame(id: String, primary: bool, enabled: bool) -> Stateful
         .when(!enabled, |b| b.opacity(0.45))
 }
 
-pub(super) fn status_line(status: Option<Result<String, String>>) -> Option<gpui::Div> {
+/// What came of an answer. `answer` names the one the relay didn't confirm; `None` for the
+/// app's own refusal of a click, which says it all itself.
+pub(super) fn status_line(status: Option<Result<String, String>>, answer: Option<Answer>) -> Option<gpui::Div> {
     status.map(|status| match status {
         Ok(t) => div().w_full().text_size(tokens::text::META).text_color(crate::settings::color("dim")).child(SharedString::from(visible(&t, false))),
-        Err(e) => error_lines(&e),
+        Err(e) => error_block(answer.map(Answer::unconfirmed), &e),
     })
+}
+
+/// A spinner and what is going on, one text line high.
+pub(super) fn working(word: &'static str) -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .text_size(tokens::text::META)
+        .child(tokens::spinner(px(10.), crate::settings::color("working")))
+        .child(word)
 }
 
 /// A relay error as drawn everywhere it shows: the error, and under it the relay's next
 /// step, if it sent one. A thin bar on the left ties the two lines together.
 pub(crate) fn error_lines(text: &str) -> gpui::Div {
+    error_block(None, text)
+}
+
+/// [`error_lines`] under a plain `lead`, which then takes the red and leaves the error dim.
+fn error_block(lead: Option<&'static str>, text: &str) -> gpui::Div {
     let (error, hint) = astrolabe::split_hint(text);
+    let error_color = crate::settings::color(if lead.is_some() { "dim" } else { "blocked" });
     div()
         .w_full()
         .flex()
@@ -1033,7 +1157,8 @@ pub(crate) fn error_lines(text: &str) -> gpui::Div {
         .pl(px(8.))
         .border_l_2()
         .border_color(crate::settings::color("blocked"))
-        .child(div().text_size(tokens::text::META).text_color(crate::settings::color("blocked")).child(SharedString::from(visible(error, false))))
+        .when_some(lead, |el, lead| el.child(div().text_size(tokens::text::META).text_color(crate::settings::color("blocked")).child(lead)))
+        .child(div().text_size(tokens::text::META).text_color(error_color).child(SharedString::from(visible(error, false))))
         .when_some(hint, |el, hint| {
             el.child(
                 div()
@@ -1052,6 +1177,16 @@ pub(crate) fn error_lines(text: &str) -> gpui::Div {
 /// The read-only summary: no detail, no Approve.
 fn summary(card: Card) -> AnyElement {
     let status = status_of(&card.id);
+    let open = !status.closed();
+    // The button pressed says what is going on. An Approve is pressed in the modal Review opens.
+    let word = |answer| status.sending.filter(|s| s.answer == answer).and_then(|s| s.word());
+    let labelled = |id: String, label: &'static str, primary, word: Option<&'static str>| {
+        let frame = button_frame(id, primary, open);
+        match word {
+            Some(word) => frame.opacity(1.).bg(gpui::transparent_black()).text_color(crate::settings::color("dim")).child(working(word)),
+            None => frame.child(label),
+        }
+    };
     let card = Rc::new(card);
     let reviewed = card.clone();
     let denied = card.clone();
@@ -1062,19 +1197,22 @@ fn summary(card: Card) -> AnyElement {
         .items_center()
         .gap(px(6.))
         .child(
-            button(format!("astrolabe-card-{}-review", card.id), "Review".into(), true, !status.busy)
+            labelled(format!("astrolabe-card-{}-review", card.id), "Review", true, word(Answer::Approve))
                 .on_click(move |_, window, cx| {
-                    // A Deny is on its way: nothing to review.
-                    if !status_of(&reviewed.id).busy {
+                    // An answer is on its way or in: nothing to review.
+                    if !status_of(&reviewed.id).closed() {
                         super::astrolabe_modal::open((*reviewed).clone(), window, cx);
                     }
                 }),
         )
-        .child(button(format!("astrolabe-card-{}-deny", card.id), "Deny".into(), false, !status.busy).on_click(move |_, window, cx| deny(&denied, window, cx)));
+        .child(labelled(format!("astrolabe-card-{}-deny", card.id), "Deny", false, word(Answer::Deny)).on_click(move |_, window, cx| deny(&denied, window, cx)));
     // Compact, so several cards fit: kind and title with the time left, one
     // preview line, then the buttons beside who asked.
     let left = card.remaining_awake_ms.filter(|ms| *ms > 0).map(|ms| format!("{}m left", ms.div_ceil(60_000)));
+    // FORK(astrolabe-chat): under the look, what waits for you wears the needs-you color.
+    let needs = super::look::look(None).map(|look| look.needs);
     frame()
+        .when_some(needs, |el, needs| el.border_color(needs))
         .child(
             div()
                 .flex()
@@ -1087,7 +1225,7 @@ fn summary(card: Card) -> AnyElement {
                         .flex_none()
                         .text_size(tokens::text::META)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(crate::settings::color("blocked"))
+                        .text_color(needs.unwrap_or_else(|| crate::settings::color("blocked")))
                         .child(SharedString::from(kind_label(&card.kind))),
                 )
                 .child(title(&card).flex_1().min_w(px(0.)).truncate())
@@ -1095,7 +1233,9 @@ fn summary(card: Card) -> AnyElement {
         )
         .when_some(preview(&card), |el, p| el.child(preview_row(p)))
         .child(row.child(who_line(&card, false).flex_1().min_w(px(0.)).truncate()))
-        .children(status_line(status.outcome))
+        .children(status_line(status.outcome, status.answer))
+        // What the card's Deny sends along, never sent unseen.
+        .when_some(status.reason.filter(|_| open), |el, reason| el.child(small(format!("Your reason: {}", visible(&reason, false))).w_full().truncate()))
         .into_any_element()
 }
 
@@ -1339,6 +1479,47 @@ pub(super) mod tests {
         assert_eq!(drawn("tool", serde_json::json!([{"id": "deny", "label": "Deny", "scope": "once"}])), [deny]);
     }
 
+    /// A relay that lists `optionAllow: true` decides Approve per option by its `allow`
+    /// flag; one that does not keeps the scope-and-kind rule.
+    #[test]
+    fn approve_follows_the_relays_allow_flag_when_it_lists_one() {
+        let flagged = |options: Value, option_allow: Value| {
+            let mut it = item("x");
+            it["options"] = options;
+            let mut st: Value = serde_json::from_str(&state(serde_json::json!([it]))).unwrap();
+            st["optionAllow"] = option_allow;
+            let card = found(&st.to_string(), "apr_1");
+            (0..card.options.len()).map(|i| approves(&card, i)).collect::<Vec<_>>()
+        };
+        // With the flag: allow decides, scope does not.
+        let opts = serde_json::json!([
+            {"id": "allow", "label": "Allow once", "scope": "once", "allow": true},
+            {"id": "scoped", "label": "Scoped but not allow", "scope": "once"},
+            {"id": "bare", "label": "Allow with no scope", "allow": true},
+            {"id": "deny", "label": "Deny", "allow": true},
+            {"id": "odd", "label": "Not a bool", "scope": "once", "allow": "true"}
+        ]);
+        assert_eq!(flagged(opts.clone(), true.into()), [true, false, true, false, false]);
+        // Without it (an older relay, or a flag that is not `true`): the fallback rule.
+        for older in [Value::Null, false.into(), "true".into(), 1.into()] {
+            assert_eq!(flagged(opts.clone(), older.clone()), [true, true, false, false, true], "optionAllow {older:?}");
+        }
+        // The flag path covers a Pi select too: only the marked options approve.
+        let mut sel = item("x");
+        sel["harness"] = HARNESS_PI.into();
+        sel["kind"] = KIND_PI_SELECT.into();
+        sel["options"] = serde_json::json!([{"id": "a", "label": "a", "allow": true}, {"id": "b", "label": "b"}]);
+        let mut st: Value = serde_json::from_str(&state(serde_json::json!([sel]))).unwrap();
+        st["optionAllow"] = true.into();
+        let card = found(&st.to_string(), "apr_1");
+        assert!(approves(&card, 0) && !approves(&card, 1));
+        // A change to the flag closes an open modal.
+        let mut a: Value = serde_json::from_str(&state(serde_json::json!([item("x")]))).unwrap();
+        let before = fingerprint(&found(&a.to_string(), "apr_1"));
+        a["optionAllow"] = true.into();
+        assert_ne!(before, fingerprint(&found(&a.to_string(), "apr_1")));
+    }
+
     /// The fingerprint covers each option's scope: a rewrite of it closes an open modal.
     #[test]
     fn the_fingerprint_covers_scope() {
@@ -1554,8 +1735,26 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn an_answer_on_its_way_locks_the_card_and_says_so_once_it_takes_time() {
+        let id = "apr_status";
+        assert!(!status_of(id).closed());
+        approve_sent(id);
+        assert!(status_of(id).closed());
+        assert_eq!(status_of(id).sending.unwrap().word(), None, "a quick answer flashed a word");
+        let since = Instant::now().checked_sub(WORD_AFTER).unwrap();
+        assert_eq!(Sending { answer: Answer::Approve, since }.word(), Some("Approving"));
+        assert_eq!(Sending { answer: Answer::Deny, since }.word(), Some("Denying"));
+        approve_answered(id, Err("no relay".into()));
+        assert!(!status_of(id).closed(), "a failed answer can be given again");
+        approve_answered(id, Ok("Approved".into()));
+        assert!(status_of(id).closed(), "an answered item took another press");
+    }
+
+    #[test]
     fn the_relays_answer_becomes_the_status_line() {
-        assert_eq!(outcome(Ok(serde_json::json!({"ok": true, "data": {"decision": "allow"}}))), Ok("Sent: allow".into()));
+        assert_eq!(outcome(Ok(serde_json::json!({"ok": true, "data": {"decision": "allow"}}))), Ok("Approved".into()));
+        assert_eq!(outcome(Ok(serde_json::json!({"ok": true, "data": {"decision": "deny"}}))), Ok("Denied".into()));
+        assert_eq!(outcome(Ok(serde_json::json!({"ok": true}))), Ok("Sent: answer".into()));
         assert_eq!(outcome(Ok(serde_json::json!({"ok": false, "error": "approval apr_x refused (shown_mismatch)"}))), Err("approval apr_x refused (shown_mismatch)".into()));
         assert_eq!(outcome(Err("no relay".into())), Err("no relay".into()));
         // The relay's next step rides on a second line, and splits back out for drawing.
@@ -1587,7 +1786,7 @@ pub(super) mod tests {
         let mut names: Vec<_> = catalog.descriptors().map(|d| d.name()).collect();
         names.sort_unstable();
         assert_eq!(names, [COMPONENT, crate::fork::astrolabe_session::COMPONENT, "NativeView", crate::fork::session_timeline_view::COMPONENT]);
-        // The only method is the Timeline's `since`, which pins a recap card's time; any other
+        // The only method is the Timeline's `since`, which counts asks after a time; any other
         // method needs a look here first.
         for d in catalog.descriptors() {
             let methods: Vec<_> = d.methods().iter().map(|m| m.name()).collect();

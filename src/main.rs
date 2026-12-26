@@ -58,6 +58,7 @@ Usage:
   herdr-app commands               every command, its arguments, what it does
   herdr-app status                 what the window shows, and any errors
   herdr-app shot [file.png]        save the current window frame (default: herdr-shot.png)
+  herdr-app pointer <op> [args]    send pointer input (test copies only: move, click, drag)
   herdr-app check <mod folder>     load a mod once and report what's wrong
   herdr-app --skill                Agent Skill: driving the window, and where hc fits
   herdr-app --version
@@ -112,10 +113,19 @@ fn main() {
     #[cfg(all(target_os = "macos", feature = "browser-pane"))]
     browser::read_dev_switch();
     let args: Vec<String> = std::env::args().collect();
+    // FORK(terminal-perf): offline terminal renderer benchmark (no home, socket, or visible window).
+    if std::env::var_os("HERDR_TERMINAL_PERF_BENCH").is_some() {
+        std::process::exit(fork::terminal_perf::bench_main());
+    }
     // FORK(browser): agent-browser's plugin answers on stdout and exits. No window, no CEF.
     #[cfg(all(target_os = "macos", feature = "browser-pane"))]
     if args.get(1).map(String::as_str) == Some(browser::agent::VERB) {
         std::process::exit(browser::agent::provider_main(&args[2..]));
+    }
+    // FORK(browser-links): `herdr-app open-url <url>`, what $BROWSER runs in Herdr's terminals.
+    #[cfg(all(target_os = "macos", feature = "browser-pane"))]
+    if args.get(1).map(String::as_str) == Some(browser::open_url::VERB) {
+        std::process::exit(browser::open_url::main(&args[2..]));
     }
     #[cfg(target_os = "macos")]
     macos_check::startup(&args);
@@ -151,7 +161,7 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("approval") {
         std::process::exit(fork::approval::main(&args[2..]));
     }
-    if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "feedback" | "shot")) {
+    if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "feedback" | "shot" | "pointer")) { // FORK(test-pointer)
         std::process::exit(control::client(&args[1..]));
     }
     // Anything else from a shell answers in the shell; only a bare launch opens the window.
@@ -177,6 +187,7 @@ fn main() {
                 .unwrap_or_else(|_| "warn,herdr_app=info,herdr_shell=info,gpui_shell=info".into()),
         )
         .init();
+    fork::crash::install(); // FORK(crash-log): every panic goes to <app home>/crash.log
     // FORK(browser): a dev-agent-access build says so at launch.
     #[cfg(all(target_os = "macos", feature = "browser-pane", debug_assertions, feature = "dev-agent-access"))]
     if browser::dev_switch() {
@@ -215,6 +226,8 @@ fn main() {
     };
     #[cfg(target_os = "macos")]
     core_bin::install_cli_link();
+    #[cfg(target_os = "macos")]
+    fork::cli_name::install(); // FORK(astrolabe-name): the `astrolabe` command
     if let Ok(core) = &core {
         update::after_update(core.clone());
     }

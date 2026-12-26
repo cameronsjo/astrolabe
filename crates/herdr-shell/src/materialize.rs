@@ -453,6 +453,9 @@ struct Behavior {
     /// Whether a resizable panel is rendered at all. `None` keeps base's
     /// default, which is that it is.
     visible: Option<bool>,
+    /// FORK(resizable-panel-fixed): whether a resizable panel keeps its size
+    /// when the group's container resizes.
+    panel_fixed: Option<bool>,
     /// Reports the panel sizes of a resizable group once a drag has ended.
     on_resize: Option<CallbackId>,
     on_size_change: Option<CallbackId>,
@@ -579,6 +582,8 @@ struct Behavior {
     /// focus — the highlighted option of a combobox whose input keeps the
     /// keyboard.
     aria_active_descendant: bool,
+    /// FORK(occlude): blocks pointer hit-testing from reaching elements behind this one.
+    occlude: bool,
 }
 
 impl Behavior {
@@ -612,6 +617,7 @@ impl Behavior {
             || self.on_key_down.is_some()
             || self.on_drop.is_some()
             || self.drag_paths.is_some()
+            || self.occlude
             || self.on_key_up.is_some()
             || self.on_modifiers_changed.is_some()
             || !self.on_mouse_down.is_empty()
@@ -1085,7 +1091,8 @@ fn materialize_component(
             materialize_flex_component(runtime, id, component, parts, window, cx)
         }
         Component::Module(spec) => materialize_module_component(spec, parts, window, cx),
-        Component::TextView(spec) => materialize_text_view(runtime, spec, parts, cx),
+        // FORK(textview-scroll), FORK(textview-colors): the fork's TextView calls, read off the node.
+        Component::TextView(spec) => crate::fork_text_colors::materialize(materialize_text_view, runtime, node, spec, parts, cx),
         Component::Text(value) => materialize_text_run(value, parts),
         Component::Button(id) => materialize_button(runtime, id, parts, window),
         Component::Link(id) => materialize_link(runtime, id, parts),
@@ -1279,6 +1286,7 @@ fn materialize_text_view(
             }
         });
     }
+    let mut view = crate::fork_text_colors::apply(view, cx); // FORK(textview-colors)
     Styled::style(&mut view).refine(&refinement);
     text_view::with_policy(view, spec.policy).into_any_element()
 }
@@ -2186,6 +2194,10 @@ where
     E: StatefulInteractiveElement + ParentElement,
 {
     let mut element = element;
+    // FORK(occlude): block pointer events from hitting elements drawn behind this one.
+    if behavior.occlude {
+        element = element.occlude();
+    }
     if let Some(paths) = &behavior.drag_paths {
         element = element.on_drag(paths.clone(), |paths, cursor_offset, _, cx| {
             cx.stop_propagation();
@@ -2471,6 +2483,7 @@ fn warn_unhonoured_input(component: &Component, behavior: &Behavior) {
         ("on_key_up", behavior.on_key_up.is_some()),
         ("on_drop", behavior.on_drop.is_some()),
         ("drag_paths", behavior.drag_paths.is_some()),
+        ("occlude", behavior.occlude),
         (
             "on_modifiers_changed",
             behavior.on_modifiers_changed.is_some(),
@@ -3161,6 +3174,7 @@ pub(in crate::materialize) fn resolve_ops(
                 "on_click" => behavior.on_click = Some(*id),
                 "on_link_click" => behavior.on_link_click = Some(*id),
                 "on_selection_change" => behavior.on_selection_change = Some(*id),
+                "on_scroll_change" => {} // FORK(textview-scroll): read off the node by src/fork_text_scroll.rs
                 "on_mouse_move" => behavior.on_mouse_move = Some(*id),
                 "on_window_mouse_move" => behavior.on_window_mouse_move = Some(*id),
                 "on_window_mouse_up_left" => {
@@ -3630,10 +3644,9 @@ pub(crate) fn anchor_from_name(name: &str) -> Option<gpui::Anchor> {
 /// Reports the styling and the children a component with no surface of its own
 /// cannot take.
 ///
-/// `Popover` and `HoverCard` are behavior, not boxes: neither implements
-/// `Styled` or `ParentElement`, because what is on screen is the trigger and
-/// the content and the script owns both. A style call here is not a style in
-/// the wrong place — it is a style that disappears.
+/// `Popover` is behavior, not a box: it has no `ParentElement`, because what is
+/// on screen is the trigger and the content and the script owns both. A style
+/// call here is not a style in the wrong place — it is a style that disappears.
 fn warn_without_surface(
     component: &str,
     refinement: &StyleRefinement,
@@ -3646,6 +3659,15 @@ fn warn_without_surface(
              you gave to `trigger`, or the one you gave to `content`"
         );
     }
+    warn_without_states_or_children(component, states, children);
+}
+
+/// Reports the state styles and the ordinary children a component cannot take.
+///
+/// `HoverCard` does take ordinary styles — base's `HoverCard` is `Styled` and
+/// refines the trigger container with them — but it is not an interactive
+/// element of its own, and it renders its two slots and nothing else.
+fn warn_without_states_or_children(component: &str, states: &StateStyles, children: &Children) {
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
         tracing::warn!(
             "state styles on a {component} are ignored; put them on the element you gave to \
@@ -3818,6 +3840,10 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         }
         "disabled" => behavior.disabled = flag.unwrap_or(true),
         "selectable" => behavior.selectable = Some(flag.unwrap_or(true)),
+        "code_color" | "word_color" | "mark_phrases" => {} // FORK(textview-colors): read off the node by src/fork_text_colors.rs
+        "text_part" => {} // FORK(textview-style): read off the node by src/fork_text_style.rs
+        "page_track" => {} // FORK(page-track): read off the node by src/fork_page_track.rs
+        "scroll_to_offset" => {} // FORK(textview-scroll): read off the node by src/fork_text_scroll.rs
         "highlight_range" => match (args.first(), args.get(1), args.get(2)) {
             (Some(Bridged::Number(start)), Some(Bridged::Number(end)), Some(color))
                 if *start >= 0.0 && start <= end =>
@@ -3883,6 +3909,8 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         "viewport_from_layout" => behavior.viewport_from_layout = true,
         "controls_right" => behavior.controls_right = true,
         "panel_visible" => behavior.visible = Some(flag.unwrap_or(true)),
+        "panel_fixed" => behavior.panel_fixed = Some(flag.unwrap_or(true)),
+        "occlude" => behavior.occlude = flag.unwrap_or(true),
         "panel_size" => {
             behavior.panel_size = args
                 .first()

@@ -10,6 +10,8 @@ export const TOGGLES = [
   { key: "files", label: "Files", icon: "mods/files/file.svg", kind: "mod", mod: "files", width: 66 },
   { key: "queue", label: "Queue", icon: "mods/astrolabe-queue/queue.svg", kind: "mod", mod: "astrolabe-queue", width: 70 },
   { key: "timeline", label: "Timeline", icon: "mods/astrolabe-timeline/timeline.svg", kind: "mod", mod: "astrolabe-timeline", agent: true, width: 84 }, // what the agent was asked, live
+  { key: "studio", label: "Studio", icon: "mods/astrolabe-studio/studio.svg", kind: "mod", mod: "astrolabe-studio", agent: true, width: 74 }, // boards of parts and wires (CAM-2996)
+  { key: "folio", label: "Folio", icon: "mods/astrolabe-folio/folio.svg", kind: "mod", mod: "astrolabe-folio", width: 66 }, // Study deliverables shelf (CAM-3631)
 ];
 export const ICON_WIDTH = 30;
 
@@ -45,7 +47,8 @@ export function toggleAction(key, panes, browsers, space, tab, lastTerminal = nu
   if (open.length) {
     if (lonePane(panes, tab)) return null;
     const pane = open.find((p) => p.focused) ?? open[open.length - 1];
-    return toggle.kind === "mod" ? { command: "pane.close", args: { pane: pane.pane } } : { command: "browser.close", args: { browser: pane.browser } };
+    // browser.close takes one page: a browser pane with several closes as a pane.
+    return toggle.kind === "mod" || pane.pages?.length > 1 ? { command: "pane.close", args: { pane: pane.pane } } : { command: "browser.close", args: { browser: pane.browser } };
   }
   const target = inTab.find((p) => p.focused) ?? inTab.find((p) => p.terminal) ?? inTab[0];
   if (!target) return null;

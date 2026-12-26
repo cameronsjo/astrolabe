@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# FORK(browser): weekly check for a newer Defuddle than the vendored copy
+# (fork-defuddle-latest.yml, cameronsjo/herdr-app#452). Compares the version in
+# src/browser/defuddle/SOURCE.md with npm's `latest` dist-tag for `defuddle`.
+# When the pin is older it opens one issue, or updates the open one, naming both
+# versions; it never edits the vendored file. Refreshing stays a reviewed PR
+# through scripts/fork/vendor-defuddle.
+#
+# Usage: scripts/fork/defuddle-latest [--dry-run]
+# Env:   GH_REPO (owner/name) and GH_TOKEN for the issue; DEFUDDLE_REGISTRY
+#        (default https://registry.npmjs.org) for the lookup.
+# Exit:  0 up to date, ahead of npm, or issue filed; 1 a lookup failed; 2 bad setup.
+set -euo pipefail
+export LC_ALL=C  # ASCII order for version comparisons, whatever the caller's locale
+cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+
+dry=''
+case $# in
+  0) ;;
+  1) [[ $1 == --dry-run ]] || { echo "defuddle-latest: unknown argument '$1' (usage: defuddle-latest [--dry-run])" >&2; exit 2; }; dry=1 ;;
+  *) echo "usage: defuddle-latest [--dry-run]" >&2; exit 2 ;;
+esac
+registry=${DEFUDDLE_REGISTRY:-https://registry.npmjs.org}
+title_prefix='Vendored Defuddle is behind npm'
+
+pinned=$(sed -n 's/.*`defuddle@\([0-9][0-9A-Za-z.+-]*\)`.*/\1/p' src/browser/defuddle/SOURCE.md | head -1)
+[[ -n $pinned ]] || { echo "defuddle-latest: no defuddle@<version> in src/browser/defuddle/SOURCE.md" >&2; exit 2; }
+
+latest=$(curl -fsSL --max-time 30 "$registry/-/package/defuddle/dist-tags" | jq -r '.latest // empty') ||
+  { echo "defuddle-latest: npm did not answer" >&2; exit 1; }
+# Only a SemVer 2.0.0 version (no leading zeros, no empty or fourth numeric
+# part, no trailing - or +), at most 64 characters, goes into the issue text. A
+# rejected value is printed with every character outside letters, digits and
+# . + - turned into ?, so it cannot form a `::` or `##[` workflow command in
+# the Actions log.
+# A prerelease identifier: a number without a leading zero, or anything with a
+# letter or hyphen in it. Build metadata may start with a zero.
+pre='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-'"$pre"'(\.'"$pre"')*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+if ! [[ ${#latest} -le 64 && $latest =~ $semver ]]; then
+  shown=${latest:0:80}
+  echo "defuddle-latest: npm's latest tag is not a version: '${shown//[^0-9A-Za-z.+-]/?}'" >&2
+  exit 1
+fi
+
+if [[ $latest == "$pinned" ]]; then
+  echo "up to date: defuddle $pinned"
+  exit 0
+fi
+# SemVer precedence for X.Y.Z[-pre][+build]: the X.Y.Z cores compare
+# numerically; on equal cores a release ranks above its own prerelease; two
+# prereleases compare dot-separated identifier by identifier (numeric ones as
+# numbers and below alphanumeric ones, alphanumeric ones in ASCII order, and a
+# shorter list below a longer one it prefixes). Build metadata is ignored.
+# num_cmp X Y: X > Y (0), X == Y (2) or X < Y (1) for digit strings of any
+# length, so no 64-bit arithmetic overflows: leading zeros dropped, then the
+# longer is larger, then ASCII order.
+num_cmp() {
+  local x=$1 y=$2
+  while [[ ${#x} -gt 1 && $x == 0* ]]; do x=${x#0}; done
+  while [[ ${#y} -gt 1 && $y == 0* ]]; do y=${y#0}; done
+  if (( ${#x} != ${#y} )); then (( ${#x} > ${#y} )) && return 0; return 1; fi
+  [[ $x == "$y" ]] && return 2
+  [[ $x > $y ]] && return 0
+  return 1
+}
+# version_at_least A B: A >= B.
+version_at_least() {
+  local a=${1%%+*} b=${2%%+*} ap='' bp='' i x y c
+  local -a ac bc ai bi
+  [[ $a == *-* ]] && ap=${a#*-}
+  [[ $b == *-* ]] && bp=${b#*-}
+  IFS=. read -ra ac <<< "${a%%-*}"; IFS=. read -ra bc <<< "${b%%-*}"
+  for i in 0 1 2; do
+    c=0; num_cmp "${ac[i]:-0}" "${bc[i]:-0}" || c=$?
+    (( c == 0 )) && return 0
+    (( c == 1 )) && return 1
+  done
+  [[ -z $ap ]] && return 0
+  [[ -z $bp ]] && return 1
+  IFS=. read -ra ai <<< "$ap"; IFS=. read -ra bi <<< "$bp"
+  for (( i = 0; i < ${#ai[@]} && i < ${#bi[@]}; i++ )); do
+    x=${ai[i]} y=${bi[i]}
+    [[ $x == "$y" ]] && continue
+    if [[ $x =~ ^[0-9]+$ && $y =~ ^[0-9]+$ ]]; then
+      c=0; num_cmp "$x" "$y" || c=$?
+      (( c == 2 )) && continue
+      return "$c"
+    fi
+    [[ $x =~ ^[0-9]+$ ]] && return 1
+    [[ $y =~ ^[0-9]+$ ]] && return 0
+    [[ $x > $y ]]; return
+  done
+  (( ${#ai[@]} >= ${#bi[@]} ))
+}
+# A pin newer than npm's latest (a prerelease, or a tag npm rolled back) is not
+# "behind": nothing is filed.
+if version_at_least "$pinned" "$latest"; then
+  echo "ahead: vendored $pinned, npm latest $latest; nothing to file"
+  exit 0
+fi
+echo "behind: vendored $pinned, npm latest $latest"
+[[ -n $dry ]] && exit 0
+[[ -n ${GH_REPO:-} ]] || { echo "defuddle-latest: GH_REPO is not set" >&2; exit 2; }
+
+title="$title_prefix: $pinned → $latest"
+body="The vendored Defuddle (\`src/browser/defuddle/\`) is \`$pinned\`; npm's \`latest\` is \`$latest\`.
+
+- Changes: https://github.com/kepano/defuddle/releases
+- Refresh: review the release, add its pins to \`scripts/fork/vendor-defuddle\`, then run \`scripts/fork/vendor-defuddle $latest\` in a PR. Put \`Closes #<this issue>\` in that PR: nothing else closes this issue.
+
+Opened by \`fork-defuddle-latest.yml\`; it updates this issue while it stays open."
+
+# --paginate runs the filter on each page; the first match wins. (Not
+# `| head -1`: under pipefail, gh killed by SIGPIPE would fail the run.)
+numbers=$(gh api --paginate "repos/$GH_REPO/issues?state=open&creator=app%2Fgithub-actions&per_page=100" \
+  --jq ".[] | select(.pull_request == null and (.title | startswith(\"$title_prefix\"))) | .number")
+number=${numbers%%$'\n'*}
+if [[ -n $number ]]; then
+  gh api -X PATCH "repos/$GH_REPO/issues/$number" -f title="$title" -f body="$body" >/dev/null
+  echo "updated #$number"
+else
+  number=$(gh api "repos/$GH_REPO/issues" -f title="$title" -f body="$body" --jq .number)
+  echo "opened #$number"
+fi

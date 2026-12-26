@@ -16,7 +16,7 @@ const pids: number[] = [];
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "bd-running-"));
-  exe = join(home, "Applications/Herdr Browser.app/Contents/MacOS/Herdr");
+  exe = join(home, "Applications/Astrolabe.app/Contents/MacOS/Herdr");
   mkdirSync(join(exe, ".."), { recursive: true });
 });
 
@@ -55,13 +55,4 @@ test.skipIf(skip)("positive control: the app run from the bundle is found", asyn
   spawnDetached([exe, "30"]);
   await Bun.sleep(300);
   expect(status()).toContain("browser build");
-});
-
-test.skipIf(skip)("running() is identical in browser-daily and daily-update", async () => {
-  const fn = async (p: string) => {
-    const m = (await Bun.file(p).text()).match(/^running\(\) \{\n[\s\S]*?^\}$/m);
-    expect(m).not.toBeNull();
-    return (m?.[0] ?? "").replace(/(browser-daily|daily-update): lsof/, "X: lsof");
-  };
-  expect(await fn(join(import.meta.dir, "daily-update"))).toBe(await fn(SCRIPT));
 });

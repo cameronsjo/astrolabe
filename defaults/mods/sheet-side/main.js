@@ -5,6 +5,8 @@ import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
+import { settingsTip } from "./build-fork.js"; // FORK(update-line)
+import { homeMark, withView } from "./look-fork.js"; // FORK(astrolabe-head)
 import { heldChip } from "./held-fork.js"; // FORK(held-close)
 
 export default class SheetSide extends View {
@@ -57,7 +59,7 @@ export default class SheetSide extends View {
     return h_flex().id("sheet-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(7)
       .bg(t.hover).text_color(t.dim).hover(s => s.bg(t.selected).text_color(t.foreground)).cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("app.palette"))
-      .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
+      .when(!homeMark(t), el => el.child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())) // FORK(astrolabe-head)
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Search or run"))
       .when(Boolean(hint) && width >= 210, el => el.child(div().flex_none().text_size(11).child(hint)));
   }
@@ -76,7 +78,9 @@ export default class SheetSide extends View {
     // The window buttons take this row's left side, so the search field sits under them.
     // pt(11): the row's middle meets the tab labels' (46 - 35/2), one line across the top.
     if (hasLights) return h_flex().size_full().pt(11).pr(8).items_center().justify_end().child(toggle);
-    return h_flex().size_full().pt(11).pl(10).pr(8).gap(3).items_center().child(this.search(t, mac, width)).child(toggle);
+    return h_flex().size_full().pt(11).pl(10).pr(8).gap(3).items_center()
+      .when(Boolean(homeMark(t)), el => el.child(homeMark(t))) // FORK(astrolabe-head)
+      .child(this.search(t, mac, width)).child(toggle);
   }
 
   // "Agents 12": the window has no status row to count them. Grouped by space, no
@@ -100,7 +104,7 @@ export default class SheetSide extends View {
     const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320,
       props: { menu: "machines" } });
     const { app, mode } = updates();
-    const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
+    const settings = this.button(t, "sheet-settings", "settings", settingsTip(), () => run("app.settings")) // FORK(update-line): which build runs, on the astrolabe layout
       .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
     const held = heldChip(t, narrow); // FORK(held-close)
     if (narrow) return h_flex().size_full().items_center().justify_center()
@@ -115,7 +119,7 @@ export default class SheetSide extends View {
         .child(icon(machine ? "server" : "monitor", 15))
         .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 13)))
       .when(Boolean(held), el => el.child(held)) // FORK(held-close)
-      .child(settings);
+      .child(withView(t, settings)); // FORK(astrolabe-head)
   }
 
   revealSpace() {

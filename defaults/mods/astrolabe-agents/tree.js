@@ -17,9 +17,9 @@ export const STRONG = { ansi6: "#1b8a7e", ansi3: "#c8653a", ansi4: "#3f74d9", an
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 
-// A folded project still shows the agents that must not hide in a count: a blocked one, one
+// A folded project still shows the agents that must not hide in a count: a blocked or crashed one, one
 // with a blocked helper (the helper's row hangs under it), and a pinned one.
-const needsYou = (a, urgent) => a.status === "blocked" || urgent.has(a.address);
+const needsYou = (a, urgent) => a.status === "blocked" || a.status === "crashed" || urgent.has(a.address);
 const keptWhenFolded = (a, urgent) => needsYou(a, urgent) || a.pinned === true;
 
 // The tree: `spaces` in their order (astrolabe-projects keeps them in the projects file's
@@ -102,22 +102,24 @@ export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
   });
 }
 
-// The "By state" view as one list (Cameron, 2026-12-11; was five sections with a project label
-// each). Each tab with an agent goes in one run: Pinned, then Needs you (blocked, a crash, or a
+// The "By state" view: runs of tabs, each drawn under a heading, with its tabs grouped by project
+// (Cameron, 2026-12-21, from a mock; 2026-12-11's one flat list had neither). Each tab with an agent goes in one run: Pinned, then Needs you (blocked, a crash, or a
 // blocked helper), Working, Idle (done and idle together, done first: done is a finish nobody has
-// looked at), and Stale (a tab whose agents are all idle and last changed over `staleMs` ago,
-// unless it is the shown tab).
+// looked at), then two for tabs whose agents are all idle: Frozen (each has a cold prompt cache, the
+// row's snowflake; Cameron, 2026-12-21) and Stale (last changed over `staleMs` ago, cold or not).
+// The shown tab and a finish nobody has looked at go in neither.
 // A tab takes its most urgent agent's run (a sub-agent drawn under its parent counts for the
-// parent's tab; a status the sidebar doesn't know counts as idle); in a run, the more urgent tab
-// first, then the newest status change, then tree order. Pinned agents leave their tab for the
+// parent's tab; a status the sidebar doesn't know counts as idle). In a run, projects go in tree
+// order; in a project the more urgent tab goes first, then the newest status change, then tree order.
+// Pinned agents leave their tab for the
 // Pinned run, in tree order; the tab's other agents stay where their state puts them. Empty runs
 // are left out.
 // → [{ status, items: [{ project, group }] }]
 export const STALE_MS = 8 * 3600000;
-export const RUNS = ["pinned", "blocked", "working", "idle", "stale"];
+export const RUNS = ["pinned", "blocked", "working", "idle", "frozen", "stale"];
 const LIST_RANK = { blocked: 4, crashed: 4, working: 3, done: 2, idle: 1 };
 const RUN_OF = { 4: "blocked", 3: "working", 2: "idle", 1: "idle" };
-export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => [], { now = Date.now(), staleMs = STALE_MS } = {}) {
+export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => [], { now = Date.now(), staleMs = STALE_MS, isCold = () => false } = {}) {
   const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
   // A split group's own top and needing, so a folded tab describes only the agents it holds here.
   const part = (whole, members) => ({
@@ -129,7 +131,7 @@ export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf 
   const rankOf = (a) => LIST_RANK[statusOf(a)] ?? LIST_RANK.idle;
   const runs = Object.fromEntries(RUNS.map((r) => [r, []]));
   const items = [];
-  for (const project of Array.isArray(tree) ? tree : []) {
+  for (const [p, project] of (Array.isArray(tree) ? tree : []).entries()) {
     for (const whole of project.groups) {
       const pins = whole.members.filter((a) => a.pinned === true);
       if (pins.length) runs.pinned.push({ project, group: part(whole, pins) });
@@ -138,17 +140,31 @@ export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf 
       const all = group.members.flatMap((a) => [a, ...(kidsOf(a) ?? [])]);
       const rank = all.reduce((m, a) => Math.max(m, rankOf(a)), 0);
       const at = all.filter((a) => rankOf(a) === rank).reduce((m, a) => Math.max(m, Number(sinceOf(a)) || 0), 0);
-      items.push({ project, group, rank, at, i: items.length });
+      items.push({ project, group, rank, at, p, all, i: items.length });
     }
   }
-  items.sort((a, b) => b.rank - a.rank || b.at - a.at || a.i - b.i);
+  items.sort((a, b) => a.p - b.p || b.rank - a.rank || b.at - a.at || a.i - b.i);
   for (const x of items) {
-    // The shown tab never goes stale: it would hide in the folded run.
-    const old = x.rank === LIST_RANK.idle && x.at > 0 && now - x.at > staleMs && x.group.shown !== true;
-    const run = old ? "stale" : RUN_OF[x.rank] ?? "idle";
+    // The shown tab never leaves Idle: it would hide in a folded run.
+    const resting = x.rank === LIST_RANK.idle && x.group.shown !== true;
+    const old = x.at > 0 && now - x.at > staleMs;
+    const run = resting && old ? "stale" : resting && x.all.every(isCold) ? "frozen" : RUN_OF[x.rank] ?? "idle";
     runs[run].push({ project: x.project, group: x.group });
   }
   return RUNS.map((status) => ({ status, items: runs[status] })).filter((r) => r.items.length > 0);
+}
+
+// What a run's heading counts. A run holds whole tabs, so Needs you counts only its agents that need
+// you (a crashed one too) and Working only those working (a sub-agent drawn under its parent too);
+// the others count every agent they hold.
+// → { count, needs }: needs, for Pinned: its agents that need you, which never enter Needs you.
+export function runCounts(run, kidsOf = () => []) {
+  const groups = run.items.map((x) => x.group);
+  const members = groups.flatMap((g) => g.members);
+  const needs = groups.reduce((n, g) => n + g.needing.length, 0);
+  if (run.status === "blocked") return { count: needs, needs: 0 };
+  if (run.status === "working") return { count: members.flatMap((a) => [a, ...(kidsOf(a) ?? [])]).filter((a) => a.status === "working").length, needs: 0 };
+  return { count: members.length, needs: run.status === "pinned" ? needs : 0 };
 }
 
 // The rows a project draws under its own row: [{ kind: "group", group } | { kind: "agent", agent } | { kind: "empty" }].
@@ -168,6 +184,31 @@ export function projectRows(project, tabsFolded = new Set()) {
     const folded = group.members.length > 1 && tabsFolded.has(group.tab.id);
     const shown = folded ? group.needing ?? [] : group.members;
     return [{ kind: "group", group, folded }, ...shown.map((agent) => ({ kind: "agent", agent, group }))];
+  });
+}
+
+// Who a terminal draws under. The core sets `parent` once, at launch, so a session that outlives its
+// parent, or one opened by hand, can only be moved here: `hc label <t> under=<t2>` draws it under
+// t2, and `under=` puts it back. Drawing only: messages, notes and kills still follow the core.
+// The label names a terminal on its own machine, without the machine's prefix, as `herdr.space`
+// does. One with a machine prefix, or naming no live terminal or the terminal itself, is ignored.
+// → the list itself when no label is set; else the terminals, those with a label that counts as
+// copies with that `parent`.
+export const UNDER = "under";
+export function withUnder(terminals) {
+  const list = Array.isArray(terminals) ? terminals : [];
+  const labelOf = (t) => {
+    const label = t?.labels?.[UNDER];
+    return typeof label === "string" && !label.includes("/") ? label.trim() : "";
+  };
+  if (!list.some(labelOf)) return list;
+  const live = new Set(list.filter((x) => x?.state === "live").map((x) => x.address));
+  return list.map((t) => {
+    const label = labelOf(t);
+    if (!label) return t;
+    const own = String(t.address);
+    const parent = own.slice(0, own.lastIndexOf("/") + 1) + label;
+    return parent === own || !live.has(parent) ? t : { ...t, parent };
   });
 }
 
@@ -247,7 +288,7 @@ export function clickFor(node) {
     case "group": return node.id ? { command: "tab.select", args: { id: node.id } } : null;
     case "agent":
     case "chip": return node.pane ? { command: "pane.focus", args: { pane: node.pane } } : null;
-    case "parked": return { command: "mod.open", args: { name: "parked" } };
+    case "parked": return { command: "astrolabe-asks.parked", args: {} };
     default: return null;
   }
 }
@@ -270,17 +311,17 @@ export function chatActionFor(agent, terminals) {
   return { label: "Open in Chat", command: "tab.new", args: { mod: "astrolabe-session", props: { session } } };
 }
 
-// How many terminals the `parked` list holds: parked/main.js `parked()`'s own test, copied
-// (pinned equal by scripts/fork-mods.test.ts): on this computer, live, with no pane showing it.
+// How many terminals the tray's Parked tab lists as running: astrolabe-asks/parked.js `parkedRows`'s own
+// test, copied (pinned equal by scripts/fork-mods.test.ts): on this computer, live, with no pane showing
+// it. `ending`: shared `parked-end.ending`, the ones ended a moment ago that Undo can still keep.
 const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
 const local = (id) => !String(id).includes("/");
 // FORK(held-close): `held` is shared "fork.held"; a listed hold's terminals come back with held.reopen, not as parked.
-export function parkedCount(terminals, panes, held = null) {
+export function parkedCount(terminals, panes, ending = null, held = null) {
   const holding = new Set((Array.isArray(held?.items) ? held.items : []).flatMap((i) => i.terminals ?? []));
   const shown = new Set((Array.isArray(panes) ? panes : []).map((p) => p.terminal).filter(Boolean));
   return (Array.isArray(terminals) ? terminals : [])
-    .filter((t) => idOf(t) && local(idOf(t)) && (t.state ?? "live") === "live" && !shown.has(idOf(t)))
-    .filter((t) => !holding.has(idOf(t))).length;
+    .filter((t) => (t.state ?? "live") === "live" && idOf(t) && local(idOf(t)) && !shown.has(idOf(t)) && !ending?.[idOf(t)] && !holding.has(idOf(t))).length;
 }
 
 // spaces.js rows()' upkeep of `space.colors`: a new space gets the least-used palette color
@@ -391,7 +432,7 @@ export function spacelessProjects(shown, spaces, panes, homeDir) {
 // → [{ id, title, status, harness, where, inTerminal, click }]
 export const CHATS_MAX = 12;
 const CHAT_STATUS = { starting: "working", working: "working", blocked: "blocked", done: "done", idle: "idle" };
-const HARNESS_NAMES = { "claude-code": "Claude Code", pi: "Pi" };
+const HARNESS_NAMES = { "claude-code": "Claude Code", pi: "Pi", codex: "Codex", acp: "ACP" };
 // One line with no control, format (bidi, zero-width, tag) or filler characters, cut to `max`.
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u180e\u3164\uffa0\u2028\u2029\u{e0000}-\u{e007f}]/gu;
 export function chatText(v, max = 80) {
@@ -444,4 +485,50 @@ export function updatedVersion(value, options) {
   if (options?.update_line !== true) return null;
   const v = value?.version;
   return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+
+// FORK(update-line): what the sidebar's update line says, or null (CAM-2829). A newer build waiting
+// for the app to quit (shared "fork.update_ready", which the window publishes) wins over the
+// "Updated to" note, since it is the one with something to do: { kind: "ready", version } or
+// { kind: "updated", version }. Both only while the layout asks for the line.
+export function updateState(updated, ready, options) {
+  const waiting = updatedVersion(ready, options);
+  if (waiting) return { kind: "ready", version: waiting };
+  const done = updatedVersion(updated, options);
+  return done ? { kind: "updated", version: done } : null;
+}
+
+// FORK(tab-batch): rows picked to act on together. A row stands for its tab, so picks are tab ids,
+// kept in shared `PICKS_KEY` so the astrolabe-tab-batch menu reads them and clears them after it acts.
+export const PICKS_KEY = "astrolabe.picked";
+
+// The machine a tab's space lives on (null: this computer), or undefined for a tab in no space.
+export function machineOfTab(spaces, tab) {
+  const s = (Array.isArray(spaces) ? spaces : []).find((x) => (x?.tabs ?? []).some((c) => c?.id === tab));
+  return s ? s.machine ?? null : undefined;
+}
+
+// The picks still worth keeping: tab ids that still exist, on the first live pick's machine, once each.
+export function livePicks(value, spaces) {
+  const ids = Array.isArray(value) ? value.filter((x) => typeof x === "string") : [];
+  const live = ids.filter((id, i) => ids.indexOf(id) === i && machineOfTab(spaces, id) !== undefined);
+  if (!live.length) return [];
+  const m = machineOfTab(spaces, live[0]);
+  return live.filter((id) => machineOfTab(spaces, id) === m);
+}
+
+// A ⌘-click (`range` false) adds or drops one tab; a ⇧-click adds the run of `order` (tab ids as drawn)
+// from the anchor to it, or just it with no anchor in view. `same(id)`: the tab may join (same machine).
+// -> { picks, anchor }.
+export function clickPicks(picks, anchor, order, id, { range = false, same = () => true } = {}) {
+  const have = Array.isArray(picks) ? picks : [];
+  if (!same(id)) return { picks: have, anchor };
+  if (!range) {
+    return have.includes(id) ? { picks: have.filter((x) => x !== id), anchor: id } : { picks: [...have, id], anchor: id };
+  }
+  const from = anchor ? order.indexOf(anchor) : -1;
+  const to = order.indexOf(id);
+  if (from < 0 || to < 0) return { picks: have.includes(id) ? have : [...have, id], anchor: id };
+  const run = order.slice(Math.min(from, to), Math.max(from, to) + 1).filter(same);
+  return { picks: [...have, ...run.filter((x) => !have.includes(x))], anchor };
 }

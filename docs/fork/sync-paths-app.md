@@ -19,7 +19,7 @@ The fix is a GitHub App that only this repo installs. The workflow posts the rul
 Since 2026-12-02, GitHub blocks `pull_request_target` by default in public repos. Without an exception, every `sync-paths` run ends in `startup_failure` ("workflow file issue"), and every PR waits on the required check (cameronsjo/herdr-app#111).
 
 - Repo Actions policy 21211 is the exception that lets the job run. It is a `restrict_action_events` policy with `allowed_events: [pull_request_target]`, scoped by `conditions.workflow_path.include: [.github/workflows/fork-sync-paths.yml]`.
-- The policy list shows `conditions: null`. To see the scope, read the policy itself: `gh api -H 'X-GitHub-Api-Version: 2026-03-10' repos/cameronsjo/herdr-app/actions/policies/21211`.
+- The policy list shows `conditions: null`. To see the scope, read the policy itself: `gh api -H 'X-GitHub-Api-Version: 2026-03-10' repos/cameronsjo/astrolabe/actions/policies/21211`.
 - If you rename the workflow file, update the policy's `workflow_path` in the same change. Otherwise `sync-paths` stops running and every PR is blocked.
 - A `startup_failure` run can't be retried. A new PR event runs it again: edit the PR's description once, or push. Make one change, not an edit and its undo: two quick events start a run only to cancel it. Don't toggle draft to do it: turning a PR back into a draft turns its auto-merge off.
 
@@ -27,18 +27,18 @@ Since 2026-12-02, GitHub blocks `pull_request_target` by default in public repos
 
 1. **Create the App.** Go to GitHub → Settings → Developer settings → GitHub Apps → New GitHub App.
    - Name: `herdr-app sync-paths` (any unused name works).
-   - Homepage URL: `https://github.com/cameronsjo/herdr-app`.
+   - Homepage URL: `https://github.com/cameronsjo/astrolabe`.
    - Webhook: untick Active.
    - Repository permissions: Checks, Read and write. Leave every other permission at No access.
    - Where can this App be installed: Only on this account.
    - Create it, and note the App ID shown at the top of its page.
 2. **Make a private key.** On the App's page, choose Generate a private key, which downloads a `.pem` file.
-3. **Install it** on `cameronsjo/herdr-app` only (Install App → Only select repositories).
+3. **Install it** on `cameronsjo/astrolabe` only (Install App → Only select repositories).
 4. **Set up the environment.** In the repo, go to Settings → Environments and open `sync-paths-app`, or create it with New environment if it isn't listed. The first `sync-paths` run after this workflow reached master created it with no deployment rule, so check the rule even when it already exists. Under Deployment branches and tags, pick Selected branches and tags and add a branch rule `master`. Add no tag rule: a tag named `master` would get the key. Add an environment secret `SYNC_PATHS_APP_KEY` holding the whole `.pem` file. Put this secret on the environment only, never as a repository secret: a repository secret is readable by any same-repo PR's workflow. Then delete the downloaded `.pem`.
 5. **Turn it on.** Add a repository variable `SYNC_PATHS_APP_ID_V2` set to the App ID (Settings → Secrets and variables → Actions → Variables).
 6. **Check it.** Push any change to an open PR. The PR should now show two `sync-paths` checks, one from GitHub Actions and one from the App, with the same result.
 7. **Require the App's check.** In ruleset 27338965, change the required `sync-paths` check's source from GitHub Actions (or any source) to the new App. Leave `test` and `browser-webkit` as they are.
-8. **Stage a fake once.** Open a throwaway same-repo PR that adds a workflow whose job is named `sync-paths` and passes, on a `claude/*` branch that touches `scripts/fork/daily-update`. It must stay blocked: the App's check fails, and the fake Actions job doesn't count. Then open a second PR from a branch outside `claude/*` and `sync/*` at the same commit and edit its title: both must stay blocked. Then close both PRs and delete their branches.
+8. **Stage a fake once.** Open a throwaway same-repo PR that adds a workflow whose job is named `sync-paths` and passes, on a `claude/*` branch that touches `scripts/fork/mac-sign`. It must stay blocked: the App's check fails, and the fake Actions job doesn't count. Then open a second PR from a branch outside `claude/*` and `sync/*` at the same commit and edit its title: both must stay blocked. Then close both PRs and delete their branches.
 
 ## Rotating or removing it
 

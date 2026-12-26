@@ -9,18 +9,23 @@ pub enum HarnessKind {
     #[serde(alias = "claude")]
     ClaudeCode,
     Pi,
+    /// Codex App Server (`codex app-server --listen stdio://`).
+    Codex,
+    /// Agent Client Protocol v1 over stdio (`agy`, `gemini`, `claude-agent-acp`, `codex-acp`, `pi-acp`, `opencode`).
+    Acp,
 }
 
 /// The harness an approval item names (`NeedsYouItem::harness`, `approval.resolved`): every
-/// [`HarnessKind`] the relay runs, plus agents that only reach it through `hook.sock`. Kept
-/// apart from [`HarnessKind`] so no session can be started or registered as one of those.
+/// [`HarnessKind`] the relay runs, plus agents that only reach it through `hook.sock`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ApprovalHarness {
     ClaudeCode,
     Pi,
-    /// A Codex CLI `PermissionRequest` hook item (CAM-2611 H6). Never a relay session.
+    /// A Codex App Server or Codex CLI `PermissionRequest` hook item.
     Codex,
+    /// An ACP client session (`session/request_permission`).
+    Acp,
 }
 
 impl From<HarnessKind> for ApprovalHarness {
@@ -28,6 +33,8 @@ impl From<HarnessKind> for ApprovalHarness {
         match h {
             HarnessKind::ClaudeCode => Self::ClaudeCode,
             HarnessKind::Pi => Self::Pi,
+            HarnessKind::Codex => Self::Codex,
+            HarnessKind::Acp => Self::Acp,
         }
     }
 }
@@ -101,6 +108,12 @@ pub struct ApprovalOption {
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ApprovalScope>,
+    /// In `state.json`: the relay answers this option as allow. Set only in the snapshot,
+    /// from the same rule the relay answers with, so a client draws Approve from it instead
+    /// of guessing from `scope` and the kind. Read only when [`StateSnapshot::option_allow`]
+    /// is true; absent means false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +143,10 @@ pub enum ResolvedBy {
     WriteFailed,
     /// The egress requester closed its connection before an answer; recorded as deny.
     RequesterGone,
+    /// The operator answered and the writer had started the frame, but no write outcome
+    /// came within the relay's claimed-write limit. The harness may or may not have read it;
+    /// the operator's decision is recorded.
+    DeliveryUnknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -563,7 +580,7 @@ pub struct LoggedEvent {
 pub enum SessionSocketRequest {
     Subscribe {
         session_id: String,
-        #[serde(default)]
+        #[serde(default, alias = "after_seq")]
         last_seq: u64,
     },
     Send {
@@ -675,7 +692,13 @@ pub const MIN_CLIENT_PROTOCOL: u32 = 0;
 
 /// What this relay supports, listed in its hello. Add a name when the app needs to tell a
 /// relay with a feature from one without it.
-pub const FEATURES: &[&str] = &["error_hints", "shown_v3", "deny_reason", "session_new"];
+pub const FEATURES: &[&str] = &[
+    "error_hints",
+    "shown_v3",
+    "deny_reason",
+    "session_new",
+    "stop_if_idle",
+];
 
 /// Whether an app speaking `protocol` is too old for this relay.
 // Always false while the floor is 0; it starts to bite when the floor is raised.
@@ -716,6 +739,13 @@ pub enum OperatorRequest {
         session_id: String,
     },
     Stop,
+    /// Stops the relay only when it is idle: zero live sessions and zero pending approvals,
+    /// checked under the state lock in the same critical section that sets `stopping`, so no
+    /// session can start between the check and the stop. Otherwise refused with
+    /// [`ErrorCode::NotIdle`] and the counts. Same peer check as `Stop`. An older relay does
+    /// not parse it and refuses; a client checks [`FEATURES`] (`stop_if_idle`, also in the
+    /// `status` answer's `features`) before it sends one.
+    StopIfIdle,
     Approve {
         id: String,
         option_id: String,
@@ -760,9 +790,12 @@ pub enum OperatorRequest {
         space: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
-        /// Claude Code `--permission-mode`. Refused for Pi.
+        /// Claude Code `--permission-mode` or Codex sandbox mode (`read-only`, `workspace-write`). Refused for Pi and ACP.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         permission_mode: Option<String>,
+        /// Optional named ACP preset (for `harness: "acp"`, e.g. `agy`, `gemini`, `claude-acp`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset: Option<String>,
         /// Always refused when true: the relay makes no git worktree. A caller that wants one
         /// creates it and passes its folder.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -853,6 +886,8 @@ pub enum ErrorCode {
     InTerminal,
     /// The agent never got the answer (recorded as a deny).
     NotDelivered,
+    /// The answer may or may not have reached the agent (its write never finished).
+    DeliveryUnknown,
     /// A Deny reason the relay refuses (too long, odd characters).
     BadReason,
     /// The relay is shutting down.
@@ -865,22 +900,26 @@ pub enum ErrorCode {
     NotAllowed,
     /// The client and the relay disagree on the request format.
     VersionMismatch,
+    /// A `stop_if_idle` refused: the relay has live sessions or pending approvals.
+    NotIdle,
     /// Anything else.
     Internal,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 11] = [
+    pub const ALL: [ErrorCode; 13] = [
         ErrorCode::StaleCard,
         ErrorCode::Gone,
         ErrorCode::InTerminal,
         ErrorCode::NotDelivered,
+        ErrorCode::DeliveryUnknown,
         ErrorCode::BadReason,
         ErrorCode::Stopping,
         ErrorCode::StartRefused,
         ErrorCode::NoSession,
         ErrorCode::NotAllowed,
         ErrorCode::VersionMismatch,
+        ErrorCode::NotIdle,
         ErrorCode::Internal,
     ];
 
@@ -891,12 +930,14 @@ impl ErrorCode {
             ErrorCode::Gone => "gone",
             ErrorCode::InTerminal => "in_terminal",
             ErrorCode::NotDelivered => "not_delivered",
+            ErrorCode::DeliveryUnknown => "delivery_unknown",
             ErrorCode::BadReason => "bad_reason",
             ErrorCode::Stopping => "stopping",
             ErrorCode::StartRefused => "start_refused",
             ErrorCode::NoSession => "no_session",
             ErrorCode::NotAllowed => "not_allowed",
             ErrorCode::VersionMismatch => "version_mismatch",
+            ErrorCode::NotIdle => "not_idle",
             ErrorCode::Internal => "internal",
         }
     }
@@ -910,6 +951,9 @@ impl ErrorCode {
                 "Answer in the terminal, or hand the session back to the app."
             }
             ErrorCode::NotDelivered => "Ask the agent to try again.",
+            ErrorCode::DeliveryUnknown => {
+                "Check what the agent did before asking again: it may already have the answer."
+            }
             ErrorCode::BadReason => {
                 "Shorten the reason or remove special characters, then deny again."
             }
@@ -920,6 +964,7 @@ impl ErrorCode {
             ErrorCode::NoSession => "Start a new chat from the palette.",
             ErrorCode::NotAllowed => "Use the button in the Herdr app.",
             ErrorCode::VersionMismatch => "Update Herdr and the relay to the same release.",
+            ErrorCode::NotIdle => "Wait for its sessions and approvals to end, then try again.",
             ErrorCode::Internal => {
                 "Try again. If it keeps failing, restart the relay; your chats are kept."
             }
@@ -1327,6 +1372,20 @@ pub struct PaneHandle {
     pub path: String,
 }
 
+/// Default node identifier for sessions running on the local machine.
+pub const LOCAL_NODE_ID: &str = "local";
+
+/// Validates a location-transparent node identifier (`1..=64` ASCII letters, digits, `.`, `_`,
+/// or `-`, starting with an ASCII letter or digit).
+pub fn is_valid_node_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+}
+
 /// One registry session as `state.json` shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1348,6 +1407,20 @@ pub struct SessionEntry {
     /// When the relay registered the session, in Unix milliseconds (0 when unknown).
     #[serde(default)]
     pub created_at_ms: u64,
+    /// Location-transparent node identifier owning this session. Absent values represent
+    /// [`LOCAL_NODE_ID`] (`"local"`), preserving backward compatibility with existing snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+}
+
+impl SessionEntry {
+    /// Returns the explicit `node_id` if present and non-empty, otherwise [`LOCAL_NODE_ID`].
+    pub fn effective_node_id(&self) -> &str {
+        self.node_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(LOCAL_NODE_ID)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1370,6 +1443,10 @@ pub struct StateSnapshot {
     /// so a client offers a reason field only when this is true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deny_reason: bool,
+    /// This relay marks each option it answers as allow with `allow: true`. An older relay
+    /// lists no flags, so a client falls back to its own rule only when this is false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub option_allow: bool,
 }
 
 #[cfg(test)]
@@ -1417,18 +1494,20 @@ mod tests {
     }
 
     #[test]
-    fn an_item_harness_serializes_as_the_session_harness_and_codex_is_hook_only() {
-        for h in [HarnessKind::ClaudeCode, HarnessKind::Pi] {
+    fn an_item_harness_serializes_as_the_session_harness() {
+        for h in [
+            HarnessKind::ClaudeCode,
+            HarnessKind::Pi,
+            HarnessKind::Codex,
+            HarnessKind::Acp,
+        ] {
             assert_eq!(
                 serde_json::to_value(ApprovalHarness::from(h)).unwrap(),
                 serde_json::to_value(h).unwrap()
             );
         }
-        assert_eq!(
-            serde_json::to_value(ApprovalHarness::Codex).unwrap(),
-            "codex"
-        );
-        assert!(serde_json::from_str::<HarnessKind>("\"codex\"").is_err());
+        assert_eq!(serde_json::to_value(HarnessKind::Codex).unwrap(), "codex");
+        assert_eq!(serde_json::to_value(HarnessKind::Acp).unwrap(), "acp");
         assert_eq!(
             serde_json::from_str::<HookHarness>("\"codex\"").unwrap(),
             HookHarness::Codex
@@ -1538,11 +1617,13 @@ mod tests {
             detail: "npm install".into(),
             options: vec![
                 ApprovalOption {
+                    allow: false,
                     id: "once".into(),
                     label: "Allow once".into(),
                     scope: Some(ApprovalScope::Once),
                 },
                 ApprovalOption {
+                    allow: false,
                     id: "deny".into(),
                     label: "Deny".into(),
                     scope: None,
@@ -1701,9 +1782,17 @@ mod tests {
                 "fixture has no session in state {phase:?}"
             );
         }
-        for harness in [HarnessKind::ClaudeCode, HarnessKind::Pi] {
+        for harness in [
+            HarnessKind::ClaudeCode,
+            HarnessKind::Pi,
+            HarnessKind::Codex,
+            HarnessKind::Acp,
+        ] {
             match harness {
-                HarnessKind::ClaudeCode | HarnessKind::Pi => {}
+                HarnessKind::ClaudeCode
+                | HarnessKind::Pi
+                | HarnessKind::Codex
+                | HarnessKind::Acp => {}
             }
             assert!(
                 entries.iter().any(|e| e.harness == harness),
@@ -1727,6 +1816,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(ResolvedBy::RequesterGone).unwrap(),
             "requester_gone"
+        );
+        assert_eq!(
+            serde_json::to_value(ResolvedBy::DeliveryUnknown).unwrap(),
+            "delivery_unknown"
         );
         assert_eq!(
             snap.sessions["pi-3c4d5e6f"].network.unknown_reason,
@@ -1776,6 +1869,17 @@ mod tests {
                 .expect("subscribe parses");
         assert_eq!(
             sub,
+            SessionSocketRequest::Subscribe {
+                session_id: "cc-1".into(),
+                last_seq: 42,
+            }
+        );
+
+        let sub_alias: SessionSocketRequest =
+            serde_json::from_str(r#"{"op":"subscribe","session_id":"cc-1","after_seq":42}"#)
+                .expect("subscribe with after_seq parses");
+        assert_eq!(
+            sub_alias,
             SessionSocketRequest::Subscribe {
                 session_id: "cc-1".into(),
                 last_seq: 42,
@@ -1916,5 +2020,41 @@ mod tests {
         assert!(raw.contains(r#""frame":"seed""#), "{raw}");
         let back: SessionSocketFrame = serde_json::from_str(&raw).expect("deserialize frame");
         assert_eq!(frame, back);
+    }
+
+    #[test]
+    fn node_id_validation_and_backward_compatible_session_entry() {
+        assert_eq!(LOCAL_NODE_ID, "local");
+        for ok in ["local", "node-1", "compute_east.0", "A9"] {
+            assert!(is_valid_node_id(ok), "{ok:?}");
+        }
+        for bad in ["", "-lead", ".hidden", "../evil", "a/b", "a b", &"x".repeat(65)] {
+            assert!(!is_valid_node_id(bad), "{bad:?}");
+        }
+
+        let legacy = serde_json::json!({
+            "harness": "acp",
+            "space": "desk",
+            "mode": "ui",
+            "live": true,
+            "pane": null,
+            "network": {
+                "posture": "unknown",
+                "sessionGrants": [],
+                "grantsKnown": false,
+                "unknownReason": "not_sandboxed"
+            },
+            "createdAtMs": 1
+        });
+        let entry: SessionEntry = serde_json::from_value(legacy).unwrap();
+        assert_eq!(entry.node_id, None);
+        assert_eq!(entry.effective_node_id(), LOCAL_NODE_ID);
+        let serialized = serde_json::to_value(&entry).unwrap();
+        assert!(serialized.get("nodeId").is_none());
+
+        let mut remote = entry;
+        remote.node_id = Some("compute-east".into());
+        assert_eq!(remote.effective_node_id(), "compute-east");
+        assert_eq!(serde_json::to_value(&remote).unwrap()["nodeId"], "compute-east");
     }
 }

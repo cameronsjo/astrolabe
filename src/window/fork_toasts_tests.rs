@@ -42,6 +42,33 @@ export default class Fixture extends View {
     cx.simulate_click(corner, gpui::Modifiers::default());
     cx.run_until_parked();
     assert!(open(&view, cx), "nothing in the corner now");
+    // An open palette sits there too, and a toast that comes while it is open isn't drawn over it: both
+    // are back once that closes.
+    view.update_in(cx, |this, window, cx| {
+        this.open_overlay("palette".into(), json!({ "mod": "layer-fixture", "kind": "popup", "at": "top", "width": 620, "height": 200 }), window, cx);
+        this.open_overlay("late".into(), json!({ "kind": "toast", "notification": { "title": "Later" } }), window, cx);
+    });
+    cx.run_until_parked();
+    // Its time runs out behind the palette: it stays, with time to be read.
+    view.update_in(cx, |this, window, cx| {
+        let now = std::time::Instant::now();
+        this.overlays.iter_mut().filter(|o| o.id == "late").for_each(|o| o.expires = Some(now));
+        this.poll(window, cx);
+        assert!(this.overlays.iter().find(|o| o.id == "late").expect("still there").expires >= Some(now + std::time::Duration::from_secs(4)));
+    });
+    cx.simulate_mouse_move(top, None, gpui::Modifiers::default());
+    cx.simulate_click(top, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(open(&view, cx) && view.read_with(cx, |this, _| this.overlays.iter().any(|o| o.id == "late")), "the palette took the click");
+    assert!(!view.read_with(cx, |this, _| this.overlays.iter().any(|o| o.id == "palette")), "and closed on it");
+    // With the palette gone its time counts again.
+    view.update_in(cx, |this, window, cx| {
+        let now = std::time::Instant::now();
+        this.overlays.iter_mut().filter(|o| o.id == "late").for_each(|o| o.expires = Some(now));
+        this.poll(window, cx);
+        assert!(!this.overlays.iter().any(|o| o.id == "late"), "timed out");
+    });
+    cx.run_until_parked();
     cx.simulate_mouse_move(top, None, gpui::Modifiers::default());
     cx.simulate_click(top, gpui::Modifiers::default());
     cx.run_until_parked();
@@ -187,13 +214,15 @@ export default class Fixture extends View {
         this.live.insert("t1a".into(), json!({ "address": "t1a", "parent": "t1", "report": { "app": "claude" } }));
         this.model.set_word("t1", Some("working".into()), None, false);
         this.model.set_word("t1a", Some("blocked".into()), None, false);
+        // FORK(astrolabe-actions): a notice with its own button stays up and takes no place.
+        this.open_overlay("undo".into(), json!({ "kind": "toast", "notification": { "title": "Removed lab", "verb": "Undo" } }), window, cx);
         this.open_agent_toast("t1", crate::model::Alert::Blocked, json!({ "title": "claude needs you", "level": "error" }), window, cx);
         this.open_agent_toast("t2", crate::model::Alert::Done, json!({ "title": "codex finished" }), window, cx);
     });
     cx.run_until_parked();
     view.update_in(cx, |this, _, cx| {
         let ids: Vec<_> = this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).map(|o| o.id.clone()).collect();
-        assert_eq!(ids, vec![super::fork_agent_toasts::agent_toast_id("t2")], "the newest stays, the oldest made room");
+        assert_eq!(ids, vec!["undo".to_owned(), super::fork_agent_toasts::agent_toast_id("t2")], "the newest stays, the oldest agent card made room, the one with a button stays");
         assert_eq!(this.crowded_count(cx), 1, "t1 still needs you through its sub-agent");
         this.model.set_word("t1a", Some("idle".into()), None, false);
         assert_eq!(this.crowded_count(cx), 0, "nothing under t1 needs you now");

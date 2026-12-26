@@ -114,6 +114,91 @@ fn javascript_round_trips_text_through_the_host_clipboard(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn javascript_reads_clipboard_files_and_images(cx: &mut TestAppContext) {
+    let probe = r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+
+export default class Probe extends View {
+  render(cx) {
+    const files = cx.read_clipboard_files();
+    const image = cx.read_clipboard_image();
+    const imgText = image ? `${image.format}:${Array.from(image.bytes).join(",")}` : "none";
+    return v_flex().child(`files=${files.join(";")}|img=${imgText}`);
+  }
+}
+"#;
+    let (runtime, mut context, view) = script_view(
+        cx,
+        Capabilities::new().clipboard_read(true),
+        "clipboard-media.js",
+        probe,
+    );
+    let _keep_runtime_alive = runtime;
+
+    // External file paths on clipboard.
+    context.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+                smallvec::smallvec![
+                    std::path::PathBuf::from("/tmp/alpha.png"),
+                    std::path::PathBuf::from("/tmp/beta.txt"),
+                ],
+            ))],
+        });
+        view.update(cx, |v, cx| v.refresh(cx));
+    });
+    draw(&mut context, &view);
+    let files_rendered = snapshot_text(&mut context, &view);
+    assert!(
+        files_rendered.contains("files=/tmp/alpha.png;/tmp/beta.txt|img=none"),
+        "unexpected clipboard files output: {files_rendered}"
+    );
+
+    // Image on clipboard.
+    context.update(|_, cx| {
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Jpeg, vec![9, 8, 7]);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+        view.update(cx, |v, cx| v.refresh(cx));
+    });
+    draw(&mut context, &view);
+    let img_rendered = snapshot_text(&mut context, &view);
+    assert!(
+        img_rendered.contains("files=|img=jpeg:9,8,7"),
+        "unexpected clipboard image output: {img_rendered}"
+    );
+
+    // Empty image bytes still round-trip cleanly.
+    context.update(|_, cx| {
+        let empty = gpui::Image::from_bytes(gpui::ImageFormat::Png, Vec::new());
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&empty));
+        view.update(cx, |v, cx| v.refresh(cx));
+    });
+    draw(&mut context, &view);
+    let empty_rendered = snapshot_text(&mut context, &view);
+    assert!(
+        empty_rendered.contains("files=|img=png:"),
+        "expected empty png image bytes to round-trip: {empty_rendered}"
+    );
+
+    // Over-limit image is dropped instead of crossing into JS.
+    context.update(|_, cx| {
+        let oversized = gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            vec![0u8; 32 * 1024 * 1024 + 1],
+        );
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&oversized));
+        view.update(cx, |v, cx| v.refresh(cx));
+    });
+    draw(&mut context, &view);
+    let oversized_rendered = snapshot_text(&mut context, &view);
+    assert!(
+        oversized_rendered.contains("files=|img=none"),
+        "expected over-limit clipboard image to be skipped: {oversized_rendered}"
+    );
+}
+
+#[gpui::test]
 fn cancelling_a_javascript_timer_prevents_its_callback(cx: &mut TestAppContext) {
     let (runtime, mut context, view) = script_view(
         cx,

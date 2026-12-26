@@ -21,16 +21,30 @@ pub const PERMISSION_SKIPPING_FLAGS: &[&str] = &[
     "bypassPermissions",
 ];
 
-/// Checks a requested permission mode for `harness`. Pi has no permission mode at all.
+/// Checks a requested permission mode for `harness`.
+/// - Claude Code: [`CLAUDE_PERMISSION_MODES`].
+/// - Codex: [`crate::codex_app::CODEX_SANDBOX_MODES`] (`read-only`, `workspace-write`).
+/// - Pi and ACP: no `permission_mode` accepted.
 pub fn check_permission_mode(harness: HarnessKind, mode: Option<&str>) -> Result<(), String> {
     let Some(mode) = mode else { return Ok(()) };
     match harness {
         HarnessKind::Pi => Err("permission_mode is Claude Code only; Pi has none".into()),
+        HarnessKind::Acp => Err("permission_mode is not allowed for ACP sessions".into()),
+        HarnessKind::Codex => crate::codex_app::check_sandbox_mode(Some(mode)).map(|_| ()),
         HarnessKind::ClaudeCode if CLAUDE_PERMISSION_MODES.contains(&mode) => Ok(()),
         HarnessKind::ClaudeCode => Err(format!(
             "permission_mode {mode:?} is not allowed; allowed: {}",
             CLAUDE_PERMISSION_MODES.join(", ")
         )),
+    }
+}
+
+/// Checks an optional ACP preset name against the fixed allowlist.
+pub fn check_preset(harness: HarnessKind, preset: Option<&str>) -> Result<(), String> {
+    let Some(preset) = preset else { return Ok(()) };
+    match harness {
+        HarnessKind::Acp => crate::acp::resolve_preset(Some(preset)).map(|_| ()),
+        _ => Err(format!("preset is only allowed for ACP sessions, not {harness:?}")),
     }
 }
 
@@ -167,11 +181,58 @@ fn check_component(
 /// Reads a small operator file from the relay's state dir, refusing it unless it is a
 /// regular file owned by `euid` and not writable by group or other. `Ok(None)` when absent.
 fn read_private_file(path: &Path, euid: u32) -> Result<Option<Vec<u8>>, String> {
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(m) => m,
+    read_private_file_capped(path, euid, usize::MAX)
+}
+
+/// Same checks as [`read_private_file`], also refusing files larger than `max_bytes`
+/// before allocating the buffer. Opens with `O_NOFOLLOW | O_NONBLOCK` and checks `fstat`
+/// on the open descriptor to avoid symlink-swap TOCTOU and blocking on FIFOs.
+pub(crate) fn read_private_file_capped(
+    path: &Path,
+    euid: u32,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                let raw = e.raw_os_error();
+                #[cfg(any(
+                    target_os = "macos",
+                    target_os = "freebsd",
+                    target_os = "openbsd",
+                    target_os = "netbsd"
+                ))]
+                let is_symlink = raw == Some(libc::ELOOP) || raw == Some(libc::EFTYPE);
+                #[cfg(not(any(
+                    target_os = "macos",
+                    target_os = "freebsd",
+                    target_os = "openbsd",
+                    target_os = "netbsd"
+                )))]
+                let is_symlink = raw == Some(libc::ELOOP);
+                if is_symlink {
+                    return Err("not a regular file (symlink)".into());
+                }
+                return Err(e.to_string());
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
+    let meta = file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() {
         return Err("not a regular file".into());
     }
@@ -187,7 +248,132 @@ fn read_private_file(path: &Path, euid: u32) -> Result<Option<Vec<u8>>, String> 
             meta.mode() & 0o777
         ));
     }
-    std::fs::read(path).map(Some).map_err(|e| e.to_string())
+    if meta.len() > max_bytes as u64 {
+        return Err(format!(
+            "file is {} bytes, over the {max_bytes}-byte limit",
+            meta.len()
+        ));
+    }
+    let mut buf = Vec::new();
+    let limit = max_bytes.saturating_add(1) as u64;
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() > max_bytes {
+        return Err(format!("file exceeds the {max_bytes}-byte limit"));
+    }
+    Ok(Some(buf))
+}
+
+/// Verifies that every ancestor directory of `path` is a real directory (no symlink
+/// components), not writable by group or other, and owned by `euid` or root.
+fn check_no_symlink_ancestors(target: &Path, euid: u32) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("path {} has no parent directory", target.display()))?;
+    for dir in parent.ancestors() {
+        let meta =
+            std::fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("ancestor {} is a symlink", dir.display()));
+        }
+        if !meta.is_dir() {
+            return Err(format!("ancestor {} is not a directory", dir.display()));
+        }
+        check_component(target, dir, meta.uid(), meta.mode(), euid)?;
+    }
+    Ok(())
+}
+
+/// Same checks as [`read_private_file_capped`], and also refuses any symlink,
+/// group/other-writable, or non-(`euid`|root) ancestor directory along `path`.
+pub(crate) fn read_private_file_strict(
+    path: &Path,
+    euid: u32,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, String> {
+    if !path.is_absolute() {
+        return Err(format!("path must be absolute: {}", path.display()));
+    }
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(_) => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    check_no_symlink_ancestors(path, euid)?;
+    read_private_file_capped(path, euid, max_bytes)
+}
+
+/// Checks a regular executable file for stdio MCP connectors: must not be a symlink,
+/// must be owned by `euid` or root, executable, not writable by group or other, and every
+/// ancestor directory along its un-canonicalized path must be a non-symlink directory
+/// owned by `euid` or root and not writable by group or other.
+///
+/// Opens the leaf with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` and checks `fstat` (execute-only
+/// binaries are refused). Note that passing a path string in ACP `mcpServers` retains a
+/// residual load-to-exec TOCTOU window until the ACP child executes it.
+pub(crate) fn check_private_executable(path: &Path, euid: u32) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err(format!("executable path must be absolute: {}", path.display()));
+    }
+    check_no_symlink_ancestors(path, euid)
+        .map_err(|e| format!("executable {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    let meta = {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|e| {
+                let raw = e.raw_os_error();
+                #[cfg(any(
+                    target_os = "macos",
+                    target_os = "freebsd",
+                    target_os = "openbsd",
+                    target_os = "netbsd"
+                ))]
+                let is_symlink = raw == Some(libc::ELOOP) || raw == Some(libc::EFTYPE);
+                #[cfg(not(any(
+                    target_os = "macos",
+                    target_os = "freebsd",
+                    target_os = "openbsd",
+                    target_os = "netbsd"
+                )))]
+                let is_symlink = raw == Some(libc::ELOOP);
+                if is_symlink {
+                    format!("executable {} is a symlink", path.display())
+                } else {
+                    format!("executable {}: {e}", path.display())
+                }
+            })?;
+        file.metadata()
+            .map_err(|e| format!("executable {}: {e}", path.display()))?
+    };
+    #[cfg(not(unix))]
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("executable {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("executable {} is not a regular file", path.display()));
+    }
+    if meta.uid() != euid && meta.uid() != 0 {
+        return Err(format!(
+            "executable {} is owned by uid {}, not the relay's uid or root",
+            path.display(),
+            meta.uid()
+        ));
+    }
+    if meta.mode() & 0o022 != 0 {
+        return Err(format!(
+            "executable {} is writable by another user (mode {:o})",
+            path.display(),
+            meta.mode() & 0o777
+        ));
+    }
+    if meta.mode() & 0o111 == 0 {
+        return Err(format!("executable {} is not executable", path.display()));
+    }
+    Ok(path.to_path_buf())
 }
 
 /// `CLAUDE_CONFIG_DIR` for Claude children, from `claude-config-dir.json` in the relay's
@@ -319,6 +505,30 @@ mod tests {
     fn pi_takes_no_permission_mode() {
         assert!(check_permission_mode(HarnessKind::Pi, Some("plan")).is_err());
         assert_eq!(check_permission_mode(HarnessKind::Pi, None), Ok(()));
+    }
+
+    #[test]
+    fn codex_and_acp_enforce_safe_modes_and_presets() {
+        assert_eq!(check_permission_mode(HarnessKind::Codex, None), Ok(()));
+        assert_eq!(
+            check_permission_mode(HarnessKind::Codex, Some("read-only")),
+            Ok(())
+        );
+        assert_eq!(
+            check_permission_mode(HarnessKind::Codex, Some("workspace-write")),
+            Ok(())
+        );
+        for bad in ["danger-full-access", "never", "acceptEdits", "manual", ""] {
+            assert!(
+                check_permission_mode(HarnessKind::Codex, Some(bad)).is_err(),
+                "{bad:?} must be refused for Codex"
+            );
+        }
+        assert!(check_permission_mode(HarnessKind::Acp, Some("plan")).is_err());
+        assert_eq!(check_permission_mode(HarnessKind::Acp, None), Ok(()));
+        assert_eq!(check_preset(HarnessKind::Acp, Some("agy")), Ok(()));
+        assert!(check_preset(HarnessKind::Acp, Some("bogus")).is_err());
+        assert!(check_preset(HarnessKind::ClaudeCode, Some("agy")).is_err());
     }
 
     #[test]

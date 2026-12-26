@@ -9,12 +9,14 @@ import { herdEnabled, herdPage } from "./pages/herd.js";
 import { alertsPage } from "./pages/alerts.js";
 import { updatesPage } from "./pages/updates.js";
 import { privacyPage } from "./pages/privacy.js";
+import { linksPage } from "./fork-links.js"; // FORK(browser-links)
 
 const sections = () => [
   { id: "look", title: "Look", icon: "palette" },
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
   { id: "machines", title: herdEnabled() ? "Your herd" : "Machines", icon: "server" },
   { id: "alerts", title: "Alerts", icon: "bell" },
+  { id: "browser", title: "Browser", icon: "globe" }, // FORK(browser-links)
   { id: "updates", title: "Updates", icon: "refresh" },
   { id: "privacy", title: "Privacy", icon: "shield" },
 ];
@@ -28,6 +30,7 @@ export default class Settings extends View {
     this.picking = null;
     this.initLook();
     this.initHerd();
+    this.initLinks(); // FORK(browser-links)
     this.selectSection(props()?.section ?? "look", cx);
     cx.spawn(async (cx) => {
       for (;;) {
@@ -63,6 +66,7 @@ export default class Settings extends View {
       this.rootScroll?.release();
       this.rootScroll = ScrollHandle.new();
       if (section === "machines") this.enterHerd(cx);
+      if (section === "browser") this.enterProfiles(); // FORK(browser-profiles)
     }
     this.focus(cx);
     cx.notify();
@@ -202,4 +206,4 @@ export default class Settings extends View {
   }
 }
 
-Object.assign(Settings.prototype, ui, store, lookPage, keyboardPage, herdPage, alertsPage, updatesPage, privacyPage);
+Object.assign(Settings.prototype, ui, store, lookPage, keyboardPage, herdPage, alertsPage, updatesPage, privacyPage, linksPage); // FORK(browser-links): linksPage

@@ -1,5 +1,7 @@
 # herdr-app: drive the person's window
 
+<!-- FORK(astrolabe-name) --> On this fork the app is called Astrolabe, and `astrolabe` is the same command as `herdr-app`. "Astrolabe", "the Astrolabe browser" and "the Herdr browser" all mean this window.
+
 Herdr shows spaces, tabs and panes. herdr-core (`hc`) runs their terminals
 and keeps them alive when the window closes. Use `herdr-app` only to change
 what the person sees. For starting, reading, messaging, waiting on or cleaning
@@ -13,6 +15,8 @@ herdr-app ls          # spaces > tabs > terminals, including pane IDs
 herdr-app status      # current layout, focus, overlays, zoom and file/mod errors
 herdr-app commands    # available commands, arguments and descriptions
 ```
+
+For everyday control of tabs, panes, spaces and terminals, read `~/.config/herdr-app/COMMANDS.md` (or `$HERDR_APP_HOME/COMMANDS.md`): one line per action with its arguments, about 2k tokens. The actions that kill terminals are marked. You do not need AGENTS.md for this. <!-- FORK(cheatsheet) -->
 
 `ls` and `status` talk to the running window, not a new app. `commands`
 prints the built-in command list even without an open window. Do not launch bare
@@ -41,7 +45,13 @@ herdr-app do space.new --name eng-123 --folder ~/code/app/eng-123 --argv '["clau
 
 Pick an explicit, useful name for every new space and tab; don't rely on
 default names. Use IDs from `ls` rather than guessing or acting on the wrong
-focused pane.
+focused pane. <!-- FORK(caller) --> When run inside a Herdr terminal,
+`herdr-app do` defaults `tab.new`, `pane.split`, `terminal.open`,
+`terminal.keep` (`right`/`down`), and `browser.open` to the caller's pane and
+space (falling back to the focused pane when unavailable). For `browser.open
+--place tab` in the caller's space while another space is shown, `--focus`
+defaults to `false` so it does not yank focus; pass `--focus true` to switch
+there.
 Tabs opened from the + agent menu are unnamed. `ls` lists their position
 even when the tab bar shows the program or its session title.
 
@@ -153,6 +163,10 @@ Workers without a label or a pane stay hidden. Do not add labels just to run a
 background worker. Use app commands when the user wants to see a new tab or
 split, hc for orchestration that need not change the screen.
 
+`terminal.keep` gives a worker a new tab in the space of its nearest ancestor
+with a pane on the worker's machine. Without one, show a space on that machine
+first. Use `place: "right"` or `"down"` to split the focused pane instead.
+
 Closing a pane, tab or space ends the terminals in it. Core ends their dependent
 children and keeps children started with `--outlive-parent` running. On cores
 older than 0.1.13, Herdr also ends hidden children when closing. `terminal.kill`
@@ -161,7 +175,8 @@ always follows the sub-agent tree. Both walks stop at children with a pane or a
 
 ## Customize layouts, keys, or mods
 
-First read `~/.config/herdr-app/AGENTS.md` (or `$HERDR_APP_HOME/AGENTS.md` if
+<!-- FORK(cheatsheet): AGENTS.md is for writing mods, layouts, keys and settings only; window control reads COMMANDS.md. -->
+To write one of these, first read `~/.config/herdr-app/AGENTS.md` (or `$HERDR_APP_HOME/AGENTS.md` if
 set). It is the installed guide to settings, layouts, commands and mods.
 Read the generated `.d.ts` files beside it for full API details; do not edit
 those files or the generated guide. The app rewrites them on start.
@@ -169,6 +184,9 @@ those files or the generated guide. The app rewrites them on start.
 - Settings > Alerts chooses In-app or System delivery for app and agent
   notifications (`notifications` in settings.json). Use
   `herdr-app do app.test_notification` to send a test system notification.
+- `herdr-app do app.notify --title <t> --body <b> [--tag <id>] [--terminal <id>]`
+  posts a system notification as Herdr; a click shows that terminal. An error that
+  starts with `notifications_` means nothing was posted. `app.withdraw_notification --tag <id>` removes it. <!-- FORK(app-notify) -->
 - `terminal_line_height` (default 1, 0.8..2) adjusts terminal rows;
   `terminal_cell_width` (default 1, 0.8..2) adjusts terminal columns;
   `terminal_scroll_speed` (default 1, 0.1..5) adjusts wheel and trackpad
@@ -197,6 +215,9 @@ those files or the generated guide. The app rewrites them on start.
   returns the layout as written with saved clicks. Option sets affect
   the window only.
 - Home defaults to `~/.config/herdr-app`; `HERDR_APP_HOME` selects another.
+  On macOS, `HERDR_APP_HOME="$HOME/.config/herdr-work" HC_SESSION=work open -n /Applications/Herdr.app`
+  opens a separate instance with its own terminals. Use that home for window
+  commands and that session for `hc`. Restart keeps both.
 - `worktrees.directory` in settings.json sets the shipped New worktree destination,
   e.g. `{"worktrees":{"directory":"~/Developer/worktrees"}}`. Default:
   `~/.herdr/worktrees`; checkouts use `<directory>/<repo>/<branch>` (slashes in
@@ -267,7 +288,9 @@ capture or permissions. It needs a running window that has drawn a frame;
 
 Browser panes (macOS builds with the browser feature) show in `herdr-app ls`
 under `browsers`. You can drive one with `agent-browser` (`snapshot -i`,
-`click @e3`, `fill @e2 text`) only after the person turns on agent access
+`click @e3`, `fill @e2 text`) <!-- FORK(browser): install note --> (a separate
+CLI install: `brew install agent-browser` or `npm install -g agent-browser`;
+tested with `0.39.1`–`0.45.1`) only after the person turns on agent access
 (Allow in a macOS dialog the pane's header opens); you can't turn it on
 yourself. Ask them. If
 agent-browser says `Plugin 'herdr' returned success=false`, run
@@ -281,10 +304,18 @@ only when asked.
 The person's zoom and responsive size are `browser.zoom` and `browser.viewport`;
 your own `agent-browser set viewport` / `set device` work too, and the last one
 set wins.
+`herdr-app ls` reports `"visible": true | false` for each browser pane. Browsers
+with agent access stay live and draw fresh frames in background tabs. Hidden
+pages that cannot draw return an explicit error on screenshots and input instead
+of stale frames or blind events.
+A pane has no tabs: a link or script that opens a new window replaces the page
+in the pane, or is blocked. `agent-browser console` then has a `herdr:` warning.
+For a same-origin iframe use `agent-browser frame <selector>`, then `frame main`.
 
 ## Problems and safety
 
-If Herdr misbehaves, `herdr-app feedback "<what happened>"` drafts a report.
+If Herdr misbehaves, `herdr-app feedback "<what happened>"` drafts a report
+(run `herdr-app feedback --help` for usage). <!-- FORK(feedback) -->
 The person reviews and sends it; it does not silently send feedback.
 
 Never experiment with pointer/key automation on the person's real display.
@@ -308,11 +339,20 @@ Never stop a server or session you didn't start.
   (any harness; Pi and Antigravity publish one, since they don't retitle) or a new Claude Code
   title (`/rename`, a new summary after an earlier one) renames it again. Any other name pins the
   tab; `name-sync.follow` (palette: "Name sync: Follow the agent's name") unpins the focused tab.
-  A tab called only by its agent's program name ("Claude Code") counts as unnamed. A launcher or prompt
+  A tab called only by its agent's program name ("Claude Code"), or by the address of a terminal in it
+  (`t2k2`, `m5/t3`), counts as unnamed. A launcher or prompt
   hook sets `topic` before the agent starts work: `hc label <terminal> "topic=$line"`. The line is
   the person's text: hold it in a variable (a hook reads it from its input) or pass it as one argv
   item, and never paste it into command text, where a quote in it lets the shell run the rest.
   `topic` names the tab; `task` is the line under a row and names nothing.
+- A new session moves once into its repo's project (`auto-sort`), read from its `repo` label in its
+  terminal's first ten minutes. To keep one where it opens, start it with a `project` label. `auto-sort.preview` lists
+  what sits outside its repo's project; `auto-sort.off` and `auto-sort.on` switch it.
+- Agents get `repo`, `project` and (Antigravity) `agent-title` labels from the `threads` mod, every thirty
+  seconds: `repo` from the git repo of the foreground folder, `project` (only while unset) from the first
+  rule in `<app home>/threads.rules` (`<thread><TAB><regex>` lines) matching the title, tab name or folder.
+  Set your own `project` label first and it stays. `threads.preview` lists what it would set,
+  `threads.relabel` also replaces project labels a rule matches, `threads.off` and `threads.on` switch it.
 - Rename a tab with `herdr-app do tab.rename --id <tab> --name <name>`. Your own tab is the one in
   `herdr-app ls` that lists your `$HC_TERMINAL_ID`; without `--id` it renames the tab the person is
   looking at. It replaces any name, so rename when the person asks, or to give agents sharing a tab
@@ -324,6 +364,10 @@ Never stop a server or session you didn't start.
   puts that line under your row; `task=` clears it. `project=<name>` groups you with other
   agents on that project. Agents sharing a tab show as one pair under the tab's name, so
   name the tab after the shared goal (`tab.rename`).
+- Draw a running terminal under another one in Astrolabe's sidebar: `hc label <child> under=<parent>`
+  (`under=` undoes it), for a helper whose parent ended or a session someone opened by hand. An
+  agent with a pane must be in the same space as the parent. It only draws: messages, notes and `terminal.kill` still follow the parent
+  it started with.
 - An agent running outside Herdr (cmux, a plain terminal) can still show in its agents
   list: write `~/.config/herdr-app/outside-agents/<id>.json` as
   `{"name":"cmux claude","status":"working","title":"fixing login","ttl":60}` and rewrite

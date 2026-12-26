@@ -169,6 +169,13 @@
       ]
     },
     {
+      "name": "Bodoni Moda font",
+      "source": "https://github.com/indestructible-type/Bodoni",
+      "files": [
+        "assets/fonts/OFL-BodoniModa.txt"
+      ]
+    },
+    {
       "name": "JetBrains Mono fonts",
       "source": "https://github.com/JetBrains/JetBrainsMono",
       "files": [
@@ -202,6 +209,56 @@
       "source": "Ram path adapted from https://github.com/herdrdev/herdr/blob/HEAD/assets/logo.svg (Apache-2.0). Herdr 98 artwork is drawn by defaults/mods/win98/art/generate.ts, under the app's Apache-2.0 license.",
       "files": [
         "LICENSE"
+      ]
+    },
+    {
+      "name": "Defuddle (src/browser/defuddle/index.full.js)",
+      "source": "https://github.com/kepano/defuddle/tree/aabdc3156a69a45a14fce20b9e4d6c6f571dfb0d",
+      "files": [
+        "licenses/defuddle.txt"
+      ]
+    },
+    {
+      "name": "Turndown 7.2.0 (bundled in Defuddle)",
+      "source": "https://www.npmjs.com/package/turndown/v/7.2.0",
+      "files": [
+        "licenses/turndown.txt"
+      ]
+    },
+    {
+      "name": "mathml-to-latex 1.8.0 (bundled in Defuddle)",
+      "source": "https://www.npmjs.com/package/mathml-to-latex/v/1.8.0",
+      "files": [
+        "licenses/mathml-to-latex.txt"
+      ]
+    },
+    {
+      "name": "Temml 0.13.3 (bundled in Defuddle)",
+      "source": "https://www.npmjs.com/package/temml/v/0.13.3",
+      "files": [
+        "licenses/temml.txt"
+      ]
+    },
+    {
+      "name": "@xmldom/xmldom 0.9.12 (bundled in Defuddle)",
+      "source": "https://www.npmjs.com/package/@xmldom/xmldom/v/0.9.12",
+      "files": [
+        "licenses/xmldom.txt"
+      ]
+    },
+    {
+      "name": "misaki-rs / spaCy hash-embedding runtime (crates/herdr-shell/src/fork_words/)",
+      "source": "https://github.com/MicheleYin/misaki-rs/tree/d3424a90921b72fd16a3d04703ec4ae64e87e82c",
+      "files": [
+        "licenses/misaki-rs.txt"
+      ]
+    },
+    {
+      "name": "Universal Dependencies English-EWT training corpus (crates/herdr-shell/src/fork_words/prose_pos_10t_i8.bin)",
+      "source": "https://github.com/UniversalDependencies/UD_English-EWT/tree/r2.15",
+      "files": [
+        "licenses/ud-english-ewt.txt",
+        "licenses/CC-BY-SA-4.0.txt"
       ]
     }
   ]
