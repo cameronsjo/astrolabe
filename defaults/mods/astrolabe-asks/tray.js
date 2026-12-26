@@ -58,6 +58,7 @@ export class Tray {
     if (this.onHome && !homeInFront(layout())) return;
     if (this.wantsKeys) {
       this.wantsKeys = false;
+      if (this.view.asking?.typing) this.at = null; // an Enter on its way acts on no row
       this.handle.focus(); // from an open question's box too: it may have scrolled away, and keeps its draft
     }
     const key = this.first?.key ?? null;
@@ -106,7 +107,7 @@ export class Tray {
 
   // Whether an approval not drawn before is here. The list then goes to its top, since one no one sees
   // times out as a deny. That and its card move an open question's box, maybe out of sight: a box being
-  // typed in gives up the keys, and Enter in it doesn't send (`moved`, main.js). The draft is kept.
+  // typed in gives up the keys, and only Send sends it from then on (`moved`, main.js). The draft is kept.
   arrived(inbox) {
     const ids = inbox.relay.approvals.map((a) => a.id);
     const fresh = ids.some((id) => !this.approved?.includes(id));

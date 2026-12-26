@@ -714,12 +714,14 @@ export default class Asks extends View {
       box: InputState.new({ value: this.drafts.get(r.key) ?? "", placeholder: "Your answer" }) };
     a.box.on("focus", (_e, cx) => { a.typing = true; cx.notify(); });
     a.box.on("blur", (_e, cx) => { a.typing = false; cx.notify(); });
-    // Enter never sends from a box the list moved away (`moved`, tray.js): the first brings it back into view.
+    // Enter never sends from a box the list moved away (`moved`, tray.js), as it may be out of sight: Send
+    // does, which takes a look.
     a.box.on("submit", (_e, cx) => {
       if (this.tray?.wantsKeys) return;
       if (!a.moved) return this.sendTyped(r, cx);
-      a.moved = false;
+      a.said = "An approval came in while you typed. Press Send to answer.";
       this.toRow(a);
+      cx.notify();
     });
     this.asking = a;
     cx.notify();
@@ -744,7 +746,8 @@ export default class Asks extends View {
         if (this.asking !== a) return;
         if (a.moved) return; // an approval came meanwhile, and shows first
         this.toRow(a);
-        if (focus && a.view?.open && this.canAnswer && answerHint(a.view.allow)) a.box.focus();
+        // A long question's box may be below the edge: with a draft in it, Enter would send that unseen.
+        if (focus && !a.box.value() && a.view?.open && this.canAnswer && answerHint(a.view.allow)) a.box.focus();
       });
     });
   }

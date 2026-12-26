@@ -1102,7 +1102,9 @@ test("Home goes to its top for a new approval or when asked for, and takes the k
   tray.first = { key: "q" };
   expect(draw("a", "b")).toEqual([0]);
   expect([view.asking.moved, tray.wantsKeys]).toEqual([true, true]);
+  tray.at = "old row";
   tray.read({});
+  expect(tray.at).toBeNull(); // so an Enter on its way opens nothing
   expect([focused, tray.wantsKeys]).toEqual([1, false]);
   // The window was not in front, so the box had let go: nothing takes the keys, and Enter still won't send.
   view.asking = { key: "q", typing: false };
@@ -1123,18 +1125,21 @@ test("Home goes to its top for a new approval or when asked for, and takes the k
   expect(draw("a", "b", "c")).toEqual([]);
 });
 
-test("Enter in an answer box the list moved away brings it back first, and sends on the next", async () => {
-  const { Asks } = await load("astrolabe-asks", ["Asks"], { InputState: { new: () => { const on: any = {}; return { on: (e: string, f: any) => { on[e] = f; }, value: () => "main", fire: (e: string) => on[e]({}, {}) }; } } });
+test("Enter in an answer box the list moved away brings it back and says so, and never sends", async () => {
+  const { Asks } = await load("astrolabe-asks", ["Asks"], { InputState: { new: () => { const on: any = {}; return { on: (e: string, f: any) => { on[e] = f; }, value: () => "main", fire: (e: string) => on[e]({}, { notify() {} }) }; } } });
   const went: number[] = [], sent: string[] = [];
   const v = Object.assign(Object.create(Asks.prototype), { asking: null, rowsAt: { scroll_to_item: (n: number) => went.push(n) }, tray: { rows: [{ key: "q", i: 4 }] }, sendTyped: (r: any) => sent.push(r.key) });
   v.ask({ key: "q", open: { id: "x" } }, { notify() {}, spawn() {} });
   const box = v.asking.box;
+  box.fire("submit");
+  expect([went, sent.splice(0)]).toEqual([[], ["q"]] as any);
   v.asking.moved = true;
   box.fire("submit");
-  expect([went, sent]).toEqual([[4], []] as any);
   box.fire("submit");
-  expect(sent).toEqual(["q"]);
+  expect([went, sent]).toEqual([[4, 4], []] as any);
+  expect(v.asking.said).toContain("Press Send");
+  v.asking.moved = false;
   v.tray.wantsKeys = true;
   box.fire("submit");
-  expect(sent).toEqual(["q"]);
+  expect(sent).toEqual([]);
 });
