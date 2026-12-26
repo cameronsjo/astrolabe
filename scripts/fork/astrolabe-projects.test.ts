@@ -160,7 +160,7 @@ test("astrolabe-projects: each refused mode gives no start and a message naming 
     else expect(p.reason).toBe(`mode "${mode}" is not allowed for ${harness} (allowed: ${P.ALLOW[harness].join(", ")})`);
   }
   const h = good({ projects: [{ name: "x", folder: "~/x", harness: "opencode" }] }).projects[0];
-  expect(h).toMatchObject({ openable: true, startable: false, reason: 'harness "opencode" is not one of claude, codex, pi' });
+  expect(h).toMatchObject({ openable: true, startable: false, reason: 'harness "opencode" is not one of claude, codex, pi, acp' });
   // A bad default refuses every project that falls back to it, and only those.
   const d = good({ defaults: { mode: "bypassPermissions" }, projects: [{ name: "a", folder: "~/a" }, { name: "b", folder: "~/b", mode: "plan" }] }).projects;
   expect(d[0]).toMatchObject({ startable: false, reason: 'defaults: mode "bypassPermissions" is not allowed for any harness' });
@@ -206,6 +206,10 @@ test("astrolabe-projects: no argv ever carries a bypass or config flag", () => {
   for (const [harness, modes] of Object.entries(P.ALLOW)) {
     for (const mode of modes.length ? modes : [null]) {
       const p = good({ projects: [{ name: "x", folder: "~/x", harness, ...(mode ? { mode } : {}), model: "m" }] }).projects[0];
+      if (harness === "acp") {
+        expect(() => P.startArgv(p)).toThrow("acp starts in Chat only");
+        continue;
+      }
       const argv = P.startArgv(p);
       expect(argv.slice(0, 2)).toEqual(["command", harness]);
       for (const f of FORBIDDEN) expect(argv).not.toContain(f);

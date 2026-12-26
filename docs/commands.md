@@ -140,7 +140,7 @@ Flip a pane (default: the focused one) in place between its terminal and its nat
 
 ## `session.start`
 
-Start a new local Astrolabe relay session (`claude-code` or `pi`) in `folder` and open it in a new Chat (`astrolabe-session`) tab. Palette-only: refused on the control socket and from other mods.
+Start a new local Astrolabe relay session (`claude-code`, `pi`, `codex` or `acp`) in `folder` and open it in a new Chat (`astrolabe-session`) tab. Palette-only: refused on the control socket and from other mods.
 
 | Argument | Required |
 |---|---|
@@ -148,6 +148,7 @@ Start a new local Astrolabe relay session (`claude-code` or `pi`) in `folder` an
 | `folder` | yes |
 | `model` | no |
 | `permission_mode` | no |
+| `preset` | no |
 | `space_id` | no |
 
 ## `pane.split`

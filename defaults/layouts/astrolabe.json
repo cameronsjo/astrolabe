@@ -261,6 +261,12 @@
       "description": "Show the Studio chip at the right of the tab row.",
       "default": true
     },
+    "chip_folio": {
+      "kind": "switch",
+      "label": "Folio chip",
+      "description": "Show the Folio chip at the right of the tab row.",
+      "default": true
+    },
     "chip_cost": {
       "kind": "switch",
       "label": "Cost chip",

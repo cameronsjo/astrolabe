@@ -1372,6 +1372,20 @@ pub struct PaneHandle {
     pub path: String,
 }
 
+/// Default node identifier for sessions running on the local machine.
+pub const LOCAL_NODE_ID: &str = "local";
+
+/// Validates a location-transparent node identifier (`1..=64` ASCII letters, digits, `.`, `_`,
+/// or `-`, starting with an ASCII letter or digit).
+pub fn is_valid_node_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+}
+
 /// One registry session as `state.json` shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1393,6 +1407,20 @@ pub struct SessionEntry {
     /// When the relay registered the session, in Unix milliseconds (0 when unknown).
     #[serde(default)]
     pub created_at_ms: u64,
+    /// Location-transparent node identifier owning this session. Absent values represent
+    /// [`LOCAL_NODE_ID`] (`"local"`), preserving backward compatibility with existing snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+}
+
+impl SessionEntry {
+    /// Returns the explicit `node_id` if present and non-empty, otherwise [`LOCAL_NODE_ID`].
+    pub fn effective_node_id(&self) -> &str {
+        self.node_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(LOCAL_NODE_ID)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1992,5 +2020,41 @@ mod tests {
         assert!(raw.contains(r#""frame":"seed""#), "{raw}");
         let back: SessionSocketFrame = serde_json::from_str(&raw).expect("deserialize frame");
         assert_eq!(frame, back);
+    }
+
+    #[test]
+    fn node_id_validation_and_backward_compatible_session_entry() {
+        assert_eq!(LOCAL_NODE_ID, "local");
+        for ok in ["local", "node-1", "compute_east.0", "A9"] {
+            assert!(is_valid_node_id(ok), "{ok:?}");
+        }
+        for bad in ["", "-lead", ".hidden", "../evil", "a/b", "a b", &"x".repeat(65)] {
+            assert!(!is_valid_node_id(bad), "{bad:?}");
+        }
+
+        let legacy = serde_json::json!({
+            "harness": "acp",
+            "space": "desk",
+            "mode": "ui",
+            "live": true,
+            "pane": null,
+            "network": {
+                "posture": "unknown",
+                "sessionGrants": [],
+                "grantsKnown": false,
+                "unknownReason": "not_sandboxed"
+            },
+            "createdAtMs": 1
+        });
+        let entry: SessionEntry = serde_json::from_value(legacy).unwrap();
+        assert_eq!(entry.node_id, None);
+        assert_eq!(entry.effective_node_id(), LOCAL_NODE_ID);
+        let serialized = serde_json::to_value(&entry).unwrap();
+        assert!(serialized.get("nodeId").is_none());
+
+        let mut remote = entry;
+        remote.node_id = Some("compute-east".into());
+        assert_eq!(remote.effective_node_id(), "compute-east");
+        assert_eq!(serde_json::to_value(&remote).unwrap()["nodeId"], "compute-east");
     }
 }

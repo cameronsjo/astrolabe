@@ -1,0 +1,5 @@
+{
+  "place": "none",
+  "title": "Folio",
+  "palette": [{ "title": "Open Folio shelf", "command": "tab.new", "args": { "mod": "astrolabe-folio" }, "words": "study folio deliverables briefs notes artifacts shelf" }]
+}
