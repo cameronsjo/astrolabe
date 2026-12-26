@@ -3588,6 +3588,9 @@ test("astrolabe-agents: a theme with the look's colors changes how rows draw, no
   const switched = await treeScene({ theme, commands: ["view"] });
   await new Promise((done) => setTimeout(done, 0));
   expect(switched.store.get("view")).toBe("state");
+  // A task line starts under the name, past the mark's column.
+  const tasked = await treeScene({ folded: [], theme, labels: { d1: { task: "fix the login test" } } });
+  expect(find(tasked, "task-d1").css.pl).toBe(33);
   // Parked is always the row above Needs you there, with no number at none.
   expect(find(calm, "parked-row")).toBeDefined();
   const folded = await treeScene({ theme });

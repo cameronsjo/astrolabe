@@ -292,7 +292,8 @@ export default class Asks extends View {
     const narrow = (side?.size?.px ?? Infinity) < 160;
     const open = Boolean(panelOpen(shared(OPEN)));
     const apr = relay.approvals.length;
-    // The row's words beyond the count: an approval times out as a deny, so it is named.
+    // The row's words beyond the count: an approval times out as a deny, so it is named
+    // (under a look in the tooltip: there the row is filled and says only how many).
     const why = relay.unreadable ? "relay state unreadable" : apr > 0 ? `${apr} ${apr === 1 ? "approval" : "approvals"} waiting` : !relay.read ? "reading…" : !known && n + uncounted > 0 ? "partly read" : "";
     const ink = t.accent_foreground ?? t.background;
     const pill = (el) => el.child(div().id("asks-count").flex_none().h(18).px(8).rounded(RADIUS.card).flex().items_center().bg(t.accent).text_color(ink).text_size(TEXT.meta).font_semibold().child(String(n)));
