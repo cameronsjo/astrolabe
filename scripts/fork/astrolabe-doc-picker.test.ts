@@ -1,7 +1,7 @@
 // FORK(astrolabe-doc-picker): the "Open a doc" list (defaults/mods/astrolabe-doc/picker.js): its shell
 // commands on real files, its rules, and the keys. Pictures come from the render tests.
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -108,6 +108,7 @@ test.skipIf(process.platform === "win32")("picker: another folder never shows th
   const p = new Picker(view, (text: string) => ({ plain: text, props: [] }), (text: string) => text);
   p.start(cx);
   view.folder = join(root, "elsewhere"); p.start(cx);
+  expect(p.reads.at).toBe(null); // so the pane says it is looking, not that there are none
   open(); await settled(p);
   expect(p.docs.map((d: any) => d.title)).toEqual(["An idea"]);
   for (const folder of ["/", "/home/none/"]) {
@@ -123,13 +124,14 @@ test.skipIf(process.platform === "win32")("picker: a doc the session changed aft
   const again = at("again.md", "# Read, then written again\n", 10);
   at("one.md", "# One ==\n", 20); at("two.md", "# Two\n", 30);
   at("line\n9999999999 /x.md", "# Forged\n", 40); at("huge.md", `# ${"x".repeat(1200000)}`, 50);
+  chmodSync(at("shut.md", "# Shut\n", 25), 0); // root reads it anyway
   writeFileSync(kept, JSON.stringify({ v: 1, docs: [{ key: `:${again}`, text: "# Read\n" }] }));
   writeFileSync(transcript, `${line("Write", again)}\n`);
   const { Picker, ABOUT } = await module();
   const p = new Picker({ folder: odd, on: null, agent: "t1", file: null, layout: "wide" }, (text: string) => ({ plain: text, props: [] }), (text: string) => text);
   p.start(cx); await settled(p);
   expect(p.wrote.map((d: any) => [d.title, d.isNew, p.changed.has(d.file)])).toEqual([["Read, then written again", false, true]]);
-  expect(p.docs.map((d: any) => d.title)).toEqual(["Read, then written again", "One ==", "Two", null]);
+  expect(p.docs.map((d: any) => d.title)).toEqual(["Read, then written again", "One ==", process.getuid?.() === 0 ? "Shut" : null, "Two", null]);
   // Named one by one, with a pipe among them: it is passed over, not waited for.
   Bun.spawnSync(["mkfifo", join(odd, "pipe.md")]);
   const about = await run("sh", ["-c", ABOUT, "docs", join(odd, "one.md"), join(odd, "pipe.md"), join(odd, "two.md")]);

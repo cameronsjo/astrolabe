@@ -19,9 +19,9 @@ export const LIST = `${STAT}; find "$1" ${PRUNE} -type f \\( -iname "*.md" -o -i
 // Each file's first heading, or its front matter's title: "<path>\t<line>". Bytes, not characters: a
 // file in another encoding would end macOS's awk, and so would one it can't open. Under 1 MB: awk holds
 // a whole line, and a file can be one line.
-const SMALL = "-type f -perm -400 -size -2048";
+const SMALL = "-type f -size -2048";
 const TITLE = `'{ sub(/\\r$/, "") } FNR == 1 { code = 0; front = ($0 == "---"); if (front) next } !front && /^(\`\`\`|~~~)/ { code = !code } front && $0 == "---" { front = 0; next } (front && /^title:/) || (!front && !code && /^# /) { print FILENAME "\\t" substr($0, 1, 300); nextfile } FNR > 80 { nextfile }'`;
-export const TITLES = `LC_ALL=C; export LC_ALL; find "$1" ${PRUNE} ${SMALL} \\( -iname "*.md" -o -iname "*.markdown" \\) -exec awk ${TITLE} {} +`;
+export const TITLES = `LC_ALL=C; export LC_ALL; find "$1" ${PRUNE} ${SMALL} \\( -iname "*.md" -o -iname "*.markdown" \\) -exec sh -c 'awk=$1; shift; for f do shift; [ -r "$f" ] && set -- "$@" "$f"; done; [ $# -eq 0 ] || awk "$awk" "$@"' docs ${TITLE} {} +`;
 // The same two for files named one by one: their times, a line "==", their titles.
 export const ABOUT = `${STAT}; stat "$how" "$form" "$@" 2>/dev/null; echo ==; LC_ALL=C; export LC_ALL; for f in "$@"; do case "$f" in *.md|*.MD|*.markdown) find -H "$f" ${SMALL} -exec awk ${TITLE} {} \\; 2>/dev/null;; esac; done; true`;
 // The docs a session's transcript says it wrote or edited, the last one last. Only the agent's own
@@ -113,6 +113,7 @@ export class Picker {
       : folder === "/" || (!view.on && folder.replace(/\/$/, "") === home().replace(/\/$/, "")) ? "Open the Doc pane from a project's terminal to list its docs." : null;
     if (this.folder !== folder) {
       this.reads.drop(); // a look at the old folder must not fill the new one's list
+      this.reads.at = null; // nor count as an answer for it
       Object.assign(this, { folder, docs: null, wrote: [], read: [], changed: new Set() });
     }
     if (checking()) { this.docs ??= []; return; }
