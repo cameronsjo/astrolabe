@@ -133,9 +133,9 @@ test("a project is one row: Enter starts the terminal, Cmd+Enter the chat, harne
 test("Close tab and Close pane close Home while it covers the tab", () => {
   const view = open();
   const stack = (active: string) => ({ id: "root", children: [{ id: "work-main", type: "stack", active, children: [{ id: "main" }, { id: "first-open", content: { mod: "astrolabe-asks", props: { part: "home" } } }] }] });
-  const close = (name: string, active: string) => {
+  const close = (name: string, active: string, args = {}) => {
     tree = stack(active);
-    tidy.choose(view, { e: { id: `${name}:{}`, name, args: {} } }, false, cx);
+    tidy.choose(view, { e: { id: `${name}:{}`, name, args } }, false, cx);
     tree = null;
     return ran.at(-1);
   };
@@ -145,6 +145,13 @@ test("Close tab and Close pane close Home while it covers the tab", () => {
     expect(view.recent[0]).toBe(`${name}:{}`);
   }
   expect(close("tab.next", "first-open")[0]).toBe("tab.next");
+  expect(close("tab.close", "first-open", { id: "t2" })).toEqual(["tab.close", { id: "t2" }]);
+  // A copy of the layout has Home too, with upstream's list.
+  sharedState.layout = "astrolabe-2";
+  tree = stack("first-open");
+  view.go({ id: "tab.close:{}", name: "tab.close", args: {} });
+  tree = null;
+  expect(ran.at(-1)[0]).toBe("astrolabe-projects.home_close");
 });
 
 test("the projects started last come first; past three, the rest are behind All projects", () => {

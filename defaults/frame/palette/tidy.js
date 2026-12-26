@@ -11,7 +11,7 @@
 
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
-import { layout, settings, shared, spaces, theme, window as win } from "herdr";
+import { settings, shared, spaces, theme, window as win } from "herdr";
 
 export const on = () => shared("layout") === "astrolabe";
 
@@ -294,19 +294,11 @@ function leave(view, cx) {
   view.at = Math.max(0, view.rows().findIndex((r) => r.e.browse && r.e.cat === from));
 }
 
-// Home covers the shown tab: "Close tab" and "Close pane" then mean Home, as the keys do (src/window/fork_home.rs).
-const CLOSES = ["tab.close", "pane.close"];
-function homeInFront(node) {
-  if (node?.id === "work-main") return node.active === "first-open" && (node.children ?? []).some((c) => c.id === "first-open" && c.content?.mod === "astrolabe-asks" && c.content.props?.part === "home");
-  return (node?.children ?? []).some(homeInFront);
-}
-
 // Enter or a click on a row: a category opens; `chat` (Cmd/Ctrl) picks a project's chat start.
 export function choose(view, row, chat, cx) {
   const e = row?.e;
   if (!e) return;
   if (e.browse) return show(view, e.cat, 0, cx);
-  if (CLOSES.includes(e.name) && homeInFront(layout())) return view.go({ ...e, name: "astrolabe-projects.home_close", args: {} });
   view.go(chat && e.chat ? e.chat : e);
 }
 
