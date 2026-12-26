@@ -1654,8 +1654,9 @@ impl AppWindow {
     }
 
     /// Whether the pane's mod draws the header itself: the window then draws none.
+    /// A zoomed pane keeps the window's, which says so and ends the zoom.
     pub(super) fn fork_own_head(&self, content: Option<&Content>) -> bool {
-        own_head(self.chrome.terminal_menu.as_deref(), content)
+        own_head(self.chrome.terminal_menu.as_deref(), content) && self.model.active_tab().is_none_or(|t| t.zoomed.is_none())
     }
 
     /// The height of a pane's header: room for both rows of a browser pane's.

@@ -38,7 +38,7 @@ async function pane(theme: any) {
     } });
     return self;
   };
-  const cx: any = { notify() {}, spawn: (f: any) => f(cx), timer: { every() {} } };
+  const cx: any = { notify() {}, spawn: (f: any) => f(cx), timer: { every() {}, after() {} } };
   const env: Record<string, unknown> = {
     View: class {}, div: el, svg: el, canvas: el, v_flex: el, h_flex: el, agents: () => AGENTS, appHome: () => "/h", checking: () => true, copyId: () => 1, nextCommand: () => new Promise(() => {}), ...run(ran), focused: () => ({ space: "s1" }),
     props: () => ({ folder: "/r/app" }), readTextFile: async () => answers.setup ?? null, run: (c: string, a: any) => { ran.push([c, a]); }, settings: () => ({ zoom: 1, font_family: "Mono" }), shared: () => null, theme: () => theme,
@@ -83,7 +83,12 @@ test("queue: Start next hands Claude the first ready task that has a spec, and g
   expect([next.state, Boolean(next.needsSpec)]).toEqual(["ready", false]);
   p.draw(); p.clicks.get("queue-next")({}, p.cx);
   expect(p.ran[0][0]).toBe("tab.new");
-  p.draw();
+  // A double press starts one: the button rests, naming what it started.
+  p.clicks.get("queue-next")({}, p.cx);
+  const seen = p.ids.length; p.draw();
+  expect([p.ran.filter(([c]) => c === "tab.new").length, p.ids.slice(seen).includes("queue-next"), p.words.includes(`Started ${next.id}`)]).toEqual([1, false, true]);
+  // Never the same one twice, even when the tracker still calls it ready.
+  p.view.pause = null; p.view.handed.clear();
   expect(p.view.next()?.id).not.toBe(next.id);
   p.view.tasks = TASKS.filter((t: any) => t.state !== "ready"); p.draw();
   expect(p.ids).not.toContain("queue-next");

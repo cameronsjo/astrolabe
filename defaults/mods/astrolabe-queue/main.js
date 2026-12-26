@@ -39,6 +39,7 @@ export default class Queue extends View {
     this.config = null; this.error = null; this.missing = false; this.tasks = null; this.dropped = 0;
     this.only = null; this.status = null;
     this.handed = new Map(); // task id -> when it went; its buttons stay away until the tracker has caught up
+    this.went = new Set(); this.pause = null; // every task sent from here, and the one Start next just sent
     const tell = { limit: 60000, stopped: "Nothing was sent." };
     this.reads = load({ id: "queue-read", doing: "Reading the tracker", limit: 60000, failed: NO_ANSWER, run: (go) => this.read(go) });
     this.starts = actions({ ...tell, id: "queue-start", label: "Update the tracker", doing: "Updating the tracker", run: (go, id, argv) => this.tell(go, id, argv, "Started, but the tracker wasn't updated.", "Started, but couldn't tell if the tracker was updated.") });
@@ -117,7 +118,7 @@ export default class Queue extends View {
     }
     run("tab.new", args);
     this.forget(task.id);
-    this.handed.set(task.id, Date.now());
+    this.handed.set(task.id, Date.now()); this.went.add(task.id);
     this.status = { text: `Started ${HARNESS_LABEL[harness]} (${HARNESS_MODE[harness]}) on ${task.id} in a new tab.`, level: "info" };
     const start = this.config?.start ? fill(this.config.start, { id: task.id, project: this.project ?? "", harness }) : null;
     if (this.config?.start && !start) this.status = { text: `${task.id} started, but the tracker's start command can't take these values; the tracker wasn't updated.`, level: "error" };
@@ -132,6 +133,7 @@ export default class Queue extends View {
     if (!argv || this.away(task.id)) return;
     this.forget(task.id);
     this.status = null;
+    this.went.add(task.id);
     this.sends.of(task.id).start(cx, task.id, argv);
   }
 
@@ -165,8 +167,19 @@ export default class Queue extends View {
       .child(text);
   }
 
-  // The task Start next hands to Claude: the first ready one with a spec that isn't on its way already.
-  next() { return ordered(this.tasks ?? [], "ready").find((task) => !task.needsSpec && !this.away(task.id)) ?? null; }
+  // The task Start next hands to Claude: the first ready one with a spec that was never sent from here.
+  // A tracker nobody told still calls that one ready; its own row can send it again.
+  next() { return ordered(this.tasks ?? [], "ready").find((task) => !task.needsSpec && !this.away(task.id) && !this.went.has(task.id)) ?? null; }
+
+  // The button names the next task at once, so it rests for 3 s: a double press can't start two.
+  startNext(cx) {
+    const task = this.next();
+    if (this.pause || !task) return;
+    this.hand(task, "claude", cx);
+    if (!this.went.has(task.id)) return;
+    this.pause = task.id;
+    cx.timer.after(3000, (cx) => { this.pause = null; cx.notify(); });
+  }
 
   // The two rows at the top: how much is open and where it comes from, then which tasks show and Start next.
   rows(t) {
@@ -176,7 +189,8 @@ export default class Queue extends View {
     const head = headRow(t, "queue-head").children(paneName(t, "Queue", [this.tasks !== null && `${tasks.length} open`, from].filter(Boolean).join(" · ")));
     if (this.tasks === null) return [head];
     // Built only where it shows: Tab counts every button that is built.
-    const start = next && mainButton(t, "queue-next", "Start next", (cx) => this.hand(next, "claude", cx)).tooltip(`${next.id} ${next.title}: Claude, ${HARNESS_MODE.claude}`);
+    const start = this.pause ? div().flex_none().text_color(t.dim).child(`Started ${this.pause}`)
+      : next && mainButton(t, "queue-next", "Start next", (cx) => this.startNext(cx)).tooltip(`${next.id} ${next.title}: Claude, ${HARNESS_MODE.claude}`);
     return [head, toolRow(t, "queue-bar")
       .child(segments(t, "queue-filter", [show("all", "All", null), ...STATES.map((s) => show(s, STATE_LABEL[s], s))]))
       .child(div().flex_1())

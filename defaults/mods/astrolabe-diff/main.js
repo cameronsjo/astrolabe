@@ -9,7 +9,7 @@ import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settin
 import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, ownerFolders, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blanks, untab, SETTLED } from "./review.js";
 import { action, actions, commands, failure, plain, pulse, waiting } from "./actions.js";
 import { TEXT, RADIUS, lift, sink, quiet } from "./tokens.js";
-import { headRow, paneName, segments, toolButton, toolRow } from "./toolbar.js";
+import { headRow, paneName, segments, toolRow } from "./toolbar.js";
 import { checkWords, diffLook, noteBox } from "./difflook.js";
 import { look, spaceHue } from "./parts.js";
 
@@ -724,10 +724,10 @@ export default class Diff extends View {
     const which = subtitle(this.pr, this.branch, this.base, this.repo);
     // The two rows at the top: what is on review, then the ways to look at it and what to do with it.
     const rows = [
-      headRow(t, "diff-head").children(paneName(t, "Diff", [title(this.pr, this.branch), which].filter(Boolean).join(" · "))),
+      headRow(t, "diff-head").children(paneName(t, "Diff", title(this.pr, this.branch), which)),
       toolRow(t, "diff-bar").child(segments(t, "diff-modes", MODES.map((m) => ({ id: `mode-${m.key}`, label: modeLabel(m), on: this.mode === m.key, press: (cx) => this.setMode(m.key, cx) }))))
         .child(div().flex_1())
-        .when(Boolean(githubUrl(this.pr?.url)), (e) => e.child(toolButton(t, "open-github", false).tooltip("Open on GitHub").on_click(() => this.openOnGithub()).child("GitHub")))
+        .when(Boolean(githubUrl(this.pr?.url)), (e) => e.child(plain(t, "open-github", "GitHub", () => this.openOnGithub(), true, true).tooltip("Open on GitHub")))
         .when(Boolean(this.pr) && merges.state !== "failed", (e) => e.child(merges.button(t, { small: true, primary: true, label: this.armed && Date.now() < this.armed.until ? `Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)}?` : "Merge",
           off: Boolean(mergeOff) && !merges.busy(), press: (cx) => this.merge(cx) }))),
     ];
