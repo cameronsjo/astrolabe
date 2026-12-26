@@ -1638,6 +1638,12 @@ impl AppWindow {
         head_rows(self.chrome.terminal_menu.as_deref(), content)
     }
 
+    /// Whether a pane's grip sits at the end of its first header row, off the
+    /// tabs there, and not at its center.
+    pub(super) fn fork_grip_at_end(&self, pane: &str) -> bool {
+        self.model.active_tab().and_then(|t| t.root.find(pane)).is_some_and(|n| self.has_head_rows(n.content()))
+    }
+
     /// The height of a pane's header: room for both rows of a browser pane's.
     pub(super) fn fork_head_height(&self, content: Option<&Content>, height: f32) -> f32 {
         if self.has_head_rows(content) { height.max(HEAD_ROWS.0 + HEAD_ROWS.1) } else { height }

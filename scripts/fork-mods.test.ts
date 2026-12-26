@@ -1074,6 +1074,7 @@ test("browser-prototype: a page tab's name, hover text and menu", async () => {
   const commands = (rows: any[], id: string) => rows.find((r) => r[0] === id)[2];
   expect(commands(menuRows(pages[1], pages), "others")).toEqual([["browser.page_show", { browser: "b2" }], ["browser.page_close", { browser: "b1" }], ["browser.page_close", { browser: "b3" }]]);
   expect(commands(menuRows(pages[1], pages), "tab")).toEqual([["browser.page_to_tab", { browser: "b2" }]]);
+  expect(menuRows(pages[1], [pages[1]]).map((r: any[]) => r[0])).toEqual(["reload", "close"]);
   // A page asleep has nothing to reload: it opens.
   expect(menuRows(pages[2], pages)[0]).toEqual(["open", "Open", [["browser.page_show", { browser: "b3" }]]]);
   // The shown tab is scrolled to once, and again only when it, its place or the count changes.

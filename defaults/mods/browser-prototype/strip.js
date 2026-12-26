@@ -41,9 +41,10 @@ export function menuRows(page, pages) {
   const at = { browser: page.browser };
   return [
     page.asleep ? ["open", "Open", [["browser.page_show", at]]] : ["reload", "Reload", [["browser.reload", at]]],
-    ["tab", "Move to its own Astrolabe tab", [["browser.page_to_tab", at]]],
+    // A pane's only page has no others to close, and is in a pane of its own already.
+    ...(pages.length < 2 ? [] : [["tab", "Move to its own Astrolabe tab", [["browser.page_to_tab", at]]],
     // This one shows first, so closing the shown one never wakes a page about to close.
-    ["others", "Close the others", [["browser.page_show", at], ...pages.filter((o) => o !== page).map((o) => ["browser.page_close", { browser: o.browser }])]],
+    ["others", "Close the others", [["browser.page_show", at], ...pages.filter((o) => o !== page).map((o) => ["browser.page_close", { browser: o.browser }])]]]),
     ["close", "Close", [["browser.page_close", at]]],
   ];
 }
