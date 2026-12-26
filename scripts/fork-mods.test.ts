@@ -8757,7 +8757,7 @@ test("astrolabe-tab-batch: Put away settles each tab, Dismiss errors puts away o
   const batch = batchOf(["t1", "t2"], sps, ags);
   expect(actCommands("settle", batch, ags)).toEqual([["tab.settle", { id: "t1" }], ["tab.settle", { id: "t2" }]]);
   expect(actCommands("dismiss", batch, ags)).toEqual([["agent.dismiss", { terminal: "e1" }], ["agent.dismiss", { terminal: "n1" }]]);
-  expect(actCommands("close", batch, ags)).toEqual([["tab.close", { id: "t1", confirmed: true }], ["tab.close", { id: "t2", confirmed: true }]]);
+  expect(actCommands("close", batch, ags)).toEqual([["tab.end", { ids: ["t1", "t2"] }]]);
   expect(actCommands("move-new", batch, ags)).toEqual([]);
   // Pin pins the agents not pinned yet; once all are, the item unpins them.
   const pins = [{ address: "a1", tab: "t1", pinned: true }, { address: "a2", tab: "t2", pinned: false }, { address: "a3", tab: "t3" }];
@@ -8771,6 +8771,9 @@ test("astrolabe-tab-batch: Put away settles each tab, Dismiss errors puts away o
   expect(endWords(batch, sps, [{ tab: "t1", status: "working" }, { tab: "t2", status: "idle" }])).toEqual({ title: "End 2 tabs?", body: "2 agents stop. 1 is still working.", keep: "Keep them", end: "End them" });
   expect(endWords(batchOf(["t1"], sps, []), sps, [], "Docs pass")).toEqual({ title: "End Docs pass?", body: "Nothing is running in it.", keep: "Keep it", end: "End it" });
   expect(endWords(batchOf(["t1", "t2", "t3"], sps, []), sps, [{ tab: "t1", status: "working" }]).body).toBe("1 agent stops. It is still working. Work has nothing left and closes too.");
+  // How long it can be undone, as the app says; nothing with no hold set, or for another machine's tabs.
+  const undo = (hold: number, machine: string | null = null) => endWords(batchOf(["t1"], [{ ...sps[0], machine }], []), sps, [], null, [], hold).body;
+  expect([undo(600), undo(90), undo(30), undo(0), undo(600, "m5")]).toEqual(["Nothing is running in it. You can undo this for 10 min.", "Nothing is running in it. You can undo this for 1 min.", "Nothing is running in it. You can undo this for 30 s.", "Nothing is running in it.", "Nothing is running in it."]);
   expect(endWords(batchOf(["t1"], sps, []), sps, [{ address: "a", tab: "t1", status: "idle" }], null, [{ tab: "t1", terminal: "a" }, { tab: "t1", terminal: "b" }, { tab: "t2", terminal: "c" }]).body).toBe("1 agent stops. 1 other terminal closes.");
   // Every tab of a space: closing them closes the space too, and the note says so.
   expect(menuItems(batchOf(["t1", "t2", "t3"], sps, ags), sps, ags).find((i: any) => i.act === "close").note).toBe("ends 5 agents, 1 space");
@@ -8790,7 +8793,7 @@ test("astrolabe-tab-batch: End waits out the opening click, then closes the tabs
   expect([w.ran, closed]).toEqual([[], 0]);
   view.opened -= 400;
   view.end();
-  expect(w.ran.filter((r: any) => r[0] === "tab.close").map((r: any) => r[1])).toEqual([{ id: "t1", confirmed: true }, { id: "t2", confirmed: true }]);
+  expect(w.ran.filter((r: any) => r[0] === "tab.end").map((r: any) => r[1])).toEqual([{ ids: ["t1", "t2"] }]);
   expect([store["astrolabe.picked"], closed]).toEqual([["t3"], 1]);
 });
 
@@ -8923,6 +8926,6 @@ test("astrolabe-tab-batch: Close asks for a second press before it ends anything
   expect(ran).toEqual([]);
   view.armed -= 500;
   view.pickMenu(close, cx);
-  expect(ran).toEqual([["tab.close", { id: "t1", confirmed: true }]]);
+  expect(ran).toEqual([["tab.end", { ids: ["t1"] }]]);
   expect(shared["astrolabe.picked"]).toEqual([]);
 });

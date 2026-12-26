@@ -57,6 +57,9 @@ pub struct HeldTab {
     pub focused: Option<String>,
     #[serde(default)]
     pub zoomed: Option<String>,
+    /// Its place in its space when it was closed (None: held by a build that didn't keep it).
+    #[serde(default)]
+    pub index: Option<usize>,
     #[serde(default)]
     pub rest: Map<String, Value>,
 }
@@ -131,14 +134,30 @@ pub fn hold_setting() -> u64 {
     hold_seconds(value)
 }
 
+/// [`hold_setting`] for the window's tick, which asks often: the file is read again only once it
+/// changed.
+pub fn hold_setting_watched() -> u64 {
+    static LAST: Mutex<Option<(Option<std::time::SystemTime>, u64)>> = Mutex::new(None);
+    let changed = std::fs::metadata(crate::settings::path()).and_then(|m| m.modified()).ok();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    match *last {
+        Some((at, hold)) if at == changed => hold,
+        _ => {
+            let hold = hold_setting();
+            *last = Some((changed, hold));
+            hold
+        }
+    }
+}
+
 /// Whether a close is held rather than ending its terminals now: a person's
 /// close, with a hold set, of a space on this computer, with terminals running.
 pub fn should_hold(person: bool, hold_s: u64, machine: Option<&str>, live_terminals: usize) -> bool {
     person && hold_s > 0 && machine.is_none() && live_terminals > 0
 }
 
-fn held_tab(t: &Tab) -> HeldTab {
-    HeldTab { id: t.id.clone(), name: t.name.clone(), root: t.root.clone(), focused: t.focused.clone(), zoomed: t.zoomed.clone(), rest: t.rest.clone() }
+fn held_tab((index, t): (usize, &Tab)) -> HeldTab {
+    HeldTab { index: Some(index), id: t.id.clone(), name: t.name.clone(), root: t.root.clone(), focused: t.focused.clone(), zoomed: t.zoomed.clone(), rest: t.rest.clone() }
 }
 
 fn held_space(model: &Model, s: &Space) -> HeldSpace {
@@ -173,7 +192,7 @@ pub fn new_id(kind: Kind, now: u64, taken: &[Held]) -> String {
 /// one address (its labels and program).
 pub fn capture_space(model: &Model, id: &str, hold_id: String, extra: Vec<String>, now: u64, hold_s: u64, terminal: impl Fn(&str) -> HeldTerminal) -> Option<Held> {
     let s = model.space(id)?;
-    let tabs: Vec<HeldTab> = s.tabs.iter().map(held_tab).collect();
+    let tabs: Vec<HeldTab> = s.tabs.iter().enumerate().map(held_tab).collect();
     let name = model.space_name(s, &crate::mods::home().to_string_lossy());
     Some(build(hold_id, Kind::Space, name, held_space(model, s), tabs, extra, now, hold_s, terminal))
 }
@@ -181,9 +200,10 @@ pub fn capture_space(model: &Model, id: &str, hold_id: String, extra: Vec<String
 /// The hold for tab `id` as it is now, before it is removed.
 pub fn capture_tab(model: &Model, id: &str, hold_id: String, extra: Vec<String>, now: u64, hold_s: u64, terminal: impl Fn(&str) -> HeldTerminal) -> Option<Held> {
     let s = model.space_of(id)?;
-    let t = s.tab(id)?;
+    let at = s.tabs.iter().position(|t| t.id == id)?;
+    let t = &s.tabs[at];
     let name = Model::tab_name(s, t);
-    Some(build(hold_id, Kind::Tab, name, held_space(model, s), vec![held_tab(t)], extra, now, hold_s, terminal))
+    Some(build(hold_id, Kind::Tab, name, held_space(model, s), vec![held_tab((at, t))], extra, now, hold_s, terminal))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -237,8 +257,9 @@ pub fn restore(model: &mut Model, h: &Held) -> Result<(), String> {
         }
         Kind::Tab => {
             let Some(tab) = h.tabs.first() else { return Err("a held tab with no tab".into()) };
-            if model.space(&h.space.id).is_some() {
-                model.add_tab(&h.space.id, tab_of(tab));
+            if let Some(space) = model.space_mut(&h.space.id) {
+                let at = tab.index.unwrap_or(space.tabs.len()).min(space.tabs.len());
+                space.tabs.insert(at, tab_of(tab));
             } else {
                 // Its space went too (its last other tab closed): make the space again.
                 let mut space = h.clone();
@@ -266,6 +287,26 @@ pub fn restored_labels(t: &HeldTerminal) -> Value {
 /// The labels a terminal gets while held: out of every space and tab, marked with the hold.
 pub fn holding_labels(hold_id: &str) -> Value {
     json!({ "herdr.space": "", "herdr.tab": "", LABEL: hold_id })
+}
+
+/// The `ids` argument: a list of strings, else None.
+pub fn ids_arg(a: &Value) -> Option<Vec<String>> {
+    a.get("ids")?.as_array()?.iter().map(|v| v.as_str().map(str::to_owned)).collect()
+}
+
+/// How `tab.end` closes `ids`: the spaces that lose every tab, which go whole, then the other
+/// tabs, both in the order they stand. An id that is no open tab is left out.
+pub fn end_plan(model: &Model, ids: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut spaces, mut tabs) = (Vec::new(), Vec::new());
+    for s in &model.spaces {
+        let named: Vec<&Tab> = s.tabs.iter().filter(|t| ids.contains(&t.id)).collect();
+        if !named.is_empty() && named.len() == s.tabs.len() {
+            spaces.push(s.id.clone());
+        } else {
+            tabs.extend(named.iter().map(|t| t.id.clone()));
+        }
+    }
+    (spaces, tabs)
 }
 
 /// Splits `list` into the holds whose deadline has passed at `now` and the
@@ -461,6 +502,7 @@ mod tests {
         assert_eq!(h.kind, Kind::Tab);
         m.remove_tab("t2");
         restore(&mut m, &h).unwrap();
+        assert_eq!(m.space("s1").unwrap().active.as_deref(), Some("t2"), "it is shown");
         assert_eq!(m.tab("t2").map(|t| crate::model::addresses(&t.root)), Some(vec!["c".to_owned()]));
         assert_eq!(m.space_of("t2").map(|s| s.id.as_str()), Some("s1"));
         // Its space is gone by undo time: it comes back as that space.
@@ -470,6 +512,36 @@ mod tests {
         let s = m.space("s1").expect("the space is made again");
         assert_eq!(s.tabs.len(), 1);
         assert_eq!(s.active.as_deref(), Some("t2"));
+    }
+
+    #[test]
+    fn ending_tabs_takes_a_space_whole_when_every_tab_of_it_is_named() {
+        let m = model();
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(end_plan(&m, &ids(&["t2", "t1", "t3"])), (ids(&["s1", "s2"]), vec![]));
+        assert_eq!(end_plan(&m, &ids(&["t3", "t2", "gone"])), (ids(&["s2"]), ids(&["t2"])));
+        assert_eq!(end_plan(&m, &ids(&["gone"])), (vec![], vec![]));
+        assert_eq!(ids_arg(&json!({ "ids": ["a", "b"] })), Some(ids(&["a", "b"])));
+        assert_eq!(ids_arg(&json!({ "ids": ["a", 1] })), None, "one that isn't an id refuses the whole list");
+        assert_eq!(ids_arg(&json!({ "ids": "a" })), None);
+    }
+
+    #[test]
+    fn a_held_tab_comes_back_to_its_place() {
+        let mut m = model();
+        m.add_tab_unselected("s1", Tab::new("t4", "", "pe", "e"));
+        m.select_tab("t4");
+        let tabs = |m: &Model| m.space("s1").unwrap().tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        let h = capture_tab(&m, "t1", "tab-1".into(), vec![], 5, 600, term).unwrap();
+        m.remove_tab("t1");
+        restore(&mut m, &h).unwrap();
+        assert_eq!(tabs(&m), ["t1", "t2", "t4"], "not after the shown tab");
+        // A hold saved before places were kept goes to the end; one past the end too.
+        m.remove_tab("t1");
+        let mut old = h.clone();
+        old.tabs[0].index = None;
+        restore(&mut m, &old).unwrap();
+        assert_eq!(tabs(&m), ["t2", "t4", "t1"]);
     }
 
     #[test]

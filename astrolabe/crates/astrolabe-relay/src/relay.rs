@@ -352,7 +352,7 @@ pub fn binary_config(
     );
     if let Some(problem) = study_problem {
         crate::relay_log!(
-            "[astrolabe-relay] acp-study policy refused; ACP sessions start with empty defaults. Reason: {}",
+            "[astrolabe-relay] acp-study policy refused; ACP sessions start with all Study connectors disabled. Reason: {}",
             log_text(&problem)
         );
     } else if !study_policy.mcp_servers.is_empty() {
