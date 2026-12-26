@@ -1317,7 +1317,7 @@ export default class Agents extends View {
         // Parked is the row above Needs you (astrolabe-asks) and drawn as it is, always there: the two
         // are the sidebar's foot, under one line.
         .child(div().mx(8).h(1).flex_none().bg(t.border))
-        .child(h_flex().id("parked-row").mx(8).mt(4).mb(2).px(12).h(34).flex_none().rounded(RADIUS.card).items_center().gap(8).text_color(t.foreground)
+        .child(h_flex().id("parked-row").mx(8).mt(4).mb(2).px(8).h(34).flex_none().rounded(RADIUS.card).items_center().gap(8).text_color(t.foreground)
           .cursor_pointer().hover(lift(t)).active(sink)
           .on_click(() => go({ kind: "parked" }))
           .child(div().flex_1().child("Parked"))

@@ -310,7 +310,7 @@ export default class Asks extends View {
 
     const own = look(t); // the look's own colors: the row that waits on you is filled, with a star
     const dot = (on) => (own && on ? star(own.ink) : div().size(8).rounded(RADIUS.pill).flex_none().bg(on ? t.accent : t.border));
-    const row = h_flex().id("asks-row").h(34).px(12).rounded(RADIUS.card).items_center().gap(8).cursor_pointer()
+    const row = h_flex().id("asks-row").h(34).px(own ? 8 : 12).rounded(RADIUS.card).items_center().gap(8).cursor_pointer()
       .text_size(TEXT.body)
       .on_click(() => togglePanel());
     const quietRow = (el) => el.hover(lift(t)).active(sink);
