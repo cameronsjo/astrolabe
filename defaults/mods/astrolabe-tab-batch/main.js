@@ -5,11 +5,13 @@
 // space…" opens this mod again as a dialog (props { part: "move", tabs, name }). Both move the whole tabs,
 // panes and running agents with them, to a space on the same machine (tab.move_to_space). Rename
 // hands the tab to the sidebar, which edits the name in its row (astrolabe-agents.rename:<tab>).
+// "End…" at the sidebar's foot opens it as a third dialog (props { part: "end", tabs, name, names }), which says
+// what stops before anything does.
 // Once it acts, the tabs it acted on leave the picks (shared PICKS_KEY).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, notify, theme, spaces, agents, shared, setShared, checking, window } from "herdr";
+import { run, props, closeOverlay, openOverlay, notify, theme, spaces, agents, shared, setShared, checking, window, panes } from "herdr";
 import { TEXT, RADIUS, lift, sink } from "./tokens.js";
 
 // astrolabe-agents/tree.js PICKS_KEY (a mod can't import another mod's code).
@@ -22,6 +24,7 @@ const ARM_MIN_MS = 300; // and not sooner: a double-click or a bounce isn't a se
 const MENU_LIST_H = 412; // the popup's most (mod.json) less its header and padding
 // Modal: a click beside the dialog would close it, and closing cancels a move part way.
 export const DIALOG = { width: 460, height: 400, modal: true };
+export const END_DIALOG = { width: 400, height: 260, modal: true };
 
 async function waitFor(cx, ok, ms = STEP_MS) {
   for (let left = ms; left > 0; left -= POLL_MS) {
@@ -72,6 +75,28 @@ export function dismissable(batch, ags) {
 
 const agentsOf = (batch, ags) => (ags ?? []).filter((a) => batch.some((b) => b.id === a?.tab));
 
+// What closing the batch takes along: its agents, and the spaces it leaves with no tab (tab.close
+// closes such a space).
+export function endsOf(batch, sps, ags) {
+  return {
+    agents: agentsOf(batch, ags),
+    emptied: (sps ?? []).filter((s) => (s.tabs ?? []).length > 0 && s.tabs.every((c) => batch.some((b) => b.id === c.id))),
+  };
+}
+
+// The End dialog's words: { title, body, keep, end }. pns: panes(), for the terminals no agent is in.
+export function endWords(batch, sps, ags, name = null, pns = []) {
+  const { agents: inside, emptied } = endsOf(batch, sps, ags);
+  const one = batch.length === 1;
+  const working = inside.filter((a) => a.status === "working").length;
+  const plain = (pns ?? []).filter((p) => p?.terminal && batch.some((b) => b.id === p.tab) && !inside.some((a) => a.address === p.terminal)).length;
+  const shells = plain ? `${plural(plain, inside.length ? "other terminal" : "terminal")} ${plain === 1 ? "closes" : "close"}.` : "";
+  const stops = !inside.length ? (shells || `Nothing is running in ${one ? "it" : "them"}.`)
+    : `${plural(inside.length, "agent")} ${inside.length === 1 ? "stops" : "stop"}.${working ? ` ${working === inside.length ? (working === 1 ? "It is" : "All are") : working === 1 ? "1 is" : `${working} are`} still working.` : ""}${shells ? ` ${shells}` : ""}`;
+  const shut = emptied.length ? ` ${emptied.length > 2 ? `${emptied.length} projects` : emptied.map((s) => s.name || "Untitled").join(" and ")} ${emptied.length === 1 ? "has" : "have"} nothing left and ${emptied.length === 1 ? "closes" : "close"} too.` : "";
+  return { title: one ? `End ${name ?? batch[0].name}?` : `End ${plural(batch.length, "tab")}?`, body: `${stops}${shut}`, keep: one ? "Keep it" : "Keep them", end: one ? "End it" : "End them" };
+}
+
 // The menu: { label, icon, act, note, rule, danger, more }. An item that can't run isn't listed (the
 // popup is as tall as its items). `rule`: a line above it; `more`: it opens a list in this popup.
 // picked: the batch is the sidebar's picks; pane: a lone agent's row has a pane menu too; mac: the
@@ -79,11 +104,10 @@ const agentsOf = (batch, ags) => (ags ?? []).filter((a) => batch.some((b) => b.i
 export function menuItems(batch, sps, ags, { picked = false, pane = false, mac = false } = {}) {
   if (!batch.length) return [];
   const one = batch.length === 1;
-  const inside = agentsOf(batch, ags);
+  const { agents: inside, emptied: shut } = endsOf(batch, sps, ags);
+  const emptied = shut.length; // closing a space's last tab closes the space: say so
   const pinned = inside.length > 0 && inside.every((a) => a.pinned === true);
   const errs = dismissable(batch, ags).length;
-  // Closing a space's last tab closes the space (tab.close does): say so.
-  const emptied = (sps ?? []).filter((s) => (s.tabs ?? []).length > 0 && s.tabs.every((c) => batch.some((b) => b.id === c.id))).length;
   const ends = [inside.length ? plural(inside.length, "agent") : "", emptied ? plural(emptied, "space") : ""].filter(Boolean).join(", ");
   return [
     one && { label: "Rename…", icon: "square-pen", act: "rename" },
@@ -156,11 +180,12 @@ export async function moveTabs(cx, batch, target, wait = waitFor) {
 export default class TabBatch extends View {
   init(_props, cx) {
     const p = props() ?? {};
-    this.part = p.part === "move" ? "move" : "menu";
+    this.part = p.part === "move" || p.part === "end" ? p.part : "menu";
     this.ids = Array.isArray(p.tabs) ? p.tabs : [];
     this.handle = cx.focus_handle();
     this.busy = false;
     this.pane = p.pane && typeof p.pane === "object" ? p.pane : null;
+    this.names = Array.isArray(p.names) ? p.names : []; // what each tab's row reads, in the tabs' order
     this.name = typeof p.name === "string" && p.name ? p.name : null; // what a lone tab's row reads
     // The menu's row, or the dialog's: 0 is New space, then each target space.
     this.at = 0;
@@ -174,6 +199,7 @@ export default class TabBatch extends View {
       if (!checking()) cx.timer.after(400, () => this.input.focus());
     } else {
       this.handle.focus();
+      this.opened = Date.now();
       // An armed Close turns back after ARM_MS.
       this.armed = 0;
       cx.timer?.every?.(500, (cx) => { if (this.armed && Date.now() - this.armed >= ARM_MS) { this.armed = 0; cx.notify(); } });
@@ -380,6 +406,40 @@ export default class TabBatch extends View {
       })));
   }
 
+  // Ends the dialog's tabs. A press sooner than ARM_MIN_MS is the second click of the one that opened it.
+  end() {
+    if (Date.now() - this.opened < ARM_MIN_MS) return;
+    for (const [name, args] of actCommands("close", this.batch(), agents())) run(name, args);
+    this.unpick(this.ids);
+    this.leave();
+  }
+
+  // What a tab's row in the sidebar reads.
+  read(b) {
+    return this.names[this.ids.indexOf(b.id)] || b.name;
+  }
+
+  renderEnd(t) {
+    const batch = this.batch();
+    const words = batch.length ? endWords(batch, spaces(), agents(), this.name ?? this.read(batch[0]), panes()) : null;
+    const button = (id, label, press) => h_flex().id(id).h(32).px(12).items_center().rounded(RADIUS.control).border_1().border_color(t.border).font_medium().cursor_pointer().hover(lift(t)).active(sink).on_click(press).child(label);
+    return v_flex().id("tab-batch-end").track_focus(this.handle).size_full().min_h(0).p(16).gap(8).bg(t.popover).text_size(TEXT.body)
+      .on_key_down((e, cx) => {
+        if (e.key !== "escape") return; // Enter ends nothing: that takes the button
+        this.leave();
+        cx.stop_propagation?.();
+      })
+      .child(div().flex_none().truncate().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(words?.title ?? "Those tabs have closed"))
+      .when(Boolean(words), (el) => el
+        .child(div().flex_none().max_h(80).overflow_hidden().line_height("20px").text_color(t.muted).child(words.body))
+        // Two or more are named, so a pick that a scroll hides is still seen here.
+        .when(batch.length > 1, (all) => all.child(v_flex().id("tab-batch-names").flex_1().min_h(0).overflow_y_scrollbar().children(batch.map((b) => div().h(24).flex_none().truncate().text_color(t.foreground).child(this.read(b)))))))
+      .when(batch.length < 2, (el) => el.child(div().flex_1()))
+      .child(h_flex().flex_none().gap(8).justify_end()
+        .child(button("end-keep", words?.keep ?? "Close", () => this.leave()).text_color(t.foreground))
+        .when(Boolean(words), (el) => el.child(button("end-them", words.end, () => this.end()).text_color(t.blocked))));
+  }
+
   renderMove(t) {
     const batch = this.batch();
     const list = targetsOf(batch, spaces());
@@ -444,6 +504,6 @@ export default class TabBatch extends View {
 
   render() {
     const t = theme();
-    return this.part === "move" ? this.renderMove(t) : this.renderMenu(t);
+    return this.part === "move" ? this.renderMove(t) : this.part === "end" ? this.renderEnd(t) : this.renderMenu(t);
   }
 }
