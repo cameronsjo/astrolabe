@@ -6660,7 +6660,7 @@ test("astrolabe-doc: a comment quotes the highlight; Approve plan is a plain mes
 
 test("astrolabe-doc: a bare pane lists markdown files newest first", async () => {
   const { recentDocs } = await docModule();
-  expect(recentDocs("10.5 /r/a.md\n2000 /r/b c.markdown\n3 /r/x.txt\njunk\n")).toEqual(["/r/b c.markdown", "/r/a.md"]);
+  expect(recentDocs("10.5 /r/a.md\n2000 /r/b c.markdown\n3 /r/x.txt\njunk\n")).toEqual([{ time: 2000, file: "/r/b c.markdown" }, { time: 10.5, file: "/r/a.md" }]);
 });
 
 test("astrolabe-doc: the layout follows the pane's width, with a buffer at each cut (CAM-3211)", async () => {
@@ -7083,7 +7083,7 @@ test("astrolabe-doc: show() opens the next doc in Read, in a tab, and drops the 
   const ui = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, EditorState: {}, TextView: {}, InputState: { new: () => ({ on() {} }) }, Input: {}, Popover: {}, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
   const store = new Map<string, string>();
   const localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) };
-  const env = { OtherTabs: class { look() {} }, ...ui, ...herdr, ...doc, localStorage };
+  const env = { OtherTabs: class { look() {} }, Picker: class { start() {} focus() {} }, ...ui, ...herdr, ...doc, localStorage };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
   const view = new Doc();
   let released = 0;
@@ -7140,7 +7140,7 @@ test("astrolabe-doc: a new session in the terminal swaps the journal tab", async
   const ui = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, EditorState: {}, TextView: {}, InputState: { new: () => ({ on() {} }) }, Input: {}, Popover: {}, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
   const store = new Map<string, string>();
   const localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) };
-  const env = { OtherTabs: class { look() {} }, ...ui, ...herdr, ...doc, localStorage };
+  const env = { OtherTabs: class { look() {} }, Picker: class { start() {} focus() {} }, ...ui, ...herdr, ...doc, localStorage };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
   const view = new Doc();
   const pending: Promise<unknown>[] = [];
@@ -7207,14 +7207,14 @@ async function journalPane(opts: { home: string; label: string; on?: string; rem
       return { on: (k: string, f: (e: unknown, cx: unknown) => void) => { on[k] = f; }, value: () => v, set_value: (n: string) => { v = n; }, release() {}, type(n: string, cx: unknown) { v = n; on.change?.({}, cx); } }; } },
     InputState: { new: () => ({ on() {} }) } };
   const localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
-  const env = { OtherTabs: class { look() {} }, ...ui, ...herdr, ...doc, localStorage };
+  const env = { OtherTabs: class { look() {} }, Picker: class { start() {} focus() {} }, ...ui, ...herdr, ...doc, localStorage };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
   const view = new Doc();
   const pending: Promise<unknown>[] = [];
   const cx = { spawn: (f: any) => { pending.push(f(cx)); }, notify: () => {}, timer: { every: () => {} } };
   const settle = async () => { while (pending.length) await pending.shift(); };
   view.init({}, cx); await settle();
-  view.agent = "t1";
+  view.agent = "t1"; view.userPicked = true; // so a journal that is found gets its tab but doesn't come forward
   return { view, cx, settle, reads, writes, execs, files: opts.files, opts };
 }
 

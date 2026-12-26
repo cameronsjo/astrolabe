@@ -171,8 +171,11 @@ test("queue: one task, one worker, however the reads fall", async () => {
   expect([count("tab.new"), count("start-it")]).toEqual([1, 2]);
   // Factory says when it took one. One it refused, then handed to an agent, is not offered to it again.
   p.view.refresh(p.cx); await rest(); p.draw();
+  p.view.went.clear();
   p.clicks.get("queue-row-A-1-factory")({}, p.cx); await rest(); p.draw();
   expect(p.words).toContain("Sent A-1 to Factory.");
+  p.view.refresh(p.cx); await rest(); p.draw();
+  expect(p.view.next()?.id).not.toBe("A-1");
   answers["make-it"] = { code: 1 };
   p.view.refresh(p.cx); await rest(); p.draw();
   p.clicks.get("queue-row-A-1-factory")({}, p.cx); await rest(); p.draw();
