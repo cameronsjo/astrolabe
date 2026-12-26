@@ -87,10 +87,10 @@ fn the_doc_pane_rail_folds_away(cx: &mut TestAppContext) {
     assert!(open.contains("doc-rail") && open.contains("doc-outline"), "{open}");
     let shut = doc(cx, "t2", "this.railOpen = false;");
     assert!(shut.contains("doc-rail"), "{shut}");
-    // The row's zoom levels have an Outline of their own.
-    let levels = subtree(&shut, "doc-levels").join("\n");
-    assert!(levels.contains("\"Outline\""), "{levels}");
-    let shut = shut.replace(&levels, "");
+    // The second row's rail button and its zoom levels name an Outline of their own.
+    let row = subtree(&shut, "doc-bar").join("\n");
+    assert!(row.contains("\"Outline\""), "{row}");
+    let shut = shut.replace(&row, "");
     for gone in ["doc-outline", "\"Outline\"", "\"Links in\""] {
         assert!(!shut.contains(gone), "{gone}: {shut}");
     }
@@ -162,13 +162,13 @@ fn the_doc_pane_tab_menu_offers_open_beside(cx: &mut TestAppContext) {
     assert!(journal.contains("doc-tab-menu-0-beside") && !journal.contains("doc-tab-menu-0-close"), "{journal}");
 }
 
-/// The row's Copy menu: markdown, formatted text and HTML source.
+/// The ⋯ menu's copies: markdown, formatted text and HTML source.
 #[gpui::test]
 fn the_doc_pane_copy_menu_offers_three_forms(cx: &mut TestAppContext) {
     let shut = doc(cx, "t2", "");
     // The menu's content is always in the tree; the popover shows it only while open.
-    assert!(shut.contains("doc-copy-pop") && !shut.contains(":open[Bool(true)]"), "{shut}");
-    let open = doc(cx, "t2", "this.copyOpen = true;");
+    assert!(shut.contains("doc-more-pop") && !shut.contains(":open[Bool(true)]"), "{shut}");
+    let open = doc(cx, "t2", "this.moreOpen = true;");
     for want in ["doc-copy-markdown", "\"Copy as markdown\"", "doc-copy-formatted", "\"Copy as formatted text\"", "doc-copy-html", "\"Copy as HTML source\""] {
         assert!(open.contains(want), "missing {want}: {open}");
     }
@@ -261,20 +261,20 @@ fn the_doc_pane_aa_menu_underlines_stock_phrases(cx: &mut TestAppContext) {
 }
 
 /// Narrow (CAM-3211): the rail folds into the outline menu, the tabs into one switcher, the view
-/// into a menu and the rest under ⋯; the comment box is one row with ↑, and Approve plan gets a
+/// and the rest under ⋯; the comment box is one row with ↑, and Approve plan gets a
 /// line of its own.
 #[gpui::test]
 fn the_doc_pane_folds_its_rail_and_row_when_narrow(cx: &mut TestAppContext) {
     let tree = doc(cx, "t2", "this.layout = 'narrow';");
     for want in [
         "doc-outline-pop", "doc-rail", "doc-tab-switch", "\"auth-fix.md\"", "doc-tab-list", "doc-tab-add", "\"Open another doc\"",
-        "doc-mode-pop", "doc-more-pop", "doc-more-beside", "doc-more-path", "doc-copy-markdown", "doc-send", "\"↑\"", "doc-approve", "\"Approve plan\"",
+        "doc-more-pop", "doc-more-mode-Read", "doc-more-mode-Edit", "doc-more-beside", "doc-more-path", "doc-copy-markdown", "doc-send", "\"↑\"", "doc-approve", "\"Approve plan\"",
     ] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     // The outline sits in its menu, never docked beside the doc; the wide row's links are gone.
     assert!(subtree(&tree, "doc-outline-pop").join("\n").contains("\"Fix the refresh race\""), "{tree}");
-    for gone in ["doc-mode-Read", "doc-mode-Edit", "doc-copy-pop", "\"Send\""] {
+    for gone in ["doc-modes", "\"Send\""] {
         assert!(!tree.contains(gone), "{gone}: {tree}");
     }
     assert!(!tree.contains(":open[Bool(true)]"), "no menu opens by itself: {tree}");

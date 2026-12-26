@@ -200,6 +200,15 @@ fn head_rows(terminal_menu: Option<&str>, content: Option<&Content>) -> bool {
     terminal_menu == Some("astrolabe-menu") && content.is_some_and(|c| block::block_ref(c).is_some())
 }
 
+/// Pane mods that draw the two header rows themselves (`toolbar.js` in each), so
+/// on the astrolabe layout they get no header over them.
+const OWN_HEAD: [&str; 3] = ["astrolabe-doc", "astrolabe-diff", "astrolabe-queue"];
+
+/// Whether a pane holding `content` is one of those on a layout with `terminal_menu`.
+fn own_head(terminal_menu: Option<&str>, content: Option<&Content>) -> bool {
+    terminal_menu == Some("astrolabe-menu") && matches!(content, Some(Content::Mod { name, .. }) if OWN_HEAD.contains(&name.as_str()))
+}
+
 /// Editor colors for the inline browser find bar, following the current theme.
 fn browser_find_input_style() -> InputEditorStyle {
     InputEditorStyle {
@@ -1625,7 +1634,7 @@ impl AppWindow {
     pub(super) fn fork_grip_row(&self, content: Option<&Content>, header_row: Option<f32>) -> Option<f32> {
         if self.fork_hide_pane_header(content) {
             Some(CHROMELESS_HEADER)
-        } else if self.has_head_rows(content) {
+        } else if self.has_head_rows(content) || self.fork_own_head(content) {
             header_row.map(|_| HEAD_ROWS.0) // the first row: the tabs
         } else {
             header_row
@@ -1641,7 +1650,13 @@ impl AppWindow {
     /// Whether a pane's grip sits at the end of its first header row, off the
     /// tabs there, and not at its center.
     pub(super) fn fork_grip_at_end(&self, pane: &str) -> bool {
-        self.model.active_tab().and_then(|t| t.root.find(pane)).is_some_and(|n| self.has_head_rows(n.content()))
+        self.model.active_tab().and_then(|t| t.root.find(pane)).is_some_and(|n| self.has_head_rows(n.content()) || self.fork_own_head(n.content()))
+    }
+
+    /// Whether the pane's mod draws the header itself: the window then draws none.
+    /// A zoomed pane keeps the window's, which says so and ends the zoom.
+    pub(super) fn fork_own_head(&self, content: Option<&Content>) -> bool {
+        own_head(self.chrome.terminal_menu.as_deref(), content) && self.model.active_tab().is_none_or(|t| t.zoomed.is_none())
     }
 
     /// The height of a pane's header: room for both rows of a browser pane's.
@@ -1879,7 +1894,7 @@ mod tests {
     // Not `super::*`: it brings `gpui::test`, which shadows `#[test]`.
     use super::{
         CHROMELESS_HEADER, FindBarKey, FindBarState, browser_status, classify_find_bar_key, find_bar_command_args,
-        head_rows, header_over, is_web_link, named_open_refused, needs_model_pane, should_hide_chrome, should_open_find_bar, should_show_agent_bar,
+        head_rows, header_over, own_head, is_web_link, named_open_refused, needs_model_pane, should_hide_chrome, should_open_find_bar, should_show_agent_bar,
         should_show_person_bar, structural, validate_open_chrome,
     };
     use crate::browser::block;
@@ -1892,6 +1907,7 @@ mod tests {
         let other = Content::Mod { name: "astrolabe-doc".into(), props: json!({}) };
         assert!(head_rows(Some("astrolabe-menu"), Some(&page)));
         assert!(!head_rows(Some("menu"), Some(&page)) && !head_rows(None, Some(&page)));
+        assert!(own_head(Some("astrolabe-menu"), Some(&other)) && !own_head(Some("menu"), Some(&other)) && !own_head(Some("astrolabe-menu"), Some(&page)));
         assert!(!head_rows(Some("astrolabe-menu"), Some(&other)) && !head_rows(Some("astrolabe-menu"), None));
     }
 
