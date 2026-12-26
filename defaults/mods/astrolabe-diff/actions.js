@@ -121,9 +121,10 @@ function mine() {
 // A button the keyboard can reach. Tab goes through a pane's buttons in the order they were drawn,
 // and Return presses the one with the ring. Only that one can take the keyboard: a click on any other
 // is a click on the pane, as before. Build a button only where it is shown: Tab counts it either way.
+// Exported for a clickable piece of a pane that isn't a pill, like a tab: `label` is its one child.
 //   small: as for button(). The ring takes its width from the side padding, so nothing moves.
 //   primary: filled in the ring's own color, so a gap parts the two.
-function reach(el, t, id, label, small = false, primary = false) {
+export function reach(el, t, id, label, small = false, primary = false) {
   const copy = mine();
   // A draw is one piece of work, so the first button after it starts a new list.
   if (!copy.drawing) {
