@@ -378,9 +378,11 @@ test("Split stays for the next doc, until another view is picked", async () => {
   // Edit is for one doc.
   view.setMode("Edit", cx); view.open("/r/b.md", cx); await settle();
   expect(view.mode).toBe("Read");
-  // Too narrow for two columns: Read.
+  // Too narrow for two columns: Read, until there is room.
   view.setMode("Split", cx); view.splitRoom = false; view.open("/r/c.md", cx); await settle();
   expect(view.mode).toBe("Read");
+  view.resized(1400, cx);
+  expect([view.mode, view.dirty]).toEqual(["Split", false]);
 });
 
 test("a highlight in Split outlives typing elsewhere, a change on disk under an edit, and a drawing", async () => {

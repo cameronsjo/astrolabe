@@ -882,7 +882,7 @@ export default class Doc extends View {
 
   setMode(mode, cx) {
     if (!this.modes().includes(mode)) return;
-    if (mode !== "Split" || this.splitRoom) this.split = mode === "Split";
+    if (this.modes().includes("Split") && (mode !== "Split" || this.splitRoom)) this.split = mode === "Split";
     if (mode === this.mode || (mode === "Split" && !this.splitRoom)) return;
     this.selection = null; this.jump = null;
     this.hideChanges();
@@ -1234,6 +1234,7 @@ export default class Doc extends View {
     }
     if (layout === this.layout && room === this.splitRoom) return;
     this.layout = layout; this.splitRoom = room;
+    if (room && this.text !== null) this.keepSplit(cx); // a doc opened while there was no room
     this.railOver = false; this.copyOpen = false; this.lookOpen = false; this.menuTab = null;
     this.outlineOpen = false; this.tabsOpen = false; this.modeOpen = false; this.moreOpen = false;
     cx.notify();
