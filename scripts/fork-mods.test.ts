@@ -4914,7 +4914,7 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   // parked-end.ended, parked-end.ending: read only, whether the Parked row has anything to lead to and its count.
   // astrolabe.asks.open: read only, whether the tray is open on Parked.
   // fork.update_ready: read only, the build waiting for the app to quit (update.js, CAM-2829).
-  // fork.held: read only, the held spaces and tabs: the parked count leaves their terminals out and the foot's Held line counts them (FORK(held-close)).
+  // fork.held: read only, the held spaces and tabs, which the foot's Held line counts (FORK(held-close)).
   const KEYS = ["parked-end.ending", "astrolabe.asks.open", "space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "astrolabe.sessions", "name-sync.kept", "fork.updated", "fork.update_ready", "astrolabe.picked", "parked-end.ended", "fork.held"];
   for (const [f, src] of Object.entries({ main, tree })) {
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);

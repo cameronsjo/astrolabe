@@ -1,5 +1,5 @@
 // FORK(held-close): the held list's mods: the list dialog, the foot's Held line and chip, and the
-// parked list, count and auto-end leaving held terminals out.
+// tray's and Home's Parked lists and parked-end leaving held terminals out.
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 
@@ -49,6 +49,10 @@ test("the tray's Parked lists and parked-end leave a listed hold's terminals out
   const src = await readFile(new URL("../../defaults/mods/parked-end/main.js", import.meta.url), "utf8");
   const unheld = new Function("shared", `const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;\n${src.match(/^const unheld = [\s\S]*?^};$/m)![0]}\nreturn unheld;`)(() => held);
   expect(unheld(terminals).map((t: any) => t.address)).toEqual(["t1", "t2", "t4"]);
+  // Both of the tray's Parked lists (its tab and Home's) pass the holds in.
+  const tray = await readFile(new URL("../../defaults/mods/astrolabe-asks/tray.js", import.meta.url), "utf8");
+  expect(tray.match(/parkedRows\(terminals\(\), panes\(\), ending, home\(\), shared\("fork\.held"\)\)/g)?.length).toBe(2);
+  expect(tray).not.toMatch(/parkedRows\(terminals\(\), panes\(\), ending, home\(\)\)/);
   for (const call of ["unheld(terminals()).filter((t) => !ending[idOf(t)])", "shells(unheld(terminals()), panes(), focused())", "planAgents(unheld(terminals()), panes()"]) expect(src).toContain(call);
 });
 
