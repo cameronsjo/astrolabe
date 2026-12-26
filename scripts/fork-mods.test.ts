@@ -5824,7 +5824,7 @@ test("park-pane closes a shell nobody used, parks a used one without a notice, a
   const zsh = { address: "t1", pid: 7, name: "", status: null, program: { shell: true }, foreground: { pid: 7, argv: ["-zsh"] } };
   const go = async (over: any = {}) => {
     const { term = zsh, text = "\n~/code \n❯ \n\n", ps = " 1\n 1\n 42\n", pane = "zsh", during = () => {}, code = 0 } = over;
-    const world: any = { panes: [{ pane: "p1", tab: "tb1", terminal: "t1", name: pane }], focus: "p1", terms: [term, ...(over.more ?? [])] };
+    const world: any = { panes: [{ pane: "p1", tab: "tb1", terminal: "t1", name: pane, title: "t1" }], focus: "p1", terms: [term, ...(over.more ?? [])] };
     const calls: any[] = [], notes: any[] = [], tasks: Promise<unknown>[] = [];
     let closed = 0;
     const { ParkPane } = await load("park-pane", ["ParkPane"], {

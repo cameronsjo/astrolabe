@@ -70,8 +70,9 @@ function act() {
   const t = pane.terminal;
   const quiet = Boolean(idleShell());
   run("terminal.park", { terminal: t });
-  const rec = terminals().find((x) => x.address === t); // a pane showing a plain program has no title of its own
-  return { terminal: t, label: pane.name || pane.title || rec?.name || rec?.title || rec?.program?.name || t, quiet };
+  const rec = terminals().find((x) => x.address === t);
+  const title = pane.title === t ? "" : pane.title; // the app's stand-in for a program that set none
+  return { terminal: t, label: pane.name || title || rec?.name || rec?.title || rec?.program?.name || t, quiet };
 }
 
 const STEP_MS = 3000;
