@@ -6,7 +6,7 @@
 // session belongs to, because `claude --resume <id>` finds a session only from there.
 //
 // Shared `parked-end.ended`, newest first:
-//   [{ session, name, cwd, program, argv, terminal, pid, at, opening? }]
+//   [{ session, path, name, cwd, program, argv, terminal, pid, at, opening? }]
 // `opening` is when it was last asked back. A record goes once its session runs in a terminal again.
 
 export const ENDED = "parked-end.ended";
@@ -74,10 +74,11 @@ export function backArgv(t, session) {
 }
 
 // The record with the permission mode the session was last in, which may be stricter than the one
-// it was started with. A bypass mode is left out. `look`: LOOK's result.
+// it was started with. A bypass mode is left out, and so is the mode when the session can't be
+// read. `look`: LOOK's result.
 export function inMode(record, look) {
   const mode = /^mode "permissionMode":"([A-Za-z]+)"$/m.exec(look?.stdout ?? "")?.[1];
-  if (!mode) return record;
+  if (!mode && look?.code === 0) return record;
   const at = record.argv.indexOf("--permission-mode");
   const argv = at < 0 ? [...record.argv] : record.argv.filter((_, i) => i !== at && i !== at + 1);
   if (MODES.includes(mode)) argv.splice(argv.indexOf("--resume"), 0, "--permission-mode", mode);
@@ -112,7 +113,7 @@ export function comeback(t) {
   const name = [t.name, t.labels?.topic, t.title, t.template].map(unmarked).find(Boolean) || "Claude Code";
   return {
     path: said.path, agent: pid,
-    record: { session: said.session, name: Array.from(name).slice(0, 60).join(""), cwd, program: t.program ?? null, argv: back.argv, terminal: idOf(t), pid: t.pid ?? null },
+    record: { session: said.session, path: said.path, name: Array.from(name).slice(0, 60).join(""), cwd, program: t.program ?? null, argv: back.argv, terminal: idOf(t), pid: t.pid ?? null },
   };
 }
 

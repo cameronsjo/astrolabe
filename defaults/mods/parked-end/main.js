@@ -204,7 +204,7 @@ export default class ParkedEnd extends View {
     }
     const { [id]: _, ...others } = since;
     setShared(KEY, others);
-    setShared(ENDED, add(shared(ENDED), inMode(one.record, look), now)); // before the kill, so it can always come back
+    setShared(ENDED, add(shared(ENDED), one.record, now)); // before the kill, so it can always come back
     const { name, session } = one.record;
     console.log(`parked-end: ending agent ${id} (session ${session}), idle and parked for ${limit / HOUR} h`);
     notify({
@@ -222,7 +222,7 @@ export default class ParkedEnd extends View {
       const look = await this.look(r.path, HOUR).catch(() => null);
       if (look?.code !== 0) r.why = "its session was never saved, or could not be read";
       else if (look.stdout.split("\n").includes("config")) r.why = "its session is in another config folder";
-      else setShared(ENDED, add(shared(ENDED), inMode(r.record, look), Date.now()));
+      else setShared(ENDED, add(shared(ENDED), r.record, Date.now()));
     }
     console.log(`parked-end: ending ${terminal}, asked from the list${r.why ? `; it can't come back: ${r.why}` : ""}`);
     run("terminal.kill", { terminal });
@@ -243,7 +243,9 @@ export default class ParkedEnd extends View {
       if (focused()?.space !== at.id) run("space.select", { id: at.id });
       return void run("terminal.keep", { terminal: b.terminal, place: "tab" });
     }
-    const { name, cwd, argv } = b.record;
+    // Read now, not at the end: Claude Code writes a mode changed after the last message as it closes.
+    const look = await this.look(b.record.path, HOUR).catch(() => null);
+    const { name, cwd, argv } = inMode(b.record, look);
     console.log(`parked-end: bringing back session ${session} in ${cwd}: ${JSON.stringify(argv)}`);
     run("tab.new", { space: at.id, folder: cwd, name, argv });
   }

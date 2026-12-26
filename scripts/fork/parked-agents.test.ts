@@ -26,7 +26,7 @@ async function mod(name: string, cls: string, env: Record<string, unknown>) {
 
 test("parked agents: only a Claude Code agent at rest that can come back is ended", () => {
   expect(resting(agent(), none)).toEqual({ path, agent: 20, record: {
-    session: S, name: "Fix login", cwd: "/h/code/my.app", program: { name: "Claude Code", agent: true },
+    session: S, path, name: "Fix login", cwd: "/h/code/my.app", program: { name: "Claude Code", agent: true },
     argv: ["claude", "--model", "opus", "--resume", S], terminal: "t1", pid: 10 } });
   expect(resting(agent({ status: "done" }), none).record).toBeTruthy();
   for (const status of ["working", "blocked", "error", null]) expect(resting(agent({ status }), none)).toBeNull();
@@ -54,10 +54,11 @@ test("parked agents: it comes back with the flags it had, never a bypass mode or
   // A flag that may limit it is never dropped quietly.
   for (const f of ["--disallowedTools", "--settings", "--tools=Read", "--strict-mcp-config", "-p"]) expect(resting(agent({ foreground: { pid: 20, argv: ["claude", f, "x"], cwd: "/h/code/my.app" } }), none).why).toContain("started with");
   // The mode it was last in wins over the one it started in.
-  const now = (stdout: string, argv: string[]) => inMode({ argv }, { stdout }).argv;
+  const now = (stdout: string, argv: string[]) => inMode({ argv }, { code: 0, stdout }).argv;
   expect(now('mode "permissionMode":"plan"\n', ["claude", "--permission-mode", "auto", "--resume", S])).toEqual(["claude", "--permission-mode", "plan", "--resume", S]);
   expect(now('mode "permissionMode":"bypassPermissions"\n', ["claude", "--permission-mode", "auto", "--resume", S])).toEqual(["claude", "--resume", S]);
   expect(now("", ["claude", "--permission-mode", "auto", "--resume", S])).toEqual(["claude", "--permission-mode", "auto", "--resume", S]);
+  expect(inMode({ argv: ["claude", "--permission-mode", "auto", "--resume", S] }, null).argv).toEqual(["claude", "--resume", S]);
   expect(back(["claude", "--", "--model", "opus"])).toEqual(["claude", "--resume", S]);
   expect(back(["claude"], ["/bin/zsh", "-lic", '"$@"; exec "$0" -li', "/bin/zsh", "command", "claude"])).toEqual(["command", "claude", "--resume", S]);
 });
@@ -161,8 +162,10 @@ test("parked agents: an hour idle ends it once with two windows, and restore ope
   w.all = [];
   a.tick(w.cx);
   expect(w.store[ENDED]).toHaveLength(1);
-  for (const v of [a, b]) await v.restore(S, w.cx);
-  expect(w.runs.slice(1)).toEqual([["tab.new", { space: "s1", folder: "/h/code/my.app", name: "Fix login", argv: ["claude", "--model", "opus", "--resume", S] }]]);
+  // The mode it was switched to just before it ended, which only its exit wrote down.
+  w.look = { code: 0, stdout: 'recent\nmode "permissionMode":"plan"\n' };
+  await Promise.all([a, b].map((v) => v.restore(S, w.cx)));
+  expect(w.runs.slice(1)).toEqual([["tab.new", { space: "s1", folder: "/h/code/my.app", name: "Fix login", argv: ["claude", "--model", "opus", "--permission-mode", "plan", "--resume", S] }]]);
   w.all = [agent({ address: "t2", pid: 90 })];
   a.tick(w.cx);
   expect(w.store[ENDED]).toEqual([]);
