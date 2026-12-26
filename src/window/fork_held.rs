@@ -300,7 +300,7 @@ impl AppWindow {
         let (mut reopened, mut errors) = (Vec::new(), Vec::new());
         // The person stays where they are: only what closed comes back.
         let shown = self.model.active.clone();
-        let selected: Vec<String> = self.model.spaces.iter().filter_map(|s| s.active.clone()).collect();
+        let selected: Vec<(String, Option<String>)> = self.model.spaces.iter().map(|s| (s.id.clone(), s.active.clone())).collect();
         for id in still {
             match self.fork_held_put_back(id, window, cx) {
                 Ok(_) => reopened.push(id.clone()),
@@ -308,8 +308,11 @@ impl AppWindow {
             }
         }
         if shown.is_some() {
-            for tab in selected {
-                self.model.select_tab(&tab);
+            // Set, not selected: select_tab would also bring back a tab that is put away.
+            for (space, tab) in selected {
+                if let Some(space) = self.model.space_mut(&space) {
+                    space.active = tab;
+                }
             }
             self.model.active = shown;
         }
@@ -521,6 +524,10 @@ mod tests {
             for (term, space, tab) in [("a", "s1", "t1"), ("b", "s1", "t2"), ("c", "s2", "t3"), ("z", "s3", "t0"), ("e", "s3", "t5")] {
                 this.live.insert(format!("term-{term}"), live(space, tab));
             }
+            // A project whose one tab is put away, which has no part in this.
+            this.model.add_space("p1", "away", "/", super::Tab::new("t9", "", "y", "term-y"));
+            this.model.tab_mut("t9").unwrap().settled = Some(1);
+            this.model.active = Some("s3".into());
             this.documents.entry(String::new()).or_default().available = true;
             this.sync(window, cx);
             let before = order(this);
@@ -561,6 +568,7 @@ mod tests {
             assert_eq!(order(this), before, "every space and tab is where it was");
             assert_eq!(toasts(this), 0);
             assert_eq!((this.model.active.as_deref(), this.model.space("s3").unwrap().active.as_deref()), (Some("s3"), Some("t0")), "the person stays where they were");
+            assert_eq!(this.model.tab("t9").unwrap().settled, Some(1), "a tab put away stays put away");
             let out = this.run_as("held.reopen", json!({ "ids": ids }), true, window, cx);
             assert!(out.get("error").is_some(), "a second undo has nothing to do");
         });
