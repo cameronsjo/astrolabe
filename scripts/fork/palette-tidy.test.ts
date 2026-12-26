@@ -46,6 +46,7 @@ let ran: any[] = [];
 let overlays: any[] = [];
 let viewport = { width: 1280, height: 820 };
 let zoom = 1;
+let spacesNow: null | (() => any[]) = null;
 const pi = { key: "pi", name: "Pi", icon: "icons/pi.svg", tint: true };
 const values: Record<string, any> = {
   View: class {}, div: el, svg: el, image: el, v_flex: el, h_flex: el, Input: { new: el },
@@ -55,7 +56,7 @@ const values: Record<string, any> = {
   commands: () => table, layouts: () => ["main", "astrolabe"], shared: (k: string) => sharedState[k] ?? null, setShared: () => {},
   themes: () => [{ name: "artificer-dark", light: false }, { name: "ink", light: false }], settings: () => ({ dark: true, zoom }),
   appHome: () => "/h", agents: () => agentList, terminals: () => [], panes: () => [], focused: () => ({ space: "s1", tab: "t1", pane: "p1", terminal: "a1" }),
-  spaces: () => [{ id: "s1", name: "alpha", tabs: [{ id: "t1", panes: 2 }, { id: "t2", panes: 1 }] }],
+  spaces: () => spacesNow?.() ?? [{ id: "s1", name: "alpha", tabs: [{ id: "t1", panes: 2 }, { id: "t2", panes: 1 }] }],
   readdir: async () => [...mods.keys()], fs: { readdir: async () => [...mods.keys()], readFile: async (p: string) => values.readFile(p) },
   exists: async () => true, readFile: async (p: string) => JSON.stringify(mods.get(p.split("/").at(-2)!)), readTextFile: async () => null, exec: async () => ({ code: 1, stdout: "" }),
   run: (name: string, args: any) => ran.push([name, args]), openOverlay: (o: any) => overlays.push(o), closeOverlay: () => {}, props: () => ({ overlay: "palette" }),
@@ -222,7 +223,7 @@ test("a row never shows one start and runs another: records that differ stay apa
 
 test("a mod's row can't pose as a session or as this agent's", () => {
   const mod = (group: string) => ({ name: "tab.close", args: { id: "t2" }, group, title: "build", words: "", modArgs: [], id: `x:${group}` });
-  for (const group of ["Sessions", "This agent"]) {
+  for (const group of ["Go to", "Start an agent in", "Do", "This agent"]) {
     expect(tidy.arrange([mod(group)])[0]).toMatchObject({ sub: "Mods", cat: "agents", icon: expect.any(String) });
     const typed = tidy.rows({ query: "build", recent: [], cat: null }, [mod(group)], () => null);
     expect(typed.map((r: any) => [r.head, r.tag])).toEqual([["Do", "Mods"]]);
@@ -325,6 +326,15 @@ test("a project's rows carry its color, matches are violet, and the list never c
   expect(textOf(row)).toEqual(["bui", "ld", "alpha"]);
   const high = (query: string) => { view.query = query; const d = view.render(); return (find(d, "palette-rows") ?? all(d).find((n) => textOf(n).join("").startsWith("Nothing matches") && n.calls.h))?.calls.h[0]; };
   expect(["", "b", "bui", "zzqqx"].map(high)).toEqual([560, 560, 560, 560]);
+  // Two spaces with one name keep their own colors, and two sessions with one name say their program.
+  const list = [{ id: "s1", name: "alpha", tabs: [] }, { id: "s2", name: "alpha", tabs: [] }];
+  spacesNow = () => list; sharedState["space.colors"] = { s2: "#aa0000" };
+  agentList = [agent("a1", "build", "t1"), agent("a2", "build", "t1"), { ...agent("a3", "build", "t2"), space: "s2" }];
+  view.query = "bui";
+  const twins = view.render(), dot = (i: number) => all(find(twins, `pl-${i}`)).find((n) => n?.calls?.rounded?.[0] === 999)?.calls.bg[0];
+  expect([dot(0), dot(1), dot(2)]).toEqual(["cyan", "cyan", "#aa0000"]);
+  expect([0, 1, 2].map((i) => textOf(find(twins, `pl-${i}`)).at(-1))).toEqual(["Pi · alpha", "Pi · alpha", "alpha"]);
+  spacesNow = null;
   // It is still found by the program it runs.
   view.query = "pi"; expect(titles(view)).toContain("build");
 });

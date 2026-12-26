@@ -121,11 +121,11 @@ function dress(e, title, sub, more = "") {
 }
 
 // The group a row not named above belongs to. fork.js's own rows carry `fork`; a mod can
-// write any group text, so "Sessions" or "This agent" from one is just a mod's row.
+// write any group text, so "Go to" or "This agent" from one is just a mod's row.
 function groupOf(e) {
   if (e.id === RECAP || e.id === CAPTURE) return "Tools";
   if (e.fork) return "Agent";
-  return ["Mod", "Mods", "Sessions", "This agent"].includes(e.group) ? "Mods" : e.group;
+  return ["Mod", "Mods", "This agent", "Go to", "Start an agent in", "Do"].includes(e.group) ? "Mods" : e.group;
 }
 
 export function arrange(all) {
@@ -173,7 +173,11 @@ export function projects(all) {
   });
 }
 
-const sessions = (all) => all.filter((e) => e.agent).map((e) => ({ ...e, meta: e.agent?.meta ?? "" }));
+// A session says its project, and its program too when another there has the same name.
+function sessions(all) {
+  const list = all.filter((e) => e.agent), same = (a, b) => a.title === b.title && a.agent.space === b.agent.space;
+  return list.map((e) => ({ ...e, meta: [list.filter((x) => same(x, e)).length > 1 && e.agent.program?.name, e.agent.meta].filter(Boolean).join(" · ") }));
+}
 
 // ---- matching
 
@@ -330,9 +334,8 @@ function statusEl(t, status) {
 
 function iconEl(t, e, colors) {
   const slot = div().w(16).flex_none().flex().items_center().justify_center();
-  const project = e.project?.name ?? e.agent?.space;
-  if (project) return slot.child(div().size(9).rounded(999).bg(colors.get(project) ?? t.dim));
-  return slot.child(svg(e.agent ? ICONS.agents : e.icon).size(15).text_color(t.dim));
+  if (e.project || e.agent) return slot.child(div().size(9).rounded(999).bg((e.agent ? colors.ids.get(e.agent.space) : colors.names.get(e.project.name)) ?? t.dim));
+  return slot.child(svg(e.icon).size(15).text_color(t.dim));
 }
 
 // The Astrolabe look's hue for a color a space took by itself: parts.js projectHue, in an app file
@@ -346,10 +349,14 @@ export function hue(t, token) {
 // A project's color is its space's, as the sidebar draws it (shared "space.colors").
 function projectColors(t) {
   const kept = shared("space.colors") ?? {};
-  return new Map((spaces() ?? []).map((s) => {
+  const ids = new Map(), names = new Map(); // a project not open yet is known by its name alone
+  for (const s of spaces() ?? []) {
     const c = typeof kept[s.id] === "string" ? kept[s.id] : "ansi6"; // astrolabe-agents tree.js DEFAULT_COLOR
-    return [s.name, /^#[0-9a-f]{6}$/i.test(c) ? c : hue(t, c) ?? t[c] ?? t.dim];
-  }));
+    const color = /^#[0-9a-f]{6}$/i.test(c) ? c : hue(t, c) ?? t[c] ?? t.dim;
+    ids.set(s.id, color);
+    names.set(s.name, color);
+  }
+  return { ids, names };
 }
 
 // The list's height: what the rows take, up to what fits the popup (85% of the window). render() asks
@@ -381,7 +388,7 @@ export function render(view, list, keyLabel) {
   view.scroll = Math.max(0, Math.min(view.scroll, view.maxScroll));
   const place = (el, start, end) => el.absolute().left(0).right(0).top(start - view.scroll).bottom(high - (end - view.scroll));
   const visible = (start, end) => end > view.scroll && start < view.scroll + high;
-  const colors = list.some((r) => r.e.project || r.e.agent) ? projectColors(t) : new Map();
+  const colors = list.some((r) => r.e.project || r.e.agent) ? projectColors(t) : null;
   // One icon down a whole category says nothing, so only projects keep theirs there.
   const icons = !view.cat || Boolean(view.query.trim());
 

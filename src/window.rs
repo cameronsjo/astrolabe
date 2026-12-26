@@ -5042,6 +5042,7 @@ impl AppWindow {
             self.sync_folders(window, cx);
         }
         let now = Instant::now();
+        self.hold_toasts(now, window.viewport_size()); // FORK(toasts): one not drawn yet doesn't time out
         let expired: Vec<String> = self.overlays.iter().filter(|o| o.expires.is_some_and(|e| e <= now)).map(|o| o.id.clone()).collect();
         for id in expired {
             self.close_overlay(&id, window, cx);

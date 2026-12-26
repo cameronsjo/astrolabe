@@ -49,6 +49,13 @@ export default class Fixture extends View {
         this.open_overlay("late".into(), json!({ "kind": "toast", "notification": { "title": "Later" } }), window, cx);
     });
     cx.run_until_parked();
+    // Its time runs out behind the palette: it stays, with time to be read.
+    view.update_in(cx, |this, window, _| {
+        let now = std::time::Instant::now();
+        this.overlays.iter_mut().filter(|o| o.id == "late").for_each(|o| o.expires = Some(now));
+        this.hold_toasts(now, window.viewport_size());
+        assert!(this.overlays.iter().find(|o| o.id == "late").unwrap().expires > Some(now));
+    });
     cx.simulate_mouse_move(top, None, gpui::Modifiers::default());
     cx.simulate_click(top, gpui::Modifiers::default());
     cx.run_until_parked();
