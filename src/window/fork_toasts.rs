@@ -96,6 +96,12 @@ fn over(panes: &[Bounds<Pixels>]) -> Option<Bounds<Pixels>> {
 }
 
 impl AppWindow {
+    /// Whether a toast isn't drawn now: the command palette opens where the stack hangs, so a toast
+    /// waits for it to close, or times out. In the corner nothing is in its way.
+    pub(super) fn toast_waits(&self, overlay: &Overlay, viewport: Size<Pixels>) -> bool {
+        overlay.kind == OverlayKind::Toast && self.overlays.iter().any(|o| o.id == "palette") && self.toast_hang(viewport, px(0.0)).is_some()
+    }
+
     /// The toast stack, and where it goes: `(Some(stack), None)` keeps it in
     /// the corner column, `(None, Some(element))` hangs it (see [`hang`]).
     /// Nothing is read unless a toast is up; the "+N more" line shows only

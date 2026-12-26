@@ -9,7 +9,7 @@
 // - A project is one row: Enter starts it in a terminal, Cmd/Ctrl+Enter as a chat. Its
 //   right side is the grant's harness and mode first, so a long folder is what gets cut.
 
-import { div, image, svg } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
 import { settings, shared, spaces, theme, window as win } from "herdr";
 
@@ -263,11 +263,11 @@ function search(view, all, fuzzy) {
   const session = (r) => Boolean(r.e.agent);
   const project = (r) => Boolean(r.e.project);
   return [
-    ...section("Sessions", (r) => session(r) && r.tier < 2),
+    ...section("Go to", (r) => session(r) && r.tier < 2),
     ...section("Start an agent in", (r) => project(r) && r.tier < 2),
-    ...section("Commands", (r) => !session(r) && !project(r)),
-    ...section("Sessions by task", (r) => session(r) && r.tier === 2),
-    ...section("Projects by harness, mode or folder", (r) => project(r) && r.tier === 2),
+    ...section("Do", (r) => !session(r) && !project(r)),
+    ...section("Go to, by task", (r) => session(r) && r.tier === 2),
+    ...section("Start an agent in, by harness, mode or folder", (r) => project(r) && r.tier === 2),
   ];
 }
 
@@ -315,7 +315,7 @@ function titleEl(t, text, hits, lit) {
     at = start + n;
   }
   if (at < text.length) parts.push([text.slice(at), false]);
-  return h_flex().min_w(0).overflow_hidden().children(parts.map(([s, hit]) => div().flex_none().text_color(hit ? t.foreground : base).when(hit, (d) => d.font_semibold()).child(s.replace(/ /g, "\u00a0"))));
+  return h_flex().min_w(0).overflow_hidden().children(parts.map(([s, hit]) => div().flex_none().text_color(hit ? t.ansi13 ?? t.foreground : base).child(s.replace(/ /g, "\u00a0"))));
 }
 
 // The sidebar's marks for an agent's status.
@@ -330,10 +330,17 @@ function statusEl(t, status) {
 
 function iconEl(t, e, colors) {
   const slot = div().w(16).flex_none().flex().items_center().justify_center();
-  if (e.project) return slot.child(div().size(10).rounded(2).bg(colors.get(e.project.name) ?? t.dim));
-  const p = e.agent?.program;
-  if (p?.icon) return slot.child(p.tint ? svg(p.icon).size(15).text_color(t.foreground) : image(p.icon).w(15).h(15));
+  const project = e.project?.name ?? e.agent?.space;
+  if (project) return slot.child(div().size(9).rounded(999).bg(colors.get(project) ?? t.dim));
   return slot.child(svg(e.agent ? ICONS.agents : e.icon).size(15).text_color(t.dim));
+}
+
+// The Astrolabe look's hue for a color a space took by itself: parts.js projectHue, in an app file
+// that can't import a mod's (scripts/fork/palette-tidy.test.ts holds the two equal).
+const PROJECT_TOKENS = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
+export function hue(t, token) {
+  const i = PROJECT_TOKENS.indexOf(token), hues = [t.hue1, t.hue2, t.hue3];
+  return i < 0 || !t.needs || !t.needs_fill || !t.needs_ink || !hues.every(Boolean) ? null : hues[i % 3];
 }
 
 // A project's color is its space's, as the sidebar draws it (shared "space.colors").
@@ -341,11 +348,12 @@ function projectColors(t) {
   const kept = shared("space.colors") ?? {};
   return new Map((spaces() ?? []).map((s) => {
     const c = typeof kept[s.id] === "string" ? kept[s.id] : "ansi6"; // astrolabe-agents tree.js DEFAULT_COLOR
-    return [s.name, /^#[0-9a-f]{6}$/i.test(c) ? c : t[c] ?? t.dim];
+    return [s.name, /^#[0-9a-f]{6}$/i.test(c) ? c : hue(t, c) ?? t[c] ?? t.dim];
   }));
 }
 
-// The list's height: what the rows take, up to what fits the popup (85% of the window).
+// The list's height: what the rows take, up to what fits the popup (85% of the window). render() asks
+// for the most, whatever is listed, so the palette never changes size while you type.
 export function listHeight(total, height, zoom) {
   return Math.min(total, LIST_MAX, Math.max(ROW_H * 4, Math.floor((height * 0.85) / (zoom || 1)) - AROUND));
 }
@@ -362,7 +370,7 @@ export function render(view, list, keyLabel) {
     tops.push({ head, title: y, row: y + (head ? HEAD_H : 0) });
     y += (head ? HEAD_H : 0) + ROW_H;
   });
-  const high = listHeight(y, globalThis.window.viewport_size().height, settings().zoom);
+  const high = listHeight(LIST_MAX, globalThis.window.viewport_size().height, settings().zoom);
   view.maxScroll = Math.max(0, y - high);
   const from = (i) => (tops[i].head ? tops[i].title : tops[i].row);
   const sel = tops[view.at];
@@ -373,7 +381,7 @@ export function render(view, list, keyLabel) {
   view.scroll = Math.max(0, Math.min(view.scroll, view.maxScroll));
   const place = (el, start, end) => el.absolute().left(0).right(0).top(start - view.scroll).bottom(high - (end - view.scroll));
   const visible = (start, end) => end > view.scroll && start < view.scroll + high;
-  const colors = list.some((r) => r.e.project) ? projectColors(t) : new Map();
+  const colors = list.some((r) => r.e.project || r.e.agent) ? projectColors(t) : new Map();
   // One icon down a whole category says nothing, so only projects keep theirs there.
   const icons = !view.cat || Boolean(view.query.trim());
 
@@ -432,7 +440,7 @@ export function render(view, list, keyLabel) {
       cx.notify();
     })
     .child(
-      h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(6).border_1().border_color(t.border).bg(t.background)
+      h_flex().h(40).flex_none().px(10).gap(10).items_center().rounded(8).bg(t.chrome ?? t.background)
         .when(!inside, (el) => el.child(svg("mods/workspace-chrome/search.svg").size(15).flex_none().text_color(t.dim)))
         .when(Boolean(inside), (el) => el.child(
           div().id("pl-back").flex_none().px(8).h(22).flex().items_center().rounded(6).bg(t.selected).text_size(12).text_color(t.foreground).cursor_pointer()
@@ -451,7 +459,7 @@ export function render(view, list, keyLabel) {
               cx.notify();
             })
             .children(drawn)
-        : div().px(10).py(16).text_size(13).text_color(t.dim).child(`Nothing matches "${view.query}".`),
+        : div().h(high).flex_none().px(10).py(16).text_size(13).text_color(t.dim).child(`Nothing matches "${view.query}".`),
     )
     .child(
       h_flex().flex_none().mt(4).pt(10).px(10).gap(16).border_t_1().border_color(t.border).text_size(12).text_color(t.dim)

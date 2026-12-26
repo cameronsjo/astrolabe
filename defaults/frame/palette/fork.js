@@ -160,8 +160,8 @@ export function agentRows(s) {
       const args = { terminal: a.address };
       out.push({
         name: "agent.focus", args, group: "Sessions", title: name,
-        agent: { program: a.program ?? null, status: a.status ?? null, meta: [text(a.program?.name, 40), text(a.space_name, 40)].filter(Boolean).join(" · ") },
-        words: `${text(a.title, 120) ?? ""} ${text(l.task, 200) ?? ""} ${text(l.topic, 200) ?? ""} ${text(a.tab_name, 40) ?? ""} ${a.status ?? ""}`,
+        agent: { program: a.program ?? null, status: a.status ?? null, space: text(a.space_name, 40), meta: text(a.space_name, 40) ?? "" },
+        words: `${text(a.program?.name, 40) ?? ""} ${text(a.title, 120) ?? ""} ${text(l.task, 200) ?? ""} ${text(l.topic, 200) ?? ""} ${text(a.tab_name, 40) ?? ""} ${a.status ?? ""}`,
         id: `agent.focus:${JSON.stringify(args)}`,
       });
     }

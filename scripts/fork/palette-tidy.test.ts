@@ -49,7 +49,7 @@ let zoom = 1;
 const pi = { key: "pi", name: "Pi", icon: "icons/pi.svg", tint: true };
 const values: Record<string, any> = {
   View: class {}, div: el, svg: el, image: el, v_flex: el, h_flex: el, Input: { new: el },
-  theme: () => ({ foreground: "fg", muted: "muted", dim: "dim", border: "border", accent: "gold", selected: "sel", hover: "hov", ansi6: "cyan" }),
+  theme: () => ({ foreground: "fg", muted: "muted", dim: "dim", border: "border", accent: "gold", selected: "sel", hover: "hov", ansi6: "cyan", ansi13: "violet" }),
   window: () => ({ platform: "macos" }), win: () => ({ platform: "macos" }),
   keys: () => [{ section: "global", keys: "cmd-t", action: "tab.new" }],
   commands: () => table, layouts: () => ["main", "astrolabe"], shared: (k: string) => sharedState[k] ?? null, setShared: () => {},
@@ -185,7 +185,7 @@ function entriesOf(view: any) {
 test("words match where they start: rate finds cost and limits, not Quit", () => {
   expect(titles(open("rate"))).toEqual(["Open cost and limits"]);
   const re = open("re");
-  expect(heads(re).slice(0, 2)).toEqual(["Sessions", "Commands"]);
+  expect(heads(re).slice(0, 2)).toEqual(["Go to", "Do"]);
   expect(titles(re).slice(0, 2)).toEqual(["release notes", "reviews"]);
   // Two letters look at names only: What's new ("release") and beta ("read-only") stay out.
   expect(titles(re)).not.toContain("What's new");
@@ -225,7 +225,7 @@ test("a mod's row can't pose as a session or as this agent's", () => {
   for (const group of ["Sessions", "This agent"]) {
     expect(tidy.arrange([mod(group)])[0]).toMatchObject({ sub: "Mods", cat: "agents", icon: expect.any(String) });
     const typed = tidy.rows({ query: "build", recent: [], cat: null }, [mod(group)], () => null);
-    expect(typed.map((r: any) => [r.head, r.tag])).toEqual([["Commands", "Mods"]]);
+    expect(typed.map((r: any) => [r.head, r.tag])).toEqual([["Do", "Mods"]]);
     expect(tidy.rows({ query: "", recent: [], cat: null }, [mod(group)], () => null).map((r: any) => r.head)).not.toContain("This agent");
   }
 });
@@ -242,7 +242,7 @@ test("a direction in Recent isn't listed again in its category", () => {
 test("a session matched only by its words comes after the commands", () => {
   const all = [{ name: "tab.close", args: {}, group: "Tab", title: "Close tab", words: "", id: "tab.close:{}" }, { name: "agent.focus", args: {}, group: "Sessions", title: "app", words: "close the loop", id: "s", agent: {} }];
   const view = { query: "close", recent: [], cat: null };
-  expect(tidy.rows(view, all, () => null).map((r: any) => [r.head, r.e.title])).toEqual([["Commands", "Close tab"], ["Sessions by task", "app"]]);
+  expect(tidy.rows(view, all, () => null).map((r: any) => [r.head, r.e.title])).toEqual([["Do", "Close tab"], ["Go to, by task", "app"]]);
 });
 
 test("plain names: each named command exists, duplicates go, and nothing needs an argument it lacks", async () => {
@@ -310,4 +310,21 @@ test("every icon it draws ships, and layouts by name come first in their categor
   const names = titles(view);
   expect(names.indexOf("Astrolabe")).toBeGreaterThanOrEqual(0);
   expect(names.indexOf("Astrolabe")).toBeLessThan(names.indexOf("Next layout"));
+});
+
+test("a project's rows carry its color, matches are violet, and the list never changes size", async () => {
+  const parts = (await read("defaults/mods/astrolabe-agents/parts.js")).replace(/^import .*$/gm, "").replace(/^export /gm, "");
+  const { projectHue } = new Function("TEXT", "RADIUS", "div", "svg", `${parts}\nreturn { projectHue };`)({}, {}, el, el);
+  const skin: any = { needs: "n", needs_fill: "f", needs_ink: "i", hue1: "rose", hue2: "violet", hue3: "sage" };
+  for (const t of [skin, { ...skin, hue2: undefined }, {}]) for (const token of ["ansi1", "ansi2", "ansi3", "ansi4", "ansi5", "ansi6", "#123456"]) expect(tidy.hue(t, token)).toBe(projectHue(t, token));
+  const all = (n: any): any[] => [n, ...(n?.nodes ?? []).flatMap(all)];
+  const view = open("bui");
+  const drawn = view.render(), row = find(drawn, "pl-0");
+  expect(all(row).some((n) => n?.calls?.bg?.[0] === "cyan" && n.calls.rounded?.[0] === 999)).toBe(true);
+  expect(all(row).find((n) => n?.calls?.text_color?.[0] === "violet")?.nodes).toEqual(["bui"]);
+  expect(textOf(row)).toEqual(["bui", "ld", "alpha"]);
+  const high = (query: string) => { view.query = query; const d = view.render(); return (find(d, "palette-rows") ?? all(d).find((n) => textOf(n).join("").startsWith("Nothing matches") && n.calls.h))?.calls.h[0]; };
+  expect(["", "b", "bui", "zzqqx"].map(high)).toEqual([560, 560, 560, 560]);
+  // It is still found by the program it runs.
+  view.query = "pi"; expect(titles(view)).toContain("build");
 });
