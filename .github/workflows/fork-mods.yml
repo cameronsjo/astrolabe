@@ -117,13 +117,16 @@ jobs:
     # With nothing to test, a leg only reports its name, which comes from matrix.os
     # and not from the machine: it does that on Linux, so it neither waits for nor
     # holds one of the account's few macOS machines.
-    runs-on: ${{ (github.event_name == 'push' || needs.changes.outputs.run != 'false') && matrix.os || 'ubuntu-latest' }}
+    # FORK(ci-macos): on a PR the macOS leg always reports from Linux, so the PR
+    # never waits for a macOS machine; fork-browser.yml's `macos` job runs these
+    # tests on the PR without blocking it. Master still runs them here.
+    runs-on: ${{ (github.event_name == 'push' || (needs.changes.outputs.run != 'false' && matrix.os != 'macos-latest')) && matrix.os || 'ubuntu-latest' }}
     timeout-minutes: 10
     env:
-      RUN: ${{ github.event_name == 'push' || needs.changes.outputs.run != 'false' }}
+      RUN: ${{ github.event_name == 'push' || (needs.changes.outputs.run != 'false' && matrix.os != 'macos-latest') }}
     steps:
       - if: env.RUN != 'true'
-        run: echo "No mod, script or fork workflow file changed; nothing to test."
+        run: echo "No mod, script or fork workflow file changed, or this is the macOS leg of a PR (fork-browser.yml's macOS tests job runs it); nothing to test here."
       # The tests strip `import` lines matched up to "\n"; a CRLF checkout leaves them in.
       - if: env.RUN == 'true' && runner.os == 'Windows'
         run: git config --global core.autocrlf false

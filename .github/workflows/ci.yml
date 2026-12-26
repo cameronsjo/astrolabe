@@ -57,11 +57,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Match release's glibc floor and native platform runners.
-          - { platform: linux-x86_64, runner: ubuntu-22.04 }
-          - { platform: macos-aarch64, runner: macos-15 }
-          - { platform: windows-x86_64, runner: windows-2022 }
+        # Match release's glibc floor and native platform runners.
+        # FORK(ci-macos): a PR leaves macOS out, so `test` doesn't wait on a macOS
+        # machine; fork-browser.yml's `macos` job runs these tests on the PR
+        # instead, without blocking it. Master runs all three here.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"platform":"linux-x86_64","runner":"ubuntu-22.04"},{"platform":"windows-x86_64","runner":"windows-2022"}]' || '[{"platform":"linux-x86_64","runner":"ubuntu-22.04"},{"platform":"macos-aarch64","runner":"macos-15"},{"platform":"windows-x86_64","runner":"windows-2022"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     defaults:

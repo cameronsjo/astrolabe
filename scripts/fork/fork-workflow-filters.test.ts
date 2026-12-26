@@ -117,9 +117,87 @@ test("fork-mac-build.yml ships the relay built with the toolchain fork-astrolabe
   expect(MAC_BUILD_YML).toContain(`\n  RELAY_TOOLCHAIN: ${tested}\n`);
 });
 
-test("fork-browser.yml wires changes output to browser-webkit without renaming the check", () => {
+const CI_YML = readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8").replace(/\r\n/g, "\n");
+
+// The body of one job: from its `  <id>:` line to the next top-level job.
+function jobBody(yml: string, id: string) {
+  const parts = yml.split(`\n  ${id}:\n`);
+  expect(parts.length).toBe(2);
+  return parts[1].split(/\n  (?:#|[a-z][\w-]*:\n)/)[0];
+}
+
+test("fork-browser.yml: the required browser-webkit check reports from Linux and waits on no macOS machine", () => {
   expect(BROWSER_YML).toContain("  changes:\n");
-  expect(BROWSER_YML).toContain("  browser-webkit:\n    needs: [changes]\n    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.run != 'false') }}\n");
+  const gate = jobBody(BROWSER_YML, "browser-webkit");
+  expect(gate.startsWith("    needs: [changes]\n    if: ${{ !cancelled() }}\n    runs-on: ubuntu-latest\n")).toBe(true);
+  expect(gate).not.toContain("macos");
+});
+
+// FORK(ci-macos): one macOS job per PR runs ci.yml's macOS leg, fork-mods.yml's
+// macOS leg and the browser-webkit tests, and blocks nothing.
+test("fork-browser.yml: the macos job runs on every PR and on master, and gates the browser steps on the filter", () => {
+  const job = jobBody(BROWSER_YML, "macos");
+  expect(job).toContain("    name: macOS tests\n    needs: [changes]\n    if: ${{ !cancelled() }}\n    runs-on: macos-15\n");
+  expect(job).toContain("      PR: ${{ github.event_name == 'pull_request' }}\n");
+  expect(job).toContain("      BROWSER: ${{ github.event_name == 'push' || needs.changes.outputs.run != 'false' }}\n");
+  const steps = job.split("\n    steps:\n")[1].split(/^      - /m).slice(1);
+  const named = (n: string) => {
+    const hit = steps.filter((st) => st.includes(`name: ${n}\n`));
+    expect(hit.length).toBe(1);
+    return hit[0];
+  };
+  for (const n of ["Install Bun", "Install the fork scripts' test dependencies", "Test the fork's mods", "Restore ci.yml's macOS build cache", "Keep unchanged sources fresh for ci.yml's build", "ci.yml's macOS tests", "ci.yml's screenshot pixels"]) {
+    expect(named(n)).toContain("if: env.PR == 'true'\n");
+  }
+  expect(named("Set ci.yml's build aside")).toContain("if: env.PR == 'true' && env.BROWSER == 'true'\n");
+  for (const n of ["Restore build cache", "Keep unchanged sources fresh", "Build tests", "Note the sources the cache was built from", "Save build cache", "Tests", "Native view spike", "Upload the spike's screen capture"]) {
+    expect(named(n)).toMatch(/if: (always\(\) && )?env\.BROWSER == 'true'/);
+  }
+  // A PR saves no cache: SAVE_CACHES is true on master pushes alone.
+  expect(BROWSER_YML).toContain("  SAVE_CACHES: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}\n");
+});
+
+test("fork-browser.yml: the macos job's copy of ci.yml's macOS leg matches ci.yml", () => {
+  const job = jobBody(BROWSER_YML, "macos");
+  const ciKey = CI_YML.match(/\n          key: ci-v2-\$\{\{ matrix\.platform \}\}(-.*)\n/)?.[1];
+  const ciRestore = CI_YML.match(/\n          restore-keys: ci-v2-\$\{\{ matrix\.platform \}\}(-.*)\n/)?.[1];
+  expect(ciKey).toBeTruthy();
+  expect(job).toContain(`          key: ci-v2-macos-aarch64${ciKey}\n`);
+  expect(job).toContain(`          restore-keys: ci-v2-macos-aarch64${ciRestore}\n`);
+  for (const flag of [`--config 'profile.dev.package."*".opt-level=0'`, `--config 'profile.dev.package.herdr-shell.opt-level=0'`, "HERDR_SHOT_NATIVE_TEST", "--test shot_pixels", '[ "$name" = shot_pixels ] || only+=(--test "$name")']) {
+    expect(CI_YML).toContain(flag);
+    expect(job).toContain(flag);
+  }
+  for (const yml of [CI_YML, BROWSER_YML]) {
+    expect(yml).toContain("\n  RUST_TOOLCHAIN: 1.95.0\n");
+    expect(yml.match(/\n  ZIG_VERSION: (\S+)\n/)?.[1]).toBe(CI_YML.match(/\n  ZIG_VERSION: (\S+)\n/)?.[1]);
+  }
+});
+
+test("fork-browser.yml: the macos job's copy of fork-mods.yml's tests matches fork-mods.yml", () => {
+  const job = jobBody(BROWSER_YML, "macos");
+  const cmd = MODS_YML.match(/\n        run: (bun test --timeout .*)\n/)?.[1];
+  expect(cmd).toBeTruthy();
+  expect(job).toContain(`        run: ${cmd}\n`);
+  expect(job).toContain("        run: bun install --frozen-lockfile --cwd scripts/fork\n");
+  const bun = MODS_YML.match(/uses: (oven-sh\/setup-bun@\S+ # \S+)\n\s+with:\n\s+bun-version: (\S+)/);
+  expect(bun).toBeTruthy();
+  expect(job).toContain(`uses: ${bun![1]}\n        with:\n          bun-version: ${bun![2]}\n`);
+});
+
+test("ci.yml: a PR leaves the macOS leg out, master runs all three platforms", () => {
+  const m = CI_YML.match(/\n        include: \$\{\{ fromJSON\(github\.event_name == 'pull_request' && '(\[.*?\])' \|\| '(\[.*?\])'\) \}\}\n/);
+  expect(m).toBeTruthy();
+  const pr = JSON.parse(m![1]);
+  const push = JSON.parse(m![2]);
+  expect(push).toEqual([
+    { platform: "linux-x86_64", runner: "ubuntu-22.04" },
+    { platform: "macos-aarch64", runner: "macos-15" },
+    { platform: "windows-x86_64", runner: "windows-2022" },
+  ]);
+  expect(pr).toEqual(push.filter((p: { platform: string }) => p.platform !== "macos-aarch64"));
+  // The required check keeps its name and still needs every platform that ran.
+  expect(CI_YML).toContain("  test:\n    needs: [platform-tests, dependencies]\n");
 });
 
 test("fork-mods.yml wires changes output to the full fork-mods matrix", () => {
@@ -128,15 +206,15 @@ test("fork-mods.yml wires changes output to the full fork-mods matrix", () => {
   // name, and a job-level skip reports one "fork-mods" check, which blocks the PR.
   expect(MODS_YML).toContain("  fork-mods:\n    needs: [changes]\n");
   expect(MODS_YML).toContain("    if: ${{ !cancelled() }}\n");
-  expect(MODS_YML).toContain("      RUN: ${{ github.event_name == 'push' || needs.changes.outputs.run != 'false' }}\n");
   const steps = MODS_YML.split("  fork-mods:\n")[1].split("\n    steps:\n")[1].split(/\n  \S/)[0]
     .split(/^      - /m).slice(1);
   expect(steps.length).toBe(6); // FORK(browser): the scripts/fork test-dependency install
   for (const step of steps) expect(step).toMatch(/^(if: env\.RUN [!=]= 'true'|.*\n\s+if: env\.RUN == 'true'\n)/s);
   expect(MODS_YML).toContain("os: [ubuntu-latest, windows-latest, macos-latest]");
   // A leg moves to Linux only on the same condition that makes RUN false, so a
-  // leg that tests anything always runs on its own system.
-  const run = "github.event_name == 'push' || needs.changes.outputs.run != 'false'";
+  // leg that tests anything always runs on its own system. FORK(ci-macos): on a
+  // PR the macOS leg never tests (fork-browser.yml's macos job does).
+  const run = "github.event_name == 'push' || (needs.changes.outputs.run != 'false' && matrix.os != 'macos-latest')";
   expect(MODS_YML).toContain(`    runs-on: \${{ (${run}) && matrix.os || 'ubuntu-latest' }}\n`);
   expect(MODS_YML).toContain(`      RUN: \${{ ${run} }}\n`);
 });
