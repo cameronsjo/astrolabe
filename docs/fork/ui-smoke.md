@@ -2,8 +2,10 @@
 
 To check one pull request: [Check a UI change](runbooks/check-a-ui-change.md). This page says how the run works.
 
-Every PR runs the real app and shows what it looks like. Nobody has to open
-the app to see a change.
+Every PR that can change the app runs it and shows what it looks like. Nobody
+has to open the app to see a change. A PR that touches only fork docs, fork
+scripts, the relay or fork workflows takes no shots and gets no comment
+(`.github/workflows/fork-ci-scope.yml`): its app is master's.
 
 ## What runs
 
