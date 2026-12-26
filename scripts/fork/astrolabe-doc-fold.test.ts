@@ -153,7 +153,7 @@ test("Points folds under a task's box too, and leaves an item alone where foldin
     "- [ ] Run this:\n\n      make test", // code under a task
     "- Run `![x](http://a.b/p.png)\n  2. done`", "  1. A\n     - b `x\n    - ![x](http://a.b/p.png)`", // text that only looks like the next item
     "- A\n  - - [a]: http://a.b\n\nsee [a]", "- A\n  - > [a]: http://a.b\n\nsee [a]", "- A\n  - [a\\]]: http://a.b",
-    "- A\n<b>\n  - b\n- ![x](http://a.b/p.png)", "- A\n  - > ```\n1. b", "-     code\n  - b", "-     [ ] code\n  - b", "- > $$\n  - b", "a\n2. y\n   + b\n2) 4\n=", "- A\n  - [my\n    label]: http://a.b", "- > q\n      - b\n        - c",
+    "- A\n<b>\n  - b\n- ![x](http://a.b/p.png)", "- A\n  - > ```\n1. b", "-     code\n  - b", "-     [ ] code\n  - b", "- > $$\n  - b", "a\n2. y\n   + b\n2) 4\n=", "1.   s\n     - a\n\t# t\n     ===", "1. One\n   2. a\n      - b\n   2) c\n   ===", "Steps:\n2. a\n3. b\n    - c\n4. d", "- [ ] a\n\n      - echo", "- A\n  - [my\n    label]: http://a.b", "- > q\n      - b\n        - c",
   ]) expect(fold(text, 3).text).toBe(text);
 });
 
