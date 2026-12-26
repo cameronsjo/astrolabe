@@ -1029,6 +1029,7 @@ test("the tray opens on Parked over a script's detail, and only turns the page o
   const { togglePanel } = await load("astrolabe-asks", ["togglePanel"], {
     shared: (k: string) => store[k], setShared: (k: string, v: unknown) => { store[k] = v; }, settings: () => ({}), layout: () => null,
     openOverlay: () => { calls.push("open"); return `o${++n}`; }, closeOverlay: (id: string) => { calls.push(`close ${id}`); }, run: () => {},
+    TRAY_W: 1, TRAY_H: 1,
   });
   const OPEN = "astrolabe.asks.open";
   store[OPEN] = { id: "s1", script: true };
