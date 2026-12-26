@@ -289,7 +289,12 @@ run astrolabe-projects.main
 show "login fix"
 run pane.split "{\"direction\":\"right\",\"mod\":\"astrolabe-timeline\",\"props\":{\"agent\":\"$(cat "$login.terminal" 2>/dev/null)\"}}"
 shoot timeline
-run astrolabe-asks.open
+# Home with its Parked list open: a dev server, put away while it runs.
+run tab.new "{\"name\":\"dev server\",\"folder\":\"$web\",\"argv\":[\"sleep\",\"900\"]}"
+sleep 1
+run mod.open '{"name":"park-pane"}'
+sleep 12 # its notice goes
+run astrolabe-asks.parked
 shoot needs-you
 run astrolabe-projects.main
 run tab.new '{"name":"chat","mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'
