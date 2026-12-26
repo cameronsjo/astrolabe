@@ -94,7 +94,9 @@ export function endWords(batch, sps, ags, name = null, pns = []) {
   const stops = !inside.length ? (shells || `Nothing is running in ${one ? "it" : "them"}.`)
     : `${plural(inside.length, "agent")} ${inside.length === 1 ? "stops" : "stop"}.${working ? ` ${working === inside.length ? (working === 1 ? "It is" : "All are") : working === 1 ? "1 is" : `${working} are`} still working.` : ""}${shells ? ` ${shells}` : ""}`;
   const shut = emptied.length ? ` ${emptied.length > 2 ? `${emptied.length} projects` : emptied.map((s) => s.name || "Untitled").join(" and ")} ${emptied.length === 1 ? "has" : "have"} nothing left and ${emptied.length === 1 ? "closes" : "close"} too.` : "";
-  return { title: one ? `End ${name ?? batch[0].name}?` : `End ${plural(batch.length, "tab")}?`, body: `${stops}${shut}`, keep: one ? "Keep it" : "Keep them", end: one ? "End it" : "End them" };
+  // The app holds closed tabs for a while (hold_close_s), but only this computer's, with a terminal in them.
+  const undo = batch.every((b) => !b.machine) && (inside.length || plain) ? ` You can undo this for a few minutes.` : "";
+  return { title: one ? `End ${name ?? batch[0].name}?` : `End ${plural(batch.length, "tab")}?`, body: `${stops}${shut}${undo}`, keep: one ? "Keep it" : "Keep them", end: one ? "End it" : "End them" };
 }
 
 // The menu: { label, icon, act, note, rule, danger, more }. An item that can't run isn't listed (the
@@ -134,7 +136,8 @@ export function actCommands(act, batch, ags) {
     const pinned = act === "pin";
     return agentsOf(batch, ags).filter((a) => (a.pinned === true) !== pinned).map((a) => ["terminal.pin", { terminal: a.address, pinned }]);
   }
-  if (act === "close") return batch.map((b) => ["tab.close", { id: b.id, confirmed: true }]);
+  // One command, so the tabs are held together and one Undo brings them all back.
+  if (act === "close") return batch.length ? [["tab.end", { ids: batch.map((b) => b.id) }]] : [];
   return [];
 }
 

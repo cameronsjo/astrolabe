@@ -4129,6 +4129,7 @@ impl AppWindow {
             "session.flip" => self.fork_session_flip(a, window, cx), // FORK(astrolabe-session)
             "session.start" => self.fork_session_start(a, person, window, cx), // FORK(astrolabe-session)
             "held.reopen" => self.fork_held_reopen(a, person, window, cx), // FORK(held-close)
+            "tab.end" => self.fork_end_tabs(a, person, window, cx), // FORK(held-close)
             "terminal.select_all" => {
                 let view = match Self::owned(a, "terminal") {
                     Some(address) => self.shown_terminal_view(&address, window, cx),

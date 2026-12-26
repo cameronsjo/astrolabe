@@ -1454,11 +1454,13 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   for 10 s. The sidebar's foot shows "Held n" with the live agents in it while any are held (a click reopens);
   agents in a held space still alert. `held.reopen {id?}` puts it back with its tab tree
   (`cmd-alt-t` on macOS, `ctrl-alt-shift-t` elsewhere; no id: the newest, and the person gets a
-  list when several are held); `herdr-app ls` lists them under `held`. After `hold_close_s`
+  list when several are held; `ids` for several at once); `herdr-app ls` lists them under `held`. After `hold_close_s`
   (settings.json, seconds, default 600, 0 to 1800; 0 ends them at once as before) the terminals
   end and the app log names them and their programs. The list is kept in `<app home>/held.json`
   with wall-clock deadlines, so a quit, crash or sleep ends overdue holds at the next start.
   Agents, scripts and mods that pass `confirmed: true` end the terminals at once, as before.
+  The sidebar's End… and Close tabs… run `tab.end {ids}`, which holds all their tabs with one
+  toast and one Undo; it is the person's, so agents and scripts can't run it.
   Only spaces on this computer are held. A held terminal given a pane again (`terminal.keep`)
   is never ended by its hold. Reopening a held space whose id is open again (one of its tabs,
   closed before it, was reopened first) puts its tabs back into that space. A refused reopen

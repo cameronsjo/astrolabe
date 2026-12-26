@@ -268,6 +268,26 @@ pub fn holding_labels(hold_id: &str) -> Value {
     json!({ "herdr.space": "", "herdr.tab": "", LABEL: hold_id })
 }
 
+/// The `ids` argument: a list of strings, else None.
+pub fn ids_arg(a: &Value) -> Option<Vec<String>> {
+    a.get("ids")?.as_array()?.iter().map(|v| v.as_str().map(str::to_owned)).collect()
+}
+
+/// How `tab.end` closes `ids`: the spaces that lose every tab, which go whole, then the other
+/// tabs, both in the order they stand. An id that is no open tab is left out.
+pub fn end_plan(model: &Model, ids: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut spaces, mut tabs) = (Vec::new(), Vec::new());
+    for s in &model.spaces {
+        let named: Vec<&Tab> = s.tabs.iter().filter(|t| ids.contains(&t.id)).collect();
+        if !named.is_empty() && named.len() == s.tabs.len() {
+            spaces.push(s.id.clone());
+        } else {
+            tabs.extend(named.iter().map(|t| t.id.clone()));
+        }
+    }
+    (spaces, tabs)
+}
+
 /// Splits `list` into the holds whose deadline has passed at `now` and the
 /// rest. Wall-clock: a machine that slept past a deadline ends that hold at
 /// the first check after it wakes.
@@ -470,6 +490,18 @@ mod tests {
         let s = m.space("s1").expect("the space is made again");
         assert_eq!(s.tabs.len(), 1);
         assert_eq!(s.active.as_deref(), Some("t2"));
+    }
+
+    #[test]
+    fn ending_tabs_takes_a_space_whole_when_every_tab_of_it_is_named() {
+        let m = model();
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(end_plan(&m, &ids(&["t2", "t1", "t3"])), (ids(&["s1", "s2"]), vec![]));
+        assert_eq!(end_plan(&m, &ids(&["t3", "t2", "gone"])), (ids(&["s2"]), ids(&["t2"])));
+        assert_eq!(end_plan(&m, &ids(&["gone"])), (vec![], vec![]));
+        assert_eq!(ids_arg(&json!({ "ids": ["a", "b"] })), Some(ids(&["a", "b"])));
+        assert_eq!(ids_arg(&json!({ "ids": ["a", 1] })), None, "one that isn't an id refuses the whole list");
+        assert_eq!(ids_arg(&json!({ "ids": "a" })), None);
     }
 
     #[test]

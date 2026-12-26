@@ -735,11 +735,20 @@ No arguments.
 
 ## `held.reopen`
 
-Reopen a closed space or tab that is still held (its tab tree and terminals, same addresses). No id: the newest; the person gets a list when several are held. `herdr-app ls` lists them under `held`.
+Reopen a closed space or tab that is still held (its tab tree and terminals, same addresses), or every hold in `ids`. No id: the newest; the person gets a list when several are held. `herdr-app ls` lists them under `held`.
 
 | Argument | Required |
 |---|---|
 | `id` | no |
+| `ids` | no |
+
+## `tab.end`
+
+Close the person's tabs together, after a dialog of a mod's own asked them: `ids` is a list of tab ids. They are held as `tab.close` holds one, a space losing every tab goes whole, and one toast undoes it all. Tabs on another machine, or with `hold_close_s` 0, end their terminals now. Agents and scripts use `tab.close`. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `ids` | yes |
 
 ## `agent.dismiss`
 
