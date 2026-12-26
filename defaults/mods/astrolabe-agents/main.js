@@ -15,10 +15,14 @@ import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-tro
 import { TEXT, RADIUS, calm, lift, liftText, brighten, sink, dim, dimMore } from "./tokens.js";
 import { look, projectHue, star, statusMark, stepLine } from "./parts.js"; // FORK(astrolabe-parts)
 import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
+import { RowDrag, pickFill } from "./drag.js"; // FORK(tab-batch): rows dragged onto a project
 import { STEPS_KEY, STEPS_EVERY_MS, pollSteps } from "./steps.js"; // FORK(astrolabe-steps)
 
 // FORK(tab-batch): the most the tab menu's popup takes; it is as tall as its items (that mod's mod.json says the same).
 const BATCH_MENU_H = 460;
+// FORK(tab-batch): its dialogs' sizes (DIALOG and END_DIALOG there).
+const BATCH_MOVE = { width: 460, height: 400 };
+const BATCH_END = { width: 400, height: 260 };
 // FORK(tab-batch): a rename field keeps the keyboard this long after it opens, while the menu that
 // asked for it closes and the app hands the keyboard back to the pane.
 const RENAME_HOLD_MS = 500;
@@ -178,13 +182,14 @@ export default class Agents extends View {
     // FORK(tab-batch): the last row ⌘-clicked (⇧-click runs from it), and the sidebar's own key
     // focus, taken on a pick so Esc can clear the picks.
     this.anchor = null;
+    this.drag = new RowDrag((ids) => setShared(PICKS_KEY, livePicks(shared(PICKS_KEY), spaces()).filter((id) => !ids.includes(id))));
     this.keyFocus = cx.focus_handle?.() ?? null;
     // FORK(tab-batch): the row whose name is being edited, { tab, pane, was, at }, or null, and what
     // each drawn tab row reads (tab -> { text, pane }), which a rename starts from.
     this.renaming = null;
     this.names = new Map();
-    // FORK(tab-batch): the row whose icon, and the heading, the pointer is on: they offer picking.
-    // Under a look, also the row that shows its details (`over`).
+    // The row the pointer is on, which under a look shows its details (`over`), and the heading it is
+    // on, which offers Pick all (FORK(tab-batch)).
     this.overBox = null;
     this.drawnRows = new Set(); // the keys `overBox` can hold, filled as rows draw
     this.overRun = null;
@@ -195,6 +200,7 @@ export default class Agents extends View {
         const text = String(await nextCommand());
         if (text.startsWith("rename:")) this.startRename(text.slice("rename:".length), cx);
         else if (text === "picked") this.takeKeys(cx);
+        else if (text.startsWith("unmove:")) this.drag.undo(text.slice("unmove:".length)); // a move notice's Undo
         else if (text === "view") { this.setView(this.view === "state" ? "projects" : "state"); cx.notify(); } // the footer's view button and the palette
       }
     });
@@ -601,9 +607,6 @@ export default class Agents extends View {
     const isPicked = (tab) => picks.includes(tab);
     const foreign = (tab) => picks.length > 0 && machineOfTab(sp, tab) !== pickMachine;
     const drawn = (tab) => { if (tab && !pickOrder.includes(tab)) pickOrder.push(tab); };
-    // A tab's check box goes on its first drawn row only (its agents under it take the fill alone).
-    const boxed = new Set();
-    const firstBox = (tab) => Boolean(tab) && !boxed.has(tab) && Boolean(boxed.add(tab));
     const setPicks = (next) => setShared(PICKS_KEY, next);
     // Adds or drops a tab, or (range) adds the run to it. The sidebar takes the keyboard, so Esc clears.
     const pickRow = (tab, range, cx) => {
@@ -623,13 +626,15 @@ export default class Agents extends View {
       if (f?.pane) run("pane.focus", { pane: f.pane });
       cx?.notify?.();
     };
-    // A row's click: with ⌘ or ⇧ it picks; a plain one clears the picks and opens the row, as before.
+    // A row's click opens it; with ⌘ or ⇧ it picks. Once a row is picked every plain click picks too,
+    // until none is left, or Esc or the foot's ✕ ends it. A row that can't join opens and ends it.
     // named: the tab whose name this row reads, or null.
     const rowClick = (named, tab, open) => (e, cx) => {
       const m = e?.modifiers ?? {};
+      if (this.drag.clicked()) return;
       // A double-click on a row that reads its tab's name renames it, as on the tab bar.
-      if (e?.click_count === 2 && !m.platform && !m.shift && named) return this.startRename(named, cx);
-      if ((m.platform || m.shift) && tab) return pickRow(tab, m.shift === true && m.platform !== true, cx);
+      if (e?.click_count === 2 && !m.platform && !m.shift && !picks.length && named) return this.startRename(named, cx);
+      if ((m.platform || m.shift || (picks.length > 0 && !foreign(tab))) && tab) return pickRow(tab, m.shift === true && m.platform !== true, cx);
       if (picks.length) setPicks([]);
       open();
     };
@@ -659,42 +664,22 @@ export default class Agents extends View {
         })
         .child(Input.new(this.renaming.input).flex_1().h_full().text_size(TEXT.body).text_color(t.foreground));
     };
-    // A picked row: the accent's faint fill and edge, stronger than the shown row's outline.
-    const hex = /^#[0-9a-f]{6}$/i.test(t.accent ?? "");
-    const pickedLook = (el) => el.bg(hex ? `${t.accent}22` : t.selected).px(7).border_1().border_color(hex ? `${t.accent}66` : t.accent); // grid-exempt: 7 + the 1 px edge keeps the row still
-    const pickBox = (on) => (on
-      ? h_flex().size(14).flex_none().items_center().justify_center().rounded(RADIUS.mark).bg(t.accent).child(svg("mods/workspace-chrome/check.svg").size(10).flex_none().text_color(t.chrome))
-      : div().size(14).flex_none().rounded(RADIUS.mark).border(1.5).border_color(t.dim));
-    // The start of a row: its icon, which turns into the tab's check box under the pointer, and on
-    // every row once one is picked, so nothing moves sideways. A click there picks, with no ⌘ held.
-    const boxes = this.drawnRows; // the boxes this render draws, and under a look its rows
+    // A picked row fills with violet, and keeps it under the pointer; one being dragged goes dim. The
+    // foot says how many are picked. gold stays with needs you.
+    const pickedLook = (el) => el.bg(pickFill(t));
+    const rowLift = (tab) => (isPicked(tab) ? (el) => el.bg(pickFill(t, true)) : lift(t));
+    // A press on a row can turn into a drag of its tab, or of every pick in sight when it is one of them.
+    const grab = (tab) => (e, cx) => this.drag.press(!tab ? [] : isPicked(tab) ? [tab, ...picks.filter((id) => id !== tab && pickOrder.includes(id))] : [tab], this.names.get(tab)?.text || tabs.get(tab)?.name || "Tab")(e, cx);
+    // Whether a tab's rows are dim: they can't join the picks, or they are on the move.
+    const faded = (tab) => foreign(tab) || this.drag.has(tab);
+    const boxes = this.drawnRows; // under a look, the rows this render draws
     boxes.clear();
-    const boxHover = (key) => this.pointer(key);
-    const boxClick = (tab) => (e, cx) => pickRow(tab, e?.modifiers?.shift === true, cx);
-    const slot = (key) => h_flex().id(`box-${key}`).size(16).flex_none().items_center().justify_center();
-    const lead = (tab, key, pic) => {
-      const first = firstBox(tab);
-      if (foreign(tab) || (!pic && !picks.length)) return pic;
-      // Further rows of a tab keep their icon; while picking, a click on it still means the tab's box.
-      if (!first) return pic && tab && picks.length ? slot(key).cursor_pointer().on_click(boxClick(tab)).child(pic) : pic;
+    // A row at its level. Under a look the whole line hears the pointer, which shows the row's details.
+    const placed = (key, depth, row) => {
+      if (!skin) return row.when(depth > 0, (el) => el.ml(INDENT * depth));
       boxes.add(key);
-      return slot(key).cursor_pointer().on_hover(boxHover(key)).on_click(boxClick(tab))
-        .child(picks.length || this.overBox === key || !pic ? pickBox(isPicked(tab)) : pic);
+      return h_flex().id(`line-${key}`).flex_none().items_center().ml(INDENT * depth).on_hover(this.pointer(key)).child(row.flex_1().min_w(0));
     };
-    // A row with no icon (a tab's name row in the Projects view) has its box in the margin before it,
-    // so its name stays put; the pointer anywhere on the row shows it. `row`: the row, without its margin.
-    const gutter = (tab, key, depth, row) => {
-      const on = firstBox(tab) && !foreign(tab);
-      if (on || skin) boxes.add(key);
-      return h_flex().id(`line-${key}`).flex_none().items_center().ml(INDENT * depth - 16)
-        .when(on || Boolean(skin), (el) => el.on_hover(boxHover(key)))
-        // Further rows of a tab have no box; while picking, a click there still means the tab's (as lead does).
-        .child(slot(key).when(on || (Boolean(skin) && Boolean(tab) && picks.length > 0 && !foreign(tab)), (el) => el.cursor_pointer().on_click(boxClick(tab))).when(on && (picks.length > 0 || this.overBox === key), (el) => el.child(pickBox(isPicked(tab)))))
-        .child(row.flex_1().min_w(0));
-    };
-    // A row at its level. With no icons every row's check box goes in the margin (gutter), so the name
-    // stays put; no row there sits at level 0 (the By state view starts at 1), to have room for it.
-    const placed = (tab, key, depth, row) => (skin ? gutter(tab, key, depth, row) : row.when(depth > 0, (el) => el.ml(INDENT * depth)));
     // The shown tab's row: a fill, and a faint gold outline unless the look keeps gold for needs you.
     // Whether a row's details show: always without a look, else only under the pointer.
     const detailed = (key) => !skin || this.over(key);
@@ -745,7 +730,7 @@ export default class Agents extends View {
     const sideWidth = find(layout(), "sidebar")?.size?.px ?? 268;
     const agentRow = (a, { edge = false, depth = 0, folded = false, project = null } = {}) => {
       drawn(a.tab);
-      const start = skin ? null : lead(a.tab, `ag-${a.address}`, icon(a.program, 16, t.foreground)); // FORK(tab-batch)
+      const start = skin ? null : icon(a.program, 16, t.foreground);
       const alone = tabCounts.get(a.tab) === 1;
       const own = label(a);
       const more = fork.detailOf(all, a.address, tabs.get(a.tab)?.named && alone, /^\d+$/.test(own) ? null : own); // FORK(agents)
@@ -775,9 +760,10 @@ export default class Agents extends View {
         .when(edge, shownLook)
         .when(a.focused && !edge, (el) => el.bg(t.selected))
         .when(isPicked(a.tab), pickedLook) // FORK(tab-batch)
-        .when(foreign(a.tab), (el) => el.opacity(0.45)) // FORK(tab-batch)
+        .when(faded(a.tab), (el) => el.opacity(0.45)) // FORK(tab-batch)
         .cursor_pointer()
-        .hover(lift(t)).active(sink)
+        .hover(rowLift(a.tab)).active(sink)
+        .on_mouse_down("left", grab(a.tab)) // FORK(tab-batch)
         .when(Boolean(skin), (el) => el.tooltip([name, state, machine, a.program?.name].filter(Boolean).join(" · ")))
         .on_click(rowClick(alone ? a.tab : null, a.tab, () => go({ kind: "agent", pane: a.pane })))
         // FORK(tab-batch): an agent alone in its tab stands for the tab, so its row opens the tab's menu
@@ -828,14 +814,14 @@ export default class Agents extends View {
         // pin-width left of an unpinned row's; in the State view pinned rows are their own run.
         .when(a.pinned === true, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.accent)));
       // The level's margin goes on the row with its task line, so the two stay aligned.
-      const block = placed(a.tab, `ag-${a.address}`, depth, fork.withTask(row, skin ? { ...a, program: { ...a.program, icon: true } } : a, all, t, false)); // FORK(agents)
+      const block = placed(`ag-${a.address}`, depth, fork.withTask(row, skin ? { ...a, program: { ...a.program, icon: true } } : a, all, t, false)); // FORK(agents)
       return [block, ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false, depth, hues.get(a.space)))];
     };
 
     // A tab with two or more agents, or none: the tab's name; the shown tab has a fill and a faint gold outline.
     // depth: its level. A tab of two or more agents has a chevron that folds it; folded, it shows how
     // many agents it holds and their most urgent mark.
-    const groupRow = (g, depth = 1, folded = false) => gutter(g.tab.id, `tab-${g.tab.id}`, depth, (drawn(g.tab.id), h_flex())
+    const groupRow = (g, depth = 1, folded = false) => placed(`tab-${g.tab.id}`, depth, (drawn(g.tab.id), h_flex())
       .id(`grp-${g.tab.id}`)
       .px(8)
       .h(26)
@@ -847,8 +833,9 @@ export default class Agents extends View {
       .cursor_pointer()
       .when(g.shown, shownLook)
       .when(isPicked(g.tab.id), pickedLook) // FORK(tab-batch)
-      .when(foreign(g.tab.id), (el) => el.opacity(0.45)) // FORK(tab-batch)
-      .hover(lift(t)).active(sink)
+      .when(faded(g.tab.id), (el) => el.opacity(0.45)) // FORK(tab-batch)
+      .hover(rowLift(g.tab.id)).active(sink)
+      .on_mouse_down("left", grab(g.tab.id)) // FORK(tab-batch)
       .on_click(rowClick(g.tab.id, g.tab.id, () => go({ kind: "group", id: g.tab.id })))
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); batchMenu(g.tab.id); }) // FORK(tab-batch)
       .when(Boolean(skin) && folded && Boolean(g.top), (el) => el.child(this.front(t, { status: g.top, hue: hues.get(g.members[0]?.space) })))
@@ -894,7 +881,13 @@ export default class Agents extends View {
     // Folded, a project says what it hides (Cameron, 2026-12-21, from a mock): a "!" with no number
     // when an agent needs you, how many work, its total, and a dot when one has finished, whatever
     // else goes on. Its machine gives way to the "!", so the name keeps its room.
-    const projectRow = (p) => (skin ? this.watch(h_flex().mt(4), `proj-${p.space.id}`) : h_flex())
+    // FORK(tab-batch): a project's row while dragged rows are over it or a row under it.
+    const dropRow = (id, p, small = false) => this.drag.into(h_flex().when(Boolean(skin) && !small, (el) => el.mt(4)).id(id).px(8).when(!small, (el) => el.pt(4)).h(small ? 26 : 30).flex_none().rounded(RADIUS.card).items_center().gap(8)
+      .bg(/^#[0-9a-f]{6}$/i.test(hues.get(p.space.id) ?? "") ? `${hues.get(p.space.id)}26` : t.selected)
+      .when(!nameHue(p), (el) => el.child(mark(p, small)))
+      .child(div().flex_1().min_w(0).truncate().font_medium().text_color(nameHue(p) ?? t.foreground).child(p.space.name || ""))
+      .child(div().flex_none().text_size(TEXT.meta).text_color(t.muted).child("Drop to move here")), p.space.id);
+    const projectRow = (p) => (this.drag.over === p.space.id ? dropRow(`proj-${p.space.id}`, p) : this.drag.into(skin ? this.watch(h_flex().mt(4), `proj-${p.space.id}`) : h_flex(), p.space.id)
       .id(`proj-${p.space.id}`)
       .px(8)
       .pt(4)
@@ -941,9 +934,11 @@ export default class Agents extends View {
           this.fold(p.space.id);
           cx.notify();
         })
-        .child(svg(`mods/workspace-chrome/chevron-${p.open ? "down" : "right"}.svg`).size(11).flex_none())));
+        .child(svg(`mods/workspace-chrome/chevron-${p.open ? "down" : "right"}.svg`).size(11).flex_none()))));
 
     let rows;
+    // FORK(tab-batch): the rows drawn since `from` stand for their project when something is dropped on them.
+    const land = (from, p) => { for (let i = from; i < rows.length; i++) rows[i] = this.drag.into(rows[i], p.space.id); };
     let shownAt = -1;
     if (collapsed) {
       // The rail: numbered rows in tree order.
@@ -970,13 +965,9 @@ export default class Agents extends View {
       const many = tree.filter((p) => p.groups.some((g) => g.members.length > 0)).length > 1;
       // A tab of two or more agents is one row (its harness marks, name, count, most urgent mark),
       // folded until opened; folded, it still shows its agents that need you.
-      // Its harness marks, the first one doubling as its check box.
-      const starts = (g) => {
-        if (skin) return []; // its box is in the margin
-        const pics = [...new Map(g.members.map((a) => [a.program?.key ?? a.program?.name, a.program])).values()].slice(0, 3).map((p) => icon(p, 16, t.foreground)).filter(Boolean);
-        return [lead(g.tab.id, `grp-${g.tab.id}`, pics[0] ?? null), ...pics.slice(1)].filter(Boolean);
-      };
-      const tabRow = (g, open, depth, pics = starts(g)) => placed(g.tab.id, `grp-${g.tab.id}`, depth, (drawn(g.tab.id), h_flex())
+      // Its harness marks.
+      const starts = (g) => (skin ? [] : [...new Map(g.members.map((a) => [a.program?.key ?? a.program?.name, a.program])).values()].slice(0, 3).map((p) => icon(p, 16, t.foreground)).filter(Boolean));
+      const tabRow = (g, open, depth, pics = starts(g)) => placed(`grp-${g.tab.id}`, depth, (drawn(g.tab.id), h_flex())
         .id(`grp-${g.tab.id}`)
         .px(8)
         .h(30)
@@ -987,8 +978,9 @@ export default class Agents extends View {
         .cursor_pointer()
         .when(g.shown, shownLook)
         .when(isPicked(g.tab.id), pickedLook) // FORK(tab-batch)
-        .when(foreign(g.tab.id), (el) => el.opacity(0.45)) // FORK(tab-batch)
-        .hover(lift(t)).active(sink)
+        .when(faded(g.tab.id), (el) => el.opacity(0.45)) // FORK(tab-batch)
+        .hover(rowLift(g.tab.id)).active(sink)
+        .on_mouse_down("left", grab(g.tab.id)) // FORK(tab-batch)
         // No icons under a look: the tooltip names the tab's programs, as an agent's row does.
         .when(Boolean(skin), (el) => el.tooltip([g.tab.name || label(g.members[0]), ...new Set(g.members.map((a) => a.program?.name).filter(Boolean))].join(" · ")))
         .on_click(rowClick(g.tab.id, g.tab.id, () => go({ kind: "group", id: g.tab.id })))
@@ -1069,7 +1061,7 @@ export default class Agents extends View {
             .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()));
       };
       // A project's label in a run. It opens nothing, so it has no hover.
-      const projectLabel = (run, p) => h_flex()
+      const projectLabel = (run, p) => this.drag.over === p.space.id ? dropRow(`in-${run.status}-${p.space.id}`, p, true) : this.drag.into(h_flex(), p.space.id)
         .id(`in-${run.status}-${p.space.id}`)
         .px(8)
         .h(26)
@@ -1090,14 +1082,17 @@ export default class Agents extends View {
         for (const { project, group } of run.items) {
           if (labelled && project !== last) rows.push(projectLabel(run, project));
           last = project;
+          const from = rows.length;
           // Pinned agents draw one by one, with no tab fill (their tab's other agents draw in their own run).
           if (group.members.length === 1 || run.status === "pinned") {
             for (const a of group.members) rows.push(...agentRow(a, { edge: run.status !== "pinned" && group.shown, depth, project: many && !labelled ? project : null }));
+            if (labelled) land(from, project);
             continue;
           }
           const open = this.tabsOpen.has(group.tab.id);
           rows.push(tabRow(group, open, depth));
           for (const a of open ? group.members : group.needing ?? []) rows.push(...agentRow(a, { depth: depth + 1 }));
+          if (labelled) land(from, project);
         }
       }
       if (!sections.length) rows.push(div().id("no-agents").px(8).h(28).flex_none().flex().items_center().text_size(TEXT.meta).text_color(t.dim).child("No agents yet."));
@@ -1106,6 +1101,7 @@ export default class Agents extends View {
       for (const p of tree) {
         if (p.shown) shownAt = rows.length;
         rows.push(projectRow(p));
+        const from = rows.length;
         for (const r of projectRows(p, this.tabsFolded)) {
           if (r.kind === "empty") rows.push(div().id(`empty-${p.space.id}`).ml(INDENT).px(8).h(24).flex_none().flex().items_center().text_size(TEXT.meta).text_color(t.dim).child("No sessions yet."));
           else if (r.kind === "group") rows.push(groupRow(r.group, 1, r.folded === true));
@@ -1114,6 +1110,7 @@ export default class Agents extends View {
             rows.push(...agentRow(r.agent, { edge: lone && r.group.shown, depth: lone || !p.open ? 1 : 2, folded: !p.open }));
           }
         }
+        land(from, p);
       }
       // Projects in the projects file with no space yet (CAM-2610): a click opens one, a shell
       // only; the projects mod looks the name up in its own read of the file.
@@ -1206,7 +1203,7 @@ export default class Agents extends View {
     // As sheet-side's field: the hint shows only where the sidebar has room for it.
     const hint = search && (find(layout(), "sidebar")?.size?.px ?? 268) >= 210 ? paletteHint(keys()) : null;
 
-    return v_flex()
+    return this.drag.around(v_flex()) // FORK(tab-batch)
       .size_full()
       .min_h(0)
       .bg(t.chrome)
@@ -1215,6 +1212,7 @@ export default class Agents extends View {
       .when(Boolean(this.keyFocus), (el) => el.track_focus(this.keyFocus).on_key_down((e, cx) => {
         if (e.key !== "escape" || !picks.length) return;
         cx.stop_propagation();
+        if (this.drag.live) return this.drag.end(cx); // the picks stay
         // Esc still held from closing the menu: clearing now would send its next repeat to the agent.
         if (!e.is_held) clearPicks(cx);
       }))
@@ -1288,11 +1286,15 @@ export default class Agents extends View {
       .child(v_flex().id("ag-list").flex_1().min_h(0).pt(collapsed ? 0 : 8).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").track_scroll(this.scroll).children(rows))
       // FORK(tab-batch): while rows are picked, how many, what can be done with them, and the way out.
       .when(!collapsed && picks.length > 0, (el) => {
-        const button = (id, act) => h_flex().id(id).flex_none().h(24).px(8).gap(4).items_center().rounded(RADIUS.control).border_1().border_color(t.border).text_color(t.muted).cursor_pointer().hover(liftText(t)).active(sink).on_click(act);
-        return el.child(h_flex().id("picks-strip").mx(8).my(4).pl(12).pr(4).h(32).flex_none().gap(4).items_center().rounded(RADIUS.card).bg(t.raised).border_1().border_color(t.border).text_size(TEXT.meta)
+        const act = (id, press) => h_flex().id(id).flex_none().h(24).px(8).items_center().rounded(RADIUS.control).text_color(t.ansi13 ?? t.foreground).cursor_pointer().hover(lift(t)).active(sink).on_click(press);
+        const reads = (id) => this.names.get(id)?.text ?? null; // a dialog names a tab as its row does
+        const dialog = (part, size) => openOverlay({ mod: "astrolabe-tab-batch", kind: "dialog", ...size, modal: true, props: { part, tabs: inSight, name: inSight.length === 1 ? reads(inSight[0]) : null, names: inSight.map(reads) } });
+        return el.child(h_flex().id("picks-strip").mx(8).pl(8).h(36).flex_none().items_center().border_t(1).border_color(t.border).text_size(TEXT.meta)
           .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(inSight.length === picks.length ? `${picks.length} picked` : `${inSight.length} picked · ${picks.length - inSight.length} hidden`))
-          .when(inSight.length > 0, (strip) => strip.child(button("picks-actions", () => batchMenu(inSight[0])).child("Actions…")))
-          .child(button("picks-clear", (_e, cx) => clearPicks(cx)).child("Clear")));
+          .when(inSight.length > 0, (strip) => strip
+            .child(act("picks-move", () => dialog("move", BATCH_MOVE)).child("Move…"))
+            .child(act("picks-end", () => dialog("end", BATCH_END)).child("End…")))
+          .child(act("picks-clear", (_e, cx) => clearPicks(cx)).px(4).text_color(t.dim).tooltip("Done picking").accessibility_label("Done picking").child(svg("mods/workspace-chrome/x.svg").size(12).flex_none().text_color(t.dim))));
       })
       // Ended agents aren't counted, but the row still leads to them.
       .when(!skin && !collapsed && (parked > 0 || (shared("parked-end.ended") ?? []).length > 0), (el) => el.child(
@@ -1342,7 +1344,8 @@ export default class Agents extends View {
                 .child("»"),
             ),
         ),
-      );
+      )
+      .when(this.drag.live, (el) => el.child(this.drag.ghost(t))); // FORK(tab-batch): what the pointer carries, over everything
   }
 }
 
