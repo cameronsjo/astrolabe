@@ -13,7 +13,7 @@ import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec
 import {
   outline, sameHeading, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, placeTab, dropTab, journalsOf, withJournal, forReading,
-  mermaidBlocks, withDiagrams, diagramSwaps, movedPlace, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, clean,
+  mermaidBlocks, withDiagrams, diagramSwaps, movedPlace, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS, clean, onShelf,
 } from "./doc.js";
 import { isEpub, isPdf, encodeFileUrl, parseEpubMeta, epubCommentPrefix, createChapterCache, EPUB_PY } from "./epub.js";
 import { LEVELS, SAYS, fold, foldTarget, readingTime, samePlace, withoutFolds } from "./fold.js";
@@ -68,7 +68,7 @@ export default class Doc extends View {
     this.folder = typeof p.folder === "string" && ABSOLUTE.test(p.folder) ? p.folder : null;
     // FORK(review-items): a file a session raised for review (props {untrusted: true}) is drawn
     // with images and raw HTML off, so opening it fetches nothing (docs/fork/review-items.md).
-    this.untrusted = p.untrusted === true;
+    this.wary = p.untrusted === true; // every doc of this pane; `untrusted` also counts a Folio piece
     this.mode = "Read"; this.split = false; // split: the person's last pick was Split, which the next doc keeps
     this.text = null; this.error = null; this.reads = 0;
     this.selection = null; this.status = null; this.readStatus = null; this.coveredStatus = null;
@@ -123,7 +123,7 @@ export default class Doc extends View {
     this.review = item ? new Review(this, item, start) : null;
     this.marks = null; // what changed since the doc was last read (marks.js)
     this.others = new OtherTabs(this); // and which other tabs' docs did
-    if (this.review) this.untrusted = true;
+    if (this.review) this.wary = true;
     if (!checking()) this.sizeKeys(cx); // before the first run: commands()
     this.picker = new Picker(this, (text) => this.readAs(text), cutOff);
     if (start && ABSOLUTE.test(start)) this.open(start, cx);
@@ -144,6 +144,9 @@ export default class Doc extends View {
       if (this.pollTicks % (this.on ? 6 : 2) === 0) this.lookAtOthers(cx); // 30 s and 20 s
     });
   }
+
+  // Whether the shown doc is drawn with images, diagrams and raw HTML off.
+  get untrusted() { return this.wary || onShelf(this.file); }
 
   // Shows another doc in this pane once an unsaved edit is saved; a failed save stays put and
   // says so. `where` is "here" (the shown tab now holds it) or "new" (a tab of its own, or the
@@ -170,7 +173,7 @@ export default class Doc extends View {
     ({ tabs: this.tabs, active: this.active } = placeTab(this.tabs, this.active, file, where, undefined, this.journal));
     this.jump = null; this.top = null; // they pointed into the doc shown before
     this.opened = new Set(); this.folded = null;
-    this.file = file; this.text = null; this.error = null; this.selection = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.mode = "Read";
+    this.file = file; this.text = null; this.previewed = null; this.error = null; this.selection = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.mode = "Read";
     this.epubMeta = null; this.epubChapter = null; this.epubIndex = 0; this.epubLoading = false; this.epubReq = (this.epubReq ?? 0) + 1;
     this.pdfMode = isPdf(file); this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfNote = null; this.pdfText.drop();
     this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];
@@ -604,6 +607,7 @@ export default class Doc extends View {
       this.heads = isEpub(this.file) ? outline(this.view) : [];
       return;
     }
+    if (text == null) return; // the next doc is still loading
     // A review item has no vault to link into, and a link by name hides part of what it says.
     const item = Boolean(this.review?.holds(this.file));
     const key = this.diagramKey(), read = this.drawnFrom(text, key), whole = read.text;
@@ -747,7 +751,7 @@ export default class Doc extends View {
         for (;;) {
           if (this.mode === "Split") while (Date.now() - this.typedAt < DIAGRAM_QUIET_MS) await cx.sleep(DIAGRAM_QUIET_MS);
           // Follows whatever the pane shows now: another tab's text, once loaded, is drawn next.
-          if (this.previewed == null || this.mode === "Edit") return;
+          if (this.previewed == null || this.mode === "Edit" || this.untrusted) return;
           const key = this.diagramKey(), text = forReading(withWikilinks(this.previewed)).text;
           const source = this.wantedDiagram(text, key);
           if (source == null) return;
@@ -1126,7 +1130,7 @@ export default class Doc extends View {
       ({ tabs: this.tabs, active: this.active } = dropTab(this.tabs, this.active, at));
       if (!wasShown) { cx.notify(); return; }
       if (this.active >= 0) { this.picking = false; this.show(this.tabs[this.active], cx, "here"); return; }
-      this.file = null; this.text = null; this.error = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.selection = null; this.mode = "Read";
+      this.file = null; this.text = null; this.previewed = null; this.error = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.selection = null; this.mode = "Read";
       this.epubMeta = null; this.epubChapter = null; this.epubIndex = 0; this.epubLoading = false; this.epubReq = (this.epubReq ?? 0) + 1;
       this.pdfMode = false; this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfText.drop(); this.pdfNote = null;
       this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];
@@ -1159,7 +1163,7 @@ export default class Doc extends View {
     // HTML and formatted copies carry the drawings (formatted only while it fits); markdown keeps
     // the diagram text.
     const key = this.diagramKey();
-    const drawn = (source) => { const d = this.diagrams.get(key + source); return d?.url ? d : null; };
+    const drawn = (source) => { const d = this.untrusted ? null : this.diagrams.get(key + source); return d?.url ? d : null; };
     const isDrawing = (url) => this.diagramSources.has(url);
     let html = toHtml(withDiagrams(markdown.replace(/\r\n?/g, "\n"), drawn), isDrawing);
     if (how === "html") { cx.write_to_clipboard(html); this.status = { level: "info", text: `${what} is on the clipboard as HTML.` }; return; }
@@ -1183,7 +1187,7 @@ export default class Doc extends View {
   // A second Doc pane beside this one, on the same doc and agent: two docs side by side.
   // The split goes beside the focused pane, which is this one after the click that asked.
   openBeside(file) {
-    run("pane.split", { direction: "right", mod: "astrolabe-doc", props: { ...(this.review?.holds(file) ? this.review.props() : {}), file, agent: this.agent, folder: this.folder, on: this.on, untrusted: this.untrusted } });
+    run("pane.split", { direction: "right", mod: "astrolabe-doc", props: { ...(this.review?.holds(file) ? this.review.props() : {}), file, agent: this.agent, folder: this.folder, on: this.on, untrusted: this.wary } });
   }
 
   // The + button: a tab with the docs to open; a pick takes its place.

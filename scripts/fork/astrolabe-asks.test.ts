@@ -843,8 +843,8 @@ test("review items: what can time out is listed first and never folds, and files
   expect(doc).toContain("if (this.untrusted) view = view.raw_html(false);");
   // An open row can be cleared, like the card.
   expect(src).not.toContain("done && canClear(r)");
-  // Open beside keeps it untrusted.
-  expect(doc).toContain("on: this.on, untrusted: this.untrusted } });");
+  // Open beside keeps the pane's own say; a Folio file is untrusted in any pane.
+  expect(doc).toContain("on: this.on, untrusted: this.wary } });");
 });
 
 // FORK(astrolabe-actions): Clear tells the session, so the background copy waits 8 s with Undo first.
