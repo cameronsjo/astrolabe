@@ -230,4 +230,8 @@ test("astrolabe-doc: a diagram still drawing when a Folio piece comes up draws n
   expect(copied[0]).not.toContain("Mermaid diagram");
   view.file = "/r/a.md"; expect(view.untrusted).toBe(false);
   view.copy("html", cx); expect(copied[1]).toContain("Mermaid diagram"); // the same text in a doc of the person's own
+  // Back to an ordinary doc: nothing of the piece is left to draw while that one loads.
+  Object.assign(view, { file: "/h/.local/state/astrolabe/folio/p.md", load() {}, newMarks: () => null });
+  view.show("/r/b.md", cx); view.drawDiagrams(cx); await Promise.all(work);
+  expect(drew.length).toBe(1);
 });
