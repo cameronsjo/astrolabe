@@ -144,22 +144,39 @@ pub fn initialize_request(id: u64) -> String {
     .to_string()
 }
 
-/// Builds the ACP v1 `session/new` JSON-RPC request.
+/// Builds the ACP v1 `session/new` JSON-RPC request with an empty `mcpServers` list.
 pub fn session_new_request(id: u64, cwd: &Path) -> String {
+    session_new_request_with_mcp(id, cwd, &[])
+}
+
+/// Builds the ACP v1 `session/new` JSON-RPC request carrying host-injected `mcpServers`.
+pub fn session_new_request_with_mcp(id: u64, cwd: &Path, mcp_servers: &[Value]) -> String {
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": "session/new",
         "params": {
             "cwd": cwd.to_string_lossy(),
-            "mcpServers": [],
+            "mcpServers": mcp_servers,
         }
     })
     .to_string()
 }
 
-/// Builds the ACP v1 `session/load` JSON-RPC request for resuming a persisted session.
+/// Builds the ACP v1 `session/load` JSON-RPC request for resuming a persisted session
+/// with an empty `mcpServers` list.
 pub fn session_load_request(id: u64, acp_session_id: &str, cwd: &Path) -> String {
+    session_load_request_with_mcp(id, acp_session_id, cwd, &[])
+}
+
+/// Builds the ACP v1 `session/load` JSON-RPC request for resuming a persisted session
+/// carrying host-injected `mcpServers`.
+pub fn session_load_request_with_mcp(
+    id: u64,
+    acp_session_id: &str,
+    cwd: &Path,
+    mcp_servers: &[Value],
+) -> String {
     json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -167,7 +184,7 @@ pub fn session_load_request(id: u64, acp_session_id: &str, cwd: &Path) -> String
         "params": {
             "sessionId": acp_session_id,
             "cwd": cwd.to_string_lossy(),
-            "mcpServers": [],
+            "mcpServers": mcp_servers,
         }
     })
     .to_string()
@@ -978,6 +995,26 @@ for line in sys.stdin:
         let sess_resp: Value = serde_json::from_str(&reader.next_line().await.unwrap().unwrap()).unwrap();
         let acp_sid = extract_session_id(&sess_resp).unwrap();
         assert_eq!(acp_sid, "acp-sess-1");
+
+        // Verify wire serialization of host-injected mcpServers on session/new and session/load.
+        let injected = vec![json!({
+            "name": "study-desk",
+            "command": "study-desk",
+            "args": ["--stdio"],
+            "env": [{"name": "STUDY_ROLE", "value": "desk"}],
+        })];
+        let new_with_mcp: Value =
+            serde_json::from_str(&session_new_request_with_mcp(2, Path::new("/w"), &injected))
+                .unwrap();
+        assert_eq!(new_with_mcp["params"]["mcpServers"], json!(injected));
+        let load_with_mcp: Value = serde_json::from_str(&session_load_request_with_mcp(
+            2,
+            "acp-sess-1",
+            Path::new("/w"),
+            &injected,
+        ))
+        .unwrap();
+        assert_eq!(load_with_mcp["params"]["mcpServers"], json!(injected));
 
         stdin.write_all(format!("{}\n", session_prompt_request(3, &acp_sid, "hello")).as_bytes()).await.unwrap();
         let delta: Value = serde_json::from_str(&reader.next_line().await.unwrap().unwrap()).unwrap();
