@@ -1028,6 +1028,18 @@ impl SessionRuntime {
         self.acp_test_cmd = Some((bin, args));
     }
 
+    /// True when the test seam overrides ACP executable lookup.
+    pub fn has_acp_test_cmd(&self) -> bool {
+        #[cfg(any(test, feature = "test-seams"))]
+        {
+            self.acp_test_cmd.is_some()
+        }
+        #[cfg(not(any(test, feature = "test-seams")))]
+        {
+            false
+        }
+    }
+
     /// Turns on the single warm `pi --mode rpc` process the relay keeps for handoffs.
     pub fn enable_warm_pool(&mut self) {
         self.pool = WarmPool::new(true);

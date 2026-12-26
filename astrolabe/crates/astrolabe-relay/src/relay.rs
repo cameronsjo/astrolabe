@@ -255,6 +255,7 @@ impl RelayState {
             .approvals
             .snapshot(std::process::id(), self.port, Instant::now());
         snap.sessions = session_entries(&self.sessions.list(), &children, &self.network);
+        snap.acp_presets = Some(crate::acp::installed_presets());
         snap
     }
 
@@ -3449,6 +3450,15 @@ pub async fn session_new(
     crate::start_policy::check_start(req.harness, model.as_deref(), permission_mode.as_deref())
         .and_then(|()| crate::start_policy::check_preset(req.harness, preset.as_deref()))
         .map_err(refused)?;
+    if req.harness == HarnessKind::Acp {
+        let has_test_override = {
+            let rt = lock(state).runtime.clone();
+            lock_runtime(&rt).has_acp_test_cmd()
+        };
+        if !has_test_override {
+            crate::acp::resolve_preset_on_path(preset.as_deref()).map_err(refused)?;
+        }
+    }
     let (default_cwd, allowed_roots) = {
         let st = lock(state);
         (st.default_cwd.clone(), st.allowed_roots.clone())
@@ -3596,6 +3606,7 @@ fn handle_sync_request(st: &mut RelayState, peer: u32, req: OperatorRequest) -> 
                     "pendingApprovals": st.approvals.pending_count(),
                     "eventLog": event_log,
                     "features": astrolabe_protocol::FEATURES,
+                    "acpPresets": crate::acp::installed_presets(),
                 })),
                 error: None,
                 ..Default::default()
@@ -4458,6 +4469,34 @@ mod tests {
         assert!(!crate::sessions::is_valid_opaque_remote_id("a..b"));
         assert!(!crate::sessions::is_valid_opaque_remote_id("a b"));
         assert!(!crate::sessions::is_valid_opaque_remote_id(&"a".repeat(129)));
+        finish_relay(dir, handles).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn session_new_fails_fast_for_missing_acp_preset_without_registering() {
+        // Only meaningful if `codex-acp` is absent on this machine's PATH; skip otherwise.
+        if crate::acp::find_on_path("codex-acp").is_some() {
+            return;
+        }
+        let (dir, handles, _key) = relay_with_live_pi("acp-missing-preset").await;
+        let before = lock(&handles.state).sessions.list().len();
+        let err = session_new(
+            &handles.state,
+            NewSession {
+                harness: HarnessKind::Acp,
+                folder: None,
+                space: Some("desk".into()),
+                model: None,
+                permission_mode: None,
+                preset: Some("codex-acp".into()),
+                worktree: false,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::StartRefused);
+        assert!(err.message.contains("codex-acp"), "{}", err.message);
+        assert_eq!(lock(&handles.state).sessions.list().len(), before);
         finish_relay(dir, handles).await;
     }
 }

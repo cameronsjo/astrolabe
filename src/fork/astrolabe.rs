@@ -11,9 +11,7 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::time::Duration;
 
@@ -457,6 +455,80 @@ pub const SAFE_CODEX_MODES: &[&str] = &["read-only", "workspace-write"];
 
 /// Allowed ACP preset names `session.start` may request (searched on `PATH`).
 pub const SAFE_ACP_PRESETS: &[&str] = &["agy", "gemini", "claude-acp", "codex-acp", "pi-acp", "opencode"];
+
+/// Shared-state key publishing installed ACP preset availability for the command palette.
+pub const ACP_PRESETS_SHARED_KEY: &str = "astrolabe.acp_presets";
+
+/// Fixed `(preset_name, executable_name)` table matching `astrolabe-relay`'s `ACP_PRESETS`.
+pub const ACP_PRESET_BINS: &[(&str, &str)] = &[
+    ("agy", "agy"),
+    ("gemini", "gemini"),
+    ("claude-acp", "claude-agent-acp"),
+    ("codex-acp", "codex-acp"),
+    ("pi-acp", "pi-acp"),
+    ("opencode", "opencode"),
+];
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Scans `path_var` (absolute directories only) for executable ACP preset binaries.
+pub fn acp_presets_value_for_path(path_var: &std::ffi::OsStr) -> Value {
+    let dirs: Vec<PathBuf> = std::env::split_paths(path_var)
+        .filter(|d| !d.as_os_str().is_empty() && d.is_absolute())
+        .collect();
+    let mut installed = Vec::new();
+    let mut presets = Vec::with_capacity(ACP_PRESET_BINS.len());
+    for &(name, bin) in ACP_PRESET_BINS {
+        let found = dirs.iter().any(|dir| {
+            is_executable_file(&dir.join(bin))
+                || (cfg!(windows)
+                    && (is_executable_file(&dir.join(format!("{bin}.exe")))
+                        || is_executable_file(&dir.join(format!("{bin}.cmd")))))
+        });
+        if found {
+            installed.push(name);
+        }
+        presets.push(serde_json::json!({
+            "name": name,
+            "bin": bin,
+            "installed": found,
+        }));
+    }
+    serde_json::json!({
+        "installed": installed,
+        "presets": presets,
+    })
+}
+
+/// Publishes installed ACP preset availability to `shared("astrolabe.acp_presets")` using the
+/// same `PATH` the app passes when starting `astrolabe-relay`.
+pub fn publish_acp_presets() {
+    #[cfg(unix)]
+    let path_var = account_home()
+        .ok()
+        .map(|home| std::ffi::OsString::from(super::astrolabe_autostart::relay_path(&home)))
+        .or_else(|| std::env::var_os("PATH"));
+    #[cfg(not(unix))]
+    let path_var = std::env::var_os("PATH");
+    let value = acp_presets_value_for_path(path_var.as_deref().unwrap_or_default());
+    crate::mods::set_shared(ACP_PRESETS_SHARED_KEY.to_owned(), value);
+}
 
 /// Longest model name `session.start` accepts, in bytes (matches relay `MODEL_MAX_LEN`).
 const MODEL_MAX_LEN: usize = 128;
@@ -943,6 +1015,41 @@ mod tests {
         let mut bad_model = base("claude-code", "/tmp/a", None);
         bad_model.model = Some("--dangerously-skip-permissions".into());
         assert!(start_session_line(&bad_model).is_err());
+    }
+
+    #[test]
+    fn acp_presets_value_for_path_matches_safe_list_and_checks_executable_bit() {
+        let names: Vec<&str> = ACP_PRESET_BINS.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, SAFE_ACP_PRESETS);
+
+        let dir = scratch("acppresets");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let agy = dir.join("agy");
+            std::fs::write(&agy, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let claude_acp = dir.join("claude-agent-acp");
+            std::fs::write(&claude_acp, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&claude_acp, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let gemini = dir.join("gemini");
+            std::fs::write(&gemini, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&gemini, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let opencode_dir = dir.join("opencode");
+            std::fs::create_dir(&opencode_dir).unwrap();
+            std::fs::set_permissions(&opencode_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let val = acp_presets_value_for_path(dir.as_os_str());
+            assert_eq!(val["installed"], serde_json::json!(["agy", "claude-acp"]));
+            let presets = val["presets"].as_array().unwrap();
+            assert_eq!(presets.len(), ACP_PRESET_BINS.len());
+            assert_eq!(presets[0], serde_json::json!({ "name": "agy", "bin": "agy", "installed": true }));
+            assert_eq!(presets[1], serde_json::json!({ "name": "gemini", "bin": "gemini", "installed": false }));
+            assert_eq!(presets[5], serde_json::json!({ "name": "opencode", "bin": "opencode", "installed": false }));
+        }
+        let empty = acp_presets_value_for_path(std::ffi::OsStr::new(""));
+        assert_eq!(empty["installed"], serde_json::json!([]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
