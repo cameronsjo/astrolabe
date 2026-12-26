@@ -6,6 +6,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Fixed
 
+- Opening a long `events.jsonl` parsed and held every event before keeping the newest 50,000: about 1.1 s and 470 MiB per million events, and the memory stayed after start-up. The relay now reads each line's `seq` and time only, parses the kept tail in full, and rewrites the 30-day prune by streaming, so start-up is about 3.4x faster and memory stays near 30 MiB whatever the file's size. A line whose event this build can't read now stays in the file through a prune and still counts toward the next `seq`.
 - The relay installer and `astrolabe-ctl stack` (cameronsjo/herdr-app#466):
   - An install or rollback killed between its three renames no longer leaves a mixed trio that reads as a dev build forever. A `started` line goes into `~/.local/state/astrolabe/installed` before any file changes (when it can't be written, nothing is changed), and the next install repairs a mix of the two releases. A mix that holds a dev build is still never replaced without `--force-dev`. `stack status` shows `mixed`.
   - A rename that fails puts every file back, `.prev` included, in an install and in a rollback. A rollback that could not put them back keeps the hold.
