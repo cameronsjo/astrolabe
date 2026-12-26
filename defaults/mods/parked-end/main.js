@@ -168,7 +168,7 @@ export default class ParkedEnd extends View {
       for (const e of Object.values(all)) if (old(e)) setShared(ENDED, forget(shared(ENDED), e?.session));
       setShared(ENDING, Object.fromEntries(left));
     }
-    if (shared(CANT) && old(shared(CANT))) setShared(CANT, null);
+    if (shared(CANT) && !(Date.now() - shared(CANT).at < HOUR)) setShared(CANT, null);
   }
 
   tick(cx) {
@@ -277,28 +277,31 @@ export default class ParkedEnd extends View {
   }
 
   async endNow(terminal, cx) {
-    // Still parked, and the same process: it may be brought back while its session is read, or before Undo runs out.
-    const parked = (pid) => terminals().find((x) => idOf(x) === terminal && (x.state ?? "live") === "live" && (pid === undefined || x.pid === pid)
-      && !panes().some((p) => p.terminal === terminal));
-    const t = parked();
-    if (!t) return;
+    const live = () => terminals().find((x) => idOf(x) === terminal && (x.state ?? "live") === "live");
+    const shown = () => panes().some((p) => p.terminal === terminal);
+    const t = live();
+    if (!t || shown()) return;
     const r = comeback(t);
+    // It may be brought back, or run another agent, while its session is read or before Undo runs out.
+    const same = () => { const x = live(); return x?.pid === t.pid && !shown() && (r.path === undefined || (x.foreground?.pid === r.agent && comeback(x).path === r.path)); };
     if (r.record) {
       const look = await this.look(r.path, HOUR).catch(() => null);
       if (look?.code !== 0) r.why = "its session was never saved, or could not be read";
       else if (look.stdout.split("\n").includes("config")) r.why = "its session is in another config folder";
     }
-    if (!parked(t.pid) || shared(ENDING)?.[terminal]) return; // or pressed twice
+    if (!same() || shared(ENDING)?.[terminal]) return; // or pressed twice
     if (r.why) return setShared(CANT, { terminal, why: r.why, at: Date.now() });
     const { session, name } = r.record;
-    setShared(ENDED, add(shared(ENDED), r.record, Date.now()));
-    setShared(ENDING, { ...shared(ENDING), [terminal]: { session, at: Date.now() } });
+    const at = Date.now(); // names this press: End, Undo and End again is another
+    setShared(ENDED, add(shared(ENDED), r.record, at));
+    setShared(ENDING, { ...shared(ENDING), [terminal]: { session, at } });
     notify({ title: `Ended ${name}`, level: "info", timeout: UNDO_MS, verb: "Undo", action: { name: `parked-end.undo:${terminal}` } });
     await cx.sleep(UNDO_MS);
     const { [terminal]: still, ...others } = shared(ENDING) ?? {};
-    if (still?.session !== session) return; // kept
-    if (!parked(t.pid)) return void this.undo(terminal);
+    if (still?.session !== session || still.at !== at) return; // kept
+    if (live() && !same()) return void this.undo(terminal);
     setShared(ENDING, others);
+    if (!live()) return; // it ended by itself, and can come back all the same
     // Its time to go starts now (bringBack's "wait"), unless it was forgotten meanwhile.
     if ((shared(ENDED) ?? []).some((x) => x.session === session)) setShared(ENDED, add(shared(ENDED), r.record, Date.now()));
     console.log(`parked-end: ending ${terminal} (session ${session}), asked from the tray`);

@@ -243,6 +243,23 @@ test("parked agents: End by hand waits for Undo, and one that can't come back is
   await v.restore(S, cx);
   wake(); await end;
   expect(w.runs).toEqual([["terminal.keep", { terminal: "t1", place: "tab" }]]);
+  // End, Undo, then End again: the first press's time running out doesn't cut the second's short.
+  w.runs.length = 0;
+  const first = v.endNow("t1", cx);
+  await Bun.sleep(0);
+  const wakeFirst = wake;
+  v.undo("t1");
+  w.now = 5000;
+  const second = v.endNow("t1", cx);
+  await Bun.sleep(0);
+  wakeFirst(); await first;
+  expect(w.runs).toEqual([]);
+  // Another agent started there meanwhile: it isn't the one End was pressed on.
+  const was = w.all;
+  w.all = [agent({ foreground: { pid: 77, argv: ["claude"], cwd: "/h/code/my.app" } })];
+  wake(); await second;
+  expect([w.runs, w.store[ENDED], w.store["parked-end.ending"]]).toEqual([[], [], {}]);
+  w.all = was;
   // Left alone, it ends once, and its record says when.
   w.runs.length = 0;
   end = v.endNow("t1", cx);
