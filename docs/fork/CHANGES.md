@@ -1433,3 +1433,13 @@ Added 2026-12-25 (part of Linear CAM-2996). The tab row's Studio chip (`astrolab
 - `suggest.js`: the message Send types into the agent's terminal names the board's file and never quotes it, and goes only to an agent that waits for a message. It also says how to look at the board (`herdr-app shot`), to ask about a part rather than guess, and to read the file again before answering more. What an agent suggests is a file beside the board, so nothing it proposes is on the board until the person keeps it.
 - `live.js`: an agent's place on a board is its terminal's `studio` label, not a field of the board: it ends with the terminal, every pane sees it, and an agent can move itself. Live only shows; the one thing it writes on the board is a part marked done when the person sends its agent on. **Start Claude** sits in the pane's head while live, and names the part it would start on (`startsOn`): the picked one, else the first, left to right, with work for an agent and nobody on it.
 - Seams: `sheet-pane/fork.js` names the pane "Studio"; `astrolabe.json` has the option.
+
+## Two rows at the top of a pane (`FORK(astrolabe-toolbar)`)
+
+Added 2026-12-26. The Doc, Diff and Queue panes have the same two rows as a browser pane: what is open, then how you see it and what you can do. The rule is in `docs/fork/interactions.md` (Toolbars).
+
+- `toolbar.js` draws them. Each of the three mods holds the same bytes (`scripts/fork/astrolabe-parts.test.ts`), and the same test holds `OWN_HEAD` in `src/window/fork_browser.rs` equal to the mods that have the file.
+- On the astrolabe layout a pane in `OWN_HEAD` gets no header from the app: one marked line in `frame_pane` (`src/window.rs`). Its grip sits at the end of the first row, where `headRow` keeps 48 px free. Other layouts draw their own header above the rows, as before. A zoomed pane keeps the app's header, which says it is zoomed.
+- Doc: Copy moved into ⋯. The zoom levels have no bar of their own, and a narrow pane has its views under ⋯.
+- Diff: the three ways to review, GitHub and Merge are in the second row. Merge's second press names the branch it goes into, since a narrow row may cut it. The bottom bar keeps what GitHub says and Ask agent to fix.
+- Queue: the states are in the second row. Start next hands Claude the first ready task that has a spec, as that row's Claude button does, and never one already sent from this pane. It rests for 3 s after a press, and is absent when there is nothing to start.
