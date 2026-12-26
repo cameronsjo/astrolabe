@@ -1302,11 +1302,12 @@ Changed 2026-12-12. A release reaches the in-app updater's feed (`app-latest`, `
 
 ## PRs don't wait on macOS (`FORK(ci-macos)`)
 
-Added 2026-12-26, Cameron's choice. A macOS machine on GitHub's free runners often took 10 to 20 minutes to start, and `ci.yml`'s macOS leg finished last in 21 of 22 runs, about 11 minutes after the other platforms, so most of a PR's wait was that queue. Now a PR runs its macOS tests in one job, `macOS tests` in `fork-browser.yml`, which no required check waits for: `ci.yml`'s macOS leg (its cache, commands and tests), `fork-mods.yml`'s macOS leg, and the browser-webkit tests when `changes` says they can be affected. That is one macOS machine per PR instead of up to three.
+Added 2026-12-26, Cameron's choice. A macOS machine on GitHub's free runners often took 10 to 20 minutes to start, and `ci.yml`'s macOS leg finished last in 21 of 22 runs, about 11 minutes after the other platforms, so most of a PR's wait was that queue. Now a PR runs its macOS tests in jobs that no required check waits for: `macOS tests` in `fork-browser.yml` (`ci.yml`'s macOS leg, with its cache, commands and tests, then the browser-webkit tests when `changes` says they can be affected, on one machine instead of two) and `fork-mods macOS (doesn't block the PR)` in `fork-mods.yml` (that leg's steps on the same `macos-latest` image, when its filter says so).
 
-- On a PR, `ci.yml` builds its matrix without macOS, the required `browser-webkit` check reports from Linux, and the `fork-mods (macos-latest)` leg reports from Linux, as its idle legs already did. A macOS-only failure shows on the PR as a red `macOS tests` and blocks nothing.
+- On a PR, `ci.yml` builds its matrix without macOS, the required `browser-webkit` check reports from Linux, and the `fork-mods (macos-latest)` leg reports from Linux, as its idle legs already did. A macOS-only failure shows on the PR as a red non-required check and blocks nothing.
 - On master nothing changes: all three platforms run in `ci.yml`, `fork-mods.yml` runs its macOS leg, and `macos` runs the browser-webkit tests, so a macOS failure fails the workflow and the update feed (`scripts/fork/app-latest`) holds the build back.
-- `scripts/fork/fork-workflow-filters.test.ts` pins the split and compares the macOS job's copies with `ci.yml` and `fork-mods.yml`.
+- `scripts/fork/fork-workflow-filters.test.ts` pins the split and compares the PR jobs' copies with `ci.yml`'s macOS leg and `fork-mods.yml`'s matrix leg.
+- The mod tests stay on `macos-latest` (macOS 26): on `macos-15`, `browser-daily-running.test.ts`'s positive control failed in this PR's first run.
 - Seam: `ci.yml`, the `include:` line of `platform-tests`' matrix. Upstream's matrix is the push list in it; take upstream's list there when it changes and drop macOS from the PR list.
 
 ## CI caches (`FORK(ci-cache)`)

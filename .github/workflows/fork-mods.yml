@@ -118,15 +118,15 @@ jobs:
     # and not from the machine: it does that on Linux, so it neither waits for nor
     # holds one of the account's few macOS machines.
     # FORK(ci-macos): on a PR the macOS leg always reports from Linux, so the PR
-    # never waits for a macOS machine; fork-browser.yml's `macos` job runs these
-    # tests on the PR without blocking it. Master still runs them here.
+    # never waits for a macOS machine; `macos-pr` below runs its tests on the PR
+    # without blocking it. Master still runs them here.
     runs-on: ${{ (github.event_name == 'push' || (needs.changes.outputs.run != 'false' && matrix.os != 'macos-latest')) && matrix.os || 'ubuntu-latest' }}
     timeout-minutes: 10
     env:
       RUN: ${{ github.event_name == 'push' || (needs.changes.outputs.run != 'false' && matrix.os != 'macos-latest') }}
     steps:
       - if: env.RUN != 'true'
-        run: echo "No mod, script or fork workflow file changed, or this is the macOS leg of a PR (fork-browser.yml's macOS tests job runs it); nothing to test here."
+        run: echo "No mod, script or fork workflow file changed, or this is the macOS leg of a PR (the fork-mods macOS job runs it); nothing to test here."
       # The tests strip `import` lines matched up to "\n"; a CRLF checkout leaves them in.
       - if: env.RUN == 'true' && runner.os == 'Windows'
         run: git config --global core.autocrlf false
@@ -150,4 +150,32 @@ jobs:
         run: bun install --frozen-lockfile --cwd scripts/fork
       - name: Test the fork's mods
         if: env.RUN == 'true'
+        run: bun test --timeout 20000 scripts/fork-mods.test.ts scripts/fork/ scripts/agents.test.ts scripts/mod-storage.test.ts scripts/changes.test.ts scripts/files.test.ts scripts/palette.test.ts scripts/settings.test.ts scripts/default-layout-storage.test.ts
+
+  # FORK(ci-macos): the macOS leg's tests on a PR, on the same macOS image, under
+  # a name no required check waits for. Same steps as the leg, minus the
+  # Windows one (scripts/fork/fork-workflow-filters.test.ts compares them).
+  macos-pr:
+    name: fork-mods macOS (doesn't block the PR)
+    needs: [changes]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.run != 'false' }}
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Pinned by commit, not `curl bun.sh/install | bash`: a master job can write
+      # caches the Mac build restores (docs/fork/weekly-sync.md § Trust).
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+          # A master job writes no cache the Mac build could restore.
+          no-cache: true
+      # --timeout 20000: upstream's files.test.ts spawns a real shell per case; on
+      # windows-latest one case takes 3-5 s against bun's 5 s default.
+      # FORK(browser): scripts/fork/browser-markdown.test.ts needs happy-dom.
+      - name: Install the fork scripts' test dependencies
+        run: bun install --frozen-lockfile --cwd scripts/fork
+      - name: Test the fork's mods
         run: bun test --timeout 20000 scripts/fork-mods.test.ts scripts/fork/ scripts/agents.test.ts scripts/mod-storage.test.ts scripts/changes.test.ts scripts/files.test.ts scripts/palette.test.ts scripts/settings.test.ts scripts/default-layout-storage.test.ts

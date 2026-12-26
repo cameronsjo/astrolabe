@@ -2,9 +2,9 @@
 # the default features only, and `browser-pane` compiles only on macOS, so a
 # sync PR that breaks the browser fails here, not on Cameron's Mac. Fork-only
 # file: upstream syncs never conflict on it. Steps mirror ci.yml's macOS job.
-# FORK(ci-macos): on a PR this file also runs ci.yml's and fork-mods.yml's macOS
-# tests, in one `macos` job that no required check waits for, so a PR never
-# waits on a macOS machine. Master runs every macOS test and requires it.
+# FORK(ci-macos): on a PR this file also runs ci.yml's macOS tests, in one
+# `macos` job that no required check waits for, so a PR never waits on a macOS
+# machine. Master runs every macOS test and requires it.
 name: fork-browser
 
 on:
@@ -119,11 +119,10 @@ jobs:
     steps:
       - run: echo "The macOS tests run in this workflow's macOS tests job, which doesn't block a PR."
 
-  # FORK(ci-macos): on a PR, the one macOS job. It runs what used to take three:
-  # this file's browser-webkit tests (when the filter above says they can be
-  # affected), ci.yml's macOS leg, which a PR leaves out, and fork-mods.yml's
-  # macOS leg, which reports from Linux on a PR. On master it runs the
-  # browser-webkit tests only; ci.yml and fork-mods.yml run their own macOS legs.
+  # FORK(ci-macos): on a PR, one macOS job for what used to take two: this
+  # file's browser-webkit tests (when the filter above says they can be
+  # affected) and ci.yml's macOS leg, which a PR leaves out. On master it runs
+  # the browser-webkit tests only; ci.yml runs its own macOS leg.
   macos:
     name: macOS tests
     needs: [changes]
@@ -175,21 +174,6 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false # FORK(ci-cache): its per-run copy fills the 10 GB cache limit (CHANGES.md § CI caches)
-      # PR only: fork-mods.yml's macOS leg, which reports from Linux on a PR. Its
-      # scripts run under /bin/bash 3.2 here. Same Bun and test list as that file
-      # (scripts/fork/fork-workflow-filters.test.ts compares them).
-      - name: Install Bun
-        if: env.PR == 'true'
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.4
-          no-cache: true
-      - name: Install the fork scripts' test dependencies
-        if: env.PR == 'true'
-        run: bun install --frozen-lockfile --cwd scripts/fork
-      - name: Test the fork's mods
-        if: env.PR == 'true'
-        run: bun test --timeout 20000 scripts/fork-mods.test.ts scripts/fork/ scripts/agents.test.ts scripts/mod-storage.test.ts scripts/changes.test.ts scripts/files.test.ts scripts/palette.test.ts scripts/settings.test.ts scripts/default-layout-storage.test.ts
       # PR only: ci.yml's macOS leg, which a PR leaves out. Same cache, commands
       # and tests as ci.yml's macos-aarch64 leg; it restores that leg's cache,
       # which master saves, and saves nothing.
