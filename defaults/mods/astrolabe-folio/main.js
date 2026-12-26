@@ -4,18 +4,43 @@
 // sanitized markdown inline or open the file beside the active pane in `astrolabe-doc`
 // (`untrusted: true`, so remote images and raw HTML stay disabled).
 
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, InputState, Input } from "gpui-base";
 import { props, home, readTextFile, watchFolder, theme, checking, run, settings } from "herdr";
 import { FOLIO_KINDS, isValidFolioId, parseIndex, filterItems, sanitizePreviewMarkdown, openInDocArgs } from "./folio.js";
-import { TEXT, RADIUS, brighten, dimMore, lift, liftText, reaches, sink, quiet } from "./tokens.js";
+import { commands, reach } from "./actions.js";
+import { headRow, mainButton, paneName, segments, toolButton, toolRow } from "./toolbar.js";
+import { TEXT, RADIUS, lift, reaches, sink, quiet } from "./tokens.js";
 
 const BODY_LIMIT = 200000;
 // From this width the shelf and the preview sit side by side.
 const BESIDE_W = 480;
+// How long until it looks again for a shelf folder that isn't there yet.
+const NO_FOLDER_MS = 5000;
+// Each kind as one piece's name, and as the choice that shows only those.
+const KINDS = { brief: ["Brief", "Briefs"], walkthrough: ["Walkthrough", "Walkthroughs"], table: ["Table", "Tables"], diagram: ["Diagram", "Diagrams"], proposal: ["Proposal", "Proposals"], note: ["Note", "Notes"] };
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// "8 min ago", then the day; "" for a piece with no time.
+export function ago(ms, now) {
+  if (!(ms > 0)) return "";
+  const min = Math.floor(Math.max(0, now - ms) / 60_000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  if (min < 1440) return `${Math.floor(min / 60)} h ago`;
+  // Spelled out here: the app's JavaScript has only one date format, 12/25/2026.
+  const day = new Date(ms), year = day.getFullYear();
+  return `${MONTHS[day.getMonth()]} ${day.getDate()}${year === new Date(now).getFullYear() ? "" : `, ${year}`}`;
+}
+
+const pieces = (n) => `${n} piece${n === 1 ? "" : "s"}`;
+const says = (it) => `${KINDS[it.kind][0]}, version ${it.version}`;
+const from = (it) => (it.nodeId === "local" ? null : `From ${it.nodeId}`);
 
 export default class Folio extends View {
   init(_props, cx) {
+    commands(cx); // Tab reaches its buttons from the start
     const p = props() ?? {};
     const h = String(home() ?? "").replace(/\/+$/, "");
     this.folioDir = h ? `${h}/.local/state/astrolabe/folio` : "";
@@ -27,12 +52,13 @@ export default class Folio extends View {
     this.bodyFor = null;
     this.kind = "all";
     this.query = "";
-    this.search = InputState.new({ placeholder: "Filter folio…" });
+    this.search = InputState.new({ placeholder: "Find in Folio" });
     this.search.on("change", (ev, cx) => {
       this.query = typeof ev?.value === "string" ? ev.value : this.search.value();
       this.syncSelection(cx);
       cx.notify();
     });
+    this.finding = false;
     this.loaded = false;
     this.error = null;
     this.watch = null;
@@ -109,7 +135,8 @@ export default class Folio extends View {
           await this.reload(cx);
         }
       } catch {
-        // Folder may not exist until the first deliverable is published.
+        // The folder comes with the first piece an agent publishes, so look again until it is there.
+        cx.timer.after(NO_FOLDER_MS, async (cx) => { await this.reload(cx); this.follow(cx); });
       }
     });
   }
@@ -120,92 +147,84 @@ export default class Folio extends View {
     run("pane.split", args);
   }
 
+  // Find takes the kinds' place while it is open. Closing it shows everything again.
+  find(on, cx) {
+    this.finding = on;
+    if (!on) { this.query = ""; this.search.set_value(""); }
+    this.syncSelection(cx);
+    cx.notify();
+    if (on) cx.timer.after(20, () => { if (this.finding) this.search.focus(); }); // once it is drawn
+  }
+
+  // The two rows at the top: what is open, then which kinds show, Find and Open in Doc.
+  //   alone: a narrow pane with one piece up, in the shelf's place.
+  rows(t, active, alone, count) {
+    const up = active && (this.beside || alone);
+    const about = active && [says(active), active.room, from(active)].filter(Boolean).join(" · ");
+    const back = alone && reach(toolButton(t, "folio-back", false).tooltip("Back to the shelf").on_click((_e, cx) => { this.reading = false; cx.notify(); }), t, "folio-back", svg("mods/workspace-chrome/chevron-left.svg").size(12).flex_none().text_color(t.muted), true);
+    const which = up ? active.title : this.items.length ? pieces(count) : "";
+    const head = headRow(t, "folio-head").children(back ? [back] : [])
+      .children(paneName(t, "Folio", which, up && !alone ? about : null, about && [about, active.summary].filter(Boolean).join("\n")));
+    if (this.error || !this.items.length) return [head];
+    const kinds = FOLIO_KINDS.filter((k) => k === "all" || k === this.kind || this.items.some((it) => it.kind === k));
+    const pick = (k) => ({ id: `folio-kind-${k}`, label: k === "all" ? "All" : KINDS[k][1], on: this.kind === k, press: (cx) => { this.kind = k; this.syncSelection(cx); } });
+    const left = alone ? div().id("folio-about").min_w(0).flex_1().truncate().font_normal().text_color(t.dim).tooltip([about, active.summary].filter(Boolean).join("\n")).child(about)
+      : this.finding ? h_flex().id("folio-find-box").h(28).flex_1().min_w(0).px(8).items_center().rounded(RADIUS.control).bg(t.chrome ?? t.surface).on_key_down((e, cx) => { if (e.key === "escape") { this.find(false, cx); cx.stop_propagation(); } }).child(Input.new(this.search).flex_1().text_size(TEXT.meta))
+        : segments(t, "folio-kinds", kinds.map(pick));
+    const look = !alone && reach(toolButton(t, "folio-find", this.finding).tooltip(this.finding ? "Close Find" : "Find in Folio").on_click((_e, cx) => this.find(!this.finding, cx)), t, "folio-find",
+      svg("mods/workspace-chrome/search.svg").size(14).flex_none().text_color(this.finding ? t.foreground : t.muted), true);
+    return [head, toolRow(t, "folio-bar").child(left).when(!alone && !this.finding, (el) => el.child(div().flex_1()))
+      .children(look ? [look] : []).children(up ? [mainButton(t, "folio-open-doc", "Open in Doc", () => this.openInDoc(active.id))] : [])];
+  }
+
+  shelfRow(t, it, lit) {
+    const id = `folio-item-${it.id}`, where = from(it);
+    const row = v_flex().id(id).w_full().h(where ? 68 : 52).flex_none().px(8).gap(2).justify_center().rounded(RADIUS.card).cursor_pointer()
+      .when(lit, (el) => el.bg(t.selected)).when(Boolean(it.summary), (el) => el.tooltip(it.summary)).hover(lift(t)).active(sink)
+      .on_click((_e, cx) => {
+        this.selectedId = it.id;
+        this.reading = true;
+        this.loadBody(it.id, cx);
+        cx.notify();
+      });
+    return reach(row, t, id, v_flex().w_full().min_w(0).gap(2)
+      .child(div().truncate().text_size(TEXT.body).font_medium().text_color(t.foreground).child(it.title))
+      .child(div().truncate().text_size(TEXT.meta).text_color(t.dim).child([says(it), ago(it.updatedAtMs, Date.now())].filter(Boolean).join(", ")))
+      .children(where ? [div().truncate().text_size(TEXT.meta).text_color(t.dim).child(where)] : []), true);
+  }
+
+  // One piece. Its own first heading is its title; one that starts without a heading gets the shelf's.
+  piece(t, it) {
+    const ready = this.bodyFor === it.id;
+    const page = v_flex().id("folio-detail").flex_1().h_full().min_h(0).min_w(0).px(24).py(16).gap(12).overflow_y_scrollbar();
+    if (ready && this.body == null) return page.child(quiet(div, t, { id: "folio-gone", title: "This piece's file is missing", hint: "The shelf still lists it. The agent that made it can publish it again." }));
+    return page.when(ready && !/^\s*#{1,6}\s/.test(this.body), (el) => el.child(div().text_size(TEXT.title).font_semibold().child(it.title)))
+      .child(ready ? TextView.markdown(`folio-body-${it.id}`, this.body).raw_html(false).selectable(true)
+        : div().text_size(TEXT.meta).text_color(t.dim).child("Loading preview…"));
+  }
+
   render() {
     const t = theme();
     const visible = filterItems(this.items, this.kind, this.query);
     const active = visible.find((it) => it.id === this.selectedId) ?? visible[0] ?? null;
-
-    const header = h_flex().w_full().px(12).py(8).gap(8).items_center().border_b_1().border_color(t.border)
-      .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child("Folio"))
-      .child(div().flex_1())
-      .child(div().w(180).child(Input.new(this.search)));
-
-    const filters = h_flex().w_full().px(12).py(8).gap(4).flex_wrap().border_b_1().border_color(t.border)
-      .children(FOLIO_KINDS.map((k) => {
-        const lit = this.kind === k;
-        return div().id(`folio-kind-${k}`).px(8).py(4).rounded(RADIUS.pill).cursor_pointer()
-          .text_size(TEXT.meta).font_medium()
-          .when(lit, (el) => el.bg(t.selected))
-          .text_color(lit ? t.foreground : t.dim)
-          .hover(liftText(t)).active(sink)
-          .on_click((_e, cx) => {
-            this.kind = k;
-            this.syncSelection(cx);
-            cx.notify();
-          })
-          .child(k);
-      }));
-
-    if (this.error) {
-      return v_flex().id("astrolabe-folio").size_full().min_h(0).bg(t.background).text_color(t.foreground)
-        .child(header)
-        .child(quiet(div, t, { id: "folio-error", title: "Could not read Folio shelf", hint: this.error, error: true, action: { label: "Try again", onClick: (cx) => this.reload(cx) } }));
-    }
-
-    if (!this.items.length) {
-      return v_flex().id("astrolabe-folio").size_full().min_h(0).bg(t.background).text_color(t.foreground)
-        .child(header)
-        .child(quiet(div, t, { id: "folio-empty", title: "No Folio deliverables yet", hint: "Publish a brief, walkthrough, table, or proposal with study-folio to see it here." }));
-    }
-
-    // Without room for both, the shelf is the pane, and what is picked takes its place until ←.
+    // Without room for both, the shelf is the pane, and what is picked takes its place until the back button.
     this.beside = !this.width || reaches(this.width / (settings().zoom || 1), BESIDE_W, this.beside);
     const alone = !this.beside && this.reading && active !== null;
-    const list = v_flex().id("folio-list").h_full().min_h(0).when(this.beside, (el) => el.w(268).min_w(200).border_r_1().border_color(t.border)).when(!this.beside, (el) => el.flex_1().min_w(0)).p(8).gap(4).overflow_y_scrollbar()
-      .children(visible.length
-        ? visible.map((it) => {
-          const lit = active?.id === it.id;
-          return v_flex().id(`folio-item-${it.id}`).w_full().p(8).gap(4).rounded(RADIUS.card).cursor_pointer()
-            .when(lit, (el) => el.bg(t.selected))
-            .hover(lift(t)).active(sink)
-            .on_click((_e, cx) => {
-              this.selectedId = it.id;
-              this.reading = true;
-              this.loadBody(it.id, cx);
-              cx.notify();
-            })
-            .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(it.title))
-            .child(h_flex().gap(8).items_center()
-              .child(div().text_size(TEXT.meta).text_color(t.dim).child(`${it.kind} · v${it.version}`))
-              .when(it.nodeId !== "local", (el) => el.child(div().text_size(TEXT.meta).text_color(t.muted).child(it.nodeId))));
-        })
-        : [quiet(div, t, { id: "folio-none", title: "Nothing matches", action: { label: "Show all", onClick: (cx) => { this.kind = "all"; this.query = ""; this.search.set_value(""); this.syncSelection(cx); cx.notify(); } } })]);
-
-    const detail = active
-      ? v_flex().id("folio-detail").flex_1().h_full().min_h(0).min_w(0).p(16).gap(12).overflow_y_scrollbar()
-        .child(h_flex().w_full().gap(8).items_center()
-          .when(alone, (el) => el.child(div().id("folio-back").flex_none().px(4).cursor_pointer().text_color(t.dim).tooltip("Back to the shelf")
-            .hover(brighten(t)).active(dimMore).on_click((_e, cx) => { this.reading = false; cx.notify(); }).child("←")))
-          .child(v_flex().flex_1().min_w(0).gap(4)
-            .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(active.title))
-            .child(div().text_size(TEXT.meta).text_color(t.dim).child([active.kind, `v${active.version}`, active.room || null, active.nodeId].filter(Boolean).join(" · "))))
-          .child(div().id("folio-open-doc").flex_none().px(12).py(8).rounded(RADIUS.control).bg(t.raised).cursor_pointer()
-            .text_size(TEXT.meta).font_medium().text_color(t.foreground)
-            .hover(lift(t)).active(sink)
-            .on_click(() => this.openInDoc(active.id))
-            .child("Open in Doc")))
-        .when(Boolean(active.summary), (el) => el.child(div().text_size(TEXT.body).text_color(t.muted).child(active.summary)))
-        .child(this.bodyFor === active.id && this.body != null
-          ? TextView.markdown(`folio-body-${active.id}`, this.body).raw_html(false).selectable(true)
-          : div().text_size(TEXT.meta).text_color(t.dim).child("Loading preview…"))
-      : quiet(div, t, { id: "folio-select", title: "Select a deliverable" });
-
-    return v_flex().id("astrolabe-folio").size_full().min_h(0).bg(t.background).text_color(t.foreground)
+    const root = v_flex().id("astrolabe-folio").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground)
       .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
-      .child(header)
-      .child(filters)
-      .child(h_flex().flex_1().min_h(0).w_full()
-        .when(!alone, (el) => el.child(list))
-        .when(this.beside || alone, (el) => el.child(detail)));
+      .children(this.rows(t, active, alone, visible.length));
+    if (this.error) {
+      return root.child(quiet(div, t, { id: "folio-error", title: "Could not read Folio shelf", hint: this.error, error: true, action: { label: "Try again", onClick: (cx) => this.reload(cx) } }));
+    }
+    if (!this.items.length) {
+      return root.child(quiet(div, t, { id: "folio-empty", title: "Nothing on the shelf yet", hint: "When an agent in a Study chat publishes a brief, table or note, it shows here." }));
+    }
+    // Built only where it shows: Tab counts every button that is built.
+    const list = () => v_flex().id("folio-list").h_full().min_h(0).when(this.beside, (el) => el.w(268).min_w(200).border_r_1().border_color(t.border)).when(!this.beside, (el) => el.flex_1().min_w(0)).p(8).gap(4).overflow_y_scrollbar()
+      .children(visible.length ? visible.map((it) => this.shelfRow(t, it, this.beside && active?.id === it.id))
+        : [quiet(div, t, { id: "folio-none", title: "Nothing matches", action: { label: "Show all", onClick: (cx) => { this.kind = "all"; this.find(false, cx); } } })]);
+    return root.child(h_flex().flex_1().min_h(0).w_full()
+      .when(!alone, (el) => el.child(list()))
+      .when((this.beside || alone) && active !== null, (el) => el.child(this.piece(t, active))));
   }
 }
