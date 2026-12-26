@@ -2596,11 +2596,11 @@ define_class!(
                     }
                     return;
                 }
-                // FORK(browser-tabs): ⌘-click opens the link in a page behind this one. A link that
-                // asks for a new page itself (no target frame) goes through `popup` as ever.
+                // FORK(browser-tabs): ⌘-click opens the link in a page behind this one, a link that
+                // asks for a new page itself (no target frame) too.
                 // SAFETY: main-thread reads of the same action.
-                let cmd_click = target.is_some()
-                    && !download
+                let cmd_click = !download
+                    && agent::allowed_url(&url)
                     && unsafe { action.navigationType() == WKNavigationType::LinkActivated && action.modifierFlags().contains(NSEventModifierFlags::Command) }
                     && is_person_page(raw_id, *generation, *agent_profile);
                 if cmd_click && webkit_helpers::opens_as_page(&url, None, None) {

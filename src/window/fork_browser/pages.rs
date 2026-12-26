@@ -233,6 +233,10 @@ impl AppWindow {
     /// screen. In a tab of its own where the opener is in no pane. Only from the page
     /// on screen, as no one can click in one behind it.
     pub(super) fn open_behind(&mut self, opener: &str, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // As in `adopt_page`: with no opener there is no saying whose sign-ins to use.
+        if !self.fork.browsers.knows(opener) {
+            return;
+        }
         let r = match self.browser_pane(opener).and_then(|p| self.pages_of(&p)) {
             Some(pages) if pages.shown().browser != opener || pages.list().len() >= UNSEEN_MAX => {
                 tracing::warn!("browser {}: a link opened no page: behind another, or too many pages", crate::browser::log_safe(opener));
