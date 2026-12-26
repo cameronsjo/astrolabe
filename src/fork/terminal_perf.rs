@@ -1336,18 +1336,25 @@ pub fn paint_sprite_span_edges(
     }
 }
 
+/// Sprite shapes `paint_sprite` hands to `sprites::paint` unchanged. Every other sprite must be
+/// drawn by `braille_stack`, `blocks_stack` or `box_lines_fast`, or it paints nothing.
+fn delegates_to_sprites(c: char) -> bool {
+    matches!(
+        c,
+        '\u{23FA}'
+            | '\u{E0B0}'..='\u{E0BF}'
+            | '\u{F5D0}'..='\u{F60D}'
+            | '╭' | '╮' | '╯' | '╰'
+            | '┄' | '┅' | '┆' | '┇' | '┈' | '┉' | '┊' | '┋' | '╌' | '╍' | '╎' | '╏'
+    )
+}
+
 /// Zero-alloc replacement for `sprites::paint` for braille, blocks, and solid box lines.
 /// Non-allocating sprite shapes (record dot, powerline, rounded corners, dashes) delegate to `sprites::paint`.
 pub fn paint_sprite(text: &str, cell: gpui::Bounds<gpui::Pixels>, color: gpui::Hsla, window: &mut gpui::Window) {
     use gpui::{Bounds, fill, point, px, size};
     let Some(c) = text.chars().next() else { return };
-    if matches!(
-        c,
-        '\u{23FA}'
-            | '\u{E0B0}'..='\u{E0BF}'
-            | '╭' | '╮' | '╯' | '╰'
-            | '┄' | '┅' | '┆' | '┇' | '┈' | '┉' | '┊' | '┋' | '╌' | '╍' | '╎' | '╏'
-    ) {
+    if delegates_to_sprites(c) {
         crate::sprites::paint(text, cell, color, window);
         return;
     }
@@ -1485,6 +1492,22 @@ impl<T> RowOpCache<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paint_sprite_draws_every_sprite() {
+        for raw in 0u32..=0x10FFFF {
+            let Some(c) = char::from_u32(raw) else { continue };
+            let mut buf = [0u8; 4];
+            if !crate::sprites::is_sprite(c.encode_utf8(&mut buf)) {
+                continue;
+            }
+            let drawn = delegates_to_sprites(c)
+                || braille_stack(c, 8, 16).is_some()
+                || blocks_stack(c).is_some()
+                || box_lines_fast(c).is_some();
+            assert!(drawn, "paint_sprite draws nothing for U+{raw:04X}");
+        }
+    }
 
     #[test]
     fn is_sprite_exhaustive_equivalence() {
