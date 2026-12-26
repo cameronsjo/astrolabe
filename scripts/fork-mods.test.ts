@@ -2823,19 +2823,33 @@ test("astrolabe-timeline: what waits on the person comes apart from the rest, an
 });
 
 test("astrolabe-timeline: a recap line holds words and https links, and every other mark shows as typed", async () => {
-  const { linked, unlinked } = await timelineModule();
-  expect(linked("See [the spec](https://x.example/a_b), then [this](http://x.example) or [run](file:///etc/x)"))
+  const { linked, parseRecap, unlinked } = await timelineModule();
+  // What the text view reads back: escaped punctuation as itself.
+  const seen = (s: string) => linked(s).replace(/\\([!-/:-@[-`{-~])/g, "$1");
+  expect(seen("See [the spec](https://x.example/a_b), then [this](http://x.example) or [run](file:///etc/x)"))
     .toBe("See [the spec](https://x.example/a_b), then this or run");
   expect(unlinked("See [the spec](https://x.example/a) now")).toBe("See the spec now");
-  // A bare address is a link with its scheme off, whole whatever marks it holds; its sentence's full stop stays out.
-  expect(linked("PR https://x.example/my_repo/3#a-1.")).toBe("PR [x.example/my\\_repo/3\\#a-1](https://x.example/my_repo/3#a-1).");
-  expect(linked("[A](https://x.example/A_(b))")).toBe("[A](https://x.example/A_(b))");
-  // Words can't name another page, and math or an image can't come out of an address.
-  expect(linked("[https://good.example/1](https://other.example/2)")).toBe("[other.example/2](https://other.example/2)");
-  expect(linked("[a$b](https://x.example/$![) $[y$z](https://x.example/p.png)")).toBe("[a\\$b](https://x.example/%24%21%5B) \\$[y\\$z](https://x.example/p.png)");
-  expect(linked("![a](https://x.example/p.png)")).toBe("\\![a](https://x.example/p.png)");
-  expect(linked("<img src=x> # a | *b* [r]")).toBe("\\<img src=x\\> \\# a \\| \\*b\\* \\[r\\]");
-  expect([linked("- a"), linked("12. a"), linked("+1 more")]).toEqual(["\\- a", "12\\. a", "\\+1 more"]);
+  // Every mark in the words is escaped, `www.` and `a@b.c` too, so the text view makes nothing of them.
+  expect(linked("<img src=x> # a | *b* [r] $1 www.x.example a@b.c"))
+    .toBe("\\<img src\\=x\\> \\# a \\| \\*b\\* \\[r\\] \\$1 www\\.x\\.example a\\@b\\.c");
+  expect([linked("- a"), linked("12. a"), linked("![a](https://x.example/p.png)")]).toEqual(["\\- a", "12\\. a", "\\![a](https://x.example/p.png)"]);
+  // A bare address is a link with its scheme off; its sentence's full stop and brackets stay out.
+  expect(seen("PR https://x.example/my_repo/3#a-1.")).toBe("PR [x.example/my_repo/3#a-1](https://x.example/my_repo/3#a-1).");
+  expect(seen("<https://x.example/a>")).toBe("<[x.example/a](https://x.example/a)>");
+  expect(seen("[A](https://x.example/A_(b))")).toBe("[A](https://x.example/A_(b))");
+  // Words that look like an address say where the link goes, and one that hides its host is no link.
+  expect(seen("[https://good.example/1](https://other.example/2)")).toBe("[other.example/2](https://other.example/2)");
+  expect(seen("[good.example/login](https://other.example/2)")).toBe("[good.example/login (other.example)](https://other.example/2)");
+  expect(seen("[(https://good.example)](https://other.example/2)")).toBe("[(https://good.example) (other.example)](https://other.example/2)");
+  expect(seen("[a](https://good.example@other.example/2)")).toBe("a");
+  // Nothing in an address closes the link, opens math or an image, or is read as an entity.
+  expect(linked("[a](https://x.example/$![)")).toBe("[a](https://x.example/%24%21%5B)");
+  expect(linked("[a](https://x.example/?a=1&b=2)")).toBe("[a](https://x.example/?a=1\\&b=2)");
+  expect(seen("https://www.x.example](https://other.example/)")).toBe("[www.x.example](https://www.x.example)]([other.example/](https://other.example/))");
+  // A cut leaves out the whole link it goes through.
+  for (const link of ["https://x.example/pull/1234567", "[A](https://x.example/A_(bcdefgh))"]) {
+    expect(parseRecap(`${"y".repeat(280)} ${link} z ${"z".repeat(50)}`)?.lead).toBe(`${"y".repeat(280)}…`);
+  }
 });
 
 test("astrolabe-tabs: Web opens a blank person browser with only url, place and pane", async () => {

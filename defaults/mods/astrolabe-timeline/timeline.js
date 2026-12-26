@@ -341,41 +341,47 @@ const MAX_LABEL = 24;
 const MAX_TEXT = 600;
 const MAX_ITEMS = 8;
 
-// Markdown emphasis and code marks off (not the ones in an address), whitespace collapsed, cut to `max` characters. Links stay
-// (`linked` draws them); one that the cut goes through is left out whole.
-function plain(s, max) {
-  const t = s.replace(/(\]\(\S*?\)|https:\/\/[^\s*`]+)|\*\*|__|`/g, (_m, address) => address ?? "").replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ").replace(/\s+/g, " ").trim();
-  const chars = [...t];
-  return chars.length > max ? `${chars.slice(0, max - 1).join("").replace(/\[[^\[\]]*(\](\([^()]*)?)?$/, "").trimEnd()}…` : t;
-}
-
 // `[words](address)`, whose address may hold one pair of parentheses, or a bare https address.
 const ADDRESS = String.raw`(?:[^\s()]|\([^\s()]*\))+`;
-const LINK = new RegExp(String.raw`\[([^\[\]]+)\]\((${ADDRESS})\)|https:\/\/${ADDRESS}`, "g");
+const BARE = String.raw`https:\/\/(?:[^\s()<>[\]"\`]|\([^\s()<>[\]"\`]*\))+`;
+const LINK = new RegExp(String.raw`\[([^\[\]]+)\]\((${ADDRESS})\)|${BARE}`, "g");
+const MARKS = new RegExp(String.raw`(\]\(${ADDRESS}\)|${BARE})|\*\*|__|${"`"}`, "g");
+
+// Markdown emphasis and code marks off (not the ones in an address), whitespace collapsed, cut to
+// `max` characters. Links stay (`linked` draws them); one that the cut goes through is left out whole.
+function plain(s, max) {
+  const t = s.slice(0, 8192).replace(MARKS, (m, address) => (address === undefined ? "" : m)).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ").replace(/\s+/g, " ").trim();
+  const chars = [...t];
+  if (chars.length <= max) return t;
+  let end = chars.slice(0, max - 1).join("").length;
+  for (const m of t.matchAll(LINK)) if (m.index < end && m.index + m[0].length > end) end = m.index;
+  return `${t.slice(0, end).trimEnd()}…`;
+}
 
 // A line of a recap with each link down to its words, for text that can't hold a link.
 export const unlinked = (text) => text.replace(LINK, (m, words) => words ?? m);
 
 // A line of a recap as Markdown that can hold only words and https links: the model wrote it from
 // the session, so every other mark (an image, HTML, math, a heading, a list) shows as it is typed.
-// Words that are an address themselves give way to the real one, so a link can't name another page.
+// A link says where it goes when its words look like an address, so it can't name another site.
 export function linked(text) {
-  const words = (s) => s.replace(/[\\`*_{}[\]<>#!|~&$]/g, "\\$&").replace(/^(\s*)([-+=])/, "$1\\$2").replace(/^(\s*\d+)([.)])/, "$1\\$2");
-  // Nothing in an address may close the link or open another mark.
-  const target = (url) => url.replace(/[![\]$`*\\<>]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-  // Without its scheme, or the text view would make a second link of the words.
-  const shown = (url) => words(url.replace(/^https:\/\/(www\.)?/, ""));
-  const link = (label, url) => `[${/^(https?:\/\/|www\.)/i.test(label.trim()) ? shown(url) : words(label)}](${target(url)})`;
+  // All of ASCII's punctuation, or the text view finds addresses of its own (`www.`, `a@b.c`) in the words.
+  const words = (s) => s.replace(/[!-/:-@[-`{-~]/g, "\\$&");
+  // Nothing in an address may close the link, open another mark, or read as an entity.
+  const target = (url) => url.replace(/[![\]$`*\\<>"|^{}]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`).replace(/[&_~]/g, "\\$&");
+  const link = (label, url) => {
+    const host = /^https:\/\/([^/?#\\@]+)(?:[/?#]|$)/.exec(url)?.[1]; // none with a name before an `@`: it could pass for the host
+    if (!host) return words(label);
+    const says = /^https?:\/\//i.test(label) ? words(url.replace(/^https:\/\//, ""))
+      : words(/:\/\/|[\p{L}\p{N}-]\.\p{L}{2,}/u.test(label) ? `${label} (${host})` : label);
+    return `[${says}](${target(url)})`;
+  };
   let out = "", at = 0;
   for (const m of text.matchAll(LINK)) {
-    if (m[1] === undefined) {
-      const url = m[0].replace(/[.,;:!?'"]+$/, ""); // the sentence's, not the address's
-      out += words(text.slice(at, m.index)) + link(url, url);
-      at = m.index + url.length;
-      continue;
-    }
-    out += words(text.slice(at, m.index)) + (/^https:\/\//.test(m[2]) ? link(m[1], m[2]) : words(m[1]));
-    at = m.index + m[0].length;
+    const bare = m[1] === undefined;
+    const url = bare ? m[0].replace(/[.,;:!?'*_]+$/, "") : m[2]; // the sentence's marks, not the address's
+    out += words(text.slice(at, m.index)) + link(bare ? url : m[1], url);
+    at = m.index + (bare ? url.length : m[0].length);
   }
   return out + words(text.slice(at));
 }
