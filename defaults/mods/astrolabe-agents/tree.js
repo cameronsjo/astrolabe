@@ -315,10 +315,13 @@ export function chatActionFor(agent, terminals) {
 // (pinned equal by scripts/fork-mods.test.ts): on this computer, live, with no pane showing it.
 const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
 const local = (id) => !String(id).includes("/");
-export function parkedCount(terminals, panes) {
+// `ended`: shared `parked-end.ended`, the agents parked-end ended, which the list shows too
+// (parked/main.js `endedRows`). FORK(parked-end)
+export function parkedCount(terminals, panes, ended = []) {
   const shown = new Set((Array.isArray(panes) ? panes : []).map((p) => p.terminal).filter(Boolean));
-  return (Array.isArray(terminals) ? terminals : [])
-    .filter((t) => idOf(t) && local(idOf(t)) && (t.state ?? "live") === "live" && !shown.has(idOf(t))).length;
+  const live = (Array.isArray(terminals) ? terminals : []).filter((t) => (t.state ?? "live") === "live");
+  const gone = (Array.isArray(ended) ? ended : []).filter((r) => !live.some((t) => idOf(t) === r.terminal && (t.pid ?? null) === r.pid));
+  return live.filter((t) => idOf(t) && local(idOf(t)) && !shown.has(idOf(t))).length + gone.length;
 }
 
 // spaces.js rows()' upkeep of `space.colors`: a new space gets the least-used palette color
