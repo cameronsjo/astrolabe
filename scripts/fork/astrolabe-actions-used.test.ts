@@ -10,7 +10,7 @@ const mods = new URL("../../defaults/mods/", import.meta.url);
 const LEFT: Record<string, number> = {
   "astrolabe-asks/main.js": 6,
   "astrolabe-diff/main.js": 1,
-  "astrolabe-doc/main.js": 10,
+  "astrolabe-doc/main.js": 9,
   "astrolabe-projects/main.js": 6,
   "astrolabe-studio/main.js": 2,
 };
