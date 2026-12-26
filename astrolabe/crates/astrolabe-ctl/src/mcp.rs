@@ -879,6 +879,7 @@ fn call_panes_open_folio(
     let prev_seq = open_private_regular_read(&dir.join("open.json"), MAX_RECORD_BYTES)?
         .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
         .and_then(|v| v.get("seq").and_then(Value::as_u64))
+        .filter(|&s| s < 9_007_199_254_740_991)
         .unwrap_or(0);
     let seq = now_ms().max(prev_seq.saturating_add(1));
     let open_bytes = serde_json::to_vec(&json!({ "id": id, "seq": seq }))
@@ -895,14 +896,13 @@ fn call_panes_open_folio(
 
     if let Ok(world) = call_panes_list(app_home)
         && let Some(pane) = find_active_tab_mod_pane(&world, "astrolabe-folio")
-    {
-        let focused = send_app_command(
+        && let Ok(focused) = send_app_command(
             app_home,
             &json!({ "do": "pane.focus", "args": { "pane": pane } }),
-        )?;
-        if focused.get("error").is_none() {
-            return Ok(focused);
-        }
+        )
+        && focused.get("error").is_none()
+    {
+        return Ok(focused);
     }
 
     send_app_command(app_home, &json!({ "do": "pane.split", "args": split_args }))
@@ -1606,7 +1606,8 @@ mod tests {
         fs::write(&outside, r#"{"id":"x","seq":1}"#).unwrap();
         fs::remove_file(&open_path).unwrap();
         std::os::unix::fs::symlink(&outside, &open_path).unwrap();
-        assert!(call_panes_open_folio(&dir, Some(&sock_dir), &json!({"id":"note-a"})).is_err());
+        let sym_err = call_panes_open_folio(&dir, Some(&sock_dir), &json!({"id":"note-a"})).unwrap_err();
+        assert!(sym_err.contains("symlink"), "expected symlink error, got: {sym_err}");
 
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&sock_dir);

@@ -2623,17 +2623,19 @@ mod window_tests {
 
     #[test]
     fn mod_panes_status_lists_non_browser_mod_panes_only() {
-        let mut tab = Tab::with_pane(&crate::model::Ctx::default(), "t", Node::block("p1", Content::Terminal { terminal: "term1".into() }));
-        tab.root = Node::split(
+        use crate::layout::{Axis, Content, Node};
+        use crate::model::Tab;
+        let root = Node::container(
+            "r",
             Axis::Row,
-            Node::block("p1", Content::Terminal { terminal: "term1".into() }),
-            Node::split(
-                Axis::Row,
+            vec![
+                Node::block("p1", Content::Terminal { terminal: "term1".into() }),
                 Node::block("p2", Content::Mod { name: "astrolabe-folio".into(), props: json!({}) }),
-                Node::block("p3", Content::Mod { name: block::BROWSER_MOD.into(), props: json!({ "browser": "b1", "url": "https://example.com" }) }),
-            ),
+                Node::block("p3", Content::Mod { name: BROWSER_MOD.into(), props: json!({ "browser": "b1", "url": "https://example.com" }) }),
+            ],
         );
-        let mods = AppWindow::mod_panes_status(&tab);
-        assert_eq!(mods, vec![json!({ "pane": "p2", "mod": "astrolabe-folio", "name": Value::Null })]);
+        let tab = Tab::with_pane("t", "t", root);
+        let mods = crate::window::AppWindow::mod_panes_status(&tab);
+        assert_eq!(mods, vec![json!({ "pane": "p2", "mod": "astrolabe-folio", "name": serde_json::Value::Null })]);
     }
 }
