@@ -65,6 +65,7 @@ export default class Folio extends View {
     if (checking()) return;
     this.reload(cx);
     this.follow(cx);
+    cx.timer.every(60_000, (cx) => cx.notify()); // so "8 min ago" keeps up
   }
 
   async reload(cx) {
@@ -88,9 +89,9 @@ export default class Folio extends View {
       this.items = parseIndex(raw);
       this.error = null;
       this.loaded = true;
-      if (!this.selectedId || !this.items.some((it) => it.id === this.selectedId)) {
-        this.selectedId = this.items[0]?.id ?? null;
-      }
+      // Pick from what the kind and Find leave on show, since that is the piece the pane draws.
+      const visible = filterItems(this.items, this.kind, this.query), shown = visible.length ? visible : this.items;
+      if (!shown.some((it) => it.id === this.selectedId)) this.selectedId = shown[0]?.id ?? null;
       if (this.selectedId) {
         await this.loadBody(this.selectedId, cx);
       } else {
@@ -136,7 +137,8 @@ export default class Folio extends View {
         }
       } catch {
         // The folder comes with the first piece an agent publishes, so look again until it is there.
-        cx.timer.after(NO_FOLDER_MS, async (cx) => { await this.reload(cx); this.follow(cx); });
+        // Watch first: a piece published between the two would otherwise go unseen.
+        cx.timer.after(NO_FOLDER_MS, (cx) => { this.follow(cx); return this.reload(cx); });
       }
     });
   }
@@ -147,10 +149,11 @@ export default class Folio extends View {
     run("pane.split", args);
   }
 
-  // Find takes the kinds' place while it is open. Closing it shows everything again.
+  // Find takes the kinds' place while it is open, so it searches every kind. Closing it shows everything again.
   find(on, cx) {
     this.finding = on;
-    if (!on) { this.query = ""; this.search.set_value(""); }
+    if (on) this.kind = "all";
+    else { this.query = ""; this.search.set_value(""); }
     this.syncSelection(cx);
     cx.notify();
     if (on) cx.timer.after(20, () => { if (this.finding) this.search.focus(); }); // once it is drawn

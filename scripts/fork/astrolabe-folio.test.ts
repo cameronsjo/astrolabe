@@ -73,7 +73,7 @@ const dir = new URL("../../defaults/mods/astrolabe-folio/", import.meta.url);
 const NOW = Date.now();
 const SHELF = { items: [
   { id: "wait", kind: "brief", title: "Why the helper waits", summary: "It waits for the list.", room: "desk", version: 3, updatedAtMs: NOW - 8 * 60_000 },
-  { id: "crew", kind: "table", title: "Crew list", version: 1, updatedAtMs: NOW - 3 * 3_600_000, nodeId: "studio-mini" },
+  { id: "crew", kind: "table", title: "Crew list", version: 1, updatedAtMs: NOW - 3 * 3_600_000, nodeId: "harbor" },
 ] };
 
 // The pane on stand-ins that keep what is drawn. files: what each path reads as; a missing one is null.
@@ -116,12 +116,12 @@ const FILES = { "index.json": JSON.stringify(SHELF), "wait.md": "# Why the helpe
 test("folio: the rows say what is open, offer the kinds on the shelf, and open the piece in Doc", async () => {
   const p = await pane(FILES);
   p.draw();
-  for (const w of ["Folio", "Why the helper waits", "Brief, version 3 · desk", "All", "Briefs", "Tables", "Open in Doc", "Brief, version 3, 8 min ago", "Table, version 1, 3 h ago", "From studio-mini"]) expect(p.words).toContain(w);
+  for (const w of ["Folio", "Why the helper waits", "Brief, version 3 · desk", "All", "Briefs", "Tables", "Open in Doc", "Brief, version 3, 8 min ago", "Table, version 1, 3 h ago", "From harbor"]) expect(p.words).toContain(w);
   expect(p.words).not.toContain("Proposals");
   p.clicks.get("folio-open-doc")({}, p.cx);
   expect(p.ran).toEqual([["pane.split", { direction: "right", mod: "astrolabe-doc", props: { file: "/h/.local/state/astrolabe/folio/wait.md", untrusted: true } }]]);
   p.clicks.get("folio-kind-table")({}, p.cx); await p.rest(); p.draw();
-  expect([p.words.includes("Table, version 1 · From studio-mini"), p.ids.includes("folio-item-wait")]).toEqual([true, false]);
+  expect([p.words.includes("Table, version 1 · From harbor"), p.ids.includes("folio-item-wait")]).toEqual([true, false]);
 });
 
 test("folio: Find takes the kinds' place, and closing it shows everything again", async () => {
@@ -133,6 +133,26 @@ test("folio: Find takes the kinds' place, and closing it shows everything again"
   expect(p.ids.includes("folio-item-wait")).toBe(false);
   p.keys.get("folio-find-box")({ key: "escape" }, p.cx); p.draw();
   expect([p.ids.includes("folio-kinds"), p.ids.includes("folio-item-wait"), p.box.text]).toEqual([true, true, ""]);
+});
+
+test("folio: a piece that arrives while Find hides the rest is picked and read", async () => {
+  const files = { ...FILES }, p = await pane(files);
+  p.draw(); p.clicks.get("folio-find")({}, p.cx);
+  p.box.text = "zebra"; p.box.change({ value: "zebra" }, p.cx); p.draw();
+  expect(p.words).toContain("Nothing matches");
+  files["index.json"] = JSON.stringify({ items: [...SHELF.items, { id: "z", kind: "note", title: "Zebra crossing", version: 1, updatedAtMs: 1 }] });
+  files["z.md"] = "# Zebra crossing\n\nStripes.";
+  await p.view.reload(p.cx); p.draw();
+  expect(p.words.some((w) => w.includes("Stripes."))).toBe(true);
+});
+
+test("folio: Find searches every kind, whichever one was on", async () => {
+  const p = await pane(FILES);
+  p.draw(); p.clicks.get("folio-kind-brief")({}, p.cx); p.draw();
+  expect(p.ids).not.toContain("folio-item-crew");
+  p.clicks.get("folio-find")({}, p.cx);
+  p.box.text = "crew"; p.box.change({ value: "crew" }, p.cx); p.draw();
+  expect(p.ids).toContain("folio-item-crew");
 });
 
 test("folio: a narrow pane shows the shelf, then one piece with a way back", async () => {

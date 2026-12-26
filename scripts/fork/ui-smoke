@@ -745,7 +745,7 @@ setup tab.close
 # FORK(astrolabe-widths): each pane at about 320 px, half the window with its divider dragged over.
 folio=$user/.local/state/astrolabe/folio
 mkdir -p "$folio"
-printf '{"items":[{"id":"retry-brief","kind":"brief","title":"Retry failed webhooks, a brief","summary":"What changes and who needs to know.","version":2,"updatedAtMs":%s000},{"id":"schema-walk","kind":"walkthrough","title":"The event table, walked through","summary":"Each column and why it is there.","version":1,"updatedAtMs":%s000,"nodeId":"studio"}]}' "$(($(date +%s) - 500))" "$(($(date +%s) - 9000))" >"$folio/index.json"
+printf '{"items":[{"id":"retry-brief","kind":"brief","title":"Retry failed webhooks, a brief","summary":"What changes and who needs to know.","version":2,"updatedAtMs":%s000},{"id":"schema-walk","kind":"walkthrough","title":"The event table, walked through","summary":"Each column and why it is there.","version":1,"updatedAtMs":%s000,"nodeId":"harbor"}]}' "$(($(date +%s) - 500))" "$(($(date +%s) - 9000))" >"$folio/index.json"
 printf '# Retry failed webhooks\n\nThe worker waits and sends the event again. After six tries it stops and flags the event.\n' >"$folio/retry-brief.md"
 cp "$folio/retry-brief.md" "$folio/schema-walk.md"
 step astrolabe-dark-folio tab.new '{"mod":"astrolabe-folio","props":{"bare":true}}'  # FORK(astrolabe-folio): the shelf and a piece side by side
