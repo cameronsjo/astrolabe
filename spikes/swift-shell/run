@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# FORK(swift-shell): builds the CAM-3350 spike and opens it beside the everyday app.
+#
+#   spikes/swift-shell/run            build, then open the window
+#   spikes/swift-shell/run --build    build only
+#   spikes/swift-shell/run --stop     end the spike's core session and its terminals
+#   spikes/swift-shell/run --replay   the chat pane talks to a stand-in relay (scripts/fake-relay)
+#
+# It uses its own herdr-core session (`swift-spike`), so your everyday terminals are never
+# listed or touched. Needs a checkout set up with `just bootstrap`, and Xcode 16 or newer.
+set -euo pipefail
+here=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+root=$(cd -P -- "$here/../.." && pwd -P)
+app="$here/.build/Astrolabe Spike.app"
+hc=${SPIKE_HC:-$(command -v hc || command -v herdr-core || true)}
+export SPIKE_SESSION=${SPIKE_SESSION:-swift-spike}
+
+stop() {
+  [[ -n $hc ]] || return 0
+  env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE HC_SESSION="$SPIKE_SESSION" bash -c '
+    "$1" ls --json 2>/dev/null | python3 -c "import json,sys; [print(t[\"address\"]) for t in json.load(sys.stdin).get(\"terminals\", [])]" |
+      while read -r t; do "$1" kill "$t" >/dev/null; done
+    "$1" server stop >/dev/null 2>&1 || true' _ "$hc"
+}
+
+build() {
+  [[ $(uname) == Darwin ]] || { echo "run: the spike is a macOS app" >&2; exit 2; }
+  if [[ ! -f $here/.vt/lib/libghostty-vt.a || $(cat "$here/.vt/rev" 2>/dev/null) != "$(git -C "$root/vendor/ghostty" rev-parse HEAD)" ]]; then
+    zig=${ZIG:-}
+    if [[ -z $zig ]]; then
+      # shellcheck source=/dev/null
+      source "$root/scripts/fork/toolchain.sh"
+      zig=$(herdr_resolve_zig "$(herdr_zig_pin)" || true)
+    fi
+    [[ -n $zig ]] || { echo "run: no Zig 0.16 found; run \`just bootstrap\` or set ZIG" >&2; exit 2; }
+    out="$here/.vt/zig-out"
+    # As crates/ghostty-sys/build.rs builds it for the app.
+    (cd "$root/vendor/ghostty" && "$zig" build -Demit-lib-vt -Demit-xcframework=false -Doptimize=ReleaseFast --prefix "$out" --cache-dir "$here/.vt/zig-cache")
+    rm -rf "${here:?}/.vt/lib" "${here:?}/.vt/include"
+    mkdir -p "$here/.vt/lib" "$here/.vt/include"
+    cp "$out/lib/libghostty-vt.a" "$here/.vt/lib/"
+    cp -R "$root/vendor/ghostty/include/ghostty" "$here/.vt/include/"
+    git -C "$root/vendor/ghostty" rev-parse HEAD >"$here/.vt/rev"
+  fi
+  (cd "$here" && swift build -c release --product AstrolabeSpike)
+  bin=$(cd "$here" && swift build -c release --show-bin-path)
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/fonts"
+  cp "$bin/AstrolabeSpike" "$app/Contents/MacOS/"
+  cp "$root"/assets/fonts/JetBrainsMono-*.ttf "$root/assets/fonts/SymbolsNerdFont-Regular.ttf" "$app/Contents/Resources/fonts/"
+  cat >"$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>AstrolabeSpike</string>
+  <key>CFBundleIdentifier</key><string>com.cameronsjo.astrolabe-spike</string>
+  <key>CFBundleName</key><string>Astrolabe Spike</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+  # codesign says why it refused; `set -e` alone would end the script without a word.
+  local said
+  said=$(codesign --force --sign - "$app" 2>&1) || { echo "run: couldn't sign the app: $said" >&2; exit 1; }
+}
+
+replay=
+case "${1:-}" in
+  --stop) stop; exit 0 ;;
+  --build) build; echo "$app"; exit 0 ;;
+  --replay) replay=1 ;;
+  "") ;;
+  *) sed -n '3,10p' "${BASH_SOURCE[0]}" | cut -c3-; exit 2 ;;
+esac
+[[ -n $hc ]] || { echo "run: hc is not on PATH; set SPIKE_HC" >&2; exit 2; }
+build
+export SPIKE_HC=$hc
+if [[ -n $replay ]]; then
+  # A short path: a socket's address holds about 100 bytes.
+  dir=$(mktemp -d /tmp/spike-relay.XXXXXX)
+  python3 "$here/scripts/fake-relay" "$dir" &
+  relay=$!
+  trap 'kill "$relay" 2>/dev/null || true; rm -rf "${dir:?}"' EXIT
+  export ASTROLABE_STATE_DIR=$dir
+  for _ in $(seq 50); do [[ -S $dir/session.sock ]] && break; sleep 0.1; done
+  [[ -S $dir/session.sock ]] || echo "run: the stand-in relay didn't start, so the chat will be empty" >&2
+fi
+echo "Opening the window. This tab waits until you close it (hc: $hc)."
+status=0
+"$app/Contents/MacOS/AstrolabeSpike" || status=$?
+[[ $status -eq 0 ]] || echo "run: the window ended with status $status" >&2
+exit "$status"

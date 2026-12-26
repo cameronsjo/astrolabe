@@ -1,0 +1,93 @@
+# FORK(swift-shell): builds the CAM-3350 spike (spikes/swift-shell) and runs it for real on a
+# macOS runner: a live herdr-core terminal, a chat through the real relay with a stand-in
+# agent, and the shipped GPUI app beside it on the same terminal programs. Read-only token.
+# Delete it with the spike. Fork-only file: upstream syncs never conflict on it.
+name: fork-swift-spike
+
+on:
+  pull_request:
+    paths:
+      - spikes/swift-shell/**
+      - .github/workflows/fork-swift-spike.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ZIG_VERSION: 0.16.0
+
+jobs:
+  spike:
+    # As fork-mac-build.yml: the system the app is built for.
+    runs-on: macos-26
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Test the wire code
+        working-directory: spikes/swift-shell
+        run: SPIKE_CORE_ONLY=1 swift test
+      - name: Build
+        run: ZIG=$(command -v zig) spikes/swift-shell/run --build
+      - name: Keep the app
+        run: ditto -c -k --norsrc --keepParent "spikes/swift-shell/.build/Astrolabe Spike.app" "$RUNNER_TEMP/astrolabe-spike.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: astrolabe-spike-app
+          path: ${{ runner.temp }}/astrolabe-spike.zip
+          retention-days: 30
+      # The everyday build, its relay and herdr-core, as fork-mac-build.yml published them.
+      - name: Fetch the shipped app
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/$REPO/releases?per_page=30" --jq '[.[] | select((.tag_name | startswith("browser-")) and ([.assets[].name] | index("herdr-browser-webkit.zip.sha256")))][0].tag_name')
+          [[ $tag == browser-* ]] || { echo "::error::no browser build is published"; exit 1; }
+          echo "Comparing with $tag"
+          mkdir -p "$RUNNER_TEMP/shipped/bin"
+          cd "$RUNNER_TEMP/shipped"
+          for f in herdr-browser-webkit.zip astrolabe-macos-aarch64.tar.gz herdr-core-macos-aarch64.tar.gz; do
+            gh release download "$tag" -R "$REPO" -p "$f" -p "$f.sha256"
+            [[ $(shasum -a 256 "$f" | cut -d' ' -f1) == "$(cut -d' ' -f1 "$f.sha256")" ]] || { echo "::error::$f does not match its checksum"; exit 1; }
+          done
+          ditto -x -k herdr-browser-webkit.zip app
+          tar -xzf astrolabe-macos-aarch64.tar.gz
+          tar -xzf herdr-core-macos-aarch64.tar.gz
+          ln -s "$PWD/herdr-core" bin/hc
+          echo "$PWD/bin" >>"$GITHUB_PATH"
+          bin/hc --version
+          find app -maxdepth 4 -path '*/Contents/MacOS/*'
+      - name: Run it
+        timeout-minutes: 15
+        run: |
+          gpui=$(find "$RUNNER_TEMP/shipped/app" -path '*/Contents/MacOS/Herdr' -type f | head -1)
+          spikes/swift-shell/scripts/ci-check --spike "spikes/swift-shell/.build/Astrolabe Spike.app" --app "$gpui" \
+            --relay "$RUNNER_TEMP/shipped/astrolabe/astrolabe-relay" --out "$RUNNER_TEMP/spike"
+      - name: Summary
+        if: always()
+        run: |
+          f=$RUNNER_TEMP/spike/summary.md
+          [[ ! -f $f ]] || tee -a "$GITHUB_STEP_SUMMARY" <"$f"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: swift-spike
+          path: ${{ runner.temp }}/spike
+          if-no-files-found: ignore
+          retention-days: 30

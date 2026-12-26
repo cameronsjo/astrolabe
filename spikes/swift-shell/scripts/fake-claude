@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Stands in for `claude -p --output-format stream-json`: answers every prompt with the same
+short turn (thinking, a tool call, a streamed reply), so the real relay can be tried with no
+account and no model."""
+import json
+import sys
+import time
+
+REPLY = ("Two tests fail, and both for the same reason. `parse_offset` reads the length **before** the "
+         "read has finished, so a line split across two reads starts again from the wrong place.\n\n"
+         "The fix is one line: keep the start of the unfinished line and try again when more bytes arrive.")
+
+
+def say(frame):
+    print(json.dumps(frame), flush=True)
+
+
+def stream(uuid, index, delta):
+    say({"type": "stream_event", "uuid": uuid, "event": {"type": "content_block_delta", "index": index, "delta": delta}})
+
+
+if "--version" in sys.argv:
+    print("0.0.0 (stand-in)")
+    sys.exit()
+say({"type": "system", "subtype": "init", "session_id": "11111111-2222-3333-4444-555555555555", "model": "stand-in"})
+turn = 0
+for line in sys.stdin:
+    try:
+        if json.loads(line).get("type") != "user":
+            continue
+    except ValueError:
+        continue
+    turn += 1
+    uuid = f"msg-{turn}"
+    for word in "The failures name one function, so read that first.".split():
+        stream(uuid, 0, {"type": "thinking_delta", "thinking": word + " "})
+        time.sleep(0.02)
+    tool = f"tu_{turn}"
+    say({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": tool, "name": "Bash", "input": {"command": "cargo test parser"}}]}})
+    time.sleep(0.3)
+    say({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool, "content": "test parser::keeps_offset ... FAILED\ntest parser::split_line ... FAILED"}]}})
+    for word in REPLY.split(" "):
+        stream(uuid, 1, {"type": "text_delta", "text": word + " "})
+        time.sleep(0.02)
+    say({"type": "result", "is_error": False, "duration_ms": 1500, "total_cost_usd": 0.0, "usage": {"input_tokens": 10, "output_tokens": 5}})

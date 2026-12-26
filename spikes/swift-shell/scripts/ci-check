@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""FORK(swift-shell): runs the CAM-3350 spike on a throwaway macOS CI machine and measures it
+beside the GPUI app.
+
+    scripts/ci-check --spike "<Astrolabe Spike.app>" --app "<Herdr app's executable>" --relay <astrolabe-relay> --out <folder>
+
+1. The real relay refuses the spike at its own path.
+2. The spike, copied to the one path the relay accepts, runs its self-test (Bench.swift): typing,
+   scrolling, a flood, a resize, a relay chat.
+3. Both apps run the same terminal programs; CPU time and energy are read from the system.
+
+Step 2 writes ~/Applications/Astrolabe.app, so this refuses to run outside GitHub Actions."""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.abspath(f"{HERE}/../../..")
+loader = importlib.machinery.SourceFileLoader("bench", f"{REPO}/scripts/bench.py")
+bench = importlib.util.module_from_spec(importlib.util.spec_from_loader("bench", loader))
+loader.exec_module(bench)
+SECONDS = 10
+
+
+def spike_env(state, **more):
+    env = bench.env()
+    env.update(SPIKE_SESSION=bench.SESSION, SPIKE_HC=shutil.which("hc"), ASTROLABE_STATE_DIR=state, **more)
+    return env
+
+
+def refused(spike, state):
+    """The relay's answer to a program that is not the installed Astrolabe."""
+    out = f"{state}/refusal"
+    env = spike_env(state, SPIKE_PROBE=out)
+    code = subprocess.run([spike], env=env, timeout=30).returncode
+    if not os.path.exists(out):
+        sys.exit(f"ci-check: the spike ended with {code} and didn't say what the relay answered")
+    with open(out) as f:
+        return f.read()
+
+
+def self_test(exe, state, out):
+    env = spike_env(state, SPIKE_BENCH=out, SPIKE_SESSION_ID="cc-spike0001")
+    with open(f"{out}/spike.log", "w") as log:
+        code = subprocess.run([exe], env=env, stdout=log, stderr=log, timeout=200).returncode
+    if code:
+        print(open(f"{out}/spike.log").read()[-3000:], file=sys.stderr)
+        print(f"ci-check: the self-test exited {code}", file=sys.stderr)
+    with open(f"{out}/results.json") as f:
+        return json.load(f)
+
+
+def fresh():
+    bench.ROOT = tempfile.mkdtemp(prefix="spike-", dir="/var/tmp")
+    bench.SESSION = "sp" + os.path.basename(bench.ROOT)[-6:]
+    os.makedirs(f"{bench.ROOT}/home")
+    for name, text in [("agent.py", bench.AGENT), ("tui.py", bench.TUI),
+                       ("home/shared.json", json.dumps({"frame.welcomed": True, "layout": "terminals"})),
+                       ("home/settings.json", json.dumps({"appearance": "dark"})), ("frames.jsonl", "")]:
+        with open(f"{bench.ROOT}/{name}", "w") as f:
+            f.write(text)
+    subprocess.run(["hc", "server", "start"], env=bench.env(), check=True, capture_output=True)
+
+
+def programs():
+    run = lambda name: [sys.executable, "-u", f"{bench.ROOT}/{name}"]
+    return {"idle": ["/bin/cat"], "tui": run("tui.py"), "agent": run("agent.py")}
+
+
+def end(app):
+    app.terminate()
+    try:
+        app.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        app.kill()
+    bench.end_terminals()
+    subprocess.run(["hc", "server", "stop"], env=bench.env(), capture_output=True)
+
+
+def compare(spike, gpui, state):
+    rows = []
+    for name in ("idle", "tui", "agent"):
+        for which in ("swift", "gpui"):
+            fresh()
+            argv = programs()[name]
+            log = open(f"{bench.ROOT}/app.log", "w")
+            if which == "swift":
+                app = subprocess.Popen([spike], env=spike_env(state, SPIKE_RUN=json.dumps(argv), SPIKE_PLAIN="1"), stdout=log, stderr=log)
+                time.sleep(5)
+            else:
+                app = subprocess.Popen([gpui], env=bench.env(), stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+                for _ in range(100):
+                    if subprocess.run([gpui, "status"], env=bench.env(), capture_output=True).returncode == 0:
+                        break
+                    time.sleep(0.2)
+                bench.do(gpui, "space.new", {"name": "bench", "folder": bench.ROOT, "argv": argv})
+                time.sleep(3)
+            if app.poll() is not None:
+                sys.exit(f"ci-check: {which} ended early: {open(log.name).read()[-2000:]}")
+            row = bench.measure(name, app.pid, SECONDS, False)
+            row["which"] = which
+            rows.append(row)
+            print(name, which, {k: row.get(k) for k in ("app_cpu", "app_user_ms", "app_system_ms", "app_mb", "minstr", "wakeups")}, flush=True)
+            end(app)
+    return rows
+
+
+FLOOD = """import json, os, sys, time
+line = b"\\x1b[32mthe quick brown fox\\x1b[0m reads the diff and writes a careful patch for the failing test\\r\\n"
+time.sleep(3)
+block, left, began = line * 700, 40_000_000, time.monotonic()
+while left > 0 and time.monotonic() - began < 30:
+    left -= os.write(1, block)
+with open(sys.argv[1], "w") as f:
+    json.dump({"mb": round((40_000_000 - left) / 1e6, 1), "seconds": round(time.monotonic() - began, 2)}, f)
+time.sleep(600)
+"""
+
+
+def floods(spike, gpui, state):
+    """How fast a program can print 40 MB with each app showing it, and with no app at all."""
+    rows = {}
+    for which in ("no app", "swift", "gpui"):
+        fresh()
+        with open(f"{bench.ROOT}/flood.py", "w") as f:
+            f.write(FLOOD)
+        took = f"{bench.ROOT}/took.json"
+        argv = [sys.executable, "-u", f"{bench.ROOT}/flood.py", took]
+        log = open(f"{bench.ROOT}/app.log", "w")
+        app = None
+        if which == "swift":
+            app = subprocess.Popen([spike], env=spike_env(state, SPIKE_RUN=json.dumps(argv), SPIKE_PLAIN="1"), stdout=log, stderr=log)
+        elif which == "gpui":
+            app = subprocess.Popen([gpui], env=bench.env(), stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            for _ in range(100):
+                if subprocess.run([gpui, "status"], env=bench.env(), capture_output=True).returncode == 0:
+                    break
+                time.sleep(0.2)
+            bench.do(gpui, "space.new", {"name": "bench", "folder": bench.ROOT, "argv": argv})
+        else:
+            subprocess.run(["hc", "run", "--json", "--bg", "--no-notify", "--cwd", bench.ROOT, "--", *argv], env=bench.env(), check=True, capture_output=True)
+        for _ in range(450):
+            if os.path.exists(took) and os.path.getsize(took):
+                break
+            time.sleep(0.1)
+        try:
+            with open(took) as f:
+                rows[which] = json.load(f)
+        except (OSError, ValueError):
+            rows[which] = {"mb": None, "seconds": None}
+        print("flood", which, rows[which], flush=True)
+        if app:
+            end(app)
+        else:
+            bench.end_terminals()
+            subprocess.run(["hc", "server", "stop"], env=bench.env(), capture_output=True)
+    return rows
+
+
+def table(result):
+    s, rows = result["self_test"], result["compare"]
+    f = lambda x: " / ".join(str(x.get(k, "–")) for k in ("p50", "p95", "max")) if x else "–"
+    lines = ["### Swift shell spike (CAM-3350)", "", f"Display as the runner reports it: {s.get('display')}. herdr-core {s.get('core')}.", "",
+             "| Self-test | Frames/s | Main thread per frame, p50 / p95 / max ms | Of that, waiting for the screen | Other |", "|---|---:|---:|---:|---|"]
+    t = s.get("typing", {})
+    lines.append(f"| Typing, 30 keys a second | – | {f(t.get('frame_main_ms'))} | {f(t.get('screen_wait_ms'))} | key to echo {f(t.get('key_to_echo_ms'))} ms; key to frame {f(t.get('key_to_frame_ms'))} ms; {t.get('answered')} of {t.get('keys')} keys seen |")
+    for key, name in (("scroll", "Scrolling by the pixel"), ("flood", "40 MB flood"), ("resize", "Window resize")):
+        r = s.get(key, {})
+        more = f"the last line showed after {r.get('seconds')} s; the core sent {r.get('mb_received')} MB of it, parsed in {r.get('parse_s')} s" if key == "flood" else f"{r.get('window_sizes')} window sizes, {r.get('grid_sizes')} grid sizes" if key == "resize" else ""
+        lines.append(f"| {name} | {r.get('frames_per_s')} | {f(r.get('frame_main_ms'))} | {f(r.get('screen_wait_ms'))} | main thread {r.get('main_ms_per_s')} ms/s; frame gap {f(r.get('presented_gap_ms'))} ms {more} |")
+    lines += ["", "| SwiftUI transcript while a reply streams | Main thread ms/s | ms per delta | Gap between refreshes, p50 / p95 / max ms |", "|---|---:|---:|---:|"]
+    for name, r in s.get("chat_stream", {}).items():
+        lines.append(f"| {name} | {r['main_ms_per_s']} | {r['main_ms_per_delta']} | {f(r['refresh_gap_ms'])} |")
+    lines += ["", f"Relay chat: {s.get('relay')}", "", f"The real relay, asked from the spike's own path: `{result['refused'].strip()}`", "",
+              f"| Same program, {SECONDS} s | App | CPU % | App user ms/s | App system ms/s | Memory MB | Wakeups/s |", "|---|---|---:|---:|---:|---:|---:|"]
+    for r in rows:
+        lines.append(f"| {r['scenario']} | {r['which']} | {r.get('app_cpu')} | {r.get('app_user_ms')} | {r.get('app_system_ms')} | {r.get('app_mb')} | {r.get('wakeups')} |")
+    lines += ["", "| Printing 40 MB | MB printed | Seconds |", "|---|---:|---:|"]
+    lines += [f"| {which} | {r['mb']} | {r['seconds']} |" for which, r in result["floods"].items()]
+    lines += ["", f"Both show one terminal and nothing else, in a 1024 by 674 window. The self-test's window: {s.get('window')}."]
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for name in ("spike", "app", "relay", "out"):
+        ap.add_argument(f"--{name}", required=True)
+    a = ap.parse_args()
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        sys.exit("ci-check: only for a throwaway CI machine; use spikes/swift-shell/run on your own")
+    import pwd
+    installed = f"{pwd.getpwuid(os.getuid()).pw_dir}/Applications/Astrolabe.app"
+    if os.path.lexists(installed):
+        sys.exit(f"ci-check: {installed} is already there")
+    os.makedirs(a.out, exist_ok=True)
+    out = os.path.abspath(a.out)
+    own = f"{os.path.abspath(a.spike)}/Contents/MacOS/AstrolabeSpike"
+
+    state = tempfile.mkdtemp(prefix="rl-", dir="/tmp")
+    stand_in = f"{state}/bin"
+    os.makedirs(stand_in)
+    shutil.copy(f"{HERE}/fake-claude", f"{stand_in}/claude")
+    os.chmod(f"{stand_in}/claude", 0o755)
+    os.makedirs(os.path.expanduser("~/Projects"), exist_ok=True)
+    fresh()
+    env = dict(os.environ, ASTROLABE_STATE_DIR=state, ASTROLABE_PORT="48199", PATH=f"{stand_in}:{os.environ['PATH']}")
+    relay = subprocess.Popen([os.path.abspath(a.relay)], env=env, stdout=open(f"{out}/relay.log", "w"), stderr=subprocess.STDOUT)
+    awake = subprocess.Popen(["caffeinate", "-d"])
+    result = {}
+    try:
+        for _ in range(100):
+            if os.path.exists(f"{state}/session.sock"):
+                break
+            time.sleep(0.1)
+        result["refused"] = refused(own, state)
+        shutil.copytree(a.spike, installed)
+        os.rename(f"{installed}/Contents/MacOS/AstrolabeSpike", f"{installed}/Contents/MacOS/Herdr")
+        exe = f"{installed}/Contents/MacOS/Herdr"
+        result["self_test"] = self_test(exe, state, out)
+        bench.end_terminals()
+        subprocess.run(["hc", "server", "stop"], env=bench.env(), capture_output=True)
+        result["floods"] = floods(own, os.path.abspath(a.app), tempfile.mkdtemp(prefix="none-", dir="/tmp"))
+        result["compare"] = compare(own, os.path.abspath(a.app), tempfile.mkdtemp(prefix="none-", dir="/tmp"))
+    finally:
+        relay.terminate()
+        awake.terminate()
+        with open(f"{out}/ci-check.json", "w") as f:
+            json.dump(result, f, indent=1)
+    with open(f"{out}/summary.md", "w") as f:
+        f.write(table(result))
+    print(open(f"{out}/summary.md").read())
+    s = result["self_test"]
+    # What the spike claims to do, checked; the numbers are for a person to read.
+    wrong = [text for ok, text in [
+        (s.get("window", {}).get("height", 0) > 600, f"the window opened too small: {s.get('window')}"),
+        ("problem" not in s, f"the self-test stopped: {s.get('problem')}"),
+        ("refused" in result["refused"], "the relay did not refuse a program at another path"),
+        (s.get("relay", {}).get("reply") is True, "no reply came through the relay"),
+        (s.get("typing", {}).get("answered", 0) >= 140, "typed keys went missing"),
+        (s.get("flood", {}).get("ended") is True, "the end of the flood never showed"),
+    ] if not ok]
+    if wrong:
+        sys.exit("ci-check: " + "; ".join(wrong))
+
+
+if __name__ == "__main__":
+    main()
