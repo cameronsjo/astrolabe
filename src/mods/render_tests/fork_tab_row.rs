@@ -1,7 +1,7 @@
 //! FORK(astrolabe-tabs): the astrolabe layout's tab row (`defaults/mods/astrolabe-tabs`, Linear
 //! CAM-2381): tabs show the group's agent squares and its name, the right end holds the pane
 //! toggles that exist, then the cost chip (CAM-2386), Home stands first as a tab of its own,
-//! and nothing else (no +, close, status dot, spinner or panel buttons; CAM-2613).
+//! a ✕ on each tab, and nothing else (no +, status dot, spinner or panel buttons; CAM-2613).
 
 use super::fork_needs_you::{astrolabe_layout, draw_with};
 use super::*;
@@ -43,14 +43,14 @@ fn subtree<'a>(tree: &'a str, id: &str) -> Vec<&'a str> {
 fn astrolabe_tabs_show_agent_squares_and_the_name_and_nothing_else(cx: &mut TestAppContext) {
     let tree = tab_row(cx, "macos", json!([]), |_| {});
     let tab = subtree(&tree, "tab-tab1").join("\n");
-    for want in ["tab-sq-tab1-0", "tab-sq-tab1-1", "\"Build\""] {
+    for want in ["tab-sq-tab1-0", "tab-sq-tab1-1", "\"Build\"", "tab-close-tab1", "Close Build"] {
         assert!(tab.contains(want), "missing {want}: {tab}");
     }
     assert!(!tab.contains("tab-sq-tab1-2"), "one square per agent pane: {tab}");
-    // tab1 holds a blocked agent and still has no dot (CAM-2613). No program icon, spinner, unzoom
-    // mark or close on the tab; no + after the tabs.
+    // tab1 holds a blocked agent and still has no dot (CAM-2613). No program icon, spinner or
+    // unzoom mark on the tab; no + after the tabs.
     assert!(!tab.contains("tab-blocked-"), "a blocked tab has no dot: {tab}");
-    for gone in ["spinner.svg", "unzoom.svg", "close.svg", "close-tab1", "Close tab"] {
+    for gone in ["spinner.svg", "unzoom.svg", "close.svg"] {
         assert!(!tab.contains(gone), "{gone} is on the tab: {tab}");
     }
     // Every tab fits, so there is no all-tabs button.
