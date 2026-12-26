@@ -241,6 +241,10 @@ impl ConnTasks {
     }
 }
 
+fn lock_log(log: &Mutex<EventLog>) -> MutexGuard<'_, EventLog> {
+    log.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 fn lock(state: &SharedRelay) -> MutexGuard<'_, RelayState> {
     match state.lock() {
         Ok(g) => g,
@@ -544,6 +548,12 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
     let mut tasks = vec![
         tokio::spawn(run_notice_loop(notice_rx, Arc::clone(&state))),
     ];
+    let event_log = lock(&state).event_log.clone();
+    if let Some(log) = event_log {
+        let wake = Arc::new(Notify::new());
+        lock_log(&log).set_flush_wake(Arc::clone(&wake));
+        tasks.push(tokio::spawn(crate::event_log::run_flusher(log, wake)));
+    }
     if let Some(listener) = session_listener {
         tasks.push(tokio::spawn(run_session_sock_loop(
             listener,
@@ -1683,6 +1693,8 @@ pub async fn shutdown(state: &SharedRelay) -> usize {
         if let Some(path) = &st.session_sock_path {
             let _ = std::fs::remove_file(path);
         }
+        // Streamed deltas still waiting in the event log's buffer go to disk now.
+        mark_event_log_clean(&st);
     }
     // Wait, bounded, for the last write (the one that says nothing is live) to reach disk;
     // the writer threads retry a failed one meanwhile.
@@ -1696,6 +1708,17 @@ pub async fn shutdown(state: &SharedRelay) -> usize {
         );
     }
     killed
+}
+
+/// Writes the event log's waiting deltas and its clean-stop marker
+/// ([`EventLog::mark_clean`]). [`shutdown`] calls it, and the relay again once its tasks
+/// have stopped, since an approval task aborted after shutdown still records its end.
+pub fn mark_event_log_clean(st: &RelayState) {
+    if let Some(log) = &st.event_log
+        && let Err(e) = lock_log(log).mark_clean()
+    {
+        crate::relay_log!("[astrolabe-relay] shutdown: event log not flushed. Error: {e}");
+    }
 }
 
 /// How long shutdown waits for the last state writes to reach disk.
@@ -3865,6 +3888,56 @@ mod tests {
         assert!(written.contains("cc-1"), "{written}");
         for task in handles.tasks {
             task.abort();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A relay that stops through `shutdown` leaves the event log's clean-stop marker, so the
+    /// next relay on the folder carries on at the next seq with no gap.
+    #[tokio::test]
+    async fn a_relay_restart_after_shutdown_continues_the_event_seqs() {
+        let dir = std::env::temp_dir().join(format!("astrolabe-clean-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = || RelayConfig {
+            state_dir: dir.clone(),
+            port: 0,
+            approver_policy: ApproverPolicy::herdr_gui(),
+            approval_ttl_override: None,
+            harness_bins: HarnessBins::default(),
+            default_cwd: dir.clone(),
+            allowed_roots: Vec::new(),
+            spawn_approval_ticker: false,
+            warm_pi_pool: false,
+            bind_session_sock: false,
+        };
+        let delta = |text: &str| RelayEvent::TurnDelta {
+            session_id: "cc-1".into(),
+            message_id: "m".into(),
+            kind: "text".into(),
+            delta: text.into(),
+            block_index: None,
+            parent_tool_use_id: None,
+        };
+        let handles = start(config()).unwrap();
+        emit_event(&handles.state, "cc-1", delta("a"));
+        let last = emit_event(&handles.state, "cc-1", delta("b")).seq;
+        shutdown(&handles.state).await;
+        for t in handles.tasks {
+            t.abort();
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join("events.jsonl.clean")).unwrap(),
+            format!("{last}\n")
+        );
+
+        let handles = start(config()).unwrap();
+        assert_eq!(emit_event(&handles.state, "cc-1", delta("c")).seq, last + 1);
+        let (_rx, w) = subscribe_and_replay(&handles.state, "cc-1", last);
+        assert_eq!(w.needs_reseed, None);
+        shutdown(&handles.state).await;
+        for t in handles.tasks {
+            t.abort();
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

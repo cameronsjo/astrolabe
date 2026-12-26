@@ -543,9 +543,9 @@ fn ws_refusal_frame(cmd: &ClientCommand, pane_session: &str) -> LoggedEvent {
 }
 
 /// Builds the initial WebSocket replay frames for a connecting pane. When `window.needs_reseed`
-/// is set (e.g. `behind_retention`, `seq_ahead_of_head`, `append_gap`, `event_log_disabled`),
-/// prepends a `system.notice` with `subtype: "replay_reset"` so the pane resets its transcript
-/// instead of silently appending across a missing gap.
+/// is set (e.g. `behind_retention`, `seq_ahead_of_head`, `append_gap`, `unclean_restart`,
+/// `event_log_disabled`), prepends a `system.notice` with `subtype: "replay_reset"` so the pane
+/// resets its transcript instead of silently appending across a missing gap.
 fn ws_replay_frames(session_id: &str, window: crate::event_log::ReplayWindow) -> Vec<LoggedEvent> {
     let mut frames = Vec::with_capacity(window.events.len() + usize::from(window.needs_reseed.is_some()));
     if let Some(reason) = window.needs_reseed {

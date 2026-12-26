@@ -41,7 +41,7 @@ const REASON_LABELS = {
 };
 
 // True when a watchFolder batch touches state.json or reports the watched directory itself
-// (overflow/rescan). Skips sibling writes like events.jsonl (written per streamed token).
+// (overflow/rescan). Skips sibling writes like events.jsonl (streamed deltas batched up to 100 ms).
 function stateFileChanged(changed, stateDir, statePath) {
   if (!changed.length) return true;
   const plain = (p) => String(p ?? "").replace(/^\\\\\?\\/, "").replace(/[\\/]+/g, "/").replace(/(.)\/+$/, "$1");
@@ -408,8 +408,9 @@ export default class NeedsYou extends View {
         }
         if (!Array.isArray(changed)) break;
         retry = WATCH_RETRY_MS[0];
-        // The folder also holds the relay's event log, written per streamed token: skip disk reads
-        // when the watch batch only touched sibling files (events.jsonl, sockets, etc.).
+        // The folder also holds the relay's event log, written as a model streams (deltas batched up
+        // to 100 ms): skip disk reads when the watch batch only touched sibling files (events.jsonl,
+        // sockets, etc.).
         if (!stateFileChanged(changed, this.stateDir, this.statePath)) continue;
         if (await this.reload()) cx.notify();
       }
