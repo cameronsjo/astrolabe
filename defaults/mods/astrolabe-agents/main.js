@@ -200,7 +200,7 @@ export default class Agents extends View {
         const text = String(await nextCommand());
         if (text.startsWith("rename:")) this.startRename(text.slice("rename:".length), cx);
         else if (text === "picked") this.takeKeys(cx);
-        else if (text === "unmove") this.drag.undo();
+        else if (text.startsWith("unmove:")) this.drag.undo(text.slice("unmove:".length)); // a move notice's Undo
         else if (text === "view") { this.setView(this.view === "state" ? "projects" : "state"); cx.notify(); } // the footer's view button and the palette
       }
     });
@@ -1212,6 +1212,7 @@ export default class Agents extends View {
       .when(Boolean(this.keyFocus), (el) => el.track_focus(this.keyFocus).on_key_down((e, cx) => {
         if (e.key !== "escape" || !picks.length) return;
         cx.stop_propagation();
+        if (this.drag.live) return this.drag.end(cx); // the picks stay
         // Esc still held from closing the menu: clearing now would send its next repeat to the agent.
         if (!e.is_held) clearPicks(cx);
       }))

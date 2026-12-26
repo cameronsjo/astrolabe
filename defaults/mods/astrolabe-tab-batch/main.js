@@ -11,7 +11,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, notify, theme, spaces, agents, shared, setShared, checking, window } from "herdr";
+import { run, props, closeOverlay, openOverlay, notify, theme, spaces, agents, shared, setShared, checking, window, panes } from "herdr";
 import { TEXT, RADIUS, lift, sink } from "./tokens.js";
 
 // astrolabe-agents/tree.js PICKS_KEY (a mod can't import another mod's code).
@@ -84,14 +84,16 @@ export function endsOf(batch, sps, ags) {
   };
 }
 
-// The End dialog's words: { title, body, keep, end }.
-export function endWords(batch, sps, ags, name = null) {
+// The End dialog's words: { title, body, keep, end }. pns: panes(), for the terminals no agent is in.
+export function endWords(batch, sps, ags, name = null, pns = []) {
   const { agents: inside, emptied } = endsOf(batch, sps, ags);
   const one = batch.length === 1;
   const working = inside.filter((a) => a.status === "working").length;
-  const stops = !inside.length ? "No agent is in " + (one ? "it." : "them.")
-    : `${plural(inside.length, "agent")} ${inside.length === 1 ? "stops" : "stop"}.${working ? ` ${working === inside.length ? (working === 1 ? "It is" : "All are") : working === 1 ? "1 is" : `${working} are`} still working.` : ""}`;
-  const shut = emptied.length ? ` ${emptied.map((s) => s.name || "Untitled").join(" and ")} ${emptied.length === 1 ? "has" : "have"} nothing left and ${emptied.length === 1 ? "closes" : "close"} too.` : "";
+  const plain = (pns ?? []).filter((p) => p?.terminal && batch.some((b) => b.id === p.tab) && !inside.some((a) => a.address === p.terminal)).length;
+  const shells = plain ? `${plural(plain, inside.length ? "other terminal" : "terminal")} ${plain === 1 ? "closes" : "close"}.` : "";
+  const stops = !inside.length ? (shells || `Nothing is running in ${one ? "it" : "them"}.`)
+    : `${plural(inside.length, "agent")} ${inside.length === 1 ? "stops" : "stop"}.${working ? ` ${working === inside.length ? (working === 1 ? "It is" : "All are") : working === 1 ? "1 is" : `${working} are`} still working.` : ""}${shells ? ` ${shells}` : ""}`;
+  const shut = emptied.length ? ` ${emptied.length > 2 ? `${emptied.length} projects` : emptied.map((s) => s.name || "Untitled").join(" and ")} ${emptied.length === 1 ? "has" : "have"} nothing left and ${emptied.length === 1 ? "closes" : "close"} too.` : "";
   return { title: one ? `End ${name ?? batch[0].name}?` : `End ${plural(batch.length, "tab")}?`, body: `${stops}${shut}`, keep: one ? "Keep it" : "Keep them", end: one ? "End it" : "End them" };
 }
 
@@ -412,22 +414,26 @@ export default class TabBatch extends View {
     this.leave();
   }
 
+  // What a tab's row in the sidebar reads.
+  read(b) {
+    return this.names[this.ids.indexOf(b.id)] || b.name;
+  }
+
   renderEnd(t) {
     const batch = this.batch();
-    const words = batch.length ? endWords(batch, spaces(), agents(), this.name) : null;
+    const words = batch.length ? endWords(batch, spaces(), agents(), this.name ?? this.read(batch[0]), panes()) : null;
     const button = (id, label, press) => h_flex().id(id).h(32).px(12).items_center().rounded(RADIUS.control).border_1().border_color(t.border).font_medium().cursor_pointer().hover(lift(t)).active(sink).on_click(press).child(label);
     return v_flex().id("tab-batch-end").track_focus(this.handle).size_full().min_h(0).p(16).gap(8).bg(t.popover).text_size(TEXT.body)
       .on_key_down((e, cx) => {
-        if (e.key === "escape") this.leave();
-        else if (e.key === "enter" && words && !e.is_held) this.end();
-        else return;
+        if (e.key !== "escape") return; // Enter ends nothing: that takes the button
+        this.leave();
         cx.stop_propagation?.();
       })
       .child(div().flex_none().truncate().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(words?.title ?? "Those tabs have closed"))
       .when(Boolean(words), (el) => el
-        .child(div().flex_none().line_height("20px").text_color(t.muted).child(words.body))
+        .child(div().flex_none().max_h(80).overflow_hidden().line_height("20px").text_color(t.muted).child(words.body))
         // Two or more are named, so a pick that a scroll hides is still seen here.
-        .when(batch.length > 1, (all) => all.child(v_flex().id("tab-batch-names").flex_1().min_h(0).overflow_y_scrollbar().children(batch.map((b) => div().h(24).flex_none().truncate().text_color(t.foreground).child(this.names[this.ids.indexOf(b.id)] || b.name))))))
+        .when(batch.length > 1, (all) => all.child(v_flex().id("tab-batch-names").flex_1().min_h(0).overflow_y_scrollbar().children(batch.map((b) => div().h(24).flex_none().truncate().text_color(t.foreground).child(this.read(b)))))))
       .when(batch.length < 2, (el) => el.child(div().flex_1()))
       .child(h_flex().flex_none().gap(8).justify_end()
         .child(button("end-keep", words?.keep ?? "Close", () => this.leave()).text_color(t.foreground))

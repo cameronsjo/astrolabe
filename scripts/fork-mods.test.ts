@@ -3427,7 +3427,7 @@ function element() {
     return (...args: any[]) => {
       if (method === "id") node.id = args[0];
       else if (method === "loop" || method === "spin" || method === "frames") node.motion.push(String(method));
-      else if (typeof method === "string" && /^on_(click|mouse_down|mouse_up|mouse_move|window_mouse_move|key_down|hover)$/.test(method)) {
+      else if (typeof method === "string" && /^on_(click|mouse_down|mouse_up|mouse_move|window_mouse_move|window_mouse_up|key_down|hover)$/.test(method)) {
         node.handlers[method] = args[args.length - 1];
         if (args.length > 1) node.handlers[`${method}:${args[0]}`] = args[1];
       }
@@ -8430,6 +8430,13 @@ test("astrolabe-agents: a row dragged onto a project moves its tab there, picked
   // Let go outside the window: the next move, with no button held, ends it.
   press("ag-d1"); to(60, 200); to(61, 200, false);
   expect(at(scene.redraw().nodes, "drag-ghost")).toBeUndefined();
+  // Let go over a pane: it ends at once. Over the sidebar this leaves the drop to the row.
+  press("ag-d1"); to(60, 200);
+  const up = (x: number) => root().handlers["on_window_mouse_up:left"]({ local_position: { x, y: 200 }, bounds: { width: 268, height: 800 } }, cx);
+  up(60);
+  expect(scene.view.drag.live).toBe(true);
+  up(400);
+  expect(scene.view.drag.live).toBe(false);
   // Two picked rows go together, whichever is dragged.
   scene.written["astrolabe.picked"] = ["tB", "tA"];
   press("grp-tA"); to(60, 200);
@@ -8439,20 +8446,33 @@ test("astrolabe-agents: a row dragged onto a project moves its tab there, picked
   await Promise.all(jobs);
   expect(homes()).toEqual(["tE", "tO tP tA tB"]);
   expect(scene.written["astrolabe.picked"]).toEqual([]);
-  expect(scene.notes.at(-1)).toMatchObject({ title: "Moved 2 tabs to Other", verb: "Undo", action: { name: "astrolabe-agents.unmove" } });
-  scene.view.drag.undo();
+  expect(scene.notes.at(-1)).toMatchObject({ title: "Moved 2 tabs to Other", verb: "Undo", action: { name: "astrolabe-agents.unmove:1" } });
+  // Each notice undoes its own move, also after a newer one, and a used one does nothing.
+  const send = async (tabs: string[], id: string) => { scene.view.drag.at = { tabs, live: true, over: id }; scene.view.drag.drop(id, cx); await Promise.all(jobs); return scene.notes.at(-1).action?.name.split(":")[1]; };
+  const newer = await send(["tP"], "s1");
+  scene.view.drag.undo("1");
+  expect(homes()).toEqual(["tA tB tE tP", "tO"]);
+  scene.view.drag.undo("1");
+  scene.view.drag.undo(newer);
   expect(homes()).toEqual(start);
-  // A project's last tab leaves nothing to go back to, so there is no Undo; a move that doesn't land says so.
-  scene.view.drag.at = { tabs: ["tA", "tB", "tE"], live: true };
+  // A pick that was there already is let go too. One moved on since stays where it went.
+  scene.written["astrolabe.picked"] = ["tO", "tA"];
+  const mixed = await send(["tO", "tA"], "s2");
+  expect(scene.written["astrolabe.picked"]).toEqual([]);
+  await send(["tA"], "s1");
+  scene.view.drag.undo(mixed);
+  expect([homes(), scene.notes.at(-1).title]).toEqual([["tB tE tA", "tO tP"], "1 tab not moved back"]);
+  // Rows that shift under a still pointer: only the project that said so takes the drop.
+  scene.view.drag.at = { tabs: ["tA"], live: true, over: null };
   scene.view.drag.drop("s2", cx);
-  await Promise.all(jobs);
-  expect(scene.notes.at(-1).verb).toBeUndefined();
+  expect(homes()).toEqual(["tB tE tA", "tO tP"]);
+  // A project's last tab leaves nothing to go back to, so there is no Undo; a move that doesn't land says so.
+  await send(["tA", "tB", "tE"], "s2");
+  expect([scene.notes.at(-1).verb, scene.notes.at(-1).body]).toEqual([undefined, "Work had no tab left and closed, so this can't be undone."]);
   scene.stuck.add("tO");
   scene.sp.unshift({ id: "s1", name: "Work", machine: null, tabs: [] } as any);
-  scene.view.drag.at = { tabs: ["tO", "tP"], live: true };
-  scene.view.drag.drop("s1", cx);
-  await Promise.all(jobs);
-  expect(scene.notes.at(-1)).toMatchObject({ title: "Moved 1 of 2 tabs to Work", level: "warning" });
+  await send(["tO", "tP"], "s1");
+  expect(scene.notes.at(-1)).toMatchObject({ title: "Moved 1 of 2 tabs to Work", level: "warning", verb: "Undo" });
   // Tabs don't cross machines.
   const far = await treeScene({ folded: [], otherMachine: "vps" });
   far.view.drag.at = { tabs: ["tB"], live: true };
@@ -8542,7 +8562,7 @@ async function tabBatch(env: Record<string, unknown> = {}) {
   const src = inlineTokens(await readFile(new URL("../defaults/mods/astrolabe-tab-batch/main.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace("export default class TabBatch", "class TabBatch").replace(/^export /gm, "");
   const names = ["batchOf", "countText", "targetsOf", "menuItems", "moveTabs", "TabBatch", "dismissable", "actCommands", "endWords"];
-  const stubs = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), InputState: {}, Input: {}, ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, window: () => ({ platform: "macos" }), run: () => null, props: () => ({}), closeOverlay: () => {}, openOverlay: () => {}, notify: () => {}, theme: () => ({}), spaces: () => [], agents: () => [], shared: () => undefined, setShared: () => {}, checking: () => false, ...env };
+  const stubs = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), InputState: {}, Input: {}, ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, window: () => ({ platform: "macos" }), run: () => null, props: () => ({}), closeOverlay: () => {}, openOverlay: () => {}, notify: () => {}, theme: () => ({}), spaces: () => [], agents: () => [], panes: () => [], shared: () => undefined, setShared: () => {}, checking: () => false, ...env };
   return new Function(...Object.keys(stubs), `${src}; return { ${names.join(", ")} };`)(...Object.values(stubs));
 }
 
@@ -8687,8 +8707,9 @@ test("astrolabe-tab-batch: Put away settles each tab, Dismiss errors puts away o
   expect(items.find((i: any) => i.act === "close")).toMatchObject({ label: "Close 2 tabs…", note: "ends 4 agents", danger: true });
   // The End dialog says the same in words, with the verb on both buttons.
   expect(endWords(batch, sps, [{ tab: "t1", status: "working" }, { tab: "t2", status: "idle" }])).toEqual({ title: "End 2 tabs?", body: "2 agents stop. 1 is still working.", keep: "Keep them", end: "End them" });
-  expect(endWords(batchOf(["t1"], sps, []), sps, [], "Docs pass")).toEqual({ title: "End Docs pass?", body: "No agent is in it.", keep: "Keep it", end: "End it" });
+  expect(endWords(batchOf(["t1"], sps, []), sps, [], "Docs pass")).toEqual({ title: "End Docs pass?", body: "Nothing is running in it.", keep: "Keep it", end: "End it" });
   expect(endWords(batchOf(["t1", "t2", "t3"], sps, []), sps, [{ tab: "t1", status: "working" }]).body).toBe("1 agent stops. It is still working. Work has nothing left and closes too.");
+  expect(endWords(batchOf(["t1"], sps, []), sps, [{ address: "a", tab: "t1", status: "idle" }], null, [{ tab: "t1", terminal: "a" }, { tab: "t1", terminal: "b" }, { tab: "t2", terminal: "c" }]).body).toBe("1 agent stops. 1 other terminal closes.");
   // Every tab of a space: closing them closes the space too, and the note says so.
   expect(menuItems(batchOf(["t1", "t2", "t3"], sps, ags), sps, ags).find((i: any) => i.act === "close").note).toBe("ends 5 agents, 1 space");
 });

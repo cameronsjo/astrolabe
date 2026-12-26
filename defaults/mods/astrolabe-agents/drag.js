@@ -26,7 +26,8 @@ export class RowDrag {
     this.unpick = unpick; // takes tabs that moved out of the picks
     this.at = null; // { tabs, name, from, x, y, wide, live, over, hit } from the press to the release
     this.ended = 0;
-    this.last = null; // what Undo puts back: [{ id, space, index }]
+    this.moves = new Map(); // what each notice's Undo puts back: number -> { to, tabs: [{ id, space, index }] }
+    this.count = 0;
   }
 
   get live() { return this.at?.live === true; }
@@ -51,8 +52,13 @@ export class RowDrag {
     d.x = (e.local_position?.x ?? 0) / z;
     d.y = (e.local_position?.y ?? 0) / z;
     d.wide = (e.bounds?.width ?? 0) / z;
-    if (d.x < 0 || (d.wide > 0 && d.x > d.wide)) d.over = null;
+    if (this.outside(e)) d.over = null;
     cx.notify();
+  }
+
+  outside(e) {
+    const { x = 0, y = 0 } = e.local_position ?? {}, { width = Infinity, height = Infinity } = e.bounds ?? {};
+    return x < 0 || y < 0 || x > width || y > height;
   }
 
   // Tabs don't cross machines, and a project that already holds them all is no move.
@@ -80,6 +86,8 @@ export class RowDrag {
   // row took is over no project.
   around(el) {
     return el.relative().on_window_mouse_move((e, cx) => this.move(e, cx)).when(this.live, (all) => all
+      // Let go over a pane. Over the sidebar the row, then the sidebar, hears it after this does.
+      .on_window_mouse_up("left", (e, cx) => { if (this.outside(e)) this.end(cx); })
       .on_mouse_move((_e, cx) => {
         const d = this.at;
         if (!d) return;
@@ -96,13 +104,16 @@ export class RowDrag {
   }
 
   drop(id, cx) {
-    if (!this.live || !this.can(id)) return this.end(cx);
-    const back = [];
+    // Only the project that says "Drop to move here": rows can shift under a still pointer.
+    if (this.over !== id || !this.can(id)) return this.end(cx);
+    const back = [], already = [];
     for (const tab of this.at.tabs) {
       const s = homeOf(tab);
-      if (s && s.id !== id) back.push({ id: tab, space: s.id, index: s.tabs.findIndex((c) => c.id === tab) + 1 });
+      if (s?.id === id) already.push(tab);
+      else if (s) back.push({ id: tab, space: s.id, from: s.name || "Untitled", index: s.tabs.findIndex((c) => c.id === tab) + 1 });
     }
     this.end(cx);
+    if (already.length) this.unpick(already);
     cx.spawn((cx) => this.send(cx, back, id));
   }
 
@@ -114,23 +125,37 @@ export class RowDrag {
     const moved = there();
     const name = spaces().find((s) => s.id === id)?.name || "the project";
     if (moved.length) this.unpick(moved.map((x) => x.id));
-    if (moved.length < tabs.length) {
-      notify({ title: moved.length ? `Moved ${moved.length} of ${plural(tabs.length)} to ${name}` : `Nothing moved to ${name}`, body: "The rest stayed where they were. Drag them again to retry.", level: "warning" });
-      return;
-    }
-    // A project whose last tab left has closed, so there is nothing to put that tab back into.
-    const undo = moved.every((x) => spaces().some((s) => s.id === x.space));
-    this.last = undo ? moved : null;
-    notify({ title: `Moved ${plural(moved.length)} to ${name}`, level: "success", ...(undo ? { timeout: UNDO_MS, verb: "Undo", action: { name: "astrolabe-agents.unmove" } } : {}) });
+    // A project whose last tab left has closed, so that tab has nothing to go back into.
+    const back = moved.filter((x) => spaces().some((s) => s.id === x.space));
+    const shut = [...new Set(moved.filter((x) => !back.includes(x)).map((x) => x.from))];
+    const key = String(++this.count);
+    if (back.length) this.moves.set(key, { to: id, tabs: back });
+    for (const old of [...this.moves.keys()].slice(0, -20)) this.moves.delete(old);
+    const all = moved.length === tabs.length;
+    const body = [
+      !all && "The rest stayed where they were. Drag them again to retry.",
+      shut.length > 0 && `${shut.length > 2 ? `${shut.length} projects` : shut.join(" and ")} had no tab left and closed${back.length ? ", so Undo leaves its tabs here" : ", so this can't be undone"}.`,
+    ].filter(Boolean).join(" ");
+    notify({
+      title: all ? `Moved ${plural(moved.length)} to ${name}` : moved.length ? `Moved ${moved.length} of ${plural(tabs.length)} to ${name}` : `Nothing moved to ${name}`,
+      level: all ? "success" : "warning",
+      ...(body ? { body } : {}),
+      ...(back.length ? { timeout: UNDO_MS, verb: "Undo", action: { name: `astrolabe-agents.unmove:${key}` } } : {}),
+    });
   }
 
-  // The notice's Undo: each tab back to its project and its place there, the first place first.
-  undo() {
-    const back = this.last ?? [];
-    this.last = null;
-    for (const x of [...back].sort((a, b) => a.index - b.index)) {
-      if (homeOf(x.id) && spaces().some((s) => s.id === x.space)) run("tab.move_to_space", { space: x.space, id: x.id, index: x.index });
+  // A notice's Undo: each tab back to its project and its place there, the first place first. One moved
+  // again since stays where it is now.
+  undo(key) {
+    const move = this.moves.get(key);
+    if (!move) return;
+    this.moves.delete(key);
+    let kept = 0;
+    for (const x of [...move.tabs].sort((a, b) => a.index - b.index)) {
+      if (homeOf(x.id)?.id === move.to && spaces().some((s) => s.id === x.space)) run("tab.move_to_space", { space: x.space, id: x.id, index: x.index });
+      else kept++;
     }
+    if (kept) notify({ title: `${plural(kept)} not moved back`, body: "Closed or moved since, or the old project is gone.", level: "warning" });
   }
 
   // What the pointer carries: the row's name, and how many more come along.
