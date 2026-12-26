@@ -1776,7 +1776,24 @@ impl AppWindow {
             "tab": tab, "title": title, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }))
     }
 
-    /// A tab in `herdr-app status`, with its browser blocks.
+    /// Non-browser mod panes in `c` (`Content::Mod { name, .. }`), for `ls` callers such as
+    /// `study-panes` to reuse an already-open pane in the active tab.
+    fn mod_panes_status(c: &Tab) -> Vec<Value> {
+        c.root
+            .panes()
+            .into_iter()
+            .filter_map(|n| {
+                let content = n.content()?;
+                if block::block_ref(content).is_some() {
+                    return None;
+                }
+                let Content::Mod { name, .. } = content else { return None };
+                Some(json!({ "pane": n.id, "mod": name, "name": n.title }))
+            })
+            .collect()
+    }
+
+    /// A tab in `herdr-app status`, with its browser blocks and non-browser mod panes.
     pub(super) fn fork_status_tab(&self, mut tab: Value, c: &Tab) -> Value {
         let browsers: Vec<Value> = c
             .root
@@ -1786,6 +1803,10 @@ impl AppWindow {
             .collect();
         if !browsers.is_empty() {
             tab["browsers"] = json!(browsers);
+        }
+        let mods = Self::mod_panes_status(c);
+        if !mods.is_empty() {
+            tab["mods"] = json!(mods);
         }
         tab
     }
@@ -2598,5 +2619,23 @@ mod window_tests {
         once(body, ".when(self.model.tab_of(&n.id).is_none() && !", "render_slot's pane test, copied in fn fork_render_browser");
         once(body, "d.capture_any_mouse_down(cx.listener(", "render_slot's refocus listener, copied in fn fork_render_browser");
         once(body, "this.refocus_pane(window, cx)", "render_slot's refocus, copied in fn fork_render_browser");
+    }
+
+    #[test]
+    fn mod_panes_status_lists_non_browser_mod_panes_only() {
+        use crate::layout::{Axis, Content, Node};
+        use crate::model::Tab;
+        let root = Node::container(
+            "r",
+            Axis::Row,
+            vec![
+                Node::block("p1", Content::Terminal { terminal: "term1".into() }),
+                Node::block("p2", Content::Mod { name: "astrolabe-folio".into(), props: json!({}) }),
+                Node::block("p3", Content::Mod { name: BROWSER_MOD.into(), props: json!({ "browser": "b1", "url": "https://example.com" }) }),
+            ],
+        );
+        let tab = Tab::with_pane("t", "t", root);
+        let mods = crate::window::AppWindow::mod_panes_status(&tab);
+        assert_eq!(mods, vec![json!({ "pane": "p2", "mod": "astrolabe-folio", "name": serde_json::Value::Null })]);
     }
 }

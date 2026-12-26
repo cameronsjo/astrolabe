@@ -2,7 +2,7 @@
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { inlineForkImports } from "./inline-fork-imports.ts";
-import { isValidFolioId, parseIndex, filterItems, sanitizePreviewMarkdown, openInDocArgs } from "../../defaults/mods/astrolabe-folio/folio.js";
+import { isValidFolioId, parseIndex, filterItems, sanitizePreviewMarkdown, openInDocArgs, parseOpenRequest } from "../../defaults/mods/astrolabe-folio/folio.js";
 
 test("astrolabe-folio: id validation rejects traversal and bad characters", () => {
   expect(isValidFolioId("brief-1")).toBe(true);
@@ -57,6 +57,23 @@ test("astrolabe-folio: main.js disables raw HTML and awaits FolderWatch directly
   expect(src).not.toContain("this.watch.next");
   expect(src).not.toContain('"transparent"');
   expect(src).not.toContain("'transparent'");
+});
+
+test("astrolabe-folio: parseOpenRequest enforces valid id and strictly newer safe-integer seq", () => {
+  expect(parseOpenRequest(JSON.stringify({ id: "brief-1", seq: 10 }))).toEqual({ id: "brief-1", seq: 10 });
+  expect(parseOpenRequest(JSON.stringify({ id: "brief-1", seq: 11 }), 10)).toEqual({ id: "brief-1", seq: 11 });
+  expect(parseOpenRequest(JSON.stringify({ id: "brief-1", seq: 10 }), 10)).toBeNull();
+  expect(parseOpenRequest(JSON.stringify({ id: "brief-1", seq: 9 }), 10)).toBeNull();
+  expect(parseOpenRequest(JSON.stringify({ id: "../evil", seq: 20 }), 10)).toBeNull();
+  expect(parseOpenRequest(JSON.stringify({ id: "brief-1", seq: 0 }))).toBeNull();
+  expect(parseOpenRequest(JSON.stringify({ id: "brief-1", seq: -5 }))).toBeNull();
+  expect(parseOpenRequest(JSON.stringify({ id: "brief-1", seq: 10.5 }))).toBeNull();
+  expect(parseOpenRequest(JSON.stringify({ id: "brief-1", seq: Number.MAX_SAFE_INTEGER + 1 }))).toBeNull();
+  expect(parseOpenRequest("[]")).toBeNull();
+  expect(parseOpenRequest("{bad")).toBeNull();
+  expect(parseOpenRequest("")).toBeNull();
+  // Negative/invalid lastSeq normalizes to 0.
+  expect(parseOpenRequest(JSON.stringify({ id: "brief-1", seq: 1 }), -1)).toEqual({ id: "brief-1", seq: 1 });
 });
 
 test("astrolabe-folio: openInDocArgs always marks untrusted true and rejects bad ids/paths", () => {
