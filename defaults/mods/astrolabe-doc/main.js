@@ -1130,7 +1130,7 @@ export default class Doc extends View {
       ({ tabs: this.tabs, active: this.active } = dropTab(this.tabs, this.active, at));
       if (!wasShown) { cx.notify(); return; }
       if (this.active >= 0) { this.picking = false; this.show(this.tabs[this.active], cx, "here"); return; }
-      this.file = null; this.text = null; this.error = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.selection = null; this.mode = "Read";
+      this.file = null; this.text = null; this.previewed = null; this.error = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.selection = null; this.mode = "Read";
       this.epubMeta = null; this.epubChapter = null; this.epubIndex = 0; this.epubLoading = false; this.epubReq = (this.epubReq ?? 0) + 1;
       this.pdfMode = false; this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfText.drop(); this.pdfNote = null;
       this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];

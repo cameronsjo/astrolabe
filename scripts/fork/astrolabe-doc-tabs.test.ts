@@ -235,3 +235,15 @@ test("astrolabe-doc: a diagram still drawing when a Folio piece comes up draws n
   view.show("/r/b.md", cx); view.drawDiagrams(cx); await Promise.all(work);
   view.preview(view.previewed, cx); expect(drew.length).toBe(1);
 });
+
+test("astrolabe-doc: closing the last tab, a Folio piece, leaves nothing of it for a diagram still drawing", async () => {
+  const text = (name: string) => `# ${name}\n\n\`\`\`mermaid\ngraph TD; ${name}-->B\n\`\`\`\n`;
+  const { view, drew } = await pane(["/h/.local/state/astrolabe/folio/p.md"], 0, "wide");
+  const work: Promise<void>[] = [], cx: any = { notify() {}, sleep: async () => {}, spawn: (f: any) => { work.push(f(cx)); } };
+  const piece = view.file;
+  Object.assign(view, { file: "/r/a.md", previewed: text("Mine"), pick() {} }); view.drawDiagrams(cx);
+  Object.assign(view, { file: piece, previewed: text("Piece") }); // while the first one draws
+  view.closeTab(0, cx); await Promise.all(work);
+  expect([view.file, view.untrusted]).toEqual([null, false]);
+  expect(drew.map((s) => /(\w+)-->/.exec(s)![1])).toEqual(["Mine"]);
+});

@@ -138,8 +138,10 @@ export class Picker {
       view.on ? null : readTextFile(`${folioFolder()}/index.json`).catch(() => null)]);
     const kept = parseDocs(await readTextFile(readDocsFile(appHome())).catch(() => null)), prefix = `${view.on ?? ""}:`;
     const opened = kept.filter((d) => d.key.startsWith(prefix)).map((d) => d.key.slice(prefix.length)).reverse();
-    const mine = writtenOf(wrote.stdout).filter((f) => !isJournal(f) && !onShelf(f)).slice(0, 40);
-    const lately = opened.filter((f) => f.startsWith("/") && !isJournal(f) && !onShelf(f)).slice(0, 12);
+    // Folio's own group lists these, but only for this computer's shelf.
+    const grouped = (f) => !view.on && onShelf(f);
+    const mine = writtenOf(wrote.stdout).filter((f) => !isJournal(f) && !grouped(f)).slice(0, 40);
+    const lately = opened.filter((f) => f.startsWith("/") && !isJournal(f) && !grouped(f)).slice(0, 12);
     // A file name can hold a new line, and the rest of it would read as another file.
     const within = (file) => file.startsWith(`${folder.replace(/\/$/, "")}/`);
     const found = recentDocs(list.stdout, DOCS_MAX).filter((d) => within(d.file)), titles = new Map([...titlesOf(heads.stdout)].filter(([f]) => within(f)));
@@ -162,9 +164,11 @@ export class Picker {
     this.compare(go.cx, kept, prefix);
   }
 
-  // Which of the docs on top are not as they were read: after the list is on screen, one by one.
+  // Which of the docs on top are not as they were read, and which Folio pieces, as a search finds them all:
+  // after the list is on screen, one by one.
   compare(cx, kept, prefix) {
-    const files = [...this.wrote.filter((d) => !d.isNew), ...this.folio.slice(0, FOLIO), ...this.read].map((d) => d.file), { on } = this.view;
+    const wasRead = new Set(kept.map((d) => d.key));
+    const files = [...this.wrote.filter((d) => !d.isNew), ...this.folio.filter((d) => wasRead.has(prefix + d.file)), ...this.read].map((d) => d.file), { on } = this.view;
     cx.spawn(async (cx) => {
       const changed = new Set();
       for (const file of files) {
