@@ -114,7 +114,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # With nothing to test, a leg only reports its name, which comes from matrix.os
+    # and not from the machine: it does that on Linux, so it neither waits for nor
+    # holds one of the account's few macOS machines.
+    runs-on: ${{ (github.event_name == 'push' || needs.changes.outputs.run != 'false') && matrix.os || 'ubuntu-latest' }}
     timeout-minutes: 10
     env:
       RUN: ${{ github.event_name == 'push' || needs.changes.outputs.run != 'false' }}
