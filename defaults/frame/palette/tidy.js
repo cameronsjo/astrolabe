@@ -84,6 +84,7 @@ const NAMES = {
   "astrolabe-projects.home": ["Home", "App", "projects start"],
   "astrolabe-projects.main": ["Show tabs", "Tab", "home back"],
   "astrolabe-needs-you.oldest-ask": ["Go to the oldest ask", "Agent", "jump needs you blocked waiting"],
+  "astrolabe-agents.view": ["Group agents by project or state", "Tools", "sidebar view switch"],
   "astrolabe-asks.open": ["Open Needs you", "Tools", "asks panel approvals"],
   "astrolabe-asks.refresh": ["Refresh Needs you", "Tools", "asks panel reload"],
   "astrolabe-needs-you.refresh": ["Rescan for reviews", "Tools", "needs you queue refresh"],

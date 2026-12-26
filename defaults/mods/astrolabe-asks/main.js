@@ -325,14 +325,23 @@ export default class Asks extends View {
       return { said, tip: `Needs you: ${[n, why, rest, away].filter(Boolean).join(", ")}` };
     };
     let styled;
-    if (own && n > 0) {
-      const { said, tip } = notes();
-      // Outlined while its panel is open; the outline is there, unseen, when it is closed, so nothing moves.
-      styled = row.tooltip(tip).bg(own.fill).border_1().border_color(open ? own.ink : own.fill).text_color(own.ink).hover(dim).active(dimMore)
-        .child(dot(true))
-        .child(div().flex_none().font_semibold().child("Needs you"))
-        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).child(said ? `· ${said}` : ""))
-        .child(div().id("asks-count").flex_none().font_semibold().child(String(n)));
+    if (own) {
+      // The look's two foot rows (Parked, in astrolabe-agents, is the other): filled only while something
+      // is stopped on you; else a plain row with one number for all there is to look at.
+      const { tip } = notes();
+      const name = div().flex_1().min_w(0).truncate().child("Needs you");
+      const end = (words) => div().flex_none().text_size(TEXT.meta).child(words);
+      if (n > 0) {
+        // Outlined while its panel is open; the outline is there, unseen, when it is closed, so nothing moves.
+        styled = row.tooltip(tip).bg(own.fill).border_1().border_color(open ? own.ink : own.fill).text_color(own.ink).hover(dim).active(dimMore)
+          .child(dot(true)).child(name.font_semibold()).child(end(String(n)).id("asks-count").font_semibold());
+      } else {
+        const total = restLine(uncounted + changes);
+        // No full read: never "all clear".
+        const says = [total, known ? "" : why || (data && relay.read ? "could not read" : "reading…")].filter(Boolean).join(", ") || "all clear";
+        styled = quietRow(row).tooltip(total ? tip : `Needs you: ${says}`).when(open, (el) => el.bg(t.selected))
+          .child(name.text_color(total ? t.foreground : t.dim)).child(end(says).text_color(t.dim));
+      }
     } else if (n > 0 || changes > 0) {
       // Something waits, or changed while away: the mock's gold-edged row with the count.
       const { said, tip } = notes();
