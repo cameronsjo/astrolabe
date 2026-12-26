@@ -141,6 +141,8 @@ test("Points folds under a task's box too, and leaves an item alone where foldin
   expect(plain(fold("1. [ ] One.\n   - in", 3).text)).toBe("1. [ ] One. [+1]");
   expect(plain(fold("-\tOne.\n\t- in", 3).text)).toBe("-\tOne. [+1]");
   expect(plain(fold("1. One.\n   1. a\n   2. b\n2. Two.\n   - `x` y", 3).text)).toBe("1. One. [+2]\n2. Two. [+1]");
+  expect(plain(fold("1. a\n   - b\n2. c\n   - d", 3).text)).toBe("1. a [+1]\n2. c [+1]");
+  expect(fold("- [x] One.\n  ---\n      - ![x](http://a.b/p.png)", 3).keys).toEqual([]);
   const task = fold("- [ ] A\n\n      deep", 3), opened = fold("- [ ] A\n\n      deep", 3, new Set(task.keys)).text;
   expect(plain(opened)).not.toMatch(/ {6,}\[close\]/); // six in, the link would be code
   for (const text of [
@@ -151,7 +153,7 @@ test("Points folds under a task's box too, and leaves an item alone where foldin
     "- [ ] Run this:\n\n      make test", // code under a task
     "- Run `![x](http://a.b/p.png)\n  2. done`", "  1. A\n     - b `x\n    - ![x](http://a.b/p.png)`", // text that only looks like the next item
     "- A\n  - - [a]: http://a.b\n\nsee [a]", "- A\n  - > [a]: http://a.b\n\nsee [a]", "- A\n  - [a\\]]: http://a.b",
-    "- A\n<b>\n  - b\n- ![x](http://a.b/p.png)", "- A\n  - > ```\n1. b", "-     code\n  - b", "-     [ ] code\n  - b", "- > $$\n  - b", "- > q\n      - b\n        - c",
+    "- A\n<b>\n  - b\n- ![x](http://a.b/p.png)", "- A\n  - > ```\n1. b", "-     code\n  - b", "-     [ ] code\n  - b", "- > $$\n  - b", "a\n2. y\n   + b\n2) 4\n=", "- A\n  - [my\n    label]: http://a.b", "- > q\n      - b\n        - c",
   ]) expect(fold(text, 3).text).toBe(text);
 });
 

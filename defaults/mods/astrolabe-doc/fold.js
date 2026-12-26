@@ -144,7 +144,7 @@ function blocksOf(markdown) {
     const fence = FENCE.exec(body);
     if (fence) {
       const run = fence[1] ?? fence[2], close = new RegExp(`^\\s*\\${run[0]}{${run.length},}\\s*$`);
-      if (item) content = columnOf(lead);
+      if (item) content = lead.length;
       // It ends at its closing line, or before the first line that has left its list item.
       const inside = item ? /^\s*\S+\s+/.exec(line)[0].length : indent(line) >= content ? Math.max(content, 0) : 0;
       const left = (l) => l.trim() !== "" && indent(l) < inside;
@@ -172,7 +172,7 @@ function blocksOf(markdown) {
     }
     if (DEFINITION.test(line)) { add("definition", span((l) => !l.trim())); continue; }
     if (/^\s*<[A-Za-z!/?]/.test(body) && !/^\s*<(?:mark|b|i|em|strong|code|kbd|a|sub|sup|https?:)\b/i.test(body)) { add("whole", span((l) => !l.trim() || HEADING.test(l))); continue; }
-    if (item) content = columnOf(lead);
+    if (item) content = lead.length;
     if (item && HEADING.test(body)) { add("whole", 1, lead); continue; }
     // A line of dashes underlines the text above it as a heading, or ends a list item as a rule.
     let under = false;
@@ -226,18 +226,22 @@ function closed(body) {
 function inside(blocks, i) {
   const own = indent(blocks[i].lines[0]), from = columnOf(blocks[i].lead), lists = [];
   if (/^\s*\S+\s{5}/.test(blocks[i].lead)) return []; // code
-  let n = i;
+  let n = i, column = from; // where the text of the item last seen starts
   do {
     const block = blocks[n], body = bodyOf(block), at = indent(block.lines[0]);
     if (n - i > MOST || block.kind !== "text" || !closed(body) || body.split("\n").some((l) => MORE.test(l.trimStart()))) return [];
-    if (runsOn(block, at)) return [];
+    if (runsOn(block, at) || /^\[[^\]]*\]:/.test(body)) return [];
+    if (block.lead.trim()) column = columnOf(block.lead);
+    else if (at >= column + 4) return []; // code
     n++;
   } while (n < blocks.length && indent(blocks[n].lines[0]) >= from);
   // What follows starts for itself: after a blank line, as a heading, or as an item no further in than this one.
   const next = blocks[n];
   if (next && !next.gap && !HEADING.test(next.lines[0]) && (next.kind !== "text" || !next.lead.trim() || indent(next.lines[0]) > own || runsOn(next, indent(next.lines[0])))) return [];
+  // A number other than 1 straight after other text is part of that text.
   // Four further in than the item above, or so far in after a plain paragraph, markdown may read an item as text or code.
   const before = blocks[i - 1];
+  if (before?.kind === "text" && !blocks[i].gap && indent(before.lines[0]) <= own && !/\d/.test(before.lead) && /^\s*(?!0*1\D)\d/.test(blocks[i].lead)) return [];
   if (before?.kind === "text" && own - (before.lead.trim() ? columnOf(before.lead) : 0) >= 4) return [];
   return blocks.slice(i + 1, n);
 
