@@ -12,6 +12,9 @@
 //! window, default 0), `PERF_TURNS` (sessions that each run one turn, default
 //! 20), `PERF_DELTAS` (text deltas per turn, default 200), `PERF_PACE_MS` (the fake model
 //! prints one frame every this many ms, as a model streams; default 0, all at once).
+//!
+//! Linux only: it counts state-folder writes with inotify.
+#![cfg(target_os = "linux")]
 
 use astrolabe_protocol::{ClientCommand, HarnessKind, LoggedEvent, RelayEvent};
 use astrolabe_relay::peer_auth::ApproverPolicy;
