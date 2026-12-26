@@ -20,6 +20,7 @@
     "cmd-shift-p": "app.palette",
     "cmd-shift-j": "astrolabe-needs-you.oldest-ask",
     "cmd-shift-k": "mod.open:astrolabe-capture",
+    "cmd-alt-t": "held.reopen",
     "cmd-,": "app.settings",
     "cmd-d": "pane.split:right",
     "cmd-shift-d": "pane.split:down",

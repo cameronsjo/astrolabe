@@ -10,6 +10,7 @@ mod floats;
 mod fork_arrange; // FORK(arrange): arranging a tab's panes side by side
 mod fork_agent_toasts; // FORK(agent-toasts): one toast per agent
 mod fork_desktop_notices; // FORK(desktop-notices): agents that need you, as system notices
+mod fork_held; // FORK(held-close): undo for closing a space or tab
 mod fork_attention; // FORK(attention): the attention queue's part of the window
 mod fork_browser; // FORK(browser): the browser pane's part of the window
 mod fork_mods; // FORK(background-mods): fork mods with no block of their own
@@ -2734,6 +2735,7 @@ impl AppWindow {
         self.fork_claim_terminals(cx); // FORK(browser): agent-browser finds the app holding a terminal
         self.fork_attention_tick(cx); // FORK(attention)
         self.fork_harness_tick(window, cx); // FORK(harness-alerts): programs' own notices fold into agent toasts
+        self.fork_held_tick(cx); // FORK(held-close): holds past their deadline end
         changed |= self.share_seen(cx);
         // Changes already made before Herdr started aren't news.
         if self.listed_once {
@@ -3810,9 +3812,11 @@ impl AppWindow {
                     }
                     let panes: usize = p.tabs.iter().map(|c| c.root.panes().len()).sum();
                     let detail = format!("{} \u{2014} {} tabs, {} terminals", self.model.space_name(p, &home()), p.tabs.len(), panes);
+                    crate::fork::held_close::asked(&id, model::now_ms()); // FORK(held-close): this dialog's answer is the person's
                     self.confirm("Close space?", &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
                     return;
                 }
+                if self.fork_hold_space(&id, person, window, cx) { return self.sync(window, cx); } // FORK(held-close)
                 let addrs = self.model.remove_space(&id);
                 self.close_terminals(addrs, cx);
             }
@@ -3860,6 +3864,7 @@ impl AppWindow {
                     args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
                     return self.dispatch("space.close", &args, person, reply, window, cx);
                 }
+                if self.fork_hold_tab(&id, a, person, window, cx) { return self.sync(window, cx); } // FORK(held-close)
                 let (addrs, _) = self.model.remove_tab(&id);
                 self.close_terminals(addrs, cx);
             }
@@ -4122,6 +4127,7 @@ impl AppWindow {
             "agent.dismiss" => self.fork_dismiss(a, window, cx), // FORK(attention)
             "session.flip" => self.fork_session_flip(a, window, cx), // FORK(astrolabe-session)
             "session.start" => self.fork_session_start(a, person, window, cx), // FORK(astrolabe-session)
+            "held.reopen" => self.fork_held_reopen(a, person, window, cx), // FORK(held-close)
             "terminal.select_all" => {
                 let view = match Self::owned(a, "terminal") {
                     Some(address) => self.shown_terminal_view(&address, window, cx),
@@ -5016,7 +5022,7 @@ impl AppWindow {
                 json!({ "id": p.id, "name": m.space_name(p, &home()), "folder": p.folder, "machine": p.machine, "active": m.active.as_deref() == Some(&p.id), "tabs": tabs })
             })
             .collect();
-        self.fork_status_world(json!({ "spaces": spaces, "recent": m.recent })) // FORK(browser)
+        self.fork_held_world(self.fork_status_world(json!({ "spaces": spaces, "recent": m.recent }))) // FORK(browser, held-close)
     }
 
     // ---- mods on disk ----------------------------------------------------
