@@ -7,8 +7,30 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::broadcast;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::{Notify, broadcast};
+
+/// Longest a streamed delta waits in the append buffer before it reaches `events.jsonl`.
+/// The app watches the state folder and pays for each write there (~0.76 ms of its main
+/// thread), and a model streams tens of deltas a second per session; batching them caps
+/// those writes near 10 a second however many sessions stream. Subscribers get every event
+/// at once whatever this is: it delays only the file.
+pub const DELTA_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
+/// The append buffer's size: room for a batch of deltas, so a batch is one write.
+const APPEND_BUFFER: usize = 64 * 1024;
+/// How far past the persisted head a log opened after an unclean stop starts its seqs: past
+/// every seq the stopped relay could have handed subscribers without writing it. That is at
+/// most one per line in the append buffer (every line is at least a byte), with room to spare
+/// for lines the OS had not put on disk when the machine itself went down.
+const UNCLEAN_SEQ_SKIP: u64 = 1 << 20;
+const _: () = assert!(APPEND_BUFFER as u64 <= UNCLEAN_SEQ_SKIP);
+
+/// Whether `event` may wait in the append buffer: a streamed text, thinking or tool-input
+/// delta. Every other event (approvals, state changes, errors, turn ends) is written at once,
+/// and writes any waiting deltas before it, in order.
+fn batches(event: &RelayEvent) -> bool {
+    matches!(event, RelayEvent::TurnDelta { kind, .. } if matches!(kind.as_str(), "text" | "thinking" | "input_json"))
+}
 
 /// Per-session broadcast bus so subscribers only wake for their own session, share
 /// `Arc<LoggedEvent>` without cloning payloads per subscriber, and never suffer cross-session
@@ -106,9 +128,25 @@ pub struct EventLog {
     by_session: HashMap<String, VecDeque<usize>>,
     /// Persistent buffered append handle, opened lazily on first append and reset on rewrite.
     writer: Option<BufWriter<File>>,
+    /// When the oldest delta still in the append buffer was appended ([`batches`]).
+    unflushed_since: Option<Instant>,
+    /// The highest `seq` still in the append buffer.
+    unflushed_seq: u64,
+    /// Woken when a delta starts waiting in the buffer, so [`run_flusher`] writes it out
+    /// within [`DELTA_FLUSH_INTERVAL`]. Without one (a log no relay runs), a waiting delta
+    /// is written by the next append past the interval, the next other event, a
+    /// [`EventLog::flush_pending`] or the log's drop.
+    flush_wake: Option<Arc<Notify>>,
     /// Highest sequence number lost due to a failed `append` I/O error. Any reconnecting
     /// client whose `last_seq < gap` must reseed instead of assuming contiguous replay.
     last_gap_seq: Option<u64>,
+    /// After an unclean stop, `(persisted head, last skipped seq)`: seqs the stopped relay may
+    /// have handed out and never written. A client whose `last_seq` is in that range saw
+    /// events the log does not have, so it reseeds ([`Self::take_clean_marker`]).
+    restart_gap: Option<(u64, u64)>,
+    /// The clean-stop marker ([`Self::mark_clean`]) may be on disk, so the next append must
+    /// remove it and write through before its seq goes out.
+    marker_on_disk: bool,
 }
 
 impl std::fmt::Debug for EventLog {
@@ -185,7 +223,12 @@ impl EventLog {
             base_offset: 0,
             by_session,
             writer: None,
+            unflushed_since: None,
+            unflushed_seq: 0,
+            flush_wake: None,
             last_gap_seq: None,
+            restart_gap: None,
+            marker_on_disk: false,
         };
         if let Err(e) = log.prune_older_than(now_ms().saturating_sub(THIRTY_DAYS_MS)) {
             crate::relay_log!(
@@ -194,7 +237,68 @@ impl EventLog {
             );
         }
         log.enforce_memory_cap();
+        log.take_clean_marker();
         Ok(log)
+    }
+
+    fn marker_path(&self) -> PathBuf {
+        let mut p = self.path.clone().into_os_string();
+        p.push(".clean");
+        PathBuf::from(p)
+    }
+
+    /// Reads and removes the marker the last relay left at a clean stop. Without one that
+    /// names the persisted head (killed, crashed, or a build older than the marker), streamed
+    /// deltas that relay handed subscribers may never have reached the file, and their seqs
+    /// would be handed out again for other events: a client that saw one would skip those.
+    /// So seqs start [`UNCLEAN_SEQ_SKIP`] past the head and the skipped range is a gap.
+    fn take_clean_marker(&mut self) {
+        let marker = self.marker_path();
+        let marked = fs::read_to_string(&marker)
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        if let Err(e) = fs::remove_file(&marker)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            // It could vouch for this run's stop too: the first append retries the removal.
+            self.marker_on_disk = true;
+        }
+        let head = self.next_seq - 1;
+        if !self.path.exists() || (marked == Some(head) && !self.marker_on_disk) {
+            return;
+        }
+        let skipped = head + UNCLEAN_SEQ_SKIP;
+        crate::relay_log!(
+            "[astrolabe-relay] event log was not closed cleanly; seqs {} to {skipped} are skipped. Path: {}",
+            head + 1,
+            self.path.display()
+        );
+        self.restart_gap = Some((head, skipped));
+        self.next_seq = skipped + 1;
+    }
+
+    /// Writes what waits in the append buffer, syncs the file, and leaves a marker naming
+    /// the last seq handed out, so the next open knows every one of them is on disk. The
+    /// relay's shutdown and the log's drop call it; an append after it removes the marker.
+    pub fn mark_clean(&mut self) -> std::io::Result<()> {
+        self.flush_pending()?;
+        match &self.writer {
+            Some(w) => w.get_ref().sync_data()?,
+            None if self.path.exists() => File::open(&self.path)?.sync_data()?,
+            None => {}
+        }
+        let marker = self.marker_path();
+        let mut tmp = marker.clone().into_os_string();
+        tmp.push(".tmp");
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        writeln!(f, "{}", self.next_seq - 1)?;
+        self.marker_on_disk = true;
+        fs::rename(&tmp, &marker)
     }
 
     fn enforce_memory_cap(&mut self) {
@@ -227,6 +331,15 @@ impl EventLog {
         session_id: impl Into<String>,
         event: RelayEvent,
     ) -> std::io::Result<LoggedEvent> {
+        // Past a clean-stop marker this seq is new: the marker goes, and the line is written
+        // at once, so the file's head passes the marker's seq even if the removal failed.
+        let write_through = std::mem::take(&mut self.marker_on_disk);
+        if write_through
+            && let Err(e) = fs::remove_file(self.marker_path())
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            self.marker_on_disk = true;
+        }
         let entry = LoggedEvent {
             seq: self.next_seq,
             ts_ms: now_ms(),
@@ -248,16 +361,41 @@ impl EventLog {
                     return Err(e);
                 }
             };
-            self.writer = Some(BufWriter::new(f));
+            self.writer = Some(BufWriter::with_capacity(APPEND_BUFFER, f));
         }
-        let line = serde_json::to_string(&entry).unwrap_or_default();
-        if let Some(w) = self.writer.as_mut()
-            && let Err(e) = writeln!(w, "{line}").and_then(|()| w.flush())
-        {
-            // Drop broken handle so the next append tries to reopen cleanly.
-            self.writer = None;
-            self.record_gap(entry.seq);
-            return Err(e);
+        let mut line = serde_json::to_string(&entry).unwrap_or_default();
+        line.push('\n');
+        let wait = !write_through
+            && batches(&entry.event)
+            && self
+                .unflushed_since
+                .is_none_or(|t| t.elapsed() < DELTA_FLUSH_INTERVAL);
+        if let Some(w) = self.writer.as_mut() {
+            // One `write_all` per line: a buffer that fills is written out before the line,
+            // so the file never ends mid-line while the rest of it waits.
+            let written = w
+                .write_all(line.as_bytes())
+                .and_then(|()| if wait { Ok(()) } else { w.flush() });
+            if let Err(e) = written {
+                // Drop broken handle so the next append tries to reopen cleanly. Deltas that
+                // were waiting in it may be lost too; the gap covers them (it is the highest
+                // seq lost).
+                self.writer = None;
+                self.unflushed_since = None;
+                self.record_gap(entry.seq);
+                return Err(e);
+            }
+        }
+        if wait {
+            self.unflushed_seq = entry.seq;
+            if self.unflushed_since.is_none() {
+                self.unflushed_since = Some(Instant::now());
+                if let Some(wake) = &self.flush_wake {
+                    wake.notify_one();
+                }
+            }
+        } else {
+            self.unflushed_since = None;
         }
         let logical_idx = self.base_offset + self.entries.len();
         self.by_session
@@ -267,6 +405,33 @@ impl EventLog {
         self.entries.push_back(entry.clone());
         self.enforce_memory_cap();
         Ok(entry)
+    }
+
+    /// Lets [`run_flusher`] write waiting deltas out on time; see [`Self::flush_wake`].
+    pub fn set_flush_wake(&mut self, wake: Arc<Notify>) {
+        self.flush_wake = Some(wake);
+    }
+
+    /// When the deltas waiting in the append buffer are due on disk, if any wait.
+    pub fn flush_due(&self) -> Option<Instant> {
+        self.unflushed_since.map(|t| t + DELTA_FLUSH_INTERVAL)
+    }
+
+    /// Writes any deltas waiting in the append buffer to the file. A failed write drops the
+    /// handle and marks the gap, as a failed append does.
+    pub fn flush_pending(&mut self) -> std::io::Result<()> {
+        if self.unflushed_since.take().is_none() {
+            return Ok(());
+        }
+        let Some(w) = self.writer.as_mut() else {
+            return Ok(());
+        };
+        if let Err(e) = w.flush() {
+            self.writer = None;
+            self.record_gap(self.unflushed_seq);
+            return Err(e);
+        }
+        Ok(())
     }
 
     fn record_gap(&mut self, seq: u64) {
@@ -318,6 +483,11 @@ impl EventLog {
             Some("behind_retention")
         } else if self.last_gap_seq.is_some_and(|gap| last_seq < gap) {
             Some("append_gap")
+        } else if self
+            .restart_gap
+            .is_some_and(|(head, skipped)| last_seq > head && last_seq <= skipped)
+        {
+            Some("unclean_restart")
         } else {
             None
         };
@@ -371,6 +541,42 @@ impl EventLog {
         f.sync_all()?;
         fs::rename(&tmp, &self.path)?;
         Ok(())
+    }
+}
+
+impl Drop for EventLog {
+    fn drop(&mut self) {
+        if let Err(e) = self.mark_clean() {
+            crate::relay_log!(
+                "[astrolabe-relay] event log not closed cleanly. Path: {}, Error: {e}",
+                self.path.display()
+            );
+        }
+    }
+}
+
+/// Writes waiting deltas out within [`DELTA_FLUSH_INTERVAL`] of the first one: wakes when
+/// one starts waiting (`wake`, set on the log with [`EventLog::set_flush_wake`]) and sleeps
+/// until it is due. Runs for the relay's life; idle, it only waits.
+pub async fn run_flusher(log: Arc<Mutex<EventLog>>, wake: Arc<Notify>) {
+    loop {
+        wake.notified().await;
+        loop {
+            let due = log.lock().unwrap_or_else(|p| p.into_inner()).flush_due();
+            let Some(due) = due else { break };
+            if due > Instant::now() {
+                tokio::time::sleep_until(due.into()).await;
+                continue;
+            }
+            let mut guard = log.lock().unwrap_or_else(|p| p.into_inner());
+            if let Err(e) = guard.flush_pending() {
+                crate::relay_log!(
+                    "[astrolabe-relay] event log append failed. Path: {}, Error: {e}",
+                    guard.path().display()
+                );
+            }
+            break;
+        }
     }
 }
 
@@ -499,7 +705,9 @@ mod tests {
         assert_eq!(replayed.len(), 1);
         assert_eq!(replayed[0].seq, 2);
 
-        // Reopen from disk and verify persistence + pruning.
+        // Reopen from disk and verify persistence + pruning (streamed deltas wait in the
+        // append buffer until flushed).
+        log.flush_pending().unwrap();
         let mut reopened = EventLog::open(&path).unwrap();
         assert_eq!(reopened.replay_since("ses_1", 0).len(), 2);
         let pruned = reopened.prune_older_than(u64::MAX).unwrap();
@@ -610,6 +818,7 @@ mod tests {
         assert_eq!(boundary_seqs, vec![7, 9]);
 
         // Reopening with a cap also bounds in-memory entries from disk.
+        log.flush_pending().unwrap();
         let reopened = EventLog::open_with_max_entries(&path, 4).unwrap();
         assert_eq!(reopened.entries.len(), 4);
         assert_eq!(reopened.earliest_seq(), 7);
@@ -671,6 +880,215 @@ mod tests {
         assert_eq!(caught_up.needs_reseed, None);
         assert!(caught_up.events.is_empty());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn disk_seqs(path: &Path) -> Vec<u64> {
+        fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str::<LoggedEvent>(l).unwrap().seq)
+            .collect()
+    }
+
+    fn turn_end(sid: &str) -> RelayEvent {
+        RelayEvent::TurnEnd {
+            session_id: sid.into(),
+            duration_ms: None,
+            cost_usd: None,
+            is_error: false,
+        }
+    }
+
+    #[test]
+    fn streamed_deltas_wait_in_the_buffer_and_any_other_event_writes_them_in_order() {
+        let path = std::env::temp_dir()
+            .join(format!("astrolabe-evlog-batch-{}.jsonl", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let mut log = EventLog::open(&path).unwrap();
+        for i in 0..5 {
+            log.append("cc-1", delta("cc-1", &format!("d{i}"))).unwrap();
+        }
+        assert_eq!(log.replay_since("cc-1", 0).len(), 5, "memory has them at once");
+        assert!(disk_seqs(&path).is_empty(), "the deltas wait in the buffer");
+        assert!(log.flush_due().is_some());
+
+        // An error delta is not a streamed one: it goes out at once, with the five before it.
+        let err = RelayEvent::TurnDelta {
+            session_id: "cc-1".into(),
+            message_id: "m".into(),
+            kind: "error".into(),
+            delta: "boom".into(),
+            block_index: None,
+            parent_tool_use_id: None,
+        };
+        log.append("cc-1", err).unwrap();
+        assert_eq!(disk_seqs(&path), vec![1, 2, 3, 4, 5, 6]);
+        assert!(log.flush_due().is_none());
+
+        log.append("cc-1", delta("cc-1", "late")).unwrap();
+        log.append("cc-1", turn_end("cc-1")).unwrap();
+        assert_eq!(disk_seqs(&path), (1..=8).collect::<Vec<_>>());
+
+        // Past the interval, the next delta writes the batch itself.
+        log.append("cc-1", delta("cc-1", "a")).unwrap();
+        std::thread::sleep(DELTA_FLUSH_INTERVAL + Duration::from_millis(20));
+        log.append("cc-1", delta("cc-1", "b")).unwrap();
+        assert_eq!(disk_seqs(&path), (1..=10).collect::<Vec<_>>());
+
+        // flush_pending and drop write whatever waits.
+        log.append("cc-1", delta("cc-1", "c")).unwrap();
+        log.flush_pending().unwrap();
+        assert_eq!(disk_seqs(&path).last(), Some(&11));
+        log.append("cc-1", delta("cc-1", "d")).unwrap();
+        drop(log);
+        assert_eq!(disk_seqs(&path).last(), Some(&12));
+        let _ = fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn the_flusher_writes_a_waiting_delta_within_the_interval() {
+        let path = std::env::temp_dir()
+            .join(format!("astrolabe-evlog-flusher-{}.jsonl", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let log = Arc::new(Mutex::new(EventLog::open(&path).unwrap()));
+        let wake = Arc::new(Notify::new());
+        log.lock().unwrap().set_flush_wake(Arc::clone(&wake));
+        let task = tokio::spawn(run_flusher(Arc::clone(&log), wake));
+        for round in 0..2u64 {
+            let start = Instant::now();
+            log.lock()
+                .unwrap()
+                .append("cc-1", delta("cc-1", "x"))
+                .unwrap();
+            assert!(disk_seqs(&path).len() as u64 == round, "not written yet");
+            while disk_seqs(&path).len() as u64 == round {
+                assert!(start.elapsed() < Duration::from_secs(2), "the flusher never wrote it");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let took = start.elapsed();
+            assert!(
+                took >= DELTA_FLUSH_INTERVAL - Duration::from_millis(5),
+                "written after {took:?}, before the interval"
+            );
+        }
+        task.abort();
+        let _ = fs::remove_file(&path);
+    }
+
+    fn scratch_log(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("astrolabe-evlog-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.jsonl");
+        (dir, path)
+    }
+
+    #[test]
+    fn a_clean_close_keeps_seqs_contiguous_across_a_reopen() {
+        let (dir, path) = scratch_log("clean");
+        let marker = dir.join("events.jsonl.clean");
+        // A stray marker with no log is ignored: a first run starts at 1, with no gap.
+        fs::write(&marker, "7\n").unwrap();
+        let mut log = EventLog::open(&path).unwrap();
+        assert!(!marker.exists(), "open takes the marker");
+        assert_eq!(log.append("cc-1", turn_end("cc-1")).unwrap().seq, 1);
+        log.append("cc-1", delta("cc-1", "a")).unwrap();
+        log.append("cc-1", delta("cc-1", "b")).unwrap();
+        drop(log);
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "3\n");
+        assert_eq!(disk_seqs(&path), vec![1, 2, 3]);
+
+        let mut log = EventLog::open(&path).unwrap();
+        assert!(!marker.exists());
+        assert_eq!(log.append("cc-1", delta("cc-1", "c")).unwrap().seq, 4);
+        let w = log.replay_window("cc-1", 3);
+        assert_eq!(w.needs_reseed, None);
+        assert_eq!(w.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![4]);
+        drop(log);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unclean_stop_skips_the_seqs_it_may_have_lost_and_marks_them_a_gap() {
+        let (dir, path) = scratch_log("unclean");
+        let mut log = EventLog::open(&path).unwrap();
+        log.append("cc-1", turn_end("cc-1")).unwrap();
+        log.append("cc-1", delta("cc-1", "lost-2")).unwrap();
+        log.append("cc-1", delta("cc-1", "lost-3")).unwrap();
+        // Killed: the two deltas were sent to subscribers but never reached the file.
+        std::mem::forget(log);
+        assert_eq!(disk_seqs(&path), vec![1]);
+
+        let mut log = EventLog::open(&path).unwrap();
+        // Until the new relay writes anything, a client that saw seq 3 is ahead of the head.
+        assert_eq!(log.replay_window("cc-1", 3).needs_reseed, Some("seq_ahead_of_head"));
+        let first = log.append("cc-1", delta("cc-1", "new-a")).unwrap().seq;
+        assert_eq!(first, 1 + UNCLEAN_SEQ_SKIP + 1, "no seq the old relay handed out is reused");
+        log.append("cc-1", turn_end("cc-1")).unwrap();
+
+        // A client that saw a lost delta has events the log does not: it reseeds, and the
+        // reseed holds the new events.
+        for last_seq in [2, 3, 1 + UNCLEAN_SEQ_SKIP] {
+            let w = log.replay_window("cc-1", last_seq);
+            assert_eq!(w.needs_reseed, Some("unclean_restart"), "last_seq {last_seq}");
+            assert_eq!(w.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, first, first + 1]);
+        }
+        // A client at the persisted head missed nothing: it replays the new events in full.
+        let w = log.replay_window("cc-1", 1);
+        assert_eq!(w.needs_reseed, None);
+        assert_eq!(w.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![first, first + 1]);
+        let w = log.replay_window("cc-1", first);
+        assert_eq!(w.needs_reseed, None);
+        assert_eq!(w.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![first + 1]);
+
+        // A clean close of this run then reopens contiguously.
+        drop(log);
+        let mut log = EventLog::open(&path).unwrap();
+        assert_eq!(log.append("cc-1", turn_end("cc-1")).unwrap().seq, first + 2);
+        assert_eq!(log.replay_window("cc-1", 2).needs_reseed, None, "the gap lasts one run; a client from then still skips nothing");
+        drop(log);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_with_no_marker_from_an_older_relay_reads_as_unclean() {
+        let (dir, path) = scratch_log("nomarker");
+        let e = LoggedEvent {
+            seq: 41,
+            ts_ms: now_ms(),
+            session_id: "cc-1".into(),
+            event: turn_end("cc-1"),
+        };
+        fs::write(&path, format!("{}\n", serde_json::to_string(&e).unwrap())).unwrap();
+        let mut log = EventLog::open(&path).unwrap();
+        assert_eq!(log.append("cc-1", turn_end("cc-1")).unwrap().seq, 41 + UNCLEAN_SEQ_SKIP + 1);
+        // Every line reached that relay's file, so a client at its head just catches up.
+        assert_eq!(log.replay_window("cc-1", 41).needs_reseed, None);
+        drop(log);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_append_after_the_marker_removes_it_and_writes_through() {
+        let (dir, path) = scratch_log("after-mark");
+        let marker = dir.join("events.jsonl.clean");
+        let mut log = EventLog::open(&path).unwrap();
+        log.append("cc-1", delta("cc-1", "a")).unwrap();
+        log.mark_clean().unwrap();
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "1\n");
+        // An event recorded after shutdown's mark: the marker no longer vouches for the file.
+        log.append("cc-1", delta("cc-1", "b")).unwrap();
+        assert!(!marker.exists());
+        assert_eq!(disk_seqs(&path), vec![1, 2], "the first line past the mark is not batched");
+        log.append("cc-1", delta("cc-1", "c")).unwrap();
+        assert_eq!(disk_seqs(&path), vec![1, 2], "later deltas batch again");
+        std::mem::forget(log);
+
+        let mut log = EventLog::open(&path).unwrap();
+        assert_eq!(log.append("cc-1", turn_end("cc-1")).unwrap().seq, 2 + UNCLEAN_SEQ_SKIP + 1);
+        assert_eq!(log.replay_window("cc-1", 3).needs_reseed, Some("unclean_restart"));
+        drop(log);
         let _ = fs::remove_dir_all(&dir);
     }
 }

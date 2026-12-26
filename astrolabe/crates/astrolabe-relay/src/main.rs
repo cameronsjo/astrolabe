@@ -585,6 +585,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         conns.finish().await;
     })
     .await;
+    // Nothing the relay awaits appends from here, so the event log's clean-stop marker goes
+    // down again (an aborted approval task may have recorded its end past shutdown's). Not
+    // past a stuck task, which may hold the state lock: the next start then skips ahead.
+    if finished.is_ok() {
+        relay::mark_event_log_clean(&state.lock().unwrap_or_else(|p| p.into_inner()));
+    }
     // The state file writers run on their own threads: stop them too, so no write lands
     // over a new relay's files once the lock is gone (CAM-2820).
     let closing = writers.clone();
