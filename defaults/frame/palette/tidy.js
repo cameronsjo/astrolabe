@@ -8,10 +8,12 @@
 //   "Quit". Scattered letters count only when no word does ("Closest matches").
 // - A project is one row: Enter starts it in a terminal, Cmd/Ctrl+Enter as a chat. Its
 //   right side is the grant's harness and mode first, so a long folder is what gets cut.
+// - Tab on a project of this computer lists who to chat with there (chats.js).
 
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
 import { settings, shared, spaces, theme, window as win } from "herdr";
+import { chatsWith } from "./chats.js";
 
 export const on = () => shared("layout") === "astrolabe";
 
@@ -28,7 +30,7 @@ const ICONS = {
   tabs: "mods/workspace-chrome/layers.svg", pane: "mods/pane/split-right.svg", folder: "mods/workspace-chrome/folder.svg",
   agents: "frame/welcome/bot.svg", hand: "mods/pane/forward.svg", move: "mods/pane/move.svg", tools: "frame/palette/sliders.svg",
   capture: "mods/workspace-chrome/square-pen.svg", web: "mods/pane/globe.svg", terminal: "mods/workspace-chrome/terminal.svg",
-  look: "frame/settings/palette.svg", app: "mods/workspace-chrome/settings.svg",
+  look: "frame/settings/palette.svg", app: "mods/workspace-chrome/settings.svg", chat: "frame/welcome/messages.svg",
 };
 
 // The Browse rows. `projects` shows only when some projects don't fit on the first view.
@@ -120,7 +122,7 @@ function dress(e, title, sub, more = "") {
   return { ...e, title, sub, cat, icon: own, words: `${title === e.title ? "" : e.title} ${more || e.words || ""}` };
 }
 
-const OWN_HEADS = new Set(["Mod", "Mods", "This agent", "Go to", "Go to, by task", "Start an agent in", "Start an agent in, by harness, mode or folder", "Do", "Closest matches", "Recent", "Browse"]);
+const OWN_HEADS = new Set(["Mod", "Mods", "This agent", "Go to", "Go to, by task", "Start an agent in", "Start an agent in, by harness, mode or folder", "Do", "Closest matches", "Recent", "Browse", "Chat", "Study chat: can use Folio and open panes"]);
 
 // The group a row not named above belongs to. fork.js's own rows carry `fork`; a mod can
 // write any group text, so "Go to" or "This agent" from one is just a mod's row.
@@ -277,7 +279,15 @@ function search(view, all, fuzzy) {
   ];
 }
 
+// FORK(palette-chats): the agents to chat with in the project `view.with`, narrowed by name.
+const lastChat = (view, list) => Math.min(...list.map((e) => view.recent.indexOf(e.id)).filter((i) => i >= 0));
+function chats(view) {
+  const list = chatsWith(view.with.key)?.rows ?? [], last = lastChat(view, list), typed = wordsOf(view.query).map(([w]) => w);
+  return list.map((e) => ({ e: { ...e, icon: ICONS.chat, beside: true }, head: e.head, hits: typed.length ? hitsIn(typed, e.title) : [], tag: view.recent.indexOf(e.id) === last ? "Last used" : "" })).filter((r) => r.hits);
+}
+
 export function rows(view, all, fuzzy) {
+  if (view.cat === CHATS) return chats(view);
   if (view.query.trim()) return search(view, all, fuzzy);
   return view.cat ? category(all, view.cat) : home(view, all);
 }
@@ -294,8 +304,37 @@ function show(view, cat, at, cx) {
   cx.notify();
 }
 
+// FORK(palette-chats): Tab. A row of a project on another machine has no chats, so it stays put.
+const CHATS = "chats";
+const canChat = (e) => Boolean(e?.project?.here);
+function openChats(view, e, cx) {
+  if (!canChat(e)) return;
+  const back = { cat: view.cat, query: view.query };
+  view.with = { key: e.project.key, name: e.project.name, folder: e.project.folder, back };
+  show(view, CHATS, 0, cx);
+  // The agent started here last is one Return away.
+  view.at = Math.max(0, chats(view).findIndex((r) => r.tag));
+}
+
+// The field has the keyboard, and it lets Tab go on to the window, which would move the keyboard
+// to the next input. A binding of the palette's own comes before that one. Bound once per run.
+let bound = false;
+export function bindTab(cx) {
+  if (bound) return;
+  bound = true;
+  cx.bind_keys([{ keystroke: "tab", action: "palette_chats", context: "ForkPalette" }]);
+}
+
 function leave(view, cx) {
   const from = view.cat;
+  if (from === CHATS) {
+    const { key, back } = view.with;
+    show(view, back.cat, 0, cx);
+    view.query = back.query;
+    view.input.set_value(back.query);
+    view.at = Math.max(0, view.rows().findIndex((r) => r.e.project?.key === key));
+    return;
+  }
   show(view, null, 0, cx);
   view.at = Math.max(0, view.rows().findIndex((r) => r.e.browse && r.e.cat === from));
 }
@@ -361,6 +400,9 @@ function projectColors(t) {
   return { ids, names };
 }
 
+// FORK(palette-chats): a folder that isn't named like its project is said, as on the project's row.
+const chatTitle = ({ name, folder }) => `Chat in ${name}${folder && folder.split("/").filter(Boolean).pop() !== name ? ` (${folder})` : ""}`;
+
 // The list's height: what the rows take, up to what fits the popup (85% of the window). render() asks
 // for the most, whatever is listed, so the palette never changes size while you type.
 export function listHeight(total, height, zoom) {
@@ -379,6 +421,10 @@ export function render(view, list, keyLabel) {
     tops.push({ head, title: y, row: y + (head ? HEAD_H : 0) });
     y += (head ? HEAD_H : 0) + ROW_H;
   });
+  // FORK(palette-chats): the agents this computer lacks, under the ones it has.
+  const missing = view.cat === CHATS && !view.query.trim() ? chatsWith(view.with.key)?.missing ?? [] : [];
+  const note = y;
+  if (missing.length) y += HEAD_H;
   const high = listHeight(LIST_MAX, globalThis.window.viewport_size().height, settings().zoom);
   view.maxScroll = Math.max(0, y - high);
   const from = (i) => (tops[i].head ? tops[i].title : tops[i].row);
@@ -392,6 +438,7 @@ export function render(view, list, keyLabel) {
   const visible = (start, end) => end > view.scroll && start < view.scroll + high;
   const colors = list.some((r) => r.e.project || r.e.agent) ? projectColors(t) : null;
   // One icon down a whole category says nothing, so only projects keep theirs there.
+  const chatting = view.cat === CHATS;
   const icons = !view.cat || Boolean(view.query.trim());
 
   const drawn = [];
@@ -409,10 +456,10 @@ export function render(view, list, keyLabel) {
         .hover((s) => s.bg(lit ? t.selected : t.hover))
         .active((s) => s.bg("#00000033"))
         .on_click((ev, cx) => choose(view, r, Boolean(ev?.modifiers?.platform || ev?.modifiers?.control), cx))
-        .when(icons || Boolean(e.project), (el) => el.child(iconEl(t, e, colors)))
+        .when(icons || Boolean(e.project) || chatting, (el) => el.child(iconEl(t, e, colors)))
         // A long name is cut before the meta's harness and mode are (240 of the row's 540 px).
         .child(div().when(Boolean(e.meta), (d) => d.flex_none().max_w(240)).when(!e.meta, (d) => d.flex_1()).min_w(0).overflow_hidden().child(titleEl(t, e.title, r.hits, lit)))
-        .when(Boolean(e.meta), (el) => el.child(h_flex().flex_1().min_w(0).justify_end().child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child(e.meta))))
+        .when(Boolean(e.meta), (el) => el.child(h_flex().flex_1().min_w(0).when(!e.beside, (d) => d.justify_end()).child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child(e.meta))))
         .when(Boolean(r.tag), (el) => el.child(side(r.tag)))
         .when(Boolean(key), (el) => el.child(side(key)))
         .when(Boolean(e.agent), (el) => el.child(statusEl(t, e.agent.status)))
@@ -420,15 +467,19 @@ export function render(view, list, keyLabel) {
     );
   });
 
+  if (missing.length && visible(note, y)) drawn.push(place(h_flex(), note, y).px(10).items_end().text_size(12).text_color(t.dim).child(div().min_w(0).truncate().child(`Not installed: ${missing.join(", ")}`)));
+
   const here = list[view.at]?.e;
   const mac = win()?.platform === "macos";
-  const inside = CATEGORIES.find((c) => c.cat === view.cat);
-  const does = !here ? null : here.browse ? "open" : here.project ? (here.chatOnly ? "start as a chat" : "start in a terminal") : here.agent ? "go to it" : "run";
-  const hints = [does && ["↵", does], here?.chat && [mac ? "⌘↵" : "Ctrl ↵", "start as a chat"], inside && !view.query && ["⌫", "back"], ["Esc", "close"]].filter(Boolean);
+  const inside = chatting ? { title: chatTitle(view.with) } : CATEGORIES.find((c) => c.cat === view.cat);
+  const does = !here ? null : chatting ? "start" : here.browse ? "open" : here.project ? (here.chatOnly ? "start as a chat" : "start in a terminal") : here.agent ? "go to it" : "run";
+  const hints = [does && ["↵", does], here?.chat && [mac ? "⌘↵" : "Ctrl ↵", "start as a chat"], canChat(here) && ["Tab", "chat with…"], inside && !view.query && ["⌫", "back"], ["Esc", "close"]].filter(Boolean);
 
   return v_flex()
     .id("palette")
     .track_focus(view.handle)
+    .key_context("ForkPalette")
+    .on_action("palette_chats", (_ev, cx) => openChats(view, list[view.at]?.e, cx))
     .w_full()
     .min_h(0)
     .p(12)
@@ -468,7 +519,7 @@ export function render(view, list, keyLabel) {
               cx.notify();
             })
             .children(drawn)
-        : div().h(high).flex_none().px(10).py(16).text_size(13).text_color(t.dim).child(`Nothing matches "${view.query}".`),
+        : div().h(high).flex_none().px(10).py(16).text_size(13).text_color(t.dim).child(chatting && !view.query ? "This project can't start a chat now." : `Nothing matches "${view.query}".`),
     )
     .child(
       h_flex().flex_none().mt(4).pt(10).px(10).gap(16).border_t_1().border_color(t.border).text_size(12).text_color(t.dim)
