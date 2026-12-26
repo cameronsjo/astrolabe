@@ -8,7 +8,7 @@ import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gp
 import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
 import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, ownerFolders, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, shortBranch, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blanks, untab, SETTLED } from "./review.js";
 import { action, actions, commands, failure, plain, pulse, waiting } from "./actions.js";
-import { TEXT, RADIUS, lift, sink, quiet } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink, quiet, reaches } from "./tokens.js";
 import { headRow, paneName, segments, toolRow } from "./toolbar.js";
 import { checkWords, diffLook, noteBox } from "./difflook.js";
 import { look, spaceHue } from "./parts.js";
@@ -38,6 +38,8 @@ const MAX_LINES = 3000, MAX_FILES = 1000, MAX_COMMITS = 300, NOTES_MAX_H = 240, 
 // A narrow pane: the diff keeps a floor and the file list gives up width to it, and the bottom bar wraps its
 // buttons to a second line instead of clipping them (the status text keeps a floor).
 const NAV_W = 250, NAV_MIN = 140, DIFF_MIN = 240, STATUS_MIN = 120;
+// Under this width the look puts the files above the lines (difflook.js).
+const BESIDE_W = 400;
 const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 0.64;
 const short = (sha) => sha ? sha.slice(0, 12) : "working tree";
 
@@ -733,12 +735,15 @@ export default class Diff extends View {
     ];
     const own = look(t);
     if (own) {
+      const width = (this.width ?? 720) / (settings().zoom || 1);
+      const beside = reaches(width, BESIDE_W, this.beside);
+      if (this.width) this.beside = beside; // a guess before the first layout is no answer to hold to
       return v_flex().id("astrolabe-diff").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).track_focus(this.handle)
         .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
         .child(diffLook(t, {
           rows,
           commits: (this.commits ?? []).map((c) => ({ sha: c.sha, parents: c.parents, subject: visible(c.subject) })), capped: (this.commits?.length ?? 0) >= MAX_COMMITS, lastLook: this.lastLookKnown === false ? null : this.lastLook, picked: this.mode === "commits" ? this.commitIndex : null,
-          width: (this.width ?? 720) / (settings().zoom || 1), hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0], onCommit: (i, cx) => this.pickCommit(i, cx),
+          width, beside, hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0], onCommit: (i, cx) => this.pickCommit(i, cx),
           files: this.files, totals: `+${add} -${del}`, path: this.open, onFile: (path, cx) => this.pick(path, cx), mono: settings().font_family ?? "JetBrains Mono", show: visible, minCode: DIFF_MIN,
           code, notes: noteList, bar,
         }));

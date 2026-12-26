@@ -58,6 +58,7 @@ export class Tray {
     if (this.onHome && !homeInFront(layout())) return;
     if (this.wantsKeys) {
       this.wantsKeys = false;
+      if (this.view.asking?.typing) this.at = null; // an Enter on its way acts on no row
       this.handle.focus(); // from an open question's box too: it may have scrolled away, and keeps its draft
     }
     const key = this.first?.key ?? null;
@@ -82,6 +83,7 @@ export class Tray {
     const ending = shared("parked-end.ending");
     const parked = parkedRows(terminals(), panes(), ending, home());
     this.rows = [];
+    if (tab === "needs") this.arrived(inbox);
     const body = tab === "parked" ? this.parked(t, parked, ending) : this.needs(t, inbox, parked.length);
     const seg = (id, label, n) => h_flex().id(`tray-${id}`).flex_none().h(28).px(12).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
       .font_medium().text_color(tab === id ? t.foreground : t.muted)
@@ -103,6 +105,21 @@ export class Tray {
       .child(v_flex().id("asks-rows").flex_shrink(1).min_h(0).overflow_y_scrollbar().track_scroll(this.view.rowsAt).children(body));
   }
 
+  // Whether an approval not drawn before is here. The list then goes to its top, since one no one sees
+  // times out as a deny. That and its card move an open question's box, maybe out of sight: a box being
+  // typed in gives up the keys, and only Send sends it from then on (`moved`, main.js). The draft is kept.
+  arrived(inbox) {
+    const ids = inbox.relay.approvals.map((a) => a.id);
+    const fresh = ids.some((id) => !this.approved?.includes(id));
+    this.approved = ids;
+    if (!fresh) return false;
+    this.view.rowsAt.scroll_to_item(0);
+    const a = this.view.asking;
+    if (a) a.moved = true;
+    if (a?.typing) this.wantsKeys = true;
+    return true;
+  }
+
   // Both lists in one, for Home: what needs you, then Parked, folded to a line.
   home(t, inbox) {
     const ending = shared("parked-end.ending");
@@ -114,21 +131,13 @@ export class Tray {
       this.askedFor = asked;
       if (asked) this.unfolded = this.reveal = this.wantsKeys = true;
     }
-    // Asked for, or with an approval not drawn before, Home starts at its top (over Parked too): an
-    // approval no one sees times out as a deny. One that comes while an answer is typed waits until the
-    // box lets go: the list never moves under the typing, or Enter would send what is out of sight.
+    // Asked for, Home starts at its top; for a new approval too, over Parked's rows.
     const top = shared("astrolabe.asks.top") ?? null;
-    const ids = inbox.relay.approvals.map((a) => a.id);
     const wanted = top !== null && top !== (this.toppedFor ?? null);
-    const fresh = ids.some((id) => !this.approved?.includes(id));
-    const typing = this.view.asking?.typing === true && !this.wantsKeys;
-    if (wanted) this.wantsKeys = true;
-    if (wanted || (fresh && !typing)) {
-      if (fresh || !this.reveal) this.view.rowsAt.scroll_to_item(0);
-      if (fresh) this.reveal = false;
-    }
     this.toppedFor = top;
-    if (wanted || !fresh || !typing) this.approved = ids;
+    if (this.arrived(inbox)) this.reveal = false;
+    else if (wanted && !this.reveal) this.view.rowsAt.scroll_to_item(0);
+    if (wanted) this.wantsKeys = true;
     this.rows = [];
     const out = this.needs(t, inbox, 0, HOME_ABOVE);
     if (!n && !this.unfolded) return out;

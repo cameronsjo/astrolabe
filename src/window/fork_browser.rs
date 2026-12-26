@@ -202,7 +202,7 @@ fn head_rows(terminal_menu: Option<&str>, content: Option<&Content>) -> bool {
 
 /// Pane mods that draw the two header rows themselves (`toolbar.js` in each), so
 /// on the astrolabe layout they get no header over them.
-const OWN_HEAD: [&str; 3] = ["astrolabe-doc", "astrolabe-diff", "astrolabe-queue"];
+const OWN_HEAD: [&str; 4] = ["astrolabe-doc", "astrolabe-diff", "astrolabe-queue", "astrolabe-folio"];
 
 /// Whether a pane holding `content` is one of those on a layout with `terminal_menu`.
 fn own_head(terminal_menu: Option<&str>, content: Option<&Content>) -> bool {
