@@ -94,6 +94,23 @@ fn a_browser_pane_gets_the_browser_bar(cx: &mut TestAppContext) {
     assert!(!tree.contains("ph-r-p1"), "{tree}");
 }
 
+/// FORK(browser-tabs): on the astrolabe layout the header is two rows: the pages (one page's tab
+/// too) with the + after them, then the bar. Elsewhere it stays the bar alone.
+#[gpui::test]
+fn the_astrolabe_header_has_the_page_tabs_over_the_bar(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let mut values = browser_values();
+    values.get_mut("panes").unwrap()[0]["extensions"] = json!(true);
+    values.get_mut("panes").unwrap()[0]["pages"] =
+        json!([{"browser":"b1","title":"Docs","url":"https://example.test","profile_id":null,"loading":false,"failed":null,"asleep":false,"shown":true}]);
+    let one = head(cx, values.clone(), None);
+    assert!(!one.contains("page-strip") && !one.contains("pb-exts-p1") && one.contains("pb-new-p1"), "{one}");
+    fork_needs_you::astrolabe_layout(&mut values);
+    let two = head(cx, values, None);
+    let at = |id: &str| two.find(id).unwrap_or_else(|| panic!("no {id}: {two}"));
+    assert!(at("page-open-b1") < at("pb-new-p1") && at("pb-new-p1") < at("pb-back-p1") && at("pb-back-p1") < at("pb-exts-p1"), "{two}");
+}
+
 /// CAM-2531, #224/#228: while nobody edits the field, the bar draws only the
 /// `address` slot the window paints the whole address into (the address reads
 /// once); while editing, the field and a zero-width slot.

@@ -11,6 +11,10 @@ test("the browser bar's and the page tabs' letter is the menu's", async () => {
   expect(await text("defaults/mods/sheet-pane/badge.js")).toBe(await text("defaults/mods/browser-profiles/badge.js"));
 });
 
+test("the header's page tabs are the page's own", async () => {
+  expect(await text("defaults/mods/sheet-pane/strip.js")).toBe(await text("defaults/mods/browser-prototype/strip.js"));
+});
+
 test("a page tab names its profile, and Personal's says nothing", async () => {
   const src = await text("defaults/mods/browser-prototype/strip.js");
   const { tip, profileName } = new Function("shared", "profilesOf", strip(src) + "; return { tip, profileName };")(
