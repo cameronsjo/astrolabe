@@ -4507,7 +4507,7 @@ test("the tray's Parked tab: what each row says, and what End asks first", async
   expect(endAsk({ ...rows[0], kids: true }).title).toBe("End docs outline and its helpers?");
   expect(endAsk(rows[0], "it is not in the folder its session belongs to").says).toContain("can't be brought back: it is not in");
   expect(endAsk(rows[1])).toEqual({ title: "End zsh?", says: "A shell can't be brought back." });
-  expect(endAsk(rows[2]).says).toContain("What runs in it stops");
+  expect(endAsk(rows[2]).says).toContain("It stops");
   expect(idleShells(rows, { t1: { at: 0 }, t2: { at: 0 } }).map((r: any) => r.id)).toEqual(["t2"]);
 });
 

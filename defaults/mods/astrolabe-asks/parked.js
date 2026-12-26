@@ -80,5 +80,5 @@ export function endAsk(row, cant = null) {
   if (cant) return { title: `End ${row.title}?`, says: `It can't be brought back: ${clean(cant)}.` };
   if (row.status && !row.kids) return null;
   if (row.kids) return { title: `End ${row.title} and its helpers?`, says: "The helpers can't be brought back." };
-  return { title: `End ${row.title}?`, says: row.shell ? "A shell can't be brought back." : "What runs in it stops, and can't be brought back." };
+  return { title: `End ${row.title}?`, says: row.shell ? "A shell can't be brought back." : "It stops, and can't be brought back." };
 }

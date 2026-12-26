@@ -338,7 +338,7 @@ export class Tray {
   ask(t, key, { title, says }, yes, no, end, keep) {
     const done = (act) => (_e, cx) => { act(); this.asking = null; cx.notify(); };
     return this.head(t, { key, mark: spot(t.dim), title, sub: says, open: true, wrap: true, end: h_flex().flex_none().gap(8)
-      .child(this.button(t, `pk-yes-${key}`, yes, done(end), "bad")).child(this.button(t, `pk-no-${key}`, no, done(keep))) }).bg(t.hover);
+      .child(this.button(t, `pk-yes-${key}`, yes, done(end), "bad")).child(this.button(t, `pk-no-${key}`, no, done(keep))) }).border_1().border_color("#00000000").bg(t.hover);
   }
 
   // An agent that can come back ends at once, with Undo; anything else asks first.
