@@ -600,12 +600,14 @@ fn call_folio_publish(state_dir: &Path, args: &Value) -> Result<Value, String> {
         record["room"] = Value::String(r);
     }
 
+    // Read and validate existing index before writing deliverable files so a
+    // corrupt or unreadable index never leaves unindexed files behind.
+    let mut items = read_index_items(&dir)?;
     write_atomic_private(&dir, &format!("{id}.md"), body.as_bytes())?;
     let record_bytes = serde_json::to_vec_pretty(&record)
         .map_err(|e| format!("cannot serialize folio record: {e}"))?;
     write_atomic_private(&dir, &format!("{id}.json"), &record_bytes)?;
 
-    let mut items = read_index_items(&dir)?;
     items.retain(|it| it.get("id").and_then(Value::as_str) != Some(id.as_str()));
     items.push(record.clone());
     write_index_items(&dir, items)?;

@@ -54,6 +54,8 @@ test("astrolabe-folio: main.js disables raw HTML and awaits FolderWatch directly
   expect(src).toContain(".raw_html(false)");
   expect(src).toContain("await this.watch");
   expect(src).not.toContain("this.watch.next");
+  expect(src).not.toContain('"transparent"');
+  expect(src).not.toContain("'transparent'");
 });
 
 test("astrolabe-folio: openInDocArgs always marks untrusted true and rejects bad ids/paths", () => {

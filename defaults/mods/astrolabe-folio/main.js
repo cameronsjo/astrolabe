@@ -131,7 +131,7 @@ export default class Folio extends View {
         const lit = this.kind === k;
         return div().id(`folio-kind-${k}`).px(8).py(4).rounded(RADIUS.pill).cursor_pointer()
           .text_size(TEXT.meta).font_medium()
-          .bg(lit ? t.selected : "transparent")
+          .when(lit, (el) => el.bg(t.selected))
           .text_color(lit ? t.foreground : t.dim)
           .hover(liftText(t)).active(sink)
           .on_click((_e, cx) => {
@@ -159,7 +159,7 @@ export default class Folio extends View {
         ? visible.map((it) => {
           const lit = active?.id === it.id;
           return v_flex().id(`folio-item-${it.id}`).w_full().p(8).gap(4).rounded(RADIUS.card).cursor_pointer()
-            .bg(lit ? t.selected : "transparent")
+            .when(lit, (el) => el.bg(t.selected))
             .hover(lift(t)).active(sink)
             .on_click((_e, cx) => {
               this.selectedId = it.id;
